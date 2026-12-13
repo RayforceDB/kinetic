@@ -52,3 +52,9 @@ The first argument limits concurrent jobs in this invocation (1â€“8). Supply 1â€
 `bun capacity.ts 2` sets a shared limit of two outstanding roles for `local.ts` and `batch.ts` processes using the same `.kinetic/jobs.db`. Run `bun capacity.ts` to see `limit` and `used`. The default is 8. Set 0 to pause new admissions without cancelling work; the maximum is 64.
 
 A result frees its slot when recorded. A claim without a result still uses a slot after a crash. `busy` means this role was not admitted; retry when capacity returns. `unconfirmed` means this role already has a claim. This counts outstanding assignments, not OS processes. Separate directories and disposable demos do not share the limit.
+
+### Replace a stopped local attempt
+
+Only after independently confirming the previous worker stopped, read its `attempt` from `bun local.ts status "$job"` and run `bun local.ts replace-stopped "$job" "$attempt"`. This is an operator assertion, not automatic process detection. A timeout is not evidence of termination. An older claim with no attempt ID cannot be replaced this way.
+
+The new attempt inherits the outstanding slot. A paused or over-limit ledger refuses replacement. Once the new attempt is committed, the old ID can neither submit results nor launch another replacement. After an interrupted command check status again; never assume a new attempt stopped just because a reply was lost.

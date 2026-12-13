@@ -71,7 +71,7 @@ test('death after claim leaves an ambiguous role, not a launch grant', () => {
     expect(p.signalCode).toBe('SIGKILL');
     for (const op of ['start','resume','status']) {
       const result = Bun.spawnSync([process.execPath,join(import.meta.dir,'local.ts'),op,job],{cwd,env:{}});
-      expect(JSON.parse(result.stdout.toString())).toEqual({job,nodes:[],state:'unconfirmed',role:'author'});
+      expect(JSON.parse(result.stdout.toString())).toEqual({job,nodes:[],state:'unconfirmed',role:'author',attempt:expect.any(String)});
     }
   } finally { rmSync(cwd,{recursive:true,force:true}); }
 });

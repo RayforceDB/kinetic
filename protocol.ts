@@ -6,7 +6,7 @@ export type Role = 'author' | 'reviewer';
 export const digest = (files: unknown) => createHash('sha256').update(JSON.stringify(files)).digest('hex');
 
 // One fixed task. No commands, source evaluation or filesystem paths from peers.
-export function round(job: string, db: Ledger) {
+export function round(job: string, db: Ledger, attempt?: string) {
   function result(role: Role) {
     const text = db.read(job, role);
     if (text === null) return null;
@@ -35,7 +35,7 @@ export function round(job: string, db: Ledger) {
       if (message.job !== job || message.role !== role) throw Error('Wrong assignment');
       if (role === 'reviewer') check(message.value);
       else if (!review(message.value)) throw Error('Invalid artifact');
-      return { created: db.record(job, role, JSON.stringify(message.value)) };
+      return { created: db.record(job, role, JSON.stringify(message.value), attempt) };
     },
     status() {
       const report = result('reviewer');

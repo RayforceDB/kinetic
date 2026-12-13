@@ -11,10 +11,10 @@ export async function demo() {
   finally { rmSync(dir, {recursive:true, force:true}); }
 }
 
-export async function execute(path: string, job: string, roles: Role[]) {
+export async function execute(path: string, job: string, roles: Role[], attempt?: string) {
   const db = new Ledger(path);
   const dir = mkdtempSync(join(tmpdir(), 'kinetic-node-'));
-  const coordinator = round(job, db);
+  const coordinator = round(job, db, attempt);
   const grants = new Map<string, Role>();
   const server = Bun.serve({
     hostname: '127.0.0.1', port: 0, maxRequestBodySize: 8192,

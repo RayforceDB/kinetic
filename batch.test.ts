@@ -21,11 +21,11 @@ test('a held author does not block a sibling or permit duplicate launches', asyn
   const release = Promise.withResolvers<void>();
   const complete = Promise.withResolvers<void>();
   let active = 0, peak = 0;
-  const run = (args: string[]) => local(args, cwd, async (path, job, roles) => {
+  const run = (args: string[]) => local(args, cwd, async (path, job, roles, attempt) => {
     peak = Math.max(peak, ++active);
     try {
       if (job === ids[0] && roles[0] === 'author') await release.promise;
-      const result = await execute(path, job, roles);
+      const result = await execute(path, job, roles, attempt);
       if (job === ids[2] && result.state === 'verified') complete.resolve();
       return result;
     } finally { active--; }

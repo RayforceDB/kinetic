@@ -10,6 +10,8 @@ export class Ledger {
     try {
       this.db.run('PRAGMA busy_timeout = 5000');
       if (readonly) return;
+      this.db.run(`CREATE TABLE IF NOT EXISTS attempts (seq INTEGER PRIMARY KEY, job TEXT NOT NULL, role TEXT NOT NULL, id TEXT UNIQUE NOT NULL, predecessor TEXT UNIQUE)`);
+      this.db.run(`CREATE INDEX IF NOT EXISTS attempts_role ON attempts(job,role,seq)`);
       this.db.run(`CREATE TABLE IF NOT EXISTS capacity (id INTEGER PRIMARY KEY CHECK(id=1), slots INTEGER NOT NULL CHECK(slots BETWEEN 0 AND 64))`);
       this.db.run(`CREATE TABLE IF NOT EXISTS claims (job TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(job, role))`);
       this.db.run(`
@@ -53,28 +55,54 @@ export class Ledger {
     return {limit: row?.slots ?? 8, used};
   }
 
-  claim(job: string, role: Role): boolean {
+  current(job: string, role: Role): string | null {
+    if (!this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempts'").get()) return null;
+    return this.db.query<{id:string},[string,Role]>(
+      'SELECT id FROM attempts WHERE job=? AND role=? ORDER BY seq DESC LIMIT 1'
+    ).get(job, role)?.id ?? null;
+  }
+
+  private append(job: string, role: Role, predecessor: string | null) {
+    const id = crypto.randomUUID();
+    this.db.run('INSERT INTO attempts(job,role,id,predecessor) VALUES(?,?,?,?)', job, role, id, predecessor);
+    return id;
+  }
+
+  replaceStopped(job: string, role: Role, stopped: string) {
+    if (!this.db.inTransaction || !this.claimed(job,role) || this.read(job,role) !== null ||
+        this.current(job,role) !== stopped) throw Error('Not the current outstanding attempt');
+    const {used,limit} = this.capacity();
+    if (used > limit) throw Error('Capacity paused or reduced');
+    return this.append(job,role,stopped);
+  }
+
+  claim(job: string, role: Role): string | false {
     if (!this.db.inTransaction) throw Error("Claim requires transaction");
     const {used,limit} = this.capacity();
     if (used >= limit) return false;
     this.db.run('INSERT INTO claims(job,role) VALUES(?,?)', job, role);
-    return true;
+    return this.append(job,role,null);
   }
 
   close(): void {
     this.db.close();
   }
 
-  record(job: string, role: Role, payload: string): boolean {
-    const { changes } = this.db.query(`
-      INSERT INTO ledger (job, role, payload) VALUES (?, ?, ?)
-      ON CONFLICT (job, role) DO NOTHING
-    `).run(job, role, payload);
+  record(job: string, role: Role, payload: string, attempt?: string): boolean {
+    return this.decide(true, () => {
+      if (this.claimed(job,role) || attempt !== undefined) {
+        if (!attempt || this.current(job,role) !== attempt) throw Error("Stale attempt");
+      }
+      const { changes } = this.db.query(`
+        INSERT INTO ledger (job, role, payload) VALUES (?, ?, ?)
+        ON CONFLICT (job, role) DO NOTHING
+      `).run(job, role, payload);
 
-    if (changes === 1) return true;
-    // Records are immutable, so the winning insert is safe to read here.
-    if (this.read(job, role) === payload) return false;
-    throw new Error(`Ledger conflict for job ${job}, role ${role}`);
+      if (changes === 1) return true;
+      // Records are immutable, so the winning insert is safe to read here.
+      if (this.read(job, role) === payload) return false;
+      throw new Error(`Ledger conflict for job ${job}, role ${role}`);
+    });
   }
 
   read(job: string, role: Role): string | null {
