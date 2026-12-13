@@ -1,0 +1,44 @@
+import { createHash } from 'node:crypto';
+import type { Ledger } from './ledger';
+import { review } from './example';
+
+export type Role = 'author' | 'reviewer';
+export const digest = (files: unknown) => createHash('sha256').update(JSON.stringify(files)).digest('hex');
+
+// One fixed task. No commands, source evaluation or filesystem paths from peers.
+export function round(job: string, db: Ledger) {
+  function result(role: Role) {
+    const text = db.read(job, role);
+    return text === null ? null : JSON.parse(text);
+  }
+  function files() {
+    const value = result('author');
+    if (value === null) return null;
+    if (!review(value)) throw Error('Invalid artifact');
+    return value;
+  }
+  function check(report: unknown) {
+    const artifact = files();
+    if (!artifact || report !== digest(artifact)) throw Error('Unmatched review');
+  }
+  return {
+    offer(role: Role) {
+      if (result(role) !== null) return { state: 'done' };
+      if (role === 'author') return { state: 'ready', job, role };
+      const artifact = files();
+      return artifact ? { state: 'ready', job, role, files: artifact } : { state: 'waiting' };
+    },
+    record(role: Role, message: any) {
+      if (message.job !== job || message.role !== role) throw Error('Wrong assignment');
+      if (role === 'reviewer') check(message.value);
+      else if (!review(message.value)) throw Error('Invalid artifact');
+      return { created: db.record(job, role, JSON.stringify(message.value)) };
+    },
+    status() {
+      const report = result('reviewer');
+      if (report === null) return { state: files() ? 'awaiting-review' : 'awaiting-author' };
+      check(report);
+      return { state: 'verified', digest: report };
+    },
+  };
+}

@@ -8,6 +8,15 @@ Kinetic is an experimental coordinator for coding agents across machines. The go
 - A node connects outbound and enforces local limits on which agents can run.
 - Clients, including a planned Teneral kit, use the same protocol. The coordinator and nodes should run without Teneral.
 
-## Status
+## Run the standalone demo
 
-Design stage. This repository does not yet ship a node or coordinator. [Project overview](https://rayforcedb.github.io/kinetic/)
+With Bun (tested on 1.4.4), run from this directory. No dependency installation, model credentials or Teneral runtime required.
+
+```sh
+bun test
+bun demo.ts
+```
+
+The demo starts a coordinator and two local processes. The author generates a TypeScript table of set-bit counts and a test. The reviewer checks the test bytes and recomputes all 256 entries using a different algorithm. The coordinator independently checks the files and matches the review digest to the stored output. A second SQLite connection reads the verdict after both nodes exit. Look for `state: verified` in the JSON output.
+
+This is a fixed example, not a remote service. It uses loopback HTTP with temporary per-role grants and removes the temporary database on exit. No returned code is executed. Do not expose it to a network.
