@@ -24,18 +24,30 @@ export function round(job: string, db: Ledger, attempt?: string) {
     const artifact = files();
     if (!artifact || report !== digest(artifact)) throw Error('Unmatched review');
   }
+  function authorize(role: Role) {
+    if (attempt === undefined && !db.claimed(job,role)) return; // disposable demo
+    const active = db.current(job,role);
+    if (!active || active !== attempt) throw Error('Stale attempt');
+    if (role === 'reviewer' && !db.current(job,'author')) throw Error('Attempt history incomplete');
+  }
   return {
     offer(role: Role) {
-      if (result(role) !== null) return { state: 'done' };
-      if (role === 'author') return { state: 'ready', job, role };
-      const artifact = files();
-      return artifact ? { state: 'ready', job, role, files: artifact } : { state: 'waiting' };
+      return db.decide(false, () => {
+        authorize(role);
+        if (result(role) !== null) return { state: 'done' };
+        if (role === 'author') return { state: 'ready', job, role };
+        const artifact = files();
+        return artifact ? { state: 'ready', job, role, files: artifact } : { state: 'waiting' };
+      });
     },
     record(role: Role, message: any) {
-      if (message.job !== job || message.role !== role) throw Error('Wrong assignment');
-      if (role === 'reviewer') check(message.value);
-      else if (!review(message.value)) throw Error('Invalid artifact');
-      return { created: db.record(job, role, JSON.stringify(message.value), attempt) };
+      return db.decide(true, () => {
+        authorize(role);
+        if (message.job !== job || message.role !== role) throw Error('Wrong assignment');
+        if (role === 'reviewer') check(message.value);
+        else if (!review(message.value)) throw Error('Invalid artifact');
+        return { created: db.record(job, role, JSON.stringify(message.value), attempt) };
+      });
     },
     status() {
       const report = result('reviewer');

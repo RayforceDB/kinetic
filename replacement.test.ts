@@ -73,3 +73,32 @@ test('review replacement requires the original bytes and complete history', asyn
     } finally {db.close()}
   } finally {rmSync(cwd,{recursive:true,force:true})}
 });
+
+import {digest,round} from './protocol';
+import {implement} from './example';
+for(const stage of ['offer','receipt']) test(`author history must survive until reviewer ${stage}`,async()=>{
+  const cwd=mkdtempSync(join(tmpdir(),'kinetic-history-'));
+  const job='da'.repeat(16);
+  try {
+    await local(['start',job],cwd);
+    const path=join(cwd,'.kinetic','jobs.db');
+    const db=new Ledger(path);
+    const raw=new Database(path);
+    try {
+      const attempt=db.decide(true,()=>db.claim(job,'reviewer'));
+      if(!attempt)throw Error('No slot');
+      const reviewer=round(job,db,attempt);
+      expect(reviewer.offer('reviewer').state).toBe('ready');
+      const message={role:'reviewer',job,value:digest(implement())};
+      const send=()=>stage==='offer'?reviewer.offer('reviewer'):reviewer.record('reviewer',message);
+      raw.run(`CREATE TEMP TABLE saved AS SELECT * FROM attempts WHERE role='author'`);
+      raw.run(`DELETE FROM attempts WHERE role='author'`);
+      expect(send).toThrow('Attempt history');
+      expect(db.read(job,'reviewer')).toBeNull();
+      raw.run('INSERT INTO attempts SELECT * FROM saved');
+      const next=db.decide(true,()=>db.replaceStopped(job,'reviewer',attempt));
+      expect(send).toThrow('Stale attempt');
+      expect(round(job,db,next).record('reviewer',message).created).toBe(true);
+    } finally {raw.close();db.close()}
+  } finally {rmSync(cwd,{recursive:true,force:true})}
+});
