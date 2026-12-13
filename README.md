@@ -163,3 +163,6 @@ is then rejected even if the computed files are identical.
 The controller stores the selected node's certificate fingerprint in the same
 transaction as the attempt. Another trusted node with the same role cannot
 retrieve that assignment. Explicit stopped replacement can select a new node.
+A reviewer, including a replacement, must present a different certificate from
+the node that produced the accepted files. This distinguishes certificates,
+not people or machines: the test runs both processes on one host.

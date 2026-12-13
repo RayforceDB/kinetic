@@ -87,6 +87,8 @@ test('role-pinned outbound nodes recover a discarded packet',async()=>{
   expect(()=>accept(db,job,'author',lost,pin('author'))).toThrow('Stale attempt');
   expect(restart(recovered).created).toBe(true);
   expect(restart(recovered).created).toBe(false);
+  expect(()=>dispatch(db,job,'reviewer',pin('second'))).toThrow('Independent node required');
+  expect(db.capacity().used).toBe(0);
   request=dispatch(db,job,'reviewer',pin('reviewer'));
   accept(db,job,'reviewer',await exchange('reviewer','reviewer'),pin('reviewer'));
   expect(round(job,db).status().state).toBe('verified');
@@ -102,5 +104,20 @@ test('invalid TLS selection rolls back admission and stopped replacement',()=>{
   expect(()=>dispatch(db,job,'author','bad',original.attempt)).toThrow('Invalid node pin');
   expect(recover(db,job,'author')).toEqual({...original,op:'lookup'});
   expect(db.capacity().used).toBe(1);
+ }finally{db.close()}
+});
+
+import {implement} from './example';
+for(const replace of [false,true])test(`author certificate cannot review, replacement=${replace}`,()=>{
+ const db=new Ledger(':memory:'), job='cd'.repeat(16);
+ const author=Array(32).fill('AB').join(':'), reviewer=Array(32).fill('CD').join(':');
+ try{
+  const {attempt}=dispatch(db,job,'author',author);
+  accept(db,job,'author',{job,role:'author',attempt,value:implement()},author);
+  const prior=replace?dispatch(db,job,'reviewer',reviewer):undefined;
+  expect(()=>dispatch(db,job,'reviewer',author,prior?.attempt)).toThrow('Independent node required');
+  expect(db.capacity().used).toBe(replace?1:0);
+  if(prior)expect(recover(db,job,'reviewer')).toEqual({...prior,op:'lookup'});
+  else expect(dispatch(db,job,'reviewer',reviewer).node).toBe(reviewer);
  }finally{db.close()}
 });
