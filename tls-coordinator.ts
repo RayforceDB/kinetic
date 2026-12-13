@@ -1,3 +1,4 @@
+import {endpoint,type Endpoint} from "./endpoint";
 import {createServer,type TLSSocket} from 'node:tls';
 import type {Socket} from 'node:net';
 import type {Ledger} from './ledger';
@@ -5,7 +6,7 @@ import type {Role} from './protocol';
 import {recordRefusal,replaceRefused,accept,dispatch,identityPin,recover} from './tls-attempt';
 import {receive} from './tls-node';
 
-type Credentials={key:string,cert:string,ca:string[]};
+type Credentials={bind?:Endpoint,key:string,cert:string,ca:string[]};
 type Action={mode:'lookup'}|{mode:'replace-refused',certificate:string,attempt:string}|{mode:'run',certificate:string,stopped?:string};
 
 // One connection, one assignment. Never turn a failed lookup into a launch.
@@ -42,6 +43,7 @@ export function discover(host:Credentials,certificate:string,role:Role){
 }
 
 async function listen<T>(host:Credentials,exchange:(socket:TLSSocket,peer:Buffer,expired:()=>boolean)=>Promise<T>){
+ const {address,port}=endpoint(host.bind===undefined?{address:'127.0.0.1',port:0}:host.bind,true);
  const result=Promise.withResolvers<T>();
  const sockets=new Set<Socket>();
  let active=false,finished=false;
@@ -58,8 +60,8 @@ async function listen<T>(host:Credentials,exchange:(socket:TLSSocket,peer:Buffer
  server.on('tlsClientError',()=>{if(!active)result.reject(Error('TLS rejected'))});
  const ready=Promise.withResolvers<number>();
  server.on('error',e=>{ready.reject(e);result.reject(e)});
- server.listen(0,'127.0.0.1',()=>ready.resolve((server.address() as {port:number}).port));
- const timer=setTimeout(()=>result.reject(Error('Deadline')),5000);
+ server.listen(port,address,()=>ready.resolve((server.address() as {port:number}).port));
+ const timer=setTimeout(()=>result.reject(Error('Deadline')),address==='127.0.0.1'?5000:30000);
  const done=result.promise.finally(()=>{
   finished=true;clearTimeout(timer);server.close();for(const s of sockets)s.destroy();
  });

@@ -203,3 +203,11 @@ read the initialized pool's slot limit, active count and free slots. Initialize
 it locally with `node-limit.ts` first. Discovery uses no controller ledger and
 reserves nothing. The snapshot can become stale; the worker checks capacity
 again when it receives work.
+
+By default the listener uses `127.0.0.1` and an ephemeral port. For an isolated
+private network, supply `bind: {address: '10.77.1.1', port: 8011}` on the
+controller credentials and `address: '10.77.1.1', port: 8011` in the worker's
+trusted local bootstrap. Only loopback (127.0.0.1) or literal RFC 1918 IPv4
+addresses are accepted. Port zero is listener-only. The TLS service name remains
+`localhost` for this experiment; keep the dedicated certificate trust settings.
+Do not expose this prototype to an untrusted network.

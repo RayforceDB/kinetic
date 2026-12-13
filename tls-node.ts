@@ -1,3 +1,4 @@
+import {endpoint} from "./endpoint";
 import {pool,readCapacity} from './node-limit';
 // Disposable loopback experiment. One fixed assignment per outbound connection.
 import {connect, type TLSSocket} from 'node:tls';
@@ -21,9 +22,9 @@ export function receive(socket:TLSSocket):Promise<any>{
  });
 }
 export async function node(afterCommit?:()=>void,afterAdmission?:()=>void){
- const {port,key,cert,ca,role}=await Bun.stdin.json();
+ const {port,key,cert,ca,role,address='127.0.0.1'}=await Bun.stdin.json();
  if(!['author','reviewer'].includes(role))throw Error('Invalid role');
- const socket=connect({host:'127.0.0.1',servername:'localhost',port,key,cert,ca,rejectUnauthorized:true});
+ const socket=connect({host:endpoint({address,port}).address,servername:'localhost',port,key,cert,ca,rejectUnauthorized:true});
  const message=await receive(socket);
  const {op,attempt,offer}=message;
  if(op==='capacity'){
