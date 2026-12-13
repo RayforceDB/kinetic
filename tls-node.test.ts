@@ -147,23 +147,42 @@ test('coordinator binds dispatch and lookup to the actual TLS peer',async()=>{
  const dir=mkdtempSync('/tmp/kin-coord-'),path=join(dir,'controller.db'),job='31'.repeat(16);
  const author=identity(),reviewer=identity(),host={...identity(),ca:[author.cert,reviewer.cert]};
  let db=new Ledger(path);
- async function run(peer:typeof author,mode:'run'|'lookup',role:Role='author',interrupt=false){
-  const {port,done}=await coordinate(db,job,role,host,mode==='lookup'?{mode}:{mode,certificate:role==='author'?author.cert:reviewer.cert});
+ async function run(peer:typeof author,mode:'run'|'lookup',role:Role='author',interrupt=false,target=job){
+  const {port,done}=await coordinate(db,target,role,host,mode==='lookup'?{mode}:{mode,certificate:role==='author'?author.cert:reviewer.cert});
   const worker=join(import.meta.dir,'tls-node.ts');
-  const args=interrupt?['-e',`import {node} from ${JSON.stringify(worker)};await node(()=>process.exit(79));`]:[worker];
-  const child=Bun.spawn([process.execPath,...args],{cwd:join(dir,role),env:{},stdin:'pipe',stderr:'ignore'});
+  const args=interrupt?['-e',`import {node} from ${JSON.stringify(worker)};await node(()=>{process.stdout.write('held\\n');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5000);process.exit(79)});`]:[worker];
+  const child=Bun.spawn([process.execPath,...args],{cwd:join(dir,role),env:{},stdin:'pipe',stdout:'pipe',stderr:'ignore'});
   child.stdin.write(JSON.stringify({...peer,port,role,ca:host.cert}));child.stdin.end();
-  try{return await done}finally{if(!interrupt)child.kill();const code=await child.exited;if(interrupt)expect(code).toBe(79)}
+  if(interrupt){
+   const outcome=done.then(()=> 'delivered',e=>e.message);
+   try{
+    const reader=child.stdout.getReader();
+    const ready=await reader.read();
+    expect(new TextDecoder().decode(ready.value)).toBe('held\n');
+    const sibling='32'.repeat(16);
+    db.decide(true,()=>db.bind(sibling,'01'));
+    await run(author,'run','author',false,sibling);
+    await run(reviewer,'run','reviewer',false,sibling);
+    expect(round(sibling,db).status().state).toBe('verified');
+    expect(round(job,db).status().state).toBe('awaiting-author');
+    expect(db.capacity().used).toBe(1);
+    expect(child.exitCode).toBeNull();
+    child.kill('SIGKILL');await child.exited;
+    expect(await outcome).toBe('Disconnected');
+    return;
+   }finally{child.kill();await child.exited}
+  }
+  try{return await done}finally{child.kill();await child.exited}
  }
  try{
   for(const role of ['author','reviewer'])mkdirSync(join(dir,role));
   await expect(run(reviewer,'run')).rejects.toThrow('Wrong node');
   expect(db.capacity().used).toBe(0);
-  await expect(run(author,'run','author',true)).rejects.toThrow('Disconnected');
+  await run(author,'run','author',true);
   expect(round(job,db).status().state).toBe('awaiting-author');
   const req=recover(db,job,'author');
   const local=new Database(join(dir,'author','results.db'),{readonly:true});
-  const rows=local.query('SELECT attempt,input,packet FROM packets').all() as {attempt:string,input:string,packet:string}[];
+  const rows=local.query('SELECT attempt,input,packet FROM packets WHERE attempt=?').all(req.attempt) as {attempt:string,input:string,packet:string}[];
   local.close();
   expect(rows).toHaveLength(1);
   expect(rows[0].attempt).toBe(req.attempt);
@@ -177,5 +196,7 @@ test('coordinator binds dispatch and lookup to the actual TLS peer',async()=>{
   expect(db.read(job,'author')).toBe(JSON.stringify(JSON.parse(rows[0].packet).value));
   expect(await run(reviewer,'run','reviewer')).toEqual({created:true});
   expect(round(job,db).status().state).toBe('verified');
+  expect(round('32'.repeat(16),db).status().state).toBe('verified');
+  expect(db.capacity().used).toBe(0);
  }finally{db.close();rmSync(dir,{recursive:true,force:true})}
 },15000);
