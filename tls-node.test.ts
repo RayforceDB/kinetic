@@ -7,7 +7,7 @@ import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {X509Certificate} from 'node:crypto';
 import {Database} from 'bun:sqlite';
 import {Ledger} from './ledger';
-import {round,type Role} from './protocol';
+import {round,digest,type Role} from './protocol';
 import {receive} from './tls-node';
 
 // Throwaway self-signed identities, delivered only through anonymous pipes.
@@ -141,3 +141,32 @@ test('renewing the producing key cannot make it an independent reviewer',()=>{
   expect(recover(db,job,'reviewer').node).toBe(other.node);
  }finally{db.close()}
 });
+
+import {coordinate} from './tls-coordinator';
+test('coordinator binds dispatch and lookup to the actual TLS peer',async()=>{
+ const dir=mkdtempSync('/tmp/kin-coord-'),path=join(dir,'controller.db'),job='31'.repeat(16);
+ const author=identity(),reviewer=identity(),host={...identity(),ca:[author.cert,reviewer.cert]};
+ let db=new Ledger(path);
+ async function run(peer:typeof author,mode:'run'|'lookup',role:Role='author'){
+  const {port,done}=await coordinate(db,job,role,host,mode==='lookup'?{mode}:{mode,certificate:role==='author'?author.cert:reviewer.cert});
+  const child=Bun.spawn([process.execPath,join(import.meta.dir,'tls-node.ts')],{cwd:join(dir,role),env:{},stdin:'pipe',stderr:'ignore'});
+  child.stdin.write(JSON.stringify({...peer,port,role,ca:host.cert}));child.stdin.end();
+  try{return await done}finally{child.kill();await child.exited}
+ }
+ try{
+  for(const role of ['author','reviewer'])mkdirSync(join(dir,role));
+  await expect(run(reviewer,'run')).rejects.toThrow('Wrong node');
+  expect(db.capacity().used).toBe(0);
+  // Model a lost receipt: reserve and seed the worker's exact completed packet.
+  const req=dispatch(db,job,'author',author.cert);
+  const local=new Database(join(dir,'author','results.db'));
+  local.run('CREATE TABLE packets(attempt TEXT PRIMARY KEY,input TEXT,packet TEXT)');
+  local.run('INSERT INTO packets VALUES(?,?,?)',[req.attempt,digest(req.offer),JSON.stringify({job,attempt:req.attempt,role:'author',value:implement()})]);
+  local.run("CREATE TRIGGER forbid BEFORE INSERT ON packets BEGIN SELECT RAISE(ABORT,'no rerun'); END");local.close();
+  db.close();db=new Ledger(path);
+  await expect(run(reviewer,'lookup')).rejects.toThrow('Wrong node');
+  expect(await run(author,'lookup')).toEqual({created:true});
+  expect(await run(reviewer,'run','reviewer')).toEqual({created:true});
+  expect(round(job,db).status().state).toBe('verified');
+ }finally{db.close();rmSync(dir,{recursive:true,force:true})}
+},15000);

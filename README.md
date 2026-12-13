@@ -170,3 +170,9 @@ The pin includes the SHA-256 digest of the certificate's public key (SPKI).
 Renewing a certificate with the same key does not qualify its holder to review
 its own work. Recovery requires the original certificate and key pin; older
 experimental records with only a fingerprint cannot be recovered this way.
+
+`coordinate` in `tls-coordinator.ts` opens a one-shot loopback listener and
+returns `{port, done}`. The caller supplies the ledger, job, role, ephemeral
+server credentials and either a run selection or a lookup. It does not launch a
+worker. The coordinator checks the certificate on the accepted TLS socket before
+sending the offer and records only that socket's reply for the offered attempt.
