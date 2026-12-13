@@ -115,3 +115,5 @@ bun snapshot.ts recheck "$base" "$binding" "$head" "$digest" capacity.ts
 ```
 
 List one or two sorted root TypeScript filenames. Only a direct child of the pinned commit is eligible. Changed paths must be permitted regular files (mode 100644, up to 32 KiB each). The check reads committed objects only, not working files. It does not execute, approve or merge the submission.
+
+If a worker starts from a snapshot commit, use `bun snapshot.ts normalize "$base" "$binding" "$submitted" capacity.ts` explicitly. The snapshot must be a single direct child of the base with the identical tree. This writes a new commit object using the submitted tree, without moving refs or modifying working files. Save its returned head and digest for review and recheck. Keep the original submission and snapshot reachable for provenance; normalization is not approval.
