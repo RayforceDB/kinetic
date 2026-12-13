@@ -294,3 +294,62 @@ test('offline refusal permits one explicit replacement, disconnect alone does no
   expect(db.capacity().used).toBe(1);
  }finally{db.close();rmSync(dir,{recursive:true,force:true})}
 });
+
+test('fresh controllers race to replace one refused TLS attempt',async()=>{
+ const dir=mkdtempSync('/tmp/kin-race-'),job='de'.repeat(16);
+ const peers=[identity(),identity(),identity(),identity()];
+ const host={...identity(),ca:peers.map(p=>p.cert)};
+ const path=join(dir,'controller.db');
+ const store=(i:number)=>join(dir,String(i),'results.db');
+ const script=`
+  import {Ledger} from './ledger';
+  import {coordinate} from './tls-coordinator';
+  const {path,job,role,host,action}=await Bun.stdin.json();
+  const db=new Ledger(path);
+  try{
+   const {port,done}=await coordinate(db,job,role,host,action);
+   console.log(port);
+   try{console.log(JSON.stringify(await done))}
+   catch(e){console.log(JSON.stringify({error:e.message}))}
+  }finally{db.close()}`;
+ async function prepare(i:number,role:Role,attempt?:string){
+  const peer=peers[i],action={mode:attempt?'replace-refused':'run',certificate:peer.cert,attempt};
+  const ctrl=Bun.spawn([process.execPath,'-e',script],{cwd:import.meta.dir,env:{},stdin:'pipe',stdout:'pipe',stderr:'ignore'});
+  ctrl.stdin.write(JSON.stringify({path,job,role,host,action}));ctrl.stdin.end();
+  const reader=ctrl.stdout.getReader();
+  const port=Number(new TextDecoder().decode((await reader.read()).value));
+  expect(port).toBeGreaterThan(0);
+  return async()=>{
+   const child=Bun.spawn([process.execPath,join(import.meta.dir,'tls-node.ts')],{cwd:join(dir,String(i)),env:{},stdin:'pipe',stderr:'ignore'});
+   child.stdin.write(JSON.stringify({...peer,role,port,ca:host.cert}));child.stdin.end();
+   try{
+    const reply=await reader.read();
+    expect(await ctrl.exited).toBe(0);
+    return JSON.parse(new TextDecoder().decode(reply.value));
+   }finally{child.kill();await child.exited}
+  };
+ }
+ try{
+  peers.forEach((_,i)=>mkdirSync(join(dir,String(i))));
+  const paused=new Database(store(0));pool(paused).set(0);paused.close();
+  const refused=await (await prepare(0,'author'))();
+  expect(refused.refused).toBe('capacity');
+  const contenders=await Promise.all([1,2].map(i=>prepare(i,'author',refused.attempt)));
+  const results=await Promise.all(contenders.map(run=>run()));
+  expect(results.filter(r=>r.created===true)).toHaveLength(1);
+  expect(results.filter(r=>r.error)).toHaveLength(1);
+  const winner=results.findIndex(r=>r.created)+1;
+  expect(await Bun.file(store(3-winner)).exists()).toBe(false);
+  expect((await (await prepare(winner,'reviewer'))()).error).toBe('Independent node required');
+  expect((await (await prepare(3,'reviewer'))()).created).toBe(true);
+  const db=new Ledger(path,true);
+  try{
+   expect(round(job,db).status().state).toBe('verified');
+   expect(db.capacity().used).toBe(0);
+   for(const [i,role] of [[winner,'author'],[3,'reviewer']] as const){
+    const local=new Database(store(i),{readonly:true});
+    try{expect(local.query('SELECT attempt FROM packets').all()).toEqual([{attempt:db.current(job,role)}])}finally{local.close()}
+   }
+  }finally{db.close()}
+ }finally{rmSync(dir,{recursive:true,force:true})}
+},15000);
