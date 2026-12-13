@@ -90,3 +90,5 @@ This bounded session processes jobs sequentially. One outbound author process an
 ### Optional model exercise
 
 `bun model.ts prompt "$job"` prints a bounded test-design task for the public mask parser. Give that JSON to your chosen model and pipe its JSON response to `bun model.ts check "$job"`. The checker accepts data only, checks the task ID and input hash, and verifies each proposed expectation independently. It never evaluates model output or logs in to a provider. The input hash correlates results; it does not prove which model produced them.
+
+After validating every expectation, `check` runs cases against the bundled parser. Exit 4 indicates an incorrect expectation; exit 3 indicates the parser disagreed with a validated case.

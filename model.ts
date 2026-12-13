@@ -1,3 +1,4 @@
+import {maskByte} from "./example";
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -13,7 +14,7 @@ export function assignment(id:string) {
   return {id,input,task,parser};
 }
 
-export function verify(id:string,text:string) {
+export function verify(id:string,text:string,parse:typeof maskByte=maskByte) {
   const {input}=assignment(id);
   if (Buffer.byteLength(text)>4096) throw Error('Response too large');
   const r=JSON.parse(text);
@@ -36,6 +37,15 @@ export function verify(id:string,text:string) {
     else if(/[^0-9a-fA-F]/.test(s))coverage.add('nonhex');
   }
   if(coverage.size!==6)throw Error('Missing coverage');
+  for(const [s,v] of r.cases){
+    let actual:number;
+    try {actual=parse(s)}
+    catch (e) {
+      if(v===null && e instanceof Error && e.message==="Expected lowercase byte mask") continue;
+      throw Error("Parser regression: unexpected exception");
+    }
+    if(v===null || actual!==v)throw Error("Parser regression: unexpected return");
+  }
   return {id,input,cases:r.cases};
 }
 
@@ -50,6 +60,12 @@ if(import.meta.main){
       if((size+=chunk.length)>4096)throw Error('Response too large');
       chunks.push(chunk);
     }
-    console.log(JSON.stringify(verify(id,Buffer.concat(chunks).toString())));
+    try { console.log(JSON.stringify(verify(id,Buffer.concat(chunks).toString()))); }
+    catch (e) {
+      if(e instanceof Error && e.message.startsWith("Parser regression:")) process.exitCode=3;
+      else if(e instanceof Error && e.message==="Incorrect expectation") process.exitCode=4;
+      else throw e;
+      console.error(e.message);
+    }
   }
 }
