@@ -486,3 +486,33 @@ test('controller crash during and after report commit permits lookup only',async
   }
  }finally{rmSync(dir,{recursive:true,force:true})}
 },15000);
+
+import {finishPending,pending} from './report-provider';
+test('deferred intake closes TLS before local work and later delivers by lookup',async()=>{
+ const dir=mkdtempSync('/tmp/kin-async-'),path=join(dir,'worker.db');
+ const worker=identity(),host={...identity(),ca:[worker.cert]},id='91'.repeat(16);
+ const db=new Database(join(dir,'controller.db'));
+ let local=new Database(path);
+ async function exchange(op:'run'|'lookup'){
+  const {port,done}=await collectReport(db,host,worker.cert,id,op);
+  return Promise.allSettled([done,reportNode(local,{...worker,id,controller:host.cert,port},'defer')]);
+ }
+ try{
+  expect((await exchange('run')).map(r=>r.status)).toEqual(['rejected','fulfilled']);
+  expect(reportStatus(db,id,worker.cert,host.cert).state).toBe('unconfirmed');
+  local.close();local=new Database(path);
+  expect(pending(local,id)).toEqual(assignment(id));
+  expect((await exchange('lookup'))[0].status).toBe('rejected');
+  await expect(exchange('run')).rejects.toThrow('Already reserved');
+  const task=pending(local,id);
+  const text=JSON.stringify({id,input:task.input,cases:[['00',0],['ff',255],['1a',26],['FF',null],['x0',null],['0',null]]});
+  expect(()=>finishPending(local,id,'{}')).toThrow();
+  expect(pool(local).status().used).toBe(1);
+  expect(finishPending(local,id,text)).toBe(text);
+  expect(()=>finishPending(local,id,text)).toThrow('Not pending');
+  expect(pool(local).status().used).toBe(0);
+  local.close();local=new Database(path,{readonly:true});
+  expect((await exchange('lookup'))[0].status).toBe('fulfilled');
+  expect(reportStatus(db,id,worker.cert,host.cert)).toMatchObject({state:'verified',text});
+ }finally{db.close();local.close();rmSync(dir,{recursive:true,force:true})}
+});

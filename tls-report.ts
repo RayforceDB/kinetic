@@ -2,7 +2,7 @@ import {connect} from 'node:tls';
 import type {Database} from 'bun:sqlite';
 import {endpoint} from './endpoint';
 import {assignment,verify} from './model';
-import {provide} from './report-provider';
+import {intake,provide} from './report-provider';
 import {identityPin} from './tls-attempt';
 import {listen,type Credentials} from './tls-coordinator';
 import {receive} from './tls-node';
@@ -26,7 +26,7 @@ export function requestReport(host:Credentials,certificate:string,id:string,op:'
 }
 
 type Local={key:string,cert:string,controller:string,address?:string,port:number,id:string};
-export async function reportNode(db:Database,local:Local,provider:Parameters<typeof provide>[2],afterCommit?:()=>void){
+export async function reportNode(db:Database,local:Local,provider:Parameters<typeof provide>[2]|'defer',afterCommit?:()=>void){
  const {key,cert,controller,id}=local;
  const {address,port}=endpoint({address:local.address??'127.0.0.1',port:local.port});
  const pin=identityPin(controller),{input}=assignment(id);
@@ -44,7 +44,9 @@ export async function reportNode(db:Database,local:Local,provider:Parameters<typ
    if(!db.query("SELECT 1 FROM report_owners WHERE id=? AND pin=?").get(id,pin))throw Error("Wrong report owner");
   });
   if(request.op==="run")bind.immediate();else bind();
-  const text=await provide(db,request,provider);
+  const text=provider==='defer'&&request.op==='run'?intake(db,request):
+   await provide(db,request,provider==='defer'?async()=>{throw Error('Lookup only')}:provider);
+  if(text===null){socket.destroy();return}
   afterCommit?.();
   socket.end(JSON.stringify(Buffer.from(text).toString('base64'))+'\n');
   socket.resume();

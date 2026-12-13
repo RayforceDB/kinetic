@@ -238,3 +238,11 @@ ledger and use `'lookup'` to collect an existing result without launching work.
 `reportStatus(db, id, workerCertificate, controllerCertificate)` rechecks the
 stored report offline against the original assignment and both identities.
 Missing worker evidence leaves the job unconfirmed, not eligible for rerun.
+
+For slower providers pass `'defer'` instead of a callback to `reportNode`.
+The worker commits the pending assignment and closes the connection without a
+result. The controller remains unconfirmed. `pending(db,id)` reconstructs the
+local task, not permission to start a model. The local scheduler must issue
+its own one-time launch grant for this ID. After checking the completion,
+call `finishPending(db,id,text)` locally. Reconnect using `lookup` to deliver
+the stored report. A disconnect alone never authorizes another launch.

@@ -50,3 +50,21 @@ test('confirmed stopped report frees a slot without authorizing another run',asy
   await expect(provide(db,req,async()=>report)).rejects.toThrow('Unconfirmed');
  }finally{db.close();rmSync(dir,{recursive:true,force:true})}
 });
+
+import {intake,finishPending,pending} from './report-provider';
+test('an outer rollback cannot undo a launch reservation or result release',async()=>{
+ const db=new Database(':memory:');let calls=0;
+ try{
+  db.run('BEGIN');
+  await expect(provide(db,req,async()=>{calls++;return report})).rejects.toThrow('Independent commit required');
+  expect(calls).toBe(0);
+  expect(()=>intake(db,req)).toThrow('Independent commit required');
+  db.run('ROLLBACK');
+  expect(intake(db,req)).toBeNull();
+  db.run('BEGIN');
+  expect(()=>finishPending(db,id,report)).toThrow('Independent commit required');
+  db.run('ROLLBACK');
+  expect(pending(db,id)).toEqual(task);
+  expect(finishPending(db,id,report)).toBe(report);
+ }finally{db.close()}
+});
