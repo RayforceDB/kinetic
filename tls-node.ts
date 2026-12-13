@@ -19,7 +19,7 @@ export function receive(socket:TLSSocket):Promise<any>{
   });
  });
 }
-if(import.meta.main){
+export async function node(afterCommit?:()=>void){
  const {port,key,cert,ca,role}=await Bun.stdin.json();
  if(!['author','reviewer'].includes(role))throw Error('Invalid role');
  const socket=connect({host:'127.0.0.1',servername:'localhost',port,key,cert,ca,rejectUnauthorized:true});
@@ -40,5 +40,9 @@ if(import.meta.main){
   return packet;
  });
  const packet=op==='lookup'?execute.deferred():execute.immediate();
- db.close();socket.end(packet+'\n');socket.resume();
+ db.close();
+ afterCommit?.();
+ socket.end(packet+'\n');socket.resume();
 }
+
+if(import.meta.main)await node();

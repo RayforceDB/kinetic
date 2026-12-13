@@ -147,25 +147,34 @@ test('coordinator binds dispatch and lookup to the actual TLS peer',async()=>{
  const dir=mkdtempSync('/tmp/kin-coord-'),path=join(dir,'controller.db'),job='31'.repeat(16);
  const author=identity(),reviewer=identity(),host={...identity(),ca:[author.cert,reviewer.cert]};
  let db=new Ledger(path);
- async function run(peer:typeof author,mode:'run'|'lookup',role:Role='author'){
+ async function run(peer:typeof author,mode:'run'|'lookup',role:Role='author',interrupt=false){
   const {port,done}=await coordinate(db,job,role,host,mode==='lookup'?{mode}:{mode,certificate:role==='author'?author.cert:reviewer.cert});
-  const child=Bun.spawn([process.execPath,join(import.meta.dir,'tls-node.ts')],{cwd:join(dir,role),env:{},stdin:'pipe',stderr:'ignore'});
+  const worker=join(import.meta.dir,'tls-node.ts');
+  const args=interrupt?['-e',`import {node} from ${JSON.stringify(worker)};await node(()=>process.exit(79));`]:[worker];
+  const child=Bun.spawn([process.execPath,...args],{cwd:join(dir,role),env:{},stdin:'pipe',stderr:'ignore'});
   child.stdin.write(JSON.stringify({...peer,port,role,ca:host.cert}));child.stdin.end();
-  try{return await done}finally{child.kill();await child.exited}
+  try{return await done}finally{if(!interrupt)child.kill();const code=await child.exited;if(interrupt)expect(code).toBe(79)}
  }
  try{
   for(const role of ['author','reviewer'])mkdirSync(join(dir,role));
   await expect(run(reviewer,'run')).rejects.toThrow('Wrong node');
   expect(db.capacity().used).toBe(0);
-  // Model a lost receipt: reserve and seed the worker's exact completed packet.
-  const req=dispatch(db,job,'author',author.cert);
-  const local=new Database(join(dir,'author','results.db'));
-  local.run('CREATE TABLE packets(attempt TEXT PRIMARY KEY,input TEXT,packet TEXT)');
-  local.run('INSERT INTO packets VALUES(?,?,?)',[req.attempt,digest(req.offer),JSON.stringify({job,attempt:req.attempt,role:'author',value:implement()})]);
-  local.run("CREATE TRIGGER forbid BEFORE INSERT ON packets BEGIN SELECT RAISE(ABORT,'no rerun'); END");local.close();
+  await expect(run(author,'run','author',true)).rejects.toThrow('Disconnected');
+  expect(round(job,db).status().state).toBe('awaiting-author');
+  const req=recover(db,job,'author');
+  const local=new Database(join(dir,'author','results.db'),{readonly:true});
+  const rows=local.query('SELECT attempt,input,packet FROM packets').all() as {attempt:string,input:string,packet:string}[];
+  local.close();
+  expect(rows).toHaveLength(1);
+  expect(rows[0].attempt).toBe(req.attempt);
+  expect(rows[0].input).toBe(digest(req.offer));
+  const guard=new Database(join(dir,'author','results.db'));
+  for(const op of ['INSERT','UPDATE','DELETE'])guard.run(`CREATE TRIGGER forbid_${op} BEFORE ${op} ON packets BEGIN SELECT RAISE(ABORT,'no rerun'); END`);
+  guard.close();
   db.close();db=new Ledger(path);
   await expect(run(reviewer,'lookup')).rejects.toThrow('Wrong node');
   expect(await run(author,'lookup')).toEqual({created:true});
+  expect(db.read(job,'author')).toBe(JSON.stringify(JSON.parse(rows[0].packet).value));
   expect(await run(reviewer,'run','reviewer')).toEqual({created:true});
   expect(round(job,db).status().state).toBe('verified');
  }finally{db.close();rmSync(dir,{recursive:true,force:true})}
