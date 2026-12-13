@@ -18,11 +18,16 @@ import {identityPin} from './tls-attempt';
  *
  * Only reserve returning created:true grants a launch. A successful exact retry
  * returns the original attempt with created:false. Never relaunch on retry.
+ * Capacity refusal vs ambiguous failure: AdmissionFull means the pool definitively
+ * refused a new claim and nothing was recorded, so callers may reconsider admission
+ * (e.g. retry later or elsewhere). Every other error is ambiguous; do not treat it
+ * as refusal. Either way, launch nothing until reserve returns a fresh created:true grant.
  * Even matching requests can fail on stopped attempts or missing evidence.
  * submit records the first accepted head and releases its slot atomically. A
  * successful same-head retry reconstructs the proposal and checks its digest.
  * status(id) reads the attempt and proposal (null while pending) without a cert.
  */
+export class AdmissionFull extends Error{}
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 type Cert=Buffer|string;
 type Row={body:string,pin:string};
@@ -151,7 +156,7 @@ export function reserve(id:string,author:string,base:string,paths:string[],cert:
       }
       const local=pool(db);
       const r:Rec={id,author,base:s.base,tree:s.tree,paths:s.paths,binding:s.binding,peer,attempt:randomUUID()};
-      if(!local.claim(r.attempt))throw Error('Capacity unavailable');
+      if(!local.claim(r.attempt))throw new AdmissionFull('Capacity unavailable');
       const body=canonical(r);
       if(db.run('INSERT INTO bound VALUES(?,?,?)',id,body,hash(body)).changes!==1)throw Error('Ignored write');
       confirm(db,id,body);

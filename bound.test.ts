@@ -58,8 +58,26 @@ function fixture(cwd: string) {
     return JSON.parse(run(process.execPath, '-e', script));
   }
 
+  function reservationError(job: string, author = 'author'): {admissionFull: boolean; message: string} {
+    const args = [job, author, base, paths, cert];
+    const script = `import * as bound from ${JSON.stringify(modulePath)};
+      const error = await (async () => {
+        try {
+          await bound.reserve(...${JSON.stringify(args)});
+        } catch (error) {
+          return error;
+        }
+        throw Error('Expected reservation to fail');
+      })();
+      console.log(JSON.stringify({
+        admissionFull: typeof bound.AdmissionFull === 'function' && error instanceof bound.AdmissionFull,
+        message: error.message,
+      }));`;
+    return JSON.parse(run(process.execPath, '-e', script));
+  }
+
   return {
-    cwd, base, commit, commitFiles,
+    cwd, base, commit, commitFiles, reservationError,
     legacy: (...args: string[]) => run(process.execPath, legacyPath, ...args),
     reset: () => git('reset', '--hard', base),
     reserve: (job = id, author = 'author', pem = cert, scope = paths) => call('reserve', [job, author, base, scope, pem]),
@@ -170,6 +188,37 @@ test('legacy coding rejects bound job IDs', () => withRepo(repo => {
   expect(() => repo.legacy('assign', id, 'author', repo.base, ...paths)).toThrow('Invalid coding request');
   expect(() => repo.legacy('status', id)).toThrow('Invalid coding request');
 }));
+
+test('bound reservations report AdmissionFull when capacity is exhausted or paused', () => withRepo(repo => {
+  const prior = repo.reserve();
+  const db = repo.open();
+  try {
+    const local = pool(db);
+    const active = () => db.query('SELECT attempt FROM active').all();
+    const unavailable = {admissionFull: true, message: 'Capacity unavailable'};
+    local.set(1);
+    expect(repo.reservationError(id, 'another-author')).toEqual({
+      admissionFull: false, message: 'Conflicting retry',
+    });
+    expect(repo.reservationError(nextId)).toEqual(unavailable);
+    expect(active()).toEqual([{attempt: prior.attempt}]);
+    expect(db.query('SELECT id FROM bound WHERE id=?').get(nextId)).toBeNull();
+
+    local.set(0);
+    expect(local.releaseStopped(prior.attempt)).toBe(true);
+    expect(repo.reservationError(nextId)).toEqual(unavailable);
+    expect(active()).toEqual([]);
+    expect(db.query('SELECT id FROM bound WHERE id=?').get(nextId)).toBeNull();
+
+    local.set(1);
+    const reserved = repo.reserve(nextId);
+    expect(reserved).toEqual({created: true, attempt: expect.any(String), proposal: null});
+    expect(repo.reserve(nextId)).toEqual({...reserved, created: false});
+    expect(active()).toEqual([{attempt: reserved.attempt}]);
+  } finally {
+    db.close();
+  }
+}), 15000);
 
 test('bound reservations share capacity and stopped attempts cannot submit', () => withRepo(repo => {
   const reserved = repo.reserve();
