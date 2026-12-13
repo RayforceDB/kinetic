@@ -146,13 +146,13 @@ export class Ledger {
   }
 
   pinNode(attempt:string, fingerprint:string){
-    if(!this.db.inTransaction || !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(fingerprint))throw Error('Invalid node pin');
+    if(!this.db.inTransaction || !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}\/[a-f0-9]{64}$/.test(fingerprint))throw Error('Invalid node pin');
     this.db.run('INSERT INTO tls_nodes VALUES(?,?)',attempt,fingerprint);
   }
 
   nodePin(attempt:string){
     const row=this.db.query('SELECT fingerprint FROM tls_nodes WHERE attempt=?').get(attempt) as {fingerprint:string}|null;
-    if(!row)throw Error('Missing node pin');
+    if(!row||!/^([A-F0-9]{2}:){31}[A-F0-9]{2}\/[a-f0-9]{64}$/.test(row.fingerprint))throw Error('Missing node pin');
     return row.fingerprint;
   }
 

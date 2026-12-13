@@ -166,3 +166,7 @@ retrieve that assignment. Explicit stopped replacement can select a new node.
 A reviewer, including a replacement, must present a different certificate from
 the node that produced the accepted files. This distinguishes certificates,
 not people or machines: the test runs both processes on one host.
+The pin includes the SHA-256 digest of the certificate's public key (SPKI).
+Renewing a certificate with the same key does not qualify its holder to review
+its own work. Recovery requires the original certificate and key pin; older
+experimental records with only a fingerprint cannot be recovered this way.

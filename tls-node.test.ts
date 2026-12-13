@@ -1,4 +1,4 @@
-import {dispatch,recover,accept} from './tls-attempt';
+import {dispatch,recover,accept,identityPin} from './tls-attempt';
 import {test,expect} from 'bun:test';
 import {createServer} from 'node:tls';
 import {once} from 'node:events';
@@ -20,14 +20,14 @@ function identity(){
 test('role-pinned outbound nodes recover a discarded packet',async()=>{
  const dir=mkdtempSync('/tmp/kin-tls-');
  const host=identity(),nodes={author:identity(),reviewer:identity(),second:identity()};
- const pin=(peer:keyof typeof nodes)=>new X509Certificate(nodes[peer].cert).fingerprint256;
+ const pin=(peer:keyof typeof nodes)=>nodes[peer].cert;
  const path=join(dir,'controller.db'),job='aa'.repeat(16);
  let db=new Ledger(path),request=dispatch(db,job,'author',pin('author'));
  for(const role of Object.keys(nodes))mkdirSync(join(dir,role));
  async function exchange(role:Role,peer:keyof typeof nodes,mode='normal'){
   const result=Promise.withResolvers<any>();
   const server=createServer({...host,ca:Object.values(nodes).map(n=>n.cert),requestCert:true,rejectUnauthorized:true},s=>{
-   if(!s.authorized||s.getPeerCertificate().fingerprint256!==request.node){s.destroy();result.resolve(null);return}
+   if(!s.authorized||identityPin(s.getPeerCertificate().raw)!==request.node){s.destroy();result.resolve(null);return}
    receive(s).then(result.resolve,result.reject).finally(()=>s.destroy());
    if(mode==='silent')return;
    s.write(JSON.stringify(request)+'\n');
@@ -100,7 +100,7 @@ test('invalid TLS selection rolls back admission and stopped replacement',()=>{
  try{
   expect(()=>dispatch(db,job,'author','bad')).toThrow('Invalid node pin');
   expect(db.capacity().used).toBe(0);
-  const original=dispatch(db,job,'author',Array(32).fill('AB').join(':'));
+  const original=dispatch(db,job,'author',identity().cert);
   expect(()=>dispatch(db,job,'author','bad',original.attempt)).toThrow('Invalid node pin');
   expect(recover(db,job,'author')).toEqual({...original,op:'lookup'});
   expect(db.capacity().used).toBe(1);
@@ -110,7 +110,7 @@ test('invalid TLS selection rolls back admission and stopped replacement',()=>{
 import {implement} from './example';
 for(const replace of [false,true])test(`author certificate cannot review, replacement=${replace}`,()=>{
  const db=new Ledger(':memory:'), job='cd'.repeat(16);
- const author=Array(32).fill('AB').join(':'), reviewer=Array(32).fill('CD').join(':');
+ const author=identity().cert, reviewer=identity().cert;
  try{
   const {attempt}=dispatch(db,job,'author',author);
   accept(db,job,'author',{job,role:'author',attempt,value:implement()},author);
@@ -118,6 +118,26 @@ for(const replace of [false,true])test(`author certificate cannot review, replac
   expect(()=>dispatch(db,job,'reviewer',author,prior?.attempt)).toThrow('Independent node required');
   expect(db.capacity().used).toBe(replace?1:0);
   if(prior)expect(recover(db,job,'reviewer')).toEqual({...prior,op:'lookup'});
-  else expect(dispatch(db,job,'reviewer',reviewer).node).toBe(reviewer);
+  else expect(dispatch(db,job,'reviewer',reviewer).node).toBe(identityPin(reviewer));
+ }finally{db.close()}
+});
+
+test('renewing the producing key cannot make it an independent reviewer',()=>{
+ const db=new Ledger(':memory:'), job='ef'.repeat(16);
+ const original=identity();
+ const renewal=Bun.spawnSync(['openssl','req','-x509','-key','/dev/stdin','-subj','/CN=renewed','-days','1'],{stdin:Buffer.from(original.key),env:{PATH:process.env.PATH}});
+ if(renewal.exitCode)throw Error('Renewal failed');
+ const a=new X509Certificate(original.cert),b=new X509Certificate(renewal.stdout);
+ expect(a.fingerprint256).not.toBe(b.fingerprint256);
+ expect(a.publicKey.equals(b.publicKey)).toBe(true);
+ try{
+  const author=a.raw,renewed=b.raw;
+  const {attempt}=dispatch(db,job,'author',author);
+  accept(db,job,'author',{job,role:'author',attempt,value:implement()},author);
+  expect(()=>dispatch(db,job,'reviewer',renewed)).toThrow('Independent node required');
+  expect(db.capacity().used).toBe(0);
+  const other=dispatch(db,job,'reviewer',identity().cert);
+  expect(()=>dispatch(db,job,'reviewer',renewed,other.attempt)).toThrow('Independent node required');
+  expect(recover(db,job,'reviewer').node).toBe(other.node);
  }finally{db.close()}
 });
