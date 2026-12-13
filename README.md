@@ -86,3 +86,7 @@ bun session.ts 0123456789abcdef0123456789abcdef:01 fedcba9876543210fedcba9876543
 ```
 
 This bounded session processes jobs sequentially. One outbound author process and one outbound reviewer process poll a single loopback coordinator. Each assignment has its own ledger claim. In a fresh directory, both result rows show the same pair of process IDs. Once the nodes exit, use `local.ts status` or rerun the session to read verified results without spawning workers. This is a scripted exercise, not a network service or model integration.
+
+### Optional model exercise
+
+`bun model.ts prompt "$job"` prints a bounded test-design task for the public mask parser. Give that JSON to your chosen model and pipe its JSON response to `bun model.ts check "$job"`. The checker accepts data only, checks the task ID and input hash, and verifies each proposed expectation independently. It never evaluates model output or logs in to a provider. The input hash correlates results; it does not prove which model produced them.
