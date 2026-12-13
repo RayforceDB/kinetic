@@ -82,9 +82,11 @@ test('stopped author hands off a scoped draft once across CLI restarts',()=>{
   const draft=save('TODO');expect(transfer(draft).created).toBe(true);
   expect(transfer(draft).created).toBe(false);
   expect(call('status').handoff.draft.head).toBe(draft);
-  expect(()=>call('handoff-stopped','author','other',draft)).toThrow();
-  expect(call('status').handoff.draft.head).toBe(draft);
-  expect(call('status').handoff.from).toBe('author');
+  expect(()=>call('handoff-stopped','author','other',draft)).toThrow('Conflicting retry');
+  const pinned=call('status').handoff;
+  expect(pinned.draft.head).toBe(draft);
+  expect(pinned.from).toBe('author');
+  expect(pinned.to).toBe('next');
   expect(()=>call('submit',draft,'next')).toThrow('Wrong parent');
   expect(()=>call('submit',outside(),'next')).toThrow('Outside assignment');git('reset','--hard',draft);
   const head=save('final');
@@ -94,6 +96,11 @@ test('stopped author hands off a scoped draft once across CLI restarts',()=>{
   const review=(name:string)=>call('review',name,head,digest,'PASS','Verified both commits');
   for(const name of ['author','next'])expect(()=>review(name)).toThrow('Review mismatch');
   expect(review('reader').created).toBe(true);
-  expect(call('status').state).toBe('PASS');
+  const passed=call('status');
+  expect(passed.state).toBe('PASS');
+  expect(()=>transfer(head)).toThrow('Conflicting retry');
+  expect(call('status')).toEqual(passed);
+  expect(transfer(draft)).toEqual({...passed,created:false});
+  expect(call('status')).toEqual(passed);
  }finally{rmSync(cwd,{recursive:true,force:true})}
 },15000);
