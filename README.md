@@ -197,3 +197,9 @@ restart, `outstanding` distinguishes `refused` from `unconfirmed` for a pending
 TLS attempt. Only the matching refusal allows `coordinate` with mode
 `replace-refused`, the old attempt ID and the selected certificate. It reuses
 the outstanding slot once. A repeated request does not dispatch another worker.
+
+`discover(host, certificate, role)` uses a separate outbound TLS connection to
+read the initialized pool's slot limit, active count and free slots. Initialize
+it locally with `node-limit.ts` first. Discovery uses no controller ledger and
+reserves nothing. The snapshot can become stale; the worker checks capacity
+again when it receives work.

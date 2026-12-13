@@ -7,11 +7,7 @@ export function pool(db:Database){
  db.run('CREATE TABLE IF NOT EXISTS active(attempt TEXT PRIMARY KEY)');
  db.run('CREATE TABLE IF NOT EXISTS stopped(attempt TEXT PRIMARY KEY)');
  db.run('INSERT OR IGNORE INTO policy VALUES(1,1)');
- function status(){
-  const row=db.query('SELECT slots,(SELECT count(*) FROM active) AS used FROM policy WHERE id=1').get() as {slots:number,used:number};
-  if(!row||!Number.isInteger(row.slots)||row.slots<0||row.slots>64)throw Error('Invalid local limit');
-  return row;
- }
+ const status=()=>readCapacity(db);
  const releaseStopped=db.transaction((attempt:string)=>{
   if(db.query('SELECT 1 FROM stopped WHERE attempt=?').get(attempt))return false;
   if(db.run('DELETE FROM active WHERE attempt=?',attempt).changes!==1)throw Error('Not active');
@@ -47,3 +43,9 @@ if(import.meta.main){
   }
  }finally{db.close()}
 }
+
+export function readCapacity(db:Database){
+  const row=db.query('SELECT slots,(SELECT count(*) FROM active) AS used FROM policy WHERE id=1').get() as {slots:number,used:number};
+  if(!row||!Number.isInteger(row.slots)||row.slots<0||row.slots>64)throw Error('Invalid local limit');
+  return row;
+ }

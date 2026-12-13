@@ -353,3 +353,38 @@ test('fresh controllers race to replace one refused TLS attempt',async()=>{
   }finally{db.close()}
  }finally{rmSync(dir,{recursive:true,force:true})}
 },15000);
+
+import {discover} from './tls-coordinator';
+test('capacity discovery reads initialized pools without reserving or changing them',async()=>{
+ const dir=mkdtempSync('/tmp/kin-discover-'),peer=identity(),other=identity();
+ const host={...identity(),ca:[peer.cert,other.cert]},file=join(dir,'results.db');
+ async function query(client=peer,role:Role='author'){
+  const {port,done}=await discover(host,peer.cert,'author');
+  const child=Bun.spawn([process.execPath,join(import.meta.dir,'tls-node.ts')],{cwd:dir,env:{},stdin:'pipe',stderr:'ignore'});
+  child.stdin.write(JSON.stringify({...client,port,ca:host.cert,role}));child.stdin.end();
+  try{return await done}finally{child.kill();await child.exited}
+ }
+ try{
+  await expect(query(other)).rejects.toThrow('Wrong node');
+  await expect(query()).rejects.toThrow('Disconnected');
+  expect(await Bun.file(file).exists()).toBe(false);
+  const db=new Database(file);
+  try{
+   const local=pool(db),attempt=crypto.randomUUID();
+   async function check(slots:number,used:number,free:number){
+    const before=await Bun.file(file).bytes();
+    expect(await query()).toEqual({node:identityPin(peer.cert),role:'author',slots,used,free});
+    expect(await Bun.file(file).bytes()).toEqual(before);
+   }
+   await expect(query(peer,'reviewer')).rejects.toThrow('Disconnected');
+   await check(1,0,1);
+   db.transaction(()=>local.claim(attempt)).immediate();
+   await check(1,1,0);
+   local.set(0);await check(0,1,0);
+   db.transaction(()=>local.finish(attempt)).immediate();
+   await check(0,0,0);
+   local.set(2);await check(2,0,2);
+   expect(db.query("SELECT name FROM sqlite_master WHERE name='packets'").get()).toBeNull();
+  }finally{db.close()}
+ }finally{rmSync(dir,{recursive:true,force:true})}
+},15000);

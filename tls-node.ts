@@ -1,4 +1,4 @@
-import {pool} from './node-limit';
+import {pool,readCapacity} from './node-limit';
 // Disposable loopback experiment. One fixed assignment per outbound connection.
 import {connect, type TLSSocket} from 'node:tls';
 import {Database} from 'bun:sqlite';
@@ -24,7 +24,15 @@ export async function node(afterCommit?:()=>void,afterAdmission?:()=>void){
  const {port,key,cert,ca,role}=await Bun.stdin.json();
  if(!['author','reviewer'].includes(role))throw Error('Invalid role');
  const socket=connect({host:'127.0.0.1',servername:'localhost',port,key,cert,ca,rejectUnauthorized:true});
- const {op,attempt,offer}=await receive(socket);
+ const message=await receive(socket);
+ const {op,attempt,offer}=message;
+ if(op==='capacity'){
+  if(!socket.authorized||message.role!==role||Object.keys(message).length!==2)throw Error('Invalid capacity query');
+  const db=new Database('results.db',{readonly:true});
+  try{socket.end(JSON.stringify({op,role,...readCapacity(db)})+'\n');socket.resume()}
+  finally{db.close()}
+  return;
+ }
  if(!['run','lookup'].includes(op)||typeof attempt!=='string'||!/^[a-f0-9-]{36}$/.test(attempt))throw Error('Invalid request');
  if(!socket.authorized||offer.state!=='ready'||offer.role!==role||!(/^[a-f0-9]{32}$/).test(offer.job)||typeof offer.job!=='string'||typeof offer.mask!=='string')throw Error('Invalid offer');
  const db=new Database('results.db',op==='lookup'?{readonly:true}:{create:true});

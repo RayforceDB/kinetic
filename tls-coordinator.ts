@@ -1,4 +1,4 @@
-import {createServer} from 'node:tls';
+import {createServer,type TLSSocket} from 'node:tls';
 import type {Socket} from 'node:net';
 import type {Ledger} from './ledger';
 import type {Role} from './protocol';
@@ -10,7 +10,39 @@ type Action={mode:'lookup'}|{mode:'replace-refused',certificate:string,attempt:s
 
 // One connection, one assignment. Never turn a failed lookup into a launch.
 export async function coordinate(db:Ledger,job:string,role:Role,host:Credentials,action:Action){
- const result=Promise.withResolvers<ReturnType<typeof accept>|{refused:"capacity",attempt:string}>();
+ return listen(host,async(socket,peer,expired)=>{
+   const lookup=action.mode==='lookup'?recover(db,job,role):null;
+   const selected=action.mode==='lookup'?lookup!.node:identityPin(action.certificate);
+   if(identityPin(peer)!==selected)throw Error('Wrong node');
+   const request=action.mode==='lookup'?lookup!:action.mode==='replace-refused'?replaceRefused(db,job,role,peer,action.attempt):dispatch(db,job,role,peer,action.stopped);
+   const reply=receive(socket);
+   socket.write(JSON.stringify(request)+'\n');
+   const packet=await reply;
+   if(expired()||packet?.attempt!==request.attempt)throw Error('Stale attempt');
+   if('refused' in packet){
+    return recordRefusal(db,job,role,packet,peer);
+   }
+   return accept(db,job,role,packet,peer);
+ });
+}
+
+// Snapshot only: admission remains local and may change after the reply.
+export function discover(host:Credentials,certificate:string,role:Role){
+ const node=identityPin(certificate);
+ return listen(host,async(socket,peer)=>{
+  if(identityPin(peer)!==node)throw Error('Wrong node');
+  const reply=receive(socket);
+  socket.write(JSON.stringify({op:'capacity',role})+'\n');
+  const packet=await reply;
+  const {slots,used}=packet;
+  if(packet.op!=='capacity'||packet.role!==role||Object.keys(packet).length!==4||
+     !Number.isInteger(slots)||slots<0||slots>64||!Number.isInteger(used)||used<0||used>64)throw Error('Invalid capacity');
+  return {node,role,slots,used,free:Math.max(0,slots-used)};
+ });
+}
+
+async function listen<T>(host:Credentials,exchange:(socket:TLSSocket,peer:Buffer,expired:()=>boolean)=>Promise<T>){
+ const result=Promise.withResolvers<T>();
  const sockets=new Set<Socket>();
  let active=false,finished=false;
  const server=createServer({...host,requestCert:true,rejectUnauthorized:true},async socket=>{
@@ -19,18 +51,7 @@ export async function coordinate(db:Ledger,job:string,role:Role,host:Credentials
   try{
    if(!socket.authorized)throw Error('TLS rejected');
    const peer=socket.getPeerCertificate().raw;
-   const lookup=action.mode==='lookup'?recover(db,job,role):null;
-   const selected=action.mode==='lookup'?lookup!.node:identityPin(action.certificate);
-   if(identityPin(peer)!==selected)throw Error('Wrong node');
-   const request=action.mode==='lookup'?lookup!:action.mode==='replace-refused'?replaceRefused(db,job,role,peer,action.attempt):dispatch(db,job,role,peer,action.stopped);
-   const reply=receive(socket);
-   socket.write(JSON.stringify(request)+'\n');
-   const packet=await reply;
-   if(finished||packet?.attempt!==request.attempt)throw Error('Stale attempt');
-   if('refused' in packet){
-    result.resolve(recordRefusal(db,job,role,packet,peer));return;
-   }
-   result.resolve(accept(db,job,role,packet,peer));
+   result.resolve(await exchange(socket,peer,()=>finished));
   }catch(error){result.reject(error)}
  });
  server.on('connection',s=>{sockets.add(s);s.once('close',()=>sockets.delete(s))});
