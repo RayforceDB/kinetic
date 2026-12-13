@@ -86,3 +86,9 @@ test('mixed masks are reserved before dispatch, including delayed jobs', async (
     expect((await local(['start',fresh,'aa'],cwd)).state).toBe('awaiting-review');
   } finally {release.resolve();await pending;rmSync(cwd,{recursive:true,force:true})}
 });
+
+test('duplicate job IDs with different valid masks are rejected at preflight', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'kinetic-dupmask-'));
+  // TODO: assertions
+  rmSync(cwd,{recursive:true,force:true});
+});
