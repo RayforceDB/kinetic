@@ -38,3 +38,11 @@ bun local.ts status "$job"  # verified
 ```
 
 This runs the same fixed exercise but retains results in `.kinetic/jobs.db`. `status` is read-only. Repeating a completed step returns `nodes: []`. Concurrent calls using the same ledger reserve each role before launching it. If a role is reserved but has no recorded result, the CLI returns `unconfirmed` and the role name. The worker may still be running. No timeout or retry automatically starts a replacement. Keep the database intact and do not mix CLI versions on the same ledger.
+
+### Run independent jobs together
+
+```sh
+bun batch.ts 2 0123456789abcdef0123456789abcdef fedcba9876543210fedcba9876543210
+```
+
+The first argument limits concurrent jobs in this invocation (1–8). Supply 1–64 distinct job IDs. Each job runs the same fixed exercise through author and review, skipping completed steps in the local ledger. Output is a JSON array in input order. The command exits nonzero if any job is not verified. A job marked `unconfirmed` may still be running; other jobs can finish without waiting for it. The limit is not shared across separate CLI processes.

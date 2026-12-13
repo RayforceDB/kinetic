@@ -5,12 +5,12 @@ import { Ledger } from './ledger';
 import { round } from './protocol';
 
 // One shared local state directory. Only start may create state.
-export async function local(args: string[]) {
+export async function local(args: string[], cwd = process.cwd(), launch = execute) {
   const [op, job] = args;
   if (args.length !== 2 || !['start','status','resume'].includes(op) || !/^[0-9a-f]{32}$/.test(job)) {
     throw Error('Expected start, status or resume and a 32-digit lowercase hex job ID');
   }
-  const dir = join(process.cwd(), '.kinetic');
+  const dir = join(cwd, '.kinetic');
   const path = join(dir, 'jobs.db');
   if (op === 'start') mkdirSync(dir, {recursive:true, mode:0o700});
   if (!existsSync(path) && op !== 'start') throw Error('No local ledger');
@@ -30,7 +30,7 @@ export async function local(args: string[]) {
     finally { db.close(); }
   })();
   if (typeof decision !== 'string') return decision;
-  return execute(path, job, [decision]);
+  return launch(path, job, [decision]);
 }
 
 if (import.meta.main) console.log(JSON.stringify(await local(Bun.argv.slice(2))));
