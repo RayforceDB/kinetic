@@ -103,3 +103,15 @@ bun model-job.ts status "$job"
 ```
 
 The `parser_jobs` table in `.kinetic/jobs.db` stores the prompt before returning it, separately from scripted table jobs. If the reservation reply is lost, `unconfirmed` does not authorize another launch. If submission is interrupted, inspect status or resend the exact response bytes. Status rechecks the saved report offline against the current assignment and parser. Keep the trusted local database and matching checkout; this is not provider authentication or disk-loss recovery.
+
+### Check a coding assignment before review
+
+From the repository root, use full SHA-1 commit IDs. Save the returned binding before assigning work and the proposal digest before requesting review.
+
+```sh
+bun snapshot.ts pin "$base" capacity.ts
+bun snapshot.ts inspect "$base" "$binding" "$head" capacity.ts
+bun snapshot.ts recheck "$base" "$binding" "$head" "$digest" capacity.ts
+```
+
+List one or two sorted root TypeScript filenames. Only a direct child of the pinned commit is eligible. Changed paths must be permitted regular files (mode 100644, up to 32 KiB each). The check reads committed objects only, not working files. It does not execute, approve or merge the submission.
