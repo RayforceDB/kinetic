@@ -11,7 +11,7 @@ test('preflight rejects invalid batches before any claim', async () => {
   let calls = 0;
   for (const args of [['1'], ['9', ...ids], ['2', ...ids, 'x'], ['2', ...ids, ids[0]],
     ['2', ...Array.from({ length: 65 }, (_, i) => String(i).padStart(32,'0'))]]) {
-    await expect(batch(args, async () => { calls++; throw Error(); })).rejects.toThrow('Expected');
+    await expect(batch(args, process.cwd(), async () => { calls++; throw Error(); })).rejects.toThrow('Expected');
   }
   expect(calls).toBe(0);
 });
@@ -21,7 +21,7 @@ test('a held author does not block a sibling or permit duplicate launches', asyn
   const release = Promise.withResolvers<void>();
   const complete = Promise.withResolvers<void>();
   let active = 0, peak = 0;
-  const run = (args: string[]) => local(args, cwd, async (path, job, roles, attempt) => {
+  const launch: typeof execute = async (path, job, roles, attempt) => {
     peak = Math.max(peak, ++active);
     try {
       if (job === ids[0] && roles[0] === 'author') await release.promise;
@@ -29,8 +29,8 @@ test('a held author does not block a sibling or permit duplicate launches', asyn
       if (job === ids[2] && result.state === 'verified') complete.resolve();
       return result;
     } finally { active--; }
-  });
-  const pending = batch(['2', ...ids], run);
+  };
+  const pending = batch(['2', ...ids], cwd, launch);
   try {
     await complete.promise;
     expect(active).toBe(1);
@@ -54,4 +54,35 @@ test('a held author does not block a sibling or permit duplicate launches', asyn
     release.resolve(); await pending;
     rmSync(cwd,{recursive:true,force:true});
   }
+});
+
+test('mixed masks are reserved before dispatch, including delayed jobs', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'kinetic-mixed-'));
+  const args = ['1',ids[0],ids[1]+':01',ids[2]+':80'];
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const pending = batch(args,cwd,async (...params) => {
+    if (params[1]===ids[0]) {held.resolve();await release.promise;}
+    return execute(...params);
+  });
+  try {
+    await held.promise;
+    let launches=0;
+    const refuse=async()=>{launches++;throw Error('unexpected launch')};
+    const fresh='ef'.repeat(16);
+    for (const bad of [ids[2]+':00',ids[2],ids[2]+':AB',ids[2]+':01:00',fresh+':00']) {
+      await expect(batch(['2',fresh,bad],cwd,refuse)).rejects.toThrow();
+    }
+    expect(launches).toBe(0);
+    await expect(local(['start',ids[1],'80'],cwd,refuse)).rejects.toThrow('input mismatch');
+    release.resolve();
+    const rows = await pending;
+    expect(new Set(rows.map((r:any)=>r.digest)).size).toBe(3);
+    const restart = Bun.spawnSync([process.execPath,join(import.meta.dir,'batch.ts'),...args],{cwd,env:{}});
+    expect(restart.exitCode).toBe(0);
+    expect(JSON.parse(restart.stdout.toString())).toEqual(rows.map((r:any)=>({...r,nodes:[]})));
+    await expect(batch(['2',fresh,ids[2]+':81'],cwd,refuse)).rejects.toThrow('input mismatch');
+    expect(launches).toBe(0);
+    expect((await local(['start',fresh,'aa'],cwd)).state).toBe('awaiting-review');
+  } finally {release.resolve();await pending;rmSync(cwd,{recursive:true,force:true})}
 });

@@ -68,3 +68,11 @@ The local ledger records the producing attempt when it saves the author result a
 `bun local.ts start "$job" 0f` generates a TypeScript table counting only set bits in the low nibble. The optional mask is exactly two lowercase hex digits; omitting it means `ff` (all bits). `resume` and `status` use the stored input. Repeat `start` with the same mask or use a new job ID. A different mask is rejected before dispatch. The demo and plain batch commands still use `ff`.
 
 New author claims store a separate copy of the mask at admission. A missing or changed input row blocks dispatch, replacement and recording. Earlier fixed jobs still use `ff`. Variable masks recorded before admission pins existed cannot be verified by this version; keep the original ledger and build together for those jobs.
+
+For mixed batches, append `:mask` to individual IDs, for example:
+
+```sh
+bun batch.ts 2 0123456789abcdef0123456789abcdef:01 fedcba9876543210fedcba9876543210:80 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+```
+
+The last job uses `ff`. IDs must be unique even across different masks. Before launching any worker, Kinetic binds all inputs in one transaction. If a later ID conflicts with its existing mask, the entire batch is rejected without reserving the earlier IDs. Repeat the same inputs after a restart, even for jobs that had not reached a free slot.
