@@ -10,6 +10,7 @@ export class Ledger {
     try {
       this.db.run('PRAGMA busy_timeout = 5000');
       if (readonly) return;
+      this.db.run('CREATE TABLE IF NOT EXISTS heads(job TEXT, role TEXT, id TEXT NOT NULL, input TEXT, PRIMARY KEY(job,role))');
       this.db.run(`CREATE TABLE IF NOT EXISTS attempts (seq INTEGER PRIMARY KEY, job TEXT NOT NULL, role TEXT NOT NULL, id TEXT UNIQUE NOT NULL, predecessor TEXT UNIQUE)`);
       this.db.run(`CREATE INDEX IF NOT EXISTS attempts_role ON attempts(job,role,seq)`);
       this.db.run(`CREATE TABLE IF NOT EXISTS capacity (id INTEGER PRIMARY KEY CHECK(id=1), slots INTEGER NOT NULL CHECK(slots BETWEEN 0 AND 64))`);
@@ -57,14 +58,29 @@ export class Ledger {
 
   current(job: string, role: Role): string | null {
     if (!this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempts'").get()) return null;
-    return this.db.query<{id:string},[string,Role]>(
-      'SELECT id FROM attempts WHERE job=? AND role=? ORDER BY seq DESC LIMIT 1'
-    ).get(job, role)?.id ?? null;
+    const rows = this.db.query<{id:string, predecessor:string|null},[string,Role]>(
+      'SELECT id, predecessor FROM attempts WHERE job=? AND role=? ORDER BY seq'
+    ).all(job, role);
+    if (!this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='heads'").get()) return null;
+    const head = this.db.query<{id:string,input:string|null},[string,Role]>(
+      'SELECT id,input FROM heads WHERE job=? AND role=?'
+    ).get(job,role);
+    if (!head && !rows.length) return null;
+    if (!head || !this.claimed(job,role) || head.id !== rows.at(-1)?.id ||
+        rows.some((r,i)=>r.predecessor !== (rows[i-1]?.id ?? null))) throw Error('Attempt history incomplete');
+    if (role === 'reviewer' && head.input !== this.read(job,'author')) throw Error('Review input changed');
+    return head.id;
   }
 
   private append(job: string, role: Role, predecessor: string | null) {
     const id = crypto.randomUUID();
     this.db.run('INSERT INTO attempts(job,role,id,predecessor) VALUES(?,?,?,?)', job, role, id, predecessor);
+    if (predecessor === null) {
+      const input = role === 'reviewer' ? this.read(job,'author') : null;
+      this.db.run('INSERT INTO heads VALUES(?,?,?,?)',job,role,id,input);
+    } else {
+      this.db.run('UPDATE heads SET id=? WHERE job=? AND role=?',id,job,role);
+    }
     return id;
   }
 

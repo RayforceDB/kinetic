@@ -39,3 +39,37 @@ test('lost replacement grant fences prior worker and cannot be reused',async()=>
     } finally {db.close()}
   } finally {rmSync(cwd,{recursive:true,force:true})}
 });
+
+import {Database} from 'bun:sqlite';
+test('review replacement requires the original bytes and complete history', async()=>{
+  const cwd=mkdtempSync(join(tmpdir(),'kinetic-review-'));
+  const job='ce'.repeat(16);
+  const stopped=async()=>{throw Error('stopped')};
+  const status=async()=> (await local(['status',job],cwd) as {attempt:string}).attempt;
+  try {
+    await local(['start',job],cwd);
+    await expect(local(['resume',job],cwd,stopped)).rejects.toThrow('stopped');
+    const first=await status();
+    await expect(local(['replace-stopped',job,first],cwd,stopped)).rejects.toThrow('stopped');
+    const second=await status();
+    const retry=['replace-stopped',job,second];
+    const db=new Database(join(cwd,'.kinetic','jobs.db'));
+    try {
+      const author=()=>db.query<{payload:string},[]>(`SELECT payload FROM ledger WHERE role='author'`).get()!.payload;
+      const saved=author();
+      db.run(`UPDATE ledger SET payload=payload||' '`);
+      await expect(local(retry,cwd,stopped)).rejects.toThrow('Review input changed');
+      db.run('UPDATE ledger SET payload=?',saved);
+      db.run('CREATE TEMP TABLE backup AS SELECT * FROM attempts');
+      for(const id of [first,second]){
+        db.run('DELETE FROM attempts WHERE id=?',id);
+        await expect(local(['replace-stopped',job,id===first?second:first],cwd,stopped)).rejects.toThrow('Attempt history');
+        db.run('INSERT INTO attempts SELECT * FROM backup WHERE id=?',id);
+      }
+      expect((await local(retry,cwd)).state).toBe('verified');
+      expect(author()).toBe(saved);
+      db.run('DELETE FROM attempts WHERE id=?',first);
+      await expect(local(['status',job],cwd)).rejects.toThrow('Attempt history');
+    } finally {db.close()}
+  } finally {rmSync(cwd,{recursive:true,force:true})}
+});

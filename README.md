@@ -58,3 +58,5 @@ A result frees its slot when recorded. A claim without a result still uses a slo
 Only after independently confirming the previous worker stopped, read its `attempt` from `bun local.ts status "$job"` and run `bun local.ts replace-stopped "$job" "$attempt"`. This is an operator assertion, not automatic process detection. A timeout is not evidence of termination. An older claim with no attempt ID cannot be replaced this way.
 
 The new attempt inherits the outstanding slot. A paused or over-limit ledger refuses replacement. Once the new attempt is committed, the old ID can neither submit results nor launch another replacement. After an interrupted command check status again; never assume a new attempt stopped just because a reply was lost.
+
+Review attempts pin the exact stored author bytes. Status and replacement reject broken attempt chains or changed review input. This assumes trusted local storage, not tamper-proof history. Use a fresh working directory when upgrading from a build that recorded attempt IDs without the corresponding history heads. Keep the original version and database together for those jobs.

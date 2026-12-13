@@ -18,6 +18,8 @@ export async function local(args: string[], cwd = process.cwd(), launch = execut
   const db = new Ledger(path, op === 'status');
   const decide = () => {
     const status = round(job, db).status();
+    db.current(job, "author");
+    db.current(job, "reviewer");
     if (retry && status.state === 'verified') throw Error('Already verified');
     if (status.state === 'verified') return { job, nodes: [], ...status };
     const role = status.state === 'awaiting-author' ? 'author' : 'reviewer';
