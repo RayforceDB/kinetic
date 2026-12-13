@@ -24,3 +24,17 @@ This is a fixed example, not a remote service. It uses loopback HTTP with tempor
 ### Machine interface
 
 `bun cli.ts demo-v1 0123456789abcdef0123456789abcdef` writes one JSON result with `version`, `request`, `job`, `nodes`, `state` and `digest`. Check the exit status, version and echoed request before using the result. The request is a correlation ID (32 lowercase hex digits), not a retry key. Each call starts a new disposable demo. There are no path, command or network destination options.
+
+### Pause between author and review
+
+Use the same working directory and job ID across invocations:
+
+```sh
+job=0123456789abcdef0123456789abcdef
+bun local.ts start "$job"   # author only
+bun local.ts status "$job"  # awaiting-review
+bun local.ts resume "$job"  # reviewer only
+bun local.ts status "$job"  # verified
+```
+
+This runs the same fixed exercise but retains results in `.kinetic/jobs.db`. `status` is read-only. Repeating a completed step returns `nodes: []`. Use one operator at a time: this does not coordinate concurrent starts. If interrupted before the first result is stored, `resume` refuses to guess whether the author ran. An explicit `start` can repeat that work. Use a new ID for a new job.

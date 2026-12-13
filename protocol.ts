@@ -9,7 +9,10 @@ export const digest = (files: unknown) => createHash('sha256').update(JSON.strin
 export function round(job: string, db: Ledger) {
   function result(role: Role) {
     const text = db.read(job, role);
-    return text === null ? null : JSON.parse(text);
+    if (text === null) return null;
+    const value = JSON.parse(text);
+    if (value === null) throw Error("Invalid stored result");
+    return value;
   }
   function files() {
     const value = result('author');

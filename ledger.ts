@@ -5,10 +5,11 @@ type Role = 'author' | 'reviewer';
 export class Ledger {
   private readonly db: Database;
 
-  constructor(path: string) {
-    this.db = new Database(path, { create: true });
+  constructor(path: string, readonly = false) {
+    this.db = new Database(path, readonly ? { readonly: true } : { create: true });
     try {
       this.db.run('PRAGMA busy_timeout = 5000');
+      if (readonly) return;
       this.db.run(`
         CREATE TABLE IF NOT EXISTS ledger (
           job TEXT NOT NULL,

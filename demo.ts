@@ -7,8 +7,13 @@ import { round, type Role } from './protocol';
 export async function demo() {
   const dir = mkdtempSync(join(tmpdir(), 'kinetic-'));
   const path = join(dir, 'results.db');
-  const job = crypto.randomUUID();
+  try { return await execute(path, crypto.randomUUID(), ['reviewer','author']); }
+  finally { rmSync(dir, {recursive:true, force:true}); }
+}
+
+export async function execute(path: string, job: string, roles: Role[]) {
   const db = new Ledger(path);
+  const dir = mkdtempSync(join(tmpdir(), 'kinetic-node-'));
   const coordinator = round(job, db);
   const grants = new Map<string, Role>();
   const server = Bun.serve({
@@ -25,7 +30,7 @@ export async function demo() {
   });
   const children: Bun.Subprocess[] = [];
   try {
-    for (const role of ['reviewer', 'author'] as const) {
+    for (const role of roles) {
       const grant = crypto.randomUUID();
       grants.set(`Bearer ${grant}`, role);
       children.push(Bun.spawn([process.execPath, join(import.meta.dir, 'node.ts')], {
@@ -38,7 +43,7 @@ export async function demo() {
     const replay = new Ledger(path);
     try {
       const status = round(job, replay).status();
-      if (status.state !== 'verified') throw Error('Incomplete round');
+      if (status.state !== (roles.includes('reviewer') ? 'verified' : 'awaiting-review')) throw Error('Incomplete round');
       return { job, nodes: children.map(c => c.pid), ...status };
     } finally { replay.close(); }
   } finally {
