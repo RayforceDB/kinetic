@@ -5,7 +5,7 @@ import {execute} from './demo';
 import { local } from './local';
 
 // A slot covers one job through review. Never refill a slot by timing out a claim.
-export async function batch(args: string[], cwd = process.cwd(), launch = execute) {
+export async function batch(args: string[], cwd = process.cwd(), launch = execute, beforeClaim?: Parameters<typeof local>[3]) {
   const [width, ...items] = args;
   const jobs = items.map(item => item.split(':')[0]);
   const masks = items.map(item => item.split(':')[1] ?? 'ff');
@@ -27,12 +27,12 @@ export async function batch(args: string[], cwd = process.cwd(), launch = execut
       const index = next++;
       const job = jobs[index];
       try {
-        const author = await local(['start', job, masks[index]], cwd, launch);
+        const author = await local(['start', job, masks[index]], cwd, launch, beforeClaim);
         if (author.state !== 'awaiting-review') {
           results[index] = author;
           continue;
         }
-        const review = await local(['resume', job], cwd, launch);
+        const review = await local(['resume', job], cwd, launch, beforeClaim);
         results[index] = {...review, nodes: [...author.nodes, ...review.nodes]};
       } catch (error) {
         results[index] = { job, state: 'error', message: String(error) };

@@ -6,7 +6,7 @@ import { Ledger, machine, InputConflict } from './ledger';
 import { round } from './protocol';
 
 // One shared local state directory. Only start may create state.
-export async function local(args: string[], cwd = process.cwd(), launch = execute) {
+export async function local(args: string[], cwd = process.cwd(), launch = execute, beforeClaim?: (role: "author" | "reviewer") => Promise<void>) {
   const [op, job, stopped] = args;
   const mask = ["start","status"].includes(op) && args.length === 3 ? stopped : "ff";
   maskByte(mask);
@@ -32,6 +32,7 @@ export async function local(args: string[], cwd = process.cwd(), launch = execut
     if (db.claimed(job, role)) return { job, nodes: [], state: 'unconfirmed', role, attempt: db.current(job,role) };
     if (role === 'author' && op !== 'start') throw Error('No recorded author result');
     if (role === 'reviewer' && op !== 'resume') return { job, nodes: [], ...status };
+    if (beforeClaim) return {wait:role} as const;
     const attempt = db.claim(job, role);
     if (!attempt) return { job, nodes: [], state: "busy", role };
     return {role, attempt} as const;
@@ -40,6 +41,10 @@ export async function local(args: string[], cwd = process.cwd(), launch = execut
     try { return db.decide(op !== 'status', decide); }
     finally { db.close(); }
   })();
+  if ('wait' in decision) {
+    await beforeClaim!(decision.wait);
+    return local(args, cwd, launch);
+  }
   if ('state' in decision) return decision;
   return launch(path, job, [decision.role], decision.attempt);
 }

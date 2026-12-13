@@ -20,3 +20,19 @@ test('two persistent roles handle distinct jobs and disconnect before offline in
     expect(await session(items,cwd)).toEqual(rows.map(r=>({...r,nodes:[]})));
   } finally {rmSync(cwd,{recursive:true,force:true})}
 });
+
+import {capacity} from './capacity';
+for(const dropped of ['author','reviewer']) test(`disconnected ${dropped} consumes no later claims`,async()=>{
+  const cwd=mkdtempSync(join(tmpdir(),'kinetic-drop-'));
+  const items=['11','22','33'].map(mask=>mask.repeat(16)+':'+mask);
+  try {
+    const rows:any[]=await session(items,cwd,async(role,child)=>{
+      if(role===dropped){child.kill('SIGKILL');await child.exited;}
+    });
+    expect(rows[0].state).toBe('verified');
+    expect(capacity([],cwd).used).toBe(0);
+    const replay:any[]=await session(items,cwd);
+    expect(replay.map(r=>r.state)).toEqual(items.map(()=> 'verified'));
+    expect(replay.map(r=>r.nodes.length)).toEqual(dropped==='author'?[0,2,2]:[0,1,1]);
+  } finally {rmSync(cwd,{recursive:true,force:true})}
+});
