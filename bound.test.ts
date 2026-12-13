@@ -38,8 +38,13 @@ function fixture(cwd: string) {
   const git = (...args: string[]) =>
     run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args);
   function commit(path: string, value: string) {
-    writeFileSync(join(cwd, path), value);
-    git('add', '--', path);
+    return commitFiles({[path]: value});
+  }
+  function commitFiles(files: Record<string, string>) {
+    for (const [path, value] of Object.entries(files)) {
+      writeFileSync(join(cwd, path), value);
+    }
+    git('add', '--', ...Object.keys(files));
     git('commit', '-qm', 'fixture');
     return git('rev-parse', 'HEAD');
   }
@@ -54,7 +59,7 @@ function fixture(cwd: string) {
   }
 
   return {
-    cwd, base, commit,
+    cwd, base, commit, commitFiles,
     legacy: (...args: string[]) => run(process.execPath, legacyPath, ...args),
     reset: () => git('reset', '--hard', base),
     reserve: (job = id, author = 'author', pem = cert, scope = paths) => call('reserve', [job, author, base, scope, pem]),
@@ -105,6 +110,35 @@ test('bound submissions require the reserved certificate, attempt, and Git scope
     // A competing writer prevents status from taking an immediate write transaction.
     db.run('BEGIN IMMEDIATE');
     expect(repo.status()).toEqual(replay);
+  } finally {
+    db.close();
+  }
+}), 15000);
+
+test('two-file bound submissions replay the full proposal and release capacity', () => withRepo(repo => {
+  const scope = ['foo.ts', 'other.ts'];
+  const reserve = () => repo.reserve(id, 'author', cert, scope);
+  const reserved = reserve();
+  expect(reserved).toEqual({created: true, attempt: expect.any(String), proposal: null});
+
+  const db = repo.open();
+  try {
+    const local = pool(db);
+    local.set(1);
+    expect(local.status()).toEqual({slots: 1, used: 1});
+
+    const head = repo.commitFiles({'foo.ts': 'after\n', 'other.ts': 'second edit\n'});
+    const submit = () => repo.submit(reserved.attempt, head);
+    const completed = submit();
+    expect(completed).toMatchObject({created: true, attempt: reserved.attempt, proposal: {head}});
+    expect(completed.proposal?.files.map(file => file.path)).toEqual(scope);
+    expect(local.status()).toEqual({slots: 1, used: 0});
+
+    const replay = {...completed, created: false};
+    expect(submit()).toEqual(replay);
+    expect(reserve()).toEqual(replay);
+    expect(local.status()).toEqual({slots: 1, used: 0});
+    expect(repo.reserve(nextId).created).toBe(true);
   } finally {
     db.close();
   }
