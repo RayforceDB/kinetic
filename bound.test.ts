@@ -1,6 +1,6 @@
 import {expect, test} from 'bun:test';
 import {Database} from 'bun:sqlite';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {rootCertificates} from 'node:tls';
@@ -347,6 +347,51 @@ test('bound reservation rejects a completed job after both bound tables are drop
     expect(() => repo.reserve()).toThrow();
     expect(db.query("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('bound', 'bound_init')").all()).toEqual([]);
     expect(db.query('SELECT attempt FROM active').all()).toEqual([]);
+  } finally {
+    db.close();
+  }
+}), 15000);
+
+test('bound reservation rejects an unknown nonzero application ID before first use', () => withRepo(repo => {
+  mkdirSync(join(repo.cwd, '.kinetic'));
+  const db = new Database(join(repo.cwd, '.kinetic/jobs.db'), {create: true});
+  try {
+    const local = pool(db);
+    local.set(2);
+    db.run('PRAGMA main.application_id=42');
+
+    expect(() => repo.reserve()).toThrow('Unknown database header');
+    expect(db.query('PRAGMA main.application_id').get()).toEqual({application_id: 42});
+    expect(local.status()).toEqual({slots: 2, used: 0});
+    expect(db.query("SELECT name FROM sqlite_schema WHERE name IN ('bound', 'bound_init')").all()).toEqual([]);
+  } finally {
+    db.close();
+  }
+}), 15000);
+
+test('bound operations reject a zero application ID after initialization', () => withRepo(repo => {
+  const reserved = repo.reserve();
+  const head = repo.commit('foo.ts', 'after\n');
+  const db = repo.open();
+  try {
+    const local = pool(db);
+    local.set(2);
+    const jobs = () => db.query('SELECT id,body,pin FROM bound ORDER BY id').all();
+    const before = jobs();
+    db.run('PRAGMA main.application_id=0');
+
+    for (const operation of [
+      () => repo.status(),
+      () => repo.reserve(),
+      () => repo.submit(reserved.attempt, head),
+      () => repo.reserve(nextId),
+    ]) {
+      expect(operation).toThrow('Missing bound evidence');
+      expect(db.query('PRAGMA main.application_id').get()).toEqual({application_id: 0});
+      expect(local.status()).toEqual({slots: 2, used: 1});
+      expect(db.query('SELECT attempt FROM active').all()).toEqual([{attempt: reserved.attempt}]);
+      expect(jobs()).toEqual(before);
+    }
   } finally {
     db.close();
   }
