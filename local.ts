@@ -22,7 +22,7 @@ export async function local(args: string[], cwd = process.cwd(), launch = execut
     if (db.claimed(job, role)) return { job, nodes: [], state: 'unconfirmed', role };
     if (role === 'author' && op !== 'start') throw Error('No recorded author result');
     if (role === 'reviewer' && op !== 'resume') return { job, nodes: [], ...status };
-    db.claim(job, role);
+    if (!db.claim(job, role)) return { job, nodes: [], state: "busy", role };
     return role;
   };
   const decision = (() => {

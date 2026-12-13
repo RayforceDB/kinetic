@@ -10,6 +10,7 @@ export class Ledger {
     try {
       this.db.run('PRAGMA busy_timeout = 5000');
       if (readonly) return;
+      this.db.run(`CREATE TABLE IF NOT EXISTS capacity (id INTEGER PRIMARY KEY CHECK(id=1), slots INTEGER NOT NULL CHECK(slots BETWEEN 0 AND 64))`);
       this.db.run(`CREATE TABLE IF NOT EXISTS claims (job TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(job, role))`);
       this.db.run(`
         CREATE TABLE IF NOT EXISTS ledger (
@@ -38,8 +39,26 @@ export class Ledger {
     return !!this.db.query('SELECT 1 FROM claims WHERE job=? AND role=?').get(job, role);
   }
 
-  claim(job: string, role: Role): void {
+  setLimit(limit: number) {
+    if (!Number.isInteger(limit) || limit < 0 || limit > 64) throw Error('Invalid slot limit');
+    this.db.run('INSERT OR REPLACE INTO capacity VALUES (1, ?)', limit);
+  }
+
+  capacity() {
+    const row = this.db.query<{slots:number}, []>('SELECT slots FROM capacity WHERE id=1').get();
+    const {used} = this.db.query<{used:number}, []>(`
+      SELECT count(*) AS used FROM claims c WHERE NOT EXISTS
+        (SELECT 1 FROM ledger l WHERE l.job=c.job AND l.role=c.role)
+    `).get()!;
+    return {limit: row?.slots ?? 8, used};
+  }
+
+  claim(job: string, role: Role): boolean {
+    if (!this.db.inTransaction) throw Error("Claim requires transaction");
+    const {used,limit} = this.capacity();
+    if (used >= limit) return false;
     this.db.run('INSERT INTO claims(job,role) VALUES(?,?)', job, role);
+    return true;
   }
 
   close(): void {
