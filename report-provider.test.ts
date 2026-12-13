@@ -1,0 +1,52 @@
+import {test,expect} from 'bun:test';
+import {Database} from 'bun:sqlite';
+import {assignment} from './model';
+import {provide} from './report-provider';
+import {pool} from './node-limit';
+const id='aa'.repeat(16),task=assignment(id),req={op:'run',id,input:task.input};
+const report=JSON.stringify({id,input:req.input,cases:[['00',0],['ff',255],['1a',26],['FF',null],['x0',null],['0',null]]});
+test('only the locally pinned prompt runs, once',async()=>{
+ const db=new Database(':memory:');let calls=0;
+ const gate=Promise.withResolvers<string>();
+ const provider=async(prompt:string)=>{calls++;expect(prompt).toBe(JSON.stringify(task));return gate.promise};
+ try{
+  for(const change of [{input:'wrong'},{command:'ignored'},{task:'other'},{op:'shell'}])await expect(provide(db,{...req,...change},provider)).rejects.toThrow();
+  expect(calls).toBe(0);
+  const pending=provide(db,req,provider);
+  await expect(provide(db,req,provider)).rejects.toThrow('Unconfirmed');
+  expect(pool(db).status().used).toBe(1);
+  gate.resolve(report);expect(await pending).toBe(report);
+  pool(db).set(0);
+  for(const op of ['lookup','run'])expect(await provide(db,{...req,op},provider)).toBe(report);
+  expect(calls).toBe(1);
+  db.run("UPDATE reports SET checksum='wrong'");
+  await expect(provide(db,req,provider)).rejects.toThrow('Invalid receipt');
+ }finally{db.close()}
+});
+test('timeout or invalid output does not authorize another launch',async()=>{
+ for(const value of [null,'x'.repeat(4097),'{}']){
+  const db=new Database(':memory:');let calls=0;
+  const provider=async()=>{calls++;return value??new Promise<string>(()=>{})};
+  try{
+   await expect(provide(db,req,provider,20)).rejects.toThrow();
+   await expect(provide(db,req,provider)).rejects.toThrow('Unconfirmed');
+   expect(calls).toBe(1);
+  }finally{db.close()}
+ }
+});
+
+import {mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+test('confirmed stopped report frees a slot without authorizing another run',async()=>{
+ const dir=mkdtempSync('/tmp/kin-stop-'),db=new Database(join(dir,'results.db'));
+ try{
+  const local=pool(db);
+  await expect(provide(db,req,async()=> '{}')).rejects.toThrow('Invalid response');
+  expect(local.status().used).toBe(1);
+  const release=()=>Bun.spawnSync([process.execPath,join(import.meta.dir,'node-limit.ts'),'release-stopped',`parser:${id}`],{cwd:dir,env:{}});
+  expect(JSON.parse(release().stdout.toString()).released).toBe(true);
+  expect(JSON.parse(release().stdout.toString()).released).toBe(false);
+  expect(local.status().used).toBe(0);
+  await expect(provide(db,req,async()=>report)).rejects.toThrow('Unconfirmed');
+ }finally{db.close();rmSync(dir,{recursive:true,force:true})}
+});

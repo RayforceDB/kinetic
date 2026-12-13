@@ -31,7 +31,7 @@ export function pool(db:Database){
 }
 if(import.meta.main){
  const args=process.argv.slice(2);
- const release=args.length===2&&args[0]==='release-stopped'&&/^[a-f0-9-]{36}$/.test(args[1]);
+ const release=args.length===2&&args[0]==='release-stopped'&&/^(?:[a-f0-9-]{36}|parser:[a-f0-9]{32})$/.test(args[1]);
  if(!release&&(args.length>1||args.length&&!/^(0|[1-9][0-9]?)$/.test(args[0])))throw Error('Expected optional limit 0..64');
  const db=new Database('results.db');
  try{

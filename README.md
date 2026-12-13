@@ -211,3 +211,14 @@ trusted local bootstrap. Only loopback (127.0.0.1) or literal RFC 1918 IPv4
 addresses are accepted. Port zero is listener-only. The TLS service name remains
 `localhost` for this experiment; keep the dedicated certificate trust settings.
 Do not expose this prototype to an untrusted network.
+
+`report-provider.ts` is a local adapter for the fixed parser exercise. Its
+caller supplies a trusted asynchronous callback. Requests contain only `op`
+(`run` or `lookup`), `id` and `input`. The adapter reconstructs the prompt
+locally, verifies the returned JSON (up to 4096 bytes) and stores it for replay.
+A deadline signals cancellation, not proof of termination. A failed or uncertain
+call keeps its slot and does not authorize another call. Tests use a simulated
+callback. This adapter is not yet attached to the outbound TLS worker.
+After independently confirming termination, the local operator can use
+`node-limit.ts release-stopped parser:<id>` in the pool directory to free the
+slot. The original job remains unconfirmed and cannot launch again.
