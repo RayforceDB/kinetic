@@ -435,3 +435,54 @@ test('opt-in reports recover after a lost reply and reject mismatched peers and 
   expect(calls).toBe(1);
  }finally{db.close();rmSync(dir,{recursive:true,force:true})}
 },15000);
+
+import {reportStatus,collectReport} from './report-controller';
+test('controller crash during and after report commit permits lookup only',async()=>{
+ const dir=mkdtempSync('/tmp/kin-commit-'),path=join(dir,'controller.db');
+ const worker=identity(),host={...identity(),ca:[worker.cert]},id='fa'.repeat(16);
+ const code=`
+ import {Database} from 'bun:sqlite';
+ import {collectReport} from './report-controller';
+ import {reportNode} from './tls-report';
+ import {appendFileSync} from 'node:fs';
+ const {dir,port,id,host,worker,op,phase}=await Bun.stdin.json();
+ if(port){
+  const db=new Database(dir+'/worker.db',op==='lookup'?{readonly:true}:{create:true});
+  await reportNode(db,{...worker,id,port,controller:host.cert},async prompt=>{
+   appendFileSync(dir+'/calls','1');
+   return JSON.stringify({id,input:JSON.parse(prompt).input,cases:[['00',0],['ff',255],['1a',26],['FF',null],['x0',null],['0',null]]});
+  });
+ }else{
+  const db=new Database(dir+'/controller.db');
+  const job=await collectReport(db,host,worker.cert,id,op);
+  if(phase==='during'){
+   db.function('interrupt',()=>process.kill(process.pid,'SIGKILL'));
+   db.run('CREATE TEMP TRIGGER crash AFTER UPDATE ON report_jobs BEGIN SELECT interrupt(); END');
+  }
+  console.log(job.port);
+  await job.done;
+  if(phase==='after')process.kill(process.pid,'SIGKILL');
+ }`;
+ try{
+  for(const phase of ['during','after','retry']){
+   const op=phase==='during'?'run':'lookup';
+   function spawn(port?:number){
+    const child=Bun.spawn([process.execPath,'-e',code],{cwd:import.meta.dir,env:{},stdin:'pipe',stdout:'pipe',stderr:'ignore'});
+    child.stdin.write(JSON.stringify({dir,phase,id,op,port,host:port?{cert:host.cert}:host,worker:port?worker:{cert:worker.cert}}));child.stdin.end();return child;
+   }
+   const ctrl=spawn();
+   const port=Number(new TextDecoder().decode((await ctrl.stdout.getReader().read()).value));
+   expect(port).toBeGreaterThan(0);
+   const node=spawn(port);
+   expect(await node.exited).toBe(0);await ctrl.exited;
+   if(phase==='retry')expect(ctrl.exitCode).toBe(0);else expect(ctrl.signalCode).toBe('SIGKILL');
+   const db=new Database(path);
+   try{
+    expect(reportStatus(db,id,worker.cert,host.cert).state).toBe(phase==='during'?'unconfirmed':'verified');
+    expect(()=>reportStatus(db,id,host.cert,host.cert)).toThrow('changed assignment');
+    await expect(collectReport(db,host,worker.cert,id,'run')).rejects.toThrow('Already reserved');
+    expect(await Bun.file(join(dir,'calls')).text()).toBe('1');
+   }finally{db.close()}
+  }
+ }finally{rmSync(dir,{recursive:true,force:true})}
+},15000);

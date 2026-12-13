@@ -230,3 +230,11 @@ pool database and callback. Keep the same worker database and identities for
 recovery. After a lost reply use `lookup` with the original worker, not a new
 execution on another worker. Both ends validate the report. The callback in
 the loopback tests is simulated; this is not remote provider enrollment.
+
+Use `collectReport(db, host, certificate, id, 'run')` from `report-controller.ts`
+for durable coordination. The first call reserves the job before listening;
+even a failed connection consumes the run grant. Reopen the same controller
+ledger and use `'lookup'` to collect an existing result without launching work.
+`reportStatus(db, id, workerCertificate, controllerCertificate)` rechecks the
+stored report offline against the original assignment and both identities.
+Missing worker evidence leaves the job unconfirmed, not eligible for rerun.
