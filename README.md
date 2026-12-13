@@ -184,3 +184,9 @@ Zero pauses new work but allows completed results to be retrieved. A worker
 killed before committing its result leaves its slot occupied. In this experiment
 refusal closes the connection; the coordinator cannot infer safe reassignment
 from a disconnect.
+
+After independently confirming that a worker has terminated, inspect the active
+attempt IDs with `bun /path/to/node-limit.ts` in its pool directory. Use
+`bun /path/to/node-limit.ts release-stopped "$attempt"` there to free its slot
+and permanently reject that attempt in this pool. A timeout is not confirmation.
+This local action neither cancels a process nor replaces the coordinator claim.

@@ -202,7 +202,7 @@ test('coordinator binds dispatch and lookup to the actual TLS peer',async()=>{
 },15000);
 
 import {pool} from './node-limit';
-test('two workers share one local slot and pause permits lookup',async()=>{
+for(const kill of [false,true])test(kill?'stopped worker requires explicit local release':'two workers share one local slot and pause permits lookup',async()=>{
  const dir=mkdtempSync('/tmp/kin-slot-'),db=new Ledger(join(dir,'controller.db'));
  const peer=identity(),host={...identity(),ca:[peer.cert]},local=new Database(join(dir,'results.db'));
  const policy=pool(local),worker=join(import.meta.dir,'tls-node.ts');
@@ -219,6 +219,26 @@ test('two workers share one local slot and pause permits lookup',async()=>{
   const held=await start(first,true);
   expect(new TextDecoder().decode((await held.child.stdout.getReader().read()).value).trim()).toBe('claimed');
   expect(policy.status()).toEqual({slots:1,used:1});
+  if(kill){
+   const attempt=db.current(first,'author')!;
+   held.child.kill('SIGKILL');await held.child.exited;
+   expect(held.child.signalCode).toBe('SIGKILL');
+   expect(await held.result).toBe('Disconnected');
+   const cli=(...args:string[])=>Bun.spawnSync([process.execPath,join(import.meta.dir,'node-limit.ts'),...args],{cwd:dir,env:{}});
+   expect(JSON.parse(cli().stdout.toString()).active).toEqual([{attempt}]);
+   expect(await (await start(second)).result).toBe('Disconnected');
+   expect(cli('release-stopped',crypto.randomUUID()).exitCode).not.toBe(0);
+   expect(policy.status().used).toBe(1);
+   const release=()=>JSON.parse(cli('release-stopped',attempt).stdout.toString());
+   expect(release()).toEqual({released:true,slots:1,used:0});
+   expect(release().released).toBe(false);
+   expect(()=>local.transaction(()=>policy.claim(attempt)).immediate()).toThrow('Stopped attempt');
+   expect(()=>local.transaction(()=>policy.finish(attempt)).immediate()).toThrow('Missing local claim');
+   expect(await (await start(third)).result).toBe('saved');
+   expect(local.query('SELECT attempt FROM packets').all()).toEqual([{attempt:db.current(third,'author')}]);
+   expect(db.current(first,'author')).toBe(attempt);
+   return;
+  }
   const busy=await start(second);
   expect(await busy.result).toBe('Disconnected');
   expect(await busy.child.stderr.text()).toContain('Local capacity unavailable');
