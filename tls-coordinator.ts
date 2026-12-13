@@ -6,7 +6,7 @@ import type {Role} from './protocol';
 import {recordRefusal,replaceRefused,accept,dispatch,identityPin,recover} from './tls-attempt';
 import {receive} from './tls-node';
 
-type Credentials={bind?:Endpoint,key:string,cert:string,ca:string[]};
+export type Credentials={bind?:Endpoint,key:string,cert:string,ca:string[]};
 type Action={mode:'lookup'}|{mode:'replace-refused',certificate:string,attempt:string}|{mode:'run',certificate:string,stopped?:string};
 
 // One connection, one assignment. Never turn a failed lookup into a launch.
@@ -42,7 +42,7 @@ export function discover(host:Credentials,certificate:string,role:Role){
  });
 }
 
-async function listen<T>(host:Credentials,exchange:(socket:TLSSocket,peer:Buffer,expired:()=>boolean)=>Promise<T>){
+export async function listen<T>(host:Credentials,exchange:(socket:TLSSocket,peer:Buffer,expired:()=>boolean)=>Promise<T>){
  const {address,port}=endpoint(host.bind===undefined?{address:'127.0.0.1',port:0}:host.bind,true);
  const result=Promise.withResolvers<T>();
  const sockets=new Set<Socket>();

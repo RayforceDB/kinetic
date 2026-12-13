@@ -218,7 +218,15 @@ caller supplies a trusted asynchronous callback. Requests contain only `op`
 locally, verifies the returned JSON (up to 4096 bytes) and stores it for replay.
 A deadline signals cancellation, not proof of termination. A failed or uncertain
 call keeps its slot and does not authorize another call. Tests use a simulated
-callback. This adapter is not yet attached to the outbound TLS worker.
+callback. The ordinary TLS worker has no provider callback.
 After independently confirming termination, the local operator can use
 `node-limit.ts release-stopped parser:<id>` in the pool directory to free the
 slot. The original job remains unconfirmed and cannot launch again.
+
+`tls-report.ts` is an opt-in alternative. `requestReport` selects a worker
+certificate and sends only the operation, job ID and input hash. `reportNode`
+requires a locally selected controller certificate, job ID, dedicated local
+pool database and callback. Keep the same worker database and identities for
+recovery. After a lost reply use `lookup` with the original worker, not a new
+execution on another worker. Both ends validate the report. The callback in
+the loopback tests is simulated; this is not remote provider enrollment.

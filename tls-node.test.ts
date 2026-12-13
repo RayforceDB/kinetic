@@ -403,3 +403,35 @@ test('capacity discovery reads initialized pools without reserving or changing t
   }finally{db.close()}
  }finally{rmSync(dir,{recursive:true,force:true})}
 },15000);
+
+import {requestReport,reportNode} from './tls-report';
+import {assignment} from './model';
+test('opt-in reports recover after a lost reply and reject mismatched peers and input',async()=>{
+ const dir=mkdtempSync('/tmp/kin-report-'),path=join(dir,'local.db');
+ const worker=identity(),other=identity(),host={...identity(),ca:[worker.cert,other.cert]};
+ const id='dc'.repeat(16),task=assignment(id);
+ let calls=0,db=new Database(path);
+ const report=JSON.stringify({id,input:task.input,cases:[['00',0],['ff',255],['1a',26],['FF',null],['x0',null],['0',null]]});
+ const provider=async(prompt:string)=>{calls++;expect(prompt).toBe(JSON.stringify(task));return report};
+ async function trial(mode:string){
+  const {port,done}=await requestReport(host,worker.cert,id,mode==='lookup'?'lookup':'run');
+  const local={...mode==='worker'?other:worker,port,controller:mode==='controller'?other.cert:host.cert,id:mode==='input'?'cb'.repeat(16):id};
+  const node=reportNode(db,local,provider,()=>{if(mode==='drop')throw Error('Lost reply')});
+  return Promise.allSettled([done,node]);
+ }
+ try{
+  for(const mode of ['worker','controller','input']){
+   const pair=await trial(mode);
+   expect(pair.map(r=>r.status)).toEqual(['rejected','rejected']);
+   expect(calls).toBe(0);
+  }
+  expect((await trial('drop')).map(r=>r.status)).toEqual(['rejected','rejected']);
+  expect(calls).toBe(1);
+  db.close();db=new Database(path,{readonly:true});
+  const foreign=await requestReport({...other,ca:[worker.cert]},worker.cert,id,"lookup");
+  const denied=reportNode(db,{...worker,controller:other.cert,port:foreign.port,id},provider);
+  expect((await Promise.allSettled([foreign.done,denied])).map(r=>r.status)).toEqual(["rejected","rejected"]);
+  for(let n=0;n<2;n++)expect(await trial('lookup')).toEqual([{status:'fulfilled',value:report},{status:'fulfilled',value:undefined}]);
+  expect(calls).toBe(1);
+ }finally{db.close();rmSync(dir,{recursive:true,force:true})}
+},15000);
