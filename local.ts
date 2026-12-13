@@ -2,16 +2,16 @@ import { maskByte } from "./example";
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { execute } from './demo';
-import { Ledger } from './ledger';
+import { Ledger, machine, InputConflict } from './ledger';
 import { round } from './protocol';
 
 // One shared local state directory. Only start may create state.
 export async function local(args: string[], cwd = process.cwd(), launch = execute) {
   const [op, job, stopped] = args;
-  const mask = op === "start" && args.length === 3 ? stopped : "ff";
+  const mask = ["start","status"].includes(op) && args.length === 3 ? stopped : "ff";
   maskByte(mask);
   const retry = op === 'replace-stopped';
-  if (retry ? args.length !== 3 || !/^[a-f0-9]{32}$/.test(job) || !/^[a-f0-9-]{36}$/.test(stopped) : (args.length !== 2 && !(op === "start" && args.length === 3)) || !['start','status','resume'].includes(op) || !/^[0-9a-f]{32}$/.test(job)) {
+  if (retry ? args.length !== 3 || !/^[a-f0-9]{32}$/.test(job) || !/^[a-f0-9-]{36}$/.test(stopped) : (args.length !== 2 && !(["start","status"].includes(op) && args.length === 3)) || !['start','status','resume'].includes(op) || !/^[0-9a-f]{32}$/.test(job)) {
     throw Error('Expected start, status or resume and a 32-digit lowercase hex job ID');
   }
   const dir = join(cwd, '.kinetic');
@@ -20,6 +20,7 @@ export async function local(args: string[], cwd = process.cwd(), launch = execut
   if (!existsSync(path) && op !== 'start') throw Error('No local ledger');
   const db = new Ledger(path, op === 'status');
   const decide = () => {
+    if (op === "status" && args.length === 3 && db.mask(job) !== mask && db.claimed(job,"author")) throw new InputConflict(job,mask);
     if (op === "start") db.bind(job, mask);
     const status = round(job, db).status();
     db.current(job, "author");
@@ -43,4 +44,4 @@ export async function local(args: string[], cwd = process.cwd(), launch = execut
   return launch(path, job, [decision.role], decision.attempt);
 }
 
-if (import.meta.main) console.log(JSON.stringify(await local(Bun.argv.slice(2))));
+if (import.meta.main) await machine(() => local(Bun.argv.slice(2)));

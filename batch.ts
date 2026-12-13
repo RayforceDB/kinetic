@@ -1,6 +1,6 @@
 import {mkdirSync} from 'node:fs';
 import {join} from 'node:path';
-import {Ledger} from './ledger';
+import {Ledger, machine} from './ledger';
 import {execute} from './demo';
 import { local } from './local';
 
@@ -43,8 +43,8 @@ export async function batch(args: string[], cwd = process.cwd(), launch = execut
   return results;
 }
 
-if (import.meta.main) {
+if (import.meta.main) await machine(async () => {
   const results = await batch(Bun.argv.slice(2));
-  console.log(JSON.stringify(results));
   if (results.some((r: any) => r.state !== 'verified')) process.exitCode = 1;
-}
+  return results;
+});

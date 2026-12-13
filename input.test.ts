@@ -73,3 +73,20 @@ test('pre-mask fixed job resumes after schema upgrade',async()=>{
     expect((await local(['resume',job],dir)).state).toBe('verified');
   } finally {rmSync(dir,{recursive:true,force:true})}
 });
+
+test('machine distinguishes preflight conflict from unknown execution',async()=>{
+  const cwd=mkdtempSync(join(tmpdir(),'kinetic-machine-'));
+  const job='bf'.repeat(16);
+  function call(script:string,...args:string[]) {
+    const p=Bun.spawnSync([process.execPath,join(import.meta.dir,script),...args],{cwd,env:{}});
+    expect(p.exitCode).toBe(2);
+    expect(JSON.parse(p.stdout.toString())).toEqual({job,requested:'80',nodes:[],state:'input-conflict'});
+  }
+  try {
+    await local(['start',job,'01'],cwd);
+    call('local.ts','status',job,'80');
+    call('batch.ts','2','fa'.repeat(16),job+':80');
+    expect((await local(['status',job,'01'],cwd)).state).toBe('awaiting-review');
+    await expect(local(['status','fa'.repeat(16)],cwd)).rejects.toThrow('No recorded');
+  } finally {rmSync(cwd,{recursive:true,force:true})}
+});

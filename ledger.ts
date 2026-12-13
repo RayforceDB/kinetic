@@ -63,7 +63,7 @@ export class Ledger {
     if (!this.claimed(job,'author') && this.read(job,'author') === null) {
       this.db.run('INSERT OR IGNORE INTO inputs VALUES(?,?)',job,mask);
     }
-    if (this.mask(job) !== mask) throw Error('Job input mismatch');
+    if (this.mask(job) !== mask) throw new InputConflict(job,mask);
   }
 
   claimed(job: string, role: Role): boolean {
@@ -189,5 +189,20 @@ export class Ledger {
       'SELECT payload FROM ledger WHERE job = ? AND role = ?',
     ).get(job, role);
     return row?.payload ?? null;
+  }
+}
+
+export class InputConflict extends Error {
+  constructor(readonly job: string, readonly requested: string) {
+    super('Job input mismatch');
+  }
+}
+
+export async function machine(run: () => Promise<unknown>) {
+  try { console.log(JSON.stringify(await run())); }
+  catch (error) {
+    if (!(error instanceof InputConflict)) throw error;
+    console.log(JSON.stringify({state:'input-conflict',job:error.job,requested:error.requested,nodes:[]}));
+    process.exitCode = 2;
   }
 }
