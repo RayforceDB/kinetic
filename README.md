@@ -159,3 +159,7 @@ fresh controller can look up an existing packet by that attempt without starting
 work. A missing packet leaves execution unconfirmed. Only after the predecessor
 has exited does the test explicitly replace it. A late reply from the old attempt
 is then rejected even if the computed files are identical.
+
+The controller stores the selected node's certificate fingerprint in the same
+transaction as the attempt. Another trusted node with the same role cannot
+retrieve that assignment. Explicit stopped replacement can select a new node.

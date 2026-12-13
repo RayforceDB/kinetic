@@ -10,6 +10,7 @@ export class Ledger {
     try {
       this.db.run('PRAGMA busy_timeout = 5000');
       if (readonly) return;
+      this.db.run('CREATE TABLE IF NOT EXISTS tls_nodes(attempt TEXT PRIMARY KEY, fingerprint TEXT NOT NULL)');
       this.db.run(`CREATE TABLE IF NOT EXISTS inputs(job TEXT PRIMARY KEY, mask TEXT NOT NULL)`);
       this.db.run(`CREATE TABLE IF NOT EXISTS bindings (job TEXT PRIMARY KEY, producer TEXT NOT NULL, review TEXT)`);
       this.db.run('CREATE TABLE IF NOT EXISTS heads(job TEXT, role TEXT, id TEXT NOT NULL, input TEXT, PRIMARY KEY(job,role))');
@@ -142,6 +143,17 @@ export class Ledger {
     const {used,limit} = this.capacity();
     if (used > limit) throw Error('Capacity paused or reduced');
     return this.append(job,role,stopped);
+  }
+
+  pinNode(attempt:string, fingerprint:string){
+    if(!this.db.inTransaction || !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(fingerprint))throw Error('Invalid node pin');
+    this.db.run('INSERT INTO tls_nodes VALUES(?,?)',attempt,fingerprint);
+  }
+
+  nodePin(attempt:string){
+    const row=this.db.query('SELECT fingerprint FROM tls_nodes WHERE attempt=?').get(attempt) as {fingerprint:string}|null;
+    if(!row)throw Error('Missing node pin');
+    return row.fingerprint;
   }
 
   claim(job: string, role: Role): string | false {
