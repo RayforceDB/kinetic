@@ -37,4 +37,4 @@ bun local.ts resume "$job"  # reviewer only
 bun local.ts status "$job"  # verified
 ```
 
-This runs the same fixed exercise but retains results in `.kinetic/jobs.db`. `status` is read-only. Repeating a completed step returns `nodes: []`. Use one operator at a time: this does not coordinate concurrent starts. If interrupted before the first result is stored, `resume` refuses to guess whether the author ran. An explicit `start` can repeat that work. Use a new ID for a new job.
+This runs the same fixed exercise but retains results in `.kinetic/jobs.db`. `status` is read-only. Repeating a completed step returns `nodes: []`. Concurrent calls using the same ledger reserve each role before launching it. If a role is reserved but has no recorded result, the CLI returns `unconfirmed` and the role name. The worker may still be running. No timeout or retry automatically starts a replacement. Keep the database intact and do not mix CLI versions on the same ledger.

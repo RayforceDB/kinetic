@@ -10,6 +10,7 @@ export class Ledger {
     try {
       this.db.run('PRAGMA busy_timeout = 5000');
       if (readonly) return;
+      this.db.run(`CREATE TABLE IF NOT EXISTS claims (job TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(job, role))`);
       this.db.run(`
         CREATE TABLE IF NOT EXISTS ledger (
           job TEXT NOT NULL,
@@ -22,6 +23,23 @@ export class Ledger {
       this.db.close();
       throw error;
     }
+  }
+
+  // Read the result and reserve the missing role in one transaction. A claim
+  // survives the launcher: absence of a result is not permission to retry.
+  decide<T>(write: boolean, fn: () => T): T {
+    const tx = this.db.transaction(fn);
+    return write ? tx.immediate() : tx.deferred();
+  }
+
+  claimed(job: string, role: Role): boolean {
+    // Read-only status also works on ledgers created before claims existed.
+    if (!this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='claims'").get()) return false;
+    return !!this.db.query('SELECT 1 FROM claims WHERE job=? AND role=?').get(job, role);
+  }
+
+  claim(job: string, role: Role): void {
+    this.db.run('INSERT INTO claims(job,role) VALUES(?,?)', job, role);
   }
 
   close(): void {

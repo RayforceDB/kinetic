@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -36,5 +36,42 @@ test('fresh processes resume only the outstanding review', () => {
       expect(() => call('status')).toThrow('Invalid artifact');
       expect(() => call('resume')).toThrow('Invalid artifact');
     } finally { db.close(); }
+  } finally { rmSync(cwd,{recursive:true,force:true}); }
+});
+
+test('concurrent CLI calls launch each role only once', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'kinetic-race-'));
+  const job = '02'.repeat(16);
+  async function call(op: string) {
+    const p = Bun.spawn([process.execPath, join(import.meta.dir,'local.ts'), op, job],
+      {cwd, env:{}, stdout:'pipe', stderr:'pipe', timeout:8000});
+    if (await p.exited !== 0) throw Error(await new Response(p.stderr).text());
+    return new Response(p.stdout).json();
+  }
+  try {
+    for (const op of ['start','resume']) {
+      const results = await Promise.all([call(op),call(op)]);
+      expect(results.flatMap(r=>r.nodes)).toHaveLength(1);
+      expect((await call('status')).state).toBe(op==='start'?'awaiting-review':'verified');
+    }
+  } finally { rmSync(cwd,{recursive:true,force:true}); }
+});
+
+test('death after claim leaves an ambiguous role, not a launch grant', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'kinetic-claim-'));
+  mkdirSync(join(cwd, ".kinetic"));
+  const job = '03'.repeat(16);
+  const path = join(cwd,'.kinetic','jobs.db');
+  const script = `import { Ledger } from './ledger';
+    const db = new Ledger(${JSON.stringify(path)});
+    db.decide(true, () => db.claim('${job}', 'author'));
+    process.kill(process.pid,'SIGKILL');`;
+  try {
+    const p = Bun.spawnSync([process.execPath,'-e',script],{cwd:import.meta.dir,env:{}});
+    expect(p.signalCode).toBe('SIGKILL');
+    for (const op of ['start','resume','status']) {
+      const result = Bun.spawnSync([process.execPath,join(import.meta.dir,'local.ts'),op,job],{cwd,env:{}});
+      expect(JSON.parse(result.stdout.toString())).toEqual({job,nodes:[],state:'unconfirmed',role:'author'});
+    }
   } finally { rmSync(cwd,{recursive:true,force:true}); }
 });
