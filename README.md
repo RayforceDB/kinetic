@@ -142,3 +142,14 @@ bun coding.ts status "$job"
 ```
 
 Review the complete change from the original base through both commits. Use the normal `review` command with the final proposal digest and a reviewer distinct from both authors. The handoff records the operator's decision; it does not stop or launch a worker.
+
+### Outbound TLS experiment
+
+`bun test tls-node.test.ts` uses OpenSSL to create temporary identities and runs
+separate author and reviewer processes on loopback. Each accepts one fixed job
+from a mutually authenticated connection. The test coordinator checks the peer
+certificate against the assigned role before sending any job data. On restart,
+the author can return its stored packet after a lost response. The coordinator
+still validates the files and the review digest. This is a separate experiment,
+not the transport used by `session.ts`. It trusts local storage and bootstrap;
+separate directories on one host do not isolate users. No provider is called.
