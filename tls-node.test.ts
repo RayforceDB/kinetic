@@ -200,3 +200,36 @@ test('coordinator binds dispatch and lookup to the actual TLS peer',async()=>{
   expect(db.capacity().used).toBe(0);
  }finally{db.close();rmSync(dir,{recursive:true,force:true})}
 },15000);
+
+import {pool} from './node-limit';
+test('two workers share one local slot and pause permits lookup',async()=>{
+ const dir=mkdtempSync('/tmp/kin-slot-'),db=new Ledger(join(dir,'controller.db'));
+ const peer=identity(),host={...identity(),ca:[peer.cert]},local=new Database(join(dir,'results.db'));
+ const policy=pool(local),worker=join(import.meta.dir,'tls-node.ts');
+ const first='ab'.repeat(16),second='ac'.repeat(16),third='ad'.repeat(16);
+ const children:Bun.Subprocess[]=[];
+ async function start(job:string,hold=false,lookup=false){
+  const {port,done}=await coordinate(db,job,'author',host,lookup?{mode:'lookup'}:{mode:'run',certificate:peer.cert});
+  const args=hold?['-e',`import {node} from ${JSON.stringify(worker)};import {existsSync} from 'node:fs';await node(()=>process.exit(79),()=>{console.log('claimed');const end=Date.now()+3000;while(!existsSync('release')&&Date.now()<end)Bun.sleepSync(10)});`]:[worker];
+  const child=Bun.spawn([process.execPath,...args],{cwd:dir,env:{},stdin:'pipe',stdout:'pipe',stderr:'pipe'});children.push(child);
+  child.stdin.write(JSON.stringify({...peer,port,role:'author',ca:host.cert}));child.stdin.end();
+  return {child,result:done.then(()=> 'saved',e=>e.message)};
+ }
+ try{
+  const held=await start(first,true);
+  expect(new TextDecoder().decode((await held.child.stdout.getReader().read()).value).trim()).toBe('claimed');
+  expect(policy.status()).toEqual({slots:1,used:1});
+  const busy=await start(second);
+  expect(await busy.result).toBe('Disconnected');
+  expect(await busy.child.stderr.text()).toContain('Local capacity unavailable');
+  policy.set(0);
+  await Bun.write(join(dir,'release'),'ok');
+  expect(await held.child.exited).toBe(79);expect(await held.result).toBe('Disconnected');
+  expect(policy.status()).toEqual({slots:0,used:0});
+  const paused=await start(third);
+  expect(await paused.result).toBe('Disconnected');
+  expect(await paused.child.stderr.text()).toContain('Local capacity unavailable');
+  expect(await (await start(first,false,true)).result).toBe('saved');
+  expect(local.query('SELECT count(*) AS n FROM packets').get()).toEqual({n:1});
+ }finally{for(const child of children){child.kill();await child.exited}local.close();db.close();rmSync(dir,{recursive:true,force:true})}
+},15000);

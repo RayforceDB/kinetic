@@ -176,3 +176,11 @@ returns `{port, done}`. The caller supplies the ledger, job, role, ephemeral
 server credentials and either a run selection or a lookup. It does not launch a
 worker. The coordinator checks the certificate on the accepted TLS socket before
 sending the offer and records only that socket's reply for the offered attempt.
+
+In the outbound worker's local directory, `bun /path/to/node-limit.ts` displays
+slots and active computations in `results.db`. Supply a limit from 0 to 64 to
+set it (default 1). Workers sharing that database reserve before computation.
+Zero pauses new work but allows completed results to be retrieved. A worker
+killed before committing its result leaves its slot occupied. In this experiment
+refusal closes the connection; the coordinator cannot infer safe reassignment
+from a disconnect.

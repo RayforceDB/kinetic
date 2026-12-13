@@ -1,3 +1,4 @@
+import {pool} from './node-limit';
 // Disposable loopback experiment. One fixed assignment per outbound connection.
 import {connect, type TLSSocket} from 'node:tls';
 import {Database} from 'bun:sqlite';
@@ -19,7 +20,7 @@ export function receive(socket:TLSSocket):Promise<any>{
   });
  });
 }
-export async function node(afterCommit?:()=>void){
+export async function node(afterCommit?:()=>void,afterAdmission?:()=>void){
  const {port,key,cert,ca,role}=await Bun.stdin.json();
  if(!['author','reviewer'].includes(role))throw Error('Invalid role');
  const socket=connect({host:'127.0.0.1',servername:'localhost',port,key,cert,ca,rejectUnauthorized:true});
@@ -28,18 +29,28 @@ export async function node(afterCommit?:()=>void){
  if(!socket.authorized||offer.state!=='ready'||offer.role!==role||!(/^[a-f0-9]{32}$/).test(offer.job)||typeof offer.job!=='string'||typeof offer.mask!=='string')throw Error('Invalid offer');
  const db=new Database('results.db',op==='lookup'?{readonly:true}:{create:true});
  if(op==='run')db.run('CREATE TABLE IF NOT EXISTS packets(attempt TEXT PRIMARY KEY, input TEXT, packet TEXT)');
- const execute=db.transaction(()=>{
-  const input=digest(offer);
+ const local=op==='run'?pool(db):null;
+ const input=digest(offer);
+ const reserve=db.transaction(()=>{
   const row=db.query('SELECT input,packet FROM packets WHERE attempt=?').get(attempt) as {input:string,packet:string}|null;
   if(row){if(row.input!==input)throw Error('Conflict');return row.packet}
-  if(op==='lookup')throw Error('No result');
-  if(role==='reviewer'&&!review(offer.files,offer.mask))throw Error('Rejected artifact');
-  const value=role==='author'?implement(offer.mask):digest(offer.files);
-  const packet=JSON.stringify({attempt,job:offer.job,role,value});
-  db.run('INSERT INTO packets VALUES(?,?,?)',[attempt,input,packet]);
-  return packet;
+  if(!local)throw Error('No result');
+  local.claim(attempt);
+  return null;
  });
- const packet=op==='lookup'?execute.deferred():execute.immediate();
+ let packet=local?reserve.immediate():reserve.deferred();
+ if(packet===null){
+  afterAdmission?.();
+  try{
+   if(role==='reviewer'&&!review(offer.files,offer.mask))throw Error('Rejected artifact');
+   const value=role==='author'?implement(offer.mask):digest(offer.files);
+   packet=JSON.stringify({attempt,job:offer.job,role,value});
+  }catch(error){db.transaction(()=>local!.finish(attempt)).immediate();throw error}
+  db.transaction(()=>{
+   local!.finish(attempt);
+   db.run('INSERT INTO packets VALUES(?,?,?)',[attempt,input,packet]);
+  }).immediate();
+ }
  db.close();
  afterCommit?.();
  socket.end(packet+'\n');socket.resume();
