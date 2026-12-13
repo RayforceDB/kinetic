@@ -1,0 +1,37 @@
+import {expect,test} from 'bun:test';
+import {Database} from 'bun:sqlite';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+
+test('offline review requires unchanged evidence, even after lost replies',()=>{
+ const cwd=mkdtempSync(join(tmpdir(),'coding-'));
+ const id='bc'.repeat(16),file=join(import.meta.dir,'coding.ts');
+ function run(...cmd:string[]){
+  const p=Bun.spawnSync(cmd,{cwd,env:{PATH:process.env.PATH}});
+  if(p.exitCode!==0)throw Error(p.stderr.toString());
+  return p.stdout.toString().trim();
+ }
+ const git=(...args:string[])=>run('git','-c','user.name=Test','-c','user.email=test@example.invalid',...args);
+ const call=(op:string,...args:string[])=>JSON.parse(run(process.execPath,file,op,id,...args));
+ function save(text:string){writeFileSync(join(cwd,'foo.ts'),text);git('add','foo.ts');git('commit','-qm','test');return git('rev-parse','HEAD')}
+ try {
+  git('init','-q');const base=save('before');
+  expect(call('assign','author',base,'foo.ts').created).toBe(true);
+  expect(call('assign','author',base,'foo.ts').created).toBe(false);
+  const head=save('after');const {digest}=call('submit',head).proposal;
+  expect(call('submit',head).created).toBe(false);
+  const args=['reader',head,digest,'PASS','Verified scope'];
+  for(const [i,value] of [[0,'author'],[1,base],[2,'bad']] as const){
+    const bad=[...args];bad[i]=value;expect(()=>call('review',...bad)).toThrow('Review mismatch');
+  }
+  const p=Bun.spawnSync([process.execPath,'-e',`import {coding} from ${JSON.stringify(file)};coding(${JSON.stringify(['review',id,...args])});process.kill(process.pid,'SIGKILL')`],{cwd,env:{PATH:process.env.PATH}});
+  expect(p.signalCode).toBe('SIGKILL');
+  const status=call('status');expect(status.state).toBe('PASS');
+  expect(call('review',...args)).toEqual(status);
+  expect(()=>call('review',...args.slice(0,4),'changed')).toThrow('Conflicting retry');
+  const db=new Database(join(cwd,'.kinetic/jobs.db'));
+  try{db.run("UPDATE coding SET body=replace(body,'reader','other')");expect(()=>call('status')).toThrow('Damaged coding evidence');}
+  finally{db.close()}
+ }finally{rmSync(cwd,{recursive:true,force:true})}
+});

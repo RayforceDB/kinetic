@@ -117,3 +117,16 @@ bun snapshot.ts recheck "$base" "$binding" "$head" "$digest" capacity.ts
 List one or two sorted root TypeScript filenames. Only a direct child of the pinned commit is eligible. Changed paths must be permitted regular files (mode 100644, up to 32 KiB each). The check reads committed objects only, not working files. It does not execute, approve or merge the submission.
 
 If a worker starts from a snapshot commit, use `bun snapshot.ts normalize "$base" "$binding" "$submitted" capacity.ts` explicitly. The snapshot must be a single direct child of the base with the identical tree. This writes a new commit object using the submitted tree, without moving refs or modifying working files. Save its returned head and digest for review and recheck. Keep the original submission and snapshot reachable for provenance; normalization is not approval.
+
+### Durable local review records
+
+From the Git root, choose a fresh 32-digit lowercase hex ID. Record the assigned author and scope, submit the direct child commit, then give that exact commit to a separate reviewer. Use the digest returned by submit.
+
+```sh
+bun coding.ts assign "$job" author "$base" capacity.test.ts
+bun coding.ts submit "$job" "$head"
+bun coding.ts review "$job" reviewer "$head" "$digest" PASS "$report"
+bun coding.ts status "$job"
+```
+
+Status reads `.kinetic/jobs.db` and rechecks Git objects without moving refs. Keep the base and review commit reachable. A lost reply can be recovered by repeating the same arguments; conflicting retries fail. `FAIL` is also terminal. Use a new ID for a revision. The trusted local operator supplies the report and participant names. Different labels are required but are not proof of identity or independent reasoning. Neither verdict runs code or merges anything.
