@@ -20,3 +20,7 @@ bun demo.ts
 The demo starts a coordinator and two local processes. The author generates a TypeScript table of set-bit counts and a test. The reviewer checks the test bytes and recomputes all 256 entries using a different algorithm. The coordinator independently checks the files and matches the review digest to the stored output. A second SQLite connection reads the verdict after both nodes exit. Look for `state: verified` in the JSON output.
 
 This is a fixed example, not a remote service. It uses loopback HTTP with temporary per-role grants and removes the temporary database on exit. No returned code is executed. Do not expose it to a network.
+
+### Machine interface
+
+`bun cli.ts demo-v1 0123456789abcdef0123456789abcdef` writes one JSON result with `version`, `request`, `job`, `nodes`, `state` and `digest`. Check the exit status, version and echoed request before using the result. The request is a correlation ID (32 lowercase hex digits), not a retry key. Each call starts a new disposable demo. There are no path, command or network destination options.
