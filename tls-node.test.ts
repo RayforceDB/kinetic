@@ -270,3 +270,27 @@ for(const kill of [false,true])test(kill?'stopped worker requires explicit local
   expect(local.query("SELECT count(*) AS n FROM packets WHERE json_extract(packet,'$.refused') IS NULL").get()).toEqual({n:1});
  }finally{for(const child of children){child.kill();await child.exited}local.close();db.close();rmSync(dir,{recursive:true,force:true})}
 },15000);
+
+import {outstanding,replaceRefused,recordRefusal} from './tls-attempt';
+test('offline refusal permits one explicit replacement, disconnect alone does not',()=>{
+ const dir=mkdtempSync('/tmp/kin-offline-'),path=join(dir,'controller.db'),job='bc'.repeat(16);
+ let db=new Ledger(path);
+ const a=identity().cert,b=identity().cert;
+ try{
+  const {attempt,offer}=dispatch(db,job,'author',a);
+  const packet={attempt,job,role:'author',refused:'capacity',input:digest(offer)};
+  const replace=()=>replaceRefused(db,job,'author',b,attempt);
+  expect(replace).toThrow('No matching refusal');
+  expect(()=>recordRefusal(db,job,'author',packet,b)).toThrow('Invalid refusal');
+  expect(outstanding(db,job,'author').state).toBe('unconfirmed');
+  recordRefusal(db,job,'author',packet,a);
+  db.close();db=new Ledger(path,true);
+  expect(outstanding(db,job,'author')).toEqual({attempt,state:'refused'});
+  db.close();db=new Ledger(path);
+  expect(()=>accept(db,job,'author',{attempt,job,role:'author',value:implement()},a)).toThrow('Attempt refused');
+  const fresh=replace();expect(fresh.attempt).not.toBe(attempt);
+  expect(replace).toThrow('No matching refusal');
+  expect(()=>recordRefusal(db,job,'author',packet,a)).toThrow('Invalid refusal');
+  expect(db.capacity().used).toBe(1);
+ }finally{db.close();rmSync(dir,{recursive:true,force:true})}
+});

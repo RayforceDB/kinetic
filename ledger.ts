@@ -10,6 +10,7 @@ export class Ledger {
     try {
       this.db.run('PRAGMA busy_timeout = 5000');
       if (readonly) return;
+      this.db.run('CREATE TABLE IF NOT EXISTS tls_refusals(attempt TEXT PRIMARY KEY, receipt TEXT NOT NULL)');
       this.db.run('CREATE TABLE IF NOT EXISTS tls_nodes(attempt TEXT PRIMARY KEY, fingerprint TEXT NOT NULL)');
       this.db.run(`CREATE TABLE IF NOT EXISTS inputs(job TEXT PRIMARY KEY, mask TEXT NOT NULL)`);
       this.db.run(`CREATE TABLE IF NOT EXISTS bindings (job TEXT PRIMARY KEY, producer TEXT NOT NULL, review TEXT)`);
@@ -145,6 +146,17 @@ export class Ledger {
     return this.append(job,role,stopped);
   }
 
+  refusal(attempt:string){
+    const row=this.db.query('SELECT receipt FROM tls_refusals WHERE attempt=?').get(attempt) as {receipt:string}|null;
+    return row?.receipt;
+  }
+
+  storeRefusal(attempt:string, receipt:string){
+    if(!this.db.inTransaction)throw Error('Transaction required');
+    this.db.run('INSERT OR IGNORE INTO tls_refusals VALUES(?,?)',attempt,receipt);
+    if(this.refusal(attempt)!==receipt)throw Error('Conflicting refusal');
+  }
+
   pinNode(attempt:string, fingerprint:string){
     if(!this.db.inTransaction || !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}\/[a-f0-9]{64}$/.test(fingerprint))throw Error('Invalid node pin');
     this.db.run('INSERT INTO tls_nodes VALUES(?,?)',attempt,fingerprint);
@@ -179,6 +191,7 @@ export class Ledger {
       if (this.claimed(job,role) || attempt !== undefined) {
         if (!attempt || this.current(job,role) !== attempt) throw Error("Stale attempt");
       }
+      if(attempt && this.refusal(attempt)!==undefined)throw Error('Attempt refused');
       const { changes } = this.db.query(`
         INSERT INTO ledger (job, role, payload) VALUES (?, ?, ?)
         ON CONFLICT (job, role) DO NOTHING

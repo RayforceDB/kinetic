@@ -1,13 +1,12 @@
-import {digest} from './protocol';
 import {createServer} from 'node:tls';
 import type {Socket} from 'node:net';
 import type {Ledger} from './ledger';
 import type {Role} from './protocol';
-import {accept,dispatch,identityPin,recover} from './tls-attempt';
+import {recordRefusal,replaceRefused,accept,dispatch,identityPin,recover} from './tls-attempt';
 import {receive} from './tls-node';
 
 type Credentials={key:string,cert:string,ca:string[]};
-type Action={mode:'lookup'}|{mode:'run',certificate:string,stopped?:string};
+type Action={mode:'lookup'}|{mode:'replace-refused',certificate:string,attempt:string}|{mode:'run',certificate:string,stopped?:string};
 
 // One connection, one assignment. Never turn a failed lookup into a launch.
 export async function coordinate(db:Ledger,job:string,role:Role,host:Credentials,action:Action){
@@ -23,15 +22,13 @@ export async function coordinate(db:Ledger,job:string,role:Role,host:Credentials
    const lookup=action.mode==='lookup'?recover(db,job,role):null;
    const selected=action.mode==='lookup'?lookup!.node:identityPin(action.certificate);
    if(identityPin(peer)!==selected)throw Error('Wrong node');
-   const request=action.mode==='lookup'?lookup!:dispatch(db,job,role,peer,action.stopped);
+   const request=action.mode==='lookup'?lookup!:action.mode==='replace-refused'?replaceRefused(db,job,role,peer,action.attempt):dispatch(db,job,role,peer,action.stopped);
    const reply=receive(socket);
    socket.write(JSON.stringify(request)+'\n');
    const packet=await reply;
    if(finished||packet?.attempt!==request.attempt)throw Error('Stale attempt');
    if('refused' in packet){
-    const expected={attempt:request.attempt,job,role,refused:'capacity',input:digest(request.offer)};
-    if(JSON.stringify(packet)!==JSON.stringify(expected)||db.current(job,role)!==request.attempt||db.read(job,role)!==null)throw Error('Invalid refusal');
-    result.resolve({refused:'capacity',attempt:request.attempt});return;
+    result.resolve(recordRefusal(db,job,role,packet,peer));return;
    }
    result.resolve(accept(db,job,role,packet,peer));
   }catch(error){result.reject(error)}

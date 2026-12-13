@@ -191,3 +191,9 @@ attempt IDs with `bun /path/to/node-limit.ts` in its pool directory. Use
 `bun /path/to/node-limit.ts release-stopped "$attempt"` there to free its slot
 and permanently reject that attempt in this pool. A timeout is not confirmation.
 This local action neither cancels a process nor replaces the coordinator claim.
+
+The controller stores a capacity refusal on the authenticated connection. After
+restart, `outstanding` distinguishes `refused` from `unconfirmed` for a pending
+TLS attempt. Only the matching refusal allows `coordinate` with mode
+`replace-refused`, the old attempt ID and the selected certificate. It reuses
+the outstanding slot once. A repeated request does not dispatch another worker.

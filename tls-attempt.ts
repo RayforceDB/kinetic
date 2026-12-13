@@ -8,7 +8,7 @@ export function identityPin(raw:Buffer|string){
   return cert.fingerprint256+'/'+createHash('sha256').update(spki).digest('hex');
  }catch{throw Error('Invalid node pin')}
 }
-import {round,type Role} from './protocol';
+import {digest,round,type Role} from './protocol';
 import type {Ledger} from './ledger';
 
 function independent(db:Ledger,job:string,role:Role,node:string){
@@ -46,4 +46,32 @@ export function accept(db:Ledger,job:string,role:Role,packet:any,certificate:Buf
  if(db.nodePin(packet.attempt)!==peer)throw Error('Wrong node');
  independent(db,job,role,peer);
  return round(job,db,packet.attempt).record(role,packet);
+}
+
+function refusalReceipt(req:ReturnType<typeof recover>,job:string,role:Role){
+ const packet={attempt:req.attempt,job,role,refused:'capacity',input:digest(req.offer)};
+ return {packet,receipt:JSON.stringify([req.node,packet])};
+}
+export function recordRefusal(db:Ledger,job:string,role:Role,packet:unknown,certificate:Buffer|string){
+ return db.decide(true,()=>{
+  const req=recover(db,job,role);
+  const expected=refusalReceipt(req,job,role);
+  if(identityPin(certificate)!==req.node||JSON.stringify(packet)!==JSON.stringify(expected.packet))throw Error('Invalid refusal');
+  db.storeRefusal(req.attempt,expected.receipt);
+  return {refused:'capacity' as const,attempt:req.attempt};
+ });
+}
+export function outstanding(db:Ledger,job:string,role:Role){
+ return db.decide(false,()=>{
+  const req=recover(db,job,role),stored=db.refusal(req.attempt);
+  if(stored!==undefined&&stored!==refusalReceipt(req,job,role).receipt)throw Error('Invalid receipt');
+  return {attempt:req.attempt,state:stored===undefined?'unconfirmed':'refused'};
+ });
+}
+export function replaceRefused(db:Ledger,job:string,role:Role,certificate:Buffer|string,attempt:string){
+ return db.decide(true,()=>{
+  const prior=outstanding(db,job,role);
+  if(prior.state!=='refused'||prior.attempt!==attempt)throw Error('No matching refusal');
+  return dispatch(db,job,role,certificate,attempt);
+ });
 }
