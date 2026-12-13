@@ -33,3 +33,15 @@ test('two processes compete for one slot; interruption keeps the winning claim',
     expect(capacity([],cwd)).toEqual({limit:2,used:1});
   } finally { rmSync(cwd,{recursive:true,force:true}); }
 });
+
+test('invalid capacity arguments leave a previously set limit unchanged', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'kinetic-cap-invalid-'));
+  try {
+    expect(capacity(['7'],cwd)).toEqual({limit:7,used:0});
+    const bad = [['-1'],['1.5'],['65'],['abc'],[''],['01'],['3','4']];
+    for (const args of bad) {
+      expect(()=>capacity(args,cwd)).toThrow('Expected slot limit 0-64');
+      expect(capacity([],cwd)).toEqual({limit:7,used:0});
+    }
+  } finally { rmSync(cwd,{recursive:true,force:true}); }
+});
