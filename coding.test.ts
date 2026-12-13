@@ -35,3 +35,30 @@ test('offline review requires unchanged evidence, even after lost replies',()=>{
   finally{db.close()}
  }finally{rmSync(cwd,{recursive:true,force:true})}
 });
+
+test('FAIL review is terminal across fresh CLI processes',()=>{
+ const cwd=mkdtempSync(join(tmpdir(),'coding-'));
+ const id='cd'.repeat(16),file=join(import.meta.dir,'coding.ts');
+ function run(...cmd:string[]){
+  const p=Bun.spawnSync(cmd,{cwd,env:{PATH:process.env.PATH}});
+  if(p.exitCode!==0)throw Error(p.stderr.toString());
+  return p.stdout.toString().trim();
+ }
+ const git=(...args:string[])=>run('git','-c','user.name=Test','-c','user.email=test@example.invalid',...args);
+ const call=(op:string,...args:string[])=>JSON.parse(run(process.execPath,file,op,id,...args));
+ function save(text:string){writeFileSync(join(cwd,'foo.ts'),text);git('add','foo.ts');git('commit','-qm','test');return git('rev-parse','HEAD')}
+ try {
+  git('init','-q');const base=save('before');
+  call('assign','author',base,'foo.ts');
+  const head=save('after');const {digest}=call('submit',head).proposal;
+  const fail=['reader',head,digest,'FAIL','Out of scope'];
+  const first=call('review',...fail);
+  expect(first.state).toBe('FAIL');
+  expect(call('status').state).toBe('FAIL');
+  expect(call('review',...fail)).toEqual({...first,created:false});
+  expect(()=>call('review','reader',head,digest,'PASS','Looks fine')).toThrow('Conflicting retry');
+  const after=call('status');
+  expect(after.state).toBe('FAIL');
+  expect(after.review).toEqual(first.review);
+ }finally{rmSync(cwd,{recursive:true,force:true})}
+});
