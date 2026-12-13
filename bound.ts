@@ -19,9 +19,9 @@ import {identityPin} from './tls-attempt';
  * Only reserve returning created:true grants a launch. A successful exact retry
  * returns the original attempt with created:false. Never relaunch on retry.
  * Capacity refusal vs ambiguous failure: AdmissionFull means the pool definitively
- * refused a new claim and nothing was recorded, so callers may reconsider admission
- * (e.g. retry later or elsewhere). Every other error is ambiguous; do not treat it
- * as refusal. Either way, launch nothing until reserve returns a fresh created:true grant.
+ * refused this call without recording a claim. Callers may retry in the same database.
+ * Separate pools do not deduplicate jobs; switching pools requires independent
+ * coordination. Treat every other error as ambiguous, not as a refusal.
  * Even matching requests can fail on stopped attempts or missing evidence.
  * submit records the first accepted head and releases its slot atomically. A
  * successful same-head retry reconstructs the proposal and checks its digest.
