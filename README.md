@@ -92,3 +92,14 @@ This bounded session processes jobs sequentially. One outbound author process an
 `bun model.ts prompt "$job"` prints a bounded test-design task for the public mask parser. Give that JSON to your chosen model and pipe its JSON response to `bun model.ts check "$job"`. The checker accepts data only, checks the task ID and input hash, and verifies each proposed expectation independently. It never evaluates model output or logs in to a provider. The input hash correlates results; it does not prove which model produced them.
 
 After validating every expectation, `check` runs cases against the bundled parser. Exit 4 indicates an incorrect expectation; exit 3 indicates the parser disagreed with a validated case.
+
+For durable model tasks, use a fresh 32-character lowercase hex job ID:
+
+```sh
+bun model-job.ts reserve "$job"
+# Only created:true returns a task. Forward it once to your chosen model.
+bun model-job.ts submit "$job" < response.json
+bun model-job.ts status "$job"
+```
+
+The `parser_jobs` table in `.kinetic/jobs.db` stores the prompt before returning it, separately from scripted table jobs. If the reservation reply is lost, `unconfirmed` does not authorize another launch. If submission is interrupted, inspect status or resend the exact response bytes. Status rechecks the saved report offline against the current assignment and parser. Keep the trusted local database and matching checkout; this is not provider authentication or disk-loss recovery.
