@@ -385,6 +385,21 @@ test('capacity discovery reads initialized pools without reserving or changing t
    await check(0,0,0);
    local.set(2);await check(2,0,2);
    expect(db.query("SELECT name FROM sqlite_master WHERE name='packets'").get()).toBeNull();
+   // The last snapshot advertised two free slots. Pause before dispatch.
+   local.set(0);
+   const controller=new Ledger(":memory:"),job="ab".repeat(16);
+   try{
+    const {port,done}=await coordinate(controller,job,"author",host,{mode:"run",certificate:peer.cert});
+    const child=Bun.spawn([process.execPath,join(import.meta.dir,"tls-node.ts")],{cwd:dir,env:{},stdin:"pipe",stderr:"ignore"});
+    child.stdin.write(JSON.stringify({...peer,port,ca:host.cert,role:"author"}));child.stdin.end();
+    try{
+     const reply=await done;
+     expect(reply).toEqual({refused:"capacity",attempt:controller.current(job,"author")});
+     expect(outstanding(controller,job,"author").state).toBe("refused");
+     expect(controller.read(job,"author")).toBeNull();
+     expect(local.status()).toEqual({slots:0,used:0});
+    }finally{child.kill();await child.exited}
+   }finally{controller.close()}
   }finally{db.close()}
  }finally{rmSync(dir,{recursive:true,force:true})}
 },15000);
