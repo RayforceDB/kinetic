@@ -66,3 +66,5 @@ The local ledger records the producing attempt when it saves the author result a
 ### Vary the coding task
 
 `bun local.ts start "$job" 0f` generates a TypeScript table counting only set bits in the low nibble. The optional mask is exactly two lowercase hex digits; omitting it means `ff` (all bits). `resume` and `status` use the stored input. Repeat `start` with the same mask or use a new job ID. A different mask is rejected before dispatch. The demo and plain batch commands still use `ff`.
+
+New author claims store a separate copy of the mask at admission. A missing or changed input row blocks dispatch, replacement and recording. Earlier fixed jobs still use `ff`. Variable masks recorded before admission pins existed cannot be verified by this version; keep the original ledger and build together for those jobs.

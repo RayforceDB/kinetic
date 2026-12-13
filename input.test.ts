@@ -32,3 +32,44 @@ test('distinct jobs retain input through review and refuse changed retries befor
     expect(launches).toBe(0);
   } finally {rmSync(dir,{recursive:true,force:true})}
 });
+
+import {Database} from 'bun:sqlite';
+import {Ledger} from './ledger';
+import {round} from './protocol';
+
+test('stopped author retains its admitted mask through replacement',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'kinetic-pin-'));
+  const job='da'.repeat(16);
+  try {
+    await expect(local(['start',job,'01'],dir,async()=>{throw Error('stopped')})).rejects.toThrow('stopped');
+    const path=join(dir,'.kinetic','jobs.db');
+    const db=new Ledger(path), raw=new Database(path);
+    try {
+      const attempt=db.current(job,'author')!;
+      const delayed=round(job,db,attempt);
+      for(const changed of ['80','ff']) {
+        raw.run(changed==='80'?"UPDATE inputs SET mask='80'":"DELETE FROM inputs");
+        expect(()=>delayed.offer('author')).toThrow('Input pin');
+        expect(()=>delayed.record('author',{job,role:'author',value:implement(changed)})).toThrow('Input pin');
+        await expect(local(['replace-stopped',job,attempt],dir)).rejects.toThrow('Input pin');
+        expect(db.read(job,'author')).toBeNull();
+      }
+      raw.run("INSERT INTO inputs VALUES(?, '01')",job);
+      expect((await local(['replace-stopped',job,attempt],dir)).state).toBe('awaiting-review');
+      expect((await local(['resume',job],dir)).state).toBe('verified');
+    } finally {db.close();raw.close()}
+  } finally {rmSync(dir,{recursive:true,force:true})}
+});
+
+test('pre-mask fixed job resumes after schema upgrade',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'kinetic-fixed-'));
+  const job='ad'.repeat(16);
+  try {
+    await local(['start',job],dir);
+    const raw=new Database(join(dir,'.kinetic','jobs.db'));
+    try {raw.exec('DROP TABLE inputs; ALTER TABLE claims DROP COLUMN admitted');}
+    finally {raw.close()}
+    expect((await local(['status',job],dir)).state).toBe('awaiting-review');
+    expect((await local(['resume',job],dir)).state).toBe('verified');
+  } finally {rmSync(dir,{recursive:true,force:true})}
+});

@@ -16,7 +16,10 @@ export class Ledger {
       this.db.run(`CREATE TABLE IF NOT EXISTS attempts (seq INTEGER PRIMARY KEY, job TEXT NOT NULL, role TEXT NOT NULL, id TEXT UNIQUE NOT NULL, predecessor TEXT UNIQUE)`);
       this.db.run(`CREATE INDEX IF NOT EXISTS attempts_role ON attempts(job,role,seq)`);
       this.db.run(`CREATE TABLE IF NOT EXISTS capacity (id INTEGER PRIMARY KEY CHECK(id=1), slots INTEGER NOT NULL CHECK(slots BETWEEN 0 AND 64))`);
-      this.db.run(`CREATE TABLE IF NOT EXISTS claims (job TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(job, role))`);
+      this.db.run('CREATE TABLE IF NOT EXISTS claims (job TEXT NOT NULL, role TEXT NOT NULL, admitted TEXT, PRIMARY KEY(job, role))');
+      if (!this.hasPinColumn()) this.db.transaction(() => {
+        if (!this.hasPinColumn()) this.db.run('ALTER TABLE claims ADD COLUMN admitted TEXT');
+      }).immediate();
       this.db.run(`
         CREATE TABLE IF NOT EXISTS ledger (
           job TEXT NOT NULL,
@@ -38,9 +41,21 @@ export class Ledger {
     return write ? tx.immediate() : tx.deferred();
   }
 
+  private hasPinColumn() {
+    return !!this.db.query("SELECT 1 FROM pragma_table_info('claims') WHERE name='admitted'").get();
+  }
+
   mask(job: string): string {
-    if (!this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inputs'").get()) return 'ff';
-    return this.db.query<{mask:string},[string]>('SELECT mask FROM inputs WHERE job=?').get(job)?.mask ?? 'ff';
+    const row = this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inputs'").get()
+      ? this.db.query<{mask:string},[string]>('SELECT mask FROM inputs WHERE job=?').get(job) : null;
+    if (this.claimed(job,'author')) {
+      const pin = this.hasPinColumn() ? this.db.query<{admitted:string|null},[string]>(
+        "SELECT admitted FROM claims WHERE job=? AND role='author'"
+      ).get(job)?.admitted : null;
+      // Pre-mask jobs had no input row. Never infer a variable mask for them.
+      if (pin == null ? row && row.mask !== 'ff' : row?.mask !== pin) throw Error('Input pin mismatch');
+    }
+    return row?.mask ?? 'ff';
   }
 
   bind(job: string, mask: string) {
@@ -92,6 +107,7 @@ export class Ledger {
   }
 
   current(job: string, role: Role): string | null {
+    this.mask(job);
     if (!this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempts'").get()) return null;
     const rows = this.db.query<{id:string, predecessor:string|null},[string,Role]>(
       'SELECT id, predecessor FROM attempts WHERE job=? AND role=? ORDER BY seq'
@@ -136,7 +152,9 @@ export class Ledger {
       const producer = this.authorBinding(job,false);
       this.db.run("UPDATE bindings SET review=? WHERE job=?",producer,job);
     }
-    this.db.run('INSERT INTO claims(job,role) VALUES(?,?)', job, role);
+    const mask = this.mask(job);
+    if (role === 'author') this.db.run('INSERT OR IGNORE INTO inputs VALUES(?,?)',job,mask);
+    this.db.run('INSERT INTO claims(job,role,admitted) VALUES(?,?,?)',job,role,mask);
     return this.append(job,role,null);
   }
 
