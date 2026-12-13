@@ -153,3 +153,9 @@ the author can return its stored packet after a lost response. The coordinator
 still validates the files and the review digest. This is a separate experiment,
 not the transport used by `session.ts`. It trusts local storage and bootstrap;
 separate directories on one host do not isolate users. No provider is called.
+
+In this fixture the controller reserves a durable attempt before dispatch. A
+fresh controller can look up an existing packet by that attempt without starting
+work. A missing packet leaves execution unconfirmed. Only after the predecessor
+has exited does the test explicitly replace it. A late reply from the old attempt
+is then rejected even if the computed files are identical.

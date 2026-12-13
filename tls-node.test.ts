@@ -1,3 +1,4 @@
+import {dispatch,recover,accept} from './tls-attempt';
 import {test,expect} from 'bun:test';
 import {createServer} from 'node:tls';
 import {once} from 'node:events';
@@ -19,7 +20,8 @@ function identity(){
 test('role-pinned outbound nodes recover a discarded packet',async()=>{
  const dir=mkdtempSync('/tmp/kin-tls-');
  const host=identity(),nodes={author:identity(),reviewer:identity()};
- const db=new Ledger(join(dir,'controller.db')),task=round('aa'.repeat(16),db);
+ const path=join(dir,'controller.db'),job='aa'.repeat(16);
+ let db=new Ledger(path),request=dispatch(db,job,'author');
  for(const role of Object.keys(nodes))mkdirSync(join(dir,role));
  async function exchange(role:Role,peer:Role,mode='normal'){
   const result=Promise.withResolvers<any>();
@@ -27,7 +29,7 @@ test('role-pinned outbound nodes recover a discarded packet',async()=>{
    if(!s.authorized||s.getPeerCertificate().fingerprint256!==new X509Certificate(nodes[role].cert).fingerprint256){s.destroy();result.resolve(null);return}
    receive(s).then(result.resolve,result.reject).finally(()=>s.destroy());
    if(mode==='silent')return;
-   s.write(JSON.stringify(task.offer(role))+'\n');
+   s.write(JSON.stringify(request)+'\n');
   });
   server.on('tlsClientError',()=>result.reject(Error('TLS rejected')));
   server.listen(0,'127.0.0.1');await once(server,'listening');
@@ -47,10 +49,40 @@ test('role-pinned outbound nodes recover a discarded packet',async()=>{
   expect(Date.now()-start).toBeLessThan(4000);
   expect(await Bun.file(file).exists()).toBe(false);
   const lost=await exchange('author','author');
-  expect(task.status().state).toBe('awaiting-author');
+  db.close();db=new Ledger(path);
+  expect(round(job,db).status().state).toBe('awaiting-author');
+  request=dispatch(db,job,'author',lost.attempt);
+  expect(()=>accept(db,job,'author',lost)).toThrow('Stale attempt');
+  const launch=request;
+  request=recover(db,job,'author');
+  await expect(exchange('author','author')).rejects.toThrow('Disconnected');
+  const check=new Database(file,{readonly:true});
+  expect(check.query('SELECT attempt FROM packets').all()).toEqual([{attempt:lost.attempt}]);
+  check.close();
+  request=launch;
+  const replacement=await exchange('author','author');
+  expect(replacement.attempt).not.toBe(lost.attempt);
+  db.close();
+  function restart(packet?:unknown){
+   const child=Bun.spawnSync([process.execPath,'-e',`
+    import {Ledger} from './ledger';
+    import {recover,accept} from './tls-attempt';
+    const {path,job,packet}=await Bun.stdin.json();
+    const db=new Ledger(path,!packet);
+    try{console.log(JSON.stringify(packet?accept(db,job,'author',packet):recover(db,job,'author')))}finally{db.close()}
+   `],{cwd:import.meta.dir,env:{},stdin:Buffer.from(JSON.stringify({path,job,packet})),timeout:3000});
+   if(child.exitCode!==0)throw Error(child.stderr.toString());
+   return JSON.parse(child.stdout.toString());
+  }
+  request=restart();
   const local=new Database(file);local.run("CREATE TRIGGER no_insert BEFORE INSERT ON packets BEGIN SELECT RAISE(ABORT,'no rerun'); END");local.close();
-  const recovered=await exchange('author','author');expect(recovered).toEqual(lost);task.record('author',recovered);
-  task.record('reviewer',await exchange('reviewer','reviewer'));
-  expect(task.status().state).toBe('verified');
+  const recovered=await exchange('author','author');expect(recovered).toEqual(replacement);
+  db=new Ledger(path);
+  expect(()=>accept(db,job,'author',lost)).toThrow('Stale attempt');
+  expect(restart(recovered).created).toBe(true);
+  expect(restart(recovered).created).toBe(false);
+  request=dispatch(db,job,'reviewer');
+  accept(db,job,'reviewer',await exchange('reviewer','reviewer'));
+  expect(round(job,db).status().state).toBe('verified');
  }finally{db.close();rmSync(dir,{recursive:true,force:true})}
 },15000);
