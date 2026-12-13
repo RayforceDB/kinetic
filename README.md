@@ -62,3 +62,7 @@ The new attempt inherits the outstanding slot. A paused or over-limit ledger ref
 Review attempts pin the exact stored author bytes. Status and replacement reject broken attempt chains or changed review input. This assumes trusted local storage, not tamper-proof history. Use a fresh working directory when upgrading from a build that recorded attempt IDs without the corresponding history heads. Keep the original version and database together for those jobs.
 
 The local ledger records the producing attempt when it saves the author result and pins that identity again when reserving review. Equal file contents from another attempt cannot stand in for the reviewed job. Older ledgers without these bindings cannot establish this link; use a fresh directory rather than inferring it from stored bytes.
+
+### Vary the coding task
+
+`bun local.ts start "$job" 0f` generates a TypeScript table counting only set bits in the low nibble. The optional mask is exactly two lowercase hex digits; omitting it means `ff` (all bits). `resume` and `status` use the stored input. Repeat `start` with the same mask or use a new job ID. A different mask is rejected before dispatch. The demo and plain batch commands still use `ff`.

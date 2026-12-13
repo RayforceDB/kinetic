@@ -17,7 +17,7 @@ export function round(job: string, db: Ledger, attempt?: string) {
   function files() {
     const value = result('author');
     if (value === null) return null;
-    if (!review(value)) throw Error('Invalid artifact');
+    if (!review(value, db.mask(job))) throw Error('Invalid artifact');
     return value;
   }
   function check(report: unknown) {
@@ -35,9 +35,9 @@ export function round(job: string, db: Ledger, attempt?: string) {
       return db.decide(false, () => {
         authorize(role);
         if (result(role) !== null) return { state: 'done' };
-        if (role === 'author') return { state: 'ready', job, role };
+        if (role === 'author') return { state: "ready", job, mask: db.mask(job), role };
         const artifact = files();
-        return artifact ? { state: 'ready', job, role, files: artifact } : { state: 'waiting' };
+        return artifact ? { state: "ready", job, mask: db.mask(job), role, files: artifact } : { state: 'waiting' };
       });
     },
     record(role: Role, message: any) {
@@ -45,7 +45,7 @@ export function round(job: string, db: Ledger, attempt?: string) {
         authorize(role);
         if (message.job !== job || message.role !== role) throw Error('Wrong assignment');
         if (role === 'reviewer') check(message.value);
-        else if (!review(message.value)) throw Error('Invalid artifact');
+        else if (!review(message.value, db.mask(job))) throw Error('Invalid artifact');
         return { created: db.record(job, role, JSON.stringify(message.value), attempt) };
       });
     },

@@ -16,8 +16,8 @@ for (;;) {
   if (offer.state === 'done') break;
   if (offer.state === 'waiting') { await Bun.sleep(25); continue; }
   if (offer.state !== 'ready' || offer.role !== role) throw Error('Wrong assignment');
-  if (role === 'reviewer' && !review(offer.files)) throw Error('Rejected files');
-  const value = role === 'author' ? implement() : digest(offer.files);
+  if (role === 'reviewer' && !review(offer.files, offer.mask)) throw Error('Rejected files');
+  const value = role === 'author' ? implement(offer.mask) : digest(offer.files);
   await request(JSON.stringify({ job: offer.job, role, value }));
   break;
 }

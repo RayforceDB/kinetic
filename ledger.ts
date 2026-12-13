@@ -10,6 +10,7 @@ export class Ledger {
     try {
       this.db.run('PRAGMA busy_timeout = 5000');
       if (readonly) return;
+      this.db.run(`CREATE TABLE IF NOT EXISTS inputs(job TEXT PRIMARY KEY, mask TEXT NOT NULL)`);
       this.db.run(`CREATE TABLE IF NOT EXISTS bindings (job TEXT PRIMARY KEY, producer TEXT NOT NULL, review TEXT)`);
       this.db.run('CREATE TABLE IF NOT EXISTS heads(job TEXT, role TEXT, id TEXT NOT NULL, input TEXT, PRIMARY KEY(job,role))');
       this.db.run(`CREATE TABLE IF NOT EXISTS attempts (seq INTEGER PRIMARY KEY, job TEXT NOT NULL, role TEXT NOT NULL, id TEXT UNIQUE NOT NULL, predecessor TEXT UNIQUE)`);
@@ -35,6 +36,19 @@ export class Ledger {
   decide<T>(write: boolean, fn: () => T): T {
     const tx = this.db.transaction(fn);
     return write ? tx.immediate() : tx.deferred();
+  }
+
+  mask(job: string): string {
+    if (!this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inputs'").get()) return 'ff';
+    return this.db.query<{mask:string},[string]>('SELECT mask FROM inputs WHERE job=?').get(job)?.mask ?? 'ff';
+  }
+
+  bind(job: string, mask: string) {
+    if (!this.db.inTransaction) throw Error('Binding requires transaction');
+    if (!this.claimed(job,'author') && this.read(job,'author') === null) {
+      this.db.run('INSERT OR IGNORE INTO inputs VALUES(?,?)',job,mask);
+    }
+    if (this.mask(job) !== mask) throw Error('Job input mismatch');
   }
 
   claimed(job: string, role: Role): boolean {
