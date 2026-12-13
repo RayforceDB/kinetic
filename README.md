@@ -78,3 +78,11 @@ bun batch.ts 2 0123456789abcdef0123456789abcdef:01 fedcba9876543210fedcba9876543
 The last job uses `ff`. IDs must be unique even across different masks. Before launching any worker, Kinetic binds all inputs in one transaction. If a later ID conflicts with its existing mask, the entire batch is rejected without reserving the earlier IDs. Repeat the same inputs after a restart, even for jobs that had not reached a free slot.
 
 `bun local.ts status "$job" 01` also checks the requested mask before returning an admitted job's status, even before review. A mask conflict during this check or batch preflight exits 2 with JSON `state: input-conflict`, the conflicting `job`, `requested` mask and an empty `nodes` array. No worker was launched by that invocation. A missing reply does not provide this guarantee.
+
+### Reuse two local nodes
+
+```sh
+bun session.ts 0123456789abcdef0123456789abcdef:01 fedcba9876543210fedcba9876543210:80
+```
+
+This bounded session processes jobs sequentially. One outbound author process and one outbound reviewer process poll a single loopback coordinator. Each assignment has its own ledger claim. In a fresh directory, both result rows show the same pair of process IDs. Once the nodes exit, use `local.ts status` or rerun the session to read verified results without spawning workers. This is a scripted exercise, not a network service or model integration.
