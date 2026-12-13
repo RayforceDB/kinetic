@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { batch } from './batch';
@@ -89,6 +89,14 @@ test('mixed masks are reserved before dispatch, including delayed jobs', async (
 
 test('duplicate job IDs with different valid masks are rejected at preflight', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'kinetic-dupmask-'));
-  // TODO: assertions
-  rmSync(cwd,{recursive:true,force:true});
+  let launches = 0;
+  const refuse = async () => { launches++; throw Error('unexpected launch'); };
+  try {
+    await expect(batch(['2', ids[0]+':01', ids[0]+':80'], cwd, refuse)).rejects.toThrow('Expected');
+    await expect(batch(['2', ids[0], ids[0]+':01'], cwd, refuse)).rejects.toThrow('Expected');
+    expect(launches).toBe(0);
+    expect(existsSync(join(cwd,'.kinetic','jobs.db'))).toBe(false);
+  } finally {
+    rmSync(cwd,{recursive:true,force:true});
+  }
 });
