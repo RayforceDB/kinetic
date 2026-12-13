@@ -35,7 +35,11 @@ export async function node(afterCommit?:()=>void,afterAdmission?:()=>void){
   const row=db.query('SELECT input,packet FROM packets WHERE attempt=?').get(attempt) as {input:string,packet:string}|null;
   if(row){if(row.input!==input)throw Error('Conflict');return row.packet}
   if(!local)throw Error('No result');
-  local.claim(attempt);
+  if(!local.claim(attempt)){
+   const refusal=JSON.stringify({attempt,job:offer.job,role,refused:'capacity',input});
+   db.run('INSERT INTO packets VALUES(?,?,?)',[attempt,input,refusal]);
+   return refusal;
+  }
   return null;
  });
  let packet=local?reserve.immediate():reserve.deferred();

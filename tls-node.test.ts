@@ -208,12 +208,12 @@ for(const kill of [false,true])test(kill?'stopped worker requires explicit local
  const policy=pool(local),worker=join(import.meta.dir,'tls-node.ts');
  const first='ab'.repeat(16),second='ac'.repeat(16),third='ad'.repeat(16);
  const children:Bun.Subprocess[]=[];
- async function start(job:string,hold=false,lookup=false){
+ async function start(job:string,hold=false,lookup=false,drop=false){
   const {port,done}=await coordinate(db,job,'author',host,lookup?{mode:'lookup'}:{mode:'run',certificate:peer.cert});
-  const args=hold?['-e',`import {node} from ${JSON.stringify(worker)};import {existsSync} from 'node:fs';await node(()=>process.exit(79),()=>{console.log('claimed');const end=Date.now()+3000;while(!existsSync('release')&&Date.now()<end)Bun.sleepSync(10)});`]:[worker];
+  const args=drop?['-e',`import {node} from ${JSON.stringify(worker)};await node(()=>process.exit(79));`]:hold?['-e',`import {node} from ${JSON.stringify(worker)};import {existsSync} from 'node:fs';await node(()=>process.exit(79),()=>{console.log('claimed');const end=Date.now()+3000;while(!existsSync('release')&&Date.now()<end)Bun.sleepSync(10)});`]:[worker];
   const child=Bun.spawn([process.execPath,...args],{cwd:dir,env:{},stdin:'pipe',stdout:'pipe',stderr:'pipe'});children.push(child);
   child.stdin.write(JSON.stringify({...peer,port,role:'author',ca:host.cert}));child.stdin.end();
-  return {child,result:done.then(()=> 'saved',e=>e.message)};
+  return {child,result:done.then(r=>'refused' in r?r:'saved',e=>e.message)};
  }
  try{
   const held=await start(first,true);
@@ -226,7 +226,7 @@ for(const kill of [false,true])test(kill?'stopped worker requires explicit local
    expect(await held.result).toBe('Disconnected');
    const cli=(...args:string[])=>Bun.spawnSync([process.execPath,join(import.meta.dir,'node-limit.ts'),...args],{cwd:dir,env:{}});
    expect(JSON.parse(cli().stdout.toString()).active).toEqual([{attempt}]);
-   expect(await (await start(second)).result).toBe('Disconnected');
+   expect(await (await start(second)).result).toEqual({refused:'capacity',attempt:db.current(second,'author')});
    expect(cli('release-stopped',crypto.randomUUID()).exitCode).not.toBe(0);
    expect(policy.status().used).toBe(1);
    const release=()=>JSON.parse(cli('release-stopped',attempt).stdout.toString());
@@ -235,21 +235,38 @@ for(const kill of [false,true])test(kill?'stopped worker requires explicit local
    expect(()=>local.transaction(()=>policy.claim(attempt)).immediate()).toThrow('Stopped attempt');
    expect(()=>local.transaction(()=>policy.finish(attempt)).immediate()).toThrow('Missing local claim');
    expect(await (await start(third)).result).toBe('saved');
-   expect(local.query('SELECT attempt FROM packets').all()).toEqual([{attempt:db.current(third,'author')}]);
+   expect(local.query("SELECT attempt FROM packets WHERE json_extract(packet,'$.refused') IS NULL").all()).toEqual([{attempt:db.current(third,'author')}]);
    expect(db.current(first,'author')).toBe(attempt);
    return;
   }
   const busy=await start(second);
-  expect(await busy.result).toBe('Disconnected');
-  expect(await busy.child.stderr.text()).toContain('Local capacity unavailable');
+  expect(await busy.result).toEqual({refused:'capacity',attempt:db.current(second,'author')});
   policy.set(0);
   await Bun.write(join(dir,'release'),'ok');
   expect(await held.child.exited).toBe(79);expect(await held.result).toBe('Disconnected');
   expect(policy.status()).toEqual({slots:0,used:0});
-  const paused=await start(third);
+  const paused=await start(third,false,false,true);
   expect(await paused.result).toBe('Disconnected');
-  expect(await paused.child.stderr.text()).toContain('Local capacity unavailable');
+  expect(await paused.child.exited).toBe(79);
+  const attempt=db.current(third,'author');
+  policy.set(1);
+  const delayed={...recover(db,third,"author"),op:"run"};
+  const response=Promise.withResolvers<any>();
+  const server=createServer({...host,requestCert:true,rejectUnauthorized:true},s=>{
+   if(!s.authorized||identityPin(s.getPeerCertificate().raw)!==delayed.node){s.destroy();return}
+   receive(s).then(response.resolve,response.reject);s.write(JSON.stringify(delayed)+"\n");
+  });
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  const retry=Bun.spawn([process.execPath,worker],{cwd:dir,env:{},stdin:"pipe",stderr:"pipe"});children.push(retry);
+  retry.stdin.write(JSON.stringify({...peer,port:(server.address() as {port:number}).port,role:"author",ca:host.cert}));retry.stdin.end();
+  const timer=setTimeout(()=>response.reject(Error("Deadline")),4000);
+  try{expect(await response.promise).toEqual({attempt,job:third,role:"author",refused:"capacity",input:digest(delayed.offer)})}
+  finally{clearTimeout(timer);server.close();retry.kill()}
+  for(let i=0;i<2;i++)expect(await (await start(third,false,true)).result).toEqual({refused:'capacity',attempt});
+  expect(db.current(third,'author')).toBe(attempt);
+  expect(db.read(third,'author')).toBeNull();
+  policy.set(0);
   expect(await (await start(first,false,true)).result).toBe('saved');
-  expect(local.query('SELECT count(*) AS n FROM packets').get()).toEqual({n:1});
+  expect(local.query("SELECT count(*) AS n FROM packets WHERE json_extract(packet,'$.refused') IS NULL").get()).toEqual({n:1});
  }finally{for(const child of children){child.kill();await child.exited}local.close();db.close();rmSync(dir,{recursive:true,force:true})}
 },15000);

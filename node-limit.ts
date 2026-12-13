@@ -25,8 +25,10 @@ export function pool(db:Database){
   if(!db.inTransaction)throw Error('Transaction required');
   if(db.query('SELECT 1 FROM stopped WHERE attempt=?').get(attempt))throw Error('Stopped attempt');
   const {slots,used}=status();
-  if(used>=slots)throw Error('Local capacity unavailable');
+  if(db.query('SELECT 1 FROM active WHERE attempt=?').get(attempt))throw Error('Already active');
+  if(used>=slots)return false;
   db.run('INSERT INTO active VALUES(?)',attempt);
+  return true;
  },finish(attempt:string){
   if(!db.inTransaction||db.run('DELETE FROM active WHERE attempt=?',attempt).changes!==1)throw Error('Missing local claim');
  }};
