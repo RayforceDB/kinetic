@@ -62,3 +62,35 @@ test('FAIL review is terminal across fresh CLI processes',()=>{
   expect(after.review).toEqual(first.review);
  }finally{rmSync(cwd,{recursive:true,force:true})}
 });
+test('stopped author hands off a scoped draft once across CLI restarts',()=>{
+ const cwd=mkdtempSync(join(tmpdir(),'coding-'));
+ const id='bc'.repeat(16),file=join(import.meta.dir,'coding.ts');
+ function run(...cmd:string[]){
+  const p=Bun.spawnSync(cmd,{cwd,env:{PATH:process.env.PATH}});
+  if(p.exitCode!==0)throw Error(p.stderr.toString());
+  return p.stdout.toString().trim();
+ }
+ const git=(...args:string[])=>run('git','-c','user.name=Test','-c','user.email=test@example.invalid',...args);
+ const call=(op:string,...args:string[])=>JSON.parse(run(process.execPath,file,op,id,...args));
+ function save(text:string){writeFileSync(join(cwd,'foo.ts'),text);git('add','foo.ts');git('commit','-qm','test');return git('rev-parse','HEAD')}
+ try {
+  git('init','-q');const base=save('before');
+  call('assign','author',base,'foo.ts');
+  function outside(){writeFileSync(join(cwd,'other.ts'),'x');git('add','other.ts');git('commit','-qm','outside');return git('rev-parse','HEAD')}
+  const transfer=(draft:string)=>call('handoff-stopped','author','next',draft);
+  expect(()=>transfer(outside())).toThrow('Outside assignment');git('reset','--hard',base);
+  const draft=save('TODO');expect(transfer(draft).created).toBe(true);
+  expect(transfer(draft).created).toBe(false);
+  expect(call('status').handoff.draft.head).toBe(draft);
+  expect(()=>call('submit',draft,'next')).toThrow('Wrong parent');
+  expect(()=>call('submit',outside(),'next')).toThrow('Outside assignment');git('reset','--hard',draft);
+  const head=save('final');
+  expect(()=>call('submit',head)).toThrow('Invalid submission');
+  expect(()=>call('submit',head,'author')).toThrow('Invalid submission');
+  const {digest}=call('submit',head,'next').proposal;
+  const review=(name:string)=>call('review',name,head,digest,'PASS','Verified both commits');
+  for(const name of ['author','next'])expect(()=>review(name)).toThrow('Review mismatch');
+  expect(review('reader').created).toBe(true);
+  expect(call('status').state).toBe('PASS');
+ }finally{rmSync(cwd,{recursive:true,force:true})}
+},15000);

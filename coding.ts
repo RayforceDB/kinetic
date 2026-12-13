@@ -24,9 +24,9 @@ function review(a:ReturnType<typeof assignment>,p:ReturnType<typeof proposal>,ar
 
 type Row={body:string,pin:string};
 export function coding([op,id,...args]:string[]){
-  const stages=['assign','submit','review'];
+  const stages=['assign','submit','review','handoff-stopped'];
   if(!/^[a-f0-9]{32}$/.test(id)||(!stages.includes(op)&&op!=='status')||
-    (op==='status'&&args.length)||(op==='submit'&&args.length!==1))throw Error('Invalid coding request');
+    (op==='status'&&args.length)||(op==='handoff-stopped'&&args.length!==3))throw Error('Invalid coding request');
   if(op==='assign')mkdirSync('.kinetic',{recursive:true,mode:0o700});
   const db=new Database('.kinetic/jobs.db',op==='status'?{readonly:true}:op==='assign'?{create:true}:{readwrite:true});
   try {
@@ -37,18 +37,33 @@ export function coding([op,id,...args]:string[]){
       if(!row&&op!=='assign')throw Error('Unknown assignment');
       if(row&&row.pin!==hash(row.body))throw Error('Damaged coding evidence');
       const history:string[][]=row?JSON.parse(row.body):[];
-      if(row&&(!Array.isArray(history)||!history.length||history.length>3))throw Error('Invalid history');
-      const index=stages.indexOf(op);
-      if(index>history.length)throw Error('Missing prerequisite');
+      if(row&&(!Array.isArray(history)||!history.length||history.length>4||history.some(h=>!Array.isArray(h))))throw Error('Invalid history');
+      // Legacy submit rows contain only the commit. A transfer has three fields.
+      const transfer=history[1]?.length===3||(!history[1]&&op==='handoff-stopped');
+      if(op==='handoff-stopped'&&!transfer)throw Error('Already submitted');
+      const order=transfer?['assign','handoff-stopped','submit','review']:['assign','submit','review'];
+      const index=order.indexOf(op);
+      if(history.length>order.length||index>history.length)throw Error('Missing prerequisite');
       const created=index===history.length;
       if(created)history.push(args);
       else if(index>=0&&JSON.stringify(args)!==JSON.stringify(history[index]))throw Error('Conflicting retry');
       const a=assignment(id,history[0]);
-      const p=history[1]?proposal(a,history[1][0]):undefined;
-      const r=p&&history[2]?review(a,p,history[2]):undefined;
+      let active=a, handoff;
+      if(transfer){
+        const [from,to,draft]=history[1];
+        if(from!==a.author||actor(to)===from)throw Error('Invalid handoff');
+        handoff={from,to,draft:proposal(a,draft)};
+        active=assignment(id,[to,draft,...a.paths]);
+      }
+      const submission=history[order.indexOf('submit')];
+      if(submission&&(transfer?submission.length!==2||submission[1]!==active.author:submission.length!==1))throw Error('Invalid submission');
+      const p=submission?proposal(active,submission[0]):undefined;
+      const audit=history[order.indexOf('review')];
+      if(audit&&audit[0]===a.author)throw Error('Review mismatch');
+      const r=p&&audit?review(active,p,audit):undefined;
       const body=JSON.stringify(history);
       if(created)db.run('INSERT OR REPLACE INTO coding VALUES(?,?,?)',id,body,hash(body));
-      return {created,assignment:a,proposal:p,review:r,state:r?r.verdict:p?'submitted':'assigned'};
+      return {created,assignment:a,handoff,proposal:p,review:r,state:r?r.verdict:p?'submitted':handoff?'transferred':'assigned'};
     });
     return op==='status'?tx():tx.immediate();
   } finally {db.close()}

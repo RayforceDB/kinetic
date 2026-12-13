@@ -130,3 +130,15 @@ bun coding.ts status "$job"
 ```
 
 Status reads `.kinetic/jobs.db` and rechecks Git objects without moving refs. Keep the base and review commit reachable. A lost reply can be recovered by repeating the same arguments; conflicting retries fail. `FAIL` is also terminal. Use a new ID for a revision. The trusted local operator supplies the report and participant names. Different labels are required but are not proof of identity or independent reasoning. Neither verdict runs code or merges anything.
+
+### Continue a stopped author's draft
+
+Before submission, the operator can transfer the job once after independently confirming the author stopped. A timeout is not confirmation. Keep the draft reachable in Git. It must be a direct child of the original base; the successor commits directly on top of it. Both changes must stay within the original paths.
+
+```sh
+bun coding.ts handoff-stopped "$job" author successor "$draft"
+bun coding.ts submit "$job" "$head" successor
+bun coding.ts status "$job"
+```
+
+Review the complete change from the original base through both commits. Use the normal `review` command with the final proposal digest and a reviewer distinct from both authors. The handoff records the operator's decision; it does not stop or launch a worker.
