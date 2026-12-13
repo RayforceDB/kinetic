@@ -10,6 +10,7 @@ export class Ledger {
     try {
       this.db.run('PRAGMA busy_timeout = 5000');
       if (readonly) return;
+      this.db.run(`CREATE TABLE IF NOT EXISTS bindings (job TEXT PRIMARY KEY, producer TEXT NOT NULL, review TEXT)`);
       this.db.run('CREATE TABLE IF NOT EXISTS heads(job TEXT, role TEXT, id TEXT NOT NULL, input TEXT, PRIMARY KEY(job,role))');
       this.db.run(`CREATE TABLE IF NOT EXISTS attempts (seq INTEGER PRIMARY KEY, job TEXT NOT NULL, role TEXT NOT NULL, id TEXT UNIQUE NOT NULL, predecessor TEXT UNIQUE)`);
       this.db.run(`CREATE INDEX IF NOT EXISTS attempts_role ON attempts(job,role,seq)`);
@@ -56,6 +57,26 @@ export class Ledger {
     return {limit: row?.slots ?? 8, used};
   }
 
+  // The result and the review reservation independently pin the producing attempt.
+  // Never infer that identity from equal output or the latest attempt alone.
+  private authorBinding(job: string, reserved: boolean): string {
+    const id = this.current(job,'author');
+    const pin = this.db.query<{producer:string,review:string|null},[string]>(
+      'SELECT producer,review FROM bindings WHERE job=?'
+    ).get(job);
+    if (!id || !pin || pin.producer !== id || pin.review !== (reserved ? id : null) ||
+        this.read(job,'author') === null) throw Error('Author binding mismatch');
+    return id;
+  }
+
+  validateReview(job: string) {
+    if (this.claimed(job,'reviewer')) {
+      if (!this.current(job,'reviewer')) throw Error('Attempt history incomplete');
+    } else if (this.claimed(job,'author') && this.read(job,'author') !== null) {
+      this.authorBinding(job,false);
+    }
+  }
+
   current(job: string, role: Role): string | null {
     if (!this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempts'").get()) return null;
     const rows = this.db.query<{id:string, predecessor:string|null},[string,Role]>(
@@ -69,6 +90,7 @@ export class Ledger {
     if (!head || !this.claimed(job,role) || head.id !== rows.at(-1)?.id ||
         rows.some((r,i)=>r.predecessor !== (rows[i-1]?.id ?? null))) throw Error('Attempt history incomplete');
     if (role === 'reviewer' && head.input !== this.read(job,'author')) throw Error('Review input changed');
+    if (role === "reviewer") this.authorBinding(job,true);
     return head.id;
   }
 
@@ -96,6 +118,10 @@ export class Ledger {
     if (!this.db.inTransaction) throw Error("Claim requires transaction");
     const {used,limit} = this.capacity();
     if (used >= limit) return false;
+    if (role === "reviewer") {
+      const producer = this.authorBinding(job,false);
+      this.db.run("UPDATE bindings SET review=? WHERE job=?",producer,job);
+    }
     this.db.run('INSERT INTO claims(job,role) VALUES(?,?)', job, role);
     return this.append(job,role,null);
   }
@@ -114,7 +140,12 @@ export class Ledger {
         ON CONFLICT (job, role) DO NOTHING
       `).run(job, role, payload);
 
-      if (changes === 1) return true;
+      if (changes === 1) {
+        if (role === "author" && attempt) {
+          this.db.run("INSERT INTO bindings(job,producer) VALUES(?,?)",job,attempt);
+        }
+        return true;
+      }
       // Records are immutable, so the winning insert is safe to read here.
       if (this.read(job, role) === payload) return false;
       throw new Error(`Ledger conflict for job ${job}, role ${role}`);

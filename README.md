@@ -60,3 +60,5 @@ Only after independently confirming the previous worker stopped, read its `attem
 The new attempt inherits the outstanding slot. A paused or over-limit ledger refuses replacement. Once the new attempt is committed, the old ID can neither submit results nor launch another replacement. After an interrupted command check status again; never assume a new attempt stopped just because a reply was lost.
 
 Review attempts pin the exact stored author bytes. Status and replacement reject broken attempt chains or changed review input. This assumes trusted local storage, not tamper-proof history. Use a fresh working directory when upgrading from a build that recorded attempt IDs without the corresponding history heads. Keep the original version and database together for those jobs.
+
+The local ledger records the producing attempt when it saves the author result and pins that identity again when reserving review. Equal file contents from another attempt cannot stand in for the reviewed job. Older ledgers without these bindings cannot establish this link; use a fresh directory rather than inferring it from stored bytes.

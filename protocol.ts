@@ -50,10 +50,17 @@ export function round(job: string, db: Ledger, attempt?: string) {
       });
     },
     status() {
-      const report = result('reviewer');
-      if (report === null) return { state: files() ? 'awaiting-review' : 'awaiting-author' };
-      check(report);
-      return { state: 'verified', digest: report };
+      return db.decide(false, () => {
+        const report = result('reviewer');
+        if (report === null) {
+          const artifact = files();
+          db.validateReview(job);
+          return { state: artifact ? "awaiting-review" : "awaiting-author" };
+        }
+        check(report);
+        db.validateReview(job);
+        return { state: 'verified', digest: report };
+      });
     },
   };
 }
