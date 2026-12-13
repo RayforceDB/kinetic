@@ -57,7 +57,7 @@ function fixture(cwd: string) {
     cwd, base, commit,
     legacy: (...args: string[]) => run(process.execPath, legacyPath, ...args),
     reset: () => git('reset', '--hard', base),
-    reserve: (job = id, author = 'author', pem = cert) => call('reserve', [job, author, base, paths, pem]),
+    reserve: (job = id, author = 'author', pem = cert, scope = paths) => call('reserve', [job, author, base, scope, pem]),
     submit: (attempt: string, head: string, pem = cert, job = id) => call('submit', [job, attempt, head, pem]),
     status: (job = id) => call('status', [job]),
     open: () => new Database(join(cwd, '.kinetic/jobs.db'), {readwrite: true}),
@@ -105,6 +105,28 @@ test('bound submissions require the reserved certificate, attempt, and Git scope
     // A competing writer prevents status from taking an immediate write transaction.
     db.run('BEGIN IMMEDIATE');
     expect(repo.status()).toEqual(replay);
+  } finally {
+    db.close();
+  }
+}), 15000);
+
+test('bound reservation retries reject changed paths before and after submission', () => withRepo(repo => {
+  const reserved = repo.reserve();
+  const retry = () => repo.reserve(id, 'author', cert, [...paths, 'other.ts']);
+  const db = repo.open();
+  try {
+    const local = pool(db);
+    local.set(1);
+    expect(() => retry()).toThrow('Conflicting retry');
+    expect(repo.status()).toEqual({...reserved, created: false});
+    expect(local.status()).toEqual({slots: 1, used: 1});
+
+    const head = repo.commit('foo.ts', 'after\n');
+    const completed = repo.submit(reserved.attempt, head);
+    expect(completed).toMatchObject({created: true, attempt: reserved.attempt, proposal: {head}});
+    expect(() => retry()).toThrow('Conflicting retry');
+    expect(repo.status()).toEqual({...completed, created: false});
+    expect(local.status()).toEqual({slots: 1, used: 0});
   } finally {
     db.close();
   }

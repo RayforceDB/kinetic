@@ -5,7 +5,24 @@ import {snapshot,inspect} from './snapshot';
 import {pool,readCapacity} from './node-limit';
 import {identityPin} from './tls-attempt';
 
-// Node-local, author-only storage. No transport, review or handoff lives here.
+/**
+ * Local submission storage in .kinetic/jobs.db. Run in the Git repository.
+ * The caller authenticates the author and obtains the certificate from a trusted
+ * source (e.g. the authenticated connection). Pinning it does not prove possession.
+ * Trust local storage: row checksums are unkeyed. Git checks use pinned objects.
+ *
+ * reserve treats application_id zero with both bound tables absent as first use.
+ * Only then, if no pool tables exist, can it create a one-slot pool. Otherwise a
+ * valid pool is required. Resetting that header and losing both tables can erase
+ * assignment history while surviving active claims still consume capacity.
+ *
+ * Only reserve returning created:true grants a launch. A successful exact retry
+ * returns the original attempt with created:false. Never relaunch on retry.
+ * Even matching requests can fail on stopped attempts or missing evidence.
+ * submit records the first accepted head and releases its slot atomically. A
+ * successful same-head retry reconstructs the proposal and checks its digest.
+ * status(id) reads the attempt and proposal (null while pending) without a cert.
+ */
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 type Cert=Buffer|string;
 type Row={body:string,pin:string};
@@ -56,7 +73,7 @@ function requirePool(db:Database){
 // file, which is indistinguishable from first use.
 const APP_ID=1263095364;
 const appId=(db:Database)=>(db.query('PRAGMA main.application_id').get() as {application_id:number}).application_id;
-// True when initialized (header and both tables valid); false only on genuine first use
+// True when initialized (header and both tables valid); false only on apparent first use
 // (zero header, no bound tables). Everything else throws.
 function requireBound(db:Database){
   const h=appId(db),b=has(db,'bound'),i=has(db,'bound_init');
