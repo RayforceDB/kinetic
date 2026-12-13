@@ -82,6 +82,9 @@ test('stopped author hands off a scoped draft once across CLI restarts',()=>{
   const draft=save('TODO');expect(transfer(draft).created).toBe(true);
   expect(transfer(draft).created).toBe(false);
   expect(call('status').handoff.draft.head).toBe(draft);
+  expect(()=>call('handoff-stopped','author','other',draft)).toThrow();
+  expect(call('status').handoff.draft.head).toBe(draft);
+  expect(call('status').handoff.from).toBe('author');
   expect(()=>call('submit',draft,'next')).toThrow('Wrong parent');
   expect(()=>call('submit',outside(),'next')).toThrow('Outside assignment');git('reset','--hard',draft);
   const head=save('final');
