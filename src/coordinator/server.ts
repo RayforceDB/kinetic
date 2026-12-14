@@ -28,6 +28,11 @@ export type Options={
 // Requests per client address per minute.
 const limits:Record<string,number>={'/api':240,'/pair/request':5,'/pair/status':60,'/pair':60,'/node/v1':240,other:60};
 export const bodyLimit=512*1024;
+// The public site: three static files built from web/ into site/.
+const siteFiles:Record<string,[string,string]>={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],
+ '/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
+const siteHeaders={'Cache-Control':'public, max-age=300','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+ 'Content-Security-Policy':"default-src 'none'; font-src data:; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data: https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
 
 function rateLimiter(now:()=>number){
  const windows=new Map<string,{start:number,count:number}>();
@@ -74,6 +79,11 @@ export function createCoordinator(options:Options):Coordinator{
   const target=new URL(path+new URL(req.url).search,origin);
   const forwarded=new Request(target.href,{method:req.method,headers:req.headers,body:req.method==='GET'||req.method==='HEAD'?null:req.body,signal:req.signal});
   if(path.startsWith('/api/'))return rest(req)!;
+  const site=siteFiles[path];
+  if(site){
+   if(req.method!=='GET'&&req.method!=='HEAD')return plain(405);
+   return new Response(Bun.file(`${import.meta.dir}/../../site/${site[0]}`),{headers:{...siteHeaders,'Content-Type':site[1]}});
+  }
   if(path==='/node/v1')return channel(forwarded);
   if(path==='/pair'){
    if(!operator(req))return plain(401,{'www-authenticate':'Basic realm="Kinetic coordinator", charset="UTF-8"'});

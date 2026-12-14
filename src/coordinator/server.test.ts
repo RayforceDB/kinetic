@@ -147,3 +147,17 @@ test('the GitHub App options are required together and a bad key fails clearly',
   for(const id of ['0','abc','1.5','-3'])expect(run(`--github-app-id=${id}`,`--github-app-key=${junk}`)).toEqual({code:2,err:expect.stringContaining('numeric App ID')});
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
+
+test('the public site is served with a strict content security policy',async()=>{
+ const {send}=setup();
+ for(const [path,type] of [['/','text/html'],['/app.js','text/javascript'],['/style.css','text/css']]){
+  const r=await send(path);
+  expect(r.status).toBe(200);
+  expect(r.headers.get('content-type')).toStartWith(type!);
+  expect(r.headers.get('content-security-policy')).toContain("img-src data: https://avatars.githubusercontent.com;");
+  expect(r.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+  expect((await r.text()).length).toBeGreaterThan(500);
+ }
+ expect((await send('/',{method:'POST'})).status).toBe(405);
+ expect((await send('/site/app.js')).status).toBe(404);
+});
