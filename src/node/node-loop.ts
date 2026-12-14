@@ -4,18 +4,23 @@ import type {UI} from './setup-node';
 import {poll,handle} from './device-client';
 import {backoff,describe,NodeError} from './node-error';
 import {cachedStatus} from './providers';
+import {record} from './activity';
+// The connection category the dashboard colours: a NodeError kind, or one of these.
+export type Connection='connecting'|'online'|'error'|import('./node-error').Kind;
 type Options={random?:()=>number,sleep?:(ms:number,signal:AbortSignal)=>Promise<void>,beat?:number};
 const pause=(ms:number,signal:AbortSignal)=>new Promise<void>(done=>{
  if(signal.aborted)return done();
  const timer=setTimeout(done,ms);signal.addEventListener('abort',()=>{clearTimeout(timer);done()},{once:true});
 });
 export function connect(db:Database,node:ReturnType<typeof runtime>,ui:UI,{random=Math.random,sleep=pause,beat}:Options={}){
- const controller=new AbortController(),signal=controller.signal;let state='Paired · connecting',failures=0,last:unknown;
+ const controller=new AbortController(),signal=controller.signal;let state='Paired · connecting',kind:Connection='connecting',failures=0,last:unknown;
  const tasks=new Set<Promise<void>>(),live:UI={...ui,status:cachedStatus(ui.status)};
  const paired=()=>!!db.query("select 1 from sqlite_master where name='device'").get()&&!!db.query('select 1 from device where approved=1').get();
- const ok=()=>{state='Online';failures=0;last=undefined};
+ // Connection changes go to the activity log once, not on every poll.
+ const set=(next:string,k:Connection)=>{if(next!==state)record(db,'connection',next);state=next;kind=k};
+ const ok=()=>{set('Online','online');failures=0;last=undefined};
  function fail(e:unknown){
-  if(signal.aborted)return;failures++;last=e;state=describe(e);
+  if(signal.aborted)return;failures++;last=e;set(describe(e),e instanceof NodeError?e.kind:'error');
   // The coordinator no longer knows this key. Keep it, so pressing B pairs the same key again.
   if(e instanceof NodeError&&e.kind==='unknown-device'){db.run('UPDATE device SET approved=0');failures=0;last=undefined}
  }
@@ -38,7 +43,7 @@ export function connect(db:Database,node:ReturnType<typeof runtime>,ui:UI,{rando
   }
  })();
  const halt=()=>{for(const job of node.control.jobs())if(job.state==='running')node.control.stop(job.id)};
- return {state:()=>state,running:()=>tasks.size,async stop(stopping=()=>{}){
+ return {state:()=>state,kind:()=>kind,running:()=>tasks.size,async stop(stopping=()=>{}){
   if(tasks.size)stopping();
   controller.abort();halt();await loop;
   // A task admitted by the last poll is tracked by now; stop it too, then wait for every task.

@@ -189,3 +189,16 @@ test('the keychain is read once per process and claude auth status once a minute
  now=59999;expect(await status('claude')).toBe('ready');expect(calls).toBe(2);
  now=60001;await status('claude');expect(calls).toBe(3);
 });
+
+test('the connection category is exposed and each change is logged once',async()=>{
+ const {recent}=await import('./activity');
+ const replies:(()=>unknown)[]=[()=>({offer:null}),()=>({offer:null}),()=>{throw new NodeError('rate-limited')},()=>({offer:null})];
+ const f=fixture(async()=>replies.shift()!());
+ const kinds:string[]=[],done=Promise.withResolvers<void>();
+ const link=connect(f.db,f.node,f.ui,{sleep:async()=>{kinds.push(link.kind());if(!replies.length){done.resolve();await new Promise(()=>{})}}});
+ expect(link.kind()).toBe('connecting');
+ await done.promise;
+ expect(kinds).toEqual(['online','online','rate-limited','online']);
+ expect(recent(f.db).map(e=>e.text)).toEqual(['Online','Rate limited · retrying','Online']);
+ f.db.close();
+});
