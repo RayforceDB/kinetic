@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
 import {createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {checkOrigin,createCoordinator} from './server';
@@ -127,4 +127,23 @@ test('with a GitHub client ID, nodes pair by signing in with GitHub',async()=>{
  expect(await (await send('/pair/request',{publicKey:n.key,name:'box'})).json()).toEqual({code:'ABCD-EFGH',method:'github',verify:'https://github.com/login/device'});
  expect(await (await send('/pair/status',{publicKey:n.key,code:'ABCD-EFGH'})).json()).toEqual({state:'approved',login:'octo'});
  expect((await handle(new Request('http://127.0.0.1:8080/node/v1',json(n.signed({op:'poll',limit:0,held:0}))),'203.0.113.9')).status).toBe(200);
+});
+
+test('the GitHub App options are required together and a bad key fails clearly',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-app-'));
+ try{
+  const junk=join(dir,'junk.pem');writeFileSync(junk,'not a key');
+  const ed=join(dir,'ed.pem');writeFileSync(ed,generateKeyPairSync('ed25519').privateKey.export({format:'pem',type:'pkcs8'}).toString());
+  const run=(...extra:string[])=>{
+   const r=Bun.spawnSync([process.execPath,join(import.meta.dir,'server.ts'),`--db=${join(dir,'c.db')}`,`--origin=${origin}`,'--listen=127.0.0.1:0',...extra],{stdin:new Blob([verifier]),stderr:'pipe'});
+   return {code:r.exitCode,err:r.stderr.toString()};
+  };
+  expect(run('--github-app-id=1').code).toBe(2);
+  expect(run(`--github-app-key=${junk}`).code).toBe(2);
+  const missing=run('--github-app-id=1',`--github-app-key=${join(dir,'missing.pem')}`);
+  expect(missing).toEqual({code:2,err:expect.stringContaining('Cannot read --github-app-key')});
+  expect(missing.err).toContain('ENOENT');
+  for(const key of [junk,ed])expect(run('--github-app-id=1',`--github-app-key=${key}`)).toEqual({code:2,err:expect.stringContaining('PEM RSA private key')});
+  for(const id of ['0','abc','1.5','-3'])expect(run(`--github-app-id=${id}`,`--github-app-key=${junk}`)).toEqual({code:2,err:expect.stringContaining('numeric App ID')});
+ }finally{rmSync(dir,{recursive:true,force:true})}
 });

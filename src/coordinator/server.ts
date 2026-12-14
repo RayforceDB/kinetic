@@ -5,6 +5,8 @@ import {deviceChannel} from './device-channel';
 import {panelAccess} from './panel-auth';
 import {githubPairing,type Policy} from './github-pair';
 import {api} from './api';
+import {githubApp} from './github-app';
+import {githubLoops,type Job,type Scheduler} from './github-loops';
 
 // The public coordinator: pairing and the signed node channel behind one
 // listener. Handlers see URLs rebuilt from the configured public origin, never
@@ -17,6 +19,8 @@ export type Options={
  verifier:string,         // SHA-256 hex of the operator's random 64-hex password
  trustProxy?:boolean,     // take the client address from the proxy's X-Forwarded-For
  github?:{clientId:string,policy?:Policy,fetch?:typeof fetch}, // pair by GitHub sign-in
+ // Act as the Kinetic GitHub App: register projects and take in labelled PRs.
+ githubApp?:{appId:number,privateKey:string,fetch?:typeof fetch,every?:Partial<Record<Job,number>>},
  log?:(line:Record<string,unknown>)=>void,
  now?:()=>number,
 };
@@ -44,7 +48,11 @@ export function checkOrigin(origin:string){
  return url.origin;
 }
 
-export function createCoordinator(options:Options){
+export type Coordinator=((req:Request,address:string|null)=>Promise<Response>)&{
+ scheduler:Scheduler|null,   // the GitHub App's loops, not yet started; null without the app
+};
+
+export function createCoordinator(options:Options):Coordinator{
  const origin=checkOrigin(options.origin);
  const now=options.now??Date.now;
  const operator=panelAccess(options.verifier);
@@ -53,6 +61,12 @@ export function createCoordinator(options:Options){
  const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;
  const limited=rateLimiter(now);
  const log=options.log??(line=>console.log(JSON.stringify(line)));
+ let scheduler:Scheduler|null=null;
+ if(options.githubApp){
+  const {every,...app}=options.githubApp;
+  const shutdown=new AbortController();
+  scheduler=githubLoops(options.db,githubApp({...app,signal:shutdown.signal}),{log,now,every,onStop:()=>shutdown.abort()});
+ }
  const plain=(status:number,headers:Record<string,string>={})=>new Response(null,{status,headers:{'cache-control':'no-store',...headers}});
 
  async function route(req:Request,path:string):Promise<Response>{
@@ -69,7 +83,7 @@ export function createCoordinator(options:Options){
   return plain(404);
  }
 
- return async(req:Request,address:string|null):Promise<Response>=>{
+ const handle=async(req:Request,address:string|null):Promise<Response>=>{
   const started=now();
   const path=new URL(req.url).pathname;
   let client=address??'unknown';
@@ -92,11 +106,13 @@ export function createCoordinator(options:Options){
   log({time:new Date(started).toISOString(),client,method:req.method,path,status:response.status,ms:now()-started});
   return response;
  };
+ return Object.assign(handle,{scheduler});
 }
 
 const usage=`Usage: bun src/coordinator/server.ts --db=PATH --origin=https://HOST [--listen=ADDRESS:PORT]
   [--tls-cert=FILE --tls-key=FILE] [--trust-proxy]
   [--github-client-id=ID [--github-min-age-days=N] [--github-allow=LOGIN,...]]
+  [--github-app-id=N --github-app-key=FILE]
 Reads the operator verifier (SHA-256 hex of a random 64-hex password) on stdin.`;
 
 if(import.meta.main){
@@ -106,8 +122,18 @@ if(import.meta.main){
   if(!m||args.has(m[1]!)){console.error(usage);process.exit(2)}
   args.set(m[1]!,m[2]??'true');
  }
- const known=new Set(['db','origin','listen','tls-cert','tls-key','trust-proxy','github-client-id','github-min-age-days','github-allow']);
- if(!args.get('db')||!args.get('origin')||[...args.keys()].some(k=>!known.has(k))||args.has('tls-cert')!==args.has('tls-key')){console.error(usage);process.exit(2)}
+ const known=new Set(['db','origin','listen','tls-cert','tls-key','trust-proxy','github-client-id','github-min-age-days','github-allow','github-app-id','github-app-key']);
+ if(!args.get('db')||!args.get('origin')||[...args.keys()].some(k=>!known.has(k))||args.has('tls-cert')!==args.has('tls-key')||
+    args.has('github-app-id')!==args.has('github-app-key')){console.error(usage);process.exit(2)}
+ let githubAppOptions:Options['githubApp'];
+ if(args.has('github-app-id')){
+  const appId=Number(args.get('github-app-id'));
+  if(!/^[1-9]\d{0,15}$/.test(args.get('github-app-id')!)||!Number.isSafeInteger(appId)){console.error('--github-app-id must be the GitHub App\'s numeric App ID.');process.exit(2)}
+  let privateKey:string;
+  try{privateKey=readFileSync(args.get('github-app-key')!,'utf8')}
+  catch(e){console.error(`Cannot read --github-app-key ${args.get('github-app-key')}: ${(e as NodeJS.ErrnoException).code??(e as Error).message}`);process.exit(2)}
+  githubAppOptions={appId,privateKey};
+ }
  const [hostname,port]=(()=>{const m=/^(.+):(\d+)$/.exec(args.get('listen')??'127.0.0.1:8080');if(!m){console.error(usage);process.exit(2)}return [m[1]!.replace(/^\[|\]$/g,''),Number(m[2])]})();
  const db=new Database(args.get('db')!,{create:true});
  db.run('PRAGMA journal_mode=WAL');db.run('PRAGMA busy_timeout=5000');
@@ -116,11 +142,11 @@ if(import.meta.main){
  const github=args.has('github-client-id')?{clientId:args.get('github-client-id')!,policy:{minAgeDays:age,
   allow:args.has('github-allow')?new Set(args.get('github-allow')!.split(',').map(l=>l.trim().toLowerCase()).filter(Boolean)):undefined}}:undefined;
  let handle:ReturnType<typeof createCoordinator>;
- try{handle=createCoordinator({db,origin:args.get('origin')!,verifier:(await Bun.stdin.text()).trim(),trustProxy:args.has('trust-proxy'),github})}
+ try{handle=createCoordinator({db,origin:args.get('origin')!,verifier:(await Bun.stdin.text()).trim(),trustProxy:args.has('trust-proxy'),github,githubApp:githubAppOptions})}
  catch(e){
   db.close();
   const m=(e as Error).message;
-  console.error(m==='GitHub client ID required'?'--github-client-id is not a valid client ID.':m==='origin'?'--origin must be a bare https origin, such as https://kinetic.example.org':'Expected the operator verifier (64 lowercase hex characters) on stdin.');
+  console.error(m.startsWith('GitHub App private key')?`--github-app-key: ${m}.`:m==='GitHub client ID required'?'--github-client-id is not a valid client ID.':m==='origin'?'--origin must be a bare https origin, such as https://kinetic.example.org':'Expected the operator verifier (64 lowercase hex characters) on stdin.');
   process.exit(2);
  }
  const tls=args.has('tls-cert')?{cert:readFileSync(args.get('tls-cert')!,'utf8'),key:readFileSync(args.get('tls-key')!,'utf8')}:undefined;
@@ -128,6 +154,7 @@ if(import.meta.main){
   fetch:(req,self)=>handle(req,self.requestIP(req)?.address??null),
   error:()=>new Response(null,{status:500})});
  console.error(JSON.stringify({level:'info',listening:server.url.href,origin:args.get('origin')}));
- const stop=async()=>{await server.stop();db.close();process.exit(0)};
+ handle.scheduler?.start();
+ const stop=async()=>{await handle.scheduler?.stop();await server.stop();db.close();process.exit(0)};
  process.once('SIGINT',stop);process.once('SIGTERM',stop);
 }
