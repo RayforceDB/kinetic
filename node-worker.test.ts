@@ -316,3 +316,29 @@ test('abort stops new visits, drains held generations and leaves results for the
   claimedEverywhere(ctrl,aDb,[t1,t2,t3]);
  }finally{await h.cleanup()}
 },20000);
+
+test('a delayed dispatch cannot spend another grant before admission',async()=>{
+ const {createServer}=await import('node:tls');
+ const h=harness(),a=identity(),c=identity();
+ const server=createServer({...c,ca:[a.cert],requestCert:true,rejectUnauthorized:true});
+ let polls=0;
+ const waiting=new Set<import('node:tls').TLSSocket>();
+ server.on('secureConnection',socket=>{
+  socket.on('error',()=>{});
+  socket.once('data',()=>{polls++;waiting.add(socket)});
+ });
+ try{
+  await new Promise<void>((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok)});
+  const port=(server.address() as import('node:net').AddressInfo).port;
+  const p=h.poll(h.node('slow',1),a,c.cert,port,h.gen());
+  await until(()=>polls>0,'first poll');
+  await quiet();
+  p.abort.abort();
+  expect(polls).toBe(1);
+  for(const socket of waiting)socket.end('{"op":"idle"}\n');
+  await p.run;
+ }finally{
+  for(const socket of waiting)socket.destroy();
+  await h.cleanup();server.close();
+ }
+});
