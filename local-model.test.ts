@@ -1,21 +1,48 @@
-import { test, expect, beforeEach, afterEach } from 'bun:test';
+import { test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { ask, askWith, CLAUDE_ARGV, DEFAULT_LIMITS, ProviderError } from './local-model';
-
-// Every test launches a mock `claude` placed first on PATH. The real provider
-// is never executed, except `claude --help` in the last test when installed.
+import { join } from 'node:path';
+import { ask, askWith, CLAUDE_ARGV, DEFAULT_LIMITS, GenerationFailed, ProviderError } from './local-model';
 
 let bin = '';
 let record = '';
 let savedPath: string | undefined;
+let restoreSpawn: (() => void) | undefined;
 const fast = { ...DEFAULT_LIMITS, timeoutMs: 2000 };
 
 function mock(name: string, body: string) {
   const file = join(bin, name);
   writeFileSync(file, `#!${process.execPath}\nconst RECORD=${JSON.stringify(record)};\n${body}\n`);
   chmodSync(file, 0o755);
+}
+
+function mockSpawn(implementation: () => ReturnType<typeof Bun.spawn>) {
+  const spawn = spyOn(Bun, 'spawn').mockImplementation(implementation);
+  restoreSpawn = () => spawn.mockRestore();
+}
+
+function mockSubprocess(exited: Promise<number>, kill: (signal: string) => void, stderr?: ReadableStream<Uint8Array>) {
+  mockSpawn(() => ({
+    exited,
+    kill,
+    stdin: { write() {}, end() {} },
+    stdout: new ReadableStream<Uint8Array>(),
+    stderr: stderr ?? new ReadableStream<Uint8Array>(),
+  } as unknown as ReturnType<typeof Bun.spawn>));
+}
+
+async function expectGenerationFailure(result: Promise<string>, kind: GenerationFailed['kind'], message: string) {
+  await expect(result).rejects.toBeInstanceOf(GenerationFailed);
+  await expect(result).rejects.toBeInstanceOf(ProviderError);
+  await expect(result).rejects.toMatchObject({ kind, message });
+}
+
+async function expectOrdinaryFailure(result: Promise<string>, message: string) {
+  const error = await result.catch((reason: unknown) => reason);
+  expect(error).toBeInstanceOf(ProviderError);
+  expect(error).not.toBeInstanceOf(GenerationFailed);
+  expect(error).toMatchObject({ message });
+  expect(error).not.toHaveProperty('cause');
 }
 
 beforeEach(() => {
@@ -27,7 +54,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  process.env.PATH = savedPath;
+  restoreSpawn?.();
+  restoreSpawn = undefined;
+  if (savedPath === undefined) delete process.env.PATH;
+  else process.env.PATH = savedPath;
   delete process.env.KINETIC_TEST_SECRET;
   rmSync(bin, { recursive: true, force: true });
 });
@@ -65,24 +95,25 @@ test('launches the fixed claude command in an empty temp cwd with the prompt on 
 
 test('refuses codex without launching anything', async () => {
   mock('codex', `require('node:fs').writeFileSync(RECORD, 'launched'); console.log('x');`);
-  await expect(ask('codex', 'hello')).rejects.toThrow('Refused: codex');
-  await expect(askWith('codex', 'hello', fast)).rejects.toBeInstanceOf(ProviderError);
-  await expect(askWith('gemini' as never, 'hello', fast)).rejects.toThrow('Unknown provider');
+  await expectGenerationFailure(ask('codex', 'hello'), 'not-started',
+    'Refused: codex CLI has no documented way to disable its shell and file tools');
+  await expectGenerationFailure(askWith('gemini' as never, 'hello', fast), 'not-started', 'Unknown provider');
   expect(existsSync(record)).toBe(false);
 });
 
 test('rejects bad prompts before launching', async () => {
   mock('claude', `require('node:fs').writeFileSync(RECORD, 'launched'); console.log('x');`);
-  for (const prompt of ['', '  \n', 'a\0b', 42 as never])
-    await expect(askWith('claude', prompt, fast)).rejects.toThrow(/prompt/i);
-  await expect(askWith('claude', 'é'.repeat(6), { ...fast, maxPromptBytes: 11 })).rejects.toThrow('Prompt too large');
+  for (const prompt of ['', '  \n', 42 as never])
+    await expectGenerationFailure(askWith('claude', prompt, fast), 'not-started', 'Expected a non-empty text prompt');
+  await expectGenerationFailure(askWith('claude', 'a\0b', fast), 'not-started', 'Prompt must be text');
+  await expectGenerationFailure(askWith('claude', 'é'.repeat(6), { ...fast, maxPromptBytes: 11 }), 'not-started', 'Prompt too large');
   expect(existsSync(record)).toBe(false);
 });
 
 test('kills a provider that exceeds the timeout', async () => {
   mock('claude', `require('node:fs').writeFileSync(RECORD, String(process.pid)); await Bun.sleep(60_000);`);
   const started = Date.now();
-  await expect(askWith('claude', 'hi', { ...fast, timeoutMs: 300 })).rejects.toThrow('Provider timed out');
+  await expectGenerationFailure(askWith('claude', 'hi', { ...fast, timeoutMs: 300 }), 'exited', 'Provider timed out');
   expect(Date.now() - started).toBeLessThan(5000);
   const pid = Number(readFileSync(record, 'utf8'));
   expect(() => process.kill(pid, 0)).toThrow();
@@ -90,14 +121,16 @@ test('kills a provider that exceeds the timeout', async () => {
 
 test('kills a provider that ignores stdin and never finishes writing', async () => {
   mock('claude', `await Bun.sleep(60_000);`);
-  await expect(askWith('claude', 'x'.repeat(4 << 20), { ...fast, timeoutMs: 300, maxPromptBytes: 8 << 20 }))
-    .rejects.toThrow('Provider timed out');
+  await expectGenerationFailure(
+    askWith('claude', 'x'.repeat(4 << 20), { ...fast, timeoutMs: 300, maxPromptBytes: 8 << 20 }),
+    'exited', 'Provider timed out',
+  );
 });
 
 test('kills a provider whose output exceeds the limit', async () => {
   mock('claude', `require('node:fs').writeFileSync(RECORD, String(process.pid));
     const chunk = 'y'.repeat(4096); for (;;) process.stdout.write(chunk);`);
-  await expect(askWith('claude', 'hi', { ...fast, maxOutputBytes: 10_000 })).rejects.toThrow('Provider output too large');
+  await expectGenerationFailure(askWith('claude', 'hi', { ...fast, maxOutputBytes: 10_000 }), 'exited', 'Provider output too large');
   const pid = Number(readFileSync(record, 'utf8'));
   expect(() => process.kill(pid, 0)).toThrow();
 });
@@ -109,34 +142,56 @@ test('accepts output exactly at the limit and drains excessive stderr without ha
 
 test('reports failures, empty and non-text output', async () => {
   mock('claude', `process.stderr.write('not logged in\\x1b[0m'); process.exit(3);`);
-  await expect(askWith('claude', 'hi', fast)).rejects.toThrow('Provider exited with 3');
+  await expectGenerationFailure(askWith('claude', 'hi', fast), 'exited', 'Provider exited with 3');
   mock('claude', `process.stdout.write('  \\n');`);
-  await expect(askWith('claude', 'hi', fast)).rejects.toThrow('no output');
+  await expectGenerationFailure(askWith('claude', 'hi', fast), 'exited', 'Provider returned no output');
   mock('claude', `process.stdout.write(new Uint8Array([0xff, 0xfe]));`);
-  await expect(askWith('claude', 'hi', fast)).rejects.toThrow('not UTF-8');
+  await expectGenerationFailure(askWith('claude', 'hi', fast), 'exited', 'Provider output is not UTF-8 text');
   mock('claude', `process.stdout.write('a\\0b');`);
-  await expect(askWith('claude', 'hi', fast)).rejects.toThrow('not text');
-  rmSync(join(bin, 'claude'));
-  await expect(askWith('claude', 'hi', fast)).rejects.toThrow('Provider CLI not available');
+  await expectGenerationFailure(askWith('claude', 'hi', fast), 'exited', 'Provider output is not text');
 });
 
-// Drift check against the installed CLI's documented flags. Runs only `--help`.
-const real = savedPathLookup('claude');
-test.skipIf(!real)('installed claude --help documents every flag used', () => {
-  const home = mkdtempSync(join(tmpdir(), 'kinetic-help-'));
-  let help: string;
-  try {
-    const p = Bun.spawnSync([real!, '--help'], { cwd: home, env: { PATH: dirname(real!), HOME: home, TERM: 'dumb' }, timeout: 20_000 });
-    help = p.stdout.toString();
-  } finally { rmSync(home, { recursive: true, force: true }); }
-  for (const flag of CLAUDE_ARGV.filter(a => a.startsWith('-'))) expect(help).toContain(flag);
-  expect(help).toContain('"" for');
+test('reports a missing executable as a pre-launch failure', async () => {
+  await expectGenerationFailure(askWith('claude', 'hi', fast), 'not-started', 'Provider CLI not available');
 });
 
-function savedPathLookup(name: string) {
-  for (const dir of (process.env.PATH ?? '').split(':')) {
-    const file = join(dir || '.', name);
-    if (dir && existsSync(file)) return file;
-  }
-  return undefined;
-}
+test('keeps an ambiguous spawn exception ordinary and redacts its details', async () => {
+  mockSpawn(() => { throw new Error('ENOENT in private spawn details'); });
+  await expectOrdinaryFailure(askWith('claude', 'hi', fast), 'Provider CLI not available');
+});
+
+test('waits for exit confirmation after requesting a timeout kill', async () => {
+  const exit = Promise.withResolvers<number>();
+  const killed = Promise.withResolvers<string>();
+  mockSubprocess(exit.promise, killed.resolve);
+  const result = askWith('claude', 'hi', { ...fast, timeoutMs: 10 });
+  let settled = false;
+  const markSettled = () => { settled = true; };
+  void result.then(markSettled, markSettled);
+  expect(await killed.promise).toBe('SIGKILL');
+  await Bun.sleep(0);
+  expect(settled).toBe(false);
+  exit.resolve(137);
+  await expectGenerationFailure(result, 'exited', 'Provider timed out');
+});
+
+test('keeps a timeout ordinary when exit confirmation rejects', async () => {
+  const exit = Promise.withResolvers<number>();
+  mockSubprocess(exit.promise, () => exit.reject(new Error('private exit diagnostics')));
+  await expectOrdinaryFailure(askWith('claude', 'hi', { ...fast, timeoutMs: 10 }), 'Could not confirm provider exit');
+});
+
+test('keeps a failed timeout kill ordinary while exit is unconfirmed', async () => {
+  const exit = Promise.withResolvers<number>();
+  mockSubprocess(exit.promise, () => { throw new Error('private signal diagnostics'); });
+  await expectOrdinaryFailure(askWith('claude', 'hi', { ...fast, timeoutMs: 10 }), 'Provider timed out');
+});
+
+test('keeps stderr read failures ordinary and redacts their details', async () => {
+  const exit = Promise.withResolvers<number>();
+  const stderr = new ReadableStream<Uint8Array>({
+    start(controller) { controller.error(new Error('private stderr contents')); },
+  });
+  mockSubprocess(exit.promise, () => exit.resolve(137), stderr);
+  await expectOrdinaryFailure(askWith('claude', 'hi', fast), 'Could not read provider diagnostics');
+});

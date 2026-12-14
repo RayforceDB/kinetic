@@ -78,17 +78,24 @@ const FIXED_ENV: Record<string, string> = {
 
 export class ProviderError extends Error {}
 
+export class GenerationFailed extends ProviderError {
+  constructor(readonly kind: 'not-started' | 'exited', message: string) {
+    super(message);
+    this.name = 'GenerationFailed';
+  }
+}
+
 export function ask(provider: 'claude' | 'codex', prompt: string): Promise<string> {
   return askWith(provider, prompt, DEFAULT_LIMITS);
 }
 
 export async function askWith(provider: Provider, prompt: string, limits: Limits): Promise<string> {
-  if (Object.hasOwn(REFUSED, provider)) throw new ProviderError(REFUSED[provider]);
-  if (provider !== 'claude') throw new ProviderError('Unknown provider');
-  if (typeof prompt !== 'string' || prompt.trim() === '') throw new ProviderError('Expected a non-empty text prompt');
-  if (prompt.includes('\0')) throw new ProviderError('Prompt must be text');
+  if (Object.hasOwn(REFUSED, provider)) throw new GenerationFailed('not-started', REFUSED[provider]);
+  if (provider !== 'claude') throw new GenerationFailed('not-started', 'Unknown provider');
+  if (typeof prompt !== 'string' || prompt.trim() === '') throw new GenerationFailed('not-started', 'Expected a non-empty text prompt');
+  if (prompt.includes('\0')) throw new GenerationFailed('not-started', 'Prompt must be text');
   const input = new TextEncoder().encode(prompt);
-  if (input.length > limits.maxPromptBytes) throw new ProviderError('Prompt too large');
+  if (input.length > limits.maxPromptBytes) throw new GenerationFailed('not-started', 'Prompt too large');
 
   const env: Record<string, string> = {};
   for (const key of PASSED_ENV) {
@@ -100,46 +107,86 @@ export async function askWith(provider: Provider, prompt: string, limits: Limits
   Object.assign(env, FIXED_ENV);
 
   let child: Bun.Subprocess<'pipe', 'pipe', 'pipe'> | undefined;
-  let failure: ProviderError | undefined;
-  const fail = (message: string) => {
-    failure ??= new ProviderError(message);
-    child?.kill('SIGKILL');
-  };
-  const timer = setTimeout(() => fail('Provider timed out'), limits.timeoutMs);
+  let exited: Promise<number> | undefined;
+  let exitConfirmed = false;
+  let failure: string | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     try {
       child = Bun.spawn([...CLAUDE_ARGV], {
         cwd, env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && 'code' in error &&
+          (error.code === 'ENOENT' || error.code === 'EACCES' || error.code === 'ENOEXEC')) {
+        throw new GenerationFailed('not-started', 'Provider CLI not available');
+      }
       throw new ProviderError('Provider CLI not available');
     }
     const proc = child;
+    const exit = exited = (async () => {
+      try {
+        const code = await proc.exited;
+        exitConfirmed = true;
+        return code;
+      } catch {
+        throw new ProviderError('Could not confirm provider exit');
+      }
+    })();
+    const stopped = Promise.withResolvers<never>();
+    const fail = (message: string) => {
+      if (failure !== undefined) return;
+      failure = message;
+      try {
+        if (!exitConfirmed) proc.kill('SIGKILL');
+      } catch {
+        stopped.reject(new ProviderError(message));
+        return;
+      }
+      // The stop request can finish independently of the pipes, but only exit confirms it.
+      void exit.then(
+        () => stopped.reject(new GenerationFailed('exited', message)),
+        stopped.reject,
+      );
+    };
+    timer = setTimeout(() => fail('Provider timed out'), limits.timeoutMs);
     const writing = (async () => {
       try { proc.stdin.write(input); await proc.stdin.end(); }
       catch { /* child exited early; its exit status decides */ }
     })();
-    const [out] = await Promise.all([
-      collect(proc.stdout, limits.maxOutputBytes, () => fail('Provider output too large')),
-      collect(proc.stderr, limits.maxErrorBytes, () => {}),
-      writing,
+    const [code, out] = await Promise.race([
+      Promise.all([
+        exit,
+        collect(proc.stdout, limits.maxOutputBytes, () => fail('Provider output too large')).catch(() => {
+          throw new ProviderError('Could not read provider output');
+        }),
+        collect(proc.stderr, limits.maxErrorBytes, () => {}).catch(() => {
+          throw new ProviderError('Could not read provider diagnostics');
+        }),
+        writing,
+      ]).catch((error) => {
+        if (failure !== undefined) return stopped.promise;
+        throw error;
+      }),
+      stopped.promise,
     ]);
-    const code = await proc.exited;
-    if (failure) throw failure;
+    if (failure !== undefined) throw new GenerationFailed('exited', failure);
     if (code !== 0) {
-      throw new ProviderError(`Provider exited with ${code}`);
+      throw new GenerationFailed('exited', `Provider exited with ${code}`);
     }
     let text: string;
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(out); }
-    catch { throw new ProviderError('Provider output is not UTF-8 text'); }
-    if (text.includes('\0')) throw new ProviderError('Provider output is not text');
-    if (text.trim() === '') throw new ProviderError('Provider returned no output');
+    catch { throw new GenerationFailed('exited', 'Provider output is not UTF-8 text'); }
+    if (text.includes('\0')) throw new GenerationFailed('exited', 'Provider output is not text');
+    if (text.trim() === '') throw new GenerationFailed('exited', 'Provider returned no output');
     return text;
   } finally {
     clearTimeout(timer);
-    if (child && child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGKILL');
-      await child.exited.catch(() => {});
+    if (child && !exitConfirmed && failure === undefined) {
+      try {
+        child.kill('SIGKILL');
+        await exited;
+      } catch { /* cleanup cannot confirm termination */ }
     }
     rmSync(cwd, { recursive: true, force: true });
   }
