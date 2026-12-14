@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { finished } from 'node:stream/promises';
 import { connect, type TLSSocket } from 'node:tls';
 import type { Database } from 'bun:sqlite';
-import { endpoint } from './endpoint';
+import { pullTarget } from './pull-target';
 import { nextDispatch, recordFailure, recordRefusal, recordResult } from './node-dispatch';
 import { availability } from './node-policy';
 import { checkResult, checkTask } from './role-packet';
@@ -144,11 +144,11 @@ export async function visitPull(
   db: Database, local: Local, port: number, generate: (task: Task) => Promise<string>,
 ): Promise<void> {
   const { key, cert, controller, accept, address = loopback } = local;
-  const target = endpoint({ address, port });
+  const target = pullTarget({ address, port });
   const pin = identityPin(controller);
   const socket = connect({
-    host: target.address, port: target.port, key, cert, ca: controller,
-    servername: 'localhost', rejectUnauthorized: true,
+    ...target, key, cert, ca: controller,
+    rejectUnauthorized: true,
   });
   const timer = setTimeout(() => socket.destroy(Error('Pull connection deadline')), visitTimeoutMs);
 
