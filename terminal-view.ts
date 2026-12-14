@@ -11,6 +11,12 @@ export type View = {
   jobs: Job[];
   selected: number; // index into agents followed by jobs
   message: string;
+  // Optional: shortcut labels (as shown in the legend, e.g. 'A', '+/-') that act on the
+  // current selection. When given, every other action key is dimmed. ↑↓ and Q are always on.
+  enabled?: string[];
+  // Optional: a pairing code. It is shown on its own line(s) directly under the header and is
+  // never truncated: at narrow widths it wraps, and it outranks everything else on screen.
+  code?: string;
 };
 
 type Seg = readonly [style: string, text: string];
@@ -128,7 +134,7 @@ type Tone = { style: string; glyph: string };
 
 function tone(state: string): Tone {
   const s = state.toLowerCase();
-  if (/unauth|deauth|revok|fail|error|stop|disconn|offline|refus|cancel|reject|expir|denied|lost|dead|crash/.test(s))
+  if (/unsupport|unauth|deauth|revok|fail|error|stop|disconn|offline|refus|cancel|reject|expir|denied|lost|dead|crash/.test(s))
     return { style: S.bad, glyph: '✕' };
   if (/pause|pend|queue|wait|connecting|busy|unconfirm|retry|hold|stale|degrad|draining/.test(s))
     return { style: S.warn, glyph: '●' };
@@ -272,10 +278,12 @@ const KEYS: Key[] = [
   { k: 'Q', long: 'quit', short: 'quit', scope: 'all', drop: Infinity },
 ];
 
-function shortcuts(context: 'agent' | 'job' | 'none', w: number): Seg[] {
+const ALWAYS = new Set(['↑↓', 'Q']);
+
+function shortcuts(context: 'agent' | 'job' | 'none', w: number, enabled?: ReadonlySet<string>): Seg[] {
   const build = (keys: Key[], mode: 'long' | 'short' | 'keys', gap: string): Seg[] =>
     keys.flatMap((key, i) => {
-      const on = key.scope === 'all' || key.scope === context;
+      const on = ALWAYS.has(key.k) || (enabled ? enabled.has(key.k) : key.scope === 'all' || key.scope === context);
       const segs: Seg[] = i ? [['', gap]] : [];
       segs.push([on ? S.key : S.faint, key.k]);
       if (mode !== 'keys') segs.push([on ? S.muted : S.faint, ' ' + key[mode]]);
@@ -295,6 +303,20 @@ function shortcuts(context: 'agent' | 'job' | 'none', w: number): Seg[] {
     keys.splice(keys.indexOf(victim), 1);
   }
   return fit([[S.key, 'Q'], [S.muted, ' quit']], w);
+}
+
+/** The pairing code, whole: labelled when it fits, otherwise wrapped across as many rows as needed. */
+function codeLines(code: string, w: number): Seg[][] {
+  for (const label of [' Pairing code ', ' Code ', ''])
+    if (displayWidth(label) + displayWidth(code) <= w) return [[[S.muted, label], [S.badge, code]]];
+  const rows: Seg[][] = [];
+  let acc = '';
+  for (const ch of code) {
+    if (acc && displayWidth(acc + ch) > w) { rows.push([[S.badge, acc]]); acc = ''; }
+    acc += ch;
+  }
+  if (acc) rows.push([[S.badge, acc]]);
+  return rows;
 }
 
 function rule(w: number, note: string): Seg[] {
@@ -317,10 +339,15 @@ export function render(view: View, width: number, height: number): string {
   const sel = total && Number.isFinite(raw) ? Math.min(total - 1, Math.max(0, Math.trunc(raw))) : -1;
   const context = sel < 0 ? 'none' : sel < agents.length ? 'agent' : 'job';
   const message = clean(view?.message);
+  const enabled = Array.isArray(view?.enabled) ? new Set(view.enabled.filter(k => typeof k === 'string')) : undefined;
 
-  // Vertical budget: header and shortcuts first, then message, then separators.
-  const hasFooter = h >= 2;
-  let rem = h - 1 - (hasFooter ? 1 : 0);
+  // Vertical budget: pairing code, header and shortcuts first, then message, then separators.
+  const code = clean(view?.code).replace(/ /g, '');
+  const codeRows = code ? codeLines(code, w).slice(0, h) : [];
+  let rem = h - codeRows.length;
+  const hasHeader = rem >= 1;
+  const hasFooter = rem >= 2;
+  rem = Math.max(0, rem - (hasHeader ? 1 : 0) - (hasFooter ? 1 : 0));
   const hasMessage = message ? rem >= 2 : rem >= 6;
   if (hasMessage) rem--;
   const hasRules = rem >= 5;
@@ -341,7 +368,8 @@ export function render(view: View, width: number, height: number): string {
   const below = Math.max(0, body.length - start - bodyH);
 
   const out: string[] = [];
-  out.push(emit(fit(header(clean(view?.node), clean(view?.connection), w), w), S.bar));
+  if (hasHeader) out.push(emit(fit(header(clean(view?.node), clean(view?.connection), w), w), S.bar));
+  for (const row of codeRows) out.push(emit(fit(row, w)));
   if (hasRules) out.push(emit(fit(rule(w, above ? `↑ ${above} more` : ''), w)));
   for (let i = 0; i < bodyH; i++) {
     const line = shown[i];
@@ -352,6 +380,6 @@ export function render(view: View, width: number, height: number): string {
   }
   if (hasRules) out.push(emit(fit(rule(w, below ? `↓ ${below} more` : ''), w)));
   if (hasMessage) out.push(emit(fit(message ? [['', ' '], [S.accent, '› '], [S.text, message]] : [], w)));
-  if (hasFooter) out.push(emit(shortcuts(context, w), S.bar));
+  if (hasFooter) out.push(emit(shortcuts(context, w, enabled), S.bar));
   return out.join('\n');
 }

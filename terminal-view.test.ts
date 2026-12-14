@@ -138,3 +138,45 @@ test('degenerate sizes are safe', () => {
   expect(plain(render(view(), 1, 1))).toEqual([expect.any(String)]);
   expect(plain(render(view(), 2.9, 2.9))).toHaveLength(2);
 });
+
+test('an unsupported provider reads as unsupported, not ready, and its controls are dimmed', () => {
+  const v = view({
+    agents: [
+      { name: 'claude', state: 'Enabled', limit: 1, held: 0 },
+      { name: 'codex', state: 'Unsupported', limit: 0, held: 0 },
+    ],
+    jobs: [], selected: 1, enabled: ['B'],
+  });
+  const frame = render(v, 120, 10);
+  const lines = plain(frame);
+  const row = lines.find(l => l.includes('codex'))!;
+  expect(row).toContain('✕ Unsupported');
+  expect(row).not.toMatch(/Enabled|ready|●/);
+  const footer = frame.split('\n').at(-1)!;
+  const style = (k: string) => footer.match(new RegExp(`\\x1b\\[([0-9;]*)m${k.replace(/[+]/g, '\\+')}`))![1];
+  for (const k of ['A', '+/-', 'P', 'R', 'S']) expect(style(k)).not.toBe(style('Q'));
+  for (const k of ['↑↓', 'B']) expect(style(k)).toBe(style('Q'));
+  // The same keys light up when the caller says they act on the selection.
+  const on = render({ ...v, selected: 0, enabled: ['B', '+/-', 'P', 'R'] }, 120, 10).split('\n').at(-1)!;
+  const onStyle = (k: string) => on.match(new RegExp(`\\x1b\\[([0-9;]*)m${k.replace(/[+]/g, '\\+')}`))![1];
+  for (const k of ['+/-', 'P', 'R']) expect(onStyle(k)).toBe(onStyle('Q'));
+  for (const k of ['A', 'S']) expect(onStyle(k)).not.toBe(onStyle('Q'));
+});
+
+test('the pairing code stays whole and visible at every width and height', () => {
+  const code = 'K7QX-92MD-4LZP';
+  const v = view({ code, message: 'Confirm at https://kinetic.rayforcedb.com/pair' });
+  for (let w = 1; w <= 130; w++)
+    for (const h of [1, 2, 3, 6, 24]) {
+      const lines = plain(render(v, w, h));
+      expect(lines).toHaveLength(h);
+      for (const line of lines) expect(cols(line)).toBe(w);
+      const joined = lines.map(l => l.trim()).join('');
+      if (Math.ceil(code.length / w) <= h) expect(joined).toContain(code);
+    }
+  expect(plain(render(v, 120, 10))[1]).toContain('Pairing code K7QX-92MD-4LZP');
+  expect(plain(render(v, 20, 10))[1]).toContain('Code K7QX-92MD-4LZP');
+  expect(plain(render(v, 8, 6)).slice(1, 3).map(l => l.trim())).toEqual(['K7QX-92M', 'D-4LZP']);
+  // Without a code nothing changes.
+  expect(render(view(), 40, 10)).toBe(render({ ...view(), code: '' }, 40, 10));
+});
