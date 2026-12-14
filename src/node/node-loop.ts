@@ -3,6 +3,7 @@ import type {runtime} from './live-run';
 import type {UI} from './setup-node';
 import {poll,handle} from './device-client';
 import {backoff,describe,NodeError} from './node-error';
+import {cachedStatus} from './providers';
 type Options={random?:()=>number,sleep?:(ms:number,signal:AbortSignal)=>Promise<void>,beat?:number};
 const pause=(ms:number,signal:AbortSignal)=>new Promise<void>(done=>{
  if(signal.aborted)return done();
@@ -10,7 +11,7 @@ const pause=(ms:number,signal:AbortSignal)=>new Promise<void>(done=>{
 });
 export function connect(db:Database,node:ReturnType<typeof runtime>,ui:UI,{random=Math.random,sleep=pause,beat}:Options={}){
  const controller=new AbortController(),signal=controller.signal;let state='Paired · connecting',failures=0,last:unknown;
- const tasks=new Set<Promise<void>>();
+ const tasks=new Set<Promise<void>>(),live:UI={...ui,status:cachedStatus(ui.status)};
  const paired=()=>!!db.query("select 1 from sqlite_master where name='device'").get()&&!!db.query('select 1 from device where approved=1').get();
  const ok=()=>{state='Online';failures=0;last=undefined};
  function fail(e:unknown){
@@ -23,7 +24,7 @@ export function connect(db:Database,node:ReturnType<typeof runtime>,ui:UI,{rando
  // (admitRole) keeps the number running within the local limit.
  async function once(){
   let offer;
-  try{offer=await poll(db,node,ui,signal);ok()}catch(e){fail(e);return}
+  try{offer=await poll(db,node,live,signal);ok()}catch(e){fail(e);return}
   if(!offer)return;
   const task=handle(db,node,offer,signal,status,beat).then(ok,fail).finally(()=>tasks.delete(task));
   tasks.add(task);

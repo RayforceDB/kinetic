@@ -10,6 +10,7 @@ import {pilotTask} from '../shared/pilot-task';
 import {checkTask} from '../shared/role-packet';
 import raw from '../shared/offline-task.json';
 import {NodeError} from './node-error';
+import {deviceKey} from './device-key';
 const pilot=pilotTask(raw,'claude');
 type Status=(online:boolean,error?:unknown)=>void;
 export type Offer=Awaited<ReturnType<typeof poll>>;
@@ -17,8 +18,7 @@ export type Offer=Awaited<ReturnType<typeof poll>>;
 export async function poll(db:Database,node:ReturnType<typeof runtime>,ui:UI,signal:AbortSignal){
  const device=db.query('SELECT publicKey,account FROM device WHERE approved=1').get() as {publicKey:string,account:string}|null;
  if(!device)throw Error('Not paired');
- const secret=await ui.vault.get({service:'com.rayforcedb.kinetic',name:device.account}).catch(()=>null);
- if(!secret)throw new NodeError('keychain','Keychain unavailable');
+ const secret=await deviceKey(ui.vault,device.account,device.publicKey);
  const send=(body:object)=>{
   signal.throwIfAborted();
   const payload=JSON.stringify({nonce:randomBytes(16).toString('hex'),time:Date.now(),body});

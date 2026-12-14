@@ -3,6 +3,7 @@ import {configure,heldSql,type Engine} from '../shared/role-slots';
 import {generateKeyPairSync,createPrivateKey,createPublicKey} from 'node:crypto';
 import {hostname} from 'node:os';
 import {REFUSED} from './local-model';
+import {forgetKey} from './device-key';
 const origin='https://kinetic.rayforcedb.com';
 const engines:Engine[]=['claude','codex'];
 export const host=origin;
@@ -43,7 +44,7 @@ export async function setup(db:Database,cmd:"pair"|"pause"|"resume"|"status",ui:
   const key=publicKey.export({format:'der',type:'spki'}).toString('base64');
   try{await ui.vault.set({...entry,value:privateKey.export({format:'pem',type:'pkcs8'}).toString()})}catch{throw Error('vault')}
   if(await stored()!==key)throw Error('vault');
-  db.run('INSERT OR REPLACE INTO device VALUES(1,?,?,0)',[account,key]);node=info()!;
+  db.run('INSERT OR REPLACE INTO device VALUES(1,?,?,0)',[account,key]);forgetKey();node=info()!;
  }
  if(!node.approved){
   const publicKey=node.publicKey;
@@ -66,6 +67,6 @@ export async function reset(db:Database,vault:Pick<typeof Bun.secrets,'delete'>)
  if(!node)return 'none';
  let removed=true;
  try{await vault.delete({service:SERVICE,name:node.account})}catch{removed=false}
- db.run('DELETE FROM device');
+ db.run('DELETE FROM device');forgetKey();
  return removed?'reset':'kept';
 }

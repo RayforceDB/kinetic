@@ -166,3 +166,26 @@ test('stop aborts an in-flight request instead of waiting for it',async()=>{
  const pending=post('/node/v1',{},quit.signal);quit.abort();
  await expect(pending).rejects.toBeInstanceOf(NodeError);expect(seen?.aborted).toBe(true);
 });
+
+import {forgetKey} from './device-key';
+import {cachedStatus} from './providers';
+test('the keychain is read once per process and claude auth status once a minute',async()=>{
+ let reads=0,checks=0,polls=0;const ten=Promise.withResolvers<void>();
+ const f=fixture(async()=>{if(++polls===10)ten.resolve();return {offer:null}});
+ const get=f.ui.vault.get;f.ui.vault={...f.ui.vault,get:async(e:any)=>{reads++;return get(e)}};
+ f.ui.status=async()=>{checks++;return 'ready'};
+ f.node.control.change('claude','a');f.node.control.change('claude','p');
+ forgetKey();
+ const link=connect(f.db,f.node,f.ui,{sleep:()=>Bun.sleep(1)});
+ await ten.promise;await link.stop();
+ expect(reads).toBe(1);expect(checks).toBe(1);
+ forgetKey();
+ const again=connect(f.db,f.node,f.ui,{sleep:()=>Bun.sleep(1)});
+ for(let i=0;i<500&&reads<2;i++)await Bun.sleep(1);
+ await again.stop();expect(reads).toBe(2);
+ f.db.close();
+ let now=0,calls=0;const status=cachedStatus(async()=>{calls++;return calls===1?'unknown':'ready'},60000,()=>now);
+ expect(await status('claude')).toBe('unknown');expect(await status('claude')).toBe('ready');
+ now=59999;expect(await status('claude')).toBe('ready');expect(calls).toBe(2);
+ now=60001;await status('claude');expect(calls).toBe(3);
+});

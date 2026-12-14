@@ -79,6 +79,20 @@ export function createProviders(deps: Deps) {
   };
 }
 
+// Remembers a definite answer for `ttl` ms, so a 3 s poll does not spawn the CLI every time.
+// 'unknown' (timeout, cancel, crash) is never remembered.
+export function cachedStatus(check: (name: Name, cancel?: AbortSignal) => Promise<Status | string>, ttl = 60_000, now = Date.now) {
+  const seen = new Map<Name, { at: number; value: Status | string }>();
+  return async (name: Name, cancel?: AbortSignal) => {
+    const hit = seen.get(name);
+    if (hit && now() - hit.at < ttl) return hit.value;
+    const value = await check(name, cancel);
+    if (value === 'unknown') seen.delete(name);
+    else seen.set(name, { at: now(), value });
+    return value;
+  };
+}
+
 const defaults = createProviders(real);
 export const status = defaults.status;
 export const login = defaults.login;
