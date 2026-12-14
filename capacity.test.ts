@@ -45,3 +45,13 @@ test('invalid capacity arguments leave a previously set limit unchanged', () => 
     }
   } finally { rmSync(cwd,{recursive:true,force:true}); }
 });
+
+test('limit 64 persists across reopen; invalid 65 leaves it unchanged', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'kinetic-cap-64-'));
+  try {
+    expect(capacity(['64'],cwd)).toEqual({limit:64,used:0});
+    expect(capacity([],cwd)).toEqual({limit:64,used:0});
+    expect(()=>capacity(['65'],cwd)).toThrow('Expected slot limit 0-64');
+    expect(capacity([],cwd)).toEqual({limit:64,used:0});
+  } finally { rmSync(cwd,{recursive:true,force:true}); }
+});
