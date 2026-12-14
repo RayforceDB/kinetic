@@ -1,3 +1,4 @@
+import {randomBytes,createHash} from "node:crypto";
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -12,11 +13,21 @@ test('dashboard reads committed queue state without exposing controller data',as
   const path=join(dir,'controller.db');
   const db=new Database(path,{create:true});
   initDispatch(db);
-  const panel=servePanel(path);
-  const get=(route:string,opts?:RequestInit)=>fetch(new URL(route,panel.url),opts);
+  const secret=randomBytes(32).toString("hex");
+  const verifier=createHash("sha256").update(secret).digest("hex");
+  expect(()=>servePanel(path,"")).toThrow();
+  const panel=servePanel(path,verifier);
+  const authorization="Basic "+btoa("kinetic:"+secret);
+  const get=(route:string,opts?:RequestInit)=>fetch(new URL(route,panel.url),{...opts,headers:{authorization,...opts?.headers}});
   try {
     expect(panel.url.hostname).toBe('127.0.0.1');
     const status='/api/status';
+    for(const route of ["/","/index.html","/app.js","/style.css",status]) {
+      const denied=await fetch(new URL(route,panel.url));
+      expect(denied.status).toBe(401);
+      expect(await denied.text()).toBe("");
+      expect(denied.headers.get("www-authenticate")).toContain("Basic");
+    }
     expect((await (await get(status)).json()).jobs).toEqual([]);
     const pin='c'.repeat(64), id='b'.repeat(32);
     enqueue(db,pin,makeTask(id,'a'.repeat(40),'code','private instruction','private source'));

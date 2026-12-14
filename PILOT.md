@@ -16,12 +16,19 @@ new reports. The panel reads the controller ledger, not a worker database.
 After the controller initializes it, run in the same private environment:
 
 ```sh
-bun panel-server.ts /path/to/controller.db 8080
+bun panel-server.ts /path/to/controller.db 8080 < /path/to/panel-verifier
 ```
 
-Open `http://127.0.0.1:8080/` locally. The server has no login of its own.
-Keep it on trusted loopback. For remote use require authenticated HTTPS at a
-reverse proxy on the same host, protecting every route including `/api/status`.
+Use a password manager to generate a random 64-character lowercase hex password
+(32 random bytes). Keep it in the manager. Provision only its lowercase SHA-256
+hex digest of the ASCII password without a newline as the verifier on stdin.
+Do not use a human-selected password. To revoke access replace the verifier
+and restart the server. Missing configuration prevents startup.
+
+The operator login is `kinetic` using HTTP Basic on all routes, including assets
+and the status API. Bind only to trusted loopback. Require HTTPS at a reverse
+proxy for browser access; preserve Authorization without logging it. Disable
+shared caches. Close the private browser session after use.
 Forward to `127.0.0.1:8080` with that upstream Host, not the public hostname.
 Keep the node mTLS listener separate. Do not expose the database or use a
 static file server on the project directory.

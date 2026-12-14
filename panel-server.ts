@@ -1,7 +1,8 @@
+import {panelAccess} from './panel-auth';
 import { Database } from 'bun:sqlite';
 import { snapshot } from './panel-data';
 
-// Private loopback backend. Public traffic must pass an authenticated HTTPS proxy.
+// Operator-only backend. The reverse proxy must provide HTTPS.
 const headers = {
   'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -12,7 +13,8 @@ const headers = {
 const assets = new Map([
   ['/', 'index.html'], ['/index.html','index.html'], ['/app.js','app.js'], ['/style.css','style.css'],
 ]);
-export function servePanel(path:string, port=0) {
+export function servePanel(path:string, verifier:string, port=0) {
+  const authorized = panelAccess(verifier);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('Invalid port');
   const db = new Database(path, {readonly:true, create:false});
   try {
@@ -26,6 +28,7 @@ export function servePanel(path:string, port=0) {
             (req.headers.has('origin') && req.headers.get('origin') !== `http://${host}`) ||
             !['none','same-origin',null].includes(req.headers.get('sec-fetch-site')))
           return new Response(null,{status:403,headers});
+        if (!authorized(req)) return new Response(null,{status:401,headers:{...headers,'WWW-Authenticate':'Basic realm="Kinetic"'}});
         if (req.method !== 'GET') return new Response(null,{status:405,headers});
         if (u.pathname === '/api/status') {
           try { return Response.json(snapshot(db), {headers}); }
@@ -42,7 +45,7 @@ export function servePanel(path:string, port=0) {
 }
 if (import.meta.main) {
   if (process.argv.length !== 4) throw Error('Usage: bun panel-server.ts controller.db port');
-  const panel = servePanel(process.argv[2], Number(process.argv[3]));
+  const panel = servePanel(process.argv[2], (await Bun.stdin.text()).trim(), Number(process.argv[3]));
   console.log(panel.url.href);
   process.once('SIGINT',()=>panel.close());
   process.once('SIGTERM',()=>panel.close());
