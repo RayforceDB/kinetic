@@ -1,5 +1,6 @@
 import {enabledRoles} from './project-policy';
 import {checkProjectTask} from './project-packet';
+import {checkReviewPartTask,hasReviewPartHeader,reviewPartFormat} from './part-packet';
 import {withHeartbeat} from './heartbeat';
 import {sign,randomBytes} from 'node:crypto';
 import type {Database} from 'bun:sqlite';
@@ -25,13 +26,15 @@ export async function exchange(db:Database,node:ReturnType<typeof runtime>,ui:UI
  const a=node.control.agents().find(a=>a.name==='claude')!;
  const limit=enabled&&a.capacity?a.limit:0;
  const roles=enabledRoles(db);
- const {offer}=await send({op:'poll',limit,held:a.held,projectRoles:roles});
+ // Keep advertising support after opting out so pending parts can be recovered.
+ const {offer}=await send({op:'poll',limit,held:a.held,projectRoles:roles,reviewPart:reviewPartFormat});
  signal.throwIfAborted();
  if(offer===null)return;
  if(!['run','lookup'].includes(offer.op))throw Error('Invalid offer');
  const packet=checkTask(offer.task);
  const project=packet.digest!==pilot.digest;
- const task=project?checkProjectTask(packet):pilot;
+ let task=pilot;
+ if(project)task=hasReviewPartHeader(packet)?checkReviewPartTask(packet):checkProjectTask(packet);
  status(true);
  const saved=offer.op==='lookup'?node.lookup(task,project):await withHeartbeat(node,send,signal,()=>{
   const allowed=!project||(roles.includes(task.role)&&enabledRoles(db).includes(task.role));

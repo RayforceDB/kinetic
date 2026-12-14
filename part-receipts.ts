@@ -1,8 +1,6 @@
-import {createHash} from 'node:crypto';
 import type {Database} from 'bun:sqlite';
 import {planReview} from './project-parts';
-import {projectTask} from './project-packet';
-import {makeTask} from './role-packet';
+import {reviewPartTask} from './part-packet';
 import {inspectPart} from './standalone-pilot';
 
 type Selection=Parameters<typeof planReview>[0];
@@ -12,14 +10,8 @@ export async function reviewParts(selection:Selection,request?:Reader){
  const {repo,number,base,head,round,role}=selection;
  const fixed={repo,number,base,head,round,role};
  const {manifest,parts,patchHash}=await planReview(fixed,request);
- const tasks=parts.map(({index,text,digest})=>{
-  const canonical=projectTask({...fixed,source:text});
-  const header=JSON.stringify(['kinetic.review-part.v1',repo,number,base,head,round,manifest,index,parts.length,digest]);
-  const id=createHash('sha256').update(header).digest('hex').slice(0,32);
-  const instruction=header+canonical.instruction.slice(canonical.instruction.indexOf('\n'))+
-   `\nOnly part ${index+1} of ${parts.length} is provided. Review just this part and flag cross-file assumptions. Do not conclude that the whole PR passes.`;
-  return makeTask(id,base,'review',instruction,text);
- });
+ const tasks=parts.map(({index,text})=>
+  reviewPartTask({repo,number,base,head,round,manifest,index,total:parts.length,source:text}));
  return Object.freeze({manifest,patchHash,tasks:Object.freeze(tasks)});
 }
 
