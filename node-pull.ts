@@ -12,7 +12,15 @@ import { identityPin } from './tls-attempt';
 import { listen, type Credentials } from './tls-coordinator';
 
 type Task = ReturnType<typeof checkTask>;
-type Local = { key: string; cert: string; controller: string; accept: (task: Task) => boolean; address?: string };
+type Local = {
+  key: string;
+  cert: string;
+  controller: string;
+  accept: (task: Task) => boolean;
+  address?: string;
+  fixedDigest?: string;
+  signal?: AbortSignal;
+};
 type Status = "failed" | 'refused' | 'idle' | 'pending' | 'finished';
 
 const loopback = '127.0.0.1';
@@ -103,6 +111,7 @@ export async function servePull(
 
 export async function handlePull(
   db: Database, socket: TLSSocket, peer: Buffer, pins: ReadonlySet<string>, expired: () => boolean,
+  fixedDigest?: string,
 ): Promise<Status> {
   // Reads and writes report errors through their promises. Also cover errors
   // emitted between those operations.
@@ -116,7 +125,7 @@ export async function handlePull(
   }
   if (expired()) throw Error('Pull deadline');
 
-  const dispatch = nextDispatch(db, nodePin, poll.available);
+  const dispatch = nextDispatch(db, nodePin, poll.available, fixedDigest);
   if (dispatch === null) {
     await send(socket, { op: 'idle' });
     return 'idle';
@@ -143,7 +152,8 @@ export async function handlePull(
 export async function visitPull(
   db: Database, local: Local, port: number, generate: (task: Task) => Promise<string>,
 ): Promise<void> {
-  const { key, cert, controller, accept, address = loopback } = local;
+  const { key, cert, controller, accept, address = loopback, fixedDigest, signal } = local;
+  signal?.throwIfAborted();
   const target = pullTarget({ address, port });
   const pin = identityPin(controller);
   const socket = connect({
@@ -163,6 +173,7 @@ export async function visitPull(
       throw Error('Unexpected pull controller');
     }
 
+    signal?.throwIfAborted();
     const available = availability(db).available > 0;
     await send(socket, { available });
     const request = await receiveFrame(socket);
@@ -172,10 +183,17 @@ export async function visitPull(
     }
     const task = checkTask(request.task);
     const { id, digest } = task;
-    if (request.op === 'run' && admitRole(db, id, digest, provider, available && accept(task)) === 'started') {
-      // Start work after the independent commit even if the pending reply fails.
-      work = Promise.resolve().then(() => generateClaimed(db, task, () => generate(task)));
-      void work.catch(() => {});
+    if (fixedDigest !== undefined && digest !== fixedDigest) throw Error('Pull dispatch outside fixed digest');
+    if (request.op === 'run') {
+      signal?.throwIfAborted();
+      const accepted = available && accept(task);
+      // The acceptance callback can abort before the admission transaction.
+      signal?.throwIfAborted();
+      if (admitRole(db, id, digest, provider, accepted) === 'started') {
+        // Start work after the independent commit even if the pending reply fails.
+        work = Promise.resolve().then(() => generateClaimed(db, task, () => generate(task)));
+        void work.catch(() => {});
+      }
     }
 
     const saved = recoverRole(db, id, digest);

@@ -18,9 +18,9 @@ function connectionKey(socket: Socket): string | undefined {
 }
 
 export async function startService(
-  db: Database, host: Credentials, nodeCerts: string[],
+  db: Database, host: Credentials & { fixedDigest?: string }, nodeCerts: string[],
 ): Promise<{ port: number; close: () => Promise<void> }> {
-  const { bind, key, cert, ca } = host;
+  const { bind, key, cert, ca, fixedDigest } = host;
   const { address, port } = endpoint(bind === undefined ? { address: loopback, port: 0 } : bind, true);
   const pins = new Set(nodeCerts.map(nodeCert => identityPin(nodeCert)));
   const connections = new Map<string, Connection>();
@@ -44,7 +44,7 @@ export async function startService(
       return;
     }
 
-    const session = handlePull(db, socket, socket.getPeerCertificate().raw, pins, expired)
+    const session = handlePull(db, socket, socket.getPeerCertificate().raw, pins, expired, fixedDigest)
       .then(() => {
         socket.end();
         socket.resume();

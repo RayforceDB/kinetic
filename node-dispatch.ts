@@ -84,17 +84,20 @@ export function enqueue(db: Database, nodePin: string, input: unknown): boolean 
   });
 }
 
-export function nextDispatch(db: Database, nodePin: string, available: boolean): Dispatch | null {
+export function nextDispatch(
+  db: Database, nodePin: string, available: boolean, fixedDigest?: string,
+): Dispatch | null {
   checkPin(nodePin);
   if (typeof available !== 'boolean') throw new TypeError('Dispatch availability must be a boolean');
   return write(db, () => {
-    const saved = db.query<Pick<Assignment, 'task' | 'state'>, [string, number]>(`
+    const saved = db.query<Pick<Assignment, 'task' | 'state'>, [string, number, string | null]>(`
       SELECT task, state FROM node_dispatch
       WHERE node_pin = ? AND state <> 'finished' AND (state = 'pending' OR ?)
+        AND (?3 IS NULL OR json_extract(task, '$.digest') = ?3)
         AND NOT EXISTS (SELECT 1 FROM node_refusal WHERE node_refusal.id = node_dispatch.id)
         AND NOT EXISTS (SELECT 1 FROM node_failure WHERE node_failure.id = node_dispatch.id)
       ORDER BY position LIMIT 1
-    `).get(nodePin, Number(available));
+    `).get(nodePin, Number(available), fixedDigest ?? null);
     if (!saved) return null;
 
     const task = checkTask(JSON.parse(saved.task));
