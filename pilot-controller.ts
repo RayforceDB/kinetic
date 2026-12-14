@@ -1,48 +1,61 @@
 import { Database } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { addAbortSignal } from 'node:stream';
 import { startService } from './node-service';
 import { enqueue, initDispatch } from './node-dispatch';
 import { verifyOffline } from './offline-result';
-import { checkTask } from './role-packet';
+import { pilotTask } from './pilot-task';
 import { identityPin } from './tls-attempt';
 
 // Pilot controller for the single fixed offline-task.json review.
 //
-//   bun pilot-controller.ts DB < credentials.json
+//   bun pilot-controller.ts DB [--mock | --claude] < credentials.json
 //
 // stdin: {"key","cert","node","address","port"} — the controller's ephemeral
 // TLS key and certificate, the one enrolled node certificate, and the listener
 // endpoint (loopback or RFC 1918 IPv4; port 0 picks a free port). Credentials
-// are read only from stdin, never written, logged or echoed.
+// are read only from stdin, never written, logged or echoed. Input is read as
+// a stream and rejected as soon as it exceeds 64 KiB, without waiting for EOF.
 //
 // stderr: one line {"state":"listening","port":N} once the listener is up.
 // stdout: exactly one JSON line with the outcome:
-//   {"state":"verified","verdict","summary"}  verifyOffline accepted the result
+//   {"state":"verified","mode","verdict","summary"}  verifyOffline accepted the result
 //   {"state":"refused"} | {"state":"failed","kind"}  terminal node report
 //   {"state":"invalid"}  a stored result failed offline verification
 //   {"state":"stopped","assignment":"queued"|"pending"}  SIGINT/SIGTERM first
+//   {"state":"stopped"}  SIGINT/SIGTERM before the ledger was opened
+//   {"state":"unresolved","assignment":"queued"|"pending"}  no terminal report
+//       within 60s of listening
 //   {"state":"error","stage"[,"message"]}
 // Exit codes:
-//   0 verified   2 refused   3 failed   4 invalid   5 stopped   1 error
+//   0 verified   2 refused   3 failed   4 invalid   5 stopped   6 unresolved
+//   1 error
 //
 // The assignment is pinned to the node's public-key pin in DB. Reopening the
 // same DB never grants a second run: a pending assignment is offered only as a
-// lookup, and a terminal one is reported without listening.
+// lookup, and a terminal one is reported without listening. Neither stopped
+// nor unresolved retries, resets or releases the assignment, and neither is
+// evidence that the node stopped working on it.
 
 // Supplied separately from the task file (OFFLINE.md); the file must match it.
-const expectedDigest = '38ca1d1ffaaaf1f4c4917f2259e7335e6c995d1090328e9cbe2b1a7456653259';
+let mode: 'mock' | 'claude' = 'mock';
 const maxInputBytes = 64 * 1024;
 const pollMs = 50;
+const resultWindowMs = 60_000;
+
+type Assignment = 'queued' | 'pending';
 
 type Outcome =
-  | { state: 'verified'; verdict: string; summary: string }
+  | { state: 'verified'; mode: 'mock' | 'claude'; verdict: string; summary: string }
   | { state: 'refused' }
   | { state: 'failed'; kind: string }
   | { state: 'invalid' }
-  | { state: 'stopped'; assignment: 'queued' | 'pending' };
+  | { state: 'stopped' | 'unresolved'; assignment: Assignment };
 
-const exitCodes = { verified: 0, refused: 2, failed: 3, invalid: 4, stopped: 5 } as const;
+type Terminal = Exclude<Outcome, { state: 'stopped' | 'unresolved' }>;
+
+const exitCodes = { verified: 0, refused: 2, failed: 3, invalid: 4, stopped: 5, unresolved: 6 } as const;
 
 class SafeError extends Error {}
 
@@ -59,14 +72,24 @@ function fail(stage: string, error?: unknown): never {
 }
 
 function loadTask() {
-  const task = checkTask(JSON.parse(readFileSync(join(import.meta.dir, 'offline-task.json'), 'utf8')));
-  if (task.digest !== expectedDigest || task.role !== 'review') throw new SafeError('Unexpected offline task');
-  return task;
+  return pilotTask(JSON.parse(readFileSync(join(import.meta.dir, 'offline-task.json'), 'utf8')), mode);
 }
 
-async function readCredentials() {
-  const raw = await Bun.stdin.text();
-  if (Buffer.byteLength(raw, 'utf8') > maxInputBytes) throw new SafeError('Credentials input too large');
+async function readInput(signal: AbortSignal): Promise<string> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of addAbortSignal(signal, process.stdin)) {
+    bytes += chunk.length;
+    if (bytes > maxInputBytes) throw new SafeError('Credentials input too large');
+    chunks.push(chunk);
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes));
+  } catch { throw new SafeError('Credentials input is not UTF-8'); }
+}
+
+async function readCredentials(signal: AbortSignal) {
+  const raw = await readInput(signal);
   let value: unknown;
   try { value = JSON.parse(raw); } catch { throw new SafeError('Credentials input is not JSON'); }
   const keys = ['key', 'cert', 'node', 'address', 'port'];
@@ -88,7 +111,7 @@ async function readCredentials() {
 }
 
 // Terminal state of the fixed assignment, or null while still outstanding.
-function outcome(db: Database, task: ReturnType<typeof loadTask>): Exclude<Outcome, { state: 'stopped' }> | null {
+function outcome(db: Database, task: ReturnType<typeof loadTask>): Terminal | null {
   return db.transaction(() => {
     if (db.query('SELECT 1 FROM node_refusal WHERE id = ?').get(task.id)) return { state: 'refused' as const };
     const failure = db.query<{ kind: string }, [string]>('SELECT kind FROM node_failure WHERE id = ?').get(task.id);
@@ -101,12 +124,18 @@ function outcome(db: Database, task: ReturnType<typeof loadTask>): Exclude<Outco
       // The stored result becomes a receipt checked against the original task
       // and the separately supplied digest. Raw output is never reported.
       const receipt = JSON.stringify({ state: 'finished', result: JSON.parse(row.result) });
-      const { verdict, summary } = verifyOffline(task, expectedDigest, receipt);
-      return { state: 'verified' as const, verdict, summary };
+      const { verdict, summary } = verifyOffline(task, task.digest, receipt);
+      return { state: 'verified' as const, mode, verdict, summary };
     } catch {
       return { state: 'invalid' as const };
     }
   })();
+}
+
+// Read-only view of an outstanding assignment; never changes the row.
+function assignment(db: Database, task: ReturnType<typeof loadTask>): Assignment {
+  return db.query<{ state: Assignment }, [string]>(
+    'SELECT state FROM node_dispatch WHERE id = ?').get(task.id)?.state ?? 'pending';
 }
 
 function finish(db: Database, result: Outcome): never {
@@ -116,13 +145,28 @@ function finish(db: Database, result: Outcome): never {
 }
 
 async function main() {
-  const args = Bun.argv.slice(2);
-  if (args.length !== 1 || !args[0]) throw new SafeError('Usage: bun pilot-controller.ts DB < credentials.json');
+  // Signals are handled from startup so a stop during bootstrap or listener
+  // setup is reported instead of killing the process silently.
+  const abort = new AbortController();
+  let onSignal = () => abort.abort();
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => onSignal());
 
+  const args = Bun.argv.slice(2);
+  if (!args[0] || args.length > 2 || !['--mock','--claude'].includes(args[1] ?? '--mock')) throw new SafeError('Usage: bun pilot-controller.ts DB [--mock | --claude]');
+  mode = args[1] === '--claude' ? 'claude' : 'mock';
+
+  const stoppedBeforeLedger = (): never => {
+    emit(process.stdout, { state: 'stopped' });
+    process.exit(exitCodes.stopped);
+  };
   let task: ReturnType<typeof loadTask>;
   try { task = loadTask(); } catch (e) { fail('task', e); }
   let credentials: Awaited<ReturnType<typeof readCredentials>>;
-  try { credentials = await readCredentials(); } catch (e) { fail('input', e); }
+  try { credentials = await readCredentials(abort.signal); } catch (e) {
+    if (abort.signal.aborted) stoppedBeforeLedger();
+    fail('input', e);
+  }
+  if (abort.signal.aborted) stoppedBeforeLedger();
 
   let db: Database;
   try {
@@ -138,36 +182,45 @@ async function main() {
   const done = outcome(db, task);
   if (done) finish(db, done);
 
+  // The service only offers work matching this digest; enforced in
+  // startService. Passed as a variable so the field is accepted before
+  // Credentials declares it.
+  const host = { ...credentials.host, fixedDigest: task.digest };
   let service: Awaited<ReturnType<typeof startService>>;
-  try { service = await startService(db, credentials.host, [credentials.node]); } catch (e) {
+  try { service = await startService(db, host, [credentials.node]); } catch (e) {
+    if (abort.signal.aborted) finish(db, { state: 'stopped', assignment: assignment(db, task) });
     db.close();
     fail('listen', e);
   }
-  emit(process.stderr, { state: 'listening', port: service.port });
 
   let stopping = false;
-  const stop = async (result: Outcome) => {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const stop = async (state: 'stopped' | 'unresolved' | Terminal) => {
     if (stopping) return;
     stopping = true;
     clearInterval(timer);
+    clearTimeout(deadline);
     await service.close().catch(() => {});
     // Pick up a terminal state recorded by a session that drained during close.
-    if (result.state === 'stopped') {
-      const assignment = db.query<{ state: 'queued' | 'pending' }, [string]>(
-        'SELECT state FROM node_dispatch WHERE id = ?').get(task.id)?.state ?? 'pending';
-      result = outcome(db, task) ?? { state: 'stopped', assignment };
-    }
+    const result = typeof state === 'string'
+      ? outcome(db, task) ?? { state, assignment: assignment(db, task) }
+      : state;
     finish(db, result);
   };
-  const timer = setInterval(() => {
+  onSignal = () => void stop('stopped');
+  if (abort.signal.aborted) return void stop('stopped');
+
+  emit(process.stderr, { state: 'listening', port: service.port });
+  timer = setInterval(() => {
     if (stopping) return;
-    let result: Outcome | null;
+    let result: Terminal | null;
     try { result = outcome(db, task); } catch { result = null; }
     if (result) void stop(result);
   }, pollMs);
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.on(signal, () => void stop({ state: 'stopped', assignment: 'pending' }));
-  }
+  // One bounded window per invocation, with no retry: the ledger row is left
+  // exactly as the node last reported it.
+  deadline = setTimeout(() => void stop('unresolved'), resultWindowMs);
 }
 
 if (import.meta.main) main().catch(e => fail('usage', e));

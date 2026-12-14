@@ -8,7 +8,9 @@ import {initDispatch,enqueue} from './node-dispatch';
 import {init,setLimit} from './node-policy';
 import {identityPin} from './tls-attempt';
 import {verifyOffline} from './offline-result';
-import task from './offline-task.json';
+import raw from './offline-task.json';
+import {pilotTask} from './pilot-task';
+const task=pilotTask(raw,'mock');
 function identity(){
  const p=Bun.spawnSync(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout','-','-out','-'],{env:{PATH:process.env.PATH}});
  if(p.exitCode)throw Error('Cannot create test identity');
@@ -43,7 +45,7 @@ test('pilot worker defaults to mock and returns a verifiable fixed review',async
 test('pilot CLIs recover the recorded mock without listening again',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'pilot-pair-'));
  const host=identity(),node=identity(),address='127.0.0.1';
- const launch=(name:string,config:object)=>Bun.spawn([process.execPath,join(import.meta.dir,`pilot-${name}.ts`),join(dir,name+'.db')],{cwd:dir,env:{PATH:dir,HOME:dir},stdin:Buffer.from(JSON.stringify(config)),stdout:'pipe',stderr:'pipe'});
+ const launch=(name:string,config:object,args:string[]=[])=>Bun.spawn([process.execPath,join(import.meta.dir,`pilot-${name}.ts`),join(dir,name+'.db'),...args],{cwd:dir,env:{PATH:dir,HOME:dir},stdin:Buffer.from(JSON.stringify(config)),stdout:'pipe',stderr:'pipe'});
  const start=()=>launch('controller',{...host,node:node.cert,address,port:0});
  const children:ReturnType<typeof launch>[]=[];
  const stop=()=>children.forEach(p=>{if(p.exitCode===null)p.kill('SIGKILL')});
@@ -56,10 +58,20 @@ test('pilot CLIs recover the recorded mock without listening again',async()=>{
   const worker=launch('worker',{...node,controller:host.cert,address,port:info.port});children.push(worker);
   expect(await ctrl.exited).toBe(0);
   const output=await new Response(ctrl.stdout).text();
-  expect(JSON.parse(output)).toMatchObject({state:'verified',verdict:'inconclusive'});
+  expect(JSON.parse(output)).toMatchObject({state:'verified',mode:'mock',verdict:'inconclusive'});
   worker.kill('SIGTERM');expect(await worker.exited).toBe(0);
   const replay=start();children.push(replay);expect(await replay.exited).toBe(0);
   expect(await new Response(replay.stdout).text()).toBe(output);
   expect(await new Response(replay.stderr).text()).toBe('');
+  const wrong=launch('controller',{...host,node:node.cert,address,port:0},['--claude']);children.push(wrong);
+  expect(await wrong.exited).toBe(1);expect(JSON.parse(await new Response(wrong.stdout).text()).stage).toBe('ledger');
  }finally{clearTimeout(timer);stop();await Promise.all(children.map(p=>p.exited));rmSync(dir,{recursive:true,force:true})}
 },16000);
+
+test('pilot modes cannot reuse each other or the preceding offline receipt',()=>{
+ const live=pilotTask(raw,'claude');
+ expect(new Set([raw.digest,task.digest,live.digest]).size).toBe(3);
+ using db=new Database(':memory:');initDispatch(db);
+ const pin='a'.repeat(64);enqueue(db,pin,task);
+ for(const other of [raw,live])expect(()=>enqueue(db,pin,other)).toThrow('Conflicting dispatch assignment');
+});
