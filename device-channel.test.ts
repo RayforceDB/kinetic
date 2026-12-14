@@ -12,6 +12,8 @@ import {setup,host,type UI} from './setup-node';
 import {enqueue} from './node-dispatch';
 import raw from './offline-task.json';
 import {pilotTask} from './pilot-task';
+import {projectTask} from './project-packet';
+import {toggleRole} from './project-policy';
 import {claimRole} from './role-slots';
 test('approved node polls, runs once and recovers missing delivery after restart',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'node-e2e-')),old=process.env.PATH;
@@ -49,6 +51,7 @@ test('approved node polls, runs once and recovers missing delivery after restart
 });
 
 const task=pilotTask(raw,'claude');
+const projectReview=projectTask({repo:'RayforceDB/example',number:1,base:'a'.repeat(40),head:'b'.repeat(40),role:'review',round:1,source:'diff --git a/example b/example\n--- a/example\n+++ b/example\n@@ -1 +1 @@\n-old\n+new\n'});
 
 async function withPilot(visit:(fixture:{
  local:()=>Database,central:()=>Database,pin:string,launched:()=>boolean,
@@ -157,18 +160,24 @@ for(const [change,label] of [['p','pause'],['r','revoke']] as const){
  }));
 }
 
-for(const claimed of [false,true]){
- test(`lookup after restart leaves a ${claimed?'pending local claim':'lost grant'} unconfirmed`,()=>withPilot(async fixture=>{
+for(const [assignment,claimed,label] of [
+ [task,false,'lost pilot grant'],[task,true,'pending pilot claim'],[projectReview,true,'pending project claim'],
+] as const){
+ test(`lookup after restart leaves a ${label} unconfirmed`,()=>withPilot(async fixture=>{
   {
    using db=fixture.local();
    using server=fixture.central();
    const node=runtime(db),channel=deviceChannel(server);
    enable(node);
+   if(assignment===projectReview){
+    server.run('DELETE FROM node_dispatch');enqueue(server,fixture.pin,assignment);toggleRole(db,'review');
+    node.control.change('claude','+');
+   }
    const ui=fixture.ui(async(path,data)=>{
     const response=await channel(signedRequest(path,data));
     expect(response.status).toBe(200);
     expect((await response.json()).offer.op).toBe('run');
-    if(claimed)expect(claimRole(db,task.id,task.digest,'claude')).toBe(true);
+    if(claimed)expect(claimRole(db,assignment.id,assignment.digest,'claude')).toBe(true);
     throw Error('exchange interrupted');
    });
    await expect(exchange(db,node,ui,fixture.signal)).rejects.toThrow('exchange interrupted');
@@ -186,7 +195,8 @@ for(const claimed of [false,true]){
   });
   await exchange(db,node,ui,fixture.signal);
   await exchange(db,node,ui,fixture.signal);
-  expect(node.lookup(task)).toEqual(claimed?{op:'pending'}:null);
+  expect(node.lookup(assignment)).toEqual(claimed?{op:'pending'}:null);
+  if(claimed)expect(node.control.jobs()).toEqual([expect.objectContaining({id:assignment.id,state:'unconfirmed'})]);
   expect(server.query('SELECT state,result FROM node_dispatch').get()).toEqual({state:'pending',result:null});
   expect(server.query('SELECT id FROM node_refusal').get()).toBeNull();
   expect(server.query('SELECT id FROM node_failure').get()).toBeNull();
@@ -194,9 +204,65 @@ for(const claimed of [false,true]){
  }));
 }
 
-import {projectTask} from './project-packet';
-import {toggleRole} from './project-policy';
-const projectReview=projectTask({repo:'RayforceDB/example',number:1,base:'a'.repeat(40),head:'b'.repeat(40),role:'review',round:1,source:'diff --git a/example b/example\n--- a/example\n+++ b/example\n@@ -1 +1 @@\n-old\n+new\n'});
+test('project lookup fences a delayed run grant and replays a lost refusal after restart',()=>withPilot(async f=>{
+ const {id,digest}=projectReview;
+ const refusal={op:'refused',id,digest};
+ {
+  using central=f.central(),db=f.local();
+  const channel=deviceChannel(central),node=runtime(db);
+  central.run('DELETE FROM node_dispatch');enqueue(central,f.pin,projectReview);
+  enable(node);toggleRole(db,'review');
+  const response=await channel(f.request({op:'poll',limit:1,held:0,projectRoles:['review']}));
+  expect(response.status).toBe(200);
+  const delayed=await response.json();
+  expect(delayed).toEqual({offer:{op:'run',task:projectReview}});
+
+  const lookup=f.ui(async(path,data)=>{
+   const {body}=JSON.parse((data as {payload:string}).payload);
+   if(body.op==='poll'){
+    const reply=await channel(signedRequest(path,data));
+    expect(reply.status).toBe(200);
+    const payload=await reply.json();
+    expect(payload.offer.op).toBe('lookup');
+    return payload;
+   }
+   expect(body).toEqual(refusal);
+   using other=f.local();
+   const delayedNode=runtime(other);
+   expect(delayedNode.lookup(projectReview)).toEqual({op:'refused'});
+   const run=f.ui(async(_path,data)=>{
+    const {body}=JSON.parse((data as {payload:string}).payload);
+    if(body.op==='poll'){
+     expect(body).toEqual({op:'poll',limit:1,held:0,projectRoles:['review']});
+     return delayed;
+    }
+    expect(body).toEqual(refusal);
+    throw Error('delayed refusal lost');
+   });
+   await expect(exchange(other,delayedNode,run,f.signal)).rejects.toThrow('delayed refusal lost');
+   throw Error('lookup refusal lost');
+  });
+  await expect(exchange(db,node,lookup,f.signal)).rejects.toThrow('lookup refusal lost');
+  expect(central.query('SELECT id FROM node_refusal').get()).toBeNull();
+  expect(db.query('SELECT id FROM role_run').get()).toBeNull();
+ }
+ using central=f.central(),db=f.local();
+ const channel=deviceChannel(central),node=runtime(db),offers:string[]=[];
+ const ui=f.ui(async(path,data)=>{
+  const response=await channel(signedRequest(path,data));
+  expect(response.status).toBe(200);
+  const reply=await response.json();
+  if(Object.hasOwn(reply,'offer'))offers.push(reply.offer?.op??'idle');
+  return reply;
+ });
+ await exchange(db,node,ui,f.signal);
+ await exchange(db,node,ui,f.signal);
+ expect(offers).toEqual(['lookup','idle']);
+ expect(central.query('SELECT id,node_pin,digest FROM node_refusal').get()).toEqual({id,node_pin:f.pin,digest});
+ expect(db.query('SELECT id FROM role_run').get()).toBeNull();
+ expect(f.launched()).toBe(false);
+}));
+
 test('legacy and unrelated role polls leave the project queued; withdrawal during grant persists refusal',()=>withPilot(async f=>{
  using central=f.central(),db=f.local();const channel=deviceChannel(central);
  central.run('DELETE FROM node_dispatch');enqueue(central,f.pin,projectReview);

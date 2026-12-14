@@ -29,8 +29,13 @@ export function runtime(db:Database){
   if(saved.output!==null)return {op:'result',output:saved.output};
   return {op:'pending'};
  }
- function lookup(packet:unknown){
-  return receipt(checkTask(packet));
+ function lookup(packet:unknown,project=false){
+  const task=checkTask(packet);
+  const prior=receipt(task);
+  if(prior||!project)return prior;
+  // Admission rechecks for a claim in the same transaction that fences a delayed grant.
+  admitRole(db,task.id,task.digest,'claude',false);
+  return receipt(task);
  }
  async function runGranted(packet:unknown,availableAtPoll:boolean,project=false){
   const task=checkTask(packet);
