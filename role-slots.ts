@@ -10,11 +10,12 @@ function tx<T>(db:Database,fn:()=>T){
  db.run('PRAGMA busy_timeout=2000');return db.transaction(fn).immediate();
 }
 // Only the local operator sets policy. A machine owns one durable database.
-export function configure(db:Database,provider:Engine,slots:number){
+export function configure(db:Database,provider:Engine,slots:number,onlyNew=false){
  engine(provider);if(!Number.isInteger(slots)||slots<0||slots>64)throw Error('Invalid capacity');
- tx(db,()=>{
+ return tx(db,()=>{
   db.run('CREATE TABLE IF NOT EXISTS role_policy(provider TEXT PRIMARY KEY,slots INTEGER NOT NULL CHECK(slots BETWEEN 0 AND 64))');
   db.run(`CREATE TABLE IF NOT EXISTS role_run(id TEXT PRIMARY KEY,digest TEXT NOT NULL,provider TEXT NOT NULL,output TEXT,checksum TEXT,CHECK ((output IS NULL)=(checksum IS NULL)))`);
+  if(onlyNew)return db.query("INSERT INTO role_policy VALUES(?,?) ON CONFLICT(provider) DO NOTHING RETURNING provider").get(provider,slots)!==null;
   db.run('INSERT INTO role_policy VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET slots=excluded.slots',provider,slots);
  });
 }
