@@ -70,7 +70,8 @@ set -eu
 [ "$6 $7 $8 $9" = '--proto =https --proto-redir =https' ]
 [ "${10}" = --output ]
 case "${12}" in
-    https://github.com/RayforceDB/kinetic/releases/latest/download/*)
+    https://github.com/RayforceDB/kinetic/releases/latest/download/*|\
+    https://github.com/RayforceDB/kinetic/releases/download/v1.2.3/*)
         name=${12##*/}
         case "$name" in
             SHA256SUMS|kinetic-linux-x64|kinetic-linux-arm64|kinetic-darwin-x64|kinetic-darwin-arm64)
@@ -112,6 +113,12 @@ if [ -x "$install_tools/shasum" ]; then
     run_installer Linux amd64 "$fixture_home" > /dev/null
 fi
 
+# A pinned version downloads from that tag.
+pinned_home="$fixture_dir/home pinned"
+mkdir -p "$pinned_home"
+KINETIC_VERSION=1.2.3 run_installer Linux x86_64 "$pinned_home" > /dev/null
+[ "$("$pinned_home/.local/bin/kinetic")" = kinetic-linux-x64 ]
+
 expect_failure() {
     message=$1
     shift
@@ -122,6 +129,10 @@ expect_failure() {
     grep -F "$message" "$fixture_dir/install.log" >/dev/null
 }
 
+for bad in v1.2.3 1.2 1.2.3-rc1 '1.2.3;x' latest/../x; do
+    KINETIC_VERSION=$bad expect_failure 'KINETIC_VERSION must look like 1.2.3' Linux x86_64 "$fixture_home"
+done
+KINETIC_VERSION=9.9.9 expect_failure 'Could not download' Linux x86_64 "$fixture_home"
 expect_failure 'Supported operating systems' FreeBSD x86_64 "$fixture_home"
 expect_failure 'Supported architectures' Linux riscv64 "$fixture_home"
 printf '%s\n' 'tampered binary' >> "$release_dir/kinetic-linux-x64"

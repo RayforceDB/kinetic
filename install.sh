@@ -18,7 +18,15 @@ case "$(uname -m)" in
 esac
 
 asset="kinetic-$os-$arch"
-release_url=https://github.com/RayforceDB/kinetic/releases/latest/download
+# KINETIC_VERSION=1.2.3 installs that release; the default is the latest.
+version=${KINETIC_VERSION:-latest}
+case "$version" in
+    latest) release_url=https://github.com/RayforceDB/kinetic/releases/latest/download ;;
+    [0-9]*.[0-9]*.[0-9]*)
+        case "$version" in *[!0-9.]*) fail "KINETIC_VERSION must look like 1.2.3." ;; esac
+        release_url="https://github.com/RayforceDB/kinetic/releases/download/v$version" ;;
+    *) fail "KINETIC_VERSION must look like 1.2.3." ;;
+esac
 bin_dir="${HOME:?Set HOME to your user home directory}/.local/bin"
 destination="$bin_dir/kinetic"
 

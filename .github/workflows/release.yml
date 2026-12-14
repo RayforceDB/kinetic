@@ -1,0 +1,57 @@
+name: Release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write      # create the release
+      id-token: write      # sign provenance
+      attestations: write  # store provenance
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Tag matches package.json
+        run: |
+          version=$(bun -e 'console.log((await Bun.file("package.json").json()).version)')
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match package.json $version"; exit 1; }
+      - name: Check
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run typecheck
+          git config --global user.name 'Kinetic test fixture'
+          git config --global user.email 'fixture@example.invalid'
+          bun run test
+          sh packaging/test.sh
+      - name: Build
+        run: sh packaging/build.sh
+      - name: Smoke test the Linux x64 binary
+        run: |
+          home=$(mktemp -d)
+          HOME=$home packaging/dist/kinetic-linux-x64 --version | grep -qx "${GITHUB_REF_NAME#v}"
+          HOME=$home packaging/dist/kinetic-linux-x64 status
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            packaging/dist/kinetic-*
+            packaging/dist/SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes=$(awk -v v="${GITHUB_REF_NAME#v}" '/^## /{p=($2==v)} p' CHANGELOG.md | tail -n +2)
+          [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" packaging/dist/kinetic-* packaging/dist/SHA256SUMS \
+            --title "Kinetic ${GITHUB_REF_NAME#v}" --notes "$notes" --verify-tag

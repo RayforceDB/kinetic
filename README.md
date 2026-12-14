@@ -11,6 +11,7 @@ Kinetic is an experimental coordinator for coding agents across machines. The go
 ## Documentation
 
 - [COORDINATOR.md](COORDINATOR.md): run a coordinator
+- [CHANGELOG.md](CHANGELOG.md) and [SECURITY.md](SECURITY.md)
 - [STANDALONE-PILOT.md](STANDALONE-PILOT.md): queue and verify the fixed review task on a paired device
 - [PROJECT-CLI.md](PROJECT-CLI.md): dispatch public pull request work to paired devices
 - [PANEL.md](PANEL.md): read-only operations panel
