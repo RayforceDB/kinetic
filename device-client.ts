@@ -19,7 +19,7 @@ export async function exchange(db:Database,node:ReturnType<typeof runtime>,ui:UI
   return ui.post('/node/v1',{key:device.publicKey,payload,signature});
  };
  const before=node.control.agents().find(a=>a.name==='claude')!;
- const enabled=!!before.capacity&&before.limit>0&&await ui.status('claude')==='ready';
+ const enabled=!!before.capacity&&before.limit>0&&await ui.status('claude',signal)==='ready';
  const a=node.control.agents().find(a=>a.name==='claude')!;
  const limit=enabled&&a.capacity?a.limit:0;
  const {offer}=await send({op:'poll',limit,held:a.held});

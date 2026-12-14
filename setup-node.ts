@@ -6,7 +6,7 @@ const origin='https://kinetic.rayforcedb.com';
 const engines:Engine[]=['claude','codex'];
 export const host=origin;
 export type UI={say:(s:string)=>void,open:(url:string)=>void,
- status:(n:Engine)=>Promise<string>,login:(n:Engine)=>Promise<boolean>,
+ status:(n:Engine,cancel?:AbortSignal)=>Promise<string>,login:(n:Engine,cancel?:AbortSignal)=>Promise<boolean>,
  post:(path:string,data:object)=>Promise<any>,wait:()=>Promise<void>,vault:Pick<typeof Bun.secrets,'get'|'set'>};
 export async function setup(db:Database,cmd:"pair"|"pause"|"status",ui:UI){
  for(const n of engines)configure(db,n,0,true);

@@ -1,4 +1,5 @@
 import {hostname} from 'node:os';
+import {writeSync} from 'node:fs';
 import type {Database} from 'bun:sqlite';
 import {controls} from './live';
 import {render} from './terminal-view';
@@ -27,11 +28,24 @@ export async function dashboard(db:Database,ui:UI,c=controls(db),connection=()=>
   const text=render({node:hostname(),connection:paired()?connection():'Not paired',agents,jobs,selected,message,enabled,code},out.columns||80,out.rows||24);
   out.write('\x1b[H'+text.replaceAll('\n','\r\n')+'\x1b[J');
  }
- const enter=()=>{input.setRawMode(true);out.write('\x1b[?1049h\x1b[?25l');paint()};
- const leave=()=>{input.setRawMode(false);out.write('\x1b[0m\x1b[?25h\x1b[?1049l')};
+ let alt=false,dirty=false;
+ const enter=()=>{dirty=true;input.setRawMode(true);out.write('\x1b[?1049h\x1b[?25l');alt=true;paint()};
+ // Synchronous so it also works from the 'exit' fallback. Leaving raw mode reapplies the settings
+ // saved before our first raw switch, which also undoes any mode an interrupted login CLI left
+ // behind, so it runs again after a login. Only leave the alternate screen if we are on it.
+ const leave=()=>{
+  if(!dirty)return;dirty=false;
+  try{input.setRawMode(false)}catch{}
+  try{writeSync(out.fd,'\x1b[0m\x1b[?25h'+(alt?'\x1b[?1049l':''))}catch{}
+  alt=false;
+ };
  let finish:()=>void;const done=new Promise<void>(r=>finish=r);
  const abort=new AbortController();
  const exit=()=>{closed=true;abort.abort();finish()};
+ // The provider CLI call in flight, if any. Shutdown aborts it and waits for the child to exit
+ // before restoring the terminal, so an interactive login cannot write over the shell afterwards.
+ let child:Promise<unknown>=Promise.resolve();
+ const run=<T>(p:Promise<T>)=>{child=p.catch(()=>{});return p};
  async function key(buf:Buffer){
   const k=buf.toString().toLowerCase();if(k==='\x03'||k==='q'){exit();return}if(busy||closed)return;
   const agents=c.agents(),a=agents[selected];const id=focus;
@@ -49,13 +63,13 @@ export async function dashboard(db:Database,ui:UI,c=controls(db),connection=()=>
   else if(k==='a'&&a){
    busy=true;message=`Checking ${a.name}…`;paint();
    try{
-    const state=await ui.status(a.name);if(closed)return;
+    const state=await run(ui.status(a.name,abort.signal));if(closed)return;
     if(state==='missing')message=`Install ${a.name} first`;
     else if(state==='ready')message=c.change(a.name,'a');
     else if(!again){confirm=k+id;message=state==='signed-out'?`${a.name} is not signed in · press A again to sign in`:`Could not confirm ${a.name} sign-in · press A again to sign in`}
     else{
-     input.off('data',onData);input.pause();leave();let ok=false;
-     try{ok=await ui.login(a.name)&&await ui.status(a.name)==='ready'}finally{if(!closed){input.on('data',onData);input.resume();enter()}}
+     input.off('data',onData);input.pause();leave();dirty=true;let ok=false;
+     try{ok=await run(ui.login(a.name,abort.signal))&&!closed&&await run(ui.status(a.name,abort.signal))==='ready'}finally{if(!closed){input.on('data',onData);input.resume();enter()}}
      if(!closed)message=ok?c.change(a.name,'a'):`${a.name} is still not signed in`;
     }
    }finally{busy=false}
@@ -67,6 +81,18 @@ export async function dashboard(db:Database,ui:UI,c=controls(db),connection=()=>
  }
  function onData(b:Buffer){key(b).catch(()=>{message='Action failed · check connection and system keychain';paint()})}
  const timer=setInterval(()=>{if(!busy)paint()},1500);
- try{enter();input.on('data',onData);input.resume();input.once('end',exit);process.once('SIGTERM',exit);await done}
- finally{clearInterval(timer);input.off('data',onData);input.off('end',exit);process.off('SIGTERM',exit);input.pause();leave()}
+ const signals=['SIGINT','SIGTERM','SIGHUP'] as const;
+ for(const s of signals)process.on(s,exit);
+ process.on('exit',leave);
+ try{enter();input.on('data',onData);input.resume();input.once('end',exit);await done}
+ finally{
+  exit();clearInterval(timer);input.off('data',onData);input.off('end',exit);input.pause();
+  // Signal handlers stay installed until the child is gone, so a repeated Ctrl-C cannot kill us
+  // mid-cleanup. The provider runner escalates to SIGKILL; the cap covers a custom UI that ignores abort.
+  let cap:ReturnType<typeof setTimeout>|undefined;
+  await Promise.race([child,new Promise(r=>cap=setTimeout(r,5000))]);clearTimeout(cap);
+  leave();
+  for(const s of signals)process.off(s,exit);
+  process.off('exit',leave);
+ }
 }

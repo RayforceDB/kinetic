@@ -11,19 +11,30 @@ const commands: Record<Name, { bin: string; status: string[]; login: string[] }>
   codex: { bin: 'codex', status: ['login', 'status'], login: ['login'] },
 };
 
-const real: Deps = {
-  which: bin => Bun.which(bin),
-  timeout: 10_000,
-  spawn: async (cmd, { interactive, signal }) => {
-    const child = Bun.spawn(cmd, {
-      stdin: interactive ? 'inherit' : 'ignore',
-      stdout: interactive ? 'inherit' : 'ignore',
-      stderr: interactive ? 'inherit' : 'ignore',
-      signal,
-    });
-    return child.exited;
-  },
-};
+// Runs a provider CLI. On abort the child gets SIGTERM, then SIGKILL after `grace` ms if it is
+// still running. The promise settles only once the child has exited, so a caller never leaves
+// one behind (an interactive login could otherwise keep using the terminal after we restore it).
+export function processSpawn(grace = 2000): Spawn {
+  return async (cmd, { interactive, signal }) => {
+    if (signal.aborted) return null;
+    const io = interactive ? 'inherit' : 'ignore';
+    const child = Bun.spawn(cmd, { stdin: io, stdout: io, stderr: io });
+    let force: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      child.kill('SIGTERM');
+      force = setTimeout(() => child.kill('SIGKILL'), grace);
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      return await child.exited;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      clearTimeout(force);
+    }
+  };
+}
+
+const real: Deps = { which: bin => Bun.which(bin), timeout: 10_000, spawn: processSpawn() };
 
 function lookup(name: Name) {
   if (!Object.hasOwn(commands, name)) throw Error('Unknown provider');
@@ -32,15 +43,17 @@ function lookup(name: Name) {
 
 export function createProviders(deps: Deps) {
   return {
-    async status(name: Name): Promise<Status> {
+    // `cancel` lets a caller that is shutting down stop the CLI early. The result is then 'unknown'.
+    async status(name: Name, cancel?: AbortSignal): Promise<Status> {
       const c = lookup(name);
       const path = deps.which(c.bin);
       if (!path) return 'missing';
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), deps.timeout);
+      const signal = cancel ? AbortSignal.any([abort.signal, cancel]) : abort.signal;
       try {
-        const code = await deps.spawn([path, ...c.status], { interactive: false, signal: abort.signal });
-        if (abort.signal.aborted) return 'unknown';
+        const code = await deps.spawn([path, ...c.status], { interactive: false, signal });
+        if (signal.aborted) return 'unknown';
         if (code === 0) return 'ready';
         if (code === 1) return 'signed-out';
         return 'unknown';
@@ -50,14 +63,15 @@ export function createProviders(deps: Deps) {
         clearTimeout(timer);
       }
     },
-    async login(name: Name): Promise<boolean> {
+    async login(name: Name, cancel?: AbortSignal): Promise<boolean> {
       const c = lookup(name);
       const path = deps.which(c.bin);
-      if (!path) return false;
+      if (!path || cancel?.aborted) return false;
       try {
         // Interactive: the user completes the official flow in their own terminal/browser.
-        const code = await deps.spawn([path, ...c.login], { interactive: true, signal: new AbortController().signal });
-        return code === 0;
+        const signal = cancel ?? new AbortController().signal;
+        const code = await deps.spawn([path, ...c.login], { interactive: true, signal });
+        return code === 0 && !signal.aborted;
       } catch {
         return false;
       }
