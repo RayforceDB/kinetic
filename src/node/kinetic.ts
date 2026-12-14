@@ -73,7 +73,7 @@ try{
   const signals=["SIGINT","SIGTERM","SIGHUP"] as const;
   const draining=()=>{};
   for(const s of signals)process.on(s,draining);
-  try{await dashboard(db,ui,node.control,link.state)}finally{
+  try{await dashboard(db,ui,node.control,link.state,link.kind)}finally{
    try{await link.stop(()=>console.error('Stopping…'))}finally{for(const s of signals)process.off(s,draining)}
   }
  }
