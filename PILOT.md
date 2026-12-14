@@ -7,3 +7,27 @@ For pre-provisioned identities only, run `bun pilot-controller.ts DB --mock` and
 Mock is the default. Both sides must explicitly select `--claude` for a local model run. Only the worker invokes the provider. The modes and offline example have different task digests for the same assignment ID. Do not mix ledgers across modes. `verified` describes a matching, well-formed receipt, not proof of model authorship or a passing review. Check `mode` and `verdict`.
 
 After 60 seconds of listening without a final result, the controller returns `unresolved` (exit 6). Resume with the same databases and mode. Pending work is lookup-only. A missing claim after a lost grant may remain unresolved; neither a timeout nor a stopped controller establishes that generation stopped. Do not reset the database or launch a replacement based on either signal.
+
+## Read-only operations panel
+
+Upgrade the controller before workers. It accepts both the old boolean poll
+(slot counts unknown) and the new Claude slot report. Old controllers reject
+new reports. The panel reads the controller ledger, not a worker database.
+After the controller initializes it, run in the same private environment:
+
+```sh
+bun panel-server.ts /path/to/controller.db 8080
+```
+
+Open `http://127.0.0.1:8080/` locally. The server has no login of its own.
+Keep it on trusted loopback. For remote use require authenticated HTTPS at a
+reverse proxy on the same host, protecting every route including `/api/status`.
+Forward to `127.0.0.1:8080` with that upstream Host, not the public hostname.
+Keep the node mTLS listener separate. Do not expose the database or use a
+static file server on the project directory.
+
+The browser refreshes every five seconds. Counts are reports, not reservations:
+a node silent for over 30 seconds stops contributing available slots. A grant
+is not proof of execution. A job may remain granted after a lost reply. The
+panel cannot retry or cancel it. Job and node labels are abbreviated hashes,
+not dispatch identifiers. No source, instructions or generated output are sent.
