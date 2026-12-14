@@ -8,14 +8,16 @@ function fixture(){
 }
 test('pairing never authorizes a provider or resets local policy',async()=>{
  using db=new Database(':memory:');const {ui,actions}=fixture();
+ let prompt='';ui.say=s=>prompt=s;
  await setup(db,'pair',ui);
- expect(actions).toEqual(['/pair/request','https://kinetic.rayforcedb.com/pair','/pair/status','/pair/status']);
+ expect(actions).toEqual(['/pair/request','/pair/status','/pair/status']);
+ expect(prompt).toContain("invitation link");
  const slots=()=>db.query('select slots from role_policy order by provider').values();expect(slots()).toEqual([[0],[0]]);
- await setup(db,'pair',ui);await setup(db,'pause',ui);await setup(db,'pair',ui);expect(actions.length).toBe(4);expect(slots()).toEqual([[0],[0]]);
+ await setup(db,'pair',ui);await setup(db,'pause',ui);await setup(db,'pair',ui);expect(actions.length).toBe(3);expect(slots()).toEqual([[0],[0]]);
 });
 test('expired device never prompts provider',async()=>{
  using db=new Database(':memory:');const {ui,actions}=fixture();ui.post=async()=>({code:'TEST-ONLY',state:'expired'});
- await expect(setup(db,'pair',ui)).rejects.toThrow('pair');expect(actions.length).toBe(1);expect(db.query('select sum(slots) from role_policy').values()).toEqual([[0]]);
+ await expect(setup(db,'pair',ui)).rejects.toThrow('pair');expect(actions.length).toBe(0);expect(db.query('select sum(slots) from role_policy').values()).toEqual([[0]]);
 });
 import {pairing} from './device-pair';
 import {host} from './setup-node';
