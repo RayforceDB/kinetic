@@ -32,13 +32,13 @@ export function runtime(db:Database){
  function lookup(packet:unknown){
   return receipt(checkTask(packet));
  }
- async function runGranted(packet:unknown,availableAtPoll:boolean){
+ async function runGranted(packet:unknown,availableAtPoll:boolean,project=false){
   const task=checkTask(packet);
   const prior=receipt(task);
   if(prior)return prior;
   // Admission commits either a claim or a refusal. The slot check shares
   // that transaction with the write, so a concurrent pause can win.
-  if(admitRole(db,task.id,task.digest,'claude',availableAtPoll&&enabled())==='started'){
+  if(admitRole(db,task.id,task.digest,'claude',availableAtPoll&&enabled(),project?task.role:undefined)==='started'){
    await launch(task);
   }
   return receipt(task);

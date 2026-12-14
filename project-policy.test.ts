@@ -71,3 +71,17 @@ test('opting in leaves pairing and Claude capacity untouched',()=>{
  expect(tables(db)).toEqual([...before.tables,'project_optin'].sort());
  expect(tables(db)).not.toContain('device');
 });
+
+import {admitRole,configure,isRefused} from './role-slots';
+test('opt-out committed by another terminal after poll wins at admission',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'role-race-'));
+ try{
+  using client=new Database(join(dir,'local.db'),{create:true});
+  using terminal=new Database(join(dir,'local.db'));
+  configure(client,'claude',1);toggleRole(terminal,'code');
+  const allowed=enabledRoles(client).includes('code');expect(allowed).toBe(true);
+  toggleRole(terminal,'code');
+  expect(admitRole(client,'1'.repeat(32),'a'.repeat(64),'claude',allowed,'code')).toBe('refused');
+  expect(isRefused(terminal,'1'.repeat(32),'a'.repeat(64),'claude')).toBe(true);
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});

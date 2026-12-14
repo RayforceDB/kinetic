@@ -1,3 +1,4 @@
+import {enabledRoles,type ProjectRole} from "./project-policy";
 import type {Database} from 'bun:sqlite';
 import {createHash} from 'node:crypto';
 import {isRoleOutput} from './role-packet';
@@ -92,13 +93,13 @@ function startRole(db:Database,id:string,digest:string,provider:Engine){
  const inserted=db.run(`INSERT INTO role_run(id,digest,provider) SELECT ?,?,provider FROM role_policy p WHERE provider=? AND slots>${heldSql(db)}`,id,digest,provider);
  return inserted.changes!==0;
 }
-export function admitRole(db:Database,id:string,digest:string,provider:Engine,accepted:boolean):'started'|'existing'|'refused'{
+export function admitRole(db:Database,id:string,digest:string,provider:Engine,accepted:boolean,projectRole?:ProjectRole):'started'|'existing'|'refused'{
  engine(provider);
  if(typeof accepted!=='boolean')throw Error('Invalid acceptance');
  return tx(db,()=>{
   const prior=priorAdmission(db,id,digest,provider);
   if(prior)return prior;
-  if(accepted&&startRole(db,id,digest,provider))return 'started';
+  if(accepted&&(projectRole===undefined||enabledRoles(db).includes(projectRole))&&startRole(db,id,digest,provider))return 'started';
   db.run('CREATE TABLE IF NOT EXISTS role_refusal(id TEXT PRIMARY KEY,digest TEXT NOT NULL,provider TEXT NOT NULL)');
   db.run('INSERT INTO role_refusal(id,digest,provider) VALUES(?,?,?)',id,digest,provider);
   return 'refused';

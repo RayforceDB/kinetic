@@ -33,6 +33,6 @@ export async function exchange(db:Database,node:ReturnType<typeof runtime>,ui:UI
  const task=packet.digest===pilot.digest?pilot:checkProjectTask(packet);
  const allowed=task===pilot||(roles.includes(task.role)&&enabledRoles(db).includes(task.role));
  status(true);
- const saved=offer.op==='run'?await withHeartbeat(node,send,signal,()=>node.runGranted(task,allowed&&limit>a.held),status):node.lookup(task);
+ const saved=offer.op==='run'?await withHeartbeat(node,send,signal,()=>node.runGranted(task,allowed&&limit>a.held,task!==pilot),status):node.lookup(task);
  if(saved&&saved.op!=='pending')await send({...saved,id:task.id,digest:task.digest});
 }

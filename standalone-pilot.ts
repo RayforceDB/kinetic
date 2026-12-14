@@ -5,8 +5,9 @@ import { pilotTask } from './pilot-task';
 import raw from './offline-task.json';
 
 const task = pilotTask(raw, 'claude');
-const packet = JSON.stringify(task);
-const identity = { id: task.id, digest: task.digest };
+import {checkProjectTask} from './project-packet';
+import {checkResult} from './role-packet';
+import {publicPacket} from './project-source';
 
 type Assignment = {
   node_pin: string;
@@ -16,7 +17,15 @@ type Assignment = {
 };
 
 /** Queue the device-channel pilot after both gateway handlers initialize the ledger. */
-export function enqueueStandalonePilot(db: Database, publicKey: string) {
+export function enqueueStandalonePilot(db: Database, publicKey: string) {return admit(db,publicKey,task)}
+
+export async function enqueuePublic(db:Database, publicKey:string, selection:Parameters<typeof publicPacket>[0], expectedDigest:string){
+  const {task:project}=await publicPacket(selection);
+  if(project.digest!==expectedDigest)throw Error('Project packet changed');
+  return admit(db,publicKey,project);
+}
+function admit(db:Database, publicKey:string, task:ReturnType<typeof pilotTask>){
+  const packet=JSON.stringify(task), identity={id:task.id,digest:task.digest};
   if (db.inTransaction) throw Error('Pilot enqueue requires an independent transaction');
   return db.transaction(() => {
     if (!db.query('SELECT 1 FROM device_pair_keys WHERE public_key = ?').get(publicKey)) {
@@ -56,7 +65,14 @@ type ReceiptRow = Assignment & {
 };
 
 /** Read the fixed assignment and verify its durable receipt without changing the ledger. */
-export function verifyStandalonePilot(db: Database) {
+export function verifyStandalonePilot(db: Database) {return inspect(db,task)}
+export function verifyProject(db:Database, expected:unknown, digest:string, pin:string){
+  const task=checkProjectTask(expected);
+  if(task.digest!==digest||!/^[a-f0-9]{64}$/.test(pin))throw Error('Unexpected project binding');
+  return inspect(db,task,pin);
+}
+function inspect(db: Database,task:ReturnType<typeof pilotTask>,pin?:string) {
+  const packet=JSON.stringify(task), identity={id:task.id,digest:task.digest};
   const row = db.query<ReceiptRow, [string]>(`
     SELECT d.node_pin, d.task, d.state, d.result,
       r.node_pin AS refused, r.digest AS refusal_digest,
@@ -67,7 +83,7 @@ export function verifyStandalonePilot(db: Database) {
     WHERE d.id = ?
   `).get(task.id);
   if (!row) return { ...identity, state: 'missing' as const };
-  if (row.task !== packet) return { ...identity, state: 'conflict' as const };
+  if ((pin && row.node_pin!==pin)||row.task !== packet) return { ...identity, state: 'conflict' as const };
 
   const assignment = { ...identity, nodePin: row.node_pin };
   const invalid = { ...assignment, state: 'invalid' as const };
@@ -85,6 +101,11 @@ export function verifyStandalonePilot(db: Database) {
   if (row.result === null) return invalid;
 
   try {
+    if(task.role!=='review'){
+      const result=checkResult(task,JSON.parse(row.result));
+      if(JSON.stringify(result)!==row.result)return invalid;
+      return {...assignment,state:'proposal' as const,role:task.role,output:result.output};
+    }
     // Keep the stored JSON intact so the verifier can detect duplicate fields.
     const review = verifyOffline(task, task.digest, `{"state":"finished","result":${row.result}}`);
     return { ...assignment, state: 'verified' as const, ...review };
@@ -94,7 +115,7 @@ export function verifyStandalonePilot(db: Database) {
 }
 
 const exitCodes = {
-  existing: 0, verified: 0, unapproved: 2, conflict: 3, invalid: 4, missing: 5,
+  proposal: 4, existing: 0, verified: 0, unapproved: 2, conflict: 3, invalid: 4, missing: 5,
   pending: 6, refused: 7, failed: 8,
 } as const;
 
