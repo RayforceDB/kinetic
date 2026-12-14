@@ -71,3 +71,30 @@ test('an approved device whose secret is gone asks for kinetic reset',async()=>{
  ui.vault={set:async()=>{},get:async()=>{throw Error('locked')}} as any;
  await expect(setup(db,'pair',ui)).rejects.toThrow('vault');
 });
+
+import {reset} from './setup-node';
+import {controls} from './live';
+import {configure,claimRole,finishRole} from '../shared/role-slots';
+test('resume restores authorized capacity and reset forgets only the key and pairing',async()=>{
+ using db=new Database(':memory:');const {ui}=fixture();let lines:string[]=[];ui.say=s=>lines.push(s);
+ expect(await reset(db,{delete:async()=>true} as any)).toBe('none');
+ await setup(db,'pair',ui);
+ const c=controls(db);c.change('claude','a');c.change('claude','+');c.change('claude','+');c.change('claude','p');
+ db.run("INSERT INTO local_access VALUES('codex',2)");
+ const slots=()=>db.query('select provider,slots from role_policy order by provider').values();
+ await setup(db,'pause',ui);expect(slots()).toEqual([['claude',0],['codex',0]]);
+ lines=[];await setup(db,'resume',ui);expect(slots()).toEqual([['claude',3],['codex',0]]);
+ expect(lines).toEqual(['Paired · local policy','claude: limit 3, held 0','codex: limit 0, held 0']);
+ claimRole(db,'a'.repeat(32),'b'.repeat(64),'claude');finishRole(db,'a'.repeat(32),'b'.repeat(64),'claude','ok');
+ const account=(db.query('select account from device').get() as any).account,removed:unknown[]=[];
+ expect(await reset(db,{delete:async(e:unknown)=>{removed.push(e);return true}} as any)).toBe('reset');
+ expect(removed).toEqual([{service:'com.rayforcedb.kinetic',name:account}]);
+ expect(db.query('select * from device').get()).toBeNull();expect(slots()).toEqual([['claude',3],['codex',0]]);
+ expect(db.query('select output from role_run').values()).toEqual([['ok']]);
+ await setup(db,'pair',ui);
+ expect(await reset(db,{delete:async()=>{throw Error('locked')}} as any)).toBe('kept');
+ expect(db.query('select * from device').get()).toBeNull();
+ // Resume on a database that never authorized anything changes nothing.
+ using fresh=new Database(':memory:');for(const n of ['claude','codex'] as const)configure(fresh,n,0,true);
+ await setup(fresh,'resume',ui);expect(fresh.query('select sum(slots) from role_policy').values()).toEqual([[0]]);
+});

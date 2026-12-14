@@ -5,21 +5,47 @@ import {Database} from 'bun:sqlite';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {mkdirSync,lstatSync} from 'node:fs';
-import {host,setup} from './setup-node';
+import {host,setup,reset,RESET} from './setup-node';
 import {status,login} from './providers';
 import {acquireInstance} from './instance';
 import {failAbandoned} from '../shared/role-slots';
-import {poster} from './node-error';
-const cmd=Bun.argv[2]??'start';
-if(['help','--help','-h'].includes(cmd)){console.log('kinetic [start | setup | status | pause]');process.exit(0)}
-if(!['start','setup','status','pause'].includes(cmd)||Bun.argv.length>3)process.exit(2);
+import {NodeError,poster} from './node-error';
+// Imported, not read at run time, so `bun build --compile` embeds it.
+import pkg from '../../package.json';
+const COMMANDS:[string,string][]=[
+ ['start','Pair this computer if needed, then run the node dashboard (default)'],
+ ['setup','Alias of start'],
+ ['status','Show pairing state and local task limits'],
+ ['pause','Set every local task limit to 0; running tasks finish'],
+ ['resume','Restore the limit of every authorized agent to its capacity'],
+ ['reset','Remove this computer\'s key and pairing; keeps task history (requires --yes)'],
+ ['version','Print the version (also --version)'],
+ ['help','Show this help (also --help, -h)'],
+];
+const usage=()=>['Usage: kinetic [command]','',...COMMANDS.map(([c,d])=>`  ${c.padEnd(8)} ${d}`)].join('\n');
+const [first='start',...rest]=Bun.argv.slice(2);
+const cmd=({'--help':'help','-h':'help','--version':'version'} as Record<string,string>)[first]??first;
+if(!COMMANDS.some(([c])=>c===cmd)||rest.length>(cmd==='reset'?1:0)||(rest.length&&rest[0]!=='--yes')){console.error(usage());process.exit(2)}
+if(cmd==='help'){console.log(usage());process.exit(0)}
+if(cmd==='version'){console.log(pkg.version);process.exit(0)}
+if(cmd==='reset'&&rest[0]!=='--yes'){
+ console.error('kinetic reset removes this computer\'s key from the system keychain and forgets its pairing.\nTask history and local limits are kept. Run kinetic afterwards to pair again.\nRun kinetic reset --yes to continue.');
+ process.exit(2);
+}
 try{
  process.umask(0o077);
  const dir=join(homedir(),'.kinetic');mkdirSync(dir,{recursive:true,mode:0o700});
  const s=lstatSync(dir);if(!s.isDirectory()||s.uid!==process.getuid!()||(s.mode&0o077))throw Error('directory');
  using db=new Database(join(dir,'node.db'),{create:true});
  const ui:import("./setup-node").UI={status,login,vault:Bun.secrets,say:console.log,wait:()=>Bun.sleep(3000),open:url=>{const bin=Bun.which(process.platform==="darwin"?"open":"xdg-open");if(bin)Bun.spawn([bin,url],{stdin:"ignore",stdout:"ignore",stderr:"ignore"}).unref()},post:poster(host)};
- if(cmd==='status'||cmd==='pause')await setup(db,cmd,ui);else {
+ if(cmd==='status'||cmd==='pause'||cmd==='resume')await setup(db,cmd,ui);
+ else if(cmd==='reset'){
+  // A running node may be signing with the key; refuse rather than pull it away.
+  using _instance=acquireInstance(join(dir,'instance.lock'));
+  const done=await reset(db,Bun.secrets);
+  console.log(done==='none'?'Nothing to reset · this computer is not paired':'Reset · run kinetic to pair again');
+  if(done==='kept')console.error('Could not remove the key from the system keychain. Remove the com.rayforcedb.kinetic entry by hand.');
+ }else{
   // Holding the lock proves no other node process owns an unfinished claim.
   using _instance=acquireInstance(join(dir,'instance.lock'));
   const node=runtime(db);
@@ -33,4 +59,16 @@ try{
    try{await link.stop()}finally{for(const s of signals)process.off(s,draining)}
   }
  }
-}catch(e){const errors:Record<string,string>={running:'Kinetic is already running for this user. Use kinetic status to inspect it.',directory:'Expected a private ~/.kinetic directory.',limit:'Enter 0–64 tasks.',terminal:'Run setup in a terminal.',pair:'Pairing failed or expired. Run kinetic again.',cancel:'Setup cancelled.'};console.error(errors[(e as Error).message]??'Setup unavailable. Check your system keychain and connection.');process.exitCode=1}
+}catch(e){
+ const message=String((e as Error)?.message??e);
+ const errors:Record<string,string>={
+  running:'Kinetic is already running for this user. Stop it first; kinetic status works alongside it.',
+  directory:'Expected a private ~/.kinetic directory owned by you (mode 700).',
+  terminal:'Run kinetic in a terminal.',
+  pair:'Pairing failed or expired. Run kinetic again.',
+  vault:'Could not store or read this computer\'s key in the system keychain. Check that it is available and unlocked.',
+  [RESET]:RESET,
+ };
+ console.error(errors[message]??(e instanceof NodeError&&e.kind==='offline'?'Cannot reach the coordinator. Check your connection.':`Kinetic failed: ${message}`));
+ process.exitCode=1;
+}
