@@ -3,10 +3,10 @@ import type {Database} from 'bun:sqlite';
 import {controls} from './live';
 import {render} from './terminal-view';
 import {setup,type UI} from './setup-node';
-export async function dashboard(db:Database,ui:UI){
+export async function dashboard(db:Database,ui:UI,c=controls(db)){
  const input=process.stdin,out=process.stdout;
  if(!input.isTTY||!out.isTTY)throw Error('terminal');
- const c=controls(db);let selected=0,message='B  Pair this computer   ·   A  Add agent',busy=false,closed=false;
+ let selected=0,message='B  Pair this computer   ·   A  Add agent',busy=false,closed=false;
  let focus='',confirm='';
  const paired=()=>!!db.query("select 1 from sqlite_master where name='device'").get()&&!!db.query('select 1 from device where approved=1').get();
  function paint(){

@@ -89,7 +89,8 @@ export function ask(provider: 'claude' | 'codex', prompt: string): Promise<strin
   return askWith(provider, prompt, DEFAULT_LIMITS);
 }
 
-export async function askWith(provider: Provider, prompt: string, limits: Limits): Promise<string> {
+export async function askWith(provider: Provider, prompt: string, limits: Limits, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw new GenerationFailed("not-started", "Cancelled");
   if (Object.hasOwn(REFUSED, provider)) throw new GenerationFailed('not-started', REFUSED[provider]);
   if (provider !== 'claude') throw new GenerationFailed('not-started', 'Unknown provider');
   if (typeof prompt !== 'string' || prompt.trim() === '') throw new GenerationFailed('not-started', 'Expected a non-empty text prompt');
@@ -111,6 +112,7 @@ export async function askWith(provider: Provider, prompt: string, limits: Limits
   let exitConfirmed = false;
   let failure: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancel: (() => void) | undefined;
   try {
     try {
       child = Bun.spawn([...CLAUDE_ARGV], {
@@ -149,6 +151,9 @@ export async function askWith(provider: Provider, prompt: string, limits: Limits
         stopped.reject,
       );
     };
+    cancel = () => fail("Stopped by operator");
+    signal?.addEventListener("abort", cancel, {once:true});
+    if (signal?.aborted) cancel();
     timer = setTimeout(() => fail('Provider timed out'), limits.timeoutMs);
     const writing = (async () => {
       try { proc.stdin.write(input); await proc.stdin.end(); }
@@ -182,6 +187,7 @@ export async function askWith(provider: Provider, prompt: string, limits: Limits
     return text;
   } finally {
     clearTimeout(timer);
+    if (cancel) signal?.removeEventListener("abort", cancel);
     if (child && !exitConfirmed && failure === undefined) {
       try {
         child.kill('SIGKILL');
