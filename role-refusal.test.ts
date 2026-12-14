@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admitRole, claimRole, configure, finishRole, isRefused, recoverRole } from './role-slots';
+import { admitRole, claimRole, configure, fenceLostGrant, finishRole, isRefused, recoverRole, refusalReason } from './role-slots';
 
 const id = 'a'.repeat(32);
 const denied = 'b'.repeat(32);
@@ -118,4 +118,42 @@ test('SQLite writer contention leaves admission undecided', () => {
       writer.close();
     }
   });
+});
+
+test('a lost-grant fence and an admission refusal record distinct reasons that survive reopen', () => {
+  withDatabaseFile(path => {
+    const lost = 'f'.repeat(32), claimed = '1'.repeat(32), legacy = '2'.repeat(32);
+    {
+      using db = new Database(path);
+      configure(db, 'codex', 1);
+      expect(fenceLostGrant(db, lost, digest, 'codex')).toBe('refused');
+      expect(admitRole(db, denied, digest, 'codex', false)).toBe('refused');
+      // A claim that exists wins over the fence and records no refusal.
+      expect(admitRole(db, claimed, digest, 'codex', true)).toBe('started');
+      expect(fenceLostGrant(db, claimed, digest, 'codex')).toBe('existing');
+      expect(isRefused(db, claimed, digest, 'codex')).toBe(false);
+      expect(() => refusalReason(db, claimed, digest, 'codex')).toThrow('Not refused');
+      // A refusal from before reasons were recorded stays unreported, never guessed.
+      db.run('INSERT INTO role_refusal(id,digest,provider) VALUES(?,?,?)', legacy, digest, 'codex');
+    }
+    using db = new Database(path);
+    expect(refusalReason(db, lost, digest, 'codex')).toBe('lost-grant');
+    expect(refusalReason(db, denied, digest, 'codex')).toBe('declined');
+    expect(refusalReason(db, legacy, digest, 'codex')).toBeNull();
+    // A delayed run grant after the fence is still refused, and the first reason stands.
+    expect(admitRole(db, lost, digest, 'codex', true)).toBe('refused');
+    expect(() => claimRole(db, lost, digest, 'codex')).toThrow('Role refused');
+    expect(fenceLostGrant(db, denied, digest, 'codex')).toBe('refused');
+    expect(refusalReason(db, lost, digest, 'codex')).toBe('lost-grant');
+    expect(refusalReason(db, denied, digest, 'codex')).toBe('declined');
+    expect(recoverRole(db, lost, digest)).toBeNull();
+  });
+});
+
+test('a database with refusals but no reason table reads as unreported', () => {
+  const db = new Database(':memory:');
+  db.run('CREATE TABLE role_refusal(id TEXT PRIMARY KEY,digest TEXT NOT NULL,provider TEXT NOT NULL)');
+  db.run('INSERT INTO role_refusal(id,digest,provider) VALUES(?,?,?)', id, digest, 'codex');
+  expect(refusalReason(db, id, digest, 'codex')).toBeNull();
+  db.close();
 });

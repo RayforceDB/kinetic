@@ -3,10 +3,10 @@ import {controls} from './live';
 import {askWith,DEFAULT_LIMITS} from './local-model';
 import {generateClaimed} from './role-generation';
 import {checkTask} from './role-packet';
-import {admitRole,claimRole,isRefused,recoverRole,roleFailure,type RoleFailure} from './role-slots';
+import {admitRole,claimRole,fenceLostGrant,isRefused,recoverRole,refusalReason,roleFailure,type RefusalReason,type RoleFailure} from './role-slots';
 
 type Task=ReturnType<typeof checkTask>;
-type Receipt={op:'pending'}|{op:'refused'}|{op:'failed',failure:RoleFailure}|{op:'result',output:string};
+type Receipt={op:'pending'}|{op:'refused',reason?:RefusalReason}|{op:'failed',failure:RoleFailure}|{op:'result',output:string};
 
 // Only the trusted local dispatcher supplies approved tasks. Never evaluate output.
 export function runtime(db:Database){
@@ -22,23 +22,34 @@ export function runtime(db:Database){
  }
  function receipt({id,digest}:Task):Receipt|null{
   const saved=recoverRole(db,id,digest);
-  if(!saved)return isRefused(db,id,digest,'claude')?{op:'refused'}:null;
+  if(!saved){
+   if(!isRefused(db,id,digest,'claude'))return null;
+   // Older local refusals carry no reason. Send none rather than guess.
+   const reason=refusalReason(db,id,digest,'claude');
+   return reason?{op:'refused',reason}:{op:'refused'};
+  }
   if(saved.provider!=='claude')throw Error('Provider mismatch');
   const failure=roleFailure(db,id,digest,'claude');
   if(failure)return {op:'failed',failure};
   if(saved.output!==null)return {op:'result',output:saved.output};
   return {op:'pending'};
  }
- function lookup(packet:unknown){
-  return receipt(checkTask(packet));
+ function lookup(packet:unknown,project=false){
+  const task=checkTask(packet);
+  const prior=receipt(task);
+  if(prior||!project)return prior;
+  // Admission rechecks for a claim in the same transaction that fences a delayed grant.
+  // The fence is recorded as a lost grant, not as an opt-in or capacity decision.
+  fenceLostGrant(db,task.id,task.digest,'claude');
+  return receipt(task);
  }
- async function runGranted(packet:unknown,availableAtPoll:boolean){
+ async function runGranted(packet:unknown,availableAtPoll:boolean,project=false){
   const task=checkTask(packet);
   const prior=receipt(task);
   if(prior)return prior;
   // Admission commits either a claim or a refusal. The slot check shares
   // that transaction with the write, so a concurrent pause can win.
-  if(admitRole(db,task.id,task.digest,'claude',availableAtPoll&&enabled())==='started'){
+  if(admitRole(db,task.id,task.digest,'claude',availableAtPoll&&enabled(),project?task.role:undefined)==='started'){
    await launch(task);
   }
   return receipt(task);

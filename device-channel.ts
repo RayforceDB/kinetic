@@ -1,10 +1,11 @@
+import {checkProjectTask} from './project-packet';
 import {createHash,createPublicKey,verify} from 'node:crypto';
 import type {Database} from 'bun:sqlite';
 import {initDispatch,nextDispatch,recordResult,recordFailure,recordRefusal} from './node-dispatch';
 import {recordPoll} from './panel-data';
 import {pilotTask} from './pilot-task';
 import raw from './offline-task.json';
-const task=pilotTask(raw,'claude');
+const pilot=pilotTask(raw,'claude');
 export const devicePin=(key:string)=>createHash('sha256').update(Buffer.from(key,'base64')).digest('hex');
 export function deviceChannel(db:Database){
  initDispatch(db);
@@ -29,12 +30,35 @@ export function deviceChannel(db:Database){
     const available=Math.max(0,limit-held);
     recordPoll(db,pin,{held,limit,available});
     if(body.op==='heartbeat')return reply({accepted:true});
-    return reply({offer:nextDispatch(db,pin,available>0,task.digest)});
+    // Legacy clients must never consume project grants. New clients may
+    // recover pending results even after disabling a role, but not start it.
+    if(body.projectRoles===undefined)return reply({offer:nextDispatch(db,pin,available>0,pilot.digest)});
+    const roles=body.projectRoles;
+    if(!Array.isArray(roles)||roles.length>3||roles.some(r=>!['review','code','test'].includes(r)))return deny();
+    const candidates=db.query<{task:string,state:string},[string]>(`SELECT task,state FROM node_dispatch
+      WHERE node_pin=? AND state <> 'finished'
+      AND NOT EXISTS (SELECT 1 FROM node_refusal r WHERE r.id=node_dispatch.id)
+      AND NOT EXISTS (SELECT 1 FROM node_failure f WHERE f.id=node_dispatch.id)
+      ORDER BY position`).iterate(pin);
+    let digest:string|undefined;
+    for(const row of candidates){
+     const packet=JSON.parse(row.task);
+     if(packet.digest!==pilot.digest){
+      try{checkProjectTask(packet)}catch{continue}
+      if(row.state==='queued'&&!roles.includes(packet.role))continue;
+     }
+     if(row.state==='pending'||available>0){digest=packet.digest;break}
+    }
+    return reply({offer:digest?nextDispatch(db,pin,available>0,digest):null});
    }
+   if(typeof body.id!=='string')return deny();
+   const saved=db.query<{task:string},[string,string]>('SELECT task FROM node_dispatch WHERE node_pin=? AND id=?').get(pin,body.id);
+   if(!saved)return deny();
+   const task=body.id===pilot.id?pilot:checkProjectTask(JSON.parse(saved.task));
    if(body.id!==task.id||body.digest!==task.digest)return deny();
    if(body.op==='result')recordResult(db,pin,{id:task.id,digest:task.digest,output:body.output});
    else if(body.op==='failed'&&['exited','not-started'].includes(body.failure))recordFailure(db,pin,task.id,task.digest,body.failure);
-   else if(body.op==='refused')recordRefusal(db,pin,task.id,task.digest);
+   else if(body.op==='refused'&&(body.reason===undefined||body.reason==='declined'||body.reason==='lost-grant'))recordRefusal(db,pin,task.id,task.digest,body.reason);
    else return deny();
    return reply({accepted:true});
   }catch{return deny()}

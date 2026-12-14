@@ -41,7 +41,7 @@ verifies task binding and review output format.
 | 4 | `invalid` | The stored receipt failed verification or the terminal record was inconsistent. |
 | 5 | `missing` | The ledger has no assignment for the fixed task ID. |
 | 6 | `queued`, `pending` | Verification is waiting for a terminal report. |
-| 7 | `refused` | The dispatch ledger recorded a refusal. |
+| 7 | `refused` | The dispatch ledger recorded a refusal. Read `reason`: `declined`, `lost-grant` or `unreported` (see `PROJECT-CLI.md`). |
 | 8 | `failed` | The device reported a terminal failure. Read `kind` for `not-started` or `exited`. |
 
 For in-process use, import `enqueueStandalonePilot(db, publicKey)` and

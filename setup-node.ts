@@ -31,7 +31,7 @@ export async function setup(db:Database,cmd:"pair"|"pause"|"status",ui:UI){
   const publicKey=node.publicKey;
   const {code}=await ui.post('/pair/request',{publicKey,name:hostname().replace(/[^a-zA-Z0-9.-]/g,'-').slice(0,40)||'node'});
   if(typeof code!=='string'||!/^[A-Z0-9-]{6,24}$/.test(code))throw Error('pair');
-  ui.say(`Confirm this computer at ${origin}/pair · ${code}`);ui.open(origin+'/pair');
+  ui.say(`Enter this code in your Kinetic invitation link · ${code}`);
   for(let i=0;i<200;i++){
    await ui.wait();const {state}=await ui.post('/pair/status',{publicKey,code});
    if(state==='approved'){db.run('UPDATE device SET approved=1 WHERE publicKey=?',[publicKey]);break}

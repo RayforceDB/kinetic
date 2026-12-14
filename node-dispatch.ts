@@ -4,6 +4,7 @@ import { checkResult, checkTask } from './role-packet';
 
 type Dispatch = { op: 'run' | 'lookup'; task: ReturnType<typeof checkTask> };
 type FailureKind = 'not-started' | 'exited';
+export type RefusalReason = 'declined' | 'lost-grant';
 type Assignment = {
   node_pin: string;
   task: string;
@@ -60,6 +61,12 @@ export function initDispatch(db: Database): void {
       id TEXT PRIMARY KEY REFERENCES node_dispatch(id),
       node_pin TEXT NOT NULL,
       digest TEXT NOT NULL
+    ) STRICT`);
+    // The device's stated cause, kept apart so existing node_refusal rows stay valid.
+    // Refusals from older devices or the TLS pull path have no row here.
+    db.run(`CREATE TABLE IF NOT EXISTS node_refusal_reason (
+      id TEXT PRIMARY KEY REFERENCES node_refusal(id),
+      reason TEXT NOT NULL CHECK (reason IN ('declined', 'lost-grant'))
     ) STRICT`);
     db.run(`CREATE TRIGGER IF NOT EXISTS node_refusal_terminal
       BEFORE UPDATE OF state, result ON node_dispatch
@@ -176,11 +183,15 @@ function checkDispatchedBinding(db: Database, nodePin: string, id: string, diges
 
 // Records a refusal the node has confirmed for one of its pending assignments.
 // The refusal is terminal: the assignment is never offered again, accepts no
-// result and is not requeued. An exact replay is a no-op.
-export function recordRefusal(db: Database, nodePin: string, id: string, digest: string): void {
+// result and is not requeued. An exact replay is a no-op. A reason, when the device
+// states one, is stored once; a replay may add it but never change it.
+export function recordRefusal(
+  db: Database, nodePin: string, id: string, digest: string, reason?: RefusalReason,
+): void {
   checkPin(nodePin);
   if (!isHex(id, 32)) throw Error('Invalid role refusal ID');
   if (!isHex(digest, 64)) throw Error('Invalid role refusal digest');
+  if (reason !== undefined && reason !== 'declined' && reason !== 'lost-grant') throw Error('Invalid role refusal reason');
 
   write(db, () => {
     checkDispatchedBinding(db, nodePin, id, digest, 'refusal');
@@ -193,10 +204,19 @@ export function recordRefusal(db: Database, nodePin: string, id: string, digest:
     ).get(id);
     if (refused) {
       if (refused.node_pin !== nodePin || refused.digest !== digest) throw Error('Conflicting dispatch refusal');
+    } else {
+      db.run('INSERT INTO node_refusal (id, node_pin, digest) VALUES (?, ?, ?)', id, nodePin, digest);
+      stamp(db, id, 'ended_at');
+    }
+    if (reason === undefined) return;
+    const saved = db.query<{ reason: string }, [string]>(
+      'SELECT reason FROM node_refusal_reason WHERE id = ?',
+    ).get(id);
+    if (saved) {
+      if (saved.reason !== reason) throw Error('Conflicting dispatch refusal');
       return;
     }
-    db.run('INSERT INTO node_refusal (id, node_pin, digest) VALUES (?, ?, ?)', id, nodePin, digest);
-    stamp(db, id, 'ended_at');
+    db.run('INSERT INTO node_refusal_reason (id, reason) VALUES (?, ?)', id, reason);
   });
 }
 
