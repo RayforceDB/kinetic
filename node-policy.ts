@@ -1,15 +1,16 @@
 import {Database} from 'bun:sqlite';
-import {configure} from './role-slots';
+import {configure,heldSql} from './role-slots';
 
 // Local operator policy for the Claude role slots in one node database.
 // Changes only role_policy through role-slots.ts. Never deletes, resets or releases role_run rows.
+// Only a recorded role failure (role-slots.ts failRole) stops a pending role holding a slot.
 export type Availability={provider:'claude',limit:number,held:number,available:number};
 
-// One SELECT, so limit and held come from the same snapshot.
+// One read transaction, so limit, held and the failure schema come from the same snapshot.
 export function availability(db:Database):Availability{
  let row:{lim:number,held:number}|null;
  try{
-  row=db.query(`SELECT p.slots AS lim,(SELECT COUNT(*) FROM role_run r WHERE r.provider=p.provider AND r.output IS NULL) AS held FROM role_policy p WHERE p.provider='claude'`).get() as {lim:number,held:number}|null;
+  row=db.transaction(()=>db.query(`SELECT p.slots AS lim,${heldSql(db)} AS held FROM role_policy p WHERE p.provider='claude'`).get())() as {lim:number,held:number}|null;
  }catch(e){
   if(/no such table/.test(String((e as Error)?.message)))throw Error('Not initialized');
   throw e;

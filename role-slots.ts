@@ -40,16 +40,56 @@ export function isRefused(db:Database,id:string,digest:string,provider:Engine):b
  if(row.provider!==provider)throw Error('Provider changed');
  return true;
 }
+export type RoleFailure='not-started'|'exited';
+function failureKind(kind:unknown):asserts kind is RoleFailure{if(kind!=='not-started'&&kind!=='exited')throw Error('Invalid failure')}
+const hasFailures=(db:Database)=>db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='role_failure'").get()!==null;
+// Correlated count of roles holding a slot for role_policy alias p. A recorded failure frees its slot.
+// Older databases acquire the failure table on their first recorded failure.
+export function heldSql(db:Database){
+ return `(SELECT COUNT(*) FROM role_run r WHERE r.provider=p.provider AND r.output IS NULL${hasFailures(db)?' AND NOT EXISTS(SELECT 1 FROM role_failure f WHERE f.id=r.id AND f.provider=r.provider AND f.digest=r.digest)':''})`;
+}
+// Terminal failure of a pending role. The role_run row stays, so no claim path can start it again.
+export function roleFailure(db:Database,id:string,digest:string,provider:Engine):RoleFailure|null{
+ pin(id,digest);
+ engine(provider);
+ if(!hasFailures(db))return null;
+ const row=db.query('SELECT digest,provider,kind FROM role_failure WHERE id=?').get(id) as {digest:string,provider:Engine,kind:string}|null;
+ if(!row)return null;
+ if(row.digest!==digest)throw Error('Invalid failure receipt');
+ if(row.provider!==provider)throw Error('Provider changed');
+ failureKind(row.kind);
+ const saved=recoverRole(db,id,digest);
+ if(!saved||saved.provider!==provider||saved.output!==null)throw Error('Invalid failure receipt');
+ return row.kind;
+}
+// Records why an exact pending role ended without a result. Replaying the same kind is a no-op.
+export function failRole(db:Database,id:string,digest:string,provider:Engine,kind:RoleFailure):void{
+ pin(id,digest);
+ engine(provider);
+ failureKind(kind);
+ tx(db,()=>{
+  const saved=recoverRole(db,id,digest);
+  if(!saved)throw Error('Not assigned');
+  if(saved.provider!==provider)throw Error('Provider changed');
+  const prior=roleFailure(db,id,digest,provider);
+  if(prior===kind)return;
+  if(prior)throw Error('Conflicting failure');
+  if(saved.output!==null)throw Error('Role finished');
+  db.run("CREATE TABLE IF NOT EXISTS role_failure(id TEXT PRIMARY KEY,digest TEXT NOT NULL,provider TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('not-started','exited')))");
+  db.run('INSERT INTO role_failure(id,digest,provider,kind) VALUES(?,?,?,?)',id,digest,provider,kind);
+ });
+}
 function priorAdmission(db:Database,id:string,digest:string,provider:Engine):'existing'|'refused'|undefined{
  const saved=recoverRole(db,id,digest);
  if(saved){
   if(saved.provider!==provider)throw Error('Provider changed');
+  if(roleFailure(db,id,digest,provider))throw Error('Role failed');
   return 'existing';
  }
  if(isRefused(db,id,digest,provider))return 'refused';
 }
 function startRole(db:Database,id:string,digest:string,provider:Engine){
- const inserted=db.run(`INSERT INTO role_run(id,digest,provider) SELECT ?,?,provider FROM role_policy p WHERE provider=? AND slots>(SELECT COUNT(*) FROM role_run r WHERE r.provider=p.provider AND r.output IS NULL)`,id,digest,provider);
+ const inserted=db.run(`INSERT INTO role_run(id,digest,provider) SELECT ?,?,provider FROM role_policy p WHERE provider=? AND slots>${heldSql(db)}`,id,digest,provider);
  return inserted.changes!==0;
 }
 export function admitRole(db:Database,id:string,digest:string,provider:Engine,accepted:boolean):'started'|'existing'|'refused'{
@@ -79,6 +119,7 @@ export function finishRole(db:Database,id:string,digest:string,provider:Engine,o
  return tx(db,()=>{
   const saved=recoverRole(db,id,digest);
   if(!saved||saved.provider!==provider)throw Error('Not assigned');
+  if(roleFailure(db,id,digest,provider))throw Error('Role failed');
   if(saved.output===output)return false;
   if(saved.output!==null)throw Error('Conflicting output');
   db.run('UPDATE role_run SET output=?,checksum=? WHERE id=?',output,hash(id,digest,provider,output),id);return true;
