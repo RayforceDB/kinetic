@@ -116,6 +116,15 @@ function inspect(db: Database,task:ReturnType<typeof pilotTask>,pin?:string) {
       return {...assignment,state:'proposal' as const,role:task.role,output:result.output};
     }
     // Keep the stored JSON intact so the verifier can detect duplicate fields.
+    const envelope = JSON.parse(row.result);
+    const fenced = typeof envelope?.output === "string" && /^```json\r?\n([\s\S]+)\r?\n```[ \t\r\n]*$/.exec(envelope.output);
+    if (fenced) {
+      const checked = checkResult(task,envelope);
+      if (JSON.stringify(checked) !== row.result) return invalid;
+      const raw = JSON.stringify({state:"finished",result:{...checked,output:fenced[1]}});
+      const review = verifyOffline(task,task.digest,raw);
+      return {...assignment,state:"verified" as const,...review};
+    }
     const review = verifyOffline(task, task.digest, `{"state":"finished","result":${row.result}}`);
     return { ...assignment, state: 'verified' as const, ...review };
   } catch {
