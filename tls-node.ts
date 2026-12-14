@@ -6,7 +6,7 @@ import {Database} from 'bun:sqlite';
 import {implement,review} from './example';
 import {digest} from './protocol';
 
-export function receive(socket:TLSSocket):Promise<any>{
+export function receive(socket:TLSSocket,limit=8192):Promise<any>{
  return new Promise((resolve,reject)=>{
   let bytes=Buffer.alloc(0);
   socket.setTimeout(3000,()=>socket.destroy());
@@ -14,7 +14,7 @@ export function receive(socket:TLSSocket):Promise<any>{
   socket.once('close',()=>reject(Error('Disconnected')));
   socket.on('data',chunk=>{
    bytes=Buffer.concat([bytes,chunk]);
-   if(bytes.length>8192)return socket.destroy();
+   if(bytes.length>limit)return socket.destroy();
    if(!bytes.includes(10))return;
    socket.pause();
    try{resolve(JSON.parse(bytes.toString()))}catch{reject(Error('Invalid frame'))}

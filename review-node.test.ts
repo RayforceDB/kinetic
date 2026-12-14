@@ -15,9 +15,9 @@ function identity(){
 test('review disconnects before result, then recovers after reopen',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'kin-review-')),file=join(dir,'node.db');
  const a=identity(),b=identity(),host={...a,ca:[b.cert]};
- const job=makeJob('a'.repeat(32),'b'.repeat(40),'c'.repeat(40),'+one');
+ const job=makeJob('a'.repeat(32),'b'.repeat(40),'c'.repeat(40),String.fromCharCode(1).repeat(65536));
  const local={...b,controller:a.cert,digest:job.digest,limit:1};
- const result={id:job.id,digest:job.digest,verdict:'inconclusive',summary:'toy'};
+ const result={id:job.id,digest:job.digest,verdict:'inconclusive',summary:'x'+String.fromCharCode(10).repeat(4095)};
  const gate=Promise.withResolvers<void>();let calls=0,db=new Database(file);
  const provider=async()=>{calls++;await gate.promise;return result};
  try{
