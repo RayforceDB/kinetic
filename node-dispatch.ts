@@ -24,6 +24,14 @@ function write<T>(db: Database, operation: () => T): T {
   return db.transaction(operation).immediate();
 }
 
+function stamp(db: Database, id: string, event: 'queued_at' | 'granted_at' | 'ended_at'): void {
+  db.run(`
+    INSERT INTO panel_clock (id, ${event}) VALUES (?, ?)
+    ON CONFLICT (id) DO UPDATE SET ${event} = excluded.${event}
+    WHERE panel_clock.${event} IS NULL
+  `, id, Date.now());
+}
+
 export function initDispatch(db: Database): void {
   const { timeout } = db.query<{ timeout: number }, []>('PRAGMA busy_timeout').get()!;
   if (timeout === 0) db.run('PRAGMA busy_timeout = 2000');
@@ -39,6 +47,12 @@ export function initDispatch(db: Database): void {
     ) STRICT`);
     db.run(`CREATE INDEX IF NOT EXISTS node_dispatch_unfinished
       ON node_dispatch(node_pin, position) WHERE state <> 'finished'`);
+    db.run(`CREATE TABLE IF NOT EXISTS panel_clock (
+      id TEXT PRIMARY KEY REFERENCES node_dispatch(id),
+      queued_at INTEGER,
+      granted_at INTEGER,
+      ended_at INTEGER
+    ) STRICT`);
     // Refusals live in their own table so existing ledgers keep their
     // node_dispatch schema. A refused assignment stays 'pending' there and is
     // terminal only through this table.
@@ -80,6 +94,7 @@ export function enqueue(db: Database, nodePin: string, input: unknown): boolean 
     db.run(`
       INSERT INTO node_dispatch (id, node_pin, task, state) VALUES (?, ?, ?, 'queued')
     `, task.id, nodePin, packet);
+    stamp(db, task.id, 'queued_at');
     return true;
   });
 }
@@ -109,6 +124,7 @@ export function nextDispatch(
       SET state = 'pending', position = (SELECT max(position) + 1 FROM node_dispatch)
       WHERE id = ?
     `, task.id);
+    if (op === 'run') stamp(db, task.id, 'granted_at');
     return { op, task };
   });
 }
@@ -142,6 +158,7 @@ export function recordResult(db: Database, nodePin: string, result: unknown): bo
       return false;
     }
     db.run("UPDATE node_dispatch SET state = 'finished', result = ? WHERE id = ?", packet, id);
+    stamp(db, id, 'ended_at');
     return true;
   });
 }
@@ -179,6 +196,7 @@ export function recordRefusal(db: Database, nodePin: string, id: string, digest:
       return;
     }
     db.run('INSERT INTO node_refusal (id, node_pin, digest) VALUES (?, ?, ?)', id, nodePin, digest);
+    stamp(db, id, 'ended_at');
   });
 }
 
@@ -205,5 +223,6 @@ export function recordFailure(db: Database, nodePin: string, id: string, digest:
       return;
     }
     db.run('INSERT INTO node_failure (id, node_pin, digest, kind) VALUES (?, ?, ?, ?)', id, nodePin, digest, kind);
+    stamp(db, id, 'ended_at');
   });
 }
