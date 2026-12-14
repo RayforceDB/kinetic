@@ -4,6 +4,7 @@ import {pairing} from './device-pair';
 import {deviceChannel} from './device-channel';
 import {panelAccess} from './panel-auth';
 import {githubPairing,type Policy} from './github-pair';
+import {api} from './api';
 
 // The public coordinator: pairing and the signed node channel behind one
 // listener. Handlers see URLs rebuilt from the configured public origin, never
@@ -21,7 +22,7 @@ export type Options={
 };
 
 // Requests per client address per minute.
-const limits:Record<string,number>={'/pair/request':5,'/pair/status':60,'/pair':60,'/node/v1':240,other:60};
+const limits:Record<string,number>={'/api':240,'/pair/request':5,'/pair/status':60,'/pair':60,'/node/v1':240,other:60};
 export const bodyLimit=512*1024;
 
 function rateLimiter(now:()=>number){
@@ -48,6 +49,7 @@ export function createCoordinator(options:Options){
  const now=options.now??Date.now;
  const operator=panelAccess(options.verifier);
  const pair=pairing(options.db),channel=deviceChannel(options.db);
+ const rest=api(options.db);
  const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;
  const limited=rateLimiter(now);
  const log=options.log??(line=>console.log(JSON.stringify(line)));
@@ -57,6 +59,7 @@ export function createCoordinator(options:Options){
   if(path==='/healthz')return req.method==='GET'?Response.json({ok:true},{headers:{'cache-control':'no-store'}}):plain(405);
   const target=new URL(path+new URL(req.url).search,origin);
   const forwarded=new Request(target.href,{method:req.method,headers:req.headers,body:req.method==='GET'||req.method==='HEAD'?null:req.body,signal:req.signal});
+  if(path.startsWith('/api/'))return rest(req)!;
   if(path==='/node/v1')return channel(forwarded);
   if(path==='/pair'){
    if(!operator(req))return plain(401,{'www-authenticate':'Basic realm="Kinetic coordinator", charset="UTF-8"'});
@@ -76,7 +79,8 @@ export function createCoordinator(options:Options){
    if(hops?.length)client=hops.at(-1)!;
   }
   let response:Response;
-  const wait=limited(`${client} ${path in limits?path:'other'}`,limits[path]??limits.other!);
+  const bucket=path.startsWith('/api/')?'/api':path in limits?path:'other';
+  const wait=limited(`${client} ${bucket}`,limits[bucket]!);
   if(wait)response=plain(429,{'retry-after':String(wait)});
   else{
    try{response=await route(req,path)}

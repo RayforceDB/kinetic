@@ -40,9 +40,11 @@ export function initWork(db:Database){
    account_id INTEGER,
    assigned_at INTEGER NOT NULL,
    outcome TEXT CHECK (outcome IN ('finished','failed','refused','expired')),
+   settled_at INTEGER,
    UNIQUE (work_key, round)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS work_attempt_open ON work_attempt (work_key) WHERE outcome IS NULL;
+  CREATE INDEX IF NOT EXISTS work_attempt_account ON work_attempt (account_id, settled_at);
  `);
 }
 
@@ -126,7 +128,7 @@ export function settleWork(db:Database,now=Date.now()){
    }
    else if(now-Math.max(a.assigned_at,a.last_seen??0)>silentMs)outcome='expired';
    if(!outcome)continue;
-   db.run('UPDATE work_attempt SET outcome=? WHERE dispatch_id=?',[outcome,a.dispatch_id]);
+   db.run('UPDATE work_attempt SET outcome=?,settled_at=? WHERE dispatch_id=?',[outcome,now,a.dispatch_id]);
    if(outcome==='finished')db.run("UPDATE work SET state='done' WHERE key=? AND state='assigned'",[a.work_key]);
    else reopen(a.work_key,false);
   }

@@ -96,11 +96,27 @@ Errors on `/node/v1`: `401 unknown-device` (not approved or revoked),
 time), `403 denied`, `413` (body over 424 KiB), `429` with `Retry-After`, and
 `503 unavailable` (storage error; retry).
 
+## Public REST API
+
+Read-only JSON under `/api/v1`, open to any origin (CORS `*`), cached for 15
+seconds. Lists take `limit` (1–100, default 50) and `cursor` (from `next`).
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /api/v1/stats` | Contributor and project counts, work by state, finished attempts |
+| `GET /api/v1/projects` | Active registered projects with open and done work counts |
+| `GET /api/v1/work?state=&repo=` | Work items: repo, PR number, head, role, state, attempts, and who finished it |
+| `GET /api/v1/contributors` | GitHub accounts ranked by finished work, with device counts |
+| `GET /api/v1/contributors/{login}` | One contributor and their 50 most recent attempts |
+
+It never returns device keys or pins, device names, task sources or model
+output.
+
 ## Limits and logs
 
 - Request bodies: 512 KiB.
 - Requests per client address per minute: 5 code requests, 60 status checks,
-  60 operator requests, 240 node requests, 60 for anything else.
+  60 operator requests, 240 node requests, 240 API requests, 60 for anything else.
 - Pairing: one live request per device key, at most 1000 pending overall.
 - One JSON line per request on stdout: time, client address, method, path,
   status, duration. Bodies, keys, codes and credentials are never logged.
