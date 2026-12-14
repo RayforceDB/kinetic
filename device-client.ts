@@ -1,3 +1,4 @@
+import {withHeartbeat} from './heartbeat';
 import {sign,randomBytes} from 'node:crypto';
 import type {Database} from 'bun:sqlite';
 import type {UI} from './setup-node';
@@ -7,7 +8,7 @@ import {checkTask} from './role-packet';
 import {recoverRole} from './role-slots';
 import raw from './offline-task.json';
 const task=pilotTask(raw,'claude');
-export async function exchange(db:Database,node:ReturnType<typeof runtime>,ui:UI,signal:AbortSignal){
+export async function exchange(db:Database,node:ReturnType<typeof runtime>,ui:UI,signal:AbortSignal,status:(online:boolean)=>void=()=>{}){
  const device=db.query('SELECT publicKey,account FROM device WHERE approved=1').get() as {publicKey:string,account:string}|null;
  if(!device)throw Error('Not paired');
  const secret=await ui.vault.get({service:'com.rayforcedb.kinetic',name:device.account});
@@ -27,7 +28,8 @@ export async function exchange(db:Database,node:ReturnType<typeof runtime>,ui:UI
  if(!['run','lookup'].includes(offer.op)||checkTask(offer.task).digest!==task.digest)throw Error('Outside pilot');
  const {id,digest}=task;
  if(!recoverRole(db,id,digest)&&(offer.op==='lookup'||!enabled||!a.capacity||!a.limit))return;
- const saved=await node.run(task);
+ status(true);
+ const saved=await withHeartbeat(node,send,signal,()=>node.run(task),status);
  if(saved.failure)await send({op:'failed',id,digest,failure:saved.failure});
  else if(saved.output!==null)await send({op:'result',id,digest,output:saved.output});
 }

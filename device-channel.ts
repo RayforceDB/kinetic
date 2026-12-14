@@ -23,11 +23,12 @@ export function deviceChannel(db:Database){
    db.run('DELETE FROM device_nonce WHERE expiry<?',[now]);
    if(!db.run('INSERT OR IGNORE INTO device_nonce VALUES(?,?,?)',[pin,nonce,time+60000]).changes)return deny();
    const reply=(value:unknown)=>Response.json(value,{headers:{'cache-control':'no-store'}});
-   if(body.op==='poll'){
+   if(body.op==='poll'||body.op==='heartbeat'){
     const {held,limit}=body;
     if(!Number.isInteger(held)||held<0||held>64||!Number.isInteger(limit)||limit<0||limit>64)return deny();
     const available=Math.max(0,limit-held);
     recordPoll(db,pin,{held,limit,available});
+    if(body.op==='heartbeat')return reply({accepted:true});
     return reply({offer:nextDispatch(db,pin,available>0,task.digest)});
    }
    if(body.id!==task.id||body.digest!==task.digest)return deny();
