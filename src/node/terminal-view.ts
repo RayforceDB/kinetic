@@ -3,7 +3,20 @@
 // each exactly `width` display columns, so a caller can redraw with "\x1b[H" + frame.
 
 export type Agent = { name: string; state: string; limit: number; held: number };
-export type Job = { id: string; agent: string; title: string; state: string };
+// repo, number, part, role and elapsed (seconds) are optional: when any job carries a role or an
+// elapsed time, the jobs table gains ROLE and TIME columns, and repo#number replaces the title.
+export type Job = {
+  id: string; agent: string; title: string; state: string;
+  repo?: string; number?: number; part?: string; role?: string; elapsed?: number;
+};
+// Contributor limits as the header shows them. hours is "HH:MM-HH:MM" or null for any time.
+export type LimitsView = { hours: string | null; inside: boolean; today: number; cap: number | null };
+// The projects this node gives to: every registered project, or a chosen list.
+export type ScopeView = { mode: 'all' } | { mode: 'list'; repos: string[] };
+export type ActivityView = { time: string; kind: string; text: string };
+export type ContributionView = { today: number; week: number; total: number };
+// An inline text prompt shown in place of the message line, with an optional hint.
+export type PromptView = { label: string; value: string; hint?: string };
 // Opt-in to tool-free public project tasks, one row per role. `on` is the persisted choice.
 export type Project = { role: string; label: string; on: boolean };
 export type View = {
@@ -22,6 +35,16 @@ export type View = {
   // Optional: a pairing code. It is shown on its own line(s) directly under the header and is
   // never truncated: at narrow widths it wraps, and it outranks everything else on screen.
   code?: string;
+  // Optional richer state. Each is shown only when given, so older callers render as before.
+  login?: string; // the paired GitHub account, shown as @login
+  // The connection category (online, connecting, not-paired, or a NodeError kind) picks its colour.
+  connectionKind?: string;
+  limits?: LimitsView;
+  scope?: ScopeView; // adds the PROJECTS section and the J key
+  activity?: ActivityView[]; // oldest first; the most recent that fit are shown
+  contribution?: ContributionView;
+  help?: boolean; // when defined, the ? key is listed; when true, the help overlay replaces the body
+  prompt?: PromptView;
 };
 
 type Seg = readonly [style: string, text: string];
@@ -145,7 +168,7 @@ function tone(state: string): Tone {
     return { style: S.warn, glyph: '●' };
   if (/inactive|idle/.test(s)) return { style: S.muted, glyph: '○' };
   if (/done|complete|verif|success|succeed|finish/.test(s)) return { style: S.good, glyph: '✓' };
-  if (/run|active|online|connected|authori|ready|live|^ok$|work|granted/.test(s)) return { style: S.good, glyph: '●' };
+  if (/run|active|online|connected|authori|ready|live|^ok$|work|granted|enabl/.test(s)) return { style: S.good, glyph: '●' };
   if (/assign|start|claim|reserv|submit|deliver|new|pair/.test(s)) return { style: S.info, glyph: '●' };
   return { style: S.muted, glyph: '○' };
 }
@@ -225,24 +248,60 @@ function agentLines(agents: Agent[], cw: number): BodyLine[] {
   return lines;
 }
 
+/** Seconds as "42s", "12m 05s" or "3h 07m". */
+export function elapsed(seconds: unknown): string {
+  const t = count(seconds);
+  if (t < 60) return `${t}s`;
+  if (t < 3600) return `${Math.floor(t / 60)}m ${String(t % 60).padStart(2, '0')}s`;
+  if (t < 360000) return `${Math.floor(t / 3600)}h ${String(Math.floor(t / 60) % 60).padStart(2, '0')}m`;
+  return `${Math.floor(t / 86400)}d`;
+}
+
+function jobTarget(j: Job): string {
+  const repo = clean(j.repo);
+  if (!repo) return clean(j.title);
+  const n = typeof j.number === 'number' && Number.isSafeInteger(j.number) && j.number > 0 ? `#${j.number}` : '';
+  const part = clean(j.part);
+  return `${repo}${n}${part ? ` part ${part}` : ''}`;
+}
+
 function jobLines(jobs: Job[], cw: number, offset: number): BodyLine[] {
-  const rows = jobs.map(j => ({ id: clean(j.id) || '—', agent: clean(j.agent), title: clean(j.title), state: clean(j.state) }));
+  // Rich jobs carry a role or an elapsed time; they get ROLE and TIME columns.
+  const rich = jobs.some(j => j.role !== undefined || j.elapsed !== undefined || j.repo !== undefined);
+  const rows = jobs.map(j => ({
+    id: clean(j.id) || '—', agent: clean(j.agent), title: jobTarget(j), state: clean(j.state),
+    role: clean(j.role), time: j.elapsed === undefined ? '' : elapsed(j.elapsed),
+  }));
   const title: Seg[] = [[S.key, 'JOBS'], [S.faint, ` ${rows.length}`]];
   const idW = Math.max(longest(rows.map(r => r.id), 4, 10), segWidth(title));
   const agentW = longest(rows.map(r => r.agent), 5, 14);
   const stateW = longest(rows.map(r => r.state), 5, 12) + 2;
-  const L = layout(cw, [
-    { fixed: [idW, agentW, stateW], min: 14, data: { id: true, agent: true, label: true } },
-    { fixed: [idW, stateW], min: 12, data: { id: true, agent: false, label: true } },
-    { fixed: [stateW], min: 10, data: { id: false, agent: false, label: true } },
-    { fixed: [1], min: 0, data: { id: false, agent: false, label: false } },
-  ]);
-  const { id, agent, label } = L.data;
+  const roleW = longest(rows.map(r => r.role), 4, 8);
+  const timeW = longest(rows.map(r => r.time), 4, 8);
+  type Shape = { id: boolean; agent: boolean; label: boolean; role: boolean; time: boolean };
+  const v = (fixed: number[], min: number, data: Shape) => ({ fixed, min, data });
+  const L = rich
+    ? layout(cw, [
+      v([roleW, timeW, agentW, stateW], 18, { id: false, agent: true, label: true, role: true, time: true }),
+      v([roleW, timeW, stateW], 14, { id: false, agent: false, label: true, role: true, time: true }),
+      v([timeW, stateW], 12, { id: false, agent: false, label: true, role: false, time: true }),
+      v([stateW], 10, { id: false, agent: false, label: true, role: false, time: false }),
+      v([1], 0, { id: false, agent: false, label: false, role: false, time: false }),
+    ])
+    : layout(cw, [
+      v([idW, agentW, stateW], 14, { id: true, agent: true, label: true, role: false, time: false }),
+      v([idW, stateW], 12, { id: true, agent: false, label: true, role: false, time: false }),
+      v([stateW], 10, { id: false, agent: false, label: true, role: false, time: false }),
+      v([1], 0, { id: false, agent: false, label: false, role: false, time: false }),
+    ]);
+  const { id, agent, label, role, time } = L.data;
   const cols: Col[] = [];
   const head: Seg[][] = [];
-  const add = (w: number, h: Seg[]) => { cols.push({ w }); head.push(h); };
+  const add = (w: number, h: Seg[], align?: 'right') => { cols.push({ w, align }); head.push(h); };
   if (id) add(idW, title);
-  add(L.flex, id ? [[S.faint, 'TITLE']] : title);
+  add(L.flex, id ? [[S.faint, rich ? 'TASK' : 'TITLE']] : rich ? [...title, [S.faint, '  TASK']] : title);
+  if (role) add(roleW, [[S.faint, 'ROLE']]);
+  if (time) add(timeW, [[S.faint, 'TIME']], 'right');
   if (agent) add(agentW, [[S.faint, 'AGENT']]);
   add(label ? stateW : 1, [[S.faint, label ? 'STATE' : '']]);
   const lines: BodyLine[] = [{ segs: columns(head, cols) }];
@@ -251,11 +310,72 @@ function jobLines(jobs: Job[], cw: number, offset: number): BodyLine[] {
     const cells: Seg[][] = [];
     if (id) cells.push([[S.muted, r.id]]);
     cells.push([[S.text, r.title || '(untitled)']]);
+    if (role) cells.push([[S.muted, r.role]]);
+    if (time) cells.push([[S.muted, r.time]]);
     if (agent) cells.push([[S.muted, r.agent]]);
     cells.push(status(r.state, label));
     lines.push({ segs: columns(cells, cols), item: offset + i });
   });
   return lines;
+}
+
+function scopeLines(scope: ScopeView, cw: number): BodyLine[] {
+  const title: Seg[] = [[S.key, 'PROJECTS']];
+  const hint: Seg[] = cw >= 40 ? [[S.faint, '  J to choose']] : [];
+  if (scope.mode !== 'list')
+    return [{ segs: fit([...title, ['', ' '], [S.text, 'all registered projects'], ...hint], cw) }];
+  const repos = (Array.isArray(scope.repos) ? scope.repos : []).map(clean).filter(Boolean);
+  if (!repos.length)
+    return [{ segs: fit([...title, ['', ' '], [S.warn, 'none · open work is off'], ...hint], cw) }];
+  // One line when the whole list fits beside the title.
+  const inline: Seg[] = [...title, ['', ' '], ...repos.flatMap((r, i): Seg[] => i ? [[S.faint, ' · '], [S.text, r]] : [[S.text, r]]), ...hint];
+  if (segWidth(inline) <= cw) return [{ segs: fit(inline, cw) }];
+  const lines: BodyLine[] = [{ segs: fit([...title, [S.faint, ` ${repos.length} chosen`], ...hint], cw) }];
+  // A long list wraps several names to a line rather than taking a line each.
+  let acc: Seg[] = [];
+  for (const repo of repos) {
+    const next: Seg[] = [...acc, ...(acc.length ? [[S.faint, ' · '] as Seg] : []), [S.text, repo]];
+    if (acc.length && segWidth(next) > cw) { lines.push({ segs: fit(acc, cw) }); acc = [[S.text, repo]]; }
+    else acc = next;
+  }
+  if (acc.length) lines.push({ segs: fit(acc, cw) });
+  return lines;
+}
+
+const ACTIVITY: Record<string, Tone> = {
+  started: { style: S.info, glyph: '▶' },
+  finished: { style: S.good, glyph: '✓' },
+  failed: { style: S.bad, glyph: '✕' },
+  declined: { style: S.warn, glyph: '⊘' },
+  delivered: { style: S.accent, glyph: '↑' },
+  connection: { style: S.muted, glyph: '◆' },
+};
+
+/** The newest `n` events, oldest first, under a title. */
+function activityLines(events: ActivityView[], cw: number, n: number): BodyLine[] {
+  const shown = n > 0 ? events.slice(-n) : [];
+  const lines: BodyLine[] = [{ segs: fit([[S.key, 'ACTIVITY'], [S.faint, ` last ${shown.length}`]], cw) }];
+  if (!events.length) lines.push({ segs: fit([[S.faint, 'Nothing yet this session']], cw) });
+  for (const e of shown) {
+    const kind = clean(e.kind);
+    const t = ACTIVITY[kind] ?? { style: S.muted, glyph: '·' };
+    const segs: Seg[] = [[S.faint, clean(e.time) + ' '], [t.style, t.glyph + ' ']];
+    if (cw >= 44) segs.push([t.style, kind.padEnd(11)]);
+    segs.push([S.text, clean(e.text)]);
+    lines.push({ segs: fit(segs, cw) });
+  }
+  return lines;
+}
+
+function contributionLines(c: ContributionView, cw: number): BodyLine[] {
+  const n = (label: string, v: unknown): Seg[] => [[S.strong, String(count(v))], [S.muted, ` ${label}`]];
+  const sep: Seg = [S.faint, ' · '];
+  const full: Seg[] = [[S.key, 'YOUR CONTRIBUTION'], ['', '  '], ...n('today', c.today), sep, ...n('7 days', c.week), sep, ...n('all time', c.total)];
+  if (segWidth(full) <= cw) return [{ segs: fit(full, cw) }];
+  return [
+    { segs: fit([[S.key, 'YOUR CONTRIBUTION']], cw) },
+    { segs: fit([...n('today', c.today), sep, ...n('7d', c.week), sep, ...n('all', c.total)], cw) },
+  ];
 }
 
 function projectLines(projects: Project[], cw: number, offset: number): BodyLine[] {
@@ -278,15 +398,69 @@ function projectLines(projects: Project[], cw: number, offset: number): BodyLine
 
 // ---------- chrome ----------
 
-function header(node: string, connection: string, w: number): Seg[] {
-  const full = status(connection || 'unknown', true);
+// One colour per connection category, so a glance tells waiting from broken.
+const CONNECTION: Record<string, Tone> = {
+  online: { style: S.good, glyph: '●' },
+  connecting: { style: S.info, glyph: '●' },
+  'not-paired': { style: S.warn, glyph: '○' },
+  'unknown-device': { style: S.warn, glyph: '○' },
+  offline: { style: S.bad, glyph: '✕' },
+  unavailable: { style: S.warn, glyph: '▲' },
+  'rate-limited': { style: S.warn, glyph: '▲' },
+  clock: { style: S.warn, glyph: '▲' },
+  'invalid-offer': { style: S.warn, glyph: '▲' },
+  denied: { style: S.bad, glyph: '✕' },
+  'too-large': { style: S.bad, glyph: '✕' },
+  keychain: { style: S.bad, glyph: '✕' },
+  error: { style: S.bad, glyph: '✕' },
+};
+
+function connectionSegs(connection: string, kind: string, labelled: boolean): Seg[] {
+  const t = Object.hasOwn(CONNECTION, kind) ? CONNECTION[kind]! : undefined;
+  if (!t) return status(connection || 'unknown', labelled);
+  return labelled ? [[t.style, t.glyph + ' '], [t.style, connection || kind]] : [[t.style, t.glyph]];
+}
+
+function header(node: string, connection: string, w: number, login = '', kind = '', blocked = ''): Seg[] {
+  const full = connectionSegs(connection, kind, true);
   const conn = fit(full, Math.min(segWidth(full), Math.max(8, Math.floor(w / 3))));
   const connW = segWidth(conn);
   const badge: Seg = [S.badge, ' KINETIC '];
-  const name: Seg[] = node ? [[S.faint, 'node '], [S.strong, node]] : [[S.faint, 'no node']];
+  const who: Seg[] = login ? [[S.faint, ' · '], [S.accent, '@' + login]] : [];
+  const name: Seg[] = node ? [[S.faint, 'node '], [S.strong, node], ...who] : [[S.faint, 'no node'], ...who];
+  // When limits stop new work and there is no status line, the header still says so.
+  const flag: Seg[] = blocked ? [[S.warn, blocked], ['', '  ']] : [];
+  const flagW = segWidth(flag);
+  if (w >= 9 + 2 + 8 + 2 + connW + flagW + 1) return [...fit([badge, ['', '  '], ...name], w - connW - flagW - 1), ...flag, ...conn, ['', ' ']];
   if (w >= 9 + 2 + 8 + 2 + connW + 1) return [...fit([badge, ['', '  '], ...name], w - connW - 1), ...conn, ['', ' ']];
   if (w >= 2 + 4 + 1 + connW) return [...fit([[S.accent, '◆ '], [S.strong, node || '—']], w - connW - 1), ['', ' '], ...conn];
-  return fit([[S.accent, '◆ '], ...status(connection || 'unknown', false), ['', ' '], [S.strong, node || '—']], w);
+  return fit([[S.accent, '◆ '], ...connectionSegs(connection, kind, false), ['', ' '], [S.strong, node || '—']], w);
+}
+
+/** What stops new work right now, if anything: outside active hours, or the daily cap reached. */
+function blockedBy(l: LimitsView | undefined): string {
+  if (!l) return '';
+  if (l.inside === false) return 'outside active hours';
+  const cap = count(l.cap);
+  if (cap && count(l.today) >= cap) return 'daily cap reached';
+  return '';
+}
+
+/** The limits status line under the header. */
+function limitsLine(l: LimitsView, w: number): Seg[] {
+  const hours = clean(l.hours);
+  const cap = count(l.cap), today = count(l.today);
+  const capped = cap > 0 && today >= cap;
+  const segs: Seg[] = [['', ' '], [S.muted, 'Active hours ']];
+  if (!hours) segs.push([S.text, 'any time']);
+  else segs.push([S.text, hours], [S.faint, ' · '], l.inside === false ? [S.warn, '○ outside · no new work'] : [S.good, '● inside']);
+  segs.push([S.faint, '   '], [S.muted, 'Today '], [capped ? S.warn : S.text, cap ? `${today}/${cap} tasks` : `${today} tasks`]);
+  segs.push(cap ? (capped ? [S.warn, ' · cap reached'] : [S.faint, '']) : [S.faint, ' · no daily cap']);
+  if (segWidth(segs) <= w) return fit(segs, w);
+  // Compact: "22:00-07:00 ○ · 3/10".
+  const short: Seg[] = [['', ' '], ...(hours ? [[S.text, hours + ' '] as Seg, l.inside === false ? [S.warn, '○ off'] as Seg : [S.good, '● on'] as Seg] : [[S.text, 'any time'] as Seg]),
+    [S.faint, ' · '], [capped ? S.warn : S.text, cap ? `${today}/${cap} today` : `${today} today`]];
+  return fit(short, w);
 }
 
 type Context = 'agent' | 'project' | 'job' | 'none';
@@ -299,24 +473,67 @@ const KEYS: Key[] = [
   { k: 'R', long: 'revoke', short: 'revoke', scope: 'agent', drop: 3 },
   { k: 'S', long: 'stop job', short: 'stop', scope: 'job', drop: 2 },
   { k: 'O', long: 'opt in/out', short: 'opt', scope: 'project', drop: 6.5 },
+  { k: 'J', long: 'projects', short: 'proj', scope: 'all', drop: 6.4 },
   { k: 'B', long: 'pair', short: 'pair', scope: 'all', drop: 1 },
+  { k: '?', long: 'help', short: 'help', scope: 'all', drop: 8 },
   { k: 'Q', long: 'quit', short: 'quit', scope: 'all', drop: Infinity },
 ];
 
-const ALWAYS = new Set(['↑↓', 'Q']);
+const ALWAYS = new Set(['↑↓', 'Q', '?']);
 
-function shortcuts(context: Context, w: number, enabled: ReadonlySet<string> | undefined, projects: boolean): Seg[] {
-  const all = projects ? KEYS : KEYS.filter(k => k.scope !== 'project');
-  const build = (keys: Key[], mode: 'long' | 'short' | 'keys', gap: string): Seg[] =>
+// Every key with what it does, for the help overlay.
+const HELP: [string, string][] = [
+  ['↑ ↓', 'move between agents, public task roles and jobs'],
+  ['A', 'add the selected agent; signs it in first if needed'],
+  ['+ -', 'raise or lower the selected agent\'s local task limit'],
+  ['P', 'pause or resume the selected agent; running tasks finish'],
+  ['R', 'revoke the selected agent (press twice); running tasks drain'],
+  ['O', 'opt in or out of the selected public task role'],
+  ['J', 'choose projects: owner/name adds, -owner/name removes, all = every project'],
+  ['S', 'stop the selected running job (press twice)'],
+  ['B', 'pair this computer with your GitHub account'],
+  ['?', 'show or hide this help · Esc also closes it'],
+  ['Q', 'quit · running tasks are stopped first'],
+];
+const HELP_NOTE = 'Limits are set from a shell: kinetic limits hours 22:00-07:00 · kinetic limits daily 20 · kinetic limits shows them. The PROJECTS row lists who you give to; the header shows your active hours and today\'s count.';
+
+/** Splits text into lines of at most `w` columns at spaces; a longer word is cut by fit(). */
+function wrap(text: string, w: number): string[] {
+  const out: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    if (line && displayWidth(line + ' ' + word) > w) { out.push(line); line = word; }
+    else line = line ? line + ' ' + word : word;
+  }
+  if (line) out.push(line);
+  return out;
+}
+
+function helpLines(cw: number): BodyLine[] {
+  const keyW = 4;
+  const lines: BodyLine[] = [{ segs: fit([[S.key, 'HELP'], [S.faint, ' · every key']], cw) }];
+  for (const [k, d] of HELP)
+    wrap(d, Math.max(8, cw - keyW)).forEach((part, i) => lines.push({ segs: fit([[S.key, (i ? '' : k).padEnd(keyW)], [S.text, part]], cw) }));
+  lines.push({ segs: [] });
+  for (const part of wrap(HELP_NOTE, Math.max(8, cw))) lines.push({ segs: fit([[S.muted, part]], cw) });
+  return lines;
+}
+
+type Extras = { projects: boolean; scope: boolean; help: boolean };
+function shortcuts(context: Context, w: number, enabled: ReadonlySet<string> | undefined, extras: Extras): Seg[] {
+  const all = KEYS.filter(k => (k.scope !== 'project' || extras.projects) && (k.k !== 'J' || extras.scope) && (k.k !== '?' || extras.help));
+  // 'lit' labels only the keys that act on the selection; dimmed keys show just their letter.
+  const build = (keys: Key[], mode: 'long' | 'short' | 'lit' | 'keys', gap: string): Seg[] =>
     keys.flatMap((key, i) => {
       const on = ALWAYS.has(key.k) || (enabled ? enabled.has(key.k) : key.scope === 'all' || key.scope === context);
       const segs: Seg[] = i ? [['', gap]] : [];
       segs.push([on ? S.key : S.faint, key.k]);
-      if (mode !== 'keys') segs.push([on ? S.muted : S.faint, ' ' + key[mode]]);
+      if (mode === 'long' || mode === 'short') segs.push([on ? S.muted : S.faint, ' ' + key[mode]]);
+      else if (mode === 'lit' && on) segs.push([S.muted, ' ' + key.short]);
       return segs;
     });
   const inner = w - 2;
-  for (const [mode, gap] of [['long', '   '], ['long', '  '], ['short', '  '], ['short', ' '], ['keys', ' ']] as const) {
+  for (const [mode, gap] of [['long', '   '], ['long', '  '], ['short', '  '], ['short', ' '], ['lit', '  '], ['lit', ' '], ['keys', ' ']] as const) {
     const segs = build(all, mode, gap);
     if (segWidth(segs) <= inner) return fit([['', ' '], ...segs], w);
   }
@@ -353,6 +570,16 @@ function rule(w: number, note: string): Seg[] {
 
 // ---------- entry point ----------
 
+/** A footer with a fixed set of key hints, for modes that take over the keyboard. */
+function modeFooter(hints: [string, string][], w: number): Seg[] {
+  const segs: Seg[] = [['', ' ']];
+  hints.forEach(([k, d], i) => { if (i) segs.push(['', '   ']); segs.push([S.key, k], [S.muted, ' ' + d]); });
+  return fit(segs, w);
+}
+
+// Two columns (main list beside activity) from this width up.
+const WIDE_AT = 110;
+
 export function render(view: View, width: number, height: number): string {
   const w = Math.min(MAX_COLS, Math.floor(Number(width)));
   const h = Math.min(MAX_ROWS, Math.floor(Number(height)));
@@ -361,34 +588,70 @@ export function render(view: View, width: number, height: number): string {
   const agents = Array.isArray(view?.agents) ? view.agents.filter(a => a && typeof a === 'object') : [];
   const jobs = Array.isArray(view?.jobs) ? view.jobs.filter(j => j && typeof j === 'object') : [];
   const projects = Array.isArray(view?.projects) ? view.projects.filter(p => p && typeof p === 'object') : undefined;
+  const scope = view?.scope && typeof view.scope === 'object' ? view.scope : undefined;
+  const limits = view?.limits && typeof view.limits === 'object' ? view.limits : undefined;
+  const contribution = view?.contribution && typeof view.contribution === 'object' ? view.contribution : undefined;
+  const activity = Array.isArray(view?.activity) ? view.activity.filter(e => e && typeof e === 'object') : undefined;
+  const prompt = view?.prompt && typeof view.prompt === 'object' ? view.prompt : undefined;
+  const helpOpen = view?.help === true;
   const pn = projects?.length ?? 0;
   const total = agents.length + pn + jobs.length;
   const raw = Number(view?.selected);
-  const sel = total && Number.isFinite(raw) ? Math.min(total - 1, Math.max(0, Math.trunc(raw))) : -1;
+  const sel = total && !helpOpen && Number.isFinite(raw) ? Math.min(total - 1, Math.max(0, Math.trunc(raw))) : -1;
   const context: Context = sel < 0 ? 'none' : sel < agents.length ? 'agent' : sel < agents.length + pn ? 'project' : 'job';
   const message = clean(view?.message);
   const enabled = Array.isArray(view?.enabled) ? new Set(view.enabled.filter(k => typeof k === 'string')) : undefined;
 
-  // Vertical budget: pairing code, header and shortcuts first, then message, then separators.
+  // Vertical budget: pairing code, header and shortcuts first, then the prompt or message,
+  // then the limits status line, then separators. The body takes the rest.
   const code = clean(view?.code).replace(/ /g, '');
   const codeRows = code ? codeLines(code, w).slice(0, h) : [];
   let rem = h - codeRows.length;
   const hasHeader = rem >= 1;
   const hasFooter = rem >= 2;
   rem = Math.max(0, rem - (hasHeader ? 1 : 0) - (hasFooter ? 1 : 0));
-  const hasMessage = message ? rem >= 2 : rem >= 6;
+  const hasMessage = prompt ? rem >= 1 : message ? rem >= 2 : rem >= 6;
   if (hasMessage) rem--;
-  const hasRules = rem >= 5;
-  const bodyH = Math.max(0, rem - (hasRules ? 2 : 0));
+  const hasStatus = limits !== undefined && rem >= 6;
+  if (hasStatus) rem--;
+  let hasRules = rem >= 5;
+  let bodyH = Math.max(0, rem - (hasRules ? 2 : 0));
 
-  // Body: one-column gutter for the selection marker, one column right margin.
+  // Body: one-column gutter for the selection marker, one column right margin. From WIDE_AT
+  // columns, contribution and activity move to a right-hand panel beside the main list.
   const gutter = w >= 6 ? 2 : 0;
-  const cw = Math.max(0, w - gutter - (w >= 6 ? 1 : 0));
-  const body: BodyLine[] = [
+  const extras = contribution !== undefined || activity !== undefined;
+  const wide = extras && !helpOpen && w >= WIDE_AT && bodyH >= 6;
+  const rw = wide ? Math.min(64, Math.max(36, Math.floor(w * 0.38))) : 0;
+  const lw = wide ? w - rw - 3 : w; // left width; " │ " separates the panels
+  const cw = Math.max(0, lw - gutter - (lw >= 6 ? 1 : 0));
+
+  const body: BodyLine[] = helpOpen ? helpLines(cw) : [
     ...agentLines(agents, cw), { segs: [] },
     ...(projects ? [...projectLines(projects, cw, agents.length), { segs: [] }] : []),
+    ...(scope ? [...scopeLines(scope, cw), { segs: [] }] : []),
     ...jobLines(jobs, cw, agents.length + pn),
   ];
+  // The rules only carry scroll hints. When the list fits without them and the extra panels
+  // would be squeezed below it, give their two lines to the body instead.
+  if (!wide && extras && !helpOpen && hasRules && body.length <= bodyH) { hasRules = false; bodyH += 2; }
+  // Lower-priority panels. Beside the list when wide; otherwise below it, only in room the
+  // essentials leave free, contribution before activity, and activity trimmed to fit.
+  const side: BodyLine[] = [];
+  if (!helpOpen) {
+    const panelW = wide ? rw - 1 : cw;
+    const room = () => wide ? bodyH - side.length : bodyH - body.length - side.length;
+    if (contribution && room() >= (wide ? 1 : 2)) {
+      const c = contributionLines(contribution, panelW);
+      if (room() >= c.length + (wide ? 0 : 1)) side.push(...(wide ? [] : [{ segs: [] }]), ...c);
+    }
+    if (activity) {
+      const gap = side.length ? 1 : wide ? 0 : 1;
+      const n = room() - gap - 1;
+      if (n >= 1 || (n >= 0 && !activity.length)) side.push(...(gap ? [{ segs: [] }] : []), ...activityLines(activity, panelW, Math.min(n, activity.length)));
+    }
+    if (!wide) body.push(...side);
+  }
   const selLine = body.findIndex(l => l.item === sel);
   let start = 0;
   if (body.length > bodyH && bodyH > 0) {
@@ -400,18 +663,34 @@ export function render(view: View, width: number, height: number): string {
   const below = Math.max(0, body.length - start - bodyH);
 
   const out: string[] = [];
-  if (hasHeader) out.push(emit(fit(header(clean(view?.node), clean(view?.connection), w), w), S.bar));
+  const blocked = hasStatus ? '' : blockedBy(limits);
+  if (hasHeader) out.push(emit(fit(header(clean(view?.node), clean(view?.connection), w, clean(view?.login), clean(view?.connectionKind), blocked), w), S.bar));
   for (const row of codeRows) out.push(emit(fit(row, w)));
+  if (hasStatus) out.push(emit(limitsLine(limits!, w), S.bar));
   if (hasRules) out.push(emit(fit(rule(w, above ? `↑ ${above} more` : ''), w)));
   for (let i = 0; i < bodyH; i++) {
     const line = shown[i];
     const selected = line !== undefined && line.item !== undefined && line.item === sel;
     const lead: Seg[] = gutter ? [selected ? [S.accent, '▌ '] : ['', '  ']] : [];
     const segs = line ? [...lead, ...line.segs.map(([st, t]): Seg => [selected && st === S.text ? S.strong : st, t])] : [];
-    out.push(emit(fit(segs, w), selected ? S.sel : ''));
+    let row = emit(fit(segs, lw), selected ? S.sel : '');
+    if (wide) row += emit([[S.rule, ' │ '], ...fit(side[i]?.segs ?? [], rw)]);
+    out.push(row);
   }
   if (hasRules) out.push(emit(fit(rule(w, below ? `↓ ${below} more` : ''), w)));
-  if (hasMessage) out.push(emit(fit(message ? [['', ' '], [S.accent, '› '], [S.text, message]] : [], w)));
-  if (hasFooter) out.push(emit(shortcuts(context, w, enabled, projects !== undefined), S.bar));
+  if (hasMessage) {
+    if (prompt) {
+      const segs: Seg[] = [['', ' '], [S.key, clean(prompt.label) + ' › '], [S.strong, clean(prompt.value)], [S.accent, '▏']];
+      const hint = clean(prompt.hint);
+      // The typed text stays visible: the hint goes first when space runs out.
+      out.push(emit(fit(hint && segWidth(segs) + displayWidth(hint) + 2 <= w ? [...segs, ['', '  '], [S.faint, hint]] : segs, w)));
+    } else out.push(emit(fit(message ? [['', ' '], [S.accent, '› '], [S.text, message]] : [], w)));
+  }
+  if (hasFooter) {
+    const footer = helpOpen ? modeFooter([['?', 'close'], ['Esc', 'close'], ['Q', 'quit']], w)
+      : prompt ? modeFooter([['Enter', 'save'], ['Esc', 'cancel']], w)
+      : shortcuts(context, w, enabled, { projects: projects !== undefined, scope: scope !== undefined, help: view?.help !== undefined });
+    out.push(emit(footer, S.bar));
+  }
   return out.join('\n');
 }

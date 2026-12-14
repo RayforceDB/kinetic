@@ -261,3 +261,185 @@ test('O is lit only when the caller enables it for a selected project row', () =
   expect(style(scoped, 'O')).toBe(style(scoped, 'Q'));
   expect(style(scoped, 'S')).not.toBe(style(scoped, 'Q'));
 });
+
+// ---------- rich dashboard sections ----------
+
+const rich = (over: Partial<View> = {}): View => ({
+  ...view({ projects: projects(['review']) }),
+  node: 'atlas-01',
+  login: 'octocat',
+  connection: 'Online',
+  connectionKind: 'online',
+  agents: [
+    { name: 'claude', state: 'Enabled', limit: 2, held: 1 },
+    { name: 'codex', state: 'Unsupported', limit: 0, held: 0 },
+  ],
+  jobs: [{ id: 'a'.repeat(32), agent: 'claude', title: 'task aaaaaaaa', repo: 'RayforceDB/rayforce', number: 412, role: 'review', elapsed: 754, state: 'running' }],
+  limits: { hours: '22:00-07:00', inside: true, today: 3, cap: 10 },
+  scope: { mode: 'list', repos: ['RayforceDB/rayforce', 'octo/widgets'] },
+  contribution: { today: 3, week: 12, total: 57 },
+  activity: Array.from({ length: 12 }, (_, i) => ({ time: `22:${10 + i}`, kind: ['started', 'finished', 'delivered', 'declined', 'connection', 'failed'][i % 6]!, text: `octo/widgets#${40 + i} review` })),
+  help: false,
+  enabled: ['B', 'J', '+/-', 'P', 'R'],
+  ...over,
+});
+
+const hostileRich = rich({
+  login: 'evil\x1b[2J',
+  connectionKind: '\x1b[31m',
+  limits: { hours: '22:00\x1b]0;x\x07-07:00', inside: false, today: NaN, cap: Infinity },
+  scope: { mode: 'list', repos: ['a/\x1b[31mb', '界界界/界界界‮', ...Array.from({ length: 40 }, (_, i) => `owner${i}/name${i}`)] },
+  jobs: Array.from({ length: 9 }, (_, i) => ({ id: `j${i}`, agent: 'claude', title: 't', repo: `o/r\x07${i}`, number: -i, part: '1/\x1b2', role: 'rev\niew', elapsed: i % 2 ? -5 : 1e15, state: 'running' })),
+  activity: [{ time: '\x1b[H', kind: 'nonsense\x00', text: 'boom‮\x1b[2J' }],
+  prompt: { label: 'Projects', value: 'own\x1b[31mer/x', hint: '‮hint' },
+});
+
+test('rich frames fill exactly width × height and never pass controls through', () => {
+  for (const v of [rich(), hostileRich, rich({ help: true }), rich({ code: 'K7QX-92MD-4LZP' })])
+    for (let w = 1; w <= 160; w += 7)
+      for (const h of [1, 2, 3, 5, 8, 13, 24, 40]) {
+        const frame = render(v, w, h);
+        const lines = plain(frame);
+        expect(lines).toHaveLength(h);
+        for (const line of lines) expect(cols(line)).toBe(w);
+        expect(frame.replace(SGR, '')).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+      }
+  const text = plain(render(hostileRich, 160, 60)).join('\n');
+  expect(text).toContain('@evil?[2J');
+  expect(text).not.toContain('NaN');
+  expect(text).not.toContain('Infinity');
+});
+
+test('header: node, @login, connection coloured by category, and the limits status line', () => {
+  const lines = plain(render(rich(), 100, 24));
+  expect(lines[0]).toMatch(/KINETIC +node atlas-01 · @octocat +● Online\s*$/);
+  expect(lines[1]).toContain('Active hours 22:00-07:00 · ● inside');
+  expect(lines[1]).toContain('Today 3/10 tasks');
+  const glyphStyle = (kind: string, connection: string) =>
+    render(rich({ connectionKind: kind, connection }), 100, 24).split('\n')[0]!.match(/\x1b\[([0-9;]*)m(?:●|✕|▲|○) /)![1];
+  const online = glyphStyle('online', 'Online');
+  expect(glyphStyle('offline', 'Offline · retrying')).not.toBe(online);
+  expect(glyphStyle('rate-limited', 'Rate limited · retrying')).not.toBe(online);
+  expect(glyphStyle('rate-limited', 'Rate limited · retrying')).not.toBe(glyphStyle('offline', 'Offline · retrying'));
+  expect(glyphStyle('connecting', 'Paired · connecting')).not.toBe(online);
+  expect(plain(render(rich({ connectionKind: 'not-paired', connection: 'Not paired', login: undefined }), 100, 24))[0]).not.toContain('@');
+
+  const out = plain(render(rich({ limits: { hours: '22:00-07:00', inside: false, today: 3, cap: 10 } }), 100, 24))[1];
+  expect(out).toContain('○ outside · no new work');
+  const capped = plain(render(rich({ limits: { hours: null, inside: true, today: 10, cap: 10 } }), 100, 24))[1];
+  expect(capped).toContain('any time');
+  expect(capped).toContain('10/10 tasks · cap reached');
+  expect(plain(render(rich({ limits: { hours: null, inside: true, today: 4, cap: null } }), 100, 24))[1]).toContain('4 tasks · no daily cap');
+  // Too short for a status line: the header itself says what blocks new work.
+  const short = plain(render(rich({ limits: { hours: '22:00-07:00', inside: false, today: 0, cap: null } }), 100, 6));
+  expect(short.join('\n')).not.toContain('Active hours');
+  expect(short[0]).toContain('outside active hours');
+  // Narrow: the status line compacts rather than disappearing.
+  expect(plain(render(rich(), 34, 24))[1]).toMatch(/22:00-07:00 ● on · 3\/10 today/);
+});
+
+test('jobs show repo#PR, role, elapsed time and state', () => {
+  const lines = plain(render(rich({ jobs: [
+    ...rich().jobs,
+    { id: 'b'.repeat(32), agent: 'claude', title: 'task bbbbbbbb', repo: 'octo/widgets', number: 7, part: '2/3', role: 'review', elapsed: 4000, state: 'stopping' },
+    { id: 'c'.repeat(32), agent: 'claude', title: 'task cccccccc', state: 'unconfirmed' },
+  ] }), 100, 30));
+  const head = lines.find(l => l.includes('JOBS 3'))!;
+  for (const c of ['TASK', 'ROLE', 'TIME', 'STATE']) expect(head).toContain(c);
+  expect(lines.find(l => l.includes('RayforceDB/rayforce#412'))).toMatch(/review +12m 34s +claude +● running/);
+  expect(lines.find(l => l.includes('octo/widgets#7 part 2/3'))).toMatch(/review +1h 06m .*stopping/);
+  expect(lines.find(l => l.includes('task cccccccc'))).toContain('unconfirmed');
+});
+
+test('elapsed time formats', async () => {
+  const { elapsed } = await import('./terminal-view');
+  expect([0, 42, 60, 754, 3599, 3600, 4000, 359999, 400000, -3, NaN].map(elapsed))
+    .toEqual(['0s', '42s', '1m 00s', '12m 34s', '59m 59s', '1h 00m', '1h 06m', '99h 59m', '4d', '0s', '0s']);
+});
+
+test('projects: all, a list on one line or wrapped, and none', () => {
+  const text = (scope: View['scope'], w = 100) => plain(render(rich({ scope }), w, 40)).join('\n');
+  expect(text({ mode: 'all' })).toMatch(/PROJECTS all registered projects +J to choose/);
+  expect(text({ mode: 'list', repos: ['a/b', 'c/d'] })).toMatch(/PROJECTS a\/b · c\/d +J to choose/);
+  expect(text({ mode: 'list', repos: [] })).toContain('PROJECTS none · open work is off');
+  const many = Array.from({ length: 12 }, (_, i) => `owner-${i}/project-${i}`);
+  const wrapped = plain(render(rich({ scope: { mode: 'list', repos: many } }), 60, 60));
+  expect(wrapped.join('\n')).toContain('PROJECTS 12 chosen');
+  for (const r of many) expect(wrapped.join('\n')).toContain(r);
+  // J is listed only when the caller passes a scope.
+  expect(plain(render(rich(), 140, 24)).at(-1)).toContain('J projects');
+  expect(plain(render(rich({ scope: undefined }), 140, 24)).at(-1)).not.toContain('J');
+});
+
+test('activity shows the newest events that fit, and contribution counts', () => {
+  const lines = plain(render(rich(), 100, 40));
+  const text = lines.join('\n');
+  expect(text).toContain('YOUR CONTRIBUTION  3 today · 12 7 days · 57 all time');
+  expect(text).toContain('ACTIVITY last 12');
+  expect(lines.find(l => l.includes('#51'))).toMatch(/22:21 ✕ failed +octo\/widgets#51 review/);
+  expect(lines.find(l => l.includes('#43'))).toMatch(/⊘ declined/);
+  // Fewer rows: the oldest events go first, the newest stays.
+  const tight = plain(render(rich(), 100, 26)).join('\n');
+  expect(tight).toContain('#51');
+  expect(tight).not.toContain('#40');
+  expect(plain(render(rich({ activity: [] }), 100, 40)).join('\n')).toContain('Nothing yet this session');
+});
+
+test('help overlay lists every key and hides the selection', () => {
+  const lines = plain(render(rich({ help: true }), 100, 30));
+  const text = lines.join('\n');
+  expect(text).toContain('HELP · every key');
+  for (const k of ['↑ ↓', 'A ', '+ -', 'P ', 'R ', 'O ', 'J ', 'S ', 'B ', '? ', 'Q '])
+    expect(lines.some(l => l.startsWith('  ' + k))).toBe(true);
+  expect(text).toContain('kinetic limits hours 22:00-07:00');
+  expect(lines.some(l => l.startsWith('▌'))).toBe(false);
+  expect(lines.at(-1)).toContain('? close');
+  // The legend lists ? only when the caller supports help.
+  expect(plain(render(rich(), 140, 24)).at(-1)).toContain('? help');
+  expect(plain(render(view(), 140, 24)).at(-1)).not.toContain('?');
+});
+
+test('the project prompt replaces the message line and keeps the typed text visible', () => {
+  const v = rich({ prompt: { label: 'Projects', value: 'octo/widgets', hint: 'owner/name adds · -owner/name removes · all' }, message: 'old' });
+  const lines = plain(render(v, 100, 24));
+  expect(lines.at(-2)).toMatch(/Projects › octo\/widgets▏ +owner\/name adds/);
+  expect(lines.join('\n')).not.toContain('› old');
+  expect(lines.at(-1)).toMatch(/Enter save +Esc cancel/);
+  // Narrow: the hint goes, the text stays.
+  expect(plain(render(v, 34, 10)).at(-2)).toContain('Projects › octo/widgets');
+  // Even at three rows the prompt is visible.
+  expect(plain(render(v, 40, 3)).join('\n')).toContain('octo/widgets');
+});
+
+test('80×24: the essentials fit and lower-priority panels drop out first', () => {
+  const lines = plain(render(rich(), 80, 24));
+  const text = lines.join('\n');
+  for (const s of ['@octocat', '● Online', 'Active hours 22:00-07:00', '3/10', 'AGENTS 2', 'claude', 'codex', 'PUBLIC TASKS',
+    'Reviews', 'Test proposals', 'PROJECTS', 'JOBS 1', 'RayforceDB/rayforce#412', 'YOUR CONTRIBUTION', 'ACTIVITY'])
+    expect(text).toContain(s);
+  expect(lines.at(-1)).toMatch(/\? help.*Q quit/);
+  // With more jobs the activity panel gives way, then contribution; every job stays reachable.
+  const busy = rich({ jobs: Array.from({ length: 5 }, (_, i) => ({ ...rich().jobs[0]!, id: `${i}`.repeat(32), number: 100 + i })) });
+  const b = plain(render(busy, 80, 24)).join('\n');
+  for (let i = 0; i < 5; i++) expect(b).toContain(`#${100 + i}`);
+  expect(b).not.toContain('ACTIVITY');
+  expect(b).toContain('YOUR CONTRIBUTION');
+  const more = rich({ jobs: Array.from({ length: 8 }, (_, i) => ({ ...rich().jobs[0]!, id: `${i}`.repeat(32), number: 100 + i })) });
+  const m = plain(render(more, 80, 24)).join('\n');
+  expect(m).not.toContain('ACTIVITY');
+  expect(m).not.toContain('YOUR CONTRIBUTION');
+  // Selecting the last job scrolls it into view.
+  expect(plain(render({ ...more, selected: 12 }, 80, 24)).find(l => l.startsWith('▌'))).toContain('#107');
+});
+
+test('wide terminals put contribution and activity beside the list', () => {
+  const lines = plain(render(rich(), 140, 40));
+  const row = lines.find(l => l.includes('AGENTS 2'))!;
+  expect(row).toContain('│');
+  expect(row).toContain('YOUR CONTRIBUTION');
+  expect(lines.filter(l => l.includes('│ 22:')).length).toBe(12);
+  // The selection highlight stays in the left panel.
+  const sel = render(rich(), 140, 40).split('\n').find(l => l.replace(SGR, '').startsWith('▌'))!;
+  expect(sel.replace(SGR, '')).toContain('claude');
+  expect(sel.indexOf('│')).toBeGreaterThan(sel.lastIndexOf('48;5;237'));
+});
