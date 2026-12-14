@@ -1,0 +1,120 @@
+import {Database} from 'bun:sqlite';
+import {readFileSync} from 'node:fs';
+import {pairing} from './device-pair';
+import {deviceChannel} from './device-channel';
+import {panelAccess} from './panel-auth';
+
+// The public coordinator: pairing and the signed node channel behind one
+// listener. Handlers see URLs rebuilt from the configured public origin, never
+// from the Host header, so it runs the same behind a TLS-terminating proxy as
+// with Bun terminating TLS itself.
+
+export type Options={
+ db:Database,
+ origin:string,           // public https origin, for example https://kinetic.example.org
+ verifier:string,         // SHA-256 hex of the operator's random 64-hex password
+ trustProxy?:boolean,     // take the client address from the proxy's X-Forwarded-For
+ log?:(line:Record<string,unknown>)=>void,
+ now?:()=>number,
+};
+
+// Requests per client address per minute.
+const limits:Record<string,number>={'/pair/request':5,'/pair/status':60,'/pair':60,'/node/v1':240,other:60};
+export const bodyLimit=512*1024;
+
+function rateLimiter(now:()=>number){
+ const windows=new Map<string,{start:number,count:number}>();
+ return (key:string,limit:number):number=>{
+  const t=now();
+  if(windows.size>100000)for(const [k,w] of windows)if(t-w.start>=60000)windows.delete(k);
+  let w=windows.get(key);
+  if(!w||t-w.start>=60000){w={start:t,count:0};windows.set(key,w)}
+  // Seconds until the window resets when over the limit, otherwise 0.
+  return ++w.count>limit?Math.max(1,Math.ceil((w.start+60000-t)/1000)):0;
+ };
+}
+
+export function checkOrigin(origin:string){
+ let url:URL;
+ try{url=new URL(origin)}catch{throw Error('origin')}
+ if(url.protocol!=='https:'||url.origin!==origin.replace(/\/$/,''))throw Error('origin');
+ return url.origin;
+}
+
+export function createCoordinator(options:Options){
+ const origin=checkOrigin(options.origin);
+ const now=options.now??Date.now;
+ const operator=panelAccess(options.verifier);
+ const pair=pairing(options.db),channel=deviceChannel(options.db);
+ const limited=rateLimiter(now);
+ const log=options.log??(line=>console.log(JSON.stringify(line)));
+ const plain=(status:number,headers:Record<string,string>={})=>new Response(null,{status,headers:{'cache-control':'no-store',...headers}});
+
+ async function route(req:Request,path:string):Promise<Response>{
+  if(path==='/healthz')return req.method==='GET'?Response.json({ok:true},{headers:{'cache-control':'no-store'}}):plain(405);
+  const target=new URL(path+new URL(req.url).search,origin);
+  const forwarded=new Request(target.href,{method:req.method,headers:req.headers,body:req.method==='GET'||req.method==='HEAD'?null:req.body,signal:req.signal});
+  if(path==='/node/v1')return channel(forwarded);
+  if(path==='/pair'){
+   if(!operator(req))return plain(401,{'www-authenticate':'Basic realm="Kinetic coordinator", charset="UTF-8"'});
+   return pair(forwarded,true);
+  }
+  if(path==='/pair/request'||path==='/pair/status')return pair(forwarded,false);
+  return plain(404);
+ }
+
+ return async(req:Request,address:string|null):Promise<Response>=>{
+  const started=now();
+  const path=new URL(req.url).pathname;
+  let client=address??'unknown';
+  if(options.trustProxy){
+   // The trusted proxy appends the address it saw; earlier entries are client-supplied.
+   const hops=req.headers.get('x-forwarded-for')?.split(',').map(h=>h.trim()).filter(Boolean);
+   if(hops?.length)client=hops.at(-1)!;
+  }
+  let response:Response;
+  const wait=limited(`${client} ${path in limits?path:'other'}`,limits[path]??limits.other!);
+  if(wait)response=plain(429,{'retry-after':String(wait)});
+  else{
+   try{response=await route(req,path)}
+   catch(e){
+    log({level:'error',path,error:String((e as Error)?.message??e)});
+    response=Response.json({error:'unavailable'},{status:503,headers:{'cache-control':'no-store'}});
+   }
+  }
+  log({time:new Date(started).toISOString(),client,method:req.method,path,status:response.status,ms:now()-started});
+  return response;
+ };
+}
+
+const usage=`Usage: bun src/coordinator/server.ts --db=PATH --origin=https://HOST [--listen=ADDRESS:PORT]
+  [--tls-cert=FILE --tls-key=FILE] [--trust-proxy]
+Reads the operator verifier (SHA-256 hex of a random 64-hex password) on stdin.`;
+
+if(import.meta.main){
+ const args=new Map<string,string>();
+ for(const arg of Bun.argv.slice(2)){
+  const m=/^--([a-z-]+)(?:=(.*))?$/.exec(arg);
+  if(!m||args.has(m[1]!)){console.error(usage);process.exit(2)}
+  args.set(m[1]!,m[2]??'true');
+ }
+ const known=new Set(['db','origin','listen','tls-cert','tls-key','trust-proxy']);
+ if(!args.get('db')||!args.get('origin')||[...args.keys()].some(k=>!known.has(k))||args.has('tls-cert')!==args.has('tls-key')){console.error(usage);process.exit(2)}
+ const [hostname,port]=(()=>{const m=/^(.+):(\d+)$/.exec(args.get('listen')??'127.0.0.1:8080');if(!m){console.error(usage);process.exit(2)}return [m[1]!.replace(/^\[|\]$/g,''),Number(m[2])]})();
+ const db=new Database(args.get('db')!,{create:true});
+ db.run('PRAGMA journal_mode=WAL');db.run('PRAGMA busy_timeout=5000');
+ let handle:ReturnType<typeof createCoordinator>;
+ try{handle=createCoordinator({db,origin:args.get('origin')!,verifier:(await Bun.stdin.text()).trim(),trustProxy:args.has('trust-proxy')})}
+ catch(e){
+  db.close();
+  console.error((e as Error).message==='origin'?'--origin must be a bare https origin, such as https://kinetic.example.org':'Expected the operator verifier (64 lowercase hex characters) on stdin.');
+  process.exit(2);
+ }
+ const tls=args.has('tls-cert')?{cert:readFileSync(args.get('tls-cert')!,'utf8'),key:readFileSync(args.get('tls-key')!,'utf8')}:undefined;
+ const server=Bun.serve({hostname,port,tls,development:false,maxRequestBodySize:bodyLimit,
+  fetch:(req,self)=>handle(req,self.requestIP(req)?.address??null),
+  error:()=>new Response(null,{status:500})});
+ console.error(JSON.stringify({level:'info',listening:server.url.href,origin:args.get('origin')}));
+ const stop=async()=>{await server.stop();db.close();process.exit(0)};
+ process.once('SIGINT',stop);process.once('SIGTERM',stop);
+}

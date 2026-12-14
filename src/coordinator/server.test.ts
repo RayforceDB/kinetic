@@ -1,0 +1,116 @@
+import {test,expect} from 'bun:test';
+import {Database} from 'bun:sqlite';
+import {createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {checkOrigin,createCoordinator} from './server';
+
+const origin='https://kinetic.example.test';
+const password=randomBytes(32).toString('hex');
+const verifier=createHash('sha256').update(password).digest('hex');
+const basic='Basic '+Buffer.from('kinetic:'+password).toString('base64');
+
+function setup(options:{trustProxy?:boolean,now?:()=>number}={}){
+ const db=new Database(':memory:');const lines:Record<string,unknown>[]=[];
+ const handle=createCoordinator({db,origin,verifier,log:l=>lines.push(l),...options});
+ // What a TLS-terminating proxy forwards: plain HTTP on loopback, any Host.
+ const send=(path:string,init:RequestInit={},address='203.0.113.7')=>handle(new Request('http://127.0.0.1:8080'+path,init),address);
+ return {db,lines,handle,send};
+}
+const node=()=>{
+ const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+ const key=publicKey.export({format:'der',type:'spki'}).toString('base64');
+ const signed=(body:object)=>{
+  const payload=JSON.stringify({nonce:randomBytes(16).toString('hex'),time:Date.now(),body});
+  return JSON.stringify({key,payload,signature:sign(null,Buffer.from('kinetic.node.v1\n'+payload),privateKey).toString('base64')});
+ };
+ return {key,signed};
+};
+const json=(body:unknown)=>({method:'POST',headers:{'content-type':'application/json'},body:typeof body==='string'?body:JSON.stringify(body)});
+
+test('pairs and polls end to end behind a TLS-terminating proxy',async()=>{
+ const {send,db}=setup();const n=node();
+ const issued=await send('/pair/request',json({publicKey:n.key,name:'laptop'}));
+ expect(issued.status).toBe(200);
+ const {code}=await issued.json() as {code:string};
+ expect((await send('/node/v1',json(n.signed({op:'poll',limit:0,held:0})))).status).toBe(401);
+
+ // Only the operator can open or submit the approval form.
+ expect((await send('/pair')).status).toBe(401);
+ expect((await send('/pair')).headers.get('www-authenticate')).toContain('Basic');
+ expect((await send('/pair',{headers:{authorization:'Basic '+Buffer.from('kinetic:'+'0'.repeat(64)).toString('base64')}})).status).toBe(401);
+ expect((await send('/pair',{headers:{authorization:basic}})).status).toBe(200);
+ const form=(fields:Record<string,string>,from=origin)=>send('/pair',{method:'POST',headers:{authorization:basic,origin:from,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams(fields)});
+ const review=await form({code});
+ expect(review.status).toBe(200);
+ expect(await review.text()).toContain('laptop');
+ // The browser's Origin is the public origin, not the proxy's upstream address.
+ expect((await form({code,confirm:'1'},'http://127.0.0.1:8080')).status).toBe(403);
+ expect((await form({code,confirm:'1'})).status).toBe(200);
+ expect(await (await send('/pair/status',json({publicKey:n.key,code}))).json()).toEqual({state:'approved'});
+
+ const poll=await send('/node/v1',json(n.signed({op:'poll',limit:1,held:0})));
+ expect(poll.status).toBe(200);
+ expect(await poll.json()).toEqual({offer:null});
+ expect(db.query('SELECT held,slot_limit FROM panel_poll').all()).toEqual([{held:0,slot_limit:1}]);
+ expect((await send('/healthz')).status).toBe(200);
+ expect((await send('/elsewhere')).status).toBe(404);
+});
+
+test('rate limits each client and route, honouring only the proxy-appended address',async()=>{
+ let t=1_000_000;
+ const {send}=setup({trustProxy:true,now:()=>t});
+ const ask=(xff:string)=>send('/pair/request',{...json({}),headers:{'content-type':'application/json','x-forwarded-for':xff}},'127.0.0.1');
+ for(let i=0;i<5;i++)expect((await ask('198.51.100.1')).status).toBe(400);
+ const limited=await ask('198.51.100.1');
+ expect(limited.status).toBe(429);
+ expect(limited.headers.get('retry-after')).toBe('60');
+ // A spoofed first hop does not escape the limit; another client is unaffected.
+ expect((await ask('10.0.0.1, 198.51.100.1')).status).toBe(429);
+ expect((await ask('198.51.100.2')).status).toBe(400);
+ expect((await send('/pair/status',{...json({}),headers:{'content-type':'application/json','x-forwarded-for':'198.51.100.1'}},'127.0.0.1')).status).toBe(400);
+ t+=60_000;
+ expect((await ask('198.51.100.1')).status).toBe(400);
+});
+
+test('internal errors become 503 and logs carry no bodies or credentials',async()=>{
+ const {send,lines,db}=setup();const n=node();
+ const {code}=await (await send('/pair/request',json({publicKey:n.key,name:'secret-name'}))).json() as {code:string};
+ db.run('DROP TABLE device_pair_requests');
+ const failed=await send('/pair/status',json({publicKey:n.key,code}));
+ expect(failed.status).toBe(503);
+ expect(await send('/pair',{headers:{authorization:basic}}).then(r=>r.status)).toBe(200);
+ const text=JSON.stringify(lines);
+ for(const secret of [n.key,code,'secret-name',password,basic])expect(text).not.toContain(secret);
+ expect(lines.some(l=>l.level==='error')).toBe(true);
+ expect(lines.filter(l=>l.path==='/pair/status').map(l=>l.status)).toContain(503);
+});
+
+test('the public origin must be a bare https origin',()=>{
+ expect(checkOrigin('https://kinetic.example.test')).toBe('https://kinetic.example.test');
+ expect(checkOrigin('https://kinetic.example.test/')).toBe('https://kinetic.example.test');
+ for(const bad of ['http://kinetic.example.test','https://kinetic.example.test/base','kinetic.example.test',''])expect(()=>checkOrigin(bad)).toThrow('origin');
+ expect(()=>createCoordinator({db:new Database(':memory:'),origin,verifier:'weak'})).toThrow();
+});
+
+test('the server process starts, answers health checks and refuses oversized bodies',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-server-'));
+ const child=Bun.spawn([process.execPath,join(import.meta.dir,'server.ts'),`--db=${join(dir,'c.db')}`,`--origin=${origin}`,'--listen=127.0.0.1:0'],{stdin:new Blob([verifier]),stdout:'pipe',stderr:'pipe'});
+ try{
+  const reader=child.stderr.getReader();let text='';
+  while(!text.includes('\n')){const {value,done}=await reader.read();if(done)break;text+=new TextDecoder().decode(value)}
+  const {listening}=JSON.parse(text.split('\n')[0]!);
+  expect((await fetch(new URL('/healthz',listening))).status).toBe(200);
+  const big=await fetch(new URL('/node/v1',listening),{method:'POST',headers:{'content-type':'application/json'},body:'x'.repeat(2<<20)}).catch(()=>null);
+  expect(big===null||big.status===413).toBe(true);
+  expect((await fetch(new URL('/healthz',listening))).status).toBe(200);
+ }finally{child.kill();await child.exited;rmSync(dir,{recursive:true,force:true})}
+});
+
+test('the server refuses to start without required options',()=>{
+ for(const args of [[],[`--origin=${origin}`],['--db=x','--origin=http://insecure'],['--db=x',`--origin=${origin}`,'--tls-cert=a'],['--db=x',`--origin=${origin}`,'--bogus']]){
+  const r=Bun.spawnSync([process.execPath,join(import.meta.dir,'server.ts'),...args],{stdin:new Blob([verifier]),stderr:'pipe'});
+  expect(r.exitCode).not.toBe(0);
+ }
+});
