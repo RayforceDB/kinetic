@@ -6,15 +6,23 @@ import {SQLiteError,type Database} from 'bun:sqlite';
 import {mediaType,readText} from './http';
 import {initDispatch,nextDispatch,recordResult,recordFailure,recordRefusal} from './node-dispatch';
 import {recordPoll} from './panel-data';
+import {claimWork,settleWork} from './open-queue';
 import {pilotTask} from '../shared/pilot-task';
 import raw from '../shared/offline-task.json';
 const pilot=pilotTask(raw,'claude');
 export const devicePin=(key:string)=>createHash('sha256').update(Buffer.from(key,'base64')).digest('hex');
 const payloadLimit=420000,bodyLimit=payloadLimit+4096;
+// The GitHub account a device key is bound to, if it paired by GitHub sign-in.
+function account(db:Database,key:string):number|null{
+ if(!db.query("SELECT 1 FROM pragma_table_info('device_pair_keys') WHERE name='github_id'").get())return null;
+ const row=db.query<{github_id:number|null},[string]>('SELECT github_id FROM device_pair_keys WHERE public_key=?').get(key);
+ return row?.github_id??null;
+}
 export function deviceChannel(db:Database){
  initDispatch(db);
  db.run('CREATE TABLE IF NOT EXISTS device_nonce(pin TEXT, nonce TEXT, expiry INTEGER, PRIMARY KEY(pin,nonce))');
  db.run('CREATE INDEX IF NOT EXISTS device_nonce_expiry ON device_nonce(expiry)');
+ const accountOf=(key:string)=>account(db,key);
  return async(req:Request)=>{
   const error=(status:number,value:object)=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
   // A missing approval is reported as such so a revoked node can pair again.
@@ -49,6 +57,14 @@ export function deviceChannel(db:Database){
     if(body.projectRoles===undefined)return reply({offer:nextDispatch(db,pin,available>0,pilot.digest)});
     const roles=body.projectRoles;
     if(!Array.isArray(roles)||roles.length>3||roles.some(r=>!['review','code','test'].includes(r)))return deny();
+    const projects=body.projects;
+    if(projects!==undefined&&(!Array.isArray(projects)||projects.length>500||projects.some(p=>typeof p!=='string'||p.length>140)))return deny();
+    settleWork(db,now);
+    // With a free slot and nothing already queued here, take open work for this contributor.
+    if(available>0&&!db.query("SELECT 1 FROM node_dispatch WHERE node_pin=? AND state='queued'").get(pin)){
+     const account=accountOf(key);
+     if(account!==null)claimWork(db,{pin,accountId:account,roles,projects},now);
+    }
     const supportsParts=body.reviewPart===reviewPartFormat;
     const candidates=db.query<{task:string,state:string},[string]>(`SELECT task,state FROM node_dispatch
       WHERE node_pin=? AND state <> 'finished'
@@ -86,6 +102,7 @@ export function deviceChannel(db:Database){
    else if(body.op==='failed'&&['exited','not-started'].includes(body.failure))recordFailure(db,pin,task.id,task.digest,body.failure);
    else if(body.op==='refused'&&(body.reason===undefined||body.reason==='declined'||body.reason==='lost-grant'))recordRefusal(db,pin,task.id,task.digest,body.reason);
    else return deny();
+   settleWork(db);
    return reply({accepted:true});
   }catch(e){return e instanceof SQLiteError?error(503,{error:'unavailable'}):deny()}
  };

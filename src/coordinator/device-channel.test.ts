@@ -482,3 +482,37 @@ test('channel errors follow the documented contract',()=>withPilot(async f=>{
  central.run('DROP TABLE panel_poll');central.run('CREATE VIEW panel_poll AS SELECT 1 AS node_pin');
  expect(await answer(f.request(poll))).toEqual({status:503,body:{error:'unavailable'}});
 }));
+
+import {addWork,attemptTask} from './open-queue';
+import {githubPairing} from './github-pair';
+test('signed polls take open work for their GitHub account, never on their own PR',()=>withPilot(async f=>{
+ using central=f.central();
+ const channel=deviceChannel(central);
+ githubPairing(central,{clientId:'Iv1.0123456789abcdef'});
+ central.run('DELETE FROM node_dispatch');
+ const pr={repo:'octo/project',number:3,base:'a'.repeat(40),head:'b'.repeat(40),role:'review' as const,source:'diff --git a/x b/x\n'};
+ addWork(central,{...pr,authorId:1001});
+ const poll=async(fields:object)=>(await channel(f.request({op:'poll',limit:1,held:0,projectRoles:['review'],...fields}))).json();
+ // Operator-paired devices have no account, so they take no open work.
+ expect(await poll({})).toEqual({offer:null});
+ central.run('UPDATE device_pair_keys SET github_id=1001');
+ expect(await poll({})).toEqual({offer:null});
+ central.run('UPDATE device_pair_keys SET github_id=2002');
+ expect(await poll({projects:['other/repo']})).toEqual({offer:null});
+ expect(await poll({projects:['octo/project']})).toEqual({offer:{op:'run',task:attemptTask(pr,1)}});
+ expect((await channel(f.request({op:'poll',limit:1,held:0,projectRoles:['review'],projects:'all'}))).status).toBe(403);
+}));
+
+import {changeScope} from '../node/project-scope';
+test('a node sends its project list only when the contributor chose one',()=>withPilot(async f=>{
+ using db=f.local();
+ const node=runtime(db);enable(node);
+ const bodies:any[]=[];
+ const ui=f.ui(async(_path,data)=>{bodies.push(JSON.parse((data as {payload:string}).payload).body);return {offer:null}});
+ await exchange(db,node,ui,f.signal);
+ changeScope(db,'add',['octo/project']);
+ await exchange(db,node,ui,f.signal);
+ changeScope(db,'all');
+ await exchange(db,node,ui,f.signal);
+ expect(bodies.map(b=>b.projects)).toEqual([undefined,['octo/project'],undefined]);
+}));

@@ -8,6 +8,7 @@ import {mkdirSync,lstatSync} from 'node:fs';
 import {host,setup,reset,RESET} from './setup-node';
 import {status,login} from './providers';
 import {acquireInstance} from './instance';
+import {changeScope,describeScope,projectScope} from './project-scope';
 import {failAbandoned} from '../shared/role-slots';
 import {NodeError,poster} from './node-error';
 // Imported, not read at run time, so `bun build --compile` embeds it.
@@ -18,6 +19,7 @@ const COMMANDS:[string,string][]=[
  ['status','Show pairing state and local task limits'],
  ['pause','Set every local task limit to 0; running tasks finish'],
  ['resume','Restore the limit of every authorized agent to its capacity'],
+ ['projects','Show or choose projects: projects all | add OWNER/NAME... | remove OWNER/NAME...'],
  ['reset','Remove this computer\'s key and pairing; keeps task history (requires --yes)'],
  ['version','Print the version (also --version)'],
  ['help','Show this help (also --help, -h)'],
@@ -25,7 +27,8 @@ const COMMANDS:[string,string][]=[
 const usage=()=>['Usage: kinetic [command]','',...COMMANDS.map(([c,d])=>`  ${c.padEnd(8)} ${d}`)].join('\n');
 const [first='start',...rest]=Bun.argv.slice(2);
 const cmd=({'--help':'help','-h':'help','--version':'version'} as Record<string,string>)[first]??first;
-if(!COMMANDS.some(([c])=>c===cmd)||rest.length>(cmd==='reset'?1:0)||(rest.length&&rest[0]!=='--yes')){console.error(usage());process.exit(2)}
+const projectArgs=cmd==='projects'&&(rest.length===0||(rest[0]==='all'&&rest.length===1)||(['add','remove'].includes(rest[0]!)&&rest.length>1));
+if(!COMMANDS.some(([c])=>c===cmd)||(cmd==='projects'?!projectArgs:rest.length>(cmd==='reset'?1:0)||(rest.length&&rest[0]!=='--yes'))){console.error(usage());process.exit(2)}
 if(cmd==='help'){console.log(usage());process.exit(0)}
 if(cmd==='version'){console.log(pkg.version);process.exit(0)}
 if(cmd==='reset'&&rest[0]!=='--yes'){
@@ -38,7 +41,8 @@ try{
  const s=lstatSync(dir);if(!s.isDirectory()||s.uid!==process.getuid!()||(s.mode&0o077))throw Error('directory');
  using db=new Database(join(dir,'node.db'),{create:true});
  const ui:import("./setup-node").UI={status,login,vault:Bun.secrets,say:console.log,wait:()=>Bun.sleep(3000),open:url=>{const bin=Bun.which(process.platform==="darwin"?"open":"xdg-open");if(bin)Bun.spawn([bin,url],{stdin:"ignore",stdout:"ignore",stderr:"ignore"}).unref()},post:poster(host)};
- if(cmd==='status'||cmd==='pause'||cmd==='resume')await setup(db,cmd,ui);
+ if(cmd==='status'||cmd==='pause'||cmd==='resume'){await setup(db,cmd,ui);if(cmd==='status')console.log(describeScope(projectScope(db)))}
+ else if(cmd==='projects')console.log(describeScope(rest.length?changeScope(db,rest[0] as 'all'|'add'|'remove',rest.slice(1)):projectScope(db)));
  else if(cmd==='reset'){
   // A running node may be signing with the key; refuse rather than pull it away.
   using _instance=acquireInstance(join(dir,'instance.lock'));

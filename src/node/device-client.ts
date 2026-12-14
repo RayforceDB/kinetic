@@ -8,6 +8,7 @@ import type {UI} from './setup-node';
 import type {runtime} from './live-run';
 import {pilotTask} from '../shared/pilot-task';
 import {checkTask} from '../shared/role-packet';
+import {pollProjects} from './project-scope';
 import raw from '../shared/offline-task.json';
 import {NodeError} from './node-error';
 import {deviceKey} from './device-key';
@@ -31,7 +32,8 @@ export async function poll(db:Database,node:ReturnType<typeof runtime>,ui:UI,sig
  const limit=enabled&&a.capacity?a.limit:0;
  const roles=enabledRoles(db);
  // Keep advertising support after opting out so pending parts can be recovered.
- const {offer}=await send({op:'poll',limit,held:a.held,projectRoles:roles,reviewPart:reviewPartFormat});
+ const projects=pollProjects(db);
+ const {offer}=await send({op:'poll',limit,held:a.held,projectRoles:roles,reviewPart:reviewPartFormat,...projects?{projects}:{}});
  signal.throwIfAborted();
  if(offer===null)return null;
  let task=pilot,project=false;
