@@ -7,7 +7,7 @@ import { Duplex } from 'node:stream';
 import type { TLSSocket } from 'node:tls';
 import { enqueue, initDispatch, nextDispatch, recordFailure, recordRefusal, recordResult } from './node-dispatch';
 import { handlePull } from './node-pull';
-import { snapshot } from './panel-data';
+import { describeTask, snapshot } from './panel-data';
 import { makeTask } from './role-packet';
 import { identityPin } from './tls-attempt';
 
@@ -164,7 +164,7 @@ test('read-only snapshots include dispatch-only and poll-only nodes and redact p
     const privateRole = 'private-role';
     {
       using db = new Database(file);
-      expect(snapshot(db, 0)).toEqual({ now: 0, nodes: [], jobs: [] });
+      expect(snapshot(db, 0)).toEqual({ now: 0, nodes: [], jobs: [], tasks: [] });
       initDispatch(db);
       for (const work of [granted, finished, refused, failed]) enqueue(db, firstPin, work);
       for (const work of [granted, finished, refused, failed]) {
@@ -176,6 +176,7 @@ test('read-only snapshots include dispatch-only and poll-only nodes and redact p
       enqueue(db, secondPin, queued);
       enqueue(db, secondPin, unknown);
       db.run("UPDATE node_dispatch SET task = json_set(task, '$.role', ?) WHERE id = ?", privateRole, unknown.id);
+      describeTask(db, 'private-task-key', 'Review the changes', 'Check the proposed changes.', 'Review complete.', [finished.id]);
 
       expect(snapshot(db, 5).nodes).toHaveLength(2);
       await poll(db, peer, { provider: 'claude', limit: 2, held: 1, available: 1 });
@@ -198,12 +199,22 @@ test('read-only snapshots include dispatch-only and poll-only nodes and redact p
     ]));
     expect([finishedJob, refusedJob, failedJob].map(job => job!.node)).toEqual(Array(3).fill(grantedJob!.node));
     expect(unknownJob!.node).toBe(queuedJob!.node);
+    expect(first.tasks).toEqual([
+      {
+        title: 'Review the changes', description: 'Check the proposed changes.',
+        outcome: 'Review complete.', runs: [finishedJob!.id],
+      },
+      ...[queuedJob!, grantedJob!, refusedJob!, failedJob!, unknownJob!].map(job => ({
+        title: `${job.role} run`, description: `Dispatch ${job.state} on base aaaaaaa.`,
+        outcome: null, runs: [job.id],
+      })),
+    ]);
     expect(snapshot(db, 20)).toEqual({ ...first, now: 20 });
 
     const json = JSON.stringify(first);
     const [fingerprint, peerPin] = identityPin(peer).split('/');
     for (const value of [
-      firstPin, secondPin, fingerprint!, peerPin!, base, instruction, source, output, privateRole,
+      firstPin, secondPin, fingerprint!, peerPin!, base, instruction, source, output, privateRole, 'private-task-key',
       ...[queued, granted, finished, refused, failed, unknown].flatMap(work => [work.id, work.digest]),
     ]) {
       expect(json).not.toContain(value);
@@ -211,4 +222,77 @@ test('read-only snapshots include dispatch-only and poll-only nodes and redact p
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('descriptions can precede dispatches and updates add links without removing earlier runs', () => {
+  using db = new Database(':memory:');
+  db.run('PRAGMA foreign_keys = ON');
+  const key = 'private task key';
+  const pin = 'b'.repeat(64);
+  const code = task('1', 'code');
+  const review = task('2', 'review');
+  const title = "Operator's summary";
+  describeTask(db, key, title, 'Waiting for work.', null, []);
+  expect(snapshot(db).tasks).toEqual([{ title, description: 'Waiting for work.', outcome: null, runs: [] }]);
+
+  initDispatch(db);
+  enqueue(db, pin, code);
+  enqueue(db, pin, review);
+  const { jobs: [codeJob, reviewJob] } = snapshot(db);
+  describeTask(db, key, title, 'Implementation started.', null, [code.id]);
+  describeTask(db, key, title, 'Review started.', 'Ready for review.', [review.id, review.id]);
+  expect(snapshot(db).tasks).toEqual([{
+    title, description: 'Review started.', outcome: 'Ready for review.', runs: [codeJob!.id, reviewJob!.id],
+  }]);
+
+  describeTask(db, key, 'Revised summary', 'Both runs are tracked.', null, []);
+  expect(snapshot(db).tasks).toEqual([{
+    title: 'Revised summary', description: 'Both runs are tracked.', outcome: null, runs: [codeJob!.id, reviewJob!.id],
+  }]);
+});
+
+test('unknown or already linked runs roll back both descriptions and links', () => {
+  using db = new Database(':memory:');
+  const missing = task('4', 'code');
+  expect(() => describeTask(db, 'missing', 'Missing run', '', null, [missing.id])).toThrow('Unknown dispatch ID');
+  expect(snapshot(db).tasks).toEqual([]);
+
+  initDispatch(db);
+  const pin = 'b'.repeat(64);
+  const first = task('1', 'code');
+  const second = task('2', 'test');
+  const third = task('3', 'review');
+  for (const work of [first, second, third]) enqueue(db, pin, work);
+  describeTask(db, 'first', 'First task', 'Original summary.', null, [first.id]);
+  describeTask(db, 'second', 'Second task', 'Original summary.', null, [second.id]);
+  const before = snapshot(db, 10);
+
+  expect(() => describeTask(db, 'first', 'Changed', '', 'Changed', [third.id, missing.id])).toThrow('Unknown dispatch ID');
+  expect(snapshot(db, 10)).toEqual(before);
+  expect(() => describeTask(db, 'first', 'Changed', '', null, [third.id, second.id])).toThrow('already linked');
+  expect(snapshot(db, 10)).toEqual(before);
+  expect(() => describeTask(db, 'new', 'New task', '', null, [third.id, first.id])).toThrow('already linked');
+  expect(snapshot(db, 10)).toEqual(before);
+
+  describeTask(db, 'new', 'New task', 'Third run assigned.', null, [third.id]);
+  expect(snapshot(db, 10).tasks.find(task => task.title === 'New task')?.runs).toEqual([before.jobs[2]!.id]);
+});
+
+test('fallbacks omit invalid bases and keep malformed dispatches separate', () => {
+  using db = new Database(':memory:');
+  initDispatch(db);
+  const pin = 'b'.repeat(64);
+  const first = task('1', 'code');
+  const second = task('2', 'code');
+  enqueue(db, pin, first);
+  enqueue(db, pin, second);
+  const privateBase = 'a'.repeat(7) + 'private base'.padEnd(33, 'a');
+  db.run("UPDATE node_dispatch SET task = json_set(task, '$.base', ?) WHERE id = ?", privateBase, first.id);
+  db.run('UPDATE node_dispatch SET task = ? WHERE id = ?', 'invalid JSON with private text', second.id);
+
+  const { jobs, tasks } = snapshot(db);
+  expect(tasks).toEqual([
+    { title: 'code run', description: 'Dispatch queued.', outcome: null, runs: [jobs[0]!.id] },
+    { title: 'unknown run', description: 'Dispatch queued.', outcome: null, runs: [jobs[1]!.id] },
+  ]);
 });
