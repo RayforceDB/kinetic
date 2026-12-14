@@ -10,7 +10,7 @@ const pick={repo:'RayforceDB/example',number:5,role:'review' as const,round:1,ba
 function file(n:number,k=17000){return `diff --git a/${n} b/${n}\n--- a/${n}\n+++ b/${n}\n@@ -1 +1 @@\n-x\n+${'ü'.repeat(k)}\n`}
 const patch=file(1)+file(2)+file(3);
 // Offline reader: never touches the network.
-const mock=(source=patch,head=pick.head)=>async(path:string)=>path.includes('/compare/')?source:JSON.stringify({number:5,state:'open',draft:false,changed_files:3,additions:3,deletions:3,base:{sha:pick.base,repo:{full_name:pick.repo,private:false}},head:{sha:head,repo:{private:false}}});
+const mock=(source=patch,head=pick.head)=>async(path:string)=>path.includes('/files?')?JSON.stringify([1,2,3].map(n=>({filename:String(n),status:'modified',additions:1,deletions:1}))):path.includes('/compare/')?source:JSON.stringify({number:5,state:'open',draft:false,changed_files:3,additions:3,deletions:3,base:{sha:pick.base,repo:{full_name:pick.repo,private:false}},head:{sha:head,repo:{private:false}}});
 const key=(b:number)=>Buffer.alloc(32,b).toString('base64');
 const [k1,k2]=[key(1),key(2)],[p1,p2]=[devicePin(k1),devicePin(k2)];
 
@@ -95,4 +95,14 @@ test('requires one approved key, a fresh matching plan and an independent transa
  db.run('ROLLBACK');
  expect(rows(db).d).toEqual([]);
  expect((await admitParts(db,pick,plan.manifest,p1,mock())).state).toBe('queued');
+});
+test('same round cannot requeue changed content under a different manifest',async()=>{
+ using db=ledger(k1,k2);
+ const a=await reviewParts(pick,mock());
+ const changed=mock(patch.replace('-x','-z'));
+ const b=await reviewParts(pick,changed);
+ expect((await admitParts(db,pick,a.manifest,p1,mock())).state).toBe('queued');
+ const saved=rows(db);
+ for(const pin of [p1,p2])expect((await admitParts(db,pick,b.manifest,pin,changed)).state).toBe('conflict');
+ expect(rows(db)).toEqual(saved);
 });

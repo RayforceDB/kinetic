@@ -31,7 +31,7 @@ export function reviewPartTask({ repo, number, base, head, round, manifest, inde
   const header = JSON.stringify([reviewPartFormat, repo, number, base, head, round, manifest, index, total, partDigest]);
   const instruction = header + project.instruction.slice(project.instruction.indexOf('\n')) +
     `\nOnly part ${index + 1} of ${total} is provided. Review just this part and flag cross-file assumptions. Do not conclude that the whole PR passes.`;
-  return makeTask(hash(header).slice(0, 32), project.base, 'review', instruction, source);
+  return makeTask(hash(JSON.stringify([reviewPartFormat, project.id, index])).slice(0, 32), project.base, 'review', instruction, source);
 }
 
 export function hasReviewPartHeader(task: RoleTask) {

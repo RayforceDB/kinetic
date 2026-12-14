@@ -81,8 +81,37 @@ async function fetchPatch(selection:Selection,request:typeof read,maxBytes:numbe
  const source=await request(`${repo}/compare/${base}...${head}`,'application/vnd.github.diff',maxBytes);
  const segments:string[]=[];
  if(!completePatch(source,stats,segments))throw Error('Incomplete or unsupported patch');
+ if(maxBytes>65536)await verifyFiles(path,segments,request);
  const confirmed=await confirm();
  if(confirmed.files!==stats.files||confirmed.additions!==stats.additions||confirmed.deletions!==stats.deletions)throw Error('Changed PR');
  if(Buffer.byteLength(source)>maxBytes)throw Error("Oversize patch");
  return {source,segments,patchHash:createHash('sha256').update(source).digest('hex')};
+}
+
+// Compare each LF-delimited section with GitHub's independent PR file inventory.
+// Reject quoted paths and unsupported statuses rather than guessing their identity.
+async function verifyFiles(path:string,segments:string[],request:typeof read){
+ if(segments.length>3000)throw Error('Unsupported file count');
+ const expected=new Map<string,any>();
+ for(let i=0;i<segments.length;i+=100){
+  const page=JSON.parse(await request(`${path}/files?per_page=100&page=${1+i/100}`,'application/vnd.github+json',8*1024*1024));
+  if(!Array.isArray(page)||page.length!==Math.min(100,segments.length-i))throw Error('Incomplete file inventory');
+  for(const f of page){
+   if(!['modified','added','removed','renamed'].includes(f.status))throw Error('Unsupported file status');
+   const old=f.status==='renamed'?f.previous_filename:f.filename;
+   if(![old,f.filename].every(p=>typeof p==='string'&&p.length&&!/[\x00-\x1f"\\]/.test(p)))throw Error('Unsupported path');
+   const key=`diff --git a/${old} b/${f.filename}`;
+   if(expected.has(key))throw Error('Duplicate file');
+   expected.set(key,{old:f.status==='added'?'/dev/null':'a/'+old,next:f.status==='removed'?'/dev/null':'b/'+f.filename,a:f.additions,d:f.deletions});
+  }
+ }
+ for(const segment of segments){
+  const lines=segment.split('\n'),f=expected.get(lines[0]);
+  let i=1;while(fileMetadata.test(lines[i]))i++;
+  if(!f||lines[i++]!=='--- '+f.old||lines[i++]!=='+++ '+f.next)throw Error('File identity changed');
+  let a=0,d=0;
+  for(;i<lines.length;i++){if(lines[i][0]==='+')a++;if(lines[i][0]==='-')d++}
+  if(f.a!==a||f.d!==d)throw Error('File totals changed');
+  expected.delete(lines[0]);
+ }
 }

@@ -59,11 +59,11 @@ const projectReview=projectTask({repo:'RayforceDB/example',number:1,base:'a'.rep
 async function withPilot(visit:(fixture:{
  local:()=>Database,central:()=>Database,pin:string,launched:()=>boolean,
  ui:(post:UI['post'])=>UI,signal:AbortSignal,request:(body:object)=>Request,
-})=>Promise<void>){
+})=>Promise<void>, output="fixture"){
  const dir=mkdtempSync(join(tmpdir(),'node-grant-')),old=process.env.PATH;
  const marker=join(dir,'launch');
  try{
-  writeFileSync(join(dir,'claude'),`#!${process.execPath}\nimport {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(marker)},'x');console.log('fixture');`,{mode:0o700});
+  writeFileSync(join(dir,'claude'),`#!${process.execPath}\nimport {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(marker)},'x');console.log(${JSON.stringify(output)});`,{mode:0o700});
   process.env.PATH=dir;
   const local=()=>new Database(join(dir,'local.db'),{create:true});
   const central=()=>new Database(join(dir,'central.db'),{create:true});
@@ -412,3 +412,24 @@ test('client rejects a forged part and durably refuses a grant after Reviews opt
  expect(central.query('SELECT id,reason FROM node_refusal_reason').get()).toEqual({id:reviewPart.id,reason:'declined'});
  expect(f.launched()).toBe(false);
 }));
+
+import {admitParts} from './part-admit';
+import {reviewParts,collectParts} from './part-receipts';
+test('approved parts flow through signed polls to verified receipts without implicit approval',()=>withPilot(async f=>{
+ using central=f.central(),db=f.local();
+ central.run('DELETE FROM node_dispatch');
+ const pick={repo:'RayforceDB/example',number:5,role:'review' as const,round:1,base:'a'.repeat(40),head:'b'.repeat(40)};
+ const files=['one','two'].map(filename=>({filename,status:'modified',additions:1,deletions:1}));
+ const patch=files.map(({filename:n})=>`diff --git a/${n} b/${n}\n--- a/${n}\n+++ b/${n}\n@@ -1 +1 @@\n-x\n+${'ü'.repeat(17000)}\n`).join('');
+ const read=async(path:string)=>path.includes('/files?')?JSON.stringify(files):path.includes('/compare/')?patch:JSON.stringify({number:5,state:'open',draft:false,changed_files:2,additions:2,deletions:2,base:{sha:pick.base,repo:{full_name:pick.repo,private:false}},head:{sha:pick.head,repo:{private:false}}});
+ const {manifest}=await reviewParts(pick,read);
+ const channel=deviceChannel(central),node=runtime(db);
+ const ui=f.ui(async(path,data)=>(await channel(signedRequest(path,data))).json());
+ enable(node);toggleRole(db,'review');
+ expect((await admitParts(central,pick,manifest,f.pin,read)).state).toBe('queued');
+ for(const state of ['incomplete','integration-required']){
+  await exchange(db,node,ui,f.signal);
+  expect((await collectParts(central,pick,manifest,f.pin,read)).state).toBe(state);
+ }
+ expect((await admitParts(central,pick,manifest,f.pin,read)).state).toBe('existing');
+},JSON.stringify({verdict:'pass',summary:'fixture'})));

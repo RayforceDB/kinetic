@@ -22,7 +22,7 @@ test('review parts maintain the original wire format and source digest', () => {
   ]);
   const expected = expectedHeader + single.instruction.slice(single.instruction.indexOf('\n')) +
     '\nOnly part 2 of 3 is provided. Review just this part and flag cross-file assumptions. Do not conclude that the whole PR passes.';
-  expect(task).toEqual(makeTask(hash(expectedHeader).slice(0, 32), base, 'review', expected, source));
+  expect(task).toEqual(makeTask(hash(JSON.stringify([reviewPartFormat, single.id, index])).slice(0, 32), base, 'review', expected, source));
   expect(checkReviewPartTask(task)).toEqual(task);
   expect(() => checkReviewPartTask(single)).toThrow();
 });

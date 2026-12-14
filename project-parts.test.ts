@@ -3,7 +3,7 @@ import {planReview,revalidate} from './project-parts';
 const pick={repo:'RayforceDB/example',number:5,role:'review' as const,round:1,base:'a'.repeat(40),head:'b'.repeat(40)};
 function file(n:number,k=17000){return `diff --git a/${n} b/${n}\n--- a/${n}\n+++ b/${n}\n@@ -1 +1 @@\n-x\n+${'ü'.repeat(k)}\n`}
 const patch=file(1)+file(2)+file(3);
-const mock=(source=patch,head=pick.head)=>async(path:string)=>path.includes('/compare/')?source:JSON.stringify({number:5,state:'open',draft:false,changed_files:3,additions:3,deletions:3,base:{sha:pick.base,repo:{full_name:pick.repo,private:false}},head:{sha:head,repo:{private:false}}});
+const mock=(source=patch,head=pick.head)=>async(path:string)=>path.includes('/files?')?JSON.stringify([1,2,3].map(n=>({filename:String(n),status:'modified',additions:1,deletions:1}))):path.includes('/compare/')?source:JSON.stringify({number:5,state:'open',draft:false,changed_files:3,additions:3,deletions:3,base:{sha:pick.base,repo:{full_name:pick.repo,private:false}},head:{sha:head,repo:{private:false}}});
 test('byte-exact full file coverage; stale or incomplete plans rejected',async()=>{
  const a=await planReview(pick,mock());const [x,y,z]=a.parts;
  expect(a.parts.map(p=>p.text).join('')).toBe(patch);expect(z.end).toBe(Buffer.byteLength(patch));expect(x.end).toBe(y.start);
@@ -43,4 +43,9 @@ for(const verdict of ['pass','changes','inconclusive','bad'])test(`component res
  expect((await collectParts(db,pick,plan.manifest,'d'.repeat(64),mock())).state).toBe('incomplete');
  await expect(collectParts(db,{...pick,round:2},plan.manifest,pin,mock())).rejects.toThrow();
  await expect(collectParts(db,pick,plan.manifest,pin,mock(patch.replace('-x','-y')))).rejects.toThrow();
+});
+test('matching totals cannot stand in for expected file identities',async()=>{
+ for(const body of [file(1).repeat(3),file(1)+file(2)+file(4),patch.replace('--- a/2','--- a/4'),patch.replace('diff --git a/1','diff --git a/4')]){
+  await expect(planReview(pick,mock(body))).rejects.toThrow();
+ }
 });
