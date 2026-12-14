@@ -19,6 +19,10 @@ test('commit scope, file mode and exact review target',()=>{
   const check=(head:string,digest?:string)=>inspect(cwd,base,paths,binding,head,digest);
   write('example.ts','proposal');const head=save();
   const first=check(head);
+  // A shallow boundary must not change replay of a pinned proposal.
+  write(".git/shallow",head+"\n");
+  expect(check(head,first.digest)).toEqual(first);
+  rmSync(join(cwd,".git/shallow"));
   const tree=git("rev-parse",head+"^{tree}");
   const make=(t:string,...parents:string[])=>git("commit-tree",t,...parents.flatMap(p=>["-p",p]),"-m","snapshot");
   const wrap=make(git("rev-parse",base+"^{tree}"),base);
