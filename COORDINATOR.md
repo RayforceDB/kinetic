@@ -139,7 +139,8 @@ sqlite3 /var/lib/kinetic/coordinator.db 'SELECT * FROM intake_skips ORDER BY at 
    label in the repository first if it does not exist. The PR must be open,
    not a draft, and from a public branch or fork.
 3. Within a few minutes a contributor's node takes the review. Each new push
-   is reviewed again while the label stays on. Remove the label to stop.
+   is reviewed again while the label stays on. Removing the label stops new
+   reviews; one already queued for the current head still runs.
 
 ## Routes
 
