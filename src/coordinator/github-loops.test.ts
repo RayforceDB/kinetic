@@ -86,8 +86,11 @@ test('started loops sync first, then intake, repeat, and stop for good',async()=
  scheduler.start();
  const deadline=Date.now()+5000;
  while(Date.now()<deadline&&(lines.filter(l=>l.job==='sync').length<2||lines.filter(l=>l.job==='intake').length<3))await Bun.sleep(5);
- expect(lines[0]).toMatchObject({job:'sync'});
- expect(lines[1]).toMatchObject({job:'intake',added:1});
+ const order=lines.filter(l=>l.job!=='publish');
+ expect(order[0]).toMatchObject({job:'sync'});
+ expect(order[1]).toMatchObject({job:'intake',added:1});
+ // Publishing runs alongside intake and, with nothing finished, posts nothing.
+ expect(lines.filter(l=>l.job==='publish').every(l=>l.level==='info'&&l.posted===0)).toBe(true);
  expect(lines.filter(l=>l.job==='intake').slice(1).every(l=>l.existing===1&&l.added===0)).toBe(true);
  // Stopping mid-run aborts the requests, waits for the run, and schedules nothing more.
  gh.state.gate=new Promise(()=>{});

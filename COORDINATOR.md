@@ -89,8 +89,9 @@ the maintainers' consent: the coordinator only takes in pull requests from
 repositories the app is installed on, and only from public, unarchived ones.
 
 1. In the app's settings, under Permissions > Repository permissions, grant
-   read-only access to Metadata, Contents, Pull requests and Issues. Nothing
-   else, and no write access. Subscribe to no events.
+   read access to Metadata, Contents and Issues, and read and write access to
+   Pull requests, which is used only to post reviews. Nothing else. Subscribe
+   to no events.
 2. Under "Private keys", generate a private key and save the downloaded
    `.pem` file where only the coordinator's user can read it
    (`chmod 600`). Note the numeric App ID at the top of the settings page; it
@@ -118,8 +119,17 @@ With the app configured, the coordinator:
   and PRs from deleted or private forks are skipped. A new push replaces open
   work for the old head.
 
-Each run of either loop logs one JSON line with its counts (`job: sync` or
-`job: intake`). A failed run logs `level: error` and the loop carries on.
+- publishes every 2 minutes. Each finished review is posted to its pull
+  request as a comment review on the reviewed commit, headed "Kinetic review ·
+  contributed by @login" so the contributor is credited and notified. Kinetic
+  never approves or requests changes, so it cannot block a merge. The model's
+  summary is quoted with @mentions and #references neutralized. A hidden
+  marker prevents duplicate posts after a crash. A failed post is retried up
+  to 5 times. Output that is not a valid review is never posted. The
+  `work_publication` table records the review URL or the last error.
+
+Each loop run logs one JSON line with its counts (`job: sync`, `job: intake`
+or `job: publish`). A failed run logs `level: error` and the loop carries on.
 Installation tokens live only in memory and are never logged.
 
 Patches over 64 KiB, and patches the checker cannot verify (binary files,

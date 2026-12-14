@@ -19,6 +19,7 @@ function fakeApp(state:{installations:{id:number,suspended_at?:string|null}[],re
    if(!path.startsWith('/app/installations?'))throw new GitHubError(404,path);
    return slice(state.installations,path);
   },
+  async installationPost(){throw Error("unused")},
   async installationJson(id,path){
    calls.push(`${id} ${path}`);
    if(!path.startsWith('/installation/repositories?'))throw new GitHubError(404,path);

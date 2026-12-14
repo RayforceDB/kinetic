@@ -30,6 +30,8 @@ export type GitHubApp={
  request(installationId:number):Reader,
  appJson(path:string,maxBytes?:number):Promise<unknown>,
  installationJson(installationId:number,path:string,maxBytes?:number):Promise<unknown>,
+ // POSTs JSON as the installation and returns the parsed reply; any status other than 200 or 201 throws.
+ installationPost(installationId:number,path:string,body:unknown,maxBytes?:number):Promise<unknown>,
 };
 
 export class GitHubError extends Error{
@@ -70,12 +72,12 @@ export function githubApp(options:AppOptions):GitHubApp{
  const tokens=new Map<number,{token:string,refreshAt:number}>();
  const pending=new Map<number,Promise<string>>();
 
- async function get(path:string,auth:string,accept:string,maxBytes:number,method='GET'):Promise<{status:number,body:string}>{
+ async function get(path:string,auth:string,accept:string,maxBytes:number,method='GET',json?:unknown):Promise<{status:number,body:string}>{
   if(!validPath(path))throw Error('Invalid GitHub path');
   const timeout=AbortSignal.timeout(TIMEOUT_MS);
-  const r=await fetcher(API+path,{method,redirect:'error',
+  const r=await fetcher(API+path,{method,redirect:'error',...json===undefined?{}:{body:JSON.stringify(json)},
    signal:options.signal?AbortSignal.any([timeout,options.signal]):timeout,
-   headers:{Accept:accept,Authorization:auth,'User-Agent':'kinetic-coordinator','X-GitHub-Api-Version':API_VERSION}});
+   headers:{Accept:accept,Authorization:auth,'User-Agent':'kinetic-coordinator','X-GitHub-Api-Version':API_VERSION,...json===undefined?{}:{'Content-Type':'application/json'}}});
   const declared=Number(r.headers.get('content-length'));
   if(Number.isFinite(declared)&&declared>maxBytes){await r.body?.cancel().catch(()=>{});throw Error('Oversize GitHub response')}
   const chunks:Buffer[]=[];let size=0;
@@ -134,6 +136,13 @@ export function githubApp(options:AppOptions):GitHubApp{
   },
   async installationJson(id,path,maxBytes=JSON_LIMIT){
    return parse(await asInstallation(id,path,'application/vnd.github+json',maxBytes),path);
+  },
+  async installationPost(id,path,body,maxBytes=JSON_LIMIT){
+   const token=await installationToken(id);
+   const r=await get(path,'token '+token,'application/vnd.github+json',maxBytes,'POST',body);
+   if(r.status===401&&tokens.get(id)?.token===token)tokens.delete(id);
+   if(r.status!==200&&r.status!==201)throw new GitHubError(r.status,path);
+   return parse(r.body,path);
   },
  };
 }

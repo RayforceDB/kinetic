@@ -1,6 +1,7 @@
 import type {Database} from 'bun:sqlite';
 import type {GitHubApp} from './github-app';
 import {runIntake,type IntakeSummary} from './intake';
+import {publishReviews,type PublishSummary} from './publish';
 import {syncProjects,type SyncSummary} from './registry';
 
 // Background loops for the GitHub App: sync the projects registry at startup
@@ -10,12 +11,13 @@ import {syncProjects,type SyncSummary} from './registry';
 // Every run logs one JSON line of counts; a failure is logged and the loop
 // carries on.
 
-export type Job='sync'|'intake';
+export type Job='sync'|'intake'|'publish';
 export type Scheduler={
  start():void,
  stop():Promise<void>,
  sync():Promise<SyncSummary|null>,       // null when the run failed or the scheduler is stopped
  intake():Promise<IntakeSummary|null>,
+ publish():Promise<PublishSummary|null>,
 };
 export type LoopOptions={
  log:(line:Record<string,unknown>)=>void,
@@ -24,12 +26,12 @@ export type LoopOptions={
  onStop?:()=>void,                        // for example, abort the app's requests
 };
 
-export const SYNC_EVERY_MS=10*60*1000,INTAKE_EVERY_MS=2*60*1000;
+export const SYNC_EVERY_MS=10*60*1000,INTAKE_EVERY_MS=2*60*1000,PUBLISH_EVERY_MS=2*60*1000;
 
 export function githubLoops(db:Database,app:GitHubApp,options:LoopOptions):Scheduler{
  const now=options.now??Date.now;
- const every:Record<Job,number>={sync:SYNC_EVERY_MS,intake:INTAKE_EVERY_MS,...options.every};
- const jobs={sync:()=>syncProjects(db,app,now()),intake:()=>runIntake(db,app,now())};
+ const every:Record<Job,number>={sync:SYNC_EVERY_MS,intake:INTAKE_EVERY_MS,publish:PUBLISH_EVERY_MS,...options.every};
+ const jobs={sync:()=>syncProjects(db,app,now()),intake:()=>runIntake(db,app,now()),publish:()=>publishReviews(db,app,now())};
  const running=new Map<Job,Promise<any>>();
  const timers=new Map<Job,ReturnType<typeof setTimeout>>();
  let started=false,stopped=false;
@@ -57,7 +59,7 @@ export function githubLoops(db:Database,app:GitHubApp,options:LoopOptions):Sched
   start(){
    if(started||stopped)return;
    started=true;
-   void tick('sync').then(()=>{if(!stopped)void tick('intake')});
+   void tick('sync').then(()=>{if(!stopped){void tick('intake');void tick('publish')}});
   },
   async stop(){
    stopped=true;
@@ -68,5 +70,6 @@ export function githubLoops(db:Database,app:GitHubApp,options:LoopOptions):Sched
   },
   sync:()=>run('sync'),
   intake:()=>run('intake'),
+  publish:()=>run('publish'),
  };
 }
