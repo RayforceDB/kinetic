@@ -3,16 +3,16 @@ import { finished } from 'node:stream/promises';
 import { connect, type TLSSocket } from 'node:tls';
 import type { Database } from 'bun:sqlite';
 import { endpoint } from './endpoint';
-import { nextDispatch, recordResult } from './node-dispatch';
+import { nextDispatch, recordRefusal, recordResult } from './node-dispatch';
 import { availability } from './node-policy';
 import { checkResult, checkTask } from './role-packet';
-import { claimRole, finishRole, recoverRole } from './role-slots';
+import { admitRole, isRefused, finishRole, recoverRole } from './role-slots';
 import { identityPin } from './tls-attempt';
 import { listen, type Credentials } from './tls-coordinator';
 
 type Task = ReturnType<typeof checkTask>;
 type Local = { key: string; cert: string; controller: string; accept: (task: Task) => boolean };
-type Status = 'idle' | 'pending' | 'finished';
+type Status = 'refused' | 'idle' | 'pending' | 'finished';
 
 const loopback = '127.0.0.1';
 const provider = 'claude';
@@ -124,20 +124,14 @@ export async function handlePull(
   await send(socket, dispatch);
   const reply = await receiveFrame(socket);
   if (expired()) throw Error('Pull deadline');
+  if (hasFields(reply, 'refused') && reply.refused === dispatch.task.digest) {
+    recordRefusal(db, nodePin, dispatch.task.id, dispatch.task.digest);
+    return 'refused';
+  }
   if (hasFields(reply, 'pending') && reply.pending === dispatch.task.digest) return 'pending';
 
   recordResult(db, nodePin, checkResult(dispatch.task, reply));
   return 'finished';
-}
-
-function claimIfAvailable(db: Database, task: Task): boolean {
-  try {
-    return claimRole(db, task.id, task.digest, provider);
-  } catch (error) {
-    // The local operator or another visit can consume capacity after the poll.
-    if (error instanceof Error && error.message === 'No capacity') return false;
-    throw error;
-  }
 }
 
 export async function visitPull(
@@ -172,7 +166,7 @@ export async function visitPull(
     }
     const task = checkTask(request.task);
     const { id, digest } = task;
-    if (request.op === 'run' && available && accept(task) === true && claimIfAvailable(db, task)) {
+    if (request.op === 'run' && admitRole(db, id, digest, provider, available && accept(task)) === 'started') {
       // Start work after the independent commit even if the pending reply fails.
       work = Promise.resolve().then(async () => {
         const result = checkResult(task, { id, digest, output: await generate(task) });
@@ -182,10 +176,11 @@ export async function visitPull(
     }
 
     const saved = recoverRole(db, id, digest);
-    if (!saved) throw Error("No local claim for dispatch");
+    const refused = !saved && isRefused(db, id, digest, provider);
+    if (!saved && !refused) throw Error('No local claim for dispatch');
     if (saved && saved.provider !== provider) throw Error('Unexpected role provider');
     const output = saved?.output ?? null;
-    const reply = output === null ? { pending: digest } : checkResult(task, { id, digest, output });
+    const reply = refused ? { refused: digest } : output === null ? { pending: digest } : checkResult(task, { id, digest, output });
     const line = frame(reply);
     const sent = finished(socket, { readable: false, cleanup: true });
     socket.end(line);

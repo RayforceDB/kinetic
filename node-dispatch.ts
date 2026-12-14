@@ -38,6 +38,18 @@ export function initDispatch(db: Database): void {
     ) STRICT`);
     db.run(`CREATE INDEX IF NOT EXISTS node_dispatch_unfinished
       ON node_dispatch(node_pin, position) WHERE state <> 'finished'`);
+    // Refusals live in their own table so existing ledgers keep their
+    // node_dispatch schema. A refused assignment stays 'pending' there and is
+    // terminal only through this table.
+    db.run(`CREATE TABLE IF NOT EXISTS node_refusal (
+      id TEXT PRIMARY KEY REFERENCES node_dispatch(id),
+      node_pin TEXT NOT NULL,
+      digest TEXT NOT NULL
+    ) STRICT`);
+    db.run(`CREATE TRIGGER IF NOT EXISTS node_refusal_terminal
+      BEFORE UPDATE OF state, result ON node_dispatch
+      WHEN NEW.state = 'finished' AND EXISTS (SELECT 1 FROM node_refusal WHERE id = NEW.id)
+      BEGIN SELECT RAISE(ABORT, 'Dispatch assignment was refused'); END`);
   });
 }
 
@@ -68,6 +80,7 @@ export function nextDispatch(db: Database, nodePin: string, available: boolean):
     const saved = db.query<Pick<Assignment, 'task' | 'state'>, [string, number]>(`
       SELECT task, state FROM node_dispatch
       WHERE node_pin = ? AND state <> 'finished' AND (state = 'pending' OR ?)
+        AND NOT EXISTS (SELECT 1 FROM node_refusal WHERE node_refusal.id = node_dispatch.id)
       ORDER BY position LIMIT 1
     `).get(nodePin, Number(available));
     if (!saved) return null;
@@ -102,6 +115,9 @@ export function recordResult(db: Database, nodePin: string, result: unknown): bo
     if (!saved || saved.node_pin !== nodePin || saved.state === 'queued') {
       throw Error('No matching dispatched assignment');
     }
+    if (db.query('SELECT 1 FROM node_refusal WHERE id = ?').get(id)) {
+      throw Error('Dispatch assignment was refused');
+    }
     const packet = JSON.stringify(checkResult(JSON.parse(saved.task), result));
     if (saved.state === 'finished') {
       if (saved.result !== packet) throw Error('Conflicting dispatch result');
@@ -109,5 +125,34 @@ export function recordResult(db: Database, nodePin: string, result: unknown): bo
     }
     db.run("UPDATE node_dispatch SET state = 'finished', result = ? WHERE id = ?", packet, id);
     return true;
+  });
+}
+
+// Records a refusal the node has confirmed for one of its pending assignments.
+// The refusal is terminal: the assignment is never offered again, accepts no
+// result and is not requeued. An exact replay is a no-op.
+export function recordRefusal(db: Database, nodePin: string, id: string, digest: string): void {
+  checkPin(nodePin);
+  if (!isHex(id, 32)) throw Error('Invalid role refusal ID');
+  if (!isHex(digest, 64)) throw Error('Invalid role refusal digest');
+
+  write(db, () => {
+    const saved = db.query<Pick<Assignment, 'node_pin' | 'task' | 'state'>, [string]>(
+      'SELECT node_pin, task, state FROM node_dispatch WHERE id = ?',
+    ).get(id);
+    if (!saved || saved.node_pin !== nodePin || saved.state === 'queued') {
+      throw Error('No matching dispatched assignment');
+    }
+    if (checkTask(JSON.parse(saved.task)).digest !== digest) throw Error('Role refusal binding mismatch');
+    if (saved.state === 'finished') throw Error('Dispatch assignment already has a result');
+
+    const refused = db.query<{ node_pin: string; digest: string }, [string]>(
+      'SELECT node_pin, digest FROM node_refusal WHERE id = ?',
+    ).get(id);
+    if (refused) {
+      if (refused.node_pin !== nodePin || refused.digest !== digest) throw Error('Conflicting dispatch refusal');
+      return;
+    }
+    db.run('INSERT INTO node_refusal (id, node_pin, digest) VALUES (?, ?, ?)', id, nodePin, digest);
   });
 }

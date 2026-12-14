@@ -15,7 +15,7 @@ import {servePull,visitPull} from './node-pull';
 import {enqueue,initDispatch,nextDispatch} from './node-dispatch';
 import {availability,init,pause,setLimit} from './node-policy';
 import {makeTask,checkTask} from './role-packet';
-import {recoverRole} from './role-slots';
+import {admitRole,recoverRole} from './role-slots';
 import {identityPin} from './tls-attempt';
 const nodePin=(cert:string)=>identityPin(cert).split('/')[1];
 type Task=ReturnType<typeof checkTask>;
@@ -242,16 +242,35 @@ test('a lost or refused run grant never reruns, and only the pinned peers exchan
   enqueue(ctrl,nodePin(picky.cert),b);
   const refused=await pull(ctrl,host,picky,pickyDb,pickyGen.generate,()=>false);
   const [doneR]=await Promise.allSettled([refused.done,refused.visit]);
-  if(doneR.status==='fulfilled')expect(doneR.value).not.toBe('finished');
+  expect(doneR).toEqual({status:'fulfilled',value:'refused'});
   for(let i=0;i<2;i++){
    const p=await pull(ctrl,host,picky,pickyDb,pickyGen.generate);
-   expect(await statuses(p.done)).toEqual(['rejected']);
+   expect(await p.done).toBe('idle');
    await Promise.allSettled([p.visit]);
   }
   expect(pickyGen.calls).toEqual([]);
   expect(recoverRole(pickyDb,b.id,b.digest)).toBeNull();
   expect(row(ctrl,b.id)?.state).not.toBe('finished');
+  const race=makeTask(hex('e'),base,'test','Pause during admission.',big('e'));
+  enqueue(ctrl,nodePin(picky.cert),race);
+  const late=await pull(ctrl,host,picky,pickyDb,pickyGen.generate,()=>{pause(pickyDb);return true});
+  expect(await Promise.all([late.done,late.visit])).toEqual(['refused',undefined]);
+  setLimit(pickyDb,1);
+  const resumed=await pull(ctrl,host,picky,pickyDb,pickyGen.generate);
+  expect(await Promise.all([resumed.done,resumed.visit])).toEqual(['idle',undefined]);
+  expect(pickyGen.calls).toEqual([]);
 
+  // Refusal committed locally but its reply never reached the controller.
+  const missed=makeTask(hex("f"),base,"test","Recover refusal.",big("f"));
+  enqueue(ctrl,nodePin(picky.cert),missed);
+  expect(nextDispatch(ctrl,nodePin(picky.cert),true)?.op).toBe("run");
+  expect(admitRole(pickyDb,missed.id,missed.digest,"claude",false)).toBe("refused");
+  h.close(pickyDb);h.close(ctrl);ctrl=h.controller();
+  const reopened=h.node("picky.db",1);
+  const retry=await pull(ctrl,host,picky,reopened,pickyGen.generate);
+  expect(await Promise.all([retry.done,retry.visit])).toEqual(["refused",undefined]);
+  expect(nextDispatch(ctrl,nodePin(picky.cert),true)).toBeNull();
+  expect(pickyGen.calls).toEqual([]);
   // Another trusted node connecting to a listener pinned to target gets nothing.
   const targetDb=h.node('target.db',1),impostorDb=h.node('impostor.db',1);
   const targetGen=counter(out),impostorGen=counter(out);
