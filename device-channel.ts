@@ -1,6 +1,6 @@
 import {createHash,createPublicKey,verify} from 'node:crypto';
 import type {Database} from 'bun:sqlite';
-import {initDispatch,nextDispatch,recordResult,recordFailure} from './node-dispatch';
+import {initDispatch,nextDispatch,recordResult,recordFailure,recordRefusal} from './node-dispatch';
 import {recordPoll} from './panel-data';
 import {pilotTask} from './pilot-task';
 import raw from './offline-task.json';
@@ -34,6 +34,7 @@ export function deviceChannel(db:Database){
    if(body.id!==task.id||body.digest!==task.digest)return deny();
    if(body.op==='result')recordResult(db,pin,{id:task.id,digest:task.digest,output:body.output});
    else if(body.op==='failed'&&['exited','not-started'].includes(body.failure))recordFailure(db,pin,task.id,task.digest,body.failure);
+   else if(body.op==='refused')recordRefusal(db,pin,task.id,task.digest);
    else return deny();
    return reply({accepted:true});
   }catch{return deny()}
