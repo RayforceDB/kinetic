@@ -12,6 +12,8 @@ import {pollProjects} from './project-scope';
 import raw from '../shared/offline-task.json';
 import {NodeError} from './node-error';
 import {deviceKey} from './device-key';
+import {record} from './activity';
+import {describeTask,taskLabel} from './task-ledger';
 const pilot=pilotTask(raw,'claude');
 type Status=(online:boolean,error?:unknown)=>void;
 export type Offer=Awaited<ReturnType<typeof poll>>;
@@ -29,7 +31,8 @@ export async function poll(db:Database,node:ReturnType<typeof runtime>,ui:UI,sig
  const before=node.control.agents().find(a=>a.name==='claude')!;
  const enabled=!!before.capacity&&before.limit>0&&await ui.status('claude',signal)==='ready';
  const a=node.control.agents().find(a=>a.name==='claude')!;
- const limit=enabled&&a.capacity?a.limit:0;
+ // Outside the contributor's active hours or past the daily cap, advertise no capacity at all.
+ const limit=enabled&&a.capacity&&node.allows()?a.limit:0;
  const roles=enabledRoles(db);
  // Keep advertising support after opting out so pending parts can be recovered.
  const projects=pollProjects(db);
@@ -54,7 +57,11 @@ export async function handle(db:Database,node:ReturnType<typeof runtime>,offer:N
   const allowed=!project||(roles.includes(task.role)&&enabledRoles(db).includes(task.role));
   return node.runGranted(task,allowed&&limit>held,project);
  },status,beat);
- if(saved&&saved.op!=='pending')await send({...saved,id:task.id,digest:task.digest});
+ if(saved&&saved.op!=='pending'){
+  await send({...saved,id:task.id,digest:task.digest});
+  const what=saved.op==='result'?'result':saved.op==='failed'?'failure':'refusal';
+  record(db,'delivered',`${taskLabel(task.id,describeTask(task))} · ${what}`);
+ }
 }
 export async function exchange(db:Database,node:ReturnType<typeof runtime>,ui:UI,signal:AbortSignal,status:Status=()=>{}){
  const offer=await poll(db,node,ui,signal);

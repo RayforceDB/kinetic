@@ -6,7 +6,7 @@ export async function withHeartbeat<T>(node:ReturnType<typeof runtime>,send:(bod
  let pending:Promise<void>|undefined;
  async function beat(){
   const a=node.control.agents().find(a=>a.name==='claude')!;
-  try{await send({op:'heartbeat',held:a.held,limit:a.capacity?a.limit:0});status(true)}
+  try{await send({op:'heartbeat',held:a.held,limit:a.capacity&&node.allows()?a.limit:0});status(true)}
   catch(e){status(false,e)}
  }
  const timer=setInterval(()=>{

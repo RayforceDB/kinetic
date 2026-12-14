@@ -61,3 +61,27 @@ test('unknown failures print their own message instead of a keychain hint',async
   expect(r.code).toBe(1);expect(r.err).toStartWith('Kinetic failed: ');expect(r.err).not.toContain('keychain');
  }finally{rmSync(home,{recursive:true,force:true})}
 });
+
+test('limits: show, set and clear active hours and a daily cap; bad values change nothing',async()=>{
+ const home=mkdtempSync(join(tmpdir(),'kinetic-cli-'));
+ try{
+  expect(await cli(home,'limits')).toEqual({code:0,err:'',out:'Active hours: any time\nDaily cap: none · 0 tasks started today\n'});
+  const hours=await cli(home,'limits','hours','22:00-07:00');
+  expect(hours.code).toBe(0);expect(hours.out).toMatch(/^Active hours: 22:00-07:00 local · (inside now|outside now, taking no new work)$/m);
+  expect((await cli(home,'limits','daily','12')).out).toContain('Daily cap: 0/12 tasks started today');
+  for(const args of [['hours','7-8'],['hours','10:00-10:00'],['daily','-3'],['daily','lots']]){
+   const r=await cli(home,'limits',...args);
+   expect(r.code).toBe(2);expect(r.out).toBe('');expect(r.err).not.toContain('Usage');
+  }
+  for(const args of [['daily'],['hours','off','extra'],['weekly','3']]){
+   const r=await cli(home,'limits',...args);
+   expect(r.code).toBe(2);expect(r.err).toContain('Usage: kinetic');
+  }
+  const status=await cli(home,'status');
+  expect(status.out).toContain('Active hours: 22:00-07:00 local');
+  expect(status.out).toContain('Daily cap: 0/12 tasks started today');
+  expect((await cli(home,'limits','daily','off')).out).toContain('Daily cap: none');
+  expect((await cli(home,'limits','hours','off')).out).toContain('Active hours: any time');
+  expect((await cli(home,'help')).out).toMatch(/^  limits +Show or set limits/m);
+ }finally{rmSync(home,{recursive:true,force:true})}
+});

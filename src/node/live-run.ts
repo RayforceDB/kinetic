@@ -3,13 +3,16 @@ import {controls} from './live';
 import {askWith,DEFAULT_LIMITS} from './local-model';
 import {generateClaimed} from './role-generation';
 import {checkTask} from '../shared/role-packet';
+import {limitState} from './limits';
+import {record} from './activity';
+import {describeTask,recordFinish,recordStart,taskLabel} from './task-ledger';
 import {admitRole,claimRole,fenceLostGrant,isRefused,recoverRole,refusalReason,roleFailure,type RefusalReason,type RoleFailure} from '../shared/role-slots';
 
 type Task=ReturnType<typeof checkTask>;
 type Receipt={op:'pending'}|{op:'refused',reason?:RefusalReason}|{op:'failed',failure:RoleFailure}|{op:'result',output:string};
 
 // Only the trusted local dispatcher supplies approved tasks. Never evaluate output.
-export function runtime(db:Database){
+export function runtime(db:Database,clock=()=>new Date()){
  const control=controls(db);
  function enabled(){
   const agent=control.agents().find(a=>a.name==='claude');
@@ -49,8 +52,20 @@ export function runtime(db:Database){
   if(prior)return prior;
   // Admission commits either a claim or a refusal. The slot check shares
   // that transaction with the write, so a concurrent pause can win.
-  if(admitRole(db,task.id,task.digest,'claude',availableAtPoll&&enabled(),project?task.role:undefined)==='started'){
+  // Contributor limits (active hours, daily cap) are checked here too, and the start is recorded
+  // in the same synchronous turn as the claim, so no other grant can be admitted between the two.
+  const now=clock(),limits=limitState(db,now),label=taskLabel(task.id,describeTask(task));
+  const admitted=admitRole(db,task.id,task.digest,'claude',availableAtPoll&&enabled()&&limits.ok,project?task.role:undefined);
+  if(admitted==='started'){
+   try{recordStart(db,task,now)}catch{}
+   record(db,'started',label,now.getTime());
    await launch(task);
+   const done=receipt(task),outcome=done?.op==='result'?'finished':'failed';
+   try{recordFinish(db,task.id,outcome,clock())}catch{}
+   record(db,outcome,done?.op==='failed'?`${label} · ${done.failure}`:label);
+  }else if(admitted==='refused'){
+   const why=limits.reason==='hours'?'outside active hours':limits.reason==='daily'?'daily cap reached':!availableAtPoll?'not available at poll':!enabled()?'agent paused':'no free slot or role off';
+   record(db,'declined',`${label} · ${why}`,now.getTime());
   }
   return receipt(task);
  }
@@ -60,11 +75,17 @@ export function runtime(db:Database){
   const old=recoverRole(db,id,digest);
   if(!old){
    if(!enabled())throw Error('Not enabled');
-   if(claimRole(db,id,digest,'claude'))await launch(task);
+   if(!limitState(db,clock()).ok)throw Error('Outside contributor limits');
+   if(claimRole(db,id,digest,'claude')){
+    try{recordStart(db,task,clock())}catch{}
+    await launch(task);
+   }
   }
   const saved=recoverRole(db,id,digest);
   if(saved?.provider!=='claude')throw Error('Provider mismatch');
   return {output:saved.output,failure:roleFailure(db,id,digest,'claude')};
  }
- return {control,run,runGranted,lookup};
+ // Whether contributor limits let new work start now; polls and heartbeats advertise 0 otherwise.
+ const allows=()=>limitState(db,clock()).ok;
+ return {control,run,runGranted,lookup,allows};
 }
