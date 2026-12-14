@@ -191,7 +191,7 @@ test('public task opt-in rows sit between agents and jobs and show each persiste
   const frame = render(view({ projects: projects(['code']), selected: 3 }), 100, 20);
   const lines = plain(frame);
   const text = lines.join('\n');
-  expect(text).toContain('PUBLIC TASKS 1/3 on · tool-free · RayforceDB');
+  expect(text).toContain('PUBLIC TASKS 1/3 on · tool-free · public repos');
   const row = (s: string) => lines.find(l => l.includes(s))!;
   expect(row('Reviews')).toMatch(/○ Off\s*$/);
   expect(row('Code proposals')).toMatch(/● On\s*$/);

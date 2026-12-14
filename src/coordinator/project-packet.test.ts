@@ -96,10 +96,15 @@ test('project packets require exactly their own enumerable data fields', () => {
 
 test('project packet values must be canonical', () => {
   for (const repo of [
-    'https://github.com/RayforceDB/kinetic', 'Other/kinetic', 'rayforcedb/kinetic',
-    'RayforceDB/', 'RayforceDB/.', 'RayforceDB/..', 'RayforceDB/a/b', 'RayforceDB/kinetic\n',
+    'https://github.com/RayforceDB/kinetic', 'RayforceDB/', 'RayforceDB/.', 'RayforceDB/..',
+    'RayforceDB/a/b', 'RayforceDB/kinetic\n', '-owner/repo', 'a'.repeat(40) + '/repo', 'owner/' + 'r'.repeat(101),
+    'owner/re po', '/repo',
   ]) {
     expect(() => projectTask({ ...packet, repo })).toThrow('Invalid project repository');
+  }
+  // Any public repository can take part, not only RayforceDB's.
+  for (const repo of ['Other/kinetic', 'rayforcedb/kinetic', 'torvalds/linux', 'a/.github', 'my-org/repo_name.js']) {
+    expect(projectTask({ ...packet, repo }).instruction).toContain(JSON.stringify(repo));
   }
   for (const value of [0, -0, -1, 1.5, '1', 1n, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
     expect(() => projectTask({ ...packet, number: value })).toThrow('Invalid project PR number');

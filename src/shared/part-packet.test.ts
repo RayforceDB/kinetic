@@ -29,7 +29,7 @@ test('review parts maintain the original wire format and source digest', () => {
 
 test('review part bounds and project coordinates are enforced', () => {
   for (const change of [
-    { repo: 'another/example' }, { number: 0 }, { base: 'z'.repeat(40) }, { head: 'b'.repeat(39) },
+    { repo: 'not a repo' }, { number: 0 }, { base: 'z'.repeat(40) }, { head: 'b'.repeat(39) },
     { round: 1.5 }, { manifest: 'C'.repeat(64) }, { index: -1 }, { index: 3 },
     { index: 1.5 }, { total: 1 }, { total: 65 }, { source: 'ü'.repeat(32001) },
     { source: '\ud800' }, { source: '\0' }, { source: ' ' },

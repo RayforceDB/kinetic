@@ -1,6 +1,6 @@
 import type {Database} from 'bun:sqlite';
 
-// Local operator opt-in to tool-free public RayforceDB project tasks, per role.
+// Local operator opt-in to tool-free public project tasks, per role.
 // Every role is off until the operator turns it on: a missing table or row means "off", and
 // nothing here ever writes a row except an explicit toggleRole call. This module only records the
 // operator's choice. It does not change pairing, provider capacity (role_policy) or any transport.

@@ -1,6 +1,6 @@
 # Public project packet CLI
 
-`project-cli.ts` is an operator CLI for public RayforceDB pull request tasks. It
+`project-cli.ts` is an operator CLI for public pull request tasks. It
 calls existing functions only: `publicPacket` (`project-source.ts`),
 `enqueuePublic` and `verifyProject` (`standalone-pilot.ts`). It does not
 launch providers, start a node or contact a device. Each command makes at most
@@ -9,7 +9,7 @@ one attempt. Nothing retries, times out into a re-grant, or re-queues.
 Every command takes the same selection:
 
 ```sh
-SEL="--repo=RayforceDB/NAME --pr=N --base=BASE_SHA --head=HEAD_SHA --role=review --round=1"
+SEL="--repo=OWNER/NAME --pr=N --base=BASE_SHA --head=HEAD_SHA --role=review --round=1"
 ```
 
 `--role` is `review`, `code` or `test`. `--base` and `--head` are full 40-hex

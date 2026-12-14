@@ -6,7 +6,7 @@ import {render} from './terminal-view';
 import {REFUSED} from './local-model';
 import {setup,RESET,Refused,type UI} from './setup-node';
 import {enabledRoles,toggleRole,PROJECT_ROLES,type ProjectRole} from '../shared/project-policy';
-// Opt-in rows for tool-free public RayforceDB tasks. Off until the operator presses O on a row;
+// Opt-in rows for tool-free public project tasks. Off until the operator presses O on a row;
 // the choice lives in the node database, so it survives restarts and is re-read on every paint.
 const PROJECT_LABEL:Record<ProjectRole,string>={review:'Reviews',code:'Code proposals',test:'Test proposals'};
 export async function dashboard(db:Database,ui:UI,c=controls(db),connection=()=>'Paired · offline'){

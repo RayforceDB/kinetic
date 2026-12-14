@@ -41,8 +41,9 @@ function commitRef(value: unknown): value is string {
 
 export function projectTask(input: unknown): RoleTask {
   const [repo, number, base, head, role, source, round] = packetFields(input);
-  if (typeof repo !== 'string' || !/^RayforceDB\/[A-Za-z0-9._-]+$/.test(repo) ||
-      repo === 'RayforceDB/.' || repo === 'RayforceDB/..') {
+  // Any public GitHub repository: owner/name as GitHub allows them.
+  if (typeof repo !== 'string' || !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/.test(repo) ||
+      /\/\.{1,2}$/.test(repo)) {
     throw Error('Invalid project repository');
   }
   if (!positiveInteger(number)) throw Error('Invalid project PR number');

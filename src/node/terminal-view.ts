@@ -267,7 +267,7 @@ function projectLines(projects: Project[], cw: number, offset: number): BodyLine
   ]);
   const { label } = L.data;
   const cols: Col[] = [{ w: L.flex }, { w: L.fixed[0]! }];
-  const title: Seg[] = [[S.key, 'PUBLIC TASKS'], [S.faint, ` ${on}/${rows.length} on · tool-free · RayforceDB`]];
+  const title: Seg[] = [[S.key, 'PUBLIC TASKS'], [S.faint, ` ${on}/${rows.length} on · tool-free · public repos`]];
   const lines: BodyLine[] = [{ segs: columns([title, [[S.faint, label ? 'OPT' : '']]], cols) }];
   rows.forEach((r, i) => {
     const state: Seg[] = r.on ? [[S.good, label ? '● On' : '●']] : [[S.muted, label ? '○ Off' : '○']];

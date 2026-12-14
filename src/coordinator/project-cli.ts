@@ -3,7 +3,7 @@ import {devicePin} from './device-channel';
 import {publicPacket} from './project-source';
 import {enqueuePublic, verifyProject} from './standalone-pilot';
 
-// Operator CLI for public RayforceDB project packets. It wraps the existing core functions only:
+// Operator CLI for public GitHub project packets. It wraps the existing core functions only:
 //   inspect  publicPacket                 no ledger, no dispatch
 //   enqueue  enqueuePublic                one attempt, operator-supplied digest, approved device pin
 //   verify   publicPacket + verifyProject read-only ledger, no launch
@@ -31,7 +31,7 @@ export const USAGE = `Usage:
   bun src/coordinator/project-cli.ts help
 
 SELECTION is all of:
-  --repo=RayforceDB/NAME --pr=N --base=SHA40 --head=SHA40 --role=review|code|test --round=N
+  --repo=OWNER/NAME --pr=N --base=SHA40 --head=SHA40 --role=review|code|test --round=N
 
 DEVICE_PIN is the 64-hex sha256 pin of an approved device key (shown as nodePin
 by devices). Public keys are never passed here.`;
