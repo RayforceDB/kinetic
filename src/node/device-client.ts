@@ -11,7 +11,10 @@ import {checkTask} from '../shared/role-packet';
 import raw from '../shared/offline-task.json';
 import {NodeError} from './node-error';
 const pilot=pilotTask(raw,'claude');
-export async function exchange(db:Database,node:ReturnType<typeof runtime>,ui:UI,signal:AbortSignal,status:(online:boolean)=>void=()=>{}){
+type Status=(online:boolean,error?:unknown)=>void;
+export type Offer=Awaited<ReturnType<typeof poll>>;
+// One poll. Returns the validated offer, if any, with what the node reported when it was granted.
+export async function poll(db:Database,node:ReturnType<typeof runtime>,ui:UI,signal:AbortSignal){
  const device=db.query('SELECT publicKey,account FROM device WHERE approved=1').get() as {publicKey:string,account:string}|null;
  if(!device)throw Error('Not paired');
  const secret=await ui.vault.get({service:'com.rayforcedb.kinetic',name:device.account}).catch(()=>null);
@@ -30,7 +33,7 @@ export async function exchange(db:Database,node:ReturnType<typeof runtime>,ui:UI
  // Keep advertising support after opting out so pending parts can be recovered.
  const {offer}=await send({op:'poll',limit,held:a.held,projectRoles:roles,reviewPart:reviewPartFormat});
  signal.throwIfAborted();
- if(offer===null)return;
+ if(offer===null)return null;
  let task=pilot,project=false;
  try{
   if(!['run','lookup'].includes(offer.op))throw Error('Invalid offer');
@@ -38,10 +41,20 @@ export async function exchange(db:Database,node:ReturnType<typeof runtime>,ui:UI
   project=packet.digest!==pilot.digest;
   if(project)task=hasReviewPartHeader(packet)?checkReviewPartTask(packet):checkProjectTask(packet);
  }catch(e){throw new NodeError('invalid-offer',String((e as Error)?.message??e))}
+ return {op:offer.op as 'run'|'lookup',task,project,roles,limit,held:a.held,send};
+}
+// Runs or looks up one offer and delivers its receipt. Admission happens before the first await,
+// so offers handled side by side are admitted in the order they were polled.
+export async function handle(db:Database,node:ReturnType<typeof runtime>,offer:NonNullable<Offer>,signal:AbortSignal,status:Status=()=>{},beat?:number){
+ const {task,project,roles,limit,held,send}=offer;
  status(true);
  const saved=offer.op==='lookup'?node.lookup(task,project):await withHeartbeat(node,send,signal,()=>{
   const allowed=!project||(roles.includes(task.role)&&enabledRoles(db).includes(task.role));
-  return node.runGranted(task,allowed&&limit>a.held,project);
- },status);
+  return node.runGranted(task,allowed&&limit>held,project);
+ },status,beat);
  if(saved&&saved.op!=='pending')await send({...saved,id:task.id,digest:task.digest});
+}
+export async function exchange(db:Database,node:ReturnType<typeof runtime>,ui:UI,signal:AbortSignal,status:Status=()=>{}){
+ const offer=await poll(db,node,ui,signal);
+ if(offer)await handle(db,node,offer,signal,status);
 }

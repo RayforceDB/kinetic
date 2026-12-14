@@ -104,3 +104,49 @@ test('a revoked key unpairs the device but keeps the key, and pairing again reus
  await link.stop();
  f.db.close();
 });
+
+import {mkdtempSync,writeFileSync,rmSync,existsSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {projectTask} from '../shared/project-packet';
+import {toggleRole} from '../shared/project-policy';
+async function until(check:()=>boolean,ms=10000){
+ const end=Date.now()+ms;
+ while(!check()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(5)}
+}
+test('limit 2 runs two tasks at once while polling and heartbeats continue; stop ends both',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kin-loop-')),old=process.env.PATH;
+ const marker=join(dir,'started'),release=join(dir,'release');
+ const started=()=>existsSync(marker)?readFileSync(marker,'utf8').length:0;
+ try{
+  writeFileSync(join(dir,'claude'),`#!${process.execPath}\nimport {appendFileSync,existsSync} from 'node:fs';await Bun.stdin.text();appendFileSync(${JSON.stringify(marker)},'x');while(!existsSync(${JSON.stringify(release)}))await Bun.sleep(5);console.log('fixture');`,{mode:0o700});
+  process.env.PATH=dir;
+  const review=(number:number)=>projectTask({repo:'RayforceDB/example',number,base:'a'.repeat(40),head:'b'.repeat(40),role:'review',round:1,source:'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n'});
+  const queue=[review(1),review(2)],sent:any[]=[];
+  const f=fixture(async(_path,data:any)=>{
+   const {body}=JSON.parse(data.payload);sent.push(body);
+   if(body.op!=='poll')return {accepted:true};
+   const task=queue.shift();return {offer:task?{op:'run',task}:null};
+  });
+  const c=f.node.control;c.change('claude','a');c.change('claude','+');c.change('claude','p');toggleRole(f.db,'review');
+  const link=connect(f.db,f.node,f.ui,{sleep:()=>Bun.sleep(5),beat:20});
+  await until(()=>started()===2);
+  expect(c.jobs().map(j=>j.state)).toEqual(['running','running']);
+  expect(link.running()).toBe(2);
+  const polls=()=>sent.filter(b=>b.op==='poll').length,before=polls();
+  await until(()=>polls()>before+2&&sent.some(b=>b.op==='heartbeat'));
+  expect(sent.filter(b=>b.op==='poll').at(-1)).toMatchObject({limit:2,held:2});
+  expect(sent.find(b=>b.op==='heartbeat')).toEqual({op:'heartbeat',held:2,limit:2});
+  writeFileSync(release,'');
+  await until(()=>sent.filter(b=>b.op==='result').length===2);
+  expect(sent.filter(b=>b.op==='result').map(b=>b.id).sort()).toEqual([review(1).id,review(2).id].sort());
+  await until(()=>link.running()===0);
+  // Two more that never finish: stop kills both providers and records their failures.
+  rmSync(release);queue.push(review(3),review(4));
+  await until(()=>started()===4);
+  await link.stop();
+  expect(link.running()).toBe(0);expect(c.jobs()).toEqual([]);
+  expect([review(3),review(4)].map(t=>f.node.lookup(t,true))).toEqual([{op:'failed',failure:'exited'},{op:'failed',failure:'exited'}]);
+  f.db.close();
+ }finally{process.env.PATH=old;rmSync(dir,{recursive:true,force:true})}
+});
