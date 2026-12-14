@@ -3,6 +3,7 @@ import { types } from 'node:util';
 import { checkResult, checkTask } from './role-packet';
 
 type Dispatch = { op: 'run' | 'lookup'; task: ReturnType<typeof checkTask> };
+type FailureKind = 'not-started' | 'exited';
 type Assignment = {
   node_pin: string;
   task: string;
@@ -50,6 +51,16 @@ export function initDispatch(db: Database): void {
       BEFORE UPDATE OF state, result ON node_dispatch
       WHEN NEW.state = 'finished' AND EXISTS (SELECT 1 FROM node_refusal WHERE id = NEW.id)
       BEGIN SELECT RAISE(ABORT, 'Dispatch assignment was refused'); END`);
+    db.run(`CREATE TABLE IF NOT EXISTS node_failure (
+      id TEXT PRIMARY KEY REFERENCES node_dispatch(id),
+      node_pin TEXT NOT NULL,
+      digest TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('not-started', 'exited'))
+    ) STRICT`);
+    db.run(`CREATE TRIGGER IF NOT EXISTS node_failure_terminal
+      BEFORE UPDATE OF state, result ON node_dispatch
+      WHEN NEW.state = 'finished' AND EXISTS (SELECT 1 FROM node_failure WHERE id = NEW.id)
+      BEGIN SELECT RAISE(ABORT, 'Dispatch assignment already has a failure'); END`);
   });
 }
 
@@ -81,6 +92,7 @@ export function nextDispatch(db: Database, nodePin: string, available: boolean):
       SELECT task, state FROM node_dispatch
       WHERE node_pin = ? AND state <> 'finished' AND (state = 'pending' OR ?)
         AND NOT EXISTS (SELECT 1 FROM node_refusal WHERE node_refusal.id = node_dispatch.id)
+        AND NOT EXISTS (SELECT 1 FROM node_failure WHERE node_failure.id = node_dispatch.id)
       ORDER BY position LIMIT 1
     `).get(nodePin, Number(available));
     if (!saved) return null;
@@ -118,6 +130,9 @@ export function recordResult(db: Database, nodePin: string, result: unknown): bo
     if (db.query('SELECT 1 FROM node_refusal WHERE id = ?').get(id)) {
       throw Error('Dispatch assignment was refused');
     }
+    if (db.query('SELECT 1 FROM node_failure WHERE id = ?').get(id)) {
+      throw Error('Dispatch assignment already has a failure');
+    }
     const packet = JSON.stringify(checkResult(JSON.parse(saved.task), result));
     if (saved.state === 'finished') {
       if (saved.result !== packet) throw Error('Conflicting dispatch result');
@@ -126,6 +141,17 @@ export function recordResult(db: Database, nodePin: string, result: unknown): bo
     db.run("UPDATE node_dispatch SET state = 'finished', result = ? WHERE id = ?", packet, id);
     return true;
   });
+}
+
+function checkDispatchedBinding(db: Database, nodePin: string, id: string, digest: string, outcome: 'refusal' | 'failure') {
+  const saved = db.query<Pick<Assignment, 'node_pin' | 'task' | 'state'>, [string]>(
+    'SELECT node_pin, task, state FROM node_dispatch WHERE id = ?',
+  ).get(id);
+  if (!saved || saved.node_pin !== nodePin || saved.state === 'queued') {
+    throw Error('No matching dispatched assignment');
+  }
+  if (checkTask(JSON.parse(saved.task)).digest !== digest) throw Error(`Role ${outcome} binding mismatch`);
+  if (saved.state === 'finished') throw Error('Dispatch assignment already has a result');
 }
 
 // Records a refusal the node has confirmed for one of its pending assignments.
@@ -137,14 +163,10 @@ export function recordRefusal(db: Database, nodePin: string, id: string, digest:
   if (!isHex(digest, 64)) throw Error('Invalid role refusal digest');
 
   write(db, () => {
-    const saved = db.query<Pick<Assignment, 'node_pin' | 'task' | 'state'>, [string]>(
-      'SELECT node_pin, task, state FROM node_dispatch WHERE id = ?',
-    ).get(id);
-    if (!saved || saved.node_pin !== nodePin || saved.state === 'queued') {
-      throw Error('No matching dispatched assignment');
+    checkDispatchedBinding(db, nodePin, id, digest, 'refusal');
+    if (db.query('SELECT 1 FROM node_failure WHERE id = ?').get(id)) {
+      throw Error('Dispatch assignment already has a failure');
     }
-    if (checkTask(JSON.parse(saved.task)).digest !== digest) throw Error('Role refusal binding mismatch');
-    if (saved.state === 'finished') throw Error('Dispatch assignment already has a result');
 
     const refused = db.query<{ node_pin: string; digest: string }, [string]>(
       'SELECT node_pin, digest FROM node_refusal WHERE id = ?',
@@ -154,5 +176,31 @@ export function recordRefusal(db: Database, nodePin: string, id: string, digest:
       return;
     }
     db.run('INSERT INTO node_refusal (id, node_pin, digest) VALUES (?, ?, ?)', id, nodePin, digest);
+  });
+}
+
+// Records a terminal failure for a dispatched assignment. An exact replay is a no-op.
+export function recordFailure(db: Database, nodePin: string, id: string, digest: string, kind: FailureKind): void {
+  checkPin(nodePin);
+  if (!isHex(id, 32)) throw Error('Invalid role failure ID');
+  if (!isHex(digest, 64)) throw Error('Invalid role failure digest');
+  if (kind !== 'not-started' && kind !== 'exited') throw Error('Invalid role failure kind');
+
+  write(db, () => {
+    checkDispatchedBinding(db, nodePin, id, digest, 'failure');
+    if (db.query('SELECT 1 FROM node_refusal WHERE id = ?').get(id)) {
+      throw Error('Dispatch assignment was refused');
+    }
+
+    const failed = db.query<{ node_pin: string; digest: string; kind: FailureKind }, [string]>(
+      'SELECT node_pin, digest, kind FROM node_failure WHERE id = ?',
+    ).get(id);
+    if (failed) {
+      if (failed.node_pin !== nodePin || failed.digest !== digest || failed.kind !== kind) {
+        throw Error('Conflicting dispatch failure');
+      }
+      return;
+    }
+    db.run('INSERT INTO node_failure (id, node_pin, digest, kind) VALUES (?, ?, ?, ?)', id, nodePin, digest, kind);
   });
 }

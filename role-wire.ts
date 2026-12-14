@@ -1,10 +1,11 @@
+import { generateClaimed } from "./role-generation";
 import { Buffer } from 'node:buffer';
 import { finished } from 'node:stream/promises';
 import { connect, type TLSSocket } from 'node:tls';
 import type { Database } from 'bun:sqlite';
 import { endpoint } from './endpoint';
 import { checkResult, checkTask } from './role-packet';
-import { claimRole, finishRole, recoverRole } from './role-slots';
+import { claimRole, roleFailure, recoverRole } from './role-slots';
 import { identityPin } from './tls-attempt';
 import { listen, type Credentials } from './tls-coordinator';
 
@@ -116,13 +117,13 @@ export async function visitRole(
 
     const { id } = task;
     if (request.op === 'run' && claimRole(db, id, digest, provider)) {
-      work = Promise.resolve().then(async () => {
-        const { output } = checkResult(task, { id, digest, output: await generate(task) });
-        finishRole(db, id, digest, provider, output);
-      }).then(() => ({}), error => ({ error }));
+      work = Promise.resolve().then(() => generateClaimed(db, task, () => generate(task)))
+        .then(() => ({}), error => ({ error }));
     }
     const saved = recoverRole(db, id, digest);
     if (!saved || saved.provider !== provider) throw Error('No matching role receipt');
+    const failure = roleFailure(db, id, digest, provider);
+    if (failure) throw Error(`Role generation failed: ${failure}`);
     const response = saved.output === null
       ? { pending: digest }
       : checkResult(task, { id, digest, output: saved.output });

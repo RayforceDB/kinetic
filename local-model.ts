@@ -20,7 +20,7 @@ export type Limits = {
 export const DEFAULT_LIMITS: Limits = Object.freeze({
   timeoutMs: 300_000,
   maxPromptBytes: 1 << 20,
-  maxOutputBytes: 1 << 20,
+  maxOutputBytes: 64 * 1024,
   maxErrorBytes: 16 << 10,
 });
 

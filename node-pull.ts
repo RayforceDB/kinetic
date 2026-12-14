@@ -1,18 +1,19 @@
+import { generateClaimed } from "./role-generation";
 import { once } from 'node:events';
 import { finished } from 'node:stream/promises';
 import { connect, type TLSSocket } from 'node:tls';
 import type { Database } from 'bun:sqlite';
 import { endpoint } from './endpoint';
-import { nextDispatch, recordRefusal, recordResult } from './node-dispatch';
+import { nextDispatch, recordFailure, recordRefusal, recordResult } from './node-dispatch';
 import { availability } from './node-policy';
 import { checkResult, checkTask } from './role-packet';
-import { admitRole, isRefused, finishRole, recoverRole } from './role-slots';
+import { admitRole, isRefused, roleFailure, recoverRole } from './role-slots';
 import { identityPin } from './tls-attempt';
 import { listen, type Credentials } from './tls-coordinator';
 
 type Task = ReturnType<typeof checkTask>;
 type Local = { key: string; cert: string; controller: string; accept: (task: Task) => boolean };
-type Status = 'refused' | 'idle' | 'pending' | 'finished';
+type Status = "failed" | 'refused' | 'idle' | 'pending' | 'finished';
 
 const loopback = '127.0.0.1';
 const provider = 'claude';
@@ -124,6 +125,11 @@ export async function handlePull(
   await send(socket, dispatch);
   const reply = await receiveFrame(socket);
   if (expired()) throw Error('Pull deadline');
+  if (hasFields(reply, "failed", "kind") && reply.failed === dispatch.task.digest &&
+      (reply.kind === "exited" || reply.kind === "not-started")) {
+    recordFailure(db, nodePin, dispatch.task.id, dispatch.task.digest, reply.kind);
+    return "failed";
+  }
   if (hasFields(reply, 'refused') && reply.refused === dispatch.task.digest) {
     recordRefusal(db, nodePin, dispatch.task.id, dispatch.task.digest);
     return 'refused';
@@ -168,10 +174,7 @@ export async function visitPull(
     const { id, digest } = task;
     if (request.op === 'run' && admitRole(db, id, digest, provider, available && accept(task)) === 'started') {
       // Start work after the independent commit even if the pending reply fails.
-      work = Promise.resolve().then(async () => {
-        const result = checkResult(task, { id, digest, output: await generate(task) });
-        finishRole(db, id, digest, provider, result.output);
-      });
+      work = Promise.resolve().then(() => generateClaimed(db, task, () => generate(task)));
       void work.catch(() => {});
     }
 
@@ -180,7 +183,8 @@ export async function visitPull(
     if (!saved && !refused) throw Error('No local claim for dispatch');
     if (saved && saved.provider !== provider) throw Error('Unexpected role provider');
     const output = saved?.output ?? null;
-    const reply = refused ? { refused: digest } : output === null ? { pending: digest } : checkResult(task, { id, digest, output });
+    const kind = roleFailure(db, id, digest, provider);
+    const reply = kind ? {failed: digest, kind} : refused ? { refused: digest } : output === null ? { pending: digest } : checkResult(task, { id, digest, output });
     const line = frame(reply);
     const sent = finished(socket, { readable: false, cleanup: true });
     socket.end(line);

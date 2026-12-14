@@ -82,6 +82,7 @@ process.stdout.write(${JSON.stringify(output)});
   const launchLog = () => readFileSync(launches, 'utf8');
   return {
     invoke,
+    fail: () => writeFileSync(join(bin,"claude"), `#!${process.execPath}\nimport {appendFileSync} from "node:fs";appendFileSync(${JSON.stringify(launches)},"launch\\n");process.exit(3);`),
     launchLog,
     dbPath: (name: string) => join(dir, `${name}.db`),
     release: () => writeFileSync(gate, ''),
@@ -143,3 +144,14 @@ test('a paused node refuses new work while its sibling runs the same task', asyn
     expect(launchLog()).toBe('launch\n');
   });
 }, 25_000);
+
+test('confirmed failure survives CLI restart without relaunch', async () => withMockClaude(async f => {
+  const path = f.dbPath('failed');
+  setSlots(path,1);
+  f.fail();
+  const expected = {state:'failed',id:task.id,digest:task.digest,failure:'exited'};
+  expect(reply(await f.invoke(path,'run'))).toEqual(expected);
+  expect(reply(await f.invoke(path,'lookup'))).toEqual(expected);
+  expect((await f.invoke(path,'run')).code).not.toBe(0);
+  expect(f.launchLog()).toBe('launch\n');
+}));

@@ -15,7 +15,8 @@ import {servePull,visitPull} from './node-pull';
 import {enqueue,initDispatch,nextDispatch} from './node-dispatch';
 import {availability,init,pause,setLimit} from './node-policy';
 import {makeTask,checkTask} from './role-packet';
-import {admitRole,recoverRole} from './role-slots';
+import {admitRole,recoverRole,roleFailure} from './role-slots';
+import {GenerationFailed,ProviderError} from './local-model';
 import {identityPin} from './tls-attempt';
 const nodePin=(cert:string)=>identityPin(cert).split('/')[1];
 type Task=ReturnType<typeof checkTask>;
@@ -295,3 +296,133 @@ test('a lost or refused run grant never reruns, and only the pinned peers exchan
   expect(row(ctrl,t.id)?.state).toBe('queued');
  }finally{h.cleanup()}
 });
+
+// Generation that waits for the test to release it, then fails with the given error.
+// Provider errors are constructed directly: no provider CLI is launched.
+function failing(error:()=>unknown){
+ const calls:Task[]=[];
+ const gate=Promise.withResolvers<void>();
+ const generate=async(task:Task):Promise<string>=>{
+  calls.push(task);
+  await gate.promise;
+  throw error();
+ };
+ return {calls,gate,generate};
+}
+
+for(const kind of ['not-started','exited'] as const){
+ test(`a ${kind} generation failure is recorded once, reported as failed, then never offered or retried`,async()=>{
+  const h=harness();
+  const c=identity(),n=identity();
+  const host={...c,ca:[n.cert]},pin=nodePin(n.cert);
+  const gen=failing(()=>new GenerationFailed(kind,`provider ${kind}`));
+  const later=counter(()=>big('later output'),new Promise<void>(()=>{}));
+  try{
+   let ctrl=h.controller(),nodeDb=h.node('node.db',1);
+   const task=makeTask(hex('1'),base,'code','Implement the change.',big('source'));
+   const queued=makeTask(hex('2'),base,'code','Implement another change.',big('source 2'));
+   expect(enqueue(ctrl,pin,task)).toBe(true);
+
+   // The node claims and replies pending before generation ends.
+   const run=await pull(ctrl,host,n,nodeDb,gen.generate);
+   expect(await run.done).toBe('pending');
+   expect(availability(nodeDb)).toMatchObject({limit:1,held:1,available:0});
+   // While the role is held, a newly queued task is not granted.
+   expect(enqueue(ctrl,pin,queued)).toBe(true);
+   let p=await pull(ctrl,host,n,nodeDb,gen.generate);
+   expect(await p.done).toBe('pending');await p.visit;
+   expect(row(ctrl,queued.id)?.state).toBe('queued');
+
+   // The typed failure is persisted locally and the visit resolves.
+   gen.gate.resolve();
+   expect(await run.visit).toBeUndefined();
+   expect(roleFailure(nodeDb,task.id,task.digest,'claude')).toBe(kind);
+   expect(recoverRole(nodeDb,task.id,task.digest)).toEqual({provider:'claude',output:null});
+   expect(availability(nodeDb)).toMatchObject({limit:1,held:0,available:1});
+
+   // Pause so the next pulls can only look up held work, not grant the queued task.
+   pause(nodeDb);
+   // The next pull reports the failure to the controller, which records no result.
+   p=await pull(ctrl,host,n,nodeDb,gen.generate);
+   expect(await Promise.all([p.done,p.visit])).toEqual(['failed',undefined]);
+   expect(row(ctrl,task.id)?.state).not.toBe('finished');
+   expect(row(ctrl,task.id)?.result).toBeNull();
+   // The failed task is never offered again.
+   p=await pull(ctrl,host,n,nodeDb,gen.generate);
+   expect(await Promise.all([p.done,p.visit])).toEqual(['idle',undefined]);
+
+   // Reopen both ledgers: the failure is still terminal on both sides.
+   h.close(ctrl);h.close(nodeDb);
+   ctrl=h.controller();nodeDb=h.open('node.db');
+   expect(roleFailure(nodeDb,task.id,task.digest,'claude')).toBe(kind);
+   expect(availability(nodeDb)).toMatchObject({limit:0,held:0,available:0});
+   for(let i=0;i<2;i++){
+    p=await pull(ctrl,host,n,nodeDb,gen.generate);
+    expect(await Promise.all([p.done,p.visit])).toEqual(['idle',undefined]);
+   }
+   expect(row(ctrl,task.id)?.result).toBeNull();
+   expect(row(ctrl,queued.id)?.state).toBe('queued');
+
+   // The released slot admits the queued task; the failed one is never rerun.
+   setLimit(nodeDb,1);
+   const next=await pull(ctrl,host,n,nodeDb,later.generate);
+   expect(await next.done).toBe('pending');
+   expect(row(ctrl,queued.id)?.state).toBe('pending');
+   expect(availability(nodeDb)).toMatchObject({limit:1,held:1,available:0});
+   expect(later.calls).toEqual([queued]);
+   expect(gen.calls).toEqual([task]);
+   expect(roleFailure(nodeDb,queued.id,queued.digest,'claude')).toBeNull();
+  }finally{gen.gate.resolve();h.cleanup()}
+ });
+}
+
+for(const [label,error] of [
+ ['an ordinary error',()=>Error('generation broke')],
+ ['an unconfirmed provider exit',()=>new ProviderError('Could not confirm provider exit')],
+] as const){
+ test(`${label} rejects the visit and keeps the role held without a failure record`,async()=>{
+  const h=harness();
+  const c=identity(),n=identity();
+  const host={...c,ca:[n.cert]},pin=nodePin(n.cert);
+  const gen=failing(error);
+  const other=counter(()=>big('should not run'));
+  try{
+   let ctrl=h.controller(),nodeDb=h.node('node.db',1);
+   const task=makeTask(hex('1'),base,'code','Implement the change.',big('source'));
+   const queued=makeTask(hex('2'),base,'code','Implement another change.',big('source 2'));
+   expect(enqueue(ctrl,pin,task)).toBe(true);
+
+   const run=await pull(ctrl,host,n,nodeDb,gen.generate);
+   expect(await run.done).toBe('pending');
+   gen.gate.resolve();
+   expect(await statuses(run.visit)).toEqual(['rejected']);
+
+   // Nothing terminal is recorded and the slot stays held.
+   expect(roleFailure(nodeDb,task.id,task.digest,'claude')).toBeNull();
+   expect(recoverRole(nodeDb,task.id,task.digest)).toEqual({provider:'claude',output:null});
+   expect(availability(nodeDb)).toMatchObject({limit:1,held:1,available:0});
+
+   // Later pulls only look the role up: still pending, no relaunch, no new grant.
+   expect(enqueue(ctrl,pin,queued)).toBe(true);
+   for(let i=0;i<2;i++){
+    const p=await pull(ctrl,host,n,nodeDb,other.generate);
+    expect(await Promise.all([p.done,p.visit])).toEqual(['pending',undefined]);
+   }
+   expect(row(ctrl,task.id)?.state).toBe('pending');
+   expect(row(ctrl,queued.id)?.state).toBe('queued');
+
+   // Reopen both ledgers: the role is still held and pending.
+   h.close(ctrl);h.close(nodeDb);
+   ctrl=h.controller();nodeDb=h.open('node.db');
+   expect(roleFailure(nodeDb,task.id,task.digest,'claude')).toBeNull();
+   expect(availability(nodeDb)).toMatchObject({limit:1,held:1,available:0});
+   const p=await pull(ctrl,host,n,nodeDb,other.generate);
+   expect(await Promise.all([p.done,p.visit])).toEqual(['pending',undefined]);
+   expect(row(ctrl,task.id)?.state).toBe('pending');
+   expect(row(ctrl,task.id)?.result).toBeNull();
+   expect(row(ctrl,queued.id)?.state).toBe('queued');
+   expect(gen.calls).toEqual([task]);
+   expect(other.calls).toEqual([]);
+  }finally{gen.gate.resolve();h.cleanup()}
+ });
+}
