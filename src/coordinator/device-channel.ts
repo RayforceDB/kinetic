@@ -2,27 +2,39 @@ import {checkProjectTask} from '../shared/project-packet';
 import {checkReviewPartTask,hasReviewPartHeader,reviewPartFormat} from '../shared/part-packet';
 import {checkTask} from '../shared/role-packet';
 import {createHash,createPublicKey,verify} from 'node:crypto';
-import type {Database} from 'bun:sqlite';
+import {SQLiteError,type Database} from 'bun:sqlite';
+import {mediaType,readText} from './http';
 import {initDispatch,nextDispatch,recordResult,recordFailure,recordRefusal} from './node-dispatch';
 import {recordPoll} from './panel-data';
 import {pilotTask} from '../shared/pilot-task';
 import raw from '../shared/offline-task.json';
 const pilot=pilotTask(raw,'claude');
 export const devicePin=(key:string)=>createHash('sha256').update(Buffer.from(key,'base64')).digest('hex');
+const payloadLimit=420000,bodyLimit=payloadLimit+4096;
 export function deviceChannel(db:Database){
  initDispatch(db);
  db.run('CREATE TABLE IF NOT EXISTS device_nonce(pin TEXT, nonce TEXT, expiry INTEGER, PRIMARY KEY(pin,nonce))');
+ db.run('CREATE INDEX IF NOT EXISTS device_nonce_expiry ON device_nonce(expiry)');
  return async(req:Request)=>{
-  const deny=()=>new Response(null,{status:403});
+  const error=(status:number,value:object)=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
+  // A missing approval is reported as such so a revoked node can pair again.
+  // Everything else a caller gets wrong is one indistinct denial.
+  const deny=()=>error(403,{error:'denied'});
   const url=new URL(req.url);
-  if(url.protocol!=='https:'||url.pathname!=='/node/v1'||req.method!=='POST'||req.headers.get('content-type')!=='application/json')return deny();
+  if(url.protocol!=='https:'||url.pathname!=='/node/v1'||req.method!=='POST'||mediaType(req)!=='application/json')return deny();
+  const text=await readText(req,bodyLimit);
+  if(text===null)return error(413,{error:'too-large'});
   try{
-   const {key,payload,signature}=await req.json() as Record<string,unknown>;
-   if(typeof key!=='string'||typeof payload!=='string'||typeof signature!=='string'||payload.length>420000||signature.length!==88||!db.query('select 1 from device_pair_keys where public_key=?').get(key))return deny();
+   let envelope:unknown;
+   try{envelope=JSON.parse(text)}catch{return deny()}
+   const {key,payload,signature}=(envelope??{}) as Record<string,unknown>;
+   if(typeof key!=='string'||typeof payload!=='string'||typeof signature!=='string'||payload.length>payloadLimit||signature.length!==88)return deny();
+   if(!db.query('select 1 from device_pair_keys where public_key=?').get(key))return error(401,{error:'unknown-device'});
    const publicKey=createPublicKey({key:Buffer.from(key,'base64'),type:'spki',format:'der'});
    if(publicKey.asymmetricKeyType!=='ed25519'||!verify(null,Buffer.from('kinetic.node.v1\n'+payload),publicKey,Buffer.from(signature,'base64')))return deny();
    const {nonce,time,body}=JSON.parse(payload),now=Date.now(),pin=devicePin(key);
-   if(!Number.isSafeInteger(time)||Math.abs(time-now)>60000||typeof nonce!=='string'||!/^[a-f0-9]{32}$/.test(nonce))return deny();
+   if(typeof nonce!=='string'||!/^[a-f0-9]{32}$/.test(nonce)||!Number.isSafeInteger(time)||!body||typeof body!=='object')return deny();
+   if(Math.abs(time-now)>60000)return error(403,{error:'clock',now});
    db.run('DELETE FROM device_nonce WHERE expiry<?',[now]);
    if(!db.run('INSERT OR IGNORE INTO device_nonce VALUES(?,?,?)',[pin,nonce,time+60000]).changes)return deny();
    const reply=(value:unknown)=>Response.json(value,{headers:{'cache-control':'no-store'}});
@@ -75,6 +87,6 @@ export function deviceChannel(db:Database){
    else if(body.op==='refused'&&(body.reason===undefined||body.reason==='declined'||body.reason==='lost-grant'))recordRefusal(db,pin,task.id,task.digest,body.reason);
    else return deny();
    return reply({accepted:true});
-  }catch{return deny()}
+  }catch(e){return e instanceof SQLiteError?error(503,{error:'unavailable'}):deny()}
  };
 }

@@ -26,7 +26,7 @@ test('terminal must await authenticated browser confirmation before showing pair
  const {ui}=fixture();let code='';ui.say=s=>code=s.split(' · ').at(-1)!;
  ui.post=async(path,data)=>{const r=await request(new Request(host+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}),false);expect(r.status).toBe(200);return r.json()};
  ui.wait=async()=>{
-  const form=()=>new Request(host+'/pair',{method:'POST',headers:{Origin:host},body:new URLSearchParams({code})});
+  const form=()=>new Request(host+'/pair',{method:'POST',headers:{Origin:host},body:new URLSearchParams({code,confirm:'1'})});
   expect((await request(form(),false)).status).toBe(403);
   expect(node.query('select approved from device').values()).toEqual([[0]]);
   expect((await request(form(),true)).status).toBe(200);

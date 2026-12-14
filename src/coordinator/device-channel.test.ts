@@ -29,7 +29,7 @@ test('approved node polls, runs once and recovers missing delivery after restart
   let db=open(),central=server(),channel=deviceChannel(central),pair=pairing(central);
   let saved='',code='',drop=true;
   const ui:UI={vault:{set:async({value}:{value:string})=>{saved=value},get:async()=>saved} as any,status:async()=> 'ready',login:async()=>false,open:()=>{},say:s=>{code=s.split(' · ').at(-1)!},wait:async()=>{
-   expect((await pair(new Request(host+'/pair',{method:'POST',headers:{Origin:host},body:new URLSearchParams({code})}),true)).status).toBe(200);
+   expect((await pair(new Request(host+'/pair',{method:'POST',headers:{Origin:host},body:new URLSearchParams({code,confirm:'1'})}),true)).status).toBe(200);
   },post:async(path,data)=>{
    if(drop&&path==='/node/v1'&&JSON.parse((data as any).payload).body.op==='result')throw Error('delivery lost');
    const req=new Request(host+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
@@ -58,7 +58,7 @@ const projectReview=projectTask({repo:'RayforceDB/example',number:1,base:'a'.rep
 
 async function withPilot(visit:(fixture:{
  local:()=>Database,central:()=>Database,pin:string,launched:()=>boolean,
- ui:(post:UI['post'])=>UI,signal:AbortSignal,request:(body:object)=>Request,
+ ui:(post:UI['post'])=>UI,signal:AbortSignal,request:(body:object,time?:number)=>Request,
 })=>Promise<void>, output="fixture"){
  const dir=mkdtempSync(join(tmpdir(),'node-grant-')),old=process.env.PATH;
  const marker=join(dir,'launch');
@@ -77,15 +77,15 @@ async function withPilot(visit:(fixture:{
    using server=central();
    pairing(server);
    deviceChannel(server);
-   server.run('INSERT INTO device_pair_keys VALUES(?)',[key]);
+   server.run('INSERT INTO device_pair_keys(public_key) VALUES(?)',[key]);
    enqueue(server,pin,task);
   }
   const ui=(post:UI['post']):UI=>({
    post,vault:{get:async()=>privateKey.export({format:'pem',type:'pkcs8'}).toString(),set:async()=>{}},
    status:async()=> 'ready',login:async()=>false,open:()=>{},say:()=>{},wait:async()=>{},
   });
-  const request=(body:object)=>{
-   const payload=JSON.stringify({nonce:randomBytes(16).toString('hex'),time:Date.now(),body});
+  const request=(body:object,time=Date.now())=>{
+   const payload=JSON.stringify({nonce:randomBytes(16).toString('hex'),time,body});
    const signature=sign(null,Buffer.from('kinetic.node.v1\n'+payload),privateKey).toString('base64');
    return signedRequest('/node/v1',{key,payload,signature});
   };
@@ -450,4 +450,35 @@ test('invalid slot reports are denied without touching telemetry or grants',()=>
  }
  expect(central.query('select held,slot_limit,available from panel_poll').all()).toEqual(before);
  expect(states()).toEqual(queued);
+}));
+
+test('channel errors follow the documented contract',()=>withPilot(async f=>{
+ using central=f.central();
+ const channel=deviceChannel(central);
+ const poll={op:'poll',limit:0,held:0};
+ const answer=async(req:Request)=>{const r=await channel(req);return {status:r.status,body:await r.json() as any}};
+ // A charset parameter is still JSON.
+ const signed=await f.request(poll).json() as object;
+ expect((await channel(new Request('https://fixture.invalid/node/v1',{method:'POST',headers:{'Content-Type':'application/json; charset=utf-8'},body:JSON.stringify(signed)}))).status).toBe(200);
+ // Skewed clocks are named, with the coordinator's time.
+ const skewed=await answer(f.request(poll,Date.now()-120000));
+ expect(skewed.status).toBe(403);
+ expect(skewed.body.error).toBe('clock');
+ expect(Math.abs(skewed.body.now-Date.now())).toBeLessThan(5000);
+ // Replays and malformed envelopes are indistinct denials.
+ const once=f.request(poll);const replay=once.clone() as unknown as Request;
+ expect((await channel(once)).status).toBe(200);
+ expect(await answer(replay)).toEqual({status:403,body:{error:'denied'}});
+ expect(await answer(signedRequest('/node/v1',{key:1}))).toEqual({status:403,body:{error:'denied'}});
+ expect(await answer(new Request('https://fixture.invalid/node/v1',{method:'POST',headers:{'Content-Type':'application/json'},body:'{'}))).toEqual({status:403,body:{error:'denied'}});
+ // Oversized bodies are refused before parsing.
+ const big='x'.repeat(1<<20);
+ expect((await channel(new Request('https://fixture.invalid/node/v1',{method:'POST',headers:{'Content-Type':'application/json'},body:big}))).status).toBe(413);
+ // A revoked key can tell that it must pair again.
+ central.run('DELETE FROM device_pair_keys');
+ expect(await answer(f.request(poll))).toEqual({status:401,body:{error:'unknown-device'}});
+ // Storage failures are retryable, not denials.
+ central.run('INSERT INTO device_pair_keys(public_key) VALUES(?)',[JSON.parse(JSON.stringify(signed)).key]);
+ central.run('DROP TABLE panel_poll');central.run('CREATE VIEW panel_poll AS SELECT 1 AS node_pin');
+ expect(await answer(f.request(poll))).toEqual({status:503,body:{error:'unavailable'}});
 }));

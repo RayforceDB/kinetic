@@ -47,7 +47,7 @@ async function requestApproval(pair: ReturnType<typeof pairing>, publicKey: stri
     const approval = await pair(new Request(origin + '/pair', {
       method: 'POST',
       headers: { Origin: origin },
-      body: new URLSearchParams({ code }),
+      body: new URLSearchParams({ code, confirm: '1' }),
     }), true);
     expect(approval.status).toBe(200);
   };
