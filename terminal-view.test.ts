@@ -1,0 +1,140 @@
+import { test, expect } from 'bun:test';
+import { render, type View } from './terminal-view';
+
+const SGR = /\x1b\[[0-9;]*m/g;
+const plain = (frame: string) => frame.split('\n').map(l => l.replace(SGR, ''));
+
+// Independent width model for the characters used below.
+function cols(s: string): number {
+  let w = 0;
+  for (const ch of s) {
+    const cp = ch.codePointAt(0)!;
+    if (cp >= 0x300 && cp <= 0x36f) continue;
+    w += (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0x1f300 && cp <= 0x1faff) ? 2 : 1;
+  }
+  return w;
+}
+
+const view = (over: Partial<View> = {}): View => ({
+  node: 'atlas-01',
+  connection: 'connected',
+  agents: [
+    { name: 'claude', state: 'active', limit: 3, held: 2 },
+    { name: 'codex', state: 'paused', limit: 1, held: 0 },
+  ],
+  jobs: [
+    { id: '7f3a9c12', agent: 'claude', title: 'Refactor ledger compaction', state: 'running' },
+    { id: 'b81e44d0', agent: 'codex', title: 'Review capacity tests', state: 'queued' },
+  ],
+  selected: 0,
+  message: '',
+  ...over,
+});
+
+const hostile = view({
+  node: 'n\x1b[2J\x1b]0;pwned\x07ode',
+  connection: 'connected\r\nfake',
+  agents: [
+    { name: '界界界界界界界界界界界界界界界界界界界界', state: 'active', limit: NaN, held: Infinity },
+    { name: 'e\u0301\u0301\u0301 🚀🚀🚀\u202eevil\u202c', state: 'x'.repeat(200), limit: 1e12, held: -4 },
+    { name: '\x9b31mcsi\x00\x7f', state: 'revoked', limit: 2, held: 9 },
+  ],
+  jobs: Array.from({ length: 30 }, (_, i) => ({
+    id: `job-${i}-${'f'.repeat(i)}`, agent: 'a\tb', title: `T${i} ${'word '.repeat(i)}\n`, state: i % 2 ? 'failed' : 'running',
+  })),
+  selected: 17,
+  message: 'saved\x1b[31m red\u2028line',
+});
+
+test('every frame fills exactly width × height with no overflow', () => {
+  for (const v of [view(), hostile, view({ agents: [], jobs: [] })])
+    for (let w = 1; w <= 130; w += 3)
+      for (let h = 1; h <= 40; h += 3) {
+        const lines = plain(render(v, w, h));
+        expect(lines).toHaveLength(h);
+        for (const line of lines) expect(cols(line)).toBe(w);
+      }
+});
+
+test('only SGR escapes reach the terminal; untrusted controls become visible', () => {
+  for (const w of [8, 40, 120]) {
+    const frame = render(hostile, w, 30);
+    const stripped = frame.replace(SGR, '');
+    expect(stripped).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+    expect(frame.split('\n')).toHaveLength(30);
+  }
+  const text = plain(render(hostile, 160, 30)).join('\n');
+  expect(text).toContain('n?[2J?]0;pwned?ode');
+  expect(text).toContain('?31mcsi??');
+  expect(text).toContain('?evil?');
+  expect(text).toContain('saved?[31m red line');
+  expect(text).not.toContain('NaN');
+  expect(text).not.toContain('Infinity');
+});
+
+test('header, sections and full shortcut legend on a wide terminal', () => {
+  const lines = plain(render(view({ message: 'Limit for claude set to 3' }), 120, 16));
+  expect(lines[0]).toContain('KINETIC');
+  expect(lines[0]).toContain('atlas-01');
+  expect(lines[0]).toMatch(/● connected\s*$/);
+  const text = lines.join('\n');
+  for (const s of ['AGENTS 2', 'JOBS 2', 'claude', 'paused', '2/3', 'Refactor ledger compaction', 'queued', '› Limit for claude set to 3'])
+    expect(text).toContain(s);
+  expect(lines.at(-1)).toContain(
+    '↑↓ navigate   A add/authorize   +/- limit   P pause/resume   R revoke   S stop job   B pair   Q quit');
+});
+
+test('shortcuts shrink gracefully and always keep quit', () => {
+  for (const w of [12, 16, 20, 30, 50, 70]) {
+    const footer = plain(render(view(), w, 6)).at(-1)!;
+    expect(footer).toMatch(/Q/);
+  }
+  expect(plain(render(view(), 70, 6)).at(-1)).toContain('S stop');
+});
+
+test('selection marks the right row and stays visible when scrolled', () => {
+  const sel = plain(render(view({ selected: 3 }), 80, 20)).filter(l => l.startsWith('▌'));
+  expect(sel).toHaveLength(1);
+  expect(sel[0]).toContain('Review capacity tests');
+
+  for (const h of [3, 5, 8, 12]) {
+    const lines = plain(render(hostile, 60, h));
+    const marked = lines.filter(l => l.startsWith('▌'));
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toContain('T14');
+  }
+  const scrolled = plain(render(hostile, 60, 12)).join('\n');
+  expect(scrolled).toMatch(/↑ \d+ more/);
+  expect(scrolled).toMatch(/↓ \d+ more/);
+});
+
+test('out-of-range selection clamps; empty lists select nothing', () => {
+  expect(plain(render(view({ selected: 99 }), 80, 20)).find(l => l.startsWith('▌'))).toContain('Review capacity tests');
+  expect(plain(render(view({ selected: -5 }), 80, 20)).find(l => l.startsWith('▌'))).toContain('claude');
+  const empty = plain(render(view({ agents: [], jobs: [], selected: 0 }), 80, 20));
+  expect(empty.some(l => l.startsWith('▌'))).toBe(false);
+});
+
+test('empty state shows guidance, never invented data', () => {
+  const text = plain(render({ node: '', connection: '', agents: [], jobs: [], selected: 0, message: '' }, 80, 14)).join('\n');
+  expect(text).toContain('No agents yet · press A to authorize one');
+  expect(text).toContain('No jobs');
+  expect(text).toContain('AGENTS 0');
+  expect(text).toContain('no node');
+  expect(text).not.toMatch(/claude|codex|login|password/i);
+});
+
+test('shortcuts dim actions that do not apply to the selection', () => {
+  const footer = (selected: number) => render(view({ selected }), 120, 8).split('\n').at(-1)!;
+  const key = (frame: string, k: string) => frame.match(new RegExp(`\\x1b\\[([0-9;]*)m${k.replace(/[+]/g, '\\+')}`))![1];
+  expect(key(footer(0), 'S')).not.toBe(key(footer(2), 'S'));
+  expect(key(footer(0), 'P')).not.toBe(key(footer(2), 'P'));
+  expect(key(footer(0), 'Q')).toBe(key(footer(2), 'Q'));
+});
+
+test('degenerate sizes are safe', () => {
+  for (const [w, h] of [[0, 10], [10, 0], [-1, 5], [NaN, 5], [5, Infinity]])
+    expect(render(view(), w, h)).toBe(h === Infinity ? render(view(), 5, 2048) : '');
+  expect(plain(render(view(), 1, 1))).toEqual([expect.any(String)]);
+  expect(plain(render(view(), 2.9, 2.9))).toHaveLength(2);
+});

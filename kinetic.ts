@@ -1,0 +1,19 @@
+import {dashboard} from './dashboard';
+import {Database} from 'bun:sqlite';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
+import {mkdirSync,lstatSync} from 'node:fs';
+import {host,setup} from './setup-node';
+import {status,login} from './providers';
+const cmd=Bun.argv[2]??'start';
+if(['help','--help','-h'].includes(cmd)){console.log('kinetic [start | setup | status | pause]');process.exit(0)}
+if(!['start','setup','status','pause'].includes(cmd)||Bun.argv.length>3)process.exit(2);
+try{
+ process.umask(0o077);
+ const dir=join(homedir(),'.kinetic');mkdirSync(dir,{recursive:true,mode:0o700});
+ const s=lstatSync(dir);if(!s.isDirectory()||s.uid!==process.getuid!()||(s.mode&0o077))throw Error('directory');
+ using db=new Database(join(dir,'node.db'),{create:true});
+ const ui:import("./setup-node").UI={status,login,vault:Bun.secrets,say:console.log,wait:()=>Bun.sleep(3000),open:url=>{const bin=Bun.which(process.platform==="darwin"?"open":"xdg-open");if(bin)Bun.spawn([bin,url],{stdin:"ignore",stdout:"ignore",stderr:"ignore"}).unref()},
+ post:async(path,data)=>{const r=await fetch(host+path,{method:'POST',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error('pair');return r.json()}};
+ if(cmd==='status'||cmd==='pause')await setup(db,cmd,ui);else await dashboard(db,ui);
+}catch(e){const errors:Record<string,string>={directory:'Expected a private ~/.kinetic directory.',limit:'Enter 0–64 tasks.',terminal:'Run setup in a terminal.',pair:'Pairing failed or expired. Run kinetic again.',cancel:'Setup cancelled.'};console.error(errors[(e as Error).message]??'Setup unavailable. Check your system keychain and connection.');process.exitCode=1}
