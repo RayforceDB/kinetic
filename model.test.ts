@@ -9,6 +9,22 @@ test('check mock model data without evaluating output',()=>{
  for(const change of [{id:'bb'.repeat(16)},{input:'x'},{cases:cases.slice(1)},{cases:[...cases,cases[0]]},{cases:[...cases,['11',11]]},{code:'bad'}])expect(()=>verify(id,JSON.stringify({...r,...change}))).toThrow();
 });
 
+test('mock model response size is limited to 4096 UTF-8 bytes',()=>{
+ const id='aa'.repeat(16);
+ const {input}=assignment(id);
+ const cases=[['00',0],['ff',255],['1a',26],['FF',null],['éé',null],['0',null]];
+ const response={id,input,cases};
+ const json=JSON.stringify(response);
+ const atLimit=json+' '.repeat(4096-Buffer.byteLength(json,'utf8'));
+ const oversized=atLimit+' ';
+
+ expect(Buffer.byteLength(atLimit,'utf8')).toBe(4096);
+ expect(verify(id,atLimit)).toEqual(response);
+ expect(Buffer.byteLength(oversized,'utf8')).toBe(4097);
+ expect(oversized.length).toBeLessThan(4096);
+ expect(()=>verify(id,oversized)).toThrow('Response too large');
+});
+
 import {maskByte} from './example';
 test('bad expectations stop before parser execution; implementation failures are distinct',()=>{
  const id='bc'.repeat(16),{input}=assignment(id);

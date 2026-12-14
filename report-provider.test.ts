@@ -3,6 +3,7 @@ import {Database} from 'bun:sqlite';
 import {assignment} from './model';
 import {provide} from './report-provider';
 import {pool} from './node-limit';
+import {digest} from './protocol';
 const id='aa'.repeat(16),task=assignment(id),req={op:'run',id,input:task.input};
 const report=JSON.stringify({id,input:req.input,cases:[['00',0],['ff',255],['1a',26],['FF',null],['x0',null],['0',null]]});
 test('only the locally pinned prompt runs, once',async()=>{
@@ -67,4 +68,26 @@ test('an outer rollback cannot undo a launch reservation or result release',asyn
   expect(pending(db,id)).toEqual(task);
   expect(finishPending(db,id,report)).toBe(report);
  }finally{db.close()}
+});
+
+test('a deferred report survives reopening and cannot be completed twice',()=>{
+ const dir=mkdtempSync('/tmp/kin-deferred-');
+ const path=join(dir,'results.db');
+ try{
+  const db=new Database(path);
+  try{
+   expect(intake(db,req)).toBeNull();
+   expect(finishPending(db,id,report)).toBe(report);
+  }finally{db.close()}
+
+  const reopened=new Database(path);
+  try{
+   const receipt=reopened.query('SELECT report,checksum FROM reports WHERE id=?');
+   const original={report,checksum:digest(report)};
+   expect(receipt.get(id)).toEqual(original);
+   const duplicate=JSON.stringify(JSON.parse(report),null,2);
+   expect(()=>finishPending(reopened,id,duplicate)).toThrow('Not pending');
+   expect(receipt.get(id)).toEqual(original);
+  }finally{reopened.close()}
+ }finally{rmSync(dir,{recursive:true,force:true})}
 });

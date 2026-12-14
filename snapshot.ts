@@ -23,7 +23,7 @@ export function inspect(cwd:string,base:string,paths:string[],binding:string,hea
   const assignment=snapshot(cwd,base,paths);
   if(assignment.binding!==binding)throw Error('Assignment mismatch');
   const tree=commit(cwd,head);
-  if(git(cwd,'show','-s','--format=%P',head)!==base)throw Error('Wrong parent');
+  if(parents(cwd,head)!==base)throw Error('Wrong parent');
   const files=scope(cwd,assignment.tree,tree,paths);
   const proposal={binding,head,tree,files};
   const digest=hash(proposal);
@@ -49,8 +49,8 @@ export function normalize(cwd:string,base:string,paths:string[],binding:string,s
   const assignment=snapshot(cwd,base,paths);
   if(assignment.binding!==binding)throw Error('Assignment mismatch');
   const tree=commit(cwd,submitted);
-  const parent=git(cwd,'show','-s','--format=%P',submitted);
-  if(commit(cwd,parent)!==assignment.tree || git(cwd,'show','-s','--format=%P',parent)!==base)
+  const parent=parents(cwd,submitted);
+  if(commit(cwd,parent)!==assignment.tree || parents(cwd,parent)!==base)
     throw Error('Not a direct unchanged snapshot');
   scope(cwd,assignment.tree,tree,paths);
   const date=git(cwd,'show','-s','--format=%ct',submitted)+' +0000';
@@ -75,4 +75,10 @@ if(import.meta.main){
     if(op==='recheck'&&!expected)throw Error('Missing digest');
     console.log(JSON.stringify(inspect(cwd,base,args,binding,head,expected)));
   }else throw Error('Expected pin, normalize, inspect or recheck');
+}
+
+// Read stored ancestry, not the revision walk's local view of history.
+function parents(cwd:string,id:string){
+  const headers=git(cwd,'cat-file','commit',id).split('\n\n',1)[0];
+  return headers.split('\n').filter(line=>line.startsWith('parent ')).map(line=>line.slice(7)).join(' ');
 }
