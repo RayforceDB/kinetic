@@ -93,7 +93,21 @@ function startRole(db:Database,id:string,digest:string,provider:Engine){
  const inserted=db.run(`INSERT INTO role_run(id,digest,provider) SELECT ?,?,provider FROM role_policy p WHERE provider=? AND slots>${heldSql(db)}`,id,digest,provider);
  return inserted.changes!==0;
 }
-export function admitRole(db:Database,id:string,digest:string,provider:Engine,accepted:boolean,projectRole?:ProjectRole):'started'|'existing'|'refused'{
+// Why a role was refused, recorded beside the refusal fence. 'declined': the run grant reached
+// admission here and was turned down (project role off, device paused, or no free slot).
+// 'lost-grant': a lookup found no local claim, so the run grant never reached admission here;
+// the refusal only fences a delayed copy of that grant. Older refusals have no recorded reason.
+export type RefusalReason='declined'|'lost-grant';
+export function refusalReason(db:Database,id:string,digest:string,provider:Engine):RefusalReason|null{
+ if(!isRefused(db,id,digest,provider))throw Error('Not refused');
+ // Older databases acquire the reason table on their first refusal after upgrade.
+ if(!db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='role_refusal_reason'").get())return null;
+ const row=db.query('SELECT reason FROM role_refusal_reason WHERE id=?').get(id) as {reason:string}|null;
+ if(!row)return null;
+ if(row.reason!=='declined'&&row.reason!=='lost-grant')throw Error('Invalid refusal reason');
+ return row.reason;
+}
+function admit(db:Database,id:string,digest:string,provider:Engine,accepted:boolean,reason:RefusalReason,projectRole?:ProjectRole):'started'|'existing'|'refused'{
  engine(provider);
  if(typeof accepted!=='boolean')throw Error('Invalid acceptance');
  return tx(db,()=>{
@@ -101,9 +115,20 @@ export function admitRole(db:Database,id:string,digest:string,provider:Engine,ac
   if(prior)return prior;
   if(accepted&&(projectRole===undefined||enabledRoles(db).includes(projectRole))&&startRole(db,id,digest,provider))return 'started';
   db.run('CREATE TABLE IF NOT EXISTS role_refusal(id TEXT PRIMARY KEY,digest TEXT NOT NULL,provider TEXT NOT NULL)');
+  db.run("CREATE TABLE IF NOT EXISTS role_refusal_reason(id TEXT PRIMARY KEY,reason TEXT NOT NULL CHECK(reason IN ('declined','lost-grant')))");
   db.run('INSERT INTO role_refusal(id,digest,provider) VALUES(?,?,?)',id,digest,provider);
+  db.run('INSERT INTO role_refusal_reason(id,reason) VALUES(?,?)',id,reason);
   return 'refused';
  });
+}
+export function admitRole(db:Database,id:string,digest:string,provider:Engine,accepted:boolean,projectRole?:ProjectRole):'started'|'existing'|'refused'{
+ return admit(db,id,digest,provider,accepted,'declined',projectRole);
+}
+// A lookup found no local claim: the run grant never reached admission on this device. Fence it
+// durably so a delayed copy cannot start, and record the cause as a lost grant rather than local
+// policy. An existing claim or refusal is returned unchanged.
+export function fenceLostGrant(db:Database,id:string,digest:string,provider:Engine):'existing'|'refused'{
+ return admit(db,id,digest,provider,false,'lost-grant') as 'existing'|'refused';
 }
 export function claimRole(db:Database,id:string,digest:string,provider:Engine){
  engine(provider);

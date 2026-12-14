@@ -48,17 +48,26 @@ Flow (each step runs once; nothing is retried automatically):
 Unresolved grants (state "pending", exit 6):
   The device was granted the task but no terminal report is stored. The same device's
   later polls are offered a lookup so it can deliver a result it saved before an
-  interruption. If the grant was lost before the device saved a claim, the row can stay
-  pending. This CLI does not time out, re-grant or re-queue. To dispatch again on purpose,
-  inspect and enqueue a new --round (a new task id) after you have decided the old grant
-  is abandoned.
+  interruption. If the grant was lost before the device saved a claim, that lookup ends
+  the task as refused with reason lost-grant (see Refusals). The row stays pending while
+  the device does not poll again, or if it runs older software. This CLI does not time
+  out, re-grant or re-queue. To dispatch again on purpose, inspect and enqueue a new
+  --round (a new task id) after you have decided the old grant is abandoned.
 
-Device opt-in (state "refused", exit 7):
-  Public project roles are off on every device until its operator turns them on. On the
-  device dashboard, select the role row (Review, Code or Test) and press O. The device
-  rechecks opt-in when it admits work, so a role that was off, or switched off before
-  admission, is refused. A refusal is terminal for that task id: after the device
-  operator presses O, inspect and enqueue a new --round.
+Refusals (state "refused", exit 7):
+  A refusal is terminal for that task id. Nothing ran and nothing is retried. The output
+  carries "reason":
+    lost-grant  The run grant never reached the device's admission step (for example the
+                poll reply was lost or the device restarted). Its next poll got a lookup
+                with no local claim, so it fenced the task id to stop a late copy of the
+                grant from starting. This is not an opt-in or capacity decision.
+    declined    The device received the run grant and declined it at admission: the role
+                was off, the agent was paused, or no slot was free. Public project roles
+                are off until the device operator selects the role row (Review, Code or
+                Test) on the device dashboard and presses O.
+    unreported  The device gave no reason (older device software). Either case above is
+                possible; the ledger cannot tell them apart.
+  To dispatch again in any case, inspect and enqueue a new --round (a new task id).
 
 States and exit codes:
   0  inspected, queued, existing, verified
@@ -68,15 +77,20 @@ States and exit codes:
   4  invalid     The stored receipt or terminal record failed verification.
   5  missing     No assignment for this task id.
   6  queued, pending (verify)   Waiting for a terminal report.
-  7  refused     The device refused (see opt-in above).
+  7  refused     The device refused; read reason (see Refusals above).
   8  failed      The device reported a terminal failure; read kind.
   9  changed     The fresh selection no longer has the digest you supplied.
   10 proposal    code/test output bound to this task. It is unreviewed text; review it.`;
 
+const REFUSAL_HINTS: Record<string, string> = {
+  'lost-grant': 'Refused: the run grant was lost before it reached the device, which fenced this task id so a late copy cannot start. Not an opt-in or capacity decision. Nothing ran. To dispatch again, inspect and enqueue a new --round.',
+  declined: 'Refused: the device declined at admission (role off, agent paused or no free slot). If the role should run there, its operator selects the role row and presses O; then inspect and enqueue a new --round.',
+  unreported: 'Refused: the device gave no reason. It either declined at admission (role off, agent paused or no free slot) or its run grant was lost before admission. Nothing ran. To dispatch again, inspect and enqueue a new --round.',
+};
+
 const HINTS: Partial<Record<State, string>> = {
   pending: 'Unresolved grant: waiting for the same device to report. No retry was made. See `bun project-cli.ts help`.',
   queued: 'Queued, not yet granted. The approved device receives it on its next poll.',
-  refused: 'Refused by the device. Its operator must opt in to this role (select the row, press O), then enqueue a new --round.',
   unapproved: 'No approved device key has this pin. Approve the device in pairing first; keys are never taken on the command line.',
   ambiguous: 'More than one approved key maps to this pin. Nothing was queued.',
   changed: 'The public PR or patch no longer matches your digest. Run inspect again and review before deciding.',
@@ -164,7 +178,7 @@ export async function main(args: string[], io: IO = {out: l => console.log(l), e
 
   const emit = (result: {state: State} & Record<string, unknown>) => {
     io.out(JSON.stringify(result));
-    const hint = HINTS[result.state];
+    const hint = result.state === 'refused' ? REFUSAL_HINTS[String(result.reason)] ?? REFUSAL_HINTS.unreported : HINTS[result.state];
     if (hint) io.err(hint);
     if (result.state === 'queued' && command === 'verify') return exitCodes.pending;
     return exitCodes[result.state];

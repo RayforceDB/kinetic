@@ -13,7 +13,8 @@ import {enqueue} from './node-dispatch';
 import raw from './offline-task.json';
 import {pilotTask} from './pilot-task';
 import {projectTask} from './project-packet';
-import {toggleRole} from './project-policy';
+import {enabledRoles,toggleRole} from './project-policy';
+import {verifyProject} from './standalone-pilot';
 import {claimRole} from './role-slots';
 test('approved node polls, runs once and recovers missing delivery after restart',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'node-e2e-')),old=process.env.PATH;
@@ -102,7 +103,8 @@ function enable(node:ReturnType<typeof runtime>){
 for(const [change,label] of [['p','pause'],['r','revoke']] as const){
  test(`${label} after a run grant saves a refusal before delivery and replays it after restart`,()=>withPilot(async fixture=>{
   const {id,digest}=task;
-  const refusal={op:'refused',id,digest};
+  // The device received the run grant and declined it: a policy refusal, reported as such.
+  const refusal={op:'refused',reason:'declined',id,digest};
   {
    using db=fixture.local();
    using server=fixture.central();
@@ -123,7 +125,7 @@ for(const [change,label] of [['p','pause'],['r','revoke']] as const){
      return reply;
     }
     expect(body).toEqual(refusal);
-    expect(node.lookup(task)).toEqual({op:'refused'});
+    expect(node.lookup(task)).toEqual({op:'refused',reason:'declined'});
     throw Error('refusal delivery lost');
    });
    await expect(exchange(db,node,ui,fixture.signal)).rejects.toThrow('refusal delivery lost');
@@ -148,12 +150,18 @@ for(const [change,label] of [['p','pause'],['r','revoke']] as const){
    await exchange(db,node,ui,fixture.signal);
    expect(offers).toEqual(['lookup','idle']);
    expect(server.query('SELECT id,node_pin,digest FROM node_refusal').get()).toEqual({id,node_pin:fixture.pin,digest});
+   expect(server.query('SELECT id,reason FROM node_refusal_reason').get()).toEqual({id,reason:'declined'});
    expect((await channel(fixture.request(refusal))).status).toBe(200);
+   // A replay may omit the reason but never change it, and unknown reasons are rejected.
+   expect((await channel(fixture.request({op:'refused',id,digest}))).status).toBe(200);
+   expect((await channel(fixture.request({...refusal,reason:'lost-grant'}))).status).toBe(403);
+   expect((await channel(fixture.request({...refusal,reason:'operator'}))).status).toBe(403);
+   expect(server.query('SELECT reason FROM node_refusal_reason').values()).toEqual([['declined']]);
    expect((await channel(fixture.request({...refusal,digest:'0'.repeat(64)}))).status).toBe(403);
    expect((await channel(fixture.request({...refusal,op:'result',output:'late'}))).status).toBe(403);
    expect((await channel(fixture.request({...refusal,op:'failed',failure:'not-started'}))).status).toBe(403);
    if(change==='p')node.control.change('claude','p');
-   expect(await node.runGranted(task,true)).toEqual({op:'refused'});
+   expect(await node.runGranted(task,true)).toEqual({op:'refused',reason:'declined'});
    expect(db.query('SELECT id FROM role_run').get()).toBeNull();
    expect(fixture.launched()).toBe(false);
   }
@@ -206,7 +214,8 @@ for(const [assignment,claimed,label] of [
 
 test('project lookup fences a delayed run grant and replays a lost refusal after restart',()=>withPilot(async f=>{
  const {id,digest}=projectReview;
- const refusal={op:'refused',id,digest};
+ // The grant never reached admission here, so the fence is reported as a lost grant, not policy.
+ const refusal={op:'refused',reason:'lost-grant',id,digest};
  {
   using central=f.central(),db=f.local();
   const channel=deviceChannel(central),node=runtime(db);
@@ -229,7 +238,7 @@ test('project lookup fences a delayed run grant and replays a lost refusal after
    expect(body).toEqual(refusal);
    using other=f.local();
    const delayedNode=runtime(other);
-   expect(delayedNode.lookup(projectReview)).toEqual({op:'refused'});
+   expect(delayedNode.lookup(projectReview)).toEqual({op:'refused',reason:'lost-grant'});
    const run=f.ui(async(_path,data)=>{
     const {body}=JSON.parse((data as {payload:string}).payload);
     if(body.op==='poll'){
@@ -259,6 +268,10 @@ test('project lookup fences a delayed run grant and replays a lost refusal after
  await exchange(db,node,ui,f.signal);
  expect(offers).toEqual(['lookup','idle']);
  expect(central.query('SELECT id,node_pin,digest FROM node_refusal').get()).toEqual({id,node_pin:f.pin,digest});
+ expect(central.query('SELECT id,reason FROM node_refusal_reason').get()).toEqual({id,reason:'lost-grant'});
+ expect(verifyProject(central,projectReview,digest,f.pin)).toMatchObject({state:'refused',reason:'lost-grant'});
+ // The role was on throughout: the refusal is not an opt-in decision.
+ expect(enabledRoles(db)).toEqual(['review']);
  expect(db.query('SELECT id FROM role_run').get()).toBeNull();
  expect(f.launched()).toBe(false);
 }));
@@ -278,6 +291,7 @@ test('legacy and unrelated role polls leave the project queued; withdrawal durin
  await exchange(db,node,ui,f.signal);
  expect(f.launched()).toBe(false);
  expect(central.query('SELECT id FROM node_refusal').values()).toEqual([[projectReview.id]]);
+ expect(verifyProject(central,projectReview,projectReview.digest,f.pin)).toMatchObject({state:'refused',reason:'declined'});
 }));
 test('project result is delivered by lookup after turning role off and reopening both ledgers',()=>withPilot(async f=>{
  for(const first of [true,false]){

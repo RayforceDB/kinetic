@@ -59,6 +59,7 @@ function admit(db:Database, publicKey:string, task:ReturnType<typeof pilotTask>)
 type ReceiptRow = Assignment & {
   refused: string | null;
   refusal_digest: string | null;
+  refusal_reason: string | null;
   failed: string | null;
   failure_digest: string | null;
   kind: 'exited' | 'not-started' | null;
@@ -71,11 +72,16 @@ export function verifyProject(db:Database, expected:unknown, digest:string, pin:
   if(task.digest!==digest||!/^[a-f0-9]{64}$/.test(pin))throw Error('Unexpected project binding');
   return inspect(db,task,pin);
 }
+// A read-only ledger last initialized before refusal reasons existed has no reason table.
+function reasonColumn(db: Database) {
+  return db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='node_refusal_reason'").get()
+    ? '(SELECT reason FROM node_refusal_reason WHERE id = d.id)' : 'NULL';
+}
 function inspect(db: Database,task:ReturnType<typeof pilotTask>,pin?:string) {
   const packet=JSON.stringify(task), identity={id:task.id,digest:task.digest};
   const row = db.query<ReceiptRow, [string]>(`
     SELECT d.node_pin, d.task, d.state, d.result,
-      r.node_pin AS refused, r.digest AS refusal_digest,
+      r.node_pin AS refused, r.digest AS refusal_digest, ${reasonColumn(db)} AS refusal_reason,
       f.node_pin AS failed, f.digest AS failure_digest, f.kind
     FROM node_dispatch AS d
     LEFT JOIN node_refusal AS r ON r.id = d.id
@@ -90,7 +96,10 @@ function inspect(db: Database,task:ReturnType<typeof pilotTask>,pin?:string) {
   if (row.refused !== null || row.failed !== null) {
     if (row.state !== 'pending' || (row.refused !== null && row.failed !== null)) return invalid;
     if (row.refused === row.node_pin && row.refusal_digest === task.digest) {
-      return { ...assignment, state: 'refused' as const };
+      // 'unreported': an older device, or the TLS pull path, gave no reason.
+      const reason = row.refusal_reason ?? 'unreported';
+      if (reason !== 'declined' && reason !== 'lost-grant' && reason !== 'unreported') return invalid;
+      return { ...assignment, state: 'refused' as const, reason };
     }
     if (row.failed === row.node_pin && row.failure_digest === task.digest && row.kind !== null) {
       return { ...assignment, state: 'failed' as const, kind: row.kind };

@@ -58,7 +58,7 @@ export function deviceChannel(db:Database){
    if(body.id!==task.id||body.digest!==task.digest)return deny();
    if(body.op==='result')recordResult(db,pin,{id:task.id,digest:task.digest,output:body.output});
    else if(body.op==='failed'&&['exited','not-started'].includes(body.failure))recordFailure(db,pin,task.id,task.digest,body.failure);
-   else if(body.op==='refused')recordRefusal(db,pin,task.id,task.digest);
+   else if(body.op==='refused'&&(body.reason===undefined||body.reason==='declined'||body.reason==='lost-grant'))recordRefusal(db,pin,task.id,task.digest,body.reason);
    else return deny();
    return reply({accepted:true});
   }catch{return deny()}

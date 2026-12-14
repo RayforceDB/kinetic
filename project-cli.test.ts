@@ -60,11 +60,13 @@ async function inspected(role = 'review', round = 1) {
   return r.json.digest as string;
 }
 
-test('help covers unresolved grants and the O opt-in; bad usage exits 1', async () => {
+test('help covers unresolved grants, refusal reasons and the O opt-in; bad usage exits 1', async () => {
   const h = await run('help');
   expect(h.code).toBe(0);
   expect(h.out).toContain('Unresolved grants');
-  expect(h.out).toContain('press O');
+  for (const reason of ['lost-grant', 'declined', 'unreported']) expect(h.out).toContain(reason);
+  expect(h.out).toContain('not an opt-in or capacity decision');
+  expect(h.out).toContain('presses O');
   expect(h.out).toContain('nothing is retried automatically');
   for (const args of [[], ['launch'], ['inspect'], ['inspect', ...sel(), '--db=x'], ['verify', ...sel()],
     ['inspect', ...sel(), `--repo=${repo}`], ['inspect', ...sel('admin')], ['inspect', ...sel('review', 0)]]) {
@@ -196,17 +198,36 @@ test('verify requires the fresh selection to keep the operator digest', async ()
   expect(r.json.fresh).not.toBe(digest);
 });
 
-test('refusal points to the O opt-in; code role returns an unreviewed proposal', async () => {
+test('refusal reports why: a lost grant is not blamed on opt-in; declined and unreported say so', async () => {
   const k = key(); approve(k);
   const pin = devicePin(k);
-  const digest = await inspected('test');
-  const {json} = await run('enqueue', `--db=${db}`, `--pin=${pin}`, `--digest=${digest}`, ...sel('test'));
-  {using d = new Database(db); nextDispatch(d, pin, true); recordRefusal(d, pin, json.id, digest);}
-  const refused = await run('verify', `--db=${db}`, `--pin=${pin}`, `--digest=${digest}`, ...sel('test'));
-  expect(refused.code).toBe(7);
-  expect(refused.json.state).toBe('refused');
-  expect(refused.err).toContain('press O');
-  expect(refused.err).toContain('new --round');
+  const cases = [
+    {round: 1, reason: 'lost-grant' as const, says: 'run grant was lost', never: 'presses O'},
+    {round: 2, reason: 'declined' as const, says: 'presses O', never: 'was lost'},
+    {round: 3, reason: undefined, says: 'gave no reason', never: 'presses O'},
+  ];
+  for (const {round, reason, says, never} of cases) {
+    const digest = await inspected('test', round);
+    const {json} = await run('enqueue', `--db=${db}`, `--pin=${pin}`, `--digest=${digest}`, ...sel('test', round));
+    {using d = new Database(db); nextDispatch(d, pin, true); recordRefusal(d, pin, json.id, digest, reason);}
+    const refused = await run('verify', `--db=${db}`, `--pin=${pin}`, `--digest=${digest}`, ...sel('test', round));
+    expect(refused.code).toBe(7);
+    expect(refused.json).toMatchObject({state: 'refused', reason: reason ?? 'unreported'});
+    expect(refused.err).toContain(says);
+    expect(refused.err).not.toContain(never);
+    expect(refused.err).toContain('new --round');
+  }
+  // A ledger last initialized before reasons existed verifies read-only as unreported.
+  {using d = new Database(db); d.run('DROP TABLE node_refusal_reason');}
+  const digest = await inspected('test', 1);
+  const old = await run('verify', `--db=${db}`, `--pin=${pin}`, `--digest=${digest}`, ...sel('test', 1));
+  expect(old.code).toBe(7);
+  expect(old.json).toMatchObject({state: 'refused', reason: 'unreported'});
+});
+
+test('code role returns an unreviewed proposal', async () => {
+  const k = key(); approve(k);
+  const pin = devicePin(k);
 
   const code = await inspected('code');
   const e = await run('enqueue', `--db=${db}`, `--pin=${pin}`, `--digest=${code}`, ...sel('code'));
