@@ -5,6 +5,7 @@ import {hostname} from 'node:os';
 const origin='https://kinetic.rayforcedb.com';
 const engines:Engine[]=['claude','codex'];
 export const host=origin;
+export const RESET='The system keychain no longer holds the key of this paired computer. Run kinetic reset, then kinetic to pair again.';
 export type UI={say:(s:string)=>void,open:(url:string)=>void,
  status:(n:Engine,cancel?:AbortSignal)=>Promise<string>,login:(n:Engine,cancel?:AbortSignal)=>Promise<boolean>,
  post:(path:string,data:object)=>Promise<any>,wait:()=>Promise<void>,vault:Pick<typeof Bun.secrets,'get'|'set'>};
@@ -20,13 +21,25 @@ export async function setup(db:Database,cmd:"pair"|"pause"|"status",ui:UI){
  if(cmd==='pause')db.run('UPDATE role_policy SET slots=0');
  if(cmd==='status'||cmd==='pause')return show();
  const account=node?.account??crypto.randomUUID();const entry={service:'com.rayforcedb.kinetic',name:account};
- if(!node){
-  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
-  await ui.vault.set({...entry,value:privateKey.export({format:'pem',type:'pkcs8'}).toString()});
-  db.run('INSERT INTO device VALUES(1,?,?,0)',[account,publicKey.export({format:'der',type:'spki'}).toString('base64')]);node=info()!;
+ // The public key the keychain secret belongs to, or null if it is missing or unreadable as a key.
+ // Throws 'vault' when the keychain itself cannot be read.
+ const stored=async()=>{
+  let saved:string|null;try{saved=await ui.vault.get(entry)}catch{throw Error('vault')}
+  try{return saved?createPublicKey(createPrivateKey(saved)).export({format:'der',type:'spki'}).toString('base64'):null}catch{return null}
+ };
+ if(node&&await stored()!==node.publicKey){
+  // Only an unpaired key may be replaced. A paired one is known to the coordinator.
+  if(node.approved)throw Error(RESET);
+  node=null;
  }
- const saved=await ui.vault.get(entry);
- if(!saved||createPublicKey(createPrivateKey(saved)).export({format:'der',type:'spki'}).toString('base64')!==node.publicKey)throw Error('vault');
+ if(!node){
+  // The row is written only once the keychain has returned the exact key, so the two never disagree.
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const key=publicKey.export({format:'der',type:'spki'}).toString('base64');
+  try{await ui.vault.set({...entry,value:privateKey.export({format:'pem',type:'pkcs8'}).toString()})}catch{throw Error('vault')}
+  if(await stored()!==key)throw Error('vault');
+  db.run('INSERT OR REPLACE INTO device VALUES(1,?,?,0)',[account,key]);node=info()!;
+ }
  if(!node.approved){
   const publicKey=node.publicKey;
   const {code}=await ui.post('/pair/request',{publicKey,name:hostname().replace(/[^a-zA-Z0-9.-]/g,'-').slice(0,40)||'node'});

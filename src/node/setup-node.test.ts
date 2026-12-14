@@ -33,3 +33,41 @@ test('terminal must await authenticated browser confirmation before showing pair
  };
  await setup(node,'pair',ui);expect(node.query('select approved from device').values()).toEqual([[1]]);
 });
+
+import {generateKeyPairSync} from 'node:crypto';
+const pem=()=>generateKeyPairSync('ed25519').privateKey.export({format:'pem',type:'pkcs8'}).toString();
+const device=(db:Database)=>db.query('select account,publicKey,approved from device').get() as {account:string,publicKey:string,approved:number}|null;
+test('a keychain that cannot read the key back leaves no device row',async()=>{
+ using db=new Database(':memory:');const {ui,actions}=fixture();
+ ui.vault={set:async()=>{},get:async()=>null} as any;
+ await expect(setup(db,'pair',ui)).rejects.toThrow('vault');
+ expect(device(db)).toBeNull();expect(actions).toEqual([]);
+ ui.vault={set:async()=>{},get:async()=>{throw Error('no keychain')}} as any;
+ await expect(setup(db,'pair',ui)).rejects.toThrow('vault');
+ expect(device(db)).toBeNull();
+});
+for(const lost of ['missing','different'] as const)test(`an unapproved device whose secret is ${lost} gets a new key`,async()=>{
+ using db=new Database(':memory:');const {ui,actions}=fixture();
+ ui.post=async()=>({code:'TEST-ONLY',state:'expired'});
+ await expect(setup(db,'pair',ui)).rejects.toThrow('pair');
+ const first=device(db)!;expect(first.approved).toBe(0);
+ const real=ui.vault;let swapped=lost==='missing'?null:pem();
+ ui.vault={set:async(v:any)=>{swapped=undefined as any;await real.set(v)},get:async(e:any)=>swapped===undefined?real.get(e):swapped} as any;
+ const keys:string[]=[];ui.post=async(path,data:any)=>{if(path.endsWith('request'))keys.push(data.publicKey);return {code:'TEST-ONLY',state:'approved'}};
+ await setup(db,'pair',ui);
+ const second=device(db)!;
+ expect(second.publicKey).not.toBe(first.publicKey);expect(keys).toEqual([second.publicKey]);expect(second.approved).toBe(1);
+ expect(actions).toEqual([]);
+});
+test('an approved device whose secret is gone asks for kinetic reset',async()=>{
+ using db=new Database(':memory:');const {ui}=fixture();
+ await setup(db,'pair',ui);const paired=device(db)!;expect(paired.approved).toBe(1);
+ for(const get of [async()=>null,async()=>pem()]){
+  ui.vault={set:async()=>{throw Error('must not regenerate')},get} as any;
+  await expect(setup(db,'pair',ui)).rejects.toThrow('kinetic reset');
+  expect(device(db)).toEqual(paired);
+ }
+ // An unreachable keychain is not a lost key: never suggest a reset for it.
+ ui.vault={set:async()=>{},get:async()=>{throw Error('locked')}} as any;
+ await expect(setup(db,'pair',ui)).rejects.toThrow('vault');
+});
