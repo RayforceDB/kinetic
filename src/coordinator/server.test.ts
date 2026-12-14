@@ -114,3 +114,17 @@ test('the server refuses to start without required options',()=>{
   expect(r.exitCode).not.toBe(0);
  }
 });
+
+test('with a GitHub client ID, nodes pair by signing in with GitHub',async()=>{
+ const db=new Database(':memory:');
+ const fetch=(async(url:string)=>url.endsWith('/device/code')
+  ?Response.json({device_code:'d',user_code:'ABCD-EFGH',expires_in:900,interval:0})
+  :url.endsWith('/access_token')?Response.json({access_token:'t'})
+  :Response.json({id:1,login:'octo',type:'User',created_at:'2015-01-01T00:00:00Z'})) as unknown as typeof globalThis.fetch;
+ const handle=createCoordinator({db,origin,verifier,log:()=>{},github:{clientId:'Iv1.0123456789abcdef',fetch}});
+ const send=(path:string,body:object)=>handle(new Request('http://127.0.0.1:8080'+path,json(body)),'203.0.113.9');
+ const n=node();
+ expect(await (await send('/pair/request',{publicKey:n.key,name:'box'})).json()).toEqual({code:'ABCD-EFGH',method:'github',verify:'https://github.com/login/device'});
+ expect(await (await send('/pair/status',{publicKey:n.key,code:'ABCD-EFGH'})).json()).toEqual({state:'approved',login:'octo'});
+ expect((await handle(new Request('http://127.0.0.1:8080/node/v1',json(n.signed({op:'poll',limit:0,held:0}))),'203.0.113.9')).status).toBe(200);
+});

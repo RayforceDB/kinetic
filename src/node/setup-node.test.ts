@@ -11,7 +11,7 @@ test('pairing never authorizes a provider or resets local policy',async()=>{
  let prompt='';ui.say=s=>prompt=s;
  await setup(db,'pair',ui);
  expect(actions).toEqual(['/pair/request','/pair/status','/pair/status']);
- expect(prompt).toContain("invitation link");
+ expect(prompt).toContain("operator to approve");
  const slots=()=>db.query('select slots from role_policy order by provider').values();expect(slots()).toEqual([[0],[0]]);
  await setup(db,'pair',ui);await setup(db,'pause',ui);await setup(db,'pair',ui);expect(actions.length).toBe(3);expect(slots()).toEqual([[0],[0]]);
 });
@@ -97,4 +97,40 @@ test('resume restores authorized capacity and reset forgets only the key and pai
  // Resume on a database that never authorized anything changes nothing.
  using fresh=new Database(':memory:');for(const n of ['claude','codex'] as const)configure(fresh,n,0,true);
  await setup(fresh,'resume',ui);expect(fresh.query('select sum(slots) from role_policy').values()).toEqual([[0]]);
+});
+
+import {githubPairing} from '../coordinator/github-pair';
+import {GITHUB_DEVICE,Refused} from './setup-node';
+function githubNode(user:object,policy?:{minAgeDays?:number}){
+ const node=new Database(':memory:'),server=new Database(':memory:');
+ const fetch=(async(url:string)=>url.endsWith('/device/code')
+  ?Response.json({device_code:'d',user_code:'WDJB-MJHT',expires_in:900,interval:0})
+  :url.endsWith('/access_token')?Response.json({access_token:'t'}):Response.json(user)) as unknown as typeof globalThis.fetch;
+ const signIn=githubPairing(server,{clientId:'Iv1.0123456789abcdef',fetch,policy});
+ const {ui,actions}=fixture();const said:string[]=[];ui.say=s=>said.push(s);
+ ui.post=async(path,data)=>(await signIn(new Request(host+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}))).json();
+ return {node,ui,actions,said};
+}
+test('GitHub sign-in pairs the node, opens only GitHub, and records the login',async()=>{
+ const {node,ui,actions,said}=githubNode({id:5,login:'octo-cat',type:'User',created_at:'2015-01-01T00:00:00Z'});
+ await setup(node,'pair',ui);
+ expect(said[0]).toBe('Sign in with GitHub at github.com/login/device · WDJB-MJHT');
+ expect(actions).toEqual([GITHUB_DEVICE]);
+ expect(node.query('select approved,login from device').get()).toEqual({approved:1,login:'octo-cat'});
+ said.length=0;await setup(node,'status',ui);
+ expect(said[0]).toBe('Paired as @octo-cat · local policy');
+});
+test('a refused GitHub account is reported and leaves the node unpaired',async()=>{
+ const {node,ui}=githubNode({id:6,login:'new',type:'User',created_at:new Date().toISOString()},{minAgeDays:30});
+ const error=await setup(node,'pair',ui).catch(e=>e);
+ expect(error).toBeInstanceOf(Refused);
+ expect(error.reason).toBe('account-too-new');
+ expect(node.query('select approved from device').values()).toEqual([[0]]);
+});
+test('a coordinator cannot make the node open another URL',async()=>{
+ using node=new Database(':memory:');const {ui,actions}=fixture();const said:string[]=[];ui.say=s=>said.push(s);
+ ui.post=async path=>path==='/pair/request'?{code:'WDJB-MJHT',method:'github',verify:'https://evil.example/login'}:{state:'approved'};
+ await setup(node,'pair',ui);
+ expect(actions).toEqual([]);
+ expect(said[0]).toContain('operator to approve');
 });

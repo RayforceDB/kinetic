@@ -45,11 +45,48 @@ listen on a public address. Drop `--trust-proxy` in that case.
 Nodes use `https://kinetic.rayforcedb.com` unless built otherwise
 (`src/node/setup-node.ts`).
 
+## Contributor sign-in with GitHub
+
+Every contributor is a GitHub account. Kinetic records which account each
+node belongs to, so its work can be credited to that person on GitHub. With a
+GitHub App client ID, nodes pair by signing in to GitHub; no operator approval
+is needed.
+
+1. In the organization's settings, open Developer settings > GitHub Apps and
+   create an app. Turn off the webhook. Under "Where can this GitHub App be
+   installed?" choose any account, so open source projects can add it later.
+2. Check "Enable Device Flow". Sign-in needs no repository permissions.
+3. Copy the client ID (it starts with `Iv`). No client secret is used.
+4. Start the server with it:
+
+```sh
+bun src/coordinator/server.ts --db=... --origin=... \
+  --github-client-id=Iv23liEXAMPLE [--github-min-age-days=30] [--github-allow=alice,bob]
+```
+
+The node shows a code and opens `https://github.com/login/device`. Nodes open
+only that exact page, whatever a coordinator sends. Once the contributor signs
+in, the coordinator reads their account ID and login, binds the node's key to
+it, and discards the token. GitHub's device code and token are never stored.
+
+Policy:
+
+- Only user accounts can pair, not organizations or bots.
+- `--github-min-age-days` (default 30) refuses newer accounts, which makes
+  throwaway accounts less useful. Use 0 to accept any age.
+- `--github-allow` limits sign-in to the listed logins.
+
+A refused account sees the reason on its node, and nothing is paired. One
+account can pair several computers.
+
+Without `--github-client-id`, the operator approves each node at `/pair` as
+described below.
+
 ## Routes
 
 | Route | Who | Purpose |
 | --- | --- | --- |
-| `GET/POST /pair` | operator | Enter a device's code, review its name and key fingerprint, approve |
+| `GET/POST /pair` | operator | Without GitHub sign-in: enter a device's code, review its name and key fingerprint, approve |
 | `POST /pair/request`, `/pair/status` | nodes | Request a pairing code and poll for approval |
 | `POST /node/v1` | paired nodes | Signed polls, heartbeats and results |
 | `GET /healthz` | monitoring | Liveness |

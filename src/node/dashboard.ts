@@ -4,7 +4,7 @@ import type {Database} from 'bun:sqlite';
 import {controls} from './live';
 import {render} from './terminal-view';
 import {REFUSED} from './local-model';
-import {setup,RESET,type UI} from './setup-node';
+import {setup,RESET,Refused,type UI} from './setup-node';
 import {enabledRoles,toggleRole,PROJECT_ROLES,type ProjectRole} from '../shared/project-policy';
 // Opt-in rows for tool-free public RayforceDB tasks. Off until the operator presses O on a row;
 // the choice lives in the node database, so it survives restarts and is re-read on every paint.
@@ -88,7 +88,7 @@ export async function dashboard(db:Database,ui:UI,c=controls(db),connection=()=>
   }
   paint();
  }
- function onData(b:Buffer){key(b).catch(e=>{message=(e as Error)?.message===RESET?'Keychain lost the paired key · run kinetic reset':'Action failed · check connection and system keychain';paint()})}
+ function onData(b:Buffer){key(b).catch(e=>{message=(e as Error)?.message===RESET?'Keychain lost the paired key · run kinetic reset':e instanceof Refused?`GitHub account not accepted · ${e.reason}`:'Action failed · check connection and system keychain';paint()})}
  const timer=setInterval(()=>{if(!busy)paint()},1500);
  const signals=['SIGINT','SIGTERM','SIGHUP'] as const;
  for(const s of signals)process.on(s,exit);

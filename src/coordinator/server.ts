@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {pairing} from './device-pair';
 import {deviceChannel} from './device-channel';
 import {panelAccess} from './panel-auth';
+import {githubPairing,type Policy} from './github-pair';
 
 // The public coordinator: pairing and the signed node channel behind one
 // listener. Handlers see URLs rebuilt from the configured public origin, never
@@ -14,6 +15,7 @@ export type Options={
  origin:string,           // public https origin, for example https://kinetic.example.org
  verifier:string,         // SHA-256 hex of the operator's random 64-hex password
  trustProxy?:boolean,     // take the client address from the proxy's X-Forwarded-For
+ github?:{clientId:string,policy?:Policy,fetch?:typeof fetch}, // pair by GitHub sign-in
  log?:(line:Record<string,unknown>)=>void,
  now?:()=>number,
 };
@@ -46,6 +48,7 @@ export function createCoordinator(options:Options){
  const now=options.now??Date.now;
  const operator=panelAccess(options.verifier);
  const pair=pairing(options.db),channel=deviceChannel(options.db);
+ const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;
  const limited=rateLimiter(now);
  const log=options.log??(line=>console.log(JSON.stringify(line)));
  const plain=(status:number,headers:Record<string,string>={})=>new Response(null,{status,headers:{'cache-control':'no-store',...headers}});
@@ -59,7 +62,7 @@ export function createCoordinator(options:Options){
    if(!operator(req))return plain(401,{'www-authenticate':'Basic realm="Kinetic coordinator", charset="UTF-8"'});
    return pair(forwarded,true);
   }
-  if(path==='/pair/request'||path==='/pair/status')return pair(forwarded,false);
+  if(path==='/pair/request'||path==='/pair/status')return signIn?signIn(forwarded):pair(forwarded,false);
   return plain(404);
  }
 
@@ -89,6 +92,7 @@ export function createCoordinator(options:Options){
 
 const usage=`Usage: bun src/coordinator/server.ts --db=PATH --origin=https://HOST [--listen=ADDRESS:PORT]
   [--tls-cert=FILE --tls-key=FILE] [--trust-proxy]
+  [--github-client-id=ID [--github-min-age-days=N] [--github-allow=LOGIN,...]]
 Reads the operator verifier (SHA-256 hex of a random 64-hex password) on stdin.`;
 
 if(import.meta.main){
@@ -98,16 +102,21 @@ if(import.meta.main){
   if(!m||args.has(m[1]!)){console.error(usage);process.exit(2)}
   args.set(m[1]!,m[2]??'true');
  }
- const known=new Set(['db','origin','listen','tls-cert','tls-key','trust-proxy']);
+ const known=new Set(['db','origin','listen','tls-cert','tls-key','trust-proxy','github-client-id','github-min-age-days','github-allow']);
  if(!args.get('db')||!args.get('origin')||[...args.keys()].some(k=>!known.has(k))||args.has('tls-cert')!==args.has('tls-key')){console.error(usage);process.exit(2)}
  const [hostname,port]=(()=>{const m=/^(.+):(\d+)$/.exec(args.get('listen')??'127.0.0.1:8080');if(!m){console.error(usage);process.exit(2)}return [m[1]!.replace(/^\[|\]$/g,''),Number(m[2])]})();
  const db=new Database(args.get('db')!,{create:true});
  db.run('PRAGMA journal_mode=WAL');db.run('PRAGMA busy_timeout=5000');
+ const age=Number(args.get('github-min-age-days')??30);
+ if(!args.has('github-client-id')&&(args.has('github-min-age-days')||args.has('github-allow'))||!Number.isInteger(age)||age<0){console.error(usage);process.exit(2)}
+ const github=args.has('github-client-id')?{clientId:args.get('github-client-id')!,policy:{minAgeDays:age,
+  allow:args.has('github-allow')?new Set(args.get('github-allow')!.split(',').map(l=>l.trim().toLowerCase()).filter(Boolean)):undefined}}:undefined;
  let handle:ReturnType<typeof createCoordinator>;
- try{handle=createCoordinator({db,origin:args.get('origin')!,verifier:(await Bun.stdin.text()).trim(),trustProxy:args.has('trust-proxy')})}
+ try{handle=createCoordinator({db,origin:args.get('origin')!,verifier:(await Bun.stdin.text()).trim(),trustProxy:args.has('trust-proxy'),github})}
  catch(e){
   db.close();
-  console.error((e as Error).message==='origin'?'--origin must be a bare https origin, such as https://kinetic.example.org':'Expected the operator verifier (64 lowercase hex characters) on stdin.');
+  const m=(e as Error).message;
+  console.error(m==='GitHub client ID required'?'--github-client-id is not a valid client ID.':m==='origin'?'--origin must be a bare https origin, such as https://kinetic.example.org':'Expected the operator verifier (64 lowercase hex characters) on stdin.');
   process.exit(2);
  }
  const tls=args.has('tls-cert')?{cert:readFileSync(args.get('tls-cert')!,'utf8'),key:readFileSync(args.get('tls-key')!,'utf8')}:undefined;

@@ -7,6 +7,9 @@ import {forgetKey} from './device-key';
 const origin='https://kinetic.rayforcedb.com';
 const engines:Engine[]=['claude','codex'];
 export const host=origin;
+export const GITHUB_DEVICE='https://github.com/login/device';
+// Thrown when the coordinator's policy turns down the GitHub account that signed in.
+export class Refused extends Error{constructor(readonly reason:string){super(`The coordinator did not accept this GitHub account (${reason}).`);this.name='Refused'}}
 export const RESET='The system keychain no longer holds the key of this paired computer. Run kinetic reset, then kinetic to pair again.';
 export type UI={say:(s:string)=>void,open:(url:string)=>void,
  status:(n:Engine,cancel?:AbortSignal)=>Promise<string>,login:(n:Engine,cancel?:AbortSignal)=>Promise<boolean>,
@@ -15,10 +18,12 @@ const SERVICE='com.rayforcedb.kinetic';
 export async function setup(db:Database,cmd:"pair"|"pause"|"resume"|"status",ui:UI){
  for(const n of engines)configure(db,n,0,true);
  db.run('CREATE TABLE IF NOT EXISTS device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL)');
- const info=()=>db.query('select * from device').get() as {account:string,publicKey:string,approved:number}|null;
+ // The GitHub account the coordinator bound this key to, when it pairs by GitHub sign-in.
+ if(!db.query("SELECT 1 FROM pragma_table_info('device') WHERE name='login'").get())db.run('ALTER TABLE device ADD COLUMN login TEXT');
+ const info=()=>db.query('select * from device').get() as {account:string,publicKey:string,approved:number,login:string|null}|null;
  let node=info();
  const show=()=>{
-  ui.say(node?.approved?'Paired · local policy':'Not paired');
+  ui.say(!node?.approved?'Not paired':node.login?`Paired as @${node.login} · local policy`:'Paired · local policy');
   for(const row of db.query(`SELECT provider,slots,${heldSql(db)} AS held FROM role_policy p ORDER BY provider`).all() as any[])ui.say(`${row.provider}: limit ${row.slots}, held ${row.held}`);
  };
  if(cmd==='pause')db.run('UPDATE role_policy SET slots=0');
@@ -44,16 +49,22 @@ export async function setup(db:Database,cmd:"pair"|"pause"|"resume"|"status",ui:
   const key=publicKey.export({format:'der',type:'spki'}).toString('base64');
   try{await ui.vault.set({...entry,value:privateKey.export({format:'pem',type:'pkcs8'}).toString()})}catch{throw Error('vault')}
   if(await stored()!==key)throw Error('vault');
-  db.run('INSERT OR REPLACE INTO device VALUES(1,?,?,0)',[account,key]);forgetKey();node=info()!;
+  db.run('INSERT OR REPLACE INTO device(id,account,publicKey,approved) VALUES(1,?,?,0)',[account,key]);forgetKey();node=info()!;
  }
  if(!node.approved){
   const publicKey=node.publicKey;
-  const {code}=await ui.post('/pair/request',{publicKey,name:hostname().replace(/[^a-zA-Z0-9.-]/g,'-').slice(0,40)||'node'});
+  const {code,method,verify}=await ui.post('/pair/request',{publicKey,name:hostname().replace(/[^a-zA-Z0-9.-]/g,'-').slice(0,40)||'node'});
   if(typeof code!=='string'||!/^[A-Z0-9-]{6,24}$/.test(code))throw Error('pair');
-  ui.say(`Enter this code in your Kinetic invitation link · ${code}`);
-  for(let i=0;i<200;i++){
-   await ui.wait();const {state}=await ui.post('/pair/status',{publicKey,code});
-   if(state==='approved'){db.run('UPDATE device SET approved=1 WHERE publicKey=?',[publicKey]);break}
+  // Only GitHub's own device page is ever opened, whatever the coordinator sends.
+  if(method==='github'&&verify===GITHUB_DEVICE){ui.say(`Sign in with GitHub at github.com/login/device · ${code}`);ui.open(GITHUB_DEVICE)}
+  else ui.say(`Ask the coordinator operator to approve this code · ${code}`);
+  // GitHub device codes last 15 minutes.
+  for(let i=0;i<300;i++){
+   await ui.wait();const {state,login,reason}=await ui.post('/pair/status',{publicKey,code});
+   if(state==='approved'){
+    db.run('UPDATE device SET approved=1,login=? WHERE publicKey=?',[typeof login==='string'&&/^[A-Za-z0-9-]{1,39}$/.test(login)?login:null,publicKey]);break;
+   }
+   if(state==='refused')throw new Refused(typeof reason==='string'?reason.replace(/[^a-z-]/g,'').slice(0,40)||'policy':'policy');
    if(state!=='pending')break;
   }
   node=info()!;if(!node.approved)throw Error('pair');
