@@ -1,0 +1,195 @@
+import {test,expect} from 'bun:test';
+import {Database} from 'bun:sqlite';
+import {mkdtempSync,rmSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
+import {generateKeyPairSync,randomBytes,sign} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {deviceChannel,devicePin} from './device-channel';
+import {exchange} from './device-client';
+import {pairing} from './device-pair';
+import {runtime} from './live-run';
+import {setup,host,type UI} from './setup-node';
+import {enqueue} from './node-dispatch';
+import raw from './offline-task.json';
+import {pilotTask} from './pilot-task';
+import {claimRole} from './role-slots';
+test('approved node polls, runs once and recovers missing delivery after restart',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'node-e2e-')),old=process.env.PATH;
+ const marker=join(dir,'launch');
+ try{
+  writeFileSync(join(dir,'claude'),`#!${process.execPath}\nimport {appendFileSync} from 'node:fs';await Bun.stdin.text();appendFileSync(${JSON.stringify(marker)},'x');console.log('fixture');`,{mode:0o700});
+  process.env.PATH=dir;
+  const open=()=>new Database(join(dir,'client.db'),{create:true});
+  const server=()=>new Database(join(dir,'server.db'),{create:true});
+  let db=open(),central=server(),channel=deviceChannel(central),pair=pairing(central);
+  let saved='',code='',drop=true;
+  const ui:UI={vault:{set:async({value})=>{saved=value},get:async()=>saved} as any,status:async()=> 'ready',login:async()=>false,open:()=>{},say:s=>{code=s.split(' · ').at(-1)!},wait:async()=>{
+   expect((await pair(new Request(host+'/pair',{method:'POST',headers:{Origin:host},body:new URLSearchParams({code})}),true)).status).toBe(200);
+  },post:async(path,data)=>{
+   if(drop&&path==='/node/v1'&&JSON.parse((data as any).payload).body.op==='result')throw Error('delivery lost');
+   const req=new Request(host+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+   const r=path==='/node/v1'?await channel(req):await pair(req,false);if(r.status!==200)throw Error('Denied');return r.json();
+  }};
+  await setup(db,'pair',ui);
+  const key=(db.query('select publicKey from device').get() as any).publicKey;
+  enqueue(central,devicePin(key),pilotTask(raw,'claude'));
+  const node=runtime(db),signal=new AbortController().signal;
+  node.control.change('claude','a');await exchange(db,node,ui,signal);
+  expect(central.query('select available from panel_poll').values()).toEqual([[0]]);
+  expect(central.query('select state from node_dispatch').values()).toEqual([['queued']]);
+  node.control.change('claude','p');await expect(exchange(db,node,ui,signal)).rejects.toThrow('delivery lost');
+  expect(central.query('select state from node_dispatch').values()).toEqual([['pending']]);
+  db.close();central.close();drop=false;db=open();central=server();channel=deviceChannel(central);
+  const second=runtime(db);second.control.change('claude','p');await exchange(db,second,ui,signal);
+  expect(central.query('select state from node_dispatch').values()).toEqual([['finished']]);
+  expect(readFileSync(marker,'utf8')).toBe('x');
+  central.run('delete from device_pair_keys');await expect(exchange(db,second,ui,signal)).rejects.toThrow('Denied');
+  db.close();central.close();
+ }finally{process.env.PATH=old;rmSync(dir,{recursive:true,force:true})}
+});
+
+const task=pilotTask(raw,'claude');
+
+async function withPilot(visit:(fixture:{
+ local:()=>Database,central:()=>Database,pin:string,launched:()=>boolean,
+ ui:(post:UI['post'])=>UI,signal:AbortSignal,request:(body:object)=>Request,
+})=>Promise<void>){
+ const dir=mkdtempSync(join(tmpdir(),'node-grant-')),old=process.env.PATH;
+ const marker=join(dir,'launch');
+ try{
+  writeFileSync(join(dir,'claude'),`#!${process.execPath}\nimport {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(marker)},'x');console.log('fixture');`,{mode:0o700});
+  process.env.PATH=dir;
+  const local=()=>new Database(join(dir,'local.db'),{create:true});
+  const central=()=>new Database(join(dir,'central.db'),{create:true});
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  const key=publicKey.export({format:'der',type:'spki'}).toString('base64');
+  const pin=devicePin(key);
+  {
+   using db=local();
+   db.run('CREATE TABLE device (publicKey TEXT, account TEXT, approved INTEGER)');
+   db.run('INSERT INTO device VALUES(?,?,1)',[key,'fixture']);
+   using server=central();
+   pairing(server);
+   deviceChannel(server);
+   server.run('INSERT INTO device_pair_keys VALUES(?)',[key]);
+   enqueue(server,pin,task);
+  }
+  const ui=(post:UI['post']):UI=>({
+   post,vault:{get:async()=>privateKey.export({format:'pem',type:'pkcs8'}).toString(),set:async()=>{}},
+   status:async()=> 'ready',login:async()=>false,open:()=>{},say:()=>{},wait:async()=>{},
+  });
+  const request=(body:object)=>{
+   const payload=JSON.stringify({nonce:randomBytes(16).toString('hex'),time:Date.now(),body});
+   const signature=sign(null,Buffer.from('kinetic.node.v1\n'+payload),privateKey).toString('base64');
+   return signedRequest('/node/v1',{key,payload,signature});
+  };
+  await visit({local,central,pin,ui,request,launched:()=>existsSync(marker),signal:new AbortController().signal});
+ }finally{process.env.PATH=old;rmSync(dir,{recursive:true,force:true})}
+}
+
+function signedRequest(path:string,data:object){
+ return new Request('https://fixture.invalid'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+}
+
+function enable(node:ReturnType<typeof runtime>){
+ node.control.change('claude','a');
+ node.control.change('claude','p');
+}
+
+for(const [change,label] of [['p','pause'],['r','revoke']] as const){
+ test(`${label} after a run grant saves a refusal before delivery and replays it after restart`,()=>withPilot(async fixture=>{
+  const {id,digest}=task;
+  const refusal={op:'refused',id,digest};
+  {
+   using db=fixture.local();
+   using server=fixture.central();
+   const node=runtime(db),channel=deviceChannel(server);
+   expect((await channel(fixture.request(refusal))).status).toBe(403);
+   enable(node);
+   const ui=fixture.ui(async(path,data)=>{
+    const {body}=JSON.parse((data as {payload:string}).payload);
+    if(body.op==='poll'){
+     expect(body.limit).toBe(1);
+     const response=await channel(signedRequest(path,data));
+     expect(response.status).toBe(200);
+     const reply=await response.json();
+     expect(reply.offer.op).toBe('run');
+     // Change policy through another SQLite connection after the grant commits.
+     using other=fixture.local();
+     runtime(other).control.change('claude',change);
+     return reply;
+    }
+    expect(body).toEqual(refusal);
+    expect(node.lookup(task)).toEqual({op:'refused'});
+    throw Error('refusal delivery lost');
+   });
+   await expect(exchange(db,node,ui,fixture.signal)).rejects.toThrow('refusal delivery lost');
+   expect(server.query('SELECT id FROM node_refusal').get()).toBeNull();
+   expect(db.query('SELECT id FROM role_run').get()).toBeNull();
+   expect(node.control.agents().find(a=>a.name==='claude')?.held).toBe(0);
+  }
+  {
+   using db=fixture.local();
+   using server=fixture.central();
+   const node=runtime(db),channel=deviceChannel(server);
+   if(change==='r')enable(node);
+   const offers:string[]=[];
+   const ui=fixture.ui(async(path,data)=>{
+    const response=await channel(signedRequest(path,data));
+    expect(response.status).toBe(200);
+    const reply=await response.json();
+    if(Object.hasOwn(reply,'offer'))offers.push(reply.offer?.op??'idle');
+    return reply;
+   });
+   await exchange(db,node,ui,fixture.signal);
+   await exchange(db,node,ui,fixture.signal);
+   expect(offers).toEqual(['lookup','idle']);
+   expect(server.query('SELECT id,node_pin,digest FROM node_refusal').get()).toEqual({id,node_pin:fixture.pin,digest});
+   expect((await channel(fixture.request(refusal))).status).toBe(200);
+   expect((await channel(fixture.request({...refusal,digest:'0'.repeat(64)}))).status).toBe(403);
+   expect((await channel(fixture.request({...refusal,op:'result',output:'late'}))).status).toBe(403);
+   expect((await channel(fixture.request({...refusal,op:'failed',failure:'not-started'}))).status).toBe(403);
+   if(change==='p')node.control.change('claude','p');
+   expect(await node.runGranted(task,true)).toEqual({op:'refused'});
+   expect(db.query('SELECT id FROM role_run').get()).toBeNull();
+   expect(fixture.launched()).toBe(false);
+  }
+ }));
+}
+
+for(const claimed of [false,true]){
+ test(`lookup after restart leaves a ${claimed?'pending local claim':'lost grant'} unconfirmed`,()=>withPilot(async fixture=>{
+  {
+   using db=fixture.local();
+   using server=fixture.central();
+   const node=runtime(db),channel=deviceChannel(server);
+   enable(node);
+   const ui=fixture.ui(async(path,data)=>{
+    const response=await channel(signedRequest(path,data));
+    expect(response.status).toBe(200);
+    expect((await response.json()).offer.op).toBe('run');
+    if(claimed)expect(claimRole(db,task.id,task.digest,'claude')).toBe(true);
+    throw Error('exchange interrupted');
+   });
+   await expect(exchange(db,node,ui,fixture.signal)).rejects.toThrow('exchange interrupted');
+  }
+  using db=fixture.local();
+  using server=fixture.central();
+  const node=runtime(db),channel=deviceChannel(server);
+  const ui=fixture.ui(async(path,data)=>{
+   expect(JSON.parse((data as {payload:string}).payload).body.op).toBe('poll');
+   const response=await channel(signedRequest(path,data));
+   expect(response.status).toBe(200);
+   const reply=await response.json();
+   expect(reply.offer.op).toBe('lookup');
+   return reply;
+  });
+  await exchange(db,node,ui,fixture.signal);
+  await exchange(db,node,ui,fixture.signal);
+  expect(node.lookup(task)).toEqual(claimed?{op:'pending'}:null);
+  expect(server.query('SELECT state,result FROM node_dispatch').get()).toEqual({state:'pending',result:null});
+  expect(server.query('SELECT id FROM node_refusal').get()).toBeNull();
+  expect(server.query('SELECT id FROM node_failure').get()).toBeNull();
+  expect(fixture.launched()).toBe(false);
+ }));
+}

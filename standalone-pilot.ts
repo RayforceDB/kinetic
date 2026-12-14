@@ -1,0 +1,122 @@
+import { Database } from 'bun:sqlite';
+import { devicePin } from './device-channel';
+import { verifyOffline } from './offline-result';
+import { pilotTask } from './pilot-task';
+import raw from './offline-task.json';
+
+const task = pilotTask(raw, 'claude');
+const packet = JSON.stringify(task);
+const identity = { id: task.id, digest: task.digest };
+
+type Assignment = {
+  node_pin: string;
+  task: string;
+  state: 'queued' | 'pending' | 'finished';
+  result: string | null;
+};
+
+/** Queue the device-channel pilot after both gateway handlers initialize the ledger. */
+export function enqueueStandalonePilot(db: Database, publicKey: string) {
+  if (db.inTransaction) throw Error('Pilot enqueue requires an independent transaction');
+  return db.transaction(() => {
+    if (!db.query('SELECT 1 FROM device_pair_keys WHERE public_key = ?').get(publicKey)) {
+      return { ...identity, state: 'unapproved' as const };
+    }
+
+    const nodePin = devicePin(publicKey);
+    const saved = db.query<Pick<Assignment, 'node_pin' | 'task'>, [string]>(
+      'SELECT node_pin, task FROM node_dispatch WHERE id = ?',
+    ).get(task.id);
+    if (saved && (saved.node_pin !== nodePin || saved.task !== packet)) {
+      return { ...identity, state: 'conflict' as const };
+    }
+
+    if (!saved) {
+      // The generic enqueue owns its transaction. Write the assignment and
+      // clock here so the approval check is inside the same write transaction.
+      db.run(`
+        INSERT INTO node_dispatch (id, node_pin, task, state) VALUES (?, ?, ?, 'queued')
+      `, [task.id, nodePin, packet]);
+      db.run(`
+        INSERT INTO panel_clock (id, queued_at) VALUES (?, ?)
+        ON CONFLICT (id) DO UPDATE SET queued_at = excluded.queued_at
+        WHERE panel_clock.queued_at IS NULL
+      `, [task.id, Date.now()]);
+    }
+    return { ...identity, nodePin, state: saved ? 'existing' as const : 'queued' as const };
+  }).immediate();
+}
+
+type ReceiptRow = Assignment & {
+  refused: string | null;
+  refusal_digest: string | null;
+  failed: string | null;
+  failure_digest: string | null;
+  kind: 'exited' | 'not-started' | null;
+};
+
+/** Read the fixed assignment and verify its durable receipt without changing the ledger. */
+export function verifyStandalonePilot(db: Database) {
+  const row = db.query<ReceiptRow, [string]>(`
+    SELECT d.node_pin, d.task, d.state, d.result,
+      r.node_pin AS refused, r.digest AS refusal_digest,
+      f.node_pin AS failed, f.digest AS failure_digest, f.kind
+    FROM node_dispatch AS d
+    LEFT JOIN node_refusal AS r ON r.id = d.id
+    LEFT JOIN node_failure AS f ON f.id = d.id
+    WHERE d.id = ?
+  `).get(task.id);
+  if (!row) return { ...identity, state: 'missing' as const };
+  if (row.task !== packet) return { ...identity, state: 'conflict' as const };
+
+  const assignment = { ...identity, nodePin: row.node_pin };
+  const invalid = { ...assignment, state: 'invalid' as const };
+  if (row.refused !== null || row.failed !== null) {
+    if (row.state !== 'pending' || (row.refused !== null && row.failed !== null)) return invalid;
+    if (row.refused === row.node_pin && row.refusal_digest === task.digest) {
+      return { ...assignment, state: 'refused' as const };
+    }
+    if (row.failed === row.node_pin && row.failure_digest === task.digest && row.kind !== null) {
+      return { ...assignment, state: 'failed' as const, kind: row.kind };
+    }
+    return invalid;
+  }
+  if (row.state !== 'finished') return { ...assignment, state: row.state };
+  if (row.result === null) return invalid;
+
+  try {
+    // Keep the stored JSON intact so the verifier can detect duplicate fields.
+    const review = verifyOffline(task, task.digest, `{"state":"finished","result":${row.result}}`);
+    return { ...assignment, state: 'verified' as const, ...review };
+  } catch {
+    return invalid;
+  }
+}
+
+const exitCodes = {
+  existing: 0, verified: 0, unapproved: 2, conflict: 3, invalid: 4, missing: 5,
+  pending: 6, refused: 7, failed: 8,
+} as const;
+
+function main(args: string[]) {
+  const [command, path, key] = args;
+  const enqueue = command === 'enqueue' && args.length === 3 && !!key;
+  const verify = command === 'verify' && args.length === 2;
+  if (!path || (!enqueue && !verify)) {
+    console.error('Usage: bun standalone-pilot.ts enqueue DB PUBLIC_KEY | verify DB');
+    return 1;
+  }
+  try {
+    using db = new Database(path, enqueue ? { readwrite: true, create: false } : { readonly: true });
+    db.run('PRAGMA busy_timeout = 2000');
+    const result = enqueue ? enqueueStandalonePilot(db, key) : verifyStandalonePilot(db);
+    console.log(JSON.stringify(result));
+    if (result.state === 'queued') return enqueue ? 0 : 6;
+    return exitCodes[result.state];
+  } catch {
+    console.log(JSON.stringify({ state: 'error' }));
+    return 1;
+  }
+}
+
+if (import.meta.main) process.exitCode = main(Bun.argv.slice(2));
