@@ -134,3 +134,31 @@ test('a coordinator cannot make the node open another URL',async()=>{
  expect(actions).toEqual([]);
  expect(said[0]).toContain('operator to approve');
 });
+
+import {checkCoordinator,coordinator,CoordinatorMismatch,DEFAULT_COORDINATOR} from './setup-node';
+test('a node uses the coordinator its key was paired with',async()=>{
+ using db=new Database(':memory:');
+ expect(coordinator(db,undefined)).toBe(DEFAULT_COORDINATOR);
+ expect(coordinator(db,'https://kinetic.example.org/')).toBe('https://kinetic.example.org');
+ const {ui}=fixture();ui.origin='https://kinetic.example.org';
+ await setup(db,'pair',ui);
+ expect(db.query('select coordinator from device').get()).toEqual({coordinator:'https://kinetic.example.org'});
+ // Once paired, the stored coordinator wins, and a different request is an error, not a silent switch.
+ expect(coordinator(db,undefined)).toBe('https://kinetic.example.org');
+ expect(()=>coordinator(db,'https://other.example.org')).toThrow(CoordinatorMismatch);
+ const said:string[]=[];ui.say=s=>said.push(s);await setup(db,'status',ui);
+ expect(said).toContain('Coordinator: https://kinetic.example.org');
+});
+test('coordinators must be https, except on this machine',()=>{
+ expect(checkCoordinator('http://127.0.0.1:8080')).toBe('http://127.0.0.1:8080');
+ expect(checkCoordinator('http://localhost:8080')).toBe('http://localhost:8080');
+ for(const bad of ['http://kinetic.example.org','https://kinetic.example.org/path','https://user:pw@kinetic.example.org','ftp://x','kinetic.example.org',''])
+  expect(()=>checkCoordinator(bad)).toThrow('coordinator');
+});
+test('keys paired before coordinators were recorded keep the default',async()=>{
+ using db=new Database(':memory:');
+ db.run('CREATE TABLE device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL)');
+ db.run("INSERT INTO device VALUES(1,'a','k',1)");
+ expect(coordinator(db,undefined)).toBe(DEFAULT_COORDINATOR);
+ expect(()=>coordinator(db,'https://kinetic.example.org')).toThrow(CoordinatorMismatch);
+});

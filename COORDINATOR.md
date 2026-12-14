@@ -42,8 +42,9 @@ kinetic.example.org {
 To terminate TLS in Bun instead, add `--tls-cert=FILE --tls-key=FILE` and
 listen on a public address. Drop `--trust-proxy` in that case.
 
-Nodes use `https://kinetic.rayforcedb.com` unless built otherwise
-(`src/node/setup-node.ts`).
+Nodes use `https://kinetic.rayforcedb.com` by default. Contributors join your
+coordinator by pairing with `KINETIC_COORDINATOR=https://kinetic.example.org kinetic`.
+The node records the coordinator with its key.
 
 ## Contributor sign-in with GitHub
 

@@ -31,6 +31,11 @@ kinetic
 The installer verifies the binary's SHA-256 checksum and installs to
 `~/.local/bin`. Set `KINETIC_VERSION=1.2.3` to install a specific release.
 
+Nodes use the coordinator at `kinetic.rayforcedb.com`. To join another one,
+set `KINETIC_COORDINATOR=https://its.origin` the first time you pair. The
+node remembers which coordinator its key belongs to, and `kinetic reset`
+forgets it.
+
 `kinetic` opens the dashboard. Press `B` to pair: sign in with GitHub at the
 page it opens. Press `A` to authorize Claude, then `O` to opt in to reviews.
 `J` chooses projects, and `?` lists every key. The dashboard shows your

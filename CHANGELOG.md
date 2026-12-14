@@ -27,6 +27,8 @@ own coding agent to review public pull requests and are credited on GitHub.
   your contribution today, over 7 days and in total, a persistent activity
   log, an inline project chooser (`J`) and help (`?`). It adapts to the
   terminal size.
+- Join any coordinator with `KINETIC_COORDINATOR`. The node pins it to its
+  key.
 - New commands: `reset`, `resume`, `projects`, `limits`, `version`. Unknown
   commands print usage.
 
