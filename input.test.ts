@@ -1,5 +1,5 @@
-import {test, expect} from 'bun:test';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {test, expect, mock} from 'bun:test';
+import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {local} from './local';
@@ -36,6 +36,27 @@ test('distinct jobs retain input through review and refuse changed retries befor
 import {Database} from 'bun:sqlite';
 import {Ledger} from './ledger';
 import {round} from './protocol';
+
+test('a mask with trailing whitespace is rejected before admission or launch',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'kinetic-invalid-mask-'));
+  const job='ac'.repeat(16);
+  const launch=mock(async()=>{throw Error('unexpected launch')});
+  try {
+    const state=join(dir,'.kinetic');
+    mkdirSync(state);
+    const path=join(state,'jobs.db');
+    new Ledger(path).close();
+
+    await expect(local(['start',job,'01 '],dir,launch)).rejects.toThrow('mask');
+    expect(launch).not.toHaveBeenCalled();
+
+    const raw=new Database(path,{readonly:true});
+    try {
+      expect(raw.query('SELECT mask FROM inputs WHERE job=?').get(job)).toBeNull();
+      expect(raw.query('SELECT role FROM claims WHERE job=?').get(job)).toBeNull();
+    } finally {raw.close()}
+  } finally {rmSync(dir,{recursive:true,force:true})}
+});
 
 test('stopped author retains its admitted mask through replacement',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'kinetic-pin-'));
