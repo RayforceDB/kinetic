@@ -29,7 +29,7 @@ function open(path: string) {
 
 test('a lost run reply remains lookup-only across restarts, including while paused', () => withLedger(path => {
   const queued = task(1);
-  const result = { id: queued.id, digest: queued.digest, output: 'résumé\0\uD800\n' };
+  const result = { id: queued.id, digest: queued.digest, output: "résumé\n" };
 
   {
     using db = open(path);
@@ -65,7 +65,7 @@ test('assignments bind the node, ID and complete role packet', () => {
   using db = open(':memory:');
   const queued = task(1);
   const changed = makeTask(queued.id, base, 'test', 'Different instruction', 'source');
-  const result = { id: queued.id, digest: queued.digest, output: '' };
+  const result = { id: queued.id, digest: queued.digest, output: "done" };
 
   for (const invalid of [node.toUpperCase(), node.slice(1), node + '\n', 'g'.repeat(64)]) {
     expect(() => enqueue(db, invalid, queued)).toThrow(/node pin/i);
@@ -84,6 +84,8 @@ test('assignments bind the node, ID and complete role packet', () => {
   expect(() => recordResult(db, otherNode, result)).toThrow(/no matching dispatched assignment/i);
   expect(() => recordResult(db, node, { ...result, id: id(2) })).toThrow(/no matching dispatched assignment/i);
   expect(() => recordResult(db, node, { ...result, digest: changed.digest })).toThrow(/binding mismatch/i);
+  for (const output of ["", "  ", "résumé\0", "\uD800"])
+    expect(() => recordResult(db, node, { ...result, output })).toThrow(/result output/i);
   expect(() => recordResult(db, node, { ...result, output: 'é'.repeat(32769) })).toThrow(/result output/i);
   expect(nextDispatch(db, node, false)).toEqual({ op: 'lookup', task: queued });
   expect(recordResult(db, node, result)).toBe(true);

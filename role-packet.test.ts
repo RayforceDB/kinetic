@@ -71,7 +71,7 @@ test('task fields require primitive strings, a supported role and exact lowercas
   }
 });
 
-test('text limits use UTF-8 bytes and preserve opaque source and output', () => {
+test('text limits use UTF-8 bytes', () => {
   for (const char of ['x', 'é', '🙂']) {
     const charBytes = new TextEncoder().encode(char).length;
     const maxInstruction = char.repeat(4 * 1024 / charBytes);
@@ -83,10 +83,16 @@ test('text limits use UTF-8 bytes and preserve opaque source and output', () => 
     expect(() => checkTask({ ...task, source: maxText + 'x' })).toThrow('Invalid role task source');
     expect(() => checkResult(task, { ...result, output: maxText + 'x' })).toThrow('Invalid role result output');
   }
-  for (const opaque of ['', ' \t\n', source]) {
-    expect(makeTask(id, base, 'code', instruction, opaque).source).toBe(opaque);
-    expect(checkResult(task, { ...result, output: opaque }).output).toBe(opaque);
+});
+
+test('task sources stay opaque while outputs must be nonblank UTF-8 without NUL', () => {
+  for (const opaque of ['', ' \t\r\n\u00a0\ufeff', source, 'text\ud800', '\udc00text']) {
+    const assigned = makeTask(id, base, 'code', instruction, opaque);
+    expect(checkTask(JSON.parse(JSON.stringify(assigned))).source).toBe(opaque);
+    expect(() => checkResult(task, { ...result, output: opaque })).toThrow('Invalid role result output');
   }
+  const output = '\ufeff  café 🙂 \ufffd\r\n';
+  expect(checkResult(task, { ...result, output }).output).toBe(output);
 });
 
 test('validators require exactly the expected own enumerable data fields', () => {

@@ -1,5 +1,6 @@
 import type {Database} from 'bun:sqlite';
 import {createHash} from 'node:crypto';
+import {isRoleOutput} from './role-packet';
 export type Engine='codex'|'claude';
 function engine(x:Engine){if(x!=='codex'&&x!=='claude')throw Error('Unknown provider')}
 function pin(id:string,digest:string){
@@ -74,7 +75,7 @@ export function claimRole(db:Database,id:string,digest:string,provider:Engine){
  });
 }
 export function finishRole(db:Database,id:string,digest:string,provider:Engine,output:string){
- if(typeof output!=='string'||!output.trim()||Buffer.byteLength(output)>1024*1024||Buffer.from(output).toString()!==output||output.includes('\0'))throw Error('Invalid output');
+ if(!isRoleOutput(output))throw Error('Invalid output');
  return tx(db,()=>{
   const saved=recoverRole(db,id,digest);
   if(!saved||saved.provider!==provider)throw Error('Not assigned');

@@ -33,6 +33,11 @@ function boundedText(value: unknown, maxBytes: number): value is string {
     Buffer.byteLength(value, 'utf8') <= maxBytes;
 }
 
+export function isRoleOutput(value: unknown): value is string {
+  return boundedText(value, maxOutputBytes) && value.trim().length > 0 &&
+    !value.includes('\0') && Buffer.from(value, 'utf8').toString('utf8') === value;
+}
+
 function buildTask(id: unknown, base: unknown, role: unknown, instruction: unknown, source: unknown) {
   if (!hex(id, 32)) throw Error('Invalid role task ID');
   if (!hex(base, 40)) throw Error('Invalid role task base');
@@ -66,6 +71,6 @@ export function checkResult(task: unknown, value: unknown) {
   const pinned = checkTask(task);
   const [id, digest, output] = fields(value, ['id', 'digest', 'output'], 'result');
   if (id !== pinned.id || digest !== pinned.digest) throw Error('Role result binding mismatch');
-  if (!boundedText(output, maxOutputBytes)) throw Error('Invalid role result output');
+  if (!isRoleOutput(output)) throw Error('Invalid role result output');
   return Object.freeze({ id, digest, output });
 }
