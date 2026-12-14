@@ -144,9 +144,25 @@ test('limit 2 runs two tasks at once while polling and heartbeats continue; stop
   // Two more that never finish: stop kills both providers and records their failures.
   rmSync(release);queue.push(review(3),review(4));
   await until(()=>started()===4);
-  await link.stop();
+  const notes:string[]=[];await link.stop(()=>notes.push('Stopping…'));expect(notes).toEqual(['Stopping…']);
   expect(link.running()).toBe(0);expect(c.jobs()).toEqual([]);
   expect([review(3),review(4)].map(t=>f.node.lookup(t,true))).toEqual([{op:'failed',failure:'exited'},{op:'failed',failure:'exited'}]);
   f.db.close();
  }finally{process.env.PATH=old;rmSync(dir,{recursive:true,force:true})}
+});
+
+test('stop aborts an in-flight request instead of waiting for it',async()=>{
+ const asked=Promise.withResolvers<void>();
+ const f=fixture((_path,_data,signal)=>{asked.resolve();return new Promise((_,reject)=>signal?.addEventListener('abort',()=>reject(signal.reason)))});
+ const link=connect(f.db,f.node,f.ui);
+ await asked.promise;
+ const notes:string[]=[];
+ const result=await Promise.race([link.stop(()=>notes.push('Stopping…')).then(()=>'stopped'),Bun.sleep(2000).then(()=>'hung')]);
+ expect(result).toBe('stopped');expect(notes).toEqual([]);
+ f.db.close();
+ // The real poster ties the loop signal to fetch alongside its 10 s timeout.
+ const quit=new AbortController();let seen:AbortSignal|undefined;
+ const post=poster('https://fixture.invalid',((_url:string,init:RequestInit)=>{seen=init.signal!;return new Promise((_,reject)=>init.signal!.addEventListener('abort',()=>reject(Error('aborted'))))}) as any);
+ const pending=post('/node/v1',{},quit.signal);quit.abort();
+ await expect(pending).rejects.toBeInstanceOf(NodeError);expect(seen?.aborted).toBe(true);
 });

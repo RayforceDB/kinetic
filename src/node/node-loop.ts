@@ -5,6 +5,7 @@ import {poll,handle} from './device-client';
 import {backoff,describe,NodeError} from './node-error';
 type Options={random?:()=>number,sleep?:(ms:number,signal:AbortSignal)=>Promise<void>,beat?:number};
 const pause=(ms:number,signal:AbortSignal)=>new Promise<void>(done=>{
+ if(signal.aborted)return done();
  const timer=setTimeout(done,ms);signal.addEventListener('abort',()=>{clearTimeout(timer);done()},{once:true});
 });
 export function connect(db:Database,node:ReturnType<typeof runtime>,ui:UI,{random=Math.random,sleep=pause,beat}:Options={}){
@@ -36,7 +37,8 @@ export function connect(db:Database,node:ReturnType<typeof runtime>,ui:UI,{rando
   }
  })();
  const halt=()=>{for(const job of node.control.jobs())if(job.state==='running')node.control.stop(job.id)};
- return {state:()=>state,running:()=>tasks.size,async stop(){
+ return {state:()=>state,running:()=>tasks.size,async stop(stopping=()=>{}){
+  if(tasks.size)stopping();
   controller.abort();halt();await loop;
   // A task admitted by the last poll is tracked by now; stop it too, then wait for every task.
   halt();await Promise.allSettled([...tasks]);

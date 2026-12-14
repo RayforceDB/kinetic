@@ -9,7 +9,7 @@ export const host=origin;
 export const RESET='The system keychain no longer holds the key of this paired computer. Run kinetic reset, then kinetic to pair again.';
 export type UI={say:(s:string)=>void,open:(url:string)=>void,
  status:(n:Engine,cancel?:AbortSignal)=>Promise<string>,login:(n:Engine,cancel?:AbortSignal)=>Promise<boolean>,
- post:(path:string,data:object)=>Promise<any>,wait:()=>Promise<void>,vault:Pick<typeof Bun.secrets,'get'|'set'>};
+ post:(path:string,data:object,signal?:AbortSignal)=>Promise<any>,wait:()=>Promise<void>,vault:Pick<typeof Bun.secrets,'get'|'set'>};
 const SERVICE='com.rayforcedb.kinetic';
 export async function setup(db:Database,cmd:"pair"|"pause"|"resume"|"status",ui:UI){
  for(const n of engines)configure(db,n,0,true);

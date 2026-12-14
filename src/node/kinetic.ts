@@ -56,7 +56,7 @@ try{
   const draining=()=>{};
   for(const s of signals)process.on(s,draining);
   try{await dashboard(db,ui,node.control,link.state)}finally{
-   try{await link.stop()}finally{for(const s of signals)process.off(s,draining)}
+   try{await link.stop(()=>console.error('Stopping…'))}finally{for(const s of signals)process.off(s,draining)}
   }
  }
 }catch(e){

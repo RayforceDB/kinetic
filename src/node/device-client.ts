@@ -23,7 +23,7 @@ export async function poll(db:Database,node:ReturnType<typeof runtime>,ui:UI,sig
   signal.throwIfAborted();
   const payload=JSON.stringify({nonce:randomBytes(16).toString('hex'),time:Date.now(),body});
   const signature=sign(null,Buffer.from('kinetic.node.v1\n'+payload),secret).toString('base64');
-  return ui.post('/node/v1',{key:device.publicKey,payload,signature});
+  return ui.post('/node/v1',{key:device.publicKey,payload,signature},signal);
  };
  const before=node.control.agents().find(a=>a.name==='claude')!;
  const enabled=!!before.capacity&&before.limit>0&&await ui.status('claude',signal)==='ready';

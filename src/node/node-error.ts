@@ -49,9 +49,10 @@ export async function boundedJson(r:Response,limit=LIMIT):Promise<any>{
 // POST JSON to the coordinator. /node/v1 maps its error contract to NodeError;
 // /pair/* keeps failing with Error('pair') on any non-2xx response.
 export function poster(host:string,fetcher:typeof fetch=fetch){
- return async(path:string,data:object):Promise<any>=>{
+ return async(path:string,data:object,cancel?:AbortSignal):Promise<any>=>{
+  const timeout=AbortSignal.timeout(10000),signal=cancel?AbortSignal.any([cancel,timeout]):timeout;
   let r:Response;
-  try{r=await fetcher(host+path,{method:'POST',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(10000)})}
+  try{r=await fetcher(host+path,{method:'POST',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify(data),signal})}
   catch(e){throw new NodeError('offline',String((e as Error)?.message??e))}
   if(r.ok)return boundedJson(r);
   if(!path.startsWith('/node/')){await r.body?.cancel();throw Error('pair')}
