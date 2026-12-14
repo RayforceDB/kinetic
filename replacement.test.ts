@@ -1,10 +1,13 @@
-import {test, expect} from 'bun:test';
+import {test, expect, mock} from 'bun:test';
+import {Database} from 'bun:sqlite';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {local} from './local';
 import {Ledger} from './ledger';
 import {capacity} from './capacity';
+import {digest,round} from './protocol';
+import {implement} from './example';
 
 test('lost replacement grant fences prior worker and cannot be reused',async()=>{
   const cwd=mkdtempSync(join(tmpdir(),'kinetic-replace-'));
@@ -40,7 +43,52 @@ test('lost replacement grant fences prior worker and cannot be reused',async()=>
   } finally {rmSync(cwd,{recursive:true,force:true})}
 });
 
-import {Database} from 'bun:sqlite';
+test('a stale stopped-attempt replacement leaves a reopened verified job unchanged',async()=>{
+  const cwd=mkdtempSync(join(tmpdir(),'kinetic-completed-'));
+  const path=join(cwd,'.kinetic','jobs.db');
+  const job='ad'.repeat(16);
+  const files=implement();
+  const report=digest(files);
+  const complete: NonNullable<Parameters<typeof local>[2]>=async(path,job,[role],attempt)=>{
+    const db=new Ledger(path);
+    try {
+      const coordinator=round(job,db,attempt);
+      coordinator.record(role,{job,role,value:role==='author'?files:report});
+      return {job,nodes:[],...coordinator.status()};
+    } finally {db.close()}
+  };
+  const snapshot=()=>{
+    const db=new Database(path,{readonly:true});
+    try {
+      return {
+        results:db.query('SELECT * FROM ledger WHERE job=? ORDER BY role').all(job),
+        heads:db.query('SELECT * FROM heads WHERE job=? ORDER BY role').all(job),
+        attempts:db.query('SELECT * FROM attempts WHERE job=? ORDER BY seq').all(job),
+      };
+    } finally {db.close()}
+  };
+  try {
+    await local(['start',job],cwd,complete);
+    await expect(local(['resume',job],cwd,async()=>{throw Error('stopped')})).rejects.toThrow('stopped');
+    const stopped=await local(['status',job],cwd);
+    expect(stopped).toMatchObject({state:'unconfirmed',role:'reviewer'});
+    const retry=['replace-stopped',job,(stopped as {attempt:string}).attempt];
+    expect(await local(retry,cwd,complete)).toMatchObject({state:'verified',digest:report});
+
+    const saved=snapshot();
+    expect(saved.attempts).toHaveLength(3);
+    expect(saved.heads).toHaveLength(2);
+    expect(saved.results).toHaveLength(2);
+    const launch=mock(async()=>{throw Error('Unexpected launch')});
+    // Each local request opens the ledger afresh.
+    await expect(local(retry,cwd,launch)).rejects.toThrow('Already verified');
+    expect(await local(['status',job],cwd)).toMatchObject({state:'verified',digest:report});
+    expect(await local(['resume',job],cwd,launch)).toMatchObject({state:'verified',digest:report});
+    expect(launch).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(saved);
+  } finally {rmSync(cwd,{recursive:true,force:true})}
+});
+
 test('review replacement requires the original bytes and complete history', async()=>{
   const cwd=mkdtempSync(join(tmpdir(),'kinetic-review-'));
   const job='ce'.repeat(16);
@@ -74,8 +122,6 @@ test('review replacement requires the original bytes and complete history', asyn
   } finally {rmSync(cwd,{recursive:true,force:true})}
 });
 
-import {digest,round} from './protocol';
-import {implement} from './example';
 for(const stage of ['offer','receipt']) test(`author history must survive until reviewer ${stage}`,async()=>{
   const cwd=mkdtempSync(join(tmpdir(),'kinetic-history-'));
   const job='da'.repeat(16);
