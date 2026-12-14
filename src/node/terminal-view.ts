@@ -356,10 +356,13 @@ function activityLines(events: ActivityView[], cw: number, n: number): BodyLine[
   const shown = n > 0 ? events.slice(-n) : [];
   const lines: BodyLine[] = [{ segs: fit([[S.key, 'ACTIVITY'], [S.faint, ` last ${shown.length}`]], cw) }];
   if (!events.length) lines.push({ segs: fit([[S.faint, 'Nothing yet this session']], cw) });
+  // Times line up even when older entries carry a date.
+  const tw = longest(shown.map(e => clean(e.time)), 0, 16);
   for (const e of shown) {
     const kind = clean(e.kind);
     const t = ACTIVITY[kind] ?? { style: S.muted, glyph: '·' };
-    const segs: Seg[] = [[S.faint, clean(e.time) + ' '], [t.style, t.glyph + ' ']];
+    const time = clean(e.time);
+    const segs: Seg[] = [[S.faint, time + ' '.repeat(Math.max(0, tw - displayWidth(time))) + ' '], [t.style, t.glyph + ' ']];
     if (cw >= 44) segs.push([t.style, kind.padEnd(11)]);
     segs.push([S.text, clean(e.text)]);
     lines.push({ segs: fit(segs, cw) });
