@@ -80,6 +80,17 @@ export function failRole(db:Database,id:string,digest:string,provider:Engine,kin
   db.run('INSERT INTO role_failure(id,digest,provider,kind) VALUES(?,?,?,?)',[id,digest,provider,kind]);
  });
 }
+// Fails every claim of this provider that has neither output nor a failure.
+// Call only while holding the node instance lock: such claims then belong to
+// a process that has exited, which can no longer deliver a result here.
+export function failAbandoned(db:Database,provider:Engine):number{
+ engine(provider);
+ const open=(db.query('SELECT id,digest FROM role_run WHERE provider=? AND output IS NULL ORDER BY rowid').all(provider) as {id:string,digest:string}[])
+  .filter(r=>roleFailure(db,r.id,r.digest,provider)===null);
+ // Each failure commits on its own; failRole rechecks the row in its transaction.
+ for(const r of open)failRole(db,r.id,r.digest,provider,'exited');
+ return open.length;
+}
 function priorAdmission(db:Database,id:string,digest:string,provider:Engine):'existing'|'refused'|undefined{
  const saved=recoverRole(db,id,digest);
  if(saved){

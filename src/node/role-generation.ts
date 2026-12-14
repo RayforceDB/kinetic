@@ -3,17 +3,16 @@ import { GenerationFailed } from './local-model';
 import { failRole, finishRole } from '../shared/role-slots';
 import { checkResult, type checkTask } from '../shared/role-packet';
 
-// Only the provider adapter can attest a failed launch or confirmed exit.
-// A transport, validation or storage exception alone is not that evidence.
+// A claim must end in a result or a failure, or its slot stays held. The
+// adapter attests a failed launch or confirmed exit; any other error after the
+// claim (unreadable or invalid output, storage) is recorded as 'exited' too,
+// because askWith has already killed and awaited its child by then.
 export async function generateClaimed(db: Database, task: ReturnType<typeof checkTask>, generate: () => Promise<string>) {
   const { id, digest } = task;
-  let output: string;
   try {
-    output = await generate();
+    const output = await generate();
+    finishRole(db, id, digest, 'claude', checkResult(task, {id, digest, output}).output);
   } catch (error) {
-    if (!(error instanceof GenerationFailed)) throw error;
-    failRole(db, id, digest, 'claude', error.kind);
-    return;
+    failRole(db, id, digest, 'claude', error instanceof GenerationFailed ? error.kind : 'exited');
   }
-  finishRole(db, id, digest, 'claude', checkResult(task, {id, digest, output}).output);
 }
