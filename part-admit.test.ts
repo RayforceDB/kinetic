@@ -106,3 +106,28 @@ test('same round cannot requeue changed content under a different manifest',asyn
  for(const pin of [p1,p2])expect((await admitParts(db,pick,b.manifest,pin,changed)).state).toBe('conflict');
  expect(rows(db)).toEqual(saved);
 });
+
+import {partsCommand} from './parts-cli';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+test('parts CLI inspects without dispatch, admits once and collects read-only',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'parts-'));
+ try{
+  const path=join(dir,'controller.db');
+  using db=new Database(path);pairing(db);initDispatch(db);
+  db.run('INSERT INTO device_pair_keys (public_key) VALUES (?)',[k1]);
+  const args=[`--repo=${pick.repo}`,'--pr=5','--role=review','--round=1',`--base=${pick.base}`,`--head=${pick.head}`];
+  const plan=await partsCommand(['inspect',...args],mock());
+  expect(plan.state).toBe('inspected');expect(JSON.stringify(plan)).not.toContain('diff --git');
+  const flags=[...args,`--db=${path}`,`--pin=${p1}`,`--manifest=${plan.manifest}`];
+  await expect(partsCommand(['admit',...flags,'--round=1'],mock())).rejects.toThrow();
+  await expect(partsCommand(['admit',...flags.map(x=>x.replace('role=review','role=code'))],mock())).rejects.toThrow();
+  expect(rows(db).d.length).toBe(0);
+  expect((await partsCommand(['admit',...flags],mock())).state).toBe('queued');
+  const before=rows(db);expect(before.d.length).toBe(3);
+  expect((await partsCommand(['collect',...flags],mock())).state).toBe('incomplete');
+  expect((await partsCommand(['admit',...flags],mock())).state).toBe('existing');
+  expect(rows(db)).toEqual(before);
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});

@@ -126,3 +126,31 @@ bun test project-cli.test.ts
 The tests replace `globalThis.fetch` with a GitHub fixture and use disposable
 SQLite ledgers. Simulated device steps call `node-dispatch` directly. No
 network, provider or device is used.
+
+## Large public reviews
+
+Use `bun parts-cli.ts inspect SELECTION` with the same six selection flags as
+`project-cli.ts`, including `--role=review`. This is a read-only plan. It binds
+both commit IDs, the review round and the exact ordered patch to a manifest.
+Only supported public text patches over 65,536 bytes and up to 2 MiB qualify.
+Each of 2–64 parts contains whole files only, at most 64,000 bytes per part.
+Oversized files, quoted paths, unsupported diffs and incomplete file inventories
+are rejected, not truncated. Public GitHub API limits apply on every operation.
+
+Use a controller and node with multipart support and enable Reviews locally.
+Older clients skip these jobs. Use `project-cli.ts devices` for the approved pin.
+After checking the plan, substitute the same selection in both commands:
+
+```text
+bun parts-cli.ts admit SELECTION --db=PATH --pin=PIN --manifest=HASH
+bun parts-cli.ts collect SELECTION --db=PATH --pin=PIN --manifest=HASH
+```
+
+Admission queues the complete set atomically. An exact replay returns `existing`;
+a partial or conflicting set must be reconciled, not restarted under a new round.
+Collection is read-only and requires fresh public refs and the inspected manifest.
+Inspect and successful admission exit 0. Errors exit 1; conflicts, incomplete
+coverage or non-passing findings exit 2. A complete all-pass set exits **10**
+(`integration-required`): have an independent reviewer check cross-file effects
+on the exact combined revision and run its integration tests. No part or set of
+parts constitutes PR approval. Neither command posts to GitHub or merges.

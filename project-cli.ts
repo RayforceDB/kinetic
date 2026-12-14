@@ -230,4 +230,5 @@ export async function main(args: string[], io: IO = {out: l => console.log(l), e
   } catch (e) { return fail(e); }
 }
 
+export {parse,only,selection,checkPin,SELECTION_FLAGS};
 if (import.meta.main) process.exitCode = await main(Bun.argv.slice(2));
