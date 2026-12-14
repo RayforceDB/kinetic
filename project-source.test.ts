@@ -88,3 +88,18 @@ for(const role of ['review','code','test'] as const)test(`exact ${role} receipt 
  const changed=(await publicPacket({...pick,role,round:2},request)).task;
  expect(verifyProject(db,changed,changed.digest,pin).state).toBe('missing');
 });
+
+test('project review permits exactly one JSON fence without editing the receipt',async()=>{
+ const good='{"verdict":"changes","summary":"fixture"}';
+ const fenced='```json\n'+good+'\n```\n';
+ for(const output of [fenced,'intro\n'+fenced,fenced+'end',fenced+fenced,fenced.replace('{','{"verdict":"pass",')]){
+  using db=new Database(':memory:');deviceChannel(db);
+  const pin='a'.repeat(64),request=async(path:string)=>path.includes('/compare/')?diff:JSON.stringify(pr);
+  const {task}=await publicPacket({...pick,role:'review'},request);
+  enqueue(db,pin,task);nextDispatch(db,pin,true);
+  recordResult(db,pin,{id:task.id,digest:task.digest,output});
+  const before=db.query('SELECT result FROM node_dispatch').values();
+  expect(verifyProject(db,task,task.digest,pin)).toMatchObject(output===fenced?{state:'verified',verdict:'changes'}:{state:'invalid'});
+  expect(db.query('SELECT result FROM node_dispatch').values()).toEqual(before);
+ }
+});
