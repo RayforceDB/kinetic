@@ -53,7 +53,17 @@ async function read(path:string,accept:string,maxBytes:number){
  for await(const part of r.body){size+=part.length;if(size>maxBytes)throw Error('Oversize GitHub response');chunks.push(Buffer.from(part))}
  return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
 }
+export async function publicReviewSource(selection:Selection,request=read){
+ if(selection.role!=="review")throw Error("Expected review");
+ return fetchPatch(selection,request,2*1024*1024);
+}
 export async function publicPacket(selection:Selection,request=read){
+ const fixed={...selection};
+ const {source,patchHash}=await fetchPatch(fixed,request,65536);
+ const {repo,number,base,head,role,round}=fixed;
+ return {task:projectTask({repo,number,base,head,role,round,source}),patchHash};
+}
+async function fetchPatch(selection:Selection,request:typeof read,maxBytes:number){
  const {repo,number,base,head,role,round}=selection;
  const fixed={repo,number,base,head,role,round};
  projectTask({...fixed,source:'validation'});
@@ -66,10 +76,10 @@ export async function publicPacket(selection:Selection,request=read){
   return {files,additions,deletions};
  }
  const stats=await confirm();
- const source=await request(`${repo}/compare/${base}...${head}`,'application/vnd.github.diff',65536);
+ const source=await request(`${repo}/compare/${base}...${head}`,'application/vnd.github.diff',maxBytes);
  if(!completePatch(source,stats))throw Error('Incomplete or unsupported patch');
  const confirmed=await confirm();
  if(confirmed.files!==stats.files||confirmed.additions!==stats.additions||confirmed.deletions!==stats.deletions)throw Error('Changed PR');
- const task=projectTask({...fixed,source});
- return {task,patchHash:createHash('sha256').update(source).digest('hex')};
+ if(Buffer.byteLength(source)>maxBytes)throw Error("Oversize patch");
+ return {source,patchHash:createHash('sha256').update(source).digest('hex')};
 }
