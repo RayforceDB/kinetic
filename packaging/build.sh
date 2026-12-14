@@ -26,7 +26,7 @@ trap 'exit 1' HUP INT TERM
 cd "$packaging_dir/.."
 for target in linux-x64-baseline linux-arm64 darwin-x64 darwin-arm64; do
     asset="kinetic-${target%-baseline}"
-    bun build --compile --target="bun-$target" --outfile="$build_dir/$asset" "$entry"
+    bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target="bun-$target" --outfile="$build_dir/$asset" "$entry"
     (cd "$build_dir" && checksum "$asset") >> "$build_dir/SHA256SUMS"
 done
 

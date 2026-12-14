@@ -16,9 +16,12 @@ printf '%s\n' 'console.log("fixture");' > "$fixture_repo/kinetic.ts"
 cat > "$build_tools/bun" <<'STUB'
 #!/bin/sh
 set -eu
-[ "$#" -eq 5 ]
+[ "$#" -eq 7 ]
 [ "$1" = build ]
 [ "$2" = --compile ]
+[ "$3" = --no-compile-autoload-dotenv ]
+[ "$4" = --no-compile-autoload-bunfig ]
+shift 2
 case "$3" in
     --target=bun-linux-x64-baseline) asset=kinetic-linux-x64 ;;
     --target=bun-linux-arm64) asset=kinetic-linux-arm64 ;;
