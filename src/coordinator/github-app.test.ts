@@ -1,0 +1,136 @@
+import {test,expect} from 'bun:test';
+import {generateKeyPairSync,verify} from 'node:crypto';
+import {API_VERSION,GitHubError,appJwt,githubApp} from './github-app';
+
+const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+const pem=privateKey.export({format:'pem',type:'pkcs1'}).toString();
+const T0=1_700_000_000_000;
+const iso=(ms:number)=>new Date(ms).toISOString();
+
+type Call={url:string,method:string,headers:Record<string,string>,redirect?:string,signal?:AbortSignal|null};
+function fakeGitHub(){
+ const calls:Call[]=[];let minted=0;
+ let expiresIn=60*60*1000,t=T0;
+ const routes=new Map<string,(c:Call)=>Response|Promise<Response>>();
+ const fetch=(async(url:string,init:RequestInit)=>{
+  const c={url:String(url),method:init.method??'GET',headers:init.headers as Record<string,string>,redirect:init.redirect,signal:init.signal};
+  calls.push(c);
+  const tokens=/^https:\/\/api\.github\.com\/app\/installations\/(\d+)\/access_tokens$/.exec(c.url);
+  if(tokens&&c.method==='POST'){
+   minted++;
+   return Response.json({token:`ghs_${tokens[1]}_${minted}`,expires_at:iso(t+expiresIn)},{status:201});
+  }
+  const route=routes.get(c.url.replace('https://api.github.com',''));
+  if(!route)return Response.json({message:'Not Found'},{status:404});
+  return route(c);
+ }) as unknown as typeof globalThis.fetch;
+ return {fetch,calls,routes,get minted(){return minted},set expiresIn(ms:number){expiresIn=ms},
+  now:()=>t,advance:(ms:number)=>{t+=ms}};
+}
+
+test('the app JWT is RS256, verifies with the public key and backdates iat by 60 s',()=>{
+ const jwt=appJwt(12345,pem,T0);
+ const [h,p,s]=jwt.split('.');
+ expect(JSON.parse(Buffer.from(h!,'base64url').toString())).toEqual({alg:'RS256',typ:'JWT'});
+ const claims=JSON.parse(Buffer.from(p!,'base64url').toString());
+ expect(claims).toEqual({iat:T0/1000-60,exp:T0/1000-60+600,iss:12345});
+ expect(claims.exp-T0/1000).toBeLessThanOrEqual(600);
+ expect(verify('sha256',Buffer.from(`${h}.${p}`),publicKey,Buffer.from(s!,'base64url'))).toBe(true);
+ // Tampered claims do not verify.
+ const forged=Buffer.from(JSON.stringify({...claims,iss:1})).toString('base64url');
+ expect(verify('sha256',Buffer.from(`${h}.${forged}`),publicKey,Buffer.from(s!,'base64url'))).toBe(false);
+});
+
+test('installation tokens are cached until five minutes before expiry, then refreshed',async()=>{
+ const gh=fakeGitHub();
+ gh.routes.set('/repos/octo/project/pulls/1',()=>new Response('{"number":1}'));
+ const app=githubApp({appId:7,privateKey:pem,fetch:gh.fetch,now:gh.now});
+ const read=app.request(99);
+ expect(await read('octo/project/pulls/1','application/vnd.github+json',1024)).toBe('{"number":1}');
+ expect(await read('octo/project/pulls/1','application/vnd.github+json',1024)).toBe('{"number":1}');
+ expect(gh.minted).toBe(1);
+ const mint=gh.calls[0]!;
+ expect(mint.headers.Authorization).toMatch(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+ expect(verify('sha256',Buffer.from(mint.headers.Authorization!.slice(7).split('.').slice(0,2).join('.')),publicKey,
+  Buffer.from(mint.headers.Authorization!.split('.')[2]!,'base64url'))).toBe(true);
+ for(const c of gh.calls){
+  expect(c.headers['X-GitHub-Api-Version']).toBe(API_VERSION);
+  expect(c.redirect).toBe('error');
+  expect(c.signal).toBeInstanceOf(AbortSignal);
+ }
+ expect(gh.calls[1]!.headers.Authorization).toBe('token ghs_99_1');
+
+ gh.advance(55*60*1000-1);
+ await read('octo/project/pulls/1','application/vnd.github+json',1024);
+ expect(gh.minted).toBe(1);
+ gh.advance(1);
+ await read('octo/project/pulls/1','application/vnd.github+json',1024);
+ expect(gh.minted).toBe(2);
+ expect(gh.calls.at(-1)!.headers.Authorization).toBe('token ghs_99_2');
+
+ // Each installation has its own token; concurrent callers share one exchange.
+ const tokens=await Promise.all([1,2,3].map(()=>app.installationToken(5)));
+ expect(new Set(tokens)).toEqual(new Set(['ghs_5_3']));
+ expect(gh.minted).toBe(3);
+ // A token already inside the refresh window is used once, not cached.
+ gh.expiresIn=60*1000;
+ expect(await app.installationToken(6)).toBe('ghs_6_4');
+ expect(await app.installationToken(6)).toBe('ghs_6_5');
+});
+
+test('JSON helpers authenticate as the app or as an installation',async()=>{
+ const gh=fakeGitHub();
+ gh.routes.set('/app/installations?per_page=100&page=1',c=>Response.json([{id:1,auth:c.headers.Authorization}]));
+ gh.routes.set('/installation/repositories?per_page=100&page=1',c=>Response.json({auth:c.headers.Authorization}));
+ const app=githubApp({appId:7,privateKey:pem,fetch:gh.fetch,now:gh.now});
+ const [installation]=await app.appJson('/app/installations?per_page=100&page=1') as {auth:string}[];
+ expect(installation!.auth.startsWith('Bearer ')).toBe(true);
+ expect(await app.installationJson(3,'/installation/repositories?per_page=100&page=1')).toEqual({auth:'token ghs_3_1'});
+});
+
+test('failures name the status and path but never the token',async()=>{
+ const gh=fakeGitHub();
+ let status=401;
+ gh.routes.set('/repos/octo/project/pulls/1',()=>Response.json({message:'nope'},{status}));
+ gh.routes.set('/repos/octo/project/big',()=>new Response('x'.repeat(2048)));
+ gh.routes.set('/repos/octo/project/text',()=>new Response('not json'));
+ const app=githubApp({appId:7,privateKey:pem,fetch:gh.fetch,now:gh.now});
+ const read=app.request(4);
+ const failure=await read('octo/project/pulls/1','application/vnd.github+json',1024).catch(e=>e);
+ expect(failure).toBeInstanceOf(GitHubError);
+ expect(failure.status).toBe(401);
+ expect(String(failure.message)).not.toContain('ghs_');
+ // A 401 drops the cached token; other failures keep it.
+ status=404;
+ await expect(read('octo/project/pulls/1','application/vnd.github+json',1024)).rejects.toThrow('GitHub response 404');
+ expect(gh.minted).toBe(2);
+ await expect(read('octo/project/pulls/1','application/vnd.github+json',1024)).rejects.toThrow('GitHub response 404');
+ expect(gh.minted).toBe(2);
+
+ await expect(read('octo/project/big','text/plain',1024)).rejects.toThrow('Oversize GitHub response');
+ await expect(app.installationJson(4,'/repos/octo/project/text')).rejects.toThrow('not JSON');
+ for(const bad of ['octo/../secret','octo/project/%2e%2e','octo/project//x','octo/project#x'])
+  await expect(read(bad,'text/plain',1024)).rejects.toThrow('Invalid GitHub path');
+ await expect(app.installationToken(0)).rejects.toThrow('Invalid installation ID');
+
+ // A failed or malformed token exchange is an error, not a cached token.
+ const refusing=githubApp({appId:7,privateKey:pem,now:gh.now,fetch:(async()=>Response.json({message:'Bad credentials'},{status:401})) as unknown as typeof fetch});
+ await expect(refusing.installationToken(1)).rejects.toThrow('GitHub response 401 for /app/installations/1/access_tokens');
+ for(const body of [{token:'t'},{expires_at:iso(T0+3600_000)},{token:'has space',expires_at:iso(T0+3600_000)},{token:'t',expires_at:'soon'}]){
+  const odd=githubApp({appId:7,privateKey:pem,now:gh.now,fetch:(async()=>Response.json(body,{status:201})) as unknown as typeof fetch});
+  await expect(odd.installationToken(1)).rejects.toThrow('Invalid installation token response');
+ }
+});
+
+test('the app refuses bad keys and IDs, and stops on abort',async()=>{
+ expect(()=>githubApp({appId:7,privateKey:'not a key'})).toThrow('PEM RSA private key');
+ const ed=generateKeyPairSync('ed25519').privateKey.export({format:'pem',type:'pkcs8'}).toString();
+ expect(()=>githubApp({appId:7,privateKey:ed})).toThrow('PEM RSA private key');
+ for(const id of [0,-1,1.5,NaN])expect(()=>githubApp({appId:id,privateKey:pem})).toThrow('App ID');
+ const controller=new AbortController();
+ const hanging=(async(_url:string,init:RequestInit)=>new Promise((_,reject)=>init.signal!.addEventListener('abort',()=>reject(init.signal!.reason)))) as unknown as typeof fetch;
+ const app=githubApp({appId:7,privateKey:pem,fetch:hanging,signal:controller.signal});
+ const pending=app.installationToken(1);
+ controller.abort();
+ await expect(pending).rejects.toThrow();
+});
