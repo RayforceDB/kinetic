@@ -80,3 +80,27 @@ test('the coordinator error contract maps to categories and the body is bounded'
  expect(await kind(reply(401,{error:'unknown-device'})('/pair/status',{}))).toBe('pair');
  expect(await reply(200,{state:'pending'})('/pair/status',{})).toEqual({state:'pending'});
 });
+
+import {setup} from './setup-node';
+test('a revoked key unpairs the device but keeps the key, and pairing again reuses it',async()=>{
+ let revoked=true;const keys:string[]=[];const polled=Promise.withResolvers<void>();
+ const f=fixture(async(path,data:any)=>{
+  if(path==='/pair/request'){keys.push(data.publicKey);return {code:'TEST-ONLY'}}
+  if(path==='/pair/status')return {state:'approved'};
+  if(revoked)throw new NodeError('unknown-device');
+  polled.resolve();return {offer:null};
+ });
+ const before=f.db.query('select account,publicKey from device').get() as any;
+ const link=connect(f.db,f.node,f.ui,{sleep:()=>Bun.sleep(1)});
+ const approved=()=>(f.db.query('select approved from device').get() as {approved:number}).approved;
+ for(let i=0;i<200&&approved();i++)await Bun.sleep(1);
+ expect(f.db.query('select account,publicKey,approved from device').get()).toEqual({...before,approved:0});
+ expect(link.state()).toBe('Not paired');
+ revoked=false;
+ await setup(f.db,'pair',f.ui);
+ expect(keys).toEqual([before.publicKey]);
+ expect(f.db.query('select account,publicKey,approved from device').get()).toEqual({...before,approved:1});
+ await polled.promise;
+ await link.stop();
+ f.db.close();
+});
