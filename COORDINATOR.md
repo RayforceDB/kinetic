@@ -82,6 +82,65 @@ account can pair several computers.
 Without `--github-client-id`, the operator approves each node at `/pair` as
 described below.
 
+## Projects join through the GitHub App
+
+A project joins Kinetic by installing the same GitHub App. The installation is
+the maintainers' consent: the coordinator only takes in pull requests from
+repositories the app is installed on, and only from public, unarchived ones.
+
+1. In the app's settings, under Permissions > Repository permissions, grant
+   read-only access to Metadata, Contents, Pull requests and Issues. Nothing
+   else, and no write access. Subscribe to no events.
+2. Under "Private keys", generate a private key and save the downloaded
+   `.pem` file where only the coordinator's user can read it
+   (`chmod 600`). Note the numeric App ID at the top of the settings page; it
+   is not the client ID.
+3. Start the server with both, alongside `--github-client-id`:
+
+```sh
+bun src/coordinator/server.ts --db=... --origin=... --github-client-id=Iv23liEXAMPLE \
+  --github-app-id=123456 --github-app-key=/etc/kinetic/github-app.pem < verifier
+```
+
+`--github-app-id` and `--github-app-key` go together. The server will not start
+if the key file is unreadable or is not an RSA private key.
+
+With the app configured, the coordinator:
+
+- syncs the projects registry at startup and every 10 minutes. It lists the
+  app's installations and their repositories. A repository the app can no
+  longer reach (removed from the installation, uninstalled, suspended, made
+  private or archived) becomes inactive but keeps its row; renames are
+  followed by repository ID.
+- runs intake every 2 minutes. For each active project it reads the open pull
+  requests labelled `kinetic` and queues a review of each head commit as open
+  work, credited to the PR's author so nobody is given their own PR. Drafts
+  and PRs from deleted or private forks are skipped. A new push replaces open
+  work for the old head.
+
+Each run of either loop logs one JSON line with its counts (`job: sync` or
+`job: intake`). A failed run logs `level: error` and the loop carries on.
+Installation tokens live only in memory and are never logged.
+
+Patches over 64 KiB, and patches the checker cannot verify (binary files,
+for example), are not queued. They are recorded once per head in the
+`intake_skips` table:
+
+```sh
+sqlite3 /var/lib/kinetic/coordinator.db 'SELECT * FROM intake_skips ORDER BY at DESC LIMIT 20'
+```
+
+### For maintainers
+
+1. Install the app on your account or organization from its public page
+   (`https://github.com/apps/<app-name>`) and choose the public repositories
+   Kinetic may review. You can remove a repository or uninstall at any time.
+2. Add the label `kinetic` to a pull request you want reviewed. Create the
+   label in the repository first if it does not exist. The PR must be open,
+   not a draft, and from a public branch or fork.
+3. Within a few minutes a contributor's node takes the review. Each new push
+   is reviewed again while the label stays on. Remove the label to stop.
+
 ## Routes
 
 | Route | Who | Purpose |
