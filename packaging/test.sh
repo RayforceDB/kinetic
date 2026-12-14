@@ -9,9 +9,9 @@ trap 'exit 1' HUP INT TERM
 fixture_repo="$fixture_dir/repo with spaces"
 build_tools="$fixture_dir/build-tools"
 install_tools="$fixture_dir/install-tools"
-mkdir -p "$fixture_repo/packaging" "$build_tools" "$install_tools"
+mkdir -p "$fixture_repo/packaging" "$fixture_repo/src/node" "$build_tools" "$install_tools"
 cp "$packaging_dir/build.sh" "$fixture_repo/packaging/"
-printf '%s\n' 'console.log("fixture");' > "$fixture_repo/kinetic.ts"
+printf '%s\n' 'console.log("fixture");' > "$fixture_repo/src/node/kinetic.ts"
 
 cat > "$build_tools/bun" <<'STUB'
 #!/bin/sh

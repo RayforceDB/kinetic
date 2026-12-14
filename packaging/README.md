@@ -1,6 +1,6 @@
 # Standalone Kinetic CLI packaging
 
-Run `./packaging/build.sh` after adding the repository-root `kinetic.ts` entry.
+Run `./packaging/build.sh` to compile `src/node/kinetic.ts`.
 The build requires Bun and either `sha256sum` or `shasum`. Bun may download
 target runtimes for cross-compilation.
 

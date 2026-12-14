@@ -7,7 +7,7 @@ new reports. The panel reads the controller ledger, not a worker database.
 After the controller initializes it, run in the same private environment:
 
 ```sh
-bun panel-server.ts /path/to/controller.db 8080 < /path/to/panel-verifier
+bun src/coordinator/panel-server.ts /path/to/controller.db 8080 < /path/to/panel-verifier
 ```
 
 Use a password manager to generate a random 64-character lowercase hex password

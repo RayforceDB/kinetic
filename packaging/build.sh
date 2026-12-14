@@ -2,11 +2,11 @@
 set -eu
 
 packaging_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-entry="$packaging_dir/../kinetic.ts"
+entry="$packaging_dir/../src/node/kinetic.ts"
 output_dir="$packaging_dir/dist"
 
 if [ ! -f "$entry" ]; then
-    printf '%s\n' 'Cannot build: expected kinetic.ts at the repository root.' >&2
+    printf '%s\n' 'Cannot build: expected src/node/kinetic.ts.' >&2
     exit 1
 fi
 

@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { setup, type UI } from '../setup-node';
+import { setup, type UI } from '../src/node/setup-node';
 
 async function smoke() {
   using db = new Database(':memory:');
