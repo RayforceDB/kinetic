@@ -25,6 +25,7 @@ type State = keyof typeof exitCodes;
 
 export const USAGE = `Usage:
   bun project-cli.ts inspect SELECTION
+  bun project-cli.ts devices --db=PATH
   bun project-cli.ts enqueue --db=PATH --pin=DEVICE_PIN --digest=DIGEST SELECTION
   bun project-cli.ts verify  --db=PATH --pin=DEVICE_PIN --digest=DIGEST SELECTION
   bun project-cli.ts help
@@ -33,7 +34,7 @@ SELECTION is all of:
   --repo=RayforceDB/NAME --pr=N --base=SHA40 --head=SHA40 --role=review|code|test --round=N
 
 DEVICE_PIN is the 64-hex sha256 pin of an approved device key (shown as nodePin
-by enqueue/verify and in the dashboard). Public keys are never passed here.`;
+by devices). Public keys are never passed here.`;
 
 export const HELP = `${USAGE}
 
@@ -134,6 +135,14 @@ export async function main(args: string[], io: IO = {out: l => console.log(l), e
   if (command === 'help' || command === '--help' || command === '-h') {
     if (rest.length) { io.err(USAGE); return 1; }
     io.out(HELP); return 0;
+  }
+  if (command === "devices") {
+    try {
+      const flags = parse(rest); only(flags, ["db"]);
+      using db = new Database(flags.get("db")!, {readonly:true});
+      const pins = db.query<{public_key:string},[]>("SELECT public_key FROM device_pair_keys").all().map(row=>devicePin(row.public_key)).sort();
+      io.out(JSON.stringify({devices:pins.map(nodePin=>({nodePin}))})); return 0;
+    } catch { io.err("Cannot list approved devices. Use devices --db=PATH."); return 1; }
   }
   if (command !== 'inspect' && command !== 'enqueue' && command !== 'verify') { io.err(USAGE); return 1; }
 

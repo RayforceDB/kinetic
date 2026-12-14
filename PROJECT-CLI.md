@@ -31,6 +31,7 @@ the PR at that head. Record the `digest` you approve.
 ## 2. Enqueue to one approved device
 
 ```sh
+bun project-cli.ts devices --db="$GATEWAY_DB"  # choose the intended nodePin before enqueue
 bun project-cli.ts enqueue --db="$GATEWAY_DB" --pin="$DEVICE_PIN" --digest="$DIGEST" $SEL
 ```
 

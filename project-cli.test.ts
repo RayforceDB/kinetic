@@ -226,3 +226,11 @@ test('verify and enqueue never create a ledger', async () => {
     expect(existsSync(missing)).toBe(false);
   }
 });
+
+test('approved device pins before dispatch, no public keys or assignments',async()=>{
+ const key=generateKeyPairSync('ed25519').publicKey.export({format:'der',type:'spki'}).toString('base64');
+ approve(key);
+ const result=await run('devices',`--db=${db}`);
+ expect(result.json).toEqual({devices:[{nodePin:devicePin(key)}]});
+ expect(result.out).not.toContain(key);expect(rows()).toEqual([]);
+});
