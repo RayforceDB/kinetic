@@ -8,11 +8,12 @@ const fileHeader=/^diff --git "?a\/.+ "?b\/.+$/;
 const fileMetadata=/^(?:index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]{6})?|(?:old mode|new mode|new file mode|deleted file mode) [0-7]{6}|(?:similarity|dissimilarity) index \d{1,3}%|(?:rename|copy) (?:from|to) .+)$/;
 const hunkHeader=/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/;
 
-function completePatch(source:string,expected:PatchStats){
+function completePatch(source:string,expected:PatchStats,segments:string[]){
  if(!source.endsWith('\n'))return false;
  const lines=source.slice(0,-1).split('\n');
  let line=0,files=0,additions=0,deletions=0;
  while(line<lines.length){
+  const start=line;
   if(!fileHeader.test(lines[line++]))return false;
   files++;
   while(fileMetadata.test(lines[line]))line++;
@@ -41,6 +42,7 @@ function completePatch(source:string,expected:PatchStats){
    }
    if(oldLines!==oldCount||newLines!==newCount||!changed)return false;
   }while(lines[line]?.startsWith('@@ '));
+  segments.push(lines.slice(start,line).join("\n")+"\n");
  }
  return files===expected.files&&additions===expected.additions&&deletions===expected.deletions;
 }
@@ -77,9 +79,10 @@ async function fetchPatch(selection:Selection,request:typeof read,maxBytes:numbe
  }
  const stats=await confirm();
  const source=await request(`${repo}/compare/${base}...${head}`,'application/vnd.github.diff',maxBytes);
- if(!completePatch(source,stats))throw Error('Incomplete or unsupported patch');
+ const segments:string[]=[];
+ if(!completePatch(source,stats,segments))throw Error('Incomplete or unsupported patch');
  const confirmed=await confirm();
  if(confirmed.files!==stats.files||confirmed.additions!==stats.additions||confirmed.deletions!==stats.deletions)throw Error('Changed PR');
  if(Buffer.byteLength(source)>maxBytes)throw Error("Oversize patch");
- return {source,patchHash:createHash('sha256').update(source).digest('hex')};
+ return {source,segments,patchHash:createHash('sha256').update(source).digest('hex')};
 }

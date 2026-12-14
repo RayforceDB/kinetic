@@ -5,8 +5,9 @@ type Selection=Parameters<typeof publicReviewSource>[0];
 // Controller only: no IDs in the ordinary single-review namespace and no launch.
 export async function planReview(selection:Selection,request?:Parameters<typeof publicReviewSource>[1]){
  const {repo,number,base,head,round,role}=selection;
- const {source,patchHash}=await publicReviewSource({repo,number,base,head,round,role},request);
- const files=source.split(/(?=^diff --git )/m);
+ const {source,patchHash,segments:files}=await publicReviewSource({repo,number,base,head,round,role},request);
+ if(Buffer.byteLength(source)<=65536)throw Error("Use single review");
+ if(!source.isWellFormed()||source.includes("\0"))throw Error("Invalid project source");
  const blocks:string[]=[];
  for(const file of files){
   if(Buffer.byteLength(file)>64000)throw Error('Single file exceeds review budget');

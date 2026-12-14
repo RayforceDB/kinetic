@@ -13,3 +13,11 @@ test('byte-exact full file coverage; stale or incomplete plans rejected',async()
  await expect(revalidate(pick,a.manifest,a.parts,mock(patch.replace('-x','-z')))).rejects.toThrow();
  await expect(planReview(pick,mock(file(1,33000)+file(2)+file(3)))).rejects.toThrow();
 });
+test('parts are only for oversized text and preserve LF file boundaries',async()=>{
+ for(const c of ['\r','\u2028','\u2029']){
+ const patch=file(1,33000).replace('+ü','+'+'x'.repeat(10000)+c+'diff --git a/x b/x')+file(2)+file(3);
+ await expect(planReview(pick,mock(patch))).rejects.toThrow('Single file');
+ }
+ await expect(planReview(pick,mock(file(1,10700)+file(2,10700)+file(3,10700)))).rejects.toThrow('single');
+ await expect(planReview(pick,mock(patch.replace('ü','\0')))).rejects.toThrow('source');
+});
