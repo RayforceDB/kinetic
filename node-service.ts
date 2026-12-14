@@ -11,21 +11,26 @@ const connectionTimeoutMs = 5000;
 
 type Connection = { socket: Socket; deadline: number; cleanup: () => void };
 
+function connectionKey(socket: Socket): string | undefined {
+  const { remoteAddress, remotePort } = socket;
+  if (remoteAddress === undefined || remotePort === undefined) return undefined;
+  return `${remoteAddress}:${remotePort}`;
+}
+
 export async function startService(
   db: Database, host: Credentials, nodeCerts: string[],
 ): Promise<{ port: number; close: () => Promise<void> }> {
   const { bind, key, cert, ca } = host;
-  if (bind !== undefined && bind.address !== loopback) throw Error('Pull listener requires loopback');
-  const { port } = endpoint(bind ?? { address: loopback, port: 0 }, true);
+  const { address, port } = endpoint(bind === undefined ? { address: loopback, port: 0 } : bind, true);
   const pins = new Set(nodeCerts.map(nodeCert => identityPin(nodeCert)));
-  const connections = new Map<number, Connection>();
+  const connections = new Map<string, Connection>();
   const sessions = new Set<Promise<void>>();
   let closing = false;
   let closed: Promise<void> | undefined;
 
   const server = createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: true }, socket => {
-    const peerPort = socket.remotePort;
-    const connection = peerPort === undefined ? undefined : connections.get(peerPort);
+    const peer = connectionKey(socket);
+    const connection = peer === undefined ? undefined : connections.get(peer);
     if (closing || !connection || !socket.authorized) {
       socket.destroy();
       return;
@@ -50,28 +55,27 @@ export async function startService(
   });
 
   server.on('connection', socket => {
-    const peerPort = socket.remotePort;
-    if (closing || peerPort === undefined) {
+    const peer = connectionKey(socket);
+    if (closing || peer === undefined) {
       socket.destroy();
       return;
     }
 
-    // On a single loopback listener the peer port identifies the TCP connection
-    // before and after the TLS handshake, even if TLS wraps the socket.
+    // The peer address and port identify the connection across TLS wrapping.
     const cleanup = () => {
       clearTimeout(timer);
-      if (connections.get(peerPort) === connection) connections.delete(peerPort);
+      if (connections.get(peer) === connection) connections.delete(peer);
     };
     const connection: Connection = { socket, deadline: performance.now() + connectionTimeoutMs, cleanup };
     const timer = setTimeout(() => connection.socket.destroy(), connectionTimeoutMs);
-    connections.set(peerPort, connection);
+    connections.set(peer, connection);
     socket.on('error', () => {});
     socket.once('close', cleanup);
   });
 
   const ready = Promise.withResolvers<void>();
   server.on('error', ready.reject);
-  server.listen(port, loopback, ready.resolve);
+  server.listen(port, address, ready.resolve);
   await ready.promise;
 
   function close(): Promise<void> {

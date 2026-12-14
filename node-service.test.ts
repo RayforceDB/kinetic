@@ -266,7 +266,7 @@ test('a controller restart on the same port looks up granted work without regene
  }finally{genA.release();genB.release();await h.cleanup()}
 },20000);
 
-test('only listed nodes on loopback are served and a bad peer does not stop the listener',async()=>{
+test('defaults to loopback; only listed nodes are served and a bad peer does not stop the listener',async()=>{
  const h=harness();
  const c=identity(),a=identity(),b=identity(),outsider=identity(),rogue=identity();
  // The outsider is trusted by TLS but is not in the service node set.
@@ -276,7 +276,7 @@ test('only listed nodes on loopback are served and a bad peer does not stop the 
  genA.release();genOut.release();
  try{
   const ctrl=h.controller();
-  await expect(startService(ctrl,{...host,bind:{address:'10.0.0.1',port:0}},[a.cert,b.cert])).rejects.toThrow();
+  await expect(startService(ctrl,{...host,bind:{address:'0.0.0.0',port:0}},[a.cert,b.cert])).rejects.toThrow();
 
   const aDb=h.node('a.db',1),outDb=h.node('outsider.db',1);
   const ta=makeTask(hex('1'),base,'code','Implement A.',big('a source'));

@@ -12,7 +12,7 @@ import { identityPin } from './tls-attempt';
 import { listen, type Credentials } from './tls-coordinator';
 
 type Task = ReturnType<typeof checkTask>;
-type Local = { key: string; cert: string; controller: string; accept: (task: Task) => boolean };
+type Local = { key: string; cert: string; controller: string; accept: (task: Task) => boolean; address?: string };
 type Status = "failed" | 'refused' | 'idle' | 'pending' | 'finished';
 
 const loopback = '127.0.0.1';
@@ -143,8 +143,8 @@ export async function handlePull(
 export async function visitPull(
   db: Database, local: Local, port: number, generate: (task: Task) => Promise<string>,
 ): Promise<void> {
-  const { key, cert, controller, accept } = local;
-  const target = endpoint({ address: loopback, port });
+  const { key, cert, controller, accept, address = loopback } = local;
+  const target = endpoint({ address, port });
   const pin = identityPin(controller);
   const socket = connect({
     host: target.address, port: target.port, key, cert, ca: controller,
