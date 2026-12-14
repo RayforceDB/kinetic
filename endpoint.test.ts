@@ -8,3 +8,10 @@ test('only explicit private IPv4 endpoints and valid ports',()=>{
  expect(endpoint(dynamic,true)).toEqual(dynamic);
  expect(()=>endpoint(dynamic)).toThrow('Invalid local endpoint');
 });
+test('port boundaries, zero on non-listeners, noncanonical IPv4',()=>{
+ for(const port of [1,65535])for(const listener of [false,true])expect(endpoint({address:'127.0.0.1',port},listener)).toEqual({address:'127.0.0.1',port});
+ expect(()=>endpoint({address:'127.0.0.1',port:0},false)).toThrow('Invalid local endpoint');
+ expect(()=>endpoint({address:'127.0.0.1',port:0})).toThrow('Invalid local endpoint');
+ for(const address of ['010.0.0.1','10.00.0.1','10.0.0.01','192.168.001.1','172.016.0.1','0x7f.0.0.1','0x0a.0.0.1','127.1','2130706433','012.0.0.1',' 10.0.0.1','10.0.0.1 ','10.0.0.1.','+10.0.0.1'])
+  for(const listener of [false,true])expect(()=>endpoint({address,port:8011},listener)).toThrow('Invalid local endpoint');
+});
