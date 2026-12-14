@@ -13,7 +13,7 @@ import {publicPacket} from './project-source';
 // Fixture-only: global fetch is replaced so no request leaves the process.
 const repo = 'RayforceDB/example', base = 'a'.repeat(40), head = 'b'.repeat(40);
 const diff = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n';
-const pr = {number: 5, state: 'open', draft: false, changed_files: 1,
+const pr = {number: 5, state: 'open', draft: false, changed_files: 1, additions: 1, deletions: 1,
   base: {sha: base, repo: {full_name: repo, private: false}}, head: {sha: head, repo: {private: false}}};
 const realFetch = globalThis.fetch;
 let urls: string[] = [], dir = '', db = '', fixture = {pr: pr as object, diff, fail: false};
