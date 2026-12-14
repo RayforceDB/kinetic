@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
 import {mkdtempSync,rmSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
-import {generateKeyPairSync,randomBytes,sign} from 'node:crypto';
+import {createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {deviceChannel,devicePin} from './device-channel';
@@ -9,10 +9,12 @@ import {exchange} from './device-client';
 import {pairing} from './device-pair';
 import {runtime} from './live-run';
 import {setup,host,type UI} from './setup-node';
-import {enqueue} from './node-dispatch';
+import {enqueue,nextDispatch} from './node-dispatch';
 import raw from './offline-task.json';
 import {pilotTask} from './pilot-task';
 import {projectTask} from './project-packet';
+import {reviewPartFormat,reviewPartTask} from './part-packet';
+import {makeTask} from './role-packet';
 import {enabledRoles,toggleRole} from './project-policy';
 import {verifyProject} from './standalone-pilot';
 import {claimRole} from './role-slots';
@@ -57,11 +59,11 @@ const projectReview=projectTask({repo:'RayforceDB/example',number:1,base:'a'.rep
 async function withPilot(visit:(fixture:{
  local:()=>Database,central:()=>Database,pin:string,launched:()=>boolean,
  ui:(post:UI['post'])=>UI,signal:AbortSignal,request:(body:object)=>Request,
-})=>Promise<void>){
+})=>Promise<void>, output="fixture"){
  const dir=mkdtempSync(join(tmpdir(),'node-grant-')),old=process.env.PATH;
  const marker=join(dir,'launch');
  try{
-  writeFileSync(join(dir,'claude'),`#!${process.execPath}\nimport {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(marker)},'x');console.log('fixture');`,{mode:0o700});
+  writeFileSync(join(dir,'claude'),`#!${process.execPath}\nimport {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(marker)},'x');console.log(${JSON.stringify(output)});`,{mode:0o700});
   process.env.PATH=dir;
   const local=()=>new Database(join(dir,'local.db'),{create:true});
   const central=()=>new Database(join(dir,'central.db'),{create:true});
@@ -242,7 +244,7 @@ test('project lookup fences a delayed run grant and replays a lost refusal after
    const run=f.ui(async(_path,data)=>{
     const {body}=JSON.parse((data as {payload:string}).payload);
     if(body.op==='poll'){
-     expect(body).toEqual({op:'poll',limit:1,held:0,projectRoles:['review']});
+     expect(body).toEqual({op:'poll',limit:1,held:0,projectRoles:['review'],reviewPart:reviewPartFormat});
      return delayed;
     }
     expect(body).toEqual(refusal);
@@ -308,3 +310,126 @@ test('project result is delivered by lookup after turning role off and reopening
   expect(central.query('select state from node_dispatch').values()).toEqual([[first?'pending':'finished']]);
  }
 }));
+
+const reviewPart=reviewPartTask({
+ repo:'RayforceDB/example',number:1,base:'a'.repeat(40),head:'b'.repeat(40),round:1,
+ manifest:'c'.repeat(64),index:0,total:2,source:projectReview.source,
+});
+const [partHeader,...partInstructions]=reviewPart.instruction.split('\n');
+const wrongSourceHeader=JSON.stringify([...JSON.parse(partHeader).slice(0,9),'0'.repeat(64)]);
+const wrongSourceId=createHash('sha256').update(wrongSourceHeader).digest('hex').slice(0,32);
+const wrongSourcePart=makeTask(wrongSourceId,reviewPart.base,'review',
+ [wrongSourceHeader,...partInstructions].join('\n'),reviewPart.source);
+
+test('only signed polls with matching part support and Reviews enabled receive new parts',()=>withPilot(async f=>{
+ using central=f.central();
+ const channel=deviceChannel(central);
+ central.run('DELETE FROM node_dispatch');
+ enqueue(central,f.pin,wrongSourcePart);
+ enqueue(central,f.pin,reviewPart);
+ enqueue(central,f.pin,projectReview);
+ enqueue(central,f.pin,task);
+ const poll=async (fields:object)=>{
+  const response=await channel(f.request({op:'poll',limit:1,held:0,...fields}));
+  expect(response.status).toBe(200);
+  return response.json();
+ };
+ const signed=await f.request({op:'poll',limit:1,held:0,projectRoles:['review']}).json();
+ const changed=JSON.parse(signed.payload);
+ changed.body.reviewPart=reviewPartFormat;
+ expect((await channel(signedRequest('/node/v1',{...signed,payload:JSON.stringify(changed)}))).status).toBe(403);
+ expect(await poll({})).toEqual({offer:{op:'run',task}});
+ expect(await poll({projectRoles:['review']})).toEqual({offer:{op:'run',task:projectReview}});
+ expect(await poll({projectRoles:['review'],reviewPart:'kinetic.review-part.v2'}))
+  .toEqual({offer:{op:'lookup',task}});
+ expect(await poll({projectRoles:[],reviewPart:reviewPartFormat})).toEqual({offer:{op:'lookup',task:projectReview}});
+ expect(await poll({projectRoles:['code'],reviewPart:reviewPartFormat})).toEqual({offer:{op:'lookup',task}});
+ expect(await poll({projectRoles:['review'],reviewPart:reviewPartFormat})).toEqual({offer:{op:'run',task:reviewPart}});
+ expect(central.query('SELECT state FROM node_dispatch WHERE id=?').get(wrongSourcePart.id)).toEqual({state:'queued'});
+
+ central.run('DELETE FROM node_dispatch WHERE id NOT IN (?,?)',[reviewPart.id,wrongSourcePart.id]);
+ expect(await poll({})).toEqual({offer:null});
+ expect(await poll({projectRoles:['review']})).toEqual({offer:null});
+ expect(await poll({projectRoles:[],reviewPart:reviewPartFormat,limit:0})).toEqual({offer:{op:'lookup',task:reviewPart}});
+
+ // Even a part already marked pending must pass canonical validation for a result.
+ expect(nextDispatch(central,f.pin,true,wrongSourcePart.digest)?.op).toBe('run');
+ const result=await channel(f.request({op:'result',id:wrongSourcePart.id,digest:wrongSourcePart.digest,output:'fixture'}));
+ expect(result.status).toBe(403);
+}));
+
+test('review part result survives delivery loss, restart and Reviews opt-out',()=>withPilot(async f=>{
+ for(const first of [true,false]){
+  using central=f.central(),db=f.local();
+  const channel=deviceChannel(central),node=runtime(db);
+  if(first){
+   central.run('DELETE FROM node_dispatch');
+   enqueue(central,f.pin,reviewPart);
+   enable(node);toggleRole(db,'review');
+  }else expect(toggleRole(db,'review')).toEqual([]);
+  const ui=f.ui(async(path,data)=>{
+   const {body}=JSON.parse((data as {payload:string}).payload);
+   if(body.op==='poll'){
+    expect(body.reviewPart).toBe(reviewPartFormat);
+    expect(body.projectRoles).toEqual(first?['review']:[]);
+   }
+   if(first&&body.op==='result')throw Error('part result delivery lost');
+   const response=await channel(signedRequest(path,data));
+   expect(response.status).toBe(200);
+   const reply=await response.json();
+   if(body.op==='poll')expect(reply).toEqual({offer:{op:first?'run':'lookup',task:reviewPart}});
+   return reply;
+  });
+  if(first)await expect(exchange(db,node,ui,f.signal)).rejects.toThrow('part result delivery lost');
+  else await exchange(db,node,ui,f.signal);
+  expect(central.query('SELECT state FROM node_dispatch').values()).toEqual([[first?'pending':'finished']]);
+ }
+ expect(f.launched()).toBe(true);
+}));
+
+test('client rejects a forged part and durably refuses a grant after Reviews opt-out',()=>withPilot(async f=>{
+ using central=f.central(),db=f.local();
+ const channel=deviceChannel(central),node=runtime(db);
+ enable(node);toggleRole(db,'review');
+ const forged=f.ui(async(_path,data)=>{
+  expect(JSON.parse((data as {payload:string}).payload).body.op).toBe('poll');
+  return {offer:{op:'run',task:wrongSourcePart}};
+ });
+ await expect(exchange(db,node,forged,f.signal)).rejects.toThrow('canonical packet');
+ expect(node.lookup(wrongSourcePart)).toBeNull();
+
+ central.run('DELETE FROM node_dispatch');
+ enqueue(central,f.pin,reviewPart);
+ const withdrawn=f.ui(async(path,data)=>{
+  const response=await channel(signedRequest(path,data));
+  expect(response.status).toBe(200);
+  const reply=await response.json();
+  if(reply.offer?.op==='run')toggleRole(db,'review');
+  return reply;
+ });
+ await exchange(db,node,withdrawn,f.signal);
+ expect(node.lookup(reviewPart)).toEqual({op:'refused',reason:'declined'});
+ expect(central.query('SELECT id,reason FROM node_refusal_reason').get()).toEqual({id:reviewPart.id,reason:'declined'});
+ expect(f.launched()).toBe(false);
+}));
+
+import {admitParts} from './part-admit';
+import {reviewParts,collectParts} from './part-receipts';
+test('approved parts flow through signed polls to verified receipts without implicit approval',()=>withPilot(async f=>{
+ using central=f.central(),db=f.local();
+ central.run('DELETE FROM node_dispatch');
+ const pick={repo:'RayforceDB/example',number:5,role:'review' as const,round:1,base:'a'.repeat(40),head:'b'.repeat(40)};
+ const files=['one','two'].map(filename=>({filename,status:'modified',additions:1,deletions:1}));
+ const patch=files.map(({filename:n})=>`diff --git a/${n} b/${n}\n--- a/${n}\n+++ b/${n}\n@@ -1 +1 @@\n-x\n+${'ü'.repeat(17000)}\n`).join('');
+ const read=async(path:string)=>path.includes('/files?')?JSON.stringify(files):path.includes('/compare/')?patch:JSON.stringify({number:5,state:'open',draft:false,changed_files:2,additions:2,deletions:2,base:{sha:pick.base,repo:{full_name:pick.repo,private:false}},head:{sha:pick.head,repo:{private:false}}});
+ const {manifest}=await reviewParts(pick,read);
+ const channel=deviceChannel(central),node=runtime(db);
+ const ui=f.ui(async(path,data)=>(await channel(signedRequest(path,data))).json());
+ enable(node);toggleRole(db,'review');
+ expect((await admitParts(central,pick,manifest,f.pin,read)).state).toBe('queued');
+ for(const state of ['incomplete','integration-required']){
+  await exchange(db,node,ui,f.signal);
+  expect((await collectParts(central,pick,manifest,f.pin,read)).state).toBe(state);
+ }
+ expect((await admitParts(central,pick,manifest,f.pin,read)).state).toBe('existing');
+},JSON.stringify({verdict:'pass',summary:'fixture'})));

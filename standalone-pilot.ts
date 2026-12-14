@@ -77,6 +77,10 @@ function reasonColumn(db: Database) {
   return db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='node_refusal_reason'").get()
     ? '(SELECT reason FROM node_refusal_reason WHERE id = d.id)' : 'NULL';
 }
+export function inspectPart(db:Database,task:ReturnType<typeof pilotTask>,pin:string){
+  if(task.role!=="review"||!task.instruction.startsWith('["kinetic.review-part.v1",')||!pin)throw Error("Expected pinned review part");
+  return inspect(db,task,pin);
+}
 function inspect(db: Database,task:ReturnType<typeof pilotTask>,pin?:string) {
   const packet=JSON.stringify(task), identity={id:task.id,digest:task.digest};
   const row = db.query<ReceiptRow, [string]>(`
