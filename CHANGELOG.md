@@ -19,19 +19,32 @@ own coding agent to review public pull requests and are credited on GitHub.
   process runs per user.
 - Clear connection states (offline, clock skew, rate limited, revoked, and
   others) with backoff. A revoked node can pair again.
-- New commands: `reset`, `resume`, `projects`, `version`. Unknown commands
-  print usage.
+- Contributor limits: active hours (`kinetic limits hours 22:00-07:00`) and
+  a daily task cap (`kinetic limits daily 20`). Outside them the node
+  declines new work and advertises no capacity.
+- Rich dashboard. The header shows your GitHub login, the connection state
+  and your limits. Jobs show repo#PR, role and elapsed time. It also shows
+  your contribution today, over 7 days and in total, a persistent activity
+  log, an inline project chooser (`J`) and help (`?`). It adapts to the
+  terminal size.
+- New commands: `reset`, `resume`, `projects`, `limits`, `version`. Unknown
+  commands print usage.
 
 ### Coordinators
 
 - New server (`src/coordinator/server.ts`) for pairing, the node channel, a
-  health check and a public read-only REST API. It runs behind a
+  health check, a public read-only REST API and a public site with a
+  contributor leaderboard and profiles. It runs behind a
   TLS-terminating proxy or terminates TLS itself, and has rate limits,
   request size limits and JSON logs.
 - Contributor sign-in through GitHub's device flow, with an account-age
   policy and an optional allowlist.
+- Projects register by installing the Kinetic GitHub App. Pull requests
+  labelled `kinetic` are queued for review automatically.
 - Open work queue. Nobody works on their own PR. Failed attempts go to
   someone else, up to three tries.
+- Finished reviews are posted to the pull request, crediting the contributor
+  by GitHub login. They never approve or block a merge.
 - Any public repository can take part. The RayforceDB-only restriction is
   removed.
 - `/node/v1` reports distinct errors, and refuses oversized bodies before
