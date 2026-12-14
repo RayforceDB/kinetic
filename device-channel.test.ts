@@ -433,3 +433,21 @@ test('approved parts flow through signed polls to verified receipts without impl
  }
  expect((await admitParts(central,pick,manifest,f.pin,read)).state).toBe('existing');
 },JSON.stringify({verdict:'pass',summary:'fixture'})));
+
+test('invalid slot reports are denied without touching telemetry or grants',()=>withPilot(async f=>{
+ using central=f.central();
+ const channel=deviceChannel(central);
+ expect((await channel(f.request({op:'poll',limit:0,held:0}))).status).toBe(200);
+ const before=central.query('select held,slot_limit,available from panel_poll').all();
+ const states=()=>central.query('select state from node_dispatch').values();
+ const queued=states();
+ for(const invalid of [
+  {limit:65,held:0},{limit:-1,held:0},{limit:1,held:0.5},{limit:1,held:-1},{limit:1,held:65},
+  {limit:1,held:Number.MAX_SAFE_INTEGER+1},{limit:'1',held:0},{held:0},{limit:1},
+ ]){
+  expect((await channel(f.request({op:'poll',...invalid}))).status).toBe(403);
+  expect((await channel(f.request({op:'heartbeat',...invalid}))).status).toBe(403);
+ }
+ expect(central.query('select held,slot_limit,available from panel_poll').all()).toEqual(before);
+ expect(states()).toEqual(queued);
+}));
