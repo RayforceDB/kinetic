@@ -31,7 +31,7 @@ export function servePanel(path:string, verifier:string, port=0) {
         if (!authorized(req)) return new Response(null,{status:401,headers:{...headers,'WWW-Authenticate':'Basic realm="Kinetic"'}});
         if (req.method !== 'GET') return new Response(null,{status:405,headers});
         if (u.pathname === '/api/status') {
-          try { return Response.json(snapshot(db), {headers}); }
+          try { return Response.json(snapshot(db, Date.now(), true), {headers}); }
           catch { return new Response(null,{status:503,headers}); }
         }
         const file = assets.get(u.pathname);
