@@ -38,3 +38,22 @@ a node silent for over 30 seconds stops contributing available slots. A grant
 is not proof of execution. A job may remain granted after a lost reply. The
 panel cannot retry or cancel it. Job and node labels are abbreviated hashes,
 not dispatch identifiers. No source, instructions or generated output are sent.
+
+### Task workspace
+
+`describeTask` links a display summary to dispatches. `addHistory` adds explicitly
+labelled supervised runs, not controller receipts. Titles, descriptions, outcomes,
+agent labels and reasons are visible to the operator. Write safe summaries only;
+never paste raw transcripts or private inputs. No example history is bundled.
+A completed run does not close its task. A grant without start evidence stays
+awaiting confirmation. The timeline spans runs with known start and end times;
+missing times are not estimated. Only explicit predecessor links count as restarts.
+
+The server uses the checked-in `panel/` assets. To rebuild with Bun 1.4.4:
+
+```sh
+(cd web && bun install --frozen-lockfile --ignore-scripts && bun run typecheck && bun run build)
+git diff --exit-code -- panel/
+```
+
+Manrope is bundled locally under the license in `web/Manrope-LICENSE`.
