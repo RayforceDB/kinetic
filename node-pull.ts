@@ -5,7 +5,8 @@ import { connect, type TLSSocket } from 'node:tls';
 import type { Database } from 'bun:sqlite';
 import { pullTarget } from './pull-target';
 import { nextDispatch, recordFailure, recordRefusal, recordResult } from './node-dispatch';
-import { availability } from './node-policy';
+import { availability, type Availability } from './node-policy';
+import { recordPoll } from './panel-data';
 import { checkResult, checkTask } from './role-packet';
 import { admitRole, isRefused, roleFailure, recoverRole } from './role-slots';
 import { identityPin } from './tls-attempt';
@@ -99,6 +100,22 @@ function hasFields<K extends string>(value: unknown, ...keys: K[]): value is Rec
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
+function readPoll(poll: unknown): { available: boolean; slots: Availability | null } {
+  if (hasFields(poll, 'available') && typeof poll.available === 'boolean') {
+    return { available: poll.available, slots: null };
+  }
+  if (hasFields(poll, 'provider', 'limit', 'held', 'available')) {
+    const { provider: reportedProvider, limit, held, available } = poll;
+    if (reportedProvider === provider &&
+        typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 0 && limit <= 64 &&
+        typeof held === 'number' && Number.isSafeInteger(held) && held >= 0 &&
+        available === Math.max(0, limit - held)) {
+      return { available: available > 0, slots: { provider, limit, held, available } };
+    }
+  }
+  throw Error('Invalid pull poll');
+}
+
 export async function servePull(
   db: Database, host: Credentials, nodeCert: string,
 ): Promise<{ port: number; done: Promise<Status> }> {
@@ -119,13 +136,11 @@ export async function handlePull(
   const pin = identityPin(peer);
   if (!pins.has(pin)) throw Error('Unexpected pull node');
   const nodePin = pin.split('/')[1]!;
-  const poll = await receiveFrame(socket);
-  if (!hasFields(poll, 'available') || typeof poll.available !== 'boolean') {
-    throw Error('Invalid pull poll');
-  }
+  const { available, slots } = readPoll(await receiveFrame(socket));
   if (expired()) throw Error('Pull deadline');
 
-  const dispatch = nextDispatch(db, nodePin, poll.available, fixedDigest);
+  recordPoll(db, nodePin, slots);
+  const dispatch = nextDispatch(db, nodePin, available, fixedDigest);
   if (dispatch === null) {
     await send(socket, { op: 'idle' });
     return 'idle';
@@ -174,8 +189,9 @@ export async function visitPull(
     }
 
     signal?.throwIfAborted();
-    const available = availability(db).available > 0;
-    await send(socket, { available });
+    const slots = availability(db);
+    const available = slots.available > 0;
+    await send(socket, slots);
     const request = await receiveFrame(socket);
     if (hasFields(request, 'op') && request.op === 'idle') return;
     if (!hasFields(request, 'op', 'task') || (request.op !== 'run' && request.op !== 'lookup')) {

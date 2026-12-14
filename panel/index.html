@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<title>Kinetic — Operations</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#jobs">Skip to jobs</a>
+
+<header class="top">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" focusable="false">
+      <rect class="mark-ink" x="0" y="0" width="32" height="32"/>
+      <path class="mark-cut" d="M6 6h6v20H6zM12 16 22 6h6L18 16l10 10h-6z"/>
+      <rect class="mark-accent" x="22" y="22" width="4" height="4"/>
+    </svg>
+    <div class="brand-text">
+      <span class="wordmark">Kinetic</span>
+      <span class="brand-sub">Operations · read-only</span>
+    </div>
+  </div>
+
+  <div class="conn" id="conn" data-state="connecting" role="status" aria-live="polite">
+    <span class="conn-dot" aria-hidden="true"></span>
+    <span class="conn-label" id="conn-label">Connecting</span>
+    <span class="conn-detail" id="conn-detail">Waiting for first status</span>
+  </div>
+</header>
+
+<div class="banner" id="banner" hidden role="alert">
+  <strong class="banner-title" id="banner-title"></strong>
+  <span class="banner-text" id="banner-text"></span>
+</div>
+
+<main class="wrap">
+  <section class="summary" aria-label="Summary">
+    <div class="metric metric-primary">
+      <span class="metric-label">Available slots</span>
+      <span class="metric-value" id="m-available">—</span>
+      <span class="metric-note" id="m-available-note">Live, unpaused nodes only</span>
+    </div>
+    <div class="metric">
+      <span class="metric-label">Held / limit</span>
+      <span class="metric-value" id="m-held">—</span>
+      <span class="metric-note" id="m-held-note">&nbsp;</span>
+    </div>
+    <div class="metric">
+      <span class="metric-label">Nodes live</span>
+      <span class="metric-value" id="m-nodes">—</span>
+      <span class="metric-note" id="m-nodes-note">&nbsp;</span>
+    </div>
+    <div class="metric metric-queue">
+      <span class="metric-label">Queue</span>
+      <dl class="queue" id="m-queue"></dl>
+    </div>
+  </section>
+
+  <section class="block" aria-labelledby="nodes-h">
+    <div class="block-head">
+      <h2 id="nodes-h"><span class="idx">01</span>Nodes</h2>
+      <p class="block-meta" id="nodes-meta"></p>
+    </div>
+    <div class="nodes" id="nodes"></div>
+  </section>
+
+  <section class="block" aria-labelledby="jobs-h" id="jobs">
+    <div class="block-head">
+      <h2 id="jobs-h"><span class="idx">02</span>Jobs</h2>
+      <p class="block-meta" id="jobs-meta"></p>
+    </div>
+
+    <div class="filters" role="group" aria-label="Job filters">
+      <div class="chips" id="state-chips" role="group" aria-label="Filter by state"></div>
+      <div class="selects">
+        <label class="field">
+          <span>Role</span>
+          <select id="f-role">
+            <option value="">All roles</option>
+            <option value="code">Code</option>
+            <option value="test">Test</option>
+            <option value="review">Review</option>
+            <option value="unknown">Unknown</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Node</span>
+          <select id="f-node"><option value="">All nodes</option></select>
+        </label>
+        <label class="field field-search">
+          <span>Job ID</span>
+          <input id="f-id" type="search" inputmode="search" autocomplete="off" spellcheck="false" placeholder="Prefix or fragment">
+        </label>
+        <button class="reset" id="f-reset" type="button">Reset</button>
+      </div>
+    </div>
+
+    <p class="legend"><span class="tag tag-granted">Granted</span> means capacity was granted and is awaiting confirmation from the node; it does not necessarily mean the job is running.</p>
+
+    <div class="table-wrap">
+      <table class="jobs">
+        <thead>
+          <tr><th scope="col">Job</th><th scope="col">State</th><th scope="col">Role</th><th scope="col">Node</th></tr>
+        </thead>
+        <tbody id="jobs-body"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>Polls <code>/api/status</code> every 5 s · Nodes not seen for over 30 s are marked stale</span>
+  <span id="foot-server"></span>
+</footer>
+</body>
+</html>
