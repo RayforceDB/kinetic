@@ -100,8 +100,9 @@ export async function visitRole(
   const timer = setTimeout(() => socket.destroy(Error('Role connection deadline')), visitTimeoutMs);
   socket.once('close', () => clearTimeout(timer));
 
-  let task: Task;
-  let claimed: boolean;
+  // Once a run claim is durable, generation starts exactly once whether or not the
+  // pending reply reaches the controller. A failed reply never frees the slot.
+  let work: Promise<{ error?: unknown }> | undefined;
   try {
     const request = await receiveFrame(socket);
     if (!socket.authorized || identityPin(socket.getPeerCertificate().raw) !== pin) {
@@ -110,11 +111,16 @@ export async function visitRole(
     if (!isRecord(request) || Object.keys(request).length !== 2 ||
         !Object.hasOwn(request, 'op') || !Object.hasOwn(request, 'task') ||
         (request.op !== 'run' && request.op !== 'lookup')) throw Error('Invalid role request');
-    task = checkTask(request.task);
+    const task = checkTask(request.task);
     if (task.digest !== digest) throw Error('Unexpected role task');
 
     const { id } = task;
-    claimed = request.op === 'run' && claimRole(db, id, digest, provider);
+    if (request.op === 'run' && claimRole(db, id, digest, provider)) {
+      work = Promise.resolve().then(async () => {
+        const { output } = checkResult(task, { id, digest, output: await generate(task) });
+        finishRole(db, id, digest, provider, output);
+      }).then(() => ({}), error => ({ error }));
+    }
     const saved = recoverRole(db, id, digest);
     if (!saved || saved.provider !== provider) throw Error('No matching role receipt');
     const response = saved.output === null
@@ -127,12 +133,15 @@ export async function visitRole(
     await sent;
   } catch (error) {
     socket.destroy();
+    if (!work) throw error;
+    // The controller's view is uncertain: recover by lookup, never by another launch.
+    const { error: failed } = await work;
+    if (failed !== undefined) throw AggregateError([error, failed], 'Role reply and generation failed');
     throw error;
   }
 
-  if (claimed) {
-    const { id } = task;
-    const { output } = checkResult(task, { id, digest, output: await generate(task) });
-    finishRole(db, id, digest, provider, output);
+  if (work) {
+    const { error } = await work;
+    if (error !== undefined) throw error;
   }
 }
