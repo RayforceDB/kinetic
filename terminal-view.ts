@@ -4,12 +4,17 @@
 
 export type Agent = { name: string; state: string; limit: number; held: number };
 export type Job = { id: string; agent: string; title: string; state: string };
+// Opt-in to tool-free public project tasks, one row per role. `on` is the persisted choice.
+export type Project = { role: string; label: string; on: boolean };
 export type View = {
   node: string;
   connection: string;
   agents: Agent[];
   jobs: Job[];
-  selected: number; // index into agents followed by jobs
+  // Optional: public task opt-in rows, shown between agents and jobs. When given, the O key
+  // appears in the legend and `selected` counts these rows after the agents.
+  projects?: Project[];
+  selected: number; // index into agents, then projects, then jobs
   message: string;
   // Optional: shortcut labels (as shown in the legend, e.g. 'A', '+/-') that act on the
   // current selection. When given, every other action key is dimmed. ↑↓ and Q are always on.
@@ -253,6 +258,24 @@ function jobLines(jobs: Job[], cw: number, offset: number): BodyLine[] {
   return lines;
 }
 
+function projectLines(projects: Project[], cw: number, offset: number): BodyLine[] {
+  const rows = projects.map(p => ({ label: clean(p.label) || clean(p.role) || '(unnamed)', on: p.on === true }));
+  const on = rows.filter(r => r.on).length;
+  const L = layout(cw, [
+    { fixed: [5], min: 10, data: { label: true } },
+    { fixed: [1], min: 0, data: { label: false } },
+  ]);
+  const { label } = L.data;
+  const cols: Col[] = [{ w: L.flex }, { w: L.fixed[0]! }];
+  const title: Seg[] = [[S.key, 'PUBLIC TASKS'], [S.faint, ` ${on}/${rows.length} on · tool-free · RayforceDB`]];
+  const lines: BodyLine[] = [{ segs: columns([title, [[S.faint, label ? 'OPT' : '']]], cols) }];
+  rows.forEach((r, i) => {
+    const state: Seg[] = r.on ? [[S.good, label ? '● On' : '●']] : [[S.muted, label ? '○ Off' : '○']];
+    lines.push({ segs: columns([[[S.text, r.label]], state], cols), item: offset + i });
+  });
+  return lines;
+}
+
 // ---------- chrome ----------
 
 function header(node: string, connection: string, w: number): Seg[] {
@@ -266,7 +289,8 @@ function header(node: string, connection: string, w: number): Seg[] {
   return fit([[S.accent, '◆ '], ...status(connection || 'unknown', false), ['', ' '], [S.strong, node || '—']], w);
 }
 
-type Key = { k: string; long: string; short: string; scope: 'all' | 'agent' | 'job'; drop: number };
+type Context = 'agent' | 'project' | 'job' | 'none';
+type Key = { k: string; long: string; short: string; scope: 'all' | Exclude<Context, 'none'>; drop: number };
 const KEYS: Key[] = [
   { k: '↑↓', long: 'navigate', short: 'move', scope: 'all', drop: 7 },
   { k: 'A', long: 'add/authorize', short: 'add', scope: 'all', drop: 6 },
@@ -274,13 +298,15 @@ const KEYS: Key[] = [
   { k: 'P', long: 'pause/resume', short: 'pause', scope: 'agent', drop: 4 },
   { k: 'R', long: 'revoke', short: 'revoke', scope: 'agent', drop: 3 },
   { k: 'S', long: 'stop job', short: 'stop', scope: 'job', drop: 2 },
+  { k: 'O', long: 'opt in/out', short: 'opt', scope: 'project', drop: 6.5 },
   { k: 'B', long: 'pair', short: 'pair', scope: 'all', drop: 1 },
   { k: 'Q', long: 'quit', short: 'quit', scope: 'all', drop: Infinity },
 ];
 
 const ALWAYS = new Set(['↑↓', 'Q']);
 
-function shortcuts(context: 'agent' | 'job' | 'none', w: number, enabled?: ReadonlySet<string>): Seg[] {
+function shortcuts(context: Context, w: number, enabled: ReadonlySet<string> | undefined, projects: boolean): Seg[] {
+  const all = projects ? KEYS : KEYS.filter(k => k.scope !== 'project');
   const build = (keys: Key[], mode: 'long' | 'short' | 'keys', gap: string): Seg[] =>
     keys.flatMap((key, i) => {
       const on = ALWAYS.has(key.k) || (enabled ? enabled.has(key.k) : key.scope === 'all' || key.scope === context);
@@ -291,11 +317,11 @@ function shortcuts(context: 'agent' | 'job' | 'none', w: number, enabled?: Reado
     });
   const inner = w - 2;
   for (const [mode, gap] of [['long', '   '], ['long', '  '], ['short', '  '], ['short', ' '], ['keys', ' ']] as const) {
-    const segs = build(KEYS, mode, gap);
+    const segs = build(all, mode, gap);
     if (segWidth(segs) <= inner) return fit([['', ' '], ...segs], w);
   }
-  const keys = [...KEYS];
-  const order = [...KEYS].sort((a, b) => a.drop - b.drop);
+  const keys = [...all];
+  const order = [...all].sort((a, b) => a.drop - b.drop);
   for (const victim of order) {
     const segs = build(keys, 'keys', ' ');
     if (segWidth(segs) <= inner) return fit([['', ' '], ...segs], w);
@@ -334,10 +360,12 @@ export function render(view: View, width: number, height: number): string {
 
   const agents = Array.isArray(view?.agents) ? view.agents.filter(a => a && typeof a === 'object') : [];
   const jobs = Array.isArray(view?.jobs) ? view.jobs.filter(j => j && typeof j === 'object') : [];
-  const total = agents.length + jobs.length;
+  const projects = Array.isArray(view?.projects) ? view.projects.filter(p => p && typeof p === 'object') : undefined;
+  const pn = projects?.length ?? 0;
+  const total = agents.length + pn + jobs.length;
   const raw = Number(view?.selected);
   const sel = total && Number.isFinite(raw) ? Math.min(total - 1, Math.max(0, Math.trunc(raw))) : -1;
-  const context = sel < 0 ? 'none' : sel < agents.length ? 'agent' : 'job';
+  const context: Context = sel < 0 ? 'none' : sel < agents.length ? 'agent' : sel < agents.length + pn ? 'project' : 'job';
   const message = clean(view?.message);
   const enabled = Array.isArray(view?.enabled) ? new Set(view.enabled.filter(k => typeof k === 'string')) : undefined;
 
@@ -356,7 +384,11 @@ export function render(view: View, width: number, height: number): string {
   // Body: one-column gutter for the selection marker, one column right margin.
   const gutter = w >= 6 ? 2 : 0;
   const cw = Math.max(0, w - gutter - (w >= 6 ? 1 : 0));
-  const body = [...agentLines(agents, cw), { segs: [] }, ...jobLines(jobs, cw, agents.length)];
+  const body: BodyLine[] = [
+    ...agentLines(agents, cw), { segs: [] },
+    ...(projects ? [...projectLines(projects, cw, agents.length), { segs: [] }] : []),
+    ...jobLines(jobs, cw, agents.length + pn),
+  ];
   const selLine = body.findIndex(l => l.item === sel);
   let start = 0;
   if (body.length > bodyH && bodyH > 0) {
@@ -380,6 +412,6 @@ export function render(view: View, width: number, height: number): string {
   }
   if (hasRules) out.push(emit(fit(rule(w, below ? `↓ ${below} more` : ''), w)));
   if (hasMessage) out.push(emit(fit(message ? [['', ' '], [S.accent, '› '], [S.text, message]] : [], w)));
-  if (hasFooter) out.push(emit(shortcuts(context, w, enabled), S.bar));
+  if (hasFooter) out.push(emit(shortcuts(context, w, enabled, projects !== undefined), S.bar));
   return out.join('\n');
 }

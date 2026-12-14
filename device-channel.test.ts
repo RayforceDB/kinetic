@@ -193,3 +193,38 @@ for(const claimed of [false,true]){
   expect(fixture.launched()).toBe(false);
  }));
 }
+
+import {projectTask} from './project-packet';
+import {toggleRole} from './project-policy';
+const projectReview=projectTask({repo:'RayforceDB/example',number:1,base:'a'.repeat(40),head:'b'.repeat(40),role:'review',round:1,source:'diff --git a/example b/example\n--- a/example\n+++ b/example\n@@ -1 +1 @@\n-old\n+new\n'});
+test('legacy and unrelated role polls leave the project queued; withdrawal during grant persists refusal',()=>withPilot(async f=>{
+ using central=f.central(),db=f.local();const channel=deviceChannel(central);
+ central.run('DELETE FROM node_dispatch');enqueue(central,f.pin,projectReview);
+ for(const projectRoles of [undefined,[],['code','test']]){
+  const response=await channel(f.request({op:'poll',limit:1,held:0,projectRoles}));
+  expect(await response.json()).toEqual({offer:null});
+ }
+ const node=runtime(db);enable(node);toggleRole(db,'review');
+ const ui=f.ui(async(path,data)=>{
+  const response=await channel(signedRequest(path,data));expect(response.status).toBe(200);
+  const body=await response.json();if(body.offer?.op==='run')toggleRole(db,'review');return body;
+ });
+ await exchange(db,node,ui,f.signal);
+ expect(f.launched()).toBe(false);
+ expect(central.query('SELECT id FROM node_refusal').values()).toEqual([[projectReview.id]]);
+}));
+test('project result is delivered by lookup after turning role off and reopening both ledgers',()=>withPilot(async f=>{
+ for(const first of [true,false]){
+  using central=f.central(),db=f.local();const channel=deviceChannel(central),node=runtime(db);
+  if(first){central.run('DELETE FROM node_dispatch');enqueue(central,f.pin,projectReview);enable(node);toggleRole(db,'review')}
+  else toggleRole(db,'review');
+  const ui=f.ui(async(path,data)=>{
+   if(first&&JSON.parse((data as any).payload).body.op==='result')throw Error('delivery lost');
+   const response=await channel(signedRequest(path,data));expect(response.status).toBe(200);
+   const body=await response.json();if(body.offer)expect(body.offer.op).toBe(first?'run':'lookup');return body;
+  });
+  if(first)await expect(exchange(db,node,ui,f.signal)).rejects.toThrow('delivery lost');
+  else await exchange(db,node,ui,f.signal);
+  expect(central.query('select state from node_dispatch').values()).toEqual([[first?'pending':'finished']]);
+ }
+}));

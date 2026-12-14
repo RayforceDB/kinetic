@@ -5,6 +5,10 @@ import {controls} from './live';
 import {render} from './terminal-view';
 import {REFUSED} from './local-model';
 import {setup,type UI} from './setup-node';
+import {enabledRoles,toggleRole,PROJECT_ROLES,type ProjectRole} from './project-policy';
+// Opt-in rows for tool-free public RayforceDB tasks. Off until the operator presses O on a row;
+// the choice lives in the node database, so it survives restarts and is re-read on every paint.
+const PROJECT_LABEL:Record<ProjectRole,string>={review:'Reviews',code:'Code proposals',test:'Test proposals'};
 export async function dashboard(db:Database,ui:UI,c=controls(db),connection=()=>'Paired · offline'){
  const input=process.stdin,out=process.stdout;
  if(!input.isTTY||!out.isTTY)throw Error('terminal');
@@ -19,13 +23,14 @@ export async function dashboard(db:Database,ui:UI,c=controls(db),connection=()=>
  function paint(){
   if(closed)return;
   const agents=c.agents().map(a=>({...a,state:unsupported(a.name)?'Unsupported':a.capacity===null?'Not added':a.limit?'Enabled':`Paused (${a.capacity})`}));
-  const jobs=c.jobs(),keys=[...agents.map(a=>a.name),...jobs.map(j=>j.id)];
+  const on=enabledRoles(db),projects=PROJECT_ROLES.map(role=>({role,label:PROJECT_LABEL[role],on:on.includes(role)}));
+  const jobs=c.jobs(),keys=[...agents.map(a=>a.name),...PROJECT_ROLES.map(r=>'project:'+r),...jobs.map(j=>j.id)];
   if(focus&&!keys.includes(focus)){selected=0;confirm=''}
   else if(focus)selected=keys.indexOf(focus);
   focus=keys[selected]!;
-  const sel=agents[selected],job=sel?undefined:jobs[selected-agents.length];
-  const enabled=['B',...(sel?usable(sel):job?.state==='running'?['S']:[])];
-  const text=render({node:hostname(),connection:paired()?connection():'Not paired',agents,jobs,selected,message,enabled,code},out.columns||80,out.rows||24);
+  const sel=agents[selected],role=sel?undefined:PROJECT_ROLES[selected-agents.length],job=sel||role?undefined:jobs[selected-agents.length-PROJECT_ROLES.length];
+  const enabled=['B',...(sel?usable(sel):role?['O']:job?.state==='running'?['S']:[])];
+  const text=render({node:hostname(),connection:paired()?connection():'Not paired',agents,projects,jobs,selected,message,enabled,code},out.columns||80,out.rows||24);
   out.write('\x1b[H'+text.replaceAll('\n','\r\n')+'\x1b[J');
  }
  let alt=false,dirty=false;
@@ -48,15 +53,19 @@ export async function dashboard(db:Database,ui:UI,c=controls(db),connection=()=>
  const run=<T>(p:Promise<T>)=>{child=p.catch(()=>{});return p};
  async function key(buf:Buffer){
   const k=buf.toString().toLowerCase();if(k==='\x03'||k==='q'){exit();return}if(busy||closed)return;
-  const agents=c.agents(),a=agents[selected];const id=focus;
+  const agents=c.agents(),a=agents[selected],role=a?undefined:PROJECT_ROLES[selected-agents.length];const id=focus;
   const again=confirm===k+id;confirm='';
   if(k==='\x1b[a'||k==='\x1b[b'){
-   const n=agents.length+c.jobs().length;selected=(selected+n+(k.endsWith('a')?-1:1))%n;focus='';message='';
+   const n=agents.length+PROJECT_ROLES.length+c.jobs().length;selected=(selected+n+(k.endsWith('a')?-1:1))%n;focus='';message='';
   }else if(a&&unsupported(a.name)&&['a','+','-','p'].includes(k)){
    message=UNSUPPORTED(a.name);
   }else if(k==='r'&&a&&unsupported(a.name)&&a.capacity===null){
    message=`Nothing to revoke · ${a.name} is unsupported here`;
-  }else if((k==='r'&&a)||(k==='s'&&!a)){
+  }else if(k==='o'&&role){
+   // Only an explicit O on a row changes the opt-in. Pairing and agent limits are untouched.
+   try{const now=toggleRole(db,role).includes(role);message=now?`${PROJECT_LABEL[role]}: opted in · tool-free public tasks`:`${PROJECT_LABEL[role]}: off`}
+   catch{message='Could not save opt-in · check local storage'}
+  }else if((k==='r'&&a)||(k==='s'&&!a&&!role)){
    if(!again){confirm=k+id;message=`Press ${k.toUpperCase()} again to ${a?'revoke':'stop'} ${id.slice(0,12)}`}
    else message=a?c.change(a.name,k):c.stop(id)?'Stopping…':'Not owned by this process';
   }else if(a&&['+','-','p'].includes(k))message=c.change(a.name,k);
