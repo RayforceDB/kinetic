@@ -95,34 +95,39 @@ export async function servePull(
 ): Promise<{ port: number; done: Promise<Status> }> {
   const { bind, key, cert, ca } = host;
   if (bind !== undefined && bind.address !== loopback) throw Error('Pull listener requires loopback');
-  const pin = identityPin(nodeCert);
+  const pins = new Set([identityPin(nodeCert)]);
+  return listen<Status>({ bind, key, cert, ca }, (socket, peer, expired) =>
+    handlePull(db, socket, peer, pins, expired));
+}
+
+export async function handlePull(
+  db: Database, socket: TLSSocket, peer: Buffer, pins: ReadonlySet<string>, expired: () => boolean,
+): Promise<Status> {
+  // Reads and writes report errors through their promises. Also cover errors
+  // emitted between those operations.
+  socket.on('error', () => {});
+  const pin = identityPin(peer);
+  if (!pins.has(pin)) throw Error('Unexpected pull node');
   const nodePin = pin.split('/')[1]!;
+  const poll = await receiveFrame(socket);
+  if (!hasFields(poll, 'available') || typeof poll.available !== 'boolean') {
+    throw Error('Invalid pull poll');
+  }
+  if (expired()) throw Error('Pull deadline');
 
-  return listen<Status>({ bind, key, cert, ca }, async (socket, peer, expired) => {
-    // Reads and writes report errors through their promises. Also cover errors
-    // emitted between those operations.
-    socket.on('error', () => {});
-    if (identityPin(peer) !== pin) throw Error('Unexpected pull node');
-    const poll = await receiveFrame(socket);
-    if (!hasFields(poll, 'available') || typeof poll.available !== 'boolean') {
-      throw Error('Invalid pull poll');
-    }
-    if (expired()) throw Error('Pull deadline');
+  const dispatch = nextDispatch(db, nodePin, poll.available);
+  if (dispatch === null) {
+    await send(socket, { op: 'idle' });
+    return 'idle';
+  }
 
-    const dispatch = nextDispatch(db, nodePin, poll.available);
-    if (dispatch === null) {
-      await send(socket, { op: 'idle' });
-      return 'idle';
-    }
+  await send(socket, dispatch);
+  const reply = await receiveFrame(socket);
+  if (expired()) throw Error('Pull deadline');
+  if (hasFields(reply, 'pending') && reply.pending === dispatch.task.digest) return 'pending';
 
-    await send(socket, dispatch);
-    const reply = await receiveFrame(socket);
-    if (expired()) throw Error('Pull deadline');
-    if (hasFields(reply, 'pending') && reply.pending === dispatch.task.digest) return 'pending';
-
-    recordResult(db, nodePin, checkResult(dispatch.task, reply));
-    return 'finished';
-  });
+  recordResult(db, nodePin, checkResult(dispatch.task, reply));
+  return 'finished';
 }
 
 function claimIfAvailable(db: Database, task: Task): boolean {
