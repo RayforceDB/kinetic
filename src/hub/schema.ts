@@ -511,6 +511,13 @@ export const migrations:((db:Database)=>void)[]=[
   at INTEGER NOT NULL,
   PRIMARY KEY (account, room)
  ) STRICT`),
+ // Version 10: what a node says about itself for the board's Nodes view (detail: name, version,
+ // limit, paused, reason, agents, as JSON), when its socket connected, and an operator's hold (it
+ // takes no new work while held).
+ db=>{
+  for(const [column,type] of [['detail',"TEXT NOT NULL DEFAULT '{}'"],['connected_at','INTEGER'],['hold','INTEGER NOT NULL DEFAULT 0']])
+   if(!columns(db,'node').has(column))db.run(`ALTER TABLE node ADD COLUMN ${column} ${type}`);
+ },
 ];
 export const schemaVersion=migrations.length;
 

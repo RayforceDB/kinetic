@@ -11,6 +11,7 @@ import type {Access,Who} from './access';
 import type {Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
 import {mentionsIn,taskOf} from './rooms';
+import {nodes as nodeViews} from './nodes';
 
 // The bus (ARCHITECTURE.md, Bus): JSON-RPC 2.0 over one WebSocket per client.
 // Nodes prove their paired key, operators and the brain bring a token, anyone
@@ -46,6 +47,7 @@ const triggers=new Set(['task.opened','task.released','task.reopened','task.prio
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
  const sockets=new Set<Socket>(),nodes=new Map<string,Socket>();
+ const views=options.access?nodeViews(store,options.access,()=>new Set(nodes.keys())):null;
  let ids=0,scheduled=false;
 
  const send=(ws:Socket,m:Message)=>{
@@ -77,6 +79,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(e.type.startsWith('room.'))return rooms.canRead(person(p)!,e.subject);
    if(e.type.startsWith('item.')||e.type.startsWith('result.'))return !!options.access?.operator(who(p));
    if(e.type==='task.journal'||e.type==='task.checkpoint'){const id=Number(e.subject);return Number.isSafeInteger(id)&&!!options.access?.seesTask(who(p),id)}
+   // A node's comings and goings: for the operators and the node's owner.
+   if(e.type.startsWith('node.'))return !!options.access?.operator(who(p))||(p.account!=null&&views?.owner(e.subject)===p.account);
    return false;
   }
   if(p.kind!=='node')return false;
@@ -182,7 +186,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const p=ws.data,s=check.subscribe(params);
   if(!s)throw new Refused('invalid','subscribe takes {topics, since?}');
   // A signed-in board: as anonymous, filtered per person; an operator also items and results.
-  const allowed=p.kind==='token'?allTopics:p.kind==='node'?nodeTopics:p.kind==='person'&&options.access?.operator(who(p))?new Set([...anonymousTopics,...brainTopics]):anonymousTopics;
+  // Signed in: also nodes (their own, or all for an operator; see visible).
+  const allowed=p.kind==='token'?allTopics:p.kind==='node'?nodeTopics:p.kind==='person'?new Set([...anonymousTopics,'nodes',...options.access?.operator(who(p))?brainTopics:[]]):anonymousTopics;
   const bad=s.topics.filter(t=>!allowed.has(t));
   if(bad.length)throw new Refused('denied',`Topics not open to this client: ${bad.join(', ')}`);
   const topics=new Set(s.topics);
@@ -330,6 +335,29 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    // Whether a person maintains the task's project, or may talk to a mentioned agent, is GitHub's answer: ask before deciding.
    return speaker.kind==='person'?prepareFor(p,r.room,r.text,r.mentions).then(post):post();
   }
+  if(method==='nodes.list'||method==='node.get'||method==='node.hold'||method==='node.release'){
+   if(!views)throw new Refused('not-found','Unknown method');
+   const w=who(p);
+   if(p.kind==='anonymous'||p.kind==='node')throw new Refused('denied','Sign in to see your nodes');
+   if(method==='nodes.list')return views.list(w);
+   const r=method==='node.hold'?check['node.hold'](params):check[method](params);
+   if(!r)throw new Refused('invalid',`${method} takes {pin${method==='node.hold'?', hold':''}}`);
+   if(method==='node.get'){const n=views.get(w,r.pin);if(!n)throw new Refused('not-found','No such node');return n}
+   if(!options.access?.operator(w))throw new Refused('denied','Only the hub\'s operators hold or release nodes');
+   const by=p.kind==='person'?{login:p.login!}:{token:p.name!};
+   if(method==='node.hold'){
+    const on=(r as unknown as {hold:boolean}).hold;
+    coord.hold(r.pin,on,by);
+    // Let go: it may take work at once.
+    if(!on)pump();
+    return {pin:r.pin,hold:on};
+   }
+   const released=coord.release(r.pin,by);
+   // The node stops those agents; they send their last checkpoint first (a handoff, to the node).
+   const ws=nodes.get(r.pin);
+   for(const a of released)if(ws)send(ws,notify('task.cancel',{task:String(a.task),attempt:a.attempt,reason:'handoff: released by an operator'}));
+   return {pin:r.pin,released};
+  }
   if(method==='room.seen'){
    const r=check['room.seen'](params);
    if(!r)throw new Refused('invalid','room.seen takes {room, seq}');
@@ -341,7 +369,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   switch(method){
    case 'ready':{
     const r=check.ready(params);if(!r)throw new Refused('invalid','ready takes {agents, projects}');
-    coord.ready(pin,{account:p.account??null,login:p.login??null},r.agents,r.projects);
+    const {agents,projects,...detail}=r;
+    coord.ready(pin,{account:p.account??null,login:p.login??null},agents,projects,detail);
     return {ok:true};
    }
    case 'task.journal':{const r=check['task.journal'](params);if(!r)throw new Refused('invalid','Invalid task.journal');return {ok:true,...coord.journal(pin,r)}}

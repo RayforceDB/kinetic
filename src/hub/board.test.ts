@@ -133,7 +133,7 @@ test('each board\'s event stream carries only what its viewer may see',async()=>
   }
   // Signed-in boards are not operators' tokens: they may not take every topic.
   await expect(boards.boss.request('subscribe',{topics:['all']})).rejects.toMatchObject({code:codes.denied});
-  await expect(boards.maint.request('subscribe',{topics:['nodes']})).rejects.toMatchObject({code:codes.denied});
+  await expect(boards.maint.request('subscribe',{topics:['self']})).rejects.toMatchObject({code:codes.denied});
   // Live: more journal, a thread note, the task finishes.
   await node.request('task.journal',{task:String(id),attempt:1,n:1,entries:[{type:'assistant',message:{content:[{type:'text',text:'SECRET-LIVE'}]}}]});
   await h.tool(h.token('brain'),'room_post',{room:thread(id),text:'SECRET-NOTE',kind:'note'});

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowUpRight, CircleCheck, Coins, Hand, LogOut, Bot } from "lucide-react";
 import { SideNav } from "./nav";
+import { Nodes, NodeView } from "./views/nodes";
 import { Logo } from "../site/logo";
 import { signInUrl, signOut, useHub } from "./hub";
 import { cost, tokens } from "./format";
@@ -116,7 +117,7 @@ export function App() {
       everything: "", tasks: "Tasks", projects: "Projects", project: (route as { repo?: string }).repo ?? "",
       rooms: "Rooms", room: (route as { room?: string }).room ?? "", task: `Task ${(route as { id?: number }).id}`,
       people: "Agents and people", person: `@${(route as { login?: string }).login}`, waiting: "Waiting on you", missing: "Not found",
-      roles: "Roles", role: `Role ${(route as { name?: string }).name}`,
+      roles: "Roles", role: `Role ${(route as { name?: string }).name}`, nodes: "Nodes", node: "Node",
     };
     const n = names[route.view];
     document.title = n ? `${n} - Kinetic board` : `Kinetic board - ${location.host}`;
@@ -153,7 +154,7 @@ export function App() {
       )}
       <div className="shell">
         <SideNav route={route} />
-        <main id="main" ref={main} tabIndex={-1} key={route.view === "room" ? route.room : route.view === "task" ? route.id : route.view === "role" ? route.name : undefined}>
+        <main id="main" ref={main} tabIndex={-1} key={route.view === "room" ? route.room : route.view === "task" ? route.id : route.view === "role" ? route.name : route.view === "node" ? route.pin : undefined}>
           {route.view === "everything" && <Everything />}
           {route.view === "tasks" && <TaskBoard />}
           {route.view === "projects" && <Projects />}
@@ -166,6 +167,8 @@ export function App() {
           {route.view === "waiting" && <WaitingView />}
           {route.view === "roles" && <Roles />}
           {route.view === "role" && <RoleView name={route.name} project={route.project} />}
+          {route.view === "nodes" && <Nodes />}
+          {route.view === "node" && <NodeView pin={route.pin} />}
           {route.view === "missing" && (
             <div className="page">
               <h1>Not here</h1>

@@ -334,13 +334,15 @@ async function open() {
         load(snap);
         seq = snap.seq;
       }
-      const r = await call<{ seq: number; more: boolean }>("subscribe", { topics: ["public", "rooms", "tasks", "roles"], since: seq });
+      // Signed in, also the nodes this person may see (their own; an operator's, all).
+      const topics = ["public", "rooms", "tasks", "roles", ...(state.viewer.kind === "person" ? ["nodes"] : [])];
+      const r = await call<{ seq: number; more: boolean }>("subscribe", { topics, since: seq });
       if (r.more) {
         // Too much was missed to replay: start from a fresh snapshot.
         const snap = await call<Snapshot>("snapshot");
         load(snap);
         seq = snap.seq;
-        await call("subscribe", { topics: ["public", "rooms", "tasks", "roles"], since: seq });
+        await call("subscribe", { topics, since: seq });
       }
       backoff = 500;
       set({ status: "live", error: null });

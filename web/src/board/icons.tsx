@@ -4,7 +4,7 @@
 // Views take their icons from here, so one meaning has one icon everywhere.
 import {
   Activity, ArrowRightLeft, Ban, Bot, CircleCheck, CircleDashed, CircleDot, CircleSlash, CircleX, Columns3, Coins, FileText, FolderGit2,
-  GitPullRequest, GitPullRequestDraft, Hand, Hash, Inbox, LayoutGrid, Lock, MessagesSquare, ScrollText, Tag, Users, Wrench, CircleDotDashed,
+  GitPullRequest, GitPullRequestDraft, Hand, Server, Hash, Inbox, LayoutGrid, Lock, MessagesSquare, ScrollText, Tag, Users, Wrench, CircleDotDashed,
   type LucideIcon,
 } from "lucide-react";
 
@@ -16,6 +16,7 @@ export const NavIcon = {
   rooms: MessagesSquare,
   roles: ScrollText,
   people: Users,
+  nodes: Server,
 } satisfies Record<string, LucideIcon>;
 
 /** Each task state's icon (and the board's column icons). */

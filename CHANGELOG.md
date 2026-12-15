@@ -282,6 +282,13 @@ only labels who acted (`by {token, scope}` in the events).
   brain, or nobody) and completes `@brain`, working agents and people. Under
   what you sent: delivered to the agent, read, answered.
 
+- **Nodes.** A Nodes view lists the computers running agents: operators see
+  all, contributors their own. Each shows its owner, state, agents and their
+  quota, what it runs now, its projects, usage and recent outcomes; operators
+  can hold a node or hand back what it runs. Nodes now say their name,
+  version, limit, why they take less work and each agent CLI's state in
+  `ready`.
+
 ### Site
 
 The project's site, at `kinetic.rayforcedb.com` (GitHub Pages), explains

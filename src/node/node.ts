@@ -1,6 +1,9 @@
 import type {Database} from 'bun:sqlite';
 import type {KeyObject} from 'node:crypto';
-import {codes,type TaskAssign,type TaskCancel,type YieldReason} from '../shared/bus';
+import {codes,type Ready,type TaskAssign,type TaskCancel,type YieldReason} from '../shared/bus';
+import {hostname} from 'node:os';
+// Imported, not read at run time, so the version travels with the code.
+import pkg from '../../package.json';
 import {busClient,type BusState} from './bus-client';
 import {outbox} from './outbox';
 import {runAgent,type AgentRun,type Progress} from './agent-run';
@@ -56,7 +59,16 @@ export function startNode(o:NodeOptions){
  const label=(a:TaskAssign)=>`${a.repo}#${a.number} ${a.role.name}`;
  // Stopping, the node is ready for nothing, and says so before it hands its work back.
  // An enabled agent that is not installed cannot take work either.
- const ready=()=>{const w=want(db,active().length,now());return {agents:stopped||!w.usable.some(n=>bin(n))?0:w.agents,projects:w.projects}};
+ // With it, what the hub's Nodes view shows the operators and this node's owner: its name and
+ // version, how many agents it runs at most, why it takes less now, and each agent CLI's state.
+ const ready=():Ready=>{
+  const w=want(db,active().length,now()),st=readSettings(db),t=now();
+  return {agents:stopped||!w.usable.some(n=>bin(n))?0:w.agents,projects:w.projects,
+   name:hostname().slice(0,64),version:pkg.version,limit:Math.min(st.agents,32),paused:st.paused||stopped,
+   ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:{},
+   agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
+    ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),...x.model?{model:x.model.slice(0,64)}:{}}))};
+ };
  const bus=busClient({url:busUrl(o.origin),publicKey:o.publicKey,key:o.key,outbox:box,ready,assign,cancel,log,WebSocket:o.WebSocket,
   // A room message for a running agent: into its workspace's inbox, where its hook shows it at the next step.
   message:d=>{const r=runs.get(`${d.task}#${d.attempt}`);if(!r)return;r.run.deliver(d);record(db,'room',`${label(r.a)} · message #${d.seq} in ${d.room} for the agent`);changed()},

@@ -1,3 +1,4 @@
+import {check} from '../shared/bus';
 import {test,expect,afterAll} from 'bun:test';
 import {Database} from 'bun:sqlite';
 import {generateKeyPairSync} from 'node:crypto';
@@ -49,7 +50,11 @@ test('the node proves its key, says what it is ready for, runs an assignment and
  const t=node();
  const ready=await t.bus.waitFor(g=>g.method==='ready');
  expect(t.bus.got.find(g=>g.method==='auth')!.params.valid).toBe(true);
- expect(ready.params).toEqual({agents:2,projects:'all'});
+ expect(check.ready(ready.params)).not.toBeNull();
+ expect(typeof ready.params.name).toBe('string');expect(typeof ready.params.version).toBe('string');
+ expect(ready.params).toMatchObject({agents:2,projects:'all',limit:2,paused:false});
+ // What the hub's Nodes view shows: each agent CLI and its state.
+ expect(ready.params.agents_detail.find((a:any)=>a.name==='claude')).toEqual({name:'claude',state:'ready',running:0});
  const answer=await t.bus.call('task.assign',assignment({mcp:{url:'https://hub.example/mcp',token:'tok'}}));
  expect(answer.result).toEqual({accepted:true});
  const done=await t.bus.waitFor(g=>g.method==='task.done');
@@ -78,7 +83,7 @@ test('a change of settings, said on the control socket, sends ready again at onc
  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===5);
  changeScope(t.db,'add',['octo/demo']);await notify(t.socket);
  await t.bus.waitFor(g=>g.method==='ready'&&Array.isArray(g.params.projects));
- expect(t.bus.got.filter(g=>g.method==='ready').at(-1)!.params).toEqual({agents:5,projects:['octo/demo']});
+ expect(t.bus.got.filter(g=>g.method==='ready').at(-1)!.params).toMatchObject({agents:5,projects:['octo/demo'],limit:5});
  // The same choices again: nothing to resend.
  const before=t.bus.got.length;await notify(t.socket);await Bun.sleep(50);
  expect(t.bus.got.length).toBe(before);

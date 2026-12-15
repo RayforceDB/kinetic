@@ -37,6 +37,7 @@ export function SideNav({ route }: { route: Route }) {
     ] },
     { label: "People", items: [
       { to: "/people", label: "Agents & people", icon: NavIcon.people, views: ["people", "person"] },
+      { to: "/nodes", label: "Nodes", icon: NavIcon.nodes, views: ["nodes", "node"], count: s.agents.nodes || undefined },
     ] },
   ];
   return (

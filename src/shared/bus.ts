@@ -23,7 +23,19 @@ export type Hello = { protocol: typeof PROTOCOL; nonce: string; now: number };
 // session: a signed-in board's per-session token (the CSRF token /auth/session returns); the
 // session itself comes from the HttpOnly cookie on the WebSocket upgrade, from the hub's own origin.
 export type Auth = { device: string; signature: string } | { token: string } | { session: string };
-export type Ready = { agents: number; projects: 'all' | string[] };
+// What a node tells its hub on every change of what it may take. Past agents and projects, all
+// optional (the board's Nodes view shows them to operators and the node's owner): name, the computer's
+// name; version, of kinetic; limit, the agents it runs at most; paused and reason, why it takes less
+// than limit now (paused, outside active hours, daily cap, out of quota, ...); agents_detail, each
+// coding-agent CLI with its state (until: when out of quota, epoch ms, 0 for until resumed) and how
+// many tasks it runs now.
+export type AgentState = 'ready' | 'quota' | 'disabled' | 'missing' | 'signed-out';
+export type AgentDetail = { name: string; state: AgentState; until?: number; running?: number; model?: string };
+export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[] };
+// The board's Nodes view: operators see every node, a signed-in person their own. Operators hold a
+// node (it takes no new work) and release what it runs (back to the queue, with its work).
+export type NodeRef = { pin: string };
+export type NodeHold = { pin: string; hold: boolean };
 // agent (optional, on journal, usage and done): the coding-agent CLI the node ran the attempt with,
 // such as claude, codex, gemini or opencode. The hub records it on the attempt; nothing depends on it.
 export type TaskJournal = { task: string; attempt: number; n: number; entries: JournalEntry[]; agent?: string };
@@ -93,6 +105,7 @@ export type NodeToHub = {
   'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute;
+  'nodes.list': Record<string, never>; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef;
 };
 export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event; 'room.message': RoomDelivery };
 
@@ -105,6 +118,9 @@ export const isRepo = (v: unknown): v is string => typeof v === 'string' && /^[A
 export const isRoleName = (v: unknown): v is string => typeof v === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(v);
 export const isAgent = (v: unknown): v is string => typeof v === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(v);
 const agent = (p: Record<string, unknown>) => p.agent === undefined || isAgent(p.agent);
+const AGENT_STATES: readonly string[] = ['ready', 'quota', 'disabled', 'missing', 'signed-out'];
+const isAgentDetail = (v: unknown): v is AgentDetail => isObj(v) && isAgent(v.name) && AGENT_STATES.includes(v.state as string)
+  && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 64));
 
 export function parseMessage(raw: string | Buffer): Message | null {
   if (Buffer.byteLength(raw) > limits.frame) return null;
@@ -120,7 +136,14 @@ const task = (p: Record<string, unknown>) => str(p.task, 128) && pos(p.attempt);
 export const check = {
   auth: (p: unknown): Auth | null => isObj(p) && ((str(p.device, 256) && str(p.signature, 256)) || str(p.token, 256) || str(p.session, 256)) ? p as Auth : null,
   ready: (p: unknown): Ready | null => isObj(p) && nat(p.agents) && (p.agents as number) <= limits.agents
-    && (p.projects === 'all' || (Array.isArray(p.projects) && p.projects.length <= 500 && p.projects.every(isRepo))) ? p as Ready : null,
+    && (p.projects === 'all' || (Array.isArray(p.projects) && p.projects.length <= 500 && p.projects.every(isRepo)))
+    && (p.name === undefined || (typeof p.name === 'string' && p.name.length <= 64)) && (p.version === undefined || (typeof p.version === 'string' && p.version.length <= 32))
+    && (p.limit === undefined || (nat(p.limit) && (p.limit as number) <= limits.agents)) && (p.paused === undefined || typeof p.paused === 'boolean')
+    && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 120))
+    && (p.agents_detail === undefined || (Array.isArray(p.agents_detail) && p.agents_detail.length <= 8 && p.agents_detail.every(isAgentDetail))) ? p as Ready : null,
+  'node.get': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
+  'node.release': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
+  'node.hold': (p: unknown): NodeHold | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) && typeof p.hold === 'boolean' ? p as NodeHold : null,
   subscribe: (p: unknown): Subscribe | null => isObj(p) && Array.isArray(p.topics) && p.topics.length <= 16 && p.topics.every(t => str(t, 64))
     && (p.since === undefined || nat(p.since)) ? p as Subscribe : null,
   'task.journal': (p: unknown): TaskJournal | null => isObj(p) && task(p) && nat(p.n) && Array.isArray(p.entries)

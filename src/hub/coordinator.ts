@@ -260,13 +260,35 @@ export function coordinator(store:Store,origin?:string){
    });
   },
 
-  ready(pin:string,who:{account:number|null,login:string|null},agents:number,projects:'all'|string[]){
+  // detail: what the node says about itself (Ready past agents and projects), for the Nodes view.
+  ready(pin:string,who:{account:number|null,login:string|null},agents:number,projects:'all'|string[],detail:Record<string,unknown>={}){
    return store.write(emit=>{
-    db.run(`INSERT INTO node (pin,account,login,agents,projects,online,seen_at) VALUES (?,?,?,?,?,1,?)
-     ON CONFLICT (pin) DO UPDATE SET account=excluded.account,login=excluded.login,agents=excluded.agents,projects=excluded.projects,online=1,seen_at=excluded.seen_at`,
-     [pin,who.account,who.login,agents,JSON.stringify(projects==='all'?'all':projects.map(p=>p.toLowerCase())),store.now()]);
-    emit('node.ready',pin,{agents,projects});
+    const was=db.query<{online:number},[string]>('SELECT online FROM node WHERE pin=?').get(pin);
+    const now=store.now();
+    db.run(`INSERT INTO node (pin,account,login,agents,projects,online,seen_at,detail,connected_at) VALUES (?,?,?,?,?,1,?,?,?)
+     ON CONFLICT (pin) DO UPDATE SET account=excluded.account,login=excluded.login,agents=excluded.agents,projects=excluded.projects,online=1,seen_at=excluded.seen_at,
+      detail=excluded.detail,connected_at=CASE WHEN node.online=1 AND node.connected_at IS NOT NULL THEN node.connected_at ELSE excluded.connected_at END`,
+     [pin,who.account,who.login,agents,JSON.stringify(projects==='all'?'all':projects.map(p=>p.toLowerCase())),now,JSON.stringify(detail),now]);
+    emit('node.ready',pin,{agents,projects,...detail,...!was?.online?{connected:true}:{}});
     capacityIn(emit);
+   });
+  },
+  // An operator holds a node: it takes no new work until let go. by: who did it, for the log.
+  hold(pin:string,on:boolean,by:Record<string,unknown>){
+   return store.write(emit=>{
+    if(!db.run('UPDATE node SET hold=? WHERE pin=? AND hold<>?',[on?1:0,pin,on?1:0]).changes)return false;
+    emit('node.held',pin,{hold:on,by});
+    return true;
+   });
+  },
+  // An operator hands back what a node runs: its attempts go back to the queue, their work with them
+  // (the node sends a last checkpoint when told). Returns the attempts released.
+  release(pin:string,by:Record<string,unknown>){
+   return store.write(emit=>{
+    const running=db.query<Attempt,[string]>('SELECT * FROM attempt WHERE node=? AND outcome IS NULL').all(pin);
+    for(const a of running)end(emit,task(a.task)!,a,'yield','released by an operator');
+    if(running.length)emit('node.released',pin,{attempts:running.map(a=>({task:a.task,attempt:a.n})),by});
+    return running.map(a=>({task:a.task,attempt:a.n}));
    });
   },
   // A closed socket, or a hub restart: every attempt of the node goes back at once.
@@ -274,7 +296,7 @@ export function coordinator(store:Store,origin?:string){
    return store.write(emit=>{
     const running=db.query<Attempt,[string]>('SELECT * FROM attempt WHERE node=? AND outcome IS NULL').all(pin);
     for(const a of running)end(emit,task(a.task)!,a,'lost','connection closed');
-    const known=db.run('UPDATE node SET online=0 WHERE pin=? AND online=1',[pin]).changes;
+    const known=db.run('UPDATE node SET online=0,seen_at=? WHERE pin=? AND online=1',[store.now(),pin]).changes;
     if(known||running.length){emit('node.lost',pin,{});capacityIn(emit)}
     return running.length;
    });
@@ -290,7 +312,7 @@ export function coordinator(store:Store,origin?:string){
   pump():{pin:string,assign:TaskAssign}[]{
    const out:{pin:string,assign:TaskAssign}[]=[];
    const nodes=db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,running:number},[]>(`
-    SELECT n.*,(SELECT COUNT(*) FROM attempt a WHERE a.node=n.pin AND a.outcome IS NULL) AS running FROM node n WHERE n.online=1 AND n.agents>0`).all()
+    SELECT n.*,(SELECT COUNT(*) FROM attempt a WHERE a.node=n.pin AND a.outcome IS NULL) AS running FROM node n WHERE n.online=1 AND n.agents>0 AND n.hold=0`).all()
     .map(n=>({...n,chosen:JSON.parse(n.projects) as 'all'|string[]}));
    if(!nodes.some(n=>n.running<n.agents))return out;
    const open=db.query<Task,[]>("SELECT * FROM task WHERE state='open' ORDER BY priority DESC,id").all();

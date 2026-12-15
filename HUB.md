@@ -610,6 +610,19 @@ everything on the hub, and from there one layer at a time.
   (questions, answers, notes, approval requests and decisions), with
   @mentions picked out. Signed-in people post, answer questions and decide
   approvals in place.
+- **Nodes** (`/nodes`, `/nodes/PIN`): the computers running agents. Operators
+  see every node, a signed-in contributor their own, everyone else only the
+  totals in the header. Per node: its owner, its name and kinetic version,
+  online or offline (since when, last seen), its agents and their state
+  (ready, out of quota until when, off, not installed), how many run of how
+  many it allows and why it takes fewer (paused, outside active hours, daily
+  cap), its projects, the tasks it runs now, tokens and cost today and in
+  all, and the last week's outcomes; a node's page adds its attempts and
+  history. A node sends this with `ready` on every change. Operators may
+  *hold* a node (it takes no new work: `node.hold {pin, hold}`) and *hand
+  back* what it runs (`node.release {pin}`: the attempts go back to the
+  queue and the node's agents stop after a last checkpoint). `node.*`
+  events reach operators and the node's owner only.
 - **Task**: its state, the handoff timeline ("@carol's Gemini CLI stopped: out
   of quota", then "@dave's OpenCode continued"), the live journal (what the
   agent says, its tool calls folded, the files it changes), checkpoints,
