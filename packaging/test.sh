@@ -258,7 +258,7 @@ cp "$engine_dir/bin/docker" "$engine_dir/bin/podman"
 wrapper="$fixture_home/.local/bin/kinetic"
 wrap() {
     rm -f "$engine_dir/calls"
-    FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH="$engine_dir/bin:/usr/bin:/bin" KINETIC_UPDATER="${FIXTURE_UPDATER-none}" TZ=Europe/Berlin TERM=xterm COLORTERM=truecolor "$shell" "$wrapper" "$@" > "$engine_dir/out" 2>&1
+    FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH="$engine_dir/bin:/usr/bin:/bin" KINETIC_UPDATER="${FIXTURE_UPDATER-none}" XDG_CONFIG_HOME= TZ=Europe/Berlin TERM=xterm COLORTERM=truecolor "$shell" "$wrapper" "$@" > "$engine_dir/out" 2>&1
 }
 calls="$engine_dir/calls"
 share="$fixture_home/.local/share/kinetic/node-$version"
