@@ -746,7 +746,7 @@ methods it uses, open to any client and filtered for the caller:
 
 Boards also subscribe to `roles`: `role.defined` and `role.removed` reach
 every client, prompts included, since prompts are not secret. A board signed
-in as an operator may also subscribe to `items` and `results`. When a webhook
+in as an operator may also subscribe to `items`, `results` and `capacity`. When a webhook
 says a project's issue or pull request changed, the hub sends the boards a
 `project.items {repo}` notification (not an event in the log).
 
@@ -781,6 +781,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
 | `task_instruct {task, instructions, append?}` | What one live task needs past its role's reusable prompt (see Task instructions) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
+| `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The brain) |
 
 Resources: `kinetic://events?since=SEQ`, `kinetic://tasks`,
 `kinetic://tasks/{id}`, `kinetic://roles`, `kinetic://contributors`,
@@ -847,6 +848,44 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | `item_labels {repo, number, add?, remove?}` | Adds and removes any labels (names up to 50 characters, no commas; matched without case). GitHub creates a label added that the repository lacks. Adding only adds; removing sets the item's whole label list. A `kinetic` label added or removed opens or cancels work as `item_give` and `item_withdraw` do, without their checks. Returns `{labels, added, removed}` |
 | `item_update_branch {repo, number}` | Brings a pull request up to date with its base (`PUT pulls/N/update-branch`, a merge of the base into the head, which must not have moved). Conflicts are GitHub's to report: an agent must resolve them |
 | `role_define {name, prompt, project?}` | A hub-wide role, or with `project` one project's (see Project roles) |
+
+**Capacity.** The brain gives work for the agents there are: `capacity {}`
+says what they can take now. Free counts as the hub hands out work: an online
+node that no operator holds, with fewer attempts running than the agents it
+offers. A task is takeable when a free node chose its project (or all) and
+its owner did not ask for the work, and its role exists.
+
+| Field | |
+| --- | --- |
+| `nodes_online`, `nodes_held`, `nodes_free` | Nodes connected, held by an operator, with a free agent |
+| `agents_total`, `running`, `free` | Agents the online nodes offer now (past pauses, hours and caps), attempts running, agents free |
+| `waiting_for_person` | Tasks whose agent waits on an approval (they keep their agent) |
+| `queue {open, takeable, by_project, by_role}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps) |
+| `by_agent {NAME: {enabled_on, ready_on, quota_on, running, free, quota_until?}}` | Each coding-agent CLI as the nodes report it: nodes it is enabled and ready on, nodes out of its quota and the earliest end of one (epoch ms, 0: until resumed), tasks it runs, and the free agents of the nodes it is ready on (a node's free slots count for every CLI ready there) |
+| `projects [{repo, nodes, free, open, takeable}]` | Each project (registered, with open tasks, or chosen by a node): unheld online nodes that chose it, their free agents, its open and takeable tasks |
+| `nodes [{pin, name, login, agents, running, free, hold, projects, agents_ready}]` | Each online node, briefly |
+| `idle` | Agents are free and nothing open is theirs to take |
+
+`nodes_list {}` and `node_get {pin}` give the nodes as the board's Nodes view
+shows them to operators: owner, name, version, online, hold, agents and
+limit, paused and why, chosen projects, each CLI with its state, the tasks
+running, usage, and for one node its last 100 attempts and its history.
+
+The brain need not ask over and over. On the bus topic `capacity` (tokens and
+operators signed in on the board) the hub writes `hub.idle` the moment agents
+become free with nothing they may take, and `hub.busy` when that stops: an
+event that may change it (a task ending or opening, a node ready, lost or let
+go, a role or project changing) schedules one check five seconds later,
+after the hub has handed out what it can, and a burst of events makes one
+check. Only a change of state writes an event, and a second `hub.idle` comes
+no sooner than a minute after the last. Both are private, subject `hub`:
+
+| Event | Data |
+| --- | --- |
+| `hub.idle` | `free`, `nodes` (with a free agent), `queue_open` (open tasks none of them may take), `takeable: 0`, `agents {NAME: free}` (CLIs ready on those nodes), `any_project` (a free node takes every project), `projects_with_free_agents [repo]`, `free_nodes [{pin, name, free, projects, agents}]` |
+| `hub.busy` | `free`, `running`, `queue_open`, `takeable` |
+
+The topic also carries the public `hub.capacity`.
 
 **Task instructions.** A role is a reusable kind of work (fix, review,
 revise, docs, ...); keep a small set and improve their prompts. What one task

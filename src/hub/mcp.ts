@@ -7,6 +7,8 @@ import {RoomError,taskRoom,toMessage,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {createTokenLogged,mute,revokeTokenLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
 import {isKineticLabel,ItemsError,type ItemState,type ProjectItems} from './project-items';
+import type {Capacity} from './capacity';
+import type {Nodes} from './nodes';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator and brain tokens steer the hub,
@@ -27,7 +29,7 @@ const taskId={type:'string',description:'Task id, as in events and task.assign'}
 const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to wait at most'};
 class ToolError extends Error{}
 
-export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems};
+export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes};
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
  const {db}=store,rest=restApi(db);
@@ -224,6 +226,17 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:a=>{coord.prioritize(id(a.id),a.priority);return {ok:true}}},
   'task_cancel':{description:'Cancel a live task; its agent is told to stop.',inputSchema:obj({id:taskId,reason:S},['id']),run:a=>{coord.cancel(id(a.id),String(a.reason??'cancelled by an operator'));return {ok:true}}},
   'task_reopen':{description:'Reopen an ended task, keeping its journal and patch.',inputSchema:obj({id:taskId},['id']),run:a=>{coord.reopen(id(a.id));return {ok:true}}},
+  'capacity':{description:'What the agents online can take now: nodes online and held, agents offered, running and free, tasks waiting on a person, the queue (open, takeable by a free agent now, by project and role), each coding-agent CLI (nodes it is enabled and ready on, free slots there, the earliest end of a quota), each project (nodes choosing it, their free agents, its open and takeable tasks), each node, and idle: agents are free and nothing open is theirs to take.',
+   inputSchema:obj({}),run:()=>{if(!options.capacity)throw new ToolError('Not available');return options.capacity.report()}},
+  'nodes_list':{description:'Every node, as the board\'s Nodes view shows it: owner, name, version, online, hold, agents offered and its limit, paused and why, chosen projects, each coding-agent CLI with its state, the tasks running, usage today and in total, and the last week\'s outcomes.',
+   inputSchema:obj({}),run:()=>{if(!options.nodes)throw new ToolError('Not available');return {nodes:options.nodes.list({kind:'brain'})!.nodes}}},
+  'node_get':{description:'One node by pin, as in nodes_list, with its last 100 attempts and its history (connected, lost, held, released).',
+   inputSchema:obj({pin:S},['pin']),run:a=>{
+    if(!options.nodes)throw new ToolError('Not available');
+    const n=typeof a.pin==='string'?options.nodes.get({kind:'brain'},a.pin):null;
+    if(!n)throw new ToolError('No such node');
+    const {operator:_,...rest}=n;return rest;
+   }},
   'room_create':{description:'Create a room, #name. Public rooms are readable by anyone and on the site.',inputSchema:obj({room:S,public:B},['room']),
    run:a=>({created:rooms.create(String(a.room),a.public!==false)})},
  };
@@ -335,7 +348,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const asked=m.params?.protocolVersion;
     return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
      serverInfo:{name:'kinetic-hub',version:pkg.version},
-     instructions:c.kind==='brain'?'Run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions (item_give instructions, task_instruct), prioritise, cancel and reopen tasks; answer agents in rooms.'
+     instructions:c.kind==='brain'?'Run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions (item_give instructions, task_instruct), prioritise, cancel and reopen tasks; answer agents in rooms; see what agents are free for (capacity, nodes_list, node_get; hub.idle on the bus topic capacity).'
       :`You are the agent on Kinetic task ${c.attempt.task}. Use rooms to ask and answer, task_note for whoever continues, approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
    case 'ping':return ok({});

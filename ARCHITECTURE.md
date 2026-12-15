@@ -56,6 +56,7 @@ Event types (the `data` field is JSON):
 | `node.ready` | node pin | `{agents, projects}` (private) |
 | `node.lost` | node pin | `{}` (private) |
 | `hub.capacity` | `hub` | `{agents, nodes}`: agents the online nodes offer, when it changes |
+| `hub.idle` / `hub.busy` | `hub` | Agents are free and nothing open is theirs to take, or that stopped (private, topic `capacity`; HUB.md, The brain) |
 | `role.defined` | role name | `{prompt, version}` |
 | `project.added` / `project.removed` | repo | `{}` |
 | `room.created` | room | `{public}` |
@@ -116,7 +117,7 @@ exist. Nothing polls.
 
 | method | params | meaning |
 | --- | --- | --- |
-| `subscribe` | `{topics:['public'\|'tasks'\|'nodes'\|...], since?}` | Stream `event` notifications, starting after `since`. A topic is an event family (`tasks`, `rooms`, `roles`, `projects`, `nodes`); `items` and `results` (the `item.*` and `result.*` events) are for tokens and operators signed in on the board only. |
+| `subscribe` | `{topics:['public'\|'tasks'\|'nodes'\|...], since?}` | Stream `event` notifications, starting after `since`. A topic is an event family (`tasks`, `rooms`, `roles`, `projects`, `nodes`); `items` and `results` (the `item.*` and `result.*` events) and `capacity` (`hub.*`) are for tokens and operators signed in on the board only. |
 | `snapshot` | `{}` | Stats, open tasks and roles, for a first render; `board` adds what the board shows, filtered for the caller. |
 | `task.get` | `{task}` | One task as the caller may see it. |
 | `room.read` | `{room, since?, last?}` | A room's messages. |

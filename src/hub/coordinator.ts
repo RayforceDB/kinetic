@@ -39,6 +39,9 @@ function instructionsText(v:unknown):string{
  return text;
 }
 // A task and every subtask under it.
+// Whether a node may take a task: it chose the task's project (or all), and its owner did not ask for the work.
+export const takes=(n:{chosen:'all'|string[],account:number|null},t:{repo:string,author_id:number|null})=>
+ (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id);
 const subtree=(id:string)=>`WITH RECURSIVE sub(id) AS (SELECT ${id} UNION ALL SELECT t.id FROM task t JOIN sub ON t.parent=sub.id) SELECT id FROM sub`;
 
 export function coordinator(store:Store,origin?:string){
@@ -375,7 +378,7 @@ export function coordinator(store:Store,origin?:string){
    for(const t of open){
     const r=role(t.role,t.repo);
     if(!r)continue;
-    const eligible=nodes.filter(n=>(n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id));
+    const eligible=nodes.filter(n=>takes(n,t));
     if(!eligible.length)continue;
     // An account whose attempt failed or was handed back waits while someone else is eligible.
     const tried=new Set(db.query<{who:string},[number]>("SELECT DISTINCT coalesce('a'||account,'n'||node) AS who FROM attempt WHERE task=? AND outcome IN ('failed','yield','handoff')").all(t.id).map(r=>r.who));
@@ -536,7 +539,7 @@ export function coordinator(store:Store,origin?:string){
     const n=run&&nodeRow(run.node);
     const busy=n?db.query<{n:number},[string]>('SELECT COUNT(*) AS n FROM attempt WHERE node=? AND outcome IS NULL').get(n.pin)!.n:0;
     const chosen:'all'|string[]=n?JSON.parse(n.projects):[];
-    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&(chosen==='all'||chosen.includes(t0.repo.toLowerCase()))&&(n.account===null||n.account!==t0.author_id))target=n;
+    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&takes({chosen,account:n.account},t0))target=n;
    }
    store.write(emit=>{
     const t=task(a.task)!;

@@ -18,6 +18,7 @@ import {bus as makeBus,type Peer} from './bus-server';
 import {githubEvents} from './github-events';
 import {publisher} from './publish';
 import {mcp as makeMcp} from './mcp';
+import {capacity as makeCapacity} from './capacity';
 import {projectItems} from './project-items';
 import {retention} from './retention';
 import {BUS_PATH,type TaskAssign} from '../shared/bus';
@@ -40,6 +41,8 @@ export type Options={
  githubApp?:{appId:number,privateKey:string,fetch?:typeof fetch}|GitHubApp,
  webhookSecret?:string,
  pingMs?:number,
+ // hub.idle and hub.busy: one check delayMs after a change, a second hub.idle no sooner than quietMs after the last.
+ idle?:{delayMs?:number,quietMs?:number},
  log?:(line:Record<string,unknown>)=>void,
  now?:()=>number,
 };
@@ -89,7 +92,9 @@ export function createHub(options:Options){
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,items});
+ const capacity=makeCapacity(store,coord);
+ const idleWatch=capacity.watch(options.idle);
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,items,capacity,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -150,7 +155,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,github,app,access:acl,web,board:boardData,items,
+  store,coord,rooms,bus,publish,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}
@@ -158,7 +163,7 @@ export function createHub(options:Options){
    await publish.pending();
   },
   async stop(){
-   bus.stop();stopRetention();shutdown.abort();
+   bus.stop();idleWatch.stop();stopRetention();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

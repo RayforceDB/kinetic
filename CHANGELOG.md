@@ -3,6 +3,19 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- The brain sees what agents are free for. The MCP tool `capacity` gives the
+  nodes online and held, agents offered, running and free, tasks waiting on a
+  person, the queue (open, takeable now, by project and role), each coding
+  agent CLI (where it is ready, its free agents, the earliest end of a quota)
+  and each project (the nodes choosing it, their free agents). `nodes_list`
+  and `node_get` give the nodes as the board's Nodes view shows them.
+- `hub.idle` and `hub.busy`, private events on the new bus topic `capacity`:
+  the hub says when agents become free with nothing in the queue they may
+  take, and when that stops. Checked once after a change, written only on a
+  transition, a second `hub.idle` at most once a minute.
+
 ## 1.0.1
 
 - On macOS, `kinetic` starts Docker Desktop or OrbStack when it is installed
