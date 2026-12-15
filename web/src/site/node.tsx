@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Box, Check, Copy, KeyRound, Monitor, UserRound } from "lucide-react";
+import { Box, Check, Copy, KeyRound, Monitor, RefreshCw, SlidersHorizontal, UserRound, Wrench } from "lucide-react";
 import { BRANDS } from "./brands";
 import { REPO_URL } from "./base";
 import { Install, Reveal } from "./landing";
@@ -15,10 +15,37 @@ const AGENTS = [
 
 const NEEDS = [
   { Icon: Monitor, title: "Linux or macOS", text: "Any computer that can stay on for a while." },
-  { Icon: Box, title: "Docker or Podman", text: "The node runs in a container. About 300 MB to download, 650 MB on disk." },
+  { Icon: Box, title: "Docker or Podman", text: "The node runs in a container. About 1.5 GB to download, 3.7 GB on disk." },
   { Icon: UserRound, title: "A GitHub account", text: "Your work is credited to it." },
   { Icon: KeyRound, title: "One agent to lend", text: "A plan or an API key for at least one of the agents below." },
 ];
+
+const PERKS = [
+  {
+    Icon: RefreshCw,
+    title: "Updates itself",
+    text: "When a new release is out, your node finishes its tasks and a small updater on your computer swaps it for the new one (systemd on Linux, launchd on macOS). `kinetic update off` turns it off; the dashboard and the board say when an update is waiting.",
+  },
+  {
+    Icon: Wrench,
+    title: "A full toolbox",
+    text: "The container carries Python, C and C++ (GCC, Clang, make, CMake), Rust, Go, Node and more. An agent can install what is missing with sudo, and it is kept across updates.",
+  },
+  {
+    Icon: SlidersHorizontal,
+    title: "Your choice of model",
+    text: "Pick which model each agent uses, or leave it to the agent's own default.",
+  },
+];
+
+/** Text with `code` spans. */
+function Rich({ text }: { text: string }) {
+  return (
+    <>
+      {text.split("`").map((p, i) => (i % 2 ? <code key={i}>{p}</code> : <span key={i}>{p}</span>))}
+    </>
+  );
+}
 
 export function RunNode() {
   return (
@@ -71,6 +98,16 @@ export function RunNode() {
           <p className="install-then">
             Then run <code>kinetic</code>. It walks you through GitHub sign-in, your agents and your projects.
           </p>
+        </Reveal>
+
+        <Reveal as="ul" className="perks">
+          {PERKS.map((p) => (
+            <li key={p.title}>
+              <p.Icon aria-hidden="true" />
+              <h3>{p.title}</h3>
+              <p><Rich text={p.text} /></p>
+            </li>
+          ))}
         </Reveal>
 
         <Reveal as="p" className="fine node-note">

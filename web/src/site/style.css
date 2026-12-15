@@ -381,3 +381,17 @@ thead th.num { font-size: 0.6875rem; padding-right: 20px; }
 .install-wrap .install { margin-top: 0; text-align: left; }
 .install-then { margin: 12px 0 0; color: var(--mute); font-size: 0.875rem; }
 .install-then code { color: var(--accent); background: none; padding: 0; }
+
+/* Short perk cells: an icon, a title, two lines */
+.perks { list-style: none; margin: clamp(32px, 5vw, 56px) 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--line); }
+.perks li { background: var(--panel); padding: 24px 24px 28px; }
+.perks svg { width: 24px; height: 24px; color: var(--accent); stroke-width: 1.6; margin-bottom: 14px; }
+.perks h3 { font-size: 1.0625rem; margin-bottom: 8px; }
+.perks p { margin: 0; color: var(--ink2); font-size: 0.9375rem; }
+.perks code { font-size: 0.82em; }
+.perks.mech { grid-template-columns: repeat(4, 1fr); margin-top: 20px; }
+.mech-head { margin-top: clamp(40px, 6vw, 72px); max-width: 44rem; }
+.mech-head h3 { font: 800 1.25rem var(--display); text-transform: uppercase; letter-spacing: 0.01em; margin-bottom: 10px; }
+.mech-head p { margin: 0; color: var(--ink2); }
+@media (max-width: 960px) { .perks.mech { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 720px) { .perks, .perks.mech { grid-template-columns: 1fr; } }

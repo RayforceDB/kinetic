@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { ArrowRight, Check, Copy } from "lucide-react";
+import { ArrowRight, Check, Copy, Gauge, GitPullRequestArrow, ChartNoAxesColumn, Workflow } from "lucide-react";
 import { Pic } from "./pic";
 import { RunNode } from "./node";
 import { BRANDS } from "./brands";
@@ -243,6 +243,29 @@ const BRAIN: { icon: string; title: string; text: string }[] = [
   { icon: "journal", title: "Learns from outcomes.", text: "Merged or closed, every result goes back to the brain, so the next call is better informed." },
 ];
 
+const MECH = [
+  {
+    Icon: Workflow,
+    title: "Rules for routine follow-ups",
+    text: "A project says once what always follows, such as a review and audits on every new pull request head. The hub opens them itself, never twice for the same commit, and marks older results stale when the head moves.",
+  },
+  {
+    Icon: Gauge,
+    title: "A reserve before anyone idles",
+    text: "When free agent slots outnumber the tasks they can take, the hub says so, and the brain refills the queue before agents sit idle.",
+  },
+  {
+    Icon: GitPullRequestArrow,
+    title: "Status at the current commit",
+    text: "For any pull request: what is verified and by whom, what blocks the merge (checks, required reviews, conflicts, dependencies), and whether it is ready to merge.",
+  },
+  {
+    Icon: ChartNoAxesColumn,
+    title: "Judged by what lands",
+    text: "Metrics count fixes merged into the default branch and the time between stages, not how many reviews were done.",
+  },
+];
+
 function Brain() {
   return (
     <section id="brain" className="band brain" aria-labelledby="brain-h">
@@ -276,9 +299,22 @@ function Brain() {
             <Feature key={t.title} {...t} delay={i * 90} />
           ))}
         </ul>
-        <Reveal as="p" className="fine brain-note">
-          The hub stays the deterministic executor. The board lets people watch and step in.
+        <Reveal className="mech-head">
+          <h3>The hub does the mechanical part.</h3>
+          <p>
+            Kinetic expects teneral as the brain: it decides the exceptions and the merges. Everything routine, the hub does itself, the same way every
+            time. The board lets people watch and step in.
+          </p>
         </Reveal>
+        <ul className="perks mech">
+          {MECH.map((m, i) => (
+            <Reveal as="li" key={m.title} delay={i * 80}>
+              <m.Icon aria-hidden="true" />
+              <h3>{m.title}</h3>
+              <p>{m.text}</p>
+            </Reveal>
+          ))}
+        </ul>
       </div>
     </section>
   );
