@@ -97,6 +97,46 @@ test('pr_status: roles and verdicts at the head, checks, reviews, dependencies, 
  }finally{await h.stop()}
 });
 
+test("pr_status: GitHub's verdict, required reviews, a branch behind its base and protection, counts toward ready_to_merge",async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,required:['ci']});
+ gh.items.get(repo)!.push({number:87,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}},
+  {number:3,title:'x',labels:[],user,pr:{head:'d'.repeat(40),headRef:'x',mergeableState:'unstable'}});
+ gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'success'}]);
+ gh.checkRuns.set('d'.repeat(40),[{name:'ci',status:'completed',conclusion:'success'},{name:'lint',status:'completed',conclusion:'failure'}]);
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  const pr=gh.items.get(repo)![0]!.pr!;
+  // Kinetic sees nothing in the way, but the base branch's protection wants an approving review.
+  pr.mergeableState='blocked';
+  gh.graphql.set(`${repo}#87`,{reviewDecision:'REVIEW_REQUIRED',mergeStateStatus:'BLOCKED'});
+  let s=await h.hub.prs.get(repo,87,true);
+  expect(s).toMatchObject({ready_to_merge:false,mergeable_state:'blocked',merge_state_status:'BLOCKED',review_decision:'REVIEW_REQUIRED'});
+  expect(kinds(s)).toEqual(['review-required']);
+  // Without GraphQL, blocked alone still blocks, and says why it likely is.
+  gh.graphql.delete(`${repo}#87`);
+  s=await h.hub.prs.get(repo,87,true);
+  expect(kinds(s)).toEqual(['blocked-by-protection']);
+  expect(s.blockers[0].detail).toContain('required review');
+  // Approved, but behind a base that must be up to date.
+  gh.graphql.set(`${repo}#87`,{reviewDecision:'APPROVED',mergeStateStatus:'BEHIND'});
+  pr.mergeableState='behind';
+  s=await h.hub.prs.get(repo,87,true);
+  expect(kinds(s)).toEqual(['behind-base']);
+  // GitHub has not worked it out yet.
+  pr.mergeableState='unknown';gh.graphql.delete(`${repo}#87`);
+  s=await h.hub.prs.get(repo,87,true);
+  expect(kinds(s)).toEqual(['mergeability-unknown']);
+  // Unstable (a check that is not required fails, required ones pass): GitHub lets it merge.
+  s=await h.hub.prs.get(repo,3,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[],checks:{required:['ci'],failing:[]}});
+  pr.mergeableState='clean';gh.graphql.set(`${repo}#87`,{reviewDecision:'APPROVED',mergeStateStatus:'CLEAN'});
+  s=await h.hub.prs.get(repo,87,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
+ }finally{await h.stop()}
+});
+
 test('metrics: merged fixes, lead times between stages, queue wait, rework and waste, cost per merged change',async()=>{
  let now=1_000_000_000;
  const gh=fakeGitHub();

@@ -15,18 +15,23 @@ import type {Emit,HubEvent,Store} from './store';
 // pr.status   subject OWNER/REPO#N, data {repo, number, url, title, head, kinetic, task?, ready_to_merge,
 //             blockers, was: {ready_to_merge, blockers}|null, added, removed}
 
-export type Blocker={kind:'closed'|'draft'|'conflicts'|'checks-failing'|'checks-pending'|'changes-requested'|'verdict-changes'|'running'|'missing-role'|'dependency',detail:string};
+export type Blocker={kind:'closed'|'draft'|'conflicts'|'checks-failing'|'checks-pending'|'changes-requested'|'review-required'|'behind-base'|'blocked-by-protection'|'mergeability-unknown'
+ |'verdict-changes'|'running'|'missing-role'|'dependency',detail:string};
 export type RoleResult={role:string,task:string,state:string,verdict:string|null,by:string|null,ref:string,current:boolean,stale:boolean,url:string|null};
 export type PrStatus={repo:string,number:number,url:string,title:string,state:'open'|'closed'|'merged',draft:boolean,author:string|null,kinetic:boolean,
  result_of?:{task:string,number:number,kind:string,role:string},head:{sha:string|null,ref:string|null},base:{ref:string|null},labels:string[],
  linked_issues:number[],depends_on:{number:number,why:'body'|'stacked',state:string,merged:boolean,url:string}[],
- mergeable:boolean|null,mergeable_state:string|null,
+ mergeable:boolean|null,mergeable_state:string|null,merge_state_status:string|null,review_decision:string|null,
  checks:{state:string,failing:string[],pending:string[],required:string[]|null},
  reviews:{state:'approved'|'changes_requested'|'commented'|'none',reviews:{author:string|null,state:string,commit_id:string|null,current:boolean}[]},
  roles:RoleResult[],running:{role:string,task:string,state:string,by:string|null,current:boolean}[],stale:{role:string,task:string,ref:string}[],
  required_roles:string[],missing_roles:string[],blockers:Blocker[],ready_to_merge:boolean,computed_at:number};
 
 const live=['open','assigned','waiting'];
+// GitHub's verdict on a merge (GraphQL): the review the base branch's protection requires, and the merge state.
+const verdictQuery='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision mergeStateStatus}}}';
+// The merge states in which GitHub lets a pull request be merged (unstable: only checks that are not required fail).
+const mergeableStates=['clean','has_hooks','unstable'];
 const ttlMs=15_000;
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 // "Fixes #12", "closes #3, #4".
@@ -114,6 +119,11 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    const merged=d?.merged===true||!!d?.merged_at||!!d?.pull_request?.merged_at;
    depends_on.push({number:n,why,state:merged?'merged':d?.state==='closed'?'closed':d?'open':'unknown',merged,url:`https://github.com/${repo}/pull/${n}`});
   }
+  // GitHub's own verdict: what its branch protection still wants (reviewDecision, mergeStateStatus),
+  // when the installation's token can ask GraphQL; otherwise the pull request's mergeable_state alone.
+  const gql=state==='open'?await need().graphql(repo,verdictQuery,{owner:repo.split('/')[0],name:repo.split('/')[1],number}):null;
+  const g=record(record(gql?.repository)?.pullRequest);
+  const reviewDecision=typeof g?.reviewDecision==='string'?g.reviewDecision:null,mergeStateStatus=typeof g?.mergeStateStatus==='string'?g.mergeStateStatus:null;
   const linked=linkedIssues(pr.body,number);
   if(origin?.kind==='issue'&&!linked.includes(origin.number))linked.unshift(origin.number);
   // What the project's rules want done at this head.
@@ -126,11 +136,23 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const blockers:Blocker[]=[];
   if(state!=='open')blockers.push({kind:'closed',detail:state==='merged'?'already merged':'closed'});
   if(pr.draft===true)blockers.push({kind:'draft',detail:'a draft: mark it ready for review first'});
-  if(pr.mergeable===false)blockers.push({kind:'conflicts',detail:pr.mergeable_state==='dirty'?'conflicts with its base branch: an agent must resolve them':`GitHub says ${pr.mergeable_state??'not mergeable'}`});
+  const ghState=(typeof pr.mergeable_state==='string'&&pr.mergeable_state!=='unknown'?pr.mergeable_state:mergeStateStatus?.toLowerCase())??null;
+  if(pr.mergeable===false||ghState==='dirty')blockers.push({kind:'conflicts',detail:ghState==='dirty'?'conflicts with its base branch: an agent must resolve them':`GitHub says ${ghState??'not mergeable'}`});
   if(gate?.failing.length)blockers.push({kind:'checks-failing',detail:`${gate.required?'required ':''}checks failing: ${gate.failing.join(', ')}`});
   if(gate?.pending.length)blockers.push({kind:'checks-pending',detail:`${gate.required?'required ':''}checks pending: ${gate.pending.join(', ')}`});
   const asked=reviews.filter(x=>x.state==='changes_requested').map(x=>x.author??'someone');
   if(asked.length)blockers.push({kind:'changes-requested',detail:`changes requested on GitHub by ${asked.join(', ')}`});
+  else if(reviewDecision==='CHANGES_REQUESTED')blockers.push({kind:'changes-requested',detail:'GitHub says changes were requested (review decision CHANGES_REQUESTED)'});
+  if(state==='open'){
+   if(reviewDecision==='REVIEW_REQUIRED')blockers.push({kind:'review-required',detail:`the base branch's protection requires an approving review${reviews.some(x=>x.state==='approved')?' from someone who may approve (an approval so far does not count: stale, or not by a code owner or a member with write access)':', and there is none'} (GitHub's review decision: REVIEW_REQUIRED)`});
+   if(ghState==='behind')blockers.push({kind:'behind-base',detail:`behind ${baseRef??'its base branch'}, which must be up to date before merging: update the branch (item_update_branch)`});
+   // Blocked, with nothing above to say why: some other rule of the protection (a required review or
+   // check GitHub does not name to the App, conversations to resolve, signed commits, a merge queue).
+   const explained=blockers.some(b=>['review-required','changes-requested','checks-failing','checks-pending','draft'].includes(b.kind));
+   if(ghState==='blocked'&&!explained)blockers.push({kind:'blocked-by-protection',detail:`GitHub blocks the merge (mergeable_state blocked): the base branch's protection is not met${reviewDecision===null&&!reviews.some(x=>x.state==='approved')?'; there is no approving review, so a required review is the likely cause':''}`});
+   if(ghState===null||!['clean','has_hooks','unstable','blocked','behind','dirty','draft'].includes(ghState))
+    blockers.push({kind:'mergeability-unknown',detail:`GitHub has not worked out whether it can be merged yet (${ghState??'unknown'}); ask again in a moment`});
+  }
   const against=roles.filter(x=>x.current&&!x.stale&&x.state==='done'&&x.verdict==='changes');
   if(against.length)blockers.push({kind:'verdict-changes',detail:`Kinetic ${against.map(x=>`${x.role} (task ${x.task})`).join(', ')} asked for changes at this head`});
   const inFlight=running.filter(x=>x.current);
@@ -143,10 +165,12 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    ...origin?{result_of:{task:String(origin.id),number:origin.number,kind:origin.kind,role:origin.role}}:{},
    head:{sha:head,ref:typeof pr.head?.ref==='string'?pr.head.ref:null},base:{ref:baseRef},labels,linked_issues:linked,depends_on,
    mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:typeof pr.mergeable_state==='string'?pr.mergeable_state:null,
+   merge_state_status:mergeStateStatus,review_decision:reviewDecision,
    checks:gate?{state:gate.failing.length?'failure':gate.pending.length?'pending':gate.checks.runs.length?'success':'none',failing:gate.failing,pending:gate.pending,required:gate.required}
     :{state:'none',failing:[],pending:[],required:null},
    reviews:{state:reviewState,reviews},roles,running,stale,required_roles:required,missing_roles:missing,blockers,
-   ready_to_merge:state==='open'&&blockers.length===0,computed_at:store.now()};
+   // Kinetic's gates and GitHub's: nothing blocks, and GitHub's merge state lets it merge.
+   ready_to_merge:state==='open'&&blockers.length===0&&ghState!==null&&mergeableStates.includes(ghState),computed_at:store.now()};
  }
 
  function status(repo:string,number:number,fresh=false):Promise<PrStatus>{

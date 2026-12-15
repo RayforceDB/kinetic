@@ -375,6 +375,13 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
   // A project's installation and name as registered (ItemsError when it is not a project), and GitHub through it.
   project,
   call:(repo:string,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,max?:number)=>{const p=project(repo);need();return call(p.installation_id,method,`/repos/${p.full_name}${path}`,body,max)},
+  // GitHub's GraphQL API through the project's installation: the data, or null when it does not answer (a token without access, an error).
+  async graphql(repo:string,query:string,variables:Record<string,unknown>):Promise<Record<string,any>|null>{
+   const p=project(repo);
+   const r=await call(p.installation_id,'POST','/graphql',{query,variables}).catch(()=>null);
+   const body=r?.status===200?(r.body as any):null;
+   return body&&!body.errors&&body.data&&typeof body.data==='object'?body.data:null;
+  },
   gate:(repo:string,head:string,baseRef:string)=>{const p=project(repo);need();return gate(p.installation_id,p.full_name,head,baseRef)},
   invalidate:(repo:string)=>{for(const st of ['open','closed','all'] as const)cache.delete(key(repo,st))},
  };
