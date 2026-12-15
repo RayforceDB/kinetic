@@ -195,3 +195,10 @@ test('keeps stderr read failures ordinary and redacts their details', async () =
   mockSubprocess(exit.promise, () => exit.resolve(137), stderr);
   await expectOrdinaryFailure(askWith('claude', 'hi', fast), 'Could not read provider diagnostics');
 });
+
+test('a usage limit is reported as quota, so stepped work is handed back rather than failed', async () => {
+  mock('claude', `await Bun.stdin.text();console.log('Claude AI usage limit reached|1765000000');process.exit(1);`);
+  await expect(askWith('claude', 'review', fast)).rejects.toMatchObject({ kind: 'exited', quota: true, message: 'Provider usage limit reached' });
+  mock('claude', `await Bun.stdin.text();console.error('boom');process.exit(3);`);
+  await expect(askWith('claude', 'review', fast)).rejects.toMatchObject({ kind: 'exited', quota: false, message: 'Provider exited with 3' });
+});

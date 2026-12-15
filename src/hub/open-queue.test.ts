@@ -137,3 +137,80 @@ test('a reservation that never reached the ledger is released',()=>{
  settleWork(db,120_000);
  expect(workState(db)).toEqual({state:'open',attempts:0});
 });
+
+import {graceLeases,saveCheckpoint,stepsComplete} from './open-queue';
+import {taskFrame} from '../shared/step-packet';
+const bigFile=(name:string)=>`diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1,400 @@\n-a\n`+Array.from({length:400},(_,i)=>`+${name} ${i} ${'x'.repeat(40)}`).join('\n')+'\n';
+const stepped=(head:string)=>work(head,{source:bigFile('a.ts')+bigFile('b.ts')+bigFile('c.ts')});
+const out=(n:number)=>JSON.stringify({verdict:'pass',findings:[`finding ${n}`],notes:`after ${n}`});
+
+test('nodes without steps never get multi-step work; stepped nodes start at the first open step',()=>{
+ using db=ledger();addWork(db,stepped('b'),0);
+ expect(db.query('SELECT steps FROM work').get()).toEqual({steps:3});
+ expect(claimWork(db,taker('c',2002),1)).toBeNull();
+ const task=claimWork(db,taker('c',2002,{steps:true}),1)!;
+ expect(taskFrame(task)).toMatchObject({step:0,total:3,label:'a.ts',resumed:0,done:[],remaining:['b.ts','c.ts']});
+ expect(db.query('SELECT step,lease_until FROM work_attempt').get()).toEqual({step:0,lease_until:1+leaseMs});
+});
+
+test('checkpoints are saved in order, renew the lease, answer with the next frame and replay exactly',()=>{
+ using db=ledger();addWork(db,stepped('b'),0);
+ const task=claimWork(db,taker('c',2002,{steps:true}),1)!;
+ // Not yet granted: a checkpoint for queued work is refused.
+ expect(()=>saveCheckpoint(db,pin('c'),task.id,0,out(0),2)).toThrow('not running');
+ nextDispatch(db,pin('c'),true);
+ expect(()=>saveCheckpoint(db,pin('c'),task.id,1,out(1),2)).toThrow('out of order');
+ expect(()=>saveCheckpoint(db,pin('c'),task.id,0,'not a step result',2)).toThrow('Invalid checkpoint');
+ expect(()=>saveCheckpoint(db,pin('d'),task.id,0,out(0),2)).toThrow();
+ const first=saveCheckpoint(db,pin('c'),task.id,0,out(0),1000);
+ expect(first).toMatchObject({accepted:true,next:{step:1,label:'b.ts',resumed:0,done:[{step:0,label:'a.ts',verdict:'pass',findings:['finding 0']}],notes:'after 0'}});
+ expect(db.query('SELECT step,lease_until FROM work_attempt').get()).toEqual({step:1,lease_until:1000+leaseMs});
+ // A lost reply: the same checkpoint again gets the same answer; a different one conflicts.
+ expect(saveCheckpoint(db,pin('c'),task.id,0,out(0),1001)).toEqual(first);
+ expect(()=>saveCheckpoint(db,pin('c'),task.id,0,out(9),1001)).toThrow('Conflicting');
+ saveCheckpoint(db,pin('c'),task.id,1,out(1),1002);
+ expect(stepsComplete(db,task.id)).toBe(false);
+ expect(saveCheckpoint(db,pin('c'),task.id,2,out(2),1003)).toEqual({accepted:true,next:null});
+ expect(stepsComplete(db,task.id)).toBe(true);
+ recordResult(db,pin('c'),{id:task.id,digest:task.digest,output:out(2)});settleWork(db,1004);
+ expect(db.query('SELECT state,failures FROM work').get()).toEqual({state:'done',failures:0});
+ expect(db.query('SELECT step,account_id,dispatch_id=? AS mine FROM work_step ORDER BY step').all(task.id)).toEqual([0,1,2].map(step=>({step,account_id:2002,mine:1})));
+});
+
+test('a lease missed after a checkpoint is a handoff; the next attempt resumes and the old one is told it was reclaimed',()=>{
+ using db=ledger();addWork(db,stepped('b'),0);
+ const t0=1_000_000;
+ const a=claimWork(db,taker('c',2002,{steps:true}),t0)!;nextDispatch(db,pin('c'),true);
+ saveCheckpoint(db,pin('c'),a.id,0,out(0),t0+10);
+ settleWork(db,t0+10+leaseMs);
+ expect(workState(db)).toEqual({state:'assigned',attempts:1});
+ settleWork(db,t0+11+leaseMs);
+ expect(db.query('SELECT state,failures FROM work').get()).toEqual({state:'open',failures:0});
+ expect(saveCheckpoint(db,pin('c'),a.id,1,out(1),t0+12+leaseMs)).toEqual({accepted:false,reclaimed:true});
+ const b=claimWork(db,taker('d',3003,{steps:true}),t0+13+leaseMs)!;
+ expect(b.id).not.toBe(a.id);
+ expect(taskFrame(b)).toMatchObject({step:1,resumed:1,others:1,done:[{step:0,findings:['finding 0']}],notes:'after 0'});
+});
+
+test('work whose last step was saved is done even if its attempt then fails',()=>{
+ using db=ledger();addWork(db,stepped('b'),0);
+ const a=claimWork(db,taker('c',2002,{steps:true}),1)!;nextDispatch(db,pin('c'),true);
+ for(const s of [0,1,2])saveCheckpoint(db,pin('c'),a.id,s,out(s),2);
+ recordFailure(db,pin('c'),a.id,a.digest,'exited');settleWork(db,3);
+ expect(db.query('SELECT state FROM work').get()).toEqual({state:'done'});
+});
+
+test('a hub restart gives open attempts a fresh lease',()=>{
+ using db=ledger();addWork(db,work('b'),0);
+ claimWork(db,taker('c',2002),0);
+ graceLeases(db,10*leaseMs);
+ settleWork(db,10*leaseMs+leaseMs-1);
+ expect(workState(db)).toEqual({state:'assigned',attempts:1});
+});
+
+test('a single review from a node without steps becomes the checkpoint of the only step',()=>{
+ using db=ledger();addWork(db,work('b'));
+ const task=claimWork(db,taker('c',2002))!;
+ nextDispatch(db,pin('c'),true);recordResult(db,pin('c'),{id:task.id,digest:task.digest,output:review});settleWork(db,5);
+ expect(db.query('SELECT step,account_id,result,done_at FROM work_step').all()).toEqual([{step:0,account_id:2002,result:review,done_at:5}]);
+});

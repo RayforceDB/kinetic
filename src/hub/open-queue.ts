@@ -1,6 +1,6 @@
 import type {Database} from 'bun:sqlite';
 import {projectTask} from '../shared/project-packet';
-import {leaseMs,makeFrame,parseSavedResult,parseStepOutput,planSteps,stepTask,stepTaskId,type Frame,type StepPlan} from '../shared/step-packet';
+import {budget,jsonBytes,leaseMs,makeFrame,parseSavedResult,parseStepOutput,planSteps,stepTask,stepTaskId,type Frame,type StepPlan} from '../shared/step-packet';
 import {enqueue,initDispatch} from './node-dispatch';
 import {stepsSchema} from './schema';
 
@@ -145,7 +145,10 @@ export function claimWork(db:Database,taker:Taker,now=Date.now()){
   if(!w)return null;
   const round=w.attempts+1,step=firstOpenStep(db,w.key);
   if(step===null)return null;
-  const stepped=!!taker.steps&&w.role==='review';
+  // A single step too large for a frame (work queued before steps, up to 64 KiB)
+  // is offered as the single review it was queued as.
+  const span=db.query<{src_start:number,src_end:number},[number,number]>('SELECT src_start,src_end FROM work_step WHERE work_key=? AND step=?').get(w.key,step)!;
+  const stepped=!!taker.steps&&w.role==='review'&&(w.steps>1||jsonBytes(w.source.slice(span.src_start,span.src_end))<=budget.patch);
   let task;
   if(stepped){
    const dispatchId=stepTaskId(w.repo,w.number,w.base,w.head,round);

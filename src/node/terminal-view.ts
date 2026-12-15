@@ -492,14 +492,14 @@ const HELP: [string, string][] = [
   ['↑ ↓', 'move between agents, public task roles and jobs'],
   ['A', 'add the selected agent; signs it in first if needed'],
   ['+ -', 'raise or lower the selected agent\'s local task limit'],
-  ['P', 'pause or resume the selected agent; running tasks finish'],
+  ['P', 'pause or resume the selected agent; running reviews are handed off'],
   ['R', 'revoke the selected agent (press twice); running tasks drain'],
   ['O', 'opt in or out of the selected public task role'],
   ['J', 'choose projects: owner/name adds, -owner/name removes, all = every project'],
   ['S', 'stop the selected running job (press twice)'],
   ['B', 'pair this computer with your GitHub account'],
   ['?', 'show or hide this help · Esc also closes it'],
-  ['Q', 'quit · running tasks are stopped first'],
+  ['Q', 'quit · running reviews are handed off first'],
 ];
 const HELP_NOTE = 'Limits are set from a shell: kinetic limits hours 22:00-07:00 · kinetic limits daily 20 · kinetic limits shows them. The PROJECTS row lists who you give to; the header shows your active hours and today\'s count.';
 

@@ -26,7 +26,7 @@ const COMMANDS:[string,string][]=[
  ['service','Background service: service install | uninstall | status | start | stop'],
  ['logs','Follow the background service\'s log'],
  ['status','Show pairing state and local task limits'],
- ['pause','Set every local task limit to 0; running tasks finish'],
+ ['pause','Stop taking work; running reviews are handed off with their checkpoints'],
  ['resume','Restore the limit of every authorized agent to its capacity'],
  ['projects','Show or choose projects: projects all | add OWNER/NAME... | remove OWNER/NAME...'],
  ['limits','Show or set limits: limits hours HH:MM-HH:MM|off | daily N|off (local time)'],
@@ -115,7 +115,7 @@ async function work(db:Database,ui:import('./setup-node').UI,lock:Database,show:
  const draining=()=>{};
  for(const s of signals)process.on(s,draining);
  try{await show(link,node)}finally{
-  try{await link.stop(()=>console.error('Stopping · waiting for running tasks…'))}finally{for(const s of signals)process.off(s,draining)}
+  try{await link.stop(()=>console.error('Stopping · handing running reviews back…'))}finally{for(const s of signals)process.off(s,draining)}
  }
 }
 function take(path:string){try{return acquireInstance(path)}catch(e){if((e as Error).message==='running')return undefined;throw e}}

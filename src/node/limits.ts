@@ -2,8 +2,9 @@ import type {Database} from 'bun:sqlite';
 import {startedOn} from './task-ledger';
 
 // Contributor limits: when this computer takes new work, and how much per day. Only the local
-// operator sets them (kinetic limits). Outside them the node takes no new task, but running tasks
-// finish and lookups are still answered. A missing table means no limits.
+// operator sets them (kinetic limits). Outside them the node takes no new task and lookups are
+// still answered. When active hours end, running stepped work is handed back with its checkpoints;
+// other running tasks finish. The daily cap only stops new work. A missing table means no limits.
 export type Hours={start:number,end:number}; // minutes after local midnight; end may be before start
 export type Limits={hours:Hours|null,daily:number|null};
 export const MAX_DAILY=10000;

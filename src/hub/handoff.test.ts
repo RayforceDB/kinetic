@@ -158,3 +158,18 @@ test('a paused node yields at once with its checkpoint and another contributor c
  expect(a.rt.control.agents().find(x=>x.name==='claude')?.held).toBe(0);
  await afterHandoff(w,a,b);
 }));
+
+import {connect} from '../node/node-loop';
+test('a node that shuts down hands its stepped work back before it exits',()=>world(async w=>{
+ addWork(w.central,PR);
+ const a=w.node('a',2002,'alice');
+ w.hang(1);
+ const link=connect(a.db,a.rt,a.ui,{sleep:(ms,signal)=>new Promise(r=>{const t=setTimeout(r,Math.min(ms,20));signal.addEventListener('abort',()=>{clearTimeout(t);r()},{once:true})})});
+ await w.until(()=>w.steps()[0]!.done===1&&a.running().length===1&&w.ran().length===2);
+ const notes:string[]=[];
+ await link.stop(()=>notes.push('Stopping'));
+ expect(notes).toEqual(['Stopping']);
+ expect(w.central.query('SELECT outcome,reason FROM work_attempt').get()).toEqual({outcome:'yielded',reason:'stopped'});
+ expect(w.central.query('SELECT state,failures FROM work').get()).toEqual({state:'open',failures:0});
+ expect(recent(a.db).find(e=>e.kind==='handed-off')?.text).toBe('octo/project#9 review · handed off at step 2/3 · node stopped');
+}));

@@ -66,3 +66,17 @@ test('review output must be the documented JSON',()=>{
   '[1]','{"verdict":"pass","summary":"'+'x'.repeat(4097)+'"}','```\n{"verdict":"pass","summary":"ok"}\n```'])expect(parseReview(bad)).toBeNull();
  expect(reviewBody(3,{verdict:'pass',summary:'a <!-- hidden --> b'},'bob','f'.repeat(40))).not.toContain('<!-- hidden');
 });
+
+import {assembleReview} from './publish';
+test('a review done in steps credits everyone who finished one, with every finding quoted',()=>{
+ const step=(step:number,login:string|null,findings:string[],notes:string,verdict='pass')=>({step,label:`f${step}.ts`,login,account_id:step,result:JSON.stringify({verdict,findings,notes})});
+ const done=assembleReview([step(0,'alice',['f0.ts:1 @admin should not ping'],'n0'),step(1,'bob',[],'n1'),step(2,'alice',['f2.ts:9 off by one, see #3'],'All three files reviewed.','changes')])!;
+ expect(done.logins).toEqual(['alice','bob']);
+ const body=reviewBody(7,done.review,done.logins,head);
+ expect(body).toStartWith('### Kinetic review · contributed by @alice, @bob\n');
+ expect(body).toContain('**Changes suggested**');
+ expect(body).toContain('> All three files reviewed.\n> \n> **Findings**\n> \n> *f0.ts*\n> - f0.ts:1 @​admin should not ping\n> \n> *f2.ts*\n> - f2.ts:9 off by one, see #​3');
+ expect(body).toContain('the coding agents of @alice and @bob, each continuing');
+ expect(assembleReview([step(0,'alice',[],'n'),{...step(1,'bob',[],''),result:'not json'}])).toBeNull();
+ expect(assembleReview([step(0,null,[],'n')])).toMatchObject({logins:[],missing:true});
+});

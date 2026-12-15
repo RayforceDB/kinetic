@@ -60,6 +60,9 @@ test("contributors and profiles parse", () => {
   });
   expect(profile.since).toBeNull();
   expect(profile.recent[0]!.outcome).toBeNull();
+  // Hubs with checkpoints add fields and the yielded outcome.
+  expect(parseProfile({ id: 1, login: "alice", devices: 1, since: 1, finished: 0, steps: 2, credited: 1,
+    recent: [{ repo: "octo/project", number: 1, role: "review", head: "b".repeat(40), outcome: "yielded", assigned_at: 1, settled_at: 2, steps: 2, reason: "paused" }] }).recent[0]!.outcome).toBe("yielded");
   expect(() => parseProfile({ id: 1, login: "alice", devices: 1, since: 1, finished: 1, recent: [{ repo: "octo/project", number: 1, role: "r", head: "h", outcome: "won", assigned_at: 1 }] })).toThrow(ApiShapeError);
 });
 

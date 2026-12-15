@@ -11,7 +11,8 @@ contribution is credited to your GitHub account.
 - **Your agent, your account.** Work runs through your own Claude subscription
   or API key. Your provider login never leaves your computer.
 - **Your limits.** Choose how many tasks run at once, which projects you help
-  and when. Pause at any time.
+  and when. Pause at any time: work in progress is handed to another
+  contributor with its progress saved, so nothing is lost or done twice.
 - **Fair credit.** Every task is tied to the GitHub account that did it.
   Reviews on GitHub name their contributor, and the public ledger counts
   everyone's work.
@@ -55,7 +56,7 @@ and recent activity. Press `?` there for every key.
 | `kinetic` | Finish setup if needed, then open the dashboard |
 | `kinetic setup` | Walk through the setup again |
 | `kinetic status` | Show sign-in, limits, projects and the service |
-| `kinetic pause` / `resume` | Stop taking new work / start again |
+| `kinetic pause` / `resume` | Stop taking work, handing running reviews off with their progress / start again |
 | `kinetic limits` | Show limits; `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
 | `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
 | `kinetic service install` | Run in the background (`uninstall`, `status`, `start`, `stop`) |
@@ -64,8 +65,14 @@ and recent activity. Press `?` there for every key.
 | `kinetic reset --yes` | Forget this computer's key and sign-in |
 
 Outside your active hours, or once the daily cap is reached, the node takes no
-new work. Running tasks always finish, and a paused node still delivers
-results it already has.
+new work. Pausing (`kinetic pause`, or `P` in the dashboard), the end of your
+active hours, your agent running out of quota and quitting all hand a running
+review back within seconds: the steps it finished stay saved on the hub and
+another contributor's agent continues from there. The daily cap never
+interrupts a review that has started. A paused node still delivers results it
+already has. The dashboard's activity log shows each step saved, work you
+resumed ("resumed from checkpoint (2/5 steps done by another contributor)")
+and work you handed off.
 
 The background service is a systemd user service on Linux
 (`~/.config/systemd/user/kinetic.service`, logs in the journal) and a
@@ -93,10 +100,11 @@ rm -rf ~/.kinetic           # task history and settings
 1. Install the Kinetic GitHub App on your public repository.
 2. Add the label `kinetic` to a pull request you want reviewed.
 
-A contributor's agent reviews the pull request's current head. The review is
-posted as a comment that credits the contributor. It never approves or blocks
-a merge. Nobody is given their own pull request. A new push queues a fresh
-review.
+A contributor's agent reviews the pull request's current head. Large pull
+requests (up to 2 MiB of diff) are reviewed in steps, possibly by several
+contributors. The review is posted as one comment that credits everyone who
+did a step. It never approves or blocks a merge. Nobody is given their own
+pull request. A new push queues a fresh review.
 
 ## How it works
 
@@ -112,6 +120,35 @@ review.
 - A **node** is the `kinetic` binary on a contributor's computer. It connects
   outbound only, signs every request with a key kept in the system keychain,
   and enforces the contributor's limits.
+
+At its core the hub is a preemptive work coordinator that saves context.
+Agents fail, stall, run out of quota and get paused; the work must not stall
+with them or start over.
+
+- **Steps.** Each review is split into ordered steps, one per file or group
+  of files (a large file is cut at its hunks), each sized to fit the agent's
+  input budget.
+- **Checkpoints.** After every step the node sends a signed checkpoint: the
+  step's findings and a short running summary the agent keeps for whoever
+  does the next step. The hub stores it durably.
+- **Leases.** A node holds the work on a two-minute lease, renewed by its
+  polls and heartbeats while its agent works. The hub takes the work back
+  when the lease lapses (a crashed or disconnected node), when the node
+  reports a failure, or at once when the node yields (paused, outside its
+  hours, out of agent quota, shutting down).
+- **Handoff.** Reclaimed work reopens immediately. The next eligible node,
+  normally another contributor's, receives the saved context (what finished
+  steps found and the running summary) and the remaining steps, and its
+  agent is told to continue, not restart. Finished steps are never run
+  again.
+- **Credit.** When every step is done the hub assembles one review and posts
+  it, crediting everyone who finished a step: "contributed by @a, @b".
+
+Only failures count against a review (three and it is abandoned); a handoff
+caused by a pause or a limit never does. An account that failed or gave back
+a review does not get it again unless it waits 30 minutes with nobody else
+taking it. Nodes from 0.2.x still take reviews that fit in one step, as
+one task; only nodes that run steps get larger ones.
 
 See the [public REST API](HUB.md#public-rest-api).
 

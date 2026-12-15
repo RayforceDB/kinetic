@@ -7,6 +7,45 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 Kinetic becomes volunteer computing for open source. Contributors donate their
 own coding agent to review public pull requests and are credited on GitHub.
+At its core the hub is a preemptive work coordinator that saves context: when
+an agent fails, stalls, runs out of quota or is paused, its work is reclaimed
+within minutes and another contributor's agent continues from the last
+checkpoint, never redoing finished work.
+
+### Steps, checkpoints and handoffs
+
+- Reviews are split into ordered steps, one per file or group of files (a
+  large file is cut at its hunks), each sized to fit the agent's input. Pull
+  requests over 64 KiB, up to 2 MiB, are now reviewed in steps instead of
+  skipped.
+- After each step the node sends a signed checkpoint: the step's findings and
+  a running summary for the next agent. The hub stores checkpoints durably.
+- Work is held on a two-minute lease, renewed by the node's polls and
+  heartbeats while its agent works. A missed lease, a failure, a refusal or a
+  yield reopens the work at once with its checkpoints. Nodes silent for six
+  hours no longer hold work.
+- The next node, normally another contributor's, gets the saved context and
+  the remaining steps, and its agent is told to continue rather than restart.
+- `kinetic pause`, `P` in the dashboard, the end of active hours, an agent
+  usage limit and quitting hand a running review back within seconds instead
+  of finishing or losing it. After a usage limit the node rests 15 minutes.
+- The posted review is assembled from every step and credits everyone who
+  finished one: "contributed by @a, @b".
+- Three failures abandon a review; handoffs caused by pauses or limits never
+  count. An account that failed or gave back a review gets it again only
+  after it waited 30 minutes with nobody else taking it.
+- The dashboard's activity shows steps saved, "resumed from checkpoint (2/5
+  steps done by another contributor)" and "handed off" events, and each job
+  shows the step it is on.
+- The public API adds `steps`, `steps_done`, `handoffs` and `contributors` to
+  work items, `steps` and `handoffs` to stats, `steps` and `credited` to
+  contributors, and the `yielded` outcome with each attempt's `steps` and
+  `reason`. Existing fields are unchanged.
+- `/node/v1` adds the `checkpoint` and `yield` operations and the `steps`
+  poll capability. Nodes from 0.2.x keep working: they get reviews that fit
+  in one step, as before, and never multi-step ones.
+- Schema version 2 adds the step and checkpoint tables. Checkpoint output is
+  cleared 30 days after its review is posted; who did which step is kept.
 
 ### Contributors (node)
 
@@ -58,10 +97,10 @@ own coding agent to review public pull requests and are credited on GitHub.
   policy and an optional allowlist.
 - Projects register by installing the Kinetic GitHub App. Pull requests
   labelled `kinetic` are queued for review automatically.
-- Open work queue. Nobody works on their own PR. Failed attempts go to
-  someone else, up to three tries.
-- Finished reviews are posted to the pull request, crediting the contributor
-  by GitHub login. They never approve or block a merge.
+- Open work queue. Nobody works on their own PR. Work that fails or is handed
+  back goes to someone else, up to three failures.
+- Finished reviews are posted to the pull request, crediting every
+  contributor by GitHub login. They never approve or block a merge.
 - Any public repository can take part. The RayforceDB-only restriction is
   removed.
 - `/node/v1` reports distinct errors, and refuses oversized bodies before

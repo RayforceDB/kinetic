@@ -197,6 +197,11 @@ existing database it writes a backup to `backups/hub-vN-TIME.db` next to the
 database, where N is the old schema version. A database written by a hub
 before 1.0 is adopted as version 1 in place.
 
+Schema version 2 (checkpoints) adds `work_step` and `node_release`, adds
+failure, step and lease columns to `work` and `work_attempt`, gives every
+existing work item one step over its whole patch (a finished one keeps its
+review as that step's result) and gives open attempts a fresh lease.
+
 A hub refuses to start on a database from a newer version, so a downgrade
 cannot damage it. To go back, restore the backup taken before the upgrade,
 then install the older binary.
@@ -270,10 +275,14 @@ Hourly, and at start, the hub deletes what can no longer matter:
 | `device_nonce` | its 60-second replay window ends |
 | `device_pair_requests`, `github_pair_requests` | the pairing code expires (10 to 15 minutes) |
 | `intake_skips`, `intake_queued` | 90 days; a PR still open at the same head is fetched once more |
+| `work_step.result` (checkpoint output) | 30 days after the review is posted, or the work is superseded or abandoned |
 
-The contribution ledger (`work`, `work_attempt`, `node_dispatch`,
-`work_publication`, `device_pair_keys`, `projects`) is never pruned: it is the
-public record of who did what.
+Checkpoints are needed until the review is assembled and posted, so an open
+or assigned item keeps them however long it waits. Pruning clears only what
+the agents wrote; who finished which step, in which attempt and when stays.
+The contribution ledger (`work`, `work_attempt`, `work_step`,
+`node_dispatch`, `work_publication`, `device_pair_keys`, `projects`) is never
+pruned: it is the public record of who did what.
 
 ## Contributor sign-in with GitHub
 
@@ -316,19 +325,106 @@ set, the hub:
   requests labelled `kinetic` and queues a review of each head commit as open
   work, credited to the PR's author so nobody is given their own PR. Drafts
   and PRs from deleted or private forks are skipped. A new push replaces open
-  work for the old head.
-- publishes every 2 minutes. Each finished review is posted to its pull
-  request as a comment review on the reviewed commit, headed "Kinetic review ·
-  contributed by @login". Kinetic never approves or requests changes, so it
-  cannot block a merge. The model's summary is quoted with @mentions and
-  #references neutralized. A hidden marker prevents duplicate posts after a
-  crash. A failed post is retried up to 5 times; output that is not a valid
-  review is never posted. The `work_publication` table records the review URL
-  or the last error.
+  work for the old head. The patch is split into steps (see
+  [Steps, checkpoints and leases](#steps-checkpoints-and-leases)).
+- publishes every 2 minutes. Each finished review is assembled from its
+  steps' checkpoints and posted to its pull request as a comment review on the
+  reviewed commit, headed "Kinetic review · contributed by @a, @b": everyone
+  whose agent finished a step, in order. Kinetic never approves or requests
+  changes, so it cannot block a merge. The model's summary and findings are
+  quoted with @mentions and #references neutralized. A hidden marker prevents
+  duplicate posts after a crash. A failed post is retried up to 5 times;
+  output that is not a valid review is never posted. The `work_publication`
+  table records the review URL or the last error.
 
-Installation tokens live only in memory and are never logged. Patches over
-64 KiB, and patches the checker cannot verify (binary files, for example), are
-not queued; they are recorded once per head in `intake_skips`.
+Installation tokens live only in memory and are never logged. A patch over
+64 KiB is read in full, up to 2 MiB, and checked file by file against
+GitHub's own file list. Patches over 2 MiB (or 256 steps), and patches the
+checker cannot verify (binary files, for example), are not queued; they are
+recorded once per head in `intake_skips`.
+
+## Steps, checkpoints and leases
+
+The hub is a preemptive work coordinator that saves context: when an agent
+fails, stalls, runs out of quota or its owner pauses, the hub reclaims the
+work quickly and a fresh agent on another eligible node continues from the
+saved context, never redoing finished work.
+
+**Steps.** `addWork` splits each review into ordered steps (`work_step`):
+contiguous slices of the patch, whole files packed together while they fit
+36,000 bytes (JSON-encoded), a larger file cut at hunk boundaries, then at
+line boundaries. The plan is stored with the work, so checkpoints always
+refer to the same steps. A patch that fits one step behaves exactly as a
+single review did before.
+
+**Attempts and leases.** A node takes work by polling with a free slot. The
+hub records an attempt (`work_attempt`, one round each) holding a lease of
+**2 minutes** (`leaseMs`). Every poll and heartbeat from the node renews the
+lease of attempts it is running (granted, unfinished); nodes poll every 3 s
+and heartbeat every 10 s while an agent works. Work queued for a node that
+never starts it is not renewed. At hub start every open attempt gets a fresh
+lease, so a hub restart or upgrade never reclaims anything.
+
+**The task.** A node that polls with `steps: "kinetic.step.v1"` gets a
+stepped task (`kinetic.step-task.v1`, an ordinary signed role task): its
+source is a JSON *frame* for the first step it should do:
+
+| Field | Meaning |
+| --- | --- |
+| `step`, `total` | This step (0-based) and the number of steps |
+| `label`, `patch` | The files in this step and their diff |
+| `done` | Finished steps: step, label, verdict and findings, newest kept when the 16 KB context budget is tight |
+| `omitted` | Older finished steps left out of `done` |
+| `notes` | The running summary from the last finished step |
+| `resumed`, `others` | Steps finished before this attempt began, and how many by other accounts |
+| `remaining` | Labels of the steps still to come |
+
+**Checkpoints.** After each step the node sends
+`{op:'checkpoint', id, digest, step, output}`, where `output` is the agent's
+JSON `{verdict, findings, notes}`. The hub saves it with the step (who, which
+attempt, when), renews the lease and answers `{accepted:true, next}`: the next
+step's frame, or `null` when every step is done. The node then sends its
+`result` (the last step's output); the hub accepts it only once every step
+has a checkpoint. A replayed checkpoint gets the same answer; one for a step
+out of order is refused.
+
+**Yields.** A node gives running stepped work back with
+`{op:'yield', id, digest, reason}`, reason `paused` (the contributor paused or
+revoked the agent), `hours` (active hours ended), `quota` (the agent reported
+a usage or rate limit; the node then rests 15 minutes) or `stopped` (the node
+is shutting down). It yields within a second of the pause; the step in
+progress is lost, every finished one is saved. A node that polls with limit 0
+also hands back, at once, work queued for it that it has not started.
+
+**Reclaiming.** On each node exchange the hub settles open attempts:
+
+| Event | Attempt outcome | Counts as a failure |
+| --- | --- | --- |
+| All steps saved, result delivered | `finished` | |
+| Node reports a failure (agent exited, did not start, crashed and restarted) | `failed` | yes |
+| Node refuses the grant (paused, no free slot, lost grant) | `refused` | no |
+| Node yields, or polls with no capacity while work is queued | `yielded` | no |
+| Lease missed (2 min without a poll or heartbeat) | `expired` | only if the attempt saved no checkpoint |
+
+The attempt's reason (`exited`, `declined`, `paused`, `lease`, ...) is kept
+with it. A reclaimed dispatch is terminal (`node_release`): it is never offered
+again, and anything its node sends later is answered
+`{accepted:false, reclaimed:true}`. The work reopens at once with its
+checkpoints; work whose every step is saved is done whatever its last attempt
+did. After 3 failures (`maxAttempts`) the work is abandoned; handoffs never
+count.
+
+**Fairness.** Nobody gets their own pull request. An account that already
+attempted a work item (and so failed, yielded or lost it) does not get it
+again unless the item has waited open 30 minutes (`retakeMs`) with no one
+else taking it. Open work is offered oldest first, so resumed work keeps its
+place in the queue.
+
+**Nodes without steps.** Nodes from 0.2.x poll without `steps`. They are only
+given work that fits one step, as the single-review task they know; their
+review becomes that step's checkpoint. They never receive multi-step work,
+cannot yield (a pause lets their task finish) and keep the lease alive with
+their polls and heartbeats as before.
 
 ### For maintainers
 
@@ -350,10 +446,14 @@ not queued; they are recorded once per head in `intake_skips`.
 | `GET /api/v1/...` | anyone | Public REST API, below |
 | `GET/POST /pair` | operator | Without GitHub sign-in: enter a device's code, review its name and key fingerprint, approve |
 | `POST /pair/request`, `/pair/status` | nodes | Request a pairing code and poll for approval |
-| `POST /node/v1` | paired nodes | Signed polls, heartbeats and results |
+| `POST /node/v1` | paired nodes | Signed polls, heartbeats, checkpoints, yields and results |
 | `GET /healthz` | monitoring | Liveness |
 
-Errors on `/node/v1`: `401 unknown-device` (not approved or revoked),
+Node operations on `/node/v1`: `poll` (with `limit`, `held`, `projectRoles`,
+`reviewPart`, `steps`, `projects`), `heartbeat`, `result`, `failed`, `refused`,
+`checkpoint` and `yield` (see
+[Steps, checkpoints and leases](#steps-checkpoints-and-leases)). Errors:
+`401 unknown-device` (not approved or revoked),
 `403 clock` (node clock more than 60 s off; the reply carries the hub's
 time), `403 denied`, `413` (body over 424 KiB), `429` with `Retry-After`, and
 `503 unavailable` (storage error; retry).
@@ -365,11 +465,11 @@ seconds. Lists take `limit` (1–100, default 50) and `cursor` (from `next`).
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /api/v1/stats` | Contributor and project counts, work by state, finished attempts |
+| `GET /api/v1/stats` | Contributor and project counts, work by state, finished attempts, `steps` saved, `handoffs` |
 | `GET /api/v1/projects` | Active registered projects with open and done work counts |
-| `GET /api/v1/work?state=&repo=` | Work items: repo, PR number, head, role, state, attempts, and who finished it |
-| `GET /api/v1/contributors` | GitHub accounts ranked by finished work, with device counts |
-| `GET /api/v1/contributors/{login}` | One contributor and their 50 most recent attempts |
+| `GET /api/v1/work?state=&repo=` | Work items: repo, PR number, head, role, state, attempts, who finished it (`contributor`), `steps`, `steps_done`, `handoffs` and everyone who finished a step (`contributors`) |
+| `GET /api/v1/contributors` | GitHub accounts with device counts, finished attempts, `steps` finished and `credited` reviews; ranked by credited reviews, then finished attempts, then steps |
+| `GET /api/v1/contributors/{login}` | One contributor, their `steps` and `credited` totals, and their 50 most recent attempts (with `steps` saved and the `reason` it ended); an attempt's outcome may now be `yielded` |
 
 It never returns device keys or pins, device names, task sources or model
 output.

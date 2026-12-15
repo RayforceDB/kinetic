@@ -13,8 +13,10 @@ export const WORK_STATES: readonly WorkState[] = [
   "abandoned",
 ];
 
-export type Outcome = "finished" | "failed" | "refused" | "expired";
-const OUTCOMES: readonly Outcome[] = ["finished", "failed", "refused", "expired"];
+// "yielded": the contributor's node handed the work back (paused, out of hours
+// or quota, stopping) with its checkpoints, for another contributor to continue.
+export type Outcome = "finished" | "failed" | "refused" | "expired" | "yielded";
+const OUTCOMES: readonly Outcome[] = ["finished", "failed", "refused", "expired", "yielded"];
 
 export interface Stats {
   contributors: number;
