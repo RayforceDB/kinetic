@@ -1,7 +1,7 @@
 import * as L from "lucide-react";
 import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useState } from "react";
-import { ExternalLink, GitPullRequest } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { useHub } from "../hub";
 import { cost, tokens } from "../format";
 import { projectPath, roomPath, taskPath } from "../route";
@@ -9,6 +9,7 @@ import type { Usage } from "../types";
 import { AgentMark, Avatar, Empty, Link, Section, StateBadge, useTick, WaitingItem } from "../ui";
 import { RoomTile } from "./everything";
 import { ProjectItemsSection } from "./items";
+import { MetricsPanel, ProjectPrsSection } from "./prs";
 import { Columns, NoWork } from "./tasks";
 import { APP_URL } from "../../site/base";
 
@@ -80,7 +81,6 @@ export function Project({ repo }: { repo: string }) {
   const t = totals?.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
   const rooms = [...s.rooms.values()].filter((r) => r.room.toLowerCase() === `#${repo}`.toLowerCase() || (r.task !== null && cards.some((c) => c.id === r.task)))
     .sort((a, b) => (a.task === null ? -1 : b.task === null ? 1 : (b.last_ts ?? 0) - (a.last_ts ?? 0)));
-  const prs = cards.filter((c) => (c.kind === "pr" && ["open", "assigned", "waiting"].includes(c.state)) || c.pull_url);
   const working = cards.filter((c) => c.live);
   const people = new Map<string, number>();
   for (const c of cards) for (const l of c.contributors) people.set(l, (people.get(l) ?? 0) + 1);
@@ -121,6 +121,10 @@ export function Project({ repo }: { repo: string }) {
 
       <Section title="Tasks" id="p-tasks" icon={NavIcon.tasks}>{live.length ? <Columns cards={live} /> : <NoWork />}</Section>
 
+      <ProjectPrsSection repo={known ?? repo} />
+
+      <MetricsPanel repo={known ?? repo} />
+
       <ProjectItemsSection repo={known ?? repo} />
 
       <div className="split-wall">
@@ -138,19 +142,6 @@ export function Project({ repo }: { repo: string }) {
                 ))}
               </ul>
             ) : <p className="quiet">Nobody right now.</p>}
-          </Section>
-          <Section title={`Pull requests · ${prs.length}`} id="p-prs" icon={KindIcon.pr}>
-            {prs.length ? (
-              <ul className="plain-list">
-                {prs.map((c) => (
-                  <li key={c.id}>
-                    <GitPullRequest aria-hidden="true" className="ic" />
-                    <a href={c.pull_url ?? `https://github.com/${c.repo}/pull/${c.number}`} rel="noopener noreferrer">{c.pull_url ? `Opened for #${c.number}` : `#${c.number}`}</a>{" "}
-                    <Link to={taskPath(c.id)} className="muted">{c.title}</Link> <StateBadge state={c.state} />
-                  </li>
-                ))}
-              </ul>
-            ) : <p className="quiet">No pull requests under review or opened by agents this week.</p>}
           </Section>
           <Section title="Contributors this week" id="p-people" icon={L.Users}>
             {people.size ? (

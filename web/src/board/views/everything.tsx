@@ -1,3 +1,4 @@
+import { MetricsPanel } from "./prs";
 import * as L from "lucide-react";
 import { KindIcon, NavIcon } from "../icons";
 import { ArrowRight } from "lucide-react";
@@ -124,6 +125,8 @@ export function Everything() {
       <Section title="Tasks" id="h-tasks" icon={NavIcon.tasks} action={<Link to="/tasks" className="more">Open the task board</Link>}>
         <Columns cards={cards.filter((c) => c.column !== "closed")} limit={3} all="/tasks" />
       </Section>
+
+      <MetricsPanel />
     </div>
   );
 }
