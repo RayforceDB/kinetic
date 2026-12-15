@@ -3,6 +3,15 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- Partial work on an issue no longer closes it: a pull request with only
+  documentation, only tests, or a final message saying `SCOPE: partial` is
+  titled "Docs for #N", "Tests for #N" or "Part of #N" and says it leaves
+  the issue open, instead of "Fixes #N". `SCOPE: fix` keeps a docs-only fix
+  closing its issue. Credit, branch and retries are unchanged; a branch an
+  earlier attempt left with "Fix #N" is reported, not rewritten.
+
 ## 1.0.6
 
 - The hub no longer announces a release GitHub has not published: its own
