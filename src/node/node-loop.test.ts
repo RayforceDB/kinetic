@@ -16,7 +16,7 @@ function fixture(post:UI['post'],vault=true){
  return {db,node:runtime(db),ui};
 }
 
-test('each coordinator failure has its own state and backs off with full jitter until a 200',async()=>{
+test('each hub failure has its own state and backs off with full jitter until a 200',async()=>{
  const replies:(()=>unknown)[]=[
   ()=>{throw new NodeError('offline')},
   ()=>{throw new NodeError('clock','clock',{skew:-42400})},
@@ -33,12 +33,12 @@ test('each coordinator failure has its own state and backs off with full jitter 
  await done.promise;
  expect(seen).toEqual([
   ['Offline · retrying',3000],
-  ['Clock differs from coordinator by 42s · fix system time',6000],
-  ['Rejected by coordinator',12000],
+  ['Clock differs from hub by 42s · fix system time',6000],
+  ['Rejected by hub',12000],
   ['Rate limited · retrying',30000],
-  ['Coordinator unavailable · retrying',30000],
-  ['Invalid task from coordinator',30000],
-  ['Rejected by coordinator · request too large',30000],
+  ['Hub unavailable · retrying',30000],
+  ['Invalid task from hub',30000],
+  ['Rejected by hub · request too large',30000],
   ['Online',3000],
  ]);
  f.db.close();
@@ -60,7 +60,7 @@ test('backoff is capped at 60 s and returns to the 3 s base',()=>{
  expect(describe(Error('disk I/O error'))).toBe('Error · disk I/O error · retrying');
 });
 
-test('the coordinator error contract maps to categories and the body is bounded',async()=>{
+test('the hub error contract maps to categories and the body is bounded',async()=>{
  const reply=(status:number,body:unknown,headers:Record<string,string>={})=>poster('https://fixture.invalid',(async()=>new Response(body===undefined?null:typeof body==='string'?body:JSON.stringify(body),{status,headers})) as any);
  const kind=(p:Promise<unknown>)=>p.then(()=>'ok',e=>e instanceof NodeError?[e.kind,e.extra]:(e as Error).message);
  expect(await reply(200,{offer:null})('/node/v1',{})).toEqual({offer:null});

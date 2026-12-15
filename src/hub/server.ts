@@ -8,7 +8,7 @@ import {api} from './api';
 import {githubApp} from './github-app';
 import {githubLoops,type Job,type Scheduler} from './github-loops';
 
-// The public coordinator: pairing and the signed node channel behind one
+// The public hub: pairing and the signed node channel behind one
 // listener. Handlers see URLs rebuilt from the configured public origin, never
 // from the Host header, so it runs the same behind a TLS-terminating proxy as
 // with Bun terminating TLS itself.
@@ -53,11 +53,11 @@ export function checkOrigin(origin:string){
  return url.origin;
 }
 
-export type Coordinator=((req:Request,address:string|null)=>Promise<Response>)&{
+export type Hub=((req:Request,address:string|null)=>Promise<Response>)&{
  scheduler:Scheduler|null,   // the GitHub App's loops, not yet started; null without the app
 };
 
-export function createCoordinator(options:Options):Coordinator{
+export function createHub(options:Options):Hub{
  const origin=checkOrigin(options.origin);
  const now=options.now??Date.now;
  const operator=panelAccess(options.verifier);
@@ -86,7 +86,7 @@ export function createCoordinator(options:Options):Coordinator{
   }
   if(path==='/node/v1')return channel(forwarded);
   if(path==='/pair'){
-   if(!operator(req))return plain(401,{'www-authenticate':'Basic realm="Kinetic coordinator", charset="UTF-8"'});
+   if(!operator(req))return plain(401,{'www-authenticate':'Basic realm="Kinetic hub", charset="UTF-8"'});
    return pair(forwarded,true);
   }
   if(path==='/pair/request'||path==='/pair/status')return signIn?signIn(forwarded):pair(forwarded,false);
@@ -119,7 +119,7 @@ export function createCoordinator(options:Options):Coordinator{
  return Object.assign(handle,{scheduler});
 }
 
-const usage=`Usage: bun src/coordinator/server.ts --db=PATH --origin=https://HOST [--listen=ADDRESS:PORT]
+const usage=`Usage: bun src/hub/server.ts --db=PATH --origin=https://HOST [--listen=ADDRESS:PORT]
   [--tls-cert=FILE --tls-key=FILE] [--trust-proxy]
   [--github-client-id=ID [--github-min-age-days=N] [--github-allow=LOGIN,...]]
   [--github-app-id=N --github-app-key=FILE]
@@ -151,8 +151,8 @@ if(import.meta.main){
  if(!args.has('github-client-id')&&(args.has('github-min-age-days')||args.has('github-allow'))||!Number.isInteger(age)||age<0){console.error(usage);process.exit(2)}
  const github=args.has('github-client-id')?{clientId:args.get('github-client-id')!,policy:{minAgeDays:age,
   allow:args.has('github-allow')?new Set(args.get('github-allow')!.split(',').map(l=>l.trim().toLowerCase()).filter(Boolean)):undefined}}:undefined;
- let handle:ReturnType<typeof createCoordinator>;
- try{handle=createCoordinator({db,origin:args.get('origin')!,verifier:(await Bun.stdin.text()).trim(),trustProxy:args.has('trust-proxy'),github,githubApp:githubAppOptions})}
+ let handle:ReturnType<typeof createHub>;
+ try{handle=createHub({db,origin:args.get('origin')!,verifier:(await Bun.stdin.text()).trim(),trustProxy:args.has('trust-proxy'),github,githubApp:githubAppOptions})}
  catch(e){
   db.close();
   const m=(e as Error).message;

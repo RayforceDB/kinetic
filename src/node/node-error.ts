@@ -1,4 +1,4 @@
-// Why a coordinator exchange failed, in categories the dashboard can show.
+// Why a hub exchange failed, in categories the dashboard can show.
 export type Kind='offline'|'unknown-device'|'clock'|'denied'|'too-large'|'rate-limited'|'unavailable'|'keychain'|'invalid-offer';
 export class NodeError extends Error{
  constructor(readonly kind:Kind,message:string=kind,readonly extra:{retryAfter?:number,skew?:number}={}){super(message);this.name='NodeError'}
@@ -8,13 +8,13 @@ export function describe(e:unknown):string{
  switch(e.kind){
   case 'offline':return 'Offline · retrying';
   case 'unknown-device':return 'Not paired';
-  case 'clock':return `Clock differs from coordinator by ${Math.round(Math.abs(e.extra.skew??0)/1000)}s · fix system time`;
-  case 'denied':return 'Rejected by coordinator';
-  case 'too-large':return 'Rejected by coordinator · request too large';
+  case 'clock':return `Clock differs from hub by ${Math.round(Math.abs(e.extra.skew??0)/1000)}s · fix system time`;
+  case 'denied':return 'Rejected by hub';
+  case 'too-large':return 'Rejected by hub · request too large';
   case 'rate-limited':return 'Rate limited · retrying';
-  case 'unavailable':return 'Coordinator unavailable · retrying';
+  case 'unavailable':return 'Hub unavailable · retrying';
   case 'keychain':return 'Keychain unavailable';
-  case 'invalid-offer':return 'Invalid task from coordinator';
+  case 'invalid-offer':return 'Invalid task from hub';
  }
 }
 // Retry-After in seconds or as an HTTP date, clamped to an hour.
@@ -46,7 +46,7 @@ export async function boundedJson(r:Response,limit=LIMIT):Promise<any>{
  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)))}
  catch{throw new NodeError('unavailable','Invalid response')}
 }
-// POST JSON to the coordinator. /node/v1 maps its error contract to NodeError;
+// POST JSON to the hub. /node/v1 maps its error contract to NodeError;
 // /pair/* keeps failing with Error('pair') on any non-2xx response.
 export function poster(host:string,fetcher:typeof fetch=fetch){
  return async(path:string,data:object,cancel?:AbortSignal):Promise<any>=>{

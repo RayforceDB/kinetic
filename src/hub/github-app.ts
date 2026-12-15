@@ -1,7 +1,7 @@
 import {createPrivateKey,sign,type KeyObject} from 'node:crypto';
 
-// The coordinator acting as the Kinetic GitHub App. A project's installation
-// of the app is its maintainers' consent; the coordinator reads through that
+// The hub acting as the Kinetic GitHub App. A project's installation
+// of the app is its maintainers' consent; the hub reads through that
 // installation with a short-lived installation token, never a personal one.
 // Tokens stay in memory, are never logged and never appear in error messages.
 
@@ -77,7 +77,7 @@ export function githubApp(options:AppOptions):GitHubApp{
   const timeout=AbortSignal.timeout(TIMEOUT_MS);
   const r=await fetcher(API+path,{method,redirect:'error',...json===undefined?{}:{body:JSON.stringify(json)},
    signal:options.signal?AbortSignal.any([timeout,options.signal]):timeout,
-   headers:{Accept:accept,Authorization:auth,'User-Agent':'kinetic-coordinator','X-GitHub-Api-Version':API_VERSION,...json===undefined?{}:{'Content-Type':'application/json'}}});
+   headers:{Accept:accept,Authorization:auth,'User-Agent':'kinetic-hub','X-GitHub-Api-Version':API_VERSION,...json===undefined?{}:{'Content-Type':'application/json'}}});
   const declared=Number(r.headers.get('content-length'));
   if(Number.isFinite(declared)&&declared>maxBytes){await r.body?.cancel().catch(()=>{});throw Error('Oversize GitHub response')}
   const chunks:Buffer[]=[];let size=0;

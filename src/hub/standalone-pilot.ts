@@ -146,7 +146,7 @@ function main(args: string[]) {
   const enqueue = command === 'enqueue' && args.length === 3 && !!key;
   const verify = command === 'verify' && args.length === 2;
   if (!path || (!enqueue && !verify)) {
-    console.error('Usage: bun src/coordinator/standalone-pilot.ts enqueue DB PUBLIC_KEY | verify DB');
+    console.error('Usage: bun src/hub/standalone-pilot.ts enqueue DB PUBLIC_KEY | verify DB');
     return 1;
   }
   try {

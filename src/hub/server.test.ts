@@ -4,7 +4,7 @@ import {createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {checkOrigin,createCoordinator} from './server';
+import {checkOrigin,createHub} from './server';
 
 const origin='https://kinetic.example.test';
 const password=randomBytes(32).toString('hex');
@@ -13,7 +13,7 @@ const basic='Basic '+Buffer.from('kinetic:'+password).toString('base64');
 
 function setup(options:{trustProxy?:boolean,now?:()=>number}={}){
  const db=new Database(':memory:');const lines:Record<string,unknown>[]=[];
- const handle=createCoordinator({db,origin,verifier,log:l=>lines.push(l),...options});
+ const handle=createHub({db,origin,verifier,log:l=>lines.push(l),...options});
  // What a TLS-terminating proxy forwards: plain HTTP on loopback, any Host.
  const send=(path:string,init:RequestInit={},address='203.0.113.7')=>handle(new Request('http://127.0.0.1:8080'+path,init),address);
  return {db,lines,handle,send};
@@ -91,7 +91,7 @@ test('the public origin must be a bare https origin',()=>{
  expect(checkOrigin('https://kinetic.example.test')).toBe('https://kinetic.example.test');
  expect(checkOrigin('https://kinetic.example.test/')).toBe('https://kinetic.example.test');
  for(const bad of ['http://kinetic.example.test','https://kinetic.example.test/base','kinetic.example.test',''])expect(()=>checkOrigin(bad)).toThrow('origin');
- expect(()=>createCoordinator({db:new Database(':memory:'),origin,verifier:'weak'})).toThrow();
+ expect(()=>createHub({db:new Database(':memory:'),origin,verifier:'weak'})).toThrow();
 });
 
 test('the server process starts, answers health checks and refuses oversized bodies',async()=>{
@@ -121,7 +121,7 @@ test('with a GitHub client ID, nodes pair by signing in with GitHub',async()=>{
   ?Response.json({device_code:'d',user_code:'ABCD-EFGH',expires_in:900,interval:0})
   :url.endsWith('/access_token')?Response.json({access_token:'t'})
   :Response.json({id:1,login:'octo',type:'User',created_at:'2015-01-01T00:00:00Z'})) as unknown as typeof globalThis.fetch;
- const handle=createCoordinator({db,origin,verifier,log:()=>{},github:{clientId:'Iv1.0123456789abcdef',fetch}});
+ const handle=createHub({db,origin,verifier,log:()=>{},github:{clientId:'Iv1.0123456789abcdef',fetch}});
  const send=(path:string,body:object)=>handle(new Request('http://127.0.0.1:8080'+path,json(body)),'203.0.113.9');
  const n=node();
  expect(await (await send('/pair/request',{publicKey:n.key,name:'box'})).json()).toEqual({code:'ABCD-EFGH',method:'github',verify:'https://github.com/login/device'});

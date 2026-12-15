@@ -27,14 +27,14 @@ own coding agent to review public pull requests and are credited on GitHub.
   your contribution today, over 7 days and in total, a persistent activity
   log, an inline project chooser (`J`) and help (`?`). It adapts to the
   terminal size.
-- Join any coordinator with `KINETIC_COORDINATOR`. The node pins it to its
+- Join any hub with `KINETIC_HUB`. The node pins it to its
   key.
 - New commands: `reset`, `resume`, `projects`, `limits`, `version`. Unknown
   commands print usage.
 
-### Coordinators
+### Hubs
 
-- New server (`src/coordinator/server.ts`) for pairing, the node channel, a
+- New server (`src/hub/server.ts`) for pairing, the node channel, a
   health check, a public read-only REST API and a public site with a
   contributor leaderboard and profiles. It runs behind a
   TLS-terminating proxy or terminates TLS itself, and has rate limits,
@@ -57,7 +57,7 @@ own coding agent to review public pull requests and are credited on GitHub.
 ### Project
 
 - MIT license.
-- Sources reorganized into `src/node`, `src/coordinator` and `src/shared`.
+- Sources reorganized into `src/node`, `src/hub` and `src/shared`.
   Experimental modules are removed.
 - CI typechecks and runs on pushes to main. Releases are built by CI with
   signed build provenance.

@@ -1,7 +1,7 @@
 import type {Database} from 'bun:sqlite';
 
 // Which projects this contributor gives capacity to. 'all' (the default) takes
-// work from every project the coordinator lists; otherwise only the named repos.
+// work from every project the hub lists; otherwise only the named repos.
 const repo=/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 export const isRepo=(r:string)=>repo.test(r)&&!/\/\.{1,2}$/.test(r);
 function init(db:Database){

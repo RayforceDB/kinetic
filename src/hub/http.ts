@@ -1,4 +1,4 @@
-// Request helpers shared by the coordinator's public handlers.
+// Request helpers shared by the hub's public handlers.
 
 export function mediaType(req: Request) {
   return req.headers.get('content-type')?.split(';', 1)[0]!.trim().toLowerCase();

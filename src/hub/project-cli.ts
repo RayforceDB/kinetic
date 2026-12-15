@@ -24,11 +24,11 @@ export const exitCodes = {
 type State = keyof typeof exitCodes;
 
 export const USAGE = `Usage:
-  bun src/coordinator/project-cli.ts inspect SELECTION
-  bun src/coordinator/project-cli.ts devices --db=PATH
-  bun src/coordinator/project-cli.ts enqueue --db=PATH --pin=DEVICE_PIN --digest=DIGEST SELECTION
-  bun src/coordinator/project-cli.ts verify  --db=PATH --pin=DEVICE_PIN --digest=DIGEST SELECTION
-  bun src/coordinator/project-cli.ts help
+  bun src/hub/project-cli.ts inspect SELECTION
+  bun src/hub/project-cli.ts devices --db=PATH
+  bun src/hub/project-cli.ts enqueue --db=PATH --pin=DEVICE_PIN --digest=DIGEST SELECTION
+  bun src/hub/project-cli.ts verify  --db=PATH --pin=DEVICE_PIN --digest=DIGEST SELECTION
+  bun src/hub/project-cli.ts help
 
 SELECTION is all of:
   --repo=OWNER/NAME --pr=N --base=SHA40 --head=SHA40 --role=review|code|test --round=N
@@ -89,7 +89,7 @@ const REFUSAL_HINTS: Record<string, string> = {
 };
 
 const HINTS: Partial<Record<State, string>> = {
-  pending: 'Unresolved grant: waiting for the same device to report. No retry was made. See `bun src/coordinator/project-cli.ts help`.',
+  pending: 'Unresolved grant: waiting for the same device to report. No retry was made. See `bun src/hub/project-cli.ts help`.',
   queued: 'Queued, not yet granted. The approved device receives it on its next poll.',
   unapproved: 'No approved device key has this pin. Approve the device in pairing first; keys are never taken on the command line.',
   ambiguous: 'More than one approved key maps to this pin. Nothing was queued.',

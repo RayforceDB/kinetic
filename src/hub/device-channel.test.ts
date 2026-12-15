@@ -460,7 +460,7 @@ test('channel errors follow the documented contract',()=>withPilot(async f=>{
  // A charset parameter is still JSON.
  const signed=await f.request(poll).json() as object;
  expect((await channel(new Request('https://fixture.invalid/node/v1',{method:'POST',headers:{'Content-Type':'application/json; charset=utf-8'},body:JSON.stringify(signed)}))).status).toBe(200);
- // Skewed clocks are named, with the coordinator's time.
+ // Skewed clocks are named, with the hub's time.
  const skewed=await answer(f.request(poll,Date.now()-120000));
  expect(skewed.status).toBe(403);
  expect(skewed.body.error).toBe('clock');

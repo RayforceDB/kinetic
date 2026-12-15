@@ -20,7 +20,7 @@ round.
 ## 1. Inspect
 
 ```sh
-bun src/coordinator/project-cli.ts inspect $SEL
+bun src/hub/project-cli.ts inspect $SEL
 ```
 
 This makes anonymous GitHub reads only. It confirms the PR, fetches the patch
@@ -31,8 +31,8 @@ the PR at that head. Record the `digest` you approve.
 ## 2. Enqueue to one approved device
 
 ```sh
-bun src/coordinator/project-cli.ts devices --db="$GATEWAY_DB"  # choose the intended nodePin before enqueue
-bun src/coordinator/project-cli.ts enqueue --db="$GATEWAY_DB" --pin="$DEVICE_PIN" --digest="$DIGEST" $SEL
+bun src/hub/project-cli.ts devices --db="$GATEWAY_DB"  # choose the intended nodePin before enqueue
+bun src/hub/project-cli.ts enqueue --db="$GATEWAY_DB" --pin="$DEVICE_PIN" --digest="$DIGEST" $SEL
 ```
 
 - `--pin` is the 64-hex device pin, `sha256` of the approved key bytes. This is
@@ -51,7 +51,7 @@ bun src/coordinator/project-cli.ts enqueue --db="$GATEWAY_DB" --pin="$DEVICE_PIN
 ## 3. Verify without launching
 
 ```sh
-bun src/coordinator/project-cli.ts verify --db="$GATEWAY_DB" --pin="$DEVICE_PIN" --digest="$DIGEST" $SEL
+bun src/hub/project-cli.ts verify --db="$GATEWAY_DB" --pin="$DEVICE_PIN" --digest="$DIGEST" $SEL
 ```
 
 Verify fetches the selection again. It returns `changed` if the fresh digest no
@@ -97,7 +97,7 @@ enables them. On the device dashboard, select the **Review**, **Code** or
 **Test** row and press **O**. The device rechecks opt-in at admission, so a
 role that was off, or turned off before admission, is `declined`.
 
-`bun src/coordinator/project-cli.ts help` prints the guidance above.
+`bun src/hub/project-cli.ts help` prints the guidance above.
 
 ## States and exit codes
 
@@ -129,7 +129,7 @@ network, provider or device is used.
 
 ## Large public reviews
 
-Use `bun src/coordinator/parts-cli.ts inspect SELECTION` with the same six selection flags as
+Use `bun src/hub/parts-cli.ts inspect SELECTION` with the same six selection flags as
 `project-cli.ts`, including `--role=review`. This is a read-only plan. It binds
 both commit IDs, the review round and the exact ordered patch to a manifest.
 Only supported public text patches over 65,536 bytes and up to 2 MiB qualify.
@@ -142,8 +142,8 @@ Older clients skip these jobs. Use `project-cli.ts devices` for the approved pin
 After checking the plan, substitute the same selection in both commands:
 
 ```text
-bun src/coordinator/parts-cli.ts admit SELECTION --db=PATH --pin=PIN --manifest=HASH
-bun src/coordinator/parts-cli.ts collect SELECTION --db=PATH --pin=PIN --manifest=HASH
+bun src/hub/parts-cli.ts admit SELECTION --db=PATH --pin=PIN --manifest=HASH
+bun src/hub/parts-cli.ts collect SELECTION --db=PATH --pin=PIN --manifest=HASH
 ```
 
 Admission queues the complete set atomically. An exact replay returns `existing`;

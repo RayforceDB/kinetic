@@ -1,4 +1,4 @@
-// Typed, validated models of the coordinator's public read-only API (v1).
+// Typed, validated models of the hub's public read-only API (v1).
 // Anything unexpected throws ApiShapeError; pages show it as an error and
 // never render the raw data.
 

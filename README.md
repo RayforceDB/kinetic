@@ -31,9 +31,9 @@ kinetic
 The installer verifies the binary's SHA-256 checksum and installs to
 `~/.local/bin`. Set `KINETIC_VERSION=1.2.3` to install a specific release.
 
-Nodes use the coordinator at `kinetic.rayforcedb.com`. To join another one,
-set `KINETIC_COORDINATOR=https://its.origin` the first time you pair. The
-node remembers which coordinator its key belongs to, and `kinetic reset`
+Nodes use the hub at `kinetic.rayforcedb.com`. To join another one,
+set `KINETIC_HUB=https://its.origin` the first time you pair. The
+node remembers which hub its key belongs to, and `kinetic reset`
 forgets it.
 
 `kinetic` opens the dashboard. Press `B` to pair: sign in with GitHub at the
@@ -68,23 +68,23 @@ review.
 ## How it works
 
 ```
- maintainer labels PR ──▶ coordinator ──▶ open queue ──▶ contributor's node
+ maintainer labels PR ──▶ hub ──▶ open queue ──▶ contributor's node
                               ▲                                 │
      review posted on PR ◀────┴──── signed result ◀── own agent, no tools
 ```
 
-- The **coordinator** registers projects from the GitHub App's installations
+- The **hub** registers projects from the GitHub App's installations
   and queues labelled pull requests. It hands work to eligible nodes and
   posts finished reviews. It also serves the public site and REST API.
 - A **node** is the `kinetic` binary on a contributor's computer. It connects
   outbound only, signs every request with a key kept in the system keychain,
   and enforces the contributor's limits.
 
-See the [public REST API](COORDINATOR.md#public-rest-api).
+See the [public REST API](HUB.md#public-rest-api).
 
-## Run a coordinator
+## Run a hub
 
-See [COORDINATOR.md](COORDINATOR.md). The operator CLIs are documented in
+See [HUB.md](HUB.md). The operator CLIs are documented in
 [PROJECT-CLI.md](PROJECT-CLI.md), [STANDALONE-PILOT.md](STANDALONE-PILOT.md)
 and [PANEL.md](PANEL.md).
 
@@ -103,7 +103,7 @@ sh packaging/build.sh          # release binaries into packaging/dist
 | Path | Contents |
 | --- | --- |
 | `src/node/` | The `kinetic` binary: pairing, polling, agent runner, dashboard |
-| `src/coordinator/` | Server, pairing, open queue, GitHub App, REST API, operator CLIs |
+| `src/hub/` | Server, pairing, open queue, GitHub App, REST API, operator CLIs |
 | `src/shared/` | Task packets and slot accounting used by both sides |
 | `web/` | Sources of the operator panel (`panel/`) and public site (`site/`) |
 | `packaging/` | Release build, installer tests and keychain smoke tests |

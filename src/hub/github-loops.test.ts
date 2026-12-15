@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
 import {createHash,generateKeyPairSync,randomBytes} from 'node:crypto';
-import {createCoordinator} from './server';
+import {createHub} from './server';
 import {listProjects} from './registry';
 
 const pem=generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs1'}).toString();
@@ -39,12 +39,12 @@ function fakeGitHub(){
 function setup(every?:{sync?:number,intake?:number}){
  const db=new Database(':memory:');const lines:Record<string,unknown>[]=[];
  const gh=fakeGitHub();
- const handle=createCoordinator({db,origin,verifier,log:l=>lines.push(l),githubApp:{appId:1,privateKey:pem,fetch:gh.fetch,every}});
+ const handle=createHub({db,origin,verifier,log:l=>lines.push(l),githubApp:{appId:1,privateKey:pem,fetch:gh.fetch,every}});
  return {db,lines,gh,handle,scheduler:handle.scheduler!};
 }
 
 test('without the app there is no scheduler, and requests are served as before',async()=>{
- const handle=createCoordinator({db:new Database(':memory:'),origin,verifier,log:()=>{}});
+ const handle=createHub({db:new Database(':memory:'),origin,verifier,log:()=>{}});
  expect(handle.scheduler).toBeNull();
  expect((await handle(new Request(origin+'/healthz'),'203.0.113.1')).status).toBe(200);
 });

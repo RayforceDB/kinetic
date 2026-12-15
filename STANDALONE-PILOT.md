@@ -7,8 +7,8 @@ intended device and use its exact base64 Ed25519 public key (the `publicKey`
 submitted for pairing and stored in `device_pair_keys.public_key`).
 
 ```sh
-bun src/coordinator/standalone-pilot.ts enqueue "$GATEWAY_DB" "$DEVICE_PUBLIC_KEY"
-bun src/coordinator/standalone-pilot.ts verify "$GATEWAY_DB"
+bun src/hub/standalone-pilot.ts enqueue "$GATEWAY_DB" "$DEVICE_PUBLIC_KEY"
+bun src/hub/standalone-pilot.ts verify "$GATEWAY_DB"
 ```
 
 `enqueue` checks current approval and queues the fixed review task used by

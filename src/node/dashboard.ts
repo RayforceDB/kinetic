@@ -29,7 +29,7 @@ export async function dashboard(db:Database,ui:UI,c=controls(db),connection=()=>
  const UNSUPPORTED=(name:string)=>`${name} is unsupported here · its CLI cannot run tool-free`;
  const usable=(a:{name:string,capacity:number|null})=>unsupported(a.name)?(a.capacity===null?[]:['R']):a.capacity===null?['A']:['+/-','P','R'];
  const paired=()=>!!db.query("select 1 from sqlite_master where name='device'").get()&&!!db.query('select 1 from device where approved=1').get();
- // The GitHub account this computer is paired to, if the coordinator bound one.
+ // The GitHub account this computer is paired to, if the hub bound one.
  const login=()=>{
   if(!db.query("SELECT 1 FROM sqlite_master WHERE name='device'").get()||!db.query("SELECT 1 FROM pragma_table_info('device') WHERE name='login'").get())return undefined;
   return (db.query('SELECT login FROM device WHERE approved=1').get() as {login:string|null}|null)?.login??undefined;

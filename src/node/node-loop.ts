@@ -21,7 +21,7 @@ export function connect(db:Database,node:ReturnType<typeof runtime>,ui:UI,{rando
  const ok=()=>{set('Online','online');failures=0;last=undefined};
  function fail(e:unknown){
   if(signal.aborted)return;failures++;last=e;set(describe(e),e instanceof NodeError?e.kind:'error');
-  // The coordinator no longer knows this key. Keep it, so pressing B pairs the same key again.
+  // The hub no longer knows this key. Keep it, so pressing B pairs the same key again.
   if(e instanceof NodeError&&e.kind==='unknown-device'){db.run('UPDATE device SET approved=0');failures=0;last=undefined}
  }
  const status=(online:boolean,e?:unknown)=>online?ok():fail(e);

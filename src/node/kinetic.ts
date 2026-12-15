@@ -5,7 +5,7 @@ import {Database} from 'bun:sqlite';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {mkdirSync,lstatSync} from 'node:fs';
-import {coordinator,CoordinatorMismatch,setup,reset,RESET} from './setup-node';
+import {hub,HubMismatch,setup,reset,RESET} from './setup-node';
 import {status,login} from './providers';
 import {acquireInstance} from './instance';
 import {changeScope,describeScope,projectScope} from './project-scope';
@@ -53,8 +53,8 @@ try{
  const dir=join(homedir(),'.kinetic');mkdirSync(dir,{recursive:true,mode:0o700});
  const s=lstatSync(dir);if(!s.isDirectory()||s.uid!==process.getuid!()||(s.mode&0o077))throw Error('directory');
  using db=new Database(join(dir,'node.db'),{create:true});
- // Reset must work whichever coordinator is requested; it forgets the pairing anyway.
- const origin=cmd==='reset'?'':coordinator(db);
+ // Reset must work whichever hub is requested; it forgets the pairing anyway.
+ const origin=cmd==='reset'?'':hub(db);
  const ui:import("./setup-node").UI={status,login,vault:Bun.secrets,say:console.log,wait:()=>Bun.sleep(3000),open:url=>{const bin=Bun.which(process.platform==="darwin"?"open":"xdg-open");if(bin)Bun.spawn([bin,url],{stdin:"ignore",stdout:"ignore",stderr:"ignore"}).unref()},post:poster(origin),origin};
  if(cmd==='status'||cmd==='pause'||cmd==='resume'){await setup(db,cmd,ui);if(cmd==='status')console.log([describeScope(projectScope(db)),...describeLimits(limitState(db))].join('\n'))}
  else if(cmd==='limits'){limitChange?.(db);console.log(describeLimits(limitState(db)).join('\n'))}
@@ -88,8 +88,8 @@ try{
   pair:'Pairing failed or expired. Run kinetic again.',
   vault:'Could not store or read this computer\'s key in the system keychain. Check that it is available and unlocked.',
   [RESET]:RESET,
-  coordinator:'KINETIC_COORDINATOR must be an https origin, such as https://kinetic.example.org.',
+  hub:'KINETIC_HUB must be an https origin, such as https://kinetic.example.org.',
  };
- console.error(e instanceof CoordinatorMismatch?message:errors[message]??(e instanceof NodeError&&e.kind==='offline'?'Cannot reach the coordinator. Check your connection.':`Kinetic failed: ${message}`));
+ console.error(e instanceof HubMismatch?message:errors[message]??(e instanceof NodeError&&e.kind==='offline'?'Cannot reach the hub. Check your connection.':`Kinetic failed: ${message}`));
  process.exitCode=1;
 }

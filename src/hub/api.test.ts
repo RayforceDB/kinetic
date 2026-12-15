@@ -61,7 +61,7 @@ test('only GET under /api/v1 is served',async()=>{
  expect(handle(new Request('https://k.example/api/v2/stats'))!.status).toBe(404);
 });
 
-test('a coordinator without sign-in or registry still answers',async()=>{
+test('a hub without sign-in or registry still answers',async()=>{
  const db=new Database(':memory:');const handle=api(db);
  expect(await handle(new Request('https://k.example/api/v1/stats'))!.json()).toEqual({contributors:0,projects:0,work:{open:0,assigned:0,done:0,superseded:0,abandoned:0},finished:0});
  expect(await handle(new Request('https://k.example/api/v1/contributors'))!.json()).toEqual({items:[],next:null});

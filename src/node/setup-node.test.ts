@@ -19,7 +19,7 @@ test('expired device never prompts provider',async()=>{
  using db=new Database(':memory:');const {ui,actions}=fixture();ui.post=async()=>({code:'TEST-ONLY',state:'expired'});
  await expect(setup(db,'pair',ui)).rejects.toThrow('pair');expect(actions.length).toBe(0);expect(db.query('select sum(slots) from role_policy').values()).toEqual([[0]]);
 });
-import {pairing} from '../coordinator/device-pair';
+import {pairing} from '../hub/device-pair';
 import {host} from './setup-node';
 test('terminal must await authenticated browser confirmation before showing paired',async()=>{
  using node=new Database(':memory:');using server=new Database(':memory:');const request=pairing(server);
@@ -99,7 +99,7 @@ test('resume restores authorized capacity and reset forgets only the key and pai
  await setup(fresh,'resume',ui);expect(fresh.query('select sum(slots) from role_policy').values()).toEqual([[0]]);
 });
 
-import {githubPairing} from '../coordinator/github-pair';
+import {githubPairing} from '../hub/github-pair';
 import {GITHUB_DEVICE,Refused} from './setup-node';
 function githubNode(user:object,policy?:{minAgeDays?:number}){
  const node=new Database(':memory:'),server=new Database(':memory:');
@@ -127,7 +127,7 @@ test('a refused GitHub account is reported and leaves the node unpaired',async()
  expect(error.reason).toBe('account-too-new');
  expect(node.query('select approved from device').values()).toEqual([[0]]);
 });
-test('a coordinator cannot make the node open another URL',async()=>{
+test('a hub cannot make the node open another URL',async()=>{
  using node=new Database(':memory:');const {ui,actions}=fixture();const said:string[]=[];ui.say=s=>said.push(s);
  ui.post=async path=>path==='/pair/request'?{code:'WDJB-MJHT',method:'github',verify:'https://evil.example/login'}:{state:'approved'};
  await setup(node,'pair',ui);
@@ -135,30 +135,30 @@ test('a coordinator cannot make the node open another URL',async()=>{
  expect(said[0]).toContain('operator to approve');
 });
 
-import {checkCoordinator,coordinator,CoordinatorMismatch,DEFAULT_COORDINATOR} from './setup-node';
-test('a node uses the coordinator its key was paired with',async()=>{
+import {checkHub,hub,HubMismatch,DEFAULT_HUB} from './setup-node';
+test('a node uses the hub its key was paired with',async()=>{
  using db=new Database(':memory:');
- expect(coordinator(db,undefined)).toBe(DEFAULT_COORDINATOR);
- expect(coordinator(db,'https://kinetic.example.org/')).toBe('https://kinetic.example.org');
+ expect(hub(db,undefined)).toBe(DEFAULT_HUB);
+ expect(hub(db,'https://kinetic.example.org/')).toBe('https://kinetic.example.org');
  const {ui}=fixture();ui.origin='https://kinetic.example.org';
  await setup(db,'pair',ui);
- expect(db.query('select coordinator from device').get()).toEqual({coordinator:'https://kinetic.example.org'});
- // Once paired, the stored coordinator wins, and a different request is an error, not a silent switch.
- expect(coordinator(db,undefined)).toBe('https://kinetic.example.org');
- expect(()=>coordinator(db,'https://other.example.org')).toThrow(CoordinatorMismatch);
+ expect(db.query('select hub from device').get()).toEqual({hub:'https://kinetic.example.org'});
+ // Once paired, the stored hub wins, and a different request is an error, not a silent switch.
+ expect(hub(db,undefined)).toBe('https://kinetic.example.org');
+ expect(()=>hub(db,'https://other.example.org')).toThrow(HubMismatch);
  const said:string[]=[];ui.say=s=>said.push(s);await setup(db,'status',ui);
- expect(said).toContain('Coordinator: https://kinetic.example.org');
+ expect(said).toContain('Hub: https://kinetic.example.org');
 });
-test('coordinators must be https, except on this machine',()=>{
- expect(checkCoordinator('http://127.0.0.1:8080')).toBe('http://127.0.0.1:8080');
- expect(checkCoordinator('http://localhost:8080')).toBe('http://localhost:8080');
+test('hubs must be https, except on this machine',()=>{
+ expect(checkHub('http://127.0.0.1:8080')).toBe('http://127.0.0.1:8080');
+ expect(checkHub('http://localhost:8080')).toBe('http://localhost:8080');
  for(const bad of ['http://kinetic.example.org','https://kinetic.example.org/path','https://user:pw@kinetic.example.org','ftp://x','kinetic.example.org',''])
-  expect(()=>checkCoordinator(bad)).toThrow('coordinator');
+  expect(()=>checkHub(bad)).toThrow('hub');
 });
-test('keys paired before coordinators were recorded keep the default',async()=>{
+test('keys paired before hubs were recorded keep the default',async()=>{
  using db=new Database(':memory:');
  db.run('CREATE TABLE device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL)');
  db.run("INSERT INTO device VALUES(1,'a','k',1)");
- expect(coordinator(db,undefined)).toBe(DEFAULT_COORDINATOR);
- expect(()=>coordinator(db,'https://kinetic.example.org')).toThrow(CoordinatorMismatch);
+ expect(hub(db,undefined)).toBe(DEFAULT_HUB);
+ expect(()=>hub(db,'https://kinetic.example.org')).toThrow(HubMismatch);
 });

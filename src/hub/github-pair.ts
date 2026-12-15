@@ -2,7 +2,7 @@ import type {Database} from 'bun:sqlite';
 import {createPublicKey} from 'node:crypto';
 import {mediaType,readText} from './http';
 
-// Pairing by GitHub sign-in. The coordinator runs GitHub's device flow, so no
+// Pairing by GitHub sign-in. The hub runs GitHub's device flow, so no
 // client secret ships with nodes. Each node poll of /pair/status advances the
 // flow; once the contributor signs in, the device key is bound to their GitHub
 // account and the user token is discarded. The account is how a contributor
@@ -58,7 +58,7 @@ export function githubPairing(db:Database,options:Options){
 
  const github=async(url:string,init:RequestInit)=>{
   const r=await fetcher(url,{...init,redirect:'error',signal:AbortSignal.timeout(10000),
-   headers:{Accept:'application/json','User-Agent':'kinetic-coordinator',...init.headers}});
+   headers:{Accept:'application/json','User-Agent':'kinetic-hub',...init.headers}});
   const body=await r.json().catch(()=>null) as Record<string,unknown>|null;
   return {status:r.status,body:body??{}};
  };

@@ -1,6 +1,6 @@
-# Running a coordinator
+# Running a hub
 
-The coordinator pairs nodes and hands them work over the signed `/node/v1`
+The hub pairs nodes and hands them work over the signed `/node/v1`
 channel. One process serves pairing, the node channel and a health check from
 a single SQLite database.
 
@@ -22,7 +22,7 @@ Do not use a human-chosen password; the verifier is not a password hash.
 Behind a reverse proxy that terminates TLS (recommended):
 
 ```sh
-bun src/coordinator/server.ts --db=/var/lib/kinetic/coordinator.db \
+bun src/hub/server.ts --db=/var/lib/kinetic/hub.db \
   --origin=https://kinetic.example.org --listen=127.0.0.1:8080 --trust-proxy < verifier
 ```
 
@@ -43,8 +43,8 @@ To terminate TLS in Bun instead, add `--tls-cert=FILE --tls-key=FILE` and
 listen on a public address. Drop `--trust-proxy` in that case.
 
 Nodes use `https://kinetic.rayforcedb.com` by default. Contributors join your
-coordinator by pairing with `KINETIC_COORDINATOR=https://kinetic.example.org kinetic`.
-The node records the coordinator with its key.
+hub by pairing with `KINETIC_HUB=https://kinetic.example.org kinetic`.
+The node records the hub with its key.
 
 ## Contributor sign-in with GitHub
 
@@ -61,13 +61,13 @@ is needed.
 4. Start the server with it:
 
 ```sh
-bun src/coordinator/server.ts --db=... --origin=... \
+bun src/hub/server.ts --db=... --origin=... \
   --github-client-id=Iv23liEXAMPLE [--github-min-age-days=30] [--github-allow=alice,bob]
 ```
 
 The node shows a code and opens `https://github.com/login/device`. Nodes open
-only that exact page, whatever a coordinator sends. Once the contributor signs
-in, the coordinator reads their account ID and login, binds the node's key to
+only that exact page, whatever a hub sends. Once the contributor signs
+in, the hub reads their account ID and login, binds the node's key to
 it, and discards the token. GitHub's device code and token are never stored.
 
 Policy:
@@ -86,7 +86,7 @@ described below.
 ## Projects join through the GitHub App
 
 A project joins Kinetic by installing the same GitHub App. The installation is
-the maintainers' consent: the coordinator only takes in pull requests from
+the maintainers' consent: the hub only takes in pull requests from
 repositories the app is installed on, and only from public, unarchived ones.
 
 1. In the app's settings, under Permissions > Repository permissions, grant
@@ -94,20 +94,20 @@ repositories the app is installed on, and only from public, unarchived ones.
    Pull requests, which is used only to post reviews. Nothing else. Subscribe
    to no events.
 2. Under "Private keys", generate a private key and save the downloaded
-   `.pem` file where only the coordinator's user can read it
+   `.pem` file where only the hub's user can read it
    (`chmod 600`). Note the numeric App ID at the top of the settings page; it
    is not the client ID.
 3. Start the server with both, alongside `--github-client-id`:
 
 ```sh
-bun src/coordinator/server.ts --db=... --origin=... --github-client-id=Iv23liEXAMPLE \
+bun src/hub/server.ts --db=... --origin=... --github-client-id=Iv23liEXAMPLE \
   --github-app-id=123456 --github-app-key=/etc/kinetic/github-app.pem < verifier
 ```
 
 `--github-app-id` and `--github-app-key` go together. The server will not start
 if the key file is unreadable or is not an RSA private key.
 
-With the app configured, the coordinator:
+With the app configured, the hub:
 
 - syncs the projects registry at startup and every 10 minutes. It lists the
   app's installations and their repositories. A repository the app can no
@@ -138,7 +138,7 @@ for example), are not queued. They are recorded once per head in the
 `intake_skips` table:
 
 ```sh
-sqlite3 /var/lib/kinetic/coordinator.db 'SELECT * FROM intake_skips ORDER BY at DESC LIMIT 20'
+sqlite3 /var/lib/kinetic/hub.db 'SELECT * FROM intake_skips ORDER BY at DESC LIMIT 20'
 ```
 
 ### For maintainers
@@ -163,7 +163,7 @@ sqlite3 /var/lib/kinetic/coordinator.db 'SELECT * FROM intake_skips ORDER BY at 
 | `GET /healthz` | monitoring | Liveness |
 
 Errors on `/node/v1`: `401 unknown-device` (not approved or revoked),
-`403 clock` (node clock more than 60 s off; the reply carries the coordinator's
+`403 clock` (node clock more than 60 s off; the reply carries the hub's
 time), `403 denied`, `413` (body over 424 KiB), `429` with `Retry-After`, and
 `503 unavailable` (storage error; retry).
 

@@ -6,7 +6,7 @@ import {DEVICE_URL,githubPairing,type Policy} from './github-pair';
 const origin='https://kinetic.example.test';
 const newKey=()=>generateKeyPairSync('ed25519').publicKey.export({format:'der',type:'spki'}).toString('base64');
 const TOKEN='ghu_secret_user_token';
-const DEVICE='device-code-never-leaves-the-coordinator';
+const DEVICE='device-code-never-leaves-the-hub';
 
 function fakeGitHub(){
  const calls:string[]=[];
