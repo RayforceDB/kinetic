@@ -110,8 +110,8 @@ export function App() {
   }, [path]);
   useEffect(() => {
     // On narrow screens the navigation is a strip: keep the current view's tab in sight.
-    document.querySelector(".side > ul a.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [route.view]);
+    document.querySelector(".side .side-group:not(.side-extra) a.on")?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [route.view, s.ready, s.agents.nodes, s.rooms.size]);
   useEffect(() => {
     const names: Record<Route["view"], string> = {
       everything: "", tasks: "Tasks", projects: "Projects", project: (route as { repo?: string }).repo ?? "",

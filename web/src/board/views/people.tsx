@@ -6,7 +6,7 @@ import { callWhenLive, useHub } from "../hub";
 import { ago, cost, span, tokens } from "../format";
 import { taskPath } from "../route";
 import type { Message, Usage } from "../types";
-import { AgentMark, Avatar, Empty, Link, Rich, Section, StateBadge, useTick } from "../ui";
+import { AgentMark, Avatar, Empty, Link, Rich, Section, StateBadge, useTick, RoleTag } from "../ui";
 import { roomTitle } from "../format";
 import { roomPath } from "../route";
 
@@ -130,7 +130,7 @@ export function Person({ login }: { login: string }) {
               <tbody>
                 {p.recent.map((a, i) => (
                   <tr key={i}>
-                    <th scope="row"><Link to={taskPath(a.task)}>{a.repo}#{a.number}</Link> <span className="tag">{a.role}</span></th>
+                    <th scope="row"><Link to={taskPath(a.task)}>{a.repo}#{a.number}</Link> <RoleTag role={a.role} /></th>
                     <td><AgentMark agent={a.agent} withName /></td>
                     <td>{a.ended ? ENDED[a.ended] ?? a.ended : <StateBadge state="assigned" />}</td>
                     <td className="muted">{ago(a.settled_at ?? a.assigned_at)}</td>

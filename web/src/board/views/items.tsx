@@ -6,7 +6,7 @@ import { ago } from "../format";
 import { KindIcon } from "../icons";
 import { taskPath } from "../route";
 import type { Activity, ProjectItem, ProjectItems, RolesList } from "../types";
-import { Link, Section, StateBadge } from "../ui";
+import { Link, Section, StateBadge, RoleTag } from "../ui";
 
 // A project's open issues and pull requests, read from GitHub by the hub
 // (HUB.md, Giving work to agents from the board). Maintainers and operators
@@ -194,7 +194,7 @@ export function ProjectItemsSection({ repo }: { repo: string }) {
                   {last ? (
                     <span className="item-task-line">
                       <Link to={taskPath(last.id)} className="item-task" label={`Task ${last.id}`}>
-                        <span className="mono">task {last.id}</span> <span className="tag">{last.role}</span> <StateBadge state={last.state} />
+                        <span className="mono">task {last.id}</span> <RoleTag role={last.role} /> <StateBadge state={last.state} />
                       </Link>
                       {!live.length && last.state === "done" && last.pull_url ? (
                         <a className="item-result" href={last.pull_url} rel="noopener noreferrer">

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useHub } from "../hub";
 import { taskPath } from "../route";
 import type { Card, Column } from "../types";
-import { Empty, Link, TaskCard, useTick } from "../ui";
+import { Empty, Link, TaskCard, useTick, RoleTag } from "../ui";
 import { APP_URL } from "../../site/base";
 
 export const COLUMNS: { key: Column; title: string; hint: string }[] = [
@@ -48,7 +48,7 @@ export function Columns({ cards, limit, all }: { cards: Card[]; limit?: number; 
                             {kids.map((k) => (
                               <li key={k.id}>
                                 <Link to={taskPath(k.id)}>{k.title}</Link>
-                                <span className="tag">{k.role}</span>
+                                <RoleTag role={k.role} />
                               </li>
                             ))}
                           </ul>

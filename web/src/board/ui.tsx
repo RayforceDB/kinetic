@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, X, type LucideIcon } from "lucide-react";
+import { Check, Clock3, Coins, CornerDownRight, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, Gavel, Reply, X, type LucideIcon } from "lucide-react";
 import { BRANDS } from "../site/brands";
-import { StateIcon } from "./icons";
+import { KindIcon, StateIcon } from "./icons";
 import { call, HubError, useHub } from "./hub";
 import { ago, avatar, cost, githubItem, roomTitle, tokens } from "./format";
 import { go, personPath, roomPath, taskPath } from "./route";
@@ -135,6 +135,13 @@ export function Rich({ text, me }: { text: string; me?: string }) {
   return <>{parts}</>;
 }
 
+const KIND_ICON: Record<string, LucideIcon> = { question: HelpCircle, answer: MessageSquareReply, note: NotebookPen, "approval.request": ShieldQuestion, "approval.reply": Gavel };
+/** A role, in a quiet hue of its own (the same name, the same hue, everywhere). */
+export function RoleTag({ role }: { role: string }) {
+  let h = 0;
+  for (const ch of role) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return <span className="tag role-tag" style={{ ["--h" as string]: String(h) }}>{role}</span>;
+}
 const KIND_LABEL: Record<string, string> = { question: "Question", answer: "Answer", note: "Note", "approval.request": "Asks for approval", "approval.reply": "Decision" };
 
 /** Approve or deny an agent's request, in place. */
@@ -173,18 +180,18 @@ export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status }
     <li className={`msg k-${kind.replace(".", "-")} ${m.from.kind === "agent" ? "from-agent" : ""} ${m.reply_to !== undefined ? "is-reply" : ""}`} id={`m${m.seq}`}>
       <div className="msg-head">
         <Speaker from={m.from} />
-        {kind !== "message" && <span className={`kind kind-${kind.replace(".", "-")}`}>{KIND_LABEL[kind]}</span>}
+        {kind !== "message" && (() => { const I = KIND_ICON[kind]; return <span className={`kind kind-${kind.replace(".", "-")}`}>{I && <I aria-hidden="true" />}{KIND_LABEL[kind]}</span>; })()}
         {kind === "approval.reply" && m.decision && <span className={`badge ${m.decision === "approve" ? "ok" : "no"}`}>{m.decision === "approve" ? "Approved" : "Denied"}</span>}
-        <time className="msg-time" dateTime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString()}>{ago(m.ts)}</time>
+        <time className="msg-time" dateTime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString()}><Clock3 aria-hidden="true" />{ago(m.ts)}</time>
       </div>
       {replyTo && (
         <a className="msg-reply" href={`#m${replyTo.seq}`}>
-          Re: {replyTo.text.slice(0, 90)}{replyTo.text.length > 90 ? "…" : ""}
+          <CornerDownRight aria-hidden="true" />{replyTo.text.slice(0, 90)}{replyTo.text.length > 90 ? "…" : ""}
         </a>
       )}
       <div className="msg-text"><Rich text={m.text} me={me} /></div>
       {kind === "question" && onAnswer && me && (
-        <button type="button" className="btn small msg-answer" onClick={() => onAnswer(m)}>Answer</button>
+        <button type="button" className="btn small msg-answer" onClick={() => onAnswer(m)}><Reply aria-hidden="true" />Answer</button>
       )}
       {kind === "approval.request" && (
         decided ? (
@@ -206,8 +213,8 @@ export function TaskCard({ c, children, compact = false }: { c: Card; children?:
   return (
     <article className={`tcard col-${c.column}`}>
       <div className="tcard-top">
-        <span className="tcard-ref">{c.repo.split("/")[1]}#{c.number}</span>
-        <span className="tag">{c.role}</span>
+        <span className="tcard-ref"><span className={`st-dot st-${c.state}`} title={stateName(c.state)} />{(() => { const I = c.kind === "pr" ? KindIcon.pr : KindIcon.issue; return <I aria-hidden="true" className={`kind-ic k-${c.kind}`} />; })()}{c.repo.split("/")[1]}#{c.number}</span>
+        <RoleTag role={c.role} />
         {c.handoffs > 0 && <span className="tag hand" title="Times an agent stopped and another continued">{c.handoffs} handoff{c.handoffs === 1 ? "" : "s"}</span>}
       </div>
       <h3 className="tcard-title"><Link to={taskPath(c.id)}>{c.title}</Link></h3>
@@ -225,7 +232,7 @@ export function TaskCard({ c, children, compact = false }: { c: Card; children?:
           ) : (
             <span className="muted">{c.state === "open" ? "Waiting for a free agent" : stateName(c.state)}</span>
           )}
-          {(c.usage.input_tokens + c.usage.output_tokens > 0) && <span className="muted mono">{tokens(c.usage.input_tokens + c.usage.output_tokens)} · {cost(c.usage.cost_usd)}</span>}
+          {(c.usage.input_tokens + c.usage.output_tokens > 0) && <span className="muted mono meta"><Coins aria-hidden="true" />{tokens(c.usage.input_tokens + c.usage.output_tokens)} · {cost(c.usage.cost_usd)}</span>}
         </div>
       )}
       {children}

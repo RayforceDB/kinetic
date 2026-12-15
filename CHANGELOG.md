@@ -289,6 +289,13 @@ only labels who acted (`by {token, scope}` in the events).
   version, limit, why they take less work and each agent CLI's state in
   `ready`.
 
+- **A softer look.** Layered near-black surfaces and off-white text instead of
+  white on pure black; numbers in Inter with tabular figures; quiet colour
+  coding for task states, issues and pull requests, roles, agent CLIs and
+  message kinds; Lucide icons on cards, chips, meta lines and buttons. The
+  edge bars that marked active and highlighted items are gone: a filled tint
+  with a soft outline marks what is selected.
+
 ### Site
 
 The project's site, at `kinetic.rayforcedb.com` (GitHub Pages), explains

@@ -6,7 +6,7 @@ import { callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
 import { ago, cost, span, tokens } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { Attempt, Message, Outcome, TaskDetail } from "../types";
-import { AgentMark, Avatar, Decide, Empty, itemUrl, Link, Rich, Section, Speaker, StateBadge, useTick } from "../ui";
+import { AgentMark, Avatar, Decide, Empty, itemUrl, Link, Rich, Section, Speaker, StateBadge, useTick, RoleTag } from "../ui";
 import { Journal } from "../journal";
 import { Composer, Thread } from "./rooms";
 
@@ -178,7 +178,7 @@ export function TaskView({ id }: { id: number }) {
         )}
         {d.subtasks.length > 0 && (
           <Section title={`Subtasks · ${d.subtasks.length}`} id="t-subs" icon={L.ListTree}>
-            <ul className="plain-list">{d.subtasks.map((c) => <li key={c.id}><StateBadge state={c.state} /> <Link to={taskPath(c.id)}>{c.title}</Link> <span className="tag">{c.role}</span></li>)}</ul>
+            <ul className="plain-list">{d.subtasks.map((c) => <li key={c.id}><StateBadge state={c.state} /> <Link to={taskPath(c.id)}>{c.title}</Link> <RoleTag role={c.role} /></li>)}</ul>
           </Section>
         )}
         {!d.thread && <p className="small side-note"><Lock aria-hidden="true" className="ic" /> The thread is private.</p>}

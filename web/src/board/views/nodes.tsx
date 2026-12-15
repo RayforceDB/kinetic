@@ -4,7 +4,7 @@ import { call, callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub
 import { NavIcon } from "../icons";
 import { ago, cost, span, tokens } from "../format";
 import { nodePath, personPath, projectPath, taskPath } from "../route";
-import { AgentMark, Avatar, Empty, Link, Section, useTick } from "../ui";
+import { AgentMark, Avatar, Empty, Link, Section, useTick, RoleTag } from "../ui";
 
 // The computers that run agents for this hub. Operators see every node and may hold one (it takes
 // no new work) or hand back what it runs; a signed-in contributor sees their own; signed out, only
@@ -99,7 +99,7 @@ function NodeRow({ n }: { n: NodeCard }) {
               <AgentMark agent={r.agent} />
               <Link to={taskPath(r.task)}>{r.repo.split("/")[1]}#{r.number}</Link>
               <span className="ellipsis">{r.title}</span>
-              <span className="tag">{r.role}</span>
+              <RoleTag role={r.role} />
               <span className="muted small">{span(r.since, Date.now())}</span>
             </li>
           ))}
