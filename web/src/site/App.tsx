@@ -67,6 +67,15 @@ export function App() {
     addEventListener("scroll", on, { passive: true });
     return () => removeEventListener("scroll", on);
   }, []);
+  const toTop = (e: React.MouseEvent) => {
+    // Back to the top of the home page, also when already on it.
+    if (parseRoute(location.hash).page === "overview") {
+      e.preventDefault();
+      history.replaceState(null, "", "#/");
+      dispatchEvent(new HashChangeEvent("hashchange"));
+      scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    }
+  };
   const onNav = (e: React.MouseEvent, to: string, page: Route["page"][]) => {
     // Same hash again (already at #/how): still scroll to it.
     if (location.hash === to && page.length === 0) {
@@ -81,7 +90,7 @@ export function App() {
       </a>
       <header className={`top ${scrolled ? "scrolled" : ""} ${menu ? "open" : ""}`}>
         <div className="wrap bar">
-          <a className="brand" href="#/" aria-label="Kinetic, home">
+          <a className="brand" href="#/" aria-label="Kinetic, home" onClick={toTop}>
             <Logo />
           </a>
           <nav aria-label="Main" id="nav">
@@ -124,7 +133,7 @@ export function App() {
       <footer className="foot">
         <div className="wrap foot-in">
           <div className="foot-brand">
-            <a className="brand" href="#/" aria-label="Kinetic, home">
+            <a className="brand" href="#/" aria-label="Kinetic, home" onClick={toTop}>
               <Logo />
             </a>
             <p>Agents stop. The work doesn't.</p>

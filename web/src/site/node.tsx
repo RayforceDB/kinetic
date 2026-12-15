@@ -1,8 +1,10 @@
-import { useState, type ReactNode } from "react";
-import { ArrowRight, Box, ChevronDown, Download, KeyRound, LayoutDashboard, Monitor, Terminal, Trash2, UserRound } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Box, Download, KeyRound, LayoutDashboard, Monitor, Pause, Play, RotateCcw, Terminal, UserRound, Copy, Check } from "lucide-react";
 import { BRANDS } from "./brands";
 import { REPO_URL } from "./base";
-import { Install, Reveal } from "./landing";
+import { Reveal } from "./landing";
+import { INSTALL } from "./base";
+import { useReducedMotion, useVisible } from "./hooks";
 
 const AGENTS = [
   { id: "claude", name: "Claude Code", mark: "#D97757", signs: "A Claude Pro or Max plan, or an Anthropic API key" },
@@ -18,123 +20,159 @@ const NEEDS = [
   { Icon: KeyRound, title: "One agent to lend", text: "A plan or an API key for at least one of the agents below." },
 ];
 
-type Screen = { key: string; label: string; caption: string; step: 0 | 1 | 2 };
-const SCREENS: Screen[] = [
-  { key: "install", label: "Install", caption: "One command. It checks the SHA-256 of what it downloads and puts `kinetic` in ~/.local/bin.", step: 0 },
-  { key: "welcome", label: "Welcome", caption: "The first run opens a full-screen setup: five short steps.", step: 1 },
-  { key: "github", label: "GitHub", caption: "Open the page, enter the code. Your work is credited to this account.", step: 1 },
-  { key: "agents", label: "Agents", caption: "Turn on the agents you want to lend. Each signs in with its own login.", step: 1 },
-  { key: "projects", label: "Projects", caption: "Every project on the hub, or only the ones you tick.", step: 1 },
-  { key: "limits", label: "Limits", caption: "Optional: active hours and a daily cap.", step: 1 },
-  { key: "start", label: "Start", caption: "Run in the background, so it carries on after a reboot.", step: 1 },
-  { key: "dashboard", label: "Dashboard", caption: "Then the dashboard: your agents, running tasks, totals and activity.", step: 2 },
+const CMD = INSTALL;
+const OUTPUT = ["Installed kinetic to ~/.local/bin/kinetic", "", "Next, run: kinetic"];
+
+/** The timeline of the demo, in ms. Frames are the real setup screens. */
+const FRAMES: { key: string; at: number }[] = [
+  { key: "welcome", at: 4700 },
+  { key: "github", at: 6500 },
+  { key: "agents", at: 8800 },
+  { key: "projects", at: 11800 },
+  { key: "limits", at: 14000 },
+  { key: "start", at: 16000 },
+  { key: "dashboard", at: 18000 },
+];
+const T_OUT = 1900; // installer output starts
+const T_RUN = 3900; // `kinetic` is typed
+const T_DASH = 18000;
+const T_END = 24500;
+const PHASES = [
+  { Icon: Download, title: "Install", text: "One command. No root: it goes to ~/.local/bin.", at: 0, end: T_RUN },
+  { Icon: Terminal, title: "Set up", text: "GitHub sign-in, your agents, projects and limits.", at: T_RUN, end: T_DASH },
+  { Icon: LayoutDashboard, title: "Run", text: "The dashboard shows your agents and every task they take.", at: T_DASH, end: T_END },
+];
+const CAPTIONS: { from: number; text: string }[] = [
+  { from: 0, text: "Install: one command." },
+  { from: T_RUN, text: "Run kinetic. It opens a guided setup." },
+  { from: 6500, text: "Sign in with GitHub. Your work is credited to this account." },
+  { from: 8800, text: "Turn on the agents you want to lend. Each signs in with its own login." },
+  { from: 11800, text: "Every project on the hub, or only the ones you tick." },
+  { from: 14000, text: "Optional: active hours and a daily cap." },
+  { from: 16000, text: "Start it in the background, so it carries on after a reboot." },
+  { from: T_DASH, text: "Then the dashboard: your agents, running tasks, totals and activity." },
 ];
 
-const STEPS: { Icon: typeof Download; title: string; text: string; first: string }[] = [
-  { Icon: Download, title: "Install", text: "Run the installer. It needs no root.", first: "install" },
-  { Icon: Terminal, title: "Run kinetic", text: "Sign in to GitHub, turn on your agents, pick projects and limits.", first: "welcome" },
-  { Icon: LayoutDashboard, title: "Watch it work", text: "The dashboard shows your agents and every task they take.", first: "dashboard" },
-];
+const typed = (text: string, t: number, from: number, per = 28) => text.slice(0, Math.max(0, Math.min(text.length, Math.floor((t - from) / per))));
 
-function Shot({ screen }: { screen: Screen }) {
-  if (screen.key === "install")
-    return (
-      <div className="term-install">
-        <Install compact />
-        <p className="fine">Then type <code>kinetic</code>. If <code>~/.local/bin</code> is not on your PATH yet, the installer says so.</p>
-      </div>
-    );
+function Demo() {
+  const reduced = useReducedMotion();
+  const [wrap, visible] = useVisible<HTMLDivElement>();
+  const [t, setT] = useState(0);
+  const [playing, setPlaying] = useState(true);
+  const [held, setHeld] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const started = useRef(false);
+  const run = !reduced && playing && !held && visible;
+  // Start from the top the first time the block is on screen.
+  useEffect(() => {
+    if (visible && !started.current) {
+      started.current = true;
+      setT(0);
+    }
+  }, [visible]);
+  useEffect(() => {
+    if (!run) return;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = now - last;
+      last = now;
+      setT((v) => Math.min(T_END, v + dt));
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [run]);
+  const time = reduced ? T_END : t;
+  const done = time >= T_END;
+  const frame = [...FRAMES].reverse().find((f) => time >= f.at)?.key ?? null;
+  const caption = [...CAPTIONS].reverse().find((c) => time >= c.from)!.text;
+  const phase = time >= T_DASH ? 2 : time >= T_RUN ? 1 : 0;
+  const showText = frame === null;
+  const out = Math.max(0, Math.min(OUTPUT.length, Math.floor((time - T_OUT) / 380)));
+  const reveal = time >= T_DASH ? Math.min(1, (time - T_DASH) / 2600) : 0;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(INSTALL);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard may be blocked; the command stays selectable.
+    }
+  };
+  const jump = (at: number) => {
+    setT(at);
+    setPlaying(true);
+  };
   return (
-    <img
-      key={screen.key}
-      className="term-shot"
-      src={`img/tui-${screen.key}-1180.webp`}
-      srcSet={`img/tui-${screen.key}-640.webp 640w, img/tui-${screen.key}-1180.webp 1180w`}
-      sizes="(max-width: 900px) 100vw, 680px"
-      width={1180}
-      height={760}
-      alt={`The Kinetic setup, ${screen.label}: ${screen.caption}`}
-      loading="lazy"
-      decoding="async"
-    />
-  );
-}
-
-function Stepper() {
-  const [i, setI] = useState(0);
-  const cur = SCREENS[i]!;
-  const sub = SCREENS.filter((s) => s.step === cur.step && s.step === 1);
-  return (
-    <div className="stepper">
-      <div className="steps" role="tablist" aria-label="Setup steps">
-        {STEPS.map((s, n) => (
-          <button
-            key={s.title}
-            type="button"
-            role="tab"
-            aria-selected={cur.step === n}
-            aria-controls="term-panel"
-            className={cur.step === n ? "on" : ""}
-            onClick={() => setI(SCREENS.findIndex((x) => x.key === s.first))}
-          >
-            <span className="step-icon"><s.Icon aria-hidden="true" /></span>
-            <span>
-              <b>{s.title}</b>
-              <small>{s.text}</small>
-            </span>
+    <div className="demo" ref={wrap} onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)} onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}>
+      <div className="term">
+        <div className="term-bar">
+          <i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" />
+          <span aria-hidden="true">{time < T_RUN ? "sh" : "kinetic"}</span>
+          <button type="button" className="term-copy" onClick={copy} aria-label="Copy the install command">
+            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+            <span>{copied ? "Copied" : "Copy command"}</span>
           </button>
-        ))}
-      </div>
-      <div className="term" id="term-panel" role="tabpanel">
-        <div className="term-bar" aria-hidden="true">
-          <i /><i /><i />
-          <span>{cur.key === "install" ? "sh" : "kinetic"}</span>
         </div>
         <div className="term-body">
-          <Shot screen={cur} />
-        </div>
-        <p className="term-caption" aria-live="polite">{cur.caption}</p>
-        {sub.length > 0 && (
-          <div className="chips" role="group" aria-label="Setup screens">
-            {sub.map((s) => (
-              <button key={s.key} type="button" className={s.key === cur.key ? "on" : ""} aria-pressed={s.key === cur.key} onClick={() => setI(SCREENS.indexOf(s))}>
-                {s.label}
-              </button>
+          <pre className={`term-text ${showText ? "on" : ""}`} aria-hidden={!showText}>
+            <span className="prompt">$ </span>{typed(CMD, time, 150, 22)}
+            {time - 150 < CMD.length * 22 && !reduced ? <i className="caret" /> : null}
+            {"\n"}
+            {OUTPUT.slice(0, out).map((l, i) => (
+              <span key={i} className="out">{l || " "}{"\n"}</span>
             ))}
-          </div>
-        )}
-        <div className="term-nav">
-          <button type="button" className="btn" disabled={i === 0} onClick={() => setI(i - 1)}>Back</button>
-          <button type="button" className="btn primary" disabled={i === SCREENS.length - 1} onClick={() => setI(i + 1)}>
-            Next <ArrowRight aria-hidden="true" />
-          </button>
+            {time >= T_RUN ? <><span className="prompt">$ </span>{typed("kinetic", time, T_RUN, 70)}<i className="caret" /></> : null}
+          </pre>
+          {FRAMES.map((f) => (
+            <img
+              key={f.key}
+              className={`term-shot ${frame === f.key ? "on" : ""} ${f.key === "dashboard" ? "dash" : ""}`}
+              style={f.key === "dashboard" ? ({ "--reveal": `${reveal * 100}%` } as React.CSSProperties) : undefined}
+              src={`img/tui-${f.key}-1180.webp`}
+              srcSet={`img/tui-${f.key}-640.webp 640w, img/tui-${f.key}-1180.webp 1180w`}
+              sizes="(max-width: 900px) 100vw, 900px"
+              width={1180}
+              height={760}
+              alt={frame === f.key ? `The Kinetic terminal: ${caption}` : ""}
+              loading="lazy"
+              decoding="async"
+            />
+          ))}
+        </div>
+        <div className="term-foot">
+          <p aria-live="off">{caption}</p>
+          {!reduced && (
+            <span className="term-ctl">
+              <button type="button" aria-label={playing ? "Pause the animation" : "Play the animation"} aria-pressed={!playing} onClick={() => setPlaying((v) => !v)}>
+                {playing && !done ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+              </button>
+              <button type="button" aria-label="Replay from the start" onClick={() => jump(0)}>
+                <RotateCcw aria-hidden="true" />
+              </button>
+            </span>
+          )}
         </div>
       </div>
+      <ol className="phases">
+        {PHASES.map((p, n) => {
+          const fill = reduced ? 1 : Math.max(0, Math.min(1, (time - p.at) / (p.end - p.at)));
+          return (
+            <li key={p.title} className={phase === n ? "on" : ""}>
+              <button type="button" onClick={() => jump(p.at + (n === 0 ? 0 : 200))} aria-current={phase === n ? "step" : undefined}>
+                <span className="phase-bar" aria-hidden="true"><span style={{ transform: `scaleX(${fill})` }} /></span>
+                <span className="phase-head"><p.Icon aria-hidden="true" />{p.title}</span>
+                <span className="phase-text">{p.text}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
     </div>
   );
 }
-
-const COMMANDS: [string, string][] = [
-  ["kinetic", "Finish setup if needed, then open the dashboard"],
-  ["kinetic up / down", "Start in the background / stop (running tasks go back to the hub with their work)"],
-  ["kinetic logs", "Follow what the background node does"],
-  ["kinetic status", "Sign-in, choices, limits, usage and running tasks"],
-  ["kinetic pause / resume", "Take no new work and hand running tasks back / take work again"],
-  ["kinetic limits", "Show limits; limits agents N, limits hours 22:00-07:00 (or off), limits daily N (or off)"],
-  ["kinetic projects", "Give to all projects (all), or add / remove OWNER/NAME"],
-  ["kinetic agents", "See your agents; agents enable / disable NAME, agents login NAME"],
-  ["kinetic setup", "Walk through the setup again"],
-  ["Update", "Run the installer again; it picks up the latest release"],
-];
-
-const FAQ: { q: string; a: ReactNode }[] = [
-  { q: "Which projects will my agents work on?", a: "Every project on the hub, or only the ones you tick. Kinetic takes only tasks that maintainers labelled with kinetic, on public repositories that installed the GitHub App." },
-  { q: "Who sees my work?", a: "What your agent does goes to the hub as it happens, and the result is posted on the pull request or issue, credited to your GitHub account. If your agent stops, the next one reads that record and carries on." },
-  { q: "Are my files and keys safe?", a: "The agent runs in a container, in a fresh clone of the repository, and cannot see your files. Your agents' logins stay in ~/.kinetic on your machine. The node opens one outbound connection to the hub and signs it with its own key; nothing listens on your computer." },
-  { q: "What if my agent runs out of quota?", a: "It hands its task back at once with all its work, and rests until its limit resets. Another agent continues the task; your other agents keep going." },
-  { q: "Can I keep it to certain hours?", a: "Yes. Set active hours and a daily cap in the setup, or any time with kinetic limits. Pausing hands running tasks back at once." },
-  { q: "What does it cost?", a: "Kinetic is free and open source (MIT). Your agents use your own subscription or API key, within the limits you set." },
-];
 
 export function RunNode() {
   return (
@@ -182,61 +220,15 @@ export function RunNode() {
           ))}
         </Reveal>
 
-        <Reveal className="stepper-wrap">
-          <Stepper />
+        <Reveal className="demo-wrap">
+          <Demo />
         </Reveal>
 
-        <div className="node-grid">
-          <Reveal className="card">
-            <h3>Everyday commands</h3>
-            <div className="scroll">
-              <table className="cmds">
-                <tbody>
-                  {COMMANDS.map(([c, d]) => (
-                    <tr key={c}>
-                      <th scope="row"><code>{c}</code></th>
-                      <td>{d}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Reveal>
-          <div className="node-side">
-            <Reveal className="card" delay={80}>
-              <h3>What it does on your machine</h3>
-              <p>
-                The node runs in a container. Each task gets a fresh clone inside it, with every tool turned on, and the agent cannot see your files. It
-                uses your own plan or key within your limits, opens one outbound connection and listens for nothing. Pause at any time: running tasks go
-                back to the hub with their work.
-              </p>
-            </Reveal>
-            <Reveal className="card" delay={140}>
-              <h3><Trash2 aria-hidden="true" className="h3-icon" /> Remove it</h3>
-              <pre className="code" tabIndex={0}>{`kinetic down
-docker rmi -f $(docker images -q kinetic-node) \\
-  $(docker images -q ghcr.io/rayforcedb/kinetic-node)
-rm ~/.local/bin/kinetic
-rm -rf ~/.local/share/kinetic ~/.kinetic`}</pre>
-              <p className="fine">The last line also removes your settings, pairing key and the agents' logins.</p>
-            </Reveal>
-          </div>
-        </div>
-
-        <Reveal className="faq">
-          <h3 className="faq-title">Questions</h3>
-          {FAQ.map((f) => (
-            <details key={f.q}>
-              <summary>
-                {f.q}
-                <ChevronDown aria-hidden="true" />
-              </summary>
-              <p>{f.a}</p>
-            </details>
-          ))}
-          <p className="fine">
-            More in the <a href={`${REPO_URL}#contribute-your-agent`} rel="noopener noreferrer">README</a>.
-          </p>
+        <Reveal as="p" className="fine node-note">
+          It runs in a container, uses your own plan or key within your limits, opens one outbound connection and listens for nothing. Pause any time and
+          running tasks go back to the hub with their work. To remove it: <code>kinetic down</code>, then delete <code>~/.local/bin/kinetic</code>,{" "}
+          <code>~/.local/share/kinetic</code> and <code>~/.kinetic</code> (full steps in the{" "}
+          <a href={`${REPO_URL}#remove-kinetic`} rel="noopener noreferrer">README</a>).
         </Reveal>
       </div>
     </section>
