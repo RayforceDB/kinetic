@@ -20,6 +20,7 @@ function fakeApp(state:{installations:{id:number,suspended_at?:string|null}[],re
    return slice(state.installations,path);
   },
   async installationPost(){throw Error("unused")},
+  async installationCall(){throw Error("unused")},
   async installationJson(id,path){
    calls.push(`${id} ${path}`);
    if(!path.startsWith('/installation/repositories?'))throw new GitHubError(404,path);
@@ -40,7 +41,7 @@ test('sync registers public, unarchived repositories of every installation as ac
   2:many,
   3:[repo(30,'gone/suspended')],
  }});
- expect(await syncProjects(db,app,100)).toEqual({installations:3,repositories:153,active:151,deactivated:0});
+ expect(await syncProjects(db,app,100)).toMatchObject({installations:3,repositories:153,active:151,deactivated:0});
  // Paged by 100; a suspended installation is not asked for a token.
  expect(calls).toEqual(['/app/installations?per_page=100&page=1','1 /installation/repositories?per_page=100&page=1',
   '2 /installation/repositories?per_page=100&page=1','2 /installation/repositories?per_page=100&page=2']);
@@ -64,7 +65,7 @@ test('renames update in place, and unreachable repositories become inactive but 
  // the installation, and installation 2 is uninstalled.
  fake.state.installations=[{id:1},{id:4}];
  fake.state.repos={1:[],4:[repo(10,'newowner/a')]};
- expect(await syncProjects(db,fake.app,200)).toEqual({installations:2,repositories:1,active:1,deactivated:2});
+ expect(await syncProjects(db,fake.app,200)).toMatchObject({installations:2,repositories:1,active:1,deactivated:2,added:["newowner/a"],removed:["octo/a","octo/b","other/c"]});
  expect(rows(db)).toEqual([
   {repo_id:10,full_name:'newowner/a',installation_id:4,active:1,synced_at:200},
   {repo_id:11,full_name:'octo/b',installation_id:1,active:0,synced_at:100},

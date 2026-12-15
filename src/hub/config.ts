@@ -9,7 +9,7 @@ import {checkOrigin} from './origin';
 // env_file read; other variables in it are ignored.
 
 export const settings=['config','db','origin','listen','tls-cert','tls-key','trust-proxy',
- 'github-client-id','github-min-age-days','github-allow','github-app-id','github-app-key',
+ 'github-client-id','github-min-age-days','github-allow','github-app-id','github-app-key','github-webhook-secret',
  'operator-verifier','operator-verifier-file'] as const;
 export type Setting=(typeof settings)[number];
 export const envName=(s:string)=>'KINETIC_HUB_'+s.toUpperCase().replace(/-/g,'_');
@@ -103,6 +103,7 @@ export type HubConfig={
  trustProxy:boolean,
  github?:{clientId:string,minAgeDays:number,allow?:Set<string>},
  githubApp?:{appId:number,keyPath:string},
+ webhookSecret?:string,                   // verifies GitHub webhooks (X-Hub-Signature-256)
  verifier?:string,                        // absent: the caller may read it on stdin
  verifierFile?:string,
 };
@@ -139,6 +140,11 @@ export function resolve(raw:Raw,read:(path:string)=>string=p=>readFileSync(p,'ut
   if(!/^[1-9]\d{0,15}$/.test(id)||!Number.isSafeInteger(Number(id)))errors.push(`${label(raw,'github-app-id')} must be the GitHub App's numeric App ID, not its client ID.`);
   githubApp={appId:Number(id),keyPath:get('github-app-key')!};
  }
+ let webhookSecret:string|undefined;
+ if(has('github-webhook-secret')){
+  webhookSecret=get('github-webhook-secret')!;
+  if(webhookSecret.length<16||webhookSecret.length>256||/\s/.test(webhookSecret))errors.push(`${label(raw,'github-webhook-secret')} must be 16 to 256 characters without spaces; kinetic-hub init makes one.`);
+ }
  let verifier:string|undefined,verifierFile:string|undefined;
  if(has('operator-verifier')&&has('operator-verifier-file'))errors.push(`Give ${label(raw,'operator-verifier')} or ${label(raw,'operator-verifier-file')}, not both.`);
  else if(has('operator-verifier'))verifier=get('operator-verifier')!.trim();
@@ -152,5 +158,5 @@ export function resolve(raw:Raw,read:(path:string)=>string=p=>readFileSync(p,'ut
  if(errors.length)return {config:null,errors};
  return {errors,config:{db,origin,hostname:listen![1]!.replace(/^\[|\]$/g,''),port:Number(listen![2]),
   tls:has('tls-cert')?{cert:get('tls-cert')!,key:get('tls-key')!}:undefined,
-  trustProxy:truthy.has(proxy),github,githubApp,verifier,verifierFile}};
+  trustProxy:truthy.has(proxy),github,githubApp,webhookSecret,verifier,verifierFile}};
 }

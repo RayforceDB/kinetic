@@ -1,0 +1,230 @@
+import {Database} from 'bun:sqlite';
+import {createHash,generateKeyPairSync,sign,type KeyObject} from 'node:crypto';
+import {authMessage,BUS_PATH,type Message} from '../shared/bus';
+import {keyFingerprint} from './device-pair';
+import {githubApp} from './github-app';
+import {sign as signWebhook} from './github-events';
+import {createHub,type Hub,type Options} from './server';
+import {createToken} from './tokens';
+
+// Test helpers: a real hub on a random port with an in-memory database, a bus
+// client, and a fake GitHub. Node-side integration tests import these too.
+
+export type PairedNode={publicKey:string,privateKey:KeyObject,pin:string,login:string|null,id:number|null,sign:(nonce:string)=>string};
+export type BusClient={
+ ws:WebSocket,
+ hello:Promise<{nonce:string,now:number}>,
+ request:(method:string,params?:unknown)=>Promise<any>,
+ notify:(method:string,params?:unknown)=>void,
+ next:(method:string,timeoutMs?:number)=>Promise<any>,       // the next notification of this method (queued ones first)
+ seen:(method:string)=>any[],                                 // notifications received and not yet taken by next()
+ close:()=>Promise<void>,
+ closed:Promise<{code:number,reason:string}>,
+};
+export type StartedHub={url:string,origin:string,db:Database,hub:Hub,stop:()=>Promise<void>,
+ pairNode:(o?:{login?:string|null,id?:number|null,name?:string})=>PairedNode,
+ token:(name?:string)=>string,
+ connect:(auth?:PairedNode|string|null)=>Promise<BusClient>,
+ webhook:(event:string,payload:unknown,secret?:string)=>Promise<Response>,
+ mcp:(token:string,method:string,params?:unknown)=>Promise<any>,
+ tool:(token:string,name:string,args?:Record<string,unknown>)=>Promise<any>,
+};
+
+const origin='https://hub.test';
+let counter=0;
+
+export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier'>>&{db?:Database,fake?:FakeGitHub}={}):Promise<StartedHub>{
+ const db=opts.db??new Database(':memory:');
+ const {fake,...rest}=opts;
+ const hub=createHub({db,origin,verifier:'0'.repeat(64),log:()=>{},webhookSecret:'test-webhook-secret',
+  ...fake?{githubApp:githubApp({appId:1,privateKey:fake.key,fetch:fake.fetch})}:{},...rest});
+ const server=Bun.serve({hostname:'127.0.0.1',port:0,development:false,
+  fetch:(req,self)=>hub(req,'127.0.0.1',self),websocket:hub.websocket});
+ const url=`http://127.0.0.1:${server.port}`;
+ const started:StartedHub={url,origin,db,hub,
+  async stop(){await hub.stop();await server.stop(true)},
+  pairNode(o={}){
+   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+   const key=publicKey.export({format:'der',type:'spki'}).toString('base64');
+   const n=++counter,login=o.login===undefined?`user${n}`:o.login,id=o.id===undefined?(login?1000+n:null):o.id;
+   db.run('INSERT INTO device_pair_keys (public_key,name,approved_at,github_id,github_login) VALUES (?,?,?,?,?)',[key,o.name??`node ${n}`,Date.now(),id,login]);
+   return {publicKey:key,privateKey,pin:keyFingerprint(key),login,id,sign:nonce=>sign(null,Buffer.from(authMessage(nonce)),privateKey).toString('base64')};
+  },
+  token:(name=`t${++counter}`)=>createToken(db,name),
+  async connect(auth){
+   const c=busClient(url.replace(/^http/,'ws')+BUS_PATH);
+   const hello=await c.hello;
+   if(typeof auth==='string')await c.request('auth',{token:auth});
+   else if(auth)await c.request('auth',{device:auth.publicKey,signature:auth.sign(hello.nonce)});
+   return c;
+  },
+  webhook:(event,payload,secret='test-webhook-secret')=>{
+   const body=JSON.stringify(payload);
+   return fetch(url+'/github/webhook',{method:'POST',body,headers:{'content-type':'application/json','x-github-event':event,'x-hub-signature-256':signWebhook(secret,body)}});
+  },
+  async mcp(token,method,params){
+   const r=await fetch(url+'/mcp',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify({jsonrpc:'2.0',id:++counter,method,params})});
+   return r.status===200?(await r.json() as any):{status:r.status};
+  },
+  async tool(token,name,args={}){
+   const r=await started.mcp(token,'tools/call',{name,arguments:args});
+   if(r.error)throw Error(r.error.message);
+   if(r.result.isError)throw Error(r.result.content[0].text);
+   return JSON.parse(r.result.content[0].text);
+  },
+ };
+ return started;
+}
+
+export function busClient(address:string):BusClient{
+ const ws=new WebSocket(address);
+ const pending=new Map<number|string,{resolve:(v:any)=>void,reject:(e:any)=>void}>();
+ const queue:Message[]=[],waiters:{method:string,resolve:(v:any)=>void}[]=[];
+ let id=0,helloResolve:(v:any)=>void;
+ const hello=new Promise<{nonce:string,now:number}>(r=>{helloResolve=r});
+ const closed=new Promise<{code:number,reason:string}>(r=>ws.addEventListener('close',e=>r({code:e.code,reason:e.reason})));
+ ws.addEventListener('message',e=>{
+  const m=JSON.parse(String(e.data));
+  if('id' in m&&!('method' in m)){
+   const p=pending.get(m.id);pending.delete(m.id);
+   if(m.error){const err=Object.assign(Error(m.error.message),{code:m.error.code});p?.reject(err)}else p?.resolve(m.result);
+   return;
+  }
+  if(m.method==='hello'){helloResolve(m.params);return}
+  const w=waiters.findIndex(w=>w.method===m.method);
+  if(w>=0)waiters.splice(w,1)[0]!.resolve(m.params);else queue.push(m);
+ });
+ const open=new Promise<void>((resolve,reject)=>{ws.addEventListener('open',()=>resolve());ws.addEventListener('error',()=>reject(Error('WebSocket error')))});
+ return {ws,hello,closed,
+  async request(method,params){
+   await open;
+   const n=++id;
+   const p=new Promise<any>((resolve,reject)=>pending.set(n,{resolve,reject}));
+   ws.send(JSON.stringify({jsonrpc:'2.0',id:n,method,params}));
+   return p;
+  },
+  notify(method,params){void open.then(()=>ws.send(JSON.stringify({jsonrpc:'2.0',method,params})))},
+  next(method,timeoutMs=3000){
+   const i=queue.findIndex(m=>'method' in m&&m.method===method);
+   if(i>=0)return Promise.resolve((queue.splice(i,1)[0] as any).params);
+   return new Promise((resolve,reject)=>{
+    const w={method,resolve:(v:any)=>{clearTimeout(t);resolve(v)}};
+    const t=setTimeout(()=>{waiters.splice(waiters.indexOf(w),1);reject(Error(`No ${method} within ${timeoutMs} ms`))},timeoutMs);
+    waiters.push(w);
+   });
+  },
+  seen:method=>queue.filter(m=>'method' in m&&m.method===method).map(m=>(m as any).params),
+  async close(){ws.close();await closed},
+ };
+}
+
+// A fake GitHub API for the App: installations, repositories with files at one
+// commit, issues and pull requests with labels, comments, and the git data API.
+export type FakeRepo={id:number,full_name:string,private?:boolean,default_branch?:string,files?:Record<string,string>,head?:string};
+export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean},state?:'open'|'closed'};
+export type FakeGitHub=ReturnType<typeof fakeGitHub>;
+let rsaPem:string|null=null;
+
+export function fakeGitHub(){
+ const key=rsaPem??=generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs1'}).toString();
+ const installations=new Map<number,FakeRepo[]>();
+ const items=new Map<string,FakeItem[]>();
+ const comments=new Map<string,{id:number,body:string,html_url:string}[]>();
+ const pulls:{repo:string,number:number,title:string,head:string,base:string,body:string,html_url:string}[]=[];
+ const refs=new Map<string,string>();     // repo branch -> commit sha
+ const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string}>();
+ const calls:string[]=[];
+ const sha1=(s:string)=>createHash('sha1').update(s).digest('hex');
+ const json=(v:unknown,status=200)=>Response.json(v,{status});
+ const repoOf=(name:string)=>[...installations.values()].flat().find(r=>r.full_name.toLowerCase()===name.toLowerCase());
+ function addRepo(installation:number,r:FakeRepo){
+  const files=r.files??{'README.md':'# Project\n'};
+  const entries=Object.entries(files).map(([path,content])=>{const s=sha1('blob '+content);blobs.set(s,content);return {path,mode:'100644',type:'blob' as const,sha:s}});
+  const tree=sha1('tree '+JSON.stringify(entries));trees.set(tree,entries);
+  const head=r.head??sha1('commit '+r.full_name);commits.set(head,{tree,parents:[],message:'initial'});
+  refs.set(`${r.full_name} ${r.default_branch??'main'}`,head);
+  installations.set(installation,[...installations.get(installation)??[],{private:false,default_branch:'main',...r,head}]);
+  items.set(r.full_name,items.get(r.full_name)??[]);
+  return head;
+ }
+ const page=(all:unknown[],url:URL)=>{const p=Number(url.searchParams.get('page')??1),n=Number(url.searchParams.get('per_page')??30);return all.slice((p-1)*n,p*n)};
+ const fetcher=(async(input:string,init:RequestInit={})=>{
+  const url=new URL(String(input)),method=init.method??'GET',path=url.pathname;
+  const body=init.body?JSON.parse(String(init.body)):undefined;
+  calls.push(`${method} ${path}${url.search}`);
+  let m:RegExpExecArray|null;
+  if((m=/^\/app\/installations\/(\d+)\/access_tokens$/.exec(path)))return json({token:'ghs_'+m[1],expires_at:new Date(Date.now()+3600_000).toISOString()},201);
+  if(path==='/app/installations')return json(page([...installations.keys()].map(id=>({id})),url));
+  if(path==='/installation/repositories'){
+   const id=Number(String((init.headers as Record<string,string>).Authorization).replace('token ghs_',''));
+   const all=installations.get(id)??[];
+   return json({total_count:all.length,repositories:page(all.map(r=>({id:r.id,full_name:r.full_name,private:!!r.private})),url)});
+  }
+  if(!(m=/^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(path)))return json({message:'Not Found'},404);
+  const repo=repoOf(m[1]!),rest=m[2]??'';
+  if(!repo)return json({message:'Not Found'},404);
+  const name=repo.full_name,list=items.get(name)!;
+  if(rest==='')return json({id:repo.id,full_name:name,private:!!repo.private,default_branch:repo.default_branch??'main'});
+  if(rest==='/labels')return json(page([...new Set(list.flatMap(i=>i.labels))].map(n=>({name:n})),url));
+  if(rest==='/issues'){
+   const label=url.searchParams.get('labels');
+   const found=list.filter(i=>(i.state??'open')==='open'&&(!label||i.labels.includes(label)));
+   return json(page(found.map(i=>({number:i.number,title:i.title,body:i.body??null,labels:i.labels.map(n=>({name:n})),user:i.user,...i.pr?{pull_request:{}}:{}})),url));
+  }
+  if((m=/^\/pulls\/(\d+)$/.exec(rest))){
+   const i=list.find(i=>i.number===Number(m![1])&&i.pr);
+   if(!i)return json({message:'Not Found'},404);
+   return json(pullJson(repo,i));
+  }
+  if(rest==='/pulls'&&method==='GET'){
+   const head=url.searchParams.get('head')?.split(':')[1];
+   return json(pulls.filter(p=>p.repo===name&&p.head===head).map(p=>({html_url:p.html_url})));
+  }
+  if(rest==='/pulls'&&method==='POST'){
+   const number=1000+pulls.length,html_url=`https://github.com/${name}/pull/${number}`;
+   pulls.push({repo:name,number,title:body.title,head:body.head,base:body.base,body:body.body,html_url});
+   return json({number,html_url},201);
+  }
+  if((m=/^\/commits\/(.+)$/.exec(rest))){
+   const sha=commits.has(m[1]!)?m[1]!:refs.get(`${name} ${m[1]}`);
+   const c=sha&&commits.get(sha);
+   return c?json({sha,commit:{tree:{sha:c.tree},message:c.message}}):json({message:'Not Found'},404);
+  }
+  if((m=/^\/git\/trees\/([0-9a-f]+)$/.exec(rest))){const t=trees.get(m[1]!);return t?json({sha:m[1],tree:t,truncated:false}):json({message:'Not Found'},404)}
+  if((m=/^\/git\/blobs\/([0-9a-f]+)$/.exec(rest))){const b=blobs.get(m[1]!);return b!==undefined?json({sha:m[1],content:Buffer.from(b).toString('base64'),encoding:'base64'}):json({message:'Not Found'},404)}
+  if(rest==='/git/blobs'&&method==='POST'){const s=sha1('blob '+body.content);blobs.set(s,body.content);return json({sha:s},201)}
+  if(rest==='/git/trees'&&method==='POST'){
+   const base=new Map((trees.get(body.base_tree)??[]).map(e=>[e.path,e]));
+   for(const e of body.tree){if(e.sha===null)base.delete(e.path);else base.set(e.path,{path:e.path,mode:e.mode,type:'blob',sha:e.sha})}
+   const entries=[...base.values()],s=sha1('tree '+JSON.stringify(entries));trees.set(s,entries);
+   return json({sha:s},201);
+  }
+  if(rest==='/git/commits'&&method==='POST'){const s=sha1('commit '+JSON.stringify(body));commits.set(s,{tree:body.tree,parents:body.parents,message:body.message});return json({sha:s},201)}
+  if(rest==='/git/refs'&&method==='POST'){refs.set(`${name} ${String(body.ref).replace('refs/heads/','')}`,body.sha);return json({ref:body.ref},201)}
+  if((m=/^\/git\/ref\/heads\/(.+)$/.exec(rest))){const s=refs.get(`${name} ${m[1]}`);return s?json({object:{sha:s}}):json({message:'Not Found'},404)}
+  if((m=/^\/issues\/(\d+)\/comments$/.exec(rest))){
+   const k=`${name}#${m[1]}`,all=comments.get(k)??[];
+   if(method==='POST'){const c={id:all.length+1,body:body.body,html_url:`https://github.com/${name}/issues/${m[1]}#issuecomment-${all.length+1}`};comments.set(k,[...all,c]);return json(c,201)}
+   return json(page(all,url));
+  }
+  return json({message:'Not Found'},404);
+ }) as unknown as typeof fetch;
+ function pullJson(repo:FakeRepo,i:FakeItem){
+  return {number:i.number,state:i.state??'open',draft:!!i.pr!.draft,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
+   head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
+ }
+ return {key,fetch:fetcher,calls,installations,items,comments,pulls,refs,blobs,trees,commits,addRepo,
+  // What GitHub would send for an item: a webhook payload.
+  payload(action:string,repoName:string,number:number,extra:Record<string,unknown>={}){
+   const repo=repoOf(repoName)!,i=items.get(repo.full_name)!.find(x=>x.number===number)!;
+   const installation=[...installations].find(([,rs])=>rs.includes(repo))![0];
+   const base={action,installation:{id:installation},repository:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'},...extra};
+   return i.pr?{...base,pull_request:pullJson(repo,i)}:{...base,issue:{number:i.number,title:i.title,body:i.body??null,state:i.state??'open',labels:i.labels.map(n=>({name:n})),user:i.user}};
+  },
+  fileAt(repoName:string,branch:string,path:string){
+   const c=commits.get(refs.get(`${repoName} ${branch}`)??'');
+   const e=c&&trees.get(c.tree)?.find(e=>e.path===path);
+   return e?blobs.get(e.sha)??null:null;
+  },
+ };
+}

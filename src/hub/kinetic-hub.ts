@@ -6,17 +6,23 @@ import {bodyLimit,createHub,type Options} from './server';
 import {gather,label,parseFlags,resolve,type Raw} from './config';
 import {backup} from './backup';
 import {hasTables,migrate,schemaVersion,userVersion} from './schema';
-import {retention} from './retention';
 import {check,DEFAULT_CONFIG,init} from './setup';
+import {admin} from './admin';
 
-// The kinetic-hub binary: serve, set up, check and back up a hub.
+// The kinetic-hub binary: serve, set up, check and back up a hub, and manage
+// its roles, tokens, mutes and approvals.
 
 const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
        kinetic-hub init [--config=FILE] [--force] [--origin=... --github-client-id=... --github-app-id=... --github-app-key=...]
        kinetic-hub check [--config=FILE] [--offline]
        kinetic-hub backup FILE [--config=FILE | --db=PATH]
        kinetic-hub health [--config=FILE]
+       kinetic-hub role list | role show NAME | role set NAME --prompt-file=FILE | role rm NAME
+       kinetic-hub token create NAME | token list | token revoke NAME
+       kinetic-hub mute [LOGIN|TOKEN] | unmute LOGIN|TOKEN
+       kinetic-hub waiting | approve SEQ [TEXT] | deny SEQ [TEXT]
        kinetic-hub version
+Every command takes --config=FILE or --db=PATH to find the hub.
 
 Options (each also read from KINETIC_HUB_<NAME>, for example --github-app-id
 from KINETIC_HUB_GITHUB_APP_ID; flags win over the environment, which wins
@@ -28,7 +34,7 @@ over the --config env file):
   --trust-proxy[=true|false]    rate limit by the proxy's X-Forwarded-For
   --tls-cert=FILE --tls-key=FILE  terminate TLS in the hub
   --github-client-id=ID [--github-min-age-days=N] [--github-allow=LOGIN,...]
-  --github-app-id=N --github-app-key=FILE
+  --github-app-id=N --github-app-key=FILE --github-webhook-secret=SECRET
   --operator-verifier=HEX | --operator-verifier-file=FILE
 Without a verifier option, serve reads the verifier on stdin. See HUB.md.`;
 
@@ -55,10 +61,13 @@ export async function main(argv:string[]):Promise<number>{
  const args=command==='serve'&&argv[0]!=='serve'?argv:argv.slice(1);
  if(command==='version'||command==='--version'){console.log(pkg.version);return 0}
  if(command==='help'||command==='--help'||command==='-h'){console.log(usage);return 0}
- const {flags,rest,errors}=parseFlags(args);
- const extra=({serve:[],init:['force'],check:['offline'],backup:[],health:[]} as Record<string,string[]>)[command];
+ const adminCommands=['role','token','mute','unmute','waiting','approve','deny'];
+ // --prompt-file FILE as well as --prompt-file=FILE.
+ const joined=args.flatMap((a,i)=>a==='--prompt-file'&&args[i+1]!==undefined?[`--prompt-file=${args[i+1]}`]:args[i-1]==='--prompt-file'?[]:[a]);
+ const {flags,rest,errors}=parseFlags(joined);
+ const extra=({serve:[],init:['force'],check:['offline'],backup:[],health:[],role:['prompt-file']} as Record<string,string[]>)[command]??(adminCommands.includes(command)?[]:undefined);
  if(!extra){say(`Unknown command ${command}.\n\n${usage}`);return 2}
- if(rest.length!==(command==='backup'?1:0)){say(usage);return 2}
+ if(!adminCommands.includes(command)&&rest.length!==(command==='backup'?1:0)){say(usage);return 2}
  const env={...process.env};
  if(command==='init'){
   if(errors.length){say(errors.join('\n'));return 2}
@@ -85,14 +94,45 @@ export async function main(argv:string[]):Promise<number>{
   }catch(e){say(`Backup failed: ${(e as Error).message}`);return 1}
   finally{db.close()}
  }
+ if(adminCommands.includes(command))return adminCommand(command,rest,flags,raw);
  const {config,errors:problems}=resolve(raw);
  if(!config){say(problems.join('\n')+'\nRun kinetic-hub check for details, or kinetic-hub help.');return 2}
  if(command==='health'){
-  const host=['0.0.0.0','::'].includes(config.hostname)?'127.0.0.1':config.hostname;
-  const url=config.tls?`${config.origin}/healthz`:`http://${host.includes(':')?`[${host}]`:host}:${config.port}/healthz`;
-  try{const r=await fetch(url,{signal:AbortSignal.timeout(5000)});return r.ok?0:1}catch{return 1}
+  try{const r=await fetch(local(config)+'/healthz',{signal:AbortSignal.timeout(5000)});return r.ok?0:1}catch{return 1}
  }
  return serve(config,raw);
+}
+
+// Where this host reaches its own hub.
+function local(config:NonNullable<ReturnType<typeof resolve>['config']>){
+ const host=['0.0.0.0','::'].includes(config.hostname)?'127.0.0.1':config.hostname;
+ return config.tls?config.origin:`http://${host.includes(':')?`[${host}]`:host}:${config.port}`;
+}
+
+async function adminCommand(command:string,rest:string[],flags:Map<string,string>,raw:Raw):Promise<number>{
+ const path=raw.values.get('db');
+ if(!path){say('Give the database with --db, KINETIC_HUB_DB or --config.');return 2}
+ let db:Database;
+ try{db=new Database(path,{create:true})}catch(e){say(`Cannot open ${path}: ${(e as Error).message}`);return 1}
+ try{
+  db.run('PRAGMA busy_timeout=5000');
+  const v=userVersion(db);
+  if(v>schemaVersion){say(`The database has schema version ${v}, newer than this kinetic-hub (${schemaVersion}).`);return 2}
+  if(v<schemaVersion&&hasTables(db)){say('The database is from an older hub: start the hub once to upgrade it (it keeps a backup), then run this again.');return 2}
+  migrate(db);
+  const {config}=resolve(raw);
+  const reach=config?async(tool:string,args:Record<string,unknown>,token:string)=>{
+   try{
+    const r=await fetch(local(config)+'/mcp',{method:'POST',signal:AbortSignal.timeout(10000),
+     headers:{'content-type':'application/json',authorization:`Bearer ${token}`,origin:config.origin},
+     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:tool,arguments:args}})});
+    if(!r.ok)return null;
+    const body=await r.json() as any;
+    return {ok:!body?.result?.isError,text:String(body?.result?.content?.[0]?.text??'')};
+   }catch{return null}
+  }:undefined;
+  return await admin(db,command,rest,flags,{out:line=>console.log(line),err:say},reach);
+ }finally{db.close()}
 }
 
 async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,raw:Raw):Promise<number>{
@@ -125,22 +165,22 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
  let handle:ReturnType<typeof createHub>;
  try{
   migrate(db);
-  handle=createHub({db,origin:config.origin,verifier,trustProxy:config.trustProxy,github:config.github,githubApp,log});
+  handle=createHub({db,origin:config.origin,verifier,trustProxy:config.trustProxy,github:config.github,githubApp,webhookSecret:config.webhookSecret,log});
  }catch(e){
   db.close();
   const m=(e as Error).message;
   say(m.startsWith('GitHub App private key')?`${label(raw,'github-app-key')}: ${m}.`:m);
   return 2;
  }
- const server=Bun.serve({hostname:config.hostname,port:config.port,tls,development:false,maxRequestBodySize:bodyLimit,
-  fetch:(req,self)=>handle(req,self.requestIP(req)?.address??null),
+ const server=Bun.serve({hostname:config.hostname,port:config.port,tls,development:false,maxRequestBodySize:bodyLimit,idleTimeout:120,
+  fetch:(req,self)=>handle(req,self.requestIP(req)?.address??null,self),
+  websocket:handle.websocket,
   error:()=>new Response(null,{status:500})});
  // On stderr, apart from the request log.
  say(JSON.stringify({level:'info',version:pkg.version,schema:userVersion(db),listening:server.url.href,origin:config.origin,
-  github:!!config.github,githubApp:config.githubApp?.appId??null}));
- handle.scheduler?.start();
- const stopRetention=retention(db,log);
- const stop=async()=>{stopRetention();await handle.scheduler?.stop();await server.stop();db.close();process.exit(0)};
+  github:!!config.github,githubApp:config.githubApp?.appId??null,webhooks:!!config.webhookSecret}));
+ void handle.start();
+ const stop=async()=>{await handle.stop();await server.stop(true);db.close();process.exit(0)};
  process.once('SIGINT',stop);process.once('SIGTERM',stop);
  return 0;
 }

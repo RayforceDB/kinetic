@@ -1,0 +1,98 @@
+import {test,expect} from 'bun:test';
+import {Database} from 'bun:sqlite';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {admin} from './admin';
+import {migrate} from './schema';
+import {startHub} from './testing';
+import {tokenName} from './tokens';
+
+const entry=join(import.meta.dir,'kinetic-hub.ts');
+const clean=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('KINETIC_HUB_')));
+const run=(args:string[])=>{
+ const r=Bun.spawnSync([process.execPath,entry,...args],{env:clean,stdin:'ignore',stdout:'pipe',stderr:'pipe'});
+ return {code:r.exitCode,out:r.stdout.toString(),err:r.stderr.toString()};
+};
+
+test('roles, tokens and mutes from the command line',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-admin-'));
+ try{
+  const db=`--db=${join(dir,'hub.db')}`;
+  // A fresh database is created with the default roles.
+  expect(run(['role','list',db]).out).toMatch(/^fix\tv1\t.*\nreview\tv1\t/);
+  writeFileSync(join(dir,'triage.md'),'Label the issue and link duplicates.\n');
+  expect(run(['role','set','triage','--prompt-file',join(dir,'triage.md'),db])).toMatchObject({code:0,err:'Role triage is now version 1.\n'});
+  expect(run(['role','set','triage',`--prompt-file=${join(dir,'triage.md')}`,db]).err).toBe('Role triage is now version 2.\n');
+  expect(run(['role','show','triage',db]).out).toBe('Label the issue and link duplicates.\n\n');
+  expect(run(['role','set','Bad',`--prompt-file=${join(dir,'triage.md')}`,db])).toMatchObject({code:1,err:expect.stringContaining('Role names')});
+  expect(run(['role','set','x',db]).code).toBe(2);
+  expect(run(['role','rm','triage',db]).code).toBe(0);
+  expect(run(['role','rm','triage',db]).code).toBe(1);
+  const created=run(['token','create','brain',db]);
+  expect(created.code).toBe(0);
+  const token=created.out.trim();
+  expect(token).toMatch(/^kht_/);
+  expect(run(['token','create','brain',db])).toMatchObject({code:1,err:expect.stringContaining('exists')});
+  expect(run(['token','list',db]).out).toMatch(/^brain\tcreated /);
+  const d=new Database(join(dir,'hub.db'));
+  expect(tokenName(d,token)).toBe('brain');
+  // Only a hash is stored.
+  expect(JSON.stringify(d.query('SELECT * FROM token').all())).not.toContain(token);
+  expect(run(['token','revoke','brain',db]).code).toBe(0);
+  expect(tokenName(d,token)).toBeNull();
+  expect(run(['mute','@spammer',db]).code).toBe(0);
+  expect(run(['mute',db]).out).toMatch(/^spammer\tsince /);
+  expect(run(['unmute','spammer',db]).code).toBe(0);
+  expect(run(['waiting',db])).toMatchObject({code:0,err:'Nothing is waiting on you.\n'});
+  d.close();
+  expect(run(['role','list']).code).toBe(2);
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
+
+test('approve goes through the running hub, so the waiting agent hears it at once',async()=>{
+ const h=await startHub();
+ try{
+  const id=h.hub.coord.open({repo:'octo/project',kind:'issue',number:1,ref:'a'.repeat(40),role:'fix',title:'t',authorId:42}).id;
+  const c=await h.connect(h.pairNode());
+  await c.request('ready',{agents:1,projects:'all'});
+  const {mcp}=await c.next('task.assign');
+  const asking=h.tool(mcp.token,'approval.request',{text:'Drop Node 16?',wait_seconds:5});
+  await Bun.sleep(30);
+  const out:string[]=[],err:string[]=[];
+  const io={out:(l:string)=>out.push(l),err:(l:string)=>err.push(l)};
+  expect(await admin(h.db,'waiting',[],new Map(),io)).toBe(0);
+  const seq=out[0]!.split('\t')[0]!;
+  expect(out[0]).toContain('octo/project#1 task '+id);
+  const reach=async(tool:string,args:Record<string,unknown>,token:string)=>{
+   const r=await h.mcp(token,'tools/call',{name:tool,arguments:args});
+   return {ok:!r.result.isError,text:r.result.content[0].text};
+  };
+  expect(await admin(h.db,'approve',[seq,'Yes,','drop','it.'],new Map(),io,reach)).toBe(0);
+  expect(await asking).toMatchObject({decision:'approve',text:'Yes, drop it.',from:{kind:'brain'}});
+  expect(err.at(-1)).toContain('the agent has the decision');
+  // The one-off token is gone again.
+  expect(h.db.query('SELECT COUNT(*) AS n FROM token').get()).toEqual({n:0});
+  expect(await admin(h.db,'deny',[seq],new Map(),io,reach)).toBe(1);   // already decided
+ }finally{await h.stop()}
+});
+
+test('without a running hub, a decision is written to the log',async()=>{
+ const db=new Database(':memory:');migrate(db);
+ const h=await startHub({db});
+ const id=h.hub.coord.open({repo:'octo/project',kind:'issue',number:1,ref:'a'.repeat(40),role:'fix',title:'t',authorId:42}).id;
+ const c=await h.connect(h.pairNode());
+ await c.request('ready',{agents:1,projects:'all'});
+ const {mcp}=await c.next('task.assign');
+ void h.tool(mcp.token,'approval.request',{text:'ok?',wait_seconds:1}).catch(()=>{});
+ await Bun.sleep(30);
+ const seq=(await h.tool(h.token(),'waiting.list'))[0].request;
+ await h.stop();
+ const err:string[]=[];
+ expect(await admin(db,'deny',[String(seq)],new Map(),{out:()=>{},err:l=>err.push(l)},async()=>null)).toBe(0);
+ expect(err[0]).toContain('not reachable');
+ const reply=db.query<{data:string},[]>("SELECT data FROM event WHERE type='room.message' ORDER BY seq DESC LIMIT 1").get()!;
+ expect(JSON.parse(reply.data)).toMatchObject({kind:'approval.reply',decision:'deny',reply_to:seq});
+ // Its agent went with the hub; the next one finds request and decision in the thread.
+ expect(db.query('SELECT state FROM task WHERE id=?').get(id)).toEqual({state:'open'});
+});

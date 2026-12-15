@@ -1,0 +1,168 @@
+import {test,expect} from 'bun:test';
+import {fakeGitHub,startHub,type StartedHub} from './testing';
+import {roleFor,sign} from './github-events';
+
+const user={id:42,login:'maintainer'};
+const tasks=(h:StartedHub)=>h.db.query('SELECT id,repo,kind,number,ref,role,state FROM task ORDER BY id').all() as any[];
+const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+
+function world(){
+ const gh=fakeGitHub();
+ const head=gh.addRepo(9,{id:100,full_name:'octo/project',files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
+ gh.items.get('octo/project')!.push(
+  {number:5,title:'Speed up parsing',labels:['kinetic'],user,pr:{head:'b'.repeat(40),headRef:'speed'}},
+  {number:6,title:'Crash on empty input',labels:['kinetic:fix'],user},
+  {number:7,title:'Not for us',labels:['bug'],user},
+ );
+ return {gh,head};
+}
+
+test('labels map to roles',()=>{
+ expect(roleFor('kinetic','pr')).toBe('review');
+ expect(roleFor('kinetic','issue')).toBe('fix');
+ expect(roleFor('kinetic:triage','issue')).toBe('triage');
+ expect(roleFor('kinetic:Bad Name','pr')).toBeNull();
+ expect(roleFor('bug','pr')).toBeNull();
+});
+
+test('webhooks need a valid signature',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  const payload=gh.payload('labeled','octo/project',5);
+  expect((await h.webhook('pull_request',payload,'wrong-secret')).status).toBe(401);
+  const unsigned=await fetch(h.url+'/github/webhook',{method:'POST',body:JSON.stringify(payload),headers:{'x-github-event':'pull_request'}});
+  expect(unsigned.status).toBe(401);
+  expect(tasks(h)).toEqual([]);
+  expect((await h.webhook('ping',{zen:'hi'})).status).toBe(200);
+  const none=await startHub({webhookSecret:undefined});
+  try{expect((await none.webhook('ping',{})).status).toBe(503)}finally{await none.stop()}
+  expect(sign('s','body')).toMatch(/^sha256=[0-9a-f]{64}$/);
+ }finally{await h.stop()}
+});
+
+test('a label opens a task, a new head supersedes it, unlabelling and closing cancel',async()=>{
+ const {gh,head}=world();
+ const h=await startHub({fake:gh});
+ try{
+  // Installing the app registers the project and its room.
+  expect((await h.webhook('installation',{action:'created',installation:{id:9},repositories:[{id:100,full_name:'octo/project',private:false}]})).status).toBe(200);
+  expect(events(h,'project.added').map(e=>e.subject)).toContain('octo/project');
+  expect(h.db.query("SELECT public FROM room WHERE name='#octo/project'").get()).toEqual({public:1});
+  await Bun.sleep(30);   // the new project's labelled items are reconciled
+  const before=tasks(h);
+  expect(before).toEqual([
+   {id:1,repo:'octo/project',kind:'pr',number:5,ref:'b'.repeat(40),role:'review',state:'open'},
+   {id:2,repo:'octo/project',kind:'issue',number:6,ref:head,role:'fix',state:'open'},
+  ]);
+  // The same label again changes nothing.
+  await h.webhook('pull_request',gh.payload('labeled','octo/project',5,{label:{name:'kinetic'}}));
+  expect(tasks(h)).toHaveLength(2);
+  // A node is working on the review when a new head is pushed.
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const first=await c.next('task.assign');
+  gh.items.get('octo/project')![0]!.pr!.head='c'.repeat(40);
+  await h.webhook('pull_request',gh.payload('synchronize','octo/project',5));
+  expect(await c.next('task.cancel')).toEqual({task:first.task,attempt:1,reason:'superseded'});
+  expect(h.hub.coord.task(Number(first.task))!.state).toBe('superseded');
+  expect(events(h,'task.superseded')).toEqual([{subject:first.task,by:'3'}]);
+  expect(h.hub.coord.task(3)).toMatchObject({ref:'c'.repeat(40),role:'review',target:'speed'});
+  // Unlabel the issue, close the PR.
+  await h.webhook('issues',gh.payload('unlabeled','octo/project',6,{label:{name:'kinetic:fix'}}));
+  expect(h.hub.coord.task(2)!.state).toBe('cancelled');
+  await h.webhook('pull_request',gh.payload('closed','octo/project',5));
+  expect(tasks(h).filter(t=>t.state==='open'||t.state==='assigned')).toEqual([]);
+  // A label for a role the hub does not have opens nothing.
+  gh.items.get('octo/project')![2]!.labels.push('kinetic:unknown');
+  await h.webhook('issues',gh.payload('labeled','octo/project',7,{label:{name:'kinetic:unknown'}}));
+  expect(tasks(h).filter(t=>t.number===7)).toEqual([]);
+  // Uninstalling removes the project and cancels nothing more (all ended).
+  await h.webhook('installation',{action:'deleted',installation:{id:9}});
+  expect(events(h,'project.removed').map(e=>e.subject)).toEqual(['octo/project']);
+ }finally{await h.stop()}
+});
+
+test('start-up reconciles once: registry, labelled items, and tasks whose label is gone',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  expect(tasks(h).map(t=>[t.number,t.role,t.state])).toEqual([[5,'review','open'],[6,'fix','open']]);
+  // While the hub was down the issue lost its label.
+  gh.items.get('octo/project')![1]!.labels=[];
+  const r=await h.hub.github.reconcile();
+  expect(r).toMatchObject({opened:1,cancelled:1,failed:0});
+  expect(tasks(h).map(t=>[t.number,t.state])).toEqual([[5,'open'],[6,'cancelled']]);
+  // No timers: nothing calls GitHub until something happens.
+  const calls=gh.calls.length;
+  await Bun.sleep(50);
+  expect(gh.calls.length).toBe(calls);
+ }finally{await h.stop()}
+});
+
+test('a finished task is published: a pull request with co-author trailers, then a crediting comment, once',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const issue=tasks(h).find(t=>t.kind==='issue')!;
+  // alice starts, is lost after a checkpoint; bob finishes.
+  const alice=h.pairNode({login:'alice',id:7}),bob=h.pairNode({login:'bob',id:8});
+  const a=await h.connect(alice);
+  await a.request('ready',{agents:2,projects:'all'});
+  const mine=[await a.next('task.assign'),await a.next('task.assign')].find(x=>x.task===String(issue.id))!;
+  const patch='diff --git a/src/a.ts b/src/a.ts\nindex 1..2 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1,2 @@\n-export const a=1;\n+export const a=2;\n+export const b=3;\ndiff --git a/NEW.md b/NEW.md\nnew file mode 100644\n--- /dev/null\n+++ b/NEW.md\n@@ -0,0 +1 @@\n+hello\n';
+  await a.request('task.journal',{task:mine.task,attempt:1,n:0,entries:[{type:'assistant'}]});
+  await a.request('task.checkpoint',{task:mine.task,attempt:1,n:0,patch});
+  await a.close();
+  const b=await h.connect(bob);
+  await b.request('ready',{agents:2,projects:'all'});
+  const theirs=[await b.next('task.assign'),await b.next('task.assign')].find(x=>x.task===String(issue.id))!;
+  expect(theirs.patch).toBe(patch);
+  await b.request('task.done',{task:theirs.task,attempt:theirs.attempt,output:'Fixed: @someone see #12.',patch});
+  await h.hub.publish.idle();
+  expect(gh.pulls).toHaveLength(1);
+  const pr=gh.pulls[0]!;
+  expect(pr).toMatchObject({repo:'octo/project',head:`kinetic/task-${issue.id}`,base:'main',title:'Fix #6: Crash on empty input'});
+  expect(pr.body).toContain('Fixes #6.');
+  const sha=gh.refs.get(`octo/project kinetic/task-${issue.id}`)!;
+  const commit=gh.commits.get(sha)!;
+  expect(commit.message).toContain('Co-authored-by: alice <7+alice@users.noreply.github.com>\nCo-authored-by: bob <8+bob@users.noreply.github.com>');
+  expect(gh.fileAt('octo/project',`kinetic/task-${issue.id}`,'src/a.ts')).toBe('export const a=2;\nexport const b=3;\n');
+  expect(gh.fileAt('octo/project',`kinetic/task-${issue.id}`,'NEW.md')).toBe('hello\n');
+  const [comment]=gh.comments.get('octo/project#6')!;
+  expect(comment!.body).toStartWith('### Kinetic fix · contributed by @alice, @bob');
+  expect(comment!.body).toContain('Fixed: @​someone see #​12.');
+  expect(comment!.body).toContain(`Proposed change: ${pr.html_url}`);
+  expect(comment!.body).toContain(`<!-- kinetic:task:${issue.id} -->`);
+  expect(events(h,'task.published').map(e=>e.kind)).toEqual(['pull_request','comment']);
+  expect(h.hub.coord.task(issue.id)).toMatchObject({pull_url:pr.html_url,comment_url:comment!.html_url});
+  // Publishing again changes nothing; a lost database row is recovered from the marker and branch.
+  h.db.run('UPDATE task SET published_at=NULL,comment_url=NULL,pull_url=NULL WHERE id=?',[issue.id]);
+  await h.hub.publish.publish(issue.id);
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+  // The public API shows it with both contributors.
+  const work=await (await fetch(h.url+'/api/v1/work')).json() as any;
+  expect(work.items.find((w:any)=>w.id===issue.id)).toMatchObject({state:'done',contributors:['alice','bob'],pull_url:pr.html_url});
+ }finally{await h.stop()}
+});
+
+test('a review with no patch is a comment only; a patch that does not apply still comments',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:2,projects:'all'});
+  const x=await c.next('task.assign'),y=await c.next('task.assign');
+  const review=x.kind==='pr'?x:y,fix=x.kind==='pr'?y:x;
+  await c.request('task.done',{task:review.task,attempt:1,output:'Looks right.',patch:''});
+  await c.request('task.done',{task:fix.task,attempt:1,output:'Tried.',patch:'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-not what is there\n+x\n'});
+  await h.hub.publish.idle();
+  expect(gh.pulls).toEqual([]);
+  expect(gh.comments.get('octo/project#5')![0]!.body).toContain('Looks right.');
+  expect(gh.comments.get('octo/project#6')![0]!.body).toContain('Tried.');
+ }finally{await h.stop()}
+});

@@ -1,0 +1,167 @@
+import {isMention,isRoom,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
+import type {Emit,HubEvent,Store} from './store';
+
+// Chat rooms (ARCHITECTURE.md, Rooms). A message is a room.message event; its
+// seq is its id. #lobby and one room per project are public; #task/ID is the
+// task's thread, readable by operators, the brain and the contributors whose
+// agents worked on the task; rooms the owner or brain create may be either.
+// Mentions route messages: outside its own thread an agent sees only what
+// mentions @agent:TASK or answers something it said.
+
+export type Speaker=
+ |{kind:'agent',login:string|null,account:number|null,task:number,attempt:number,key:string}
+ |{kind:'person',login:string,account:number|null,key:string}
+ |{kind:'brain',name:string,key:string};
+export type Reader={kind:'anonymous'}|Speaker;
+export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny'};
+export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny'};
+export class RoomError extends Error{constructor(readonly code:'not-found'|'denied'|'muted'|'busy'|'invalid',message:string){super(message)}}
+
+export const textLimit=16*1024;
+const perMinute=20,perRoomMinute=120;
+export const taskRoom=(task:number)=>`#task/${task}`;
+export const projectRoom=(repo:string)=>`#${repo}`;
+export const taskOf=(room:string)=>{const m=/^#task\/(\d+)$/.exec(room);return m?Number(m[1]):null};
+// Mentions written in the text count as well as those given.
+export const mentionsIn=(text:string)=>[...text.matchAll(/(?<![\w@/])@(brain|agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/g)].map(m=>m[1]!).filter(isMention);
+
+export function createRoom(emit:Emit,store:Store,name:string,isPublic:boolean,task?:number){
+ const r=store.db.run('INSERT INTO room (name,public,task,created_at) VALUES (?,?,?,?) ON CONFLICT DO NOTHING',[name,isPublic?1:0,task??null,store.now()]);
+ if(r.changes)emit('room.created',name,{public:isPublic},isPublic);
+ return r.changes>0;
+}
+export const toMessage=(e:HubEvent):Message=>({seq:e.seq,ts:e.ts,room:e.subject,from:e.data.from,kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
+ ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{}});
+
+export function rooms(store:Store,onApproval?:(task:number,request:number,decision:'approve'|'deny')=>void){
+ const {db}=store;
+ const recent=new Map<string,number[]>();
+ const room=(name:string)=>db.query<{name:string,public:number,task:number|null},[string]>('SELECT name,public,task FROM room WHERE name=?').get(name);
+ const worked=(task:number,account:number|null)=>account!==null&&!!db.query('SELECT 1 FROM attempt WHERE task=? AND account=?').get(task,account);
+ const message=(seq:number)=>{const e=store.since(seq-1,1)[0];return e&&e.seq===seq&&e.type==='room.message'?toMessage(e):null};
+
+ function canRead(who:Reader,name:string):boolean{
+  const r=room(name);
+  if(!r)return false;
+  if(r.public)return true;
+  if(who.kind==='brain')return true;
+  const task=r.task??taskOf(name);
+  if(task===null)return false;
+  if(who.kind==='agent')return who.task===task;
+  if(who.kind==='person')return worked(task,who.account);
+  return false;
+ }
+ // Whether a message reaches this reader: agents outside their thread only see what is meant for them.
+ function routed(who:Reader,m:Message,own:Set<number>):boolean{
+  if(who.kind!=='agent'||taskOf(m.room)===who.task)return true;
+  return m.mentions.includes(`agent:${who.task}`)||(m.reply_to!==undefined&&own.has(m.reply_to))||(m.from.kind==='agent'&&m.from.task===who.task);
+ }
+ const ownSeqs=(who:Reader,name:string)=>new Set(who.kind!=='agent'?[]:db.query<{seq:number},[string,number]>(
+  "SELECT seq FROM event WHERE subject=? AND type='room.message' AND json_extract(data,'$.from.task')=?").all(name,who.task).map(r=>r.seq));
+ const muted=(who:Speaker)=>{
+  const names=who.kind==='brain'?[who.name]:who.login?[who.login.toLowerCase()]:[];
+  return names.some(n=>db.query('SELECT 1 FROM mute WHERE lower(who)=lower(?)').get(n));
+ };
+ const from=(who:Speaker):Record<string,unknown>=>who.kind==='agent'?{kind:'agent',...who.login?{login:who.login}:{},task:who.task}
+  :who.kind==='person'?{kind:'person',login:who.login}:{kind:'brain',name:who.name};
+ function limited(key:string,max:number,t:number){
+  const times=(recent.get(key)??[]).filter(x=>t-x<60_000);
+  recent.set(key,times);
+  return times.length>=max;
+ }
+
+ function post(who:Speaker,name:string,text:string,opts:Post={}):Message{
+  const kind=opts.kind??'message';
+  if(!isRoom(name))throw new RoomError('invalid','Invalid room name');
+  if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>textLimit)throw new RoomError('invalid',`Messages are 1 to ${textLimit} bytes`);
+  if(!MESSAGE_KINDS.includes(kind))throw new RoomError('invalid','Unknown message kind');
+  if(opts.mentions!==undefined&&(!Array.isArray(opts.mentions)||opts.mentions.length>16||!opts.mentions.every(isMention)))throw new RoomError('invalid','Mentions are brain, LOGIN or agent:TASK, at most 16');
+  if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
+  if(muted(who))throw new RoomError('muted','Muted by the hub owner');
+  const replied=opts.reply_to!==undefined?message(opts.reply_to):null;
+  if(opts.reply_to!==undefined&&(!replied||replied.room!==name))throw new RoomError('invalid','reply_to is not a message in this room');
+  if((kind==='answer'||kind==='approval.reply')&&!replied)throw new RoomError('invalid',`An ${kind} needs reply_to`);
+  if(kind==='approval.reply'){
+   if(who.kind!=='brain')throw new RoomError('denied','Only operators and the brain approve, for now');
+   if(replied!.kind!=='approval.request')throw new RoomError('invalid','reply_to is not an approval request');
+   if(opts.decision!=='approve'&&opts.decision!=='deny')throw new RoomError('invalid','An approval reply has decision approve or deny');
+   if(db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND json_extract(data,'$.kind')='approval.reply' AND json_extract(data,'$.reply_to')=?").get(name,replied!.seq))
+    throw new RoomError('invalid','That request is already decided');
+  }else if(opts.decision!==undefined)throw new RoomError('invalid','Only approval replies have a decision');
+  if(kind==='approval.request'&&(who.kind!=='agent'||taskOf(name)!==who.task))throw new RoomError('denied','Agents ask for approval in their own task thread');
+  const t=store.now();
+  if(limited(who.key,perMinute,t))throw new RoomError('busy',`At most ${perMinute} messages a minute`);
+  if(limited('room '+name,perRoomMinute,t))throw new RoomError('busy','This room is busy; try again in a minute');
+  recent.get(who.key)!.push(t);recent.get('room '+name)!.push(t);
+  if(recent.size>10000)for(const [k,v] of recent)if(!v.some(x=>t-x<60_000))recent.delete(k);
+  const mentions=[...new Set([...opts.mentions??[],...mentionsIn(text)])].slice(0,16);
+  const data={from:from(who),kind,text,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...opts.decision?{decision:opts.decision}:{}};
+  const e=store.write(emit=>emit('room.message',name,data,room(name)!.public===1));
+  return toMessage(e);
+ }
+
+ function read(who:Reader,name:string,since=0,limit=200):Message[]{
+  if(!isRoom(name))throw new RoomError('invalid','Invalid room name');
+  if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
+  const own=ownSeqs(who,name),out:Message[]=[];
+  let last=since;
+  for(;;){
+   const batch=store.since(last,1000,{types:['room.message'],subject:name});
+   for(const e of batch){const m=toMessage(e);if(routed(who,m,own))out.push(m);if(out.length>=Math.min(Math.max(limit,1),1000))return out}
+   if(batch.length<1000)return out;
+   last=batch.at(-1)!.seq;
+  }
+ }
+
+ function list(who:Reader){
+  const all=db.query<{name:string,public:number,task:number|null,messages:number,last:number|null},[]>(`SELECT r.name,r.public,r.task,
+   (SELECT COUNT(*) FROM event e WHERE e.subject=r.name AND e.type='room.message') AS messages,
+   (SELECT max(seq) FROM event e WHERE e.subject=r.name AND e.type='room.message') AS last
+   FROM room r ORDER BY r.name`).all();
+  return all.filter(r=>r.public||who.kind==='brain'||(who.kind==='agent'&&r.task===who.task)||(who.kind==='person'&&r.task!==null&&worked(r.task,who.account)))
+   .map(r=>({room:r.name,public:r.public===1,messages:r.messages,last:r.last}));
+ }
+
+ // Resolves with the first reply to `question`, or null after `waitMs` or when `stop` fires.
+ function answer(question:number,name:string,waitMs:number,stop?:(e:HubEvent)=>boolean,kind?:MessageKind):Promise<Message|null>{
+  return new Promise(resolve=>{
+   let done=false;
+   const fits=(m:Message)=>m.reply_to===question&&(!kind||m.kind===kind);
+   const finish=(m:Message|null)=>{if(done)return;done=true;off();clearTimeout(timer);resolve(m)};
+   const off=store.listen(e=>{
+    if(e.type==='room.message'&&e.subject===name&&fits(toMessage(e)))finish(toMessage(e));
+    else if(stop?.(e))finish(null);
+   });
+   const timer=setTimeout(()=>finish(null),waitMs);
+   // A reply may already be in the log.
+   for(const r of db.query<{seq:number},[string,number,number]>("SELECT seq FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.reply_to')=?").all(name,question,question)){
+    const m=message(r.seq);
+    if(m&&fits(m)){finish(m);break}
+   }
+  });
+ }
+
+ // Approval requests nobody has answered yet, on tasks that are still live: the "waiting on you" list.
+ function waiting(){
+  return db.query<{seq:number,ts:number,room:string,data:string,task:number,repo:string,number:number,role:string,state:string},[]>(`
+   SELECT e.seq,e.ts,e.subject AS room,e.data,t.id AS task,t.repo,t.number,t.role,t.state FROM event e JOIN room r ON r.name=e.subject JOIN task t ON t.id=r.task
+   WHERE e.type='room.message' AND json_extract(e.data,'$.kind')='approval.request' AND t.state IN ('open','assigned','waiting')
+    AND NOT EXISTS (SELECT 1 FROM event x WHERE x.subject=e.subject AND x.type='room.message' AND x.seq>e.seq
+     AND json_extract(x.data,'$.kind')='approval.reply' AND json_extract(x.data,'$.reply_to')=e.seq)
+   ORDER BY e.seq`).all().map(r=>{const d=JSON.parse(r.data);return {request:r.seq,ts:r.ts,room:r.room,task:r.task,repo:r.repo,number:r.number,role:r.role,state:r.state,from:d.from,text:d.text}});
+ }
+
+ if(onApproval)store.listen(e=>{
+  if(e.type!=='room.message'||e.data.kind!=='approval.reply')return;
+  const task=taskOf(e.subject);
+  if(task!==null)onApproval(task,e.data.reply_to,e.data.decision);
+ });
+
+ return {canRead,post,read,list,answer,room,waiting,message,
+  create:(name:string,isPublic:boolean)=>{
+   if(!isRoom(name)||/^#task\//.test(name))throw new RoomError('invalid','Room names look like #name; #task/ID rooms are made with their task');
+   return store.write(emit=>createRoom(emit,store,name,isPublic));
+  },
+ };
+}
+export type Rooms=ReturnType<typeof rooms>;

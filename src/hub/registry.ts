@@ -72,10 +72,12 @@ async function reachable(app:GitHubApp):Promise<{installations:number,repos:Seen
 
 // Reads everything first, so a failed listing changes nothing rather than
 // deactivating the repositories it did not reach.
-export async function syncProjects(db:Database,app:GitHubApp,now=Date.now()):Promise<SyncSummary>{
+export async function syncProjects(db:Database,app:GitHubApp,now=Date.now()):Promise<SyncSummary&{added:string[],removed:string[]}>{
  initProjects(db);
  const {installations,repos}=await reachable(app);
- return db.transaction(()=>{
+ const active=()=>new Set(db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1').all().map(r=>r.full_name));
+ const before=active();
+ const summary=db.transaction(()=>{
   const upsert=db.prepare(`INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (?,?,?,?,?)
    ON CONFLICT (repo_id) DO UPDATE SET full_name=excluded.full_name,installation_id=excluded.installation_id,
    active=excluded.active,synced_at=excluded.synced_at`);
@@ -94,6 +96,29 @@ export async function syncProjects(db:Database,app:GitHubApp,now=Date.now()):Pro
   const active=db.query<{n:number},[]>('SELECT COUNT(*) AS n FROM projects WHERE active=1').get()!.n;
   return {installations,repositories:seen.size,active,deactivated};
  }).immediate();
+ const after=active();
+ return {...summary,added:[...after].filter(r=>!before.has(r)),removed:[...before].filter(r=>!after.has(r))};
+}
+
+// Applies what an installation webhook says about repositories; returns the ones whose activity changed.
+export function applyRepos(db:Database,installationId:number,repos:{id:number,full_name:string,private?:boolean}[],present:boolean,now=Date.now()){
+ initProjects(db);
+ const added:string[]=[],removed:string[]=[];
+ for(const r of repos){
+  if(!id(r.id)||!repoName.test(r.full_name))continue;
+  const was=db.query<{active:number},[number]>('SELECT active FROM projects WHERE repo_id=?').get(r.id)?.active===1;
+  const active=present&&r.private===false;
+  db.run(`INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (?,?,?,?,?)
+   ON CONFLICT (repo_id) DO UPDATE SET full_name=excluded.full_name,installation_id=excluded.installation_id,active=excluded.active,synced_at=excluded.synced_at`,
+   [r.id,r.full_name,installationId,active?1:0,now]);
+  if(active&&!was)added.push(r.full_name);
+  if(!active&&was)removed.push(r.full_name);
+ }
+ return {added,removed};
+}
+export function dropInstallation(db:Database,installationId:number){
+ initProjects(db);
+ return db.query<{full_name:string},[number]>('UPDATE projects SET active=0 WHERE installation_id=? AND active=1 RETURNING full_name').all(installationId).map(r=>r.full_name);
 }
 
 export function listProjects(db:Database):Project[]{

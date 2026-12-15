@@ -1,12 +1,8 @@
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
 import {pairing} from './device-pair';
-import {deviceChannel} from './device-channel';
 import {githubPairing} from './github-pair';
-import {initIntake} from './intake';
-import {initPublish} from './publish';
 import {initProjects} from './registry';
-import {recordPoll} from './panel-data';
 import {createHub} from './server';
 import {migrate,migrations,schemaVersion,userVersion} from './schema';
 
@@ -20,9 +16,7 @@ const shape=(db:Database)=>Object.fromEntries(db.query<{name:string,sql:string|n
 function legacy(db:Database){
  pairing(db);
  githubPairing(db,{clientId:'Iv23liEXAMPLE'});
- deviceChannel(db);
- initPublish(db);initProjects(db);initIntake(db);
- recordPoll(db,'a'.repeat(64),{held:0,limit:1,available:1});
+ initProjects(db);
 }
 
 test('a new database is created at the current schema version',()=>{
@@ -40,7 +34,7 @@ test('the migrations and the modules agree on the schema',()=>{
  legacy(migrated);
  expect(shape(migrated)).toEqual(before);
  const old=new Database(':memory:');
- legacy(old);
+ legacy(old);migrate(old);
  expect(shape(old)).toEqual(before);
 });
 
@@ -49,13 +43,14 @@ test('a database written by a hub before versioning is adopted with its data',()
  legacy(db);
  db.run("INSERT INTO device_pair_keys (public_key,name,approved_at,github_id,github_login) VALUES ('k','laptop',1,7,'octo')");
  db.run("INSERT INTO projects VALUES (1,'o/r',2,1,3)");
- db.run("INSERT INTO intake_queued VALUES ('o/r',1,'h',4)");
  const handle=createHub({db,origin:'https://kinetic.example.test',verifier:'0'.repeat(64),log:()=>{}});
  expect(handle).toBeFunction();
  expect(userVersion(db)).toBe(schemaVersion);
  expect(db.query('SELECT * FROM device_pair_keys').all()).toEqual([{public_key:'k',name:'laptop',approved_at:1,github_id:7,github_login:'octo'}]);
  expect(db.query('SELECT full_name FROM projects').all()).toEqual([{full_name:'o/r'}]);
- expect(db.query('SELECT count(*) AS n FROM intake_queued').get()).toEqual({n:1});
+ // Version 3 adds the lobby, a room per project and the default roles.
+ expect(db.query('SELECT name,public FROM room ORDER BY name').all()).toEqual([{name:'#lobby',public:1},{name:'#o/r',public:1}]);
+ expect(db.query('SELECT name FROM role ORDER BY name').all()).toEqual([{name:'fix'},{name:'review'}]);
 });
 
 test('columns added after a table first shipped are added on adoption',()=>{
@@ -87,41 +82,29 @@ test('a failed migration leaves the database at its earlier version',()=>{
  expect(db.query("SELECT name FROM sqlite_schema WHERE type='table'").all()).toEqual([{name:'work'}]);
 });
 
-import {claimWork,settleWork} from './open-queue';
-test('a version 1 database gains steps, leases and checkpoints with its work intact',()=>{
+test('a version 2 database keeps its history as tasks and drops the polling channel',()=>{
  const db=new Database(':memory:');
- migrations[0]!(db);db.run('PRAGMA user_version=1');
- const source='diff --git a/x b/x\n',pin='c'.repeat(64),output=JSON.stringify({verdict:'pass',summary:'Fine.'});
- const add=(key:number,state:string,attempts:number)=>db.run(`INSERT INTO work (key,repo,number,base,head,role,source,author_id,state,attempts,created_at) VALUES (?,'o/r',?,?,?,'review',?,1001,?,?,7)`,
-  [key,key,'a'.repeat(40),String(key).repeat(40),source,state,attempts]);
- add(1,'open',1);add(2,'assigned',1);add(3,'done',1);
- const attempt=(id:string,key:number,outcome:string|null)=>db.run('INSERT INTO work_attempt VALUES (?,?,1,?,2002,5,?,?)',[id,key,pin,outcome,outcome?6:null]);
- attempt('1'.repeat(32),1,'failed');attempt('2'.repeat(32),2,null);attempt('3'.repeat(32),3,'finished');
- db.run("INSERT INTO node_dispatch (id,node_pin,task,state,result) VALUES (?,?,'{}','finished',?)",['3'.repeat(32),pin,JSON.stringify({id:'3'.repeat(32),digest:'d',output})]);
- db.run("INSERT INTO node_dispatch (id,node_pin,task,state) VALUES (?,?,'{}','pending')",['2'.repeat(32),pin]);
- const before=Date.now();
- expect(migrate(db)).toEqual({from:1,to:schemaVersion});
+ migrations[0]!(db);migrations[1]!(db);db.run('PRAGMA user_version=2');
+ githubPairing(db,{clientId:'Iv23liEXAMPLE'});
+ db.run("INSERT INTO device_pair_keys (public_key,name,approved_at,github_id,github_login) VALUES ('k','n',1,2002,'alice')");
+ const pin='c'.repeat(64);
+ const add=(key:number,state:string)=>db.run(`INSERT INTO work (key,repo,number,base,head,role,source,author_id,state,attempts,created_at,failures) VALUES (?,'o/r',?,?,?,'review','diff',1001,?,1,7,0)`,
+  [key,key,'a'.repeat(40),String(key).repeat(40),state]);
+ add(1,'done');add(2,'assigned');add(3,'abandoned');
+ db.run(`INSERT INTO work_attempt (dispatch_id,work_key,round,node_pin,account_id,assigned_at,outcome,settled_at) VALUES ('d1',1,1,?,2002,5,'finished',6),('d2',2,1,?,2002,5,NULL,NULL),('d3',3,1,?,2002,5,'failed',6)`,[pin,pin,pin]);
+ db.run("INSERT INTO work_publication (work_key,url,posted_at,attempts) VALUES (1,'https://github.com/o/r/pull/1#r',9,1)");
+ expect(migrate(db)).toEqual({from:2,to:schemaVersion});
+ expect(db.query('SELECT id,repo,kind,number,ref,role,state,comment_url,published_at FROM task ORDER BY id').all()).toEqual([
+  {id:1,repo:'o/r',kind:'pr',number:1,ref:'1'.repeat(40),role:'review',state:'done',comment_url:'https://github.com/o/r/pull/1#r',published_at:9},
+  {id:2,repo:'o/r',kind:'pr',number:2,ref:'2'.repeat(40),role:'review',state:'superseded',comment_url:null,published_at:null},
+  {id:3,repo:'o/r',kind:'pr',number:3,ref:'3'.repeat(40),role:'review',state:'abandoned',comment_url:null,published_at:null},
+ ]);
+ expect(db.query('SELECT task,n,login,outcome FROM attempt ORDER BY task').all()).toEqual([
+  {task:1,n:1,login:'alice',outcome:'done'},{task:2,n:1,login:'alice',outcome:'lost'},{task:3,n:1,login:'alice',outcome:'failed'}]);
+ const tables=db.query<{name:string},[]>("SELECT name FROM sqlite_schema WHERE type='table'").all().map(t=>t.name);
+ for(const gone of ['work','work_attempt','work_step','node_dispatch','panel_poll','device_nonce','intake_queued'])expect(tables).not.toContain(gone);
+ expect(db.query("SELECT type,data FROM event WHERE type='hub.migrated'").get()).toEqual({type:'hub.migrated',data:'{"tasks":3}'});
+ // New tasks number after the carried ones.
  const fresh=new Database(':memory:');migrate(fresh);
  expect(shape(db)).toEqual(shape(fresh));
- expect(db.query('SELECT key,state,attempts,failures,steps,opened_at FROM work ORDER BY key').all()).toEqual([1,2,3].map(key=>({key,state:['open','assigned','done'][key-1],attempts:1,failures:0,steps:1,opened_at:null})));
- const attempts=db.query<{outcome:string|null,lease_until:number|null,step:number|null,reason:string|null},[]>('SELECT outcome,lease_until,step,reason FROM work_attempt ORDER BY dispatch_id').all();
- expect(attempts.map(a=>a.outcome)).toEqual(['failed',null,'finished']);
- expect(attempts[1]!.lease_until).toBeGreaterThanOrEqual(before+120_000);
- expect([attempts[0]!.lease_until,attempts[2]!.lease_until]).toEqual([null,null]);
- // Each old item is one step over its whole patch; a done one keeps its review as that step's result.
- expect(db.query('SELECT work_key,step,src_start,src_end,account_id,result FROM work_step ORDER BY work_key').all()).toEqual([
-  {work_key:1,step:0,src_start:0,src_end:source.length,account_id:null,result:null},
-  {work_key:2,step:0,src_start:0,src_end:source.length,account_id:null,result:null},
-  {work_key:3,step:0,src_start:0,src_end:source.length,account_id:2002,result:output},
- ]);
- // The new outcome is allowed, and the queue works on the migrated rows.
- db.run("UPDATE work_attempt SET outcome='yielded' WHERE dispatch_id=?",['1'.repeat(32)]);
- settleWork(db);
- expect(claimWork(db,{pin:'e'.repeat(64),accountId:3003,roles:['review']})).not.toBeNull();
- // Work queued before steps may be one step larger than a frame: a stepped node gets it as a single review.
- const big='diff --git a/x b/x\n'+'+'.repeat(50000)+'\n';
- db.run(`INSERT INTO work (repo,number,base,head,role,source,author_id,state,created_at) VALUES ('o/r',4,?,?,'review',?,1001,'open',7)`,['a'.repeat(40),'4'.repeat(40),big]);
- db.run("INSERT INTO work_step (work_key,step,label,src_start,src_end) VALUES (last_insert_rowid(),0,'whole patch',0,?)",[big.length]);
- const task=claimWork(db,{pin:'f'.repeat(64),accountId:3003,roles:['review'],steps:true})!;
- expect(task.instruction).toStartWith('["kinetic.project-task.v1"');
 });

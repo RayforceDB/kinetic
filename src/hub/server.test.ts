@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
-import {createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
+import {createHash,generateKeyPairSync,randomBytes} from 'node:crypto';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -15,26 +15,20 @@ function setup(options:{trustProxy?:boolean,now?:()=>number}={}){
  const db=new Database(':memory:');const lines:Record<string,unknown>[]=[];
  const handle=createHub({db,origin,verifier,log:l=>lines.push(l),...options});
  // What a TLS-terminating proxy forwards: plain HTTP on loopback, any Host.
- const send=(path:string,init:RequestInit={},address='203.0.113.7')=>handle(new Request('http://127.0.0.1:8080'+path,init),address);
+ const send=async(path:string,init:RequestInit={},address='203.0.113.7')=>(await handle(new Request('http://127.0.0.1:8080'+path,init),address))!;
  return {db,lines,handle,send};
 }
 const node=()=>{
- const {publicKey,privateKey}=generateKeyPairSync('ed25519');
- const key=publicKey.export({format:'der',type:'spki'}).toString('base64');
- const signed=(body:object)=>{
-  const payload=JSON.stringify({nonce:randomBytes(16).toString('hex'),time:Date.now(),body});
-  return JSON.stringify({key,payload,signature:sign(null,Buffer.from('kinetic.node.v1\n'+payload),privateKey).toString('base64')});
- };
- return {key,signed};
+ const {publicKey}=generateKeyPairSync('ed25519');
+ return {key:publicKey.export({format:'der',type:'spki'}).toString('base64')};
 };
 const json=(body:unknown)=>({method:'POST',headers:{'content-type':'application/json'},body:typeof body==='string'?body:JSON.stringify(body)});
 
-test('pairs and polls end to end behind a TLS-terminating proxy',async()=>{
+test('pairs end to end behind a TLS-terminating proxy',async()=>{
  const {send,db}=setup();const n=node();
  const issued=await send('/pair/request',json({publicKey:n.key,name:'laptop'}));
  expect(issued.status).toBe(200);
  const {code}=await issued.json() as {code:string};
- expect((await send('/node/v1',json(n.signed({op:'poll',limit:0,held:0})))).status).toBe(401);
 
  // Only the operator can open or submit the approval form.
  expect((await send('/pair')).status).toBe(401);
@@ -50,10 +44,9 @@ test('pairs and polls end to end behind a TLS-terminating proxy',async()=>{
  expect((await form({code,confirm:'1'})).status).toBe(200);
  expect(await (await send('/pair/status',json({publicKey:n.key,code}))).json()).toEqual({state:'approved'});
 
- const poll=await send('/node/v1',json(n.signed({op:'poll',limit:1,held:0})));
- expect(poll.status).toBe(200);
- expect(await poll.json()).toEqual({offer:null});
- expect(db.query('SELECT held,slot_limit FROM panel_poll').all()).toEqual([{held:0,slot_limit:1}]);
+ expect(db.query('SELECT name FROM device_pair_keys').all()).toEqual([{name:'laptop'}]);
+ // The bus needs a WebSocket upgrade, which a plain request is not.
+ expect((await send('/bus/v1')).status).toBe(426);
  expect((await send('/healthz')).status).toBe(200);
  expect((await send('/elsewhere')).status).toBe(404);
 });
@@ -102,7 +95,7 @@ test('the server process starts, answers health checks and refuses oversized bod
   while(!text.includes('\n')){const {value,done}=await reader.read();if(done)break;text+=new TextDecoder().decode(value)}
   const {listening}=JSON.parse(text.split('\n')[0]!);
   expect((await fetch(new URL('/healthz',listening))).status).toBe(200);
-  const big=await fetch(new URL('/node/v1',listening),{method:'POST',headers:{'content-type':'application/json'},body:'x'.repeat(2<<20)}).catch(()=>null);
+  const big=await fetch(new URL('/github/webhook',listening),{method:'POST',headers:{'content-type':'application/json'},body:'x'.repeat(7<<20)}).catch(()=>null);
   expect(big===null||big.status===413).toBe(true);
   expect((await fetch(new URL('/healthz',listening))).status).toBe(200);
  }finally{child.kill();await child.exited;rmSync(dir,{recursive:true,force:true})}
@@ -122,11 +115,11 @@ test('with a GitHub client ID, nodes pair by signing in with GitHub',async()=>{
   :url.endsWith('/access_token')?Response.json({access_token:'t'})
   :Response.json({id:1,login:'octo',type:'User',created_at:'2015-01-01T00:00:00Z'})) as unknown as typeof globalThis.fetch;
  const handle=createHub({db,origin,verifier,log:()=>{},github:{clientId:'Iv1.0123456789abcdef',fetch}});
- const send=(path:string,body:object)=>handle(new Request('http://127.0.0.1:8080'+path,json(body)),'203.0.113.9');
+ const send=async(path:string,body:object)=>(await handle(new Request('http://127.0.0.1:8080'+path,json(body)),'203.0.113.9'))!;
  const n=node();
  expect(await (await send('/pair/request',{publicKey:n.key,name:'box'})).json()).toEqual({code:'ABCD-EFGH',method:'github',verify:'https://github.com/login/device'});
  expect(await (await send('/pair/status',{publicKey:n.key,code:'ABCD-EFGH'})).json()).toEqual({state:'approved',login:'octo'});
- expect((await handle(new Request('http://127.0.0.1:8080/node/v1',json(n.signed({op:'poll',limit:0,held:0}))),'203.0.113.9')).status).toBe(200);
+ expect(db.query('SELECT github_id,github_login FROM device_pair_keys').all()).toEqual([{github_id:1,github_login:'octo'}]);
 });
 
 test('the GitHub App options are required together and a bad key fails clearly',()=>{

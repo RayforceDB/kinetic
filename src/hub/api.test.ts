@@ -1,69 +1,78 @@
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
+import {parseContributors,parseProfile,parseProjects,parseStats,parseWork} from '../../web/src/site/api';
 import {api} from './api';
-import {addWork,claimWork,settleWork} from './open-queue';
-import {githubPairing} from './github-pair';
-import {initDispatch,nextDispatch,recordResult} from './node-dispatch';
+import {DAY,JOURNAL_DAYS,prune} from './retention';
+import {migrate} from './schema';
+import {startHub} from './testing';
 
-const pin=(d:string)=>d.repeat(64);
-const SOURCE='diff --git a/secret-source b/secret-source\n';
-function world(){
- const db=new Database(':memory:');initDispatch(db);
- githubPairing(db,{clientId:'Iv1.0123456789abcdef'});
- const pair=(key:string,id:number,login:string,at:number)=>db.run('INSERT INTO device_pair_keys (public_key,name,approved_at,github_id,github_login) VALUES (?,?,?,?,?)',[key,'device-name',at,id,login]);
- pair('key-a',2002,'alice',100);pair('key-a2',2002,'alice',200);pair('key-b',3003,'bob',300);
- const add=(number:number,head:string)=>addWork(db,{repo:'octo/project',number,base:'a'.repeat(40),head:head.repeat(40),role:'review',source:SOURCE,authorId:1001});
- add(1,'b');add(2,'c');add(3,'d');
- const task=claimWork(db,{pin:pin('e'),accountId:2002,roles:['review']})!;
- nextDispatch(db,pin('e'),true);
- recordResult(db,pin('e'),{id:task.id,digest:task.digest,output:JSON.stringify({verdict:'pass',summary:'secret output'})});
- settleWork(db,5000);
- claimWork(db,{pin:pin('f'),accountId:3003,roles:['review']});
- db.run('CREATE TABLE projects(repo_id INTEGER PRIMARY KEY,full_name TEXT NOT NULL,installation_id INTEGER NOT NULL,active INTEGER NOT NULL,synced_at INTEGER NOT NULL)');
- db.run("INSERT INTO projects VALUES (1,'octo/project',9,1,0),(2,'octo/archived',9,0,0)");
- const get=async(path:string)=>{const r=api(db)(new Request('https://k.example'+path))!;return {status:r.status,body:await r.json() as any,cors:r.headers.get('access-control-allow-origin')}};
- return {db,get};
+const SECRET_OUTPUT='secret output',SECRET_PATCH='diff --git a/secret b/secret\n';
+
+async function world(){
+ let t=1_000_000;
+ const h=await startHub({now:()=>t});
+ h.db.run("INSERT INTO projects VALUES (1,'octo/project',9,1,0),(2,'octo/archived',9,0,0)");
+ const open=(number:number)=>h.hub.coord.open({repo:'octo/project',kind:'pr',number,ref:String(number).repeat(40),role:'review',title:`PR ${number}`,authorId:42}).id;
+ const t1=open(1),t2=open(2),t3=open(3);
+ const alice=h.pairNode({login:'alice',id:2002}),bob=h.pairNode({login:'bob',id:3003});
+ const a=await h.connect(alice);
+ await a.request('ready',{agents:1,projects:'all'});
+ const x=await a.next('task.assign');
+ await a.request('task.journal',{task:x.task,attempt:1,n:0,entries:[{type:'assistant',text:SECRET_OUTPUT}]});
+ await a.request('task.usage',{task:x.task,attempt:1,input_tokens:1000,output_tokens:200,cost_usd:0.25});
+ await a.request('task.done',{task:x.task,attempt:1,output:SECRET_OUTPUT,patch:SECRET_PATCH});
+ const b=await h.connect(bob);
+ await b.request('ready',{agents:1,projects:'all'});
+ await b.next('task.assign');
+ return {h,t1,t2,t3,alice,a,advance:(ms:number)=>{t+=ms},get:async(path:string)=>{const r=await fetch(h.url+path);return {status:r.status,body:await r.json() as any,cors:r.headers.get('access-control-allow-origin')}}};
 }
 
-test('stats, projects and the contributor ledger describe who did what',async()=>{
- const {get}=world();
- expect((await get('/api/v1/stats')).body).toEqual({contributors:2,projects:1,work:{open:1,assigned:1,done:1,superseded:0,abandoned:0},finished:1,steps:1,handoffs:0});
- expect((await get('/api/v1/projects')).body).toEqual({items:[{repo:'octo/project',open:1,done:1}]});
- const people=(await get('/api/v1/contributors')).body;
- expect(people).toEqual({items:[
-  {login:'alice',id:2002,devices:2,since:100,finished:1,attempted:1,steps:1,credited:1},
-  {login:'bob',id:3003,devices:1,since:300,finished:0,attempted:1,steps:0,credited:0},
- ],next:null});
- const alice=await get('/api/v1/contributors/ALICE');
- expect(alice.body).toMatchObject({id:2002,login:'alice',devices:2,finished:1,steps:1,credited:1});
- expect(alice.body.recent).toEqual([{repo:'octo/project',number:1,role:'review',head:'b'.repeat(40),outcome:'finished',assigned_at:expect.any(Number),settled_at:5000,steps:1,reason:null}]);
- expect(alice.cors).toBe('*');
- expect((await get('/api/v1/contributors/nobody')).status).toBe(404);
+test('stats, projects, work and contributors keep the shapes the site parses, with usage',async()=>{
+ const {h,get,t1}=await world();
+ try{
+  const stats=(await get('/api/v1/stats')).body;
+  expect(stats).toMatchObject({contributors:2,projects:1,work:{open:0,assigned:2,done:1,superseded:0,abandoned:0},finished:1,handoffs:0,
+   usage:{input_tokens:1000,output_tokens:200,cost_usd:0.25}});
+  expect(parseStats(stats).work.done).toBe(1);
+  const projects=(await get('/api/v1/projects')).body;
+  expect(projects.items).toEqual([{repo:'octo/project',open:0,done:1,assigned:2,usage:{input_tokens:1000,output_tokens:200,cost_usd:0.25}}]);
+  expect(parseProjects(projects)).toHaveLength(1);
+  const work=(await get('/api/v1/work')).body;
+  expect(parseWork(work).items.map(w=>[w.number,w.state,w.contributor])).toEqual([[1,'done','alice'],[2,'assigned',null],[3,'assigned',null]]);
+  expect(work.items[0]).toMatchObject({id:t1,kind:'pr',title:'PR 1',status:'done',contributors:['alice'],usage:{input_tokens:1000,output_tokens:200,cost_usd:0.25}});
+  const people=(await get('/api/v1/contributors')).body;
+  expect(parseContributors(people).items.map(p=>[p.login,p.finished,p.attempted])).toEqual([['alice',1,2],['bob',0,1]]);
+  expect(people.items[0].usage).toEqual({input_tokens:1000,output_tokens:200,cost_usd:0.25});
+  const profile=(await get('/api/v1/contributors/ALICE'));
+  expect(parseProfile(profile.body).recent.map(r=>[r.number,r.outcome])).toEqual([[2,null],[1,'finished']]);
+  expect(profile.cors).toBe('*');
+  expect((await get('/api/v1/work?state=weird')).status).toBe(400);
+  expect((await get('/api/v1/work?state=done&repo=OCTO/project')).body.items.map((w:any)=>w.number)).toEqual([1]);
+  const all=JSON.stringify(await Promise.all(['/api/v1/stats','/api/v1/projects','/api/v1/work','/api/v1/contributors','/api/v1/contributors/alice','/api/v1/rooms'].map(p=>get(p).then(r=>r.body))));
+  for(const secret of [SECRET_OUTPUT,SECRET_PATCH.trim()])expect(all).not.toContain(secret);
+  expect((await fetch(h.url+'/api/v1/stats',{method:'POST'})).status).toBe(405);
+ }finally{await h.stop()}
 });
 
-test('work lists filter and page, and nothing private leaks',async()=>{
- const {get}=world();
- const all=(await get('/api/v1/work?limit=2')).body;
- expect(all.items.map((w:any)=>[w.number,w.state,w.contributor])).toEqual([[1,'done','alice'],[2,'assigned',null]]);
- expect(all.items.map((w:any)=>[w.steps,w.steps_done,w.handoffs,w.contributors])).toEqual([[1,1,0,['alice']],[1,0,0,[]]]);
- const rest=(await get(`/api/v1/work?limit=2&cursor=${all.next}`)).body;
- expect(rest).toEqual({items:[expect.objectContaining({number:3,state:'open'})],next:null});
- expect((await get('/api/v1/work?state=open&repo=OCTO/project')).body.items.map((w:any)=>w.number)).toEqual([3]);
- for(const bad of ['?state=weird','?repo=not%20a%20repo','?limit=0','?limit=101','?cursor=-1'])
-  expect((await get('/api/v1/work'+bad)).status).toBe(400);
- const everything=JSON.stringify(await Promise.all(['/api/v1/stats','/api/v1/projects','/api/v1/work','/api/v1/contributors','/api/v1/contributors/alice'].map(p=>get(p).then(r=>r.body))));
- for(const secret of [SOURCE.trim(),'secret output','key-a','device-name',pin('e'),pin('f')])expect(everything).not.toContain(secret);
+test('a hub without anything still answers',async()=>{
+ const db=new Database(':memory:');migrate(db);
+ const r=api(db)(new Request('https://k.example/api/v1/stats'))!;
+ expect(await r.json()).toMatchObject({contributors:0,projects:0,work:{open:0,assigned:0,done:0,superseded:0,abandoned:0},finished:0});
+ expect(api(db)(new Request('https://k.example/other'))).toBeNull();
 });
 
-test('only GET under /api/v1 is served',async()=>{
- const {db}=world();const handle=api(db);
- expect(handle(new Request('https://k.example/other'))).toBeNull();
- expect(handle(new Request('https://k.example/api/v1/stats',{method:'POST'}))!.status).toBe(405);
- expect(handle(new Request('https://k.example/api/v2/stats'))!.status).toBe(404);
-});
-
-test('a hub without sign-in or registry still answers',async()=>{
- const db=new Database(':memory:');const handle=api(db);
- expect(await handle(new Request('https://k.example/api/v1/stats'))!.json()).toEqual({contributors:0,projects:0,work:{open:0,assigned:0,done:0,superseded:0,abandoned:0},finished:0,steps:0,handoffs:0});
- expect(await handle(new Request('https://k.example/api/v1/contributors'))!.json()).toEqual({items:[],next:null});
+test('journals and patches are compacted 30 days after publishing, triggered by events, never on a clock',async()=>{
+ const {h,t1,advance}=await world();
+ try{
+  h.db.run('UPDATE task SET published_at=ended_at WHERE id=?',[t1]);
+  expect(prune(h.db,1_000_000+JOURNAL_DAYS*DAY-1).compacted).toBe(0);
+  advance(JOURNAL_DAYS*DAY+1);
+  // Any task-ending event runs housekeeping.
+  h.hub.coord.cancel(3,'done with it');
+  const journal=h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='task.journal'").get()!;
+  expect(JSON.parse(journal.data)).toEqual({attempt:1,n:0,entries:[],compacted:1});
+  expect(h.hub.coord.task(t1)).toMatchObject({patch:'',compacted:1,output:SECRET_OUTPUT});
+  // The ledger stays.
+  expect(h.db.query('SELECT COUNT(*) AS n FROM attempt').get()).toEqual({n:3});
+ }finally{await h.stop()}
 });

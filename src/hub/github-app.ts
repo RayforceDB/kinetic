@@ -32,6 +32,8 @@ export type GitHubApp={
  installationJson(installationId:number,path:string,maxBytes?:number):Promise<unknown>,
  // POSTs JSON as the installation and returns the parsed reply; any status other than 200 or 201 throws.
  installationPost(installationId:number,path:string,body:unknown,maxBytes?:number):Promise<unknown>,
+ // Any method as the installation; the status is returned, not thrown. The body is null when it is not JSON.
+ installationCall(installationId:number,method:'GET'|'POST'|'PATCH'|'DELETE',path:string,body?:unknown,maxBytes?:number):Promise<{status:number,body:unknown}>,
 };
 
 export class GitHubError extends Error{
@@ -143,6 +145,14 @@ export function githubApp(options:AppOptions):GitHubApp{
    if(r.status===401&&tokens.get(id)?.token===token)tokens.delete(id);
    if(r.status!==200&&r.status!==201)throw new GitHubError(r.status,path);
    return parse(r.body,path);
+  },
+  async installationCall(id,method,path,body,maxBytes=JSON_LIMIT){
+   const token=await installationToken(id);
+   const r=await get(path,'token '+token,'application/vnd.github+json',maxBytes,method,body);
+   if(r.status===401&&tokens.get(id)?.token===token)tokens.delete(id);
+   let json:unknown=null;
+   try{json=r.body?JSON.parse(r.body):null}catch{json=null}
+   return {status:r.status,body:json};
   },
  };
 }

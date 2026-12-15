@@ -13,7 +13,9 @@ import {schemaVersion,userVersion} from './schema';
 export const DEFAULT_CONFIG='/etc/kinetic-hub/hub.env';
 export const DEFAULT_DB='/var/lib/kinetic-hub/hub.db';
 // Repository permissions the app needs, and nothing more.
-export const APP_PERMISSIONS:Record<string,string>={metadata:'read',contents:'read',issues:'read',pull_requests:'write'};
+export const APP_PERMISSIONS:Record<string,string>={metadata:'read',contents:'write',issues:'write',pull_requests:'write'};
+// Webhook events the app must subscribe to; installation events always arrive.
+export const APP_EVENTS=['issues','pull_request'];
 
 export type Ask=(question:string,fallback?:string)=>Promise<string|null>;   // null at end of input
 const errno=(e:unknown)=>(e as NodeJS.ErrnoException).code??(e as Error).message;
@@ -64,6 +66,7 @@ export async function init({path,force,given,ask,out}:InitOptions):Promise<numbe
   if(key===null)return 2;
   keyPath=key;
  }
+ const webhookSecret=given.get('github-webhook-secret')||randomBytes(24).toString('hex');
  const password=randomBytes(32).toString('hex');
  const verifier=createHash('sha256').update(password).digest('hex');
  const values:[string,string][]=[
@@ -72,7 +75,7 @@ export async function init({path,force,given,ask,out}:InitOptions):Promise<numbe
   [envName('listen'),given.get('listen')||'127.0.0.1:8080'],
   [envName('trust-proxy'),given.get('trust-proxy')??'true'],
   ...(clientId?[[envName('github-client-id'),clientId] as [string,string]]:[]),
-  ...(appId?[[envName('github-app-id'),appId],[envName('github-app-key'),keyPath]] as [string,string][]:[]),
+  ...(appId?[[envName('github-app-id'),appId],[envName('github-app-key'),keyPath],[envName('github-webhook-secret'),webhookSecret]] as [string,string][]:[]),
   [envName('operator-verifier'),verifier],
  ];
  const text=formatEnvFile([
@@ -90,6 +93,13 @@ export async function init({path,force,given,ask,out}:InitOptions):Promise<numbe
  out('Operator password. It is shown only now; store it in a password manager:');
  out(`  ${password}`);
  out(`Sign in at ${origin}/pair as "kinetic" with it to approve nodes by hand.`);
+ if(appId){
+  out('');
+  out('In the GitHub App settings, set the webhook URL and secret:');
+  out(`  Webhook URL:    ${origin}/github/webhook`);
+  out(`  Webhook secret: ${webhookSecret}`);
+  out('  Subscribe to the events "Issues" and "Pull request".');
+ }
  out('');
  out('Next:');
  out(`  1. kinetic-hub check --config=${path}  (Docker: docker compose run --rm hub check)`);
@@ -146,7 +156,9 @@ export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,o
  if(config.githubApp){
   try{appKey=readFileSync(config.githubApp.keyPath,'utf8');rsaKey(appKey);ok(`GitHub App key ${config.githubApp.keyPath}`)}
   catch(e){appKey=null;fail(e instanceof Error&&e.message.startsWith('GitHub App')?`${label(raw,'github-app-key')}: ${config.githubApp.keyPath} is not a PEM RSA private key.`:`Cannot read ${label(raw,'github-app-key')} ${config.githubApp.keyPath} (${errno(e)}).`)}
- }else warn('No GitHub App ID and key: projects cannot join and reviews are not posted.');
+ if(config.webhookSecret)ok('GitHub webhook secret set');
+  else fail(`No ${envName('github-webhook-secret')}: GitHub webhooks would be refused, so no labelled work would arrive.`);
+ }else warn('No GitHub App ID and key: projects cannot join and results are not posted.');
  if(!config.github)warn('No GitHub client ID: nodes pair only when the operator approves them at /pair.');
 
  if(offline){out(failed?`${failed} problem${failed===1?'':'s'}.`:'Configuration is valid (GitHub not contacted).');return failed?1:0}
@@ -167,7 +179,9 @@ export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,o
     const extra=Object.keys(granted).filter(p=>!(p in APP_PERMISSIONS));
     if(wrong.length)warn(`The app should have ${wrong.join(', ')} (it has ${JSON.stringify(granted)}).`);
     if(extra.length)warn(`The app has permissions Kinetic does not use: ${extra.join(', ')}. Remove them.`);
-    if(Array.isArray(body.events)&&body.events.length)warn(`The app subscribes to events (${body.events.join(', ')}); Kinetic uses none.`);
+    const events:string[]=Array.isArray(body.events)?body.events:[];
+    const missing=APP_EVENTS.filter(e=>!events.includes(e));
+    if(missing.length)fail(`The app does not subscribe to the webhook events ${missing.join(', ')}; check them under "Subscribe to events".`);
    }else if(status===401)fail(`GitHub rejected App ID ${config.githubApp.appId} with this key. Check the App ID and that the key belongs to this app and is not revoked.`);
    else fail(`GitHub answered ${status} for the app.`);
   }catch(e){warn(`Could not reach GitHub to check the app (${(e as Error).message}).`)}

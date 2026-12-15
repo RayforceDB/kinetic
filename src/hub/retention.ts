@@ -1,52 +1,37 @@
 import type {Database} from 'bun:sqlite';
+import type {Store} from './store';
 
-// Housekeeping for tables that only grow. Short-lived records are dropped once
-// they can no longer matter; dedup markers for pull request heads are dropped
-// after 90 days, which at worst costs intake one more patch fetch for a PR
-// that is still open at the same head. Checkpoint results are cleared 30 days
-// after their review is posted or their work superseded or abandoned. The contribution ledger (work,
-// work_attempt, node_dispatch, work_publication, device_pair_keys, projects)
-// is never pruned: it is the public record of who did what.
+// Housekeeping, run at start-up and after the events that end a task, never on
+// a clock. Expired pairing requests are dropped. 30 days after a task was
+// published, abandoned, cancelled or superseded, its journal entries and
+// workspace patch are compacted: the events stay (who did what, when) but
+// their contents go. Room messages, attempts and credits are never pruned.
 
 export const DAY=86400_000;
-export const MARKER_DAYS=90;
-export const RETENTION_EVERY_MS=3600_000;
-
-export type Pruned={nonces:number,pairRequests:number,githubPairRequests:number,intakeSkips:number,intakeQueued:number,checkpoints:number};
-// Checkpoint results (model output) are needed until the review is posted, or
-// the work is superseded or abandoned; then for this long, for inspection.
-export const CHECKPOINT_DAYS=30;
-
-const rules:[keyof Pruned,string,string,(now:number)=>number][]=[
- ['nonces','device_nonce','expiry < ?',now=>now],
- ['pairRequests','device_pair_requests','expires_at <= ?',now=>now],
- ['githubPairRequests','github_pair_requests','expires_at <= ?',now=>now],
- ['intakeSkips','intake_skips','at < ?',now=>now-MARKER_DAYS*DAY],
- ['intakeQueued','intake_queued','at < ?',now=>now-MARKER_DAYS*DAY],
-];
+export const JOURNAL_DAYS=30;
+export type Pruned={pairRequests:number,githubPairRequests:number,compacted:number};
+const ending=new Set(['task.published','task.abandoned','task.cancelled','task.superseded','task.done']);
 
 export function prune(db:Database,now=Date.now()):Pruned{
- const counts={} as Pruned;
- for(const [name,table,where,cutoff] of rules){
-  const exists=db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table);
-  counts[name]=exists?db.run(`DELETE FROM ${table} WHERE ${where}`,[cutoff(now)]).changes:0;
- }
- // Who finished which step stays forever; what the agent wrote does not.
- const steps=db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='work_step'").get();
- const posted=db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='work_publication'").get();
- counts.checkpoints=steps?db.run(`UPDATE work_step SET result=NULL WHERE result IS NOT NULL AND done_at<? AND work_key IN (
-  SELECT key FROM work WHERE state IN ('superseded','abandoned')${posted?" OR key IN (SELECT work_key FROM work_publication WHERE posted_at IS NOT NULL)":''})`,[now-CHECKPOINT_DAYS*DAY]).changes:0;
- return counts;
+ const has=(t:string)=>!!db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(t);
+ const pairRequests=has('device_pair_requests')?db.run('DELETE FROM device_pair_requests WHERE expires_at<=?',[now]).changes:0;
+ const githubPairRequests=has('github_pair_requests')?db.run('DELETE FROM github_pair_requests WHERE expires_at<=?',[now]).changes:0;
+ const due=db.query<{id:number},[number]>(`SELECT id FROM task WHERE compacted=0 AND ended_at IS NOT NULL AND ended_at<?
+  AND (state IN ('abandoned','cancelled','superseded') OR (state='done' AND (published_at IS NOT NULL OR parent IS NOT NULL)))`).all(now-JOURNAL_DAYS*DAY);
+ for(const {id} of due)db.transaction(()=>{
+  db.run(`UPDATE event SET data=json_object('attempt',json_extract(data,'$.attempt'),'n',json_extract(data,'$.n'),
+   'entries',json('[]'),'compacted',json_array_length(data,'$.entries')) WHERE subject=? AND type='task.journal'`,[String(id)]);
+  db.run("UPDATE task SET patch='',compacted=1 WHERE id=?",[id]);
+ })();
+ return {pairRequests,githubPairRequests,compacted:due.length};
 }
 
-// Prunes now and then every hour, logging one JSON line per run.
-export function retention(db:Database,log:(line:Record<string,unknown>)=>void,every=RETENTION_EVERY_MS,now=Date.now){
+// Prunes now, and again after each event that ends a task.
+export function retention(store:Store,log:(line:Record<string,unknown>)=>void){
  const run=()=>{
-  try{log({level:'info',job:'retention',...prune(db,now())})}
+  try{const r=prune(store.db,store.now());if(r.compacted||r.pairRequests||r.githubPairRequests)log({level:'info',job:'retention',...r})}
   catch(e){log({level:'error',job:'retention',error:String((e as Error)?.message??e).slice(0,500)})}
  };
  run();
- const timer=setInterval(run,every);
- timer.unref?.();
- return ()=>clearInterval(timer);
+ return store.listen(e=>{if(ending.has(e.type))run()});
 }

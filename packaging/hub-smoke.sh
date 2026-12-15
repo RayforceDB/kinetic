@@ -1,6 +1,7 @@
 #!/bin/sh
 # Starts a compiled kinetic-hub binary on a scratch database and checks that
-# it serves health, the embedded public site and backups.
+# it serves health, the embedded public site, the REST API, the bus, MCP,
+# GitHub webhooks, its operator commands and backups.
 # Usage: sh packaging/hub-smoke.sh path/to/kinetic-hub [expected-version]
 set -eu
 
@@ -24,6 +25,7 @@ KINETIC_HUB_ORIGIN=https://hub.example.org
 KINETIC_HUB_DB=$work/hub.db
 KINETIC_HUB_LISTEN=127.0.0.1:0
 KINETIC_HUB_OPERATOR_VERIFIER=$(printf '%064d' 0)
+KINETIC_HUB_GITHUB_WEBHOOK_SECRET=smoke-test-webhook-secret
 ENV
 chmod 600 "$work/hub.env"
 "$binary" check --offline --config="$work/hub.env" > "$work/check.log"
@@ -49,6 +51,25 @@ curl -fsS "${url}style.css" > /dev/null
 curl -fsS -o "$work/hero.webp" "${url}img/hero-1280.webp"
 head -c 12 "$work/hero.webp" | grep -q WEBP
 KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" health --config="$work/hub.env"
+
+# REST: stats and public rooms.
+curl -fsS "${url}api/v1/stats" | grep -q '"work":{'
+curl -fsS "${url}api/v1/rooms" | grep -q '"#lobby"'
+# The bus refuses a plain request: it needs a WebSocket upgrade.
+[ "$(curl -s -o /dev/null -w '%{http_code}' "${url}bus/v1")" = 426 ]
+# The bus greets a WebSocket client with hello.
+bun -e "const w=new WebSocket('ws://127.0.0.1:$port/bus/v1');w.onmessage=e=>{const m=JSON.parse(e.data);process.exit(m.method==='hello'&&m.params.protocol==='kinetic.bus.v1'?0:1)};setTimeout(()=>process.exit(2),5000)"
+# Webhooks: an unsigned delivery is refused, a signed ping is accepted.
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'x-github-event: ping' --data '{}' "${url}github/webhook")" = 401 ]
+signature=$(printf '{}' | openssl dgst -sha256 -hmac smoke-test-webhook-secret | sed 's/^.* //')
+curl -fsS -X POST -H 'x-github-event: ping' -H "x-hub-signature-256: sha256=$signature" --data '{}' "${url}github/webhook" | grep -q '"ok":true'
+# Operator commands against the live database, and MCP with the token they make.
+KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" role list --config="$work/hub.env" | grep -q '^review'
+token=$(KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" token create smoke --config="$work/hub.env" 2>/dev/null)
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' --data '{}' "${url}mcp")" = 401 ]
+curl -fsS -X POST -H 'content-type: application/json' -H "authorization: Bearer $token" \
+    --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "${url}mcp" | grep -q '"tasks.list"'
+KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" waiting --config="$work/hub.env" 2>&1 | grep -q 'Nothing is waiting'
 "$binary" backup "$work/backup.db" --config="$work/hub.env" 2> "$work/backup.log"
 grep -q 'schema version' "$work/backup.log"
 kill "$pid"

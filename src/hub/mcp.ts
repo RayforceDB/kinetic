@@ -1,0 +1,238 @@
+import pkg from '../../package.json';
+import {check,MESSAGE_KINDS,type TaskAssign} from '../shared/bus';
+import {api as restApi} from './api';
+import {Refused,type Attempt,type Coordinator} from './coordinator';
+import {mediaType,readText} from './http';
+import {RoomError,taskRoom,type Rooms,type Speaker} from './rooms';
+import type {HubEvent,Store} from './store';
+import {tokenName} from './tokens';
+
+// MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
+// stream), stateless, bearer token. Operator and brain tokens steer the hub;
+// an attempt's token, handed to its agent in task.assign, sees only the
+// agent's tools (rooms, notes, approvals, subtasks and handoff) and expires
+// when the attempt ends. Tools that wait hold the request open and return the
+// moment the awaited event is in the log, or when the caller's wait is over.
+
+const versions=['2025-06-18','2025-03-26','2024-11-05'];
+const bodyLimit=1024*1024,maxWaitS=600;
+type Caller={kind:'brain',name:string}|{kind:'agent',attempt:Attempt};
+type Tool={description:string,inputSchema:Record<string,unknown>,run:(args:Record<string,any>,c:Caller)=>unknown|Promise<unknown>};
+const obj=(properties:Record<string,unknown>,required:string[]=[])=>({type:'object',properties,required,additionalProperties:false});
+const S={type:'string'},I={type:'integer'},B={type:'boolean'};
+const taskId={type:'string',description:'Task id, as in events and task.assign'};
+const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to wait at most'};
+class ToolError extends Error{}
+
+export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void};
+
+export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
+ const {db}=store,rest=restApi(db);
+ const restJson=async(path:string)=>(await rest(new Request(options.origin+path))!.json());
+ const id=(v:unknown)=>{const n=typeof v==='number'?v:typeof v==='string'&&/^\d{1,15}$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n))throw new ToolError('Give a task id');return n};
+ const speaker=(c:Caller):Speaker=>c.kind==='brain'?{kind:'brain',name:c.name,key:'t:'+c.name}
+  :{kind:'agent',login:c.attempt.login,account:c.attempt.account,task:c.attempt.task,attempt:c.attempt.n,key:`a:${c.attempt.task}:${c.attempt.n}`};
+ const wait=(v:unknown,fallback:number)=>Math.min(maxWaitS,Math.max(0,Number.isFinite(v)?Number(v):fallback))*1000;
+ // The caller's attempt ended: stop waiting on its behalf.
+ const ended=(c:Caller)=>(e:HubEvent)=>c.kind==='agent'&&e.subject===String(c.attempt.task)&&['task.released','task.done','task.cancelled','task.superseded','task.abandoned'].includes(e.type);
+ const agent=(c:Caller)=>{if(c.kind!=='agent')throw new ToolError('Only an agent working on a task calls this');return c.attempt};
+ const usageBy=(group:string)=>{
+  const key={task:'t.id',contributor:'a.login',project:'t.repo',role:'t.role'}[group];
+  if(!key)throw new ToolError('by is task, contributor, project or role');
+  return db.query<Record<string,unknown>,[]>(`SELECT ${key} AS key,sum(a.input_tokens) AS input_tokens,sum(a.output_tokens) AS output_tokens,round(sum(a.cost_usd),6) AS cost_usd,
+   COUNT(*) AS attempts FROM attempt a JOIN task t ON t.id=a.task GROUP BY 1 ORDER BY cost_usd DESC,input_tokens DESC LIMIT 500`).all();
+ };
+ function taskView(n:number,withJournal:boolean){
+  const t=coord.task(n);
+  if(!t)throw new ToolError('No such task');
+  const attempts=db.query<Record<string,unknown>,[number]>('SELECT n,node,login,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd FROM attempt WHERE task=? ORDER BY n').all(n);
+  const children=db.query<{id:number,role:string,title:string,state:string},[number]>('SELECT id,role,title,state FROM task WHERE parent=? ORDER BY id').all(n);
+  return {...t,patch:t.patch.length>200_000?t.patch.slice(0,200_000)+'\n… (truncated)':t.patch,attempts,children,contributors:coord.contributors(n).map(c=>c.login),
+   ...withJournal?{journal:coord.context(n)}:{}};
+ }
+
+ const operatorTools:Record<string,Tool>={
+  'tasks.list':{description:'List tasks, newest first. Filter by state (open, assigned, waiting, done, superseded, abandoned, cancelled) and repository.',
+   inputSchema:obj({state:S,repo:S,limit:{...I,minimum:1,maximum:500},before:I}),
+   run:a=>db.query<Record<string,unknown>,any[]>(`SELECT t.id,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.failures,t.parent,t.created_at,t.ended_at,t.comment_url,t.pull_url,
+    (SELECT sum(input_tokens+output_tokens) FROM attempt WHERE task=t.id) AS tokens,(SELECT round(sum(cost_usd),6) FROM attempt WHERE task=t.id) AS cost_usd
+    FROM task t WHERE (?1 IS NULL OR t.state=?1) AND (?2 IS NULL OR lower(t.repo)=lower(?2)) AND (?3 IS NULL OR t.id<?3) ORDER BY t.id DESC LIMIT ?4`)
+    .all(a.state??null,a.repo??null,a.before??null,Math.min(500,Math.max(1,a.limit??100)))},
+  'task.get':{description:'One task with its attempts, subtasks, usage, latest patch and, unless journal is false, its whole journal and thread.',
+   inputSchema:obj({id:taskId,journal:B},['id']),run:a=>taskView(id(a.id),a.journal!==false)},
+  'events.since':{description:'Events after a sequence number, oldest first: the hub\'s whole history.',
+   inputSchema:obj({since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000},types:{type:'array',items:S}}),
+   run:a=>store.since(Math.max(0,a.since??0),Math.min(1000,a.limit??200),{types:Array.isArray(a.types)?a.types:undefined})},
+  'contributors.list':{description:'Contributors with what they did, credits and usage.',inputSchema:obj({}),run:()=>restJson('/api/v1/contributors?limit=100')},
+  'usage.summary':{description:'Tokens and cost summed by task, contributor, project or role.',inputSchema:obj({by:{type:'string',enum:['task','contributor','project','role']}},['by']),run:a=>usageBy(a.by)},
+  'waiting.list':{description:'Approval requests waiting on a person: what the agent asked, on which task.',inputSchema:obj({}),run:()=>rooms.waiting()},
+  'role.define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it.',inputSchema:obj({name:S,prompt:S},['name','prompt']),
+   run:a=>({name:a.name,version:coord.defineRole(String(a.name),String(a.prompt))})},
+  'task.prioritize':{description:'Set a task\'s priority; higher goes to free agents first.',inputSchema:obj({id:taskId,priority:I},['id','priority']),
+   run:a=>{coord.prioritize(id(a.id),a.priority);return {ok:true}}},
+  'task.cancel':{description:'Cancel a live task; its agent is told to stop.',inputSchema:obj({id:taskId,reason:S},['id']),run:a=>{coord.cancel(id(a.id),String(a.reason??'cancelled by an operator'));return {ok:true}}},
+  'task.reopen':{description:'Reopen an ended task, keeping its journal and patch.',inputSchema:obj({id:taskId},['id']),run:a=>{coord.reopen(id(a.id));return {ok:true}}},
+  'room.create':{description:'Create a room, #name. Public rooms are readable by anyone and on the site.',inputSchema:obj({room:S,public:B},['room']),
+   run:a=>({created:rooms.create(String(a.room),a.public!==false)})},
+ };
+ const shared:Record<string,Tool>={
+  'rooms.list':{description:'Rooms you can read, with message counts.',inputSchema:obj({}),run:(_,c)=>rooms.list(speaker(c))},
+  'room.read':{description:'Messages in a room after a sequence number. Agents see their own task thread, and elsewhere what mentions them.',
+   inputSchema:obj({room:S,since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000}},['room']),run:(a,c)=>rooms.read(speaker(c),String(a.room),a.since??0,a.limit??200)},
+  'room.post':{description:'Post in a room. Mention @brain, @LOGIN or @agent:TASK to reach them. Answers and approval replies give reply_to.',
+   inputSchema:obj({room:S,text:S,kind:{type:'string',enum:MESSAGE_KINDS},mentions:{type:'array',items:S},reply_to:I,decision:{type:'string',enum:['approve','deny']}},['room','text']),
+   run:(a,c)=>{
+    const p=check['room.post'](a);
+    if(!p)throw new ToolError('Invalid message: see the input schema');
+    return rooms.post(speaker(c),p.room,p.text,{kind:p.kind,mentions:p.mentions,reply_to:p.reply_to,decision:p.decision});
+   }},
+ };
+ const agentTools:Record<string,Tool>={
+  ...shared,
+  'room.ask':{description:'Ask a question in a room and wait for the first answer (a reply to it). Returns answer null if nobody answers in time; carry on and read the room later.',
+   inputSchema:obj({room:S,question:S,mentions:{type:'array',items:S},wait_seconds:waitS},['room','question']),
+   run:async(a,c)=>{
+    const q=rooms.post(speaker(c),String(a.room),String(a.question),{kind:'question',mentions:Array.isArray(a.mentions)?a.mentions:['brain']});
+    return {question:q.seq,answer:await rooms.answer(q.seq,q.room,wait(a.wait_seconds,120),ended(c))};
+   }},
+  'task.note':{description:'Leave a note in your task thread for whoever continues this work.',inputSchema:obj({text:S},['text']),
+   run:(a,c)=>rooms.post(speaker(c),taskRoom(agent(c).task),String(a.text),{kind:'note'})},
+  'approval.request':{description:'Ask a person to approve something before you do it, and wait for the decision. Give request instead of text to keep waiting on an earlier one.',
+   inputSchema:obj({text:S,request:I,wait_seconds:waitS}),
+   run:async(a,c)=>{
+    const at=agent(c),room=taskRoom(at.task);
+    let seq:number;
+    if(a.request!==undefined){
+     const m=rooms.message(Number(a.request));
+     if(!m||m.room!==room||m.kind!=='approval.request')throw new ToolError('request is not an approval request in your task thread');
+     seq=m.seq;
+    }else{
+     if(typeof a.text!=='string')throw new ToolError('Give text, or request');
+     seq=rooms.post(speaker(c),room,a.text,{kind:'approval.request',mentions:['brain']}).seq;
+    }
+    coord.waiting(at.task,at.n,seq);
+    const reply=await rooms.answer(seq,room,wait(a.wait_seconds,maxWaitS),ended(c),'approval.reply');
+    return reply?{request:seq,decision:reply.decision,text:reply.text,from:reply.from}:{request:seq,decision:null,pending:true};
+   }},
+  'task.spawn':{description:'Split off a subtask with a role and a prompt. It is queued for the first free agent; collect its result with task.await.',
+   inputSchema:obj({role:S,title:S,prompt:S,budget_tokens:{...I,minimum:1}},['role','title','prompt']),
+   run:(a,c)=>{
+    const p=check['task.spawn'](a);
+    if(!p)throw new ToolError('task.spawn takes role, title (up to 200), prompt and optionally budget_tokens');
+    return {task:String(coord.spawn(agent(c),p).id)};
+   }},
+  'task.await':{description:'The result of a subtask you spawned: returns when it is done (or ends otherwise), or at once with its state when wait is false.',
+   inputSchema:obj({task:taskId,wait:B,wait_seconds:waitS},['task']),
+   run:async(a,c)=>{
+    const at=agent(c),n=id(a.task),t=coord.task(n);
+    if(!t||t.parent!==at.task)throw new ToolError('Not a subtask of your task');
+    const over=(s:string)=>!['open','assigned','waiting'].includes(s);
+    if(a.wait===false||over(t.state))return coord.result(n);
+    await new Promise<void>(resolve=>{
+     let off=()=>{};
+     const timer=setTimeout(()=>{off();resolve()},wait(a.wait_seconds,maxWaitS));
+     const stop=ended(c);
+     off=store.listen(e=>{if((e.subject===String(n)&&['task.done','task.abandoned','task.cancelled','task.superseded'].includes(e.type))||stop(e)){clearTimeout(timer);off();resolve()}});
+     if(over(coord.task(n)!.state)){clearTimeout(timer);off();resolve()}
+    });
+    return coord.result(n);
+   }},
+  'task.handoff':{description:'Pass your task on with a note: to "queue", or to "agent:TASK", the agent working on TASK, if its node has a free slot. You stop working on it.',
+   inputSchema:obj({to:S,note:S},['to','note']),
+   run:(a,c)=>{
+    const p=check['task.handoff']({...a,to:typeof a.to==='string'?a.to.replace(/^@/,''):a.to});
+    if(!p)throw new ToolError('to is queue or agent:TASK, note is text');
+    const sent=coord.handOff(agent(c),p);
+    if(sent)options.deliver(sent.pin,sent.assign);
+    return {to:sent?p.to:'queue'};
+   }},
+ };
+ const brainTools={...operatorTools,...shared};
+
+ const resources=[
+  {uri:'kinetic://events',name:'events',description:'The event log; add ?since=SEQ',mimeType:'application/json'},
+  {uri:'kinetic://tasks',name:'tasks',description:'Live and recent tasks',mimeType:'application/json'},
+  {uri:'kinetic://roles',name:'roles',description:'Roles and their prompts',mimeType:'application/json'},
+  {uri:'kinetic://contributors',name:'contributors',description:'Contributors and credits',mimeType:'application/json'},
+  {uri:'kinetic://projects',name:'projects',description:'Projects the App is installed on',mimeType:'application/json'},
+  {uri:'kinetic://rooms',name:'rooms',description:'Rooms',mimeType:'application/json'},
+ ];
+ async function readResource(uri:string,c:Caller){
+  const u=new URL(uri);
+  if(u.protocol!=='kinetic:')throw new ToolError('Unknown resource');
+  const what=u.host+u.pathname;
+  if(what==='events')return store.since(Number(u.searchParams.get('since')??0)||0,1000);
+  if(what==='tasks')return operatorTools['tasks.list']!.run({},c);
+  if(what==='roles')return coord.roles();
+  if(what==='contributors')return restJson('/api/v1/contributors?limit=100');
+  if(what==='projects')return restJson('/api/v1/projects');
+  if(what==='rooms')return rooms.list(speaker(c));
+  const m=/^tasks\/(\d+)$/.exec(what);
+  if(m)return taskView(Number(m[1]),true);
+  throw new ToolError('Unknown resource');
+ }
+
+ async function rpc(m:any,c:Caller):Promise<object|null>{
+  const ok=(result:unknown)=>({jsonrpc:'2.0',id:m.id,result});
+  const err=(code:number,message:string)=>({jsonrpc:'2.0',id:m.id??null,error:{code,message}});
+  if(!m||m.jsonrpc!=='2.0'||typeof m.method!=='string')return err(-32600,'Invalid request');
+  if(m.id===undefined)return null;   // notifications, such as notifications/initialized
+  const tools=c.kind==='brain'?brainTools:agentTools;
+  switch(m.method){
+   case 'initialize':{
+    const asked=m.params?.protocolVersion;
+    return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
+     serverInfo:{name:'kinetic-hub',version:pkg.version},
+     instructions:c.kind==='brain'?'Steer a Kinetic hub: read its event log, tasks and rooms; define roles, prioritise, cancel and reopen tasks; answer agents in rooms.'
+      :`You are the agent on Kinetic task ${c.attempt.task}. Use rooms to ask and answer, task.note for whoever continues, approval.request before risky steps, task.spawn and task.await to split work, task.handoff to pass it on.`});
+   }
+   case 'ping':return ok({});
+   case 'tools/list':return ok({tools:Object.entries(tools).map(([name,t])=>({name,description:t.description,inputSchema:t.inputSchema}))});
+   case 'tools/call':{
+    const tool=tools[m.params?.name];
+    if(!tool)return err(-32602,`Unknown tool ${String(m.params?.name).slice(0,64)}`);
+    try{
+     const value=await tool.run(m.params?.arguments??{},c);
+     return ok({content:[{type:'text',text:JSON.stringify(value)}],structuredContent:Array.isArray(value)?{items:value}:value??{}});
+    }catch(e){
+     if(e instanceof ToolError||e instanceof Refused||e instanceof RoomError)return ok({content:[{type:'text',text:e.message}],isError:true});
+     throw e;
+    }
+   }
+   case 'resources/list':return c.kind==='brain'?ok({resources}):ok({resources:[]});
+   case 'resources/templates/list':return ok({resourceTemplates:c.kind==='brain'?[{uriTemplate:'kinetic://tasks/{id}',name:'task',mimeType:'application/json'},{uriTemplate:'kinetic://events?since={seq}',name:'events since',mimeType:'application/json'}]:[]});
+   case 'resources/read':{
+    if(c.kind!=='brain')return err(-32002,'Resource not found');
+    try{return ok({contents:[{uri:m.params?.uri,mimeType:'application/json',text:JSON.stringify(await readResource(String(m.params?.uri),c))}]})}
+    catch(e){if(e instanceof ToolError)return err(-32002,'Resource not found');throw e}
+   }
+  }
+  return err(-32601,'Method not found');
+ }
+
+ return async(req:Request,hold?:()=>void):Promise<Response>=>{
+  const plain=(status:number,body:unknown=null,headers:Record<string,string>={})=>body===null?new Response(null,{status,headers:{'cache-control':'no-store',...headers}})
+   :Response.json(body,{status,headers:{'cache-control':'no-store',...headers}});
+  const origin=req.headers.get('origin');
+  if(origin&&origin!==options.origin)return plain(403,{error:'origin'});
+  const bearer=/^Bearer (\S{1,256})$/.exec(req.headers.get('authorization')??'')?.[1];
+  let caller:Caller|null=null;
+  if(bearer){
+   const name=tokenName(db,bearer);
+   if(name)caller={kind:'brain',name};
+   else{const a=coord.attemptByToken(bearer);if(a)caller={kind:'agent',attempt:a}}
+  }
+  if(!caller)return plain(401,{error:'unauthorized'},{'www-authenticate':'Bearer realm="kinetic-hub"'});
+  if(req.method!=='POST')return plain(405,null,{allow:'POST'});
+  if(mediaType(req)!=='application/json')return plain(415,{error:'json'});
+  const text=await readText(req,bodyLimit);
+  if(text===null)return plain(413,{error:'too-large'});
+  let body:unknown;
+  try{body=JSON.parse(text)}catch{return plain(400,{jsonrpc:'2.0',id:null,error:{code:-32700,message:'Parse error'}})}
+  hold?.();
+  const batch=Array.isArray(body);
+  const replies=(await Promise.all((batch?body as unknown[]:[body]).slice(0,50).map(m=>rpc(m,caller!)))).filter(r=>r!==null);
+  if(!replies.length)return plain(202);
+  return plain(200,batch?replies:replies[0]);
+ };
+}

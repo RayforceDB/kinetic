@@ -240,6 +240,177 @@ export function stepsSchema(db:Database,now=Date.now()){
  }
 }
 
+// Version 3: the event-driven hub (ARCHITECTURE.md). One ordered event log;
+// tasks, attempts, roles, nodes, rooms and tokens are materialised beside it in
+// the same transactions. The polling channel's tables (node_dispatch and its
+// refusals, failures and releases, panel_poll and panel_clock, device_nonce),
+// steps and intake markers are dropped. Work that had ended is carried over as
+// tasks with their attempts, so the public record of who did what survives;
+// work still open or assigned ends as superseded, and the start-up
+// reconciliation with GitHub opens fresh tasks for whatever is still labelled.
+export const v3=`
+CREATE TABLE IF NOT EXISTS event (
+ seq INTEGER PRIMARY KEY,
+ ts INTEGER NOT NULL,
+ type TEXT NOT NULL,
+ subject TEXT NOT NULL,
+ data TEXT NOT NULL,
+ public INTEGER NOT NULL CHECK (public IN (0, 1))
+) STRICT;
+CREATE INDEX IF NOT EXISTS event_subject ON event (subject, seq);
+CREATE TABLE IF NOT EXISTS role (
+ name TEXT PRIMARY KEY,
+ prompt TEXT NOT NULL,
+ version INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS task (
+ id INTEGER PRIMARY KEY,
+ repo TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK (kind IN ('pr','issue')),
+ number INTEGER NOT NULL,
+ ref TEXT NOT NULL,
+ base TEXT,
+ target TEXT,
+ role TEXT NOT NULL,
+ title TEXT NOT NULL,
+ body TEXT,
+ author_id INTEGER,
+ state TEXT NOT NULL CHECK (state IN ('open','assigned','waiting','done','superseded','abandoned','cancelled')),
+ priority INTEGER NOT NULL DEFAULT 0,
+ failures INTEGER NOT NULL DEFAULT 0,
+ attempts INTEGER NOT NULL DEFAULT 0,
+ patch TEXT NOT NULL DEFAULT '',
+ output TEXT,
+ comment_url TEXT,
+ pull_url TEXT,
+ published_at INTEGER,
+ publish_tries INTEGER NOT NULL DEFAULT 0,
+ publish_error TEXT,
+ created_at INTEGER NOT NULL,
+ ended_at INTEGER,
+ compacted INTEGER NOT NULL DEFAULT 0,
+ parent INTEGER REFERENCES task(id),
+ depth INTEGER NOT NULL DEFAULT 0,
+ prompt TEXT,
+ budget_tokens INTEGER
+) STRICT;
+CREATE INDEX IF NOT EXISTS task_parent ON task (parent) WHERE parent IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS task_live ON task (lower(repo), number, role) WHERE state IN ('open','assigned','waiting') AND parent IS NULL;
+CREATE INDEX IF NOT EXISTS task_open ON task (priority DESC, id) WHERE state = 'open';
+CREATE INDEX IF NOT EXISTS task_ended ON task (ended_at) WHERE compacted = 0 AND ended_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS attempt (
+ task INTEGER NOT NULL REFERENCES task(id),
+ n INTEGER NOT NULL,
+ node TEXT NOT NULL,
+ account INTEGER,
+ login TEXT,
+ assigned_at INTEGER NOT NULL,
+ ended_at INTEGER,
+ outcome TEXT CHECK (outcome IN ('done','yield','lost','failed','cancelled','handoff')),
+ reason TEXT,
+ entries INTEGER NOT NULL DEFAULT 0,
+ checkpoint INTEGER NOT NULL DEFAULT -1,
+ token TEXT UNIQUE,
+ input_tokens INTEGER NOT NULL DEFAULT 0,
+ output_tokens INTEGER NOT NULL DEFAULT 0,
+ cost_usd REAL NOT NULL DEFAULT 0,
+ PRIMARY KEY (task, n)
+) STRICT;
+CREATE INDEX IF NOT EXISTS attempt_live ON attempt (node) WHERE outcome IS NULL;
+CREATE INDEX IF NOT EXISTS attempt_account ON attempt (account, assigned_at);
+CREATE TABLE IF NOT EXISTS journal (
+ task INTEGER NOT NULL,
+ attempt INTEGER NOT NULL,
+ n INTEGER NOT NULL,
+ seq INTEGER NOT NULL,
+ PRIMARY KEY (task, attempt, n)
+) STRICT;
+CREATE TABLE IF NOT EXISTS node (
+ pin TEXT PRIMARY KEY,
+ account INTEGER,
+ login TEXT,
+ agents INTEGER NOT NULL DEFAULT 0,
+ projects TEXT NOT NULL DEFAULT '"all"',
+ online INTEGER NOT NULL DEFAULT 0,
+ seen_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS room (
+ name TEXT PRIMARY KEY,
+ public INTEGER NOT NULL CHECK (public IN (0, 1)),
+ task INTEGER,
+ created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS token (
+ name TEXT PRIMARY KEY,
+ hash TEXT NOT NULL UNIQUE,
+ created_at INTEGER NOT NULL,
+ revoked_at INTEGER
+) STRICT;
+CREATE TABLE IF NOT EXISTS mute (
+ who TEXT PRIMARY KEY,
+ at INTEGER NOT NULL
+) STRICT;
+`;
+const dropped=['panel_clock','node_refusal_reason','node_refusal','node_failure','node_release','node_dispatch','panel_poll','device_nonce',
+ 'work_step','work_attempt','work_publication','work','intake_skips','intake_queued'];
+
+export const defaultRoles:Record<string,string>={
+ review:`You are reviewing a pull request for its maintainers. Read the change and the code around it, build and run the tests if the project has them, and check what the change claims to do.
+
+Post one clear, actionable review as your final answer, in Markdown:
+- Start with a one-line verdict: looks good, needs changes, or cannot tell.
+- List concrete problems, most important first, each with the file and line, why it is wrong and how to fix it.
+- Mention tests that are missing or that you ran, and their result.
+- Leave out praise, style nits a formatter would catch, and anything you are not sure of.
+
+Do not change files: a review has no patch.`,
+ fix:`You are fixing a GitHub issue for its maintainers. Understand the issue, find its cause, and implement the fix in the working tree.
+
+- Keep the change minimal and in the project's existing style; do not refactor unrelated code.
+- Add or update a test that shows the fix when the project has tests, and run the test suite if one exists.
+- If the issue is unclear or cannot be fixed safely, change nothing and explain why.
+
+Your final answer is posted on the issue: say what was wrong, what you changed and how you verified it. Your workspace changes become a pull request.`,
+};
+
+function eventsSchema(db:Database,now=Date.now()){
+ const table=(name:string)=>!!db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
+ db.exec(v3);
+ const emit=(type:string,subject:string,data:unknown,pub:boolean)=>db.run('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,?)',[now,type,subject,JSON.stringify(data),pub?1:0]);
+ let carried=0;
+ if(table('work')&&table('work_attempt')){
+  const login=(id:string)=>`(SELECT github_login FROM device_pair_keys k WHERE k.github_id=${id} ORDER BY approved_at DESC LIMIT 1)`;
+  const hasLogins=table('device_pair_keys')&&columns(db,'device_pair_keys').has('github_login');
+  const pub=table('work_publication');
+  carried=db.run(`INSERT INTO task (id,repo,kind,number,ref,base,role,title,author_id,state,failures,attempts,output,comment_url,published_at,created_at,ended_at)
+   SELECT w.key,w.repo,'pr',w.number,w.head,w.base,w.role,w.repo||'#'||w.number,w.author_id,
+    CASE WHEN w.state IN ('open','assigned') THEN 'superseded' ELSE w.state END,
+    ${columns(db,'work').has('failures')?'w.failures':'0'},w.attempts,NULL,
+    ${pub?'(SELECT url FROM work_publication p WHERE p.work_key=w.key)':'NULL'},${pub?'(SELECT posted_at FROM work_publication p WHERE p.work_key=w.key)':'NULL'},
+    w.created_at,? FROM work w`,[now]).changes;
+  const steps=table('work_step');
+  db.run(`INSERT INTO attempt (task,n,node,account,login,assigned_at,ended_at,outcome,reason,entries)
+   SELECT a.work_key,a.round,a.node_pin,a.account_id,${hasLogins?login('a.account_id'):'NULL'},a.assigned_at,coalesce(a.settled_at,?),
+    CASE a.outcome WHEN 'finished' THEN 'done' WHEN 'failed' THEN 'failed' WHEN 'yielded' THEN 'yield' WHEN 'refused' THEN 'yield' ELSE 'lost' END,
+    ${columns(db,'work_attempt').has('reason')?'a.reason':'NULL'},
+    ${steps?"(SELECT COUNT(*) FROM work_step s WHERE s.dispatch_id=a.dispatch_id AND s.done_at IS NOT NULL)":"0"}
+   FROM work_attempt a WHERE a.work_key IN (SELECT id FROM task)`,[now]);
+ }
+ for(const t of dropped)db.run(`DROP TABLE IF EXISTS ${t}`);
+ emit('hub.migrated','3',{tasks:carried},false);
+ db.run("INSERT INTO room (name,public,created_at) VALUES ('#lobby',1,?) ON CONFLICT DO NOTHING",[now]);
+ emit('room.created','#lobby',{public:true},true);
+ if(table('projects'))for(const p of db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1 ORDER BY full_name').all()){
+  db.run('INSERT INTO room (name,public,created_at) VALUES (?,1,?) ON CONFLICT DO NOTHING',['#'+p.full_name,now]);
+  emit('room.created','#'+p.full_name,{public:true},true);
+ }
+ for(const [name,prompt] of Object.entries(defaultRoles)){
+  db.run('INSERT INTO role (name,prompt,version,updated_at) VALUES (?,?,1,?) ON CONFLICT DO NOTHING',[name,prompt,now]);
+  emit('role.defined',name,{prompt,version:1},false);
+ }
+}
+
 export const migrations:((db:Database)=>void)[]=[
  db=>{
   // Add columns before the statements that index them.
@@ -249,6 +420,7 @@ export const migrations:((db:Database)=>void)[]=[
   db.exec(v1);
  },
  db=>stepsSchema(db),
+ db=>eventsSchema(db),
 ];
 export const schemaVersion=migrations.length;
 

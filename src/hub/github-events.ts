@@ -1,0 +1,191 @@
+import {createHmac,timingSafeEqual} from 'node:crypto';
+import {isRepo,isRoleName} from '../shared/bus';
+import type {Coordinator,Opening} from './coordinator';
+import type {GitHubApp} from './github-app';
+import {readText} from './http';
+import {applyRepos,dropInstallation,listProjects,syncProjects} from './registry';
+import type {Store} from './store';
+
+// Where tasks come from: the GitHub App's webhooks, verified with the webhook
+// secret, and one reconciliation pass at start-up. A label `kinetic` opens a
+// task with the default role for its kind (review for a pull request, fix for
+// an issue); `kinetic:NAME` opens one with role NAME. A new head supersedes a
+// pull request's live tasks; unlabelling or closing cancels them. Nothing polls.
+
+export const LABEL='kinetic';
+export const defaultRole={pr:'review',issue:'fix'} as const;
+export const webhookLimit=5*1024*1024;
+const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
+const posInt=(v:unknown):v is number=>Number.isSafeInteger(v)&&(v as number)>0;
+const PAGE=100,MAX_PAGES=10;
+
+export function roleFor(label:unknown,kind:'pr'|'issue'):string|null{
+ if(label===LABEL)return defaultRole[kind];
+ const m=typeof label==='string'?/^kinetic:(.+)$/.exec(label):null;
+ return m&&isRoleName(m[1])?m[1]:null;
+}
+export const sign=(secret:string,body:string)=>'sha256='+createHmac('sha256',secret).update(body).digest('hex');
+export function verifySignature(secret:string,body:string,header:string|null){
+ if(!header||!/^sha256=[0-9a-f]{64}$/.test(header))return false;
+ return timingSafeEqual(Buffer.from(sign(secret,body)),Buffer.from(header));
+}
+
+export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,secret:string|undefined,log:(line:Record<string,unknown>)=>void=()=>{}){
+ const {db}=store;
+ const reply=(status:number,value:unknown={})=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
+ const labelsOf=(item:Record<string,any>)=>Array.isArray(item.labels)?item.labels.map((l:any)=>typeof l==='string'?l:l?.name):[];
+ const roles=(item:Record<string,any>,kind:'pr'|'issue')=>[...new Set(labelsOf(item).map((l:unknown)=>roleFor(l,kind)).filter((r:string|null):r is string=>r!==null))];
+ const active=(repoId:unknown)=>posInt(repoId)&&!!db.query('SELECT 1 FROM projects WHERE repo_id=? AND active=1').get(repoId);
+
+ function changed({added,removed}:{added:string[],removed:string[]}){
+  for(const r of removed)coord.removeProject(r);
+  for(const r of added){coord.addProject(r);void reconcileProject(r).catch(e=>log({level:'error',job:'reconcile',repo:r,error:String((e as Error)?.message??e).slice(0,300)}))}
+ }
+ // A repository the hub has not registered yet, seen in a webhook of an installation: the installation is consent.
+ function admit(payload:Record<string,any>){
+  const repo=record(payload.repository),inst=record(payload.installation);
+  if(!repo||!posInt(repo.id)||!isRepo(repo.full_name))return false;
+  if(active(repo.id))return true;
+  if(!inst||!posInt(inst.id)||repo.private!==false||repo.archived===true)return false;
+  const diff=applyRepos(db,inst.id,[{id:repo.id,full_name:repo.full_name,private:false}],true,store.now());
+  for(const r of diff.added)coord.addProject(r);
+  return true;
+ }
+
+ function openFor(o:Omit<Opening,'role'>,names:string[]){
+  const opened:number[]=[];
+  for(const role of names){
+   if(!coord.role(role)){log({level:'warn',job:'intake',repo:o.repo,number:o.number,missingRole:role});continue}
+   opened.push(coord.open({...o,role}).id);
+  }
+  return opened;
+ }
+ function pullOpening(repo:string,pr:Record<string,any>):Omit<Opening,'role'>|null{
+  const head=record(pr.head),base=record(pr.base);
+  if(!posInt(pr.number)||typeof head?.sha!=='string'||typeof base?.ref!=='string')return null;
+  const sameRepo=record(head.repo)?.id!==undefined&&record(head.repo)?.id===record(base.repo)?.id;
+  return {repo,kind:'pr',number:pr.number,ref:head.sha,base:base.ref,target:sameRepo&&typeof head.ref==='string'?head.ref:base.ref,
+   title:String(pr.title??'').slice(0,1024)||`${repo}#${pr.number}`,body:typeof pr.body==='string'?pr.body:null,authorId:posInt(pr.user?.id)?pr.user.id:null};
+ }
+ async function issueOpening(repo:string,issue:Record<string,any>,defaultBranch:string,inst:number|null):Promise<Omit<Opening,'role'>|null>{
+  if(!posInt(issue.number))return null;
+  // The commit to start from: the default branch as it is now, so the final patch applies to a known commit.
+  let ref=defaultBranch;
+  if(app&&inst)try{
+   const c=record(await app.installationJson(inst,`/repos/${repo}/commits/${defaultBranch}`));
+   if(typeof c?.sha==='string'&&/^[0-9a-f]{40}$/.test(c.sha))ref=c.sha;
+  }catch(e){log({level:'warn',job:'intake',repo,number:issue.number,error:String((e as Error)?.message??e).slice(0,200)})}
+  return {repo,kind:'issue',number:issue.number,ref,base:defaultBranch,target:defaultBranch,
+   title:String(issue.title??'').slice(0,1024)||`${repo}#${issue.number}`,body:typeof issue.body==='string'?issue.body:null,authorId:posInt(issue.user?.id)?issue.user.id:null};
+ }
+
+ async function event(name:string,p:Record<string,any>){
+  const action=p.action,repo=record(p.repository)?.full_name;
+  if(name==='installation'){
+   const inst=record(p.installation);
+   if(!inst||!posInt(inst.id))return 'ignored';
+   if(action==='deleted'||action==='suspend'){for(const r of dropInstallation(db,inst.id))coord.removeProject(r);return 'removed'}
+   if(action==='created'&&Array.isArray(p.repositories)){changed(applyRepos(db,inst.id,p.repositories,true,store.now()));return 'added'}
+   if(app){const s=await syncProjects(db,app,store.now());changed(s);return 'synced'}
+   return 'ignored';
+  }
+  if(name==='installation_repositories'){
+   const inst=record(p.installation);
+   if(!inst||!posInt(inst.id))return 'ignored';
+   const added=applyRepos(db,inst.id,Array.isArray(p.repositories_added)?p.repositories_added:[],true,store.now());
+   const removed=applyRepos(db,inst.id,Array.isArray(p.repositories_removed)?p.repositories_removed:[],false,store.now());
+   changed({added:added.added,removed:[...added.removed,...removed.removed]});
+   return 'updated';
+  }
+  if(name!=='pull_request'&&name!=='issues')return 'ignored';
+  if(!isRepo(repo)||!admit(p))return 'not-a-project';
+  const kind=name==='pull_request'?'pr':'issue';
+  const item=record(kind==='pr'?p.pull_request:p.issue);
+  if(!item||!posInt(item.number))return 'ignored';
+  if(action==='closed')return `cancelled ${coord.cancelItem(repo,item.number,'closed')}`;
+  if(action==='unlabeled'){
+   const role=roleFor(record(p.label)?.name,kind);
+   return role?`cancelled ${coord.cancelItem(repo,item.number,'unlabeled',role)}`:'ignored';
+  }
+  if(!['labeled','opened','reopened','ready_for_review','synchronize'].includes(action))return 'ignored';
+  if(item.state!=='open'||item.draft===true)return 'ignored';
+  const names=roles(item,kind);
+  if(!names.length)return 'ignored';
+  const o=kind==='pr'?pullOpening(repo,item):await issueOpening(repo,item,String(record(p.repository)?.default_branch??'main'),record(p.installation)?.id??null);
+  if(!o)return 'ignored';
+  return `opened ${openFor(o,names).join(',')}`;
+ }
+
+ async function list(inst:number,path:string):Promise<any[]>{
+  const all:any[]=[];
+  for(let page=1;page<=MAX_PAGES;page++){
+   const items=await app!.installationJson(inst,`${path}${path.includes('?')?'&':'?'}per_page=${PAGE}&page=${page}`);
+   if(!Array.isArray(items))throw Error('Invalid list response');
+   all.push(...items);
+   if(items.length<PAGE)break;
+  }
+  return all;
+ }
+ // Opens tasks for a project's labelled open items, and cancels live tasks whose label or item is gone.
+ async function reconcileProject(repo:string){
+  if(!app)return {opened:0,cancelled:0};
+  const project=listProjects(db).find(p=>p.fullName.toLowerCase()===repo.toLowerCase());
+  if(!project)return {opened:0,cancelled:0};
+  const inst=project.installationId;
+  const labels=(await list(inst,`/repos/${project.fullName}/labels`)).map(l=>l?.name).filter((n:unknown)=>roleFor(n,'pr')!==null);
+  const seen=new Set<string>();let opened=0;
+  const info=record(await app.installationJson(inst,`/repos/${project.fullName}`));
+  const defaultBranch=typeof info?.default_branch==='string'?info.default_branch:'main';
+  const items=new Map<number,Record<string,any>>();
+  for(const label of labels)for(const i of await list(inst,`/repos/${project.fullName}/issues?labels=${label}&state=open`))if(posInt(i?.number))items.set(i.number,i);
+  for(const item of items.values()){
+   const kind=item.pull_request?'pr':'issue';
+   let o:Omit<Opening,'role'>|null;
+   if(kind==='pr'){
+    const pr=record(await app.installationJson(inst,`/repos/${project.fullName}/pulls/${item.number}`));
+    if(!pr||pr.state!=='open'||pr.draft===true)continue;
+    o=pullOpening(project.fullName,{...pr,labels:item.labels});
+   }else o=await issueOpening(project.fullName,item,defaultBranch,inst);
+   if(!o)continue;
+   const names=roles(item,kind);
+   for(const r of names)seen.add(`${item.number} ${r}`);
+   opened+=openFor(o,names).length;
+  }
+  let cancelled=0;
+  for(const t of db.query<{number:number,role:string},[string]>("SELECT DISTINCT number,role FROM task WHERE lower(repo)=lower(?) AND parent IS NULL AND state IN ('open','assigned','waiting')").all(project.fullName))
+   if(!seen.has(`${t.number} ${t.role}`))cancelled+=coord.cancelItem(project.fullName,t.number,'no longer labelled',t.role);
+  return {opened,cancelled};
+ }
+
+ return {
+  async handle(req:Request):Promise<Response>{
+   if(req.method!=='POST')return reply(405,{error:'method'});
+   if(!secret)return reply(503,{error:'webhooks are not configured'});
+   const body=await readText(req,webhookLimit);
+   if(body===null)return reply(413,{error:'too-large'});
+   if(!verifySignature(secret,body,req.headers.get('x-hub-signature-256')))return reply(401,{error:'signature'});
+   const name=req.headers.get('x-github-event')??'';
+   if(name==='ping')return reply(200,{ok:true});
+   let payload:Record<string,any>|null;
+   try{payload=record(JSON.parse(body))}catch{payload=null}
+   if(!payload)return reply(400,{error:'json'});
+   const result=await event(name,payload);
+   log({level:'info',webhook:name,action:payload.action??null,delivery:req.headers.get('x-github-delivery'),result});
+   return reply(200,{ok:true,result});
+  },
+  // Once at start-up: the registry, then every project's labelled items.
+  async reconcile(){
+   if(!app)return null;
+   const sync=await syncProjects(db,app,store.now());
+   changed({added:[],removed:sync.removed});
+   for(const r of sync.added)coord.addProject(r);
+   let opened=0,cancelled=0,failed=0;
+   for(const p of listProjects(db)){
+    try{const r=await reconcileProject(p.fullName);opened+=r.opened;cancelled+=r.cancelled}
+    catch(e){failed++;log({level:'error',job:'reconcile',repo:p.fullName,error:String((e as Error)?.message??e).slice(0,300)})}
+   }
+   return {projects:sync.active,added:sync.added.length,removed:sync.removed.length,opened,cancelled,failed};
+  },
+  reconcileProject,
+ };
+}

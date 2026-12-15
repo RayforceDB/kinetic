@@ -1,138 +1,152 @@
-import type {Database} from 'bun:sqlite';
-import type {GitHubApp} from './github-app';
-import {initWork} from './open-queue';
-import {initDispatch} from './node-dispatch';
-import {assemble,parseSavedResult,type StepResult} from '../shared/step-packet';
+import {GitHubError,type GitHubApp} from './github-app';
+import type {Coordinator,Task} from './coordinator';
+import {applyPatch,PatchError} from './patch';
+import type {Store} from './store';
 
-// Posts finished reviews to their pull requests, credited to every contributor
-// whose agent finished a step of them. A review done in several steps, maybe
-// across handoffs, is assembled from the steps' checkpoints in order. Reviews
-// are COMMENT reviews pinned to the reviewed commit: Kinetic never approves or
-// blocks a merge.
+// Publishing a finished task, as soon as task.done is in the log. A non-empty
+// final patch becomes a branch and a pull request opened by the App, with a
+// Co-authored-by trailer for every contributor so GitHub credits each of them.
+// The final text is posted as a comment on the PR or issue, crediting the same
+// people. Both steps are idempotent: the branch is named after the task and
+// the comment carries a marker, so a crash between them never posts twice.
 
-export type Review={verdict:'pass'|'changes'|'inconclusive',summary:string,findings?:{label:string,items:string[]}[]};
-// GitHub accepts review bodies up to 65536 characters.
+export const maxTries=5;
 const maxQuoted=60000;
-export type PublishSummary={posted:number,existing:number,failed:number,errors:string[]};
-const maxAttempts=5;
+export const marker=(id:number)=>`<!-- kinetic:task:${id} -->`;
+export const branchName=(id:number)=>`kinetic/task-${id}`;
+// Model output cannot mention people, link issues or close comments early.
+export const neutral=(text:string)=>text.replace(/@(?=[A-Za-z0-9-])/g,'@​').replace(/#(?=\d)/g,'#​').replace(/<!--|-->/g,'');
+const credit=(people:{login:string}[])=>people.length?people.map(p=>'@'+p.login).join(', '):'Kinetic contributors';
+export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
+const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 
-// A node's review output: JSON, or JSON in a single ```json fence.
-export function parseReview(output:string):Review|null{
- const fenced=/^```json\r?\n([\s\S]+)\r?\n```[ \t\r\n]*$/.exec(output.trim());
- let value:unknown;
- try{value=JSON.parse(fenced?fenced[1]!:output)}catch{return null}
- if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==2)return null;
- const {verdict,summary}=value as Record<string,unknown>;
- if(verdict!=='pass'&&verdict!=='changes'&&verdict!=='inconclusive')return null;
- if(typeof summary!=='string'||!summary.trim()||Buffer.byteLength(summary)>4096)return null;
- return {verdict,summary};
-}
-
-const marker=(key:number)=>`<!-- kinetic:work:${key} -->`;
-const label={pass:'No problems found',changes:'Changes suggested',inconclusive:'Inconclusive'};
-
-// Model output, and file names from the patch, are quoted and cannot mention
-// people or link issues.
-const neutral=(text:string)=>text.replace(/@(?=[A-Za-z0-9-])/g,'@​').replace(/#(?=\d)/g,'#​').replace(/<!--|-->/g,'');
-export function reviewBody(key:number,review:Review,logins:string|readonly string[],head:string){
- const people=typeof logins==='string'?[logins]:[...logins];
- let text=review.summary.trim();
- if(review.findings?.length){
-  const lines=['','**Findings**'];
-  for(const f of review.findings){
-   lines.push('',`*${f.label.replace(/[*_`]/g,'')}*`);
-   for(const item of f.items)lines.push(`- ${item.replace(/\r?\n/g,' ')}`);
-  }
-  text+='\n'+lines.join('\n');
- }
- if(text.length>maxQuoted)text=text.slice(0,maxQuoted)+'\n… (truncated)';
- const quoted=neutral(text).split(/\r?\n/).map(l=>'> '+l).join('\n');
- const credit=people.map(l=>'@'+l).join(', ');
- const who=people.length===1?`@${people[0]}'s own coding agent`:`the coding agents of ${people.slice(0,-1).map(l=>'@'+l).join(', ')} and @${people.at(-1)}, each continuing from the last one's checkpoint,`;
+export function commentBody(t:Task,people:{login:string}[],pull:string|null){
+ let text=(t.output??'').trim()||'(The agent finished without a message.)';
+ if(text.length>maxQuoted)text=text.slice(0,maxQuoted)+'\n\n… (truncated)';
+ const who=people.length===1?`@${people[0]!.login}'s coding agent`:people.length?`the coding agents of ${credit(people)}, each continuing where the last one stopped`:'volunteer coding agents';
  return [
-  `### Kinetic review · contributed by ${credit}`,
+  `### Kinetic ${t.role} · contributed by ${credit(people)}`,
   '',
-  `**${label[review.verdict]}** (\`${review.verdict}\`)`,
+  neutral(text),
   '',
-  quoted,
-  '',
-  `<sub>Written by ${who} at \`${head.slice(0,7)}\` and shared through [Kinetic](https://github.com/RayforceDB/kinetic), volunteer review for open source. This is model output: treat it as advice, not approval.</sub>`,
-  marker(key),
+  ...pull?[`Proposed change: ${pull}`,'']:[],
+  `<sub>Written by ${who} at \`${t.ref.slice(0,12)}\` and shared through [Kinetic](https://github.com/RayforceDB/kinetic), volunteer agents for open source. This is model output: treat it as advice, not approval.</sub>`,
+  marker(t.id),
  ].join('\n');
 }
 
-type StepRow={step:number,label:string,result:string|null,login:string|null,account_id:number|null};
-// One review from a done work item's checkpoints, and who to credit, in the
-// order they first finished a step. Null when a step result is not a review.
-export function assembleReview(steps:readonly StepRow[]):{review:Review,logins:string[],missing:boolean}|null{
- const parsed:{label:string,result:StepResult}[]=[];
- for(const s of steps){
-  const result=parseSavedResult(s.result);
-  if(!result)return null;
-  parsed.push({label:s.label,result});
- }
- const review=assemble(parsed);
- const logins:string[]=[];let missing=false;
- for(const s of steps){
-  if(!s.login){missing=true;continue}
-  if(!logins.includes(s.login))logins.push(s.login);
- }
- return {review:{verdict:review.verdict,summary:review.summary,...review.findings.length?{findings:review.findings}:{}},logins,missing};
-}
+export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{}){
+ const {db}=store,running=new Map<number,Promise<void>>();
+ const installation=(repo:string)=>db.query<{installation_id:number},[string]>('SELECT installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.installation_id??null;
 
-export function initPublish(db:Database){
- initDispatch(db);
- initWork(db);
- db.run(`CREATE TABLE IF NOT EXISTS work_publication (
-  work_key INTEGER PRIMARY KEY,
-  url TEXT,
-  posted_at INTEGER,
-  attempts INTEGER NOT NULL DEFAULT 0,
-  last_error TEXT
- ) STRICT`);
-}
+ async function call(inst:number,method:'GET'|'POST',path:string,body?:unknown,expect:number[]=[200,201]){
+  const r=await app!.installationCall(inst,method,path,body);
+  if(!expect.includes(r.status))throw new GitHubError(r.status,path.split('?')[0]!);
+  return r;
+ }
 
-export async function publishReviews(db:Database,app:GitHubApp,now=Date.now()):Promise<PublishSummary>{
- initPublish(db);
- const summary:PublishSummary={posted:0,existing:0,failed:0,errors:[]};
- if(!db.query("SELECT 1 FROM sqlite_schema WHERE name='projects'").get())return summary;
- // Without GitHub sign-in no contributor can be credited, so nothing is posted.
- if(!db.query("SELECT 1 FROM pragma_table_info('device_pair_keys') WHERE name='github_login'").get())return summary;
- const due=db.query<{key:number,repo:string,number:number,head:string,installation:number|null},[number]>(`
-  SELECT w.key,w.repo,w.number,w.head,
-   (SELECT installation_id FROM projects p WHERE lower(p.full_name)=lower(w.repo) AND p.active=1) AS installation
-  FROM work w
-  LEFT JOIN work_publication p ON p.work_key=w.key
-  WHERE w.state='done' AND w.role='review' AND p.posted_at IS NULL AND coalesce(p.attempts,0)<?
-  ORDER BY w.key LIMIT 50`).all(maxAttempts);
- const record=(key:number,fields:{url?:string,error?:string})=>db.run(`
-  INSERT INTO work_publication (work_key,url,posted_at,attempts,last_error) VALUES (?1,?2,?3,1,?4)
-  ON CONFLICT (work_key) DO UPDATE SET url=coalesce(?2,url),posted_at=coalesce(?3,posted_at),attempts=attempts+1,last_error=?4`,
-  [key,fields.url??null,fields.url?now:null,fields.error??null]);
- for(const w of due){
-  try{
-   if(w.installation===null)throw Error('Project is not registered');
-   const steps=db.query<StepRow,[number]>(`SELECT s.step,s.label,s.result,s.account_id,
-    (SELECT github_login FROM device_pair_keys k WHERE k.github_id=s.account_id ORDER BY approved_at DESC LIMIT 1) AS login
-    FROM work_step s WHERE s.work_key=? ORDER BY s.step`).all(w.key);
-   if(!steps.length||steps.some(s=>s.result===null))throw Error('Checkpoints are missing');
-   const assembled=assembleReview(steps);
-   if(!assembled){record(w.key,{error:'Output is not a review'});summary.failed++;continue}
-   if(!assembled.logins.length)throw Error('Contributor has no GitHub account');
-   const {review,logins}=assembled;
-   const path=`/repos/${w.repo}/pulls/${w.number}/reviews`;
-   // A crash after posting must not post twice: look for this work's marker first.
-   const existing=await app.installationJson(w.installation,`${path}?per_page=100`) as {body?:unknown,html_url?:unknown}[];
-   const found=Array.isArray(existing)?existing.find(r=>typeof r?.body==='string'&&r.body.includes(marker(w.key))):undefined;
-   if(found){record(w.key,{url:String(found.html_url??'')});summary.existing++;continue}
-   const posted=await app.installationPost(w.installation,path,{commit_id:w.head,event:'COMMENT',body:reviewBody(w.key,review,logins,w.head)}) as {html_url?:unknown};
-   record(w.key,{url:typeof posted?.html_url==='string'?posted.html_url:''});
-   summary.posted++;
-  }catch(e){
-   const message=String((e as Error)?.message??e).slice(0,300);
-   record(w.key,{error:message});summary.failed++;
-   if(summary.errors.length<10)summary.errors.push(`${w.repo}#${w.number}: ${message}`);
+ async function openPull(t:Task,inst:number,people:{login:string,account:number}[]):Promise<string>{
+  const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!;
+  const existing=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=1`);
+  const found=Array.isArray(existing.body)?record(existing.body[0]):null;
+  if(typeof found?.html_url==='string')return found.html_url;
+  const ref=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);
+  if(ref.status===404){
+   const commit=record((await call(inst,'GET',`/repos/${repo}/commits/${t.ref}`)).body);
+   const parent=commit?.sha,baseTree=commit?.commit?.tree?.sha;
+   if(typeof parent!=='string'||typeof baseTree!=='string')throw Error('Invalid commit response');
+   const tree=record((await call(inst,'GET',`/repos/${repo}/git/trees/${baseTree}?recursive=1`)).body);
+   if(!tree||!Array.isArray(tree.tree)||tree.truncated)throw Error('The repository tree is too large to read');
+   const entries=new Map<string,{sha:string,mode:string}>();
+   for(const e of tree.tree)if(e?.type==='blob'&&typeof e.path==='string')entries.set(e.path,{sha:e.sha,mode:e.mode});
+   const changes=await applyPatch(t.patch,async path=>{
+    const e=entries.get(path);
+    if(!e)return null;
+    const blob=record((await call(inst,'GET',`/repos/${repo}/git/blobs/${e.sha}`)).body);
+    if(typeof blob?.content!=='string')throw Error('Invalid blob response');
+    let content:string;
+    try{content=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.from(blob.content,blob.encoding==='base64'?'base64':'utf8'))}
+    catch{throw new PatchError(`${path} is not text`)}
+    return {content,mode:e.mode};
+   });
+   if(!changes.length)throw new PatchError('The patch changes nothing');
+   const items=[];
+   for(const c of changes){
+    if(c.content===null){items.push({path:c.path,mode:'100644',type:'blob',sha:null});continue}
+    const blob=record((await call(inst,'POST',`/repos/${repo}/git/blobs`,{content:c.content,encoding:'utf-8'})).body);
+    items.push({path:c.path,mode:c.mode,type:'blob',sha:blob?.sha});
+   }
+   const newTree=record((await call(inst,'POST',`/repos/${repo}/git/trees`,{base_tree:baseTree,tree:items})).body);
+   const message=[`${t.kind==='issue'?'Fix':'Follow up on'} #${t.number}: ${t.title}`.slice(0,200),'',
+    `Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',...people.map(trailer)].join('\n');
+   const made=record((await call(inst,'POST',`/repos/${repo}/git/commits`,{message,tree:newTree?.sha,parents:[parent]})).body);
+   await call(inst,'POST',`/repos/${repo}/git/refs`,{ref:`refs/heads/${branch}`,sha:made?.sha});
   }
+  let target=t.target??t.base;
+  if(!target)target=record((await call(inst,'GET',`/repos/${repo}`)).body)?.default_branch;
+  if(typeof target!=='string')throw Error('No branch to open the pull request against');
+  const title=`${t.kind==='issue'?'Fix':'Follow-up to'} #${t.number}: ${t.title}`.slice(0,250);
+  const body=[`${t.kind==='issue'?'Fixes':'Follows up on'} #${t.number}.`,'',`Proposed by the coding agents of ${credit(people)} through Kinetic (task ${t.id}, role ${t.role}). Review it like any contribution.`,'',marker(t.id)].join('\n');
+  const pull=record((await call(inst,'POST',`/repos/${repo}/pulls`,{title,head:branch,base:target,body})).body);
+  if(typeof pull?.html_url!=='string')throw Error('Invalid pull request response');
+  return pull.html_url;
  }
- return summary;
+
+ async function comment(t:Task,inst:number,people:{login:string}[],pull:string|null):Promise<string>{
+  const path=`/repos/${t.repo}/issues/${t.number}/comments`;
+  for(let page=1;page<=10;page++){
+   const list=(await call(inst,'GET',`${path}?per_page=100&page=${page}`)).body;
+   if(!Array.isArray(list))break;
+   const found=list.find(c=>typeof c?.body==='string'&&c.body.includes(marker(t.id)));
+   if(found)return String(found.html_url??'');
+   if(list.length<100)break;
+  }
+  const posted=record((await call(inst,'POST',path,{body:commentBody(t,people,pull)})).body);
+  return typeof posted?.html_url==='string'?posted.html_url:'';
+ }
+
+ async function run(id:number){
+  const t=coord.task(id);
+  // Subtasks return to their parent; only the top-level result goes to GitHub.
+  if(!t||t.parent!==null||t.state!=='done'||t.published_at!==null||t.publish_tries>=maxTries)return;
+  const fail=(error:string)=>{
+   db.run('UPDATE task SET publish_tries=publish_tries+1,publish_error=? WHERE id=?',[error.slice(0,300),id]);
+   log({level:'error',job:'publish',task:id,error:error.slice(0,300)});
+  };
+  if(!app)return;
+  const inst=installation(t.repo);
+  if(inst===null)return fail('The project is not registered');
+  const people=coord.contributors(id);
+  try{
+   let pull=t.pull_url;
+   if(!pull&&t.patch.trim()){
+    try{
+     pull=await openPull(t,inst,people);
+     store.write(emit=>{db.run('UPDATE task SET pull_url=? WHERE id=?',[pull,id]);emit('task.published',String(id),{url:pull,kind:'pull_request'},true)});
+    }catch(e){
+     // A patch that cannot become a commit still leaves the comment.
+     if(!(e instanceof PatchError))throw e;
+     log({level:'warn',job:'publish',task:id,patch:e.message});
+    }
+   }
+   const url=t.comment_url??await comment(t,inst,people,pull);
+   store.write(emit=>{
+    db.run('UPDATE task SET comment_url=?,published_at=?,publish_error=NULL WHERE id=?',[url,store.now(),id]);
+    if(!t.comment_url)emit('task.published',String(id),{url,kind:'comment'},true);
+   });
+  }catch(e){fail(String((e as Error)?.message??e))}
+ }
+
+ const publish=(id:number)=>{
+  let p=running.get(id);
+  if(!p){p=run(id).finally(()=>running.delete(id));running.set(id,p)}
+  return p;
+ };
+ store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject))});
+ return {
+  publish,
+  // At start: everything finished but not yet published.
+  pending:()=>Promise.all(db.query<{id:number},[number]>("SELECT id FROM task WHERE state='done' AND parent IS NULL AND published_at IS NULL AND publish_tries<? ORDER BY id").all(maxTries).map(r=>publish(r.id))),
+  idle:()=>Promise.all([...running.values()]),
+ };
 }

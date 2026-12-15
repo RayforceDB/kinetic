@@ -31,8 +31,11 @@ test('init asks, re-asks bad answers and writes a private env file with a fresh 
  expect(Object.fromEntries(env)).toEqual({
   KINETIC_HUB_ORIGIN:'https://hub.example.org',KINETIC_HUB_DB:'/var/lib/kinetic-hub/hub.db',KINETIC_HUB_LISTEN:'127.0.0.1:8080',
   KINETIC_HUB_TRUST_PROXY:'true',KINETIC_HUB_GITHUB_CLIENT_ID:'Iv23liEXAMPLE',KINETIC_HUB_GITHUB_APP_ID:'123456',
-  KINETIC_HUB_GITHUB_APP_KEY:join(d,'github-app.pem'),KINETIC_HUB_OPERATOR_VERIFIER:createHash('sha256').update(password).digest('hex'),
+  KINETIC_HUB_GITHUB_APP_KEY:join(d,'github-app.pem'),KINETIC_HUB_GITHUB_WEBHOOK_SECRET:expect.stringMatching(/^[0-9a-f]{48}$/),
+  KINETIC_HUB_OPERATOR_VERIFIER:createHash('sha256').update(password).digest('hex'),
  });
+ expect(out).toContain('  Webhook URL:    https://hub.example.org/github/webhook');
+ expect(out).toContain(`  Webhook secret: ${env.get('KINETIC_HUB_GITHUB_WEBHOOK_SECRET')}`);
  expect(readFileSync(path,'utf8')).not.toContain(password);
  // A second run would replace the password, so it needs --force.
  expect(await init({path,given:new Map(),ask,out:l=>out.push(l)})).toBe(2);
@@ -59,13 +62,13 @@ const fakeGitHub=(app:Reply,device:Reply)=>{
  return {f,calls};
 };
 const goodApp={status:200,body:{name:'Kinetic',html_url:'https://github.com/apps/kinetic',client_id:'Iv23liEXAMPLE',installations_count:3,
- permissions:{metadata:'read',contents:'read',issues:'read',pull_requests:'write'},events:[]}};
+ permissions:{metadata:'read',contents:'write',issues:'write',pull_requests:'write'},events:['issues','pull_request']}};
 const goodDevice={status:200,body:{device_code:'d',user_code:'ABCD-EFGH'}};
 
 async function runCheck(d:string,env:Record<string,string>,app:Reply=goodApp,device:Reply=goodDevice,offline=false){
  const key=join(d,'app.pem');writeFileSync(key,rsa());
  const base={KINETIC_HUB_ORIGIN:'https://hub.example.org',KINETIC_HUB_DB:join(d,'hub.db'),KINETIC_HUB_OPERATOR_VERIFIER:'ab'.repeat(32),
-  KINETIC_HUB_GITHUB_CLIENT_ID:'Iv23liEXAMPLE',KINETIC_HUB_GITHUB_APP_ID:'123',KINETIC_HUB_GITHUB_APP_KEY:key};
+  KINETIC_HUB_GITHUB_CLIENT_ID:'Iv23liEXAMPLE',KINETIC_HUB_GITHUB_APP_ID:'123',KINETIC_HUB_GITHUB_APP_KEY:key,KINETIC_HUB_GITHUB_WEBHOOK_SECRET:'s'.repeat(32)};
  const raw=gather(new Map(),{...base,...env});
  const out:string[]=[],{f,calls}=fakeGitHub(app,device);
  const code=await check(raw,raw.errors,{fetch:f,offline,out:l=>out.push(l)});
@@ -95,18 +98,20 @@ test('check names each problem',dir(async d=>{
  expect(await fails({},{status:401,body:{}})).toEqual([expect.stringContaining('GitHub rejected App ID 123')]);
  expect(await fails({},{...goodApp,body:{...goodApp.body,client_id:'Iv23liOTHER'}})).toEqual([expect.stringContaining('has client ID Iv23liOTHER')]);
  expect(await fails({},goodApp,{status:200,body:{error:'device_flow_disabled'}})).toEqual(['FAIL  Device Flow is off. Check "Enable Device Flow" in the app settings.']);
- const warned=(await runCheck(d,{},{...goodApp,body:{...goodApp.body,permissions:{metadata:'read',contents:'write',administration:'write'},events:['push']}})).out.filter(l=>l.startsWith('warn'));
- expect(warned).toEqual([
-  expect.stringContaining('should have contents: read, issues: read, pull_requests: write'),
+ const checked=(await runCheck(d,{},{...goodApp,body:{...goodApp.body,permissions:{metadata:'read',contents:'read',administration:'write'},events:['push','issues']}})).out;
+ expect(checked.filter(l=>l.startsWith('warn'))).toEqual([
+  expect.stringContaining('should have contents: write, issues: write, pull_requests: write'),
   'warn  The app has permissions Kinetic does not use: administration. Remove them.',
-  'warn  The app subscribes to events (push); Kinetic uses none.',
  ]);
+ expect(checked.filter(l=>l.startsWith('FAIL'))).toEqual(['FAIL  The app does not subscribe to the webhook events pull_request; check them under "Subscribe to events".']);
+ expect(await fails({KINETIC_HUB_GITHUB_WEBHOOK_SECRET:''})).toEqual(['FAIL  No KINETIC_HUB_GITHUB_WEBHOOK_SECRET: GitHub webhooks would be refused, so no labelled work would arrive.']);
+ expect(await fails({KINETIC_HUB_GITHUB_WEBHOOK_SECRET:'short'})).toEqual([expect.stringContaining('must be 16 to 256 characters')]);
 }));
 
 test('check reports the database schema and an unreachable GitHub',dir(async d=>{
  const db=new Database(join(d,'hub.db'));db.run('PRAGMA user_version=99');db.close();
  const r=await runCheck(d,{},{status:0,body:null});
- expect(r.out).toContain('FAIL  Database schema version 99 is newer than this hub supports (2); upgrade kinetic-hub.');
+ expect(r.out).toContain('FAIL  Database schema version 99 is newer than this hub supports (3); upgrade kinetic-hub.');
  const raw=gather(new Map(),{KINETIC_HUB_ORIGIN:'https://h.test',KINETIC_HUB_DB:join(d,'other.db'),KINETIC_HUB_OPERATOR_VERIFIER:'ab'.repeat(32),KINETIC_HUB_GITHUB_CLIENT_ID:'Iv23liEXAMPLE'});
  const out:string[]=[];
  const offline=(async()=>{throw Error('getaddrinfo ENOTFOUND')}) as unknown as typeof fetch;
