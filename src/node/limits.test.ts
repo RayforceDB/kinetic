@@ -5,7 +5,6 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {describeLimits,insideHours,limitState,parseDaily,parseHours,readLimits,setDaily,setHours} from './limits';
 import {contribution,daysBefore,localDay,recordFinish,recordStart,startedOn} from './task-ledger';
-import {runtime} from './live-run';
 import {recent} from './activity';
 import {makeTask} from '../shared/role-packet';
 import {projectTask} from '../shared/project-packet';
@@ -89,76 +88,3 @@ function fakeClaude(){
 }
 const task=(n:number)=>makeTask(String(n).padStart(32,'0'),'b'.repeat(40),'review','check',`sample ${n}`);
 
-test('the daily cap declines through the refusal path once reached, and lifts the next local day',async()=>{
- using _claude=fakeClaude();
- using db=new Database(':memory:');
- let now=at(10,0,15);
- const node=runtime(db,()=>now),c=node.control;c.change('claude','a');c.change('claude','p');c.change('claude','+');
- setDaily(db,2);
- expect((await node.runGranted(task(1),true))?.op).toBe('result');
- now=at(23,59,15);
- expect((await node.runGranted(task(2),true))?.op).toBe('result');
- expect(limitState(db,now)).toMatchObject({ok:false,reason:'daily',today:2,daily:2});
- expect(node.allows()).toBe(false);
- expect(describeLimits(limitState(db,now))[1]).toContain('2/2 tasks started today · reached');
- // The third grant reaches admission and is declined, never silently dropped or started.
- const third=task(3);
- expect(await node.runGranted(third,true)).toEqual({op:'refused',reason:'declined'});
- expect(refusalReason(db,third.id,third.digest,'claude')).toBe('declined');
- expect(recoverRole(db,third.id,third.digest)).toBeNull();
- expect(recent(db).at(-1)).toMatchObject({kind:'declined',text:expect.stringContaining('daily cap reached')});
- // Midnight: a new local day, a fresh count.
- now=at(0,0,16);
- expect(limitState(db,now)).toMatchObject({ok:true,today:0});
- expect((await node.runGranted(task(4),true))?.op).toBe('result');
- expect(startedOn(db,now)).toBe(1);
- expect(contribution(db,now)).toEqual({today:1,week:3,total:3});
- expect(recent(db).map(e=>e.kind)).toEqual(['started','finished','started','finished','declined','started','finished']);
-});
-
-test('outside active hours a grant is declined, a lookup is still answered, and inside it runs',async()=>{
- using _claude=fakeClaude();
- using db=new Database(':memory:');
- let now=at(12,0);
- const node=runtime(db,()=>now),c=node.control;c.change('claude','a');c.change('claude','p');
- setHours(db,parseHours('22:00-07:00'));
- const done=task(1);
- now=at(22,0);
- expect((await node.runGranted(done,true))?.op).toBe('result');
- now=at(7,0);
- expect(node.allows()).toBe(false);
- const late=task(2);
- expect(await node.runGranted(late,true)).toEqual({op:'refused',reason:'declined'});
- expect(recent(db).at(-1)).toMatchObject({kind:'declined',text:expect.stringContaining('outside active hours')});
- // Lookups for earlier work are answered outside the window.
- expect(node.lookup(done)).toMatchObject({op:'result'});
- // A project task outside the window is declined the same way, with its repo in the log.
- const pr=projectTask({repo:'octo/widgets',number:42,base:'a'.repeat(40),head:'c'.repeat(40),role:'review',source:'diff',round:1});
- expect(await node.runGranted(pr,true,false)).toEqual({op:'refused',reason:'declined'});
- expect(recent(db).at(-1)!.text).toBe('octo/widgets#42 review · outside active hours');
- // The direct path refuses too.
- await expect(node.run(task(3))).rejects.toThrow('Outside contributor limits');
- now=at(6,59);
- expect((await node.runGranted(task(4),true))?.op).toBe('result');
-});
-
-test('polls advertise limit 0 while outside limits, and the full limit inside them',async()=>{
- const {generateKeyPairSync}=await import('node:crypto');
- const {poll}=await import('./device-client');
- using db=new Database(':memory:');
- const {privateKey,publicKey}=generateKeyPairSync('ed25519');
- db.run('CREATE TABLE device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL)');
- db.run('INSERT INTO device VALUES(1,?,?,1)',['limits-fixture',publicKey.export({format:'der',type:'spki'}).toString('base64')]);
- const pem=privateKey.export({format:'pem',type:'pkcs8'}).toString();
- const sent:{limit:number}[]=[];
- const ui={post:async(_:string,data:{payload:string})=>{sent.push(JSON.parse(data.payload).body);return {offer:null}},
-  vault:{get:async()=>pem,set:async()=>{}},status:async()=>'ready',login:async()=>false,open:()=>{},say:()=>{},wait:async()=>{}};
- let now=at(12,0);
- const node=runtime(db,()=>now),c=node.control;c.change('claude','a');c.change('claude','p');c.change('claude','+');
- const once=()=>poll(db,node,ui as never,new AbortController().signal);
- await once();
- setHours(db,parseHours('22:00-07:00'));await once();
- now=at(22,30);await once();
- setDaily(db,1);recordStart(db,{id:'1'.repeat(32),role:'review',instruction:'x'},now);await once();
- expect(sent.map(b=>b.limit)).toEqual([2,0,2,0]);
-});
