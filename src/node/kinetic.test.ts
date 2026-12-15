@@ -7,7 +7,7 @@ import {generateKeyPairSync} from 'node:crypto';
 import {serve} from './control';
 import {want,writeSettings,recordStart,resume} from './settings';
 import {setAgent} from './agents';
-import {setHours,setDaily} from './limits';
+import {setHours,setDaily,parseHours,insideHours} from './limits';
 import {toView} from './dashboard';
 import {render} from './terminal-view';
 import {HARNESSES} from './harness';
@@ -271,8 +271,26 @@ function pair(h:string,login='octocat'){
 }
 // Active hours that exclude, or include, the current UTC time for at least an hour (the CLI runs with TZ=UTC).
 const clock=(h:number)=>String((h+24)%24).padStart(2,'0')+':00';
-const hoursOutsideNow=()=>{const h=new Date().getUTCHours();return `${clock(h+2)}-${clock(h+3)}`};
-const hoursInsideNow=()=>{const h=new Date().getUTCHours();return `${clock(h+3)}-${clock(h+2)}`};
+// Each test reads one of these once and reuses that exact string for both `limits hours` and its assertion,
+// so an hour rollover between the two reads cannot make them disagree.
+const hoursOutside=(h:number)=>`${clock(h+2)}-${clock(h+3)}`;
+const hoursInside=(h:number)=>`${clock(h+3)}-${clock(h+2)}`;
+const hoursOutsideNow=()=>hoursOutside(new Date().getUTCHours());
+const hoursInsideNow=()=>hoursInside(new Date().getUTCHours());
+
+test('active-hours fixtures keep the current and next hour on their side, across midnight',()=>{
+ // insideHours reads local wall-clock time, as the CLI does under TZ=UTC; build the probes in local time.
+ const within=(range:string,m:number)=>insideHours(parseHours(range),new Date(2026,0,1,Math.floor(m/60),m%60));
+ for(const h of [0,1,21,22,23]){
+  // The hour read, its last minute, and the whole next hour: the margin a slow test may run into.
+  for(const m of [h*60,h*60+59,((h+1)%24)*60,((h+1)%24)*60+59]){
+   expect(within(hoursInside(h),m)).toBe(true);
+   expect(within(hoursOutside(h),m)).toBe(false);
+  }
+ }
+ expect(hoursInside(22)).toBe('01:00-00:00');expect(hoursOutside(22)).toBe('00:00-01:00');
+ expect(hoursInside(23)).toBe('02:00-01:00');expect(hoursOutside(23)).toBe('01:00-02:00');
+});
 
 test('status --json contract: paired, with a running node snapshot (no update view), outside nondefault hours',async()=>{
  const h=home('json-contract-running'),dir=pair(h,'hubot'),env={TZ:'UTC'};
@@ -313,10 +331,11 @@ test('status --json contract: paired, with a running node snapshot (no update vi
    waiting:false,events:4,started:'2026-12-15T09:30:00.000Z',continued:false,usage:{input_tokens:100,output_tokens:20},checkpoints:1,handoff:null}]});
  expect(j.node.runs[0].started).toMatch(ISO);
  // Inside the hours instead: no reason from them, and the field follows.
- expect(cli(h,['limits','hours',hoursInsideNow()],env).code).toBe(0);
+ const insideHours=hoursInsideNow();
+ expect(cli(h,['limits','hours',insideHours],env).code).toBe(0);
  const inside=JSON.parse(cli(h,['status','--json'],env).out);
  expect(contract(inside,STATUS)).toEqual([]);
- expect(inside).toMatchObject({inside_hours:true,hours:hoursInsideNow(),reason:null,node:{running:false}});
+ expect(inside).toMatchObject({inside_hours:true,hours:insideHours,reason:null,node:{running:false}});
 },30000);
 
 test('status --json contract: paired, a node that answers without a snapshot, and no node',async()=>{
