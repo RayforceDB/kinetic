@@ -1,14 +1,8 @@
 import {test,expect,afterEach} from 'bun:test';
 import {Database} from 'bun:sqlite';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
-import {join} from 'node:path';
-import {tmpdir} from 'node:os';
-import {describeLimits,insideHours,limitState,parseDaily,parseHours,readLimits,setDaily,setHours} from './limits';
-import {contribution,daysBefore,localDay,recordFinish,recordStart,startedOn} from './task-ledger';
-import {recent} from './activity';
-import {makeTask} from '../shared/role-packet';
-import {projectTask} from '../shared/project-packet';
-import {refusalReason,recoverRole} from '../shared/role-slots';
+import {insideHours,parseDaily,parseHours,readLimits,setDaily,setHours} from './limits';
+import {localDay,startedOn} from './task-ledger';
+import {recordStart} from './settings';
 
 const TZ=process.env.TZ;
 afterEach(()=>{if(TZ===undefined)delete process.env.TZ;else process.env.TZ=TZ});
@@ -59,7 +53,7 @@ test('limits persist, can be turned off, and an empty database has none',()=>{
 test('the day count uses local calendar days, also across DST changes',()=>{
  process.env.TZ='America/New_York';
  using db=new Database(':memory:');
- const task=(n:number)=>({id:String(n).padStart(32,'0'),role:'review',instruction:'x'});
+ const task=(n:number)=>({task:String(n).padStart(32,'0'),attempt:1,repo:'o/r',kind:'pr',number:n,role:{name:'review'},title:'x',continued:false});
  // 2026-03-08 is 23 hours long in New York. Starts at 23:30 on the 7th, 00:30 and 23:30 on the 8th.
  recordStart(db,task(1),new Date('2026-03-08T04:30:00Z'));
  recordStart(db,task(2),new Date('2026-03-08T05:30:00Z'));
@@ -67,24 +61,13 @@ test('the day count uses local calendar days, also across DST changes',()=>{
  expect(localDay(new Date('2026-03-09T03:30:00Z'))).toBe('2026-03-08');
  expect(startedOn(db,new Date('2026-03-08T12:00:00Z'))).toBe(2);
  expect(startedOn(db,new Date('2026-03-08T04:59:00Z'))).toBe(1);
- // One calendar day before 00:30 on the 9th is the 8th, although 24 hours earlier is the 7th.
+ // 00:30 on the 9th is the 9th, although 24 hours earlier is the 7th.
  const early=new Date('2026-03-09T04:30:00Z');
  expect(localDay(early)).toBe('2026-03-09');
  expect(localDay(new Date(early.getTime()-86400000))).toBe('2026-03-07');
- expect(daysBefore(early,1)).toBe('2026-03-08');
  // Autumn: 2026-11-01 is 25 hours long; 00:30 and 23:30 are the same day.
  recordStart(db,task(4),new Date('2026-11-01T04:30:00Z'));
  recordStart(db,task(5),new Date('2026-11-02T04:30:00Z'));
  expect(localDay(new Date('2026-11-02T04:30:00Z'))).toBe('2026-11-01');
  expect(startedOn(db,new Date('2026-11-01T20:00:00Z'))).toBe(2);
 });
-
-// A fake `claude` on PATH answers every generation; it records each start.
-function fakeClaude(){
- const dir=mkdtempSync(join(tmpdir(),'kin-limits-')),marker=join(dir,'started');
- writeFileSync(join(dir,'claude'),`#!${process.execPath}\nimport {appendFileSync} from 'node:fs';await Bun.stdin.text();appendFileSync(${JSON.stringify(marker)},'x');console.log('{"verdict":"pass","summary":"ok"}');`,{mode:0o700});
- const old=process.env.PATH;process.env.PATH=dir;
- return {dir,[Symbol.dispose](){process.env.PATH=old;rmSync(dir,{recursive:true,force:true})}};
-}
-const task=(n:number)=>makeTask(String(n).padStart(32,'0'),'b'.repeat(40),'review','check',`sample ${n}`);
-

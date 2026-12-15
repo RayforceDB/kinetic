@@ -1,7 +1,7 @@
 import type {Database} from 'bun:sqlite';
 import {limits as bus} from '../shared/bus';
 import {insideHours,readLimits,type Hours} from './limits';
-import {startedOn} from './task-ledger';
+import {LEDGER,localDay,startedOn} from './task-ledger';
 import {projectScope} from './project-scope';
 
 // What the contributor chose, in the node database: whether the agent is enabled, how many agents
@@ -64,16 +64,12 @@ export function want(db:Database,running=0,now=new Date()):Want{
  if(l.daily){const left=Math.max(0,l.daily-today);if(capped)return w(Math.min(s.agents,running),'daily');return w(Math.min(s.agents,running+left))}
  return w(s.agents);
 }
-const pad=(n:number)=>String(n).padStart(2,'0');
-const localDay=(at:Date)=>`${at.getFullYear()}-${pad(at.getMonth()+1)}-${pad(at.getDate())}`;
 export const REASON:Record<Reason,string>={disabled:'not enabled',paused:'paused',quota:'Claude usage limit reached',hours:'outside active hours',daily:'daily cap reached'};
 
 // The attempts this node ran. Starts also go to task_ledger, which the daily cap counts.
 const ATTEMPTS=`CREATE TABLE IF NOT EXISTS attempt_log(task TEXT NOT NULL,attempt INTEGER NOT NULL,repo TEXT NOT NULL,kind TEXT NOT NULL,number INTEGER NOT NULL,
  role TEXT NOT NULL,title TEXT NOT NULL,started INTEGER NOT NULL,continued INTEGER NOT NULL,finished INTEGER,outcome TEXT,detail TEXT,
  input_tokens INTEGER NOT NULL DEFAULT 0,output_tokens INTEGER NOT NULL DEFAULT 0,cost_usd REAL,PRIMARY KEY(task,attempt))`;
-const LEDGER=`CREATE TABLE IF NOT EXISTS task_ledger(id TEXT PRIMARY KEY,day TEXT NOT NULL,started INTEGER NOT NULL,role TEXT NOT NULL,
- repo TEXT,number INTEGER,part TEXT,finished INTEGER,finished_day TEXT,outcome TEXT CHECK(outcome IN ('finished','failed')))`;
 export type Outcome='done'|'yielded'|'failed'|'cancelled'|'handed-off';
 export function recordStart(db:Database,a:{task:string,attempt:number,repo:string,kind:string,number:number,role:{name:string},title:string,continued:boolean},now=new Date()){
  db.run(ATTEMPTS);db.run(LEDGER);

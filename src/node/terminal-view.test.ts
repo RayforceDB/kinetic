@@ -174,7 +174,7 @@ const rich = (over: Partial<View> = {}): View => ({
   limits: { hours: '22:00-07:00', inside: true, today: 3, cap: 10 },
   scope: { mode: 'list', repos: ['RayforceDB/rayforce', 'octo/widgets'] },
   contribution: { today: 3, week: 12, total: 57 },
-  activity: Array.from({ length: 12 }, (_, i) => ({ time: `22:${10 + i}`, kind: ['started', 'finished', 'delivered', 'declined', 'connection', 'failed'][i % 6]!, text: `octo/widgets#${40 + i} review` })),
+  activity: Array.from({ length: 12 }, (_, i) => ({ time: `22:${10 + i}`, kind: ['started', 'finished', 'handed-off', 'cancelled', 'connection', 'failed'][i % 6]!, text: `octo/widgets#${40 + i} review` })),
   help: false,
   enabled: ['B', 'J', '+/-', 'P', 'R'],
   ...over,
@@ -185,7 +185,7 @@ const hostileRich = rich({
   connectionKind: '\x1b[31m',
   limits: { hours: '22:00\x1b]0;x\x07-07:00', inside: false, today: NaN, cap: Infinity },
   scope: { mode: 'list', repos: ['a/\x1b[31mb', '界界界/界界界‮', ...Array.from({ length: 40 }, (_, i) => `owner${i}/name${i}`)] },
-  jobs: Array.from({ length: 9 }, (_, i) => ({ id: `j${i}`, agent: 'claude', title: 't', repo: `o/r\x07${i}`, number: -i, part: '1/\x1b2', role: 'rev\niew', elapsed: i % 2 ? -5 : 1e15, state: 'running' })),
+  jobs: Array.from({ length: 9 }, (_, i) => ({ id: `j${i}`, agent: 'claude', title: 't', repo: `o/r\x07${i}`, number: -i, role: 'rev\niew', elapsed: i % 2 ? -5 : 1e15, state: 'running' })),
   activity: [{ time: '\x1b[H', kind: 'nonsense\x00', text: 'boom‮\x1b[2J' }],
   prompt: { label: 'Projects', value: 'own\x1b[31mer/x', hint: '‮hint' },
 });
@@ -237,13 +237,13 @@ test('header: node, @login, connection coloured by category, and the limits stat
 test('jobs show repo#PR, role, elapsed time and state', () => {
   const lines = plain(render(rich({ jobs: [
     ...rich().jobs,
-    { id: 'b'.repeat(32), agent: 'claude', title: 'task bbbbbbbb', repo: 'octo/widgets', number: 7, part: '2/3', role: 'review', elapsed: 4000, state: 'stopping' },
+    { id: 'b'.repeat(32), agent: 'claude', title: 'task bbbbbbbb', repo: 'octo/widgets', number: 7, role: 'review', elapsed: 4000, state: 'stopping' },
     { id: 'c'.repeat(32), agent: 'claude', title: 'task cccccccc', state: 'unconfirmed' },
   ] }), 100, 30));
   const head = lines.find(l => l.includes('JOBS 3'))!;
   for (const c of ['TASK', 'ROLE', 'TIME', 'STATE']) expect(head).toContain(c);
   expect(lines.find(l => l.includes('RayforceDB/rayforce#412'))).toMatch(/review +12m 34s +claude +● running/);
-  expect(lines.find(l => l.includes('octo/widgets#7 part 2/3'))).toMatch(/review +1h 06m .*stopping/);
+  expect(lines.find(l => l.includes('octo/widgets#7'))).toMatch(/review +1h 06m .*stopping/);
   expect(lines.find(l => l.includes('task cccccccc'))).toContain('unconfirmed');
 });
 
@@ -273,7 +273,7 @@ test('activity shows the newest events that fit, and contribution counts', () =>
   expect(text).toContain('YOUR CONTRIBUTION  3 today · 12 7 days · 57 all time');
   expect(text).toContain('ACTIVITY last 12');
   expect(lines.find(l => l.includes('#51'))).toMatch(/22:21 ✕ failed +octo\/widgets#51 review/);
-  expect(lines.find(l => l.includes('#43'))).toMatch(/⊘ declined/);
+  expect(lines.find(l => l.includes('#43'))).toMatch(/⊘ cancelled/);
   // Fewer rows: the oldest events go first, the newest stays.
   const tight = plain(render(rich(), 100, 26)).join('\n');
   expect(tight).toContain('#51');

@@ -1,7 +1,7 @@
 import type {Database} from 'bun:sqlite';
 import type {Server} from 'bun';
 import {pairing} from './device-pair';
-import {panelAccess} from './panel-auth';
+import {operatorAccess} from './operator-auth';
 import {githubPairing,type Policy} from './github-pair';
 import {api} from './api';
 import {githubApp as makeApp,type GitHubApp} from './github-app';
@@ -76,7 +76,7 @@ export function createHub(options:Options){
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const agentMcp=makeMcp(store,coord,rooms,{origin,deliver});
- const operator=panelAccess(options.verifier);
+ const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
  const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;

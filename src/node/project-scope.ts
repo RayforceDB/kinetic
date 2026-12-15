@@ -1,7 +1,7 @@
 import type {Database} from 'bun:sqlite';
 
 // Which projects this contributor gives capacity to. 'all' (the default) takes
-// work from every project the hub lists; otherwise only the named repos.
+// work from every project on the hub; otherwise only the named repos.
 const repo=/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 export const isRepo=(r:string)=>repo.test(r)&&!/\/\.{1,2}$/.test(r);
 function init(db:Database){
@@ -15,8 +15,6 @@ export function projectScope(db:Database):Scope{
  if(mode==='all')return {mode};
  return {mode,repos:(db.query('SELECT repo FROM project_scope ORDER BY repo').values() as string[][]).map(r=>r[0]!)};
 }
-// What a poll sends: nothing for all projects, otherwise the list (possibly empty).
-export const pollProjects=(db:Database)=>{const s=projectScope(db);return s.mode==='all'?undefined:s.repos};
 export function changeScope(db:Database,op:'all'|'add'|'remove',repos:string[]=[]):Scope{
  init(db);
  for(const r of repos)if(!isRepo(r))throw Error(`Not a GitHub repository: ${r}`);

@@ -3,11 +3,11 @@
 // each exactly `width` display columns, so a caller can redraw with "\x1b[H" + frame.
 
 export type Agent = { name: string; state: string; limit: number; held: number };
-// repo, number, part, role and elapsed (seconds) are optional: when any job carries a role or an
+// repo, number, role and elapsed (seconds) are optional: when any job carries a role or an
 // elapsed time, the jobs table gains ROLE and TIME columns, and repo#number replaces the title.
 export type Job = {
   id: string; agent: string; title: string; state: string;
-  repo?: string; number?: number; part?: string; role?: string; elapsed?: number;
+  repo?: string; number?: number; role?: string; elapsed?: number;
   // What the agent is doing, after the target: "42 events · Edit · 12k in · 1k out".
   detail?: string;
   // A subtask of the job above it: drawn indented under its parent.
@@ -260,8 +260,7 @@ function jobTarget(j: Job): string {
   const repo = clean(j.repo);
   if (!repo) return clean(j.title);
   const n = typeof j.number === 'number' && Number.isSafeInteger(j.number) && j.number > 0 ? `#${j.number}` : '';
-  const part = clean(j.part);
-  return `${repo}${n}${part ? (part.startsWith('step ') ? ` ${part}` : ` part ${part}`) : ''}`;
+  return `${repo}${n}`;
 }
 
 function jobLines(jobs: Job[], cw: number, offset: number): BodyLine[] {
@@ -347,11 +346,8 @@ const ACTIVITY: Record<string, Tone> = {
   started: { style: S.info, glyph: '▶' },
   finished: { style: S.good, glyph: '✓' },
   failed: { style: S.bad, glyph: '✕' },
-  declined: { style: S.warn, glyph: '⊘' },
-  delivered: { style: S.accent, glyph: '↑' },
   connection: { style: S.muted, glyph: '◆' },
   resumed: { style: S.info, glyph: '↻' },
-  checkpoint: { style: S.good, glyph: '•' },
   'handed-off': { style: S.warn, glyph: '⇢' },
   room: { style: S.accent, glyph: '#' },
   cancelled: { style: S.muted, glyph: '⊘' },

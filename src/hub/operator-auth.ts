@@ -1,9 +1,10 @@
 import {timingSafeEqual, createHash} from 'node:crypto';
 
-// One read-only operator. Use only a randomly generated 256-bit password.
-// This is not a password hashing scheme for human-selected passwords.
-export function panelAccess(verifier:string) {
-  if(typeof verifier !== 'string' || !/^[a-f0-9]{64}$/.test(verifier)) throw Error('Panel verifier required');
+// The operator's HTTP Basic credentials, for approving a node's pairing at /pair.
+// Use only a randomly generated 256-bit password: this is not a password hashing
+// scheme for human-selected passwords.
+export function operatorAccess(verifier:string) {
+  if(typeof verifier !== 'string' || !/^[a-f0-9]{64}$/.test(verifier)) throw Error('Operator verifier required');
   const expected=Buffer.from(verifier,'hex');
   return (req:Request):boolean=>{
     const value=req.headers.get('authorization');
