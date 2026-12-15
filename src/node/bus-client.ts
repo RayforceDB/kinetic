@@ -1,0 +1,119 @@
+import {sign,type KeyObject} from 'node:crypto';
+import {authMessage,checkFromHub,codes,fail,limits,parseMessage,reply,request,type Ready,type TaskAssign,type TaskCancel} from '../shared/bus';
+import type {Item,Outbox} from './outbox';
+
+// The node's one connection to its hub: a WebSocket to /bus/v1 carrying JSON-RPC 2.0. The hub
+// says hello with a nonce, the node proves its paired key, then says what it is ready for. From
+// there it is events both ways: the hub assigns and cancels, the node streams what its agents do
+// from the outbox. A closed socket is reconnected with backoff, and whatever the hub had not
+// acknowledged is sent again. There is no other timer.
+export type BusState={kind:'connecting'|'online'|'offline'|'unpaired'|'denied',text:string};
+export type Accept={ok:true}|{ok:false,code:number,message:string};
+export type BusOptions={
+ url:string,publicKey:string,key:KeyObject,outbox:Outbox,
+ ready:()=>Ready,assign:(a:TaskAssign)=>Accept,cancel:(c:TaskCancel)=>void,
+ onState?:(s:BusState)=>void,log?:(line:string)=>void,
+ WebSocket?:typeof WebSocket,random?:()=>number,base?:number,cap?:number,
+};
+// Answers that mean sending again cannot help: the attempt is over, or the message is wrong.
+const FINAL=new Set<number>([codes.stale,codes.denied,codes.params,codes.invalid,codes.method]);
+
+export function busClient(o:BusOptions){
+ const WS=o.WebSocket??WebSocket,random=o.random??Math.random,base=o.base??1000,cap=o.cap??60000,log=o.log??(()=>{});
+ let ws:WebSocket|null=null,authed=false,stopped=false,failures=0,timer:ReturnType<typeof setTimeout>|undefined,seq=0,lastReady='';
+ let state:BusState={kind:'connecting',text:'Connecting'};
+ const inflight=new Set<number>(),waiting=new Map<string,(m:{result?:unknown,error?:{code:number,message:string}})=>void>();
+ const drainers=new Set<()=>void>();
+ const set=(s:BusState)=>{if(s.kind===state.kind&&s.text===state.text)return;state=s;o.onState?.(s)};
+ const send=(m:unknown)=>{const t=JSON.stringify(m);if(Buffer.byteLength(t)>limits.frame)return false;ws?.send(t);return true};
+ function call(method:string,params:unknown,done?:(m:{result?:unknown,error?:{code:number,message:string}})=>void){
+  const id=`r${++seq}`;if(done)waiting.set(id,done);send(request(id,method,params));
+ }
+ function push(item:Item){
+  if(!authed||!ws||inflight.has(item.id))return;
+  inflight.add(item.id);
+  if(!send(request(`o${item.id}`,item.method,item.params))){log(`dropped ${item.method} for ${item.params.task}: larger than a bus frame`);inflight.delete(item.id);o.outbox.ack(item.id);settle()}
+ }
+ const settle=()=>{if(!o.outbox.size())for(const f of [...drainers])f()};
+ const off=o.outbox.listen(push);
+ function ready(force=false){
+  if(!authed)return;
+  const r=o.ready(),text=JSON.stringify(r);
+  if(!force&&text===lastReady)return;
+  lastReady=text;call('ready',r,m=>{if(m.error)log(`ready refused: ${m.error.message}`)});
+ }
+ function onMessage(raw:string){
+  const m=parseMessage(raw);if(!m)return;
+  if(!('method' in m)){
+   const id=String(m.id);
+   if(id.startsWith('o')){
+    const n=Number(id.slice(1));inflight.delete(n);
+    if(!m.error||FINAL.has(m.error.code)){if(m.error)log(`hub refused outbox ${n}: ${m.error.message}`);o.outbox.ack(n);settle()}
+    return;
+   }
+   const done=waiting.get(id);waiting.delete(id);done?.(m as never);return;
+  }
+  const id='id' in m?(m as {id:number|string}).id:undefined;
+  const answer=(r:unknown)=>{if(id!==undefined)send(r)};
+  if(m.method==='hello'){
+   const h=checkFromHub.hello(m.params);if(!h){ws?.close(4000,'bad hello');return}
+   const signature=sign(null,Buffer.from(authMessage(h.nonce)),o.key).toString('base64');
+   call('auth',{device:o.publicKey,signature},r=>{
+    if(r.error){
+     set(r.error.code===codes.unauthorized?{kind:'unpaired',text:'Hub does not know this computer · run kinetic reset, then kinetic'}:{kind:'denied',text:`Refused by hub · ${String(r.error.message).slice(0,60)}`});
+     ws?.close(4001,'auth refused');return;
+    }
+    authed=true;failures=0;set({kind:'online',text:'Online'});
+    ready(true);
+    for(const item of o.outbox.pending())push(item);
+   });
+   return;
+  }
+  if(!authed){if(id!==undefined)answer(fail(id,codes.unauthorized,'not authenticated'));return}
+  if(m.method==='task.assign'){
+   const a=checkFromHub['task.assign'](m.params);
+   if(!a){answer(fail(id??0,codes.params,'invalid task.assign'));return}
+   const r=o.assign(a);
+   answer(r.ok?reply(id??0,{accepted:true}):fail(id??0,r.code,r.message));
+   return;
+  }
+  if(m.method==='task.cancel'){
+   const c=checkFromHub['task.cancel'](m.params);
+   if(!c){answer(fail(id??0,codes.params,'invalid task.cancel'));return}
+   o.cancel(c);answer(reply(id??0,{ok:true}));return;
+  }
+  if(id!==undefined)answer(fail(id,codes.method,`unknown method ${m.method}`));
+ }
+ function connect(){
+  if(stopped)return;
+  timer=undefined;
+  let socket:WebSocket;
+  try{socket=new WS(o.url)}catch(e){log(`cannot connect: ${(e as Error).message}`);return retry()}
+  ws=socket;authed=false;inflight.clear();lastReady='';
+  socket.onmessage=e=>{if(ws===socket)onMessage(typeof e.data==='string'?e.data:Buffer.from(e.data as ArrayBuffer).toString())};
+  socket.onclose=()=>{if(ws!==socket)return;ws=null;authed=false;inflight.clear();waiting.clear();if(state.kind==='online')set({kind:'offline',text:'Offline · reconnecting'});retry()};
+  socket.onerror=()=>{};
+ }
+ // Full jitter, never sooner than half a second.
+ function retry(){
+  if(stopped||timer)return;
+  if(state.kind==='connecting'||state.kind==='online')set({kind:'offline',text:'Offline · reconnecting'});
+  const wait=Math.max(500,random()*Math.min(cap,base*2**Math.min(failures++,16)));
+  timer=setTimeout(connect,wait);
+ }
+ return {
+  start:connect,
+  state:()=>state,
+  online:()=>authed,
+  /** Sends `ready` again if what the node is ready for changed. Call it on every local change. */
+  refresh:()=>ready(),
+  /** Resolves once the outbox is empty, or after `ms`. */
+  drained(ms:number){
+   if(!o.outbox.size())return Promise.resolve(true);
+   return new Promise<boolean>(r=>{let t:ReturnType<typeof setTimeout>;const f=()=>{clearTimeout(t);drainers.delete(f);r(true)};t=setTimeout(()=>{drainers.delete(f);r(false)},ms);drainers.add(f)});
+  },
+  /** Closes for good. Whatever is left in the outbox goes out on the next start. */
+  stop(){stopped=true;off();clearTimeout(timer);const s=ws;ws=null;authed=false;try{s?.close(1000,'node stopping')}catch{}},
+ };
+}
+export type BusClient=ReturnType<typeof busClient>;

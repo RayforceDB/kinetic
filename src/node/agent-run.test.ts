@@ -1,0 +1,149 @@
+import {test,expect,afterAll} from 'bun:test';
+import {mkdtempSync,readdirSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {check} from '../shared/bus';
+import {fixtureRepo,fakeClaude,assignment} from './fixtures';
+import {runAgent,buildPrompt,quotaReset,batches,fitEntry,usageTracker} from './agent-run';
+
+const root=mkdtempSync(join(tmpdir(),'kinetic-run-'));
+afterAll(()=>rmSync(root,{recursive:true,force:true}));
+const {gitBase,head}=fixtureRepo(root);
+const claude=fakeClaude(root);
+function harness(mode:string,a=assignment()){
+ const log=mkdtempSync(join(root,'log-')),sent:{method:string,params:any}[]=[];
+ const run=runAgent(a,{work:join(root,'work'),claude,gitBase,env:{FAKE_MODE:mode,FAKE_LOG:log},send:(method,params)=>{sent.push({method,params})}});
+ const calls=()=>readdirSync(log).map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
+ return {run,sent,calls,of:(m:string)=>sent.filter(s=>s.method===m).map(s=>s.params)};
+}
+
+test('a run streams the journal, checkpoints new and changed files, reports usage and finishes',async()=>{
+ const h=harness('edit');
+ const end=await h.run.end;
+ expect(end.outcome).toBe('done');
+ const journal=h.of('task.journal');
+ expect(journal.length).toBeGreaterThan(0);
+ expect(journal.map(j=>j.n)).toEqual(journal.map((_,i)=>i+1));
+ expect(journal.flatMap(j=>j.entries).some((e:any)=>e.type==='system'&&e.subtype==='init')).toBe(true);
+ for(const j of journal)expect(check['task.journal'](j)).not.toBeNull();
+ const cp=h.of('task.checkpoint');
+ expect(cp.length).toBeGreaterThanOrEqual(1);
+ expect(cp[0].patch).toContain('notes/new-file.txt');expect(cp[0].patch).toContain('+edited by fake claude');
+ const done=h.of('task.done')[0];
+ expect(check['task.done'](done)).not.toBeNull();
+ expect(done.output).toBe('Done: README updated and a note added.');
+ expect(done.patch).toContain('new file mode');expect(done.patch).toContain('notes/new-file.txt');
+ expect(done.patch).not.toContain('.kinetic');
+ // Usage: per message as it goes (deduplicated), then the result's totals and cost.
+ const usage=h.of('task.usage');
+ for(const u of usage)expect(check['task.usage'](u)).not.toBeNull();
+ expect(usage.at(-1)).toEqual({task:'t1',attempt:1,input_tokens:3311,output_tokens:80,cost_usd:0.0123});
+ expect(done.usage).toEqual({input_tokens:3311,output_tokens:80,cost_usd:0.0123});
+ // The CLI is called headless, with every tool, and the prompt carries role and task.
+ const [call]=h.calls();
+ expect(call.argv).toEqual(['-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions']);
+ expect(call.prompt.startsWith('You fix issues.')).toBe(true);
+ expect(call.prompt).toContain('issue #3 in octo/demo: Fix the readme');
+ expect(call.prompt).toContain('It is wrong.');
+ expect(call.prompt).not.toContain('Another agent');
+ expect(call.journal).toBe('');
+ // The workspace is gone afterwards.
+ expect(existsSync(call.cwd)).toBe(false);
+});
+
+test('a pull request is checked out at its head, fetched from refs/pull/N/head',async()=>{
+ const h=harness('edit',assignment({kind:'pr',number:7,ref:head}));
+ expect((await h.run.end).outcome).toBe('done');
+ expect(h.of('task.done')[0].patch).not.toContain('feature.txt'); // part of the base, not of the agent's work
+ expect(h.calls()[0].prompt).toContain('pull request #7');
+});
+
+test('a continuation applies the previous patch, writes its journal and says to continue',async()=>{
+ const first=harness('edit');await first.run.end;
+ const patch=first.of('task.done')[0].patch;
+ const journal=[{type:'assistant',message:{content:[{type:'text',text:'halfway'}]}},{type:'room.message',room:'#task/t1',text:'use the old API'}];
+ const h=harness('edit',assignment({attempt:2,patch,journal,mcp:{url:'https://hub.example/mcp',token:'tok-123'}}));
+ expect((await h.run.end).outcome).toBe('done');
+ const [call]=h.calls();
+ expect(call.readme).toBe('# demo\nedited by fake claude\n'); // the previous agent's change, applied before the agent started
+ expect(call.journal.trim().split('\n').map((l:string)=>JSON.parse(l))).toEqual(journal);
+ expect(call.prompt).toContain('Another agent was working on this task');
+ expect(call.prompt).toContain('.kinetic/journal.jsonl');
+ expect(call.prompt).toContain('Do not start over');
+ // The hub's MCP endpoint goes to the agent as a server with the attempt's token.
+ expect(call.argv.slice(-3)).toEqual(['--mcp-config',join(call.cwd,'.kinetic','mcp.json'),'--strict-mcp-config']);
+ expect(call.mcp).toEqual({mcpServers:{kinetic:{type:'http',url:'https://hub.example/mcp',headers:{Authorization:'Bearer tok-123'}}}});
+ expect(call.prompt).toContain('#task/t1');expect(call.prompt).toContain('task.note');expect(call.prompt).toContain('approval.request');
+ // Both agents' work is in the final patch.
+ expect(h.of('task.done')[0].patch).toContain('+edited by fake claude\n+edited by fake claude');
+});
+
+test('a patch that does not apply fails the attempt clearly',async()=>{
+ const bad='diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# something else\n+# changed\n';
+ const h=harness('edit',assignment({patch:bad}));
+ const end=await h.run.end;
+ expect(end.outcome).toBe('failed');
+ expect(h.of('task.fail')[0].reason).toContain("could not apply the previous agent's changes");
+ expect(h.calls()).toEqual([]);
+});
+
+test('a quota message yields with the reset time',async()=>{
+ const h=harness('quota');
+ const end=await h.run.end;
+ expect(end).toEqual({outcome:'yielded',reason:'Claude usage limit reached',quota:{until:1900000000000}});
+ expect(h.of('task.yield')).toEqual([{task:'t1',attempt:1,reason:'quota'}]);
+});
+
+test('a stop hands the work back with a last checkpoint; cancel sends nothing',async()=>{
+ const h=harness('slow');
+ const rooms:string[]=[];
+ await new Promise<void>(r=>{const t=setInterval(()=>{if(h.of('task.checkpoint').length){clearInterval(t);r()}},20)});
+ h.run.stop('paused');
+ expect((await h.run.end).outcome).toBe('yielded');
+ expect(h.sent.at(-1)).toEqual({method:'task.yield',params:{task:'t1',attempt:1,reason:'paused'}});
+ expect(h.of('task.checkpoint').at(-1).patch).toContain('notes/new-file.txt');
+ const c=harness('slow');
+ await new Promise<void>(r=>{const t=setInterval(()=>{if(c.of('task.journal').length){clearInterval(t);r()}},20)});
+ c.run.stop('cancel');
+ expect((await c.run.end).outcome).toBe('cancelled');
+ expect(c.sent.some(s=>['task.yield','task.fail','task.done'].includes(s.method))).toBe(false);
+ void rooms;
+});
+
+test('an approval request shows the attempt as waiting',async()=>{
+ const h=harness('approval');
+ await new Promise<void>(r=>{const t=setInterval(()=>{if(h.run.progress().waiting){clearInterval(t);r()}},20)});
+ expect(h.run.progress().lastTool).toBe('mcp__kinetic__approval.request');
+ h.run.stop('stopped');await h.run.end;
+});
+
+test('a handoff the hub accepted ends the attempt without a result, after a last checkpoint',async()=>{
+ const h=harness('handoff');
+ expect(await h.run.end).toEqual({outcome:'handed-off',reason:'agent:t9'});
+ expect(h.of('task.checkpoint').at(-1).patch).toContain('notes/new-file.txt');
+ expect(h.sent.some(s=>['task.yield','task.fail','task.done'].includes(s.method))).toBe(false);
+});
+
+test('a failing agent fails the attempt with what it said',async()=>{
+ const h=harness('fail');
+ expect((await h.run.end).outcome).toBe('failed');
+ expect(h.of('task.fail')[0].reason).toContain('something broke');
+});
+
+test('quota reset times and batching',()=>{
+ const now=new Date(2026,11,15,10,0);
+ expect(quotaReset('Claude AI usage limit reached|1900000000',now)).toBe(1900000000000);
+ expect(quotaReset("You've hit your limit · resets 3pm (Europe/Berlin)",now)).toBe(new Date(2026,11,15,15,0).getTime());
+ expect(quotaReset('5-hour limit reached ∙ resets 9:30am',now)).toBe(new Date(2026,11,16,9,30).getTime());
+ expect(quotaReset('usage limit reached',now)).toBe(0);
+ const many=Array.from({length:450},(_,i)=>({type:'x',i}));
+ expect(batches(many).map(b=>b.length)).toEqual([200,200,50]);
+ const big=fitEntry({type:'user',text:'y'.repeat(600000)});
+ expect(JSON.stringify(big).length).toBeLessThan(300000);
+ expect(String(big.text)).toContain('more characters cut');
+ const u=usageTracker();
+ u.see({type:'assistant',message:{id:'m1',usage:{input_tokens:1,output_tokens:2}}});
+ u.see({type:'assistant',message:{id:'m1',usage:{input_tokens:1,output_tokens:2}}}); // same message, another content block
+ expect(u.total()).toEqual({input_tokens:1,output_tokens:2});
+ expect(buildPrompt({...assignment(),kind:'pr',number:9})).toContain('https://github.com/octo/demo/pull/9');
+});

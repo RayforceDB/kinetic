@@ -1,0 +1,47 @@
+// A stand-in for `claude -p --output-format stream-json --verbose` in tests. It records how it was
+// called, edits the workspace like an agent would, and prints events shaped like the real CLI's.
+// FAKE_MODE: edit (default) · slow (edits, then waits to be stopped) · quota · fail · approval · handoff
+import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+const mode=process.env.FAKE_MODE??'edit',log=process.env.FAKE_LOG;
+const prompt=await new Response(Bun.stdin.stream()).text();
+if(log)writeFileSync(join(log,`call-${Date.now()}-${process.pid}.json`),JSON.stringify({argv:process.argv.slice(2),prompt,cwd:process.cwd(),
+ journal:existsSync('.kinetic/journal.jsonl')?readFileSync('.kinetic/journal.jsonl','utf8'):null,
+ mcp:existsSync('.kinetic/mcp.json')?JSON.parse(readFileSync('.kinetic/mcp.json','utf8')):null,
+ readme:existsSync('README.md')?readFileSync('README.md','utf8'):null}));
+const session='0f6d1c1e-5a3b-4c55-9d1a-3f8f1b2c4d5e';
+const out=(e:object)=>process.stdout.write(JSON.stringify({...e,session_id:session})+'\n');
+let msg=0;
+const usage=(i:number,o:number)=>({input_tokens:i,cache_creation_input_tokens:100,cache_read_input_tokens:1000,output_tokens:o,service_tier:'standard'});
+const assistant=(content:object[],u=usage(3,20))=>out({type:'assistant',message:{id:`msg_${++msg}`,type:'message',role:'assistant',model:'claude-fable-5',content,usage:u},parent_tool_use_id:null});
+const toolResult=(id:string,text:string)=>out({type:'user',message:{role:'user',content:[{type:'tool_result',tool_use_id:id,content:text}]},parent_tool_use_id:null});
+out({type:'system',subtype:'init',cwd:process.cwd(),tools:['Bash','Edit','Read','Write'],mcp_servers:[],model:'claude-fable-5',permissionMode:'bypassPermissions',apiKeySource:'none'});
+if(mode==='fail'){process.stderr.write('something broke\n');process.exit(1)}
+if(mode==='quota'){
+ assistant([{type:'text',text:'Claude AI usage limit reached|1900000000'}]);
+ out({type:'result',subtype:'success',is_error:true,result:'Claude AI usage limit reached|1900000000',total_cost_usd:0,usage:usage(0,0),num_turns:1});
+ process.exit(1);
+}
+assistant([{type:'text',text:'Reading the journal and the code.'}]);
+assistant([{type:'tool_use',id:'toolu_1',name:'Write',input:{file_path:'notes/new-file.txt',content:'new\n'}}]);
+writeFileSync('README.md',(existsSync('README.md')?readFileSync('README.md','utf8'):'')+'edited by fake claude\n');
+Bun.spawnSync(['mkdir','-p','notes']);writeFileSync('notes/new-file.txt','new\n');
+toolResult('toolu_1','File created');
+if(mode==='approval'){
+ assistant([{type:'tool_use',id:'toolu_2',name:'mcp__kinetic__approval.request',input:{text:'May I delete the CI config?'}}]);
+ appendFileSync('README.md','waiting\n');
+ await new Promise(()=>{setInterval(()=>{},1000)});
+}
+if(mode==='handoff'){
+ assistant([{type:'tool_use',id:'toolu_4',name:'mcp__kinetic__task.handoff',input:{to:'agent:t9',note:'needs Rust'}}]);
+ toolResult('toolu_4','handed off to agent:t9');
+ await new Promise(()=>{setInterval(()=>{},1000)}); // the node stops it
+}
+if(mode==='slow'){
+ assistant([{type:'tool_use',id:'toolu_3',name:'mcp__kinetic__room.post',input:{room:'#lobby',text:'working on it'}}]);
+ toolResult('toolu_3','posted');
+ await new Promise(()=>{setInterval(()=>{},1000)}); // until stopped
+}
+assistant([{type:'text',text:'Done: README updated and a note added.'}],usage(5,40));
+out({type:'result',subtype:'success',is_error:false,result:'Done: README updated and a note added.',total_cost_usd:0.0123,num_turns:3,
+ usage:{input_tokens:11,cache_creation_input_tokens:300,cache_read_input_tokens:3000,output_tokens:80}});

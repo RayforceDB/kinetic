@@ -5,10 +5,10 @@ import type {Database} from 'bun:sqlite';
 // delivered, and connection changes. Kept in memory per database and mirrored to a small
 // capped table, so a restart still shows recent history. Recording never throws: a full disk or
 // a locked database must not change what a task does.
-export type ActivityKind='started'|'finished'|'failed'|'declined'|'delivered'|'connection'|'resumed'|'checkpoint'|'handed-off';
+export type ActivityKind='started'|'finished'|'failed'|'declined'|'delivered'|'connection'|'resumed'|'checkpoint'|'handed-off'|'room'|'cancelled'|'settings';
 export type Activity={at:number,kind:ActivityKind,text:string};
 export const KEEP=200;
-const KINDS=new Set<string>(['started','finished','failed','declined','delivered','connection','resumed','checkpoint','handed-off']);
+const KINDS=new Set<string>(['started','finished','failed','declined','delivered','connection','resumed','checkpoint','handed-off','room','cancelled','settings']);
 const TABLE="CREATE TABLE IF NOT EXISTS activity(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,text TEXT NOT NULL)";
 const memory=new WeakMap<Database,Activity[]>();
 const listeners=new Set<(a:Activity)=>void>();
