@@ -129,6 +129,7 @@ export function fakeGitHub(){
  const key=rsaPem??=generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs1'}).toString();
  const installations=new Map<number,FakeRepo[]>();
  const items=new Map<string,FakeItem[]>();
+ const labels=new Map<string,string[]>(); // labels created through the API, beside those on items
  const comments=new Map<string,{id:number,body:string,html_url:string}[]>();
  const pulls:{repo:string,number:number,title:string,head:string,base:string,body:string,html_url:string}[]=[];
  const refs=new Map<string,string>();     // repo branch -> commit sha
@@ -165,7 +166,12 @@ export function fakeGitHub(){
   if(!repo)return json({message:'Not Found'},404);
   const name=repo.full_name,list=items.get(name)!;
   if(rest==='')return json({id:repo.id,full_name:name,private:!!repo.private,default_branch:repo.default_branch??'main'});
-  if(rest==='/labels')return json(page([...new Set(list.flatMap(i=>i.labels))].map(n=>({name:n})),url));
+  if(rest==='/labels'&&method==='POST'){
+   const have=new Set([...list.flatMap(i=>i.labels),...labels.get(name)??[]].map(n=>n.toLowerCase()));
+   if(have.has(String(body.name).toLowerCase()))return json({message:'Validation Failed',errors:[{code:'already_exists'}]},422);
+   labels.set(name,[...labels.get(name)??[],String(body.name)]);return json({name:body.name,color:body.color,description:body.description},201);
+  }
+  if(rest==='/labels')return json(page([...new Set([...list.flatMap(i=>i.labels),...labels.get(name)??[]])].map(n=>({name:n})),url));
   if(rest==='/issues'){
    const label=url.searchParams.get('labels');
    const found=list.filter(i=>(i.state??'open')==='open'&&(!label||i.labels.includes(label)));
@@ -213,7 +219,7 @@ export function fakeGitHub(){
   return {number:i.number,state:i.state??'open',draft:!!i.pr!.draft,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
  }
- return {key,fetch:fetcher,calls,installations,items,comments,pulls,refs,blobs,trees,commits,addRepo,
+ return {key,fetch:fetcher,calls,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,
   // What GitHub would send for an item: a webhook payload.
   payload(action:string,repoName:string,number:number,extra:Record<string,unknown>={}){
    const repo=repoOf(repoName)!,i=items.get(repo.full_name)!.find(x=>x.number===number)!;

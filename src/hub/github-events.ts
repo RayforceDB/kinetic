@@ -30,6 +30,8 @@ export function verifySignature(secret:string,body:string,header:string|null){
  return timingSafeEqual(Buffer.from(sign(secret,body)),Buffer.from(header));
 }
 
+// The labels' colour: Kinetic's amber.
+export const LABEL_COLOR='f5a524';
 export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,secret:string|undefined,log:(line:Record<string,unknown>)=>void=()=>{}){
  const {db}=store;
  const reply=(status:number,value:unknown={})=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
@@ -126,13 +128,37 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   }
   return all;
  }
+ // The labels maintainers use to ask for work: `kinetic`, and `kinetic:ROLE` for every role on this hub.
+ // The hub creates the missing ones, so a project needs nothing but the installation.
+ const wanted=()=>['kinetic',...coord.roles().map(r=>`kinetic:${r.name}`)];
+ async function ensureLabels(inst:number,repo:string,have:string[]){
+  if(!app)return 0;
+  const lower=new Set(have.map(n=>n.toLowerCase()));let made=0;
+  for(const name of wanted()){
+   if(lower.has(name.toLowerCase()))continue;
+   const role=name==='kinetic'?null:name.slice('kinetic:'.length);
+   const r=await app.installationCall(inst,'POST',`/repos/${repo}/labels`,{name,color:LABEL_COLOR,
+    description:role?`Kinetic agents work on this with the ${role} role`:'Kinetic agents work on this (review for a pull request, fix for an issue)'});
+   if(r.status===201)made++;
+   else if(r.status!==422)log({level:'warn',job:'labels',repo,label:name,status:r.status});
+  }
+  if(made)log({level:'info',job:'labels',repo,created:made});
+  return made;
+ }
+ // A new role gets its label in every project.
+ store.listen(e=>{
+  if(e.type!=='role.defined'||!app)return;
+  for(const p of listProjects(db))void ensureLabels(p.installationId,p.fullName,[]).catch(err=>log({level:'error',job:'labels',repo:p.fullName,error:String((err as Error)?.message??err).slice(0,300)}));
+ });
  // Opens tasks for a project's labelled open items, and cancels live tasks whose label or item is gone.
  async function reconcileProject(repo:string){
   if(!app)return {opened:0,cancelled:0};
   const project=listProjects(db).find(p=>p.fullName.toLowerCase()===repo.toLowerCase());
   if(!project)return {opened:0,cancelled:0};
   const inst=project.installationId;
-  const labels=(await list(inst,`/repos/${project.fullName}/labels`)).map(l=>l?.name).filter((n:unknown)=>roleFor(n,'pr')!==null);
+  const all=(await list(inst,`/repos/${project.fullName}/labels`)).map(l=>l?.name).filter((n:unknown):n is string=>typeof n==='string');
+  await ensureLabels(inst,project.fullName,all);
+  const labels=all.filter(n=>roleFor(n,'pr')!==null);
   const seen=new Set<string>();let opened=0;
   const info=record(await app.installationJson(inst,`/repos/${project.fullName}`));
   const defaultBranch=typeof info?.default_branch==='string'?info.default_branch:'main';

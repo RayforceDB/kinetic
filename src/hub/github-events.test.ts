@@ -166,3 +166,21 @@ test('a review with no patch is a comment only; a patch that does not apply stil
   expect(gh.comments.get('octo/project#6')![0]!.body).toContain('Tried.');
  }finally{await h.stop()}
 });
+
+test('the hub creates the kinetic labels in every project, and a new role\'s label everywhere',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.github.reconcile();
+  // kinetic and kinetic:fix were already in use on items; kinetic:review is created.
+  expect(gh.labels.get('octo/project')).toEqual(['kinetic:review']);
+  const posts=()=>gh.calls.filter(c=>c==='POST /repos/octo/project/labels').length;
+  const before=posts();
+  await h.hub.github.reconcile();
+  expect(gh.labels.get('octo/project')).toEqual(['kinetic:review']);   // nothing twice
+  expect(posts()).toBe(before);
+  await h.tool(h.token(),'role_define',{name:'triage',prompt:'Sort it.'});
+  await Bun.sleep(30);
+  expect(gh.labels.get('octo/project')).toEqual(['kinetic:review','kinetic:triage']);
+ }finally{await h.stop()}
+});

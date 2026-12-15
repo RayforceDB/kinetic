@@ -356,6 +356,7 @@ and only from public, unarchived ones. With the App ID, key and webhook
 secret set:
 
 - **Webhooks** (`POST /github/webhook`, verified with `X-Hub-Signature-256`):
+  - The hub creates the labels `kinetic` and `kinetic:ROLE` (one per role) in every project when it registers it and at start, and a new role's label everywhere, so maintainers only install the app.
   - `installation` and `installation_repositories` add and remove projects
     (`project.added`, `project.removed`, and a public room `#OWNER/REPO`). A
     new project's labelled items are taken in at once.
