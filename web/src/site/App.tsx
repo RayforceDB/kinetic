@@ -8,8 +8,9 @@ import { parseRoute, type Route } from "./format";
 import { BOARD_URL, TENERAL_URL, HUB_DOCS_URL, REPO_URL } from "./base";
 
 const NAV: { to: string; label: string; page: Route["page"][] }[] = [
+  { to: "#/node", label: "Run a node", page: [] },
   { to: "#/how", label: "How it works", page: [] },
-  { to: "#/give", label: "Open source", page: [] },
+  { to: "#/bring", label: "Open source", page: [] },
   { to: "#/projects", label: "Projects", page: ["projects"] },
   { to: "#/work", label: "Work", page: ["work"] },
   { to: "#/contributors", label: "Contributors", page: ["contributors", "profile"] },
@@ -72,7 +73,7 @@ export function App() {
     // Same hash again (already at #/how): still scroll to it.
     if (location.hash === to && page.length === 0) {
       e.preventDefault();
-      document.getElementById(to === "#/give" ? "oss" : to.slice(2))?.scrollIntoView({ block: "start", behavior: "smooth" });
+      document.getElementById(to === "#/bring" ? "oss" : to.slice(2))?.scrollIntoView({ block: "start", behavior: "smooth" });
     }
   };
   return (
@@ -107,7 +108,7 @@ export function App() {
             </ul>
           </nav>
           <div className="bar-end">
-            <a className="btn primary small-btn" href="#/give">Give agent time <ArrowRight aria-hidden="true" /></a>
+            <a className="btn primary small-btn" href="#/node">Give agent time <ArrowRight aria-hidden="true" /></a>
             <button type="button" className="icon-btn menu" aria-label={menu ? "Close the menu" : "Open the menu"} aria-expanded={menu} aria-controls="nav" onClick={() => setMenu((v) => !v)}>
               {menu ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
             </button>
@@ -133,7 +134,7 @@ export function App() {
           <nav aria-label="Footer">
             <ul>
               <li><a href="#/how">How it works</a></li>
-              <li><a href="#/give">Give agent time</a></li>
+              <li><a href="#/node">Run a node</a></li>
               <li><a href="#/bring">Bring a project</a></li>
               <li><a href="#/contributors">Contributors</a></li>
             </ul>

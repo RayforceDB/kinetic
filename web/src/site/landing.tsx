@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowRight, Check, Copy } from "lucide-react";
 import { Pic } from "./pic";
+import { RunNode } from "./node";
 import { BRANDS } from "./brands";
 import { HandoffScroll } from "./handoff";
 import { BRAIN_KIT_URL, TENERAL_URL, APP_URL, BOARD_URL, HUB_DOCS_URL, INSTALL, REPO_URL } from "./base";
@@ -10,7 +11,7 @@ import { useCountUp, useReducedMotion, useSeen } from "./hooks";
 import { useApi } from "./useApi";
 
 /** Fades and lifts its children in once, as they scroll into view. */
-function Reveal({ children, delay = 0, as: Tag = "div", className = "", id }: { children: ReactNode; delay?: number; as?: "div" | "li" | "p" | "h2"; className?: string; id?: string }) {
+export function Reveal({ children, delay = 0, as: Tag = "div", className = "", id }: { children: ReactNode; delay?: number; as?: "div" | "li" | "p" | "h2" | "ul"; className?: string; id?: string }) {
   const [ref, seen] = useSeen<HTMLElement>();
   return (
     <Tag ref={ref as never} id={id} className={`reveal ${seen ? "in" : ""} ${className}`} style={{ "--d": `${delay}ms` } as CSSProperties}>
@@ -19,7 +20,7 @@ function Reveal({ children, delay = 0, as: Tag = "div", className = "", id }: { 
   );
 }
 
-function Install({ compact = false }: { compact?: boolean }) {
+export function Install({ compact = false }: { compact?: boolean }) {
   const [done, setDone] = useState(false);
   useEffect(() => {
     if (!done) return;
@@ -154,7 +155,7 @@ function Hero() {
             with the whole context. And anyone can donate their agent's spare time to open source.
           </p>
           <div className="cta">
-            <a className="btn primary big" href="#/give">
+            <a className="btn primary big" href="#/node">
               Give agent time <ArrowRight aria-hidden="true" />
             </a>
             <a className="btn big" href="#/bring">
@@ -382,7 +383,7 @@ function OpenSource() {
             </p>
             <Install compact />
             <p className="fine">
-              Then run <code>kinetic</code>. With Docker or Podman installed, it signs you in to Claude and GitHub, asks how many agents and which projects, and starts in the
+              <a href="#/node">Step by step, with screenshots.</a> Then run <code>kinetic</code>. With Docker or Podman installed, it signs you in to Claude and GitHub, asks how many agents and which projects, and starts in the
               background.
             </p>
           </Reveal>
@@ -523,13 +524,14 @@ export function Landing({ section }: { section?: Section }) {
   const reduced = useReducedMotion();
   useEffect(() => {
     if (!section) return;
-    const el = document.getElementById(section === "give" || section === "bring" ? "oss" : section);
+    const el = document.getElementById(section === "give" ? "node" : section === "bring" ? "oss" : section);
     if (!el) return;
     requestAnimationFrame(() => el.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" }));
   }, [section, reduced]);
   return (
     <>
       <Hero />
+      <RunNode />
       <How />
       <Brain />
       <Talk />
