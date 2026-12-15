@@ -10,6 +10,7 @@ export const KEEP=200;
 const KINDS=new Set<string>(['started','finished','failed','declined','delivered','connection']);
 const TABLE="CREATE TABLE IF NOT EXISTS activity(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,text TEXT NOT NULL)";
 const memory=new WeakMap<Database,Activity[]>();
+const listeners=new Set<(a:Activity)=>void>();
 
 function load(db:Database):Activity[]{
  let list=memory.get(db);
@@ -26,6 +27,7 @@ function load(db:Database):Activity[]{
 export function record(db:Database,kind:ActivityKind,text:string,now=Date.now()){
  const list=load(db),event={at:now,kind,text:text.slice(0,200)};
  list.push(event);
+ for(const f of listeners)try{f(event)}catch{}
  if(list.length>KEEP)list.splice(0,list.length-KEEP);
  try{
   if(db.inTransaction)return;
@@ -40,3 +42,8 @@ export function recent(db:Database,n=KEEP):Activity[]{
  const list=load(db);
  return n>0?list.slice(-n):[];
 }
+
+/** Calls `f` for every event recorded in this process (kinetic run logs them). Returns an unsubscribe. */
+export function listen(f:(a:Activity)=>void){listeners.add(f);return ()=>{listeners.delete(f)}}
+/** Rereads history from the table, for a view that watches a node running in another process. */
+export function reload(db:Database){memory.delete(db)}
