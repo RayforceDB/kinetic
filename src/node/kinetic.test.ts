@@ -49,6 +49,16 @@ test('settings commands write the database, and a running node is told',async()=
  expect(status.out).toContain('not taking work: not enabled');
  expect(status.out).toContain('Node: not running');
  expect(cli(h,['status','--check']).code).toBe(78);
+ const json=cli(h,['status','--json']);
+ expect(json.code).toBe(0);
+ expect(JSON.parse(json.out)).toEqual({paired:false,login:null,hub:expect.any(String),key_missing:false,enabled:false,paused:true,reason:'disabled',
+  agents:{limit:3,enabled:['claude'],details:[{name:'claude',model:null,quota_until:null}]},projects:['octo/demo'],hours:null,daily:{cap:null,today:0},
+  usage:{today:{input_tokens:0,output_tokens:0},total:{input_tokens:0,output_tokens:0}},
+  node:{running:false,online:false,connection:null,tasks:0,outbox:0,running_tasks:[]}});
+ // --check keeps its exit code; the object still goes to stdout.
+ const both=cli(h,['status','--json','--check']);
+ expect(both.code).toBe(78);expect(JSON.parse(both.out).paired).toBe(false);
+ for(const bad of [['status','--json','--json'],['status','--yaml']])expect(cli(h,bad).code).toBe(2);
  expect(statSync(join(h,'.kinetic')).mode&0o777).toBe(0o700);
  expect(cli(h,['resume']).out).toContain('Resumed');
  const db=new Database(join(h,'.kinetic','node.db'));
@@ -69,6 +79,9 @@ test('setup without a terminal says what is left; reset forgets the key',()=>{
  db.close();
  expect(cli(h,['status','--check']).code).toBe(0);
  expect(cli(h,['status']).out).toContain('Paired as @octocat');
+ const paired=cli(h,['status','--check','--json']);
+ expect(paired.code).toBe(0);
+ expect(JSON.parse(paired.out)).toMatchObject({paired:true,login:'octocat',hub:'https://hub.rayforcedb.com',key_missing:false,projects:'all',node:{running:false}});
  expect(cli(h,['reset']).code).toBe(2);
  expect(cli(h,['reset','--yes']).out).toContain('Reset');
  expect(existsSync(join(dir,'node.key'))).toBe(false);

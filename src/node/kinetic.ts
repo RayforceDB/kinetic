@@ -10,7 +10,7 @@ import {startNode,type Snapshot} from './node';
 import {notify,socketPath,watch} from './control';
 import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
-import {describeLimits,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
+import {describeLimits,formatHours,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
 import {readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
 import {applyScopeInput} from './scope-prompt';
 import {blocked,parseAgentNames,readAgents,setAgent} from './agents';
@@ -26,7 +26,7 @@ const COMMANDS:[string,string][]=[
  ['start','Set up if needed, then run the node with the dashboard in this terminal'],
  ['first-run','The guided setup; --all asks every step again'],
  ['dashboard','Watch the running node'],
- ['status','Show pairing, choices, limits, usage and the running node'],
+ ['status','Show pairing, choices, limits, usage and the running node; --check, --json'],
  ['pause','Take no new work; running tasks are handed back with their journal and changes'],
  ['resume','Take work again (also after an agent\'s usage limit)'],
  ['agents','Show the agents: agents enable|disable NAME... | login NAME | model NAME MODEL|default | update'],
@@ -44,7 +44,7 @@ const argsOk=cmd==='projects'?rest.length===0||(rest[0]==='all'&&rest.length===1
  :cmd==='limits'?rest.length===0||(rest.length===2&&['hours','daily','agents'].includes(rest[0]!))
  :cmd==='reset'?rest.length<=1&&(!rest.length||rest[0]==='--yes')
  :cmd==='first-run'?rest.length<=1&&(!rest.length||rest[0]==='--all')
- :cmd==='status'?rest.length<=1&&(!rest.length||rest[0]==='--check')
+ :cmd==='status'?new Set(rest).size===rest.length&&rest.every(a=>a==='--check'||a==='--json')
  :cmd==='agents'?rest.length===0||(['enable','disable'].includes(rest[0]!)&&rest.length>1)||(rest[0]==='login'&&rest.length===2)
   ||(rest[0]==='model'&&rest.length===3)||(rest[0]==='update'&&rest.length<=2)
  :rest.length===0;
@@ -179,7 +179,11 @@ function nodeOptions(db:Database,origin:string){
 async function status(db:Database,origin:string){
  const d=device(db),s=readSettings(db),w=want(db),u=usageTotals(db);
  const problem=ready(db);
- if(rest[0]==='--check'){if(problem)console.error(problem==='unpaired'?'Not set up yet: run kinetic.':'The pairing key is missing: kinetic reset --yes, then kinetic.');process.exitCode=problem?78:0;return}
+ if(rest.includes('--check')){
+  if(problem)console.error(problem==='unpaired'?'Not set up yet: run kinetic.':'The pairing key is missing: kinetic reset --yes, then kinetic.');process.exitCode=problem?78:0;
+  if(!rest.includes('--json'))return;
+ }
+ if(rest.includes('--json')){console.log(JSON.stringify(await statusJson(db,origin)));return}
  say(d?.approved?`Paired as ${d.login?'@'+d.login:'(unknown login)'} · hub ${origin}`:`Not paired · hub ${origin}`);
  if(problem==='key')say('The key of this pairing is missing: kinetic reset --yes, then kinetic.');
  say(`Kinetic: ${s.enabled?'enabled':'not enabled'} · up to ${s.agents} at once${w.reason?` · not taking work: ${REASON[w.reason]}`:''}`);
@@ -193,6 +197,24 @@ async function status(db:Database,origin:string){
  if(!snap){say('Node: running');return}
  say(`Node: running · ${snap.connection.text} · ${snap.running.length} task${snap.running.length===1?'':'s'} running${snap.outbox?` · ${snap.outbox} to send`:''}`);
  for(const r of snap.running)say(`  ${r.repo}#${r.number} ${r.role} · ${r.agent} · ${r.waiting?'waiting for approval':r.phase} · ${r.events} events · ${describeUsage(r.usage)}${r.continued?' · continued':''}`);
+}
+// kinetic status --json: the same data as the text form, as one object for scripts and monitoring.
+async function statusJson(db:Database,origin:string){
+ const d=device(db),s=readSettings(db),w=want(db),u=usageTotals(db),scope=projectScope(db),l=limitState(db),now=new Date();
+ const on=readAgents(db).filter(a=>a.enabled);
+ const f=await follow(),snap=f?.source.snapshot()??null;f?.close();
+ return {
+  paired:!!d?.approved,login:d?.approved?d.login??null:null,hub:origin,key_missing:ready(db)==='key',
+  enabled:s.enabled,paused:s.paused,reason:w.reason??null,
+  agents:{limit:s.agents,enabled:on.map(a=>a.name),
+   details:on.map(a=>({name:a.name,model:a.model,quota_until:blocked(a,now)?a.quotaUntil:null}))},
+  projects:scope.mode==='all'?'all':scope.repos,
+  hours:l.hours?{range:formatHours(l.hours),inside:l.inside}:null,
+  daily:{cap:l.daily||null,today:l.today},
+  usage:{today:u.today,total:u.total},
+  node:{running:!!f,online:snap?.connection.kind==='online',connection:snap?.connection.kind??null,tasks:snap?.running.length??0,outbox:snap?.outbox??0,
+   running_tasks:(snap?.running??[]).map(r=>({repo:r.repo,number:r.number,role:r.role,agent:r.agent,phase:r.waiting?'waiting for approval':r.phase,events:r.events,usage:r.usage,continued:r.continued}))},
+ };
 }
 function stamp(){const d=new Date(),p=(n:number)=>String(n).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`}
 // kinetic run: the node with its activity on stdout. Not set up: it says so and waits to be
