@@ -1,145 +1,334 @@
 # Running a hub
 
-The hub pairs nodes and hands them work over the signed `/node/v1`
-channel. One process serves pairing, the node channel and a health check from
-a single SQLite database.
+The hub is Kinetic's server. One `kinetic-hub` process with one SQLite
+database pairs contributors' nodes and hands them work over the signed
+`/node/v1` channel. It registers projects through a GitHub App, queues their
+labelled pull requests and posts finished reviews. It also serves the public
+site and the read-only REST API under `/api/v1`. The public hub runs at
+`https://hub.rayforcedb.com`. This guide sets up your own.
+
+Setup takes about ten minutes:
+
+1. Pick a DNS name for the hub, such as `kinetic.example.org`, and point it at
+   the server. Ports 80 and 443 must be reachable for the TLS certificate.
+2. [Register a GitHub App](#register-the-github-app) (5 minutes).
+3. Follow [Quick start (Docker)](#quick-start-docker) or
+   [Quick start (systemd)](#quick-start-systemd).
+
+## Register the GitHub App
+
+Contributors sign in with this app, and projects join by installing it.
+
+1. Open your organization's (or account's) Settings > Developer settings >
+   GitHub Apps > New GitHub App.
+2. Name it, and set the homepage URL to your hub's origin
+   (`https://kinetic.example.org`). No callback URL is needed.
+3. Check **Enable Device Flow**.
+4. Under Webhook, uncheck **Active**. Kinetic subscribes to no events.
+5. Under Permissions > Repository permissions, grant exactly:
+   - Metadata: read
+   - Contents: read
+   - Issues: read
+   - Pull requests: read and write (used only to post reviews)
+
+   Nothing else. No organization or account permissions.
+6. Under "Where can this GitHub App be installed?", choose **Any account**,
+   so any open source project can install it.
+7. Create the app. On its settings page note the **App ID** (a number) and
+   the **Client ID** (starts with `Iv`). No client secret is used.
+8. Under Private keys, **Generate a private key**. Your browser downloads a
+   `.pem` file; you install it on the hub below.
+
+`kinetic-hub check` later confirms the IDs and key work, Device Flow is on and
+the permissions match this list.
+
+## Quick start (Docker)
+
+Docker Compose runs the hub behind [Caddy](https://caddyserver.com), which
+gets and renews the TLS certificate. Needs Docker with Compose v2.
+
+```sh
+git clone --depth 1 https://github.com/RayforceDB/kinetic   # or --branch vX.Y.Z
+cd kinetic/packaging/hub
+echo KINETIC_HUB_DOMAIN=kinetic.example.org > .env
+
+# The hub runs as uid 65532; its config directory and key belong to it.
+sudo install -d -o 65532 -g 65532 -m 700 config
+sudo install -o 65532 -g 65532 -m 600 ~/Downloads/your-app.*.private-key.pem config/github-app.pem
+
+docker compose build
+docker compose run --rm hub init     # asks the origin and the app IDs; prints the operator password
+docker compose run --rm hub check
+docker compose up -d
+curl https://kinetic.example.org/healthz    # {"ok":true}
+```
+
+`init` writes `config/hub.env`. Accept the default key path
+(`/etc/kinetic-hub/github-app.pem`, the file you just installed). The database
+lives in the `hub-data` volume at `/var/lib/kinetic-hub/hub.db`. The hub
+listens only on the Compose network; Caddy is its only route in.
+
+## Quick start (systemd)
+
+For a Linux server (x64 or arm64) with systemd.
+
+1. Install the binary and check it against the release's checksums:
+
+   ```sh
+   arch=$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/')
+   base=https://github.com/RayforceDB/kinetic/releases/latest/download
+   curl -fsSLO "$base/kinetic-hub-linux-$arch" -O "$base/SHA256SUMS"
+   sha256sum --check --ignore-missing SHA256SUMS
+   sudo install -m 755 "kinetic-hub-linux-$arch" /usr/local/bin/kinetic-hub
+   ```
+
+   Releases also carry signed build provenance:
+   `gh attestation verify kinetic-hub-linux-$arch --repo RayforceDB/kinetic`.
+
+2. Create the service user, the config directory and the key:
+
+   ```sh
+   sudo useradd --system --no-create-home --shell /usr/sbin/nologin kinetic-hub
+   sudo install -d -o kinetic-hub -g kinetic-hub -m 700 /etc/kinetic-hub
+   sudo install -o kinetic-hub -g kinetic-hub -m 600 ~/Downloads/your-app.*.private-key.pem /etc/kinetic-hub/github-app.pem
+   ```
+
+3. Configure. `init` asks the origin and the app IDs, generates the operator
+   password and writes `/etc/kinetic-hub/hub.env` (mode 600):
+
+   ```sh
+   sudo -u kinetic-hub kinetic-hub init
+   sudo -u kinetic-hub kinetic-hub check --config=/etc/kinetic-hub/hub.env
+   ```
+
+4. Install and start the service:
+
+   ```sh
+   sudo curl -fsSL -o /etc/systemd/system/kinetic-hub.service \
+     https://raw.githubusercontent.com/RayforceDB/kinetic/main/packaging/hub/kinetic-hub.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now kinetic-hub
+   ```
+
+   The unit runs the hub as `kinetic-hub` with a read-only system, no
+   capabilities and a syscall filter. Its database is
+   `/var/lib/kinetic-hub/hub.db` (systemd's `StateDirectory`).
+
+5. Put a TLS-terminating proxy in front. With Caddy, `/etc/caddy/Caddyfile`:
+
+   ```
+   kinetic.example.org {
+   	reverse_proxy 127.0.0.1:8080
+   }
+   ```
+
+   Then `sudo systemctl reload caddy` and
+   `curl https://kinetic.example.org/healthz`.
 
 ## Operator password
 
-Generate a random 64-character hex password and keep it in a password manager.
-The server only receives its SHA-256 verifier:
+`init` prints a random 64-hex-character operator password once. Store it in a
+password manager. The hub keeps only its SHA-256, the "verifier"
+(`KINETIC_HUB_OPERATOR_VERIFIER`). Sign in to `/pair` as `kinetic` with it to
+approve nodes by hand when GitHub sign-in is off. To change it, run
+`kinetic-hub init --force` again and restart; this rewrites the whole env file.
+
+Do not use a human-chosen password: the verifier is a plain hash, not a
+password hash. To make one by hand:
 
 ```sh
-openssl rand -hex 32                      # the password; store it
-printf %s "$PASSWORD" | sha256sum | cut -d' ' -f1 > verifier
+openssl rand -hex 32                                   # the password; store it
+printf %s "$PASSWORD" | sha256sum | cut -d' ' -f1      # the verifier
 ```
 
-The operator signs in to `/pair` as `kinetic` with that password (HTTP Basic).
-Do not use a human-chosen password; the verifier is not a password hash.
+## Configuration
 
-## Start
+Every setting is a flag or an environment variable: `--github-app-id` is
+`KINETIC_HUB_GITHUB_APP_ID`, and so on. Flags win over the environment, which
+wins over the env file named by `--config` or `KINETIC_HUB_CONFIG`. The env
+file holds `KINETIC_HUB_*=value` lines, the format systemd's `EnvironmentFile`
+reads. Unknown `KINETIC_HUB_*` names are errors, so typos do not pass
+silently.
 
-Behind a reverse proxy that terminates TLS (recommended):
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `KINETIC_HUB_CONFIG` | | Env file to read (the Docker image sets `/etc/kinetic-hub/hub.env`) |
+| `KINETIC_HUB_ORIGIN` | required | Public `https://` origin. Request URLs are built from it, never from `Host` |
+| `KINETIC_HUB_DB` | `$STATE_DIRECTORY/hub.db` | SQLite database path |
+| `KINETIC_HUB_LISTEN` | `127.0.0.1:8080` | Listen address |
+| `KINETIC_HUB_TRUST_PROXY` | `false` | Rate limit by the last `X-Forwarded-For` entry, the address the proxy appends. Set only when the proxy is the sole route to the listener |
+| `KINETIC_HUB_TLS_CERT`, `KINETIC_HUB_TLS_KEY` | | Terminate TLS in the hub instead of a proxy (PEM files); listen publicly and leave trust-proxy off |
+| `KINETIC_HUB_GITHUB_CLIENT_ID` | | GitHub App client ID: contributors pair by GitHub sign-in |
+| `KINETIC_HUB_GITHUB_MIN_AGE_DAYS` | `30` | Refuse GitHub accounts younger than this; `0` accepts any |
+| `KINETIC_HUB_GITHUB_ALLOW` | | Comma-separated logins: only these may sign in |
+| `KINETIC_HUB_GITHUB_APP_ID`, `KINETIC_HUB_GITHUB_APP_KEY` | | Numeric App ID and private key path: project registry, intake and publishing |
+| `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
+| `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
+
+Without either verifier setting, `kinetic-hub serve` reads the verifier on
+stdin, as hubs before 1.0 did:
+`kinetic-hub --db=... --origin=... < verifier`. Running from source,
+`bun src/hub/kinetic-hub.ts` (or the older `bun src/hub/server.ts`) takes the
+same options.
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `kinetic-hub` or `kinetic-hub serve` | Run the hub |
+| `kinetic-hub init [--config=FILE] [--force]` | Write the env file (default `/etc/kinetic-hub/hub.env`) and a new operator password. Flags such as `--origin=` answer questions up front |
+| `kinetic-hub check [--offline]` | Validate settings, key, TLS files and database; unless `--offline`, confirm the GitHub App and Device Flow with GitHub. Exits 1 on any `FAIL` |
+| `kinetic-hub backup FILE` | Write a consistent copy of the live database |
+| `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
+| `kinetic-hub version` | Print the version |
+
+## Upgrades
+
+Install the new release and restart; nothing else is needed.
+
+- systemd: repeat step 1 of the quick start, then
+  `sudo systemctl restart kinetic-hub`.
+- Docker: `git pull` (or check out the new tag), then
+  `docker compose build && docker compose up -d`.
+
+The database schema is versioned (`PRAGMA user_version`). At start the hub
+applies any pending migrations, each in one transaction. Before it changes an
+existing database it writes a backup to `backups/hub-vN-TIME.db` next to the
+database, where N is the old schema version. A database written by a hub
+before 1.0 is adopted as version 1 in place.
+
+A hub refuses to start on a database from a newer version, so a downgrade
+cannot damage it. To go back, restore the backup taken before the upgrade,
+then install the older binary.
+
+## Backups
 
 ```sh
-bun src/hub/server.ts --db=/var/lib/kinetic/hub.db \
-  --origin=https://kinetic.example.org --listen=127.0.0.1:8080 --trust-proxy < verifier
+# systemd
+sudo -u kinetic-hub kinetic-hub backup --config=/etc/kinetic-hub/hub.env \
+  /var/lib/kinetic-hub/backups/hub-$(date +%F).db
+# Docker
+docker compose exec hub kinetic-hub backup /var/lib/kinetic-hub/backups/hub-$(date +%F).db
+docker compose cp hub:/var/lib/kinetic-hub/backups/hub-$(date +%F).db .
 ```
 
-`--origin` is the public HTTPS origin nodes and browsers use. The server builds
-request URLs from it, never from the `Host` header. Pass `--trust-proxy` only
-when the proxy is the sole route to the listener. The server then rate limits
-by the last `X-Forwarded-For` entry, the address the proxy appends.
-
-Caddy example:
+`backup` copies the database with SQLite's `VACUUM INTO` while the hub keeps
+running. The copy is compact, mode 600, integrity-checked and has no `-wal`
+file. It never overwrites an existing file. Copy backups off the server. For
+a daily backup, a crontab line for the `kinetic-hub` user (`sudo crontab -u
+kinetic-hub -e`):
 
 ```
-kinetic.example.org {
-	reverse_proxy 127.0.0.1:8080
-}
+17 3 * * * /usr/local/bin/kinetic-hub backup --config=/etc/kinetic-hub/hub.env /var/lib/kinetic-hub/backups/hub-$(date +\%F).db
 ```
 
-To terminate TLS in Bun instead, add `--tls-cert=FILE --tls-key=FILE` and
-listen on a public address. Drop `--trust-proxy` in that case.
+To restore:
 
-Nodes use `https://hub.rayforcedb.com` by default. Contributors join your
-hub by pairing with `KINETIC_HUB=https://kinetic.example.org kinetic`.
-The node records the hub with its key.
+```sh
+sudo systemctl stop kinetic-hub
+sudo -u kinetic-hub rm -f /var/lib/kinetic-hub/hub.db-wal /var/lib/kinetic-hub/hub.db-shm
+sudo install -o kinetic-hub -g kinetic-hub -m 600 hub-2026-12-15.db /var/lib/kinetic-hub/hub.db
+sudo systemctl start kinetic-hub
+```
+
+With Docker, from `packaging/hub`, with the backup in the current directory:
+
+```sh
+docker compose stop hub
+docker run --rm --volumes-from "$(docker compose ps -aq hub)" -v "$PWD":/backup busybox \
+  sh -c 'rm -f /var/lib/kinetic-hub/hub.db-wal /var/lib/kinetic-hub/hub.db-shm &&
+         cp /backup/hub-2026-12-15.db /var/lib/kinetic-hub/hub.db &&
+         chown 65532:65532 /var/lib/kinetic-hub/hub.db && chmod 600 /var/lib/kinetic-hub/hub.db'
+docker compose start hub
+```
+
+The database holds device keys' public halves, GitHub logins and IDs, the
+work queue and its results; it holds no secrets. The env file and the app
+private key are secrets; back them up separately.
+
+## Monitoring
+
+- `GET /healthz` answers `{"ok":true}` while the process serves requests.
+  Point an uptime check at `https://kinetic.example.org/healthz`.
+- Logs are one JSON object per line on stdout (`journalctl -u kinetic-hub -f`
+  or `docker compose logs -f hub`):
+  - each request: time, client address, method, path, status, duration.
+    Bodies, keys, codes and credentials are never logged.
+  - each GitHub loop run, with counts: `job: sync`, `job: intake`,
+    `job: publish`; and hourly `job: retention`.
+  - failures carry `level: error`; alert on those. A failed loop run logs and
+    carries on.
+- The startup line (on stderr) gives the version, schema version, listen
+  address and whether GitHub sign-in and the app are configured.
+
+## Retention
+
+Hourly, and at start, the hub deletes what can no longer matter:
+
+| Table | Kept until |
+| --- | --- |
+| `device_nonce` | its 60-second replay window ends |
+| `device_pair_requests`, `github_pair_requests` | the pairing code expires (10 to 15 minutes) |
+| `intake_skips`, `intake_queued` | 90 days; a PR still open at the same head is fetched once more |
+
+The contribution ledger (`work`, `work_attempt`, `node_dispatch`,
+`work_publication`, `device_pair_keys`, `projects`) is never pruned: it is the
+public record of who did what.
 
 ## Contributor sign-in with GitHub
 
 Every contributor is a GitHub account. Kinetic records which account each
-node belongs to, so its work can be credited to that person on GitHub. With a
-GitHub App client ID, nodes pair by signing in to GitHub; no operator approval
-is needed.
-
-1. In the organization's settings, open Developer settings > GitHub Apps and
-   create an app. Turn off the webhook. Under "Where can this GitHub App be
-   installed?" choose any account, so open source projects can add it later.
-2. Check "Enable Device Flow". Sign-in needs no repository permissions.
-3. Copy the client ID (it starts with `Iv`). No client secret is used.
-4. Start the server with it:
-
-```sh
-bun src/hub/server.ts --db=... --origin=... \
-  --github-client-id=Iv23liEXAMPLE [--github-min-age-days=30] [--github-allow=alice,bob]
-```
+node belongs to, so its work is credited to that person on GitHub. With
+`KINETIC_HUB_GITHUB_CLIENT_ID` set, nodes pair by signing in to GitHub; no
+operator approval is needed.
 
 The node shows a code and opens `https://github.com/login/device`. Nodes open
-only that exact page, whatever a hub sends. Once the contributor signs
-in, the hub reads their account ID and login, binds the node's key to
-it, and discards the token. GitHub's device code and token are never stored.
-
-Policy:
+only that exact page, whatever a hub sends. Once the contributor signs in, the
+hub reads their account ID and login, binds the node's key to it, and discards
+the token. GitHub's device code and token are never stored.
 
 - Only user accounts can pair, not organizations or bots.
-- `--github-min-age-days` (default 30) refuses newer accounts, which makes
-  throwaway accounts less useful. Use 0 to accept any age.
-- `--github-allow` limits sign-in to the listed logins.
+- `KINETIC_HUB_GITHUB_MIN_AGE_DAYS` (default 30) refuses newer accounts, which
+  makes throwaway accounts less useful.
+- `KINETIC_HUB_GITHUB_ALLOW` limits sign-in to the listed logins.
 
 A refused account sees the reason on its node, and nothing is paired. One
-account can pair several computers.
+account can pair several computers. Without a client ID, the operator approves
+each node at `/pair`: it shows the device name and key fingerprint before
+approval.
 
-Without `--github-client-id`, the operator approves each node at `/pair` as
-described below.
+Contributors join your hub by pairing with
+`KINETIC_HUB=https://kinetic.example.org kinetic`. The node records the hub
+with its key.
 
 ## Projects join through the GitHub App
 
-A project joins Kinetic by installing the same GitHub App. The installation is
-the maintainers' consent: the hub only takes in pull requests from
-repositories the app is installed on, and only from public, unarchived ones.
+A project joins by installing the app. The installation is the maintainers'
+consent: the hub only takes in pull requests from repositories the app is
+installed on, and only from public, unarchived ones. With the App ID and key
+set, the hub:
 
-1. In the app's settings, under Permissions > Repository permissions, grant
-   read access to Metadata, Contents and Issues, and read and write access to
-   Pull requests, which is used only to post reviews. Nothing else. Subscribe
-   to no events.
-2. Under "Private keys", generate a private key and save the downloaded
-   `.pem` file where only the hub's user can read it
-   (`chmod 600`). Note the numeric App ID at the top of the settings page; it
-   is not the client ID.
-3. Start the server with both, alongside `--github-client-id`:
-
-```sh
-bun src/hub/server.ts --db=... --origin=... --github-client-id=Iv23liEXAMPLE \
-  --github-app-id=123456 --github-app-key=/etc/kinetic/github-app.pem < verifier
-```
-
-`--github-app-id` and `--github-app-key` go together. The server will not start
-if the key file is unreadable or is not an RSA private key.
-
-With the app configured, the hub:
-
-- syncs the projects registry at startup and every 10 minutes. It lists the
-  app's installations and their repositories. A repository the app can no
-  longer reach (removed from the installation, uninstalled, suspended, made
-  private or archived) becomes inactive but keeps its row; renames are
-  followed by repository ID.
+- syncs the projects registry at startup and every 10 minutes. A repository
+  the app can no longer reach (removed from the installation, uninstalled,
+  suspended, made private or archived) becomes inactive but keeps its row;
+  renames are followed by repository ID.
 - runs intake every 2 minutes. For each active project it reads the open pull
   requests labelled `kinetic` and queues a review of each head commit as open
   work, credited to the PR's author so nobody is given their own PR. Drafts
   and PRs from deleted or private forks are skipped. A new push replaces open
   work for the old head.
-
 - publishes every 2 minutes. Each finished review is posted to its pull
   request as a comment review on the reviewed commit, headed "Kinetic review ·
-  contributed by @login" so the contributor is credited and notified. Kinetic
-  never approves or requests changes, so it cannot block a merge. The model's
-  summary is quoted with @mentions and #references neutralized. A hidden
-  marker prevents duplicate posts after a crash. A failed post is retried up
-  to 5 times. Output that is not a valid review is never posted. The
-  `work_publication` table records the review URL or the last error.
+  contributed by @login". Kinetic never approves or requests changes, so it
+  cannot block a merge. The model's summary is quoted with @mentions and
+  #references neutralized. A hidden marker prevents duplicate posts after a
+  crash. A failed post is retried up to 5 times; output that is not a valid
+  review is never posted. The `work_publication` table records the review URL
+  or the last error.
 
-Each loop run logs one JSON line with its counts (`job: sync`, `job: intake`
-or `job: publish`). A failed run logs `level: error` and the loop carries on.
-Installation tokens live only in memory and are never logged.
-
-Patches over 64 KiB, and patches the checker cannot verify (binary files,
-for example), are not queued. They are recorded once per head in the
-`intake_skips` table:
-
-```sh
-sqlite3 /var/lib/kinetic/hub.db 'SELECT * FROM intake_skips ORDER BY at DESC LIMIT 20'
-```
+Installation tokens live only in memory and are never logged. Patches over
+64 KiB, and patches the checker cannot verify (binary files, for example), are
+not queued; they are recorded once per head in `intake_skips`.
 
 ### For maintainers
 
@@ -157,6 +346,8 @@ sqlite3 /var/lib/kinetic/hub.db 'SELECT * FROM intake_skips ORDER BY at DESC LIM
 
 | Route | Who | Purpose |
 | --- | --- | --- |
+| `GET /`, `/app.js`, `/style.css` | anyone | Public site: leaderboard and contributor profiles (embedded in the binary) |
+| `GET /api/v1/...` | anyone | Public REST API, below |
 | `GET/POST /pair` | operator | Without GitHub sign-in: enter a device's code, review its name and key fingerprint, approve |
 | `POST /pair/request`, `/pair/status` | nodes | Request a pairing code and poll for approval |
 | `POST /node/v1` | paired nodes | Signed polls, heartbeats and results |
@@ -183,19 +374,16 @@ seconds. Lists take `limit` (1–100, default 50) and `cursor` (from `next`).
 It never returns device keys or pins, device names, task sources or model
 output.
 
-## Limits and logs
+## Limits
 
 - Request bodies: 512 KiB.
 - Requests per client address per minute: 5 code requests, 60 status checks,
   60 operator requests, 240 node requests, 240 API requests, 60 for anything else.
 - Pairing: one live request per device key, at most 1000 pending overall.
-- One JSON line per request on stdout: time, client address, method, path,
-  status, duration. Bodies, keys, codes and credentials are never logged.
-  Internal errors add a line with `level: error`.
 
-## Queueing work
+## Queueing work by hand
 
-Use the operator CLIs against the same database:
+The operator CLIs run from a source checkout against the same database:
 [PROJECT-CLI.md](PROJECT-CLI.md) for public pull request work,
 [STANDALONE-PILOT.md](STANDALONE-PILOT.md) for the fixed review task, and
 [PANEL.md](PANEL.md) for the read-only panel.

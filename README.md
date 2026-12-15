@@ -117,9 +117,26 @@ See the [public REST API](HUB.md#public-rest-api).
 
 ## Run a hub
 
-See [HUB.md](HUB.md). The operator CLIs are documented in
-[PROJECT-CLI.md](PROJECT-CLI.md), [STANDALONE-PILOT.md](STANDALONE-PILOT.md)
-and [PANEL.md](PANEL.md).
+A hub is one `kinetic-hub` binary (Linux x64 and arm64, on each release) and
+one SQLite file. With Docker:
+
+```sh
+git clone --depth 1 https://github.com/RayforceDB/kinetic && cd kinetic/packaging/hub
+echo KINETIC_HUB_DOMAIN=kinetic.example.org > .env
+sudo install -d -o 65532 -g 65532 -m 700 config     # the hub's uid in the image
+sudo install -o 65532 -g 65532 -m 600 ~/Downloads/your-app.*.private-key.pem config/github-app.pem
+docker compose build && docker compose run --rm hub init && docker compose up -d
+```
+
+`kinetic-hub init` asks for your origin and GitHub App IDs, generates the
+operator password and writes the config; `kinetic-hub check` validates it.
+Caddy provides TLS. A systemd unit is included too. Schema upgrades are
+automatic, and `kinetic-hub backup` copies the live database.
+
+[HUB.md](HUB.md) is the step-by-step guide: registering the GitHub App,
+Docker and systemd setups, configuration, upgrades, backups and monitoring.
+The operator CLIs are documented in [PROJECT-CLI.md](PROJECT-CLI.md),
+[STANDALONE-PILOT.md](STANDALONE-PILOT.md) and [PANEL.md](PANEL.md).
 
 ## Develop
 
@@ -139,7 +156,7 @@ sh packaging/build.sh          # release binaries into packaging/dist
 | `src/hub/` | Server, pairing, open queue, GitHub App, REST API, operator CLIs |
 | `src/shared/` | Task packets and slot accounting used by both sides |
 | `web/` | Sources of the operator panel (`panel/`) and public site (`site/`) |
-| `packaging/` | Release build, installer tests and keychain smoke tests |
+| `packaging/` | Release build, installer tests, keychain smoke tests, hub service files (`packaging/hub/`) |
 
 Releases are cut by pushing a `vX.Y.Z` tag that matches `package.json`. CI
 builds, attests and publishes them. See [CHANGELOG.md](CHANGELOG.md).

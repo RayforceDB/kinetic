@@ -49,7 +49,7 @@ own coding agent to review public pull requests and are credited on GitHub.
 
 ### Hubs
 
-- New server (`src/hub/server.ts`) for pairing, the node channel, a
+- New server (`kinetic-hub`) for pairing, the node channel, a
   health check, a public read-only REST API and a public site with a
   contributor leaderboard and profiles. It runs behind a
   TLS-terminating proxy or terminates TLS itself, and has rate limits,
@@ -68,6 +68,23 @@ own coding agent to review public pull requests and are credited on GitHub.
   parsing them.
 - Operator pairing shows the device name and key fingerprint before
   approval.
+- `kinetic-hub` release binary for Linux x64 and arm64, with the public site
+  embedded. Commands: `serve`, `init` (asks the origin and GitHub App IDs,
+  generates the operator password, writes a mode 600 env file), `check`
+  (validates settings, key, database and the GitHub App with GitHub),
+  `backup FILE` (consistent copy of the live database) and `health`.
+- Configuration from `KINETIC_HUB_*` environment variables or an env file
+  (`--config`), with flags taking precedence. The operator verifier can come
+  from `KINETIC_HUB_OPERATOR_VERIFIER` or a file; reading it on stdin still
+  works.
+- A systemd unit with a dedicated user and sandboxing, and a Dockerfile and
+  Docker Compose setup with Caddy for automatic TLS (`packaging/hub/`).
+- Versioned database schema. A hub migrates its database at start, after
+  backing it up, and refuses a database from a newer version. Databases from
+  earlier hubs are adopted in place.
+- Hourly cleanup of expired replay nonces and pairing requests, and of intake
+  markers older than 90 days.
+- HUB.md is now a step-by-step deployment guide.
 
 ### Project
 
