@@ -776,9 +776,10 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `role_define {name, prompt, project?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
 | `token_create {name, scope?}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
 | `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The brain) |
-| `item_give {repo, number, role, priority?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents, withdraw it, comment on it, through the App |
+| `item_give {repo, number, role, priority?, instructions?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents, withdraw it, comment on it, through the App |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The brain) |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
+| `task_instruct {task, instructions, append?}` | What one live task needs past its role's reusable prompt (see Task instructions) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 
 Resources: `kinetic://events?since=SEQ`, `kinetic://tasks`,
@@ -836,8 +837,8 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | Tool | |
 | --- | --- |
 | `project_items {repo, state?, kind?, labelled?}` | The project's items from GitHub (open by default, or `closed`, `all`), newest activity first, with labels, the Kinetic tasks for each and, for Kinetic's own pull requests, `result_of`. `labelled` keeps those with (true) or without (false) a `kinetic` label. Open items are kept for a minute, as on the board |
-| `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` |
-| `item_give {repo, number, role, priority?, note?}` | Adds `kinetic:ROLE` through the App; the webhook opens the task. If the label is already there and no task of that role is live, it is taken off and put back, so the work is asked for again. `priority` is applied to the task the moment it opens (kept meanwhile per item and role), or at once when one is live. `note` is posted on the item as a short comment, signed as Kinetic's coordinator |
+| `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` and `pending_instructions` |
+| `item_give {repo, number, role, priority?, note?}` | Adds `kinetic:ROLE` through the App; the webhook opens the task. If the label is already there and no task of that role is live, it is taken off and put back, so the work is asked for again. `priority` is applied to the task the moment it opens (kept meanwhile per item and role), or at once when one is live; so are `instructions`, private (see Task instructions). `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
 | `item_withdraw {repo, number, role?}` | Removes the item's `kinetic` labels (or the one asking for `role`, including plain `kinetic` when `role` is the default for its kind); the webhook cancels the live tasks |
 | `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator. Team mentions, and every mention when there are more than three, are neutralised |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}` | Merges a pull request: `PUT pulls/N/merge`. `method` is `merge`, `squash` or `rebase`; by default `squash` if the repository allows it, else the first it allows. `sha` is the head the caller checked: refused if the branch moved since (the hub always sends the head it read, so a push in between fails too). Refused, with the reason, when the pull request is a draft, closed, already merged, conflicting (`mergeable` false), or, unless `force: true`, its checks fail or have not finished: the base branch's required checks when GitHub names them to the App, otherwise every check at the head; a required check that has not reported counts as pending. GitHub's own refusals (a review required by branch protection, a method the repository forbids) come back as `GitHub answered 405: ...`. Returns `{merged, sha, message, method, checks {state, failing}, forced?, branch_deleted?}`; a merged `kinetic/task-N` branch in the same repository is deleted |
@@ -846,6 +847,25 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | `item_labels {repo, number, add?, remove?}` | Adds and removes any labels (names up to 50 characters, no commas; matched without case). GitHub creates a label added that the repository lacks. Adding only adds; removing sets the item's whole label list. A `kinetic` label added or removed opens or cancels work as `item_give` and `item_withdraw` do, without their checks. Returns `{labels, added, removed}` |
 | `item_update_branch {repo, number}` | Brings a pull request up to date with its base (`PUT pulls/N/update-branch`, a merge of the base into the head, which must not have moved). Conflicts are GitHub's to report: an agent must resolve them |
 | `role_define {name, prompt, project?}` | A hub-wide role, or with `project` one project's (see Project roles) |
+
+**Task instructions.** A role is a reusable kind of work (fix, review,
+revise, docs, ...); keep a small set and improve their prompts. What one task
+needs past its role (scope, branch or base, the head to revise, what to
+avoid, when it is done) is the task's `instructions`: private text, at most
+16 KiB, never posted on GitHub. `item_give {instructions}` keeps them per
+item and role until the webhook opens the task (`item_get` shows them as
+`pending_instructions`; `item_withdraw` drops them), or applies them at once
+to the live task. `task_instruct {task, instructions, append?}` replaces
+them on a live task (blank clears them) or, with `append`, adds to them. A
+pull request's task superseded by a new push passes them on. Every
+`task.assign` carries `instructions`, and the node puts them right after the
+role's prompt under "Instructions for this task from the coordinator". When
+an agent is working, the change also goes into the task's thread as a note
+from the token that made it and is pushed to that agent, like a room
+message. Each change writes a private `task.instructed` event (`instructions`,
+`length`, `append`, `added?`, `attempt?`, `message?`, `by`); the board shows
+the instructions, and when they changed, on the task's page to those who see
+its thread.
 
 Errors say what was wrong (`No role docs for octo/other`, `octo/project#8 is
 closed`, `No item #99 in octo/project`, `nobody/here is not a project on this

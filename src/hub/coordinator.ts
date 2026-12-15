@@ -1,7 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {isRepo,isRoleName,limits,PROTOCOL,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,projectRoom,taskRoom} from './rooms';
-import type {Emit,Store} from './store';
+import type {Emit,HubEvent,Store} from './store';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
 // the event log. Every change is a store.write, so its events commit with it.
@@ -13,7 +13,7 @@ export type TaskState='open'|'assigned'|'waiting'|'done'|'superseded'|'abandoned
 export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:string|null,target:string|null,role:string,title:string,body:string|null,
  author_id:number|null,state:TaskState,priority:number,failures:number,attempts:number,patch:string,output:string|null,
  comment_url:string|null,pull_url:string|null,published_at:number|null,publish_tries:number,publish_error:string|null,created_at:number,ended_at:number|null,compacted:number,
- parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,
+ parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,instructions:string|null,
  merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null};
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
  outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null};
@@ -30,6 +30,14 @@ export const clip=(text:string,max:number)=>{
  return out;
 };
 const live="state IN ('open','assigned','waiting')";
+type By={login:string}|{token:string,scope:string};
+// Instructions as the hub keeps them: trimmed, at most limits.instructions bytes; blank is none.
+function instructionsText(v:unknown):string{
+ if(typeof v!=='string')throw new Refused('invalid','instructions are text');
+ const text=v.trim();
+ if(Buffer.byteLength(text)>limits.instructions)throw new Refused('invalid',`Instructions are at most ${limits.instructions} bytes`);
+ return text;
+}
 // A task and every subtask under it.
 const subtree=(id:string)=>`WITH RECURSIVE sub(id) AS (SELECT ${id} UNION ALL SELECT t.id FROM task t JOIN sub ON t.parent=sub.id) SELECT id FROM sub`;
 
@@ -198,6 +206,14 @@ export function coordinator(store:Store,origin?:string){
      db.run('UPDATE task SET priority=? WHERE id=?',[priority,id]);
      emit('task.prioritized',String(id),{priority},true);
     }
+    // Instructions the brain gave with the item (item_give), or those the superseded task had.
+    const asked=db.query<{instructions:string},[string,number,string]>('SELECT instructions FROM pending_instructions WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role);
+    const instructions=asked?.instructions??old?.instructions??null;
+    if(asked)db.run('DELETE FROM pending_instructions WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);
+    if(instructions){
+     db.run('UPDATE task SET instructions=? WHERE id=?',[instructions,id]);
+     emit('task.instructed',String(id),{instructions,length:Buffer.byteLength(instructions),append:false,...asked?{pending:true}:{from:String(old!.id)}});
+    }
     return {id,created:true};
    });
   },
@@ -236,6 +252,46 @@ export function coordinator(store:Store,origin?:string){
     [repo,number,roleName,priority,store.now()]);
   },
   dropPendingPriority:(repo:string,number:number,roleName?:string)=>db.run('DELETE FROM pending_priority WHERE repo=lower(?) AND number=? AND (?3 IS NULL OR role=?3)',[repo,number,roleName??null]).changes,
+  // Instructions for the task the item's next webhook opens with this role; replace earlier ones
+  // (or, with append, add to them). Blank drops them.
+  pendInstructions(repo:string,number:number,roleName:string,text:string,append=false){
+   let next=instructionsText(text);
+   const had=db.query<{instructions:string},[string,number,string]>('SELECT instructions FROM pending_instructions WHERE repo=lower(?) AND number=? AND role=?').get(repo,number,roleName)?.instructions;
+   if(append&&had&&next)next=`${had}\n\n${next}`;
+   if(Buffer.byteLength(next)>limits.instructions)throw new Refused('invalid',`Instructions are at most ${limits.instructions} bytes`);
+   if(!next){api.dropPendingInstructions(repo,number,roleName);return}
+   db.run('INSERT INTO pending_instructions (repo,number,role,instructions,created_at) VALUES (lower(?),?,?,?,?) ON CONFLICT (repo,number,role) DO UPDATE SET instructions=excluded.instructions,created_at=excluded.created_at',
+    [repo,number,roleName,next,store.now()]);
+  },
+  dropPendingInstructions:(repo:string,number:number,roleName?:string)=>db.run('DELETE FROM pending_instructions WHERE repo=lower(?) AND number=? AND (?3 IS NULL OR role=?3)',[repo,number,roleName??null]).changes,
+  // What the coordinator asks of one live task past its role: private, given to every attempt with
+  // task.assign. append adds to what is there; otherwise it is replaced (blank clears it). When an
+  // attempt is running, the change also goes into the task thread as a note from whoever gave it,
+  // for the bus to push to that agent (message and to; rooms.deliver).
+  instruct(id:number,text:string,opts:{append?:boolean,by?:By}={}){
+   const add=instructionsText(text);
+   if(opts.append&&!add)throw new Refused('invalid','Give the instructions to add');
+   return store.write(emit=>{
+    const t=task(id);
+    if(!t)throw new Refused('not-found','No such task');
+    if(!['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is ${t.state}; instructions are for live tasks`);
+    const next=opts.append&&t.instructions?`${t.instructions}\n\n${add}`:add;
+    if(Buffer.byteLength(next)>limits.instructions)throw new Refused('invalid',`Instructions are at most ${limits.instructions} bytes; these would be ${Buffer.byteLength(next)}`);
+    db.run('UPDATE task SET instructions=? WHERE id=?',[next||null,id]);
+    const running=db.query<{n:number,node:string},[number]>('SELECT n,node FROM attempt WHERE task=? AND outcome IS NULL').get(id);
+    let message:HubEvent|null=null;
+    if(running){
+     const who=opts.by&&'token' in opts.by?opts.by.token:opts.by&&'login' in opts.by?opts.by.login:'hub';
+     const body=!next?'The coordinator withdrew its instructions for this task: follow your role\'s prompt and the task.'
+      :opts.append&&t.instructions?`The coordinator added to its instructions for this task:\n\n${add}`
+      :`${t.instructions?'The coordinator replaced its instructions for this task. They are now':'Instructions for this task from the coordinator'}:\n\n${next}`;
+     message=emit('room.message',taskRoom(id),{from:opts.by&&'login' in opts.by?{kind:'person',login:opts.by.login}:{kind:'brain',name:who},kind:'note',text:body,mentions:[]},false);
+    }
+    emit('task.instructed',String(id),{instructions:next,length:Buffer.byteLength(next),append:!!opts.append&&!!t.instructions,...opts.append&&t.instructions?{added:add}:{},
+     ...running?{attempt:running.n,message:message!.seq}:{},...opts.by?{by:opts.by}:{}});
+    return {task:String(id),instructions:next,length:Buffer.byteLength(next),...running&&message?{to:{task:id,attempt:running.n,node:running.node},message}:{}};
+   });
+  },
   prioritize(id:number,priority:number){
    if(!Number.isSafeInteger(priority)||Math.abs(priority)>1_000_000)throw new Refused('invalid','Priority is a whole number');
    return store.write(emit=>{
@@ -358,7 +414,7 @@ export function coordinator(store:Store,origin?:string){
    // A subtask's prompt is its role's, then what the agent that spawned it asked for.
    const prompt=t.prompt?clip(`${r.prompt}\n\n${t.prompt}`,limits.prompt):r.prompt;
    const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt},...t.parent!==null?{parent:String(t.parent)}:{},repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
-    ...t.base?{base:t.base}:{},title:t.title,...t.body?{body:t.body}:{},journal,patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
+    ...t.base?{base:t.base}:{},title:t.title,...t.body?{body:t.body}:{},...t.instructions?{instructions:t.instructions}:{},journal,patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
    // One frame carries it: drop the oldest journal entries when it would not fit.
    const frame=()=>Buffer.byteLength(JSON.stringify({jsonrpc:'2.0',method:'task.assign',params:assign}));
    if(frame()>limits.frame-1024){

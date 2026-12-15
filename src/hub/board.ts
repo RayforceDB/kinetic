@@ -32,7 +32,9 @@ const card=(r:Record<string,unknown>):Card=>{
 export const column=(state:string)=>state==='open'?'todo':state==='assigned'?'doing':state==='waiting'?'waiting':state==='done'?'done':'closed';
 // Public task events, in the order they happened: the task's history as anyone may see it.
 const timelineTypes=['task.opened','result.merged','result.closed','result.reviewed','result.checks','task.started','task.released','task.handoff','task.waiting','task.resumed','task.done','task.published',
- 'task.abandoned','task.cancelled','task.superseded','task.reopened','task.spawned','task.prioritized'];
+ 'task.abandoned','task.cancelled','task.superseded','task.reopened','task.spawned','task.prioritized','task.instructed'];
+// Private timeline events: only those who see the task get them.
+const privateTimeline=(type:string)=>type.startsWith('result.')||type==='task.instructed';
 const clipText=(v:string,max:number)=>v.length>max?v.slice(0,max)+'…':v;
 // Journal entries as the board shows them: very long strings (tool output, file contents) are cut.
 function clipEntry(v:unknown,depth=0):unknown{
@@ -129,14 +131,14 @@ export function board(store:Store,rooms:Rooms,access:Access){
    const [c]=cards('WHERE t.id=?',id);
    if(!c)return null;
    const sees=access.seesTask(who,id),approves=access.approves(who,id);
-   const t=db.query<{body:string|null,ref:string,base:string|null,output:string|null,published_at:number|null,prompt:string|null,budget_tokens:number|null},[number]>(
-    'SELECT body,ref,base,output,published_at,prompt,budget_tokens FROM task WHERE id=?').get(id)!;
+   const t=db.query<{body:string|null,ref:string,base:string|null,output:string|null,published_at:number|null,prompt:string|null,budget_tokens:number|null,instructions:string|null},[number]>(
+    'SELECT body,ref,base,output,published_at,prompt,budget_tokens,instructions FROM task WHERE id=?').get(id)!;
    const attempts=db.query<Record<string,unknown>,[number]>(`SELECT n,login,agent,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd
     FROM attempt WHERE task=? ORDER BY n`).all(id)
     // Why an agent failed may quote its workspace: only for those who see the task.
     .map(a=>({...a,reason:sees||a.outcome==='yield'||a.outcome==='lost'||a.outcome==='cancelled'?a.reason:null}));
-   // result.* events are private: only those who see the task get them in its history.
-   const timeline=store.since(0,2000,{types:sees?timelineTypes:timelineTypes.filter(t=>!t.startsWith('result.')),subject:String(id)}).map(e=>sees?e:redact(e)).map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:e.data}));
+   // result.* and task.instructed events are private: only those who see the task get them in its history.
+   const timeline=store.since(0,2000,{types:sees?timelineTypes:timelineTypes.filter(t=>!privateTimeline(t)),subject:String(id)}).map(e=>sees?e:redact(e)).map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:e.data}));
    const parent=c.parent!==null?cards('WHERE t.id=?',Number(c.parent))[0]??null:null;
    const subtasks=cards('WHERE t.parent=? ORDER BY t.id',id).map(s=>({...s,column:column(s.state)}));
    const room=taskRoom(id);
@@ -160,6 +162,8 @@ export function board(store:Store,rooms:Rooms,access:Access){
    return {task:{...c,column:column(c.state),body:t.body?clipText(t.body,8000):null,ref:t.ref,base:t.base,budget_tokens:t.budget_tokens,
      // The result is public once it is posted on GitHub.
      output:sees||t.published_at!==null?(t.output?clipText(t.output,64*1024):null):null},
+    // What the coordinator asked of this task past its role, for those who see its thread; null for everyone else.
+    instructions:sees?t.instructions??'':null,
     parent,subtasks,attempts,timeline,access:{thread:sees,journal:sees,approve:approves},thread,journal,checkpoints,waiting:pending,...actions?{actions}:{}};
   },
 

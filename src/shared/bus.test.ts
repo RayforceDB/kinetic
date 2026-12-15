@@ -38,6 +38,14 @@ test('rooms and the attempt MCP token are validated', () => {
   expect(checkFromHub['task.assign']({ ...a, mcp: { url: 'file:///etc', token: 'tok' } })).toBeNull();
 });
 
+test('a task.assign may carry the coordinator\'s instructions for the task, bounded', () => {
+  const a = { task: 't1', attempt: 1, role: { name: 'fix', prompt: 'Fix it.' }, repo: 'o/r', kind: 'issue', number: 9, ref: 'main', title: 'T', journal: [], patch: '' };
+  expect(checkFromHub['task.assign']({ ...a, instructions: 'Only touch src/ipc; base dev.' })).not.toBeNull();
+  expect(checkFromHub['task.assign']({ ...a, instructions: 'x'.repeat(16 * 1024) })).not.toBeNull();
+  expect(checkFromHub['task.assign']({ ...a, instructions: 'x'.repeat(16 * 1024 + 1) })).toBeNull();
+  expect(checkFromHub['task.assign']({ ...a, instructions: 7 })).toBeNull();
+});
+
 test('mentions, message kinds, approvals and usage are validated', () => {
   expect(check['room.post']({ room: '#o/r', text: 'Which migration style?', kind: 'question', mentions: ['brain', 'agent:t7'] })).not.toBeNull();
   expect(check['room.post']({ room: '#o/r', text: 'x', mentions: ['not a mention!'] })).toBeNull();

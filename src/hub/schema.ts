@@ -518,6 +518,20 @@ export const migrations:((db:Database)=>void)[]=[
   for(const [column,type] of [['detail',"TEXT NOT NULL DEFAULT '{}'"],['connected_at','INTEGER'],['hold','INTEGER NOT NULL DEFAULT 0']])
    if(!columns(db,'node').has(column))db.run(`ALTER TABLE node ADD COLUMN ${column} ${type}`);
  },
+ // Version 11: what the coordinator asks of one task past its role (task.instructions, private, at
+ // most 16 KiB), and instructions item_give asked for before the webhook opened the task, kept per
+ // (repo, number, role) like pending_priority.
+ db=>{
+  if(!columns(db,'task').has('instructions'))db.run('ALTER TABLE task ADD COLUMN instructions TEXT');
+  db.exec(`CREATE TABLE IF NOT EXISTS pending_instructions (
+   repo TEXT NOT NULL,
+   number INTEGER NOT NULL,
+   role TEXT NOT NULL,
+   instructions TEXT NOT NULL,
+   created_at INTEGER NOT NULL,
+   PRIMARY KEY (repo, number, role)
+  ) STRICT`);
+ },
 ];
 export const schemaVersion=migrations.length;
 

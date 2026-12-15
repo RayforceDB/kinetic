@@ -64,12 +64,16 @@ export function batches(entries:JournalEntry[]):JournalEntry[][]{
 const bytes=(s:string)=>Buffer.byteLength(s,'utf8');
 function clip(s:string,max:number){if(bytes(s)<=max)return s;let t=Buffer.from(s,'utf8').subarray(0,max-64).toString('utf8');return t.replace(/�$/,'')+'\n…[cut to fit]'}
 
-/** The prompt: the role, the task, and how to continue when another agent started it. delivery: how room messages reach this agent. */
+/** The prompt: the role, the coordinator's instructions for this task, the task, and how to continue when another agent started it. delivery: how room messages reach this agent. */
 export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook'):string{
  const what=a.kind==='pr'?'pull request':'issue',url=`https://github.com/${a.repo}/${a.kind==='pr'?'pull':'issues'}/${a.number}`;
- const lines=[a.role.prompt.trim(),'','---',
+ const lines=[a.role.prompt.trim()];
+ // What the coordinator asks of this one task: right after the role, so it reads as part of the brief.
+ if(a.instructions?.trim())lines.push('','## Instructions for this task from the coordinator','',a.instructions.trim(),'',
+  'These are for this task only and take precedence over general guidance above where they are more specific. They may be updated while you work: an update reaches you like a room message.');
+ lines.push('','---',
   `Task: ${what} #${a.number} in ${a.repo}: ${a.title}`,`Link: ${url}`,
-  `The repository is checked out in the current directory at ${a.ref}${a.base?` (base ${a.base})`:''}.`];
+  `The repository is checked out in the current directory at ${a.ref}${a.base?` (base ${a.base})`:''}.`);
  if(a.body?.trim())lines.push('',`The ${what}'s description:`,a.body.trim());
  if(a.journal.length||a.patch)lines.push('','Another agent was working on this task and stopped before it finished. '+
   `Its full journal is in ${KINETIC_DIR}/journal.jsonl (one event per line: its messages, tool calls, results and any room messages)`+

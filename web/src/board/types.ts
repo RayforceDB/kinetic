@@ -107,6 +107,8 @@ export type TaskDetail = {
   journal: JournalBatch[] | null;
   checkpoints: { seq: number; ts: number; attempt: number; n: number; patch_sha: string }[] | null;
   waiting: Waiting[];
+  /** What the coordinator asked of this task past its role (task_instruct, item_give): '' for none; null when the viewer may not see the thread. */
+  instructions: string | null;
   /** Operators only: what tokens did through the App to the task's item and its pull request (action.* events). */
   actions?: Activity[];
 };

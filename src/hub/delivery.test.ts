@@ -62,6 +62,56 @@ test('a message for a running agent is pushed to its node, which reports it deli
  }finally{await h.stop()}
 });
 
+test('the coordinator\'s instructions for a task: in every task.assign, pushed to a working agent when they change, private on the board',async()=>{
+ const {h,node,id,assign,people,events}=await world();
+ try{
+  expect(assign.instructions).toBeUndefined();
+  const brain=h.token('morsel');
+  // Set while the agent works: a note from the brain in its thread, pushed to its node at once.
+  const r=await h.tool(brain,'task_instruct',{task:String(id),instructions:'Base dev; only touch src/parser.'});
+  expect(r).toMatchObject({task:String(id),delivered:true,message:expect.any(Number)});
+  const pushed=await node.next('room.message');
+  expect(pushed).toMatchObject({task:String(id),attempt:1,seq:r.message,room:thread(id),from:{kind:'brain',name:'morsel'},kind:'note'});
+  expect(pushed.text).toContain('Base dev; only touch src/parser.');
+  expect(h.hub.coord.task(id)!.instructions).toBe('Base dev; only touch src/parser.');
+  // append adds to them; the agent hears only what was added.
+  const more=await h.tool(brain,'task_instruct',{task:String(id),instructions:'Done when spec/parser passes.',append:true});
+  expect(more.delivered).toBe(true);
+  expect((await node.next('room.message')).text).toBe('The coordinator added to its instructions for this task:\n\nDone when spec/parser passes.');
+  expect(h.hub.coord.task(id)!.instructions).toBe('Base dev; only touch src/parser.\n\nDone when spec/parser passes.');
+  expect(events('task.instructed').map(e=>[e.subject,e.append,e.attempt,e.by])).toEqual([[String(id),false,1,{token:'morsel',scope:'operator'}],[String(id),true,1,{token:'morsel',scope:'operator'}]]);
+  // The next attempt gets them with the task, right after the role.
+  await node.request('task.yield',{task:String(id),attempt:1,reason:'paused'});
+  const again=await node.next('task.assign');
+  expect(again.attempt).toBe(2);
+  expect(again.instructions).toBe('Base dev; only touch src/parser.\n\nDone when spec/parser passes.');
+  // The board: those who see the thread see them, and when they changed; nobody else.
+  const maint=await h.board(people.maint),stranger=await h.board(people.stranger),anon=await h.board();
+  const seen=await maint.request('task.get',{task:String(id)});
+  expect(seen.instructions).toBe('Base dev; only touch src/parser.\n\nDone when spec/parser passes.');
+  expect(seen.timeline.filter((e:any)=>e.type==='task.instructed').length).toBe(2);
+  for(const b of [stranger,anon]){
+   const t=await b.request('task.get',{task:String(id)});
+   expect(t.instructions).toBeNull();
+   expect(t.timeline.some((e:any)=>e.type==='task.instructed')).toBe(false);
+   expect(JSON.stringify(t)).not.toContain('src/parser');
+  }
+  // Errors: too long, blank append, an ended task.
+  await expect(h.tool(brain,'task_instruct',{task:String(id),instructions:'x'.repeat(16*1024+1)})).rejects.toThrow('16384 bytes');
+  await expect(h.tool(brain,'task_instruct',{task:String(id),instructions:'x'.repeat(16*1024),append:true})).rejects.toThrow('at most 16384 bytes');
+  await expect(h.tool(brain,'task_instruct',{task:String(id),instructions:' ',append:true})).rejects.toThrow('instructions are 1 to');
+  await expect(h.tool(brain,'task_instruct',{task:'999',instructions:'x'})).rejects.toThrow('No such task');
+  // Blank clears them, and the agent is told.
+  expect((await h.tool(brain,'task_instruct',{task:String(id),instructions:''})).length).toBe(0);
+  expect((await node.next('room.message')).text).toContain('withdrew its instructions');
+  expect(h.hub.coord.task(id)!.instructions).toBeNull();
+  // An agent's token has no such tool.
+  await expect(h.tool(again.mcp.token,'task_instruct',{task:String(id),instructions:'x'})).rejects.toThrow('Unknown tool task_instruct');
+  h.hub.coord.cancel(id,'done here');
+  await expect(h.tool(brain,'task_instruct',{task:String(id),instructions:'x'})).rejects.toThrow('instructions are for live tasks');
+ }finally{await h.stop()}
+});
+
 test('someone who may not read the task\'s thread does not talk into its agent',async()=>{
  const {h,node,id,people}=await world();
  try{

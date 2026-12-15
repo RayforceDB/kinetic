@@ -214,6 +214,16 @@ only labels who acted (`by {token, scope}` in the events).
   `item_reopen`, `item_review`, `item_labels` and `item_update_branch`.
   Each writes a private `action.*` event with `by {token, scope}`, shown in
   a project's activity and on the task's page for operators.
+- **Task instructions.** Roles are reusable kinds of work; what one task
+  needs past its role (scope, base, head, what to avoid, when it is done)
+  is its private `instructions` (at most 16 KiB): `item_give {instructions}`
+  keeps them per item and role until the webhook opens the task, and
+  `task_instruct {task, instructions, append?}` sets or extends them on a
+  live task. `task.assign` carries them and the node puts them right after
+  the role's prompt; a working agent gets a change at once, as a note in its
+  thread. Each change is a private `task.instructed` event; the board shows
+  them on the task to those who see its thread. `note` stays the public
+  comment.
 - **Project roles.** A role may belong to one project (`role_define
   {project}`, `kinetic-hub role set --project`, or the board's Roles view):
   it serves that project only, wins there over the hub-wide role of the same

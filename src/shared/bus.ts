@@ -5,7 +5,7 @@ export const BUS_PATH = '/bus/v1';
 // Signed by a node to prove its key: "kinetic.bus.v1\n" + the hub's nonce.
 export const authMessage = (nonce: string) => `${PROTOCOL}\n${nonce}`;
 // Bounds a message must respect; the hub closes a socket that sends more.
-export const limits = Object.freeze({ frame: 4 * 1024 * 1024, entries: 200, patch: 2 * 1024 * 1024, output: 256 * 1024, prompt: 32 * 1024, agents: 32 });
+export const limits = Object.freeze({ frame: 4 * 1024 * 1024, entries: 200, patch: 2 * 1024 * 1024, output: 256 * 1024, prompt: 32 * 1024, agents: 32, instructions: 16 * 1024 });
 
 export type Request = { jsonrpc: '2.0'; id: number | string; method: string; params?: unknown };
 export type Notification = { jsonrpc: '2.0'; method: string; params?: unknown };
@@ -52,6 +52,9 @@ export type TaskAssign = {
   mcp?: { url: string; token: string };
   // Set when this task was spawned by another agent's task.
   parent?: string;
+  // What the coordinator (the brain or an operator) asks of this one task, past its role's prompt:
+  // scope, branch, head, what to avoid, when it is done. Private: never posted on GitHub.
+  instructions?: string;
 };
 export type TaskCancel = { task: string; attempt: number; reason: string };
 export type Subscribe = { topics: string[]; since?: number };
@@ -187,6 +190,7 @@ export const checkFromHub = {
     && text(p.title, 1024) && (p.body === undefined || text(p.body, 64 * 1024)) && Array.isArray(p.journal) && p.journal.every(isObj)
     && text(p.patch, limits.patch)
     && (p.parent === undefined || str(p.parent, 128))
+    && (p.instructions === undefined || text(p.instructions, limits.instructions))
     && (p.mcp === undefined || (isObj(p.mcp) && typeof p.mcp.url === 'string' && /^https?:\/\//.test(p.mcp.url) && str(p.mcp.token, 256))) ? p as TaskAssign : null,
   'task.cancel': (p: unknown): TaskCancel | null => isObj(p) && task(p) && text(p.reason, 1024) ? p as TaskCancel : null,
   'room.message': (p: unknown): RoomDelivery | null => isObj(p) && task(p) && pos(p.seq) && isRoom(p.room) && isObj(p.from)

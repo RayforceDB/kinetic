@@ -336,6 +336,54 @@ test('MCP: item_close, item_reopen, item_review, item_labels and item_update_bra
  }finally{await h.stop()}
 });
 
+test('MCP: item_give carries private instructions apart from the public note, pending until the task opens, then on the task',async()=>{
+ const {gh,h}=await world();
+ try{
+  const brain=createToken(h.db,'morsel',Date.now(),'brain');
+  const given=await h.tool(brain,'item_give',{repo,number:3,role:'fix',instructions:'Base dev. Do not touch storage/. Done when the empty-input test passes.',note:'Small and reproducible.'});
+  expect(given.instructions).toEqual({pending:true});
+  // The note is public on GitHub; the instructions are not.
+  const comments=gh.comments.get(`${repo}#3`)!.map(c=>c.body).join('\n');
+  expect(comments).toContain('Small and reproducible.');
+  expect(comments).not.toContain('storage/');
+  expect(h.db.query('SELECT repo,number,role,instructions FROM pending_instructions').all()).toEqual([{repo,number:3,role:'fix',instructions:'Base dev. Do not touch storage/. Done when the empty-input test passes.'}]);
+  expect((await h.tool(brain,'item_get',{repo,number:3})).pending_instructions).toEqual([{role:'fix',instructions:'Base dev. Do not touch storage/. Done when the empty-input test passes.'}]);
+  expect(events(h,'action.item_give').at(-1)).toMatchObject({instructions:71});
+  await h.webhook('issues',gh.payload('labeled',repo,3,{label:{name:'kinetic:fix'}}));
+  const t=h.hub.coord.liveTasks(repo,3)[0]!;
+  expect(t.instructions).toBe('Base dev. Do not touch storage/. Done when the empty-input test passes.');
+  expect(events(h,'task.instructed').at(-1)).toMatchObject({subject:String(t.id),public:0,pending:true,append:false});
+  expect(h.db.query('SELECT * FROM pending_instructions').all()).toEqual([]);
+  expect(h.hub.coord.assignment(t.id,1,'tok').instructions).toBe(t.instructions!);
+  // Given again while the task is live: they replace the task's at once (no agent works on it yet).
+  expect((await h.tool(brain,'item_give',{repo,number:3,role:'fix',instructions:'Only the parser.'})).instructions).toEqual({task:String(t.id),delivered:false});
+  expect(h.hub.coord.task(t.id)!.instructions).toBe('Only the parser.');
+  // Withdrawing the item drops instructions still pending for it.
+  await h.tool(brain,'item_give',{repo,number:4,role:'review',instructions:'Check the API shape only.'});
+  expect(h.db.query('SELECT COUNT(*) AS n FROM pending_instructions').get()).toEqual({n:1});
+  await h.tool(brain,'item_withdraw',{repo,number:4});
+  expect(h.db.query('SELECT COUNT(*) AS n FROM pending_instructions').get()).toEqual({n:0});
+  // A refused give keeps nothing pending; bad instructions are refused before GitHub is asked.
+  await expect(h.tool(brain,'item_give',{repo,number:99,role:'fix',instructions:'x'})).rejects.toThrow('No item #99');
+  expect(h.db.query('SELECT COUNT(*) AS n FROM pending_instructions').get()).toEqual({n:0});
+  await expect(h.tool(brain,'item_give',{repo,number:4,role:'review',instructions:' '})).rejects.toThrow('instructions are 1 to');
+  await expect(h.tool(brain,'item_give',{repo,number:4,role:'review',instructions:'x'.repeat(16*1024+1)})).rejects.toThrow('16384 bytes');
+ }finally{await h.stop()}
+});
+
+test('a pull request\'s task at a new head keeps the instructions of the one it supersedes',async()=>{
+ const {h}=await world();
+ try{
+  const o={repo,kind:'pr' as const,number:4,base:'main',role:'review',title:'Add a streaming API'};
+  const first=h.hub.coord.open({...o,ref:'a'.repeat(40)}).id;
+  h.hub.coord.instruct(first,'Review only src/stream.ts.');
+  const next=h.hub.coord.open({...o,ref:'b'.repeat(40)}).id;
+  expect(h.hub.coord.task(first)!.state).toBe('superseded');
+  expect(h.hub.coord.task(next)!.instructions).toBe('Review only src/stream.ts.');
+  expect(events(h,'task.instructed').at(-1)).toMatchObject({subject:String(next),from:String(first)});
+ }finally{await h.stop()}
+});
+
 test('mass mentions are neutralised',()=>{
  expect(quiet('@a and @b')).toBe('@a and @b');
  expect(quiet('ping @org/team')).toBe('ping @​org/team');

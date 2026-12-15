@@ -1,9 +1,9 @@
 import pkg from '../../package.json';
-import {check,MESSAGE_KINDS,type TaskAssign} from '../shared/bus';
+import {check,limits,MESSAGE_KINDS,type TaskAssign} from '../shared/bus';
 import {api as restApi} from './api';
 import {Refused,type Attempt,type Coordinator} from './coordinator';
 import {mediaType,readText} from './http';
-import {RoomError,taskRoom,type Rooms,type Speaker} from './rooms';
+import {RoomError,taskRoom,toMessage,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {createTokenLogged,mute,revokeTokenLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
 import {isKineticLabel,ItemsError,type ItemState,type ProjectItems} from './project-items';
@@ -53,6 +53,16 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  // GitHub's refusals as the tool's error.
  const github=async<T>(f:()=>Promise<T>)=>{try{return await f()}catch(e){if(e instanceof ItemsError)throw new ToolError(e.message);throw e}};
  const audit=(type:string,subject:string,data:Record<string,unknown>,c:Caller)=>store.write(emit=>{emit(type,subject,{...data,by:by(c)})});
+ const instructionsArg=(v:unknown,blank=false)=>{
+  if(typeof v!=='string'||(!blank&&!v.trim())||Buffer.byteLength(v.trim())>limits.instructions)throw new ToolError(`instructions are ${blank?'':'1 to '}${limits.instructions} bytes of text`);
+  return v;
+ };
+ // Instructions for a live task; a working agent gets the change at once, as a note in its thread.
+ const instruct=(n:number,text:string,append:boolean,c:Caller)=>{
+  const r=coord.instruct(n,text,{append,by:by(c)});
+  if(r.to&&r.message)rooms.deliver(toMessage(r.message),[r.to]);
+  return {task:r.task,length:r.length,delivered:!!r.to,...r.message?{message:r.message.seq}:{}};
+ };
  function taskView(n:number,withJournal:boolean){
   const t=coord.task(n);
   if(!t)throw new ToolError('No such task');
@@ -112,22 +122,35 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    }},
   'item_get':{description:'One issue or pull request whole: title, body, labels, author, the newest comments (oldest first); for a pull request its head and base, size, changed files, reviews, checks and mergeability; and Kinetic\'s tasks for it.',
    inputSchema:obj({repo:S,number:I},['repo','number']),run:a=>github(()=>items().get(repoArg(a.repo),numberArg(a.number)))},
-  'item_give':{description:'Give an item to agents with a role: adds the label kinetic:ROLE through the App, and the webhook opens the task (if it is already labelled and nothing is live, the label is put back to ask again). priority applies to the task as soon as it opens; note is posted on the item as a short comment, signed as Kinetic\'s coordinator, saying why.',
-   inputSchema:obj({repo:S,number:I,role:S,priority:I,note:S},['repo','number','role']),
+  'item_give':{description:'Give an item to agents with a role: adds the label kinetic:ROLE through the App, and the webhook opens the task (if it is already labelled and nothing is live, the label is put back to ask again). priority applies to the task as soon as it opens. instructions (private, up to 16 KiB) are what this one task needs past the role\'s reusable prompt: scope, branch or base, head sha, what to avoid, when it is done; the agent gets them right after the role\'s prompt, and a live task gets them at once. note is PUBLIC: posted on the item as a short comment, signed as Kinetic\'s coordinator, saying why.',
+   inputSchema:obj({repo:S,number:I,role:S,priority:I,instructions:{type:'string',description:'Private, for the agent: what this task needs past its role (scope, base, head, what to avoid, acceptance)'},note:{type:'string',description:'Public comment on the item'}},['repo','number','role']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number),role=String(a.role??'');
     if(a.priority!==undefined&&(!Number.isSafeInteger(a.priority)||Math.abs(a.priority)>1_000_000))throw new ToolError('priority is a whole number');
     if(a.note!==undefined&&(typeof a.note!=='string'||!a.note.trim()||a.note.length>4096))throw new ToolError('note is 1 to 4096 characters');
+    const text=a.instructions===undefined?undefined:instructionsArg(a.instructions);
     let priority:{task:string}|{pending:true}|undefined;
+    let instructions:{task:string,delivered:boolean}|{pending:true}|undefined;
     const given=await github(()=>items().give(repo,number,role,()=>{
-     if(a.priority===undefined)return;
      const t=coord.liveTasks(repo,number).find(t=>t.role===role);
-     if(t){coord.prioritize(t.id,a.priority);priority={task:String(t.id)}}
-     else{coord.pendPriority(repo,number,role,a.priority);priority={pending:true}}
-    })).catch(e=>{if(priority&&'pending' in priority)coord.dropPendingPriority(repo,number,role);throw e});
+     if(a.priority!==undefined){
+      if(t){coord.prioritize(t.id,a.priority);priority={task:String(t.id)}}
+      else{coord.pendPriority(repo,number,role,a.priority);priority={pending:true}}
+     }
+     if(text!==undefined){
+      if(t)instructions={task:String(t.id),delivered:instruct(t.id,text,false,c).delivered};
+      else{coord.pendInstructions(repo,number,role,text);instructions={pending:true}}
+     }
+    })).catch(e=>{
+     if(priority&&'pending' in priority)coord.dropPendingPriority(repo,number,role);
+     if(instructions&&'pending' in instructions)coord.dropPendingInstructions(repo,number,role);
+     throw e;
+    });
     const note=a.note!==undefined?await github(()=>items().comment(given.repo,number,String(a.note))):null;
-    audit('action.item_give',`${given.repo}#${number}`,{repo:given.repo,number,role,label:given.label,...a.priority!==undefined?{priority:a.priority}:{},...note?{comment:note.url}:{}},c);
-    return {...given,...given.task!==undefined?{task:String(given.task)}:{},...priority?{priority:{value:a.priority,...priority}}:{},...note?{comment_url:note.url}:{}};
+    audit('action.item_give',`${given.repo}#${number}`,{repo:given.repo,number,role,label:given.label,...a.priority!==undefined?{priority:a.priority}:{},
+     ...text!==undefined?{instructions:Buffer.byteLength(text.trim())}:{},...note?{comment:note.url}:{}},c);
+    return {...given,...given.task!==undefined?{task:String(given.task)}:{},...priority?{priority:{value:a.priority,...priority}}:{},
+     ...instructions?{instructions}:{},...note?{comment_url:note.url}:{}};
    }},
   'item_withdraw':{description:'Withdraw an item from agents: removes its kinetic labels (or only the one for role) through the App, and the webhook cancels the live tasks.',
    inputSchema:obj({repo:S,number:I,role:S},['repo','number']),
@@ -135,6 +158,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const repo=repoArg(a.repo),number=numberArg(a.number),role=a.role===undefined?undefined:String(a.role);
     const done=await github(()=>items().withdraw(repo,number,role));
     coord.dropPendingPriority(done.repo,number,role);
+    coord.dropPendingInstructions(done.repo,number,role);
     audit('action.item_withdraw',`${done.repo}#${number}`,{repo:done.repo,number,...role?{role}:{},removed:done.removed},c);
     return done;
    }},
@@ -193,6 +217,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     audit('action.item_update_branch',`${done.repo}#${done.number}`,{repo:done.repo,number:done.number,kind:'pr'},c);
     return done;
    }},
+  'task_instruct':{description:'Set what one live task (open, assigned or waiting) needs past its role\'s reusable prompt: scope, branch or base, head sha, what to avoid, when it is done. Private: never posted on GitHub; shown on the board to those who see the task\'s thread. Replaces the task\'s instructions (blank clears them), or with append adds to them. Every later attempt gets them right after the role\'s prompt; an agent working now gets the change at once, as a note from you in its thread.',
+   inputSchema:obj({task:taskId,instructions:S,append:B},['task','instructions']),
+   run:(a,c)=>instruct(id(a.task),instructionsArg(a.instructions,a.append!==true),a.append===true,c)},
   'task_prioritize':{description:'Set a task\'s priority; higher goes to free agents first.',inputSchema:obj({id:taskId,priority:I},['id','priority']),
    run:a=>{coord.prioritize(id(a.id),a.priority);return {ok:true}}},
   'task_cancel':{description:'Cancel a live task; its agent is told to stop.',inputSchema:obj({id:taskId,reason:S},['id']),run:a=>{coord.cancel(id(a.id),String(a.reason??'cancelled by an operator'));return {ok:true}}},
@@ -308,7 +335,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const asked=m.params?.protocolVersion;
     return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
      serverInfo:{name:'kinetic-hub',version:pkg.version},
-     instructions:c.kind==='brain'?'Run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define roles (hub-wide or per project), prioritise, cancel and reopen tasks; answer agents in rooms.'
+     instructions:c.kind==='brain'?'Run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions (item_give instructions, task_instruct), prioritise, cancel and reopen tasks; answer agents in rooms.'
       :`You are the agent on Kinetic task ${c.attempt.task}. Use rooms to ask and answer, task_note for whoever continues, approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
    case 'ping':return ok({});

@@ -106,7 +106,7 @@ connection loses nothing the node produced.
 
 | method | params | meaning |
 | --- | --- | --- |
-| `task.assign` | `{task, attempt, role:{name,prompt}, repo, kind, number, ref, base?, title, body?, journal:[...], patch, mcp:{url,token}}` | Run this task. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. |
+| `task.assign` | `{task, attempt, role:{name,prompt}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. |
 | `task.cancel` | `{task, attempt, reason}` | Stop, for example because the PR got a new head. |
 
 The hub pushes `task.assign` as soon as a matching task and a free agent
@@ -320,10 +320,12 @@ tool, and the token's scope only labels who acted in the events).
   `contributors_list`, `rooms_list`, `room_read`, `project_items` (a
   project's issues and pull requests, labelled or not), `item_get` (one item
   whole: comments, diff stats, files, reviews, checks, Kinetic's tasks).
-- Write tools: `role_define` (hub-wide or `project`), `task_prioritize`,
+- Write tools: `role_define` (hub-wide or `project`), `task_instruct`
+  (a task's private instructions past its role), `task_prioritize`,
   `task_cancel`, `task_reopen`, `room_create`, `room_post`, `item_give`
   (label `kinetic:ROLE` through the App, with a priority applied when the
-  task opens and an optional note), `item_withdraw`, `item_comment`,
+  task opens, private instructions for the task and an optional public
+  note), `item_withdraw`, `item_comment`,
   `item_merge` (refused for drafts, conflicts, a moved head and, unless
   forced, unfinished checks; deletes Kinetic's merged branch),
   `item_close`, `item_reopen`, `item_review`, `item_labels`,

@@ -234,6 +234,8 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    if(kind==='pr'&&origin)out.result_of={task:origin.id,number:origin.number,kind:origin.kind,role:origin.role,state:origin.state};
    const pend=db.query<{role:string,priority:number},[string,number]>('SELECT role,priority FROM pending_priority WHERE repo=lower(?) AND number=?').all(full,number);
    if(pend.length)out.pending_priority=pend;
+   const told=db.query<{role:string,instructions:string},[string,number]>('SELECT role,instructions FROM pending_instructions WHERE repo=lower(?) AND number=?').all(full,number);
+   if(told.length)out.pending_instructions=told;
    return out;
   },
   // Posts a comment as the App. Text cannot mention a team or more than a few people at once, or close the comment early.

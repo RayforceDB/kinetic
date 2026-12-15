@@ -78,7 +78,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    // A signed-in board: rooms it may read, and the journal and checkpoints of tasks it may see. Never node identities.
    if(e.type.startsWith('room.'))return rooms.canRead(person(p)!,e.subject);
    if(e.type.startsWith('item.')||e.type.startsWith('result.'))return !!options.access?.operator(who(p));
-   if(e.type==='task.journal'||e.type==='task.checkpoint'){const id=Number(e.subject);return Number.isSafeInteger(id)&&!!options.access?.seesTask(who(p),id)}
+   if(e.type==='task.journal'||e.type==='task.checkpoint'||e.type==='task.instructed'){const id=Number(e.subject);return Number.isSafeInteger(id)&&!!options.access?.seesTask(who(p),id)}
    // A node's comings and goings: for the operators and the node's owner.
    if(e.type.startsWith('node.'))return !!options.access?.operator(who(p))||(p.account!=null&&views?.owner(e.subject)===p.account);
    return false;

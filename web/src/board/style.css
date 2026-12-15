@@ -837,3 +837,4 @@ body { background: var(--bg); color: var(--ink); }
 *::-webkit-scrollbar-thumb:hover { background-color: #45454d; }
 *::-webkit-scrollbar-thumb:active { background-color: var(--accent); }
 *::-webkit-scrollbar-corner { background: transparent; }
+.instr-view { max-height: 360px; }

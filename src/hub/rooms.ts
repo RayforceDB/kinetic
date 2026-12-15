@@ -233,6 +233,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  return {canRead,post,read,list,answer,room,waiting,message,recipients,live,route,
   /** Hears every message posted with the running attempts it goes to (the bus pushes it to their nodes). */
   onDeliver(f:(m:Message,to:Recipient[])=>void){deliverers.add(f);return ()=>{deliverers.delete(f)}},
+  /** Pushes a message already in the log to running attempts (the coordinator's instructions to a working agent). */
+  deliver(m:Message,to:Recipient[]){if(to.length)for(const f of deliverers)try{f(m,to)}catch{}},
   create:(name:string,isPublic:boolean)=>{
    if(!isRoom(name)||/^#task\//.test(name))throw new RoomError('invalid','Room names look like #name; #task/ID rooms are made with their task');
    return store.write(emit=>createRoom(emit,store,name,isPublic));

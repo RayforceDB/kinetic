@@ -124,6 +124,8 @@ export function TaskView({ id }: { id: number }) {
           </Section>
         )}
 
+        {d.instructions ? <Instructions d={d} text={d.instructions} /> : null}
+
         <Section title="Who worked on it" id="t-hops" icon={KindIcon.handoff}><Handoffs d={d} /></Section>
 
         <Section title="Journal" id="t-journal" icon={KindIcon.journal}>
@@ -197,6 +199,19 @@ export function TaskView({ id }: { id: number }) {
         )}
       </aside>
     </div>
+  );
+}
+
+/** What the coordinator asked of this one task past its role: private, like the thread. */
+function Instructions({ d, text }: { d: TaskDetail; text: string }) {
+  const last = d.timeline.filter((e) => e.type === "task.instructed").at(-1);
+  const who = last?.data?.by?.token ?? last?.data?.by?.login ?? null;
+  return (
+    <Section title="Instructions for this task" id="t-instr" icon={L.ClipboardList}
+      action={last ? <span className="muted small">{who ? `${who}, ` : ""}{ago(last.ts)}</span> : undefined}>
+      <p className="quiet small">From the coordinator, for this task only: the agent gets them right after its role's prompt, and a change reaches a working agent at once. Private, like the thread.</p>
+      <pre className="prompt-view instr-view">{text}</pre>
+    </Section>
   );
 }
 

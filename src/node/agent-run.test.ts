@@ -152,6 +152,20 @@ test('quota reset times and batching',()=>{
  expect(buildPrompt({...assignment(),kind:'pr',number:9})).toContain('https://github.com/octo/demo/pull/9');
 });
 
+test('the coordinator\'s instructions for the task come right after the role\'s prompt, under their own heading',()=>{
+ const a=assignment();
+ const plain=buildPrompt(a);
+ expect(plain).not.toContain('Instructions for this task');
+ const p=buildPrompt({...a,instructions:'  Only revise the reserve PR at head abc123; do not touch storage/.  '});
+ const role=p.indexOf(a.role.prompt.trim()),heading=p.indexOf('## Instructions for this task from the coordinator'),text=p.indexOf('Only revise the reserve PR at head abc123; do not touch storage/.');
+ expect(role).toBe(0);
+ expect(heading).toBeGreaterThan(role);
+ expect(text).toBeGreaterThan(heading);
+ expect(p.indexOf('Task: ')).toBeGreaterThan(text);
+ // Blank instructions add nothing.
+ expect(buildPrompt({...a,instructions:'  '})).toBe(plain);
+});
+
 test('a room message the hub pushes reaches the running agent through its hook, and the hub hears delivered then read',async()=>{
  const h=harness('inbox');
  await new Promise<void>(r=>{const t=setInterval(()=>{if(h.run.progress().phase==='running'&&h.of('task.journal').length){clearInterval(t);r()}},20)});

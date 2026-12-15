@@ -121,3 +121,13 @@ test('version 7 keeps every role as a hub-wide one and adds the brain\'s tables'
  expect(db.query('SELECT merged_at,closed_at,review_state,checks FROM task').get()).toEqual({merged_at:null,closed_at:null,review_state:null,checks:null});
  expect(db.query("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name IN ('item','pending_priority')").get()).toEqual({n:2});
 });
+
+test('version 11 gives tasks their instructions and keeps those asked for before a task opens',()=>{
+ const db=new Database(':memory:');
+ for(let v=0;v<10;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at) VALUES ('o/r','pr',1,'abc','review','t','open',1)");
+ expect(migrate(db)).toEqual({from:10,to:schemaVersion});
+ expect(db.query('SELECT instructions FROM task').get()).toEqual({instructions:null});
+ db.run("INSERT INTO pending_instructions (repo,number,role,instructions,created_at) VALUES ('o/r',1,'fix','Base dev.',2)");
+ expect(db.query('SELECT instructions FROM pending_instructions').all()).toEqual([{instructions:'Base dev.'}]);
+});
