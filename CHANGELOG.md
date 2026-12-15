@@ -17,6 +17,8 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   Fields are only ever added. With `--check` it also sets the exit code (78:
   not set up).
   The wrapper passes it through from the running or a one-off container.
+  On macOS, when the wrapper starts Docker Desktop or OrbStack first, its
+  progress goes to standard error, so standard output is only the JSON.
 - `kinetic status` no longer stops with an error when an enabled agent is out
   of quota.
 
