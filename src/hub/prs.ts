@@ -108,10 +108,16 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const reviewState=reviews.some(x=>x.state==='changes_requested')?'changes_requested':reviews.some(x=>x.state==='approved')?'approved':reviews.length?'commented':'none';
   const deps=new Map<number,'body'|'stacked'>();
   for(const n of dependsOn(pr.body,number))deps.set(n,'body');
+  // Stacked: the pull request whose head is this one's base branch. The branch goes into the query as
+  // is (a '/' as in kinetic/task-N is fine there; the App's path check refuses any '%'), so a branch with
+  // characters that would need encoding is not asked about, and blocks as a dependency of unknown state.
+  let unknownBase:string|null=null;
   if(baseRef&&state==='open'&&baseRef!==await defaultBranch(repo)){
-   const owner=repo.split('/')[0]!;
-   const under=await get(repo,`/pulls?head=${owner}:${encodeURIComponent(baseRef)}&state=all&per_page=5`);
-   for(const u of Array.isArray(under)?under:[])if(Number.isSafeInteger(u?.number)&&u.number!==number){deps.set(u.number,'stacked');break}
+   if(/^[A-Za-z0-9._/-]+$/.test(baseRef)){
+    const owner=repo.split('/')[0]!;
+    const under=await get(repo,`/pulls?head=${owner}:${baseRef}&state=all&per_page=5`);
+    for(const u of Array.isArray(under)?under:[])if(Number.isSafeInteger(u?.number)&&u.number!==number){deps.set(u.number,'stacked');break}
+   }else unknownBase=baseRef;
   }
   const depends_on:PrStatus['depends_on']=[];
   for(const [n,why] of [...deps].slice(0,5)){
@@ -161,6 +167,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(notStarted.length&&state==='open')blockers.push({kind:'missing-role',detail:`the project's rules want ${notStarted.join(', ')} at this head, not done yet`});
   const open=depends_on.filter(d=>!d.merged);
   if(open.length)blockers.push({kind:'dependency',detail:`depends on ${open.map(d=>`#${d.number} (${d.why==='stacked'?'its base branch':'named'}, ${d.state})`).join(', ')}, not merged`});
+  if(unknownBase!==null)blockers.push({kind:'dependency',detail:`its base branch ${JSON.stringify(unknownBase.slice(0,100))} is not the default branch, and Kinetic cannot look up the pull request under it`});
   return {repo,number,url,title:String(pr.title??''),state,draft:pr.draft===true,author:typeof pr.user?.login==='string'?pr.user.login:null,kinetic,
    ...origin?{result_of:{task:String(origin.id),number:origin.number,kind:origin.kind,role:origin.role}}:{},
    head:{sha:head,ref:typeof pr.head?.ref==='string'?pr.head.ref:null},base:{ref:baseRef},labels,linked_issues:linked,depends_on,
