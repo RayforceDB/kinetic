@@ -139,7 +139,8 @@ export function parseWork(raw: unknown): Page<WorkItem> {
     items: items(raw).map((v) => {
       const o = obj(v, "work item");
       return {
-        id: text(o.id, "work id"),
+        // The hub sends a numeric key; accept a string too.
+        id: typeof o.id === "number" ? String(count(o.id, "work id")) : text(o.id, "work id"),
         repo: repo(o.repo),
         number: count(o.number, "pull request number"),
         head: text(o.head, "commit", 64),

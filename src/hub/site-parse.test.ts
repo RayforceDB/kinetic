@@ -36,6 +36,9 @@ test("work pages keep cursors as strings and allow no contributor", () => {
   expect(p.items[1]!.contributor).toBeNull();
   expect(p.items[0]!.createdAt).toBe(1000);
   expect(parseWork({ items: [], next: null }).next).toBeNull();
+  // The hub's work IDs are numbers.
+  expect(parseWork({ items: [{ ...item, id: 7 }], next: 7 }).items[0]!.id).toBe("7");
+  expect(() => parseWork({ items: [{ ...item, id: -1 }], next: null })).toThrow(ApiShapeError);
   expect(parseContributors({ items: [], next: 50 }).next).toBe("50");
 });
 
