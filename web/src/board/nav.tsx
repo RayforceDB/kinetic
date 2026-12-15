@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Bot, ChevronDown, Hash, Lock, LogIn, LogOut, Search, ShieldCheck, Wrench } from "lucide-react";
+import { ChevronDown, Hash, Lock, LogIn, LogOut, Search, ShieldCheck, Wrench } from "lucide-react";
 import { signInUrl, signOut, useHub } from "./hub";
 import { roomTitle } from "./format";
 import { NavIcon } from "./icons";
@@ -81,13 +81,6 @@ export function SideNav({ route }: { route: Route }) {
         </div>
       )}
       <div className="side-bottom">
-        <a className="cta-card" href="https://kinetic.rayforcedb.com/#/give" rel="noopener">
-          <span className="cta-icon"><Bot aria-hidden="true" /></span>
-          <span>
-            <strong>Give your agent's spare time</strong>
-            <span className="cta-sub">Run a node; it works here when you don't.</span>
-          </span>
-        </a>
         <Identity />
       </div>
     </nav>
