@@ -13,12 +13,19 @@
 #   KINETIC_ENGINE       docker or podman (default: whichever is installed, docker first)
 #   KINETIC_DOCKER_ARGS  more options for the container, split on spaces (--memory 8g, --cpus 4, ...)
 #   KINETIC_HOME         the state directory (default ~/.kinetic)
+#   KINETIC_UPDATER      how the updater runs: systemd, launchd, background or none (default: systemd's
+#                        user manager on Linux, launchd on macOS, else a background process)
 set -eu
 
 version='@VERSION@'
 name=${KINETIC_CONTAINER:-kinetic-node}
 state=${KINETIC_HOME:-${HOME:?Set HOME}/.kinetic}
 share=${XDG_DATA_HOME:-$HOME/.local/share}/kinetic
+# Where the installer puts this command; kinetic update replaces it there.
+installed="$HOME/.local/bin/kinetic"
+releases=https://github.com/RayforceDB/kinetic/releases
+service=kinetic-updater
+agent_label=com.rayforcedb.kinetic.updater
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'kinetic: %s\n' "$*" >&2; exit 1; }
@@ -42,11 +49,15 @@ Usage: kinetic [command]
               agents login NAME, agents model NAME MODEL|default, agents update
   network     Show or choose the container's network: network default | host (host: agents also
               reach this computer's localhost services; applies from the next start)
+  update      Install the latest release and start the node on it; running tasks finish first
+              (--now hands them back at once). update VERSION installs that release.
+              update auto | off: update by itself when idle (the default), or only when you ask
   reset --yes Forget this computer's pairing (history and choices stay)
   version     Print the version
 
 Kinetic needs Docker or Podman. Your agents run inside its container with no restrictions there
-(sudo, any package); they see ~/.kinetic and nothing else of this computer.
+(sudo, any package); they see ~/.kinetic and nothing else of this computer. kinetic up also starts
+a small updater on this computer, which installs each new release when the node is idle.
 EOF
 }
 
@@ -238,8 +249,7 @@ term_env() {
 prepare() { need_engine; image_ready; set_common; }
 clear_stopped() { [ -z "$(status_of)" ] || "$engine" rm -f "$name" >/dev/null; }
 
-up() {
-    if alive; then say "Kinetic is already running in the background. kinetic opens its dashboard."; return 0; fi
+start_node() {
     prepare
     if ! run_with run --rm "$image" status --check; then
         fail 'Not set up yet: run kinetic first.'
@@ -248,7 +258,236 @@ up() {
     run_with run --detach --name "$name" --restart unless-stopped "$image" run >/dev/null
     sleep 1
     alive || { "$engine" logs --tail 20 "$name" >&2 || true; fail 'It stopped right away (the lines above say why).'; }
+}
+# The node hands its tasks back before it exits; that can take a few seconds.
+stop_node() {
+    "$engine" stop --time 30 "$name" >/dev/null 2>&1 || true
+    "$engine" rm -f "$name" >/dev/null
+}
+up() {
+    if alive; then ensure_updater; say "Kinetic is already running in the background. kinetic opens its dashboard."; return 0; fi
+    start_node
+    ensure_updater
     say 'Kinetic runs in the background. kinetic shows the dashboard, kinetic logs what it does, kinetic down stops it.'
+}
+
+# ---------- updates (README, Updates) ----------
+# The hub tells the node of each new release. The node cannot replace its own container (it has no
+# access to the engine), so a small updater on this computer does: kinetic updater, run by systemd's
+# user manager on Linux, launchd on macOS, or else as a background process. It waits on the node
+# (kinetic await-update, through docker exec); when the node is idle and older than the release (or
+# its owner or an operator asked), the node says so and the updater runs kinetic update. It installs
+# only the latest official release, verified against the release's SHA256SUMS: nothing the agents can
+# write in ~/.kinetic chooses what runs on this computer.
+update_mode() {
+    m=auto
+    [ ! -f "$state/update" ] || m=$(head -n 1 "$state/update" 2>/dev/null || true)
+    case "$m" in off) printf off ;; *) printf auto ;; esac
+}
+stamp() { date '+%Y-%m-%d %H:%M:%S'; }
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum
+    elif command -v shasum >/dev/null 2>&1; then shasum -a 256
+    else fail 'Install sha256sum or shasum to verify the download.'
+    fi
+}
+download() {
+    curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output "$2" "$1"
+}
+# The version a wrapper file says it is.
+version_of() { sed -n "s/^version='\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)'\$/\1/p" "$1" 2>/dev/null | head -n 1; }
+# Runs the release's own installer, verified against its SHA256SUMS: it puts the new kinetic in
+# ~/.local/bin and the image sources in ~/.local/share/kinetic, checking both the same way.
+install_release() {
+    command -v curl >/dev/null 2>&1 || fail 'Install curl to download the release.'
+    case "$1" in latest) url=$releases/latest/download ;; *) url=$releases/download/v$1 ;; esac
+    work=$(mktemp -d)
+    download "$url/SHA256SUMS" "$work/SHA256SUMS" 2>"$work/log" || { reason=$(tail -n 1 "$work/log"); rm -rf "$work"; fail "Could not download the release ($url/SHA256SUMS${reason:+: $reason})."; }
+    want=$(LC_ALL=C awk '$2 == "install.sh" || $2 == "*install.sh" { if (NF == 2 && length($1) == 64) { n++; d = tolower($1) } } END { if (n == 1) print d }' "$work/SHA256SUMS")
+    [ -n "$want" ] || { rm -rf "$work"; fail "Release $1 has no installer for kinetic update: install it with curl -fsSL https://raw.githubusercontent.com/RayforceDB/kinetic/main/install.sh | KINETIC_VERSION=$1 sh"; }
+    download "$url/install.sh" "$work/install.sh" 2>"$work/log" || { rm -rf "$work"; fail 'Could not download the installer.'; }
+    actual=$(sha256 < "$work/install.sh")
+    [ "${actual%% *}" = "$want" ] || { rm -rf "$work"; fail 'SHA-256 mismatch for install.sh: nothing was changed.'; }
+    if ! KINETIC_VERSION=$1 sh "$work/install.sh" >"$work/log" 2>&1; then
+        cat "$work/log" >&2; rm -rf "$work"; fail 'The installer failed: nothing was changed.'
+    fi
+    rm -rf "$work"
+}
+# kinetic update [VERSION] [--now]: installs, then starts the node on the new release with the new
+# kinetic (update --installed), so how it starts is always the new release's.
+update() {
+    target=latest now=
+    for a in "$@"; do
+        case "$a" in
+            --now) now=--now ;;
+            [0-9]*.[0-9]*.[0-9]*)
+                case "$a" in *[!0-9.]*) fail 'A version looks like 1.2.3.' ;; esac
+                target=$a ;;
+            *) usage >&2; exit 2 ;;
+        esac
+    done
+    if [ "$version" = dev ] || [ -n "${KINETIC_SOURCE:-}${KINETIC_IMAGE:-}" ]; then
+        fail 'This kinetic runs a checkout or a chosen image: update those, then kinetic down and kinetic up.'
+    fi
+    if [ "$target" = latest ]; then say "$(stamp) Downloading the latest Kinetic..."; else say "$(stamp) Downloading Kinetic $target..."; fi
+    install_release "$target"
+    new=$(version_of "$installed")
+    [ -n "$new" ] || fail "The installer left no kinetic at $installed."
+    say "Installed kinetic $new to $installed."
+    exec "$installed" update --installed $now
+}
+# The second half, run by the kinetic just installed.
+restart_on_this() {
+    now=${1:-}
+    if [ -z "$engine" ] || ! command -v "$engine" >/dev/null 2>&1 || ! "$engine" info >/dev/null 2>&1; then
+        say "Kinetic $version is installed; kinetic up starts it."; return 0
+    fi
+    if ! alive; then
+        image_ready
+        say "Kinetic $version is installed; kinetic up starts it."; return 0
+    fi
+    running=$("$engine" container inspect --format '{{.Config.Image}}' "$name" 2>/dev/null || true)
+    if [ "$running" = "$image" ]; then
+        # The node asked the updater, yet nothing newer is out: start it again, so it works again.
+        if [ -n "${KINETIC_UPDATER_RUNNING:-}" ]; then stop_node; start_node; fi
+        ensure_updater
+        say "Kinetic $version is the latest, and it is what runs."; return 0
+    fi
+    # The new image first, while the node still works: a failed download changes nothing.
+    image_ready
+    if [ -z "$now" ]; then
+        say 'Waiting for running tasks to finish; the node takes no new work meanwhile (at most 2 hours, then they go back to the hub with their work). kinetic update --now hands them back at once.'
+        # A node before 1.0.4 cannot wait: it hands its tasks back when it stops, as with --now.
+        "$engine" exec "$name" kinetic await-update --now >/dev/null 2>&1 || true
+    fi
+    stop_node
+    start_node
+    ensure_updater
+    say "$(stamp) Updated to Kinetic $version. kinetic shows the dashboard."
+}
+# The updater's loop. It exits when the container is gone (kinetic down) or stays stopped.
+updater() {
+    export KINETIC_UPDATER_RUNNING=1
+    [ -n "$engine" ] || fail 'No docker or podman for the updater.'
+    say "$(stamp) Kinetic updater $version: waiting for the node to ask for an update."
+    stopped=0
+    while :; do
+        # After a reboot the engine may come up after this does.
+        if ! "$engine" info >/dev/null 2>&1; then sleep 30; continue; fi
+        st=$(status_of)
+        [ -n "$st" ] || { say "$(stamp) The Kinetic container is gone (kinetic down): the updater stops."; exit 0; }
+        if [ "$st" != running ]; then
+            stopped=$((stopped + 1))
+            [ "$stopped" -lt 60 ] || { say "$(stamp) The Kinetic container stays stopped: the updater stops; kinetic up starts both."; exit 0; }
+            sleep 5; continue
+        fi
+        stopped=0 code=0
+        "$engine" exec "$name" kinetic await-update >/dev/null 2>&1 || code=$?
+        case $code in
+            0)  say "$(stamp) The node is ready to update."
+                before=$(version_of "$installed")
+                if "$installed" update; then
+                    # Nothing newer was out: do not ask GitHub again for a while.
+                    if [ "$(version_of "$installed")" = "$before" ]; then sleep 21600; fi
+                    exec "$installed" updater
+                fi
+                say "$(stamp) The update failed; trying again in 10 minutes."
+                sleep 600 ;;
+            2)  # A node too old to say: nothing to wait on until it is replaced.
+                sleep 3600 ;;
+            *)  [ -n "$(status_of)" ] || continue
+                sleep 5 ;;
+        esac
+    done
+}
+# Where the updater runs from: the installed kinetic, else this file.
+self_path() {
+    if [ -x "$installed" ]; then printf '%s' "$installed"; return; fi
+    case "$0" in /*) printf '%s' "$0" ;; *) printf '%s/%s' "$(pwd)" "$0" ;; esac
+}
+# What the updater needs from this shell: the engine on PATH, and Kinetic's own settings.
+updater_env() {
+    for v in PATH HOME XDG_DATA_HOME DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG CONTAINER_HOST TZ \
+        KINETIC_HUB KINETIC_ENGINE KINETIC_DOCKER_ARGS KINETIC_HOME KINETIC_CONTAINER; do
+        eval "val=\${$v-}"
+        # shellcheck disable=SC2154
+        [ -z "$val" ] || case "$val" in *'
+'*) ;; *) printf '%s=%s\n' "$v" "$val" ;; esac
+    done
+}
+updater_kind() {
+    case "${KINETIC_UPDATER:-}" in systemd|launchd|background|none) printf '%s' "$KINETIC_UPDATER"; return ;; esac
+    if [ "$(uname -s)" = Darwin ]; then
+        command -v launchctl >/dev/null 2>&1 && { printf launchd; return; }
+    elif command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+        printf systemd; return
+    fi
+    printf background
+}
+unit_file() { printf '%s/systemd/user/%s.service' "${XDG_CONFIG_HOME:-$HOME/.config}" "$service"; }
+plist_file() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$agent_label"; }
+# systemd: a value in double quotes, with its specifiers and variables kept literal.
+sd_quote() { printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g' -e 's/\$/$$/g')"; }
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+# Starts the updater (again, so it runs this release), unless it is the one asking.
+ensure_updater() {
+    [ -z "${KINETIC_UPDATER_RUNNING:-}" ] || return 0
+    [ "$version" != dev ] && [ -z "${KINETIC_SOURCE:-}${KINETIC_IMAGE:-}" ] || return 0
+    self=$(self_path)
+    mkdir -p "$share"
+    case "$(updater_kind)" in
+        none) ;;
+        systemd)
+            unit=$(unit_file); mkdir -p "$(dirname "$unit")"
+            {
+                printf '%s\n' '[Unit]' "Description=Kinetic updater: installs each new Kinetic release when the node is idle" '' '[Service]' 'Type=simple'
+                printf 'ExecStart=%s updater\n' "$(sd_quote "$self")"
+                printf '%s\n' 'Restart=on-failure' 'RestartSec=60'
+                updater_env | while IFS= read -r kv; do printf 'Environment=%s\n' "$(sd_quote "$kv")"; done
+                printf '%s\n' '' '[Install]' 'WantedBy=default.target'
+            } > "$unit.tmp" && mv -f "$unit.tmp" "$unit"
+            systemctl --user daemon-reload >/dev/null 2>&1 || true
+            systemctl --user enable "$service.service" >/dev/null 2>&1 || true
+            systemctl --user restart "$service.service" >/dev/null 2>&1 || say "Could not start the updater ($service.service): systemctl --user status $service says why."
+            if command -v loginctl >/dev/null 2>&1 && [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" = no ]; then
+                say "The updater runs while you are logged in. To keep it running after a reboot without logging in: loginctl enable-linger $(id -un)"
+            fi ;;
+        launchd)
+            plist=$(plist_file); mkdir -p "$(dirname "$plist")"
+            {
+                printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+                    '<plist version="1.0"><dict>' "<key>Label</key><string>$agent_label</string>"
+                printf '<key>ProgramArguments</key><array><string>%s</string><string>updater</string></array>\n' "$(xml "$self")"
+                printf '%s\n' '<key>RunAtLoad</key><true/>' '<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>' '<key>ThrottleInterval</key><integer>60</integer>'
+                printf '<key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string>\n' "$(xml "$share/updater.log")" "$(xml "$share/updater.log")"
+                printf '%s\n' '<key>EnvironmentVariables</key><dict>'
+                updater_env | while IFS= read -r kv; do printf '<key>%s</key><string>%s</string>\n' "${kv%%=*}" "$(xml "${kv#*=}")"; done
+                printf '%s\n' '</dict>' '</dict></plist>'
+            } > "$plist.tmp" && mv -f "$plist.tmp" "$plist"
+            launchctl bootout "gui/$(id -u)/$agent_label" >/dev/null 2>&1 || true
+            launchctl bootstrap "gui/$(id -u)" "$plist" >/dev/null 2>&1 || say "Could not start the updater: launchctl bootstrap gui/$(id -u) $plist says why." ;;
+        background)
+            pid=$(cat "$share/updater.pid" 2>/dev/null || true)
+            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; fi
+            nohup "$self" updater >>"$share/updater.log" 2>&1 </dev/null &
+            printf '%s\n' "$!" > "$share/updater.pid"
+            say 'The updater runs in the background until the next reboot; kinetic up starts it again.' ;;
+    esac
+}
+remove_updater() {
+    [ -z "${KINETIC_UPDATER_RUNNING:-}" ] || return 0
+    unit=$(unit_file)
+    if [ -f "$unit" ]; then
+        systemctl --user disable --now "$service.service" >/dev/null 2>&1 || true
+        rm -f "$unit"; systemctl --user daemon-reload >/dev/null 2>&1 || true
+    fi
+    plist=$(plist_file)
+    if [ -f "$plist" ]; then
+        launchctl bootout "gui/$(id -u)/$agent_label" >/dev/null 2>&1 || true
+        rm -f "$plist"
+    fi
+    pid=$(cat "$share/updater.pid" 2>/dev/null || true)
+    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; rm -f "$share/updater.pid"; fi
 }
 dashboard() {
     old_ifs=$IFS; IFS='
@@ -290,11 +529,24 @@ case "$command" in
     up) [ "$#" -eq 0 ] || { usage >&2; exit 2; }; up ;;
     down)
         need_engine
+        remove_updater
         if [ -z "$(status_of)" ]; then say 'Kinetic is not running.'; exit 0; fi
-        # The node hands its tasks back before it exits; that can take a few seconds.
-        "$engine" stop --time 30 "$name" >/dev/null 2>&1 || true
-        "$engine" rm -f "$name" >/dev/null
+        stop_node
         say 'Stopped. Running tasks went back to the hub with their work.' ;;
+    update)
+        case "${1:-}" in
+            auto|off)
+                [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+                mkdir -p "$state" && chmod 700 "$state"
+                printf '%s\n' "$1" > "$state/update"
+                if [ "$1" = auto ]; then say 'Updates: automatic. When a new release is out, the node finishes what runs, takes nothing new, and the updater installs it.'
+                else say 'Updates: off. The node and the board say when a new release is out; kinetic update installs it.'
+                fi
+                if [ -n "$engine" ] && alive; then "$engine" exec "$name" kinetic refresh >/dev/null 2>&1 || true; fi ;;
+            --installed) shift; restart_on_this "${1:-}" ;;
+            *) update "$@" ;;
+        esac ;;
+    updater) [ "$#" -eq 0 ] || { usage >&2; exit 2; }; updater ;;
     logs)
         need_engine
         [ -n "$(status_of)" ] || fail 'Kinetic is not running in the background, so there is no log. kinetic up starts it.'
@@ -332,7 +584,12 @@ case "$command" in
                 if alive; then say 'Kinetic is running: kinetic down, then kinetic up, to apply it.'; fi ;;
             *) usage >&2; exit 2 ;;
         esac ;;
-    version|--version) say "$version" ;;
+    version|--version)
+        say "$version"
+        # The running node knows whether a newer release is out.
+        if [ -n "$engine" ] && command -v "$engine" >/dev/null 2>&1 && alive; then
+            "$engine" exec "$name" kinetic version 2>/dev/null | sed -n '2,$p' || true
+        fi ;;
     help|--help|-h) usage ;;
     *) usage >&2; exit 2 ;;
 esac

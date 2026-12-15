@@ -4,6 +4,7 @@ set -eu
 # Release files:
 #   kinetic                 the host wrapper (POSIX sh) that runs the node in a container
 #   kinetic-node.tar.gz     what the wrapper builds the kinetic-node image from
+#   install.sh              the installer, which kinetic update runs from the release it updates to
 #   kinetic-hub-linux-*     the hub, compiled; it embeds the board from board/
 #   SHA256SUMS
 packaging_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -11,7 +12,7 @@ root="$packaging_dir/.."
 hub_entry="$root/src/hub/kinetic-hub.ts"
 output_dir="$packaging_dir/dist"
 
-for file in "$hub_entry" "$root/src/node/kinetic.ts" "$packaging_dir/node/kinetic" "$packaging_dir/node/Dockerfile" "$root/package.json"; do
+for file in "$hub_entry" "$root/src/node/kinetic.ts" "$packaging_dir/node/kinetic" "$packaging_dir/node/Dockerfile" "$root/package.json" "$root/install.sh"; do
     if [ ! -f "$file" ]; then
         printf 'Cannot build: expected %s.\n' "${file#"$root/"}" >&2
         exit 1
@@ -47,7 +48,8 @@ cp -R src/node src/shared "$context/src/"
 find "$context/src" -name '*.test.ts' -exec rm -f {} +
 (cd "$context" && tar -cf - Dockerfile package.json tsconfig.json src | gzip -n -9) > "$build_dir/kinetic-node.tar.gz"
 rm -rf "$context"
-(cd "$build_dir" && checksum kinetic kinetic-node.tar.gz) >> "$build_dir/SHA256SUMS"
+cp install.sh "$build_dir/install.sh"
+(cd "$build_dir" && checksum kinetic kinetic-node.tar.gz install.sh) >> "$build_dir/SHA256SUMS"
 
 # The hub runs on Linux servers.
 for target in linux-x64-baseline linux-arm64; do
@@ -58,6 +60,6 @@ done
 
 mkdir -p "$output_dir"
 rm -f "$output_dir/SHA256SUMS"
-mv "$build_dir"/kinetic "$build_dir"/kinetic-* "$output_dir/"
+mv "$build_dir"/kinetic "$build_dir"/kinetic-* "$build_dir"/install.sh "$output_dir/"
 mv "$build_dir/SHA256SUMS" "$output_dir/"
 printf 'Release files for %s are in %s\n' "$version" "$output_dir"

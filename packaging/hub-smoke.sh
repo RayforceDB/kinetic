@@ -26,6 +26,7 @@ KINETIC_HUB_DB=$work/hub.db
 KINETIC_HUB_LISTEN=127.0.0.1:0
 KINETIC_HUB_OPERATOR_VERIFIER=$(printf '%064d' 0)
 KINETIC_HUB_GITHUB_WEBHOOK_SECRET=smoke-test-webhook-secret
+KINETIC_HUB_RELEASE_CHECK=false
 ENV
 chmod 600 "$work/hub.env"
 "$binary" check --offline --config="$work/hub.env" > "$work/check.log"

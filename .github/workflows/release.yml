@@ -55,6 +55,7 @@ jobs:
           subject-path: |
             packaging/dist/kinetic
             packaging/dist/kinetic-*
+            packaging/dist/install.sh
             packaging/dist/SHA256SUMS
       - name: Publish
         env:
@@ -62,7 +63,7 @@ jobs:
         run: |
           notes=$(awk -v v="${GITHUB_REF_NAME#v}" '/^## /{p=($2==v)} p' CHANGELOG.md | tail -n +2)
           [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
-          gh release create "$GITHUB_REF_NAME" packaging/dist/kinetic packaging/dist/kinetic-* packaging/dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" packaging/dist/kinetic packaging/dist/kinetic-* packaging/dist/install.sh packaging/dist/SHA256SUMS \
             --title "Kinetic ${GITHUB_REF_NAME#v}" --notes "$notes" --verify-tag
   # The hub and node images, for linux/amd64 and linux/arm64, on GitHub Container Registry. They run
   # once the release is out, so a failure here never holds back the binaries; until an image is
