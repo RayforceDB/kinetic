@@ -21,12 +21,13 @@ test('MCP needs a bearer token; operators get the steering tools, agents only th
   const init=await h.mcp(op,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'test',version:'1'}});
   expect(init.result).toMatchObject({protocolVersion:'2025-06-18',serverInfo:{name:'kinetic-hub'},capabilities:{tools:{},resources:{}}});
   const names=(await h.mcp(op,'tools/list')).result.tools.map((t:any)=>t.name).sort();
-  expect(names).toEqual(['contributors.list','events.since','role.define','room.create','room.post','room.read','rooms.list','task.cancel','task.get','task.prioritize','task.reopen','tasks.list','usage.summary','waiting.list']);
+  expect(names).toEqual(['contributors_list','events_since','mute','role_define','role_remove','room_create','room_post','room_read','rooms_list','task_cancel','task_get','task_prioritize','task_reopen','tasks_list','token_create','token_revoke','unmute','usage_summary','waiting_list']);
+  for(const n of names)expect(n).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
   open(h);
   const {assign}=await working(h,'alice',7);
   const agentTools=(await h.mcp(assign.mcp.token,'tools/list')).result.tools.map((t:any)=>t.name).sort();
-  expect(agentTools).toEqual(['approval.request','room.ask','room.post','room.read','rooms.list','task.await','task.handoff','task.note','task.spawn']);
-  const denied=await h.mcp(assign.mcp.token,'tools/call',{name:'task.cancel',arguments:{id:assign.task}});
+  expect(agentTools).toEqual(['approval_request','room_ask','room_post','room_read','rooms_list','task_await','task_handoff','task_note','task_spawn']);
+  const denied=await h.mcp(assign.mcp.token,'tools/call',{name:'task_cancel',arguments:{id:assign.task}});
   expect(denied.error.code).toBe(-32602);
   expect((await h.mcp(assign.mcp.token,'resources/list')).result.resources).toEqual([]);
   // A notification gets 202 and no body.
@@ -40,22 +41,22 @@ test('operator tools list, read, prioritize, cancel, reopen and define roles',as
  try{
   const op=h.token();
   const id=open(h);
-  expect(await h.tool(op,'tasks.list',{state:'open'})).toEqual([expect.objectContaining({id,repo:'octo/project',role:'fix',state:'open'})]);
-  expect(await h.tool(op,'role.define',{name:'triage',prompt:'Label and summarise.'})).toEqual({name:'triage',version:1});
-  expect(await h.tool(op,'role.define',{name:'triage',prompt:'Label, summarise, link duplicates.'})).toEqual({name:'triage',version:2});
-  await expect(h.tool(op,'role.define',{name:'Bad Name',prompt:'x'})).rejects.toThrow('Role names');
-  await h.tool(op,'task.prioritize',{id:String(id),priority:7});
+  expect(await h.tool(op,'tasks_list',{state:'open'})).toEqual([expect.objectContaining({id,repo:'octo/project',role:'fix',state:'open'})]);
+  expect(await h.tool(op,'role_define',{name:'triage',prompt:'Label and summarise.'})).toEqual({name:'triage',version:1});
+  expect(await h.tool(op,'role_define',{name:'triage',prompt:'Label, summarise, link duplicates.'})).toEqual({name:'triage',version:2});
+  await expect(h.tool(op,'role_define',{name:'Bad Name',prompt:'x'})).rejects.toThrow('Role names');
+  await h.tool(op,'task_prioritize',{id:String(id),priority:7});
   expect(h.hub.coord.task(id)!.priority).toBe(7);
-  await h.tool(op,'task.cancel',{id,reason:'duplicate'});
+  await h.tool(op,'task_cancel',{id,reason:'duplicate'});
   expect(h.hub.coord.task(id)!.state).toBe('cancelled');
-  await expect(h.tool(op,'task.cancel',{id})).rejects.toThrow('is cancelled');
-  await h.tool(op,'task.reopen',{id});
+  await expect(h.tool(op,'task_cancel',{id})).rejects.toThrow('is cancelled');
+  await h.tool(op,'task_reopen',{id});
   expect(h.hub.coord.task(id)!.state).toBe('open');
-  const got=await h.tool(op,'task.get',{id});
+  const got=await h.tool(op,'task_get',{id});
   expect(got).toMatchObject({id,state:'open',attempts:[],children:[],journal:[]});
-  const ev=await h.tool(op,'events.since',{since:0,types:['task.cancelled','task.reopened']});
+  const ev=await h.tool(op,'events_since',{since:0,types:['task.cancelled','task.reopened']});
   expect(ev.map((e:any)=>e.type)).toEqual(['task.cancelled','task.reopened']);
-  expect((await h.tool(op,'contributors.list')).items).toEqual([]);
+  expect((await h.tool(op,'contributors_list')).items).toEqual([]);
   const res=await h.mcp(op,'resources/read',{uri:`kinetic://tasks/${id}`});
   expect(JSON.parse(res.result.contents[0].text)).toMatchObject({id});
   expect((await h.mcp(op,'resources/read',{uri:'kinetic://events?since=0'})).result.contents[0].mimeType).toBe('application/json');
@@ -70,15 +71,15 @@ test('rooms: public rooms for everyone, task threads for the task, mentions rout
   const a=await working(h,'alice',7),b=await working(h,'bob',8);
   const ta=a.assign.task===String(t1)?a:b,tb=ta===a?b:a;
   // Agent A posts in the lobby to B and to people.
-  await h.tool(ta.assign.mcp.token,'room.post',{room:'#lobby',text:`Who knows the parser? @agent:${tb.assign.task}`});
-  await h.tool(op,'room.post',{room:'#lobby',text:'Release on Friday, everyone.'});
+  await h.tool(ta.assign.mcp.token,'room_post',{room:'#lobby',text:`Who knows the parser? @agent:${tb.assign.task}`});
+  await h.tool(op,'room_post',{room:'#lobby',text:'Release on Friday, everyone.'});
   // B sees only what mentions it in the lobby; the brain sees all.
-  expect((await h.tool(tb.assign.mcp.token,'room.read',{room:'#lobby'})).map((m:any)=>m.text)).toEqual([`Who knows the parser? @agent:${tb.assign.task}`]);
-  expect((await h.tool(op,'room.read',{room:'#lobby'})).length).toBe(2);
+  expect((await h.tool(tb.assign.mcp.token,'room_read',{room:'#lobby'})).map((m:any)=>m.text)).toEqual([`Who knows the parser? @agent:${tb.assign.task}`]);
+  expect((await h.tool(op,'room_read',{room:'#lobby'})).length).toBe(2);
   // Threads are private to the task.
-  await h.tool(ta.assign.mcp.token,'task.note',{text:'Started with the tokenizer.'});
-  await expect(h.tool(tb.assign.mcp.token,'room.read',{room:`#task/${ta.assign.task}`})).rejects.toThrow('Not allowed');
-  expect((await h.tool(op,'room.read',{room:`#task/${ta.assign.task}`})).map((m:any)=>[m.kind,m.text])).toEqual([['note','Started with the tokenizer.']]);
+  await h.tool(ta.assign.mcp.token,'task_note',{text:'Started with the tokenizer.'});
+  await expect(h.tool(tb.assign.mcp.token,'room_read',{room:`#task/${ta.assign.task}`})).rejects.toThrow('Not allowed');
+  expect((await h.tool(op,'room_read',{room:`#task/${ta.assign.task}`})).map((m:any)=>[m.kind,m.text])).toEqual([['note','Started with the tokenizer.']]);
   // The contributor, over the bus, can read their task's thread and post as a person.
   expect((await ta.c.request('room.read',{room:`#task/${ta.assign.task}`})).messages).toHaveLength(1);
   expect(await ta.c.request('room.post',{room:'#lobby',text:'hello',mentions:['brain']})).toMatchObject({from:{kind:'person',login:ta.n.login},mentions:['brain']});
@@ -89,19 +90,19 @@ test('rooms: public rooms for everyone, task threads for the task, mentions rout
   expect(lobby.items.map((m:any)=>m.text)).toEqual([`Who knows the parser? @agent:${tb.assign.task}`,'Release on Friday, everyone.','hello']);
   expect((await fetch(h.url+`/api/v1/rooms/task/${t1}`)).status).toBe(404);
   // room.ask returns the moment an answer arrives.
-  const asking=h.tool(ta.assign.mcp.token,'room.ask',{room:'#lobby',question:'Is Friday fixed?',wait_seconds:5});
+  const asking=h.tool(ta.assign.mcp.token,'room_ask',{room:'#lobby',question:'Is Friday fixed?',wait_seconds:5});
   await Bun.sleep(30);
-  const q=(await h.tool(op,'room.read',{room:'#lobby'})).at(-1);
+  const q=(await h.tool(op,'room_read',{room:'#lobby'})).at(-1);
   expect(q).toMatchObject({kind:'question',mentions:['brain']});
-  await h.tool(op,'room.post',{room:'#lobby',text:'Yes.',kind:'answer',reply_to:q.seq});
+  await h.tool(op,'room_post',{room:'#lobby',text:'Yes.',kind:'answer',reply_to:q.seq});
   expect(await asking).toMatchObject({question:q.seq,answer:{text:'Yes.',kind:'answer'}});
   // Muted logins and rate limits.
   h.db.run("INSERT INTO mute (who,at) VALUES ('bob',1)");
-  await expect(h.tool(tb.assign.mcp.token,'room.post',{room:'#lobby',text:'spam'})).rejects.toThrow('Muted');
-  await expect(h.tool(op,'room.post',{room:'#lobby',text:'x'.repeat(17*1024)})).rejects.toThrow('Invalid message');
-  for(let i=0;i<18;i++)await h.tool(op,'room.post',{room:'#lobby',text:`m${i}`});
-  await expect(h.tool(op,'room.post',{room:'#lobby',text:'one too many'})).rejects.toThrow('a minute');
-  expect((await h.tool(op,'room.create',{room:'#release'})).created).toBe(true);
+  await expect(h.tool(tb.assign.mcp.token,'room_post',{room:'#lobby',text:'spam'})).rejects.toThrow('Muted');
+  await expect(h.tool(op,'room_post',{room:'#lobby',text:'x'.repeat(17*1024)})).rejects.toThrow('Invalid message');
+  for(let i=0;i<18;i++)await h.tool(op,'room_post',{room:'#lobby',text:`m${i}`});
+  await expect(h.tool(op,'room_post',{room:'#lobby',text:'one too many'})).rejects.toThrow('a minute');
+  expect((await h.tool(op,'room_create',{room:'#release'})).created).toBe(true);
   expect(events(h,'room.created').map(e=>e.subject)).toContain('#release');
  }finally{await h.stop()}
 });
@@ -112,18 +113,18 @@ test('approvals: the task waits, the operator decides, the agent gets the decisi
   const op=h.token('brain');
   const id=open(h);
   const {assign}=await working(h,'alice',7);
-  const asking=h.tool(assign.mcp.token,'approval.request',{text:'May I delete the legacy parser?',wait_seconds:5});
+  const asking=h.tool(assign.mcp.token,'approval_request',{text:'May I delete the legacy parser?',wait_seconds:5});
   await Bun.sleep(30);
   expect(h.hub.coord.task(id)!.state).toBe('waiting');
-  const [w]=await h.tool(op,'waiting.list');
+  const [w]=await h.tool(op,'waiting_list');
   expect(w).toMatchObject({task:id,repo:'octo/project',text:'May I delete the legacy parser?'});
-  await expect(h.tool(assign.mcp.token,'room.post',{room:`#task/${id}`,text:'ok',kind:'approval.reply',reply_to:w.request,decision:'approve'})).rejects.toThrow('Only operators');
-  await h.tool(op,'room.post',{room:`#task/${id}`,text:'Yes, it is unused.',kind:'approval.reply',reply_to:w.request,decision:'approve'});
+  await expect(h.tool(assign.mcp.token,'room_post',{room:`#task/${id}`,text:'ok',kind:'approval.reply',reply_to:w.request,decision:'approve'})).rejects.toThrow('Only operators');
+  await h.tool(op,'room_post',{room:`#task/${id}`,text:'Yes, it is unused.',kind:'approval.reply',reply_to:w.request,decision:'approve'});
   expect(await asking).toMatchObject({request:w.request,decision:'approve',text:'Yes, it is unused.'});
   expect(h.hub.coord.task(id)!.state).toBe('assigned');
   expect(events(h,'task.waiting')).toEqual([{subject:String(id),attempt:1,request:w.request}]);
   expect(events(h,'task.resumed')).toEqual([{subject:String(id),attempt:1,request:w.request,decision:'approve'}]);
-  expect(await h.tool(op,'waiting.list')).toEqual([]);
+  expect(await h.tool(op,'waiting_list')).toEqual([]);
  }finally{await h.stop()}
 });
 
@@ -132,13 +133,13 @@ test('a request pending when its agent is lost travels with the handoff',async()
  try{
   const id=open(h);
   const first=await working(h,'alice',7);
-  void h.tool(first.assign.mcp.token,'approval.request',{text:'Bump the major version?',wait_seconds:5}).catch(()=>{});
+  void h.tool(first.assign.mcp.token,'approval_request',{text:'Bump the major version?',wait_seconds:5}).catch(()=>{});
   await Bun.sleep(30);
   await first.c.close();
   expect(h.hub.coord.task(id)!.state).toBe('open');
   const second=await working(h,'bob',8);
   expect(second.assign.journal).toEqual([expect.objectContaining({type:'room.message',kind:'approval.request',text:'Bump the major version?'})]);
-  expect((await h.tool(h.token(),'waiting.list')).map((w:any)=>w.task)).toEqual([id]);
+  expect((await h.tool(h.token(),'waiting_list')).map((w:any)=>w.task)).toEqual([id]);
  }finally{await h.stop()}
 });
 
@@ -148,18 +149,18 @@ test('agents spawn subtasks, the queue runs them, and task.await returns the res
   const id=open(h);
   const parent=await working(h,'alice',7);
   const helper=h.pairNode({login:'bob',id:8}),hc=await h.connect(helper);
-  const {task:child}=await h.tool(parent.assign.mcp.token,'task.spawn',{role:'review',title:'Check the tokenizer change',prompt:'Focus on unicode.'});
+  const {task:child}=await h.tool(parent.assign.mcp.token,'task_spawn',{role:'review',title:'Check the tokenizer change',prompt:'Focus on unicode.'});
   await hc.request('ready',{agents:1,projects:'all'});
   const sub=await hc.next('task.assign');
   expect(sub).toMatchObject({task:child,parent:String(id),role:{name:'review'},repo:'octo/project',number:1});
   expect(sub.role.prompt.endsWith('\n\nFocus on unicode.')).toBe(true);
-  expect(await h.tool(parent.assign.mcp.token,'task.await',{task:child,wait:false})).toMatchObject({task:child,state:'assigned'});
-  const waiting=h.tool(parent.assign.mcp.token,'task.await',{task:child,wait_seconds:5});
+  expect(await h.tool(parent.assign.mcp.token,'task_await',{task:child,wait:false})).toMatchObject({task:child,state:'assigned'});
+  const waiting=h.tool(parent.assign.mcp.token,'task_await',{task:child,wait_seconds:5});
   await hc.request('task.journal',{task:sub.task,attempt:sub.attempt,n:0,entries:[{type:'assistant'}]});
   await hc.request('task.done',{task:sub.task,attempt:sub.attempt,output:'Unicode is handled.',patch:''});
   expect(await waiting).toEqual({task:child,state:'done',output:'Unicode is handled.',patch:'',contributors:['bob']});
   // The parent's thread heard about it, and the parent's credit includes the helper.
-  expect((await h.tool(h.token(),'room.read',{room:`#task/${id}`})).map((m:any)=>m.text.split('\n')[0])).toEqual([`Spawned subtask #task/${child} (review): Check the tokenizer change`,`Subtask #task/${child} is done:`]);
+  expect((await h.tool(h.token(),'room_read',{room:`#task/${id}`})).map((m:any)=>m.text.split('\n')[0])).toEqual([`Spawned subtask #task/${child} (review): Check the tokenizer change`,`Subtask #task/${child} is done:`]);
   await parent.c.request('task.done',{task:parent.assign.task,attempt:1,output:'Fixed.',patch:''});
   expect(events(h,'task.done').at(-1)).toMatchObject({subject:String(id),contributors:['alice','bob']});
   expect(events(h,'task.spawned')).toEqual([{subject:child,parent:String(id),role:'review',title:'Check the tokenizer change',by:{login:'alice',task:String(id)}}]);
@@ -171,10 +172,10 @@ test('spawn limits: depth, count and token budgets',async()=>{
  try{
   const id=open(h);
   const p=await working(h,'alice',7);
-  await expect(h.tool(p.assign.mcp.token,'task.spawn',{role:'nope',title:'t',prompt:'x'})).rejects.toThrow('No role');
-  const budgeted=(await h.tool(p.assign.mcp.token,'task.spawn',{role:'review',title:'small',prompt:'x',budget_tokens:100})).task;
-  for(let i=1;i<8;i++)await h.tool(p.assign.mcp.token,'task.spawn',{role:'review',title:`part ${i}`,prompt:'x'});
-  await expect(h.tool(p.assign.mcp.token,'task.spawn',{role:'review',title:'ninth',prompt:'x'})).rejects.toThrow('at most 8');
+  await expect(h.tool(p.assign.mcp.token,'task_spawn',{role:'nope',title:'t',prompt:'x'})).rejects.toThrow('No role');
+  const budgeted=(await h.tool(p.assign.mcp.token,'task_spawn',{role:'review',title:'small',prompt:'x',budget_tokens:100})).task;
+  for(let i=1;i<8;i++)await h.tool(p.assign.mcp.token,'task_spawn',{role:'review',title:`part ${i}`,prompt:'x'});
+  await expect(h.tool(p.assign.mcp.token,'task_spawn',{role:'review',title:'ninth',prompt:'x'})).rejects.toThrow('at most 8');
   // The budgeted subtask is the oldest open one: the next agent takes it.
   const e=await working(h,'erin',11);
   expect(e.assign.task).toBe(budgeted);
@@ -186,7 +187,7 @@ test('spawn limits: depth, count and token budgets',async()=>{
   expect(await e.c.next('task.cancel')).toMatchObject({task:budgeted,reason:'over budget'});
   // Depth: a task already three deep spawns nothing.
   h.db.run('UPDATE task SET depth=3 WHERE id=?',[id]);
-  await expect(h.tool(p.assign.mcp.token,'task.spawn',{role:'review',title:'deep',prompt:'x'})).rejects.toThrow('3 deep');
+  await expect(h.tool(p.assign.mcp.token,'task_spawn',{role:'review',title:'deep',prompt:'x'})).rejects.toThrow('3 deep');
  }finally{await h.stop()}
 });
 
@@ -202,7 +203,7 @@ test('handoff to a named agent, and to the queue, carries journal, patch and thr
   expect([a1.assign.task,a2.task].sort()).toEqual([String(t1),String(t2)]);
   await a1.c.request('task.journal',{task:a1.assign.task,attempt:1,n:0,entries:[{type:'assistant',text:'half done'}]});
   await a1.c.request('task.checkpoint',{task:a1.assign.task,attempt:1,n:0,patch:'diff --git a/y b/y\n'});
-  expect(await h.tool(a1.assign.mcp.token,'task.handoff',{to:`agent:${a2.task}`,note:'You know this module.'})).toEqual({to:`agent:${a2.task}`});
+  expect(await h.tool(a1.assign.mcp.token,'task_handoff',{to:`agent:${a2.task}`,note:'You know this module.'})).toEqual({to:`agent:${a2.task}`});
   const got=await c2.next('task.assign');
   expect(got).toMatchObject({task:a1.assign.task,attempt:2,patch:'diff --git a/y b/y\n'});
   expect(got.journal).toEqual([{type:'assistant',text:'half done'},expect.objectContaining({type:'room.message',kind:'note',text:'You know this module.'})]);
@@ -215,12 +216,12 @@ test('handoff to a named agent, and to the queue, carries journal, patch and thr
   const bob=h.pairNode({login:'bob',id:8}),bc=await h.connect(bob);
   await bc.request('ready',{agents:1,projects:'all'});
   // alice's nodes are free too, but someone other than the one who handed it on goes first.
-  expect(await h.tool(a2.mcp.token,'task.handoff',{to:'queue',note:'Needs someone who knows Rust.'})).toEqual({to:'queue'});
+  expect(await h.tool(a2.mcp.token,'task_handoff',{to:'queue',note:'Needs someone who knows Rust.'})).toEqual({to:'queue'});
   const q=await bc.next('task.assign');
   expect(q.task).toBe(a2.task);
   expect(q.journal.at(-1)).toMatchObject({kind:'note',text:'Needs someone who knows Rust.'});
   // A named agent whose node has no free slot: the queue.
-  const bobs=await h.tool(q.mcp.token,'task.handoff',{to:`agent:${q.task}`,note:'myself?'}).catch(e=>e);
+  const bobs=await h.tool(q.mcp.token,'task_handoff',{to:`agent:${q.task}`,note:'myself?'}).catch(e=>e);
   expect(bobs).toEqual({to:'queue'});
  }finally{await h.stop()}
 });

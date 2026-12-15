@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {codes} from '../shared/bus';
+import {codes,limits} from '../shared/bus';
 import {startHub,type StartedHub} from './testing';
 
 const open=(h:StartedHub,o:{repo?:string,number?:number,role?:string,authorId?:number|null,kind?:'pr'|'issue',ref?:string}={})=>
@@ -62,7 +62,7 @@ test('per-socket limits: oversized frames and floods close the socket',async()=>
  const h=await startHub();
  try{
   const big=await h.connect();
-  big.ws.send('x'.repeat(1024*1024+10));
+  big.ws.send('x'.repeat(limits.frame+10));
   expect((await big.closed).code).not.toBe(1000);
   const flood=await h.connect();
   for(let i=0;i<130;i++)flood.notify('snapshot',{});
@@ -148,7 +148,7 @@ test('a closed socket releases its attempts at once and the next agent gets jour
   await a.request('ready',{agents:1,projects:'all'});
   const {task,attempt,mcp}=await a.next('task.assign');
   await a.request('task.journal',{task,attempt,n:0,entries:[{type:'assistant',text:'step one'}]});
-  await h.tool(mcp.token,'task.note',{text:'Tests live in test/; the flaky one is skipped.'});
+  await h.tool(mcp.token,'task_note',{text:'Tests live in test/; the flaky one is skipped.'});
   await a.request('task.checkpoint',{task,attempt,n:0,patch:'diff --git a/x b/x\n'});
   await a.close();
   expect(h.hub.coord.task(id)!.state).toBe('open');

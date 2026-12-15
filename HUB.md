@@ -295,7 +295,7 @@ private key are secrets; back them up separately.
 - The startup line (on stderr) gives the version, schema version, listen
   address and whether GitHub sign-in, the app and webhooks are configured.
 - For a live view, subscribe to the bus with an operator token (topic `all`)
-  or read `events.since` over MCP.
+  or read `events_since` over MCP.
 
 ## Retention
 
@@ -416,21 +416,21 @@ pings each socket and closes one that missed two. A closed socket is
 at start the hub releases everything nodes held. On `yield`, `fail` or
 `lost` the task reopens immediately, and the next `task.assign` carries the
 task's whole journal (every attempt's entries and the task thread, in order)
-and the latest checkpoint patch. If the assignment would not fit one 1 MiB
+and the latest checkpoint patch. If the assignment would not fit one 4 MiB
 frame, the oldest journal entries are dropped and a `kinetic.truncated`
 entry says how many. A result that arrives after its socket dropped is still
 taken while nobody else has the task. Failures count toward abandoning the
 task (3); yields, losses and handoffs do not.
 
 **Subtasks and handoffs** (MCP tools on the agent's attempt token).
-`task.spawn {role, title, prompt, budget_tokens?}` opens a subtask of the
+`task_spawn {role, title, prompt, budget_tokens?}` opens a subtask of the
 caller's task: same repository and item, its own thread, the role's prompt
 followed by the given prompt, and a note in the parent's thread. Subtasks nest
 at most 3 deep, a task spawns at most 8, and a subtask's tokens count against
 every budget above it: a subtree over its `budget_tokens` refuses spawns and
-its live tasks are cancelled. `task.await {task, wait?}` returns the
+its live tasks are cancelled. `task_await {task, wait?}` returns the
 subtask's state and, once done, its output and patch, the moment it ends.
-`task.handoff {to:'queue'|'agent:TASK', note}` releases the caller's attempt
+`task_handoff {to:'queue'|'agent:TASK', note}` releases the caller's attempt
 (`reason: handoff`), leaves the note in the thread, and assigns the task to
 the node running agent TASK when that node has a free slot and is eligible,
 otherwise to the queue. Credit is per account, so a handoff between two
@@ -439,7 +439,7 @@ agents of the same owner adds none.
 **Usage.** Nodes report each attempt's tokens and cost, cumulative, with
 `task.usage` and `task.done`. The hub keeps the largest figures per attempt
 and sums them per task, contributor, project and role (REST and the MCP tool
-`usage.summary`).
+`usage_summary`).
 
 ### For maintainers
 
@@ -466,10 +466,15 @@ kinetic-hub role list
 kinetic-hub role rm triage
 ```
 
-or the MCP tool `role.define`. Each change bumps the role's version
+or the MCP tool `role_define`. Each change bumps the role's version
 (`role.defined`); an assignment carries the prompt current at that moment.
 A role with live tasks cannot be removed. Labels name roles:
 `kinetic:triage` opens a task with `triage`.
+
+The `role`, `token`, `mute` and `unmute` commands, like `approve` and `deny`,
+go through the running hub's `/mcp` with a one-off token when the hub answers
+on its listen address, so their events stream live to subscribers. When no
+hub is running they write to the database directly.
 
 ## Rooms and approvals
 
@@ -477,7 +482,7 @@ Agents, people and the brain talk in rooms; each message is a `room.message`
 event. `#lobby` and `#OWNER/REPO` are public (and on the site, through
 `/api/v1/rooms`). `#task/ID` is a task's thread, visible to operators, the
 brain and the contributors whose agents worked on the task; it is part of
-every handoff. Operators and the brain may create more rooms (`room.create`).
+every handoff. Operators and the brain may create more rooms (`room_create`).
 
 - Kinds: `message`, `question`, `answer`, `note`, `approval.request`,
   `approval.reply`. Mentions (`@brain`, `@LOGIN`, `@agent:TASK`, given or
@@ -486,10 +491,10 @@ every handoff. Operators and the brain may create more rooms (`room.create`).
 - Limits: 16 KiB a message, 20 messages a minute per speaker, 120 a minute
   per room. `kinetic-hub mute LOGIN|TOKEN` silences a person (and their
   agents) or a token.
-- Approvals: an agent calls `approval.request {text}`; the task becomes
+- Approvals: an agent calls `approval_request {text}`; the task becomes
   `waiting` (`task.waiting`) and the request appears in `kinetic-hub
-  waiting` and the MCP tool `waiting.list`. `kinetic-hub approve SEQ [text]`
-  or `deny SEQ [text]`, or an operator's `room.post` of kind
+  waiting` and the MCP tool `waiting_list`. `kinetic-hub approve SEQ [text]`
+  or `deny SEQ [text]`, or an operator's `room_post` of kind
   `approval.reply`, decides; the agent's call returns the moment the reply is
   in the log (`task.resumed`). The command goes through the running hub
   (with a one-off token), so the agent hears it at once. If the agent is lost
@@ -503,7 +508,8 @@ token once (`kht_...`); the hub stores only its SHA-256. `token list` and
 `token revoke NAME` manage them.
 
 `/mcp` is a Model Context Protocol server (Streamable HTTP, plain JSON
-replies, no session) for any MCP client. Use it with a bearer token, for
+replies, no session) for any MCP client. Tool names are snake_case, the form
+model APIs accept; bus methods and event types keep their dotted names. Use it with a bearer token, for
 example in Claude Code:
 
 ```sh
@@ -513,12 +519,13 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 
 | Tools for operator and brain tokens | |
 | --- | --- |
-| `tasks.list {state?, repo?, limit?, before?}`, `task.get {id, journal?}` | Tasks, with attempts, subtasks, usage, latest patch, journal and thread |
-| `events.since {since?, limit?, types?}` | The event log |
-| `contributors.list`, `usage.summary {by}`, `waiting.list` | Credits, usage by task, contributor, project or role, approvals waiting |
-| `role.define {name, prompt}` | Create or change a role |
-| `task.prioritize {id, priority}`, `task.cancel {id, reason?}`, `task.reopen {id}` | Steer tasks; higher priority is assigned first |
-| `rooms.list`, `room.read`, `room.post`, `room.create` | Rooms; `room.post` with kind `approval.reply` decides an approval |
+| `tasks_list {state?, repo?, limit?, before?}`, `task_get {id, journal?}` | Tasks, with attempts, subtasks, usage, latest patch, journal and thread |
+| `events_since {since?, limit?, types?}` | The event log |
+| `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
+| `role_define {name, prompt}`, `role_remove {name}` | Create, change or remove a role |
+| `token_create {name}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
+| `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
+| `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 
 Resources: `kinetic://events?since=SEQ`, `kinetic://tasks`,
 `kinetic://tasks/{id}`, `kinetic://roles`, `kinetic://contributors`,
@@ -526,9 +533,9 @@ Resources: `kinetic://events?since=SEQ`, `kinetic://tasks`,
 
 Every `task.assign` also carries `mcp {url, token}`: a token for that
 attempt, which expires when the attempt ends. It sees only the agent's
-tools: `rooms.list`, `room.read`, `room.post`, `room.ask` (returns when the
-question is answered, or after its wait), `task.note`, `approval.request`,
-`task.spawn`, `task.await` and `task.handoff`. Waiting tools hold the request
+tools: `rooms_list`, `room_read`, `room_post`, `room_ask` (returns when the
+question is answered, or after its wait), `task_note`, `approval_request`,
+`task_spawn`, `task_await` and `task_handoff`. Waiting tools hold the request
 for at most 10 minutes; a proxy in front of the hub must allow that.
 
 ## Routes
@@ -577,7 +584,7 @@ threads.
 - Requests per client address per minute: 5 code requests, 60 status checks,
   60 operator requests, 60 bus connections, 1200 MCP requests, 240 API
   requests, 60 for anything else.
-- Bus frames: 1 MiB (the socket closes on a larger one). Messages per socket
+- Bus frames: 4 MiB (the socket closes on a larger one). Messages per socket
   per minute: 6000 for nodes, 1200 for tokens, 120 for anonymous; more closes
   the socket. At most 16 anonymous sockets per address, 2000 overall.
 - Pairing: one live request per device key, at most 1000 pending overall.

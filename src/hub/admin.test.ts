@@ -57,7 +57,7 @@ test('approve goes through the running hub, so the waiting agent hears it at onc
   const c=await h.connect(h.pairNode());
   await c.request('ready',{agents:1,projects:'all'});
   const {mcp}=await c.next('task.assign');
-  const asking=h.tool(mcp.token,'approval.request',{text:'Drop Node 16?',wait_seconds:5});
+  const asking=h.tool(mcp.token,'approval_request',{text:'Drop Node 16?',wait_seconds:5});
   await Bun.sleep(30);
   const out:string[]=[],err:string[]=[];
   const io={out:(l:string)=>out.push(l),err:(l:string)=>err.push(l)};
@@ -84,9 +84,9 @@ test('without a running hub, a decision is written to the log',async()=>{
  const c=await h.connect(h.pairNode());
  await c.request('ready',{agents:1,projects:'all'});
  const {mcp}=await c.next('task.assign');
- void h.tool(mcp.token,'approval.request',{text:'ok?',wait_seconds:1}).catch(()=>{});
+ void h.tool(mcp.token,'approval_request',{text:'ok?',wait_seconds:1}).catch(()=>{});
  await Bun.sleep(30);
- const seq=(await h.tool(h.token(),'waiting.list'))[0].request;
+ const seq=(await h.tool(h.token(),'waiting_list'))[0].request;
  await h.stop();
  const err:string[]=[];
  expect(await admin(db,'deny',[String(seq)],new Map(),{out:()=>{},err:l=>err.push(l)},async()=>null)).toBe(0);
@@ -95,4 +95,34 @@ test('without a running hub, a decision is written to the log',async()=>{
  expect(JSON.parse(reply.data)).toMatchObject({kind:'approval.reply',decision:'deny',reply_to:seq});
  // Its agent went with the hub; the next one finds request and decision in the thread.
  expect(db.query('SELECT state FROM task WHERE id=?').get(id)).toEqual({state:'open'});
+});
+
+test('role, token and mute changes go through the running hub, so their events stream live',async()=>{
+ const h=await startHub();
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-admin-'));
+ try{
+  const op=await h.connect(h.token('watcher'));
+  await op.request('subscribe',{topics:['all']});
+  const reach=async(tool:string,args:Record<string,unknown>,token:string)=>{
+   const r=await h.mcp(token,'tools/call',{name:tool,arguments:args});
+   return {ok:!r.result.isError,text:r.result.content[0].text};
+  };
+  const out:string[]=[],err:string[]=[];
+  const io={out:(l:string)=>out.push(l),err:(l:string)=>err.push(l)};
+  writeFileSync(join(dir,'p.md'),'Triage.');
+  expect(await admin(h.db,'role',['set','triage'],new Map([['prompt-file',join(dir,'p.md')]]),io,reach)).toBe(0);
+  const live=async(type:string)=>{for(;;){const e=await op.next('event');if(e.type===type)return e}};
+  expect((await live('role.defined')).subject).toBe('triage');
+  expect(await admin(h.db,'mute',['spammer'],new Map(),io,reach)).toBe(0);
+  expect((await live('mute.added')).subject).toBe('spammer');
+  expect(await admin(h.db,'token',['create','brain'],new Map(),io,reach)).toBe(0);
+  expect(tokenName(h.db,out.at(-1)!)).toBe('brain');
+  expect((await live('token.created')).subject).toBe('brain');
+  expect(await admin(h.db,'token',['revoke','nobody'],new Map(),io,reach)).toBe(1);
+  expect(err.at(-1)).toBe('No token nobody');
+  expect(await admin(h.db,'role',['rm','triage'],new Map(),io,reach)).toBe(0);
+  expect((await live('role.removed')).subject).toBe('triage');
+  // Only the operator's tokens remain: the one-off ones are gone.
+  expect(h.db.query('SELECT name FROM token ORDER BY name').all()).toEqual([{name:'brain'},{name:'watcher'}]);
+ }finally{await h.stop();rmSync(dir,{recursive:true,force:true})}
 });

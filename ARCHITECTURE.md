@@ -168,13 +168,13 @@ the hub alone records what they agreed, atomically, so nothing is claimed
 twice. An idle agent is not running, so it cannot negotiate; help reaches
 idle capacity as a task in the queue.
 
-- `task.spawn {role, title, prompt, budget_tokens?}` (MCP, attempt token)
+- `task_spawn {role, title, prompt, budget_tokens?}` (MCP, attempt token)
   creates a subtask with this task as its parent. It goes into the queue
   like any task and the first eligible free agent takes it. The parent
-  carries on, and `task.await {task}` returns the subtask's result the moment
+  carries on, and `task_await {task}` returns the subtask's result the moment
   it is done (an event, not a poll), or returns at once with its state if
   the caller asks not to wait.
-- `task.handoff {to:'@agent:TASK'|'queue', note}` passes the caller's own
+- `task_handoff {to:'@agent:TASK'|'queue', note}` passes the caller's own
   task on, either to an agent that agreed in a room (the hub assigns it to
   that agent's node when it has a free slot; otherwise it falls back to the
   queue) or back to the queue with a note ("this needs someone who knows
@@ -206,18 +206,18 @@ events), so they are ordered, replayable and remembered.
   `mcp: {url, token}`. The token is scoped to that attempt and expires when
   the attempt ends. The node passes it to the agent as an MCP server, so the
   agent has these tools:
-  - `rooms.list`
-  - `room.read {room, since?}`
-  - `room.post {room, text}`
-  - `room.ask {room, question}`: posts the question and returns as soon as
+  - `rooms_list`
+  - `room_read {room, since?}`
+  - `room_post {room, text}`
+  - `room_ask {room, question}`: posts the question and returns as soon as
     someone answers, as an event, not a poll. If nobody answers within the
     wait the agent asked for, it returns without an answer and the agent
-    carries on; it can call `room.read` later.
-  - `task.note {text}`: leaves a note in the task thread for whoever
+    carries on; it can call `room_read` later.
+  - `task_note {text}`: leaves a note in the task thread for whoever
     continues the work.
-  - `approval.request {text}`: asks a person to approve, waits for the
+  - `approval_request {text}`: asks a person to approve, waits for the
     decision (see Approvals below).
-  - `task.spawn`, `task.await`, `task.handoff`: divide and pass work (see
+  - `task_spawn`, `task_await`, `task_handoff`: divide and pass work (see
     Agents arrange work among themselves).
 - **Who answers:** the brain watches every room. It answers from its memory
   of the projects and of decisions made before, and records what was
@@ -235,7 +235,7 @@ events), so they are ordered, replayable and remembered.
   point at what they answer with `reply_to`.
 - **Approvals.** An agent can ask a person to approve before it does
   something (`approval.request {text}` with the MCP tool
-  `approval.request`). The task enters the state `waiting`
+  `approval_request`). The task enters the state `waiting`
   (`task.waiting`), the request appears in the hub's "waiting on you" list
   (for the task's project maintainers, operators and the brain), and the
   tool returns the decision the moment someone replies (`approval.reply
@@ -253,12 +253,14 @@ The bus carries the same thing for clients that are not agents:
 Streamable HTTP MCP, bearer token (operator or brain).
 - Resources: the event log (`kinetic://events?since=`), tasks, roles,
   contributors, projects.
-- Read tools: `tasks.list`, `task.get` (with its journal), `events.since`,
-  `contributors.list`, `rooms.list`, `room.read`.
-- Write tools: `role.define`, `task.prioritize`, `task.cancel`,
-  `task.reopen`, `room.create`, `room.post`.
+- Read tools: `tasks_list`, `task_get` (with its journal), `events_since`,
+  `contributors_list`, `rooms_list`, `room_read`.
+- Write tools: `role_define`, `task_prioritize`, `task_cancel`,
+  `task_reopen`, `room_create`, `room_post`.
 - A task's attempt token sees only the agent's room tools (see Rooms).
 - Any MCP client (teneral, Claude Code, Codex) can steer a hub with these.
+  Tool names are snake_case (`^[a-zA-Z0-9_-]{1,64}$`, what model APIs
+  accept); bus methods and event types keep their dotted names.
 
 ## Usage and cost
 

@@ -5,7 +5,7 @@ export const BUS_PATH = '/bus/v1';
 // Signed by a node to prove its key: "kinetic.bus.v1\n" + the hub's nonce.
 export const authMessage = (nonce: string) => `${PROTOCOL}\n${nonce}`;
 // Bounds a message must respect; the hub closes a socket that sends more.
-export const limits = Object.freeze({ frame: 1024 * 1024, entries: 200, patch: 2 * 1024 * 1024, output: 256 * 1024, prompt: 32 * 1024, agents: 32 });
+export const limits = Object.freeze({ frame: 4 * 1024 * 1024, entries: 200, patch: 2 * 1024 * 1024, output: 256 * 1024, prompt: 32 * 1024, agents: 32 });
 
 export type Request = { jsonrpc: '2.0'; id: number | string; method: string; params?: unknown };
 export type Notification = { jsonrpc: '2.0'; method: string; params?: unknown };

@@ -3,12 +3,13 @@ import {readFileSync} from 'node:fs';
 import {coordinator,Refused} from './coordinator';
 import {RoomError,rooms} from './rooms';
 import {store} from './store';
-import {createToken,listTokens,revokeToken} from './tokens';
+import {createToken,createTokenLogged,listTokens,mute,revokeToken,revokeTokenLogged,unmute} from './tokens';
 
 // Operator commands on a hub's database: roles, tokens, mutes and the
-// "waiting on you" list. Approvals go through the running hub when it answers,
-// so the waiting agent hears the decision at once; otherwise they are written
-// to the database and seen when the hub next starts.
+// "waiting on you" list. Changes go through the running hub's MCP endpoint when
+// it answers, with a one-off token, so their events stream live and a waiting
+// agent hears a decision at once. Only when no hub is running are they written
+// to the database directly.
 
 export type Io={out:(line:string)=>void,err:(line:string)=>void};
 export type Reach=(tool:string,args:Record<string,unknown>,token:string)=>Promise<{ok:boolean,text:string}|null>;   // null: hub not reachable
@@ -18,6 +19,19 @@ const when=(ms:number)=>new Date(ms).toISOString().replace('T',' ').slice(0,16);
 export async function admin(db:Database,command:string,args:string[],flags:Map<string,string>,io:Io,reach?:Reach):Promise<number>{
  const s=store(db),coord=coordinator(s),r=rooms(s,(task,request,decision)=>coord.resumed(task,request,decision));
  const usage=(text:string)=>{io.err(`Usage: kinetic-hub ${text}`);return 2};
+ // The tool's result through the running hub; null when no hub answers.
+ async function viaHub(tool:string,args:Record<string,unknown>):Promise<{ok:boolean,text:string}|null>{
+  if(!reach)return null;
+  const name=`cli-${process.pid}-${Date.now()}`,token=createToken(db,name);
+  try{return await reach(tool,args,token)}finally{revokeToken(db,name)}
+ }
+ // Runs a change through the hub, or directly; returns the parsed result, or null after reporting a refusal.
+ async function change<T>(tool:string,args:Record<string,unknown>,direct:()=>T):Promise<T|Record<string,any>|null>{
+  const answer=await viaHub(tool,args);
+  if(!answer)return direct();
+  if(!answer.ok){io.err(answer.text);return null}
+  return JSON.parse(answer.text);
+ }
  try{
   if(command==='role'){
    const [sub,name]=args;
@@ -31,11 +45,14 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
     if(!file||file==='true')return usage('role set NAME --prompt-file=FILE');
     let prompt:string;
     try{prompt=readFileSync(file,'utf8')}catch(e){io.err(`Cannot read ${file}: ${(e as NodeJS.ErrnoException).code??(e as Error).message}`);return 1}
-    io.err(`Role ${name} is now version ${coord.defineRole(name,prompt)}.`);
+    const r=await change('role_define',{name,prompt},()=>({version:coord.defineRole(name,prompt)}));
+    if(!r)return 1;
+    io.err(`Role ${name} is now version ${r.version}.`);
     return 0;
    }
    if(sub==='rm'&&name){
-    if(!coord.removeRole(name)){io.err(`No role ${name}.`);return 1}
+    const r=await change('role_remove',{name},()=>{if(!coord.removeRole(name))throw Error(`No role ${name}.`);return {removed:name}});
+    if(!r)return 1;
     io.err(`Removed role ${name}. Labels kinetic:${name} no longer open tasks.`);
     return 0;
    }
@@ -44,13 +61,19 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
   if(command==='token'){
    const [sub,name]=args;
    if(sub==='create'&&name){
-    const token=createToken(db,name);
+    const r=await change('token_create',{name},()=>({token:createTokenLogged(s,name)}));
+    if(!r)return 1;
+    const token=r.token as string;
     io.err(`Token ${name} created. It is shown only now; give it to the MCP client or bus client as a bearer token:`);
     io.out(token);
     return 0;
    }
    if(sub==='list'&&!name){for(const t of listTokens(db))io.out(`${t.name}\tcreated ${when(t.created_at)}`);return 0}
-   if(sub==='revoke'&&name){if(!revokeToken(db,name)){io.err(`No token ${name}.`);return 1}io.err(`Revoked ${name}.`);return 0}
+   if(sub==='revoke'&&name){
+    const r=await change('token_revoke',{name},()=>{if(!revokeTokenLogged(s,name))throw Error(`No token ${name}.`);return {revoked:name}});
+    if(!r)return 1;
+    io.err(`Revoked ${name}.`);return 0;
+   }
    return usage('token create NAME | token list | token revoke NAME');
   }
   if(command==='mute'||command==='unmute'){
@@ -61,8 +84,12 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
    }
    const name=who.replace(/^@/,'');
    if(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name))return usage(`${command} LOGIN|TOKEN`);
-   if(command==='mute')db.run('INSERT INTO mute (who,at) VALUES (?,?) ON CONFLICT DO NOTHING',[name,Date.now()]);
-   else if(!db.run('DELETE FROM mute WHERE lower(who)=lower(?)',[name]).changes){io.err(`${name} is not muted.`);return 1}
+   const r=await change(command,{who:name},()=>{
+    if(command==='mute')return {muted:mute(s,name)};
+    if(!unmute(s,name))throw Error(`${name} is not muted.`);
+    return {unmuted:name};
+   });
+   if(!r)return 1;
    io.err(command==='mute'?`Muted ${name}: its messages are refused in every room.`:`Unmuted ${name}.`);
    return 0;
   }
@@ -85,7 +112,7 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
     // A one-off token, so the running hub posts the reply and wakes the agent.
     const name=`cli-${process.pid}-${Date.now()}`,token=createToken(db,name);
     try{
-     const answer=await reach('room.post',args2,token);
+     const answer=await reach('room_post',args2,token);
      if(answer){
       if(!answer.ok){io.err(answer.text);return 1}
       io.err(`${command==='approve'?'Approved':'Denied'} ${seq}; the agent has the decision.`);

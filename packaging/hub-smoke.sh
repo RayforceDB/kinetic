@@ -68,7 +68,7 @@ KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" role list --config="$work/hub.env" 
 token=$(KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" token create smoke --config="$work/hub.env" 2>/dev/null)
 [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' --data '{}' "${url}mcp")" = 401 ]
 curl -fsS -X POST -H 'content-type: application/json' -H "authorization: Bearer $token" \
-    --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "${url}mcp" | grep -q '"tasks.list"'
+    --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "${url}mcp" | grep -q '"tasks_list"'
 KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" waiting --config="$work/hub.env" 2>&1 | grep -q 'Nothing is waiting'
 "$binary" backup "$work/backup.db" --config="$work/hub.env" 2> "$work/backup.log"
 grep -q 'schema version' "$work/backup.log"
