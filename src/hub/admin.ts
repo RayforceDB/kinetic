@@ -59,22 +59,23 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
    return usage('role list | role show NAME | role set NAME --prompt-file=FILE | role rm NAME');
   }
   if(command==='token'){
-   const [sub,name]=args;
-   if(sub==='create'&&name){
-    const r=await change('token_create',{name},()=>({token:createTokenLogged(s,name)}));
+   const [sub,name,flag]=args;
+   if(sub==='create'&&name&&(!flag||flag==='--brain')){
+    const scope=flag==='--brain'?'brain' as const:'operator' as const;
+    const r=await change('token_create',{name,scope},()=>({token:createTokenLogged(s,name,scope)}));
     if(!r)return 1;
     const token=r.token as string;
     io.err(`Token ${name} created. It is shown only now; give it to the MCP client or bus client as a bearer token:`);
     io.out(token);
     return 0;
    }
-   if(sub==='list'&&!name){for(const t of listTokens(db))io.out(`${t.name}\tcreated ${when(t.created_at)}`);return 0}
+   if(sub==='list'&&!name){for(const t of listTokens(db))io.out(`${t.name}\t${t.scope}\tcreated ${when(t.created_at)}`);return 0}
    if(sub==='revoke'&&name){
     const r=await change('token_revoke',{name},()=>{if(!revokeTokenLogged(s,name))throw Error(`No token ${name}.`);return {revoked:name}});
     if(!r)return 1;
     io.err(`Revoked ${name}.`);return 0;
    }
-   return usage('token create NAME | token list | token revoke NAME');
+   return usage('token create NAME [--brain] | token list | token revoke NAME');
   }
   if(command==='mute'||command==='unmute'){
    const [who]=args;

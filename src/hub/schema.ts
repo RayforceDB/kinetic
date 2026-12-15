@@ -445,6 +445,9 @@ export const migrations:((db:Database)=>void)[]=[
  // state, PKCE verifier and where to return) for ten minutes; web_session a signed-in browser,
  // by the SHA-256 of the session id in its cookie, with its CSRF token. No GitHub token is kept.
  db=>db.exec(webSessionDdl),
+ // Version 6: a token's scope. 'operator' may do everything; 'brain' (a teneral or other coordinating
+ // agent) may not create or revoke tokens or mute anyone.
+ db=>{if(!columns(db,'token').has('scope'))db.run("ALTER TABLE token ADD COLUMN scope TEXT NOT NULL DEFAULT 'operator' CHECK (scope IN ('operator','brain'))")},
 ];
 export const schemaVersion=migrations.length;
 

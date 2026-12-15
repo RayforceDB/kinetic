@@ -5,7 +5,7 @@ import {Refused,type Attempt,type Coordinator} from './coordinator';
 import {mediaType,readText} from './http';
 import {RoomError,taskRoom,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
-import {createTokenLogged,mute,revokeTokenLogged,tokenName,unmute} from './tokens';
+import {createTokenLogged,mute,revokeTokenLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator and brain tokens steer the hub;
@@ -16,7 +16,7 @@ import {createTokenLogged,mute,revokeTokenLogged,tokenName,unmute} from './token
 
 const versions=['2025-06-18','2025-03-26','2024-11-05'];
 const bodyLimit=1024*1024,maxWaitS=600;
-type Caller={kind:'brain',name:string}|{kind:'agent',attempt:Attempt};
+type Caller={kind:'brain',name:string,scope?:TokenScope}|{kind:'agent',attempt:Attempt};
 type Tool={description:string,inputSchema:Record<string,unknown>,run:(args:Record<string,any>,c:Caller)=>unknown|Promise<unknown>};
 const obj=(properties:Record<string,unknown>,required:string[]=[])=>({type:'object',properties,required,additionalProperties:false});
 const S={type:'string'},I={type:'integer'},B={type:'boolean'};
@@ -70,8 +70,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:a=>({name:a.name,version:coord.defineRole(String(a.name),String(a.prompt))})},
   'role_remove':{description:'Remove a role. Refused while it has live tasks.',inputSchema:obj({name:S},['name']),
    run:a=>{if(!coord.removeRole(String(a.name)))throw new ToolError(`No role ${a.name}`);return {removed:a.name}}},
-  'token_create':{description:'Create an operator or brain token; the token is returned only now.',inputSchema:obj({name:S},['name']),
-   run:a=>{try{return {name:a.name,token:createTokenLogged(store,String(a.name))}}catch(e){throw new ToolError((e as Error).message)}}},
+  'token_create':{description:'Create an operator token, or a brain token (scope "brain": no tokens or mutes); the token is returned only now.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','brain']}},['name']),
+   run:a=>{try{return {name:a.name,scope:a.scope??'operator',token:createTokenLogged(store,String(a.name),a.scope==='brain'?'brain':'operator')}}catch(e){throw new ToolError((e as Error).message)}}},
   'token_revoke':{description:'Revoke a token by name.',inputSchema:obj({name:S},['name']),
    run:a=>{if(!revokeTokenLogged(store,String(a.name)))throw new ToolError(`No token ${a.name}`);return {revoked:a.name}}},
   'mute':{description:'Refuse room messages from a login (and its agents) or a token.',inputSchema:obj({who:S},['who']),
@@ -158,6 +158,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    }},
  };
  const brainTools={...operatorTools,...shared};
+ // A brain-scoped token steers work but does not manage access.
+ const brainScoped=Object.fromEntries(Object.entries(brainTools).filter(([n])=>!['token_create','token_revoke','mute','unmute'].includes(n))) as typeof brainTools;
 
  const resources=[
   {uri:'kinetic://events',name:'events',description:'The event log; add ?since=SEQ',mimeType:'application/json'},
@@ -187,7 +189,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   const err=(code:number,message:string)=>({jsonrpc:'2.0',id:m.id??null,error:{code,message}});
   if(!m||m.jsonrpc!=='2.0'||typeof m.method!=='string')return err(-32600,'Invalid request');
   if(m.id===undefined)return null;   // notifications, such as notifications/initialized
-  const tools=c.kind==='brain'?brainTools:agentTools;
+  const tools=c.kind==='brain'?(c.scope==='brain'?brainScoped:brainTools):agentTools;
   switch(m.method){
    case 'initialize':{
     const asked=m.params?.protocolVersion;
@@ -229,7 +231,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   let caller:Caller|null=null;
   if(bearer){
    const name=tokenName(db,bearer);
-   if(name)caller={kind:'brain',name};
+   if(name)caller={kind:'brain',name,scope:tokenScope(db,name)};
    else{const a=coord.attemptByToken(bearer);if(a)caller={kind:'agent',attempt:a}}
   }
   if(!caller)return plain(401,{error:'unauthorized'},{'www-authenticate':'Bearer realm="kinetic-hub"'});

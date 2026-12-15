@@ -198,10 +198,10 @@ test('finished work is not redone by a restart, a new push to the default branch
   await h.hub.github.reconcile();
   expect(issue().length).toBe(1);
   // Adding an unrelated label does not reopen it.
-  expect((await (await h.webhook('issues',gh.payload('labeled','octo/project',6,{label:{name:'bug'}}))).json()).result).toBe('ignored');
+  expect(((await (await h.webhook('issues',gh.payload('labeled','octo/project',6,{label:{name:'bug'}}))).json()) as any).result).toBe('ignored');
   expect(issue().length).toBe(1);
   // Labelling it again asks for the work anew.
-  const r=await (await h.webhook('issues',gh.payload('labeled','octo/project',6,{label:{name:'kinetic:fix'}}))).json();
+  const r=await (await h.webhook('issues',gh.payload('labeled','octo/project',6,{label:{name:'kinetic:fix'}}))).json() as any;
   expect(r.result).toMatch(/^opened /);
   expect(issue().length).toBe(2);
  }finally{await h.stop()}

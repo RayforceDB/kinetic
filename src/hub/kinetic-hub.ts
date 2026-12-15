@@ -18,7 +18,7 @@ const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
        kinetic-hub backup FILE [--config=FILE | --db=PATH]
        kinetic-hub health [--config=FILE]
        kinetic-hub role list | role show NAME | role set NAME --prompt-file=FILE | role rm NAME
-       kinetic-hub token create NAME | token list | token revoke NAME
+       kinetic-hub token create NAME [--brain] | token list | token revoke NAME
        kinetic-hub mute [LOGIN|TOKEN] | unmute LOGIN|TOKEN
        kinetic-hub waiting | approve SEQ [TEXT] | deny SEQ [TEXT]
        kinetic-hub version

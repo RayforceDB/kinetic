@@ -220,7 +220,7 @@ same options.
 | `kinetic-hub backup FILE` | Write a consistent copy of the live database |
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE`, `role rm NAME` | Manage [roles](#roles) |
-| `kinetic-hub token create NAME`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus |
+| `kinetic-hub token create NAME [--brain]`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus. A `--brain` token (for a coordinating agent such as a teneral) has every operator tool except creating or revoking tokens and muting |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
 | `kinetic-hub version` | Print the version |

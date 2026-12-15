@@ -1,4 +1,5 @@
 import {test,expect} from 'bun:test';
+import {createToken} from './tokens';
 import {startHub,type StartedHub} from './testing';
 
 const open=(h:StartedHub,o:{number?:number,role?:string,authorId?:number}={})=>
@@ -223,5 +224,21 @@ test('handoff to a named agent, and to the queue, carries journal, patch and thr
   // A named agent whose node has no free slot: the queue.
   const bobs=await h.tool(q.mcp.token,'task_handoff',{to:`agent:${q.task}`,note:'myself?'}).catch(e=>e);
   expect(bobs).toEqual({to:'queue'});
+ }finally{await h.stop()}
+});
+
+test('a brain-scoped token steers work but cannot manage tokens or mutes',async()=>{
+ const h=await startHub();
+ try{
+  const brain=createToken(h.db,'morsel',Date.now(),'brain');
+  const names=(await h.mcp(brain,'tools/list')).result.tools.map((t:{name:string})=>t.name);
+  for(const n of ['tasks_list','role_define','task_prioritize','room_post'])expect(names).toContain(n);
+  for(const n of ['token_create','token_revoke','mute','unmute'])expect(names).not.toContain(n);
+  const refused=await h.mcp(brain,'tools/call',{name:'token_create',arguments:{name:'x'}});
+  expect(refused.error ?? refused.result?.isError).toBeTruthy();
+  // An operator token still has them, and can mint a brain token.
+  const op=h.token('op');
+  const made=await h.tool(op,'token_create',{name:'second-brain',scope:'brain'});
+  expect(JSON.stringify(made)).toContain('"scope":"brain"');
  }finally{await h.stop()}
 });

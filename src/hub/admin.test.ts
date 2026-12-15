@@ -34,7 +34,7 @@ test('roles, tokens and mutes from the command line',()=>{
   const token=created.out.trim();
   expect(token).toMatch(/^kht_/);
   expect(run(['token','create','brain',db])).toMatchObject({code:1,err:expect.stringContaining('exists')});
-  expect(run(['token','list',db]).out).toMatch(/^brain\tcreated /);
+  expect(run(['token','list',db]).out).toMatch(/^brain\toperator\tcreated /);
   const d=new Database(join(dir,'hub.db'));
   expect(tokenName(d,token)).toBe('brain');
   // Only a hash is stored.
