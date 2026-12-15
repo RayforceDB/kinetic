@@ -1,6 +1,7 @@
 import type {Database} from 'bun:sqlite';
 import {readFileSync} from 'node:fs';
 import {coordinator,Refused} from './coordinator';
+import {rules as makeRules,type Rule} from './rules';
 import {RoomError,rooms} from './rooms';
 import {store} from './store';
 import {createToken,createTokenLogged,listTokens,mute,revokeToken,revokeTokenLogged,unmute} from './tokens';
@@ -61,6 +62,39 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
     return 0;
    }
    return usage('role list | role show NAME [--project=OWNER/NAME] | role set NAME --prompt-file=FILE [--project=OWNER/NAME] | role rm NAME [--project=OWNER/NAME]');
+  }
+  if(command==='rule'){
+   const [sub,name]=args;
+   const project=flags.get('project');
+   if(project==='true')return usage('rule ... --project=OWNER/NAME');
+   const scope=project?` of ${project}`:'';
+   const pipeline=makeRules(s,coord,null);
+   const line=(r:Rule&{fired?:number})=>`${r.name}${r.project?`@${r.project}`:''}\tv${r.version}\ton ${r.on.join(',')}\t${r.roles.map(x=>x.role).join(',')}${r.fired!==undefined?`\topened ${r.fired}`:''}`;
+   if(sub==='list'&&!name){for(const r of pipeline.list())io.out(line(r));return 0}
+   if(sub==='show'&&name){
+    const r=pipeline.get(name,project);
+    if(!r){io.err(`No rule ${name}${scope}.`);return 1}
+    io.out(JSON.stringify({on:r.on,roles:r.roles,when:r.when},null,1));
+    return 0;
+   }
+   if(sub==='set'&&name){
+    const file=flags.get('file');
+    if(!file||file==='true')return usage('rule set NAME --file=RULE.json');
+    let spec:Record<string,unknown>;
+    try{spec=JSON.parse(readFileSync(file,'utf8'))}catch(e){io.err(`Cannot read ${file}: ${(e as NodeJS.ErrnoException).code??(e as Error).message}`);return 1}
+    if(!spec||typeof spec!=='object'||Array.isArray(spec)){io.err(`${file} holds one rule: {"on": ..., "roles": [...], "when": {...}}`);return 1}
+    const r=await change('rule_define',{name,on:spec.on,roles:spec.roles,...spec.when!==undefined?{when:spec.when}:{},...project?{project}:{}},()=>pipeline.define(name,spec,undefined,project));
+    if(!r)return 1;
+    io.err(`Rule ${name}${scope} is now version ${r.version}.`);
+    return 0;
+   }
+   if(sub==='rm'&&name){
+    const r=await change('rule_remove',{name,...project?{project}:{}},()=>{if(!pipeline.remove(name,undefined,project))throw Error(`No rule ${name}${scope}.`);return {removed:name}});
+    if(!r)return 1;
+    io.err(`Removed rule ${name}${scope}. Tasks it opened go on.`);
+    return 0;
+   }
+   return usage('rule list | rule show NAME [--project=OWNER/NAME] | rule set NAME --file=RULE.json [--project=OWNER/NAME] | rule rm NAME [--project=OWNER/NAME]');
   }
   if(command==='token'){
    const [sub,name]=args;
@@ -133,5 +167,5 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
   if(e instanceof Refused||e instanceof RoomError||e instanceof Error){io.err(e.message);return 1}
   throw e;
  }
- return usage('role|token|mute|unmute|waiting|approve|deny ...');
+ return usage('role|rule|token|mute|unmute|waiting|approve|deny ...');
 }

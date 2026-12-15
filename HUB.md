@@ -784,7 +784,7 @@ methods it uses, open to any client and filtered for the caller:
 
 Boards also subscribe to `roles`: `role.defined` and `role.removed` reach
 every client, prompts included, since prompts are not secret. A board signed
-in as an operator may also subscribe to `items`, `results` and `capacity`. When a webhook
+in as an operator may also subscribe to `items`, `results`, `capacity` and `rules`. When a webhook
 says a project's issue or pull request changed, the hub sends the boards a
 `project.items {repo}` notification (not an event in the log).
 
@@ -886,6 +886,7 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | `item_labels {repo, number, add?, remove?}` | Adds and removes any labels (names up to 50 characters, no commas; matched without case). GitHub creates a label added that the repository lacks. Adding only adds; removing sets the item's whole label list. A `kinetic` label added or removed opens or cancels work as `item_give` and `item_withdraw` do, without their checks. Returns `{labels, added, removed}` |
 | `item_update_branch {repo, number}` | Brings a pull request up to date with its base (`PUT pulls/N/update-branch`, a merge of the base into the head, which must not have moved). Conflicts are GitHub's to report: an agent must resolve them |
 | `role_define {name, prompt, project?, requires?}` | A hub-wide role, or with `project` one project's (see Project roles); `requires`, what its tasks need on a node by default |
+| `rule_define`, `rule_list`, `rule_remove` | Pipeline rules: follow-ups the hub opens by itself (see Rules) |
 
 **Capacity.** The brain gives work for the agents there are: `capacity {}`
 says what they can take now. Free counts as the hub hands out work: an online
@@ -904,6 +905,7 @@ owner did not ask for the work, it has what the task requires (the task's
 | `projects [{repo, nodes, free, open, takeable}]` | Each project (registered, with open tasks, or chosen by a node): unheld online nodes that chose it, their free agents, its open and takeable tasks |
 | `nodes [{pin, name, login, agents, running, free, hold, projects, agents_ready, tools, provides}]` | Each online node, briefly, with its toolchains (`null`: it did not say) and the requirements they meet |
 | `idle` | Agents are free and nothing open is theirs to take |
+| `deficit`, `replenish` | Free slots no open task can fill, why, and what would fill them (see Deficit) |
 
 `nodes_list {}` and `node_get {pin}` give the nodes as the board's Nodes view
 shows them to operators: owner, name, version, online, hold, agents and
@@ -925,6 +927,116 @@ no sooner than a minute after the last. Both are private, subject `hub`:
 | `hub.busy` | `free`, `running`, `queue_open`, `takeable` |
 
 The topic also carries the public `hub.capacity`.
+
+### Deficit
+
+`hub.idle` says agents sit with nothing; the brain wants to hear it before
+they do, and why. `capacity` gives `deficit`: the free slots no open task can
+fill. It matches free slots to the open tasks they may take, each task one
+slot of a node that may take it, so ten free slots and ten tasks that only
+one node with two slots may take (the others lack `cc`) leave a deficit of
+eight, not zero. Right after the hub hands out work the deficit is usually
+every free slot; what matters is why, and what would fill them.
+
+| Field | |
+| --- | --- |
+| `deficit {total, free, filled}` | Free slots without work, free slots, slots the open tasks can fill |
+| `deficit.by_node [{pin, name, free, takeable, reasons}]` | Each node with a free slot: open tasks it may take, and why it may not take the rest. `reasons {no_tasks_for_projects [repo], missing_tools {REQUIREMENT: tasks}, project_not_chosen, author_excluded}`: projects it chose with no open task (`["all"]` for a node that takes every project when nothing is open), the requirements it lacks with the number of tasks of its projects that need each, tasks in projects it did not choose, and items its owner asked for |
+| `deficit.by_project [{repo, free_slots_choosing_it, open, takeable_tasks, missing, tools}]` | Each project a free node chose: its free slots (a node choosing all counts for each), open tasks, those a free node may take, `missing` (free slots it could fill with more tasks) and `tools`, what every free node choosing it has (tasks there may require those and still find a slot) |
+| `replenish [text]` | What would fill them, one line each: "RayforceDB/rayforce: 6 more tasks wanted for 6 free slots on nodes with cc, make", "ihrfv: 3 open tasks in its projects need rust, which it lacks", "laptop: all 4 open tasks are in projects it did not choose" |
+
+On the topic `capacity` the hub writes `hub.low` (private, subject `hub`)
+when the deficit becomes more than none, when it grows, and when a slot
+frees while it lasts: a task finished and nothing waits for that agent.
+`hub.idle` is said once per idle spell; `hub.low` follows each agent that
+frees with the numbers as they are then. Like `hub.idle` it is checked after
+the hub has handed out what it can, and at most one comes every 30 seconds
+(the last change is told when the time is up). A deficit that shrinks (work
+arrived) says nothing; growing again from there is told.
+
+| Event | Data |
+| --- | --- |
+| `hub.low` | `deficit`, `reason` (`deficit`, `grew` or `slot-freed`), `free`, `running`, `open`, `takeable`, `by_node`, `by_project`, `replenish` as in `capacity` |
+
+The board shows the reserve to operators beside the roles: free slots, how
+many have no work, and the `replenish` lines.
+
+### Rules
+
+Much of what follows a result is routine: every pull request Kinetic opens
+gets a review and the same audits, at its head, and again when the head
+moves. Assigning that by hand each time leaves agents idle while the brain
+reads. A pipeline rule says it once, and the hub opens the tasks itself the
+moment the trigger happens. Choosing other work, exceptions and merging stay
+with the brain.
+
+`rule_define {name, project?, on, roles, when?}` creates or replaces a rule
+(a new version); `rule_list {project?}` lists them with how many tasks each
+opened (`fired`) and when it last did; `rule_remove {name, project?}` removes
+one (tasks it opened go on). From the shell: `kinetic-hub rule list`, `rule
+show NAME`, `rule set NAME --file=RULE.json` (`{"on": ..., "roles": [...],
+"when": {...}}`) and `rule rm NAME`, each with `--project=OWNER/NAME`. Names
+are like role names. A hub-wide rule applies in every project; a project's
+rule (`project`) applies there and wins over a hub-wide rule of the same
+name. The board lists them under Roles, for everyone.
+
+`on` is one trigger or a list:
+
+| Trigger | When |
+| --- | --- |
+| `pull_request.opened` | A pull request is opened, reopened or marked ready for review |
+| `pull_request.kinetic` | A pull request Kinetic opened (its `kinetic/task-N` branch, or a task's `pull_url`) is opened, and each time it gets a new head. The hub fires it when it publishes the pull request, without waiting for the webhook |
+| `pull_request.synchronize` | Any pull request gets a new head |
+| `pull_request.labeled:LABEL`, `issue.labeled:LABEL` | The label is added to a pull request, or to an issue |
+| `task.done:ROLE` | A chain: a task of ROLE (not a subtask) finished; the rule's roles open on the same item at the same head. A task done for a head the pull request has moved past chains nothing |
+
+`roles` lists 1 to 16 `{role, requires?, instructions?, priority?}`: one task
+each, opened on the item at its current head (an issue: from the default
+branch, as a label opens it), with those `requires` (else the role's),
+private `instructions` and `priority`. A role the project lacks is skipped
+and said in the event. `when` filters, all of those given must pass:
+
+| Filter | |
+| --- | --- |
+| `draft` | `true`: draft pull requests too. Omitted, drafts are skipped (`pull_request.opened` fires when one is marked ready) |
+| `bots` | `false`: skip items opened by bots and apps. Kinetic's own pull requests are opened by its App |
+| `labels`, `not_labels` | Labels the item must all have, and may have none of (no case) |
+| `paths` | Globs; a pull request passes when a file it changes matches one (`**` any directories, `*` within a name, `?` one character; a pattern without `/` matches a file name in any directory). The hub asks GitHub for the files (up to 300) only when a rule needs them. Issues never pass |
+| `base` | Globs of the base branch a pull request targets |
+
+The same work never opens twice: the hub keeps every (repository, number,
+role, head) a rule opened, and opens nothing where a task for that item,
+role and head already exists (for an issue: a live or finished task of that
+role), whoever opened it. A webhook delivered again, a pull request
+reopened, a chain that comes back round, or a label asking for the same
+review at the same head change nothing. On a new head, the role's live task
+at the old head is superseded by the new one (as for labels), and every
+finished task of the pull request at an older head is marked stale: it gets
+`stale_at` and a public `task.stale {repo, number, ref, head}`. A task that
+finishes after its pull request moved is stale at once. The board marks
+stale tasks, and a stale result posted on GitHub starts with "**Stale:**
+this was written for `abc123def456`, and the pull request has moved to a
+newer head since."
+
+Rules open tasks directly: no label is added, and the item hears of the work
+only through its results. Each firing writes a private `rule.fired` event on
+the bus topic `rules` (tokens and operators on the board), with
+`rule.defined` and `rule.removed`:
+
+| Event | Subject | Data |
+| --- | --- | --- |
+| `rule.fired` | rule name | `{rule, project?, on, repo, number, kind, head, url, opened: [task id], skipped: [{role, reason: 'exists'\|'no-role', task?}]}`, when something opened or a role is missing |
+| `rule.defined` | rule name | `{project?, on, roles, when, version, by?}` |
+| `rule.removed` | rule name | `{project?, by?}` |
+
+For example, review and two audits on every head of Kinetic's pull requests,
+the review on a node that builds C:
+
+```json
+{"name": "kinetic-pr", "on": "pull_request.kinetic",
+ "roles": [{"role": "review", "requires": ["cc", "make"], "priority": 10},
+           {"role": "audit-memory"}, {"role": "audit-api"}]}
+```
 
 **Task instructions.** A role is a reusable kind of work (fix, review,
 revise, docs, ...); keep a small set and improve their prompts. What one task

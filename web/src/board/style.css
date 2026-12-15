@@ -859,3 +859,14 @@ body { background: var(--bg); color: var(--ink); }
 .node-card.st-offline { opacity: 0.8; }
 .agent-chip.as-signed-out .chip-state { color: var(--no); }
 .agent-chip.as-missing .chip-state, .agent-chip.as-disabled .chip-state { color: var(--mute); }
+
+/* Pipeline rules and the reserve (Roles view), and a result for a head the pull request moved past. */
+.tag.stale { color: var(--no); border-color: color-mix(in srgb, var(--no) 50%, var(--line)); }
+.rule-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.rule { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+.rule-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rule-top .mono { margin-left: auto; }
+.rule-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; }
+.rule-when { margin: 6px 0 0; font-size: 0.8125rem; }
+.reserve p { margin: 0 0 6px; }
+.reserve .warn { color: var(--accent); }

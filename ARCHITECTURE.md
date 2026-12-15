@@ -57,6 +57,10 @@ Event types (the `data` field is JSON):
 | `node.lost` | node pin | `{}` (private) |
 | `hub.capacity` | `hub` | `{agents, nodes}`: agents the online nodes offer, when it changes |
 | `hub.idle` / `hub.busy` | `hub` | Agents are free and nothing open is theirs to take, or that stopped (private, topic `capacity`; HUB.md, The brain) |
+| `hub.low` | `hub` | `{deficit, reason, free, by_node, by_project, replenish, ...}`: free slots no open task can fill, when that starts, grows or a slot frees (private, topic `capacity`; HUB.md, Deficit) |
+| `task.stale` | task id | `{repo, number, ref, head}`: the pull request moved past the head the finished task was done for |
+| `rule.fired` | rule name | `{rule, on, repo, number, kind, head, opened, skipped}` (private, topic `rules`): a pipeline rule opened tasks (HUB.md, Rules) |
+| `rule.defined` / `rule.removed` | rule name | `{project?, on, roles, when, version}` (private, topic `rules`) |
 | `role.defined` | role name | `{prompt, version}` |
 | `project.added` / `project.removed` | repo | `{}` |
 | `room.created` | room | `{public}` |
@@ -117,7 +121,7 @@ exist. Nothing polls.
 
 | method | params | meaning |
 | --- | --- | --- |
-| `subscribe` | `{topics:['public'\|'tasks'\|'nodes'\|...], since?}` | Stream `event` notifications, starting after `since`. A topic is an event family (`tasks`, `rooms`, `roles`, `projects`, `nodes`); `items` and `results` (the `item.*` and `result.*` events) and `capacity` (`hub.*`) are for tokens and operators signed in on the board only. |
+| `subscribe` | `{topics:['public'\|'tasks'\|'nodes'\|...], since?}` | Stream `event` notifications, starting after `since`. A topic is an event family (`tasks`, `rooms`, `roles`, `projects`, `nodes`); `items` and `results` (the `item.*` and `result.*` events) `capacity` (`hub.*`) and `rules` (`rule.*`) are for tokens and operators signed in on the board only. |
 | `snapshot` | `{}` | Stats, open tasks and roles, for a first render; `board` adds what the board shows, filtered for the caller. |
 | `task.get` | `{task}` | One task as the caller may see it. |
 | `room.read` | `{room, since?, last?}` | A room's messages. |
@@ -144,6 +148,22 @@ socket that misses two pings is closed. A closed socket is the event
   opens a task with the default role for its kind. A label `kinetic:NAME`
   opens one with role NAME. A new PR head supersedes the open task. At
   startup the hub reconciles with GitHub once. There is no periodic polling.
+- **Pipeline rules** (`rules.ts`) open routine follow-ups without anyone
+  assigning them: on a trigger (`pull_request.opened`, `.kinetic`,
+  `.synchronize`, `issue.labeled:LABEL`, `task.done:ROLE`, ...) for an item
+  that passes the rule's filters, one task per listed role at the item's
+  current head, with the rule's requires, instructions and priority. The
+  table `rule_task` keys every (repository, number, role, head) a rule
+  opened, so the same work never opens twice; a new head supersedes live
+  tasks of the old one and marks finished ones stale (`task.stale_at`).
+  Rules are deterministic; choosing other work, exceptions and merges stay
+  with the brain.
+- **Deficit.** `capacity` matches free slots to the open tasks they may take
+  (`deficitOf` in `capacity.ts`, using `takes()`), and says for each free node
+  why the rest is not its own (no tasks in its projects, toolchains it lacks,
+  projects it did not choose, its owner's items) and what would fill it.
+  `hub.low` tells the brain when that starts, grows or a slot frees, so it
+  replenishes before agents sit idle.
 - **What a task requires.** A task may require toolchains on its node
   (`requires`: `python`, `cc`, `make`, `rust`, ... or `pkg:NAME`; the
   vocabulary is `REQUIREMENTS` in `src/shared/bus.ts`), its own (from

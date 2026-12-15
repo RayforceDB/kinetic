@@ -15,7 +15,7 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  author_id:number|null,state:TaskState,priority:number,failures:number,attempts:number,patch:string,output:string|null,
  comment_url:string|null,pull_url:string|null,published_at:number|null,publish_tries:number,publish_error:string|null,created_at:number,ended_at:number|null,compacted:number,
  parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,instructions:string|null,
- merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null};
+ merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null};
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
  outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null,models?:string|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null};
@@ -520,6 +520,12 @@ export function coordinator(store:Store,origin?:string){
     db.run("UPDATE attempt SET outcome='done',reason=NULL,ended_at=? WHERE task=? AND n=?",[store.now(),t.id,a.n]);
     db.run("UPDATE task SET state='done',output=?,patch=?,ended_at=? WHERE id=?",[p.output,p.patch,store.now(),t.id]);
     emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login)},true);
+    // Work on a pull request that moved to a new head meanwhile is stale (rules.ts, headMoved).
+    const head=t.kind==='pr'&&t.parent===null?db.query<{head:string|null},[string,number]>("SELECT head FROM item WHERE lower(repo)=lower(?) AND number=? AND kind='pr'").get(t.repo,t.number)?.head:null;
+    if(head&&head!==t.ref){
+     db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);
+     emit('task.stale',String(t.id),{repo:t.repo,number:t.number,ref:t.ref,head},true);
+    }
     // The parent's thread hears the result, so it survives the parent's agent too.
     if(t.parent!==null)hubNote(emit,taskRoom(t.parent),`Subtask ${taskRoom(t.id)} is done:\n\n${p.output.slice(0,8000)}`);
     return {duplicate:false};

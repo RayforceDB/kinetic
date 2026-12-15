@@ -135,3 +135,20 @@ test('role, token and mute changes go through the running hub, so their events s
   expect(h.db.query('SELECT name FROM token ORDER BY name').all()).toEqual([{name:'brain'},{name:'watcher'}]);
  }finally{await h.stop();rmSync(dir,{recursive:true,force:true})}
 });
+
+test('pipeline rules from the command line',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-rules-'));
+ try{
+  const db=`--db=${join(dir,'hub.db')}`;
+  writeFileSync(join(dir,'rule.json'),JSON.stringify({on:'pull_request.kinetic',roles:[{role:'review',requires:['cc','make']}],when:{bots:true}}));
+  expect(run(['rule','set','pr-checks','--file',join(dir,'rule.json'),db])).toMatchObject({code:0,err:'Rule pr-checks is now version 1.\n'});
+  expect(run(['rule','list',db]).out).toBe('pr-checks\tv1\ton pull_request.kinetic\treview\topened 0\n');
+  expect(JSON.parse(run(['rule','show','pr-checks',db]).out)).toEqual({on:['pull_request.kinetic'],roles:[{role:'review',requires:['cc','make']}],when:{bots:true}});
+  writeFileSync(join(dir,'bad.json'),JSON.stringify({on:'push',roles:[{role:'review'}]}));
+  expect(run(['rule','set','pr-checks',`--file=${join(dir,'bad.json')}`,db])).toMatchObject({code:1,err:expect.stringContaining('on is a trigger')});
+  expect(run(['rule','set','x',db]).code).toBe(2);
+  expect(run(['rule','show','nope',db]).code).toBe(1);
+  expect(run(['rule','rm','pr-checks',db])).toMatchObject({code:0,err:'Removed rule pr-checks. Tasks it opened go on.\n'});
+  expect(run(['rule','rm','pr-checks',db]).code).toBe(1);
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});

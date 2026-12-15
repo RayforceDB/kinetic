@@ -189,3 +189,68 @@ test('a task that requires toolchains goes only to a node that has them, and cap
   expect(h.db.query<{type:string},[]>("SELECT type FROM event WHERE type='task.required'").all().length).toBeGreaterThanOrEqual(3);
  }finally{await h.stop()}
 });
+
+test('the deficit matches free slots to tasks they may take: ten free, ten tasks only a two-slot node may take, eight short',async()=>{
+ const {deficitOf}=await import('./capacity');
+ const node=(pin:string,free:number,tools:Record<string,string>|null,chosen:'all'|string[]='all',account:number|null=null)=>({pin,name:pin,account,free,hold:0,chosen,tools});
+ const nodes=[node('big',2,{clang:'19',make:'4.4'}),node('a',4,{python3:'3.13'}),node('b',4,null,['octo/a']),node('held',0,{clang:'19'})];
+ const open=Array.from({length:10},(_,i)=>({id:i+1,repo:'octo/a',author_id:null,role:'fix'} as any));
+ const needs=new Map(open.map(t=>[t.id,['cc','make']]));
+ const d=deficitOf(nodes,open,needs,['octo/a','octo/b']);
+ expect(d.deficit).toMatchObject({total:8,free:10,filled:2});
+ expect(d.deficit.by_node).toEqual([
+  {pin:'big',name:'big',free:2,takeable:10,reasons:{no_tasks_for_projects:[],missing_tools:{},project_not_chosen:0,author_excluded:0}},
+  {pin:'a',name:'a',free:4,takeable:0,reasons:{no_tasks_for_projects:[],missing_tools:{cc:10,make:10},project_not_chosen:0,author_excluded:0}},
+  {pin:'b',name:'b',free:4,takeable:0,reasons:{no_tasks_for_projects:[],missing_tools:{cc:10,make:10},project_not_chosen:0,author_excluded:0}}]);
+ expect(d.deficit.by_project).toEqual([
+  {repo:'octo/b',free_slots_choosing_it:6,open:0,takeable_tasks:0,missing:6,tools:[]},
+  {repo:'octo/a',free_slots_choosing_it:10,open:10,takeable_tasks:10,missing:0,tools:[]}]);
+ expect(d.replenish).toEqual(['octo/b: 6 more tasks wanted for 6 free slots','a: 10 open tasks in its projects need cc, which it lacks','a: 10 open tasks in its projects need make, which it lacks',
+  'b: 10 open tasks in its projects need cc, which it lacks','b: 10 open tasks in its projects need make, which it lacks']);
+ // Who may take what: a project not chosen, a node's own owner's item.
+ const mine=deficitOf([node('own',1,{clang:'1',make:'1'},['octo/a'],42),node('other',1,{clang:'1',make:'1'},['octo/b'])],[{id:1,repo:'octo/a',author_id:42,role:'fix'} as any],new Map([[1,[]]]),['octo/a','octo/b']);
+ expect(mine.deficit.total).toBe(2);
+ expect(mine.deficit.by_node.map(n=>n.reasons)).toEqual([{no_tasks_for_projects:[],missing_tools:{},project_not_chosen:0,author_excluded:1},
+  {no_tasks_for_projects:['octo/b'],missing_tools:{},project_not_chosen:1,author_excluded:0}]);
+ expect(mine.replenish).toContain('other: all 1 open task are in projects it did not choose');
+ // Enough work for every slot: no deficit, nothing to replenish.
+ const full=deficitOf([node('big',2,{clang:'1',make:'1'})],open.slice(0,3),needs,['octo/a']);
+ expect(full).toMatchObject({deficit:{total:0,filled:2},replenish:[]});
+});
+
+test('hub.low when free slots run short of work, again when a slot frees or the deficit grows, spaced',async()=>{
+ const h=await startHub({idle:{delayMs:10,quietMs:0,lowMs:300}});
+ try{
+  project(h,1,'octo/a');
+  const op=h.token('brain');
+  const brain=await h.connect(op);
+  await brain.request('subscribe',{topics:['capacity']});
+  await h.tool(op,'role_define',{name:'fix',prompt:'Fix it.',requires:['cc','make']});
+  const B=h.pairNode({login:'big',id:701}),S=h.pairNode({login:'small',id:702});
+  const b=await h.connect(B),s=await h.connect(S);
+  await b.request('ready',{agents:2,projects:'all',name:'big',tools:{clang:'19',make:'4.4'}});
+  await s.request('ready',{agents:3,projects:['octo/a'],name:'ihrfv',tools:{python3:'3.13'}});
+  const t1=open(h,'octo/a',1),t2=open(h,'octo/a',2);open(h,'octo/a',3);
+  await b.next('task.assign');await b.next('task.assign');
+  await until(()=>events(h,'hub.low').length===1);
+  const low=events(h,'hub.low')[0];
+  expect(low).toMatchObject({deficit:3,reason:'deficit',free:3,running:2,open:1,takeable:0,
+   by_node:[{name:'ihrfv',free:3,takeable:0,reasons:{missing_tools:{cc:1,make:1}}}],replenish:['octo/a: 3 more tasks wanted for 3 free slots on nodes with python','ihrfv: 1 open task in its projects needs cc, which it lacks','ihrfv: 1 open task in its projects needs make, which it lacks']});
+  expect((await h.tool(op,'capacity')).deficit).toMatchObject({total:3,free:3,filled:0});
+  // A task finishes and the big node takes the last one: the deficit is the same, nothing is told.
+  await b.request('task.done',{task:String(t1),attempt:1,output:'ok',patch:''});
+  await b.next('task.assign');
+  await Bun.sleep(100);
+  expect(events(h,'hub.low')).toHaveLength(1);
+  // The next finish frees a slot with nothing for it: told again, once the spacing allows.
+  await b.request('task.done',{task:String(t2),attempt:1,output:'ok',patch:''});
+  await until(()=>events(h,'hub.low').length===2,2000);
+  expect(events(h,'hub.low')[1]).toMatchObject({deficit:4,reason:'grew',free:4});
+  expect(events(h,'hub.low')[1].replenish[0]).toBe('octo/a: 4 more tasks wanted for 4 free slots');
+  // Work arrives that the small node can take: the deficit falls, and nothing more is told.
+  for(let i=10;i<14;i++){h.hub.coord.pendRequires('octo/a',i,'fix',['python']);open(h,'octo/a',i)}
+  await Bun.sleep(150);
+  expect(h.hub.capacity.report().deficit.total).toBe(1);
+  expect(events(h,'hub.low')).toHaveLength(2);
+ }finally{await h.stop()}
+});

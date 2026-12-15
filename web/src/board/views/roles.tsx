@@ -5,7 +5,7 @@ import { AlertTriangle, GitCompare, Pencil, Plus, Tag, Trash, Undo2 } from "luci
 import { call, callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
 import { ago, count } from "../format";
 import { go, rolePath } from "../route";
-import type { Role, RolesList, RoleVersion } from "../types";
+import type { Reserve, Role, Rule, RolesList, RoleVersion } from "../types";
 import { Avatar, Empty, Link, Section, useTick } from "../ui";
 
 // Roles (HUB.md, Roles on the board): a name and a prompt. Anyone reads them;
@@ -32,7 +32,7 @@ function useRoles() {
     load();
     const stop = onEvent((e) => {
       // Role changes at once; task counts a moment later, in one go.
-      if (e.type.startsWith("role.")) load();
+      if (e.type.startsWith("role.") || e.type.startsWith("rule.")) load();
       else if (e.type === "task.opened" || e.type === "task.done" || e.type === "task.cancelled" || e.type === "task.abandoned" || e.type === "task.superseded") {
         clearTimeout(timer);
         timer = setTimeout(load, 800);
@@ -166,8 +166,64 @@ export function Roles() {
           <Section title="How maintainers ask for a role" id="r-how" icon={KindIcon.label}>
             <HowLabels defaults={list?.defaults ?? { pr: "review", issue: "fix" }} />
           </Section>
+          {list?.reserve && (
+            <Section title="Reserve" id="r-reserve" icon={L.Gauge}>
+              <ReserveView r={list.reserve} />
+            </Section>
+          )}
         </aside>
       </div>
+      <Section title={`Pipeline rules${list?.rules?.length ? ` · ${list.rules.length}` : ""}`} id="r-rules" icon={L.Workflow}>
+        <RulesView rules={list?.rules ?? []} />
+      </Section>
+    </div>
+  );
+}
+
+/** The follow-ups the hub opens by itself: on which triggers, for which items, which roles. */
+function RulesView({ rules }: { rules: Rule[] }) {
+  if (!rules.length)
+    return <p className="how-note">No rules yet. A rule opens routine follow-ups without anyone assigning them, for example a review and audits on every head of a pull request Kinetic opened. Operators define them with the MCP tool rule_define or kinetic-hub rule set.</p>;
+  const filters = (w: Rule["when"]) => [
+    w.draft ? "drafts too" : null, w.bots === false ? "not by bots" : null,
+    w.labels?.length ? `labels ${w.labels.join(", ")}` : null, w.not_labels?.length ? `not ${w.not_labels.join(", ")}` : null,
+    w.paths?.length ? `paths ${w.paths.join(", ")}` : null, w.base?.length ? `base ${w.base.join(", ")}` : null,
+  ].filter(Boolean).join(" · ");
+  return (
+    <ul className="rule-list">
+      {rules.map((r) => (
+        <li key={key(r.name, r.project)} className="rule">
+          <div className="rule-top">
+            <strong className="mono-name">{r.name}</strong>
+            <Scope project={r.project} />
+            <span className="mono muted">v{r.version}</span>
+          </div>
+          <p className="rule-line">
+            <span className="muted">on</span> {r.on.map((t) => <code key={t} className="label-chip">{t}</code>)}
+            <span className="how-arrow" aria-hidden="true">→</span>
+            {r.roles.map((x) => (
+              <span key={x.role} title={[x.requires?.length ? `needs ${x.requires.join(", ")}` : "", x.priority ? `priority ${x.priority}` : "", x.instructions ? "with instructions" : ""].filter(Boolean).join(" · ") || undefined}>
+                <Link to={rolePath(x.role, r.project)} className="tag">{x.role}</Link>
+              </span>
+            ))}
+          </p>
+          {filters(r.when) && <p className="rule-when muted">{filters(r.when)}</p>}
+          <p className="rcard-foot">
+            <span>{r.fired ? `${count(r.fired, "task")} opened` : "nothing opened yet"}{r.last_fired_at ? `, last ${ago(r.last_fired_at)}` : ""}</span>
+            <span title={new Date(r.updated_at).toLocaleString()}>changed {ago(r.updated_at)}</span>
+          </p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Free slots no open task can fill, and what would fill them. */
+function ReserveView({ r }: { r: Reserve }) {
+  return (
+    <div className="reserve">
+      <p><strong className={r.deficit ? "warn" : ""}>{r.deficit ? `${r.deficit} of ${count(r.free, "free slot")} without work` : r.free ? `${count(r.free, "free slot")}, all with work` : "No free slots"}</strong> <span className="muted">· {r.running} running, {r.open} open</span></p>
+      {r.replenish.length > 0 && <ul className="plain-list">{r.replenish.map((x) => <li key={x}>{x}</li>)}</ul>}
     </div>
   );
 }

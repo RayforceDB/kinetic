@@ -6,6 +6,7 @@ import {readText} from './http';
 import {applyRepos,dropInstallation,listProjects,syncProjects} from './registry';
 import {ITEM_EVENTS,itemEvents} from './item-events';
 import type {Store} from './store';
+import type {Rules,RuleItem} from './rules';
 
 // Where tasks come from: the GitHub App's webhooks, verified with the webhook
 // secret, and one reconciliation pass at start-up. A label `kinetic` opens a
@@ -37,7 +38,9 @@ export function verifySignature(secret:string,body:string,header:string|null){
 export const LABEL_COLOR='f5a524';
 export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,secret:string|undefined,log:(line:Record<string,unknown>)=>void=()=>{},
  // an issue or pull request changed on GitHub (the board's project lists); listed: whether the list itself changed
- onItem:(repo:string,listed:boolean)=>void=()=>{}){
+ onItem:(repo:string,listed:boolean)=>void=()=>{},
+ // pipeline rules (rules.ts): what to open when something happens to an item
+ rules:Rules|null=null){
  const {db}=store;
  const items=itemEvents(store,coord,app,log);
  const reply=(status:number,value:unknown={})=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
@@ -118,6 +121,39 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    return role?`cancelled ${coord.cancelItem(repo,item.number,'unlabeled',role)}`:'ignored';
   }
   if(!['labeled','opened','reopened','ready_for_review','synchronize'].includes(action))return 'ignored';
+  const ruled=await ruleEvent(kind,action,p,item,repo);
+  const labelled=await labelEvent(kind,action,p,item,repo);
+  return ruled?`${labelled}; ${ruled}`:labelled;
+ }
+ // Kinetic's own pull request: on a kinetic/task-N branch of the repository, or one a task's pull_url names.
+ const kineticPull=(repo:string,pr:Record<string,any>)=>{
+  const head=record(pr.head),base=record(pr.base);
+  const own=typeof head?.ref==='string'&&/^kinetic\/task-[1-9]\d{0,14}$/.test(head.ref)   // publish.ts, branchName
+   &&record(head.repo)?.id!==undefined&&record(head.repo)?.id===record(base?.repo)?.id;
+  return own||coord.tasksForPull(repo,pr.number).length>0;
+ };
+ const ruleItem=(kind:'pr'|'issue',item:Record<string,any>,o:Omit<Opening,'role'>):RuleItem=>({repo:o.repo,kind,number:o.number,head:kind==='pr'?o.ref:null,
+  base:kind==='pr'?o.base??null:null,draft:item.draft===true,bot:record(item.user)?.type==='Bot'||String(record(item.user)?.login??'').endsWith('[bot]'),
+  labels:labelsOf(item).filter((l:unknown):l is string=>typeof l==='string'),url:typeof item.html_url==='string'?item.html_url:null,opening:o});
+ // What the rules of the project open for this webhook (rules.ts). A new head first makes earlier results stale.
+ async function ruleEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,item:Record<string,any>,repo:string):Promise<string|null>{
+  if(!rules||item.state!=='open')return null;
+  if(kind==='pr'&&action==='synchronize'&&typeof item.head?.sha==='string')rules.headMoved(repo,item.number,item.head.sha);
+  const label=typeof record(p.label)?.name==='string'?String(p.label.name):null;
+  const triggers=kind==='pr'?[
+   ...['opened','reopened','ready_for_review'].includes(action)?['pull_request.opened']:[],
+   ...action==='synchronize'?['pull_request.synchronize']:[],
+   ...['opened','reopened','ready_for_review','synchronize'].includes(action)&&kineticPull(repo,item)?['pull_request.kinetic']:[],
+   ...action==='labeled'&&label?[`pull_request.labeled:${label}`]:[],
+  ]:action==='labeled'&&label?[`issue.labeled:${label}`]:[];
+  if(!triggers.length||!rules.wants(repo,triggers))return null;
+  const o=kind==='pr'?pullOpening(repo,item):await issueOpening(repo,item,String(record(p.repository)?.default_branch??'main'),record(p.installation)?.id??null);
+  if(!o)return null;
+  const fired=await rules.fire(triggers,ruleItem(kind,item,o));
+  return fired.length?`rules ${fired.map(f=>`${f.rule}:${f.opened.join(',')||'-'}`).join(' ')}`:null;
+ }
+ // Kinetic's labels: kinetic and kinetic:ROLE ask for a role's work.
+ async function labelEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,item:Record<string,any>,repo:string){
   if(item.state!=='open'||item.draft===true)return 'ignored';
   // A label just added asks for that role's work, even if it was done before. Anything else (a new
   // push, reopening, adding an unrelated label) does not redo finished work.
@@ -163,6 +199,21 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   if(e.type!=='role.defined'||!app)return;
   const project=typeof e.data?.project==='string'?e.data.project.toLowerCase():null;
   for(const p of listProjects(db))if(!project||p.fullName.toLowerCase()===project)void ensureLabels(p.installationId,p.fullName,[],[`kinetic:${e.subject}`]).catch(err=>log({level:'error',job:'labels',repo:p.fullName,error:String((err as Error)?.message??err).slice(0,300)}));
+ });
+ // A pull request Kinetic just opened: its rules need not wait for GitHub's webhook (which follows, and opens nothing twice).
+ store.listen(e=>{
+  if(e.type!=='task.published'||e.data?.kind!=='pull_request'||!rules||!app)return;
+  const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d{1,9})$/.exec(String(e.data.url??''));
+  if(!m||!rules.wants(m[1]!,['pull_request.kinetic','pull_request.opened']))return;
+  const repo=m[1]!,number=Number(m[2]);
+  const inst=listProjects(db).find(p=>p.fullName.toLowerCase()===repo.toLowerCase())?.installationId;
+  if(!inst)return;
+  void (async()=>{
+   const pr=record(await app.installationJson(inst,`/repos/${repo}/pulls/${number}`));
+   if(!pr||pr.state!=='open')return;
+   const o=pullOpening(repo,pr);
+   if(o)await rules.fire(['pull_request.kinetic','pull_request.opened'],ruleItem('pr',pr,o));
+  })().catch(err=>log({level:'error',job:'rules',repo,number,error:String((err as Error)?.message??err).slice(0,300)}));
  });
  // Whether an item's work for a role is done: for a pull request at this head, for an issue at all.
  const finished=(repo:string,number:number,role:string,ref:string|null)=>!!db.query(

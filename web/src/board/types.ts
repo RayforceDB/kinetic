@@ -24,6 +24,8 @@ export type Card = {
   live: Live | null;
   /** What became of the pull request Kinetic opened for the task; null without one. */
   outcome: Outcome | null;
+  /** When the pull request moved past the head this task was done for (pipeline rules); null while current. */
+  stale_at?: number | null;
   contributors: string[];
   agents: string[];
   handoffs: number;
@@ -129,7 +131,14 @@ export type Role = {
   default_for: ("pr" | "issue")[];
   tasks: { total: number; live: number };
 };
-export type RolesList = { roles: Role[]; defaults: { pr: string; issue: string }; builtin: string[]; projects: string[]; can_edit: boolean };
+export type RuleRole = { role: string; requires?: string[]; instructions?: string; priority?: number };
+export type RuleWhen = { draft?: boolean; bots?: boolean; labels?: string[]; not_labels?: string[]; paths?: string[]; base?: string[] };
+/** A pipeline rule: on these triggers, open these roles on the item at its head (HUB.md, Rules). */
+export type Rule = { name: string; project: string | null; on: string[]; roles: RuleRole[]; when: RuleWhen; version: number; updated_at: number; fired: number; last_fired_at: number | null };
+/** Free slots against the work they may take (operators only; HUB.md, Deficit). */
+export type Reserve = { free: number; running: number; open: number; deficit: number; replenish: string[];
+  by_project: { repo: string; free_slots_choosing_it: number; open: number; takeable_tasks: number; missing: number; tools: string[] }[] };
+export type RolesList = { roles: Role[]; defaults: { pr: string; issue: string }; builtin: string[]; projects: string[]; can_edit: boolean; rules?: Rule[]; reserve?: Reserve };
 export type RoleVersion = { seq: number; ts: number; type: "role.defined" | "role.removed"; version?: number | null; prompt?: string; by: string | null };
 export type ProjectItem = {
   number: number;

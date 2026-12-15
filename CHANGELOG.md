@@ -3,6 +3,35 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- Pipeline rules: the follow-ups a project always wants, opened by the hub
+  itself. `rule_define {name, project?, on, roles, when?}`, `rule_list`,
+  `rule_remove` (MCP) and `kinetic-hub rule list|show|set|rm`. Triggers:
+  `pull_request.opened`, `pull_request.kinetic` (a pull request Kinetic
+  opened, on opening and every new head), `pull_request.synchronize`,
+  `pull_request.labeled:LABEL`, `issue.labeled:LABEL`, and `task.done:ROLE`
+  to chain one role after another on the same head. Filters: drafts, bots,
+  labels, changed paths (globs), base branch. Each listed role opens one task
+  at the item's current head with its requires, instructions and priority;
+  the same (item, role, head) never opens twice. Each firing is a private
+  `rule.fired` event on the new bus topic `rules`. The board lists the rules
+  under Roles.
+- Stale results: when a pull request gets a new head, finished tasks for an
+  older head get `stale_at` and a public `task.stale` event, and so does a
+  task that finishes after its head moved. The board marks them, and a stale
+  result posted on GitHub says so first.
+- The deficit: `capacity` gives `deficit` (free slots no open task can fill,
+  by matching slots to the tasks they may take; per node why: no tasks in its
+  projects, toolchains it lacks, projects not chosen, its owner's items; and
+  per project) and `replenish` (what work would fill them). The hub writes
+  `hub.low` on the topic `capacity` when the deficit starts, grows, or a slot
+  frees while it lasts, at most every 30 seconds, so the brain refills the
+  queue before agents sit idle; `hub.idle` stays. Operators see the reserve
+  on the board beside the roles.
+- Database schema version 14 (`rule`, `rule_task`, `task.stale_at`); the hub
+  migrates on start.
+
 ## 1.0.3
 
 - The node image is a full development environment: GCC 14, Clang/LLVM/lld

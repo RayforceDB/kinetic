@@ -19,6 +19,7 @@ import {githubEvents} from './github-events';
 import {publisher} from './publish';
 import {mcp as makeMcp} from './mcp';
 import {capacity as makeCapacity} from './capacity';
+import {rules as makeRules} from './rules';
 import {projectItems} from './project-items';
 import {retention} from './retention';
 import {BUS_PATH,type TaskAssign} from '../shared/bus';
@@ -41,8 +42,9 @@ export type Options={
  githubApp?:{appId:number,privateKey:string,fetch?:typeof fetch}|GitHubApp,
  webhookSecret?:string,
  pingMs?:number,
- // hub.idle and hub.busy: one check delayMs after a change, a second hub.idle no sooner than quietMs after the last.
- idle?:{delayMs?:number,quietMs?:number},
+ // hub.idle and hub.busy: one check delayMs after a change, a second hub.idle no sooner than quietMs after the last;
+ // hub.low no sooner than lowMs after the last.
+ idle?:{delayMs?:number,quietMs?:number,lowMs?:number},
  log?:(line:Record<string,unknown>)=>void,
  now?:()=>number,
 };
@@ -84,17 +86,18 @@ export function createHub(options:Options){
  const web=webAuth(options.db,{origin,clientId:options.github?.clientId,clientSecret:options.github?.clientSecret,fetch:options.github?.fetch,now,log,
   admit:user=>admits(user,{minAgeDays:options.github?.policy?.minAgeDays},now()),operator:login=>operators.has(login.toLowerCase()),
   onLogout:id=>bus.dropSession(id)});
- const boardData=makeBoard(store,rooms,acl);
+ const pipeline=makeRules(store,coord,app,log);
+ const capacity=makeCapacity(store,coord);
+ const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const items=projectItems(options.db,app,{now,log});
  const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items});
  const publish=publisher(store,coord,app,log);
- const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)});
+ const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline);
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
- const capacity=makeCapacity(store,coord);
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,items,capacity,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,items,capacity,rules:pipeline,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -155,7 +158,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,
+  store,coord,rooms,bus,publish,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}

@@ -36,10 +36,11 @@ const anonymousTopics=new Set(['public','rooms','tasks','projects','roles']);
 const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
 // Every issue and pull request of the projects (item.*) and what became of Kinetic's pull requests (result.*):
 // private, for tokens (operators and the brain) and operators signed in on the board.
-// What agents are free for (hub.idle, hub.busy; and the public hub.capacity): topic capacity.
-const brainTopics=['items','results','capacity'];
+// What agents are free for (hub.idle, hub.busy, hub.low; and the public hub.capacity): topic capacity.
+// Pipeline rules, defined, removed and fired (rules.ts): topic rules.
+const brainTopics=['items','results','capacity','rules'];
 const allTopics=new Set([...nodeTopics,...brainTopics,'all']);
-const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',hub:'capacity'};
+const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',hub:'capacity',rule:'rules'};
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
 // Events after which an assignment may have become possible.
@@ -78,7 +79,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(p.kind==='person'){
    // A signed-in board: rooms it may read, and the journal and checkpoints of tasks it may see. Never node identities.
    if(e.type.startsWith('room.'))return rooms.canRead(person(p)!,e.subject);
-   if(e.type.startsWith('item.')||e.type.startsWith('result.')||e.type.startsWith('hub.'))return !!options.access?.operator(who(p));
+   if(e.type.startsWith('item.')||e.type.startsWith('result.')||e.type.startsWith('hub.')||e.type.startsWith('rule.'))return !!options.access?.operator(who(p));
    if(e.type==='task.journal'||e.type==='task.checkpoint'||e.type==='task.instructed'){const id=Number(e.subject);return Number.isSafeInteger(id)&&!!options.access?.seesTask(who(p),id)}
    // A node's comings and goings: for the operators and the node's owner.
    if(e.type.startsWith('node.'))return !!options.access?.operator(who(p))||(p.account!=null&&views?.owner(e.subject)===p.account);

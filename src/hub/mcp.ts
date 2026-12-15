@@ -9,6 +9,7 @@ import type {HubEvent,Store} from './store';
 import {createTokenLogged,mute,revokeTokenLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
 import {isKineticLabel,ItemsError,type ItemState,type ProjectItems} from './project-items';
 import type {Capacity} from './capacity';
+import {TRIGGERS,type Rules} from './rules';
 import type {Nodes} from './nodes';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
@@ -31,7 +32,7 @@ const requiresSchema={type:'array',items:{type:'string'},maxItems:8,description:
 const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to wait at most'};
 class ToolError extends Error{}
 
-export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes};
+export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,rules?:Rules};
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
  const {db}=store,rest=restApi(db);
@@ -52,6 +53,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  // Who acted, for the events a token's change writes.
  const by=(c:Caller)=>c.kind==='brain'?{token:c.name,scope:c.scope??'operator'}:undefined;
  const items=()=>{if(!options.items)throw new ToolError('This hub does not act as a GitHub App');return options.items};
+ const rules=()=>{if(!options.rules)throw new ToolError('Not available');return options.rules};
  const repoArg=(v:unknown)=>{if(typeof v!=='string'||!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(v))throw new ToolError('repo is OWNER/NAME');return v};
  const numberArg=(v:unknown)=>{if(!Number.isSafeInteger(v)||(v as number)<1)throw new ToolError('number is the issue or pull request number');return v as number};
  // GitHub's refusals as the tool's error.
@@ -104,6 +106,29 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:(a,c)=>{
     const project=a.project?repoArg(a.project):null;
     if(!coord.removeRole(String(a.name),by(c),project))throw new ToolError(`No role ${a.name}${project?` in ${project}`:''}`);
+    return {removed:a.name,...project?{project}:{}};
+   }},
+  'rule_define':{description:'Create or replace a pipeline rule: routine follow-ups the hub opens by itself instead of one assignment at a time. When a trigger in on happens to an item that passes when, the hub opens one task per listed role on the item at its current head, with that role\'s requires, instructions and priority; the same (item, role, head) is never opened twice (for an issue: once per role). Triggers: pull_request.opened (opened, reopened or marked ready), pull_request.kinetic (a pull request Kinetic opened: on opening and every new head), pull_request.synchronize (any pull request\'s new head), pull_request.labeled:LABEL, issue.labeled:LABEL, task.done:ROLE (a chain: a task of ROLE finished, so open the next roles on the same item at the same head). A new head supersedes live tasks of the old one and marks finished ones stale. Each firing is a rule.fired event. With project (OWNER/NAME) the rule is that project\'s, and wins over a hub-wide rule of the same name there.',
+   inputSchema:obj({name:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide rule'},
+    on:{anyOf:[S,{type:'array',items:S,maxItems:8}],description:`One trigger or a list: ${TRIGGERS.join(', ')}`},
+    roles:{type:'array',minItems:1,maxItems:16,items:{type:'object',properties:{role:S,requires:requiresSchema,instructions:{type:'string',description:'Private, for the agent: what this task needs past its role'},priority:I},required:['role'],additionalProperties:false}},
+    when:{type:'object',additionalProperties:false,description:'Filters; all given must pass',properties:{
+     draft:{type:'boolean',description:'Draft pull requests too (default: skipped)'},
+     bots:{type:'boolean',description:'false: skip items opened by bots and apps (Kinetic\'s own pull requests are opened by its App)'},
+     labels:{type:'array',items:S,description:'Labels the item must all have'},not_labels:{type:'array',items:S,description:'Labels the item must have none of'},
+     paths:{type:'array',items:S,description:'Globs; a pull request passes when a changed file matches one (** any directories, * within a name; a pattern without / matches a file name anywhere). Issues never pass.'},
+     base:{type:'array',items:S,description:'Base branch globs a pull request must target'}}}},['name','on','roles']),
+   run:(a,c)=>{
+    const project=a.project===undefined||a.project===null||a.project===''?null:repoArg(a.project);
+    const r=rules().define(String(a.name),{on:a.on,roles:a.roles,when:a.when},by(c),project);
+    return {name:r.name,...r.project?{project:r.project}:{},version:r.version,rule:r};
+   }},
+  'rule_list':{description:'Pipeline rules, hub-wide and each project\'s (or those that apply in project), with how many tasks each opened and when it last did.',
+   inputSchema:obj({project:S}),run:a=>({rules:rules().list(a.project?repoArg(a.project):null)})},
+  'rule_remove':{description:'Remove a pipeline rule (with project, that project\'s). Tasks it opened go on.',inputSchema:obj({name:S,project:S},['name']),
+   run:(a,c)=>{
+    const project=a.project?repoArg(a.project):null;
+    if(!rules().remove(String(a.name),by(c),project))throw new ToolError(`No rule ${a.name}${project?` in ${project}`:''}`);
     return {removed:a.name,...project?{project}:{}};
    }},
   'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope (operator or brain) labels who acts with it in the events; both may do everything.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','brain']}},['name']),
@@ -245,7 +270,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:a=>{coord.prioritize(id(a.id),a.priority);return {ok:true}}},
   'task_cancel':{description:'Cancel a live task; its agent is told to stop.',inputSchema:obj({id:taskId,reason:S},['id']),run:a=>{coord.cancel(id(a.id),String(a.reason??'cancelled by an operator'));return {ok:true}}},
   'task_reopen':{description:'Reopen an ended task, keeping its journal and patch.',inputSchema:obj({id:taskId},['id']),run:a=>{coord.reopen(id(a.id));return {ok:true}}},
-  'capacity':{description:'What the agents online can take now: nodes online and held, agents offered, running and free, tasks waiting on a person, the queue (open, takeable by a free agent now, by project and role), each coding-agent CLI (nodes it is enabled and ready on, free slots there, the earliest end of a quota, the models chosen for it and the ones it last actually ran on), each project (nodes choosing it, their free agents, its open and takeable tasks), each node, and idle: agents are free and nothing open is theirs to take.',
+  'capacity':{description:'What the agents online can take now: nodes online and held, agents offered, running and free, tasks waiting on a person, the queue (open, takeable by a free agent now, by project and role), each coding-agent CLI (nodes it is enabled and ready on, free slots there, the earliest end of a quota, the models chosen for it and the ones it last actually ran on), each project (nodes choosing it, their free agents, its open and takeable tasks), each node, idle: agents are free and nothing open is theirs to take, deficit: free slots no open task can fill (a matching of slots to tasks they may take) with why per free node (projects without tasks, missing toolchains, projects not chosen, own items) and per project, and replenish: what work would fill them.',
    inputSchema:obj({}),run:()=>{if(!options.capacity)throw new ToolError('Not available');return options.capacity.report()}},
   'nodes_list':{description:'Every node, as the board\'s Nodes view shows it: owner, name, version, online, hold, agents offered and its limit, paused and why, chosen projects, each coding-agent CLI with its state, the model chosen for it and the one it last ran on, the tasks running (with their models), usage today and in total, and the last week\'s outcomes.',
    inputSchema:obj({}),run:()=>{if(!options.nodes)throw new ToolError('Not available');return {nodes:options.nodes.list({kind:'brain'})!.nodes}}},

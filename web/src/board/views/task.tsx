@@ -168,7 +168,7 @@ export function TaskView({ id }: { id: number }) {
 
       <aside className="task-side" aria-label="About this task">
         <dl className="facts">
-          <div><dt>State</dt><dd><StateBadge state={card.state} /></dd></div>
+          <div><dt>State</dt><dd><StateBadge state={card.state} />{card.stale_at ? <span className="sub">Stale: the pull request moved past this head {ago(card.stale_at)}</span> : null}</dd></div>
           <div><dt>Opened</dt><dd>{ago(t.created_at)}</dd></div>
           {t.ended_at && <div><dt>Ended</dt><dd>{ago(t.ended_at)}</dd></div>}
           <div><dt>Tokens</dt><dd>{tokens(total)}<span className="sub">{tokens(t.usage.input_tokens)} in, {tokens(t.usage.output_tokens)} out</span></dd></div>

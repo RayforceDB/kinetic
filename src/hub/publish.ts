@@ -28,6 +28,8 @@ export function commentBody(t:Task,people:{login:string}[],pull:string|null){
  return [
   `### Kinetic ${t.role} · contributed by ${credit(people)}`,
   '',
+  // A result for a head the pull request has moved past (rules.ts, headMoved): said first, so nobody takes it for the current one.
+  ...t.stale_at!==null&&t.stale_at!==undefined?[`> **Stale:** this was written for \`${t.ref.slice(0,12)}\`, and the pull request has moved to a newer head since. It may no longer apply.`,'']:[],
   neutral(text),
   '',
   ...pull?[`Proposed change: ${pull}`,'']:[],

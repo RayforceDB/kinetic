@@ -23,6 +23,63 @@ export type CapacityReport=ReturnType<ReturnType<typeof capacity>['report']>;
 const quiet=new Set(['task.journal','task.checkpoint','task.usage','task.instructed']);
 const relevant=(e:HubEvent)=>!quiet.has(e.type)&&/^(task|node|role|project)\./.test(e.type);
 
+type Online={pin:string,name:string|null,account:number|null,free:number,hold:number,chosen:'all'|string[],tools:ReturnType<typeof toolsOf>};
+// Free slots against open tasks (those with a role): the most slots the open tasks can fill, each task
+// one slot of a node that may take it (a matching, so ten free slots and ten tasks only one two-slot node
+// may take leave a deficit of eight), and for each free node why the rest is not its to take.
+export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>,projects:string[]){
+ const free=online.filter(n=>n.free>0);
+ const eligible=free.map(n=>open.map((t,i)=>takes(n,{...t,needs:needs.get(t.id)})?i:-1).filter(i=>i>=0));
+ const slots:number[]=[];free.forEach((n,i)=>{for(let k=0;k<n.free;k++)slots.push(i)});
+ const owner=new Array<number>(open.length).fill(-1);
+ const assign=(slot:number,seen:Set<number>):boolean=>{
+  for(const t of eligible[slots[slot]!]!){
+   if(seen.has(t))continue;
+   seen.add(t);
+   if(owner[t]===-1||assign(owner[t]!,seen)){owner[t]=slot;return true}
+  }
+  return false;
+ };
+ let filled=0;
+ for(let s=0;s<slots.length;s++)if(eligible[slots[s]!]!.length&&assign(s,new Set()))filled++;
+ const total=slots.length-filled;
+ const lower=(r:string)=>r.toLowerCase();
+ const chose=(n:Online,repo:string)=>n.chosen==='all'||n.chosen.includes(lower(repo));
+ const by_node=free.map((n,i)=>{
+  const reasons={no_tasks_for_projects:[] as string[],missing_tools:{} as Record<string,number>,project_not_chosen:0,author_excluded:0};
+  for(const t of open){
+   if(!chose(n,t.repo))reasons.project_not_chosen++;
+   else if(n.account!==null&&n.account===t.author_id)reasons.author_excluded++;
+   else for(const r of unmet(n.tools,needs.get(t.id)))reasons.missing_tools[r]=(reasons.missing_tools[r]??0)+1;
+  }
+  reasons.no_tasks_for_projects=n.chosen==='all'?(open.length?[]:['all']):n.chosen.filter(p=>!open.some(t=>lower(t.repo)===p));
+  return {pin:n.pin,name:n.name,free:n.free,takeable:eligible[i]!.length,reasons};
+ });
+ const by_project=projects.map(repo=>{
+  const choosing=free.filter(n=>chose(n,repo));
+  const mine=open.map((t,i)=>[t,i] as const).filter(([t])=>lower(t.repo)===lower(repo));
+  const slotsFor=choosing.reduce((s,n)=>s+n.free,0);
+  const takeable=mine.filter(([,i])=>eligible.some(e=>e.includes(i))).length;
+  // What tasks there may require and still find a free node: what every free node choosing it has.
+  const tools=choosing.length?choosing.map(n=>provides(n.tools).concat(Object.keys(n.tools??{}).filter(k=>k.startsWith('pkg:')))).reduce((a,b)=>a.filter(x=>b.includes(x))):[];
+  return {repo,free_slots_choosing_it:slotsFor,open:mine.length,takeable_tasks:takeable,missing:Math.max(0,slotsFor-takeable),tools};
+ }).filter(p=>p.free_slots_choosing_it>0).sort((a,b)=>b.missing-a.missing||a.repo.localeCompare(b.repo));
+ const plural=(n:number,one:string,many=one+'s')=>`${n} ${n===1?one:many}`;
+ const replenish:string[]=[];
+ if(total>0){
+  for(const p of by_project)if(p.missing>0)
+   replenish.push(`${p.repo}: ${plural(Math.min(p.missing,total),'more task')} wanted for ${plural(p.free_slots_choosing_it,'free slot')}${p.tools.length?` on nodes with ${p.tools.join(', ')}`:''}`);
+  for(const n of by_node){
+   const who=n.name??n.pin;
+   for(const [tool,count] of Object.entries(n.reasons.missing_tools).sort((a,b)=>b[1]-a[1]))
+    replenish.push(`${who}: ${plural(count,'open task')} in its projects need${count===1?'s':''} ${tool}, which it lacks`);
+   if(!n.takeable&&n.reasons.project_not_chosen&&n.reasons.project_not_chosen===open.length)
+    replenish.push(`${who}: all ${plural(n.reasons.project_not_chosen,'open task')} are in projects it did not choose`);
+  }
+ }
+ return {deficit:{total,free:slots.length,filled,by_node,by_project},replenish:replenish.slice(0,20)};
+}
+
 export function capacity(store:Store,coord:Coordinator){
  const {db}=store;
  function nodes(){
@@ -89,6 +146,8 @@ export function capacity(store:Store,coord:Coordinator){
    k.running+=typeof d.running==='number'?d.running:0;
   }
   const sum=(f:(n:typeof online[number])=>number)=>online.reduce((s,n)=>s+f(n),0);
+  const withRole=open.filter(hasRole);
+  const short=deficitOf(online,withRole,needs,projects.map(p=>p.repo));
   const r={
    nodes_online:online.length,
    nodes_held:online.filter(n=>n.hold).length,
@@ -106,6 +165,9 @@ export function capacity(store:Store,coord:Coordinator){
     tools:n.tools,provides:provides(n.tools).concat(Object.keys(n.tools??{}).filter(k=>k.startsWith('pkg:'))),
     // Each ready agent's model: chosen by the owner ('default': the CLI decides), and what it last ran on here.
     models:Object.fromEntries(n.agents_detail.filter(d=>d?.state==='ready').map(d=>[d.name,{configured:typeof d.model==='string'&&d.model?d.model:'default',actual:n.last.get(d.name)??null}]))})),
+   // Free slots no open task can fill, and why (HUB.md, Deficit); replenish says what would fill them.
+   deficit:short.deficit,
+   replenish:short.replenish,
    idle:false,
   };
   r.idle=r.free>0&&takeable.length===0;
@@ -127,26 +189,49 @@ export function capacity(store:Store,coord:Coordinator){
  // when it stops. Nothing polls: an event that may change it schedules one check after delayMs, which
  // also lets the pump hand out what it can first and gathers a burst of events into one check. A
  // second hub.idle within quietMs of the last waits for the end of that time (one check, then).
- function watch(o:{delayMs?:number,quietMs?:number}={}){
-  const delayMs=o.delayMs??5000,quietMs=o.quietMs??60_000;
+ // hub.low, apart from it: when free slots have nothing they may take (the deficit) becomes more than
+ // none, grows, or a slot frees while it lasts (a task finished and nothing waits for that agent), with
+ // the numbers and what would fill them; at most one per lowMs, the last change told after it.
+ function watch(o:{delayMs?:number,quietMs?:number,lowMs?:number}={}){
+  const delayMs=o.delayMs??5000,quietMs=o.quietMs??60_000,lowMs=o.lowMs??30_000;
   const last=db.query<{type:string,ts:number},[]>("SELECT type,ts FROM event WHERE type IN ('hub.idle','hub.busy') ORDER BY seq DESC LIMIT 1").get();
   let idle=last?.type==='hub.idle',lastIdle=db.query<{ts:number},[]>("SELECT ts FROM event WHERE type='hub.idle' ORDER BY seq DESC LIMIT 1").get()?.ts??-Infinity;
-  let timer:ReturnType<typeof setTimeout>|null=null,stopped=false;
+  const lastLowRow=db.query<{ts:number,data:string},[]>("SELECT ts,data FROM event WHERE type='hub.low' ORDER BY seq DESC LIMIT 1").get();
+  let lastLow=lastLowRow?.ts??-Infinity;
+  // The deficit and free slots last told, lowered as they fall, so growing again is told; null while there is no deficit.
+  let low:{deficit:number,free:number}|null=lastLowRow?(()=>{const d=JSON.parse(lastLowRow.data);return {deficit:Number(d.deficit)||0,free:Number(d.free)||0}})():null;
+  let timer:ReturnType<typeof setTimeout>|null=null,due=Infinity,stopped=false;
+  // One check at a time, at the earliest any change asked for.
   const schedule=(ms:number)=>{
-   if(timer||stopped)return;
-   timer=setTimeout(check,Math.max(0,ms));
+   if(stopped)return;
+   const at=Date.now()+Math.max(0,ms);
+   if(timer&&due<=at)return;
+   if(timer)clearTimeout(timer);
+   due=at;timer=setTimeout(check,Math.max(0,ms));
    (timer as {unref?:()=>void}).unref?.();
   };
   function check(){
-   timer=null;
+   if(timer)clearTimeout(timer);
+   timer=null;due=Infinity;
    if(stopped)return;
    const r=report();
-   if(r.idle===idle)return;
    const now=store.now();
-   if(r.idle&&now-lastIdle<quietMs){schedule(lastIdle+quietMs-now);return}
-   idle=r.idle;
-   if(idle)lastIdle=now;
-   store.write(emit=>emit(idle?'hub.idle':'hub.busy','hub',idle?idleData(r):{free:r.free,running:r.running,queue_open:r.queue.open,takeable:r.queue.takeable},false));
+   if(r.idle!==idle){
+    if(r.idle&&now-lastIdle<quietMs)schedule(lastIdle+quietMs-now);
+    else{
+     idle=r.idle;
+     if(idle)lastIdle=now;
+     store.write(emit=>emit(idle?'hub.idle':'hub.busy','hub',idle?idleData(r):{free:r.free,running:r.running,queue_open:r.queue.open,takeable:r.queue.takeable},false));
+    }
+   }
+   const d=r.deficit.total;
+   if(d===0){low=null;return}
+   const reason=!low?'deficit':d>low.deficit?'grew':r.free>low.free?'slot-freed':null;
+   if(!reason){low={deficit:Math.min(low!.deficit,d),free:Math.min(low!.free,r.free)};return}
+   if(now-lastLow<lowMs){schedule(lastLow+lowMs-now);return}
+   lastLow=now;low={deficit:d,free:r.free};
+   store.write(emit=>emit('hub.low','hub',{deficit:d,reason,free:r.free,running:r.running,open:r.queue.open,takeable:r.queue.takeable,
+    by_node:r.deficit.by_node,by_project:r.deficit.by_project,replenish:r.replenish},false));
   }
   const off=store.listen(e=>{if(relevant(e))schedule(delayMs)});
   // Whatever the log last said may be stale after a restart: look once.

@@ -1,0 +1,232 @@
+import {isRepo,isRequires,isRoleName,limits,REQUIREMENTS} from '../shared/bus';
+import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
+import type {GitHubApp} from './github-app';
+import type {Emit,Store} from './store';
+
+// Pipeline rules (HUB.md, Rules): the follow-ups a project always wants, opened by the hub itself
+// instead of one assignment at a time. A rule says on which triggers, for which items (when), which
+// roles get a task: when a pull request Kinetic opened gets a head, review it and audit it four ways
+// at that head. Each task opens on the item at its current head, carrying the rule's requires,
+// instructions and priority; the same (repository, number, role, head) never opens twice, so a
+// rule that fires again, a chain that comes back round, or a label asking for the same work changes
+// nothing. A new head supersedes live tasks of the old one (Coordinator.open), and the results of
+// finished ones are marked stale (headMoved). Choosing what else to work on, exceptions and merging
+// stay with the brain.
+//
+// rule.defined | rule.removed   subject the rule's name, data {project?, on, roles, when, version, by?}
+// rule.fired                    subject the rule's name, data {rule, project?, on, repo, number, kind, head, url, opened, skipped}
+
+export const TRIGGERS=['pull_request.opened','pull_request.kinetic','pull_request.synchronize','pull_request.labeled:LABEL','issue.labeled:LABEL','task.done:ROLE'];
+export type RuleRole={role:string,requires?:string[],instructions?:string,priority?:number};
+export type RuleWhen={draft?:boolean,bots?:boolean,labels?:string[],not_labels?:string[],paths?:string[],base?:string[]};
+export type RuleSpec={on:string[],roles:RuleRole[],when:RuleWhen};
+export type Rule=RuleSpec&{name:string,project:string|null,version:number,updated_at:number};
+// What a trigger knows about the item it fired for.
+export type RuleItem={repo:string,kind:'pr'|'issue',number:number,head:string|null,base:string|null,draft:boolean,bot:boolean,labels:string[],url:string|null,
+ opening:Omit<Opening,'role'>};
+
+const isTrigger=(v:unknown):v is string=>typeof v==='string'&&v.length<=120&&
+ (/^pull_request\.(opened|kinetic|synchronize)$/.test(v)||/^(issue|pull_request)\.labeled:[^\s].{0,99}$/.test(v)||/^task\.done:[a-z][a-z0-9-]{0,31}$/.test(v));
+const strings=(v:unknown,what:string,max=20)=>{
+ if(v===undefined)return undefined;
+ if(!Array.isArray(v)||v.length>max||!v.every(x=>typeof x==='string'&&x.trim()&&x.length<=200))throw new Refused('invalid',`${what} is a list of at most ${max} names`);
+ return v.map(x=>x.trim());
+};
+// A rule as the hub keeps it, or Refused with what is wrong.
+export function ruleSpec(a:{on?:unknown,roles?:unknown,when?:unknown}):RuleSpec{
+ const on=typeof a.on==='string'?[a.on]:a.on;
+ if(!Array.isArray(on)||!on.length||on.length>8||!on.every(isTrigger))throw new Refused('invalid',`on is a trigger or a list of up to 8: ${TRIGGERS.join(', ')}`);
+ if(!Array.isArray(a.roles)||!a.roles.length||a.roles.length>16)throw new Refused('invalid','roles is a list of 1 to 16 {role, requires?, instructions?, priority?}');
+ const seen=new Set<string>();
+ const roles=a.roles.map((r:any):RuleRole=>{
+  if(!r||typeof r!=='object'||!isRoleName(r.role))throw new Refused('invalid','Each of roles names a role: lowercase letters, digits and dashes');
+  if(seen.has(r.role))throw new Refused('invalid',`Role ${r.role} is listed twice`);
+  seen.add(r.role);
+  for(const k of Object.keys(r))if(!['role','requires','instructions','priority'].includes(k))throw new Refused('invalid',`Unknown field ${k} in roles`);
+  if(r.requires!==undefined&&!isRequires(r.requires))throw new Refused('invalid',`requires is a list of at most 8 of ${Object.keys(REQUIREMENTS).join(', ')}, or pkg:NAME`);
+  if(r.instructions!==undefined&&(typeof r.instructions!=='string'||Buffer.byteLength(r.instructions.trim())>limits.instructions))throw new Refused('invalid',`instructions are at most ${limits.instructions} bytes of text`);
+  if(r.priority!==undefined&&(!Number.isSafeInteger(r.priority)||Math.abs(r.priority)>1_000_000))throw new Refused('invalid','priority is a whole number');
+  return {role:r.role,...r.requires?.length?{requires:r.requires}:{},...r.instructions?.trim()?{instructions:r.instructions.trim()}:{},...r.priority!==undefined?{priority:r.priority}:{}};
+ });
+ const w=a.when??{};
+ if(!w||typeof w!=='object'||Array.isArray(w))throw new Refused('invalid','when is an object');
+ const wr=w as Record<string,unknown>;
+ for(const k of Object.keys(wr))if(!['draft','bots','labels','not_labels','paths','base'].includes(k))throw new Refused('invalid',`Unknown filter ${k}: when takes draft, bots, labels, not_labels, paths, base`);
+ for(const k of ['draft','bots'])if(wr[k]!==undefined&&typeof wr[k]!=='boolean')throw new Refused('invalid',`when.${k} is true or false`);
+ const when:RuleWhen={};
+ if(wr.draft!==undefined)when.draft=wr.draft as boolean;
+ if(wr.bots!==undefined)when.bots=wr.bots as boolean;
+ for(const k of ['labels','not_labels','paths','base'] as const){const v=strings(wr[k],`when.${k}`);if(v?.length)when[k]=v}
+ return {on:[...new Set(on as string[])],roles,when};
+}
+
+// A glob over a path: ** any directories, * any characters but /, ? one. A pattern without a / matches
+// the file's name in any directory.
+export function glob(pattern:string){
+ const p=pattern.replace(/^\/+/,'');
+ let re='';
+ for(let i=0;i<p.length;i++){
+  const c=p[i]!;
+  if(c==='*'&&p[i+1]==='*'){re+=p[i+2]==='/'?'(?:.*/)?':'.*';i+=p[i+2]==='/'?2:1}
+  else if(c==='*')re+='[^/]*';
+  else if(c==='?')re+='[^/]';
+  else re+=c.replace(/[.+^${}()|[\]\\]/g,'\\$&');
+ }
+ return new RegExp(p.includes('/')?`^${re}$`:`(?:^|/)${re}$`);
+}
+const anyGlob=(patterns:string[],values:string[])=>{const res=patterns.map(glob);return values.some(v=>res.some(r=>r.test(v)))};
+
+export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{}){
+ const {db}=store;
+ type Row={name:string,project:string,spec:string,version:number,updated_at:number};
+ const fromRow=(r:Row):Rule=>{const s=JSON.parse(r.spec) as RuleSpec;return {name:r.name,project:r.project||null,on:s.on,roles:s.roles,when:s.when??{},version:r.version,updated_at:r.updated_at}};
+ const one=(name:string,project:string)=>db.query<Row,[string,string]>('SELECT * FROM rule WHERE name=? AND lower(project)=lower(?)').get(name,project);
+ const projectName=(repo:string)=>db.query<{full_name:string},[string]>('SELECT full_name FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.full_name??null;
+ // The rules that apply in a repository: its own, and the hub-wide ones it has no rule of the same name for.
+ function applying(repo:string):Rule[]{
+  const rows=db.query<Row,[string]>("SELECT * FROM rule WHERE project='' OR lower(project)=lower(?) ORDER BY name,project DESC").all(repo);
+  const out=new Map<string,Rule>();
+  for(const r of rows)if(!out.has(r.name))out.set(r.name,fromRow(r));
+  return [...out.values()];
+ }
+ // rule_task.rule: NAME, or NAME@owner/repo for a project's rule.
+ const key=(r:{name:string,project:string|null})=>`${r.name}${r.project?'@'+r.project.toLowerCase():''}`;
+ const stats=(r:{name:string,project:string|null})=>db.query<{fired:number,last:number|null},[string]>('SELECT COUNT(*) AS fired,max(created_at) AS last FROM rule_task WHERE rule=?').get(key(r))!;
+
+ // The files a pull request changes, for when.paths; null when GitHub cannot say.
+ async function changedFiles(repo:string,number:number):Promise<string[]|null>{
+  if(!app)return null;
+  const inst=db.query<{installation_id:number},[string]>('SELECT installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.installation_id;
+  if(!inst)return null;
+  const out:string[]=[];
+  try{
+   for(let page=1;page<=3;page++){
+    const list=await app.installationJson(inst,`/repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`);
+    if(!Array.isArray(list))return null;
+    for(const f of list)if(typeof f?.filename==='string')out.push(f.filename);
+    if(list.length<100)break;
+   }
+  }catch(e){log({level:'warn',job:'rules',repo,number,error:String((e as Error)?.message??e).slice(0,200)});return null}
+  return out;
+ }
+ // Whether a rule's filters let this item through; files are fetched only when a rule asks for paths.
+ async function passes(w:RuleWhen,i:RuleItem,files:()=>Promise<string[]|null>){
+  if(i.kind==='pr'&&i.draft&&w.draft!==true)return false;
+  if(w.bots===false&&i.bot)return false;
+  const labels=new Set(i.labels.map(l=>l.toLowerCase()));
+  if(w.labels&&!w.labels.every(l=>labels.has(l.toLowerCase())))return false;
+  if(w.not_labels&&w.not_labels.some(l=>labels.has(l.toLowerCase())))return false;
+  if(w.base&&!(i.base&&anyGlob(w.base,[i.base])))return false;
+  if(w.paths){
+   if(i.kind!=='pr')return false;
+   const f=await files();
+   if(!f||!anyGlob(w.paths,f))return false;
+  }
+  return true;
+ }
+
+ // Opens a rule's roles on an item, each once per head. Returns the rule.fired data, or null when it did nothing worth telling.
+ function open(emit:Emit,rule:Rule,trigger:string,i:RuleItem){
+  const head=i.kind==='pr'?i.head??i.opening.ref:'';
+  const opened:string[]=[],skipped:{role:string,reason:string,task?:string}[]=[];
+  for(const r of rule.roles){
+   if(!coord.role(r.role,i.repo)){skipped.push({role:r.role,reason:'no-role'});continue}
+   // Never the same work twice: a task for this item, role and head (for an issue, any live or finished one) is enough.
+   const had=i.kind==='pr'
+    ?db.query<{id:number},[string,number,string,string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ref=? AND parent IS NULL ORDER BY id DESC LIMIT 1").get(i.repo,i.number,r.role,head)
+    :db.query<{id:number},[string,number,string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(i.repo,i.number,r.role);
+   if(had){skipped.push({role:r.role,reason:'exists',task:String(had.id)});continue}
+   if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND head=?').get(i.repo,i.number,r.role,head)){skipped.push({role:r.role,reason:'exists'});continue}
+   const t=coord.open({...i.opening,role:r.role});
+   db.run('INSERT OR IGNORE INTO rule_task (repo,number,role,head,task,rule,created_at) VALUES (lower(?),?,?,?,?,?,?)',[i.repo,i.number,r.role,head,t.id,key(rule),store.now()]);
+   if(r.priority!==undefined)coord.prioritize(t.id,r.priority);
+   if(r.requires)coord.require(t.id,r.requires,{token:`rule ${rule.name}`,scope:'brain'});
+   if(r.instructions)coord.instruct(t.id,r.instructions,{by:{token:`rule ${rule.name}`,scope:'brain'}});
+   opened.push(String(t.id));
+  }
+  if(!opened.length&&!skipped.some(s=>s.reason!=='exists'))return null;
+  const data={rule:rule.name,...rule.project?{project:rule.project}:{},on:trigger,repo:i.repo,number:i.number,kind:i.kind,head:i.kind==='pr'?head:null,url:i.url,opened,skipped};
+  emit('rule.fired',rule.name,data,false);
+  return data;
+ }
+
+ const api={
+  list(project?:string|null):(Rule&{fired:number,last_fired_at:number|null})[]{
+   const rows=db.query<Row,[string|null]>("SELECT * FROM rule WHERE ?1 IS NULL OR project='' OR lower(project)=lower(?1) ORDER BY name,project").all(project??null);
+   return rows.map(fromRow).map(r=>{const s=stats(r);return {...r,fired:s.fired,last_fired_at:s.last}});
+  },
+  get:(name:string,project?:string|null)=>{const r=one(name,project??'');return r?fromRow(r):null},
+  define(name:string,spec:{on?:unknown,roles?:unknown,when?:unknown},by?:Record<string,unknown>,project?:string|null){
+   if(!isRoleName(name))throw new Refused('invalid','Rule names are lowercase letters, digits and dashes, starting with a letter, at most 32');
+   const s=ruleSpec(spec);
+   let scope='';
+   if(project){
+    if(!isRepo(project))throw new Refused('invalid','project is a repository, OWNER/NAME');
+    scope=projectName(project)??'';
+    if(!scope)throw new Refused('invalid',`${project} is not a project on this hub`);
+   }
+   return store.write(emit=>{
+    const version=(one(name,scope)?.version??0)+1;
+    db.run('INSERT INTO rule (name,project,spec,version,updated_at) VALUES (?,?,?,?,?) ON CONFLICT (name,project) DO UPDATE SET spec=excluded.spec,version=excluded.version,updated_at=excluded.updated_at',
+     [name,scope,JSON.stringify(s),version,store.now()]);
+    emit('rule.defined',name,{...scope?{project:scope}:{},...s,version,...by?{by}:{}});
+    return api.get(name,scope)!;
+   });
+  },
+  remove(name:string,by?:Record<string,unknown>,project?:string|null){
+   return store.write(emit=>{
+    const r=one(name,project??'');
+    if(!r)return false;
+    db.run('DELETE FROM rule WHERE name=? AND project=?',[r.name,r.project]);
+    emit('rule.removed',name,{...r.project?{project:r.project}:{},...by?{by}:{}});
+    return true;
+   });
+  },
+  // Whether any rule of the repository listens for one of these triggers (so a caller fetches what an item needs only then).
+  wants:(repo:string,triggers:string[])=>applying(repo).some(r=>r.on.some(t=>triggers.includes(t))),
+  // Something happened to an item: every rule of its repository listening for one of the triggers opens its roles.
+  async fire(triggers:string[],i:RuleItem){
+   const matching=applying(i.repo).map(r=>({r,on:r.on.find(t=>triggers.includes(t))})).filter((x):x is {r:Rule,on:string}=>!!x.on);
+   if(!matching.length)return [];
+   let files:Promise<string[]|null>|null=null;
+   const filesOnce=()=>files??=changedFiles(i.repo,i.number);
+   const out:NonNullable<ReturnType<typeof open>>[]=[];
+   for(const {r,on} of matching){
+    if(!await passes(r.when,i,filesOnce))continue;
+    const fired=store.write(emit=>open(emit,r,on,i));
+    if(fired)out.push(fired);
+   }
+   return out;
+  },
+  // A pull request moved to a new head: what was done for an older one is stale.
+  headMoved(repo:string,number:number,head:string){
+   return store.write(emit=>{
+    const rows=db.query<{id:number,ref:string},[string,number,string]>("SELECT id,ref FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL AND state='done' AND ref<>? AND stale_at IS NULL").all(repo,number,head);
+    for(const t of rows){
+     db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);
+     emit('task.stale',String(t.id),{repo,number,ref:t.ref,head},true);
+    }
+    return rows.length;
+   });
+  },
+  // A chain: a top-level task finished, so the rules on task.done:ROLE open their roles on the same item at the same head.
+  async chain(t:Task){
+   if(t.parent!==null||t.state!=='done'||t.stale_at!==null)return [];
+   const trigger=`task.done:${t.role}`;
+   if(!api.wants(t.repo,[trigger]))return [];
+   const item=db.query<{kind:string,author:string|null,labels:string,state:string,draft:number,url:string,head:string|null},[string,number]>('SELECT * FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number);
+   if(item?.state==='closed')return [];
+   return api.fire([trigger],{repo:t.repo,kind:t.kind,number:t.number,head:t.kind==='pr'?t.ref:null,base:t.base,draft:item?.draft===1,bot:!!item?.author?.endsWith('[bot]'),
+    labels:item?JSON.parse(item.labels):[],url:item?.url??null,
+    opening:{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}});
+  },
+ };
+ // Chains run as soon as a task is done.
+ store.listen(e=>{
+  if(e.type!=='task.done')return;
+  const t=coord.task(Number(e.subject));
+  if(t)void api.chain(t).catch(err=>log({level:'error',job:'rules',task:t.id,error:String((err as Error)?.message??err).slice(0,300)}));
+ });
+ return api;
+}
+export type Rules=ReturnType<typeof rules>;

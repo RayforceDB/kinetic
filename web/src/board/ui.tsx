@@ -218,6 +218,7 @@ export function TaskCard({ c, children, compact = false }: { c: Card; children?:
         <span className="tcard-ref"><span className={`st-dot st-${c.state}`} title={stateName(c.state)} />{(() => { const I = c.kind === "pr" ? KindIcon.pr : KindIcon.issue; return <I aria-hidden="true" className={`kind-ic k-${c.kind}`} />; })()}{c.repo.split("/")[1]}#{c.number}</span>
         <RoleTag role={c.role} />
         {c.handoffs > 0 && <span className="tag hand" title="Times an agent stopped and another continued">{c.handoffs} handoff{c.handoffs === 1 ? "" : "s"}</span>}
+        {c.stale_at ? <span className="tag stale" title="The pull request moved to a newer head after this was done for it">stale</span> : null}
       </div>
       <h3 className="tcard-title"><Link to={taskPath(c.id)}>{c.title}</Link></h3>
       {!compact && (

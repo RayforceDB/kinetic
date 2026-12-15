@@ -435,6 +435,26 @@ CREATE INDEX IF NOT EXISTS web_session_expiry ON web_session (expires_at);
 // labelled or not, with its checks at the latest head (checks, JSON); pending_priority a priority to apply when the task for (repo, number, role) opens;
 // a task whose pull request Kinetic opened keeps how it ended on GitHub (merged_at, closed_at), its
 // latest review (review_state) and its checks at the latest head (checks, JSON).
+export const rulesDdl=`
+CREATE TABLE IF NOT EXISTS rule (
+ name TEXT NOT NULL,
+ project TEXT NOT NULL DEFAULT '',
+ spec TEXT NOT NULL,
+ version INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL,
+ PRIMARY KEY (name, project)
+) STRICT;
+CREATE TABLE IF NOT EXISTS rule_task (
+ repo TEXT NOT NULL,
+ number INTEGER NOT NULL,
+ role TEXT NOT NULL,
+ head TEXT NOT NULL,
+ task INTEGER NOT NULL,
+ rule TEXT NOT NULL,
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY (repo, number, role, head)
+) STRICT;
+`;
 export const itemDdl=`
 CREATE TABLE IF NOT EXISTS item (
  repo TEXT NOT NULL,
@@ -549,6 +569,13 @@ export const migrations:((db:Database)=>void)[]=[
    created_at INTEGER NOT NULL,
    PRIMARY KEY (repo, number, role)
   ) STRICT`);
+ },
+ // Version 14: pipeline rules (rules.ts): what to open when something happens to an item, per project
+ // or hub-wide; rule_task, every task a rule opened, keyed so the same (item, role, head) never opens
+ // twice; and a task's stale_at, when the pull request it was done for moved past its head.
+ db=>{
+  db.exec(rulesDdl);
+  if(!columns(db,'task').has('stale_at'))db.run('ALTER TABLE task ADD COLUMN stale_at INTEGER');
  },
 ];
 export const schemaVersion=migrations.length;

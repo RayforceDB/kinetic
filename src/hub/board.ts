@@ -5,6 +5,8 @@ import {defaultRole} from './github-events';
 import {defaultRoles} from './schema';
 import {outcome} from './item-events';
 import {mainModel} from '../shared/bus';
+import type {Rules} from './rules';
+import type {Capacity} from './capacity';
 
 // What the board reads over the bus (ARCHITECTURE.md, The board): one snapshot
 // for the first paint, one task at a time and a person's recent messages, each
@@ -16,7 +18,7 @@ import {mainModel} from '../shared/bus';
 const recentMs=7*24*3600_000;
 const worked="(a.outcome='done' OR a.entries>0 OR a.checkpoint>=0)";
 const cardSql=`SELECT t.id,t.parent,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.created_at,t.ended_at,t.comment_url,t.pull_url,
- t.merged_at,t.closed_at,t.review_state,t.checks,
+ t.merged_at,t.closed_at,t.review_state,t.checks,t.stale_at,
  (SELECT json_object('login',a.login,'agent',a.agent,'models',json(a.models),'since',a.assigned_at,'attempt',a.n,'input_tokens',a.input_tokens,'output_tokens',a.output_tokens,'cost_usd',a.cost_usd) FROM attempt a WHERE a.task=t.id AND a.outcome IS NULL) AS live,
  (SELECT json_group_array(login) FROM (SELECT a.login,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.login IS NOT NULL AND ${worked} GROUP BY a.account ORDER BY first)) AS contributors,
  (SELECT json_group_array(agent) FROM (SELECT a.agent,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.agent IS NOT NULL GROUP BY a.agent ORDER BY first)) AS agents,
@@ -35,7 +37,7 @@ const card=(r:Record<string,unknown>):Card=>{
 // The board's columns.
 export const column=(state:string)=>state==='open'?'todo':state==='assigned'?'doing':state==='waiting'?'waiting':state==='done'?'done':'closed';
 // Public task events, in the order they happened: the task's history as anyone may see it.
-const timelineTypes=['task.opened','result.merged','result.closed','result.reviewed','result.checks','task.started','task.released','task.handoff','task.waiting','task.resumed','task.done','task.published',
+const timelineTypes=['task.opened','task.stale','result.merged','result.closed','result.reviewed','result.checks','task.started','task.released','task.handoff','task.waiting','task.resumed','task.done','task.published',
  'task.abandoned','task.cancelled','task.superseded','task.reopened','task.spawned','task.prioritized','task.required','task.instructed'];
 // Private timeline events: only those who see the task get them.
 const privateTimeline=(type:string)=>type.startsWith('result.')||type==='task.instructed';
@@ -63,7 +65,7 @@ function activityOf(r:Row):Activity{
   url:d.comment?.url??(typeof d.comment==='string'?d.comment:undefined)??d.review?.url??d.url??null};
 }
 
-export function board(store:Store,rooms:Rooms,access:Access){
+export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,capacity?:Capacity}={}){
  const {db}=store;
  const now=()=>store.now();
  const dayStart=()=>{const d=new Date(now());d.setUTCHours(0,0,0,0);return d.getTime()};
@@ -204,7 +206,12 @@ export function board(store:Store,rooms:Rooms,access:Access){
      tasks:{total:mine.reduce((n,u)=>n+u.total,0),live:mine.reduce((n,u)=>n+u.live,0)}};
    });
    const projects=db.query<{repo:string},[]>('SELECT full_name AS repo FROM projects WHERE active=1 ORDER BY lower(full_name)').all().map(p=>p.repo);
-   return {roles,defaults:defaultRole,builtin:Object.keys(defaultRoles),projects,can_edit:access.operator(who)};
+   // Pipeline rules (rules.ts) are no secret either; the deficit names nodes, so only operators get it.
+   const rules=more.rules?.list()??[];
+   const operator=access.operator(who);
+   const r=operator?more.capacity?.report():undefined;
+   return {roles,defaults:defaultRole,builtin:Object.keys(defaultRoles),projects,can_edit:operator,rules,
+    ...r?{reserve:{free:r.free,running:r.running,open:r.queue.open,deficit:r.deficit.total,replenish:r.replenish,by_project:r.deficit.by_project}}:{}};
   },
   // A role's versions, newest first, from its role.defined and role.removed events (of one project's role, or the hub-wide one).
   roleHistory(name:string,project?:string,limit=100){

@@ -143,6 +143,9 @@ function apply(e: HubEvent) {
     case "task.superseded":
       if (card) put({ ...card, state: e.type.slice(5), ended_at: e.ts, live: null });
       break;
+    case "task.stale":
+      if (card) put({ ...card, stale_at: e.ts });
+      break;
     case "task.reopened":
       if (card) put({ ...card, state: "open", ended_at: null });
       break;
