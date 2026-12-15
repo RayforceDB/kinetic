@@ -1,10 +1,13 @@
 import {isMention,isRoom,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
+import type {Access} from './access';
 
 // Chat rooms (ARCHITECTURE.md, Rooms). A message is a room.message event; its
 // seq is its id. #lobby and one room per project are public; #task/ID is the
-// task's thread, readable by operators, the brain and the contributors whose
-// agents worked on the task; rooms the owner or brain create may be either.
+// task's thread, readable by operators, the brain, the maintainers of the task's
+// repository and the contributors whose agents worked on the task (access.ts);
+// rooms the owner or brain create may be either. Maintainers, operators and the
+// brain decide approval requests.
 // Mentions route messages: outside its own thread an agent sees only what
 // mentions @agent:TASK or answers something it said.
 
@@ -33,7 +36,7 @@ export function createRoom(emit:Emit,store:Store,name:string,isPublic:boolean,ta
 export const toMessage=(e:HubEvent):Message=>({seq:e.seq,ts:e.ts,room:e.subject,from:e.data.from,kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
  ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{}});
 
-export function rooms(store:Store,onApproval?:(task:number,request:number,decision:'approve'|'deny')=>void){
+export function rooms(store:Store,onApproval?:(task:number,request:number,decision:'approve'|'deny')=>void,access?:Access){
  const {db}=store;
  const recent=new Map<string,number[]>();
  const room=(name:string)=>db.query<{name:string,public:number,task:number|null},[string]>('SELECT name,public,task FROM room WHERE name=?').get(name);
@@ -44,11 +47,11 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const r=room(name);
   if(!r)return false;
   if(r.public)return true;
-  if(who.kind==='brain')return true;
+  if(who.kind==='brain'||access?.operator(who))return true;
   const task=r.task??taskOf(name);
   if(task===null)return false;
   if(who.kind==='agent')return who.task===task;
-  if(who.kind==='person')return worked(task,who.account);
+  if(who.kind==='person')return access?access.seesTask(who,task):worked(task,who.account);
   return false;
  }
  // Whether a message reaches this reader: agents outside their thread only see what is meant for them.
@@ -82,7 +85,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(opts.reply_to!==undefined&&(!replied||replied.room!==name))throw new RoomError('invalid','reply_to is not a message in this room');
   if((kind==='answer'||kind==='approval.reply')&&!replied)throw new RoomError('invalid',`An ${kind} needs reply_to`);
   if(kind==='approval.reply'){
-   if(who.kind!=='brain')throw new RoomError('denied','Only operators and the brain approve, for now');
+   const task=taskOf(name);
+   if(who.kind!=='brain'&&!(who.kind==='person'&&task!==null&&access?.approves(who,task)))throw new RoomError('denied','Only maintainers of the project, operators and the brain decide approvals');
    if(replied!.kind!=='approval.request')throw new RoomError('invalid','reply_to is not an approval request');
    if(opts.decision!=='approve'&&opts.decision!=='deny')throw new RoomError('invalid','An approval reply has decision approve or deny');
    if(db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND json_extract(data,'$.kind')='approval.reply' AND json_extract(data,'$.reply_to')=?").get(name,replied!.seq))
@@ -100,9 +104,15 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return toMessage(e);
  }
 
- function read(who:Reader,name:string,since=0,limit=200):Message[]{
+ // newest: only the newest that many messages (people's reads; agents read in order).
+ function read(who:Reader,name:string,since=0,limit=200,newest?:number):Message[]{
   if(!isRoom(name))throw new RoomError('invalid','Invalid room name');
   if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
+  if(newest!==undefined&&who.kind!=='agent'){
+   const cut=db.query<{seq:number},[string,number,number]>("SELECT seq FROM event WHERE subject=? AND type='room.message' AND seq>? ORDER BY seq DESC LIMIT 1 OFFSET ?").get(name,since,newest-1);
+   if(cut)since=cut.seq-1;
+   limit=newest;
+  }
   const own=ownSeqs(who,name),out:Message[]=[];
   let last=since;
   for(;;){
@@ -118,7 +128,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    (SELECT COUNT(*) FROM event e WHERE e.subject=r.name AND e.type='room.message') AS messages,
    (SELECT max(seq) FROM event e WHERE e.subject=r.name AND e.type='room.message') AS last
    FROM room r ORDER BY r.name`).all();
-  return all.filter(r=>r.public||who.kind==='brain'||(who.kind==='agent'&&r.task===who.task)||(who.kind==='person'&&r.task!==null&&worked(r.task,who.account)))
+  return all.filter(r=>r.public||who.kind==='brain'||access?.operator(who)||(who.kind==='agent'&&r.task===who.task)
+   ||(who.kind==='person'&&r.task!==null&&(access?access.seesTask(who,r.task):worked(r.task,who.account))))
    .map(r=>({room:r.name,public:r.public===1,messages:r.messages,last:r.last}));
  }
 

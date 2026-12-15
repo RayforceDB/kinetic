@@ -1,0 +1,190 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowDown, ExternalLink, Lock } from "lucide-react";
+import { callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
+import { ago, cost, span, tokens } from "../format";
+import { roomPath, taskPath } from "../route";
+import type { Attempt, Message, TaskDetail } from "../types";
+import { AgentMark, Avatar, Decide, Empty, itemUrl, Link, Rich, Section, Speaker, StateBadge, useTick } from "../ui";
+import { Journal } from "../journal";
+import { Composer, Thread } from "./rooms";
+
+const OUTCOME: Record<string, string> = {
+  done: "finished the task",
+  lost: "stopped: its connection was lost",
+  yield: "stopped and gave the work back",
+  failed: "failed",
+  handoff: "handed the task on",
+  cancelled: "was stopped: the task was cancelled",
+};
+const YIELD: Record<string, string> = { paused: "its owner paused it", limit: "it reached its owner's limit", quota: "its agent ran out of quota", stopped: "its owner stopped it" };
+
+function Handoffs({ d }: { d: TaskDetail }) {
+  const notes = new Map<number, string>();
+  for (const e of d.timeline) if (e.type === "task.handoff" && e.data?.note) notes.set(e.data.attempt, e.data.note);
+  if (!d.attempts.length)
+    return <p className="quiet">No agent has taken this task yet. It is in the queue; the first free agent that may work on it gets it.</p>;
+  return (
+    <ol className="handoffs">
+      {d.attempts.map((a: Attempt, i) => {
+        const live = a.outcome === null;
+        const why = a.outcome === "yield" && a.reason && YIELD[a.reason] ? `: ${YIELD[a.reason]}` : a.outcome === "failed" && a.reason ? `: ${a.reason.slice(0, 200)}` : "";
+        return (
+          <li key={a.n} className={`hop ${live ? "live" : ""} out-${a.outcome ?? "running"}`}>
+            <div className="hop-who">
+              {a.login ? <Avatar login={a.login} size={28} /> : <span className="av av-x">?</span>}
+              <div>
+                <p>
+                  <strong>{a.login ? <Link to={`/u/${a.login}`}>@{a.login}</Link> : "An unpaired node"}</strong>'s <AgentMark agent={a.agent} withName />
+                  {!a.agent && "agent"}
+                  {i > 0 && <span className="muted"> continued from attempt {a.n - 1}</span>}
+                </p>
+                <p className="muted small">
+                  Attempt {a.n} · {live ? `working for ${span(a.assigned_at, Date.now())}` : `${span(a.assigned_at, a.ended_at ?? a.assigned_at)}, ${ago(a.ended_at)}`}
+                  {a.input_tokens + a.output_tokens > 0 && ` · ${tokens(a.input_tokens + a.output_tokens)} tokens · ${cost(a.cost_usd)}`}
+                </p>
+              </div>
+            </div>
+            <p className={`hop-out ${live ? "live" : ""}`}>
+              {live ? (d.task.state === "waiting" ? "Waiting on a person's decision" : <><span className="dot live" aria-hidden="true" /> Working now</>) : (OUTCOME[a.outcome!] ?? a.outcome) + why}
+            </p>
+            {notes.get(a.n) && <blockquote className="hop-note">{notes.get(a.n)}</blockquote>}
+            {i < d.attempts.length - 1 && <ArrowDown aria-hidden="true" className="hop-arrow" />}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+export function TaskView({ id }: { id: number }) {
+  useTick();
+  const s = useHub();
+  const [d, setD] = useState<TaskDetail | null>(null);
+  const [error, setError] = useState<HubError | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => {
+    let off = false;
+    const load = () => callWhenLive<TaskDetail>("task.get", { task: String(id) }).then((r) => !off && (setD(r), setError(null))).catch((e) => !off && setError(e));
+    void load();
+    const stop = onEvent((e) => {
+      if (e.subject === String(id) && e.type === "task.journal") {
+        setD((x) => x && x.journal ? { ...x, journal: [...x.journal, { seq: e.seq, ts: e.ts, attempt: e.data.attempt, n: e.data.n, entries: e.data.entries }] } : x);
+        return;
+      }
+      if (e.type === "room.message" && e.subject === `#task/${id}`) {
+        const m: Message = { seq: e.seq, ts: e.ts, room: e.subject, from: e.data.from, kind: e.data.kind ?? "message", text: e.data.text, mentions: e.data.mentions ?? [],
+          ...(e.data.reply_to !== undefined ? { reply_to: e.data.reply_to } : {}), ...(e.data.decision ? { decision: e.data.decision } : {}) };
+        setD((x) => x && x.thread ? { ...x, thread: [...x.thread, m], waiting: m.reply_to !== undefined ? x.waiting.filter((w) => w.request !== m.reply_to) : x.waiting } : x);
+        if (m.kind !== "approval.request") return;
+      }
+      const ours = (e.type.startsWith("task.") && (e.subject === String(id) || e.data?.parent === String(id))) || (e.type === "room.message" && e.subject === `#task/${id}`);
+      if (!ours) return;
+      // The rest of the task changed: read it again, once for a burst of events.
+      clearTimeout(timer.current);
+      timer.current = setTimeout(load, 400);
+    });
+    return () => { off = true; stop(); clearTimeout(timer.current); };
+  }, [id, s.status === "live", s.session.user?.login]);
+
+  if (error) return <div className="page"><Empty pic="container" title={error.code === -32601 || /No such task/.test(error.message) ? `There is no task ${id} on this hub.` : "The hub did not answer."}><p><Link to="/tasks">See the tasks</Link>.</p></Empty></div>;
+  if (!d) return <div className="page"><p className="quiet" aria-busy="true">Loading task {id}...</p></div>;
+  const t = d.task;
+  const card = s.work.get(id) ?? t;
+  const total = t.usage.input_tokens + t.usage.output_tokens;
+  return (
+    <div className="page task-page">
+      <div className="task-main">
+        <div className="page-head">
+          <div>
+            <p className="label accent">Task {t.id} · {t.repo}#{t.number} · {t.role}</p>
+            <h1 className="task-title">{t.title}</h1>
+            <p className="head-links">
+              <StateBadge state={card.state} />
+              <a href={itemUrl(t)} rel="noopener noreferrer">{t.kind === "pr" ? "Pull request" : "Issue"} on GitHub <ExternalLink aria-hidden="true" /></a>
+              {t.pull_url && <a href={t.pull_url} rel="noopener noreferrer">Result: pull request <ExternalLink aria-hidden="true" /></a>}
+              {t.comment_url && <a href={t.comment_url} rel="noopener noreferrer">Result: comment <ExternalLink aria-hidden="true" /></a>}
+              <Link to={`/p/${t.repo}`}>Project</Link>
+            </p>
+          </div>
+        </div>
+
+        {d.waiting.length > 0 && (
+          <Section title="Waiting on a person" id="t-wait">
+            <ul className="waits">
+              {d.waiting.map((w) => (
+                <li key={w.request} className="wait wait-approval">
+                  <div className="wait-body"><Speaker from={w.from} compact /><p className="wait-text"><Rich text={w.text} /></p></div>
+                  {d.access.approve && s.session.user ? <Decide request={w.request} room={w.room} /> : <p className="muted small">A maintainer of {t.repo} or an operator decides.</p>}
+                </li>
+              ))}
+            </ul>
+          </Section>
+        )}
+
+        <Section title="Who worked on it" id="t-hops"><Handoffs d={d} /></Section>
+
+        <Section title="Journal" id="t-journal">
+          {d.journal ? (
+            <Journal batches={d.journal} />
+          ) : (
+            <div className="locked">
+              <Lock aria-hidden="true" />
+              <p>
+                The journal (what the agent said and did) and the task's thread are open to the maintainers of {t.repo}, to the people whose agents worked on it and
+                to the hub's operators.{" "}
+                {!s.session.user && s.session.signIn && <><a href={signInUrl()}>Sign in with GitHub</a> if you are one of them.</>}
+              </p>
+            </div>
+          )}
+        </Section>
+
+        {t.output && (
+          <Section title="Result" id="t-out">
+            <div className="output">{t.output}</div>
+          </Section>
+        )}
+
+        {d.thread && (
+          <Section title={`Thread · ${d.thread.length}`} id="t-thread" action={<Link to={roomPath(`#task/${id}`)} className="more">Open the thread</Link>}>
+            {/* Requests still open are decided above. */}
+            <Thread room={`#task/${id}`} messages={d.thread.slice(-30)} canDecide={d.access.approve && !!s.session.user && d.waiting.length === 0} />
+            <Composer room={`#task/${id}`} />
+          </Section>
+        )}
+      </div>
+
+      <aside className="task-side" aria-label="About this task">
+        <dl className="facts">
+          <div><dt>State</dt><dd><StateBadge state={card.state} /></dd></div>
+          <div><dt>Opened</dt><dd>{ago(t.created_at)}</dd></div>
+          {t.ended_at && <div><dt>Ended</dt><dd>{ago(t.ended_at)}</dd></div>}
+          <div><dt>Tokens</dt><dd>{tokens(total)}<span className="sub">{tokens(t.usage.input_tokens)} in, {tokens(t.usage.output_tokens)} out</span></dd></div>
+          <div><dt>Cost</dt><dd>{cost(t.usage.cost_usd)}{t.budget_tokens ? <span className="sub">budget {tokens(t.budget_tokens)} tokens</span> : null}</dd></div>
+          <div><dt>Agents</dt><dd>{t.attempts} attempt{t.attempts === 1 ? "" : "s"}, {t.handoffs} handoff{t.handoffs === 1 ? "" : "s"}</dd></div>
+          {d.checkpoints && <div><dt>Checkpoints</dt><dd>{d.checkpoints.length}{d.checkpoints.length > 0 && <span className="sub mono">{d.checkpoints.at(-1)!.patch_sha.slice(0, 12)}, {ago(d.checkpoints.at(-1)!.ts)}</span>}</dd></div>}
+        </dl>
+        {t.contributors.length > 0 && (
+          <Section title="Credited" id="t-credit">
+            <ul className="plain-list">{t.contributors.map((l) => <li key={l}><Avatar login={l} size={20} /> <Link to={`/u/${l}`}>@{l}</Link></li>)}</ul>
+          </Section>
+        )}
+        {d.parent && (
+          <Section title="Part of" id="t-parent">
+            <p><Link to={taskPath(d.parent.id)}>{d.parent.title}</Link> <StateBadge state={d.parent.state} /></p>
+          </Section>
+        )}
+        {d.subtasks.length > 0 && (
+          <Section title={`Subtasks · ${d.subtasks.length}`} id="t-subs">
+            <ul className="plain-list">{d.subtasks.map((c) => <li key={c.id}><StateBadge state={c.state} /> <Link to={taskPath(c.id)}>{c.title}</Link> <span className="tag">{c.role}</span></li>)}</ul>
+          </Section>
+        )}
+        {!d.thread && <p className="small side-note"><Lock aria-hidden="true" className="ic" /> The thread is private.</p>}
+        {t.body && (
+          <Section title={t.kind === "pr" ? "Pull request" : "Issue"} id="t-body">
+            <div className="body-text">{t.body.slice(0, 1200)}{t.body.length > 1200 ? "…" : ""}</div>
+          </Section>
+        )}
+      </aside>
+    </div>
+  );
+}

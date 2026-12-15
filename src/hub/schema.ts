@@ -411,6 +411,24 @@ function eventsSchema(db:Database,now=Date.now()){
  }
 }
 
+export const webSessionDdl=`
+CREATE TABLE IF NOT EXISTS web_login (
+ state TEXT PRIMARY KEY,
+ verifier TEXT NOT NULL,
+ return_to TEXT NOT NULL,
+ expires_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS web_session (
+ id TEXT PRIMARY KEY,
+ account INTEGER NOT NULL,
+ login TEXT NOT NULL,
+ csrf TEXT NOT NULL,
+ created_at INTEGER NOT NULL,
+ expires_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS web_session_expiry ON web_session (expires_at);
+`;
+
 export const migrations:((db:Database)=>void)[]=[
  db=>{
   // Add columns before the statements that index them.
@@ -423,6 +441,10 @@ export const migrations:((db:Database)=>void)[]=[
  db=>eventsSchema(db),
  // Which coding agent (claude, codex, gemini, opencode, ...) a node ran an attempt with, when it says.
  db=>{if(!columns(db,'attempt').has('agent'))db.run('ALTER TABLE attempt ADD COLUMN agent TEXT')},
+ // Version 5: signing in to the board with GitHub. web_login holds a sign-in in flight (its
+ // state, PKCE verifier and where to return) for ten minutes; web_session a signed-in browser,
+ // by the SHA-256 of the session id in its cookie, with its CSRF token. No GitHub token is kept.
+ db=>db.exec(webSessionDdl),
 ];
 export const schemaVersion=migrations.length;
 

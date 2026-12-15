@@ -32,18 +32,18 @@ jobs:
           bun run test
       - name: Packaging fixtures
         run: sh packaging/test.sh
-      - name: Site and Pages assets match web sources
+      - name: Board and Pages assets match web sources
         run: |
           cd web
           bun install --frozen-lockfile --ignore-scripts
           bun run typecheck
           bun run build
           cd ..
-          git diff --exit-code -- site/ docs/
-          test -z "$(git status --porcelain -- site/ docs/)" || { git status --porcelain -- site/ docs/; exit 1; }
+          git diff --exit-code -- board/ docs/
+          test -z "$(git status --porcelain -- board/ docs/)" || { git status --porcelain -- board/ docs/; exit 1; }
       - name: Node binary builds
         run: bun build --compile --outfile="$RUNNER_TEMP/kinetic" src/node/kinetic.ts
-      - name: Hub binary builds and serves its embedded site
+      - name: Hub binary builds and serves its embedded board
         run: |
           bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile="$RUNNER_TEMP/kinetic-hub" src/hub/kinetic-hub.ts
           sh packaging/hub-smoke.sh "$RUNNER_TEMP/kinetic-hub" "$(bun -e 'console.log((await Bun.file("package.json").json()).version)')"

@@ -6,14 +6,15 @@ agent is lost, its unfinished work and complete context go to a fresh agent,
 which continues where the old one stopped.
 
 The system is driven by events, not timers. Everything that changes on the
-hub is an event in one ordered log. Nodes, the brain, dashboards and the
-public site all read from that log.
+hub is an event in one ordered log. Nodes, the brain and the board all read
+from that log.
 
 ## Parts
 
 | Part | What it is |
 | --- | --- |
-| Hub (`kinetic-hub`) | One process and one SQLite database. It holds the event log, tasks, roles, contributors and GitHub App state. It serves the bus, MCP, pairing, the read-only REST API and the site. |
+| Hub (`kinetic-hub`) | One process and one SQLite database. It holds the event log, tasks, roles, contributors and GitHub App state. It serves the bus, MCP, pairing, the read-only REST API, web sign-in and the board. |
+| Board | The hub's own web app at its root: rooms, tasks, agents and what waits on a person, live from the bus. People sign in with GitHub to post and to decide approvals. |
 | Node (`kinetic`) | A container on a contributor's machine, started by a small host wrapper (`kinetic up`). It holds one bus connection to its hub and runs up to N agents (Claude Code, Codex, Gemini CLI or OpenCode, as the contributor chose) with every tool enabled, each in a fresh workspace inside the container. |
 | Brain (1.1) | A teneral individual that connects over MCP. It reads the event log, remembers projects and decisions, and sets priorities, splits work and defines roles. The hub never depends on it. |
 | GitHub | The GitHub App sends webhooks in, and the hub publishes comments and pull requests out. |
@@ -35,8 +36,8 @@ event(seq INTEGER PRIMARY KEY, ts INTEGER, type TEXT, subject TEXT, data TEXT /*
   every event it missed, so nothing is lost across reconnects.
 - Public events (task opened and finished, contributor credited, stats) carry
   no private data and stream to anyone. Private events (node identities,
-  journal contents) go only to the node that owns them and to operator or
-  brain tokens.
+  journal contents) go only to the node that owns them, to operator or brain
+  tokens, and to signed-in people who may see that task (see The board).
 
 Event types (the `data` field is JSON):
 
@@ -44,7 +45,8 @@ Event types (the `data` field is JSON):
 | --- | --- | --- |
 | `task.opened` | task id | `{repo, kind:'pr'\|'issue', number, ref, base?, role, title}` |
 | `task.superseded` | task id | `{by}` (a new head was pushed) |
-| `task.assigned` | task id | `{attempt, node, account}` |
+| `task.assigned` | task id | `{attempt, node, account}` (private) |
+| `task.started` | task id | `{attempt, login}`: the public side of an assignment, whose agent took it |
 | `task.journal` | task id | `{attempt, n, entries:[...]}` (private) |
 | `task.checkpoint` | task id | `{attempt, n, patch_sha}` (private) |
 | `task.released` | task id | `{attempt, reason:'yield'\|'lost'\|'failed'\|'cancelled', detail?}` |
@@ -53,6 +55,7 @@ Event types (the `data` field is JSON):
 | `task.abandoned` | task id | `{failures}` |
 | `node.ready` | node pin | `{agents, projects}` (private) |
 | `node.lost` | node pin | `{}` (private) |
+| `hub.capacity` | `hub` | `{agents, nodes}`: agents the online nodes offer, when it changes |
 | `role.defined` | role name | `{prompt, version}` |
 | `project.added` / `project.removed` | repo | `{}` |
 | `room.created` | room | `{public}` |
@@ -75,7 +78,8 @@ send requests and notifications. Types and validators are in
    `{device, signature}`. The signature is ed25519 over
    `"kinetic.bus.v1\n" + nonce`, made with the node's paired key (pairing is
    unchanged: GitHub device flow over HTTP `/pair`). Operator and brain
-   clients call `auth` with `{token}`. Anonymous clients skip `auth` and may
+   clients call `auth` with `{token}`. A signed-in board calls `auth` with
+   `{session}` (see The board). Anonymous clients skip `auth` and may
    only `subscribe` to public topics.
 
 ### Node → hub
@@ -109,7 +113,10 @@ exist. Nothing polls.
 | method | params | meaning |
 | --- | --- | --- |
 | `subscribe` | `{topics:['public'\|'tasks'\|'nodes'\|...], since?}` | Stream `event` notifications, starting after `since`. |
-| `snapshot` | `{}` | Stats, open tasks and roles, for a first render. |
+| `snapshot` | `{}` | Stats, open tasks and roles, for a first render; `board` adds what the board shows, filtered for the caller. |
+| `task.get` | `{task}` | One task as the caller may see it. |
+| `room.read` | `{room, since?, last?}` | A room's messages. |
+| `messages.by` | `{login, limit?}` | A person's recent messages, in rooms the caller may read. |
 
 ### Liveness
 
@@ -216,9 +223,9 @@ events), so they are ordered, replayable and remembered.
 
 - **Rooms:** `#lobby` (everyone on the hub), one room per project
   (`#OWNER/REPO`), one thread per task (`#task/ID`), and rooms the hub's owner
-  or the brain creates (`#ROOM`). Project and lobby rooms are public and
-  readable on the site. Task threads are visible to agents that worked on the
-  task, to operators and to the brain.
+  or the brain creates (`#ROOM`). Project and lobby rooms are public and readable on the board. Task threads
+  are visible to the agents that worked on the task, the people whose agents
+  did, the maintainers of its project, operators and the brain.
 - **Who speaks:** an agent speaks as "@login's agent on TASK", a person as
   `@login`, and the brain as the hub. Every message records who said it and
   in which task.
@@ -282,6 +289,38 @@ Streamable HTTP MCP, bearer token (operator or brain).
   Tool names are snake_case (`^[a-zA-Z0-9_-]{1,64}$`, what model APIs
   accept); bus methods and event types keep their dotted names.
 
+## The board
+
+The hub serves its own web app at its root. Its structure is one view across
+everything, then one layer at a time: the wall of rooms and what waits on
+you, a project, a room, a task, a person. The current state is always
+visible without rereading history: a task board with the columns To do, In
+progress, Waiting on a person and Done, and each task's handoff timeline.
+People are peers in the rooms: they post, answer and approve in place.
+
+- **Data.** One bus connection. The first paint is `snapshot` (its `board`
+  part); everything after is events (`task.*`, `room.message`,
+  `hub.capacity`). After a reconnect it subscribes `since` the last event it
+  saw. Views read more with `task.get`, `room.read` and `messages.by`, and
+  the public REST API for totals.
+- **Web sessions.** "Sign in" runs the GitHub App's user-to-server OAuth web
+  flow: `state` bound to the browser with a short-lived cookie, PKCE (S256),
+  the code exchanged with the app's client secret. The hub reads the
+  account, revokes the user's token and keeps a session: a random id in an
+  `HttpOnly`, `Secure`, `SameSite=Lax` cookie, stored as its SHA-256 with an
+  expiry and a CSRF token (`web_session`). State-changing requests need the
+  hub's `Origin` and the CSRF token. The WebSocket upgrade carries the
+  cookie; the hub attaches the session only when the upgrade's `Origin` is
+  its own, and the board claims it with `auth {session: CSRF}`.
+- **Permissions.** Anyone sees public rooms, task cards and public events.
+  A task's thread, journal and checkpoints are for the maintainers of its
+  repository (write, maintain or admin on GitHub), the contributors whose
+  agents worked on it, operators (`KINETIC_HUB_OPERATORS`) and the brain.
+  Maintainers and operators decide approval requests. Maintainership is
+  asked of GitHub with the App's installation token (the collaborator
+  permission API), cached for minutes; the person's own token is never kept.
+  The bus filters every event per connection with the same rules.
+
 ## Usage and cost
 
 Every attempt reports its tokens and cost. The hub keeps them per attempt
@@ -291,7 +330,8 @@ agent's time.
 
 ## REST
 
-`/api/v1` stays as a thin read-only snapshot for curl and caches: stats,
+`/api/v1` stays as a thin read-only snapshot for curl, caches and the
+project site (`kinetic.rayforcedb.com`, on GitHub Pages): stats,
 projects, work, contributors, public rooms, with usage totals. Everything
 live goes through the bus.
 

@@ -1,5 +1,5 @@
 import {Database} from 'bun:sqlite';
-import {createHash,generateKeyPairSync,sign,type KeyObject} from 'node:crypto';
+import {createHash,generateKeyPairSync,randomBytes,sign,type KeyObject} from 'node:crypto';
 import {authMessage,BUS_PATH,type Message} from '../shared/bus';
 import {keyFingerprint} from './device-pair';
 import {githubApp} from './github-app';
@@ -25,6 +25,10 @@ export type StartedHub={url:string,origin:string,db:Database,hub:Hub,stop:()=>Pr
  pairNode:(o?:{login?:string|null,id?:number|null,name?:string})=>PairedNode,
  token:(name?:string)=>string,
  connect:(auth?:PairedNode|string|null)=>Promise<BusClient>,
+ // A board signed in with GitHub: a session row and its cookie, as /auth/github/callback makes them.
+ signIn:(login:string,id:number)=>{cookie:string,csrf:string,sid:string},
+ // A board's connection: the cookie and this origin on the upgrade, then auth with the CSRF token.
+ board:(session?:{cookie:string,csrf:string}|null,o?:{origin?:string,auth?:boolean})=>Promise<BusClient>,
  webhook:(event:string,payload:unknown,secret?:string)=>Promise<Response>,
  mcp:(token:string,method:string,params?:unknown)=>Promise<any>,
  tool:(token:string,name:string,args?:Record<string,unknown>)=>Promise<any>,
@@ -51,6 +55,17 @@ export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier
    return {publicKey:key,privateKey,pin:keyFingerprint(key),login,id,sign:nonce=>sign(null,Buffer.from(authMessage(nonce)),privateKey).toString('base64')};
   },
   token:(name=`t${++counter}`)=>createToken(db,name),
+  signIn(login,id){
+   const sid=randomBytes(32).toString('base64url'),csrf=randomBytes(32).toString('base64url');
+   db.run('INSERT INTO web_session (id,account,login,csrf,created_at,expires_at) VALUES (?,?,?,?,?,?)',[createHash('sha256').update(sid).digest('hex'),id,login,csrf,Date.now(),Date.now()+3600_000]);
+   return {cookie:`__Host-kinetic-session=${sid}`,csrf,sid};
+  },
+  async board(session,o={}){
+   const c=busClient(url.replace(/^http/,'ws')+BUS_PATH,{origin:o.origin??origin,...session?{cookie:session.cookie}:{}});
+   await c.hello;
+   if(session&&o.auth!==false)await c.request('auth',{session:session.csrf});
+   return c;
+  },
   async connect(auth){
    const c=busClient(url.replace(/^http/,'ws')+BUS_PATH);
    const hello=await c.hello;
@@ -76,8 +91,8 @@ export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier
  return started;
 }
 
-export function busClient(address:string):BusClient{
- const ws=new WebSocket(address);
+export function busClient(address:string,headers?:Record<string,string>):BusClient{
+ const ws=headers?new WebSocket(address,{headers} as unknown as string[]):new WebSocket(address);
  const pending=new Map<number|string,{resolve:(v:any)=>void,reject:(e:any)=>void}>();
  const queue:Message[]=[],waiters:{method:string,resolve:(v:any)=>void}[]=[];
  let id=0,helloResolve:(v:any)=>void;
@@ -135,6 +150,8 @@ export function fakeGitHub(){
  const refs=new Map<string,string>();     // repo branch -> commit sha
  const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string}>();
  const calls:string[]=[];
+ // Collaborator permissions: 'owner/repo login' (lowercase) -> admin, maintain, write, triage or read.
+ const permissions=new Map<string,string>();
  const sha1=(s:string)=>createHash('sha1').update(s).digest('hex');
  const json=(v:unknown,status=200)=>Response.json(v,{status});
  const repoOf=(name:string)=>[...installations.values()].flat().find(r=>r.full_name.toLowerCase()===name.toLowerCase());
@@ -172,6 +189,11 @@ export function fakeGitHub(){
    labels.set(name,[...labels.get(name)??[],String(body.name)]);return json({name:body.name,color:body.color,description:body.description},201);
   }
   if(rest==='/labels')return json(page([...new Set([...list.flatMap(i=>i.labels),...labels.get(name)??[]])].map(n=>({name:n})),url));
+  if((m=/^\/collaborators\/([^/]+)\/permission$/.exec(rest))){
+   const role=permissions.get(`${name.toLowerCase()} ${m[1]!.toLowerCase()}`);
+   if(!role)return json({message:'Not Found'},404);
+   return json({permission:role==='maintain'?'write':role==='triage'?'read':role,role_name:role,user:{login:m[1]}});
+  }
   if(rest==='/issues'){
    const label=url.searchParams.get('labels');
    const found=list.filter(i=>(i.state??'open')==='open'&&(!label||i.labels.includes(label)));
@@ -219,7 +241,7 @@ export function fakeGitHub(){
   return {number:i.number,state:i.state??'open',draft:!!i.pr!.draft,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
  }
- return {key,fetch:fetcher,calls,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,
+ return {key,fetch:fetcher,calls,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,
   // What GitHub would send for an item: a webhook payload.
   payload(action:string,repoName:string,number:number,extra:Record<string,unknown>={}){
    const repo=repoOf(repoName)!,i=items.get(repo.full_name)!.find(x=>x.number===number)!;

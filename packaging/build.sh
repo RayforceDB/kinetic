@@ -4,7 +4,7 @@ set -eu
 # Release files:
 #   kinetic                 the host wrapper (POSIX sh) that runs the node in a container
 #   kinetic-node.tar.gz     what the wrapper builds the kinetic-node image from
-#   kinetic-hub-linux-*     the hub, compiled; it embeds the public site from site/
+#   kinetic-hub-linux-*     the hub, compiled; it embeds the board from board/
 #   SHA256SUMS
 packaging_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root="$packaging_dir/.."

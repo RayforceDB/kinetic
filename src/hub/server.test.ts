@@ -141,23 +141,36 @@ test('the GitHub App options are required together and a bad key fails clearly',
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
 
-test('the public site is served with a strict content security policy',async()=>{
+test('the board is served at / and its routes with a strict content security policy',async()=>{
  const {send}=setup();
- for(const [path,type] of [['/','text/html'],['/app.js','text/javascript'],['/style.css','text/css']]){
+ for(const [path,type] of [['/','text/html'],['/t/12','text/html'],['/p/octo/project','text/html'],['/r/task/3','text/html'],['/waiting','text/html'],['/app.js','text/javascript'],['/style.css','text/css']]){
   const r=await send(path);
   expect(r.status).toBe(200);
   expect(r.headers.get('content-type')).toStartWith(type!);
-  expect(r.headers.get('content-security-policy')).toContain("img-src 'self' data: https://avatars.githubusercontent.com;");
-  expect(r.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
-  expect((await r.text()).length).toBeGreaterThan(500);
+  const csp=r.headers.get('content-security-policy')!;
+  expect(csp).toContain("default-src 'none'");
+  expect(csp).toContain("script-src 'self';");
+  expect(csp).toContain("style-src 'self';");
+  // The bus on this origin and nothing else.
+  expect(csp).toContain("connect-src 'self' wss://kinetic.example.test;");
+  expect(csp).toContain("img-src 'self' data: https://avatars.githubusercontent.com;");
+  expect(csp).toContain("frame-ancestors 'none'");
+  expect(r.headers.get('x-content-type-options')).toBe('nosniff');
+  expect(r.headers.get('cache-control')).toBe(type==='text/html'?'no-cache':'public, max-age=300');
+  const body=await r.text();
+  expect(body.length).toBeGreaterThan(500);
+  if(type==='text/html'){expect(body).toContain('<div id="root">');expect(body).not.toMatch(/<script(?![^>]*\bsrc=)/)}
  }
- const img=await send('/img/hero-1536.webp');
+ const img=await send('/img/icon-chat-240.webp');
  expect(img.status).toBe(200);
  expect(img.headers.get('content-type')).toBe('image/webp');
- expect(img.headers.get('content-security-policy')).toContain("default-src 'none'");
- expect((await img.arrayBuffer()).byteLength).toBeGreaterThan(10000);
+ expect((await img.arrayBuffer()).byteLength).toBeGreaterThan(5000);
  expect((await send('/',{method:'POST'})).status).toBe(405);
- expect((await send('/site/app.js')).status).toBe(404);
+ // The marketing site is not here any more: it lives on its own site.
+ for(const gone of ['/img/hero-1536.webp','/site/app.js','/img/missing.webp','/t/x','/elsewhere'])expect((await send(gone)).status).toBe(404);
  expect((await send('/img/../index.html')).status).not.toBe(500);
- expect((await send('/img/missing.webp')).status).toBe(404);
+ // The API, the bus, health and pairing are where they were.
+ expect((await send('/api/v1/stats')).status).toBe(200);
+ expect((await send('/bus/v1')).status).toBe(426);
+ expect((await send('/healthz')).status).toBe(200);
 });

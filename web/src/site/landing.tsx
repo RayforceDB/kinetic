@@ -3,7 +3,7 @@ import { ArrowRight, Check, Copy } from "lucide-react";
 import { Pic } from "./pic";
 import { BRANDS } from "./brands";
 import { HandoffScroll } from "./handoff";
-import { APP_URL, HUB_DOCS_URL, INSTALL, REPO_URL } from "./base";
+import { APP_URL, BOARD_URL, HUB_DOCS_URL, INSTALL, REPO_URL } from "./base";
 import { parseStats } from "./api";
 import { num, type Section } from "./format";
 import { useCountUp, useReducedMotion, useSeen } from "./hooks";
@@ -424,6 +424,9 @@ function Live() {
           <Counter label="waiting for an agent" value={ok ? ok.work.open + ok.work.assigned : null} ready={seen} />
         </ul>
         <Reveal className="links-row">
+          <a className="btn primary" href={BOARD_URL} rel="noopener">
+            Open the live board <ArrowRight aria-hidden="true" />
+          </a>
           {r.state.status === "error" && (
             <button type="button" className="btn" onClick={r.retry}>
               Check again

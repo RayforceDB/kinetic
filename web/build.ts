@@ -1,9 +1,10 @@
-// Builds the public site twice from the same sources:
-//   src/site/       -> ../site   the public site as a hub serves it (same-origin API)
-//   src/site/       -> ../docs   the public site on GitHub Pages (API on the hub's origin)
-// Each gets index.html, app.js, style.css and img/.
+// Builds the two web apps:
+//   src/board/      -> ../board  the board, the hub's own app (embedded in kinetic-hub; same-origin bus and API)
+//   src/site/       -> ../docs   the project site on GitHub Pages (public API on the hub's origin)
+// Each gets index.html, app.js, style.css and img/. The board's content security
+// policy comes from the hub as a header; the site carries its own in a meta tag.
 // Output is generated and committed; CI fails if rebuilding changes it.
-import { copyFile, mkdir, readdir, readFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 const root = import.meta.dir;
@@ -25,6 +26,8 @@ interface Target {
   out: string;
   /** Remote URLs the bundled script may contain, as host prefixes (React ships a few in strings). */
   scriptHosts: string[];
+  /** Illustrations to copy from src/site/img (default: all of them). */
+  images?: string[];
   /** Avatar images and the API base. */
   site: {
     apiBase: string;
@@ -47,17 +50,19 @@ const siteHosts = [
 
 const targets: Target[] = [
   {
-    name: "site",
-    src: join(root, "src", "site"),
-    out: join(root, "..", "site"),
-    scriptHosts: siteHosts,
+    name: "board",
+    src: join(root, "src", "board"),
+    out: join(root, "..", "board"),
+    scriptHosts: [...siteHosts, "https://avatars.githubusercontent.com/", "https://kinetic.rayforcedb.com"],
+    // The robots of the empty states; src/hub/board-files.ts embeds exactly these.
+    images: ["icon-badge", "icon-chat", "icon-container", "icon-dial", "icon-hand", "icon-journal"].flatMap((n) => [`${n}-240.webp`, `${n}-480.webp`]).concat("rooms-600.webp"),
     site: { apiBase: "/api/v1", connect: "'self'" },
   },
   {
     name: "docs",
     src: join(root, "src", "site"),
     out: join(root, "..", "docs"),
-    scriptHosts: [...siteHosts, `${PUBLIC_HUB}/api/v1`],
+    scriptHosts: [...siteHosts, PUBLIC_HUB],
     site: { apiBase: `${PUBLIC_HUB}/api/v1`, connect: PUBLIC_HUB, notFound: true },
   },
 ];
@@ -105,10 +110,12 @@ async function build(t: Target) {
     pages.push("404.html");
   }
   const images: string[] = [];
+  await rm(join(t.out, "img"), { recursive: true, force: true });
   await mkdir(join(t.out, "img"), { recursive: true });
-  for (const f of (await readdir(join(t.src, "img"))).sort()) {
+  const imgSrc = join(root, "src", "site", "img");
+  for (const f of t.images ?? (await readdir(imgSrc)).sort()) {
     if (!/^[a-z0-9-]+\.webp$/.test(f)) throw Error(`unexpected image ${f}`);
-    await copyFile(join(t.src, "img", f), join(t.out, "img", f));
+    await copyFile(join(imgSrc, f), join(t.out, "img", f));
     images.push(`img/${f}`);
   }
 

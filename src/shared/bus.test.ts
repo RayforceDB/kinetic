@@ -69,3 +69,15 @@ test('spawning and handing off work are validated', () => {
   expect(check['task.handoff']({ to: 'agent:t9', note: '' })).not.toBeNull();
   expect(check['task.handoff']({ to: 'bob', note: '' })).toBeNull();
 });
+
+test('board requests are validated', () => {
+  expect(check.auth({ session: 'csrf-token' })).not.toBeNull();
+  expect(check.auth({ session: '' })).toBeNull();
+  expect(check['room.read']({ room: '#lobby', last: 50 })).not.toBeNull();
+  expect(check['room.read']({ room: '#lobby', last: 0 })).toBeNull();
+  expect(check['room.read']({ room: '#lobby', last: 5000 })).toBeNull();
+  expect(check['task.get']({ task: '12' })).not.toBeNull();
+  for (const bad of [{ task: 12 }, { task: 'x' }, { task: '' }, {}]) expect(check['task.get'](bad)).toBeNull();
+  expect(check['messages.by']({ login: 'octo', limit: 20 })).not.toBeNull();
+  for (const bad of [{ login: 'no spaces' }, { login: 'octo', limit: 0 }, { login: 'octo', limit: 1000 }]) expect(check['messages.by'](bad)).toBeNull();
+});

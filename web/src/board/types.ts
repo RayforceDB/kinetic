@@ -1,0 +1,92 @@
+// What the hub sends the board (src/hub/board.ts and the bus). Fields are only ever added.
+
+export type Usage = { input_tokens: number; output_tokens: number; cost_usd: number };
+export type Column = "todo" | "doing" | "waiting" | "done" | "closed";
+export type Live = { login: string | null; agent: string | null; since: number; attempt: number } & Usage;
+export type Card = {
+  id: number;
+  parent: number | null;
+  repo: string;
+  kind: "pr" | "issue";
+  number: number;
+  role: string;
+  title: string;
+  state: string;
+  column: Column;
+  priority: number;
+  attempts: number;
+  created_at: number;
+  ended_at: number | null;
+  comment_url: string | null;
+  pull_url: string | null;
+  live: Live | null;
+  contributors: string[];
+  agents: string[];
+  handoffs: number;
+  usage: Usage;
+};
+export type From = { kind: "agent" | "person" | "brain"; login?: string; task?: number; name?: string };
+export type MessageKind = "message" | "question" | "answer" | "note" | "approval.request" | "approval.reply";
+export type Message = {
+  seq: number;
+  ts: number;
+  room: string;
+  from: From;
+  kind: MessageKind;
+  text: string;
+  mentions: string[];
+  reply_to?: number;
+  decision?: "approve" | "deny";
+};
+export type RoomInfo = { room: string; public: boolean; task: number | null; messages: number; last_ts: number | null; recent: Message[] };
+export type Waiting = {
+  kind: "approval" | "question";
+  request: number;
+  ts: number;
+  room: string;
+  task: number | null;
+  repo?: string;
+  number?: number;
+  from: From;
+  text: string;
+};
+export type Viewer = { kind: "anonymous" | "person" | "brain" | "agent"; login?: string; operator: boolean; maintains: string[] };
+export type Snapshot = {
+  seq: number;
+  board: {
+    viewer: Viewer;
+    agents: { agents: number; nodes: number };
+    today: { since: number; done: number } & Usage;
+    work: Card[];
+    projects: { repo: string }[];
+    rooms: RoomInfo[];
+    waiting: Waiting[];
+  };
+};
+export type HubEvent = { seq: number; ts: number; type: string; subject: string; data: any };
+export type SessionUser = { login: string; id: number; csrf: string; operator: boolean };
+export type Session = { signIn: boolean; user: SessionUser | null };
+export type Attempt = {
+  n: number;
+  login: string | null;
+  agent: string | null;
+  assigned_at: number;
+  ended_at: number | null;
+  outcome: string | null;
+  reason: string | null;
+  entries: number;
+  checkpoint: number;
+} & Usage;
+export type JournalBatch = { seq: number; ts: number; attempt: number; n: number; entries: Record<string, unknown>[] };
+export type TaskDetail = {
+  task: Card & { body: string | null; ref: string; base: string | null; output: string | null; budget_tokens: number | null };
+  parent: Card | null;
+  subtasks: Card[];
+  attempts: Attempt[];
+  timeline: { seq: number; ts: number; type: string; data: any }[];
+  access: { thread: boolean; journal: boolean; approve: boolean };
+  thread: Message[] | null;
+  journal: JournalBatch[] | null;
+  checkpoints: { seq: number; ts: number; attempt: number; n: number; patch_sha: string }[] | null;
+  waiting: Waiting[];
+};

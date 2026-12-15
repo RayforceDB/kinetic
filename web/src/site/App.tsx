@@ -5,7 +5,7 @@ import { Contributors, NotFound, Profile, Projects, Work } from "./pages";
 import { Landing } from "./landing";
 import { Logo } from "./logo";
 import { parseRoute, type Route } from "./format";
-import { HUB_DOCS_URL, REPO_URL } from "./base";
+import { BOARD_URL, HUB_DOCS_URL, REPO_URL } from "./base";
 
 const NAV: { to: string; label: string; page: Route["page"][] }[] = [
   { to: "#/how", label: "How it works", page: [] },
@@ -95,6 +95,11 @@ export function App() {
                 </li>
               ))}
               <li>
+                <a href={BOARD_URL} rel="noopener">
+                  Live board
+                </a>
+              </li>
+              <li>
                 <a href={REPO_URL} rel="noopener noreferrer">
                   GitHub
                 </a>
@@ -133,6 +138,7 @@ export function App() {
               <li><a href="#/contributors">Contributors</a></li>
             </ul>
             <ul>
+              <li><a href={BOARD_URL} rel="noopener">The live board</a></li>
               <li><a href={HUB_DOCS_URL} rel="noopener noreferrer">Run a hub</a></li>
               <li><a href={REPO_URL} rel="noopener noreferrer">Source on GitHub</a></li>
               <li><a href={`${REPO_URL}/blob/main/SECURITY.md`} rel="noopener noreferrer">Security</a></li>

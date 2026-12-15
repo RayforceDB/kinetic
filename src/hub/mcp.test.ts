@@ -118,7 +118,7 @@ test('approvals: the task waits, the operator decides, the agent gets the decisi
   expect(h.hub.coord.task(id)!.state).toBe('waiting');
   const [w]=await h.tool(op,'waiting_list');
   expect(w).toMatchObject({task:id,repo:'octo/project',text:'May I delete the legacy parser?'});
-  await expect(h.tool(assign.mcp.token,'room_post',{room:`#task/${id}`,text:'ok',kind:'approval.reply',reply_to:w.request,decision:'approve'})).rejects.toThrow('Only operators');
+  await expect(h.tool(assign.mcp.token,'room_post',{room:`#task/${id}`,text:'ok',kind:'approval.reply',reply_to:w.request,decision:'approve'})).rejects.toThrow('Only maintainers of the project, operators and the brain');
   await h.tool(op,'room_post',{room:`#task/${id}`,text:'Yes, it is unused.',kind:'approval.reply',reply_to:w.request,decision:'approve'});
   expect(await asking).toMatchObject({request:w.request,decision:'approve',text:'Yes, it is unused.'});
   expect(h.hub.coord.task(id)!.state).toBe('assigned');

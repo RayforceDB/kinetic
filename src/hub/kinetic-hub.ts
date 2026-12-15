@@ -35,6 +35,8 @@ over the --config env file):
   --tls-cert=FILE --tls-key=FILE  terminate TLS in the hub
   --github-client-id=ID [--github-min-age-days=N] [--github-allow=LOGIN,...]
   --github-app-id=N --github-app-key=FILE --github-webhook-secret=SECRET
+  --github-client-secret=SECRET | --github-client-secret-file=FILE  sign in to the board
+  --operators=LOGIN,...         GitHub logins that see and decide everything
   --operator-verifier=HEX | --operator-verifier-file=FILE
 Without a verifier option, serve reads the verifier on stdin. See HUB.md.`;
 
@@ -165,7 +167,8 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
  let handle:ReturnType<typeof createHub>;
  try{
   migrate(db);
-  handle=createHub({db,origin:config.origin,verifier,trustProxy:config.trustProxy,github:config.github,githubApp,webhookSecret:config.webhookSecret,log});
+  const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};
+  handle=createHub({db,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log});
  }catch(e){
   db.close();
   const m=(e as Error).message;
@@ -178,7 +181,7 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
   error:()=>new Response(null,{status:500})});
  // On stderr, apart from the request log.
  say(JSON.stringify({level:'info',version:pkg.version,schema:userVersion(db),listening:server.url.href,origin:config.origin,
-  github:!!config.github,githubApp:config.githubApp?.appId??null,webhooks:!!config.webhookSecret}));
+  github:!!config.github,webSignIn:!!config.github?.clientSecret,operators:config.operators.size,githubApp:config.githubApp?.appId??null,webhooks:!!config.webhookSecret}));
  void handle.start();
  const stop=async()=>{await handle.stop();await server.stop(true);db.close();process.exit(0)};
  process.once('SIGINT',stop);process.once('SIGTERM',stop);

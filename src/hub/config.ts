@@ -10,6 +10,7 @@ import {checkOrigin} from './origin';
 
 export const settings=['config','db','origin','listen','tls-cert','tls-key','trust-proxy',
  'github-client-id','github-min-age-days','github-allow','github-app-id','github-app-key','github-webhook-secret',
+ 'github-client-secret','github-client-secret-file','operators',
  'operator-verifier','operator-verifier-file'] as const;
 export type Setting=(typeof settings)[number];
 export const envName=(s:string)=>'KINETIC_HUB_'+s.toUpperCase().replace(/-/g,'_');
@@ -101,7 +102,9 @@ export type HubConfig={
  hostname:string,port:number,
  tls?:{cert:string,key:string},          // file paths
  trustProxy:boolean,
- github?:{clientId:string,minAgeDays:number,allow?:Set<string>},
+ // clientSecret: the app's client secret, for signing in to the board on the web.
+ github?:{clientId:string,minAgeDays:number,allow?:Set<string>,clientSecret?:string},
+ operators:Set<string>,                   // GitHub logins (lowercase) that see and decide everything on the board
  githubApp?:{appId:number,keyPath:string},
  webhookSecret?:string,                   // verifies GitHub webhooks (X-Hub-Signature-256)
  verifier?:string,                        // absent: the caller may read it on stdin
@@ -133,6 +136,20 @@ export function resolve(raw:Raw,read:(path:string)=>string=p=>readFileSync(p,'ut
   if(!/^[A-Za-z0-9._-]{8,64}$/.test(clientId))errors.push(`${label(raw,'github-client-id')} is not a valid client ID (it starts with Iv).`);
   github={clientId,minAgeDays:age,allow:has('github-allow')?new Set(get('github-allow')!.split(',').map(l=>l.trim().toLowerCase()).filter(Boolean)):undefined};
  }else if(has('github-allow')||has('github-min-age-days'))errors.push(`${label(raw,'github-allow')} and ${label(raw,'github-min-age-days')} need ${label(raw,'github-client-id')}.`);
+ let clientSecret:string|undefined;
+ if(has('github-client-secret')&&has('github-client-secret-file'))errors.push(`Give ${label(raw,'github-client-secret')} or ${label(raw,'github-client-secret-file')}, not both.`);
+ else if(has('github-client-secret'))clientSecret=get('github-client-secret')!.trim();
+ else if(has('github-client-secret-file')){
+  try{clientSecret=read(get('github-client-secret-file')!).trim()}
+  catch(e){errors.push(`Cannot read ${label(raw,'github-client-secret-file')} ${get('github-client-secret-file')}: ${(e as NodeJS.ErrnoException).code??(e as Error).message}.`)}
+ }
+ if(clientSecret!==undefined){
+  if(!/^[A-Za-z0-9_-]{20,128}$/.test(clientSecret))errors.push(`The GitHub client secret (${label(raw,has('github-client-secret')?'github-client-secret':'github-client-secret-file')}) does not look like one: 20 to 128 letters, digits, dashes or underscores.`);
+  else if(github)github.clientSecret=clientSecret;
+  else errors.push(`${label(raw,'github-client-secret')} needs ${label(raw,'github-client-id')}.`);
+ }
+ const operators=new Set((get('operators')??'').split(',').map(l=>l.trim().replace(/^@/,'').toLowerCase()).filter(Boolean));
+ for(const o of operators)if(!/^[a-z0-9-]{1,39}$/.test(o))errors.push(`${label(raw,'operators')}: ${o} is not a GitHub login.`);
  let githubApp:HubConfig['githubApp'];
  if(has('github-app-id')!==has('github-app-key'))errors.push(`${label(raw,'github-app-id')} and ${label(raw,'github-app-key')} go together.`);
  else if(has('github-app-id')){
@@ -158,5 +175,5 @@ export function resolve(raw:Raw,read:(path:string)=>string=p=>readFileSync(p,'ut
  if(errors.length)return {config:null,errors};
  return {errors,config:{db,origin,hostname:listen![1]!.replace(/^\[|\]$/g,''),port:Number(listen![2]),
   tls:has('tls-cert')?{cert:get('tls-cert')!,key:get('tls-key')!}:undefined,
-  trustProxy:truthy.has(proxy),github,githubApp,webhookSecret,verifier,verifierFile}};
+  trustProxy:truthy.has(proxy),github,operators,githubApp,webhookSecret,verifier,verifierFile}};
 }

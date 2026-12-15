@@ -1,0 +1,138 @@
+import {taskRoom,taskOf,toMessage,type Message,type Reader,type Rooms} from './rooms';
+import type {Access,Who} from './access';
+import type {Store} from './store';
+
+// What the board reads over the bus (ARCHITECTURE.md, The board): one snapshot
+// for the first paint, one task at a time and a person's recent messages, each
+// filtered for whoever asks (access.ts). The public side is what the REST API
+// and public events already show: task cards, whose agent works on what, usage,
+// public rooms. Node identities, private threads and journals never reach a
+// viewer who may not see them.
+
+const recentMs=7*24*3600_000;
+const worked="(a.outcome='done' OR a.entries>0 OR a.checkpoint>=0)";
+const cardSql=`SELECT t.id,t.parent,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.created_at,t.ended_at,t.comment_url,t.pull_url,
+ (SELECT json_object('login',a.login,'agent',a.agent,'since',a.assigned_at,'attempt',a.n,'input_tokens',a.input_tokens,'output_tokens',a.output_tokens,'cost_usd',a.cost_usd) FROM attempt a WHERE a.task=t.id AND a.outcome IS NULL) AS live,
+ (SELECT json_group_array(login) FROM (SELECT a.login,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.login IS NOT NULL AND ${worked} GROUP BY a.account ORDER BY first)) AS contributors,
+ (SELECT json_group_array(agent) FROM (SELECT a.agent,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.agent IS NOT NULL GROUP BY a.agent ORDER BY first)) AS agents,
+ (SELECT COUNT(*) FROM attempt a WHERE a.task=t.id AND a.outcome IN ('yield','lost','failed','handoff')) AS handoffs,
+ (SELECT json_object('input_tokens',coalesce(sum(u.input_tokens),0),'output_tokens',coalesce(sum(u.output_tokens),0),'cost_usd',round(coalesce(sum(u.cost_usd),0),6)) FROM attempt u WHERE u.task=t.id) AS usage
+ FROM task t`;
+export type Card=Record<string,unknown>&{id:number,repo:string,state:string};
+const card=(r:Record<string,unknown>):Card=>({...r,live:r.live?JSON.parse(String(r.live)):null,contributors:JSON.parse(String(r.contributors)),
+ agents:JSON.parse(String(r.agents)),usage:JSON.parse(String(r.usage))}) as unknown as Card;
+// The board's columns.
+export const column=(state:string)=>state==='open'?'todo':state==='assigned'?'doing':state==='waiting'?'waiting':state==='done'?'done':'closed';
+// Public task events, in the order they happened: the task's history as anyone may see it.
+const timelineTypes=['task.opened','task.started','task.released','task.handoff','task.waiting','task.resumed','task.done','task.published',
+ 'task.abandoned','task.cancelled','task.superseded','task.reopened','task.spawned','task.prioritized'];
+const clipText=(v:string,max:number)=>v.length>max?v.slice(0,max)+'…':v;
+// Journal entries as the board shows them: very long strings (tool output, file contents) are cut.
+function clipEntry(v:unknown,depth=0):unknown{
+ if(typeof v==='string')return v.length>4000?v.slice(0,4000)+`… [${v.length-4000} more characters]`:v;
+ if(depth>8||v===null||typeof v!=='object')return v;
+ if(Array.isArray(v))return v.slice(0,200).map(x=>clipEntry(x,depth+1));
+ return Object.fromEntries(Object.entries(v).slice(0,100).map(([k,x])=>[k,clipEntry(x,depth+1)]));
+}
+
+export function board(store:Store,rooms:Rooms,access:Access){
+ const {db}=store;
+ const now=()=>store.now();
+ const dayStart=()=>{const d=new Date(now());d.setUTCHours(0,0,0,0);return d.getTime()};
+
+ function cards(where:string,...args:(string|number)[]):Card[]{
+  return db.query<Record<string,unknown>,(string|number)[]>(`${cardSql} ${where}`).all(...args).map(card);
+ }
+ // Who the board is showing things to, and which projects they decide approvals on.
+ function viewer(who:Who,projects:{repo:string}[]){
+  if(who.kind!=='person')return {kind:who.kind,operator:who.kind==='brain',maintains:[] as string[]};
+  return {kind:'person',login:who.login,operator:access.operator(who),maintains:projects.map(p=>p.repo).filter(r=>access.maintains(who,r))};
+ }
+ // Rooms the viewer may read, newest activity first, with their last messages.
+ function roomList(who:Who,recent=3,max=60){
+  const visible=rooms.list(who as Reader).sort((a,b)=>(b.last??0)-(a.last??0));
+  return visible.map((r,i)=>{
+   const task=taskOf(r.room);
+   const last=i<max&&r.last?store.since(r.last-1,1)[0]:undefined;
+   const messages=i<max&&r.messages?rooms.read(who as Reader,r.room,0,recent,recent).map(m=>({...m,text:clipText(m.text,600)})):[];
+   return {room:r.room,public:r.public,task,messages:r.messages,last_ts:last?.ts??null,recent:messages};
+  });
+ }
+ // What waits on this viewer: approvals they may decide, and questions that mention them unanswered.
+ function waiting(who:Who){
+  const approvals=who.kind==='anonymous'?[]:rooms.waiting().filter(w=>who.kind==='brain'||access.approves(who,w.task)).map(w=>({kind:'approval',...w}));
+  if(who.kind!=='person')return approvals;
+  const questions=db.query<{seq:number,ts:number,subject:string,data:string},[string,number]>(`SELECT seq,ts,subject,data FROM event e
+   WHERE type='room.message' AND json_extract(data,'$.kind')='question' AND ts>?2 AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value)=lower(?1))
+    AND NOT EXISTS (SELECT 1 FROM event x WHERE x.subject=e.subject AND x.type='room.message' AND x.seq>e.seq AND json_extract(x.data,'$.reply_to')=e.seq)
+   ORDER BY seq DESC LIMIT 50`).all(who.login,now()-recentMs)
+   .filter(r=>rooms.canRead(who as Reader,r.subject)).map(r=>{const d=JSON.parse(r.data);return {kind:'question',request:r.seq,ts:r.ts,room:r.subject,task:taskOf(r.subject),from:d.from,text:d.text}});
+  return [...approvals,...questions];
+ }
+
+ return {
+  // The board's first paint, after which events keep it current.
+  async snapshot(who:Who){
+   if(who.kind==='person')await Promise.race([access.prepare(who),new Promise(r=>setTimeout(r,2500))]);
+   const day=dayStart();
+   const work=cards(`WHERE t.state IN ('open','assigned','waiting') OR t.ended_at>? ORDER BY t.id DESC LIMIT 1000`,now()-recentMs);
+   const projects=db.query<{repo:string},[]>('SELECT full_name AS repo FROM projects WHERE active=1 ORDER BY lower(full_name)').all();
+   const agents=db.query<{agents:number,nodes:number},[]>('SELECT coalesce(sum(agents),0) AS agents,COUNT(*) AS nodes FROM node WHERE online=1').get()!;
+   const today=db.query<{done:number},[number]>("SELECT COUNT(*) AS done FROM task WHERE state='done' AND ended_at>=?").get(day)!;
+   const usage=db.query<{input_tokens:number,output_tokens:number,cost_usd:number},[number,number]>(`SELECT coalesce(sum(input_tokens),0) AS input_tokens,
+    coalesce(sum(output_tokens),0) AS output_tokens,round(coalesce(sum(cost_usd),0),6) AS cost_usd FROM attempt WHERE assigned_at>=? OR ended_at>=? OR ended_at IS NULL`).get(day,day)!;
+   return {viewer:viewer(who,projects),agents,today:{since:day,done:today.done,...usage},work:work.map(c=>({...c,column:column(c.state)})),
+    projects,rooms:roomList(who),waiting:waiting(who)};
+  },
+
+  // One task: its card, attempts, public history and subtasks for anyone; its thread,
+  // journal, checkpoints and output for those who may see them.
+  async task(who:Who,id:number){
+   await access.prepareTask(who,id);
+   const [c]=cards('WHERE t.id=?',id);
+   if(!c)return null;
+   const sees=access.seesTask(who,id),approves=access.approves(who,id);
+   const t=db.query<{body:string|null,ref:string,base:string|null,output:string|null,published_at:number|null,prompt:string|null,budget_tokens:number|null},[number]>(
+    'SELECT body,ref,base,output,published_at,prompt,budget_tokens FROM task WHERE id=?').get(id)!;
+   const attempts=db.query<Record<string,unknown>,[number]>(`SELECT n,login,agent,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd
+    FROM attempt WHERE task=? ORDER BY n`).all(id)
+    // Why an agent failed may quote its workspace: only for those who see the task.
+    .map(a=>({...a,reason:sees||a.outcome==='yield'||a.outcome==='lost'||a.outcome==='cancelled'?a.reason:null}));
+   const timeline=store.since(0,2000,{types:timelineTypes,subject:String(id)}).map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:e.data}));
+   const parent=c.parent!==null?cards('WHERE t.id=?',Number(c.parent))[0]??null:null;
+   const subtasks=cards('WHERE t.parent=? ORDER BY t.id',id).map(s=>({...s,column:column(s.state)}));
+   const room=taskRoom(id);
+   const thread=sees&&rooms.room(room)?rooms.read(who as Reader,room,0,500,500):null;
+   let journal:unknown[]|null=null,checkpoints:unknown[]|null=null;
+   if(sees){
+    const rows=db.query<{seq:number,ts:number,data:string},[string]>("SELECT seq,ts,data FROM event WHERE subject=? AND type='task.journal' ORDER BY seq DESC LIMIT 400").all(String(id)).reverse();
+    journal=rows.map(r=>{const d=JSON.parse(r.data);return {seq:r.seq,ts:r.ts,attempt:d.attempt,n:d.n,entries:clipEntry(d.entries)}});
+    checkpoints=db.query<{seq:number,ts:number,data:string},[string]>("SELECT seq,ts,data FROM event WHERE subject=? AND type='task.checkpoint' ORDER BY seq").all(String(id))
+     .map(r=>({seq:r.seq,ts:r.ts,...JSON.parse(r.data)}));
+   }
+   const pending=thread?rooms.waiting().filter(w=>w.task===id):[];
+   return {task:{...c,column:column(c.state),body:t.body?clipText(t.body,8000):null,ref:t.ref,base:t.base,budget_tokens:t.budget_tokens,
+     // The result is public once it is posted on GitHub.
+     output:sees||t.published_at!==null?(t.output?clipText(t.output,64*1024):null):null},
+    parent,subtasks,attempts,timeline,access:{thread:sees,journal:sees,approve:approves},thread,journal,checkpoints,waiting:pending};
+  },
+
+  // Recent messages by one person or their agents, in rooms the viewer may read.
+  messagesBy(who:Who,login:string,limit=50):Message[]{
+   const out:Message[]=[];
+   const rows=db.query<{seq:number,ts:number,type:string,subject:string,data:string,public:number},[string]>(`SELECT * FROM event WHERE type='room.message'
+    AND lower(json_extract(data,'$.from.login'))=lower(?) ORDER BY seq DESC LIMIT 1000`).all(login);
+   const readable=new Map<string,boolean>();
+   for(const r of rows){
+    let ok=readable.get(r.subject);
+    if(ok===undefined){ok=rooms.canRead(who as Reader,r.subject);readable.set(r.subject,ok)}
+    if(!ok)continue;
+    out.push(toMessage({seq:r.seq,ts:r.ts,type:r.type,subject:r.subject,data:JSON.parse(r.data),public:r.public===1}));
+    if(out.length>=limit)break;
+   }
+   return out;
+  },
+  waiting,
+ };
+}
+export type Board=ReturnType<typeof board>;

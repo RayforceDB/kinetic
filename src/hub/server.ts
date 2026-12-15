@@ -2,12 +2,15 @@ import type {Database} from 'bun:sqlite';
 import type {Server} from 'bun';
 import {pairing} from './device-pair';
 import {operatorAccess} from './operator-auth';
-import {githubPairing,type Policy} from './github-pair';
+import {admits,githubPairing,type Policy} from './github-pair';
 import {api} from './api';
 import {githubApp as makeApp,type GitHubApp} from './github-app';
 import {checkOrigin} from './origin';
 import {migrate} from './schema';
-import {siteFiles} from './site-files';
+import {boardFiles,boardIndex,isBoardRoute} from './board-files';
+import {access as makeAccess} from './access';
+import {board as makeBoard} from './board';
+import {webAuth} from './web-auth';
 import {store as makeStore} from './store';
 import {coordinator} from './coordinator';
 import {rooms as makeRooms} from './rooms';
@@ -20,7 +23,7 @@ import {BUS_PATH,type TaskAssign} from '../shared/bus';
 export {checkOrigin};
 
 // The public hub behind one listener: pairing, the bus, GitHub webhooks, MCP,
-// the read-only REST API and the site. Handlers see URLs rebuilt from the
+// the read-only REST API, signing in with GitHub on the web and the board. Handlers see URLs rebuilt from the
 // configured public origin, never from the Host header, so it runs the same
 // behind a TLS-terminating proxy as with Bun terminating TLS itself.
 
@@ -29,7 +32,9 @@ export type Options={
  origin:string,           // public https origin, for example https://kinetic.example.org
  verifier:string,         // SHA-256 hex of the operator's random 64-hex password
  trustProxy?:boolean,     // take the client address from the proxy's X-Forwarded-For
- github?:{clientId:string,policy?:Policy,fetch?:typeof fetch}, // pair by GitHub sign-in
+ // Pair nodes by GitHub sign-in (device flow); with clientSecret, also sign in to the board on the web.
+ github?:{clientId:string,clientSecret?:string,policy?:Policy,fetch?:typeof fetch},
+ operators?:Iterable<string>,  // GitHub logins that see and decide everything on the board
  // Act as the Kinetic GitHub App: projects, webhooks and publishing.
  githubApp?:{appId:number,privateKey:string,fetch?:typeof fetch}|GitHubApp,
  webhookSecret?:string,
@@ -39,10 +44,11 @@ export type Options={
 };
 
 // Requests per client address per minute.
-const limits:Record<string,number>={'/api':240,'/pair/request':5,'/pair/status':60,'/pair':60,[BUS_PATH]:60,'/github/webhook':3000,'/mcp':1200,other:60};
+const limits:Record<string,number>={'/api':240,'/pair/request':5,'/pair/status':60,'/pair':60,[BUS_PATH]:60,'/github/webhook':3000,'/mcp':1200,
+ '/auth/github':20,'/auth/github/callback':20,'/auth/session':240,'/auth/logout':20,board:600,other:60};
 export const bodyLimit=6*1024*1024;
-const siteHeaders={'Cache-Control':'public, max-age=300','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
- 'Content-Security-Policy':"default-src 'none'; font-src data:; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
+// The board's policy: its own script, style and images, GitHub avatars, and the bus on this origin.
+export const boardCsp=(origin:string)=>`default-src 'none'; font-src data:; script-src 'self'; style-src 'self'; connect-src 'self' ${origin.replace(/^https:/,'wss:')}; img-src 'self' data: https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
 
 function rateLimiter(now:()=>number){
  const windows=new Map<string,{start:number,count:number}>();
@@ -65,11 +71,17 @@ export function createHub(options:Options){
  const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal});
  const store=makeStore(options.db,now,log);
  const coord=coordinator(store,origin);
- const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision));
+ const operators=new Set([...options.operators??[]].map(o=>o.toLowerCase()));
+ const acl=makeAccess(options.db,app,operators,{now,log});
+ const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl);
  // No node is connected yet: whatever they held goes back, and housekeeping runs once.
  coord.restart();
  const stopRetention=retention(store,log);
- const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log});
+ const web=webAuth(options.db,{origin,clientId:options.github?.clientId,clientSecret:options.github?.clientSecret,fetch:options.github?.fetch,now,log,
+  admit:user=>admits(user,{minAgeDays:options.github?.policy?.minAgeDays},now()),operator:login=>operators.has(login.toLowerCase()),
+  onLogout:id=>bus.dropSession(id)});
+ const boardData=makeBoard(store,rooms,acl);
+ const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web});
  const publish=publisher(store,coord,app,log);
  const github=githubEvents(store,coord,app,options.webhookSecret,log);
  const deliver=(pin:string,assign:TaskAssign)=>{
@@ -82,6 +94,7 @@ export function createHub(options:Options){
  const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;
  const limited=rateLimiter(now);
  const plain=(status:number,headers:Record<string,string>={})=>new Response(null,{status,headers:{'cache-control':'no-store',...headers}});
+ const boardHeaders={'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':boardCsp(origin)};
 
  async function route(req:Request,path:string,address:string,server?:Server<Peer>):Promise<Response|undefined>{
   if(path==='/healthz')return req.method==='GET'?Response.json({ok:true},{headers:{'cache-control':'no-store'}}):plain(405);
@@ -92,10 +105,13 @@ export function createHub(options:Options){
   }
   if(path==='/mcp')return agentMcp(req,server?()=>server.timeout(req,0):undefined);
   if(path==='/github/webhook')return github.handle(req);
-  const site=siteFiles[path];
-  if(site){
+  if(path.startsWith('/auth/'))return web.handle(req,path);
+  const file=boardFiles[path]??(isBoardRoute(path)?[boardIndex,'text/html; charset=utf-8'] as [string,string]:null);
+  if(file){
    if(req.method!=='GET'&&req.method!=='HEAD')return plain(405);
-   return new Response(Bun.file(site[0]),{headers:{...siteHeaders,'Content-Type':site[1]}});
+   // The page itself is never cached: a new hub version brings a new board at once.
+   const cache=file[1].startsWith('text/html')?'no-cache':'public, max-age=300';
+   return new Response(Bun.file(file[0]),{headers:{...boardHeaders,'Cache-Control':cache,'Content-Type':file[1]}});
   }
   const target=new URL(path+new URL(req.url).search,origin);
   const forwarded=new Request(target.href,{method:req.method,headers:req.headers,body:req.method==='GET'||req.method==='HEAD'?null:req.body,signal:req.signal});
@@ -117,7 +133,7 @@ export function createHub(options:Options){
    if(hops?.length)client=hops.at(-1)!;
   }
   let response:Response|undefined;
-  const bucket=path.startsWith('/api/')?'/api':path in limits?path:'other';
+  const bucket=path.startsWith('/api/')?'/api':path in limits?path:path in boardFiles||isBoardRoute(path)?'board':'other';
   const wait=limited(`${client} ${bucket}`,limits[bucket]!);
   if(wait)response=plain(429,{'retry-after':String(wait)});
   else{
@@ -132,7 +148,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,github,app,
+  store,coord,rooms,bus,publish,github,app,access:acl,web,board:boardData,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}

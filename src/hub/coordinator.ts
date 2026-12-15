@@ -108,11 +108,21 @@ export function coordinator(store:Store,origin?:string){
    db.run('INSERT INTO attempt (task,n,node,account,login,assigned_at,token) VALUES (?,?,?,?,?,?,?)',[id,k,n.pin,n.account,n.login,store.now(),hashToken(token)]);
    db.run("UPDATE task SET state='assigned',attempts=? WHERE id=?",[k,id]);
    emit('task.assigned',String(id),{attempt:k,node:n.pin,account:n.account});
+   // The public side of an assignment, for the board: whose agent took it, never which node.
+   emit('task.started',String(id),{attempt:k,login:n.login},true);
    return {k,token};
   });
   return made&&api.assignment(id,made.k,made.token);
  }
  const nodeRow=(pin:string)=>db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number},[string]>('SELECT * FROM node WHERE pin=?').get(pin);
+ // How many agents the online nodes offer, as a public event when it changes (node.* events are private).
+ let capacity:{agents:number,nodes:number}|null=null;
+ function capacityIn(emit:Emit){
+  const c=db.query<{agents:number,nodes:number},[]>('SELECT coalesce(sum(agents),0) AS agents,COUNT(*) AS nodes FROM node WHERE online=1').get()!;
+  if(capacity&&capacity.agents===c.agents&&capacity.nodes===c.nodes)return;
+  capacity=c;
+  emit('hub.capacity','hub',c,true);
+ }
  const hubNote=(emit:Emit,room:string,text:string)=>emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[]},false);
 
  const api={
@@ -212,6 +222,7 @@ export function coordinator(store:Store,origin?:string){
      ON CONFLICT (pin) DO UPDATE SET account=excluded.account,login=excluded.login,agents=excluded.agents,projects=excluded.projects,online=1,seen_at=excluded.seen_at`,
      [pin,who.account,who.login,agents,JSON.stringify(projects==='all'?'all':projects.map(p=>p.toLowerCase())),store.now()]);
     emit('node.ready',pin,{agents,projects});
+    capacityIn(emit);
    });
   },
   // A closed socket, or a hub restart: every attempt of the node goes back at once.
@@ -220,7 +231,7 @@ export function coordinator(store:Store,origin?:string){
     const running=db.query<Attempt,[string]>('SELECT * FROM attempt WHERE node=? AND outcome IS NULL').all(pin);
     for(const a of running)end(emit,task(a.task)!,a,'lost','connection closed');
     const known=db.run('UPDATE node SET online=0 WHERE pin=? AND online=1',[pin]).changes;
-    if(known||running.length)emit('node.lost',pin,{});
+    if(known||running.length){emit('node.lost',pin,{});capacityIn(emit)}
     return running.length;
    });
   },

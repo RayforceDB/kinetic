@@ -8,11 +8,11 @@ Run `./packaging/build.sh` for the release files. It needs Bun and either
 - `kinetic-node.tar.gz`: the node image's build context (the Dockerfile from
   `packaging/node/`, `package.json`, `src/node`, `src/shared`, no tests)
 - `kinetic-hub-linux-x64`, `kinetic-hub-linux-arm64`: the hub, which embeds
-  the public site from `site/`
+  the board from `board/`
 - `SHA256SUMS`
 
 `sh packaging/hub-smoke.sh path/to/kinetic-hub [version]` starts a compiled
-hub on a scratch database and checks health, the embedded site and backups.
+hub on a scratch database and checks health, the embedded board, web sign-in and backups.
 `packaging/hub/` holds the hub's systemd unit, Dockerfile and Compose setup
 (`docker-compose.yml` pulls the published image, `docker-compose.build.yml`
 builds it from the checkout instead);

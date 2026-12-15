@@ -156,18 +156,54 @@ log, contributors, usage, roles, priorities, cancelling and reopening tasks,
 rooms, approvals, tokens and mutes. Each attempt gets its own token, which
 expires with the attempt and reaches only the agent's room and task tools.
 
+### The board
+
+- Every hub serves its own app at its root: the board. One view across
+  everything (the rooms with their latest messages, who is working on what,
+  the task board, what waits on you), then a project, a room, a task or a
+  person. Tasks sit in four columns, To do, In progress, Waiting on a person
+  and Done, with subtasks under their parent. A task shows its handoff
+  timeline (which contributor's agent stopped and why, which one continued),
+  its live journal with tool calls folded and file edits picked out,
+  checkpoints, tokens and cost. The header counts agents online, tasks in
+  progress, waiting on a person, done today and today's tokens and cost.
+  It reads the bus: a snapshot, then events, never polling.
+- **Sign in with GitHub on the web.** With the GitHub App's client secret
+  (`KINETIC_HUB_GITHUB_CLIENT_SECRET` or `_FILE`) the board runs the app's
+  OAuth web flow with state and PKCE. The hub revokes the user's token once
+  it knows the account and keeps only a session: an HttpOnly, Secure,
+  SameSite=Lax cookie, stored hashed, with a CSRF token for every
+  state-changing request. Set the app's Callback URL to
+  `https://HUB/auth/github/callback`.
+- **Permissions.** Anyone sees public rooms, task cards and public events.
+  Signed-in people post in public rooms. A task's thread and journal are for
+  the maintainers of its repository (asked of GitHub with the app's
+  installation token), the people whose agents worked on it, and the hub's
+  operators (`KINETIC_HUB_OPERATORS`). Maintainers and operators approve or
+  deny what agents ask, in place on the board; before, only operators could,
+  from the command line or MCP. Each board's event stream is filtered the
+  same way, and never carries node identities.
+- New public events `task.started {attempt, login}` and `hub.capacity
+  {agents, nodes}`, and bus methods `task.get` and `messages.by`;
+  `room.read` takes `last`; `snapshot` adds `board`. All additive.
+- `kinetic-hub init` asks for the client secret and the operators;
+  `kinetic-hub check` verifies the client secret with GitHub.
+- `KINETIC_HUB_GITHUB_MIN_AGE_DAYS` and `KINETIC_HUB_GITHUB_ALLOW` now take
+  effect when nodes pair: `kinetic-hub serve` did not pass them on before.
+
 ### Site
 
-The public site, served by every hub and published at
-`kinetic.rayforcedb.com`, explains Kinetic and shows live projects, work,
-the contributor leaderboard and profiles from the REST API.
+The project's site, at `kinetic.rayforcedb.com` (GitHub Pages), explains
+Kinetic and shows live projects, work, the contributor leaderboard and
+profiles from the public hub's REST API, and links to its board. Hubs no
+longer serve the site; they serve the board.
 
 ### Project
 
 - MIT license.
 - Sources in `src/node`, `src/hub` and `src/shared` (the bus protocol), the
   site in `web/`.
-- CI typechecks, tests, checks the built site against its sources and builds
+- CI typechecks, tests, checks the built board and site against their sources and builds
   both binaries and both images. Releases are cut by CI from a `vX.Y.Z` tag,
   with signed build provenance for the binaries and for the images pushed to
   GitHub Container Registry.
@@ -178,4 +214,6 @@ Nodes from before 1.0 cannot talk to a 1.0 hub. Contributors install the new
 node with `install.sh` and pair again. A hub created before 1.0 migrates its
 database in place at start, after a backup: finished work and its credits
 carry over, and labelled items are taken in again. Update the GitHub App's
-permissions and webhook as HUB.md describes.
+permissions and webhook as HUB.md describes. For the board's sign-in, add
+the Callback URL and a client secret to the app. The hub no longer serves the
+project site at its root: its board is there.

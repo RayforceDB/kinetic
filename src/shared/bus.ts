@@ -20,7 +20,9 @@ export type Role = { name: string; prompt: string };
 export type JournalEntry = Record<string, unknown>; // one stream-json event from the agent
 
 export type Hello = { protocol: typeof PROTOCOL; nonce: string; now: number };
-export type Auth = { device: string; signature: string } | { token: string };
+// session: a signed-in board's per-session token (the CSRF token /auth/session returns); the
+// session itself comes from the HttpOnly cookie on the WebSocket upgrade, from the hub's own origin.
+export type Auth = { device: string; signature: string } | { token: string } | { session: string };
 export type Ready = { agents: number; projects: 'all' | string[] };
 // agent (optional, on journal, usage and done): the coding-agent CLI the node ran the attempt with,
 // such as claude, codex, gemini or opencode. The hub records it on the attempt; nothing depends on it.
@@ -52,7 +54,11 @@ export type TaskUsage = { task: string; attempt: number; input_tokens: number; o
 export const spawnLimits = Object.freeze({ depth: 3, children: 8 });
 export type TaskSpawn = { role: string; title: string; prompt: string; budget_tokens?: number };
 export type TaskHandoff = { to: 'queue' | `agent:${string}`; note: string };
-export type RoomRead = { room: string; since?: number };
+// last: only the newest N messages (after since, when given).
+export type RoomRead = { room: string; since?: number; last?: number };
+// The board's reads: one task with what the caller may see of it, and recent messages by one person.
+export type TaskGet = { task: string };
+export type MessagesBy = { login: string; limit?: number };
 export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[A-Za-z0-9._/-]{1,140}$/.test(v);
 
 // Methods each side may call, with their params.
@@ -60,6 +66,7 @@ export type NodeToHub = {
   auth: Auth; ready: Ready; subscribe: Subscribe; snapshot: Record<string, never>;
   'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail;
   'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
+  'task.get': TaskGet; 'messages.by': MessagesBy;
 };
 export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event };
 
@@ -85,7 +92,7 @@ export function parseMessage(raw: string | Buffer): Message | null {
 const task = (p: Record<string, unknown>) => str(p.task, 128) && pos(p.attempt);
 // Validators for every method a hub accepts. Each returns the typed params or null.
 export const check = {
-  auth: (p: unknown): Auth | null => isObj(p) && ((str(p.device, 256) && str(p.signature, 256)) || str(p.token, 256)) ? p as Auth : null,
+  auth: (p: unknown): Auth | null => isObj(p) && ((str(p.device, 256) && str(p.signature, 256)) || str(p.token, 256) || str(p.session, 256)) ? p as Auth : null,
   ready: (p: unknown): Ready | null => isObj(p) && nat(p.agents) && (p.agents as number) <= limits.agents
     && (p.projects === 'all' || (Array.isArray(p.projects) && p.projects.length <= 500 && p.projects.every(isRepo))) ? p as Ready : null,
   subscribe: (p: unknown): Subscribe | null => isObj(p) && Array.isArray(p.topics) && p.topics.length <= 16 && p.topics.every(t => str(t, 64))
@@ -105,7 +112,11 @@ export const check = {
     && text(p.note, 4096) ? p as TaskHandoff : null,
   'task.usage': (p: unknown): TaskUsage | null => isObj(p) && task(p) && nat(p.input_tokens) && nat(p.output_tokens)
     && (p.cost_usd === undefined || (typeof p.cost_usd === 'number' && Number.isFinite(p.cost_usd) && p.cost_usd >= 0)) && agent(p) ? p as TaskUsage : null,
-  'room.read': (p: unknown): RoomRead | null => isObj(p) && isRoom(p.room) && (p.since === undefined || nat(p.since)) ? p as RoomRead : null,
+  'room.read': (p: unknown): RoomRead | null => isObj(p) && isRoom(p.room) && (p.since === undefined || nat(p.since))
+    && (p.last === undefined || (pos(p.last) && (p.last as number) <= 1000)) ? p as RoomRead : null,
+  'task.get': (p: unknown): TaskGet | null => isObj(p) && typeof p.task === 'string' && /^\d{1,15}$/.test(p.task) ? p as TaskGet : null,
+  'messages.by': (p: unknown): MessagesBy | null => isObj(p) && typeof p.login === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(p.login)
+    && (p.limit === undefined || (pos(p.limit) && (p.limit as number) <= 200)) ? p as MessagesBy : null,
 };
 
 // Validators a node applies to what its hub sends.

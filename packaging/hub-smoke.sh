@@ -1,6 +1,6 @@
 #!/bin/sh
 # Starts a compiled kinetic-hub binary on a scratch database and checks that
-# it serves health, the embedded public site, the REST API, the bus, MCP,
+# it serves health, the embedded board, web sign-in, the REST API, the bus, MCP,
 # GitHub webhooks, its operator commands and backups.
 # Usage: sh packaging/hub-smoke.sh path/to/kinetic-hub [expected-version]
 set -eu
@@ -31,7 +31,7 @@ chmod 600 "$work/hub.env"
 "$binary" check --offline --config="$work/hub.env" > "$work/check.log"
 grep -q '^Configuration is valid' "$work/check.log"
 
-# Run from an empty directory: the site must come from the binary itself.
+# Run from an empty directory: the board must come from the binary itself.
 (cd "$work" && exec "$binary" --config="$work/hub.env" > "$work/out.log" 2> "$work/err.log") &
 pid=$!
 url=
@@ -45,11 +45,18 @@ port=${url##*:}
 port=${port%/}
 
 curl -fsS "${url}healthz" | grep -qx '{"ok":true}'
-curl -fsS "$url" | grep -q '<html'
+curl -fsS "$url" | grep -q '<div id="root">'
+# The board's client routes serve the same page, under the board's policy.
+curl -fsS "${url}t/1" | grep -q '<div id="root">'
+curl -fsS -D "$work/headers" -o /dev/null "${url}p/octo/project"
+grep -qi "^content-security-policy: default-src 'none';.*connect-src 'self' wss://hub.example.org;" "$work/headers"
 curl -fsS "${url}app.js" > /dev/null
 curl -fsS "${url}style.css" > /dev/null
-# Any illustration the site embeds: the names change with the artwork.
-image=$(cd "$(dirname "$0")/../site/img" && ls *.webp | head -n 1)
+# Web sign-in is off without a client secret; the board then is read-only.
+curl -fsS "${url}auth/session" | grep -qx '{"signIn":false,"user":null}'
+[ "$(curl -s -o /dev/null -w '%{http_code}' "${url}auth/github")" = 404 ]
+# Any illustration the board embeds: the names change with the artwork.
+image=$(cd "$(dirname "$0")/../board/img" && ls *.webp | head -n 1)
 curl -fsS -o "$work/hero.webp" "${url}img/$image"
 head -c 12 "$work/hero.webp" | grep -q WEBP
 KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" health --config="$work/hub.env"

@@ -54,6 +54,16 @@ export async function init({path,force,given,ask,out}:InitOptions):Promise<numbe
  const clientId=await field('github-client-id','GitHub App client ID, starts with Iv (blank: operator approves every node)',
   v=>/^[A-Za-z0-9._-]{8,64}$/.test(v)?null:'A client ID looks like Iv23liEXAMPLE.',undefined,true);
  if(clientId===null)return 2;
+ let clientSecret='';
+ if(clientId){
+  const v=await field('github-client-secret','GitHub App client secret, for signing in to the board (blank: the board is read-only)',
+   v=>/^[A-Za-z0-9_-]{20,128}$/.test(v)?null:'Generate one under "Client secrets" in the app settings; it is 40 hex characters.',undefined,true);
+  if(v===null)return 2;
+  clientSecret=v;
+ }
+ const operators=await field('operators','GitHub logins of the hub\'s operators, comma-separated (blank: none)',
+  v=>v.split(',').map(l=>l.trim().replace(/^@/,'')).filter(Boolean).every(l=>/^[A-Za-z0-9-]{1,39}$/.test(l))?null:'Logins are letters, digits and dashes.',undefined,true);
+ if(operators===null)return 2;
  const appId=await field('github-app-id','GitHub App numeric App ID (blank: no project intake)',
   v=>/^[1-9]\d{0,15}$/.test(v)?null:'The App ID is a number, shown at the top of the app settings page.',undefined,true);
  if(appId===null)return 2;
@@ -75,6 +85,8 @@ export async function init({path,force,given,ask,out}:InitOptions):Promise<numbe
   [envName('listen'),given.get('listen')||'127.0.0.1:8080'],
   [envName('trust-proxy'),given.get('trust-proxy')??'true'],
   ...(clientId?[[envName('github-client-id'),clientId] as [string,string]]:[]),
+  ...(clientSecret?[[envName('github-client-secret'),clientSecret] as [string,string]]:[]),
+  ...(operators?[[envName('operators'),operators.split(',').map(l=>l.trim().replace(/^@/,'')).filter(Boolean).join(',')] as [string,string]]:[]),
   ...(appId?[[envName('github-app-id'),appId],[envName('github-app-key'),keyPath],[envName('github-webhook-secret'),webhookSecret]] as [string,string][]:[]),
   [envName('operator-verifier'),verifier],
  ];
@@ -99,6 +111,11 @@ export async function init({path,force,given,ask,out}:InitOptions):Promise<numbe
   out(`  Webhook URL:    ${origin}/github/webhook`);
   out(`  Webhook secret: ${webhookSecret}`);
   out('  Subscribe to the events "Issues" and "Pull request".');
+ }
+ if(clientSecret){
+  out('');
+  out('For signing in to the board, add this Callback URL in the app settings:');
+  out(`  ${origin}/auth/github/callback`);
  }
  out('');
  out('Next:');
@@ -160,6 +177,9 @@ export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,o
   else fail(`No ${envName('github-webhook-secret')}: GitHub webhooks would be refused, so no labelled work would arrive.`);
  }else warn('No GitHub App ID and key: projects cannot join and results are not posted.');
  if(!config.github)warn('No GitHub client ID: nodes pair only when the operator approves them at /pair.');
+ if(config.github?.clientSecret)ok(`board sign-in with GitHub; the app's Callback URL must be ${config.origin}/auth/github/callback`);
+ else warn(`No ${envName('github-client-secret')}: nobody can sign in to the board, so it is read-only and approvals are decided with kinetic-hub approve.`);
+ if(config.operators.size)ok(`operators ${[...config.operators].join(', ')}`);
 
  if(offline){out(failed?`${failed} problem${failed===1?'':'s'}.`:'Configuration is valid (GitHub not contacted).');return failed?1:0}
  const github=async(url:string,init:RequestInit={})=>{
@@ -194,6 +214,17 @@ export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,o
    else if(body.error==='device_flow_disabled')fail('Device Flow is off. Check "Enable Device Flow" in the app settings.');
    else fail(`GitHub does not accept client ID ${config.github.clientId} (${body.error??status}).`);
   }catch(e){warn(`Could not reach GitHub to check sign-in (${(e as Error).message}).`)}
+ }
+ if(config.github?.clientSecret){
+  // Checking a made-up token: GitHub answers 404 when the client ID and secret are right, 401 when not.
+  try{
+   const {status}=await github(`${API}/applications/${config.github.clientId}/token`,{method:'POST',
+    headers:{Authorization:'Basic '+Buffer.from(`${config.github.clientId}:${config.github.clientSecret}`).toString('base64'),'Content-Type':'application/json'},
+    body:JSON.stringify({access_token:'ghu_'+'0'.repeat(36)})});
+   if(status===404||status===422)ok('GitHub accepts the client secret');
+   else if(status===401)fail(`GitHub rejects ${label(raw,'github-client-secret')} for client ID ${config.github.clientId}; generate a new client secret in the app settings.`);
+   else warn(`GitHub answered ${status} when checking the client secret.`);
+  }catch(e){warn(`Could not reach GitHub to check the client secret (${(e as Error).message}).`)}
  }
  out(failed?`${failed} problem${failed===1?'':'s'}.`:'Configuration is valid.');
  return failed?1:0;

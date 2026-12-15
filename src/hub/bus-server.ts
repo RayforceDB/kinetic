@@ -1,5 +1,5 @@
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
-import {createPublicKey,randomBytes,verify} from 'node:crypto';
+import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
 import {authMessage,check,codes,fail,limits,notify,parseMessage,PROTOCOL,reply,type Message,type TaskAssign} from '../shared/bus';
 import {Refused,type Coordinator} from './coordinator';
 import {keyFingerprint} from './device-pair';
@@ -7,6 +7,9 @@ import {RoomError,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {tokenName} from './tokens';
 import {stats} from './api';
+import type {Access,Who} from './access';
+import type {Board} from './board';
+import {taskOf} from './rooms';
 
 // The bus (ARCHITECTURE.md, Bus): JSON-RPC 2.0 over one WebSocket per client.
 // Nodes prove their paired key, operators and the brain bring a token, anyone
@@ -14,14 +17,18 @@ import {stats} from './api';
 // and a free agent meet; the only timer is the transport ping.
 
 export type Peer={
- id:number,address:string,nonce:string,kind:'anonymous'|'node'|'token',
+ id:number,address:string,nonce:string,kind:'anonymous'|'node'|'token'|'person',
  pin?:string,account?:number|null,login?:string|null,name?:string,
+ // A board signed in with GitHub: the session its upgrade carried, used once auth gives its CSRF token.
+ session?:{id:string,csrf:string,login:string,account:number},
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
 };
-export type BusOptions={pingMs?:number,log?:(line:Record<string,unknown>)=>void};
+export type BusOptions={pingMs?:number,log?:(line:Record<string,unknown>)=>void,
+ access?:Access,board?:Board,
+ sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
 type Socket=ServerWebSocket<Peer>;
 
-const rates={anonymous:120,node:6000,token:1200};
+const rates={anonymous:120,node:6000,token:1200,person:600};
 const anonymousPerAddress=16,anonymousTotal=2000,replayLimit=10000;
 const anonymousTopics=new Set(['public','rooms','tasks','projects']);
 const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
@@ -53,9 +60,17 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   });
  }
 
+ // Who a peer is, for permissions (access.ts).
+ const who=(p:Peer):Who=>p.kind==='token'?{kind:'brain'}:(p.kind==='person'||p.kind==='node')&&p.login?{kind:'person',login:p.login,account:p.account??null}:{kind:'anonymous'};
  function visible(p:Peer,e:HubEvent):boolean{
   if(p.kind==='token')return true;
   if(e.public)return true;
+  if(p.kind==='person'){
+   // A signed-in board: rooms it may read, and the journal and checkpoints of tasks it may see. Never node identities.
+   if(e.type.startsWith('room.'))return rooms.canRead(person(p)!,e.subject);
+   if(e.type==='task.journal'||e.type==='task.checkpoint'){const id=Number(e.subject);return Number.isSafeInteger(id)&&!!options.access?.seesTask(who(p),id)}
+   return false;
+  }
   if(p.kind!=='node')return false;
   if(e.subject===p.pin)return true;
   if(e.type.startsWith('room.'))return rooms.canRead(person(p)??{kind:'anonymous'},e.subject);
@@ -69,6 +84,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   return topics.has(family==='task'?'tasks':family==='node'?'nodes':family==='room'?'rooms':family==='role'?'roles':family==='project'?'projects':family);
  }
  const person=(p:Peer):Speaker|null=>p.kind==='node'&&p.login?{kind:'person',login:p.login,account:p.account??null,key:'p:'+p.pin}
+  :p.kind==='person'?{kind:'person',login:p.login!,account:p.account??null,key:'w:'+p.account}
   :p.kind==='token'?{kind:'brain',name:p.name!,key:'t:'+p.name}:null;
 
  store.listen(e=>{
@@ -86,6 +102,15 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  function authenticate(ws:Socket,params:unknown):unknown{
   const p=ws.data,a=check.auth(params);
   if(!a||p.kind!=='anonymous')throw new Refused('invalid','auth takes {device, signature} or {token}, once');
+  if('session' in a){
+   const s=p.session;
+   if(!s||s.csrf.length!==a.session.length||!timingSafeEqual(Buffer.from(s.csrf),Buffer.from(a.session))||!options.sessions?.alive(s.id))
+    throw new Refused('denied','Sign in again');
+   Object.assign(p,{kind:'person',login:s.login,account:s.account});
+   // Ask GitHub now which projects this person maintains, so their first reads are fast.
+   if(options.access)void options.access.prepare(who(p)).catch(()=>{});
+   return {kind:'person',login:s.login,operator:!!options.access?.operator(who(p))};
+  }
   if('token' in a){
    const name=tokenName(db,a.token);
    if(!name)throw new Refused('denied','Unknown token');
@@ -119,7 +144,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  function subscribe(ws:Socket,params:unknown){
   const p=ws.data,s=check.subscribe(params);
   if(!s)throw new Refused('invalid','subscribe takes {topics, since?}');
-  const allowed=p.kind==='token'?allTopics:p.kind==='node'?nodeTopics:anonymousTopics;
+  const allowed=p.kind==='token'?allTopics:p.kind==='node'?nodeTopics:anonymousTopics;   // a signed-in board: as anonymous, filtered per person
   const bad=s.topics.filter(t=>!allowed.has(t));
   if(bad.length)throw new Refused('denied',`Topics not open to this client: ${bad.join(', ')}`);
   const topics=new Set(s.topics);
@@ -140,11 +165,13 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   return {seq:last,replayed:sent,more};
  }
 
- function snapshot(p:Peer){
+ async function snapshot(p:Peer){
   const tasks=db.query<Record<string,unknown>,[]>(`SELECT id,repo,kind,number,role,title,state,priority,attempts,created_at FROM task
    WHERE state IN ('open','assigned') ORDER BY priority DESC,id LIMIT 500`).all();
   const roles=coord.roles().map(r=>p.kind==='token'?r:{name:r.name,version:r.version});
-  return {seq:store.head(),stats:stats(db),tasks,roles};
+  const seq=store.head();
+  const extra=options.board?{board:await options.board.snapshot(who(p))}:{};
+  return {seq,stats:stats(db),tasks,roles,...extra};
  }
 
  function call(ws:Socket,method:string,params:unknown):unknown{
@@ -152,17 +179,32 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(method==='auth')return authenticate(ws,params);
   if(method==='subscribe')return subscribe(ws,params);
   if(method==='snapshot')return snapshot(p);
+  if(method==='task.get'){
+   const r=check['task.get'](params);
+   if(!r||!options.board)throw new Refused('invalid','task.get takes {task}');
+   return options.board.task(who(p),Number(r.task)).then(t=>{if(!t)throw new Refused('not-found','No such task');return t});
+  }
+  if(method==='messages.by'){
+   const r=check['messages.by'](params);
+   if(!r||!options.board)throw new Refused('invalid','messages.by takes {login, limit?}');
+   return {messages:options.board.messagesBy(who(p),r.login,r.limit)};
+  }
   if(method==='room.post'||method==='room.read'){
-   const who=person(p);
+   const speaker=person(p);
    if(method==='room.read'){
     const r=check['room.read'](params);
-    if(!r)throw new Refused('invalid','room.read takes {room, since?}');
-    return {messages:rooms.read(who??{kind:'anonymous'},r.room,r.since)};
+    if(!r)throw new Refused('invalid','room.read takes {room, since?, last?}');
+    const task=taskOf(r.room);
+    const read=()=>({messages:rooms.read(speaker??{kind:'anonymous'},r.room,r.since,200,r.last)});
+    return task!==null&&options.access&&speaker?.kind==='person'?options.access.prepareTask(who(p),task).then(read):read();
    }
    const r=check['room.post'](params);
    if(!r)throw new Refused('invalid','room.post takes {room, text, reply_to?}');
-   if(!who)throw new Refused('denied','Sign in with GitHub, or use a token, to post');
-   return rooms.post(who,r.room,r.text,{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to,decision:r.decision});
+   if(!speaker)throw new Refused('denied','Sign in with GitHub, or use a token, to post');
+   const post=()=>rooms.post(speaker,r.room,r.text,{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to,decision:r.decision});
+   const task=taskOf(r.room);
+   // Whether a person maintains the task's project is GitHub's answer: ask before deciding.
+   return task!==null&&options.access&&speaker.kind==='person'?options.access.prepareTask(who(p),task).then(post):post();
   }
   if(p.kind!=='node')throw new Refused('denied',p.kind==='anonymous'?'Authenticate first':'Only nodes call this');
   const pin=p.pin!;
@@ -202,15 +244,18 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(!m){send(ws,fail(0,codes.parse,'Not a JSON-RPC 2.0 message'));return}
    if(!('method' in m))return;   // a reply to a notification we never ask for
    const id='id' in m?m.id:undefined;
-   try{
-    const result=call(ws,m.method,m.params);
-    if(id!==undefined)send(ws,reply(id,result));
-   }catch(e){
+   const failed=(e:unknown)=>{
     const code=errorCode(e);
     if(code===codes.internal)log({level:'error',bus:m.method,error:String((e as Error)?.message??e).slice(0,300)});
     if(id!==undefined)send(ws,fail(id,code,code===codes.internal?'Internal error':(e as Error).message));
     if(m.method==='auth')ws.close(4001,'unauthorized');
-   }
+   };
+   try{
+    const result=call(ws,m.method,m.params);
+    // The board's reads may wait on GitHub (permissions); everything else answers at once.
+    if(result instanceof Promise)result.then(v=>{if(id!==undefined&&ws.readyState===1)send(ws,reply(id,v))},failed);
+    else if(id!==undefined)send(ws,reply(id,result));
+   }catch(e){failed(e)}
   },
   pong(ws){ws.data.missed=0},
   close(ws){
@@ -237,10 +282,14 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    let anonymous=0,mine=0;
    for(const ws of sockets)if(ws.data.kind==='anonymous'){anonymous++;if(ws.data.address===address)mine++}
    if(anonymous>=anonymousTotal||mine>=anonymousPerAddress)return new Response(null,{status:429,headers:{'retry-after':'60'}});
-   const data:Peer={id:++ids,address,nonce:randomBytes(24).toString('base64url'),kind:'anonymous',topics:null,missed:0,window:{start:store.now(),count:0}};
+   const session=options.sessions?.fromUpgrade(req)??undefined;
+   const data:Peer={id:++ids,address,nonce:randomBytes(24).toString('base64url'),kind:'anonymous',topics:null,missed:0,window:{start:store.now(),count:0},
+    ...session?{session:{id:session.id,csrf:session.csrf,login:session.login,account:session.account}}:{}};
    return server.upgrade(req,{data})?undefined:new Response('Upgrade failed',{status:400});
   },
   connected:()=>[...nodes.keys()],
+  // A signed-out session: its boards fall back to anonymous by reconnecting.
+  dropSession(id:string){for(const ws of sockets)if(ws.data.session?.id===id)ws.close(4001,'signed out')},
   peers:()=>[...sockets],
   send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify('task.assign',assign))},
   stop(){

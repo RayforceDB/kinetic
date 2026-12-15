@@ -54,10 +54,22 @@ test('GitHub, TLS, proxy and verifier settings resolve',()=>{
   '--github-app-id=123','--github-app-key=/k.pem','--tls-cert=/c','--tls-key=/k','--listen=[::1]:8443'],{KINETIC_HUB_OPERATOR_VERIFIER_FILE:'/v'},{'/v':verifier+'\n'});
  expect(errors).toEqual([]);
  expect(config).toEqual({db:'/x',origin:'https://x.test',hostname:'::1',port:8443,tls:{cert:'/c',key:'/k'},trustProxy:true,
-  github:{clientId:'Iv23liEXAMPLE',minAgeDays:30,allow:new Set(['alice','bob'])},githubApp:{appId:123,keyPath:'/k.pem'},verifier,verifierFile:'/v'});
+  github:{clientId:'Iv23liEXAMPLE',minAgeDays:30,allow:new Set(['alice','bob'])},operators:new Set(),githubApp:{appId:123,keyPath:'/k.pem'},verifier,verifierFile:'/v'});
  expect(load(['--db=/x','--origin=https://x.test','--operator-verifier=short']).errors[0]).toContain('64 lowercase hex');
  expect(load(['--db=/x','--origin=https://x.test','--github-allow=a']).errors[0]).toContain('need --github-client-id');
  expect(load(['--db=/x','--origin=https://x.test','--github-app-id=Iv1','--github-app-key=/k']).errors[0]).toContain('numeric App ID');
  // Without a verifier setting the caller falls back to stdin.
  expect(load(['--db=/x','--origin=https://x.test']).config?.verifier).toBeUndefined();
+});
+
+test('web sign-in takes the app\'s client secret, inline or from a file, and operators are logins',()=>{
+ const secret='0123456789abcdef0123456789abcdef01234567';
+ const base=['--db=/x','--origin=https://x.test','--github-client-id=Iv23liEXAMPLE'];
+ expect(load([...base,`--github-client-secret=${secret}`,'--operators=Alice, @bob']).config).toMatchObject({github:{clientSecret:secret},operators:new Set(['alice','bob'])});
+ expect(load([...base,'--github-client-secret-file=/s'],{},{'/s':secret+'\n'}).config?.github?.clientSecret).toBe(secret);
+ expect(load([...base,'--github-client-secret-file=/missing']).errors[0]).toContain('Cannot read --github-client-secret-file');
+ expect(load([...base,'--github-client-secret=short']).errors[0]).toContain('does not look like one');
+ expect(load([...base,`--github-client-secret=${secret}`,'--github-client-secret-file=/s'],{},{'/s':secret}).errors[0]).toContain('not both');
+ expect(load(['--db=/x','--origin=https://x.test',`--github-client-secret=${secret}`]).errors[0]).toContain('needs --github-client-id');
+ expect(load([...base,'--operators=not a login']).errors[0]).toContain('is not a GitHub login');
 });

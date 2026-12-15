@@ -21,9 +21,9 @@ test('init asks, re-asks bad answers and writes a private env file with a fresh 
  writeFileSync(join(d,'github-app.pem'),rsa());
  const path=join(d,'conf','hub.env'),out:string[]=[];
  // An http origin, then a good one; a client ID; the App ID; the key at its default path.
- const {ask,asked}=scripted(['http://hub.test','https://hub.example.org','Iv23liEXAMPLE','123456',join(d,'github-app.pem')]);
+ const {ask,asked}=scripted(['http://hub.test','https://hub.example.org','Iv23liEXAMPLE','not-a-secret','c'.repeat(40),'alice, @bob','123456',join(d,'github-app.pem')]);
  expect(await init({path,given:new Map(),ask,out:l=>out.push(l)})).toBe(0);
- expect(asked.length).toBe(5);
+ expect(asked.length).toBe(8);
  expect(out).toContain('  Expected a bare https origin, such as https://kinetic.example.org');
  expect(statSync(path).mode&0o777).toBe(0o600);
  const env=parseEnvFile(readFileSync(path,'utf8'));
@@ -31,22 +31,23 @@ test('init asks, re-asks bad answers and writes a private env file with a fresh 
  expect(password).toMatch(/^[a-f0-9]{64}$/);
  expect(Object.fromEntries(env)).toEqual({
   KINETIC_HUB_ORIGIN:'https://hub.example.org',KINETIC_HUB_DB:'/var/lib/kinetic-hub/hub.db',KINETIC_HUB_LISTEN:'127.0.0.1:8080',
-  KINETIC_HUB_TRUST_PROXY:'true',KINETIC_HUB_GITHUB_CLIENT_ID:'Iv23liEXAMPLE',KINETIC_HUB_GITHUB_APP_ID:'123456',
+  KINETIC_HUB_TRUST_PROXY:'true',KINETIC_HUB_GITHUB_CLIENT_ID:'Iv23liEXAMPLE',KINETIC_HUB_GITHUB_CLIENT_SECRET:'c'.repeat(40),KINETIC_HUB_OPERATORS:'alice,bob',KINETIC_HUB_GITHUB_APP_ID:'123456',
   KINETIC_HUB_GITHUB_APP_KEY:join(d,'github-app.pem'),KINETIC_HUB_GITHUB_WEBHOOK_SECRET:expect.stringMatching(/^[0-9a-f]{48}$/),
   KINETIC_HUB_OPERATOR_VERIFIER:createHash('sha256').update(password).digest('hex'),
  });
  expect(out).toContain('  Webhook URL:    https://hub.example.org/github/webhook');
  expect(out).toContain(`  Webhook secret: ${env.get('KINETIC_HUB_GITHUB_WEBHOOK_SECRET')}`);
+ expect(out).toContain('  https://hub.example.org/auth/github/callback');
  expect(readFileSync(path,'utf8')).not.toContain(password);
  // A second run would replace the password, so it needs --force.
  expect(await init({path,given:new Map(),ask,out:l=>out.push(l)})).toBe(2);
- expect(await init({path,force:true,given:new Map([['origin','https://hub.example.org'],['github-client-id',''],['github-app-id','']]),ask,out:()=>{}})).toBe(0);
+ expect(await init({path,force:true,given:new Map([['origin','https://hub.example.org'],['github-client-id',''],['operators',''],['github-app-id','']]),ask,out:()=>{}})).toBe(0);
  expect(parseEnvFile(readFileSync(path,'utf8')).has('KINETIC_HUB_GITHUB_APP_ID')).toBe(false);
 }));
 
 test('init from flags alone refuses a bad value and stops at end of input',dir(async d=>{
  const out:string[]=[];
- expect(await init({path:join(d,'a.env'),given:new Map([['origin','https://hub.test'],['github-client-id','Iv23liEXAMPLE'],['github-app-id','1'],['github-app-key',join(d,'none.pem')]]),
+ expect(await init({path:join(d,'a.env'),given:new Map([['origin','https://hub.test'],['github-client-id','Iv23liEXAMPLE'],['github-client-secret',''],['operators',''],['github-app-id','1'],['github-app-key',join(d,'none.pem')]]),
   ask:scripted([]).ask,out:l=>out.push(l)})).toBe(2);
  expect(out.at(-1)).toContain('Cannot read');
  expect(await init({path:join(d,'b.env'),given:new Map(),ask:scripted([]).ask,out:()=>{}})).toBe(2);
@@ -101,6 +102,7 @@ test('check names each problem',dir(async d=>{
  expect(await fails({},goodApp,{status:200,body:{error:'device_flow_disabled'}})).toEqual(['FAIL  Device Flow is off. Check "Enable Device Flow" in the app settings.']);
  const checked=(await runCheck(d,{},{...goodApp,body:{...goodApp.body,permissions:{metadata:'read',contents:'read',administration:'write'},events:['push','issues']}})).out;
  expect(checked.filter(l=>l.startsWith('warn'))).toEqual([
+  expect.stringContaining('No KINETIC_HUB_GITHUB_CLIENT_SECRET'),
   expect.stringContaining('should have contents: write, issues: write, pull_requests: write'),
   'warn  The app has permissions Kinetic does not use: administration. Remove them.',
  ]);
@@ -118,4 +120,14 @@ test('check reports the database schema and an unreachable GitHub',dir(async d=>
  const offline=(async()=>{throw Error('getaddrinfo ENOTFOUND')}) as unknown as typeof fetch;
  expect(await check(raw,[],{fetch:offline,out:l=>out.push(l)})).toBe(0);
  expect(out).toContain('warn  Could not reach GitHub to check sign-in (getaddrinfo ENOTFOUND).');
+}));
+
+test('check verifies the client secret for board sign-in with GitHub',dir(async d=>{
+ const secret={KINETIC_HUB_GITHUB_CLIENT_SECRET:'c'.repeat(40),KINETIC_HUB_OPERATORS:'alice'};
+ const good=await runCheck(d,secret,goodApp,{status:404,body:{message:'Not Found'}});
+ expect(good.out).toContain('ok    GitHub accepts the client secret');
+ expect(good.out).toContain('ok    operators alice');
+ expect(good.calls).toContain('POST https://api.github.com/applications/Iv23liEXAMPLE/token');
+ const bad=await runCheck(d,secret,goodApp,{status:401,body:{message:'Bad credentials'}});
+ expect(bad.out.filter(l=>l.startsWith('FAIL'))).toContainEqual(expect.stringContaining('GitHub rejects KINETIC_HUB_GITHUB_CLIENT_SECRET'));
 }));
