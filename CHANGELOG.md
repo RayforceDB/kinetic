@@ -3,6 +3,10 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.0.5
+
+- A node says which agent runs a task as soon as the task starts, so the board shows it while the repository is still being cloned; the board keeps a neutral mark until it knows.
+
 ## 1.0.4
 
 - Pipeline rules: the follow-ups a project always wants, opened by the hub
