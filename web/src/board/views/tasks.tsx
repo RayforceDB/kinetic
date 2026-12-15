@@ -1,3 +1,4 @@
+import { ColumnIcon } from "../icons";
 import { useState } from "react";
 import { useHub } from "../hub";
 import { taskPath } from "../route";
@@ -27,7 +28,7 @@ export function Columns({ cards, limit, all }: { cards: Card[]; limit?: number; 
         return (
           <section key={col.key} className={`column col-${col.key}`} aria-labelledby={`col-${col.key}`}>
             <header className="column-head" title={col.hint}>
-              <h3 id={`col-${col.key}`} className="label">{col.title}</h3>
+              <h3 id={`col-${col.key}`} className="label">{(() => { const I = ColumnIcon[col.key]; return I ? <I aria-hidden="true" /> : null; })()}{col.title}</h3>
               <span className="column-count">{inCol.length}</span>
             </header>
             {shown.length === 0 ? (

@@ -1,3 +1,5 @@
+import * as L from "lucide-react";
+import { KindIcon, NavIcon } from "../icons";
 import { signInUrl, useHub } from "../hub";
 import { ago } from "../format";
 import { taskPath } from "../route";
@@ -28,7 +30,7 @@ export function WaitingView() {
         </Empty>
       )}
       {held.length > 0 && (
-        <Section title={`Tasks waiting on a person · ${held.length}`} id="w-held">
+        <Section title={`Tasks waiting on a person · ${held.length}`} id="w-held" icon={L.Hand}>
           <ul className="plain-list">
             {held.map((c) => <li key={c.id}><Link to={taskPath(c.id)}>{c.title}</Link> <span className="muted">· {c.repo}#{c.number} · since {ago(c.live?.since)}</span></li>)}
           </ul>

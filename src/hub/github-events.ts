@@ -32,7 +32,8 @@ export function verifySignature(secret:string,body:string,header:string|null){
 
 // The labels' colour: Kinetic's amber.
 export const LABEL_COLOR='f5a524';
-export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,secret:string|undefined,log:(line:Record<string,unknown>)=>void=()=>{}){
+export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,secret:string|undefined,log:(line:Record<string,unknown>)=>void=()=>{},
+ onItem:(repo:string)=>void=()=>{}){   // an issue or pull request changed on GitHub (the board's project lists)
  const {db}=store;
  const reply=(status:number,value:unknown={})=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
  const labelsOf=(item:Record<string,any>)=>Array.isArray(item.labels)?item.labels.map((l:any)=>typeof l==='string'?l:l?.name):[];
@@ -207,6 +208,8 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    try{payload=record(JSON.parse(body))}catch{payload=null}
    if(!payload)return reply(400,{error:'json'});
    const result=await event(name,payload);
+   const repo=record(payload.repository)?.full_name;
+   if((name==='issues'||name==='pull_request')&&isRepo(repo))onItem(repo);
    log({level:'info',webhook:name,action:payload.action??null,delivery:req.headers.get('x-github-delivery'),result});
    return reply(200,{ok:true,result});
   },

@@ -255,6 +255,11 @@ async function open() {
       return;
     }
     if (m.method === "event") return apply(m.params as HubEvent);
+    // Not in the log: a project's issues or pull requests changed on GitHub.
+    if (m.method === "project.items") {
+      for (const l of listeners) l({ seq: 0, ts: Date.now(), type: "project.items", subject: String(m.params?.repo ?? ""), data: {} });
+      return;
+    }
     if (m.method !== "hello") return;
     try {
       if (sess.user) {
@@ -273,13 +278,13 @@ async function open() {
         load(snap);
         seq = snap.seq;
       }
-      const r = await call<{ seq: number; more: boolean }>("subscribe", { topics: ["public", "rooms", "tasks"], since: seq });
+      const r = await call<{ seq: number; more: boolean }>("subscribe", { topics: ["public", "rooms", "tasks", "roles"], since: seq });
       if (r.more) {
         // Too much was missed to replay: start from a fresh snapshot.
         const snap = await call<Snapshot>("snapshot");
         load(snap);
         seq = snap.seq;
-        await call("subscribe", { topics: ["public", "rooms", "tasks"], since: seq });
+        await call("subscribe", { topics: ["public", "rooms", "tasks", "roles"], since: seq });
       }
       backoff = 500;
       set({ status: "live", error: null });

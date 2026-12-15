@@ -1,6 +1,8 @@
 import {taskRoom,taskOf,toMessage,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
 import {redact,type Store} from './store';
+import {defaultRole} from './github-events';
+import {defaultRoles} from './schema';
 
 // What the board reads over the bus (ARCHITECTURE.md, The board): one snapshot
 // for the first paint, one task at a time and a person's recent messages, each
@@ -133,6 +135,25 @@ export function board(store:Store,rooms:Rooms,access:Access){
    return out;
   },
   waiting,
+
+  // Roles as anyone may see them (prompts are not secret): how many tasks used each, how many are
+  // live, and the label that asks for it. Operators may change them (HUB.md, Roles on the board).
+  roles(who:Who){
+   const used=new Map(db.query<{role:string,total:number,live:number},[]>(`SELECT role,COUNT(*) AS total,
+    SUM(state IN ('open','assigned','waiting')) AS live FROM task GROUP BY role`).all().map(r=>[r.role,r]));
+   const roles=db.query<{name:string,prompt:string,version:number,updated_at:number},[]>('SELECT name,prompt,version,updated_at FROM role ORDER BY name').all()
+    .map(r=>({...r,label:`kinetic:${r.name}`,builtin:r.name in defaultRoles,default_for:(['pr','issue'] as const).filter(k=>defaultRole[k]===r.name),
+     tasks:{total:used.get(r.name)?.total??0,live:used.get(r.name)?.live??0}}));
+   return {roles,defaults:defaultRole,builtin:Object.keys(defaultRoles),can_edit:access.operator(who)};
+  },
+  // A role's versions, newest first, from its role.defined and role.removed events.
+  roleHistory(name:string,limit=100){
+   return db.query<{seq:number,ts:number,type:string,data:string},[string,number]>(`SELECT seq,ts,type,data FROM event
+    WHERE subject=? AND type IN ('role.defined','role.removed') ORDER BY seq DESC LIMIT ?`).all(name,limit).map(r=>{
+     const d=JSON.parse(r.data) as {prompt?:string,version?:number,by?:{login:string}};
+     return {seq:r.seq,ts:r.ts,type:r.type,...r.type==='role.defined'?{version:d.version??null,prompt:d.prompt??''}:{},by:d.by?.login??null};
+    });
+  },
  };
 }
 export type Board=ReturnType<typeof board>;

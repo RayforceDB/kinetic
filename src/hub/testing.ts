@@ -197,7 +197,17 @@ export function fakeGitHub(){
   if(rest==='/issues'){
    const label=url.searchParams.get('labels');
    const found=list.filter(i=>(i.state??'open')==='open'&&(!label||i.labels.includes(label)));
-   return json(page(found.map(i=>({number:i.number,title:i.title,body:i.body??null,labels:i.labels.map(n=>({name:n})),user:i.user,...i.pr?{pull_request:{}}:{}})),url));
+   return json(page(found.map(i=>({number:i.number,title:i.title,body:i.body??null,labels:i.labels.map(n=>({name:n})),user:i.user,...i.pr?{pull_request:{},draft:!!i.pr.draft}:{},
+    html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,updated_at:'2026-12-01T00:00:00Z',comments:0})),url));
+  }
+  // An item's labels: read, add, remove.
+  if((m=/^\/issues\/(\d+)(\/labels(?:\/(.+))?)?$/.exec(rest))){
+   const i=list.find(i=>i.number===Number(m![1]));
+   if(!i)return json({message:'Not Found'},404);
+   const named=()=>i.labels.map(n=>({name:n}));
+   if(!m[2]&&method==='GET')return json({number:i.number,title:i.title,state:i.state??'open',labels:named(),user:i.user,...i.pr?{pull_request:{}}:{}});
+   if(m[2]&&!m[3]&&method==='POST'){for(const l of body.labels)if(!i.labels.includes(l))i.labels.push(l);return json(named())}
+   if(m[3]&&method==='DELETE'){const l=decodeURIComponent(m[3]);if(!i.labels.includes(l))return json({message:'Label does not exist'},404);i.labels=i.labels.filter(x=>x!==l);return json(named())}
   }
   if((m=/^\/pulls\/(\d+)$/.exec(rest))){
    const i=list.find(i=>i.number===Number(m![1])&&i.pr);

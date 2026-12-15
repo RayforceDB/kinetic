@@ -1,0 +1,158 @@
+import { useEffect, useState } from "react";
+import { Bot, ExternalLink, MessageSquare, RefreshCw, Search, Undo2 } from "lucide-react";
+import { call, callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
+import { ago } from "../format";
+import { KindIcon } from "../icons";
+import { taskPath } from "../route";
+import type { ProjectItem, ProjectItems, RolesList } from "../types";
+import { Link, Section, StateBadge } from "../ui";
+
+// A project's open issues and pull requests, read from GitHub by the hub
+// (HUB.md, Giving work to agents from the board). Maintainers and operators
+// give one to agents by adding the label kinetic or kinetic:ROLE through the
+// App, and withdraw it by removing the label; the webhook does the rest.
+
+const errorText = (e: unknown) => (e instanceof HubError ? e.message : "Could not reach the hub");
+const isKinetic = (l: string) => l === "kinetic" || l.startsWith("kinetic:");
+const LIVE = ["open", "assigned", "waiting"];
+type Filter = "all" | "issue" | "pr" | "kinetic" | "free";
+
+function useItems(repo: string) {
+  const [data, setData] = useState<ProjectItems | null>(null);
+  const [error, setError] = useState("");
+  const { status } = useHub();
+  const load = () => callWhenLive<ProjectItems>("project.items", { repo }).then((d) => { setData(d); setError(""); }, (e) => setError(errorText(e)));
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    void load();
+    const stop = onEvent((e) => {
+      // GitHub said an item changed, or a task of this project moved: read again, once.
+      const mine = e.type === "project.items" ? e.subject.toLowerCase() === repo.toLowerCase() : e.type.startsWith("task.") && typeof e.data?.repo === "string" && e.data.repo.toLowerCase() === repo.toLowerCase();
+      const ended = ["task.done", "task.cancelled", "task.abandoned", "task.superseded", "task.started"].includes(e.type);
+      if (mine || ended) { clearTimeout(timer); timer = setTimeout(load, mine && e.type === "project.items" ? 300 : 1200); }
+    });
+    return () => { stop(); clearTimeout(timer); };
+  }, [repo, status === "live"]);
+  return { data, error, load };
+}
+
+function useRoleNames() {
+  const [roles, setRoles] = useState<RolesList | null>(null);
+  useEffect(() => { callWhenLive<RolesList>("roles.list").then(setRoles, () => {}); }, []);
+  return roles;
+}
+
+/** Give to agents: the default role for the item's kind (label kinetic), or any role (kinetic:ROLE). */
+function Give({ repo, item, roles, onDone }: { repo: string; item: ProjectItem; roles: RolesList | null; onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [role, setRole] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const def = roles?.defaults[item.kind] ?? (item.kind === "pr" ? "review" : "fix");
+  const has = item.labels.filter(isKinetic);
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setError("");
+    try { await fn(); setOpen(false); onDone(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  };
+  if (has.length)
+    return (
+      <div className="give">
+        <button type="button" className="btn small" disabled={busy} onClick={() => act(() => call("project.withdraw", { repo, number: item.number }))}
+          title={`Removes ${has.join(", ")}; live tasks for it are cancelled`}>
+          <Undo2 aria-hidden="true" /> {busy ? "Withdrawing..." : "Withdraw"}
+        </button>
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
+    );
+  if (!open)
+    return (
+      <div className="give">
+        <button type="button" className="btn small give-btn" onClick={() => setOpen(true)}><Bot aria-hidden="true" /> Give to agents</button>
+      </div>
+    );
+  return (
+    <div className="give open">
+      <label className="sr-only" htmlFor={`role-${item.number}`}>Role</label>
+      <select id={`role-${item.number}`} value={role} onChange={(e) => setRole(e.target.value)} autoFocus>
+        <option value="">{def} (default, label kinetic)</option>
+        {(roles?.roles ?? []).filter((r) => r.name !== def).map((r) => <option key={r.name} value={r.name}>{r.name} (kinetic:{r.name})</option>)}
+      </select>
+      <button type="button" className="btn small primary" disabled={busy} onClick={() => act(() => call("project.give", { repo, number: item.number, ...(role ? { role } : {}) }))}>
+        {busy ? "Adding the label..." : "Add label"}
+      </button>
+      <button type="button" className="btn small" onClick={() => setOpen(false)}>Cancel</button>
+      {error && <p className="error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+export function ProjectItemsSection({ repo }: { repo: string }) {
+  const s = useHub();
+  const { data, error, load } = useItems(repo);
+  const roles = useRoleNames();
+  const [filter, setFilter] = useState<Filter>("all");
+  const [q, setQ] = useState("");
+  const items = (data?.items ?? []).filter((i) =>
+    (filter === "all" || (filter === "issue" && i.kind === "issue") || (filter === "pr" && i.kind === "pr") || (filter === "kinetic" && (i.labels.some(isKinetic) || i.tasks.some((t) => LIVE.includes(t.state)))) || (filter === "free" && !i.labels.some(isKinetic)))
+    && (!q || `#${i.number} ${i.title} ${i.labels.join(" ")}`.toLowerCase().includes(q.toLowerCase())));
+  const n = (f: (i: ProjectItem) => boolean) => (data?.items ?? []).filter(f).length;
+  return (
+    <Section title={`Open issues and pull requests${data ? ` · ${data.items.length}${data.truncated ? "+" : ""}` : ""}`} id="p-items" icon={KindIcon.issue}
+      action={data && <span className="muted mono" title={new Date(data.fetched_at).toLocaleString()}><span className="fetched-text">from GitHub {ago(data.fetched_at)} </span><button type="button" className="icon-btn" onClick={() => void load()} aria-label="Read again"><RefreshCw aria-hidden="true" /></button></span>}>
+      <p className="quiet items-note">
+        {data?.can_give
+          ? <>You maintain this project: <strong>Give to agents</strong> adds the label <code>kinetic</code> (or <code>kinetic:ROLE</code>) on GitHub, and the next free agent takes it. <strong>Withdraw</strong> removes the label and stops the work.</>
+          : s.session.user
+            ? <>Maintainers of {repo} and the hub's operators give items to agents from here, or by adding the label <code>kinetic</code> on GitHub.</>
+            : <>Maintainers give items to agents by adding the label <code>kinetic</code> on GitHub{s.session.signIn ? <>, or from here once <a href={signInUrl()}>signed in</a></> : null}.</>}
+      </p>
+      <div className="items-bar">
+        <div className="seg" role="group" aria-label="Show">
+          {([["all", "All", n(() => true)], ["issue", "Issues", n((i) => i.kind === "issue")], ["pr", "Pull requests", n((i) => i.kind === "pr")], ["kinetic", "With Kinetic", n((i) => i.labels.some(isKinetic))], ["free", "Not given", n((i) => !i.labels.some(isKinetic))]] as [Filter, string, number][]).map(([k, label, c]) => (
+            <button key={k} type="button" className={filter === k ? "on" : undefined} aria-pressed={filter === k} onClick={() => setFilter(k)}>{label} <span className="seg-n">{c}</span></button>
+          ))}
+        </div>
+        <label className="search">
+          <Search aria-hidden="true" />
+          <span className="sr-only">Filter by text</span>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter" />
+        </label>
+      </div>
+      {error && !data ? <p className="error" role="alert">{error}</p> : !data ? <p className="quiet">Reading the project from GitHub...</p> : items.length === 0 ? (
+        <p className="column-empty">{data.items.length ? "Nothing matches." : "No open issues or pull requests."}</p>
+      ) : (
+        <ul className="items">
+          {items.map((i) => {
+            const KI = i.kind === "pr" ? (i.draft ? KindIcon.draft : KindIcon.pr) : KindIcon.issue;
+            const live = i.tasks.filter((t) => LIVE.includes(t.state));
+            const last = live[0] ?? i.tasks[0];
+            return (
+              <li key={i.number} className={`item ${i.labels.some(isKinetic) ? "given" : ""}`}>
+                <KI className={`item-kind k-${i.kind}`} aria-label={i.kind === "pr" ? (i.draft ? "Draft pull request" : "Pull request") : "Issue"} />
+                <div className="item-main">
+                  <a className="item-title" href={i.url} rel="noopener noreferrer">{i.title} <ExternalLink aria-hidden="true" /></a>
+                  <p className="item-meta">
+                    <span className="mono">#{i.number}</span>
+                    {i.author && <span>by @{i.author}</span>}
+                    {i.updated_at && <span>updated {ago(Date.parse(i.updated_at))}</span>}
+                    {i.comments > 0 && <span><MessageSquare aria-hidden="true" className="ic" /> {i.comments}</span>}
+                    {i.labels.map((l) => <span key={l} className={isKinetic(l) ? "label-chip" : "gh-label"}>{l}</span>)}
+                  </p>
+                </div>
+                <div className="item-side">
+                  {last ? (
+                    <Link to={taskPath(last.id)} className="item-task" label={`Task ${last.id}`}>
+                      <span className="mono">task {last.id}</span> <span className="tag">{last.role}</span> <StateBadge state={last.state} />
+                    </Link>
+                  ) : <span className="muted small">{i.labels.some(isKinetic) ? "labelled; the task opens when GitHub tells the hub" : "no task"}</span>}
+                  {data.can_give && <Give repo={repo} item={i} roles={roles} onDone={() => void load()} />}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Section>
+  );
+}

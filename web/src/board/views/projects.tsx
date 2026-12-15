@@ -1,3 +1,5 @@
+import * as L from "lucide-react";
+import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useState } from "react";
 import { ExternalLink, GitPullRequest } from "lucide-react";
 import { useHub } from "../hub";
@@ -6,6 +8,7 @@ import { projectPath, roomPath, taskPath } from "../route";
 import type { Usage } from "../types";
 import { AgentMark, Avatar, Empty, Link, Section, StateBadge, useTick, WaitingItem } from "../ui";
 import { RoomTile } from "./everything";
+import { ProjectItemsSection } from "./items";
 import { Columns, NoWork } from "./tasks";
 import { APP_URL } from "../../site/base";
 
@@ -111,19 +114,21 @@ export function Project({ repo }: { repo: string }) {
       </div>
 
       {waiting.length > 0 && (
-        <Section title={`Waiting on you · ${waiting.length}`} id="p-wait">
+        <Section title={`Waiting on you · ${waiting.length}`} id="p-wait" icon={NavIcon.waiting}>
           <ul className="waits">{waiting.map((w) => <WaitingItem key={w.request} w={w} />)}</ul>
         </Section>
       )}
 
-      <Section title="Tasks" id="p-tasks">{live.length ? <Columns cards={live} /> : <NoWork />}</Section>
+      <Section title="Tasks" id="p-tasks" icon={NavIcon.tasks}>{live.length ? <Columns cards={live} /> : <NoWork />}</Section>
+
+      <ProjectItemsSection repo={known ?? repo} />
 
       <div className="split-wall">
-        <Section title="Rooms" id="p-rooms">
+        <Section title="Rooms" id="p-rooms" icon={NavIcon.rooms}>
           <div className="wall two">{rooms.slice(0, 6).map((r) => <RoomTile key={r.room} r={r} />)}</div>
         </Section>
         <div className="stack">
-          <Section title={`Who is working · ${working.length}`} id="p-now">
+          <Section title={`Who is working · ${working.length}`} id="p-now" icon={KindIcon.live}>
             {working.length ? (
               <ul className="plain-list">
                 {working.map((c) => (
@@ -134,7 +139,7 @@ export function Project({ repo }: { repo: string }) {
               </ul>
             ) : <p className="quiet">Nobody right now.</p>}
           </Section>
-          <Section title={`Pull requests · ${prs.length}`} id="p-prs">
+          <Section title={`Pull requests · ${prs.length}`} id="p-prs" icon={KindIcon.pr}>
             {prs.length ? (
               <ul className="plain-list">
                 {prs.map((c) => (
@@ -147,7 +152,7 @@ export function Project({ repo }: { repo: string }) {
               </ul>
             ) : <p className="quiet">No pull requests under review or opened by agents this week.</p>}
           </Section>
-          <Section title="Contributors this week" id="p-people">
+          <Section title="Contributors this week" id="p-people" icon={L.Users}>
             {people.size ? (
               <ul className="plain-list">
                 {[...people].sort((a, b) => b[1] - a[1]).map(([l, n]) => (

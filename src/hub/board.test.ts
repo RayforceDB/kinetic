@@ -188,3 +188,115 @@ test('messages by a person are filtered by what the viewer may read',async()=>{
   expect((await anon.request('messages.by',{login:'worker'})).messages.map((m:any)=>m.text)).toEqual(['public hello']);
  }finally{await h.stop()}
 });
+
+// Roles on the board (HUB.md, Roles on the board): anyone reads them, operators change them.
+test('roles: anyone reads them with their prompts; only operators define or remove them',async()=>{
+ const {h,people}=await world();
+ try{
+  const anon=await h.board(),maint=await h.board(people.maint),boss=await h.board(people.boss);
+  const unauthed=await h.board(people.boss,{auth:false});   // the cookie without the CSRF token is not a session
+  const list=await anon.request('roles.list',{});
+  expect(list.can_edit).toBe(false);
+  expect(list.defaults).toEqual({pr:'review',issue:'fix'});
+  expect(list.roles.map((r:any)=>[r.name,r.label,r.builtin,r.default_for])).toEqual([['fix','kinetic:fix',true,['issue']],['review','kinetic:review',true,['pr']]]);
+  // The world's task used fix and is still live.
+  expect(list.roles[0]).toMatchObject({version:1,tasks:{total:1,live:1}});
+  expect(list.roles[0].prompt).toContain('fixing a GitHub issue');
+  expect((await maint.request('roles.list',{})).can_edit).toBe(false);
+  expect((await boss.request('roles.list',{})).can_edit).toBe(true);
+  for(const b of [anon,maint,unauthed]){
+   await expect(b.request('role.define',{name:'triage',prompt:'Sort it.',base:0})).rejects.toMatchObject({code:codes.denied});
+   await expect(b.request('role.remove',{name:'review'})).rejects.toMatchObject({code:codes.denied});
+  }
+  expect(h.hub.coord.role('triage')).toBeNull();
+  expect(await boss.request('role.define',{name:'triage',prompt:'Sort it.',base:0})).toEqual({name:'triage',version:1});
+  // An operator token may as well, as over MCP.
+  const brain=await h.connect(h.token('brain'));
+  expect(await brain.request('role.define',{name:'triage',prompt:'Sort it, then label it.'})).toEqual({name:'triage',version:2});
+ }finally{await h.stop()}
+});
+
+test('roles: versions, history, stale edits, refused removal while live, and events to every board',async()=>{
+ const {h,people}=await world();
+ try{
+  const boss=await h.board(people.boss),anon=await h.board();
+  await anon.request('subscribe',{topics:['public','rooms','tasks','roles'],since:h.hub.store.head()});
+  await expect(boss.request('role.define',{name:'Bad Name',prompt:'x'})).rejects.toMatchObject({code:codes.params});
+  await expect(boss.request('role.define',{name:'triage',prompt:'  '})).rejects.toMatchObject({code:codes.params});
+  await expect(boss.request('role.define',{name:'triage',prompt:'x'.repeat(32*1024+1)})).rejects.toMatchObject({code:codes.params});
+  await boss.request('role.define',{name:'triage',prompt:'First.',base:0});
+  // A second "new role" with the same name, or an edit from an old version, is refused as stale.
+  await expect(boss.request('role.define',{name:'triage',prompt:'Other.',base:0})).rejects.toMatchObject({code:codes.stale,message:expect.stringContaining('already exists')});
+  expect(await boss.request('role.define',{name:'triage',prompt:'Second.',base:1})).toEqual({name:'triage',version:2});
+  await expect(boss.request('role.define',{name:'triage',prompt:'Late.',base:1})).rejects.toMatchObject({code:codes.stale});
+  const hist=await anon.request('role.history',{name:'triage'});
+  expect(hist.versions.map((v:any)=>[v.type,v.version,v.prompt,v.by])).toEqual([['role.defined',2,'Second.','boss'],['role.defined',1,'First.','boss']]);
+  // Anonymous boards see role changes live, prompts included.
+  const seen=[await anon.next('event'),await anon.next('event')];
+  expect(seen.map(e=>[e.type,e.subject,e.data.version,e.data.prompt])).toEqual([['role.defined','triage',1,'First.'],['role.defined','triage',2,'Second.']]);
+  // A role with live tasks stays; the board says why.
+  await expect(boss.request('role.remove',{name:'fix'})).rejects.toMatchObject({code:codes.params,message:expect.stringContaining('open tasks')});
+  expect(await boss.request('role.remove',{name:'triage'})).toEqual({removed:'triage'});
+  await expect(boss.request('role.remove',{name:'triage'})).rejects.toMatchObject({code:codes.params});
+  expect((await anon.next('event')).type).toBe('role.removed');
+  expect((await anon.request('role.history',{name:'triage'})).versions[0]).toMatchObject({type:'role.removed',by:'boss'});
+  expect((await anon.request('roles.list',{})).roles.map((r:any)=>r.name)).toEqual(['fix','review']);
+ }finally{await h.stop()}
+});
+
+test('roles: a role defined on the board gets its label in every project',async()=>{
+ const {h,fake,people}=await world();
+ try{
+  const boss=await h.board(people.boss);
+  await boss.request('role.define',{name:'docs',prompt:'Write the docs.',base:0});
+  for(let i=0;i<100&&!(fake.labels.get(repo)??[]).includes('kinetic:docs');i++)await Bun.sleep(10);
+  expect(fake.labels.get(repo)).toContain('kinetic:docs');
+ }finally{await h.stop()}
+});
+
+// A project's open issues and pull requests (HUB.md, Giving work to agents from the board).
+test('project items: anyone lists them; maintainers and operators give and withdraw by label; GitHub stays the source of truth',async()=>{
+ const {h,fake,people,id}=await world();
+ try{
+  const user={id:42,login:'author'};
+  fake.items.get(repo)!.push({number:9,title:'Fix the parser',labels:['kinetic:fix'],user},{number:12,title:'Faster lexer',labels:['bug'],user,pr:{head:'c'.repeat(40)}});
+  const boards={anon:await h.board(),maint:await h.board(people.maint),stranger:await h.board(people.stranger),boss:await h.board(people.boss),unauthed:await h.board(people.maint,{auth:false})};
+  const reads=()=>fake.calls.filter(c=>c.startsWith(`GET /repos/${repo}/issues?state=open`)).length;
+  const list=await boards.anon.request('project.items',{repo});
+  expect(list.can_give).toBe(false);
+  expect(list.items.map((i:any)=>[i.number,i.kind,i.labels])).toEqual([[9,'issue',['kinetic:fix']],[12,'pr',['bug']]]);
+  expect(list.items[0].tasks).toEqual([{id,role:'fix',state:'assigned'}]);
+  expect(list.items[1].url).toBe(`https://github.com/${repo}/pull/12`);
+  // Kept for a minute: other boards do not ask GitHub again.
+  const can:Record<string,boolean>={};
+  for(const [k,b] of Object.entries(boards))can[k]=(await b.request('project.items',{repo})).can_give;
+  expect(can).toEqual({anon:false,maint:true,stranger:false,boss:true,unauthed:false});
+  expect(reads()).toBe(1);
+  await expect(boards.anon.request('project.items',{repo:'octo/elsewhere'})).rejects.toMatchObject({code:codes.params});
+  for(const b of [boards.anon,boards.stranger,boards.unauthed]){
+   await expect(b.request('project.give',{repo,number:12})).rejects.toMatchObject({code:codes.denied});
+   await expect(b.request('project.withdraw',{repo,number:9})).rejects.toMatchObject({code:codes.denied});
+  }
+  expect(fake.calls.some(c=>c.startsWith('POST /repos/octo/project/issues/')||c.startsWith('DELETE /repos/octo/project/issues/'))).toBe(false);
+  // A maintainer gives the pull request to agents: the label goes on through the App, nothing opens directly.
+  const before=h.db.query('SELECT COUNT(*) AS n FROM task').get() as {n:number};
+  await boards.anon.request('subscribe',{topics:['public','tasks'],since:h.hub.store.head()});
+  expect(await boards.maint.request('project.give',{repo,number:12})).toEqual({repo,number:12,label:'kinetic'});
+  expect(await boards.anon.next('project.items')).toEqual({repo});
+  await expect(boards.maint.request('project.give',{repo,number:12,role:'nope'})).rejects.toMatchObject({code:codes.params});
+  expect(await boards.boss.request('project.give',{repo,number:12,role:'review'})).toEqual({repo,number:12,label:'kinetic:review'});
+  expect(fake.items.get(repo)![1]!.labels).toEqual(['bug','kinetic','kinetic:review']);
+  expect((h.db.query('SELECT COUNT(*) AS n FROM task').get() as {n:number}).n).toBe(before.n);
+  // The list is read again after a change.
+  expect((await boards.anon.request('project.items',{repo})).items[1].labels).toEqual(['bug','kinetic','kinetic:review']);
+  expect(reads()).toBe(2);
+  // Withdrawing removes every Kinetic label and leaves the rest.
+  expect(await boards.maint.request('project.withdraw',{repo,number:12})).toEqual({repo,number:12,removed:['kinetic','kinetic:review']});
+  expect(fake.items.get(repo)![1]!.labels).toEqual(['bug']);
+  // A webhook about an item drops the cached list and tells the boards.
+  await h.webhook('issues',{action:'edited',repository:{id:100,full_name:repo,private:false},installation:{id:7},issue:{number:9,title:'Fix the parser',labels:[{name:'kinetic:fix'}],user}});
+  expect(await boards.anon.next('project.items')).toEqual({repo});
+  await boards.anon.request('project.items',{repo});
+  expect(reads()).toBe(3);
+ }finally{await h.stop()}
+});

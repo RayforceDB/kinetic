@@ -1,3 +1,5 @@
+import * as L from "lucide-react";
+import { KindIcon, NavIcon } from "../icons";
 import { ArrowRight } from "lucide-react";
 import { signInUrl, useHub } from "../hub";
 import { ago, roomTitle, span } from "../format";
@@ -86,16 +88,16 @@ export function Everything() {
       </div>
 
       {s.waiting.length > 0 && (
-        <Section title={`Waiting on you · ${s.waiting.length}`} id="h-wait" action={<Link to="/waiting" className="more">All</Link>}>
+        <Section title={`Waiting on you · ${s.waiting.length}`} id="h-wait" icon={NavIcon.waiting} action={<Link to="/waiting" className="more">All</Link>}>
           <ul className="waits">{s.waiting.slice(0, 3).map((w) => <WaitingItem key={w.request} w={w} />)}</ul>
         </Section>
       )}
 
       <div className="split-wall">
-        <Section title="Rooms" id="h-rooms" action={<Link to="/rooms" className="more">All rooms</Link>}>
+        <Section title="Rooms" id="h-rooms" icon={NavIcon.rooms} action={<Link to="/rooms" className="more">All rooms</Link>}>
           <div className="wall">{wall.map((r) => <RoomTile key={r.room} r={r} />)}</div>
         </Section>
-        <Section title={`Working now · ${working.length}`} id="h-now">
+        <Section title={`Working now · ${working.length}`} id="h-now" icon={KindIcon.live}>
           {working.length ? (
             <ul className="now">
               {working.map((c) => (
@@ -119,7 +121,7 @@ export function Everything() {
         </Section>
       </div>
 
-      <Section title="Tasks" id="h-tasks" action={<Link to="/tasks" className="more">Open the task board</Link>}>
+      <Section title="Tasks" id="h-tasks" icon={NavIcon.tasks} action={<Link to="/tasks" className="more">Open the task board</Link>}>
         <Columns cards={cards.filter((c) => c.column !== "closed")} limit={3} all="/tasks" />
       </Section>
     </div>

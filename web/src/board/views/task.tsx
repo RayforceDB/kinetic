@@ -1,3 +1,5 @@
+import * as L from "lucide-react";
+import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ExternalLink, Lock } from "lucide-react";
 import { callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
@@ -109,7 +111,7 @@ export function TaskView({ id }: { id: number }) {
         </div>
 
         {d.waiting.length > 0 && (
-          <Section title="Waiting on a person" id="t-wait">
+          <Section title="Waiting on a person" id="t-wait" icon={L.Hand}>
             <ul className="waits">
               {d.waiting.map((w) => (
                 <li key={w.request} className="wait wait-approval">
@@ -121,9 +123,9 @@ export function TaskView({ id }: { id: number }) {
           </Section>
         )}
 
-        <Section title="Who worked on it" id="t-hops"><Handoffs d={d} /></Section>
+        <Section title="Who worked on it" id="t-hops" icon={KindIcon.handoff}><Handoffs d={d} /></Section>
 
-        <Section title="Journal" id="t-journal">
+        <Section title="Journal" id="t-journal" icon={KindIcon.journal}>
           {d.journal ? (
             <Journal batches={d.journal} />
           ) : (
@@ -139,13 +141,13 @@ export function TaskView({ id }: { id: number }) {
         </Section>
 
         {t.output && (
-          <Section title="Result" id="t-out">
+          <Section title="Result" id="t-out" icon={L.CircleCheck}>
             <div className="output">{t.output}</div>
           </Section>
         )}
 
         {d.thread && (
-          <Section title={`Thread · ${d.thread.length}`} id="t-thread" action={<Link to={roomPath(`#task/${id}`)} className="more">Open the thread</Link>}>
+          <Section title={`Thread · ${d.thread.length}`} id="t-thread" icon={NavIcon.rooms} action={<Link to={roomPath(`#task/${id}`)} className="more">Open the thread</Link>}>
             {/* Requests still open are decided above. */}
             <Thread room={`#task/${id}`} messages={d.thread.slice(-30)} canDecide={d.access.approve && !!s.session.user && d.waiting.length === 0} />
             <Composer room={`#task/${id}`} />
@@ -164,23 +166,23 @@ export function TaskView({ id }: { id: number }) {
           {d.checkpoints && <div><dt>Checkpoints</dt><dd>{d.checkpoints.length}{d.checkpoints.length > 0 && <span className="sub mono">{d.checkpoints.at(-1)!.patch_sha.slice(0, 12)}, {ago(d.checkpoints.at(-1)!.ts)}</span>}</dd></div>}
         </dl>
         {t.contributors.length > 0 && (
-          <Section title="Credited" id="t-credit">
+          <Section title="Credited" id="t-credit" icon={L.Award}>
             <ul className="plain-list">{t.contributors.map((l) => <li key={l}><Avatar login={l} size={20} /> <Link to={`/u/${l}`}>@{l}</Link></li>)}</ul>
           </Section>
         )}
         {d.parent && (
-          <Section title="Part of" id="t-parent">
+          <Section title="Part of" id="t-parent" icon={NavIcon.tasks}>
             <p><Link to={taskPath(d.parent.id)}>{d.parent.title}</Link> <StateBadge state={d.parent.state} /></p>
           </Section>
         )}
         {d.subtasks.length > 0 && (
-          <Section title={`Subtasks · ${d.subtasks.length}`} id="t-subs">
+          <Section title={`Subtasks · ${d.subtasks.length}`} id="t-subs" icon={L.ListTree}>
             <ul className="plain-list">{d.subtasks.map((c) => <li key={c.id}><StateBadge state={c.state} /> <Link to={taskPath(c.id)}>{c.title}</Link> <span className="tag">{c.role}</span></li>)}</ul>
           </Section>
         )}
         {!d.thread && <p className="small side-note"><Lock aria-hidden="true" className="ic" /> The thread is private.</p>}
         {t.body && (
-          <Section title={t.kind === "pr" ? "Pull request" : "Issue"} id="t-body">
+          <Section title={t.kind === "pr" ? "Pull request" : "Issue"} id="t-body" icon={(t.kind === "pr" ? KindIcon.pr : KindIcon.issue)}>
             <div className="body-text">{t.body.slice(0, 1200)}{t.body.length > 1200 ? "…" : ""}</div>
           </Section>
         )}

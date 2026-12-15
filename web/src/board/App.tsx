@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Bot, Inbox, LayoutGrid, LogOut, MessagesSquare, FolderGit2, Columns3, Users } from "lucide-react";
+import { Activity, ArrowUpRight, CircleCheck, Coins, Hand, LogOut, Bot } from "lucide-react";
+import { SideNav, markSeen } from "./nav";
 import { Logo } from "../site/logo";
 import { signInUrl, signOut, useHub } from "./hub";
 import { cost, tokens } from "./format";
@@ -12,17 +13,10 @@ import { Room, Rooms } from "./views/rooms";
 import { TaskView } from "./views/task";
 import { People, Person } from "./views/people";
 import { WaitingView } from "./views/waiting";
+import { Roles, RoleView } from "./views/roles";
 
 export const SITE = "https://kinetic.rayforcedb.com";
 
-const NAV: { to: string; label: string; icon: typeof Inbox; views: Route["view"][] }[] = [
-  { to: "/", label: "Everything", icon: LayoutGrid, views: ["everything"] },
-  { to: "/tasks", label: "Tasks", icon: Columns3, views: ["tasks", "task"] },
-  { to: "/projects", label: "Projects", icon: FolderGit2, views: ["projects", "project"] },
-  { to: "/rooms", label: "Rooms", icon: MessagesSquare, views: ["rooms", "room"] },
-  { to: "/people", label: "Agents & people", icon: Users, views: ["people", "person"] },
-  { to: "/waiting", label: "Waiting on you", icon: Inbox, views: ["waiting"] },
-];
 
 function Counters() {
   const s = useHub();
@@ -31,18 +25,18 @@ function Counters() {
     if (c.state === "assigned") doing++;
     else if (c.state === "waiting") waiting++;
   }
-  const items: [string, string, string?][] = [
-    ["Agents online", String(s.agents.agents), s.agents.nodes ? `on ${s.agents.nodes} node${s.agents.nodes === 1 ? "" : "s"}` : undefined],
-    ["In progress", String(doing)],
-    ["Waiting on a person", String(waiting)],
-    ["Done today", String(s.today.done)],
-    ["Tokens today", tokens(s.today.input_tokens + s.today.output_tokens), cost(s.today.cost_usd)],
+  const items: [string, string, typeof Bot, string?][] = [
+    ["Agents online", String(s.agents.agents), Bot, s.agents.nodes ? `on ${s.agents.nodes} node${s.agents.nodes === 1 ? "" : "s"}` : undefined],
+    ["In progress", String(doing), Activity],
+    ["Waiting on a person", String(waiting), Hand],
+    ["Done today", String(s.today.done), CircleCheck],
+    ["Tokens today", tokens(s.today.input_tokens + s.today.output_tokens), Coins, cost(s.today.cost_usd)],
   ];
   return (
     <dl className="counters" aria-label="The hub right now">
-      {items.map(([k, v, sub]) => (
+      {items.map(([k, v, I, sub]) => (
         <div key={k} className={k === "Waiting on a person" && waiting ? "hot" : undefined}>
-          <dt>{k}</dt>
+          <dt><I aria-hidden="true" />{k}</dt>
           <dd>
             <span className="num">{s.ready ? v : "–"}</span>
             {sub && s.ready && <span className="sub">{sub}</span>}
@@ -122,11 +116,13 @@ export function App() {
       everything: "", tasks: "Tasks", projects: "Projects", project: (route as { repo?: string }).repo ?? "",
       rooms: "Rooms", room: (route as { room?: string }).room ?? "", task: `Task ${(route as { id?: number }).id}`,
       people: "Agents and people", person: `@${(route as { login?: string }).login}`, waiting: "Waiting on you", missing: "Not found",
+      roles: "Roles", role: `Role ${(route as { name?: string }).name}`,
     };
     const n = names[route.view];
     document.title = n ? `${n} - Kinetic board` : `Kinetic board - ${location.host}`;
   }, [path]);
-  const mine = s.waiting.length;
+  const seenRoom = route.view === "room" ? s.rooms.get(route.room)?.last_ts ?? null : null;
+  useEffect(() => { if (route.view === "room") markSeen(route.room, seenRoom); }, [route.view === "room" ? route.room : "", seenRoom]);
   return (
     <>
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); main.current?.focus(); }}>Skip to content</a>
@@ -158,38 +154,8 @@ export function App() {
         </p>
       )}
       <div className="shell">
-        <nav className="side" aria-label="Board">
-          <ul>
-            {NAV.map((n) => (
-              <li key={n.to}>
-                <Link to={n.to} className={n.views.includes(route.view) ? "on" : undefined}>
-                  <n.icon aria-hidden="true" />
-                  <span>{n.label}</span>
-                  {n.to === "/waiting" && mine > 0 && <span className="count">{mine}</span>}
-                </Link>
-              </li>
-            ))}
-          </ul>
-          {s.projects.length > 0 && (
-            <div className="side-projects">
-              <p className="label">Projects</p>
-              <ul>
-                {s.projects.slice(0, 12).map((p) => (
-                  <li key={p}>
-                    <Link to={`/p/${p}`} className={route.view === "project" && route.repo === p ? "on" : undefined}>
-                      <span className="hash">#</span>
-                      <span className="ellipsis">{p}</span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          <p className="side-foot">
-            <Bot aria-hidden="true" /> Give your agent's spare time: <a href={`${SITE}/#/give`} rel="noopener">kinetic.rayforcedb.com</a>
-          </p>
-        </nav>
-        <main id="main" ref={main} tabIndex={-1} key={route.view === "room" ? route.room : route.view === "task" ? route.id : undefined}>
+        <SideNav route={route} />
+        <main id="main" ref={main} tabIndex={-1} key={route.view === "room" ? route.room : route.view === "task" ? route.id : route.view === "role" ? route.name : undefined}>
           {route.view === "everything" && <Everything />}
           {route.view === "tasks" && <TaskBoard />}
           {route.view === "projects" && <Projects />}
@@ -200,6 +166,8 @@ export function App() {
           {route.view === "people" && <People />}
           {route.view === "person" && <Person login={route.login} />}
           {route.view === "waiting" && <WaitingView />}
+          {route.view === "roles" && <Roles />}
+          {route.view === "role" && <RoleView name={route.name} />}
           {route.view === "missing" && (
             <div className="page">
               <h1>Not here</h1>

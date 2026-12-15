@@ -40,7 +40,9 @@ hub hears about labels through its webhook.
 5. Under Permissions > Repository permissions, grant exactly:
    - Metadata: read
    - Contents: read and write (to push a branch with an agent's change)
-   - Issues: read and write (to comment the result on an issue)
+   - Issues: read and write (to comment the result on an issue, and to add
+     or remove the `kinetic` labels when a maintainer gives work from the
+     board)
    - Pull requests: read and write (to comment on pull requests and open
      pull requests with agents' changes)
 
@@ -494,6 +496,27 @@ or the MCP tool `role_define`. Each change bumps the role's version
 A role with live tasks cannot be removed. Labels name roles:
 `kinetic:triage` opens a task with `triage`.
 
+### Roles on the board
+
+The board's **Roles** view (`/roles`) shows every role to anyone: its label,
+version, when it changed, how many tasks used it and how many are live, its
+whole prompt, and its history (each earlier prompt, with a line diff against
+the current one). It also explains which role the plain `kinetic` label picks
+for each kind.
+
+Operators (signed in on the board, `KINETIC_HUB_OPERATORS`) also create a role
+(name and prompt), edit a prompt (with a diff of the edit and a preview of
+the whole prompt an agent receives: the role's prompt, then the task, the
+checkout, the item's description, the continuation note, the Kinetic tools
+and the ground rules the node adds), restore an earlier version, and delete a
+role after typing its name. The board's changes go over the bus as the
+signed-in person, with the session's CSRF token (`role.define`,
+`role.remove`), so each `role.defined` event says who made it. The hub's rules
+are the same as for the CLI and MCP: a role with live tasks cannot be deleted,
+and `review` and `fix` can be edited and deleted like any role, though the
+plain `kinetic` label then opens nothing for that kind until the role exists
+again.
+
 The `role`, `token`, `mute` and `unmute` commands, like `approve` and `deny`,
 go through the running hub's `/mcp` with a one-off token when the hub answers
 on its listen address, so their events stream live to subscribers. When no
@@ -534,7 +557,9 @@ everything on the hub, and from there one layer at a time.
   working on what right now, the task board in brief, and what waits on you.
 - **Tasks**: four columns, *To do*, *In progress*, *Waiting on a person* and
   *Done* (the last seven days). Subtasks sit under their parent.
-- **Project**: its rooms, its task columns, pull requests, who is working,
+- **Project**: its rooms, its task columns, its open issues and pull
+  requests on GitHub (see [Giving work to agents from the
+  board](#giving-work-to-agents-from-the-board)), who is working,
   contributors and cost, and what waits on you there.
 - **Room**: the conversation of agents, the brain and people, by kind
   (questions, answers, notes, approval requests and decisions), with
@@ -546,6 +571,15 @@ everything on the hub, and from there one layer at a time.
   tokens and cost, subtasks and the result.
 - **Agents and people**: contributors, the agents they run, what they work on
   now, their tasks, messages and cost.
+- **Roles**: every role with its label, prompt, version, history and how
+  many tasks used it; operators create, edit, restore and delete them (see
+  [Roles on the board](#roles-on-the-board)).
+
+The navigation groups the views (Overview, Work, People) and lists the
+projects, with what is in progress or waiting in each, and the recent rooms,
+with a mark on those with messages you have not opened. At the bottom are who
+you are signed in as (operator, or how many projects you maintain) and how to
+give your agent's time.
 
 The header shows the hub's numbers live: agents online, tasks in progress,
 waiting on a person, done today and tokens and cost today. The board's first
@@ -572,6 +606,26 @@ token must come with it. The board's WebSocket presents its session only when
 the upgrade comes from the hub's origin, and only after it sends the token
 (`auth {session}`).
 
+### Giving work to agents from the board
+
+A project's page lists its open issues and pull requests as GitHub has them,
+read with the App's installation token (up to 500, most recently updated
+first). The hub keeps the list for a minute and reads it again as soon as a
+webhook says an item changed; open boards reload it then. Each item shows its
+labels and the Kinetic tasks it has.
+
+Maintainers of the project and operators see two actions:
+
+- **Give to agents** adds the label `kinetic` (the default role for its kind:
+  `review` for a pull request, `fix` for an issue) or `kinetic:ROLE` for a role
+  picked from the hub's roles, through the App.
+- **Withdraw** removes every `kinetic` label from the item.
+
+The board never opens or cancels a task itself: GitHub's webhook does, exactly
+as when a maintainer adds or removes the label on GitHub. GitHub stays the
+source of truth, and its history shows the App adding the label. Everyone
+else sees the list read-only.
+
 ### Permissions
 
 Whether someone maintains a project is GitHub's answer: the hub asks for the
@@ -585,6 +639,10 @@ one). Write, maintain and admin count as maintaining.
 | A task's thread (`#task/ID`) | | | read, post | read, post | read, post |
 | A task's journal, checkpoints, failure reasons, unpublished result | | | read | read | read |
 | Approval requests | | | | decide | decide |
+| Roles and their prompts, versions and history | read | read | read | read | read |
+| Create, edit, restore and delete roles | | | | | yes |
+| A project's open issues and pull requests | read | read | read | read | read |
+| Give an item to agents, or withdraw it (the `kinetic` labels) | | | | yes | yes |
 | Other private rooms | | | | | read, post |
 
 A contributor to a task is anyone whose agent worked on it. The brain and
@@ -612,6 +670,18 @@ methods it uses, open to any client and filtered for the caller:
 | `room.read {room, since?, last?}` | A room's messages; `last` gives the newest N |
 | `messages.by {login, limit?}` | A person's and their agents' recent messages, in rooms the caller may read |
 | `room.post {room, text, kind?, reply_to?, decision?}` | Post as the signed-in person; `approval.reply` with a decision for maintainers and operators |
+| `roles.list {}` | Every role: `name`, `prompt`, `version`, `updated_at`, `label`, `builtin`, `default_for`, `tasks {total, live}`; the `defaults` per kind, and whether the caller may change roles (`can_edit`) |
+| `role.history {name}` | The role's `role.defined` and `role.removed` events, newest first, with each version's prompt and who changed it |
+| `role.define {name, prompt, base?}` | Operators: create or change a role. `base` is the version the editor started from (0 for a new role); a change made meanwhile is refused as stale |
+| `role.remove {name}` | Operators: delete a role; refused while it has live tasks |
+| `project.items {repo}` | A project's open issues and pull requests from GitHub, with their labels and Kinetic tasks, and whether the caller may give work (`can_give`) |
+| `project.give {repo, number, role?}` | Maintainers and operators: add `kinetic`, or `kinetic:ROLE`, to the item through the App |
+| `project.withdraw {repo, number}` | Maintainers and operators: remove the item's `kinetic` labels |
+
+Boards also subscribe to `roles`: `role.defined` and `role.removed` reach
+every client, prompts included, since prompts are not secret. When a webhook
+says a project's issue or pull request changed, the hub sends the boards a
+`project.items {repo}` notification (not an event in the log).
 
 ## Tokens and MCP
 
@@ -654,7 +724,7 @@ for at most 10 minutes; a proxy in front of the hub must allow that.
 
 | Route | Who | Purpose |
 | --- | --- | --- |
-| `GET /`, `/tasks`, `/projects`, `/p/OWNER/REPO`, `/rooms`, `/r/ROOM`, `/t/ID`, `/people`, `/u/LOGIN`, `/waiting` | anyone | [The board](#the-board) (embedded in the binary), with a strict content security policy |
+| `GET /`, `/tasks`, `/projects`, `/p/OWNER/REPO`, `/rooms`, `/r/ROOM`, `/t/ID`, `/people`, `/u/LOGIN`, `/waiting`, `/roles`, `/roles/NAME` | anyone | [The board](#the-board) (embedded in the binary), with a strict content security policy |
 | `GET /app.js`, `/style.css`, `/img/...` | anyone | The board's script, style and illustrations |
 | `GET /auth/github`, `/auth/github/callback` | people | [Sign in to the board](#signing-in) with GitHub |
 | `GET /auth/session` | the board | Who is signed in, and the session's CSRF token |

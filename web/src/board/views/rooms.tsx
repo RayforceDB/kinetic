@@ -1,3 +1,5 @@
+import * as L from "lucide-react";
+import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Lock, Send } from "lucide-react";
 import { call, callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
@@ -27,7 +29,7 @@ export function Rooms() {
       </div>
       {ready && all.length === 0 && <Empty pic="chat" title="No rooms yet." />}
       {groups.filter(([, list]) => list.length).map(([title, list]) => (
-        <Section key={title} title={`${title} · ${list.length}`} id={`g-${title.length}`}>
+        <Section key={title} title={`${title} · ${list.length}`} id={`g-${title.length}`} icon={title.startsWith("Lobby") ? L.Hash : L.Lock}>
           <div className="wall">{list.slice(0, 30).map((r) => <RoomTile key={r.room} r={r} />)}</div>
         </Section>
       ))}
@@ -211,12 +213,12 @@ export function Room({ room }: { room: string }) {
       </div>
       <aside className="room-side" aria-label="About this room">
         {task && (
-          <Section title="Task" id="r-task">
+          <Section title="Task" id="r-task" icon={NavIcon.tasks}>
             <TaskCard c={task} />
             <p className="small"><StateBadge state={task.state} /> <Link to={taskPath(task.id)}>Journal, handoffs and usage</Link></p>
           </Section>
         )}
-        <Section title={`In this room · ${people.length}`} id="r-people">
+        <Section title={`In this room · ${people.length}`} id="r-people" icon={L.Users}>
           {people.length ? <ul className="plain-list">{people.map((f, i) => <li key={i}><Speaker from={f} compact /></li>)}</ul> : <p className="quiet">Nobody has spoken yet.</p>}
         </Section>
         {info && <p className="muted small">{info.messages} messages{info.last_ts ? `, last ${ago(info.last_ts)}` : ""}.</p>}

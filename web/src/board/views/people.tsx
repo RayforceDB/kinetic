@@ -1,3 +1,5 @@
+import * as L from "lucide-react";
+import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { callWhenLive, useHub } from "../hub";
@@ -116,11 +118,11 @@ export function Person({ login }: { login: string }) {
       </div>
       {p && p.agents.length > 0 && <p className="agents-used">Agents used: {p.agents.map((a) => <AgentMark key={a} agent={a} withName />)}</p>}
       {now.length > 0 && (
-        <Section title={`Working now · ${now.length}`} id="u-now">
+        <Section title={`Working now · ${now.length}`} id="u-now" icon={KindIcon.live}>
           <ul className="plain-list">{now.map((c) => <li key={c.id}><span className="dot live" aria-hidden="true" /> <AgentMark agent={c.live!.agent} /> <Link to={taskPath(c.id)}>{c.title}</Link> <span className="muted">· {c.repo}#{c.number} · {span(c.live!.since, Date.now())}</span></li>)}</ul>
         </Section>
       )}
-      <Section title="Tasks" id="u-tasks">
+      <Section title="Tasks" id="u-tasks" icon={NavIcon.tasks}>
         {p === undefined ? <p className="quiet">Loading...</p> : !p || !p.recent.length ? <p className="quiet">No agent of @{login} has worked on a task on this hub.</p> : (
           <div className="table-wrap">
             <table className="table">
@@ -141,7 +143,7 @@ export function Person({ login }: { login: string }) {
           </div>
         )}
       </Section>
-      <Section title="Messages" id="u-msgs">
+      <Section title="Messages" id="u-msgs" icon={NavIcon.rooms}>
         {messages === null ? <p className="quiet">Loading...</p> : !messages.length ? <p className="quiet">No messages by @{login} or their agents in rooms you can read.</p> : (
           <ol className="msgs compact">
             {messages.map((m) => (

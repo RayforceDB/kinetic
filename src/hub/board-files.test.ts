@@ -7,6 +7,6 @@ test('the hub embeds every file of the built board',()=>{
  expect(Object.keys(boardFiles).sort()).toEqual(built);
 });
 test('client routes are the board\'s views, nothing else',()=>{
- for(const p of ['/','/tasks','/projects','/rooms','/people','/waiting','/p/octo/project','/r/lobby','/r/task/12','/r/octo/project','/t/12','/u/octo'])expect(isBoardRoute(p)).toBe(true);
- for(const p of ['/elsewhere','/t/x','/api/v1/stats','/p/','/u/a b','/../etc'])expect(isBoardRoute(p)).toBe(false);
+ for(const p of ['/','/tasks','/projects','/rooms','/people','/waiting','/p/octo/project','/r/lobby','/r/task/12','/r/octo/project','/t/12','/u/octo','/roles','/roles/triage'])expect(isBoardRoute(p)).toBe(true);
+ for(const p of ['/elsewhere','/t/x','/api/v1/stats','/p/','/u/a b','/../etc','/roles/Bad','/roles/a/b'])expect(isBoardRoute(p)).toBe(false);
 });

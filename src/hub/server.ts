@@ -18,6 +18,7 @@ import {bus as makeBus,type Peer} from './bus-server';
 import {githubEvents} from './github-events';
 import {publisher} from './publish';
 import {mcp as makeMcp} from './mcp';
+import {projectItems} from './project-items';
 import {retention} from './retention';
 import {BUS_PATH,type TaskAssign} from '../shared/bus';
 export {checkOrigin};
@@ -81,9 +82,10 @@ export function createHub(options:Options){
   admit:user=>admits(user,{minAgeDays:options.github?.policy?.minAgeDays},now()),operator:login=>operators.has(login.toLowerCase()),
   onLogout:id=>bus.dropSession(id)});
  const boardData=makeBoard(store,rooms,acl);
- const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web});
+ const items=projectItems(options.db,app,{now,log});
+ const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items});
  const publish=publisher(store,coord,app,log);
- const github=githubEvents(store,coord,app,options.webhookSecret,log);
+ const github=githubEvents(store,coord,app,options.webhookSecret,log,repo=>{items.invalidate(repo);bus.itemsChanged(repo)});
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
@@ -148,7 +150,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,github,app,access:acl,web,board:boardData,
+  store,coord,rooms,bus,publish,github,app,access:acl,web,board:boardData,items,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}

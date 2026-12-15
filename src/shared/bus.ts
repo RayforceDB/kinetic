@@ -59,6 +59,14 @@ export type RoomRead = { room: string; since?: number; last?: number };
 // The board's reads: one task with what the caller may see of it, and recent messages by one person.
 export type TaskGet = { task: string };
 export type MessagesBy = { login: string; limit?: number };
+// The board's roles: anyone reads them; operators define and remove them. base is the version the
+// editor started from (0 for a new role): a change made meanwhile is refused as stale.
+export type RoleName = { name: string };
+export type RoleDefine = { name: string; prompt: string; base?: number };
+// A project's open issues and pull requests; maintainers and operators give one to agents (adds the label) or withdraw it.
+export type ProjectItemsQuery = { repo: string };
+export type ProjectGive = { repo: string; number: number; role?: string };
+export type ProjectWithdraw = { repo: string; number: number };
 export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[A-Za-z0-9._/-]{1,140}$/.test(v);
 
 // Methods each side may call, with their params.
@@ -67,6 +75,8 @@ export type NodeToHub = {
   'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail;
   'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
   'task.get': TaskGet; 'messages.by': MessagesBy;
+  'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw;
+  'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
 };
 export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event };
 
@@ -117,6 +127,13 @@ export const check = {
   'task.get': (p: unknown): TaskGet | null => isObj(p) && typeof p.task === 'string' && /^\d{1,15}$/.test(p.task) ? p as TaskGet : null,
   'messages.by': (p: unknown): MessagesBy | null => isObj(p) && typeof p.login === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(p.login)
     && (p.limit === undefined || (pos(p.limit) && (p.limit as number) <= 200)) ? p as MessagesBy : null,
+  'project.items': (p: unknown): ProjectItemsQuery | null => isObj(p) && isRepo(p.repo) ? p as ProjectItemsQuery : null,
+  'project.give': (p: unknown): ProjectGive | null => isObj(p) && isRepo(p.repo) && pos(p.number) && (p.role === undefined || isRoleName(p.role)) ? p as ProjectGive : null,
+  'project.withdraw': (p: unknown): ProjectWithdraw | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as ProjectWithdraw : null,
+  'role.history': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) ? p as RoleName : null,
+  'role.remove': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) ? p as RoleName : null,
+  'role.define': (p: unknown): RoleDefine | null => isObj(p) && isRoleName(p.name) && typeof p.prompt === 'string' && text(p.prompt, limits.prompt)
+    && (p.base === undefined || nat(p.base)) ? p as RoleDefine : null,
 };
 
 // Validators a node applies to what its hub sends.

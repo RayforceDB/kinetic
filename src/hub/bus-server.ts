@@ -9,6 +9,7 @@ import {tokenName} from './tokens';
 import {stats} from './api';
 import type {Access,Who} from './access';
 import type {Board} from './board';
+import {ItemsError,type ProjectItems} from './project-items';
 import {taskOf} from './rooms';
 
 // The bus (ARCHITECTURE.md, Bus): JSON-RPC 2.0 over one WebSocket per client.
@@ -24,15 +25,17 @@ export type Peer={
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
 };
 export type BusOptions={pingMs?:number,log?:(line:Record<string,unknown>)=>void,
- access?:Access,board?:Board,
+ access?:Access,board?:Board,items?:ProjectItems,
  sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
 type Socket=ServerWebSocket<Peer>;
 
 const rates={anonymous:120,node:6000,token:1200,person:600};
 const anonymousPerAddress=16,anonymousTotal=2000,replayLimit=10000;
-const anonymousTopics=new Set(['public','rooms','tasks','projects']);
+const anonymousTopics=new Set(['public','rooms','tasks','projects','roles']);
 const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
-const allTopics=new Set([...nodeTopics,'roles','all']);
+const allTopics=new Set([...nodeTopics,'all']);
+// Roles and their prompts are not secret: their events reach every client that subscribes to roles.
+const roleEvents=new Set(['role.defined','role.removed']);
 // Events after which an assignment may have become possible.
 const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.done','task.cancelled','task.superseded','node.ready','role.defined']);
 
@@ -64,7 +67,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  const who=(p:Peer):Who=>p.kind==='token'?{kind:'brain'}:(p.kind==='person'||p.kind==='node')&&p.login?{kind:'person',login:p.login,account:p.account??null}:{kind:'anonymous'};
  function visible(p:Peer,e:HubEvent):boolean{
   if(p.kind==='token')return true;
-  if(e.public)return true;
+  if(e.public||roleEvents.has(e.type))return true;
   if(p.kind==='person'){
    // A signed-in board: rooms it may read, and the journal and checkpoints of tasks it may see. Never node identities.
    if(e.type.startsWith('room.'))return rooms.canRead(person(p)!,e.subject);
@@ -194,6 +197,50 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(!r||!options.board)throw new Refused('invalid','messages.by takes {login, limit?}');
    return {messages:options.board.messagesBy(who(p),r.login,r.limit)};
   }
+  if(method==='roles.list'){
+   if(!options.board)throw new Refused('not-found','Unknown method');
+   return options.board.roles(who(p));
+  }
+  if(method==='role.history'){
+   const r=check['role.history'](params);
+   if(!r||!options.board)throw new Refused('invalid','role.history takes {name}');
+   return {name:r.name,versions:options.board.roleHistory(r.name)};
+  }
+  if(method==='role.define'||method==='role.remove'){
+   // Operators only: signed in on the board (with the session's CSRF token, see auth) or with a token.
+   if(!(p.kind==='token'||(p.kind==='person'&&options.access?.operator(who(p)))))
+    throw new Refused('denied',p.kind==='anonymous'?'Sign in as an operator to change roles':'Only the hub\'s operators change roles');
+   const by=p.kind==='person'?{login:p.login!}:undefined;
+   if(method==='role.remove'){
+    const r=check['role.remove'](params);
+    if(!r)throw new Refused('invalid','role.remove takes {name}');
+    if(!coord.removeRole(r.name,by))throw new Refused('invalid',`No role ${r.name}`);
+    return {removed:r.name};
+   }
+   const r=check['role.define'](params);
+   if(!r)throw new Refused('invalid','role.define takes {name, prompt, base?}: a name of lowercase letters, digits and dashes, starting with a letter, at most 32, and a prompt of at most 32 KiB');
+   const current=coord.role(r.name)?.version??0;
+   if(r.base!==undefined&&r.base!==current)
+    throw new Refused('stale',!r.base?`A role named ${r.name} already exists`:current?`${r.name} changed meanwhile: it is at version ${current} now`:`${r.name} was removed meanwhile`);
+   return {name:r.name,version:coord.defineRole(r.name,r.prompt,by)};
+  }
+  if(method==='project.items'||method==='project.give'||method==='project.withdraw'){
+   const items=options.items,access=options.access;
+   const r=check[method](params);
+   if(!r||!items||!access)throw new Refused('invalid',`${method} takes {repo${method==='project.items'?'':', number'}${method==='project.give'?', role?':''}}`);
+   const w=who(p);
+   // Who may give work: the repository's maintainers (GitHub's answer) and the operators.
+   const may=async()=>{if(w.kind==='person')await access.prepare(w,[r.repo]);return access.maintains(w,r.repo)};
+   const mapped=(e:unknown)=>{throw e instanceof ItemsError?new Refused(e.code==='denied'?'denied':'invalid',e.message):e};
+   if(method==='project.items')return Promise.all([items.list(r.repo),may()]).then(([list,can])=>({...list,can_give:can}),mapped);
+   return may().then(async can=>{
+    if(!can)throw new Refused('denied',w.kind==='anonymous'?'Sign in to give work to agents':`Only maintainers of ${r.repo} and the hub's operators give it work`);
+    const n=(r as unknown as {number:number}).number;
+    const done=method==='project.give'?await items.give(r.repo,n,(r as unknown as {role?:string}).role):await items.withdraw(r.repo,n);
+    itemsChanged(r.repo);
+    return done;
+   }).catch(mapped);
+  }
   if(method==='room.post'||method==='room.read'){
    const speaker=person(p);
    if(method==='room.read'){
@@ -279,9 +326,15 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  },options.pingMs??20_000);
  timer.unref?.();
 
+ // An issue or pull request of a project changed: open boards reload that project's list.
+ function itemsChanged(repo:string){
+  for(const ws of sockets)if(ws.data.kind!=='node'&&ws.data.topics)send(ws,notify('project.items',{repo}));
+ }
+
  return {
   websocket,
   pump,
+  itemsChanged,
   upgrade(req:Request,server:Server<Peer>,address:string):Response|undefined{
    if(req.headers.get('upgrade')?.toLowerCase()!=='websocket')return new Response('WebSocket required',{status:426,headers:{upgrade:'websocket'}});
    let anonymous=0,mine=0;

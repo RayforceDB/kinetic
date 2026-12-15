@@ -205,6 +205,30 @@ expires with the attempt and reaches only the agent's room and task tools.
 - New public events `task.started {attempt, login}` and `hub.capacity
   {agents, nodes}`, and bus methods `task.get` and `messages.by`;
   `room.read` takes `last`; `snapshot` adds `board`. All additive.
+- **Roles on the board.** A Roles view lists every role with its label
+  (`kinetic:NAME`), version, prompt, history and how many tasks used it, and
+  says which role the plain `kinetic` label picks for pull requests and
+  issues. Operators create roles, edit prompts (with a diff and a preview of
+  everything the agent receives), restore an earlier version and delete a
+  role after typing its name; a role with live tasks still cannot be
+  deleted. New bus methods `roles.list`, `role.history`, `role.define {name,
+  prompt, base?}` (refused as stale when someone changed the role meanwhile)
+  and `role.remove`; `role.defined` and `role.removed` now reach every board
+  on the `roles` topic and record who made the change.
+- **Give work to agents from a project's page.** The project shows its open
+  issues and pull requests from GitHub, with their labels and Kinetic tasks.
+  Its maintainers and the operators give an item to agents, with the default
+  role or any role, which adds `kinetic` or `kinetic:ROLE` through the App,
+  or withdraw it, which removes the label. The webhook then opens or cancels
+  the task as for a label set on GitHub. Bus methods `project.items`,
+  `project.give` and `project.withdraw`, and a `project.items` notification
+  when a webhook says an item changed.
+- **Navigation and icons.** The navigation groups the views (Overview, Work,
+  People), shows each project with what is in progress or waiting, the
+  recent rooms with what you have not read, who you are signed in as and
+  the call to give an agent's time. The whole board uses one icon set
+  (Lucide) for views, sections, task states, kinds and actions. The header's
+  numbers keep their place as they change.
 - `kinetic-hub init` asks for the client secret and the operators;
   `kinetic-hub check` verifies the client secret with GitHub.
 - `KINETIC_HUB_GITHUB_MIN_AGE_DAYS` and `KINETIC_HUB_GITHUB_ALLOW` now take

@@ -90,3 +90,28 @@ export type TaskDetail = {
   checkpoints: { seq: number; ts: number; attempt: number; n: number; patch_sha: string }[] | null;
   waiting: Waiting[];
 };
+export type Role = {
+  name: string;
+  prompt: string;
+  version: number;
+  updated_at: number;
+  label: string;
+  builtin: boolean;
+  default_for: ("pr" | "issue")[];
+  tasks: { total: number; live: number };
+};
+export type RolesList = { roles: Role[]; defaults: { pr: string; issue: string }; builtin: string[]; can_edit: boolean };
+export type RoleVersion = { seq: number; ts: number; type: "role.defined" | "role.removed"; version?: number | null; prompt?: string; by: string | null };
+export type ProjectItem = {
+  number: number;
+  kind: "pr" | "issue";
+  title: string;
+  labels: string[];
+  author: string | null;
+  url: string;
+  updated_at: string | null;
+  draft: boolean;
+  comments: number;
+  tasks: { id: number; role: string; state: string }[];
+};
+export type ProjectItems = { repo: string; fetched_at: number; truncated: boolean; can_give: boolean; items: ProjectItem[] };

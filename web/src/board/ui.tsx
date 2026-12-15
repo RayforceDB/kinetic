@@ -1,5 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Check, X, type LucideIcon } from "lucide-react";
 import { BRANDS } from "../site/brands";
+import { StateIcon } from "./icons";
 import { call, HubError, useHub } from "./hub";
 import { ago, avatar, cost, githubItem, roomTitle, tokens } from "./format";
 import { go, personPath, roomPath, taskPath } from "./route";
@@ -53,14 +55,15 @@ const STATE: Record<string, string> = {
 };
 export const stateName = (s: string) => STATE[s] ?? s;
 export function StateBadge({ state }: { state: string }) {
-  return <span className={`badge st-${state}`}>{stateName(state)}</span>;
+  const I = StateIcon[state];
+  return <span className={`badge st-${state}`}>{I && <I aria-hidden="true" />}{stateName(state)}</span>;
 }
 
-export function Section({ title, action, children, id }: { title: string; action?: ReactNode; children: ReactNode; id?: string }) {
+export function Section({ title, action, children, id, icon: I }: { title: string; action?: ReactNode; children: ReactNode; id?: string; icon?: LucideIcon }) {
   return (
     <section className="section" aria-labelledby={id}>
       <div className="section-head">
-        <h2 id={id} className="label">{title}</h2>
+        <h2 id={id} className="label">{I && <I aria-hidden="true" />}{title}</h2>
         {action}
       </div>
       {children}
@@ -155,8 +158,8 @@ export function Decide({ request, room, onDone }: { request: number; room: strin
     <div className="decide">
       <label className="sr-only" htmlFor={`note-${request}`}>A note for the agent (optional)</label>
       <input id={`note-${request}`} className="decide-note" placeholder="A note for the agent (optional)" value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} />
-      <button type="button" className="btn primary" disabled={!!busy} onClick={() => decide("approve")}>{busy === "approve" ? "Approving..." : "Approve"}</button>
-      <button type="button" className="btn" disabled={!!busy} onClick={() => decide("deny")}>{busy === "deny" ? "Denying..." : "Deny"}</button>
+      <button type="button" className="btn primary" disabled={!!busy} onClick={() => decide("approve")}><Check aria-hidden="true" />{busy === "approve" ? "Approving..." : "Approve"}</button>
+      <button type="button" className="btn" disabled={!!busy} onClick={() => decide("deny")}><X aria-hidden="true" />{busy === "deny" ? "Denying..." : "Deny"}</button>
       {error && <p className="error" role="alert">{error}</p>}
     </div>
   );

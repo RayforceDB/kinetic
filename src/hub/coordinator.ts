@@ -128,21 +128,22 @@ export function coordinator(store:Store,origin?:string){
  const api={
   task,attempt,role,contributors,
   roles:()=>db.query<{name:string,prompt:string,version:number,updated_at:number},[]>('SELECT name,prompt,version,updated_at FROM role ORDER BY name').all(),
-  defineRole(name:string,prompt:string){
+  // by: the person who changed it on the board, kept in the event for the role's history.
+  defineRole(name:string,prompt:string,by?:{login:string}){
    if(!isRoleName(name))throw new Refused('invalid','Role names are lowercase letters, digits and dashes, starting with a letter, at most 32');
    if(!prompt.trim()||Buffer.byteLength(prompt)>limits.prompt)throw new Refused('invalid',`A prompt is 1 to ${limits.prompt} bytes`);
    return store.write(emit=>{
     const version=(role(name)?.version??0)+1;
     db.run('INSERT INTO role (name,prompt,version,updated_at) VALUES (?,?,?,?) ON CONFLICT (name) DO UPDATE SET prompt=excluded.prompt,version=excluded.version,updated_at=excluded.updated_at',[name,prompt,version,store.now()]);
-    emit('role.defined',name,{prompt,version});
+    emit('role.defined',name,{prompt,version,...by?{by}:{}});
     return version;
    });
   },
-  removeRole(name:string){
+  removeRole(name:string,by?:{login:string}){
    return store.write(emit=>{
     if(db.query(`SELECT 1 FROM task WHERE role=? AND ${live}`).get(name))throw new Refused('invalid',`Role ${name} has open tasks; cancel them first`);
     if(!db.run('DELETE FROM role WHERE name=?',[name]).changes)return false;
-    emit('role.removed',name,{});
+    emit('role.removed',name,by?{by}:{});
     return true;
    });
   },
