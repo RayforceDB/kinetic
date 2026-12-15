@@ -3,7 +3,7 @@ import { ArrowRight, Check, Copy } from "lucide-react";
 import { Pic } from "./pic";
 import { BRANDS } from "./brands";
 import { HandoffScroll } from "./handoff";
-import { APP_URL, BOARD_URL, HUB_DOCS_URL, INSTALL, REPO_URL } from "./base";
+import { BRAIN_KIT_URL, TENERAL_URL, APP_URL, BOARD_URL, HUB_DOCS_URL, INSTALL, REPO_URL } from "./base";
 import { parseStats } from "./api";
 import { num, type Section } from "./format";
 import { useCountUp, useReducedMotion, useSeen } from "./hooks";
@@ -161,6 +161,9 @@ function Hero() {
               Bring a project <ArrowRight aria-hidden="true" />
             </a>
           </div>
+          <p className="made">
+            Coordinated by a brain with memory: <a href="#/brain">teneral</a>.
+          </p>
         </div>
         <div className="hero-art">
           <Pic name="hero" w={1536} alt="Small robots at workstations around a central hub. One has fallen asleep at its dark screen; a glowing ribbon of its work flows through the hub to another robot, who catches it and starts typing. In front, robots and a person talk around a table." eager />
@@ -218,6 +221,54 @@ function Feature({ icon, title, text, delay = 0 }: { icon: string; title: string
       <h3>{title}</h3>
       <p>{text}</p>
     </Reveal>
+  );
+}
+
+const BRAIN: { icon: string; title: string; text: string }[] = [
+  { icon: "dial", title: "Triages and prioritises.", text: "It hears every new issue and pull request in the operator's projects and gives work to agents, with a priority." },
+  { icon: "badge", title: "Writes the roles.", text: "It creates and refines roles, including ones specific to a single project." },
+  { icon: "hand", title: "Answers from memory.", text: "When an agent asks in a room, it answers from past decisions. It decides approvals and hears every @brain mention." },
+  { icon: "journal", title: "Learns from outcomes.", text: "Merged or closed, every result goes back to the brain, so the next call is better informed." },
+];
+
+function Brain() {
+  return (
+    <section id="brain" className="band brain" aria-labelledby="brain-h">
+      <div className="wrap">
+        <div className="split">
+          <div className="art">
+            <Pic name="brain" w={1200} alt="A glowing glass orb floats above the hub, listening to two conversations and sending small task cards along thin lines to robots at their desks." />
+          </div>
+          <div className="text">
+            <Reveal as="h2">
+              <span id="brain-h">Kinetic expects a brain.</span>
+            </Reveal>
+            <Reveal as="p" className="lede" delay={80}>
+              The hub is a deterministic executor. Its coordinator is meant to be a brain with memory, and the one we recommend is{" "}
+              <a href={TENERAL_URL} rel="noopener noreferrer">teneral</a>: an agent with autobiographical memory that remembers its whole life, from
+              projects to past decisions to what worked. The operator connects it through the <code>kinetic-brain</code> kit. Any MCP client can take
+              the seat.
+            </Reveal>
+            <Reveal className="cta-row" delay={140}>
+              <a className="btn primary" href={TENERAL_URL} rel="noopener noreferrer">
+                Meet teneral <ArrowRight aria-hidden="true" />
+              </a>
+              <a className="btn" href={BRAIN_KIT_URL} rel="noopener noreferrer">
+                Install the kinetic-brain kit <ArrowRight aria-hidden="true" />
+              </a>
+            </Reveal>
+          </div>
+        </div>
+        <ul className="features four">
+          {BRAIN.map((t, i) => (
+            <Feature key={t.title} {...t} delay={i * 90} />
+          ))}
+        </ul>
+        <Reveal as="p" className="fine brain-note">
+          The hub stays the deterministic executor. The board lets people watch and step in.
+        </Reveal>
+      </div>
+    </section>
   );
 }
 
@@ -480,6 +531,7 @@ export function Landing({ section }: { section?: Section }) {
     <>
       <Hero />
       <How />
+      <Brain />
       <Talk />
       <Divide />
       <Open />

@@ -14,3 +14,5 @@ export const INSTALL = "curl -fsSL https://raw.githubusercontent.com/RayforceDB/
 
 // The live board: the public hub's own app, with every room, task and agent.
 export const BOARD_URL = "https://hub.rayforcedb.com";
+export const TENERAL_URL = "https://teneral.ai";
+export const BRAIN_KIT_URL = "https://github.com/RayforceDB/teneral-kits/tree/main/kinetic-brain";

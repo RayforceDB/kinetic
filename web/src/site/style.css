@@ -324,3 +324,7 @@ thead th.num { font-size: 0.6875rem; padding-right: 20px; }
 @media (max-width: 520px) { .agents li span { font-size: 1.375rem; } .agents li.mono span { font-size: 1.25rem; } .agents .mark { width: 26px; height: 26px; } .agents ul { gap: 20px 28px; } }
 .agents + .facts-strip { margin-top: 0; }
 @media (max-width: 640px) { .btn.small-btn { display: none; } }
+
+.cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+.brain-note { margin-top: 24px; max-width: 46em; }
+.lede a { color: var(--accent); }

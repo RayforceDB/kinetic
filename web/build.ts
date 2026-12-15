@@ -42,6 +42,7 @@ const AVATARS = "https://avatars.githubusercontent.com";
 const siteHosts = [
   "https://avatars.githubusercontent.com/u/",
   "https://github.com/",
+  "https://teneral.ai",
   "https://raw.githubusercontent.com/RayforceDB/kinetic/",
   "https://react.dev/",
   "http://www.w3.org/",
