@@ -5,6 +5,11 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- The hub no longer announces a release GitHub has not published: its own
+  version counts as the latest only once GitHub's `/releases/latest` is that
+  version and it has been out 3 hours (or with `KINETIC_HUB_RELEASE_CHECK=false`).
+  A hub deployed before its release sent nodes to their updater, which
+  installed GitHub's previous release, found nothing newer and slept.
 - Publishing works on large repositories: the hub no longer reads a
   repository's whole tree (which GitHub cannot send in one response, so
   finished tasks never became pull requests: "Oversize GitHub response"), but

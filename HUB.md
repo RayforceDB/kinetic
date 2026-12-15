@@ -216,7 +216,7 @@ silently.
 | `KINETIC_HUB_GITHUB_WEBHOOK_SECRET` | | The app's webhook secret (16 to 256 characters). Without it `/github/webhook` answers 503 and no labelled work arrives |
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
-| `KINETIC_HUB_RELEASE_CHECK` | `true` | Ask GitHub for the newest Kinetic release (at start, then every 6 hours), which [nodes update to](#node-updates). `false`: the hub's own version is the newest it announces |
+| `KINETIC_HUB_RELEASE_CHECK` | `true` | Ask GitHub for the newest Kinetic release (at start, then every 6 hours), which [nodes update to](#node-updates); the hub's own version is announced only once GitHub has published it. `false`: the hub's own version is the newest it announces |
 
 Without either verifier setting, `kinetic-hub serve` reads the verifier on
 stdin, as hubs before 1.0 did:
@@ -273,10 +273,15 @@ then install the older binary.
 ## Node updates
 
 Nodes update themselves (README, Updates). The hub says which release is the
-newest: its own version, or a newer release of RayforceDB/kinetic on GitHub
-(`/releases/latest`, asked at start, then every 6 hours, and when a node
-connects after that long without an answer). A release is announced once it
-has been out 3 hours, when its container images are published. Nodes hear it
+newest: the latest release of RayforceDB/kinetic on GitHub (`/releases/latest`,
+asked at start, then every 6 hours, and when a node connects after that long
+without an answer). A release is announced once it has been out 3 hours, when
+its container images are published. The hub's own version is no exception: a
+hub deployed before its release is published announces the previous release
+until GitHub has published its own and it has settled, so nodes never drain
+for a version their updater cannot install. Until GitHub first answers the hub
+announces none. With `KINETIC_HUB_RELEASE_CHECK=false` the hub's own version
+is the newest. Nodes hear it
 in `hello` (`latest`) and, when the hub learns of it later, in `hub.latest
 {latest}`. A node older than it, with automatic updates on and its
 computer's updater running, takes no new work (`ready` says `agents: 0`,
