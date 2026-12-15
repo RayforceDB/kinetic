@@ -59,9 +59,9 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
    return usage('role list | role show NAME | role set NAME --prompt-file=FILE | role rm NAME');
   }
   if(command==='token'){
-   const [sub,name,flag]=args;
-   if(sub==='create'&&name&&(!flag||flag==='--brain')){
-    const scope=flag==='--brain'?'brain' as const:'operator' as const;
+   const [sub,name]=args;
+   if(sub==='create'&&name){
+    const scope=flags.has('brain')?'brain' as const:'operator' as const;
     const r=await change('token_create',{name,scope},()=>({token:createTokenLogged(s,name,scope)}));
     if(!r)return 1;
     const token=r.token as string;
