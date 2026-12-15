@@ -34,6 +34,8 @@ export type TaskAssign = {
   journal: JournalEntry[]; patch: string;
   // The hub's MCP endpoint and a token scoped to this attempt: rooms and task notes for the agent.
   mcp?: { url: string; token: string };
+  // Set when this task was spawned by another agent's task.
+  parent?: string;
 };
 export type TaskCancel = { task: string; attempt: number; reason: string };
 export type Subscribe = { topics: string[]; since?: number };
@@ -109,6 +111,7 @@ export const checkFromHub = {
     && isRepo(p.repo) && (p.kind === 'pr' || p.kind === 'issue') && pos(p.number) && str(p.ref, 256) && (p.base === undefined || str(p.base, 256))
     && text(p.title, 1024) && (p.body === undefined || text(p.body, 64 * 1024)) && Array.isArray(p.journal) && p.journal.every(isObj)
     && text(p.patch, limits.patch)
+    && (p.parent === undefined || str(p.parent, 128))
     && (p.mcp === undefined || (isObj(p.mcp) && typeof p.mcp.url === 'string' && /^https?:\/\//.test(p.mcp.url) && str(p.mcp.token, 256))) ? p as TaskAssign : null,
   'task.cancel': (p: unknown): TaskCancel | null => isObj(p) && task(p) && text(p.reason, 1024) ? p as TaskCancel : null,
   event: (p: unknown): Event | null => isObj(p) && pos(p.seq) && nat(p.ts) && str(p.type, 64) && typeof p.subject === 'string' ? p as Event : null,
