@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.0.2
 
 - The brain sees what agents are free for. The MCP tool `capacity` gives the
   nodes online and held, agents offered, running and free, tasks waiting on a
