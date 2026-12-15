@@ -1,4 +1,4 @@
-import {check} from '../shared/bus';
+import {check,codes} from '../shared/bus';
 import {test,expect,afterAll} from 'bun:test';
 import {Database} from 'bun:sqlite';
 import {generateKeyPairSync} from 'node:crypto';
@@ -6,12 +6,12 @@ import {mkdtempSync,readdirSync,readFileSync,rmSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fakeBus,type Got} from './fake-bus';
-import {fixtureRepo,fakeAgents,assignment} from './fixtures';
+import {fixtureRepo,fakeAgents,assignment,hangingGit} from './fixtures';
 import {startNode} from './node';
 import {busClient} from './bus-client';
 import {outbox} from './outbox';
 import {device} from './pair';
-import {writeSettings,pause} from './settings';
+import {writeSettings,pause,recordStart,recordEnd} from './settings';
 import {agentChoice,setAgent} from './agents';
 import {changeScope} from './project-scope';
 import {notify,watch} from './control';
@@ -154,6 +154,98 @@ test('a lower limit hands back the newest work; a lost connection stops the rest
  await t.bus.waitFor((g)=>t.bus.got.indexOf(g)>=before&&g.method==='task.yield'&&g.params.task==='a');
  expect(await t.n.bus.drained(3000)).toBe(true);
  await t.close();
+});
+
+// Tasks 11/10 (production): the hub restarted, gave the node its tasks back as new attempts, then
+// cancelled one whose clone hung. The stopped run never ended, the node no longer counted it, and took
+// one task more than its limit. A run counts until it ended; one the hub no longer counts lowers what
+// the node offers; a new attempt of a task replaces its old run; and work the node cannot take goes
+// straight back to the hub.
+function limited(t:ReturnType<typeof node>){
+ let most=0;
+ const f=()=>{most=Math.max(most,t.n.snapshot().agents.reduce((n,a)=>n+a.running,0))};
+ const off=t.n.subscribe(f);f();
+ return {most:()=>most,off};
+}
+const hanging=()=>({PATH:`${hangingGit(root)}:${process.env.PATH}`,FAKE_GIT_IGNORE_TERM:'1'});
+const offered=(t:ReturnType<typeof node>,n:number)=>t.bus.waitFor(g=>g===t.bus.got.filter(x=>x.method==='ready').at(-1)&&g.params.agents===n);
+
+test('a cancelled run that hangs keeps its slot until it ended: the node offers less, refuses more and hands the refused work back',async()=>{
+ const t=node('slow',{env:hanging()});
+ try{
+  const watch=limited(t);
+  await t.bus.waitFor(g=>g.method==='ready');
+  await t.bus.call('task.assign',assignment({task:'a'}));
+  await t.bus.waitFor(g=>g.method==='task.checkpoint'&&g.params.task==='a');
+  expect((await t.bus.call('task.assign',assignment({task:'b',repo:'hang/demo'}))).result).toEqual({accepted:true});
+  await Bun.sleep(200);
+  // The hub cancels b while its clone hangs (and ignores SIGTERM): b stops, but still holds a slot.
+  await t.bus.call('task.cancel',{task:'b',attempt:1,reason:'superseded'});
+  await offered(t,1);
+  const refused=await t.bus.call('task.assign',assignment({task:'c'}));
+  expect(refused.error.code).toBe(codes.busy);
+  expect(refused.error.message).toBe('no free agent');
+  expect((await t.bus.waitFor(g=>g.method==='task.yield'&&g.params.task==='c')).params).toEqual({task:'c',attempt:1,reason:'limit'});
+  expect(t.n.snapshot().running.map(r=>[r.task,r.phase])).toEqual([['a','running'],['b','stopping']]);
+  // b ends once SIGKILL follows (5 s): the slot is free again.
+  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===2&&t.n.snapshot().running.length===1,10_000);
+  expect((await t.bus.call('task.assign',assignment({task:'c',attempt:2}))).result).toEqual({accepted:true});
+  expect(watch.most()).toBeLessThanOrEqual(2);
+  expect(recent(t.db).some(a=>a.kind==='cancelled'&&a.text.includes('cancelled by the hub'))).toBe(true);
+  watch.off();
+ }finally{await t.close()}
+},20_000);
+
+test('after a hub restart the same task comes back as a new attempt: it replaces the old run, never runs beside it, and the node stays within its limit',async()=>{
+ const t=node('slow',{env:hanging()});
+ try{
+  const watch=limited(t);
+  await t.bus.waitFor(g=>g.method==='ready');
+  // t1's clone hangs; t2's agent runs.
+  await t.bus.call('task.assign',assignment({task:'t1',repo:'hang/demo'}));
+  await t.bus.call('task.assign',assignment({task:'t2'}));
+  await t.bus.waitFor(g=>g.method==='task.checkpoint'&&g.params.task==='t2');
+  // The hub restarts: the node stops both. t1 is slow to end.
+  const auths=t.bus.got.filter(g=>g.method==='auth').length;
+  t.bus.drop();
+  await t.bus.waitFor(g=>g.method==='auth'&&t.bus.got.filter(x=>x.method==='auth').length>auths);
+  await t.bus.waitFor(g=>g.method==='ready'&&t.bus.got.indexOf(g)>t.bus.got.findLastIndex(x=>x.method==='auth'));
+  // The hub gives t1 back as attempt 2 while attempt 1 still stops: it replaces it.
+  expect((await t.bus.call('task.assign',assignment({task:'t1',attempt:2}))).result).toEqual({accepted:true});
+  await t.bus.waitFor(g=>g.method==='task.checkpoint'&&g.params.task==='t1'&&g.params.attempt===2);
+  // A second assignment of the same attempt is not a second run.
+  expect((await t.bus.call('task.assign',assignment({task:'t1',attempt:2}))).result).toEqual({accepted:true});
+  const live=()=>t.n.snapshot().running.filter(r=>r.phase!=='stopping');
+  expect(live().map(r=>`${r.task}#${r.attempt}`)).toEqual(['t1#2']);
+  // One slot left (t2 went back with the restart): t3 takes it, t4 is refused and handed back.
+  expect((await t.bus.call('task.assign',assignment({task:'t3'}))).result).toEqual({accepted:true});
+  const t4=await t.bus.call('task.assign',assignment({task:'t4'}));
+  expect(t4.error.message).toBe('no free agent');
+  await t.bus.waitFor(g=>g.method==='task.yield'&&g.params.task==='t4');
+  expect(t.n.snapshot().agents.find(a=>a.name==='claude')!.running).toBe(2);
+  expect(watch.most()).toBeLessThanOrEqual(2);
+  // The same task again while attempt 2 runs (its cancel was lost): attempt 2's agent stops.
+  expect((await t.bus.call('task.assign',assignment({task:'t1',attempt:3}))).result).toEqual({accepted:true});
+  await t.bus.waitFor(g=>g.method==='task.checkpoint'&&g.params.task==='t1'&&g.params.attempt===3);
+  expect(live().filter(r=>r.task==='t1').map(r=>r.attempt)).toEqual([3]);
+  expect(watch.most()).toBeLessThanOrEqual(2);
+  watch.off();
+ }finally{await t.close()}
+},20_000);
+
+test('every end closes the attempt in the node\'s ledger, and a new process closes what the last one left open',async()=>{
+ const s=paired();
+ const a=(task:string,attempt=1)=>({...assignment({task,attempt}),continued:false});
+ recordStart(s.db,a('535',2));recordEnd(s.db,'535',2,'cancelled');
+ recordStart(s.db,a('525',2));
+ const open=()=>s.db.query('SELECT id FROM task_ledger WHERE finished IS NULL ORDER BY id').all().map((r:any)=>r.id);
+ expect(open()).toEqual(['525#2']);
+ const bus=fakeBus({devices:[s.publicKey]});
+ const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins,state:s.dir,work:join(s.dir,'work'),gitBase,tools:async()=>({})});
+ try{
+  expect(open()).toEqual([]);
+  expect(s.db.query("SELECT outcome FROM attempt_log WHERE task='525'").get()).toEqual({outcome:'yielded'});
+ }finally{await n.stop(1000);bus.stop()}
 });
 
 test('a quota message yields the attempt and stops taking work until the reset',async()=>{

@@ -39,8 +39,24 @@ export type RunOptions={
  keep?:boolean, // keep the workspace afterwards, for debugging
  tools?:Tools, // the toolchains the node found, named in the prompt
  now?:()=>Date,
+ // After a stop, how long the run may take to end before it is given up (default 60 s): it then ends
+ // anyway, so a process that never lets go (a git helper holding its output open, say) cannot hold
+ // the node's slot forever.
+ abandonMs?:number,
 };
 const KINETIC_DIR='.kinetic';
+// A command's output after it exited: a helper it started may still hold the pipe open (git's
+// remote helper, orphaned when git was stopped). What came by then is all there is.
+const GRACE=1000;
+type Out={done:Promise<void>,text:()=>string,cancel:()=>void};
+function collect(stream:ReadableStream<Uint8Array>):Out{
+ const reader=stream.getReader(),dec=new TextDecoder();let text='';
+ const done=(async()=>{try{for(;;){const {done,value}=await reader.read();if(done)break;text+=dec.decode(value,{stream:true})}}catch{}})();
+ return {done,text:()=>text,cancel:()=>{reader.cancel().catch(()=>{})}};
+}
+// Commands run in their own process group, so a stop reaches everything they started.
+type Proc={pid:number,kill:(s?:number|NodeJS.Signals)=>void,exited:Promise<number>};
+function kill(p:Proc,sig:NodeJS.Signals){try{process.kill(-p.pid,sig)}catch{try{p.kill(sig)}catch{}}}
 const FRAME=limits.frame-4096; // room for the JSON-RPC envelope
 const ENTRY=256*1024,CUT=16*1024;
 
@@ -110,7 +126,6 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  return lines.join('\n');
 }
 
-type Proc={kill:(s?:number|NodeJS.Signals)=>void,exited:Promise<number>};
 export function runAgent(a:TaskAssign,o:RunOptions){
  const name=o.agent??'claude',h=harness(name),state=o.state??stateDir(),now=o.now??(()=>new Date());
  const env={...agentEnv(name,state,o.env),GIT_TERMINAL_PROMPT:'0'} as Record<string,string>;
@@ -133,12 +148,16 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  const dir=mkdtempSync(join(o.work,`${a.repo.replace('/','-')}-${a.number}-`));
  async function run(cmd:string[],input?:string,extra:Record<string,string>={}){
   if(stopping&&!finalizing)throw new Stopped();
-  const proc=Bun.spawn(cmd,{cwd:dir,env:{...env,...extra},stdin:input===undefined?'ignore':new Blob([input]),stdout:'pipe',stderr:'pipe'});
+  const proc=Bun.spawn(cmd,{cwd:dir,env:{...env,...extra},stdin:input===undefined?'ignore':new Blob([input]),stdout:'pipe',stderr:'pipe',detached:true});
   child=proc;
-  const [out,err,code]=await Promise.all([new Response(proc.stdout).text(),new Response(proc.stderr).text(),proc.exited]);
+  const o1=collect(proc.stdout),o2=collect(proc.stderr);
+  const code=await proc.exited;
+  let t:ReturnType<typeof setTimeout>|undefined;
+  await Promise.race([Promise.all([o1.done,o2.done]),new Promise(r=>t=setTimeout(r,GRACE))]);clearTimeout(t);
+  o1.cancel();o2.cancel();
   child=null;
   if(stopping&&!finalizing)throw new Stopped();
-  return {out,err,code};
+  return {out:o1.text(),err:o2.text(),code};
  }
  const git=(args:string[],input?:string,extra?:Record<string,string>)=>run(['git',...args],input,extra);
  async function must(args:string[],what:string,input?:string){
@@ -252,11 +271,19 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   // KINETIC_INBOX: where the inbox hook finds this run's messages.
   // Say at once which agent runs this, so the hub and the board show it before the first event.
   journal([{type:'kinetic.start',agent:name,...o.model?{model:o.model}:{}}]);
-  const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,PWD:dir,[INBOX_ENV]:join(dir,KINETIC_DIR,'inbox')},stdin:new Blob([buildPrompt(a,h.delivery,o.tools)]),stdout:'pipe',stderr:'pipe'});
+  const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,PWD:dir,[INBOX_ENV]:join(dir,KINETIC_DIR,'inbox')},stdin:new Blob([buildPrompt(a,h.delivery,o.tools)]),stdout:'pipe',stderr:'pipe',detached:true});
   cli=proc;p.phase='running';tell();
-  const errs=(async()=>{for await(const c of proc.stderr as ReadableStream<Uint8Array>){stderr=(stderr+Buffer.from(c).toString()).slice(-4096)}})();
+  const errReader=(proc.stderr as ReadableStream<Uint8Array>).getReader(),outReader=(proc.stdout as ReadableStream<Uint8Array>).getReader();
+  // Once the CLI exited, a process it left behind must not keep its output open forever.
+  let late:ReturnType<typeof setTimeout>|undefined;
+  void proc.exited.then(()=>{late=setTimeout(()=>{errReader.cancel().catch(()=>{});outReader.cancel().catch(()=>{})},GRACE*2)});
+  const errs=(async()=>{try{for(;;){const {done,value}=await errReader.read();if(done)break;stderr=(stderr+Buffer.from(value).toString()).slice(-4096)}}catch{}})();
   let rest='';const dec=new TextDecoder();
-  for await(const chunk of proc.stdout as ReadableStream<Uint8Array>){
+  for(;;){
+   let r:{done:boolean,value?:Uint8Array};
+   try{r=await outReader.read()}catch{break}
+   if(r.done)break;
+   const chunk=r.value!;
    rest+=dec.decode(chunk,{stream:true});
    const lines=rest.split('\n');rest=lines.pop()!;
    const entries:JournalEntry[]=[];
@@ -269,7 +296,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    if(entries.length)journal(entries);
   }
   if(rest.trim()){let e:JournalEntry;try{e=JSON.parse(rest)}catch{e={type:'kinetic.output',text:rest}}seen(e);journal([e])}
-  const code=await proc.exited;await errs;cli=null;clearTimeout(killer);
+  const code=await proc.exited;await errs;clearTimeout(late);cli=null;clearTimeout(killer);
   for(const x of parser.end?.()??[])signal(x);
   shown();
   usageNow();
@@ -282,7 +309,9 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   else o.send('task.fail',{...id,reason:clip(reason,4000)});
   return {outcome:why,reason,...yieldReason==='quota'?{quota:{until:quota??0}}:{}};
  }
- const end=(async():Promise<RunEnd>=>{
+ let abandon:(r:RunEnd)=>void=()=>{},abandonTimer:ReturnType<typeof setTimeout>|undefined;
+ const abandoned=new Promise<RunEnd>(r=>{abandon=r});
+ const inner=(async():Promise<RunEnd>=>{
   try{
    try{await prepare()}catch(e){
     if(e instanceof Stopped)return await stopped();
@@ -305,10 +334,11 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    o.send('task.done',done);
    return {outcome:'done',reason:''};
   }finally{
-   clearTimeout(killer);
+   clearTimeout(killer);clearTimeout(abandonTimer);
    if(!o.keep)try{rmSync(dir,{recursive:true,force:true})}catch{}
   }
  })();
+ const end=Promise.race([inner,abandoned]);
  // A stop that comes while git or the agent runs ends that process; the work done so far goes back.
  async function stopped():Promise<RunEnd>{
   const why=stopping!;
@@ -329,9 +359,18 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    if(why==='handoff'&&to&&!p.handoff)p.handoff=to;
    if(stopping)return;
    stopping=why;p.phase='stopping';tell();
-   if(!base)child?.kill('SIGTERM'); // a clone can take long; a diff cannot
+   // Whatever happens below, the run ends within abandonMs: the hub hears of it as it would, and
+   // the node frees the slot. A process that still holds on was sent SIGKILL long before.
+   abandonTimer=setTimeout(()=>{
+    if(why==='cancel')return abandon({outcome:'cancelled',reason:'cancelled by the hub'});
+    if(why==='handoff')return abandon({outcome:'handed-off',reason:p.handoff??'queue'});
+    o.send('task.yield',{...id,reason:why});abandon({outcome:'yielded',reason:why});
+   },o.abandonMs??60_000);
+   // A clone can take long; a diff cannot.
+   const g=!base?child:null;
+   if(g){kill(g,'SIGTERM');setTimeout(()=>kill(g,'SIGKILL'),5000)}
    const c=cli;if(!c)return;
-   c.kill('SIGTERM');killer=setTimeout(()=>c.kill('SIGKILL'),5000);
+   kill(c,'SIGTERM');killer=setTimeout(()=>kill(c,'SIGKILL'),5000);
  }
 }
 class Stopped extends Error{}

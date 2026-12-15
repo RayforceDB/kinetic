@@ -95,7 +95,20 @@ export function recordEnd(db:Database,task:string,attempt:number,outcome:Outcome
  attempts(db);db.run(LEDGER);
  db.run('UPDATE attempt_log SET finished=?,outcome=?,detail=?,input_tokens=?,output_tokens=?,cost_usd=? WHERE task=? AND attempt=? AND finished IS NULL',
   [now.getTime(),outcome,detail.slice(0,300),usage?.input_tokens??0,usage?.output_tokens??0,usage?.cost_usd??null,task,attempt]);
- if(outcome==='done'||outcome==='failed')db.run('UPDATE task_ledger SET finished=?,finished_day=?,outcome=? WHERE id=? AND finished IS NULL',[now.getTime(),localDay(now),outcome==='done'?'finished':'failed',`${task}#${attempt}`]);
+ // Every end closes the ledger's row; only a result or a failure has an outcome there.
+ db.run('UPDATE task_ledger SET finished=?,finished_day=?,outcome=? WHERE id=? AND finished IS NULL',[now.getTime(),localDay(now),outcome==='done'?'finished':outcome==='failed'?'failed':null,`${task}#${attempt}`]);
+}
+/**
+ * At start: attempts a node before this one left open (it was killed, or stopped before they ended)
+ * run no more. They are closed as handed back, so nothing counts them as running. Returns how many.
+ */
+export function closeLeftOpen(db:Database,now=new Date()){
+ attempts(db);db.run(LEDGER);
+ return db.transaction(()=>{
+  const n=db.run("UPDATE attempt_log SET finished=?,outcome='yielded',detail='the node stopped before it ended' WHERE finished IS NULL",[now.getTime()]).changes;
+  db.run('UPDATE task_ledger SET finished=?,finished_day=? WHERE finished IS NULL',[now.getTime(),localDay(now)]);
+  return n;
+ })();
 }
 export type Contribution={today:number,week:number,total:number};
 /** Attempts that finished with a result: today, in the last 7 local days, and all time. */

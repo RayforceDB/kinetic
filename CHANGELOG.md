@@ -16,6 +16,19 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   kinetic up has started the updater" meanwhile). The node goes back to work
   and leaves that release alone for 6 hours, kept in `~/.kinetic/update-retry`
   so a restart does not drain for it again; a newer release goes ahead.
+- A node never runs more tasks than its limit (it showed Tasks 11/10): a run
+  stopped while git cloned could hang forever (git's remote helper outlived
+  git and held its output open), and the node kept it but no longer counted
+  it, so it took another task. Commands and agents now run in their own
+  process group and a stop reaches all of it; a command's output is read for
+  at most a second after it exited; a stopped run that has not ended after a
+  minute is given up. Every run counts until it ended, and one the hub no
+  longer counts lowers what the node offers. A new attempt of a task the node
+  still runs replaces the old run instead of running beside it, and an
+  assignment the node refuses goes straight back to the hub (before, the hub
+  kept it as running there). The node's attempt log closes every end (handed
+  back and cancelled ones stayed open in `task_ledger`), and attempts a
+  previous process left open are closed at start.
 - Publishing works on large repositories: the hub no longer reads a
   repository's whole tree (which GitHub cannot send in one response, so
   finished tasks never became pull requests: "Oversize GitHub response"), but
