@@ -6,9 +6,12 @@ import {mediaType,readText} from './http';
 import {RoomError,taskRoom,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {createTokenLogged,mute,revokeTokenLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
+import {isKineticLabel,ItemsError,type ItemState,type ProjectItems} from './project-items';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
-// stream), stateless, bearer token. Operator and brain tokens steer the hub;
+// stream), stateless, bearer token. Operator and brain tokens steer the hub,
+// with the same tools: a brain runs it on its own (HUB.md, The brain), and a
+// token's scope only says, in the events, who acted;
 // an attempt's token, handed to its agent in task.assign, sees only the
 // agent's tools (rooms, notes, approvals, subtasks and handoff) and expires
 // when the attempt ends. Tools that wait hold the request open and return the
@@ -24,7 +27,7 @@ const taskId={type:'string',description:'Task id, as in events and task.assign'}
 const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to wait at most'};
 class ToolError extends Error{}
 
-export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void};
+export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems};
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
  const {db}=store,rest=restApi(db);
@@ -42,6 +45,14 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   return db.query<Record<string,unknown>,[]>(`SELECT ${key} AS key,sum(a.input_tokens) AS input_tokens,sum(a.output_tokens) AS output_tokens,round(sum(a.cost_usd),6) AS cost_usd,
    COUNT(*) AS attempts FROM attempt a JOIN task t ON t.id=a.task GROUP BY 1 ORDER BY cost_usd DESC,input_tokens DESC LIMIT 500`).all();
  };
+ // Who acted, for the events a token's change writes.
+ const by=(c:Caller)=>c.kind==='brain'?{token:c.name,scope:c.scope??'operator'}:undefined;
+ const items=()=>{if(!options.items)throw new ToolError('This hub does not act as a GitHub App');return options.items};
+ const repoArg=(v:unknown)=>{if(typeof v!=='string'||!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(v))throw new ToolError('repo is OWNER/NAME');return v};
+ const numberArg=(v:unknown)=>{if(!Number.isSafeInteger(v)||(v as number)<1)throw new ToolError('number is the issue or pull request number');return v as number};
+ // GitHub's refusals as the tool's error.
+ const github=async<T>(f:()=>Promise<T>)=>{try{return await f()}catch(e){if(e instanceof ItemsError)throw new ToolError(e.message);throw e}};
+ const audit=(type:string,subject:string,data:Record<string,unknown>,c:Caller)=>store.write(emit=>{emit(type,subject,{...data,by:by(c)})});
  function taskView(n:number,withJournal:boolean){
   const t=coord.task(n);
   if(!t)throw new ToolError('No such task');
@@ -54,7 +65,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const operatorTools:Record<string,Tool>={
   'tasks_list':{description:'List tasks, newest first. Filter by state (open, assigned, waiting, done, superseded, abandoned, cancelled) and repository.',
    inputSchema:obj({state:S,repo:S,limit:{...I,minimum:1,maximum:500},before:I}),
-   run:a=>db.query<Record<string,unknown>,any[]>(`SELECT t.id,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.failures,t.parent,t.created_at,t.ended_at,t.comment_url,t.pull_url,
+   run:a=>db.query<Record<string,unknown>,any[]>(`SELECT t.id,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.failures,t.parent,t.created_at,t.ended_at,t.comment_url,t.pull_url,t.merged_at,t.closed_at,t.review_state,
     (SELECT sum(input_tokens+output_tokens) FROM attempt WHERE task=t.id) AS tokens,(SELECT round(sum(cost_usd),6) FROM attempt WHERE task=t.id) AS cost_usd
     FROM task t WHERE (?1 IS NULL OR t.state=?1) AND (?2 IS NULL OR lower(t.repo)=lower(?2)) AND (?3 IS NULL OR t.id<?3) ORDER BY t.id DESC LIMIT ?4`)
     .all(a.state??null,a.repo??null,a.before??null,Math.min(500,Math.max(1,a.limit??100)))},
@@ -66,18 +77,74 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'contributors_list':{description:'Contributors with what they did, credits and usage.',inputSchema:obj({}),run:()=>restJson('/api/v1/contributors?limit=100')},
   'usage_summary':{description:'Tokens and cost summed by task, contributor, project or role.',inputSchema:obj({by:{type:'string',enum:['task','contributor','project','role']}},['by']),run:a=>usageBy(a.by)},
   'waiting_list':{description:'Approval requests waiting on a person: what the agent asked, on which task.',inputSchema:obj({}),run:()=>rooms.waiting()},
-  'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it.',inputSchema:obj({name:S,prompt:S},['name','prompt']),
-   run:a=>({name:a.name,version:coord.defineRole(String(a.name),String(a.prompt))})},
-  'role_remove':{description:'Remove a role. Refused while it has live tasks.',inputSchema:obj({name:S},['name']),
-   run:a=>{if(!coord.removeRole(String(a.name)))throw new ToolError(`No role ${a.name}`);return {removed:a.name}}},
-  'token_create':{description:'Create an operator token, or a brain token (scope "brain": no tokens or mutes); the token is returned only now.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','brain']}},['name']),
-   run:a=>{try{return {name:a.name,scope:a.scope??'operator',token:createTokenLogged(store,String(a.name),a.scope==='brain'?'brain':'operator')}}catch(e){throw new ToolError((e as Error).message)}}},
+  'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. With project (OWNER/NAME), the role is that project\'s only, and wins over a hub-wide role of the same name there; its label kinetic:NAME is created in that repository only.',
+   inputSchema:obj({name:S,prompt:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide role'}},['name','prompt']),
+   run:(a,c)=>{
+    const project=a.project===undefined||a.project===null||a.project===''?null:repoArg(a.project);
+    const version=coord.defineRole(String(a.name),String(a.prompt),by(c),project);
+    const r=coord.roleIn(String(a.name),project??'');
+    return {name:a.name,version,...r?.project?{project:r.project}:{}};
+   }},
+  'role_remove':{description:'Remove a role (with project, that project\'s role). Refused while it has live tasks.',inputSchema:obj({name:S,project:S},['name']),
+   run:(a,c)=>{
+    const project=a.project?repoArg(a.project):null;
+    if(!coord.removeRole(String(a.name),by(c),project))throw new ToolError(`No role ${a.name}${project?` in ${project}`:''}`);
+    return {removed:a.name,...project?{project}:{}};
+   }},
+  'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope (operator or brain) labels who acts with it in the events; both may do everything.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','brain']}},['name']),
+   run:(a,c)=>{try{
+    const scope=a.scope==='brain'?'brain':'operator',token=createTokenLogged(store,String(a.name),scope,by(c));
+    return {name:a.name,scope,token};
+   }catch(e){throw new ToolError((e as Error).message)}}},
   'token_revoke':{description:'Revoke a token by name.',inputSchema:obj({name:S},['name']),
-   run:a=>{if(!revokeTokenLogged(store,String(a.name)))throw new ToolError(`No token ${a.name}`);return {revoked:a.name}}},
+   run:(a,c)=>{if(!revokeTokenLogged(store,String(a.name),by(c)))throw new ToolError(`No token ${a.name}`);return {revoked:a.name}}},
   'mute':{description:'Refuse room messages from a login (and its agents) or a token.',inputSchema:obj({who:S},['who']),
-   run:a=>{try{return {muted:mute(store,String(a.who))}}catch(e){throw new ToolError((e as Error).message)}}},
+   run:(a,c)=>{try{return {muted:mute(store,String(a.who),by(c))}}catch(e){throw new ToolError((e as Error).message)}}},
   'unmute':{description:'Lift a mute.',inputSchema:obj({who:S},['who']),
-   run:a=>{if(!unmute(store,String(a.who)))throw new ToolError(`${a.who} is not muted`);return {unmuted:a.who}}},
+   run:(a,c)=>{if(!unmute(store,String(a.who),by(c)))throw new ToolError(`${a.who} is not muted`);return {unmuted:a.who}}},
+  'project_items':{description:'A project\'s issues and pull requests as GitHub has them (open by default, newest activity first), labelled or not, with their labels and Kinetic\'s tasks for each. Filter by state (open, closed, all), kind (pr, issue) and labelled (whether a kinetic label asks agents for it).',
+   inputSchema:obj({repo:S,state:{type:'string',enum:['open','closed','all']},kind:{type:'string',enum:['pr','issue']},labelled:B},['repo']),
+   run:async a=>{
+    const state:ItemState=a.state==='closed'||a.state==='all'?a.state:'open';
+    const list=await github(()=>items().list(repoArg(a.repo),state));
+    const out=list.items.filter(i=>(a.kind===undefined||i.kind===a.kind)&&(a.labelled===undefined||i.labels.some(isKineticLabel)===a.labelled));
+    return {...list,state,items:out};
+   }},
+  'item_get':{description:'One issue or pull request whole: title, body, labels, author, the newest comments (oldest first); for a pull request its head and base, size, changed files, reviews, checks and mergeability; and Kinetic\'s tasks for it.',
+   inputSchema:obj({repo:S,number:I},['repo','number']),run:a=>github(()=>items().get(repoArg(a.repo),numberArg(a.number)))},
+  'item_give':{description:'Give an item to agents with a role: adds the label kinetic:ROLE through the App, and the webhook opens the task (if it is already labelled and nothing is live, the label is put back to ask again). priority applies to the task as soon as it opens; note is posted on the item as a short comment, signed as Kinetic\'s coordinator, saying why.',
+   inputSchema:obj({repo:S,number:I,role:S,priority:I,note:S},['repo','number','role']),
+   run:async(a,c)=>{
+    const repo=repoArg(a.repo),number=numberArg(a.number),role=String(a.role??'');
+    if(a.priority!==undefined&&(!Number.isSafeInteger(a.priority)||Math.abs(a.priority)>1_000_000))throw new ToolError('priority is a whole number');
+    if(a.note!==undefined&&(typeof a.note!=='string'||!a.note.trim()||a.note.length>4096))throw new ToolError('note is 1 to 4096 characters');
+    let priority:{task:string}|{pending:true}|undefined;
+    const given=await github(()=>items().give(repo,number,role,()=>{
+     if(a.priority===undefined)return;
+     const t=coord.liveTasks(repo,number).find(t=>t.role===role);
+     if(t){coord.prioritize(t.id,a.priority);priority={task:String(t.id)}}
+     else{coord.pendPriority(repo,number,role,a.priority);priority={pending:true}}
+    })).catch(e=>{if(priority&&'pending' in priority)coord.dropPendingPriority(repo,number,role);throw e});
+    const note=a.note!==undefined?await github(()=>items().comment(given.repo,number,String(a.note))):null;
+    audit('action.item_give',`${given.repo}#${number}`,{repo:given.repo,number,role,label:given.label,...a.priority!==undefined?{priority:a.priority}:{},...note?{comment:note.url}:{}},c);
+    return {...given,...given.task!==undefined?{task:String(given.task)}:{},...priority?{priority:{value:a.priority,...priority}}:{},...note?{comment_url:note.url}:{}};
+   }},
+  'item_withdraw':{description:'Withdraw an item from agents: removes its kinetic labels (or only the one for role) through the App, and the webhook cancels the live tasks.',
+   inputSchema:obj({repo:S,number:I,role:S},['repo','number']),
+   run:async(a,c)=>{
+    const repo=repoArg(a.repo),number=numberArg(a.number),role=a.role===undefined?undefined:String(a.role);
+    const done=await github(()=>items().withdraw(repo,number,role));
+    coord.dropPendingPriority(done.repo,number,role);
+    audit('action.item_withdraw',`${done.repo}#${number}`,{repo:done.repo,number,...role?{role}:{},removed:done.removed},c);
+    return done;
+   }},
+  'item_comment':{description:'Comment on an issue or pull request as the App, signed as Kinetic\'s coordinator. Team mentions, and mentions of more than three people, are neutralised.',
+   inputSchema:obj({repo:S,number:I,text:S},['repo','number','text']),
+   run:async(a,c)=>{
+    const posted=await github(()=>items().comment(repoArg(a.repo),numberArg(a.number),String(a.text??'')));
+    audit('action.item_comment',`${posted.repo}#${posted.number}`,{...posted},c);
+    return posted;
+   }},
   'task_prioritize':{description:'Set a task\'s priority; higher goes to free agents first.',inputSchema:obj({id:taskId,priority:I},['id','priority']),
    run:a=>{coord.prioritize(id(a.id),a.priority);return {ok:true}}},
   'task_cancel':{description:'Cancel a live task; its agent is told to stop.',inputSchema:obj({id:taskId,reason:S},['id']),run:a=>{coord.cancel(id(a.id),String(a.reason??'cancelled by an operator'));return {ok:true}}},
@@ -158,8 +225,6 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    }},
  };
  const brainTools={...operatorTools,...shared};
- // A brain-scoped token steers work but does not manage access.
- const brainScoped=Object.fromEntries(Object.entries(brainTools).filter(([n])=>!['token_create','token_revoke','mute','unmute'].includes(n))) as typeof brainTools;
 
  const resources=[
   {uri:'kinetic://events',name:'events',description:'The event log; add ?since=SEQ',mimeType:'application/json'},
@@ -189,13 +254,13 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   const err=(code:number,message:string)=>({jsonrpc:'2.0',id:m.id??null,error:{code,message}});
   if(!m||m.jsonrpc!=='2.0'||typeof m.method!=='string')return err(-32600,'Invalid request');
   if(m.id===undefined)return null;   // notifications, such as notifications/initialized
-  const tools=c.kind==='brain'?(c.scope==='brain'?brainScoped:brainTools):agentTools;
+  const tools=c.kind==='brain'?brainTools:agentTools;
   switch(m.method){
    case 'initialize':{
     const asked=m.params?.protocolVersion;
     return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
      serverInfo:{name:'kinetic-hub',version:pkg.version},
-     instructions:c.kind==='brain'?'Steer a Kinetic hub: read its event log, tasks and rooms; define roles, prioritise, cancel and reopen tasks; answer agents in rooms.'
+     instructions:c.kind==='brain'?'Run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, define roles (hub-wide or per project), prioritise, cancel and reopen tasks; answer agents in rooms.'
       :`You are the agent on Kinetic task ${c.attempt.task}. Use rooms to ask and answer, task_note for whoever continues, approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
    case 'ping':return ok({});

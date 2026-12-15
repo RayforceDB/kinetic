@@ -4,7 +4,8 @@ import {hashToken} from './coordinator';
 import type {Store} from './store';
 
 // Operator and brain tokens for the bus and MCP. Only a SHA-256 of each token
-// is stored; the token itself is shown once, when it is created.
+// is stored; the token itself is shown once, when it is created. Both scopes
+// may do everything; the scope labels who acted in the events.
 
 export const tokenNamePattern=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -29,15 +30,17 @@ export function tokenName(db:Database,token:string):string|null{
 }
 
 // The same, recorded in the event log (private events), for the CLI and MCP.
-export const createTokenLogged=(store:Store,name:string,scope:TokenScope='operator')=>store.write(emit=>{const t=createToken(store.db,name,store.now(),scope);emit('token.created',name,{scope});return t});
-export const revokeTokenLogged=(store:Store,name:string)=>store.write(emit=>{const ok=revokeToken(store.db,name);if(ok)emit('token.revoked',name,{});return ok});
+// by: the token that made the change, when one did (MCP).
+export type By={token:string,scope:string};
+export const createTokenLogged=(store:Store,name:string,scope:TokenScope='operator',by?:By)=>store.write(emit=>{const t=createToken(store.db,name,store.now(),scope);emit('token.created',name,{scope,...by?{by}:{}});return t});
+export const revokeTokenLogged=(store:Store,name:string,by?:By)=>store.write(emit=>{const ok=revokeToken(store.db,name);if(ok)emit('token.revoked',name,by?{by}:{});return ok});
 export const muteName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-export function mute(store:Store,who:string){
+export function mute(store:Store,who:string,by?:By){
  const name=who.replace(/^@/,'');
  if(!muteName.test(name))throw Error('Give a login or a token name');
- return store.write(emit=>{const ok=store.db.run('INSERT INTO mute (who,at) VALUES (?,?) ON CONFLICT DO NOTHING',[name,store.now()]).changes>0;if(ok)emit('mute.added',name,{});return name});
+ return store.write(emit=>{const ok=store.db.run('INSERT INTO mute (who,at) VALUES (?,?) ON CONFLICT DO NOTHING',[name,store.now()]).changes>0;if(ok)emit('mute.added',name,by?{by}:{});return name});
 }
-export function unmute(store:Store,who:string){
+export function unmute(store:Store,who:string,by?:By){
  const name=who.replace(/^@/,'');
- return store.write(emit=>{const ok=store.db.run('DELETE FROM mute WHERE lower(who)=lower(?)',[name]).changes>0;if(ok)emit('mute.removed',name,{});return ok});
+ return store.write(emit=>{const ok=store.db.run('DELETE FROM mute WHERE lower(who)=lower(?)',[name]).changes>0;if(ok)emit('mute.removed',name,by?{by}:{});return ok});
 }

@@ -641,3 +641,22 @@ svg.lucide { stroke-width: 1.75; }
 @media (max-width: 1180px) {
   .counters > div { width: auto; min-width: 120px; flex: 1 0 auto; }
 }
+
+/* A project's recent item activity (operators), and a task's pull request outcome. */
+.activity-wrap { margin-top: 1.25rem; }
+.activity-wrap h3 { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.activity-wrap h3 svg { width: 1rem; height: 1rem; }
+.activity { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.15rem; }
+.act { display: grid; grid-template-columns: 1.1rem 1fr auto; gap: 0.6rem; align-items: start; padding: 0.4rem 0.5rem; border-radius: 6px; }
+.act:hover { background: var(--panel2); }
+.act-icon { width: 1rem; height: 1rem; margin-top: 0.15rem; opacity: 0.75; }
+.act-result .act-icon { color: var(--accent); opacity: 1; }
+.act-body { min-width: 0; overflow-wrap: anywhere; }
+.act-text { display: block; margin-top: 0.15rem; font-size: 0.85em; opacity: 0.75; white-space: pre-wrap; max-height: 3.6em; overflow: hidden; }
+.act-when { white-space: nowrap; }
+.tag.scope { display: inline-flex; align-items: center; gap: 0.25rem; }
+.tag.scope svg { width: 0.85em; height: 0.85em; }
+.outcome { display: inline-flex; align-items: center; gap: 0.3rem; }
+.outcome svg { width: 1em; height: 1em; }
+.outcome.o-merged { color: #8957e5; }
+.outcome.o-closed { color: var(--no); }

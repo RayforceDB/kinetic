@@ -66,14 +66,21 @@ function HowLabels({ defaults }: { defaults: { pr: string; issue: string } }) {
         <span className="how-arrow" aria-hidden="true">→</span>
         <span>the role <strong className="mono-name">NAME</strong>, on either</span>
       </div>
-      <p className="how-note">Maintainers add the label on GitHub; the next free agent takes the task with that role's prompt. The hub creates the label <code>kinetic:NAME</code> in every project when a role is defined, so there is nothing to set up. Removing the label, or closing the item, stops the work.</p>
+      <p className="how-note">Maintainers add the label on GitHub; the next free agent takes the task with that role's prompt. The hub creates the label <code>kinetic:NAME</code> in every project when a role is defined (only in its project, for a project's own role), so there is nothing to set up. Removing the label, or closing the item, stops the work.</p>
+      <p className="how-note">A role may belong to one project: it serves only that project, and there it wins over a hub-wide role of the same name.</p>
     </div>
   );
+}
+
+/** Where a role applies: one project, or the whole hub. */
+function Scope({ project }: { project: string | null }) {
+  return project ? <span className="tag scope" title={`Only for tasks in ${project}`}><L.FolderGit2 aria-hidden="true" />{project}</span> : <span className="tag scope muted-tag"><L.Globe aria-hidden="true" />hub-wide</span>;
 }
 
 function RoleTags({ r }: { r: Role }) {
   return (
     <>
+      <Scope project={r.project} />
       {r.default_for.map((k) => <span key={k} className="tag hand">default for {KIND[k]}</span>)}
       {r.builtin && <span className="tag">built in</span>}
     </>
@@ -122,9 +129,10 @@ export function Roles() {
       {creating && list && (
         <Section title="New role" id="r-new" icon={L.Plus}>
           <Editor
-            existing={list.roles.map((r) => r.name)}
+            existing={list.roles.map((r) => key(r.name, r.project))}
+            projects={list.projects ?? []}
             onCancel={() => setCreating(false)}
-            onSaved={(name) => { setCreating(false); go(rolePath(name)); }}
+            onSaved={(name, project) => { setCreating(false); go(rolePath(name, project)); }}
           />
         </Section>
       )}
@@ -138,9 +146,9 @@ export function Roles() {
           ) : (
             <ul className="role-cards" aria-busy={!list}>
               {(list?.roles ?? []).map((r) => (
-                <li key={r.name} className={`rcard ${r.default_for.length ? "is-default" : ""}`}>
+                <li key={key(r.name, r.project)} className={`rcard ${r.default_for.length ? "is-default" : ""}`}>
                   <div className="rcard-top">
-                    <h2 className="rcard-name"><Link to={rolePath(r.name)}>{r.name}</Link></h2>
+                    <h2 className="rcard-name"><Link to={rolePath(r.name, r.project)}>{r.name}</Link></h2>
                     <span className="mono muted">v{r.version}</span>
                   </div>
                   <div className="rcard-tags"><LabelChip name={r.label} /><RoleTags r={r} /></div>
@@ -164,22 +172,24 @@ export function Roles() {
   );
 }
 
-export function RoleView({ name }: { name: string }) {
+const key = (name: string, project: string | null | undefined) => `${name} ${(project ?? "").toLowerCase()}`;
+
+export function RoleView({ name, project }: { name: string; project?: string }) {
   useTick();
   const { list, error } = useRoles();
   const [history, setHistory] = useState<RoleVersion[] | null>(null);
   const [editing, setEditing] = useState<{ prompt: string; from?: number } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [diffWith, setDiffWith] = useState<number | null>(null);
-  const role = list?.roles.find((r) => r.name === name);
+  const role = list?.roles.find((r) => key(r.name, r.project) === key(name, project));
   const canEdit = !!list?.can_edit;
   useEffect(() => {
     let off = false;
-    const load = () => callWhenLive<{ versions: RoleVersion[] }>("role.history", { name }).then((h) => !off && setHistory(h.versions), () => !off && setHistory([]));
+    const load = () => callWhenLive<{ versions: RoleVersion[] }>("role.history", project ? { name, project } : { name }).then((h) => !off && setHistory(h.versions), () => !off && setHistory([]));
     load();
     const stop = onEvent((e) => { if (e.type.startsWith("role.") && e.subject === name) load(); });
     return () => { off = true; stop(); };
-  }, [name]);
+  }, [name, project]);
 
   if (!list) return <div className="page"><p className="quiet">{error || "Loading the role..."}</p></div>;
   const removed = history?.[0]?.type === "role.removed" ? history[0] : null;
@@ -192,7 +202,7 @@ export function RoleView({ name }: { name: string }) {
           <h1 className="repo-title">{name}</h1>
           <div className="rcard-tags head-tags">
             <LabelChip name={`kinetic:${name}`} />
-            {role && <RoleTags r={role} />}
+            {role ? <RoleTags r={role} /> : <Scope project={project ?? null} />}
           </div>
         </div>
         {canEdit && role && !editing && !deleting && (
@@ -216,7 +226,7 @@ export function RoleView({ name }: { name: string }) {
             {deleting && <DeleteRole role={role} onCancel={() => setDeleting(false)} />}
             {editing ? (
               <Section title={editing.from !== undefined ? `Edit prompt, starting from version ${editing.from}` : "Edit prompt"} id="r-edit" icon={L.Pencil}>
-                <Editor role={role} initial={editing.prompt} onCancel={() => setEditing(null)} onSaved={() => setEditing(null)} />
+                <Editor role={role} initial={editing.prompt} projects={list.projects ?? []} onCancel={() => setEditing(null)} onSaved={() => setEditing(null)} />
               </Section>
             ) : (
               <Section title="Prompt" id="r-prompt" icon={KindIcon.role} action={<span className="mono muted">{kib(bytes(role.prompt))}</span>}>
@@ -258,6 +268,7 @@ export function RoleView({ name }: { name: string }) {
               <div><dt>Version</dt><dd>{role.version}</dd></div>
               <div><dt>Changed</dt><dd title={new Date(role.updated_at).toLocaleString()}>{ago(role.updated_at)}</dd></div>
               <div><dt>Label</dt><dd><code>{role.label}</code></dd></div>
+              <div><dt>Applies to</dt><dd>{role.project ? <>tasks in <Link to={`/p/${role.project}`}>{role.project}</Link> only</> : "every project (unless one has its own role of this name)"}</dd></div>
               <div><dt>Tasks</dt><dd><Uses r={role} /></dd></div>
               <div><dt>Default for</dt><dd>{role.default_for.length ? role.default_for.map((k) => `${KIND[k]} labelled kinetic`).join(", ") : <span className="muted">none</span>}</dd></div>
             </dl>
@@ -282,7 +293,7 @@ function DeleteRole({ role, onCancel }: { role: Role; onCancel: () => void }) {
     setBusy(true);
     setError("");
     try {
-      await call("role.remove", { name: role.name });
+      await call("role.remove", role.project ? { name: role.name, project: role.project } : { name: role.name });
       go("/roles");
     } catch (e) {
       setError(errorText(e));
@@ -297,7 +308,7 @@ function DeleteRole({ role, onCancel }: { role: Role; onCancel: () => void }) {
       ) : (
         <>
           <ul className="danger-list">
-            <li>Labels <code>{role.label}</code> stay on GitHub but open no tasks.</li>
+            <li>Labels <code>{role.label}</code> stay on GitHub but open no tasks{role.project ? <> in {role.project}, unless the hub has a role named {role.name}</> : null}.</li>
             {role.default_for.map((k) => (
               <li key={k}><strong>The plain <code>kinetic</code> label on {KIND[k]} opens nothing</strong> until a role named {role.name} exists again.</li>
             ))}
@@ -344,8 +355,10 @@ const GUIDE = [
 ];
 
 /** Create a role or change its prompt. */
-function Editor({ role, initial, existing = [], onCancel, onSaved }: { role?: Role; initial?: string; existing?: string[]; onCancel: () => void; onSaved: (name: string) => void }) {
+function Editor({ role, initial, existing = [], projects = [], onCancel, onSaved }: { role?: Role; initial?: string; existing?: string[]; projects?: string[]; onCancel: () => void; onSaved: (name: string, project: string | null) => void }) {
   const [name, setName] = useState("");
+  const [scope, setScope] = useState("");
+  const project = role ? role.project : scope || null;
   const [prompt, setPrompt] = useState(initial ?? role?.prompt ?? "");
   const [tab, setTab] = useState<"write" | "changes" | "agent">("write");
   const [busy, setBusy] = useState(false);
@@ -353,7 +366,7 @@ function Editor({ role, initial, existing = [], onCancel, onSaved }: { role?: Ro
   const area = useRef<HTMLTextAreaElement>(null);
   const finalName = role?.name ?? name;
   const size = bytes(prompt);
-  const nameProblem = role ? "" : !name ? "Give it a name." : !NAME.test(name) ? "Lowercase letters, digits and dashes, starting with a letter, at most 32." : existing.includes(name) ? `A role named ${name} already exists.` : "";
+  const nameProblem = role ? "" : !name ? "Give it a name." : !NAME.test(name) ? "Lowercase letters, digits and dashes, starting with a letter, at most 32." : existing.includes(key(name, project)) ? `A role named ${name} already exists${project ? ` in ${project}` : ""}.` : "";
   const promptProblem = !prompt.trim() ? "Write the prompt." : size > MAX_PROMPT ? `At most 32 KiB; this is ${kib(size)}.` : "";
   const unchanged = !!role && prompt === role.prompt;
   const dirty = role ? prompt !== role.prompt : !!(name || prompt);
@@ -368,8 +381,8 @@ function Editor({ role, initial, existing = [], onCancel, onSaved }: { role?: Ro
     setBusy(true);
     setError("");
     try {
-      await call("role.define", { name: finalName, prompt, base: role?.version ?? 0 });
-      onSaved(finalName);
+      await call("role.define", { name: finalName, prompt, base: role?.version ?? 0, ...(project ? { project } : {}) });
+      onSaved(finalName, project);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -389,6 +402,18 @@ function Editor({ role, initial, existing = [], onCancel, onSaved }: { role?: Ro
               <span className="muted small" id="role-name-help">Maintainers will ask for it with <code>kinetic:{name || "NAME"}</code>.</span>
             </span>
             {name && nameProblem && <span className="error">{nameProblem}</span>}
+          </label>
+        )}
+        {!role && (
+          <label className="field">
+            <span className="field-label">Applies to</span>
+            <span className="name-row">
+              <select value={scope} onChange={(e) => setScope(e.target.value)} aria-describedby="role-scope-help">
+                <option value="">Every project (hub-wide)</option>
+                {projects.map((p) => <option key={p} value={p}>Only {p}</option>)}
+              </select>
+              <span className="muted small" id="role-scope-help">{scope ? <>Its label is created in {scope} only, and there it wins over a hub-wide role of the same name.</> : "Its label is created in every project."}</span>
+            </span>
           </label>
         )}
         <div className="editor-tabs">

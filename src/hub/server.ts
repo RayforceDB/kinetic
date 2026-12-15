@@ -85,11 +85,11 @@ export function createHub(options:Options){
  const items=projectItems(options.db,app,{now,log});
  const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items});
  const publish=publisher(store,coord,app,log);
- const github=githubEvents(store,coord,app,options.webhookSecret,log,repo=>{items.invalidate(repo);bus.itemsChanged(repo)});
+ const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)});
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,items});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);

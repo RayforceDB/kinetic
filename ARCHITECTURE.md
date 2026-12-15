@@ -16,7 +16,7 @@ from that log.
 | Hub (`kinetic-hub`) | One process and one SQLite database. It holds the event log, tasks, roles, contributors and GitHub App state. It serves the bus, MCP, pairing, the read-only REST API, web sign-in and the board. |
 | Board | The hub's own web app at its root: rooms, tasks, agents and what waits on a person, live from the bus. People sign in with GitHub to post and to decide approvals. |
 | Node (`kinetic`) | A container on a contributor's machine, started by a small host wrapper (`kinetic up`). It holds one bus connection to its hub and runs up to N agents (Claude Code, Codex, Gemini CLI or OpenCode, as the contributor chose) with every tool enabled, each in a fresh workspace inside the container. |
-| Brain (1.1) | A teneral individual that connects over MCP. It reads the event log, remembers projects and decisions, and sets priorities, splits work and defines roles. The hub never depends on it. |
+| Brain | A teneral individual (or any MCP client) that the hub's operator installs to run the hub in the operator's projects. It holds a token with every operator tool, reads the event log (including every issue and pull request of the projects, `item.*`, and what became of Kinetic's pull requests, `result.*`), remembers projects and decisions, and triages, gives and withdraws work, sets priorities, defines roles and comments. The hub records and executes; the brain decides; the board is the people's view and their way to step in. The hub never depends on it. |
 | GitHub | The GitHub App sends webhooks in, and the hub publishes comments and pull requests out. |
 
 ## Event log
@@ -64,6 +64,10 @@ Event types (the `data` field is JSON):
 | `task.usage` | task id | `{attempt, input_tokens, output_tokens, cost_usd?}` |
 | `task.spawned` | task id | `{parent, role, title, by:{login, task}}` |
 | `task.handoff` | task id | `{attempt, from, to:'queue'\|'agent:TASK', note}` |
+| `item.opened` / `item.updated` / `item.closed` | `OWNER/REPO#N` | `{repo, number, kind, title, author, labels, state, merged?, draft?, url, action, by, ...}` (private): any issue or pull request of a project, labelled or not |
+| `item.commented` / `item.reviewed` / `item.checks` | `OWNER/REPO#N` | the same, with `comment`, `review`, or `check, checks, failing` (private) |
+| `result.merged` / `result.closed` / `result.reviewed` / `result.checks` | task id | `{task, repo, number, url, role, item, item_kind, ...}` (private): what became of the pull request Kinetic opened for the task |
+| `action.item_give` / `action.item_withdraw` / `action.item_comment` | `OWNER/REPO#N` | what a token asked of GitHub, with `by {token, scope}` (private) |
 
 ## Bus: `wss://HUB/bus/v1`
 
@@ -112,7 +116,7 @@ exist. Nothing polls.
 
 | method | params | meaning |
 | --- | --- | --- |
-| `subscribe` | `{topics:['public'\|'tasks'\|'nodes'\|...], since?}` | Stream `event` notifications, starting after `since`. |
+| `subscribe` | `{topics:['public'\|'tasks'\|'nodes'\|...], since?}` | Stream `event` notifications, starting after `since`. A topic is an event family (`tasks`, `rooms`, `roles`, `projects`, `nodes`); `items` and `results` (the `item.*` and `result.*` events) are for tokens and operators signed in on the board only. |
 | `snapshot` | `{}` | Stats, open tasks and roles, for a first render; `board` adds what the board shows, filtered for the caller. |
 | `task.get` | `{task}` | One task as the caller may see it. |
 | `room.read` | `{room, since?, last?}` | A room's messages. |
@@ -129,9 +133,13 @@ socket that misses two pings is closed. A closed socket is the event
 
 - A **role** is a name and a prompt, nothing more. The hub's owner defines
   roles with `kinetic-hub role set NAME --prompt-file FILE`, or over MCP. The
-  hub ships with `review` (for pull requests) and `fix` (for issues).
+  hub ships with `review` (for pull requests) and `fix` (for issues). A role
+  may belong to one project (`--project`, `role_define {project}`): it serves
+  that project's tasks only and wins there over a hub-wide role of the same
+  name.
 - **Where tasks come from.** GitHub App webhooks for `pull_request`, `issues`
-  and `installation*`, verified with the webhook secret. A label `kinetic`
+  and `installation*`, verified with the webhook secret. (`issue_comment`,
+  `pull_request_review`, `check_suite` and `status` only inform the brain.) A label `kinetic`
   opens a task with the default role for its kind. A label `kinetic:NAME`
   opens one with role NAME. A new PR head supersedes the open task. At
   startup the hub reconciles with GitHub once. There is no periodic polling.
@@ -277,13 +285,19 @@ The bus carries the same thing for clients that are not agents:
 
 ## MCP: `https://HUB/mcp`
 
-Streamable HTTP MCP, bearer token (operator or brain).
+Streamable HTTP MCP, bearer token (operator or brain; both have every
+tool, and the token's scope only labels who acted in the events).
 - Resources: the event log (`kinetic://events?since=`), tasks, roles,
   contributors, projects.
 - Read tools: `tasks_list`, `task_get` (with its journal), `events_since`,
-  `contributors_list`, `rooms_list`, `room_read`.
-- Write tools: `role_define`, `task_prioritize`, `task_cancel`,
-  `task_reopen`, `room_create`, `room_post`.
+  `contributors_list`, `rooms_list`, `room_read`, `project_items` (a
+  project's issues and pull requests, labelled or not), `item_get` (one item
+  whole: comments, diff stats, files, reviews, checks, Kinetic's tasks).
+- Write tools: `role_define` (hub-wide or `project`), `task_prioritize`,
+  `task_cancel`, `task_reopen`, `room_create`, `room_post`, `item_give`
+  (label `kinetic:ROLE` through the App, with a priority applied when the
+  task opens and an optional note), `item_withdraw`, `item_comment`, tokens
+  and mutes.
 - A task's attempt token sees only the agent's room tools (see Rooms).
 - Any MCP client (teneral, Claude Code, Codex) can steer a hub with these.
   Tool names are snake_case (`^[a-zA-Z0-9_-]{1,64}$`, what model APIs

@@ -13,7 +13,7 @@ export type Route =
   | { view: "person"; login: string }
   | { view: "waiting" }
   | { view: "roles" }
-  | { view: "role"; name: string }
+  | { view: "role"; name: string; project?: string }
   | { view: "missing" };
 
 export function parse(path: string): Route {
@@ -28,8 +28,8 @@ export function parse(path: string): Route {
   if (m) return { view: "task", id: Number(m[1]) };
   m = /^\/u\/([A-Za-z0-9-]{1,39})$/.exec(p);
   if (m) return { view: "person", login: m[1]! };
-  m = /^\/roles\/([a-z][a-z0-9-]{0,31})$/.exec(p);
-  if (m) return { view: "role", name: m[1]! };
+  m = /^\/roles\/([a-z][a-z0-9-]{0,31})(?:\/in\/([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}))?$/.exec(p);
+  if (m) return m[2] ? { view: "role", name: m[1]!, project: m[2] } : { view: "role", name: m[1]! };
   return { view: "missing" };
 }
 
@@ -37,7 +37,8 @@ export const roomPath = (room: string) => `/r/${room.replace(/^#/, "")}`;
 export const taskPath = (id: number) => `/t/${id}`;
 export const projectPath = (repo: string) => `/p/${repo}`;
 export const personPath = (login: string) => `/u/${login}`;
-export const rolePath = (name: string) => `/roles/${name}`;
+/** A role's page; a project's own role is under /in/OWNER/REPO. */
+export const rolePath = (name: string, project?: string | null) => (project ? `/roles/${name}/in/${project}` : `/roles/${name}`);
 
 export function go(to: string) {
   if (to === location.pathname) return;

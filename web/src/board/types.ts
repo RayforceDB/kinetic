@@ -20,10 +20,18 @@ export type Card = {
   comment_url: string | null;
   pull_url: string | null;
   live: Live | null;
+  /** What became of the pull request Kinetic opened for the task; null without one. */
+  outcome: Outcome | null;
   contributors: string[];
   agents: string[];
   handoffs: number;
   usage: Usage;
+};
+export type Outcome = { state: "open" | "merged" | "closed"; merged_at: number | null; closed_at: number | null; review: string | null; checks: "success" | "failure" | null; failing: string[] };
+/** What happened lately on a project's items (operators only): its item.* and result.* events. */
+export type Activity = {
+  seq: number; ts: number; type: string; number: number; kind: "pr" | "issue"; title: string; action: string | null; by: string | null; url: string | null;
+  label?: string; merged?: boolean; review?: string; check?: string; conclusion?: string; checks?: string; task?: number; item?: number; text?: string;
 };
 export type From = { kind: "agent" | "person" | "brain"; login?: string; task?: number; name?: string };
 export type MessageKind = "message" | "question" | "answer" | "note" | "approval.request" | "approval.reply";
@@ -92,6 +100,8 @@ export type TaskDetail = {
 };
 export type Role = {
   name: string;
+  /** The project the role belongs to (it wins over a hub-wide role of that name there); null: hub-wide. */
+  project: string | null;
   prompt: string;
   version: number;
   updated_at: number;
@@ -100,7 +110,7 @@ export type Role = {
   default_for: ("pr" | "issue")[];
   tasks: { total: number; live: number };
 };
-export type RolesList = { roles: Role[]; defaults: { pr: string; issue: string }; builtin: string[]; can_edit: boolean };
+export type RolesList = { roles: Role[]; defaults: { pr: string; issue: string }; builtin: string[]; projects: string[]; can_edit: boolean };
 export type RoleVersion = { seq: number; ts: number; type: "role.defined" | "role.removed"; version?: number | null; prompt?: string; by: string | null };
 export type ProjectItem = {
   number: number;
@@ -116,4 +126,4 @@ export type ProjectItem = {
   /** A pull request Kinetic opened: the item and task it came from. */
   result_of?: { task: number; number: number };
 };
-export type ProjectItems = { repo: string; fetched_at: number; truncated: boolean; can_give: boolean; items: ProjectItem[] };
+export type ProjectItems = { repo: string; fetched_at: number; truncated: boolean; can_give: boolean; items: ProjectItem[]; activity?: Activity[] };

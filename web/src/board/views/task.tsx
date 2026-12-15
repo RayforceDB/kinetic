@@ -5,7 +5,7 @@ import { ArrowDown, ExternalLink, Lock } from "lucide-react";
 import { callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
 import { ago, cost, span, tokens } from "../format";
 import { roomPath, taskPath } from "../route";
-import type { Attempt, Message, TaskDetail } from "../types";
+import type { Attempt, Message, Outcome, TaskDetail } from "../types";
 import { AgentMark, Avatar, Decide, Empty, itemUrl, Link, Rich, Section, Speaker, StateBadge, useTick } from "../ui";
 import { Journal } from "../journal";
 import { Composer, Thread } from "./rooms";
@@ -163,6 +163,7 @@ export function TaskView({ id }: { id: number }) {
           <div><dt>Tokens</dt><dd>{tokens(total)}<span className="sub">{tokens(t.usage.input_tokens)} in, {tokens(t.usage.output_tokens)} out</span></dd></div>
           <div><dt>Cost</dt><dd>{cost(t.usage.cost_usd)}{t.budget_tokens ? <span className="sub">budget {tokens(t.budget_tokens)} tokens</span> : null}</dd></div>
           <div><dt>Agents</dt><dd>{t.attempts} attempt{t.attempts === 1 ? "" : "s"}, {t.handoffs} handoff{t.handoffs === 1 ? "" : "s"}</dd></div>
+          {t.outcome && <div><dt>Pull request</dt><dd><OutcomeLine o={t.outcome} /></dd></div>}
           {d.checkpoints && <div><dt>Checkpoints</dt><dd>{d.checkpoints.length}{d.checkpoints.length > 0 && <span className="sub mono">{d.checkpoints.at(-1)!.patch_sha.slice(0, 12)}, {ago(d.checkpoints.at(-1)!.ts)}</span>}</dd></div>}
         </dl>
         {t.contributors.length > 0 && (
@@ -188,5 +189,21 @@ export function TaskView({ id }: { id: number }) {
         )}
       </aside>
     </div>
+  );
+}
+
+/** How Kinetic's pull request for the task ended on GitHub, its latest review and its checks. */
+function OutcomeLine({ o }: { o: Outcome }) {
+  const when = o.merged_at ?? o.closed_at;
+  return (
+    <>
+      <span className={`outcome o-${o.state}`}>
+        {o.state === "merged" ? <L.GitMerge aria-hidden="true" /> : o.state === "closed" ? <L.GitPullRequestClosed aria-hidden="true" /> : <L.GitPullRequest aria-hidden="true" />}
+        {o.state === "merged" ? "merged" : o.state === "closed" ? "closed without merging" : "open"}
+      </span>
+      {when ? <span className="sub">{ago(when)}</span> : null}
+      {o.review && <span className="sub">review: {o.review.replace("_", " ")}</span>}
+      {o.checks && <span className={`sub ${o.checks === "failure" ? "accent" : ""}`}>checks: {o.checks === "failure" ? `failing (${o.failing.join(", ")})` : "passing"}</span>}
+    </>
   );
 }

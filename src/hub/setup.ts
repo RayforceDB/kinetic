@@ -1,3 +1,4 @@
+import {ITEM_EVENTS} from './item-events';
 import {Database} from 'bun:sqlite';
 import {accessSync,constants,existsSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {createHash,randomBytes} from 'node:crypto';
@@ -12,10 +13,12 @@ import {schemaVersion,userVersion} from './schema';
 
 export const DEFAULT_CONFIG='/etc/kinetic-hub/hub.env';
 export const DEFAULT_DB='/var/lib/kinetic-hub/hub.db';
-// Repository permissions the app needs, and nothing more.
-export const APP_PERMISSIONS:Record<string,string>={metadata:'read',contents:'write',issues:'write',pull_requests:'write'};
-// Webhook events the app must subscribe to; installation events always arrive.
-export const APP_EVENTS=['issues','pull_request'];
+// Repository permissions the app needs, and nothing more. Checks and commit statuses are read so the
+// brain hears how pull requests' checks end.
+export const APP_PERMISSIONS:Record<string,string>={metadata:'read',contents:'write',issues:'write',pull_requests:'write',checks:'read',statuses:'read'};
+// Webhook events the app must subscribe to; installation events always arrive. Tasks come from issues
+// and pull_request; the brain sees all of them (item-events.ts).
+export const APP_EVENTS:string[]=ITEM_EVENTS;
 
 export type Ask=(question:string,fallback?:string)=>Promise<string|null>;   // null at end of input
 const errno=(e:unknown)=>(e as NodeJS.ErrnoException).code??(e as Error).message;
@@ -110,7 +113,8 @@ export async function init({path,force,given,ask,out}:InitOptions):Promise<numbe
   out('In the GitHub App settings, set the webhook URL and secret:');
   out(`  Webhook URL:    ${origin}/github/webhook`);
   out(`  Webhook secret: ${webhookSecret}`);
-  out('  Subscribe to the events "Issues" and "Pull request".');
+  out('  Subscribe to the events "Issues", "Issue comment", "Pull request", "Pull request review",');
+  out('  "Check suite" and "Status".');
  }
  if(clientSecret){
   out('');

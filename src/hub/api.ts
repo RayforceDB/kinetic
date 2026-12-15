@@ -1,5 +1,6 @@
 import type {Database} from 'bun:sqlite';
 import {isRoom} from '../shared/bus';
+import {outcome} from './item-events';
 
 // Public, read-only REST API (v1): a thin snapshot over the materialised
 // tables for curl, caches and the site. Live updates go through the bus. It
@@ -97,10 +98,13 @@ export function api(db:Database){
     (SELECT json_group_array(login) FROM (SELECT a.login,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.login IS NOT NULL AND ${worked('a')}
       GROUP BY a.account ORDER BY first)) AS contributors,
     ${agentsSql('u.task=t.id')} AS agents,
-    t.kind,t.title,t.state AS status,t.priority,t.comment_url,t.pull_url,t.ended_at,${usageSql('u.task=t.id')} AS usage
+    t.kind,t.title,t.state AS status,t.priority,t.comment_url,t.pull_url,t.ended_at,${usageSql('u.task=t.id')} AS usage,
+    t.merged_at,t.closed_at,t.review_state,t.checks
    FROM task t WHERE (?1 IS NULL OR ${stateSql('t')}=?1) AND (?2 IS NULL OR lower(t.repo)=lower(?2)) AND t.id>?4
    ORDER BY t.id LIMIT ?3`).all(state,project,p.limit+1,p.cursor);
-  const items=rows.slice(0,p.limit).map(r=>({...withUsage(r),contributors:JSON.parse(String(r.contributors)),agents:JSON.parse(String(r.agents))}) as Record<string,unknown>);
+  // outcome: what became of the pull request Kinetic opened (null without one): merged, closed or open, its review and checks.
+  const items=rows.slice(0,p.limit).map(({merged_at:_m,closed_at:_c,review_state:_r,checks:_k,...r})=>({...withUsage(r),contributors:JSON.parse(String(r.contributors)),agents:JSON.parse(String(r.agents)),
+   outcome:outcome({pull_url:r.pull_url,merged_at:_m,closed_at:_c,review_state:_r,checks:_k})}) as Record<string,unknown>);
   return ok({items,next:rows.length>p.limit?items.at(-1)!.id:null});
  }
 

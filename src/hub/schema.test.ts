@@ -108,3 +108,16 @@ test('a version 2 database keeps its history as tasks and drops the polling chan
  const fresh=new Database(':memory:');migrate(fresh);
  expect(shape(db)).toEqual(shape(fresh));
 });
+
+test('version 7 keeps every role as a hub-wide one and adds the brain\'s tables',()=>{
+ const db=new Database(':memory:');
+ for(let v=0;v<6;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ db.run("INSERT INTO role (name,prompt,version,updated_at) VALUES ('triage','Sort it.',3,5)");
+ db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at) VALUES ('o/r','pr',1,'abc','review','t','open',1)");
+ expect(migrate(db)).toEqual({from:6,to:schemaVersion});
+ expect(db.query("SELECT name,project,version FROM role WHERE name='triage'").get()).toEqual({name:'triage',project:'',version:3});
+ db.run("INSERT INTO role (name,project,prompt,version,updated_at) VALUES ('triage','o/r','Sort it here.',1,6)");
+ expect(db.query('SELECT COUNT(*) AS n FROM role WHERE name=?').get('triage')).toEqual({n:2});
+ expect(db.query('SELECT merged_at,closed_at,review_state,checks FROM task').get()).toEqual({merged_at:null,closed_at:null,review_state:null,checks:null});
+ expect(db.query("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name IN ('item','pending_priority')").get()).toEqual({n:2});
+});

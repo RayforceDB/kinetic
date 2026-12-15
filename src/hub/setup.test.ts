@@ -64,7 +64,8 @@ const fakeGitHub=(app:Reply,device:Reply)=>{
  return {f,calls};
 };
 const goodApp={status:200,body:{name:'Kinetic',html_url:'https://github.com/apps/kinetic',client_id:'Iv23liEXAMPLE',installations_count:3,
- permissions:{metadata:'read',contents:'write',issues:'write',pull_requests:'write'},events:['issues','pull_request']}};
+ permissions:{metadata:'read',contents:'write',issues:'write',pull_requests:'write',checks:'read',statuses:'read'},
+ events:['issues','issue_comment','pull_request','pull_request_review','check_suite','status']}};
 const goodDevice={status:200,body:{device_code:'d',user_code:'ABCD-EFGH'}};
 
 async function runCheck(d:string,env:Record<string,string>,app:Reply=goodApp,device:Reply=goodDevice,offline=false){
@@ -103,10 +104,10 @@ test('check names each problem',dir(async d=>{
  const checked=(await runCheck(d,{},{...goodApp,body:{...goodApp.body,permissions:{metadata:'read',contents:'read',administration:'write'},events:['push','issues']}})).out;
  expect(checked.filter(l=>l.startsWith('warn'))).toEqual([
   expect.stringContaining('No KINETIC_HUB_GITHUB_CLIENT_SECRET'),
-  expect.stringContaining('should have contents: write, issues: write, pull_requests: write'),
+  expect.stringContaining('should have contents: write, issues: write, pull_requests: write, checks: read, statuses: read'),
   'warn  The app has permissions Kinetic does not use: administration. Remove them.',
  ]);
- expect(checked.filter(l=>l.startsWith('FAIL'))).toEqual(['FAIL  The app does not subscribe to the webhook events pull_request; check them under "Subscribe to events".']);
+ expect(checked.filter(l=>l.startsWith('FAIL'))).toEqual(['FAIL  The app does not subscribe to the webhook events issue_comment, pull_request, pull_request_review, check_suite, status; check them under "Subscribe to events".']);
  expect(await fails({KINETIC_HUB_GITHUB_WEBHOOK_SECRET:''})).toEqual(['FAIL  No KINETIC_HUB_GITHUB_WEBHOOK_SECRET: GitHub webhooks would be refused, so no labelled work would arrive.']);
  expect(await fails({KINETIC_HUB_GITHUB_WEBHOOK_SECRET:'short'})).toEqual([expect.stringContaining('must be 16 to 256 characters')]);
 }));

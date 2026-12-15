@@ -136,7 +136,8 @@ export function busClient(address:string,headers?:Record<string,string>):BusClie
 // A fake GitHub API for the App: installations, repositories with files at one
 // commit, issues and pull requests with labels, comments, and the git data API.
 export type FakeRepo={id:number,full_name:string,private?:boolean,default_branch?:string,files?:Record<string,string>,head?:string};
-export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean},state?:'open'|'closed'};
+export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean},state?:'open'|'closed'};
+export type FakeFile={filename:string,status:string,additions:number,deletions:number};
 export type FakeGitHub=ReturnType<typeof fakeGitHub>;
 let rsaPem:string|null=null;
 
@@ -150,6 +151,9 @@ export function fakeGitHub(){
  const refs=new Map<string,string>();     // repo branch -> commit sha
  const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string}>();
  const calls:string[]=[];
+ // A pull request's changed files and reviews ('owner/repo#N'); check runs and commit statuses per commit sha.
+ const files=new Map<string,FakeFile[]>(),reviews=new Map<string,{id:number,user:{login:string},state:string,body:string,submitted_at:string}[]>();
+ const checkRuns=new Map<string,{name:string,status:string,conclusion:string|null}[]>(),statuses=new Map<string,{context:string,state:string}[]>();
  // Collaborator permissions: 'owner/repo login' (lowercase) -> admin, maintain, write, triage or read.
  const permissions=new Map<string,string>();
  const sha1=(s:string)=>createHash('sha1').update(s).digest('hex');
@@ -195,19 +199,29 @@ export function fakeGitHub(){
    return json({permission:role==='maintain'?'write':role==='triage'?'read':role,role_name:role,user:{login:m[1]}});
   }
   if(rest==='/issues'){
-   const label=url.searchParams.get('labels');
-   const found=list.filter(i=>(i.state??'open')==='open'&&(!label||i.labels.includes(label)));
-   return json(page(found.map(i=>({number:i.number,title:i.title,body:i.body??null,labels:i.labels.map(n=>({name:n})),user:i.user,...i.pr?{pull_request:{},draft:!!i.pr.draft}:{},
-    html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,updated_at:'2026-12-01T00:00:00Z',comments:0})),url));
+   const label=url.searchParams.get('labels'),state=url.searchParams.get('state')??'open';
+   const found=list.filter(i=>(state==='all'||(i.state??'open')===state)&&(!label||i.labels.includes(label)));
+   return json(page(found.map(i=>({number:i.number,title:i.title,body:i.body??null,state:i.state??'open',labels:i.labels.map(n=>({name:n})),user:i.user,...i.pr?{pull_request:{},draft:!!i.pr.draft}:{},
+    html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,updated_at:'2026-12-01T00:00:00Z',comments:(comments.get(`${name}#${i.number}`)??[]).length})),url));
   }
   // An item's labels: read, add, remove.
   if((m=/^\/issues\/(\d+)(\/labels(?:\/(.+))?)?$/.exec(rest))){
    const i=list.find(i=>i.number===Number(m![1]));
    if(!i)return json({message:'Not Found'},404);
    const named=()=>i.labels.map(n=>({name:n}));
-   if(!m[2]&&method==='GET')return json({number:i.number,title:i.title,state:i.state??'open',labels:named(),user:i.user,...i.pr?{pull_request:{}}:{}});
+   if(!m[2]&&method==='GET')return json({number:i.number,title:i.title,body:i.body??null,state:i.state??'open',labels:named(),user:i.user,...i.pr?{pull_request:{html_url:`https://github.com/${name}/pull/${i.number}`}}:{},
+    html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,comments:(comments.get(`${name}#${i.number}`)??[]).length,created_at:'2026-11-30T00:00:00Z',updated_at:'2026-12-01T00:00:00Z'});
    if(m[2]&&!m[3]&&method==='POST'){for(const l of body.labels)if(!i.labels.includes(l))i.labels.push(l);return json(named())}
    if(m[3]&&method==='DELETE'){const l=decodeURIComponent(m[3]);if(!i.labels.includes(l))return json({message:'Label does not exist'},404);i.labels=i.labels.filter(x=>x!==l);return json(named())}
+  }
+  if((m=/^\/pulls\/(\d+)\/(files|reviews)$/.exec(rest))){
+   const all=(m[2]==='files'?files:reviews).get(`${name}#${m[1]}`)??[];
+   return json(page(all,url));
+  }
+  if((m=/^\/commits\/([0-9a-f]{40})\/(check-runs|status|pulls)$/.exec(rest))){
+   if(m[2]==='check-runs'){const runs=checkRuns.get(m[1]!)??[];return json({total_count:runs.length,check_runs:runs.map(r=>({...r,html_url:`https://github.com/${name}/runs/1`}))})}
+   if(m[2]==='status'){const all=statuses.get(m[1]!)??[];return json({state:all.some(s=>s.state!=='success')?'failure':'success',statuses:all.map(s=>({...s,target_url:'https://ci.example/1'}))})}
+   return json(list.filter(i=>i.pr?.head===m![1]).map(i=>({number:i.number,state:i.state??'open'})));
   }
   if((m=/^\/pulls\/(\d+)$/.exec(rest))){
    const i=list.find(i=>i.number===Number(m![1])&&i.pr);
@@ -242,16 +256,17 @@ export function fakeGitHub(){
   if((m=/^\/git\/ref\/heads\/(.+)$/.exec(rest))){const s=refs.get(`${name} ${m[1]}`);return s?json({object:{sha:s}}):json({message:'Not Found'},404)}
   if((m=/^\/issues\/(\d+)\/comments$/.exec(rest))){
    const k=`${name}#${m[1]}`,all=comments.get(k)??[];
-   if(method==='POST'){const c={id:all.length+1,body:body.body,html_url:`https://github.com/${name}/issues/${m[1]}#issuecomment-${all.length+1}`};comments.set(k,[...all,c]);return json(c,201)}
+   if(method==='POST'){const c={id:all.length+1,body:body.body,html_url:`https://github.com/${name}/issues/${m[1]}#issuecomment-${all.length+1}`,user:{login:'kinetic[bot]'},performed_via_github_app:{id:1}};comments.set(k,[...all,c]);return json(c,201)}
    return json(page(all,url));
   }
   return json({message:'Not Found'},404);
  }) as unknown as typeof fetch;
  function pullJson(repo:FakeRepo,i:FakeItem){
-  return {number:i.number,state:i.state??'open',draft:!!i.pr!.draft,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
+  return {number:i.number,state:i.state??'open',draft:!!i.pr!.draft,merged:!!i.pr!.merged,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
+   html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:true,mergeable_state:'clean',additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:1,
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
  }
- return {key,fetch:fetcher,calls,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,
+ return {key,fetch:fetcher,calls,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,
   // What GitHub would send for an item: a webhook payload.
   payload(action:string,repoName:string,number:number,extra:Record<string,unknown>={}){
    const repo=repoOf(repoName)!,i=items.get(repo.full_name)!.find(x=>x.number===number)!;

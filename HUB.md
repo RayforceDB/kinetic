@@ -45,10 +45,15 @@ hub hears about labels through its webhook.
      board)
    - Pull requests: read and write (to comment on pull requests and open
      pull requests with agents' changes)
+   - Checks: read, and Commit statuses: read (so the brain hears how pull
+     requests' checks end)
 
    Nothing else. No organization or account permissions.
-6. Under Subscribe to events, check **Issues** and **Pull request**.
-   Installation events are always sent.
+6. Under Subscribe to events, check **Issues**, **Issue comment**, **Pull
+   request**, **Pull request review**, **Check suite** and **Status**.
+   Installation events are always sent. Issues and Pull request open and
+   cancel tasks; all six tell the brain about every issue and pull request
+   of the projects (see The brain).
 7. Under "Where can this GitHub App be installed?", choose **Any account**,
    so any open source project can install it.
 8. Create the app. On its settings page note the **App ID** (a number) and
@@ -61,9 +66,13 @@ hub hears about labels through its webhook.
    public half, so keep it); you install it on the hub below.
 
 `kinetic-hub check` later confirms the IDs, key and client secret work, Device Flow is on,
-the permissions match this list and both events are subscribed. Apps
+the permissions match this list and all six events are subscribed. Apps
 registered before 1.0 had read-only contents and issues and no webhook:
 change those settings, then accept the new permissions on each installation.
+Apps registered for an earlier 1.0 build subscribed to Issues and Pull
+request only and lacked Checks and Commit statuses: add the four events and
+the two read permissions, then accept the new permissions on each
+installation.
 
 ## Quick start (Docker)
 
@@ -221,8 +230,8 @@ same options.
 | `kinetic-hub check [--offline]` | Validate settings, key, TLS files and database; unless `--offline`, confirm the GitHub App and Device Flow with GitHub. Exits 1 on any `FAIL` |
 | `kinetic-hub backup FILE` | Write a consistent copy of the live database |
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
-| `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE`, `role rm NAME` | Manage [roles](#roles) |
-| `kinetic-hub token create NAME [--brain]`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus. A `--brain` token (for a coordinating agent such as a teneral) has every operator tool except creating or revoking tokens and muting |
+| `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
+| `kinetic-hub token create NAME [--brain]`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus. A `--brain` token (for a coordinating agent such as a teneral, see [The brain](#the-brain)) has every operator tool; the scope only labels who acted in the events |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
 | `kinetic-hub version` | Print the version |
@@ -496,16 +505,28 @@ or the MCP tool `role_define`. Each change bumps the role's version
 A role with live tasks cannot be removed. Labels name roles:
 `kinetic:triage` opens a task with `triage`.
 
+**Project roles.** A role may belong to one project: `kinetic-hub role set
+triage --prompt-file=triage.md --project=octo/project`, the MCP tool
+`role_define {name, prompt, project}`, or the board. It serves only tasks in
+that repository, and there it wins over a hub-wide role of the same name
+(so a project can have its own `fix`). Its label `kinetic:NAME` is created in
+that repository only; elsewhere the label opens nothing unless the hub has a
+hub-wide role of that name. Names are unique per project, with the hub-wide
+roles as the fallback. `role.defined` and `role.removed` carry `project` for
+a project's role.
+
 ### Roles on the board
 
-The board's **Roles** view (`/roles`) shows every role to anyone: its label,
+The board's **Roles** view (`/roles`) shows every role to anyone: where it
+applies (hub-wide, or one project; a project's role lives at
+`/roles/NAME/in/OWNER/REPO`), its label,
 version, when it changed, how many tasks used it and how many are live, its
 whole prompt, and its history (each earlier prompt, with a line diff against
 the current one). It also explains which role the plain `kinetic` label picks
 for each kind.
 
 Operators (signed in on the board, `KINETIC_HUB_OPERATORS`) also create a role
-(name and prompt), edit a prompt (with a diff of the edit and a preview of
+(name, prompt, and whether it applies to every project or to one), edit a prompt (with a diff of the edit and a preview of
 the whole prompt an agent receives: the role's prompt, then the task, the
 checkout, the item's description, the continuation note, the Kinetic tools
 and the ground rules the node adds), restore an earlier version, and delete a
@@ -626,6 +647,12 @@ as when a maintainer adds or removes the label on GitHub. GitHub stays the
 source of truth, and its history shows the App adding the label. Everyone
 else sees the list read-only.
 
+Operators also see the project's **recent activity** under the list: the
+newest `item.*` and `result.*` events (opened, closed, merged, labelled,
+commented, reviewed, checks), what a brain hears. A task's page shows how
+Kinetic's pull request for it ended (merged, closed, open), its latest review
+and its checks.
+
 ### Permissions
 
 Whether someone maintains a project is GitHub's answer: the hub asks for the
@@ -670,16 +697,17 @@ methods it uses, open to any client and filtered for the caller:
 | `room.read {room, since?, last?}` | A room's messages; `last` gives the newest N |
 | `messages.by {login, limit?}` | A person's and their agents' recent messages, in rooms the caller may read |
 | `room.post {room, text, kind?, reply_to?, decision?}` | Post as the signed-in person; `approval.reply` with a decision for maintainers and operators |
-| `roles.list {}` | Every role: `name`, `prompt`, `version`, `updated_at`, `label`, `builtin`, `default_for`, `tasks {total, live}`; the `defaults` per kind, and whether the caller may change roles (`can_edit`) |
-| `role.history {name}` | The role's `role.defined` and `role.removed` events, newest first, with each version's prompt and who changed it |
-| `role.define {name, prompt, base?}` | Operators: create or change a role. `base` is the version the editor started from (0 for a new role); a change made meanwhile is refused as stale |
-| `role.remove {name}` | Operators: delete a role; refused while it has live tasks |
-| `project.items {repo}` | A project's open issues and pull requests from GitHub, with their labels and Kinetic tasks, and whether the caller may give work (`can_give`) |
+| `roles.list {}` | Every role: `name`, `project` (null: hub-wide), `prompt`, `version`, `updated_at`, `label`, `builtin`, `default_for`, `tasks {total, live}`; the `defaults` per kind, the hub's `projects`, and whether the caller may change roles (`can_edit`) |
+| `role.history {name, project?}` | The role's `role.defined` and `role.removed` events, newest first, with each version's prompt and who changed it |
+| `role.define {name, prompt, base?, project?}` | Operators: create or change a role (with `project`, that project's role). `base` is the version the editor started from (0 for a new role); a change made meanwhile is refused as stale |
+| `role.remove {name, project?}` | Operators: delete a role; refused while it has live tasks |
+| `project.items {repo}` | A project's open issues and pull requests from GitHub, with their labels and Kinetic tasks, and whether the caller may give work (`can_give`); for operators also `activity`, the project's newest `item.*` and `result.*` events |
 | `project.give {repo, number, role?}` | Maintainers and operators: add `kinetic`, or `kinetic:ROLE`, to the item through the App |
 | `project.withdraw {repo, number}` | Maintainers and operators: remove the item's `kinetic` labels |
 
 Boards also subscribe to `roles`: `role.defined` and `role.removed` reach
-every client, prompts included, since prompts are not secret. When a webhook
+every client, prompts included, since prompts are not secret. A board signed
+in as an operator may also subscribe to `items` and `results`. When a webhook
 says a project's issue or pull request changed, the hub sends the boards a
 `project.items {repo}` notification (not an event in the log).
 
@@ -687,7 +715,9 @@ says a project's issue or pull request changed, the hub sends the boards a
 
 Operators and the brain use tokens. `kinetic-hub token create NAME` prints a
 token once (`kht_...`); the hub stores only its SHA-256. `token list` and
-`token revoke NAME` manage them.
+`token revoke NAME` manage them. `--brain` marks a token as the brain's: both
+kinds have every tool below, and the scope only labels who acted (events
+written by a token's change carry `by {token, scope}`).
 
 `/mcp` is a Model Context Protocol server (Streamable HTTP, plain JSON
 replies, no session) for any MCP client. Tool names are snake_case, the form
@@ -704,8 +734,10 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `tasks_list {state?, repo?, limit?, before?}`, `task_get {id, journal?}` | Tasks, with attempts, subtasks, usage, latest patch, journal and thread |
 | `events_since {since?, limit?, types?}` | The event log |
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
-| `role_define {name, prompt}`, `role_remove {name}` | Create, change or remove a role |
-| `token_create {name}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
+| `role_define {name, prompt, project?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
+| `token_create {name, scope?}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
+| `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The brain) |
+| `item_give {repo, number, role, priority?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents, withdraw it, comment on it, through the App |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 
@@ -719,6 +751,62 @@ tools: `rooms_list`, `room_read`, `room_post`, `room_ask` (returns when the
 question is answered, or after its wait), `task_note`, `approval_request`,
 `task_spawn`, `task_await` and `task_handoff`. Waiting tools hold the request
 for at most 10 minutes; a proxy in front of the hub must allow that.
+
+## The brain
+
+A brain is whatever runs the hub on the operator's behalf: a teneral
+individual, or any MCP client, installed by the hub's operator and acting in
+the operator's projects. It holds a token (`kinetic-hub token create morsel
+--brain`) and has every tool an operator token has, with no consent step and
+no limits: it sees all work, triages, creates roles, gives and withdraws
+work, prioritises, comments, and learns from what became of the results. The
+hub stays deterministic: it records what happens and carries out what the
+brain asks; the brain decides. The board is the people's view of the same
+hub, and the way to step in.
+
+**What it sees.** Besides the task, role, room and node events, the GitHub
+App's webhooks for every issue and pull request of the projects, labelled or
+not, become private events on the bus topic `items`; what happens to the pull
+requests Kinetic opened becomes private events on `results`. Only tokens and
+operators signed in on the board may subscribe to them; they never reach
+anyone else. Long texts are cut to an excerpt of 1000 characters
+(`{excerpt, truncated, length}`); `item_get` has them whole.
+
+| Event | Subject | Data |
+| --- | --- | --- |
+| `item.opened` | `OWNER/REPO#N` | the item (below), `action` (`opened` or `reopened`), `by`, `body {excerpt, truncated, length}`, for a pull request `head`, `base` |
+| `item.updated` | `OWNER/REPO#N` | the item, `action` (`edited`, `labeled`, `unlabeled`, `synchronize`, `ready_for_review`, `converted_to_draft`, `review_requested`, `review_request_removed`), `by`, `label?`, `reviewer?`, `changes?`, `body?` (edited), `head?`, `base?` |
+| `item.closed` | `OWNER/REPO#N` | the item (`merged` for a pull request), `action`, `by`, `reason?` (an issue's `completed`, `not_planned`) |
+| `item.commented` | `OWNER/REPO#N` | the item, `action`, `by`, `comment {id, author, excerpt, truncated, length, url, kinetic}`; `kinetic` is true for the App's own comments |
+| `item.reviewed` | `OWNER/REPO#N` | the item, `action`, `by`, `review {id, author, state, excerpt, truncated, length, url}`; `state` is `approved`, `changes_requested`, `commented` or `dismissed` |
+| `item.checks` | `OWNER/REPO#N` | the item, `action: completed`, `check {name, conclusion, sha, url?, source}` (`source`: `check_suite` or `status`), `checks` (`success` or `failure` over every check finished at that head), `failing [names]` |
+| `result.merged` / `result.closed` | task id | `{task, repo, number, url, role, item, item_kind, by}`: Kinetic's pull request `number` for the task, opened for `item`, was merged, or closed without merging |
+| `result.reviewed` | task id | the same, and `review {...}` as above |
+| `result.checks` | task id | the same, and `check`, `checks`, `failing` as above |
+
+The item in each `item.*` event is `{repo, number, kind: 'pr'|'issue', title,
+author, labels, state: 'open'|'closed', merged?, draft?, url}` (`merged` and
+`draft` for pull requests). A task keeps the outcome of its pull request
+(`merged_at`, `closed_at`, `review_state`, `checks`): `/api/v1/work` and the
+board give it as `outcome {state: 'open'|'merged'|'closed', merged_at,
+closed_at, review, checks, failing}`, null for a task without a pull request.
+
+**What it does** (MCP, besides the operator tools above):
+
+| Tool | |
+| --- | --- |
+| `project_items {repo, state?, kind?, labelled?}` | The project's items from GitHub (open by default, or `closed`, `all`), newest activity first, with labels, the Kinetic tasks for each and, for Kinetic's own pull requests, `result_of`. `labelled` keeps those with (true) or without (false) a `kinetic` label. Open items are kept for a minute, as on the board |
+| `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` |
+| `item_give {repo, number, role, priority?, note?}` | Adds `kinetic:ROLE` through the App; the webhook opens the task. If the label is already there and no task of that role is live, it is taken off and put back, so the work is asked for again. `priority` is applied to the task the moment it opens (kept meanwhile per item and role), or at once when one is live. `note` is posted on the item as a short comment, signed as Kinetic's coordinator |
+| `item_withdraw {repo, number, role?}` | Removes the item's `kinetic` labels (or the one asking for `role`, including plain `kinetic` when `role` is the default for its kind); the webhook cancels the live tasks |
+| `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator. Team mentions, and every mention when there are more than three, are neutralised |
+| `role_define {name, prompt, project?}` | A hub-wide role, or with `project` one project's (see Project roles) |
+
+Errors say what was wrong (`No role docs for octo/other`, `octo/project#8 is
+closed`, `No item #99 in octo/project`, `nobody/here is not a project on this
+hub`). The brain's changes are events like anyone's: `item_give`,
+`item_withdraw` and `item_comment` also write `action.item_give`,
+`action.item_withdraw` and `action.item_comment` with `by {token, scope}`.
 
 ## Routes
 

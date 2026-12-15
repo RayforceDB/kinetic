@@ -109,7 +109,7 @@ function apply(e: HubEvent) {
       if (!card)
         put({
           id, parent: e.data.parent ? Number(e.data.parent) : null, repo: e.data.repo, kind: e.data.kind, number: e.data.number, role: e.data.role,
-          title: e.data.title, state: "open", column: "todo", priority: 0, attempts: 0, created_at: e.ts, ended_at: null, comment_url: null, pull_url: null,
+          title: e.data.title, state: "open", column: "todo", priority: 0, attempts: 0, created_at: e.ts, ended_at: null, comment_url: null, pull_url: null, outcome: null,
           live: null, contributors: [], agents: [], handoffs: 0, usage: { input_tokens: 0, output_tokens: 0, cost_usd: 0 },
         });
       break;

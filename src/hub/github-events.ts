@@ -4,6 +4,7 @@ import type {Coordinator,Opening} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {readText} from './http';
 import {applyRepos,dropInstallation,listProjects,syncProjects} from './registry';
+import {ITEM_EVENTS,itemEvents} from './item-events';
 import type {Store} from './store';
 
 // Where tasks come from: the GitHub App's webhooks, verified with the webhook
@@ -11,6 +12,8 @@ import type {Store} from './store';
 // task with the default role for its kind (review for a pull request, fix for
 // an issue); `kinetic:NAME` opens one with role NAME. A new head supersedes a
 // pull request's live tasks; unlabelling or closing cancels them. Nothing polls.
+// Every issue, pull request, comment, review and check of a project is also
+// recorded for the brain, labelled or not (item-events.ts).
 
 export const LABEL='kinetic';
 export const defaultRole={pr:'review',issue:'fix'} as const;
@@ -33,8 +36,10 @@ export function verifySignature(secret:string,body:string,header:string|null){
 // The labels' colour: Kinetic's amber.
 export const LABEL_COLOR='f5a524';
 export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,secret:string|undefined,log:(line:Record<string,unknown>)=>void=()=>{},
- onItem:(repo:string)=>void=()=>{}){   // an issue or pull request changed on GitHub (the board's project lists)
+ // an issue or pull request changed on GitHub (the board's project lists); listed: whether the list itself changed
+ onItem:(repo:string,listed:boolean)=>void=()=>{}){
  const {db}=store;
+ const items=itemEvents(store,coord,app,log);
  const reply=(status:number,value:unknown={})=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
  const labelsOf=(item:Record<string,any>)=>Array.isArray(item.labels)?item.labels.map((l:any)=>typeof l==='string'?l:l?.name):[];
  const roles=(item:Record<string,any>,kind:'pr'|'issue')=>[...new Set(labelsOf(item).map((l:unknown)=>roleFor(l,kind)).filter((r:string|null):r is string=>r!==null))];
@@ -58,7 +63,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  function openFor(o:Omit<Opening,'role'>,names:string[]){
   const opened:number[]=[];
   for(const role of names){
-   if(!coord.role(role)){log({level:'warn',job:'intake',repo:o.repo,number:o.number,missingRole:role});continue}
+   if(!coord.role(role,o.repo)){log({level:'warn',job:'intake',repo:o.repo,number:o.number,missingRole:role});continue}
    opened.push(coord.open({...o,role}).id);
   }
   return opened;
@@ -100,8 +105,10 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    changed({added:added.added,removed:[...added.removed,...removed.removed]});
    return 'updated';
   }
-  if(name!=='pull_request'&&name!=='issues')return 'ignored';
+  if(!ITEM_EVENTS.includes(name))return 'ignored';
   if(!isRepo(repo)||!admit(p))return 'not-a-project';
+  const noted=await items.handle(name,p);
+  if(name!=='pull_request'&&name!=='issues')return noted;
   const kind=name==='pull_request'?'pr':'issue';
   const item=record(kind==='pr'?p.pull_request:p.issue);
   if(!item||!posInt(item.number))return 'ignored';
@@ -134,13 +141,13 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   }
   return all;
  }
- // The labels maintainers use to ask for work: `kinetic`, and `kinetic:ROLE` for every role on this hub.
- // The hub creates the missing ones, so a project needs nothing but the installation.
- const wanted=()=>['kinetic',...coord.roles().map(r=>`kinetic:${r.name}`)];
- async function ensureLabels(inst:number,repo:string,have:string[]){
+ // The labels maintainers use to ask for work: `kinetic`, and `kinetic:ROLE` for every hub-wide role
+ // and every role of this project. The hub creates the missing ones, so a project needs nothing but the installation.
+ const wanted=(repo:string)=>['kinetic',...new Set(coord.roles(repo).map(r=>`kinetic:${r.name}`))];
+ async function ensureLabels(inst:number,repo:string,have:string[],only?:string[]){
   if(!app)return 0;
   const lower=new Set(have.map(n=>n.toLowerCase()));let made=0;
-  for(const name of wanted()){
+  for(const name of only??wanted(repo)){
    if(lower.has(name.toLowerCase()))continue;
    const role=name==='kinetic'?null:name.slice('kinetic:'.length);
    const r=await app.installationCall(inst,'POST',`/repos/${repo}/labels`,{name,color:LABEL_COLOR,
@@ -151,10 +158,11 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   if(made)log({level:'info',job:'labels',repo,created:made});
   return made;
  }
- // A new role gets its label in every project.
+ // A new role gets its label in every project, or in its own project only.
  store.listen(e=>{
   if(e.type!=='role.defined'||!app)return;
-  for(const p of listProjects(db))void ensureLabels(p.installationId,p.fullName,[]).catch(err=>log({level:'error',job:'labels',repo:p.fullName,error:String((err as Error)?.message??err).slice(0,300)}));
+  const project=typeof e.data?.project==='string'?e.data.project.toLowerCase():null;
+  for(const p of listProjects(db))if(!project||p.fullName.toLowerCase()===project)void ensureLabels(p.installationId,p.fullName,[],[`kinetic:${e.subject}`]).catch(err=>log({level:'error',job:'labels',repo:p.fullName,error:String((err as Error)?.message??err).slice(0,300)}));
  });
  // Whether an item's work for a role is done: for a pull request at this head, for an issue at all.
  const finished=(repo:string,number:number,role:string,ref:string|null)=>!!db.query(
@@ -209,7 +217,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    if(!payload)return reply(400,{error:'json'});
    const result=await event(name,payload);
    const repo=record(payload.repository)?.full_name;
-   if((name==='issues'||name==='pull_request')&&isRepo(repo))onItem(repo);
+   if(ITEM_EVENTS.includes(name)&&isRepo(repo))onItem(repo,name==='issues'||name==='pull_request'||name==='issue_comment');
    log({level:'info',webhook:name,action:payload.action??null,delivery:req.headers.get('x-github-delivery'),result});
    return reply(200,{ok:true,result});
   },

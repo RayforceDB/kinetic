@@ -5,7 +5,7 @@ import {Refused,type Coordinator} from './coordinator';
 import {keyFingerprint} from './device-pair';
 import {RoomError,type Rooms,type Speaker} from './rooms';
 import {redact,type HubEvent,type Store} from './store';
-import {tokenName} from './tokens';
+import {tokenName,tokenScope} from './tokens';
 import {stats} from './api';
 import type {Access,Who} from './access';
 import type {Board} from './board';
@@ -33,7 +33,11 @@ const rates={anonymous:120,node:6000,token:1200,person:600};
 const anonymousPerAddress=16,anonymousTotal=2000,replayLimit=10000;
 const anonymousTopics=new Set(['public','rooms','tasks','projects','roles']);
 const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
-const allTopics=new Set([...nodeTopics,'all']);
+// Every issue and pull request of the projects (item.*) and what became of Kinetic's pull requests (result.*):
+// private, for tokens (operators and the brain) and operators signed in on the board.
+const brainTopics=['items','results'];
+const allTopics=new Set([...nodeTopics,...brainTopics,'all']);
+const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results'};
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
 // Events after which an assignment may have become possible.
@@ -71,6 +75,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(p.kind==='person'){
    // A signed-in board: rooms it may read, and the journal and checkpoints of tasks it may see. Never node identities.
    if(e.type.startsWith('room.'))return rooms.canRead(person(p)!,e.subject);
+   if(e.type.startsWith('item.')||e.type.startsWith('result.'))return !!options.access?.operator(who(p));
    if(e.type==='task.journal'||e.type==='task.checkpoint'){const id=Number(e.subject);return Number.isSafeInteger(id)&&!!options.access?.seesTask(who(p),id)}
    return false;
   }
@@ -89,7 +94,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(topics.has('public')&&e.public)return true;
   const family=e.type.split('.')[0]!;
   if(topics.has('self')&&p.kind==='node'&&e.subject===p.pin)return true;
-  return topics.has(family==='task'?'tasks':family==='node'?'nodes':family==='room'?'rooms':family==='role'?'roles':family==='project'?'projects':family);
+  return topics.has(topicOf[family]??family);
  }
  const person=(p:Peer):Speaker|null=>p.kind==='node'&&p.login?{kind:'person',login:p.login,account:p.account??null,key:'p:'+p.pin}
   :p.kind==='person'?{kind:'person',login:p.login!,account:p.account??null,key:'w:'+p.account}
@@ -152,7 +157,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  function subscribe(ws:Socket,params:unknown){
   const p=ws.data,s=check.subscribe(params);
   if(!s)throw new Refused('invalid','subscribe takes {topics, since?}');
-  const allowed=p.kind==='token'?allTopics:p.kind==='node'?nodeTopics:anonymousTopics;   // a signed-in board: as anonymous, filtered per person
+  // A signed-in board: as anonymous, filtered per person; an operator also items and results.
+  const allowed=p.kind==='token'?allTopics:p.kind==='node'?nodeTopics:p.kind==='person'&&options.access?.operator(who(p))?new Set([...anonymousTopics,...brainTopics]):anonymousTopics;
   const bad=s.topics.filter(t=>!allowed.has(t));
   if(bad.length)throw new Refused('denied',`Topics not open to this client: ${bad.join(', ')}`);
   const topics=new Set(s.topics);
@@ -204,25 +210,28 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(method==='role.history'){
    const r=check['role.history'](params);
    if(!r||!options.board)throw new Refused('invalid','role.history takes {name}');
-   return {name:r.name,versions:options.board.roleHistory(r.name)};
+   return {name:r.name,...r.project?{project:r.project}:{},versions:options.board.roleHistory(r.name,r.project)};
   }
   if(method==='role.define'||method==='role.remove'){
    // Operators only: signed in on the board (with the session's CSRF token, see auth) or with a token.
    if(!(p.kind==='token'||(p.kind==='person'&&options.access?.operator(who(p)))))
     throw new Refused('denied',p.kind==='anonymous'?'Sign in as an operator to change roles':'Only the hub\'s operators change roles');
-   const by=p.kind==='person'?{login:p.login!}:undefined;
+   const by=p.kind==='person'?{login:p.login!}:{token:p.name!,scope:tokenScope(db,p.name!)};
    if(method==='role.remove'){
     const r=check['role.remove'](params);
-    if(!r)throw new Refused('invalid','role.remove takes {name}');
-    if(!coord.removeRole(r.name,by))throw new Refused('invalid',`No role ${r.name}`);
-    return {removed:r.name};
+    if(!r)throw new Refused('invalid','role.remove takes {name, project?}');
+    if(!coord.removeRole(r.name,by,r.project))throw new Refused('invalid',`No role ${r.name}${r.project?` in ${r.project}`:''}`);
+    return {removed:r.name,...r.project?{project:r.project}:{}};
    }
    const r=check['role.define'](params);
-   if(!r)throw new Refused('invalid','role.define takes {name, prompt, base?}: a name of lowercase letters, digits and dashes, starting with a letter, at most 32, and a prompt of at most 32 KiB');
-   const current=coord.role(r.name)?.version??0;
+   if(!r)throw new Refused('invalid','role.define takes {name, prompt, base?, project?}: a name of lowercase letters, digits and dashes, starting with a letter, at most 32, a prompt of at most 32 KiB, and a project OWNER/NAME for a role of one project');
+   const current=coord.roleIn(r.name,r.project??'')?.version??0;
+   const what=r.project?`${r.name} in ${r.project}`:r.name;
    if(r.base!==undefined&&r.base!==current)
-    throw new Refused('stale',!r.base?`A role named ${r.name} already exists`:current?`${r.name} changed meanwhile: it is at version ${current} now`:`${r.name} was removed meanwhile`);
-   return {name:r.name,version:coord.defineRole(r.name,r.prompt,by)};
+    throw new Refused('stale',!r.base?`A role named ${what} already exists`:current?`${what} changed meanwhile: it is at version ${current} now`:`${what} was removed meanwhile`);
+   const version=coord.defineRole(r.name,r.prompt,by,r.project);
+   const made=coord.roleIn(r.name,r.project??'');
+   return {name:r.name,version,...made?.project?{project:made.project}:{}};
   }
   if(method==='project.items'||method==='project.give'||method==='project.withdraw'){
    const items=options.items,access=options.access;
@@ -232,7 +241,9 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    // Who may give work: the repository's maintainers (GitHub's answer) and the operators.
    const may=async()=>{if(w.kind==='person')await access.prepare(w,[r.repo]);return access.maintains(w,r.repo)};
    const mapped=(e:unknown)=>{throw e instanceof ItemsError?new Refused(e.code==='denied'?'denied':'invalid',e.message):e};
-   if(method==='project.items')return Promise.all([items.list(r.repo),may()]).then(([list,can])=>({...list,can_give:can}),mapped);
+   // Operators also see what happened on the project's items lately (item.* and result.* events).
+   if(method==='project.items')return Promise.all([items.list(r.repo),may()]).then(([list,can])=>({...list,can_give:can,
+    ...access.operator(w)&&options.board?{activity:options.board.activity(list.repo)}:{}}),mapped);
    return may().then(async can=>{
     if(!can)throw new Refused('denied',w.kind==='anonymous'?'Sign in to give work to agents':`Only maintainers of ${r.repo} and the hub's operators give it work`);
     const n=(r as unknown as {number:number}).number;

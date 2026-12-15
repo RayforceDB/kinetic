@@ -281,10 +281,10 @@ test('project items: anyone lists them; maintainers and operators give and withd
   // A maintainer gives the pull request to agents: the label goes on through the App, nothing opens directly.
   const before=h.db.query('SELECT COUNT(*) AS n FROM task').get() as {n:number};
   await boards.anon.request('subscribe',{topics:['public','tasks'],since:h.hub.store.head()});
-  expect(await boards.maint.request('project.give',{repo,number:12})).toEqual({repo,number:12,label:'kinetic'});
+  expect(await boards.maint.request('project.give',{repo,number:12})).toEqual({repo,number:12,kind:'pr',role:'review',label:'kinetic'});
   expect(await boards.anon.next('project.items')).toEqual({repo});
   await expect(boards.maint.request('project.give',{repo,number:12,role:'nope'})).rejects.toMatchObject({code:codes.params});
-  expect(await boards.boss.request('project.give',{repo,number:12,role:'review'})).toEqual({repo,number:12,label:'kinetic:review'});
+  expect(await boards.boss.request('project.give',{repo,number:12,role:'review'})).toEqual({repo,number:12,kind:'pr',role:'review',label:'kinetic:review'});
   expect(fake.items.get(repo)![1]!.labels).toEqual(['bug','kinetic','kinetic:review']);
   expect((h.db.query('SELECT COUNT(*) AS n FROM task').get() as {n:number}).n).toBe(before.n);
   // The list is read again after a change.

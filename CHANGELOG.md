@@ -175,6 +175,34 @@ log, contributors, usage, roles, priorities, cancelling and reopening tasks,
 rooms, approvals, tokens and mutes. Each attempt gets its own token, which
 expires with the attempt and reaches only the agent's room and task tools.
 
+### The brain
+
+A brain (a teneral individual or any MCP client the operator installs) runs
+the hub on its own: it sees all work, labelled or not, and has every
+operator tool. A token made with `--brain` is no longer restricted; its scope
+only labels who acted (`by {token, scope}` in the events).
+
+- **Every item.** The GitHub App's webhooks for every issue and pull request
+  of the projects become private events on the bus topic `items`:
+  `item.opened`, `item.updated`, `item.closed`, `item.commented`,
+  `item.reviewed` and `item.checks`, with bounded excerpts of long texts.
+- **Outcomes.** What becomes of the pull requests Kinetic opened is
+  `result.merged`, `result.closed`, `result.reviewed` and `result.checks` on
+  the topic `results`, and stays on the task: `/api/v1/work` and the board
+  show `outcome {state, merged_at, closed_at, review, checks, failing}`.
+- **Tools.** `project_items`, `item_get` (comments, diff stats, files,
+  reviews, checks, Kinetic's tasks), `item_give` (label `kinetic:ROLE`
+  through the App, with a priority applied when the task opens and an
+  optional note posted on the item), `item_withdraw` and `item_comment`
+  (signed as Kinetic's coordinator, mass mentions neutralised).
+- **Project roles.** A role may belong to one project (`role_define
+  {project}`, `kinetic-hub role set --project`, or the board's Roles view):
+  it serves that project only, wins there over the hub-wide role of the same
+  name, and its label is created in that repository only.
+- The board shows operators a project's recent item activity, and every
+  task the outcome of its pull request. A task superseded by a new push keeps
+  its priority.
+
 ### The board
 
 - Every hub serves its own app at its root: the board. One view across
@@ -257,6 +285,8 @@ Nodes from before 1.0 cannot talk to a 1.0 hub. Contributors install the new
 node with `install.sh` and pair again. A hub created before 1.0 migrates its
 database in place at start, after a backup: finished work and its credits
 carry over, and labelled items are taken in again. Update the GitHub App's
-permissions and webhook as HUB.md describes. For the board's sign-in, add
+permissions and webhook as HUB.md describes: Checks and Commit statuses
+read, and the events Issues, Issue comment, Pull request, Pull request
+review, Check suite and Status (`kinetic-hub check` names what is missing). For the board's sign-in, add
 the Callback URL and a client secret to the app. The hub no longer serves the
 project site at its root: its board is there.

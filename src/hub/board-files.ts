@@ -41,4 +41,4 @@ export const boardFiles:Record<string,[string,string]>={
 export const boardIndex=indexHtml as unknown as string;
 // Client routes of the board: each serves index.html, which routes in the browser.
 export const isBoardRoute=(path:string)=>path==='/'||/^\/(everything|tasks|projects|rooms|people|waiting|roles)\/?$/.test(path)
- ||/^\/(p|r|u)\/[A-Za-z0-9._\/-]{1,160}$/.test(path)||/^\/t\/\d{1,15}$/.test(path)||/^\/roles\/[a-z][a-z0-9-]{0,31}$/.test(path);
+ ||/^\/(p|r|u)\/[A-Za-z0-9._\/-]{1,160}$/.test(path)||/^\/t\/\d{1,15}$/.test(path)||/^\/roles\/[a-z][a-z0-9-]{0,31}(\/in\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})?$/.test(path);

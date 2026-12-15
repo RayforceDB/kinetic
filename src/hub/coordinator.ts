@@ -13,7 +13,8 @@ export type TaskState='open'|'assigned'|'waiting'|'done'|'superseded'|'abandoned
 export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:string|null,target:string|null,role:string,title:string,body:string|null,
  author_id:number|null,state:TaskState,priority:number,failures:number,attempts:number,patch:string,output:string|null,
  comment_url:string|null,pull_url:string|null,published_at:number|null,publish_tries:number,publish_error:string|null,created_at:number,ended_at:number|null,compacted:number,
- parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null};
+ parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,
+ merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null};
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
  outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null};
@@ -36,7 +37,16 @@ export function coordinator(store:Store,origin?:string){
  const {db}=store;
  const task=(id:number)=>db.query<Task,[number]>('SELECT * FROM task WHERE id=?').get(id);
  const attempt=(id:number,n:number)=>db.query<Attempt,[number,number]>('SELECT * FROM attempt WHERE task=? AND n=?').get(id,n);
- const role=(name:string)=>db.query<{name:string,prompt:string,version:number},[string]>('SELECT name,prompt,version FROM role WHERE name=?').get(name);
+ // A role as a task in repo gets it: the project's own role of that name wins over the hub-wide one.
+ // Without repo, only the hub-wide role.
+ type RoleRow={name:string,project:string|null,prompt:string,version:number,updated_at:number};
+ const roleCols="name,nullif(project,'') AS project,prompt,version,updated_at";
+ const role=(name:string,repo?:string|null)=>db.query<RoleRow,[string,string]>(
+  `SELECT ${roleCols} FROM role WHERE name=? AND (project='' OR lower(project)=lower(?)) ORDER BY project='' LIMIT 1`).get(name,repo??'');
+ // Exactly the role of that scope ('' or null: hub-wide), without falling back.
+ const roleIn=(name:string,project?:string|null)=>db.query<RoleRow,[string,string]>(`SELECT ${roleCols} FROM role WHERE name=? AND lower(project)=lower(?)`).get(name,project??'');
+ // A project's name as the hub registered it, or null.
+ const projectName=(repo:string)=>db.query<{full_name:string},[string]>('SELECT full_name FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.full_name??null;
 
  // Who to credit: every account whose agent worked on the task, in the order they started.
  // Subtasks feed their parent, so whoever worked on one is credited on it as well.
@@ -126,27 +136,45 @@ export function coordinator(store:Store,origin?:string){
  const hubNote=(emit:Emit,room:string,text:string)=>emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[]},false);
 
  const api={
-  task,attempt,role,contributors,
-  roles:()=>db.query<{name:string,prompt:string,version:number,updated_at:number},[]>('SELECT name,prompt,version,updated_at FROM role ORDER BY name').all(),
-  // by: the person who changed it on the board, kept in the event for the role's history.
-  defineRole(name:string,prompt:string,by?:{login:string}){
+  task,attempt,role,roleIn,contributors,
+  // Every role, hub-wide first, then each project's; or those a project's tasks may use.
+  roles:(repo?:string)=>db.query<RoleRow,[string|null]>(`SELECT ${roleCols} FROM role WHERE ?1 IS NULL OR project='' OR lower(project)=lower(?1) ORDER BY name,project`).all(repo??null),
+  // by: who changed it (a person on the board, or a token), kept in the event for the role's history.
+  // project: the repository the role belongs to; omitted, the role is the hub's.
+  defineRole(name:string,prompt:string,by?:{login:string}|{token:string,scope:string},project?:string|null){
    if(!isRoleName(name))throw new Refused('invalid','Role names are lowercase letters, digits and dashes, starting with a letter, at most 32');
    if(!prompt.trim()||Buffer.byteLength(prompt)>limits.prompt)throw new Refused('invalid',`A prompt is 1 to ${limits.prompt} bytes`);
+   let scope='';
+   if(project){
+    if(!isRepo(project))throw new Refused('invalid','project is a repository, OWNER/NAME');
+    const known=projectName(project);
+    if(!known)throw new Refused('invalid',`${project} is not a project on this hub`);
+    scope=known;
+   }
    return store.write(emit=>{
-    const version=(role(name)?.version??0)+1;
-    db.run('INSERT INTO role (name,prompt,version,updated_at) VALUES (?,?,?,?) ON CONFLICT (name) DO UPDATE SET prompt=excluded.prompt,version=excluded.version,updated_at=excluded.updated_at',[name,prompt,version,store.now()]);
-    emit('role.defined',name,{prompt,version,...by?{by}:{}});
+    const version=(roleIn(name,scope)?.version??0)+1;
+    db.run('INSERT INTO role (name,project,prompt,version,updated_at) VALUES (?,?,?,?,?) ON CONFLICT (name,project) DO UPDATE SET prompt=excluded.prompt,version=excluded.version,updated_at=excluded.updated_at',[name,scope,prompt,version,store.now()]);
+    emit('role.defined',name,{prompt,version,...scope?{project:scope}:{},...by?{by}:{}});
     return version;
    });
   },
-  removeRole(name:string,by?:{login:string}){
+  removeRole(name:string,by?:{login:string}|{token:string,scope:string},project?:string|null){
    return store.write(emit=>{
-    if(db.query(`SELECT 1 FROM task WHERE role=? AND ${live}`).get(name))throw new Refused('invalid',`Role ${name} has open tasks; cancel them first`);
-    if(!db.run('DELETE FROM role WHERE name=?',[name]).changes)return false;
-    emit('role.removed',name,by?{by}:{});
+    const r=roleIn(name,project??'');
+    if(!r)return false;
+    const scope=r.project??'';
+    // Live tasks that use this very role: in its project, or (hub-wide) in projects without their own.
+    const using=scope?db.query(`SELECT 1 FROM task WHERE role=? AND lower(repo)=lower(?) AND ${live}`).get(name,scope)
+     :db.query(`SELECT 1 FROM task t WHERE role=?1 AND ${live} AND NOT EXISTS (SELECT 1 FROM role r WHERE r.name=?1 AND r.project<>'' AND lower(r.project)=lower(t.repo))`).get(name);
+    if(using)throw new Refused('invalid',`Role ${name}${scope?` of ${scope}`:''} has open tasks; cancel them first`);
+    db.run('DELETE FROM role WHERE name=? AND project=?',[name,scope]);
+    emit('role.removed',name,{...scope?{project:scope}:{},...by?{by}:{}});
     return true;
    });
   },
+  // Pull requests Kinetic opened for its tasks: the tasks whose pull_url is repo's pull request number.
+  tasksForPull:(repo:string,number:number)=>db.query<Task,[string,string]>("SELECT * FROM task WHERE lower(repo)=lower(?) AND parent IS NULL AND pull_url LIKE ? ORDER BY id").all(repo,`%/pull/${number}`)
+   .filter(t=>t.pull_url!.toLowerCase()===`https://github.com/${repo.toLowerCase()}/pull/${number}`),
 
   // Opens a task, or returns the live one for the same item, role and ref. A
   // pull request's live task at another head is superseded by the new one.
@@ -162,6 +190,14 @@ export function coordinator(store:Store,origin?:string){
     emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title},true);
     if(old)emit('task.superseded',String(old.id),{by:String(id)},true);
     createRoom(emit,store,taskRoom(id),false,id);
+    // A priority the brain asked for when it gave the item (item_give), or the one the superseded task had.
+    const pending=db.query<{priority:number},[string,number,string]>('SELECT priority FROM pending_priority WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role);
+    const priority=pending?.priority??(old&&old.priority!==0?old.priority:null);
+    if(pending)db.run('DELETE FROM pending_priority WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);
+    if(priority!==null){
+     db.run('UPDATE task SET priority=? WHERE id=?',[priority,id]);
+     emit('task.prioritized',String(id),{priority},true);
+    }
     return {id,created:true};
    });
   },
@@ -193,6 +229,13 @@ export function coordinator(store:Store,origin?:string){
     emit('task.reopened',String(id),{from:t.state},true);
    });
   },
+  // A priority for the task the item's next webhook opens with this role; replaces an earlier one.
+  pendPriority(repo:string,number:number,roleName:string,priority:number){
+   if(!Number.isSafeInteger(priority)||Math.abs(priority)>1_000_000)throw new Refused('invalid','Priority is a whole number');
+   db.run('INSERT INTO pending_priority (repo,number,role,priority,created_at) VALUES (lower(?),?,?,?,?) ON CONFLICT (repo,number,role) DO UPDATE SET priority=excluded.priority,created_at=excluded.created_at',
+    [repo,number,roleName,priority,store.now()]);
+  },
+  dropPendingPriority:(repo:string,number:number,roleName?:string)=>db.run('DELETE FROM pending_priority WHERE repo=lower(?) AND number=? AND (?3 IS NULL OR role=?3)',[repo,number,roleName??null]).changes,
   prioritize(id:number,priority:number){
    if(!Number.isSafeInteger(priority)||Math.abs(priority)>1_000_000)throw new Refused('invalid','Priority is a whole number');
    return store.write(emit=>{
@@ -252,7 +295,7 @@ export function coordinator(store:Store,origin?:string){
    if(!nodes.some(n=>n.running<n.agents))return out;
    const open=db.query<Task,[]>("SELECT * FROM task WHERE state='open' ORDER BY priority DESC,id").all();
    for(const t of open){
-    const r=role(t.role);
+    const r=role(t.role,t.repo);
     if(!r)continue;
     const eligible=nodes.filter(n=>(n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id));
     if(!eligible.length)continue;
@@ -288,7 +331,7 @@ export function coordinator(store:Store,origin?:string){
    return out;
   },
   assignment(id:number,n:number,token:string):TaskAssign{
-   const t=task(id)!,r=role(t.role)!;
+   const t=task(id)!,r=role(t.role,t.repo)!;
    let journal=api.context(id);
    // A subtask's prompt is its role's, then what the agent that spawned it asked for.
    const prompt=t.prompt?clip(`${r.prompt}\n\n${t.prompt}`,limits.prompt):r.prompt;
@@ -387,7 +430,7 @@ export function coordinator(store:Store,origin?:string){
     const t=task(a.task)!;
     if(t.depth+1>spawnLimits.depth)throw new Refused('invalid',`Subtasks nest at most ${spawnLimits.depth} deep`);
     if(db.query<{n:number},[number]>('SELECT COUNT(*) AS n FROM task WHERE parent=?').get(t.id)!.n>=spawnLimits.children)throw new Refused('invalid',`A task spawns at most ${spawnLimits.children} subtasks`);
-    if(!role(p.role))throw new Refused('invalid',`No role ${p.role}`);
+    if(!role(p.role,t.repo))throw new Refused('invalid',`No role ${p.role} for ${t.repo}`);
     if(overBudget(t.id).length||[...function*(){for(let x:Task|null=t;x;x=x.parent!==null?task(x.parent):null)if(x.budget_tokens!==null&&tokens(x.id)>=x.budget_tokens)yield x}()].length)
      throw new Refused('invalid','The token budget is spent');
     const {id}=db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,base,target,role,title,body,author_id,state,created_at,parent,depth,prompt,budget_tokens)

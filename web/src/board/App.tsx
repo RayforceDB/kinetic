@@ -167,7 +167,7 @@ export function App() {
           {route.view === "person" && <Person login={route.login} />}
           {route.view === "waiting" && <WaitingView />}
           {route.view === "roles" && <Roles />}
-          {route.view === "role" && <RoleView name={route.name} />}
+          {route.view === "role" && <RoleView name={route.name} project={route.project} />}
           {route.view === "missing" && (
             <div className="page">
               <h1>Not here</h1>

@@ -3,6 +3,7 @@ import type {Access,Who} from './access';
 import {redact,type Store} from './store';
 import {defaultRole} from './github-events';
 import {defaultRoles} from './schema';
+import {outcome} from './item-events';
 
 // What the board reads over the bus (ARCHITECTURE.md, The board): one snapshot
 // for the first paint, one task at a time and a person's recent messages, each
@@ -14,6 +15,7 @@ import {defaultRoles} from './schema';
 const recentMs=7*24*3600_000;
 const worked="(a.outcome='done' OR a.entries>0 OR a.checkpoint>=0)";
 const cardSql=`SELECT t.id,t.parent,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.created_at,t.ended_at,t.comment_url,t.pull_url,
+ t.merged_at,t.closed_at,t.review_state,t.checks,
  (SELECT json_object('login',a.login,'agent',a.agent,'since',a.assigned_at,'attempt',a.n,'input_tokens',a.input_tokens,'output_tokens',a.output_tokens,'cost_usd',a.cost_usd) FROM attempt a WHERE a.task=t.id AND a.outcome IS NULL) AS live,
  (SELECT json_group_array(login) FROM (SELECT a.login,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.login IS NOT NULL AND ${worked} GROUP BY a.account ORDER BY first)) AS contributors,
  (SELECT json_group_array(agent) FROM (SELECT a.agent,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.agent IS NOT NULL GROUP BY a.agent ORDER BY first)) AS agents,
@@ -21,12 +23,15 @@ const cardSql=`SELECT t.id,t.parent,t.repo,t.kind,t.number,t.role,t.title,t.stat
  (SELECT json_object('input_tokens',coalesce(sum(u.input_tokens),0),'output_tokens',coalesce(sum(u.output_tokens),0),'cost_usd',round(coalesce(sum(u.cost_usd),0),6)) FROM attempt u WHERE u.task=t.id) AS usage
  FROM task t`;
 export type Card=Record<string,unknown>&{id:number,repo:string,state:string};
-const card=(r:Record<string,unknown>):Card=>({...r,live:r.live?JSON.parse(String(r.live)):null,contributors:JSON.parse(String(r.contributors)),
- agents:JSON.parse(String(r.agents)),usage:JSON.parse(String(r.usage))}) as unknown as Card;
+const card=(r:Record<string,unknown>):Card=>{
+ const {merged_at:_m,closed_at:_c,review_state:_r,checks:_k,...rest}=r;
+ return {...rest,outcome:outcome(r),live:r.live?JSON.parse(String(r.live)):null,contributors:JSON.parse(String(r.contributors)),
+  agents:JSON.parse(String(r.agents)),usage:JSON.parse(String(r.usage))} as unknown as Card;
+};
 // The board's columns.
 export const column=(state:string)=>state==='open'?'todo':state==='assigned'?'doing':state==='waiting'?'waiting':state==='done'?'done':'closed';
 // Public task events, in the order they happened: the task's history as anyone may see it.
-const timelineTypes=['task.opened','task.started','task.released','task.handoff','task.waiting','task.resumed','task.done','task.published',
+const timelineTypes=['task.opened','result.merged','result.closed','result.reviewed','result.checks','task.started','task.released','task.handoff','task.waiting','task.resumed','task.done','task.published',
  'task.abandoned','task.cancelled','task.superseded','task.reopened','task.spawned','task.prioritized'];
 const clipText=(v:string,max:number)=>v.length>max?v.slice(0,max)+'…':v;
 // Journal entries as the board shows them: very long strings (tool output, file contents) are cut.
@@ -100,7 +105,8 @@ export function board(store:Store,rooms:Rooms,access:Access){
     FROM attempt WHERE task=? ORDER BY n`).all(id)
     // Why an agent failed may quote its workspace: only for those who see the task.
     .map(a=>({...a,reason:sees||a.outcome==='yield'||a.outcome==='lost'||a.outcome==='cancelled'?a.reason:null}));
-   const timeline=store.since(0,2000,{types:timelineTypes,subject:String(id)}).map(e=>sees?e:redact(e)).map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:e.data}));
+   // result.* events are private: only those who see the task get them in its history.
+   const timeline=store.since(0,2000,{types:sees?timelineTypes:timelineTypes.filter(t=>!t.startsWith('result.')),subject:String(id)}).map(e=>sees?e:redact(e)).map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:e.data}));
    const parent=c.parent!==null?cards('WHERE t.id=?',Number(c.parent))[0]??null:null;
    const subtasks=cards('WHERE t.parent=? ORDER BY t.id',id).map(s=>({...s,column:column(s.state)}));
    const room=taskRoom(id);
@@ -137,21 +143,42 @@ export function board(store:Store,rooms:Rooms,access:Access){
   waiting,
 
   // Roles as anyone may see them (prompts are not secret): how many tasks used each, how many are
-  // live, and the label that asks for it. Operators may change them (HUB.md, Roles on the board).
+  // live, and the label that asks for it. A project's role (project set) serves that project only and
+  // wins over the hub-wide role of the same name there. Operators may change them (HUB.md, Roles on the board).
   roles(who:Who){
-   const used=new Map(db.query<{role:string,total:number,live:number},[]>(`SELECT role,COUNT(*) AS total,
-    SUM(state IN ('open','assigned','waiting')) AS live FROM task GROUP BY role`).all().map(r=>[r.role,r]));
-   const roles=db.query<{name:string,prompt:string,version:number,updated_at:number},[]>('SELECT name,prompt,version,updated_at FROM role ORDER BY name').all()
-    .map(r=>({...r,label:`kinetic:${r.name}`,builtin:r.name in defaultRoles,default_for:(['pr','issue'] as const).filter(k=>defaultRole[k]===r.name),
-     tasks:{total:used.get(r.name)?.total??0,live:used.get(r.name)?.live??0}}));
-   return {roles,defaults:defaultRole,builtin:Object.keys(defaultRoles),can_edit:access.operator(who)};
+   const rows=db.query<{name:string,project:string,prompt:string,version:number,updated_at:number},[]>('SELECT name,project,prompt,version,updated_at FROM role ORDER BY name,project').all();
+   const own=new Set(rows.filter(r=>r.project).map(r=>`${r.name} ${r.project.toLowerCase()}`));
+   const used=db.query<{role:string,repo:string,total:number,live:number},[]>(`SELECT role,lower(repo) AS repo,COUNT(*) AS total,
+    SUM(state IN ('open','assigned','waiting')) AS live FROM task GROUP BY role,lower(repo)`).all();
+   const roles=rows.map(r=>{
+    const mine=used.filter(u=>u.role===r.name&&(r.project?u.repo===r.project.toLowerCase():!own.has(`${r.name} ${u.repo}`)));
+    return {name:r.name,project:r.project||null,prompt:r.prompt,version:r.version,updated_at:r.updated_at,label:`kinetic:${r.name}`,
+     builtin:r.name in defaultRoles&&!r.project,default_for:r.project?[]:(['pr','issue'] as const).filter(k=>defaultRole[k]===r.name),
+     tasks:{total:mine.reduce((n,u)=>n+u.total,0),live:mine.reduce((n,u)=>n+u.live,0)}};
+   });
+   const projects=db.query<{repo:string},[]>('SELECT full_name AS repo FROM projects WHERE active=1 ORDER BY lower(full_name)').all().map(p=>p.repo);
+   return {roles,defaults:defaultRole,builtin:Object.keys(defaultRoles),projects,can_edit:access.operator(who)};
   },
-  // A role's versions, newest first, from its role.defined and role.removed events.
-  roleHistory(name:string,limit=100){
-   return db.query<{seq:number,ts:number,type:string,data:string},[string,number]>(`SELECT seq,ts,type,data FROM event
-    WHERE subject=? AND type IN ('role.defined','role.removed') ORDER BY seq DESC LIMIT ?`).all(name,limit).map(r=>{
-     const d=JSON.parse(r.data) as {prompt?:string,version?:number,by?:{login:string}};
-     return {seq:r.seq,ts:r.ts,type:r.type,...r.type==='role.defined'?{version:d.version??null,prompt:d.prompt??''}:{},by:d.by?.login??null};
+  // A role's versions, newest first, from its role.defined and role.removed events (of one project's role, or the hub-wide one).
+  roleHistory(name:string,project?:string,limit=100){
+   return db.query<{seq:number,ts:number,type:string,data:string},[string,string,number]>(`SELECT seq,ts,type,data FROM event
+    WHERE subject=? AND type IN ('role.defined','role.removed') AND lower(coalesce(json_extract(data,'$.project'),''))=lower(?) ORDER BY seq DESC LIMIT ?`).all(name,project??'',limit).map(r=>{
+     const d=JSON.parse(r.data) as {prompt?:string,version?:number,by?:{login?:string,token?:string}};
+     return {seq:r.seq,ts:r.ts,type:r.type,...r.type==='role.defined'?{version:d.version??null,prompt:d.prompt??''}:{},by:d.by?.login??(d.by?.token?`token ${d.by.token}`:null)};
+    });
+  },
+  // What happened lately on a project's issues and pull requests, and to Kinetic's pull requests there:
+  // its newest item.* and result.* events, for operators (they are private).
+  activity(repo:string,limit=40){
+   return db.query<{seq:number,ts:number,type:string,subject:string,data:string},[string,string,string,number]>(`SELECT seq,ts,type,subject,data FROM event
+    WHERE (subject>=?1 AND subject<?2 AND type LIKE 'item.%')
+     OR (type LIKE 'result.%' AND subject IN (SELECT CAST(id AS TEXT) FROM task WHERE lower(repo)=lower(?3) AND pull_url IS NOT NULL))
+    ORDER BY seq DESC LIMIT ?4`).all(`${repo}#`,`${repo}$`,repo,limit).map(r=>{
+     const d=JSON.parse(r.data);
+     const text=d.comment?.excerpt??d.review?.excerpt??(d.action==='opened'||d.action==='edited'?d.body?.excerpt:undefined);
+     return {seq:r.seq,ts:r.ts,type:r.type,number:d.number,kind:d.kind??'pr',title:d.title??'',action:d.action??null,by:d.by??d.comment?.author??d.review?.author??null,
+      ...d.label?{label:d.label}:{},...d.merged!==undefined?{merged:d.merged}:{},...d.review?{review:d.review.state}:{},...d.check?{check:d.check.name,conclusion:d.check.conclusion}:{},
+      ...d.checks?{checks:d.checks}:{},...d.task?{task:Number(d.task),item:d.item}:{},...text?{text:String(text).slice(0,300)}:{},url:d.comment?.url??d.review?.url??d.url??null};
     });
   },
  };

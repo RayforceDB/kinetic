@@ -1,0 +1,210 @@
+import {isRepo} from '../shared/bus';
+import type {Coordinator,Task} from './coordinator';
+import type {GitHubApp} from './github-app';
+import type {Emit,Store} from './store';
+
+// Every issue and pull request of a project, labelled or not, as the brain
+// sees it (HUB.md, The brain). The App's webhooks become private events on the
+// `items` topic, and what happens to the pull requests Kinetic opened becomes
+// private events on the `results` topic, with the outcome kept on the task.
+// The hub only records: what to do about an item is the brain's decision.
+//
+// item.opened | item.updated | item.closed | item.commented | item.reviewed | item.checks
+//   subject OWNER/REPO#NUMBER, data {repo, number, kind, title, author, labels, state, merged?, draft?, url, action, by, ...}
+// result.merged | result.closed | result.reviewed | result.checks
+//   subject the task id, data {task, repo, number, url, role, item, ...}
+
+// The webhook events the App must subscribe to: tasks need issues and pull_request, the brain all of them.
+export const ITEM_EVENTS=['issues','issue_comment','pull_request','pull_request_review','check_suite','status'];
+export const excerptMax=1000;
+const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
+const posInt=(v:unknown):v is number=>Number.isSafeInteger(v)&&(v as number)>0;
+const login=(u:unknown)=>typeof record(u)?.login==='string'?String(record(u)!.login):null;
+// A long text as an event carries it: its start, and whether there is more (item_get has it whole).
+export function excerpt(text:unknown,max=excerptMax){
+ const s=typeof text==='string'?text.replace(/\r\n/g,'\n'):'';
+ return s.length>max?{excerpt:s.slice(0,max),truncated:true,length:s.length}:{excerpt:s,truncated:false,length:s.length};
+}
+// Conclusions that fail a check, and those that pass it.
+const failing=new Set(['failure','timed_out','cancelled','action_required','error','startup_failure','stale']);
+export type Checks={sha:string,runs:Record<string,string>};
+export function checksState(c:Checks|null){
+ if(!c||!Object.keys(c.runs).length)return null;
+ const failed=Object.entries(c.runs).filter(([,v])=>failing.has(v)).map(([k])=>k).sort();
+ return {state:failed.length?'failure':'success' as 'failure'|'success',failing:failed,total:Object.keys(c.runs).length};
+}
+// What became of the pull request Kinetic opened for a task, from GitHub's webhooks; null without one.
+export function outcome(r:{pull_url?:unknown,merged_at?:unknown,closed_at?:unknown,review_state?:unknown,checks?:unknown}){
+ if(!r.pull_url)return null;
+ let c:Checks|null=null;
+ try{c=typeof r.checks==='string'?JSON.parse(r.checks):null}catch{c=null}
+ const st=checksState(c);
+ return {state:r.merged_at?'merged':r.closed_at?'closed':'open',merged_at:(r.merged_at as number|null)??null,closed_at:(r.closed_at as number|null)??null,
+  review:(r.review_state as string|null)??null,checks:st?.state??null,failing:st?.failing??[]};
+}
+export type ItemSummary={repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string[],state:'open'|'closed',merged?:boolean,draft?:boolean,url:string};
+const labelsOf=(i:Record<string,any>)=>Array.isArray(i.labels)?i.labels.map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown):n is string=>typeof n==='string').slice(0,30):[];
+const htmlUrl=(repo:string,kind:'pr'|'issue',number:number,given:unknown)=>typeof given==='string'&&given.startsWith('https://github.com/')?given:`https://github.com/${repo}/${kind==='pr'?'pull':'issues'}/${number}`;
+
+export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{}){
+ const {db}=store;
+ type Row={repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string,state:string,merged:number,draft:number,url:string,head:string|null,checks:string|null};
+ const known=(repo:string,number:number)=>db.query<Row,[string,number]>('SELECT * FROM item WHERE lower(repo)=lower(?) AND number=?').get(repo,number);
+ const fromRow=(r:Row):ItemSummary=>({repo:r.repo,number:r.number,kind:r.kind,title:r.title,author:r.author,labels:JSON.parse(r.labels),state:r.state==='closed'?'closed':'open',
+  ...r.kind==='pr'?{merged:r.merged===1,draft:r.draft===1}:{},url:r.url});
+
+ // What a webhook says about an item, kept so later events (checks) can name it.
+ function summary(repo:string,kind:'pr'|'issue',i:Record<string,any>):ItemSummary{
+  const before=known(repo,i.number);
+  // An issue_comment on a pull request carries the issue side of it: no merge, no draft.
+  const merged=kind==='pr'?(typeof i.merged==='boolean'?i.merged:i.merged_at?true:before?before.merged===1:false):undefined;
+  const draft=kind==='pr'?(typeof i.draft==='boolean'?i.draft:before?before.draft===1:false):undefined;
+  return {repo,number:i.number,kind,title:String(i.title??'').slice(0,300),author:login(i.user),labels:labelsOf(i),state:i.state==='closed'?'closed':'open',
+   ...kind==='pr'?{merged,draft}:{},url:htmlUrl(repo,kind,i.number,kind==='pr'&&i.pull_request?.html_url?i.pull_request.html_url:i.html_url)};
+ }
+ function keep(s:ItemSummary,head?:string|null){
+  const before=known(s.repo,s.number);
+  const checks=head&&before?.head&&before.head!==head?null:before?.checks??null;   // a new head starts its checks afresh
+  db.run(`INSERT INTO item (repo,number,kind,title,author,labels,state,merged,draft,url,head,checks,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+   ON CONFLICT (repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,author=excluded.author,labels=excluded.labels,state=excluded.state,merged=excluded.merged,
+    draft=excluded.draft,url=excluded.url,head=coalesce(excluded.head,item.head),checks=excluded.checks,updated_at=excluded.updated_at`,
+   [before?.repo??s.repo,s.number,s.kind,s.title,s.author,JSON.stringify(s.labels),s.state,s.merged?1:0,s.draft?1:0,s.url,head??null,checks,store.now()]);
+ }
+ const subject=(s:{repo:string,number:number})=>`${s.repo}#${s.number}`;
+ const resultBase=(t:Task,s:{repo:string,number:number,url:string})=>({task:String(t.id),repo:s.repo,number:s.number,url:s.url,role:t.role,item:t.number,item_kind:t.kind});
+
+ function itemChanged(emit:Emit,name:string,action:string,repo:string,p:Record<string,any>){
+  const kind=name==='pull_request'?'pr':'issue';
+  const i=record(kind==='pr'?p.pull_request:p.issue)!;
+  const s=summary(repo,kind,i);
+  const head=kind==='pr'&&typeof i.head?.sha==='string'?i.head.sha:null;
+  keep(s,head);
+  const by=login(p.sender);
+  const pr=kind==='pr'?{head,base:typeof i.base?.ref==='string'?i.base.ref:null}:{};
+  if(action==='opened'||action==='reopened'){
+   emit('item.opened',subject(s),{...s,action,by,...pr,body:excerpt(i.body)});
+   if(kind==='pr'&&action==='reopened')for(const t of coord.tasksForPull(repo,s.number))db.run('UPDATE task SET closed_at=NULL WHERE id=?',[t.id]);
+   return 'opened';
+  }
+  if(action==='closed'){
+   emit('item.closed',subject(s),{...s,action,by,...kind==='issue'&&typeof i.state_reason==='string'?{reason:i.state_reason}:{}});
+   if(kind==='pr')for(const t of coord.tasksForPull(repo,s.number)){
+    const merged=s.merged===true;
+    db.run(`UPDATE task SET ${merged?'merged_at':'closed_at'}=? WHERE id=?`,[store.now(),t.id]);
+    emit(merged?'result.merged':'result.closed',String(t.id),{...resultBase(t,s),by});
+   }
+   return 'closed';
+  }
+  const label=typeof record(p.label)?.name==='string'?String(p.label.name):undefined;
+  const reviewer=login(p.requested_reviewer)??(typeof record(p.requested_team)?.slug==='string'?`team:${p.requested_team.slug}`:null);
+  const changes=record(p.changes)?Object.keys(p.changes).slice(0,10):undefined;
+  emit('item.updated',subject(s),{...s,action,by,...pr,...label!==undefined?{label}:{},...reviewer?{reviewer}:{},
+   ...changes?{changes}:{},...action==='edited'&&changes?.includes('body')?{body:excerpt(i.body)}:{}});
+  return 'updated';
+ }
+
+ // Checks finished on a commit: every open pull request at that head hears it.
+ async function pullsAt(repo:string,sha:string,given:unknown[]):Promise<number[]>{
+  const numbers=new Set<number>();
+  for(const pr of given)if(posInt(record(pr)?.number)&&(record(record(pr)!.base)?.repo?.full_name??repo).toLowerCase()===repo.toLowerCase())numbers.add(record(pr)!.number);
+  for(const r of db.query<{number:number},[string,string]>("SELECT number FROM item WHERE lower(repo)=lower(?) AND head=? AND kind='pr'").all(repo,sha))numbers.add(r.number);
+  if(!numbers.size&&app){
+   // A fork's pull request is not in the payload: ask GitHub which pull requests have this commit.
+   const inst=db.query<{installation_id:number},[string]>('SELECT installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.installation_id;
+   if(inst)try{
+    const r=await app.installationCall(inst,'GET',`/repos/${repo}/commits/${sha}/pulls`,undefined,2*1024*1024);
+    if(r.status===200&&Array.isArray(r.body))for(const pr of r.body as any[])if(posInt(pr?.number)&&pr.state==='open')numbers.add(pr.number);
+   }catch(e){log({level:'warn',job:'items',repo,error:String((e as Error)?.message??e).slice(0,200)})}
+  }
+  return [...numbers].slice(0,20);
+ }
+ async function checks(repo:string,p:Record<string,any>,name:string){
+  let sha:string,run:string,conclusion:string,url:string|null;
+  if(name==='check_suite'){
+   const s=record(p.check_suite);
+   if(p.action!=='completed'||!s||typeof s.head_sha!=='string'||typeof s.conclusion!=='string')return 'ignored';
+   sha=s.head_sha;conclusion=s.conclusion;
+   run=String(record(s.app)?.slug??record(s.app)?.name??'checks').slice(0,100);
+   url=null;
+  }else{
+   if(typeof p.sha!=='string'||!['success','failure','error'].includes(p.state))return 'ignored';
+   sha=p.sha;conclusion=p.state;run=String(p.context??'status').slice(0,100);
+   url=typeof p.target_url==='string'&&/^https:\/\//.test(p.target_url)?p.target_url.slice(0,500):null;
+  }
+  if(!/^[0-9a-f]{40}$/.test(sha))return 'ignored';
+  const numbers=await pullsAt(repo,sha,name==='check_suite'?(Array.isArray(p.check_suite.pull_requests)?p.check_suite.pull_requests:[]):[]);
+  if(!numbers.length)return 'ignored';
+  const merge=(old:string|null):Checks=>{
+   let c:Checks|null=null;
+   try{c=old?JSON.parse(old):null}catch{c=null}
+   if(!c||c.sha!==sha)c={sha,runs:{}};
+   c.runs[run]=conclusion;
+   return c;
+  };
+  return store.write(emit=>{
+   for(const number of numbers){
+    const row=known(repo,number);
+    // A late result for a head the pull request has moved past is told, but not kept.
+    const current=!row?.head||row.head===sha;
+    const c=merge(row?.head===sha?row.checks:null);
+    if(row&&current)db.run('UPDATE item SET checks=?,head=?,updated_at=? WHERE repo=? AND number=?',[JSON.stringify(c),sha,store.now(),row.repo,number]);
+    const s:ItemSummary=row?fromRow(row):{repo,number,kind:'pr',title:'',author:null,labels:[],state:'open',url:htmlUrl(repo,'pr',number,null)};
+    const state=checksState(c)!;
+    const check={name:run,conclusion,sha,...url?{url}:{},source:name};
+    emit('item.checks',subject(s),{...s,action:'completed',check,checks:state.state,failing:state.failing});
+    for(const t of coord.tasksForPull(repo,number)){
+     const tc=current?merge(t.checks):c;
+     if(current)db.run('UPDATE task SET checks=? WHERE id=?',[JSON.stringify(tc),t.id]);
+     const ts=checksState(tc)!;
+     emit('result.checks',String(t.id),{...resultBase(t,s),check,checks:ts.state,failing:ts.failing});
+    }
+   }
+   return `checks ${numbers.join(',')}`;
+  });
+ }
+
+ return {
+  // Records one webhook of a registered project as events. Returns what it did, for the log.
+  async handle(name:string,p:Record<string,any>):Promise<string>{
+   const repo=record(p.repository)?.full_name,action=String(p.action??'');
+   if(!isRepo(repo))return 'ignored';
+   if(name==='check_suite'||name==='status')return checks(repo,p,name);
+   return store.write(emit=>{
+    if(name==='issues'||name==='pull_request'){
+     const i=record(name==='pull_request'?p.pull_request:p.issue);
+     if(!i||!posInt(i.number))return 'ignored';
+     const actions=name==='issues'?['opened','reopened','edited','closed','labeled','unlabeled']
+      :['opened','reopened','edited','closed','labeled','unlabeled','synchronize','ready_for_review','converted_to_draft','review_requested','review_request_removed'];
+     return actions.includes(action)?itemChanged(emit,name,action,repo,p):'ignored';
+    }
+    if(name==='issue_comment'){
+     const i=record(p.issue),c=record(p.comment);
+     if(action!=='created'||!i||!c||!posInt(i.number))return 'ignored';
+     const kind=i.pull_request?'pr':'issue';
+     const s=summary(repo,kind,i);
+     keep(s);
+     emit('item.commented',subject(s),{...s,action,by:login(p.sender),comment:{id:c.id,author:login(c.user),...excerpt(c.body),url:typeof c.html_url==='string'?c.html_url:s.url,
+      kinetic:!!app&&record(c.performed_via_github_app)?.id===app.appId}});
+     return 'commented';
+    }
+    if(name==='pull_request_review'){
+     const i=record(p.pull_request),r=record(p.review);
+     if(action!=='submitted'||!i||!r||!posInt(i.number))return 'ignored';
+     const s=summary(repo,'pr',i);
+     keep(s,typeof i.head?.sha==='string'?i.head.sha:null);
+     const review={id:r.id,author:login(r.user),state:String(r.state??'').toLowerCase().slice(0,40),...excerpt(r.body),url:typeof r.html_url==='string'?r.html_url:s.url};
+     emit('item.reviewed',subject(s),{...s,action,by:login(p.sender),review});
+     for(const t of coord.tasksForPull(repo,s.number)){
+      // A plain comment does not change where a review stands.
+      if(review.state==='approved'||review.state==='changes_requested'||review.state==='dismissed'||!t.review_state)db.run('UPDATE task SET review_state=? WHERE id=?',[review.state,t.id]);
+      emit('result.reviewed',String(t.id),{...resultBase(t,s),review});
+     }
+     return 'reviewed';
+    }
+    return 'ignored';
+   });
+  },
+  known,
+ };
+}
+export type ItemEvents=ReturnType<typeof itemEvents>;

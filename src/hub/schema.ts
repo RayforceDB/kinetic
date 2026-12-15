@@ -429,6 +429,59 @@ CREATE TABLE IF NOT EXISTS web_session (
 CREATE INDEX IF NOT EXISTS web_session_expiry ON web_session (expires_at);
 `;
 
+// Version 7: the brain sees all work. A role may belong to one project (role.project, '' for the
+// whole hub), so names are unique per (name, project) and the table is rebuilt with that key. item
+// keeps what GitHub's webhooks last said about each issue and pull request of a project, whether
+// labelled or not, with its checks at the latest head (checks, JSON); pending_priority a priority to apply when the task for (repo, number, role) opens;
+// a task whose pull request Kinetic opened keeps how it ended on GitHub (merged_at, closed_at), its
+// latest review (review_state) and its checks at the latest head (checks, JSON).
+export const itemDdl=`
+CREATE TABLE IF NOT EXISTS item (
+ repo TEXT NOT NULL,
+ number INTEGER NOT NULL,
+ kind TEXT NOT NULL CHECK (kind IN ('pr','issue')),
+ title TEXT NOT NULL,
+ author TEXT,
+ labels TEXT NOT NULL DEFAULT '[]',
+ state TEXT NOT NULL,
+ merged INTEGER NOT NULL DEFAULT 0,
+ draft INTEGER NOT NULL DEFAULT 0,
+ url TEXT NOT NULL,
+ head TEXT,
+ checks TEXT,
+ updated_at INTEGER NOT NULL,
+ PRIMARY KEY (repo, number)
+) STRICT;
+CREATE INDEX IF NOT EXISTS item_head ON item (head) WHERE head IS NOT NULL;
+CREATE TABLE IF NOT EXISTS pending_priority (
+ repo TEXT NOT NULL,
+ number INTEGER NOT NULL,
+ role TEXT NOT NULL,
+ priority INTEGER NOT NULL,
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY (repo, number, role)
+) STRICT;
+`;
+function brainSchema(db:Database){
+ const sql=db.query<{sql:string},[]>("SELECT sql FROM sqlite_schema WHERE type='table' AND name='role'").get()?.sql??'';
+ if(!/\bproject\b/.test(sql)){
+  db.run(`CREATE TABLE role_v7 (
+   name TEXT NOT NULL,
+   project TEXT NOT NULL DEFAULT '',
+   prompt TEXT NOT NULL,
+   version INTEGER NOT NULL,
+   updated_at INTEGER NOT NULL,
+   PRIMARY KEY (name, project)
+  ) STRICT`);
+  db.run("INSERT INTO role_v7 (name,project,prompt,version,updated_at) SELECT name,'',prompt,version,updated_at FROM role");
+  db.run('DROP TABLE role');
+  db.run('ALTER TABLE role_v7 RENAME TO role');
+ }
+ for(const [column,type] of [['merged_at','INTEGER'],['closed_at','INTEGER'],['review_state','TEXT'],['checks','TEXT']])
+  if(!columns(db,'task').has(column))db.run(`ALTER TABLE task ADD COLUMN ${column} ${type}`);
+ db.exec(itemDdl);
+}
+
 export const migrations:((db:Database)=>void)[]=[
  db=>{
   // Add columns before the statements that index them.
@@ -445,9 +498,10 @@ export const migrations:((db:Database)=>void)[]=[
  // state, PKCE verifier and where to return) for ten minutes; web_session a signed-in browser,
  // by the SHA-256 of the session id in its cookie, with its CSRF token. No GitHub token is kept.
  db=>db.exec(webSessionDdl),
- // Version 6: a token's scope. 'operator' may do everything; 'brain' (a teneral or other coordinating
- // agent) may not create or revoke tokens or mute anyone.
+ // Version 6: a token's scope, 'operator' or 'brain' (a teneral or other coordinating agent). Since
+ // version 7 both may do everything; the scope only labels who acted in the audit trail.
  db=>{if(!columns(db,'token').has('scope'))db.run("ALTER TABLE token ADD COLUMN scope TEXT NOT NULL DEFAULT 'operator' CHECK (scope IN ('operator','brain'))")},
+ db=>brainSchema(db),
 ];
 export const schemaVersion=migrations.length;
 

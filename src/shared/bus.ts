@@ -61,8 +61,9 @@ export type TaskGet = { task: string };
 export type MessagesBy = { login: string; limit?: number };
 // The board's roles: anyone reads them; operators define and remove them. base is the version the
 // editor started from (0 for a new role): a change made meanwhile is refused as stale.
-export type RoleName = { name: string };
-export type RoleDefine = { name: string; prompt: string; base?: number };
+// project: the repository a role belongs to (OWNER/NAME); omitted, the hub-wide role.
+export type RoleName = { name: string; project?: string };
+export type RoleDefine = { name: string; prompt: string; base?: number; project?: string };
 // A project's open issues and pull requests; maintainers and operators give one to agents (adds the label) or withdraw it.
 export type ProjectItemsQuery = { repo: string };
 export type ProjectGive = { repo: string; number: number; role?: string };
@@ -130,10 +131,10 @@ export const check = {
   'project.items': (p: unknown): ProjectItemsQuery | null => isObj(p) && isRepo(p.repo) ? p as ProjectItemsQuery : null,
   'project.give': (p: unknown): ProjectGive | null => isObj(p) && isRepo(p.repo) && pos(p.number) && (p.role === undefined || isRoleName(p.role)) ? p as ProjectGive : null,
   'project.withdraw': (p: unknown): ProjectWithdraw | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as ProjectWithdraw : null,
-  'role.history': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) ? p as RoleName : null,
-  'role.remove': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) ? p as RoleName : null,
+  'role.history': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,
+  'role.remove': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,
   'role.define': (p: unknown): RoleDefine | null => isObj(p) && isRoleName(p.name) && typeof p.prompt === 'string' && text(p.prompt, limits.prompt)
-    && (p.base === undefined || nat(p.base)) ? p as RoleDefine : null,
+    && (p.base === undefined || nat(p.base)) && (p.project === undefined || isRepo(p.project)) ? p as RoleDefine : null,
 };
 
 // Validators a node applies to what its hub sends.

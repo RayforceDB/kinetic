@@ -22,7 +22,7 @@ test('MCP needs a bearer token; operators get the steering tools, agents only th
   const init=await h.mcp(op,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'test',version:'1'}});
   expect(init.result).toMatchObject({protocolVersion:'2025-06-18',serverInfo:{name:'kinetic-hub'},capabilities:{tools:{},resources:{}}});
   const names=(await h.mcp(op,'tools/list')).result.tools.map((t:any)=>t.name).sort();
-  expect(names).toEqual(['contributors_list','events_since','mute','role_define','role_remove','room_create','room_post','room_read','rooms_list','task_cancel','task_get','task_prioritize','task_reopen','tasks_list','token_create','token_revoke','unmute','usage_summary','waiting_list']);
+  expect(names).toEqual(['contributors_list','events_since','item_comment','item_get','item_give','item_withdraw','mute','project_items','role_define','role_remove','room_create','room_post','room_read','rooms_list','task_cancel','task_get','task_prioritize','task_reopen','tasks_list','token_create','token_revoke','unmute','usage_summary','waiting_list']);
   for(const n of names)expect(n).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
   open(h);
   const {assign}=await working(h,'alice',7);
@@ -227,18 +227,25 @@ test('handoff to a named agent, and to the queue, carries journal, patch and thr
  }finally{await h.stop()}
 });
 
-test('a brain-scoped token steers work but cannot manage tokens or mutes',async()=>{
+test('a brain-scoped token has every operator tool; events say which token acted',async()=>{
  const h=await startHub();
  try{
-  const brain=createToken(h.db,'morsel',Date.now(),'brain');
-  const names=(await h.mcp(brain,'tools/list')).result.tools.map((t:{name:string})=>t.name);
-  for(const n of ['tasks_list','role_define','task_prioritize','room_post'])expect(names).toContain(n);
-  for(const n of ['token_create','token_revoke','mute','unmute'])expect(names).not.toContain(n);
-  const refused=await h.mcp(brain,'tools/call',{name:'token_create',arguments:{name:'x'}});
-  expect(refused.error ?? refused.result?.isError).toBeTruthy();
-  // An operator token still has them, and can mint a brain token.
-  const op=h.token('op');
-  const made=await h.tool(op,'token_create',{name:'second-brain',scope:'brain'});
-  expect(JSON.stringify(made)).toContain('"scope":"brain"');
+  const brain=createToken(h.db,'morsel',Date.now(),'brain'),op=h.token('op');
+  const names=async(t:string)=>(await h.mcp(t,'tools/list')).result.tools.map((t:{name:string})=>t.name).sort();
+  expect(await names(brain)).toEqual(await names(op));
+  for(const n of ['token_create','token_revoke','mute','unmute','project_items','item_get','item_give','item_withdraw','item_comment'])expect(await names(brain)).toContain(n);
+  expect(await h.tool(brain,'token_create',{name:'helper',scope:'brain'})).toMatchObject({name:'helper',scope:'brain',token:expect.stringMatching(/^kht_/)});
+  expect(await h.tool(brain,'mute',{who:'spammer'})).toEqual({muted:'spammer'});
+  expect(await h.tool(brain,'unmute',{who:'spammer'})).toEqual({unmuted:'spammer'});
+  expect(await h.tool(brain,'token_revoke',{name:'helper'})).toEqual({revoked:'helper'});
+  await h.tool(brain,'role_define',{name:'triage',prompt:'Sort it.'});
+  const by={token:'morsel',scope:'brain'};
+  expect(events(h,'token.created').at(-1)).toEqual({subject:'helper',scope:'brain',by});
+  expect(events(h,'token.revoked').at(-1)).toEqual({subject:'helper',by});
+  expect(events(h,'mute.added').at(-1)).toEqual({subject:'spammer',by});
+  expect(events(h,'role.defined').at(-1)).toMatchObject({subject:'triage',version:1,by});
+  // An operator token is labelled as one.
+  await h.tool(op,'role_define',{name:'triage',prompt:'Sort it well.'});
+  expect(events(h,'role.defined').at(-1)).toMatchObject({version:2,by:{token:'op',scope:'operator'}});
  }finally{await h.stop()}
 });

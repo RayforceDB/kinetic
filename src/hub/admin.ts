@@ -35,28 +35,32 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
  try{
   if(command==='role'){
    const [sub,name]=args;
+   // --project=OWNER/NAME: that project's role rather than the hub-wide one.
+   const project=flags.get('project');
+   if(project==='true')return usage('role ... --project=OWNER/NAME');
+   const scope=project?` of ${project}`:'';
    if(sub==='list'&&!name){
-    for(const role of coord.roles())io.out(`${role.name}\tv${role.version}\t${when(role.updated_at)}\t${role.prompt.split('\n')[0]!.slice(0,80)}`);
+    for(const role of coord.roles())io.out(`${role.name}${role.project?`@${role.project}`:''}\tv${role.version}\t${when(role.updated_at)}\t${role.prompt.split('\n')[0]!.slice(0,80)}`);
     return 0;
    }
-   if(sub==='show'&&name){const role=coord.role(name);if(!role){io.err(`No role ${name}.`);return 1}io.out(role.prompt);return 0}
+   if(sub==='show'&&name){const role=coord.roleIn(name,project??'');if(!role){io.err(`No role ${name}${scope}.`);return 1}io.out(role.prompt);return 0}
    if(sub==='set'&&name){
     const file=flags.get('prompt-file');
     if(!file||file==='true')return usage('role set NAME --prompt-file=FILE');
     let prompt:string;
     try{prompt=readFileSync(file,'utf8')}catch(e){io.err(`Cannot read ${file}: ${(e as NodeJS.ErrnoException).code??(e as Error).message}`);return 1}
-    const r=await change('role_define',{name,prompt},()=>({version:coord.defineRole(name,prompt)}));
+    const r=await change('role_define',{name,prompt,...project?{project}:{}},()=>({version:coord.defineRole(name,prompt,undefined,project)}));
     if(!r)return 1;
-    io.err(`Role ${name} is now version ${r.version}.`);
+    io.err(`Role ${name}${scope} is now version ${r.version}.`);
     return 0;
    }
    if(sub==='rm'&&name){
-    const r=await change('role_remove',{name},()=>{if(!coord.removeRole(name))throw Error(`No role ${name}.`);return {removed:name}});
+    const r=await change('role_remove',{name,...project?{project}:{}},()=>{if(!coord.removeRole(name,undefined,project))throw Error(`No role ${name}${scope}.`);return {removed:name}});
     if(!r)return 1;
-    io.err(`Removed role ${name}. Labels kinetic:${name} no longer open tasks.`);
+    io.err(`Removed role ${name}${scope}. Labels kinetic:${name} no longer open tasks${project?` in ${project}, unless the hub has a role ${name}`:''}.`);
     return 0;
    }
-   return usage('role list | role show NAME | role set NAME --prompt-file=FILE | role rm NAME');
+   return usage('role list | role show NAME [--project=OWNER/NAME] | role set NAME --prompt-file=FILE [--project=OWNER/NAME] | role rm NAME [--project=OWNER/NAME]');
   }
   if(command==='token'){
    const [sub,name]=args;

@@ -1,10 +1,11 @@
+import * as L from "lucide-react";
 import { useEffect, useState } from "react";
 import { Bot, ExternalLink, MessageSquare, RefreshCw, Search, Undo2 } from "lucide-react";
 import { call, callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
 import { ago } from "../format";
 import { KindIcon } from "../icons";
 import { taskPath } from "../route";
-import type { ProjectItem, ProjectItems, RolesList } from "../types";
+import type { Activity, ProjectItem, ProjectItems, RolesList } from "../types";
 import { Link, Section, StateBadge } from "../ui";
 
 // A project's open issues and pull requests, read from GitHub by the hub
@@ -79,7 +80,7 @@ function Give({ repo, item, roles, onDone }: { repo: string; item: ProjectItem; 
       <label className="sr-only" htmlFor={`role-${item.number}`}>Role</label>
       <select id={`role-${item.number}`} value={role} onChange={(e) => setRole(e.target.value)} autoFocus>
         <option value="">{def} (default, label kinetic)</option>
-        {(roles?.roles ?? []).filter((r) => r.name !== def).map((r) => <option key={r.name} value={r.name}>{r.name} (kinetic:{r.name})</option>)}
+        {[...new Set((roles?.roles ?? []).filter((r) => r.name !== def && (!r.project || r.project.toLowerCase() === repo.toLowerCase())).map((r) => r.name))].map((n) => <option key={n} value={n}>{n} (kinetic:{n})</option>)}
       </select>
       <button type="button" className="btn small primary" disabled={busy} onClick={() => act(() => call("project.give", { repo, number: item.number, ...(role ? { role } : {}) }))}>
         {busy ? "Adding the label..." : "Add label"}
@@ -87,6 +88,47 @@ function Give({ repo, item, roles, onDone }: { repo: string; item: ProjectItem; 
       <button type="button" className="btn small" onClick={() => setOpen(false)}>Cancel</button>
       {error && <p className="error" role="alert">{error}</p>}
     </div>
+  );
+}
+
+/** One line of what happened on the project's items, as the brain hears it (item.* and result.* events). */
+function activityText(a: Activity): { icon: L.LucideIcon; text: string } {
+  const what = a.kind === "pr" ? "pull request" : "issue";
+  switch (a.type) {
+    case "item.opened": return { icon: a.kind === "pr" ? L.GitPullRequest : L.CircleDot, text: `${a.action === "reopened" ? "reopened" : "opened"} the ${what}` };
+    case "item.closed": return { icon: a.merged ? L.GitMerge : L.CircleX, text: a.merged ? "merged the pull request" : `closed the ${what}` };
+    case "item.commented": return { icon: L.MessageSquare, text: "commented" };
+    case "item.reviewed": return { icon: L.Eye, text: `reviewed: ${(a.review ?? "").replace("_", " ")}` };
+    case "item.checks": return { icon: a.checks === "failure" ? L.CircleX : L.CircleCheck, text: `checks ${a.check}: ${a.conclusion}` };
+    case "item.updated": return { icon: a.action === "labeled" || a.action === "unlabeled" ? L.Tag : L.Pencil, text: a.action === "labeled" ? `added ${a.label}` : a.action === "unlabeled" ? `removed ${a.label}` : (a.action ?? "updated").replace(/_/g, " ") };
+    case "result.merged": return { icon: L.GitMerge, text: `Kinetic's pull request for #${a.item} was merged` };
+    case "result.closed": return { icon: L.GitPullRequestClosed, text: `Kinetic's pull request for #${a.item} was closed without merging` };
+    case "result.reviewed": return { icon: L.Eye, text: `Kinetic's pull request for #${a.item} was reviewed: ${(a.review ?? "").replace("_", " ")}` };
+    case "result.checks": return { icon: a.checks === "failure" ? L.CircleX : L.CircleCheck, text: `checks on Kinetic's pull request for #${a.item}: ${a.checks}` };
+    default: return { icon: L.Activity, text: a.type };
+  }
+}
+
+function ActivityList({ activity }: { activity: Activity[] }) {
+  if (!activity.length) return <p className="column-empty">Nothing yet: events arrive as GitHub sends them.</p>;
+  return (
+    <ul className="activity">
+      {activity.map((a) => {
+        const { icon: I, text } = activityText(a);
+        return (
+          <li key={a.seq} className={`act ${a.type.startsWith("result.") ? "act-result" : ""}`}>
+            <I aria-hidden="true" className="act-icon" />
+            <span className="act-body">
+              <span className="mono">#{a.number}</span> {a.by ? <strong>@{a.by}</strong> : null} {text}
+              {a.task ? <> · <Link to={taskPath(a.task)} label={`Task ${a.task}`}>task {a.task}</Link></> : null}
+              {a.title && !a.type.startsWith("result.") ? <span className="muted"> · {a.title}</span> : null}
+              {a.text ? <span className="act-text">{a.text}</span> : null}
+            </span>
+            <span className="muted small act-when" title={new Date(a.ts).toLocaleString()}>{a.url ? <a href={a.url} rel="noopener noreferrer">{ago(a.ts)}</a> : ago(a.ts)}</span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -170,6 +212,12 @@ export function ProjectItemsSection({ repo }: { repo: string }) {
             );
           })}
         </ul>
+      )}
+      {data?.activity && (
+        <div className="activity-wrap">
+          <h3 className="label"><L.Activity aria-hidden="true" /> Recent activity <span className="muted small">operators only: every issue and pull request, as the brain sees it</span></h3>
+          <ActivityList activity={data.activity} />
+        </div>
       )}
     </Section>
   );
