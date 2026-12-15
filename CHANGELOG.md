@@ -3,6 +3,12 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.0.1
+
+- On macOS, `kinetic` starts Docker Desktop or OrbStack when it is installed
+  but not running, and waits for it, instead of stopping with an error. When
+  no container engine is installed it names what to install.
+
 ## 1.0.0
 
 Kinetic 1.0 turns the 0.2 prototype into volunteer computing for open source.

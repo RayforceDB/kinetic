@@ -184,7 +184,7 @@ d=$FIXTURE_ENGINE
 printf '%s\n' "${0##*/} $*" >> "$d/calls"
 have() { touch "$d/images/$(printf '%s' "$1" | tr '/:' '__')"; }
 case "$1" in
-    info) exit 0 ;;
+    info) [ -z "${FIXTURE_DOWN:-}" ] || [ -f "$d/opened" ] || exit 1; exit 0 ;;
     container) [ -f "$d/state" ] || exit 1; cat "$d/state" ;;
     image) [ -f "$d/images/$(printf '%s' "$3" | tr '/:' '__')" ] || exit 1 ;;
     pull)
@@ -218,6 +218,17 @@ case "$1" in
 esac
 PATH=/usr/bin:/bin exec id "$@"
 STUB
+# macOS: uname says Darwin when FIXTURE_OS asks for it; open "starts" the Docker app.
+cat > "$engine_dir/bin/uname" <<'STUB'
+#!/bin/sh
+case "$1" in -s) printf '%s\n' "${FIXTURE_OS:-Linux}" ;; -m) printf 'x86_64\n' ;; *) exec /usr/bin/uname "$@" ;; esac
+STUB
+cat > "$engine_dir/bin/open" <<'STUB'
+#!/bin/sh
+printf '%s\n' "open $*" >> "$FIXTURE_ENGINE/calls"
+touch "$FIXTURE_ENGINE/opened"
+STUB
+chmod +x "$engine_dir/bin/uname" "$engine_dir/bin/open"
 chmod +x "$engine_dir/bin/docker" "$engine_dir/bin/id"
 cp "$engine_dir/bin/docker" "$engine_dir/bin/podman"
 wrapper="$fixture_home/.local/bin/kinetic"
@@ -320,6 +331,17 @@ contains '--userns=keep-id' "$calls"
 # Extra options reach the container.
 KINETIC_DOCKER_ARGS='--memory 8g --cpus 4' wrap status
 contains '--memory 8g --cpus 4' "$calls"
+# On macOS a Docker that is installed but not running is started, and kinetic waits for it.
+mkdir -p "$fixture_home/Applications/Docker.app"
+rm -f "$engine_dir/opened"
+FIXTURE_DOWN=1 FIXTURE_OS=Darwin wrap status
+contains 'Docker is not running. Starting Docker' "$engine_dir/out"
+contains 'open -a Docker' "$calls"
+rm -f "$engine_dir/opened"
+# On Linux it says to start it.
+if FIXTURE_DOWN=1 wrap status; then exit 1; fi
+contains 'installed but not running' "$engine_dir/out"
+rmdir "$fixture_home/Applications/Docker.app"
 # Without docker or podman it says what to install.
 if FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH=/nonexistent "$shell" "$wrapper" up > "$engine_dir/out" 2>&1; then exit 1; fi
 contains 'install Docker' "$engine_dir/out"

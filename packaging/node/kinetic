@@ -55,10 +55,34 @@ if [ -z "$engine" ]; then
     fi
 fi
 need_engine() {
-    [ -n "$engine" ] && command -v "$engine" >/dev/null 2>&1 ||
+    if [ -z "$engine" ] || ! command -v "$engine" >/dev/null 2>&1; then
+        if [ "$(uname -s)" = Darwin ]; then
+            fail 'Kinetic runs in a container. Install Docker Desktop (https://www.docker.com/products/docker-desktop/, or brew install --cask docker), OrbStack (https://orbstack.dev) or Podman, then run kinetic again.'
+        fi
         fail 'Kinetic runs in a container: install Docker (https://docs.docker.com/get-docker/) or Podman, then run kinetic again.'
-    "$engine" info >/dev/null 2>&1 ||
-        fail "$engine is installed but not running, or this user may not use it. Start it (Docker Desktop on macOS), then run kinetic again."
+    fi
+    "$engine" info >/dev/null 2>&1 && return 0
+    # On macOS the engine is an app that may simply not be open: start it and wait for it.
+    if [ "$(uname -s)" = Darwin ] && [ "$engine" = docker ]; then
+        app=
+        if [ -d /Applications/OrbStack.app ] || [ -d "$HOME/Applications/OrbStack.app" ]; then app=OrbStack
+        elif [ -d /Applications/Docker.app ] || [ -d "$HOME/Applications/Docker.app" ]; then app=Docker
+        fi
+        if [ -n "$app" ]; then
+            say "Docker is not running. Starting $app..."
+            open -a "$app" >/dev/null 2>&1 || true
+            waited=0
+            while [ "$waited" -lt 120 ]; do
+                sleep 2; waited=$((waited + 2))
+                if "$engine" info >/dev/null 2>&1; then say "$app is running."; return 0; fi
+            done
+            fail "$app did not start within two minutes. Open it yourself, wait until it says it is running, then run kinetic again."
+        fi
+    fi
+    if [ "$engine" = podman ]; then
+        fail 'Podman is installed but not running. Start it (podman machine start on macOS), then run kinetic again.'
+    fi
+    fail "$engine is installed but not running, or this user may not use it. Start it (Docker Desktop on macOS), then run kinetic again."
 }
 
 case "$version" in @*) version=dev ;; esac
