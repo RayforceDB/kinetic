@@ -309,6 +309,116 @@ test('a restart after a missed push to a labelled pull request marks its finishe
  }finally{await r.done()}
 });
 
+// Task 419: a labelled pull request the start-up reads at a head (B) a webhook has already moved past (C).
+// A: the hub knew B and had work there (nothing moved while it was down); null: it never saw the pull request.
+for(const known of ['A','null'] as const)test(`a restart whose read of a labelled pull request (hub knew ${known}) races a webhook for a newer head opens nothing at the stale head`,async()=>{
+ const gh=world(),r=await restarts(gh);
+ const f1='f'.repeat(40),c3='3'.repeat(40);
+ try{
+  let h=await r.boot();
+  if(known==='A'){
+   item(gh,21).labels.push('kinetic');
+   await h.webhook('pull_request',gh.payload('labeled',repo,21,{label:{name:'kinetic'}}));
+   expect(tasks(h).map(t=>[t.ref,t.role,t.state])).toEqual([[f1,'review','open']]);
+  }
+  await r.down();
+  if(known==='null')item(gh,21).labels.push('kinetic');   // labelled while the hub was down
+  // The boot reads #21 at B (F1); before its answer is handled, C is pushed and its webhook delivered.
+  let raced=false;
+  h=await r.boot(async(next,input,init)=>{
+   const res=await next(input,init);
+   if(!raced&&new URL(input).pathname===`/repos/${repo}/pulls/21`){
+    raced=true;
+    item(gh,21).pr!.head=c3;
+    await r.hub().webhook('pull_request',gh.payload('synchronize',repo,21));
+   }
+   return res;
+  });
+  expect(raced).toBe(true);
+  // C is the live work; nothing was opened at B after it, and C was not superseded.
+  const live=tasks(h).filter(t=>['open','assigned','waiting'].includes(t.state));
+  expect(live.map(t=>[t.ref,t.role])).toEqual([[c3,'review']]);
+  expect(tasks(h).filter(t=>t.ref===f1).map(t=>t.state)).toEqual(known==='A'?['superseded']:[]);
+  expect(events(h,'task.superseded').map(e=>e.subject)).toEqual(known==='A'?['1']:[]);
+  expect(headOf(h,21)).toBe(c3);
+  // Control: another boot with GitHub where the webhook left it opens nothing more and cancels nothing.
+  const n=tasks(h).length;
+  await r.down();
+  h=await r.boot();
+  expect(tasks(h)).toHaveLength(n);
+  expect(tasks(h).filter(t=>t.state==='open').map(t=>[t.ref,t.role])).toEqual([[c3,'review']]);
+  expect(events(h,'task.cancelled')).toEqual([]);
+ }finally{await r.done()}
+});
+
+// Task 419: the replay of a missed push (to B) awaits the changed files for a rule's when.paths; a
+// webhook for C arrives meanwhile. The replay must not open at B after that, in the rule or by label.
+test('control: a missed-push replay that awaits changed files with no webhook meanwhile opens the rule and the label at the new head',async()=>{
+ const gh=world(),r=await restarts(gh);
+ const f1='f'.repeat(40),b2='b'.repeat(40);
+ gh.files.set(`${repo}#21`,[{filename:'src/a.ts',status:'modified',additions:1,deletions:0}]);
+ try{
+  let h=await r.boot();
+  const op=h.token('brain');
+  await h.tool(op,'role_define',{name:'audit-a',prompt:'Audit a.'});
+  await h.tool(op,'rule_define',{name:'audit-push',on:'pull_request.synchronize',roles:[{role:'audit-a'}],when:{paths:['src/**']}});
+  item(gh,21).labels.push('kinetic');
+  await h.webhook('pull_request',gh.payload('labeled',repo,21,{label:{name:'kinetic'}}));
+  await r.down();
+  item(gh,21).pr!.head=b2;
+  h=await r.boot();
+  expect(tasks(h).map(t=>[t.ref,t.role,t.state])).toEqual([[f1,'review','superseded'],[b2,'audit-a','open'],[b2,'review','open']]);
+  expect(events(h,'rule.fired').map(e=>[e.head,e.opened])).toEqual([[b2,['2']]]);
+  await r.down();
+  h=await r.boot();
+  expect(tasks(h)).toHaveLength(3);
+ }finally{await r.done()}
+});
+
+test('a missed-push replay that a webhook for a newer head overtakes while it awaits changed files opens nothing at the stale head',async()=>{
+ const gh=world(),r=await restarts(gh);
+ const f1='f'.repeat(40),b2='b'.repeat(40),c3='3'.repeat(40);
+ gh.files.set(`${repo}#21`,[{filename:'src/a.ts',status:'modified',additions:1,deletions:0}]);
+ try{
+  let h=await r.boot();
+  const op=h.token('brain');
+  await h.tool(op,'role_define',{name:'audit-a',prompt:'Audit a.'});
+  await h.tool(op,'rule_define',{name:'audit-push',on:'pull_request.synchronize',roles:[{role:'audit-a'}],when:{paths:['src/**']}});
+  item(gh,21).labels.push('kinetic');
+  await h.webhook('pull_request',gh.payload('labeled',repo,21,{label:{name:'kinetic'}}));
+  expect(tasks(h).map(t=>[t.ref,t.role,t.state])).toEqual([[f1,'review','open']]);
+  await r.down();
+  item(gh,21).pr!.head=b2;
+  // The replay at B asks for #21's files; before the answer arrives, C is pushed and its webhook delivered.
+  let raced=false;
+  h=await r.boot(async(next,input,init)=>{
+   if(!raced&&new URL(input).pathname===`/repos/${repo}/pulls/21/files`){
+    raced=true;
+    const res=await next(input,init);
+    item(gh,21).pr!.head=c3;
+    await r.hub().webhook('pull_request',gh.payload('synchronize',repo,21));
+    return res;
+   }
+   return next(input,init);
+  });
+  expect(raced).toBe(true);
+  const live=tasks(h).filter(t=>['open','assigned','waiting'].includes(t.state));
+  expect(live.map(t=>[t.ref,t.role]).sort()).toEqual([[c3,'audit-a'],[c3,'review']]);
+  expect(tasks(h).filter(t=>t.ref===b2)).toEqual([]);
+  expect(events(h,'rule.fired').map(e=>[e.head,e.opened.length])).toEqual([[c3,1]]);
+  expect(headOf(h,21)).toBe(c3);
+  // Nothing at B is published: no result was posted on the pull request.
+  expect(gh.comments.get(`${repo}#21`)??[]).toEqual([]);
+  // Control: a further boot with GitHub at C opens and supersedes nothing more.
+  const n=tasks(h).length,s=events(h,'task.superseded').length;
+  await r.down();
+  h=await r.boot();
+  expect(tasks(h)).toHaveLength(n);
+  expect(events(h,'task.superseded')).toHaveLength(s);
+  expect(events(h,'rule.fired')).toHaveLength(1);
+ }finally{await r.done()}
+});
+
 test('filters: drafts, bots, labels, base branches and changed paths',async()=>{
  const gh=world();
  gh.files.set(`${repo}#21`,[{filename:'docs/guide.md',status:'modified',additions:1,deletions:0}]);

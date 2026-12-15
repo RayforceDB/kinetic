@@ -185,7 +185,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   // Whether any rule of the repository listens for one of these triggers (so a caller fetches what an item needs only then).
   wants:(repo:string,triggers:string[])=>applying(repo).some(r=>r.on.some(t=>triggers.includes(t))),
   // Something happened to an item: every rule of its repository listening for one of the triggers opens its roles.
-  async fire(triggers:string[],i:RuleItem){
+  // still: asked after each await (the changed files), right before a rule opens; false opens nothing more.
+  async fire(triggers:string[],i:RuleItem,still?:()=>boolean){
    const matching=applying(i.repo).map(r=>({r,on:r.on.find(t=>triggers.includes(t))})).filter((x):x is {r:Rule,on:string}=>!!x.on);
    if(!matching.length)return [];
    let files:Promise<string[]|null>|null=null;
@@ -193,6 +194,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const out:NonNullable<ReturnType<typeof open>>[]=[];
    for(const {r,on} of matching){
     if(!await passes(r.when,i,filesOnce))continue;
+    if(still&&!still())break;
     const fired=store.write(emit=>open(emit,r,on,i));
     if(fired)out.push(fired);
    }
