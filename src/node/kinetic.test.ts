@@ -358,3 +358,45 @@ test('status --json contract: paired, a node that answers without a snapshot, an
  expect(none.node).toEqual({running:false});
  expect(none.paired).toBe(true);
 },30000);
+
+// capacity reads the node's own offer (its ready) and the slots its runs hold, not its want and run list:
+// a stopping run the hub no longer counts lowers the offer, a run replaced by a newer attempt holds no
+// slot, and a node that stops, drains for an update or has no agent installed offers nothing. A node
+// before 1.0.7 sends no offer: its want and its agents' running counts (or, older, its run list) stand.
+test('status --json capacity: the node\'s offer and held slots, and snapshots from older nodes',async()=>{
+ const h=home('json-offer'),env={TZ:'UTC'};pair(h);
+ for(const args of [['limits','agents','2'],['resume']])expect(cli(h,args,env).code).toBe(0);
+ const started=Date.UTC(2026,11,15,9,0,0),usage={input_tokens:0,output_tokens:0};
+ const run=(task:string,attempt:number,phase:string)=>({task,attempt,repo:'octo/demo',kind:'issue',number:1,role:'fix',title:task,started,continued:false,
+  agent:'claude',phase,events:0,waiting:false,usage,checkpoints:0,models:{}});
+ const agents=(running:number)=>[{name:'claude',label:HARNESSES.claude.label,enabled:true,quotaUntil:null,model:null,running,usage:{today:usage,total:usage}}];
+ const base={connection:{kind:'online',text:'online'},want:{agents:2,projects:'all',usable:['claude']},contribution:{today:0,week:0,total:0},outbox:0};
+ let snapshot:unknown;
+ const server=serve(join(h,'node.sock'),{changed:()=>{},state:()=>snapshot});
+ const capacity=async(s:unknown)=>{snapshot=s;const r=await cliAsync(h,['status','--json'],env);expect(r.err).toBe('');return JSON.parse(r.out).capacity};
+ try{
+  // A cancelled run that hangs: offered 1 (not the want's 2), both slots held, none free.
+  expect(await capacity({...base,running:[run('a',1,'running'),run('b',1,'stopping')],agents:agents(2),offer:{agents:1,held:2}}))
+   .toEqual({limit:2,offered:1,running:2,free:0,wake:null});
+  // A replaced attempt: three runs listed, two slots held.
+  expect(await capacity({...base,running:[run('t1',1,'stopping'),run('t1',2,'running'),run('t3',1,'running')],agents:agents(2),offer:{agents:2,held:2}}))
+   .toEqual({limit:2,offered:2,running:2,free:0,wake:null});
+  // Stopping, draining for an update, no agent installed: want allows 2, the node offers none, so none is free.
+  for(const running of [[],[run('a',1,'stopping')]])
+   expect(await capacity({...base,running,agents:agents(running.length),offer:{agents:0,held:running.length}}))
+    .toEqual({limit:2,offered:0,running:running.length,free:0,wake:null});
+  // One free slot: offered 2, one held.
+  expect(await capacity({...base,running:[run('a',1,'running')],agents:agents(1),offer:{agents:2,held:1}}))
+   .toEqual({limit:2,offered:2,running:1,free:1,wake:null});
+  // An older node (no offer): its want, and the slots from its agents' running counts, not its run list.
+  expect(await capacity({...base,running:[run('t1',1,'stopping'),run('t1',2,'running')],agents:agents(1)}))
+   .toEqual({limit:2,offered:2,running:1,free:1,wake:null});
+  // Older still (no agents either): the run list.
+  expect(await capacity({...base,running:[run('a',1,'running')]})).toEqual({limit:2,offered:2,running:1,free:1,wake:null});
+  // The text is as before: the tasks the node lists.
+  snapshot={...base,running:[run('t1',1,'stopping'),run('t1',2,'running'),run('t3',1,'running')],agents:agents(2),offer:{agents:2,held:2}};
+  const text=await cliAsync(h,['status'],env);
+  expect(text.out).toContain('Node: running · Kinetic '+pkg.version+' · online · 3 tasks running');
+  expect(text.out).not.toContain('offer');
+ }finally{server.stop()}
+},30000);

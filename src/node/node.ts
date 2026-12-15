@@ -26,7 +26,10 @@ import {retryFile,updateMode,updates,type UpdateView} from './update';
 export type RunView={task:string,attempt:number,parent?:string,repo:string,kind:string,number:number,role:string,title:string,started:number,continued:boolean,agent:AgentName}&Progress;
 // Each agent CLI: whether it is enabled, out of quota (until), how many tasks it runs and what it used.
 export type AgentView={name:AgentName,label:string,enabled:boolean,quotaUntil:number|null,model:string|null,running:number,usage:UsageTotals};
-export type Snapshot={hub:string,login?:string,connection:BusState,want:Want,reason?:string,settings:Settings,running:RunView[],outbox:number,
+// offer: what the node offers the hub now (its ready's agents: 0 while it stops, drains for an update or has
+// no enabled agent installed; fewer while stopping runs the hub no longer counts linger) and held, the slots
+// runs hold (a run replaced by a newer attempt of its task holds none). Nodes before 1.0.7 send neither.
+export type Snapshot={hub:string,login?:string,connection:BusState,want:Want,offer?:{agents:number,held:number},reason?:string,settings:Settings,running:RunView[],outbox:number,
  activity:Activity[],scope:Scope,limits:{hours:string|null,inside:boolean,today:number,cap:number|null},contribution:Contribution,usage:UsageTotals,agents:AgentView[],
  network?:{mode:NetworkMode,chosen:NetworkMode,pending:boolean},tools?:Tools|null,update?:UpdateView};
 export type NodeOptions={
@@ -94,9 +97,10 @@ export function startNode(o:NodeOptions){
  // An enabled agent that is not installed cannot take work either.
  // With it, what the hub's Nodes view shows the operators and this node's owner: its name and
  // version, how many agents it runs at most, why it takes less now, and each agent CLI's state.
+ const offer=(w:Want)=>stopped||!upd.accepting()||!w.usable.some(n=>bin(n))?0:Math.max(0,w.agents-lingering());
  const ready=():Ready=>{
   const w=want(db,held().length,now()),st=readSettings(db),t=now();
-  return {agents:stopped||!upd.accepting()||!w.usable.some(n=>bin(n))?0:Math.max(0,w.agents-lingering()),projects:w.projects,
+  return {agents:offer(w),projects:w.projects,
    name:hostname().slice(0,64),version,limit:Math.min(st.agents,32),paused:st.paused||stopped,
    ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:upd.reason()?{reason:upd.reason()!}:{},
    update:upd.ready(),
@@ -205,7 +209,7 @@ export function startNode(o:NodeOptions){
  }
  function snapshot():Snapshot{
   const w=want(db,held().length,now()),lim=limitState(db,now());
-  return {hub:o.origin,login:login(db),connection:bus.state(),want:w,...w.reason?{reason:REASON[w.reason]}:{},settings:readSettings(db),
+  return {hub:o.origin,login:login(db),connection:bus.state(),want:w,offer:{agents:offer(w),held:held().length},...w.reason?{reason:REASON[w.reason]}:{},settings:readSettings(db),
    running:[...runs.values()].map(r=>({task:r.a.task,attempt:r.a.attempt,...r.a.parent?{parent:r.a.parent}:{},repo:r.a.repo,kind:r.a.kind,number:r.a.number,role:r.a.role.name,title:r.a.title,started:r.started,continued:r.continued,agent:r.agent,...r.run.progress()})),
    outbox:box.size(),activity:recent(db,40),scope:projectScope(db),
    limits:{hours:lim.hours?formatHours(lim.hours):null,inside:lim.inside,today:lim.today,cap:lim.daily},contribution:contribution(db,now()),usage:withRunning(usageTotals(db,now())),

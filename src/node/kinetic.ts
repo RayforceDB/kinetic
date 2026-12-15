@@ -258,16 +258,19 @@ function iso(t:number){return new Date(t).toISOString()}
 // this computer; true without "online": it answered but sent no snapshot in time.
 function statusJson(db:Database,origin:string,problem:ReturnType<typeof ready>,running:boolean,snap:Snapshot|null,now=new Date()){
  const d=device(db),s=readSettings(db),w=want(db,0,now),u=usageTotals(db),l=limitState(db,now);
- // Capacity as the running node computes it, with the tasks it runs counted (as under a daily cap);
- // without a node, what one would offer now.
- const c=snap?.want??w,runningNow=snap?.running.length??0;
+ // Capacity as the running node reports it: what it offers the hub (its ready) and the slots its runs
+ // hold, which the run list overstates (a run replaced by a newer attempt holds none). From a node
+ // before 1.0.7, which reports neither: its want and the agents' running counts. Without a node, what
+ // one would offer now. Free: what the node would still accept, never more than it offers.
+ const c=snap?.want??w,offered=snap?.offer?.agents??c.agents;
+ const runningNow=snap?snap.offer?.held??(snap.agents?snap.agents.reduce((n,a)=>n+a.running,0):snap.running.length):0;
  const agents=readAgents(db).filter(a=>a.enabled);
  return {paired:!!d?.approved,login:d?.approved?d.login??null:null,hub:origin,key:problem!=='key',
   enabled:s.enabled,paused:s.paused,reason:w.reason?REASON[w.reason]:null,
   agents:{limit:s.agents,enabled:agents.map(a=>a.name),usable:w.usable,
    list:agents.map(a=>({name:a.name,label:HARNESSES[a.name].label,model:a.model??null,
     quota:blocked(a,now)?{until:a.quotaUntil?iso(a.quotaUntil):null}:null}))},
-  capacity:{limit:s.agents,offered:c.agents,running:runningNow,free:Math.max(0,c.agents-runningNow),wake:c.wake?iso(c.wake):null},
+  capacity:{limit:s.agents,offered,running:runningNow,free:Math.max(0,Math.min(offered,c.agents-runningNow)),wake:c.wake?iso(c.wake):null},
   contribution:snap?.contribution??contribution(db,now),
   projects:w.projects,network:network(dir),updates:updateMode(dir),
   hours:l.hours?formatHours(l.hours):null,inside_hours:l.inside,daily:{cap:l.daily,today:l.today,reached:!!l.daily&&l.today>=l.daily},usage:u,

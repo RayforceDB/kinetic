@@ -19,6 +19,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   The wrapper passes it through from the running or a one-off container.
   On macOS, when the wrapper starts Docker Desktop or OrbStack first, its
   progress goes to standard error, so standard output is only the JSON.
+  `capacity.offered` is what the running node offers the hub (0 while it
+  stops, drains for an update or has no enabled agent installed; one less for
+  each cancelled task that is still stopping), `capacity.running` the agent
+  slots its tasks hold (a task replaced by a newer attempt holds none, though
+  `node.runs` still lists it), and `capacity.free` never more than offered. A
+  node from before this release sends neither: status then uses what that
+  node may run and its agents' running counts.
 - `kinetic status` no longer stops with an error when an enabled agent is out
   of quota.
 
