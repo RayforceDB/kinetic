@@ -1,0 +1,94 @@
+// The kinetic.bus.v1 contract between hub and nodes, operators and subscribers:
+// JSON-RPC 2.0 over one WebSocket, one message per text frame. See ARCHITECTURE.md.
+export const PROTOCOL = 'kinetic.bus.v1';
+export const BUS_PATH = '/bus/v1';
+// Signed by a node to prove its key: "kinetic.bus.v1\n" + the hub's nonce.
+export const authMessage = (nonce: string) => `${PROTOCOL}\n${nonce}`;
+// Bounds a message must respect; the hub closes a socket that sends more.
+export const limits = Object.freeze({ frame: 1024 * 1024, entries: 200, patch: 2 * 1024 * 1024, output: 256 * 1024, prompt: 32 * 1024, agents: 32 });
+
+export type Request = { jsonrpc: '2.0'; id: number | string; method: string; params?: unknown };
+export type Notification = { jsonrpc: '2.0'; method: string; params?: unknown };
+export type Response = { jsonrpc: '2.0'; id: number | string; result?: unknown; error?: { code: number; message: string; data?: unknown } };
+export type Message = Request | Notification | Response;
+
+// JSON-RPC error codes: the standard ones, then Kinetic's.
+export const codes = Object.freeze({ parse: -32700, invalid: -32600, method: -32601, params: -32602, internal: -32603, unauthorized: 4001, denied: 4003, stale: 4009, busy: 4029 });
+
+export type Kind = 'pr' | 'issue';
+export type Role = { name: string; prompt: string };
+export type JournalEntry = Record<string, unknown>; // one stream-json event from the agent
+
+export type Hello = { protocol: typeof PROTOCOL; nonce: string; now: number };
+export type Auth = { device: string; signature: string } | { token: string };
+export type Ready = { agents: number; projects: 'all' | string[] };
+export type TaskJournal = { task: string; attempt: number; n: number; entries: JournalEntry[] };
+export type TaskCheckpoint = { task: string; attempt: number; n: number; patch: string };
+export type TaskDone = { task: string; attempt: number; output: string; patch: string };
+export type YieldReason = 'paused' | 'limit' | 'quota' | 'stopped';
+export type TaskYield = { task: string; attempt: number; reason: YieldReason };
+export type TaskFail = { task: string; attempt: number; reason: string };
+export type TaskAssign = {
+  task: string; attempt: number; role: Role;
+  repo: string; kind: Kind; number: number; ref: string; base?: string; title: string; body?: string;
+  journal: JournalEntry[]; patch: string;
+};
+export type TaskCancel = { task: string; attempt: number; reason: string };
+export type Subscribe = { topics: string[]; since?: number };
+export type Event = { seq: number; ts: number; type: string; subject: string; data: unknown };
+
+// Methods each side may call, with their params.
+export type NodeToHub = {
+  auth: Auth; ready: Ready; subscribe: Subscribe; snapshot: Record<string, never>;
+  'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail;
+};
+export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event };
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const str = (v: unknown, max = 1024) => typeof v === 'string' && v.length > 0 && v.length <= max;
+const text = (v: unknown, max: number) => typeof v === 'string' && Buffer.byteLength(v, 'utf8') <= max;
+const nat = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
+const pos = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1;
+export const isRepo = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(v);
+export const isRoleName = (v: unknown): v is string => typeof v === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(v);
+
+export function parseMessage(raw: string | Buffer): Message | null {
+  if (Buffer.byteLength(raw) > limits.frame) return null;
+  let m: unknown;
+  try { m = JSON.parse(String(raw)) } catch { return null }
+  if (!isObj(m) || m.jsonrpc !== '2.0') return null;
+  if ('method' in m) return typeof m.method === 'string' && (!('id' in m) || typeof m.id === 'number' || typeof m.id === 'string') ? m as Message : null;
+  return ('id' in m) && ('result' in m || isObj(m.error)) ? m as Message : null;
+}
+
+const task = (p: Record<string, unknown>) => str(p.task, 128) && pos(p.attempt);
+// Validators for every method a hub accepts. Each returns the typed params or null.
+export const check = {
+  auth: (p: unknown): Auth | null => isObj(p) && ((str(p.device, 256) && str(p.signature, 256)) || str(p.token, 256)) ? p as Auth : null,
+  ready: (p: unknown): Ready | null => isObj(p) && nat(p.agents) && (p.agents as number) <= limits.agents
+    && (p.projects === 'all' || (Array.isArray(p.projects) && p.projects.length <= 500 && p.projects.every(isRepo))) ? p as Ready : null,
+  subscribe: (p: unknown): Subscribe | null => isObj(p) && Array.isArray(p.topics) && p.topics.length <= 16 && p.topics.every(t => str(t, 64))
+    && (p.since === undefined || nat(p.since)) ? p as Subscribe : null,
+  'task.journal': (p: unknown): TaskJournal | null => isObj(p) && task(p) && nat(p.n) && Array.isArray(p.entries)
+    && p.entries.length <= limits.entries && p.entries.every(isObj) ? p as TaskJournal : null,
+  'task.checkpoint': (p: unknown): TaskCheckpoint | null => isObj(p) && task(p) && nat(p.n) && text(p.patch, limits.patch) ? p as TaskCheckpoint : null,
+  'task.done': (p: unknown): TaskDone | null => isObj(p) && task(p) && text(p.output, limits.output) && text(p.patch, limits.patch) ? p as TaskDone : null,
+  'task.yield': (p: unknown): TaskYield | null => isObj(p) && task(p) && ['paused', 'limit', 'quota', 'stopped'].includes(p.reason as string) ? p as TaskYield : null,
+  'task.fail': (p: unknown): TaskFail | null => isObj(p) && task(p) && text(p.reason, 4096) ? p as TaskFail : null,
+};
+
+// Validators a node applies to what its hub sends.
+export const checkFromHub = {
+  hello: (p: unknown): Hello | null => isObj(p) && p.protocol === PROTOCOL && str(p.nonce, 256) && nat(p.now) ? p as Hello : null,
+  'task.assign': (p: unknown): TaskAssign | null => isObj(p) && task(p) && isObj(p.role) && isRoleName(p.role.name) && text(p.role.prompt, limits.prompt)
+    && isRepo(p.repo) && (p.kind === 'pr' || p.kind === 'issue') && pos(p.number) && str(p.ref, 256) && (p.base === undefined || str(p.base, 256))
+    && text(p.title, 1024) && (p.body === undefined || text(p.body, 64 * 1024)) && Array.isArray(p.journal) && p.journal.every(isObj)
+    && text(p.patch, limits.patch) ? p as TaskAssign : null,
+  'task.cancel': (p: unknown): TaskCancel | null => isObj(p) && task(p) && text(p.reason, 1024) ? p as TaskCancel : null,
+  event: (p: unknown): Event | null => isObj(p) && pos(p.seq) && nat(p.ts) && str(p.type, 64) && typeof p.subject === 'string' ? p as Event : null,
+};
+
+export const request = (id: number | string, method: string, params?: unknown): Request => ({ jsonrpc: '2.0', id, method, params });
+export const notify = (method: string, params?: unknown): Notification => ({ jsonrpc: '2.0', method, params });
+export const reply = (id: number | string, result: unknown): Response => ({ jsonrpc: '2.0', id, result });
+export const fail = (id: number | string, code: number, message: string, data?: unknown): Response => ({ jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } });
