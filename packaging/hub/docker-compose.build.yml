@@ -1,0 +1,10 @@
+# Builds the hub image from this checkout instead of pulling the published one. From packaging/hub:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml build
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
+services:
+  hub:
+    image: kinetic-hub:local
+    pull_policy: build
+    build:
+      context: ../..
+      dockerfile: packaging/hub/Dockerfile

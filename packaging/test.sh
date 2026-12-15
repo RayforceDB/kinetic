@@ -174,18 +174,32 @@ check [ "$(sh "$fixture_home/.local/bin/kinetic" version)" = "$version" ]
 check [ -z "$(find "$fixture_home/.local/bin" -name '.kinetic-install.*' -print)" ]
 
 # ---------- the kinetic wrapper ----------
-# A docker stand-in that records every call and keeps the container's state in a file.
+# A docker stand-in that records every call and keeps the container's state and the images it
+# has in files. FIXTURE_PULL=fail makes pulls fail; an id stand-in reports FIXTURE_UID/FIXTURE_GID.
 engine_dir="$fixture_dir/engine"
-mkdir -p "$engine_dir/bin"
+mkdir -p "$engine_dir/bin" "$engine_dir/images"
 cat > "$engine_dir/bin/docker" <<'STUB'
 #!/bin/sh
 d=$FIXTURE_ENGINE
 printf '%s\n' "${0##*/} $*" >> "$d/calls"
+have() { touch "$d/images/$(printf '%s' "$1" | tr '/:' '__')"; }
 case "$1" in
     info) exit 0 ;;
     container) [ -f "$d/state" ] || exit 1; cat "$d/state" ;;
-    image) [ -f "$d/image" ] || exit 1 ;;
-    build|pull) touch "$d/image" ;;
+    image) [ -f "$d/images/$(printf '%s' "$3" | tr '/:' '__')" ] || exit 1 ;;
+    pull)
+        [ "${FIXTURE_PULL:-}" != fail ] || { printf '%s\n' 'Error response from daemon: denied' >&2; exit 1; }
+        have "$2" ;;
+    tag) have "$3" ;;
+    build)
+        shift
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --tag) have "$2"; shift ;;
+                --file) [ "$2" != - ] || cat > "$d/stdin.Dockerfile"; shift ;;
+            esac
+            shift
+        done ;;
     run)
         case " $* " in
             *" status --check "*) exit "${FIXTURE_CHECK:-0}" ;;
@@ -196,7 +210,15 @@ case "$1" in
 esac
 exit 0
 STUB
-chmod +x "$engine_dir/bin/docker"
+cat > "$engine_dir/bin/id" <<'STUB'
+#!/bin/sh
+case "$1" in
+    -u) [ -z "${FIXTURE_UID:-}" ] || { printf '%s\n' "$FIXTURE_UID"; exit 0; } ;;
+    -g) [ -z "${FIXTURE_GID:-}" ] || { printf '%s\n' "$FIXTURE_GID"; exit 0; } ;;
+esac
+PATH=/usr/bin:/bin exec id "$@"
+STUB
+chmod +x "$engine_dir/bin/docker" "$engine_dir/bin/id"
 cp "$engine_dir/bin/docker" "$engine_dir/bin/podman"
 wrapper="$fixture_home/.local/bin/kinetic"
 wrap() {
@@ -207,8 +229,14 @@ calls="$engine_dir/calls"
 share="$fixture_home/.local/share/kinetic/node-$version"
 common="--init --cap-drop ALL --security-opt no-new-privileges --volume $fixture_home/.kinetic:/home/kinetic/.kinetic"
 
-# kinetic up: builds the image once, checks the setup, then starts the background container.
-wrap up
+published="ghcr.io/rayforcedb/kinetic-node:$version"
+# kinetic up: without the published image (offline, say) it builds the image once from the
+# installed release, checks the setup, then starts the background container.
+FIXTURE_PULL=fail wrap up
+has "docker pull $published" "$calls"
+contains "Could not download $published (Error response from daemon: denied)." "$engine_dir/out"
+contains 'Building it from the installed release instead.' "$engine_dir/out"
+lacks "docker tag" "$calls"
 contains "docker build --quiet --tag kinetic-node:$version --build-arg UID=$(id -u) --build-arg GID=$(id -g) --file $share/Dockerfile $share" "$calls"
 contains "docker run $common" "$calls"
 contains "--env TZ=Europe/Berlin" "$calls"
@@ -241,8 +269,44 @@ lacks 'docker build' "$calls"
 FIXTURE_CHECK=78 wrap up || true
 contains 'Not set up yet: run kinetic first.' "$engine_dir/out"
 lacks '--detach' "$calls"
-# A published image replaces the local build.
-rm -f "$engine_dir/image"
+# By default the release's published image is pulled and tagged for this version, no build.
+wrap down
+rm -f "$engine_dir/images/"*
+FIXTURE_UID=1000 FIXTURE_GID=1000 wrap status
+has "docker image inspect kinetic-node:$version" "$calls"
+has "docker pull $published" "$calls"
+has "docker tag $published kinetic-node:$version" "$calls"
+contains "--rm --interactive kinetic-node:$version status" "$calls"
+lacks 'docker build' "$calls"
+lacks 'installed release instead' "$engine_dir/out"
+# Once there, it is used as it is.
+FIXTURE_UID=1000 FIXTURE_GID=1000 wrap status
+lacks 'docker pull' "$calls"
+# Another uid: a layer on the published image renumbers its user; still no build from the sources.
+rm -f "$engine_dir/images/"*
+FIXTURE_UID=1234 FIXTURE_GID=4321 wrap status
+has "docker pull $published" "$calls"
+contains "docker build --quiet --tag kinetic-node:$version --file - " "$calls"
+lacks "--file $share/Dockerfile" "$calls"
+has "FROM $published" "$engine_dir/stdin.Dockerfile"
+has 'RUN groupmod --non-unique --gid 4321 kinetic && usermod --non-unique --uid 1234 --gid 4321 kinetic && chown -R 1234:4321 /home/kinetic' "$engine_dir/stdin.Dockerfile"
+has 'USER kinetic' "$engine_dir/stdin.Dockerfile"
+# A pull that fails falls back to building from the installed release.
+rm -f "$engine_dir/images/"*
+FIXTURE_PULL=fail wrap status
+has "docker pull $published" "$calls"
+contains "docker build --quiet --tag kinetic-node:$version --build-arg UID=$(id -u) --build-arg GID=$(id -g) --file $share/Dockerfile $share" "$calls"
+contains 'Building it from the installed release instead.' "$engine_dir/out"
+# A checkout builds from its sources and pulls nothing.
+rm -f "$engine_dir/images/"*
+mkdir -p "$fixture_dir/checkout/packaging/node"
+cp "$packaging_dir/node/Dockerfile" "$fixture_dir/checkout/packaging/node/"
+KINETIC_SOURCE="$fixture_dir/checkout" wrap status
+contains "docker build --quiet --tag kinetic-node:dev " "$calls"
+contains "--file $fixture_dir/checkout/packaging/node/Dockerfile $fixture_dir/checkout" "$calls"
+lacks 'docker pull' "$calls"
+# KINETIC_IMAGE runs that image as it is.
+rm -f "$engine_dir/images/"*
 KINETIC_IMAGE=ghcr.io/rayforcedb/kinetic-node:$version wrap status
 has "docker image inspect ghcr.io/rayforcedb/kinetic-node:$version" "$calls"
 has "docker pull ghcr.io/rayforcedb/kinetic-node:$version" "$calls"

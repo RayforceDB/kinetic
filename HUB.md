@@ -56,18 +56,23 @@ change those settings, then accept the new permissions on each installation.
 ## Quick start (Docker)
 
 Docker Compose runs the hub behind [Caddy](https://caddyserver.com), which
-gets and renews the TLS certificate. Needs Docker with Compose v2.
+gets and renews the TLS certificate. Needs Docker with Compose v2. The hub
+image is published for linux/amd64 and linux/arm64 as
+`ghcr.io/rayforcedb/kinetic-hub` (tags `X.Y.Z`, `X.Y` and `latest`); no
+checkout is needed.
 
 ```sh
-git clone --depth 1 https://github.com/RayforceDB/kinetic   # or --branch vX.Y.Z
-cd kinetic/packaging/hub
-echo KINETIC_HUB_DOMAIN=kinetic.example.org > .env
+mkdir kinetic-hub && cd kinetic-hub
+version=1.0.0    # the release to run, from https://github.com/RayforceDB/kinetic/releases
+base=https://raw.githubusercontent.com/RayforceDB/kinetic/v$version/packaging/hub
+curl -fsSL -O "$base/docker-compose.yml" -O "$base/Caddyfile"
+printf 'KINETIC_HUB_DOMAIN=%s\nKINETIC_HUB_VERSION=%s\n' kinetic.example.org "$version" > .env
 
 # The hub runs as uid 65532; its config directory and key belong to it.
 sudo install -d -o 65532 -g 65532 -m 700 config
 sudo install -o 65532 -g 65532 -m 600 ~/Downloads/your-app.*.private-key.pem config/github-app.pem
 
-docker compose build
+docker compose pull
 docker compose run --rm hub init     # asks the origin and the app IDs; prints the operator password and the webhook URL and secret
 docker compose run --rm hub check
 docker compose up -d
@@ -77,7 +82,15 @@ curl https://kinetic.example.org/healthz    # {"ok":true}
 `init` writes `config/hub.env`. Accept the default key path
 (`/etc/kinetic-hub/github-app.pem`, the file you just installed). The database
 lives in the `hub-data` volume at `/var/lib/kinetic-hub/hub.db`. The hub
-listens only on the Compose network; Caddy is its only route in.
+listens only on the Compose network; Caddy is its only route in. Without
+`KINETIC_HUB_VERSION` the compose file runs `latest`.
+
+The image carries signed build provenance; check it before you run it:
+`gh attestation verify oci://ghcr.io/rayforcedb/kinetic-hub:$version --owner RayforceDB`.
+
+To build the image yourself instead, from a checkout's `packaging/hub`
+(with `.env` and `config/` there):
+`docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 ## Quick start (systemd)
 
@@ -205,8 +218,11 @@ Install the new release and restart; nothing else is needed.
 
 - systemd: repeat step 1 of the quick start, then
   `sudo systemctl restart kinetic-hub`.
-- Docker: `git pull` (or check out the new tag), then
-  `docker compose build && docker compose up -d`.
+- Docker: set `KINETIC_HUB_VERSION` in `.env` to the new release (with
+  `latest`, skip this), then `docker compose pull && docker compose up -d`.
+  Fetch the release's `docker-compose.yml` and `Caddyfile` again only if
+  its notes say they changed. Built from a checkout: `git pull` (or check
+  out the new tag), then the build command above.
 
 The database schema is versioned (`PRAGMA user_version`). At start the hub
 applies any pending migrations, each in one transaction. Before it changes an
@@ -257,7 +273,7 @@ sudo install -o kinetic-hub -g kinetic-hub -m 600 hub-2026-12-15.db /var/lib/kin
 sudo systemctl start kinetic-hub
 ```
 
-With Docker, from `packaging/hub`, with the backup in the current directory:
+With Docker, from the directory with `docker-compose.yml`, with the backup in the current directory:
 
 ```sh
 docker compose stop hub

@@ -146,7 +146,8 @@ socket that misses two pings is closed. A closed socket is the event
 ## Node
 
 - **Install.** `install.sh` installs a small `kinetic` wrapper. The wrapper
-  needs Docker (or Podman), builds or pulls the `kinetic-node` image, and runs
+  needs Docker (or Podman), pulls the release's `kinetic-node` image from
+  ghcr.io (or builds it from the release's sources when it cannot), and runs
   it with the state directory `~/.kinetic` mounted. The image has Bun, git
   and the Claude Code CLI. Codex, Gemini CLI and OpenCode are installed with
   Bun into `~/.kinetic/tools` the first time the contributor enables one.

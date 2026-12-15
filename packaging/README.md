@@ -13,7 +13,9 @@ Run `./packaging/build.sh` for the release files. It needs Bun and either
 
 `sh packaging/hub-smoke.sh path/to/kinetic-hub [version]` starts a compiled
 hub on a scratch database and checks health, the embedded site and backups.
-`packaging/hub/` holds the hub's systemd unit, Dockerfile and Compose setup;
+`packaging/hub/` holds the hub's systemd unit, Dockerfile and Compose setup
+(`docker-compose.yml` pulls the published image, `docker-compose.build.yml`
+builds it from the checkout instead);
 see [HUB.md](../HUB.md).
 
 ## The node's container
@@ -24,11 +26,16 @@ pins one). It runs as a user with the contributor's uid and gid (build
 arguments `UID`, `GID`), with `CLAUDE_CONFIG_DIR=~/.kinetic/claude`. Its
 entry point is the `kinetic` command; the default is `kinetic run`.
 
-The wrapper builds the image once per version from
+The release workflow publishes the image, built with uid and gid 1000, as
+`ghcr.io/rayforcedb/kinetic-node:VERSION` (also `X.Y` and `latest`) for
+linux/amd64 and linux/arm64, beside `ghcr.io/rayforcedb/kinetic-hub`. The
+wrapper pulls the one for its version once and tags it `kinetic-node:VERSION`;
+for another uid or gid it adds a layer that renumbers the image's user. When
+the pull fails it builds the image instead, from
 `~/.local/share/kinetic/node-VERSION` (where the installer unpacks
-`kinetic-node.tar.gz`), or from a checkout with `KINETIC_SOURCE`, or pulls
-`KINETIC_IMAGE` instead. It runs the container with `--init --cap-drop ALL
---security-opt no-new-privileges`, `~/.kinetic` mounted at
+`kinetic-node.tar.gz`). `KINETIC_SOURCE` builds from a checkout, and
+`KINETIC_IMAGE` pulls and runs that image as it is. The wrapper runs the
+container with `--init --cap-drop ALL --security-opt no-new-privileges`, `~/.kinetic` mounted at
 `/home/kinetic/.kinetic`, the host's time zone and, with Podman,
 `--userns=keep-id`. `kinetic up` adds `--restart unless-stopped`.
 

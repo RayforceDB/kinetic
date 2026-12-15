@@ -8,8 +8,8 @@
 #
 # Settings:
 #   KINETIC_HUB          the hub to pair with (default: the public hub)
-#   KINETIC_IMAGE        use this image (for example a published ghcr.io one) instead of building
-#   KINETIC_SOURCE       build the image from this Kinetic checkout instead of the installed release
+#   KINETIC_IMAGE        run this image as it is, instead of the release's published one
+#   KINETIC_SOURCE       build the image from this Kinetic checkout instead of pulling it
 #   KINETIC_ENGINE       docker or podman (default: whichever is installed, docker first)
 #   KINETIC_DOCKER_ARGS  more options for the container, split on spaces (--memory 8g, --cpus 4, ...)
 #   KINETIC_HOME         the state directory (default ~/.kinetic)
@@ -70,20 +70,61 @@ fi
 status_of() { "$engine" container inspect --format '{{.State.Status}}' "$name" 2>/dev/null || true; }
 alive() { case "$(status_of)" in running|restarting) return 0 ;; *) return 1 ;; esac; }
 
-# The image: pulled when KINETIC_IMAGE names one, otherwise built once per version from the
-# installed release (or every time from a checkout, where Docker's cache keeps it quick).
+# The image. By default the one published for this release, ghcr.io/rayforcedb/kinetic-node:VERSION,
+# tagged locally as kinetic-node:VERSION once it is ready. The tag is pinned to this version, not to
+# a digest: the image is built after this script is released. When the pull fails (offline, the
+# package not public yet, or a release without an image), the image is built from the sources the
+# installer unpacked. KINETIC_SOURCE builds from a checkout every time (Docker's cache keeps it
+# quick); KINETIC_IMAGE pulls that image and runs it as it is.
+published_uid=1000 published_gid=1000
 image_ready() {
     if [ -n "${KINETIC_IMAGE:-}" ]; then
         "$engine" image inspect "$image" >/dev/null 2>&1 || "$engine" pull "$image" >/dev/null || fail "Could not pull $image."
         return
     fi
     if [ -n "${KINETIC_SOURCE:-}" ]; then
-        context=$KINETIC_SOURCE dockerfile=$KINETIC_SOURCE/packaging/node/Dockerfile
         "$engine" image inspect "$image" >/dev/null 2>&1 && quiet=1
-    else
-        "$engine" image inspect "$image" >/dev/null 2>&1 && return
-        context=$share/node-$version dockerfile=$share/node-$version/Dockerfile
+        build_image "$KINETIC_SOURCE" "$KINETIC_SOURCE/packaging/node/Dockerfile"
+        return
     fi
+    "$engine" image inspect "$image" >/dev/null 2>&1 && return
+    [ "$version" = dev ] || ! from_published || return 0
+    build_image "$share/node-$version" "$share/node-$version/Dockerfile"
+}
+
+# The published image's user has uid and gid 1000. Files the agents write in ~/.kinetic must stay
+# this user's, so for any other uid or gid a small layer on top renumbers the image's user.
+from_published() {
+    published=ghcr.io/rayforcedb/kinetic-node:$version
+    say "Downloading the Kinetic container ($published). The first time takes a minute or two." >&2
+    log=$(mktemp)
+    if ! "$engine" pull "$published" >"$log" 2>&1; then
+        reason=$(grep -v '^[[:space:]]*$' "$log" | tail -n 1)
+        rm -f "$log"
+        say "Could not download $published${reason:+ ($reason)}." >&2
+        say 'Building it from the installed release instead.' >&2
+        return 1
+    fi
+    uid=$(id -u) gid=$(id -g)
+    if [ "$uid" = "$published_uid" ] && [ "$gid" = "$published_gid" ]; then
+        rm -f "$log"
+        "$engine" tag "$published" "$image" || fail "Could not tag $published as $image."
+        return 0
+    fi
+    empty=$(mktemp -d)
+    if printf '%s\n' "FROM $published" 'USER root' \
+        "RUN groupmod --non-unique --gid $gid kinetic && usermod --non-unique --uid $uid --gid $gid kinetic && chown -R $uid:$gid /home/kinetic" \
+        'USER kinetic' | "$engine" build --quiet --tag "$image" --file - "$empty" >"$log" 2>&1; then
+        rm -rf "$log" "$empty"
+        return 0
+    fi
+    cat "$log" >&2; rm -rf "$log" "$empty"
+    say "Could not give $published this user's uid; building it from the installed release instead." >&2
+    return 1
+}
+
+build_image() {
+    context=$1 dockerfile=$2
     [ -f "$dockerfile" ] || fail "The Kinetic image sources are missing ($dockerfile). Run the installer again."
     [ -n "${quiet:-}" ] || say 'Preparing the Kinetic container. The first time takes a minute or two.' >&2
     log=$(mktemp)

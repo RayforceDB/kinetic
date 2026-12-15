@@ -64,6 +64,26 @@ Only the latest release receives fixes.
   existing branch. Model output is untrusted data: mentions and issue
   references in it are neutralized before it is posted.
 
+## Verifying releases
+
+Release binaries and the container images carry signed build provenance from
+GitHub Actions (Sigstore), tied to this repository's release workflow and
+the tag it ran for. With the GitHub CLI:
+
+```sh
+gh attestation verify kinetic-hub-linux-x64 --repo RayforceDB/kinetic
+gh attestation verify oci://ghcr.io/rayforcedb/kinetic-hub:X.Y.Z --owner RayforceDB
+gh attestation verify oci://ghcr.io/rayforcedb/kinetic-node:X.Y.Z --owner RayforceDB
+```
+
+The images are `ghcr.io/rayforcedb/kinetic-hub` and
+`ghcr.io/rayforcedb/kinetic-node`, for linux/amd64 and linux/arm64, tagged
+`X.Y.Z`, `X.Y` and `latest`. The `kinetic` script pulls the node image by its
+version tag, not by digest; to run a verified digest, verify it as above and
+set `KINETIC_IMAGE=ghcr.io/rayforcedb/kinetic-node@sha256:...` (it then runs
+as it is, as uid 1000, so this suits contributors whose uid is 1000). `install.sh`
+checks the script and the image sources against the release's `SHA256SUMS`.
+
 A contributor's agent usage counts against their own provider plan or API
 key. The local limits (`kinetic pause`, agents at once, active hours, a daily
 cap, project choice) are theirs to set.

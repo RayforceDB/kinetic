@@ -50,8 +50,12 @@ The installer checks the SHA-256 checksums of what it downloads, puts the
 `PATH` yet. Set `KINETIC_VERSION=1.2.3` to install a specific release.
 
 `kinetic` is a small script that runs the Kinetic node in a container
-(`kinetic-node`, built on first use: Bun, git and the Claude Code CLI). The
-first run walks you through five steps:
+(`kinetic-node`: Bun, git and the Claude Code CLI). On first use it pulls the
+image published for its version, `ghcr.io/rayforcedb/kinetic-node:X.Y.Z`
+(linux/amd64 and arm64, about 300 MB to download, 650 MB on disk, with signed
+build provenance). If the pull fails, it builds the image from the sources
+the installer unpacked instead, which takes a minute or two. The first run
+walks you through five steps:
 
 1. **GitHub.** Open github.com/login/device and enter the code shown. Results
    are credited to this account.
@@ -109,16 +113,15 @@ interrupts a running task.
 
 Settings for the `kinetic` script: `KINETIC_HUB=https://its.origin` joins
 another hub the first time you sign in (the node remembers which hub its key
-belongs to; `kinetic reset` forgets it). `KINETIC_IMAGE` runs a published
-image instead of building one, `KINETIC_SOURCE=/path/to/checkout` builds from
-a checkout, `KINETIC_ENGINE=podman` picks Podman, and `KINETIC_DOCKER_ARGS`
+belongs to; `kinetic reset` forgets it). `KINETIC_IMAGE` runs another image as
+it is, `KINETIC_SOURCE=/path/to/checkout` builds from a checkout, `KINETIC_ENGINE=podman` picks Podman, and `KINETIC_DOCKER_ARGS`
 adds container options such as `--memory 8g --cpus 4`.
 
 ### Remove Kinetic
 
 ```sh
 kinetic down
-docker rmi $(docker images -q kinetic-node)
+docker rmi -f $(docker images -q kinetic-node) $(docker images -q ghcr.io/rayforcedb/kinetic-node)
 rm ~/.local/bin/kinetic
 rm -rf ~/.local/share/kinetic ~/.kinetic   # sources, history, settings, pairing key, agents and their logins
 ```
@@ -180,12 +183,17 @@ A hub is one `kinetic-hub` binary (Linux x64 and arm64, on each release) and
 one SQLite file. With Docker:
 
 ```sh
-git clone --depth 1 https://github.com/RayforceDB/kinetic && cd kinetic/packaging/hub
+mkdir kinetic-hub && cd kinetic-hub
+base=https://raw.githubusercontent.com/RayforceDB/kinetic/main/packaging/hub   # or /vX.Y.Z/ for a release
+curl -fsSL -O "$base/docker-compose.yml" -O "$base/Caddyfile"
 echo KINETIC_HUB_DOMAIN=kinetic.example.org > .env
 sudo install -d -o 65532 -g 65532 -m 700 config     # the hub's uid in the image
 sudo install -o 65532 -g 65532 -m 600 ~/Downloads/your-app.*.private-key.pem config/github-app.pem
-docker compose build && docker compose run --rm hub init && docker compose up -d
+docker compose pull && docker compose run --rm hub init && docker compose up -d
 ```
+
+The image is `ghcr.io/rayforcedb/kinetic-hub` (linux/amd64 and arm64, with
+signed build provenance); `KINETIC_HUB_VERSION=X.Y.Z` in `.env` pins a release.
 
 `kinetic-hub init` asks for your origin and GitHub App IDs, generates the
 operator password and the webhook secret, and writes the config; `kinetic-hub

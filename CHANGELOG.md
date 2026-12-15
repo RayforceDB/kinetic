@@ -60,7 +60,10 @@ worked on them.
   their recent attempts, public rooms, with tokens and cost.
 - Packaging: Docker Compose with Caddy for automatic TLS, and a systemd unit
   with a dedicated user and sandboxing (`packaging/hub/`). HUB.md is the
-  step-by-step guide.
+  step-by-step guide. The hub image is published for linux/amd64 and
+  linux/arm64 as `ghcr.io/rayforcedb/kinetic-hub` (`X.Y.Z`, `X.Y`, `latest`);
+  the compose file pulls it (`KINETIC_HUB_VERSION` pins one), so running a
+  hub needs two downloaded files and no checkout.
 
 ### Node
 
@@ -69,6 +72,12 @@ worked on them.
   Podman. It checks release checksums; `KINETIC_VERSION` installs a specific
   release. Nodes use the public hub at `https://hub.rayforcedb.com`, or any
   hub with `KINETIC_HUB`.
+- The node image is published for linux/amd64 and linux/arm64 as
+  `ghcr.io/rayforcedb/kinetic-node:X.Y.Z`; `kinetic` pulls the one for its
+  version on first use (giving the image's user the contributor's uid when it
+  is not 1000) and builds from the installed release's sources when the pull
+  fails. `KINETIC_SOURCE` still builds from a checkout, `KINETIC_IMAGE` runs
+  any image as it is.
 - **Four agents.** A node runs Claude Code, OpenAI Codex CLI, Google Gemini
   CLI and OpenCode, any of them, one or several. Each runs headless with
   every permission granted (`claude -p --dangerously-skip-permissions`,
@@ -159,8 +168,9 @@ the contributor leaderboard and profiles from the REST API.
 - Sources in `src/node`, `src/hub` and `src/shared` (the bus protocol), the
   site in `web/`.
 - CI typechecks, tests, checks the built site against its sources and builds
-  both binaries. Releases are cut by CI from a `vX.Y.Z` tag, with signed build
-  provenance.
+  both binaries and both images. Releases are cut by CI from a `vX.Y.Z` tag,
+  with signed build provenance for the binaries and for the images pushed to
+  GitHub Container Registry.
 
 ### Upgrading
 
