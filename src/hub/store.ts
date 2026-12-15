@@ -8,6 +8,14 @@ import type {Database} from 'bun:sqlite';
 
 export type HubEvent={seq:number,ts:number,type:string,subject:string,data:any,public:boolean};
 export type Listener=(e:HubEvent)=>void;
+// What may quote an agent's workspace: why it failed, and the note it handed its task on with.
+// Public events carry them only for those who see the task (board.ts, bus-server.ts); everyone else gets this view.
+export function redact(e:HubEvent):HubEvent{
+ if((e.type==='task.released'&&'detail' in (e.data??{}))||(e.type==='task.handoff'&&'note' in (e.data??{}))){
+  const {detail:_d,note:_n,...data}=e.data;return {...e,data};
+ }
+ return e;
+}
 export type Emit=(type:string,subject:string,data:unknown,isPublic?:boolean)=>HubEvent;
 
 export type Store={

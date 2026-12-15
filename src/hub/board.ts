@@ -1,6 +1,6 @@
 import {taskRoom,taskOf,toMessage,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
-import type {Store} from './store';
+import {redact,type Store} from './store';
 
 // What the board reads over the bus (ARCHITECTURE.md, The board): one snapshot
 // for the first paint, one task at a time and a person's recent messages, each
@@ -98,7 +98,7 @@ export function board(store:Store,rooms:Rooms,access:Access){
     FROM attempt WHERE task=? ORDER BY n`).all(id)
     // Why an agent failed may quote its workspace: only for those who see the task.
     .map(a=>({...a,reason:sees||a.outcome==='yield'||a.outcome==='lost'||a.outcome==='cancelled'?a.reason:null}));
-   const timeline=store.since(0,2000,{types:timelineTypes,subject:String(id)}).map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:e.data}));
+   const timeline=store.since(0,2000,{types:timelineTypes,subject:String(id)}).map(e=>sees?e:redact(e)).map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:e.data}));
    const parent=c.parent!==null?cards('WHERE t.id=?',Number(c.parent))[0]??null:null;
    const subtasks=cards('WHERE t.parent=? ORDER BY t.id',id).map(s=>({...s,column:column(s.state)}));
    const room=taskRoom(id);

@@ -4,7 +4,7 @@ import {authMessage,check,codes,fail,limits,notify,parseMessage,PROTOCOL,reply,t
 import {Refused,type Coordinator} from './coordinator';
 import {keyFingerprint} from './device-pair';
 import {RoomError,type Rooms,type Speaker} from './rooms';
-import type {HubEvent,Store} from './store';
+import {redact,type HubEvent,type Store} from './store';
 import {tokenName} from './tokens';
 import {stats} from './api';
 import type {Access,Who} from './access';
@@ -76,6 +76,11 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(e.type.startsWith('room.'))return rooms.canRead(person(p)??{kind:'anonymous'},e.subject);
   return false;
  }
+ // Operators, the brain and those who see a task get its events whole; everyone else without the agent's words.
+ function shown(p:Peer,e:HubEvent){
+  const r=p.kind==='token'||e.type!=='task.released'&&e.type!=='task.handoff'||options.access?.seesTask(who(p),Number(e.subject))?e:redact(e);
+  return {seq:r.seq,ts:r.ts,type:r.type,subject:r.subject,data:r.data};
+ }
  function matches(topics:Set<string>,p:Peer,e:HubEvent){
   if(topics.has('all'))return true;
   if(topics.has('public')&&e.public)return true;
@@ -90,7 +95,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  store.listen(e=>{
   for(const ws of sockets){
    const p=ws.data;
-   if(p.topics&&matches(p.topics,p,e)&&visible(p,e))send(ws,notify('event',{seq:e.seq,ts:e.ts,type:e.type,subject:e.subject,data:e.data}));
+   if(p.topics&&matches(p.topics,p,e)&&visible(p,e))send(ws,notify('event',shown(p,e)));
   }
   if(e.type==='task.released'&&e.data.reason==='cancelled'){
    const a=coord.attempt(Number(e.subject),e.data.attempt),ws=a&&nodes.get(a.node);
@@ -155,7 +160,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     if(!batch.length)break;
     for(const e of batch){
      last=e.seq;
-     if(matches(topics,p,e)&&visible(p,e)){send(ws,notify('event',{seq:e.seq,ts:e.ts,type:e.type,subject:e.subject,data:e.data}));sent++}
+     if(matches(topics,p,e)&&visible(p,e)){send(ws,notify('event',shown(p,e)));sent++}
     }
     if(sent>=replayLimit){more=true;break}
    }
