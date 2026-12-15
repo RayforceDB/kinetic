@@ -28,6 +28,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   tasks. A role nothing reopens keeps its old task, whose result is marked
   stale. An unchanged or unreadable head changes nothing, a webhook that
   arrives during the read wins, and a further start-up opens nothing twice.
+  A webhook for a newer head also wins over a labelled pull request read at
+  an older head, and over a replay still waiting for the changed files a
+  rule's `paths` needs: neither opens work at the older head afterwards, so
+  the newer head's tasks are not superseded.
 
 ## 1.0.4
 

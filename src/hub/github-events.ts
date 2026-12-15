@@ -136,7 +136,9 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   base:kind==='pr'?o.base??null:null,draft:item.draft===true,bot:record(item.user)?.type==='Bot'||String(record(item.user)?.login??'').endsWith('[bot]'),
   labels:labelsOf(item).filter((l:unknown):l is string=>typeof l==='string'),url:typeof item.html_url==='string'?item.html_url:null,opening:o});
  // What the rules of the project open for this webhook (rules.ts). A new head first makes earlier results stale.
- async function ruleEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,item:Record<string,any>,repo:string):Promise<string|null>{
+ // still: asked after each await, right before anything opens; false opens nothing more (a start-up's
+ // replay a webhook has overtaken, missedPush). Webhooks pass none.
+ async function ruleEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,item:Record<string,any>,repo:string,still?:()=>boolean):Promise<string|null>{
   if(!rules||item.state!=='open')return null;
   if(kind==='pr'&&action==='synchronize'&&typeof item.head?.sha==='string')rules.headMoved(repo,item.number,item.head.sha);
   const label=typeof record(p.label)?.name==='string'?String(p.label.name):null;
@@ -148,12 +150,12 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   ]:action==='labeled'&&label?[`issue.labeled:${label}`]:[];
   if(!triggers.length||!rules.wants(repo,triggers))return null;
   const o=kind==='pr'?pullOpening(repo,item):await issueOpening(repo,item,String(record(p.repository)?.default_branch??'main'),record(p.installation)?.id??null);
-  if(!o)return null;
-  const fired=await rules.fire(triggers,ruleItem(kind,item,o));
+  if(!o||(still&&!still()))return null;
+  const fired=await rules.fire(triggers,ruleItem(kind,item,o),still);
   return fired.length?`rules ${fired.map(f=>`${f.rule}:${f.opened.join(',')||'-'}`).join(' ')}`:null;
  }
  // Kinetic's labels: kinetic and kinetic:ROLE ask for a role's work.
- async function labelEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,item:Record<string,any>,repo:string){
+ async function labelEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,item:Record<string,any>,repo:string,still?:()=>boolean){
   if(item.state!=='open'||item.draft===true)return 'ignored';
   // A label just added asks for that role's work, even if it was done before. Anything else (a new
   // push, reopening, adding an unrelated label) does not redo finished work.
@@ -164,6 +166,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const o=kind==='pr'?pullOpening(repo,item):await issueOpening(repo,item,String(record(p.repository)?.default_branch??'main'),record(p.installation)?.id??null);
   if(!o)return 'ignored';
   if(!added)names=names.filter(r=>!finished(repo,item.number,r,kind==='pr'?o.ref:null));
+  if(still&&!still())return 'ignored';
   return names.length?`opened ${openFor(o,names).join(',')}`:'ignored';
  }
 
@@ -252,13 +255,20 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  // its role at the old head. Rules and coord.open never open the same (item, role, head) twice, so
  // a start-up again opens nothing more. A live task nothing opened over keeps running, as after a
  // live push, and its result is marked stale when it finishes. Returns how many tasks it opened.
- async function missedPush(repo:string,pr:Record<string,any>){
+ // knew: the head the hub knew before GitHub was asked. A webhook about the item since (the row's head
+ // is no longer knew) knows more than the answer, so nothing is replayed; and one arriving while the
+ // replay awaits (a rule's changed files) moves the row off this head, after which the replay opens
+ // nothing more, in rules or by label, and so cannot supersede the webhook's work at the newer head.
+ async function missedPush(repo:string,pr:Record<string,any>,knew:string|null){
   const head=String(pr.head.sha);
+  const now=()=>items.known(repo,pr.number)?.head??null;
+  if(now()!==knew)return 0;
   const at=()=>coord.liveTasks(repo,pr.number).filter(t=>t.ref===head).length;
   const had=at();
   items.refresh(repo,pr);
-  if(rules)await ruleEvent('pr','synchronize',{},pr,repo);
-  await labelEvent('pr','synchronize',{},pr,repo);
+  const still=()=>now()===head;
+  if(rules)await ruleEvent('pr','synchronize',{},pr,repo,still);
+  await labelEvent('pr','synchronize',{},pr,repo,still);
   const opened=Math.max(0,at()-had);
   log({level:'info',job:'reconcile',repo,number:pr.number,head,moved:true,opened});
   return opened;
@@ -291,13 +301,23 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
     const pr=record(await app.installationJson(inst,`/repos/${project.fullName}/pulls/${item.number}`));
     if(!pr||pr.state!=='open'||pr.draft===true)continue;
     o=pullOpening(project.fullName,{...pr,labels:item.labels});
+    // A webhook told the hub of another head while GitHub was being asked: it knows more than this
+    // answer, and has opened (or superseded) what that head needs. Nothing here acts on the older
+    // answer, and the item's tasks are left to that webhook rather than checked against it below.
+    const now=items.known(project.fullName,item.number)?.head??null;
+    if(o&&now!==knew&&now!==o.ref){
+     for(const t of coord.liveTasks(project.fullName,item.number))seen.add(`${item.number} ${t.role}`);
+     for(const r of roles(item,kind))seen.add(`${item.number} ${r}`);
+     continue;
+    }
     // The hub knew another head, or has live work at one, and no webhook told it of the item
-    // meanwhile: a push it missed.
+    // meanwhile: a push it missed. (A webhook at this very head is not overtaken: what it did not
+    // open, the labels below open there, once.)
     const behind=!!o&&((!!knew&&knew!==o.ref)||coord.liveTasks(project.fullName,item.number).some(t=>t.ref!==o!.ref));
-    if(o&&behind&&(items.known(project.fullName,item.number)?.head??null)===knew){
+    if(o&&behind&&now===knew){
      for(const r of roles(item,kind))seen.add(`${item.number} ${r}`);
      moved.add(item.number);
-     opened+=await missedPush(project.fullName,{...pr,labels:item.labels});
+     opened+=await missedPush(project.fullName,{...pr,labels:item.labels},knew);
      continue;
     }
    }else o=await issueOpening(project.fullName,item,defaultBranch,inst);
@@ -322,7 +342,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    const head=t.kind==='pr'&&typeof c.item.head?.sha==='string'?c.item.head.sha:null;
    if(head&&head!==t.ref){
     if((items.known(project.fullName,t.number)?.head??null)!==knew)continue;
-    if(!moved.has(t.number)){moved.add(t.number);opened+=await missedPush(project.fullName,c.item)}
+    if(!moved.has(t.number)){moved.add(t.number);opened+=await missedPush(project.fullName,c.item,knew)}
     if(!isLive(id))continue;
    }
    const why=staleReason(project.fullName,t,c.item);
