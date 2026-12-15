@@ -48,7 +48,9 @@ curl -fsS "${url}healthz" | grep -qx '{"ok":true}'
 curl -fsS "$url" | grep -q '<html'
 curl -fsS "${url}app.js" > /dev/null
 curl -fsS "${url}style.css" > /dev/null
-curl -fsS -o "$work/hero.webp" "${url}img/hero-1280.webp"
+# Any illustration the site embeds: the names change with the artwork.
+image=$(cd "$(dirname "$0")/../site/img" && ls *.webp | head -n 1)
+curl -fsS -o "$work/hero.webp" "${url}img/$image"
 head -c 12 "$work/hero.webp" | grep -q WEBP
 KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" health --config="$work/hub.env"
 
