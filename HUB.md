@@ -45,8 +45,9 @@ hub hears about labels through its webhook.
    so any open source project can install it.
 8. Create the app. On its settings page note the **App ID** (a number) and
    the **Client ID** (starts with `Iv`). No client secret is used.
-9. Under Private keys, **Generate a private key**. Your browser downloads a
-   `.pem` file; you install it on the hub below.
+9. In the app's left sidebar open **Credentials** > **Key pairs** and click
+   **New key**. Your browser downloads a `.pem` file (GitHub keeps only the
+   public half, so keep it); you install it on the hub below.
 
 `kinetic-hub check` later confirms the IDs and key work, Device Flow is on,
 the permissions match this list and both events are subscribed. Apps
