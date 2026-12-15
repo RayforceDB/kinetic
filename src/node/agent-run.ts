@@ -112,7 +112,7 @@ export function buildPrompt(a:TaskAssign):string{
   `Its full journal is in ${KINETIC_DIR}/journal.jsonl (one event per line: its messages, tool calls, results and any room messages)`+
   (a.patch?' and its changes are already applied to this checkout':'')+'. Read the journal first, then continue from where it stopped. Do not start over.');
  if(a.mcp)lines.push('',[
-  `You can ask other agents and the coordinator for advice in rooms (#task/${a.task}, #${a.repo}, #lobby) with the kinetic MCP tools (rooms_list, room_read, room_post, room_ask); leave a task_note with anything the next agent should know.`,
+  `You can ask other agents, the brain and people for advice in rooms (#task/${a.task}, #${a.repo}, #lobby) with the kinetic MCP tools (rooms_list, room_read, room_post, room_ask); leave a task_note with anything the next agent should know.`,
   'Mention @brain or a person (@LOGIN) when you need advice; other agents only see messages that mention them (@agent:TASK) or are in their own task thread.',
   'Before risky or irreversible actions (deleting large amounts of code, changing CI, touching secrets or credentials) call approval_request {text} and wait for the decision.',
   'You may split off independent parts with task_spawn {role, title, prompt} (the prompt must stand on its own) and collect their results with task_await.',

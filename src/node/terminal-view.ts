@@ -36,7 +36,7 @@ export type View = {
   code?: string;
   // Optional richer state. Each is shown only when given, so older callers render as before.
   login?: string; // the paired GitHub account, shown as @login
-  // The connection category (online, connecting, not-paired, or a NodeError kind) picks its colour.
+  // The connection category (online, connecting, not-paired, offline, denied, error) picks its colour.
   connectionKind?: string;
   limits?: LimitsView;
   scope?: ScopeView; // adds the PROJECTS section and the J key
@@ -395,15 +395,8 @@ const CONNECTION: Record<string, Tone> = {
   online: { style: S.good, glyph: '●' },
   connecting: { style: S.info, glyph: '●' },
   'not-paired': { style: S.warn, glyph: '○' },
-  'unknown-device': { style: S.warn, glyph: '○' },
   offline: { style: S.bad, glyph: '✕' },
-  unavailable: { style: S.warn, glyph: '▲' },
-  'rate-limited': { style: S.warn, glyph: '▲' },
-  clock: { style: S.warn, glyph: '▲' },
-  'invalid-offer': { style: S.warn, glyph: '▲' },
   denied: { style: S.bad, glyph: '✕' },
-  'too-large': { style: S.bad, glyph: '✕' },
-  keychain: { style: S.bad, glyph: '✕' },
   error: { style: S.bad, glyph: '✕' },
 };
 

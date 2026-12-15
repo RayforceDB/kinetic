@@ -275,10 +275,8 @@ agent's time.
 projects, work, contributors, public rooms, with usage totals. Everything
 live goes through the bus.
 
-## What this replaces
+## Housekeeping
 
-The `/node/v1` polling channel, heartbeats, 120 s leases, step planning,
-quota cooldowns, and the 2- and 10-minute GitHub loops are all removed.
-Agents without tools and choosing roles on the node are gone as well.
-Retention still runs as housekeeping after an event: when a task is
-published or abandoned, its journal is compacted after 30 days.
+Nothing runs on a clock apart from the transport ping. Retention runs after
+an event: when a task is published or abandoned, its journal and patch are
+compacted after 30 days.

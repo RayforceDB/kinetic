@@ -215,8 +215,8 @@ test('header: node, @login, connection coloured by category, and the limits stat
     render(rich({ connectionKind: kind, connection }), 100, 24).split('\n')[0]!.match(/\x1b\[([0-9;]*)m(?:●|✕|▲|○) /)![1];
   const online = glyphStyle('online', 'Online');
   expect(glyphStyle('offline', 'Offline · retrying')).not.toBe(online);
-  expect(glyphStyle('rate-limited', 'Rate limited · retrying')).not.toBe(online);
-  expect(glyphStyle('rate-limited', 'Rate limited · retrying')).not.toBe(glyphStyle('offline', 'Offline · retrying'));
+  expect(glyphStyle('not-paired', 'Not paired')).not.toBe(online);
+  expect(glyphStyle('not-paired', 'Not paired')).not.toBe(glyphStyle('offline', 'Offline · retrying'));
   expect(glyphStyle('connecting', 'Paired · connecting')).not.toBe(online);
   expect(plain(render(rich({ connectionKind: 'not-paired', connection: 'Not paired', login: undefined }), 100, 24))[0]).not.toContain('@');
 
