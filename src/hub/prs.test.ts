@@ -137,6 +137,68 @@ test("pr_status: GitHub's verdict, required reviews, a branch behind its base an
  }finally{await h.stop()}
 });
 
+test('pr_status: a required review or audit passes only on an explicit, current VERDICT: approve; none, comment and changes block, other roles do not',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push({number:12,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  for(const r of ['audit-a','audit-b','followup','notes'])h.hub.coord.defineRole(r,`Do ${r}.`);
+  h.hub.rules.define('gate',{on:['pull_request.opened'],roles:[{role:'review'},{role:'audit-a'},{role:'audit-b'},{role:'followup'}]});
+  await h.hub.start();
+  const token=createToken(h.db,'brain');
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const run=async(role:string,output:string,patch='')=>{
+   const o=h.hub.coord.open({repo,kind:'pr',number:12,ref:B,role,title:'Faster joins'});
+   const a=await c.next('task.assign');
+   await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});
+   return o.id;
+  };
+  // As on rayforce#2896: the review asks for changes and the audits fail in prose, with no VERDICT line.
+  const review=await run('review','Request changes: the loop is wrong.');
+  const auditA=await run('audit-a','**Verdict:** FAIL\n\nThe bound check is missing.');
+  const auditB=await run('audit-b','Looks fine overall. Approved, LGTM.');
+  // A change role's result is a patch (a follow-up pull request), not a verdict; a role the rules do not want is not waited on.
+  await run('followup','Added the missing test.','diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n');
+  await run('notes','Some notes, no verdict.');
+  for(const id of [review,auditA,auditB])expect(h.hub.coord.task(id)!.verdict).toBeNull();
+  let s=await h.tool(token,'pr_status',{repo,number:12});
+  expect(s).toMatchObject({ready_to_merge:false,missing_roles:[]});
+  expect(kinds(s)).toEqual(['verdict-missing']);
+  expect(s.blockers[0].detail).toContain(`review (task ${review}), audit-a (task ${auditA}), audit-b (task ${auditB})`);
+  expect(s.blockers[0].detail).not.toContain('followup');
+  expect(s.blockers[0].detail).not.toContain('notes');
+  // A legacy result (finished before the hub kept verdicts) is read from its stored output; a reopened
+  // one that now says VERDICT: comment cannot tell, and one that says changes asks for changes.
+  h.db.run("UPDATE task SET output='Sound.\nVERDICT: approve',verdict=NULL WHERE id=?",[auditB]);
+  h.hub.coord.reopen(review);
+  let a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Not sure the bench is fair.\nVERDICT: comment',patch:''});
+  h.hub.coord.reopen(auditA);
+  a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'The bound check is missing.\nVERDICT: changes',patch:''});
+  s=await h.hub.prs.get(repo,12,true);
+  expect(kinds(s)).toEqual(['verdict-changes','verdict-unclear']);
+  expect(s.blockers.find((b:any)=>b.kind==='verdict-unclear').detail).toContain(`review (task ${review})`);
+  expect(s.roles.find((r:any)=>r.role==='audit-b').verdict).toBe('approve');
+  // Both approve explicitly: ready.
+  h.hub.coord.reopen(review);
+  a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fair now.\n**VERDICT: approve**',patch:''});
+  await run('audit-a','Fixed.\nVERDICT: approve');
+  s=await h.hub.prs.get(repo,12,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[],missing_roles:[]});
+  // A new head: every approval is stale, so the roles are missing again, not passing.
+  gh.items.get(repo)![0]!.pr!.head='c'.repeat(40);
+  await h.webhook('pull_request',gh.payload('synchronize',repo,12));
+  s=await h.hub.prs.get(repo,12,true);
+  expect(s.ready_to_merge).toBe(false);
+  expect(kinds(s)).not.toContain('verdict-missing');
+  expect(s.missing_roles.sort()).toEqual(['audit-a','audit-b','followup','review']);
+ }finally{await h.stop()}
+});
+
 test('metrics: merged fixes, lead times between stages, queue wait, rework and waste, cost per merged change',async()=>{
  let now=1_000_000_000;
  const gh=fakeGitHub();

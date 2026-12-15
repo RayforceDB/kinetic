@@ -3,6 +3,18 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- `pr_status` no longer counts a review or audit the project's rules want as
+  passing without an explicit verdict: its latest result at the head must end
+  with `VERDICT: approve`. `VERDICT: comment` blocks as `verdict-unclear`, no
+  verdict line (a "FAIL" or "request changes" in prose) as `verdict-missing`;
+  a result with a patch and roles the rules do not want are unaffected. Results
+  from before the hub kept verdicts are read from their stored message; run
+  them again with `task_reopen` if they have none. The node's prompt says other
+  verdict forms count as none, and a report too long for the hub keeps its last
+  line, so its `VERDICT` is no longer cut off.
+
 ## 1.0.6
 
 - The hub no longer announces a release GitHub has not published: its own

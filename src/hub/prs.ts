@@ -1,4 +1,4 @@
-import type {Coordinator,Task} from './coordinator';
+import {verdictOf,type Coordinator,type Task} from './coordinator';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {Rules} from './rules';
 import type {Emit,HubEvent,Store} from './store';
@@ -16,7 +16,7 @@ import type {Emit,HubEvent,Store} from './store';
 //             blockers, was: {ready_to_merge, blockers}|null, added, removed}
 
 export type Blocker={kind:'closed'|'draft'|'conflicts'|'checks-failing'|'checks-pending'|'changes-requested'|'review-required'|'behind-base'|'blocked-by-protection'|'mergeability-unknown'
- |'verdict-changes'|'running'|'missing-role'|'dependency',detail:string};
+ |'verdict-changes'|'verdict-unclear'|'verdict-missing'|'running'|'missing-role'|'dependency',detail:string};
 export type RoleResult={role:string,task:string,state:string,verdict:string|null,by:string|null,ref:string,current:boolean,stale:boolean,url:string|null};
 export type PrStatus={repo:string,number:number,url:string,title:string,state:'open'|'closed'|'merged',draft:boolean,author:string|null,kinetic:boolean,
  result_of?:{task:string,number:number,kind:string,role:string},head:{sha:string|null,ref:string|null},base:{ref:string|null},labels:string[],
@@ -33,6 +33,9 @@ const verdictQuery='query($owner:String!,$name:String!,$number:Int!){repository(
 // The merge states in which GitHub lets a pull request be merged (unstable: only checks that are not required fail).
 const mergeableStates=['clean','has_hooks','unstable'];
 const ttlMs=15_000;
+// A result's verdict: as kept when it finished, else (a result from before the hub kept verdicts) its
+// stored final message's VERDICT line. Never guessed from prose.
+const verdict=(t:Task)=>t.verdict??(t.state==='done'?verdictOf(t.output):null);
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 // "Fixes #12", "closes #3, #4".
 export function linkedIssues(body:string|null|undefined,self:number):number[]{
@@ -90,7 +93,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    const lastDone=mine.filter(t=>t.state==='done').at(-1)??null;
    const t=atHead??lastDone??mine.at(-1)!;
    const current=t.ref===head;
-   roles.push({role,task:String(t.id),state:t.state,verdict:t.verdict??null,by:by(t.id),ref:t.ref,current,stale:!current||t.stale_at!==null,url:t.comment_url});
+   roles.push({role,task:String(t.id),state:t.state,verdict:verdict(t),by:by(t.id),ref:t.ref,current,stale:!current||t.stale_at!==null,url:t.comment_url});
    if(lastDone&&(lastDone.ref!==head||lastDone.stale_at!==null))stale.push({role,task:String(lastDone.id),ref:lastDone.ref});
   }
   const running=tasks.filter(t=>live.includes(t.state)).map(t=>({role:t.role,task:String(t.id),state:t.state==='open'?'queued':t.state==='assigned'?'running':'waiting',by:t.state==='open'?null:by(t.id),current:t.ref===head}));
@@ -129,7 +132,10 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   // What the project's rules want done at this head.
   const required=rules?(await rules.required({repo,kind:'pr',number,head,base:baseRef,draft:pr.draft===true,
    bot:pr.user?.type==='Bot'||String(pr.user?.login??'').endsWith('[bot]'),labels,url,kinetic})).map(x=>x.role):[];
-  const doneAtHead=new Set(tasks.filter(t=>t.state==='done'&&t.ref===head&&t.stale_at===null).map(t=>t.role));
+  // Each role's latest result at this head that is not stale (a result for an older head never counts).
+  const resultAtHead=new Map<string,Task>();
+  for(const t of tasks)if(t.state==='done'&&t.ref===head&&t.stale_at===null)resultAtHead.set(t.role,t);
+  const doneAtHead=new Set(resultAtHead.keys());
   const runningAtHead=new Set(running.filter(x=>x.current).map(x=>x.role));
   const missing=required.filter(r=>!doneAtHead.has(r));
   // What stands between it and a merge.
@@ -154,7 +160,21 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
     blockers.push({kind:'mergeability-unknown',detail:`GitHub has not worked out whether it can be merged yet (${ghState??'unknown'}); ask again in a moment`});
   }
   const against=roles.filter(x=>x.current&&!x.stale&&x.state==='done'&&x.verdict==='changes');
+  // A required role's current result passes only on an explicit VERDICT: approve. One that is a patch
+  // (a change, published as its own pull request) is no review and needs no verdict; one without a
+  // patch is a review or audit: VERDICT: comment cannot tell, and no VERDICT line at all is unknown.
+  const unclear:string[]=[],unread:string[]=[];
+  for(const r of required){
+   const t=resultAtHead.get(r);
+   if(!t||t.patch.trim())continue;
+   const v=verdict(t),name=`${r} (task ${t.id})`;
+   if(v==='changes'){if(!against.some(x=>x.task===String(t.id)))against.push({...roles.find(x=>x.role===r)!,task:String(t.id),verdict:v})}
+   else if(v==='comment')unclear.push(name);
+   else if(v!=='approve')unread.push(name);
+  }
   if(against.length)blockers.push({kind:'verdict-changes',detail:`Kinetic ${against.map(x=>`${x.role} (task ${x.task})`).join(', ')} asked for changes at this head`});
+  if(unclear.length)blockers.push({kind:'verdict-unclear',detail:`Kinetic ${unclear.join(', ')} could not tell at this head (VERDICT: comment); the rules want an approval`});
+  if(unread.length)blockers.push({kind:'verdict-missing',detail:`Kinetic ${unread.join(', ')} finished at this head without a VERDICT line, so whether it approves is unknown: run the role again (task_reopen)`});
   const inFlight=running.filter(x=>x.current);
   if(inFlight.length)blockers.push({kind:'running',detail:`${inFlight.map(x=>`${x.role} ${x.state}${x.by?` on ${x.by}'s agent`:''} (task ${x.task})`).join(', ')}`});
   const notStarted=missing.filter(r=>!runningAtHead.has(r));

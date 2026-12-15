@@ -16,7 +16,7 @@ const errorText = (e: unknown) => (e instanceof HubError ? e.message : "Could no
 const BLOCKER: Record<string, string> = {
   closed: "Closed", draft: "Draft", conflicts: "Conflicts", "checks-failing": "Checks failing", "checks-pending": "Checks pending",
   "changes-requested": "Changes requested", "review-required": "Review required", "behind-base": "Behind its base", "blocked-by-protection": "Blocked by protection",
-  "mergeability-unknown": "Mergeability unknown", "verdict-changes": "Agents asked for changes", running: "Agents at work", "missing-role": "Roles not run", dependency: "Waits on another PR",
+  "mergeability-unknown": "Mergeability unknown", "verdict-changes": "Agents asked for changes", "verdict-unclear": "Agents could not tell", "verdict-missing": "No verdict from agents", running: "Agents at work", "missing-role": "Roles not run", dependency: "Waits on another PR",
 };
 const VERDICT: Record<string, string> = { approve: "approves", changes: "asks for changes", comment: "comments" };
 const pullOf = (url: string | null | undefined) => { const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url ?? ""); return m ? { repo: m[1]!, number: Number(m[2]) } : null; };
