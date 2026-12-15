@@ -15,7 +15,7 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  author_id:number|null,state:TaskState,priority:number,failures:number,attempts:number,patch:string,output:string|null,
  comment_url:string|null,pull_url:string|null,published_at:number|null,publish_tries:number,publish_error:string|null,created_at:number,ended_at:number|null,compacted:number,
  parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,instructions:string|null,
- merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null,verdict?:Verdict|null};
+ merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null,verdict?:Verdict|null,changed?:number};
 export type Verdict='approve'|'changes'|'comment';
 // A result's verdict: the last line of its final message that reads VERDICT: approve, changes or comment
 // (Markdown emphasis or a code span around it is fine); null when it gives none.
@@ -537,7 +537,8 @@ export function coordinator(store:Store,origin?:string){
     if(a.outcome!==null&&!(late&&t.state==='open'&&t.attempts===a.n))throw new Refused('stale','The attempt has ended');
     db.run("UPDATE attempt SET outcome='done',reason=NULL,ended_at=? WHERE task=? AND n=?",[store.now(),t.id,a.n]);
     const verdict=verdictOf(p.output);
-    db.run("UPDATE task SET state='done',output=?,patch=?,ended_at=?,verdict=? WHERE id=?",[p.output,p.patch,store.now(),verdict,t.id]);
+    // changed outlives the patch, which retention.ts compacts away (prs.ts reads it).
+    db.run("UPDATE task SET state='done',output=?,patch=?,ended_at=?,verdict=?,changed=? WHERE id=?",[p.output,p.patch,store.now(),verdict,p.patch.trim()?1:0,t.id]);
     emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{}},true);
     // Work on a pull request that moved to a new head meanwhile is stale (rules.ts, headMoved).
     const head=t.kind==='pr'&&t.parent===null?db.query<{head:string|null},[string,number]>("SELECT head FROM item WHERE lower(repo)=lower(?) AND number=? AND kind='pr'").get(t.repo,t.number)?.head:null;

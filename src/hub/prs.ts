@@ -36,6 +36,14 @@ const ttlMs=15_000;
 // A result's verdict: as kept when it finished, else (a result from before the hub kept verdicts) its
 // stored final message's VERDICT line. Never guessed from prose.
 const verdict=(t:Task)=>t.verdict??(t.state==='done'?verdictOf(t.output):null);
+// Whether a result changed files. Durable: task.changed outlives the patch retention.ts compacts away, and
+// a result published as its own pull request (pull_url) changed files whatever is left of it.
+export const changedFiles=(t:Pick<Task,'patch'|'pull_url'|'changed'>)=>t.changed===1||!!t.patch.trim()||t.pull_url!==null;
+// Whether a role reviews or audits, and so passes only on VERDICT: approve even when its result changed
+// files: the default pull request role (review), a role named review or audit (or review-… or audit-…),
+// or one whose prompt asks for the VERDICT line. Read from the role, not from a result, so it holds
+// however the result is published or compacted.
+export const reviewsOrAudits=(name:string,prompt:string|null|undefined)=>/^(review|audit)(-|$)/.test(name)||/\bVERDICT:/.test(prompt??'');
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 // "Fixes #12", "closes #3, #4".
 export function linkedIssues(body:string|null|undefined,self:number):number[]{
@@ -160,17 +168,20 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
     blockers.push({kind:'mergeability-unknown',detail:`GitHub has not worked out whether it can be merged yet (${ghState??'unknown'}); ask again in a moment`});
   }
   const against=roles.filter(x=>x.current&&!x.stale&&x.state==='done'&&x.verdict==='changes');
-  // A required role's current result passes only on an explicit VERDICT: approve. One that is a patch
-  // (a change, published as its own pull request) is no review and needs no verdict; one without a
-  // patch is a review or audit: VERDICT: comment cannot tell, and no VERDICT line at all is unknown.
+  // A required role's current result passes on an explicit VERDICT: approve; changes asks for changes and
+  // comment cannot tell, whatever the role. Without a VERDICT line it passes only as a change: a result
+  // that changed files (durably, past compaction) of a role that does not review or audit. A review or
+  // audit that also changed files still needs its approval, and anything else without a verdict is unknown.
+  const prompts=new Map<string,string>();
+  for(const x of coord.roles(repo))if(!prompts.has(x.name)||x.project)prompts.set(x.name,x.prompt);
   const unclear:string[]=[],unread:string[]=[];
   for(const r of required){
    const t=resultAtHead.get(r);
-   if(!t||t.patch.trim())continue;
+   if(!t)continue;
    const v=verdict(t),name=`${r} (task ${t.id})`;
    if(v==='changes'){if(!against.some(x=>x.task===String(t.id)))against.push({...roles.find(x=>x.role===r)!,task:String(t.id),verdict:v})}
    else if(v==='comment')unclear.push(name);
-   else if(v!=='approve')unread.push(name);
+   else if(v!=='approve'&&!(changedFiles(t)&&!reviewsOrAudits(r,prompts.get(r))))unread.push(name);
   }
   if(against.length)blockers.push({kind:'verdict-changes',detail:`Kinetic ${against.map(x=>`${x.role} (task ${x.task})`).join(', ')} asked for changes at this head`});
   if(unclear.length)blockers.push({kind:'verdict-unclear',detail:`Kinetic ${unclear.join(', ')} could not tell at this head (VERDICT: comment); the rules want an approval`});

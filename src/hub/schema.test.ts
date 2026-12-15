@@ -131,3 +131,20 @@ test('version 11 gives tasks their instructions and keeps those asked for before
  db.run("INSERT INTO pending_instructions (repo,number,role,instructions,created_at) VALUES ('o/r',1,'fix','Base dev.',2)");
  expect(db.query('SELECT instructions FROM pending_instructions').all()).toEqual([{instructions:'Base dev.'}]);
 });
+
+test('version 16 (the latest migration) keeps whether a finished result changed files, also once its patch was compacted',()=>{
+ const db=new Database(':memory:'),last=migrations.length-1;
+ for(let v=0;v<last;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ const add=(state:string,patch:string,pull:string|null)=>db.run(`INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,patch,pull_url)
+  VALUES ('o/r','pr',1,'abc','followup','t',?,1,?,?)`,[state,patch,pull]);
+ add('done','diff --git a/a b/a\n',null);                     // a patch still kept
+ add('done','','https://github.com/o/r/pull/9');              // compacted, published as a pull request
+ add('done','',null);                                         // a review: no patch, no pull request
+ add('done',' \n',null);                                      // whitespace is no change
+ add('superseded','diff --git a/a b/a\n',null);               // never finished: not a result
+ expect(migrate(db)).toEqual({from:last,to:schemaVersion});
+ expect(db.query('SELECT changed FROM task ORDER BY id').all().map((r:any)=>r.changed)).toEqual([1,1,0,0,0]);
+ // Run again (another process migrated meanwhile), nothing changes.
+ migrations[last]!(db);
+ expect(db.query('SELECT changed FROM task ORDER BY id').all().map((r:any)=>r.changed)).toEqual([1,1,0,0,0]);
+});

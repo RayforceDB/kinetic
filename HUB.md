@@ -1191,9 +1191,15 @@ operator wrote should too. Nothing else counts: "PASS", "FAIL", "LGTM" or
 counts only through its latest result at this head that is not stale: with
 `VERDICT: approve` it passes, with `changes`, `comment` or none it blocks
 (`verdict-changes`, `verdict-unclear`, `verdict-missing`), and a result for an
-older head leaves the role missing. A result with a patch is a change, not a
-review, and needs no verdict; roles the rules do not want never block for want
-of one. A result from before the hub kept verdicts is read from its stored
+older head leaves the role missing. Without a `VERDICT` line a result passes
+only as a change: it changed files (kept as `task.changed`, which outlives the
+patch that retention compacts 30 days after publishing; for older results, its
+patch or the pull request it was published as) and its role does not review or
+audit. A role reviews or audits when it is named `review` or `audit` (or
+`review-…`, `audit-…`) or its prompt asks for a `VERDICT:` line; such a role
+needs `VERDICT: approve` even when its result changed files. The role's prompt
+is read when the status is worked out, so editing it reclassifies earlier
+results too. Roles the rules do not want never block for want of a verdict. A result from before the hub kept verdicts is read from its stored
 final message's `VERDICT` line; one without it is run again with
 `task_reopen` (or a new task for the role at this head). When a report is too
 long for the hub, the node cuts its middle and keeps its last line.

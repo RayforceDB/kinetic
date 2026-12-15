@@ -8,8 +8,14 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 - `pr_status` no longer counts a review or audit the project's rules want as
   passing without an explicit verdict: its latest result at the head must end
   with `VERDICT: approve`. `VERDICT: comment` blocks as `verdict-unclear`, no
-  verdict line (a "FAIL" or "request changes" in prose) as `verdict-missing`;
-  a result with a patch and roles the rules do not want are unaffected. Results
+  verdict line (a "FAIL" or "request changes" in prose) as `verdict-missing`.
+  Without a verdict only a change passes: a result that changed files, of a
+  role that does not review or audit (named `review`, `audit`, `review-…`,
+  `audit-…`, or whose prompt asks for `VERDICT:`), so a review that also
+  edited files still needs its approval. Whether a result changed files is
+  kept as `task.changed` (schema version 16, filled in for earlier results
+  from their patch or pull request), so a change stays one after its patch
+  is compacted. Roles the rules do not want are unaffected. Results
   from before the hub kept verdicts are read from their stored message; run
   them again with `task_reopen` if they have none. The node's prompt says other
   verdict forms count as none, and a report too long for the hub keeps its last

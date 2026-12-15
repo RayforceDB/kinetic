@@ -605,6 +605,13 @@ export const migrations:((db:Database)=>void)[]=[
    db.run('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,?)',[now,'role.defined','review',JSON.stringify({prompt:defaultRoles.review,version:r.version+1}),0]);
   }
  },
+ // Version 16: whether a finished task's result changed files (task.changed, 1 when its patch was not
+ // empty), kept when retention.ts compacts the patch away, so a change stays a change (prs.ts). A result
+ // finished before: its patch, or (patch compacted) the pull request it was published as.
+ db=>{
+  if(!columns(db,'task').has('changed'))db.run('ALTER TABLE task ADD COLUMN changed INTEGER NOT NULL DEFAULT 0');
+  db.run("UPDATE task SET changed=1 WHERE state='done' AND (trim(patch,' '||char(9,10,13))<>'' OR pull_url IS NOT NULL)");
+ },
 ];
 export const prStateDdl=`
 CREATE TABLE IF NOT EXISTS pr_state (
