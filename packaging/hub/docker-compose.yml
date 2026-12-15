@@ -1,0 +1,38 @@
+# A Kinetic hub behind Caddy, which terminates TLS with automatic certificates.
+# Run from this directory; see HUB.md, "Quick start (Docker)".
+#   KINETIC_HUB_DOMAIN   the hub's DNS name, for example hub.example.org (in .env)
+#   ./config/hub.env     written by: docker compose run --rm hub init
+services:
+  hub:
+    build:
+      context: ../..
+      dockerfile: packaging/hub/Dockerfile
+    image: kinetic-hub:local
+    restart: unless-stopped
+    environment:
+      # Caddy is the only route to the hub, so its X-Forwarded-For is trusted.
+      KINETIC_HUB_TRUST_PROXY: "true"
+    volumes:
+      - ./config:/etc/kinetic-hub
+      - hub-data:/var/lib/kinetic-hub
+    expose:
+      - "8080"
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - hub
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      KINETIC_HUB_DOMAIN: ${KINETIC_HUB_DOMAIN:?Set KINETIC_HUB_DOMAIN in .env, for example hub.example.org}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+volumes:
+  hub-data:
+  caddy-data:
+  caddy-config:
