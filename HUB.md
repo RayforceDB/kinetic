@@ -450,6 +450,24 @@ secret set:
     cancelled, ...) or, unless `force`, a stale one. A patch that cannot be
     applied (binary files, a hunk that does not match) is skipped with a
     warning; the comment is still posted.
+  - a retry, and the resumption at start, publish only what is still wanted.
+    They skip a task whose result is `stale` (its pull request moved to a
+    newer head), `superseded` (newer work for the same role on the item is
+    live or published), `item-closed`, `fixed-elsewhere` (the issue already
+    has an open or merged pull request that fixes it: another of Kinetic's,
+    or anyone's whose description says "Fixes #N", from the issue's timeline
+    on GitHub) or `too-old` (finished more than 24 hours ago).
+  - before opening a pull request, the hub reads the target branch: when it
+    has moved past the task's commit and already has every hunk of the patch
+    (each hunk's new lines in one piece, wherever they moved, and none of the
+    lines it removes; deleted files gone), the change landed another way and
+    is not proposed again (`already-applied`). An issue's task is then not
+    published at all; a pull request's task still posts its comment.
+  - a skipped task is written as a private `task.publish_skipped {reason,
+    detail, step?}`, its `publish_error` says `Skipped (REASON): ...`, and it
+    is not tried again by itself. `task_republish` publishes it (it answers
+    `skipped: REASON` if it is skipped again); `force` publishes a stale
+    result and a patch the target branch seems to have already.
   - subtasks are not published: their results return to the task that
     spawned them, and their contributors are credited on its result.
 
@@ -902,7 +920,7 @@ anyone else. Long texts are cut to an excerpt of 1000 characters
 | `item.commented` | `OWNER/REPO#N` | the item, `action`, `by`, `comment {id, author, excerpt, truncated, length, url, kinetic}`; `kinetic` is true for the App's own comments |
 | `item.reviewed` | `OWNER/REPO#N` | the item, `action`, `by`, `review {id, author, state, excerpt, truncated, length, url}`; `state` is `approved`, `changes_requested`, `commented` or `dismissed` |
 | `item.checks` | `OWNER/REPO#N` | the item, `action: completed`, `check {name, conclusion, sha, url?, source}` (`source`: `check_suite` or `status`), `checks` (`success` or `failure` over every check finished at that head), `failing [names]` |
-| `result.merged` / `result.closed` | task id | `{task, repo, number, url, role, item, item_kind, by}`: Kinetic's pull request `number` for the task, opened for `item`, was merged, or closed without merging |
+| `result.merged` / `result.closed` | task id | `{task, repo, number, url, role, item, item_kind, by, base?, default_branch?}`: Kinetic's pull request `number` for the task, opened for `item`, was merged (into `base`; the repository's default branch is `default_branch`), or closed without merging |
 | `result.reviewed` | task id | the same, and `review {...}` as above |
 | `result.checks` | task id | the same, and `check`, `checks`, `failing` as above |
 
@@ -1140,12 +1158,18 @@ current head, read through the App and kept for 15 seconds:
 | `checks {state, failing, pending, required}` | As `item_merge` gates: the base branch's required checks when GitHub names them, otherwise every check |
 | `reviews {state, reviews [{author, state, commit_id, current}]}` | Each reviewer's standing review on GitHub; `state` is `changes_requested` if anyone's is, else `approved`, `commented` or `none` |
 | `mergeable`, `mergeable_state` | GitHub's |
+| `review_decision`, `merge_state_status` | GitHub's verdict through GraphQL (`REVIEW_REQUIRED`, `APPROVED`, `CHANGES_REQUESTED`; `CLEAN`, `BLOCKED`, `BEHIND`, ...), when the installation's token can ask it; otherwise null |
 | `linked_issues` | "Fixes #N", "closes #N", "resolves #N", and the issue a Kinetic fix came from |
 | `depends_on [{number, why: body\|stacked, state, merged, url}]` | "Depends on #N", "follow-up to #N", "stacked on #N", "based on #N", "blocked by #N", "requires #N"; or stacked: its base branch is another pull request's head branch |
-| `blockers [{kind, detail}]`, `ready_to_merge` | What stands between it and a merge; ready when nothing does |
+| `blockers [{kind, detail}]`, `ready_to_merge` | What stands between it and a merge; ready when nothing does and GitHub's merge state is `clean`, `has_hooks` or `unstable` (only checks that are not required fail) |
 
 Blocker kinds: `closed`, `draft`, `conflicts`, `checks-failing`,
-`checks-pending`, `changes-requested` (on GitHub), `verdict-changes` (a
+`checks-pending`, `changes-requested` (on GitHub), `review-required` (the
+base branch's protection wants an approving review: GitHub's review decision),
+`behind-base` (the base branch must be up to date before merging: update the
+branch), `blocked-by-protection` (GitHub blocks the merge and nothing above
+says why: another rule of the protection), `mergeability-unknown` (GitHub has
+not worked it out yet), `verdict-changes` (a
 Kinetic result at this head asked for changes), `running` (Kinetic's work at
 this head is queued or running), `missing-role` (the rules want a role not
 yet run), `dependency` (a pull request it depends on is not merged).
@@ -1180,8 +1204,10 @@ each project:
 
 | Field | |
 | --- | --- |
-| `merged {count, prs}` | Pull requests Kinetic opened that were merged in the window |
-| `lead_times` | For each, median and p90 (`{count, median_ms, p90_ms}`) of: `issue_to_assigned` (the hub first heard of the item, to the first agent on it), `assigned_to_pr`, `pr_to_reviewed` (the last of Kinetic's tasks on the pull request before the merge), `reviewed_to_merged`, `issue_to_merged` |
+| `merged_to_default {count, prs}` | Pull requests Kinetic opened that were merged into the default branch in the window: the fixes |
+| `merged_intermediate {count, prs}` | Those merged into another branch (a step of a stack, a follow-up into a pull request's branch): not counted as fixes, nor in lead times or cost per merged change. A stacked pull request whose base moved to the default branch before its merge is a fix |
+| `issues_closed_by_merge` | Distinct issues whose fix was merged into the default branch (and that GitHub closed) |
+| `lead_times` | For each fix, median and p90 (`{count, median_ms, p90_ms}`) of: `issue_to_assigned` (the hub first heard of the item, to the first agent on it), `assigned_to_pr`, `pr_to_reviewed` (the last of Kinetic's tasks on the pull request before the merge), `reviewed_to_merged`, `issue_to_merged` |
 | `queue_wait` | From a task opening to its first agent, for the window's tasks |
 | `tasks {opened, done}`, `rework {revise_tasks, per_merged}` | Finished changes to pull requests (a patch on a pull request's task) are rounds of rework |
 | `wasted {stale, superseded, cancelled, abandoned}` | Work thrown away |

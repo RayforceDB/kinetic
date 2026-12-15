@@ -14,6 +14,27 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   force?}` (MCP) starts over, refusing stale, superseded or unfinished tasks
   with the reason. Applying a patch to a file of a million lines no longer
   overflows the stack.
+- Retries and the resumption of publishing at start no longer publish work
+  nobody wants any more: a stale or superseded result, one whose item is
+  closed, an issue's fix when the issue already has an open or merged pull
+  request that fixes it (Kinetic's or anyone's, from GitHub's timeline), or
+  a task that finished more than 24 h ago. Before opening a pull request the
+  hub also checks the target branch: a patch whose every hunk is already
+  there is not proposed again. Each is a private `task.publish_skipped
+  {reason, detail}`; `task_republish` publishes such a task when asked
+  (`force` also for an already-applied patch).
+- `pr_status` takes GitHub's own verdict into account: new blockers
+  `review-required` (GraphQL `reviewDecision`), `behind-base`,
+  `blocked-by-protection` and `mergeability-unknown`, and `ready_to_merge`
+  needs GitHub's merge state `clean`, `has_hooks` or `unstable` (only checks
+  that are not required failing). It reports `review_decision` and
+  `merge_state_status` when the installation's token can ask GraphQL.
+- Metrics count `merged_to_default` (pull requests merged into the default
+  branch) apart from `merged_intermediate` (merged into another branch, a
+  step of a stack), and `issues_closed_by_merge`; lead times and cost per
+  merged change use only the default branch's merges. `result.merged` says
+  the branch it was merged into (`base`, `default_branch`). The board shows
+  both.
 - Pull request heads only move forward: the hub keeps GitHub's `updated_at`
   with a head, so a webhook delivered late or a read of GitHub that raced a
   push never supersedes or cancels the newer head's work, nor marks its
