@@ -23,7 +23,7 @@ async function world(){
  const id=h.hub.coord.open({repo,kind:'issue',number:9,ref:'a'.repeat(40),base:'main',role:'fix',title:'Fix the parser',authorId:42}).id;
  const assign=await node.next('task.assign');
  await node.request('task.journal',{task:String(id),attempt:1,n:0,agent:'claude',entries:[{type:'assistant',message:{content:[{type:'text',text:'SECRET-JOURNAL reading the parser'}]}}]});
- await node.request('task.usage',{task:String(id),attempt:1,input_tokens:1200,output_tokens:300,cost_usd:0.05,agent:'claude'});
+ await node.request('task.usage',{task:String(id),attempt:1,input_tokens:1200,output_tokens:300,cost_usd:0.05,agent:'claude',models:{'claude-opus-5-5':1400,'claude-haiku-5-5':100}});
  const people={
   maint:h.signIn('maint',601),admin:h.signIn('admin',604),worker:h.signIn('worker',501),boss:h.signIn('boss',602),stranger:h.signIn('reader',603),
  };
@@ -47,8 +47,9 @@ test('who reads a task\'s thread and journal: maintainers, its contributors and 
    // Nobody's board ever sees which node ran the task.
    expect(text).not.toContain(n.pin);
    // Everyone sees the public side: whose agent, which CLI, usage, history.
-   expect(t.task).toMatchObject({id,repo,state:'assigned',live:{login:'worker',agent:'claude',attempt:1},usage:{input_tokens:1200,output_tokens:300}});
-   expect(t.attempts).toEqual([expect.objectContaining({n:1,login:'worker',agent:'claude',outcome:null})]);
+   expect(t.task).toMatchObject({id,repo,state:'assigned',live:{login:'worker',agent:'claude',attempt:1,model:'claude-opus-5-5'},usage:{input_tokens:1200,output_tokens:300}});
+   // Which model did the work: the main one, and every one with its tokens.
+   expect(t.attempts).toEqual([expect.objectContaining({n:1,login:'worker',agent:'claude',model:'claude-opus-5-5',models:{'claude-opus-5-5':1400,'claude-haiku-5-5':100},outcome:null})]);
    expect(t.timeline.map((e:any)=>e.type)).toEqual(['task.opened','task.started']);
    if(t.access.journal){
     expect(text).toContain('SECRET-JOURNAL');expect(text).toContain('SECRET-THREAD');

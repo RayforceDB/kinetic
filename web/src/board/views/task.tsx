@@ -3,7 +3,7 @@ import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ExternalLink, Lock } from "lucide-react";
 import { callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
-import { ago, cost, span, tokens } from "../format";
+import { ago, cost, span, tokens, modelShares } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { Attempt, Message, Outcome, TaskDetail } from "../types";
 import { AgentMark, Avatar, Decide, Empty, itemUrl, Link, Rich, Section, Speaker, StateBadge, useTick, RoleTag } from "../ui";
@@ -37,13 +37,14 @@ function Handoffs({ d }: { d: TaskDetail }) {
               {a.login ? <Avatar login={a.login} size={28} /> : <span className="av av-x">?</span>}
               <div>
                 <p>
-                  <strong>{a.login ? <Link to={`/u/${a.login}`}>@{a.login}</Link> : "An unpaired node"}</strong>'s <AgentMark agent={a.agent} withName />
+                  <strong>{a.login ? <Link to={`/u/${a.login}`}>@{a.login}</Link> : "An unpaired node"}</strong>'s <AgentMark agent={a.agent} withName model={a.model} />
                   {!a.agent && "agent"}
                   {i > 0 && <span className="muted"> continued from attempt {a.n - 1}</span>}
                 </p>
                 <p className="muted small">
                   Attempt {a.n} · {live ? `working for ${span(a.assigned_at, Date.now())}` : `${span(a.assigned_at, a.ended_at ?? a.assigned_at)}, ${ago(a.ended_at)}`}
                   {a.input_tokens + a.output_tokens > 0 && ` · ${tokens(a.input_tokens + a.output_tokens)} tokens · ${cost(a.cost_usd)}`}
+                  {a.models && Object.keys(a.models).length > 1 && ` · ${modelShares(a.models)}`}
                 </p>
               </div>
             </div>

@@ -20,7 +20,10 @@ const login=/^[A-Za-z0-9-]{1,39}$/,repo=/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,1
 const stateSql=(t:string)=>`CASE ${t}.state WHEN 'cancelled' THEN 'abandoned' WHEN 'waiting' THEN 'assigned' ELSE ${t}.state END`;
 // Tokens and cost of the attempts a WHERE clause selects, as one JSON object.
 const usageSql=(where:string)=>`(SELECT json_object('input_tokens',coalesce(sum(u.input_tokens),0),'output_tokens',coalesce(sum(u.output_tokens),0),'cost_usd',round(coalesce(sum(u.cost_usd),0),6)) FROM attempt u WHERE ${where})`;
-const withUsage=(r:Record<string,unknown>)=>({...r,usage:JSON.parse(String(r.usage)),...'agents' in r&&typeof r.agents==='string'?{agents:JSON.parse(r.agents)}:{}});
+const withUsage=(r:Record<string,unknown>)=>({...r,usage:JSON.parse(String(r.usage)),...'agents' in r&&typeof r.agents==='string'?{agents:JSON.parse(r.agents)}:{},
+ ...'models' in r&&typeof r.models==='string'?{models:JSON.parse(r.models)}:{}});
+// The models the agents of the attempts a WHERE clause selects ran on, with the tokens each used, most used first.
+const modelsSql=(where:string)=>`(SELECT coalesce(json_group_object(k,n),'{}') FROM (SELECT j.key AS k,sum(j.value) AS n FROM attempt u,json_each(u.models) j WHERE ${where} AND u.models IS NOT NULL GROUP BY j.key ORDER BY n DESC))`;
 // The coding agents (claude, codex, gemini, opencode, ...) that worked on the attempts a WHERE clause selects, first used first.
 const agentsSql=(where:string)=>`(SELECT json_group_array(agent) FROM (SELECT u.agent,min(u.assigned_at) AS first FROM attempt u WHERE ${where} AND u.agent IS NOT NULL AND ${worked('u')} GROUP BY u.agent ORDER BY first))`;
 const outcomeSql=(a:string)=>`CASE ${a}.outcome WHEN 'done' THEN 'finished' WHEN 'yield' THEN 'yielded' WHEN 'handoff' THEN 'yielded' WHEN 'lost' THEN 'expired' WHEN 'cancelled' THEN 'refused' ELSE ${a}.outcome END`;
@@ -61,7 +64,7 @@ export function api(db:Database){
    SELECT k.github_login AS login,k.github_id AS id,COUNT(*) AS devices,MIN(k.approved_at) AS since,
     (SELECT COUNT(*) FROM attempt a WHERE a.account=k.github_id AND a.outcome='done') AS finished,
     (SELECT COUNT(*) FROM attempt a WHERE a.account=k.github_id) AS attempted,
-    ${checkpoints('k.github_id')} AS steps,${credited('k.github_id')} AS credited,${usageSql('u.account=k.github_id')} AS usage,${agentsSql('u.account=k.github_id')} AS agents
+    ${checkpoints('k.github_id')} AS steps,${credited('k.github_id')} AS credited,${usageSql('u.account=k.github_id')} AS usage,${agentsSql('u.account=k.github_id')} AS agents,${modelsSql('u.account=k.github_id')} AS models
    FROM device_pair_keys k WHERE k.github_id IS NOT NULL
    GROUP BY k.github_id ORDER BY credited DESC,finished DESC,steps DESC,k.github_id LIMIT ? OFFSET ?`).all(p.limit+1,p.cursor);
   return ok({items:rows.slice(0,p.limit).map(withUsage),next:rows.length>p.limit?p.cursor+p.limit:null});
@@ -76,12 +79,12 @@ export function api(db:Database){
   if(!who)return fail(404,'not-found');
   const recent=db.query<Record<string,unknown>,[number]>(`
    SELECT t.repo,t.number,t.role,substr(t.ref,1,64) AS head,${outcomeSql('a')} AS outcome,a.assigned_at,a.ended_at AS settled_at,
-    a.checkpoint+1 AS steps,a.reason,t.id AS task,t.kind,a.outcome AS ended,a.agent,
+    a.checkpoint+1 AS steps,a.reason,t.id AS task,t.kind,a.outcome AS ended,a.agent,coalesce(a.models,'{}') AS models,
     json_object('input_tokens',a.input_tokens,'output_tokens',a.output_tokens,'cost_usd',a.cost_usd) AS usage
    FROM attempt a JOIN task t ON t.id=a.task WHERE a.account=? ORDER BY a.assigned_at DESC LIMIT 50`).all(who.id).map(withUsage);
   const totals=db.query<Record<string,unknown>,[number]>(`SELECT
    (SELECT COUNT(*) FROM attempt WHERE account=?1 AND outcome='done') AS finished,${checkpoints('?1')} AS steps,${credited('?1')} AS credited,
-   ${usageSql('u.account=?1')} AS usage,${agentsSql('u.account=?1')} AS agents`).get(who.id)!;
+   ${usageSql('u.account=?1')} AS usage,${agentsSql('u.account=?1')} AS agents,${modelsSql('u.account=?1')} AS models`).get(who.id)!;
   return ok({...who,...withUsage(totals),recent});
  }
 
@@ -97,7 +100,7 @@ export function api(db:Database){
     (SELECT COUNT(*) FROM attempt a WHERE a.task=t.id AND a.${handoffs}) AS handoffs,
     (SELECT json_group_array(login) FROM (SELECT a.login,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.login IS NOT NULL AND ${worked('a')}
       GROUP BY a.account ORDER BY first)) AS contributors,
-    ${agentsSql('u.task=t.id')} AS agents,
+    ${agentsSql('u.task=t.id')} AS agents,${modelsSql('u.task=t.id')} AS models,
     t.kind,t.title,t.state AS status,t.priority,t.comment_url,t.pull_url,t.ended_at,${usageSql('u.task=t.id')} AS usage,
     t.merged_at,t.closed_at,t.review_state,t.checks
    FROM task t WHERE (?1 IS NULL OR ${stateSql('t')}=?1) AND (?2 IS NULL OR lower(t.repo)=lower(?2)) AND t.id>?4

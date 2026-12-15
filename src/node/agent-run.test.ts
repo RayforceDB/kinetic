@@ -40,8 +40,8 @@ test('a run streams the journal, checkpoints new and changed files, reports usag
  // Usage: per message as it goes (deduplicated), then the result's totals and cost.
  const usage=h.of('task.usage');
  for(const u of usage)expect(check['task.usage'](u)).not.toBeNull();
- expect(usage.at(-1)).toEqual({task:'t1',attempt:1,input_tokens:3311,output_tokens:80,cost_usd:0.0123,agent:'claude'});
- expect(done.usage).toEqual({input_tokens:3311,output_tokens:80,cost_usd:0.0123});
+ expect(usage.at(-1)).toEqual({task:'t1',attempt:1,input_tokens:3311,output_tokens:80,cost_usd:0.0123,agent:'claude',models:{'claude-fable-5':3391}});
+ expect(done.usage).toEqual({input_tokens:3311,output_tokens:80,cost_usd:0.0123,models:{'claude-fable-5':3391}});
  // The CLI is called headless, with every tool, and the prompt carries role and task.
  const [call]=h.calls();
  expect(call.argv.slice(0,6)).toEqual(['-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions','--settings']);

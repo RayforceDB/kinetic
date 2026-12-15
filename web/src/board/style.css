@@ -737,6 +737,8 @@ svg.lucide { stroke-width: 1.75; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 0.75rem; color: var(--ink2); text-decoration: none; background: var(--panel2); }
 .agent-chip .chip-state { color: var(--mute); }
+.agent-chip .chip-model { font-family: var(--mono, monospace); font-size: 0.75rem; }
+.agent .agent-model { font-family: var(--mono, monospace); font-size: 0.75rem; font-weight: 400; color: var(--mute); }
 .agent-chip.as-ready .chip-state { color: var(--ok); }
 .agent-chip.as-quota .chip-state { color: var(--accent); }
 .agent-chip.as-missing, .agent-chip.as-disabled { opacity: 0.7; }

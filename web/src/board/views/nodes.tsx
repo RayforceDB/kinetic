@@ -10,9 +10,10 @@ import { AgentMark, Avatar, Empty, Link, Section, useTick, RoleTag } from "../ui
 // no new work) or hand back what it runs; a signed-in contributor sees their own; signed out, only
 // the totals in the header.
 
-type AgentDetail = { name: string; state: "ready" | "quota" | "disabled" | "missing" | "signed-out"; until?: number; running?: number; model?: string };
+// model: the one its owner chose ('default': the CLI decides); last_model: what its latest attempt here actually ran on.
+type AgentDetail = { name: string; state: "ready" | "quota" | "disabled" | "missing" | "signed-out"; until?: number; running?: number; model?: string; last_model?: string | null };
 type Usage = { input_tokens: number; output_tokens: number; cost_usd: number; attempts: number };
-type Running = { task: number; attempt: number; agent: string | null; since: number; repo: string; number: number; kind: string; title: string; role: string; state: string };
+type Running = { task: number; attempt: number; agent: string | null; model?: string | null; since: number; repo: string; number: number; kind: string; title: string; role: string; state: string };
 export type NodeCard = {
   pin: string; login: string | null; device: string | null; name: string | null; version: string | null; protocol: string;
   online: boolean; seen_at: number; connected_at: number | null; hold: boolean;
@@ -20,7 +21,7 @@ export type NodeCard = {
   agents_detail: AgentDetail[]; running: Running[]; today: Usage; total: Usage;
   week: { done: number; handed_back: number; failed: number; cancelled: number };
 };
-type Attempt = { task: number; attempt: number; agent: string | null; assigned_at: number; ended_at: number | null; outcome: string | null; reason: string | null; repo: string; number: number; title: string; role: string } & Omit<Usage, "attempts">;
+type Attempt = { task: number; attempt: number; agent: string | null; model?: string | null; assigned_at: number; ended_at: number | null; outcome: string | null; reason: string | null; repo: string; number: number; title: string; role: string } & Omit<Usage, "attempts">;
 type Detail = { node: NodeCard; attempts: Attempt[]; history: { seq: number; ts: number; type: string; data: any }[]; operator: boolean };
 
 /** Calls again whenever a node.* event arrives (a node connected, changed, was lost or held). */
@@ -51,11 +52,13 @@ function useLive<T>(method: string, params: unknown, enabled: boolean): { data: 
 
 const STATE_LABEL: Record<AgentDetail["state"], string> = { ready: "ready", quota: "out of quota", disabled: "off", missing: "not installed", "signed-out": "signed out" };
 function AgentChip({ a }: { a: AgentDetail }) {
+  const chosen = a.model && a.model !== "default" ? a.model : "default model";
   const until = a.state === "quota" ? (a.until ? ` until ${new Date(a.until).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}` : " until resumed") : "";
   return (
-    <span className={`chip agent-chip as-${a.state}`} title={`${a.name}: ${STATE_LABEL[a.state]}${until}${a.model ? ` · ${a.model}` : ""}`}>
+    <span className={`chip agent-chip as-${a.state}`} title={`${a.name}: ${STATE_LABEL[a.state]}${until} · model chosen: ${chosen}${a.last_model ? ` · last ran on ${a.last_model}` : ""}`}>
       <AgentMark agent={a.name} />
       <span>{a.name}</span>
+      <span className="chip-model">{chosen}{a.last_model && a.last_model !== a.model ? <span className="muted"> → {a.last_model}</span> : null}</span>
       <span className="chip-state">{STATE_LABEL[a.state]}{until}{a.running ? ` · ${a.running} running` : ""}</span>
     </span>
   );
@@ -96,8 +99,9 @@ function NodeRow({ n }: { n: NodeCard }) {
           {n.running.map((r) => (
             <li key={`${r.task}-${r.attempt}`}>
               <span className="dot live" aria-hidden="true" />
-              <AgentMark agent={r.agent} />
+              <AgentMark agent={r.agent} model={r.model} />
               <Link to={taskPath(r.task)}>{r.repo.split("/")[1]}#{r.number}</Link>
+              {r.model ? <span className="muted small mono">{r.model}</span> : null}
               <span className="ellipsis">{r.title}</span>
               <RoleTag role={r.role} />
               <span className="muted small">{span(r.since, Date.now())}</span>
@@ -209,7 +213,7 @@ export function NodeView({ pin }: { pin: string }) {
                 {data.attempts.map((a) => (
                   <tr key={`${a.task}-${a.attempt}`}>
                     <td><Link to={taskPath(a.task)}>{a.repo.split("/")[1]}#{a.number}</Link> <span className="muted ellipsis">{a.title}</span></td>
-                    <td><AgentMark agent={a.agent} withName /></td>
+                    <td><AgentMark agent={a.agent} withName model={a.model} /></td>
                     <td className="muted">{ago(a.assigned_at)}</td>
                     <td className="muted">{a.ended_at ? span(a.assigned_at, a.ended_at) : "running"}</td>
                     <td><span className={`out out-${a.outcome ?? "live"}`} title={a.reason ?? undefined}>{a.outcome ? OUTCOME[a.outcome] ?? a.outcome : "running"}</span></td>

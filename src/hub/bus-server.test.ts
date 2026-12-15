@@ -127,10 +127,17 @@ test('journal, checkpoints and results are idempotent by task, attempt and n',as
   expect(h.hub.coord.task(id)!.patch).toBe('diff A');
   expect(await c.request('task.usage',{task,attempt,input_tokens:100,output_tokens:10,cost_usd:0.5})).toEqual({ok:true,changed:true});
   expect(await c.request('task.usage',{task,attempt,input_tokens:90,output_tokens:10})).toEqual({ok:true,changed:false});
+  // Models are cumulative too: each keeps its largest figure, a new one joins.
+  expect(await c.request('task.usage',{task,attempt,input_tokens:100,output_tokens:10,models:{'claude-opus-5-5':80}})).toEqual({ok:true,changed:true});
+  expect(await c.request('task.usage',{task,attempt,input_tokens:100,output_tokens:10,models:{'claude-opus-5-5':70,'claude-haiku-5-5':30}})).toEqual({ok:true,changed:true});
+  expect(await c.request('task.usage',{task,attempt,input_tokens:100,output_tokens:10,models:{'claude-opus-5-5':80}})).toEqual({ok:true,changed:false});
+  await expect(c.request('task.usage',{task,attempt,input_tokens:100,output_tokens:10,models:{'bad name':1}})).rejects.toMatchObject({code:codes.params});
   expect(await c.request('task.done',{task,attempt,output:'Looks good.',patch:'',usage:{input_tokens:150,output_tokens:20,cost_usd:0.75}})).toEqual({ok:true,duplicate:false});
   expect(await c.request('task.done',{task,attempt,output:'Looks good.',patch:''})).toEqual({ok:true,duplicate:true});
   expect(h.db.query('SELECT COUNT(*) AS n FROM journal').get()).toEqual({n:2});
-  expect(h.db.query('SELECT outcome,entries,checkpoint,input_tokens,output_tokens,cost_usd FROM attempt').get()).toEqual({outcome:'done',entries:2,checkpoint:0,input_tokens:150,output_tokens:20,cost_usd:0.75});
+  expect(h.db.query('SELECT outcome,entries,checkpoint,input_tokens,output_tokens,cost_usd,models FROM attempt').get()).toEqual({outcome:'done',entries:2,checkpoint:0,input_tokens:150,output_tokens:20,cost_usd:0.75,
+   models:JSON.stringify({'claude-opus-5-5':80,'claude-haiku-5-5':30})});
+  expect(events(h,'task.usage').at(-1)).toMatchObject({models:{'claude-opus-5-5':80,'claude-haiku-5-5':30},model:'claude-opus-5-5'});
   expect(events(h,'task.done')).toEqual([{subject:String(id),attempt:1,contributors:[n.login]}]);
   // Someone else's attempt is not theirs to report.
   const other=await h.connect(h.pairNode());

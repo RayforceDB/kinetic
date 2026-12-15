@@ -162,7 +162,7 @@ function apply(e: HubEvent) {
         put({
           ...card,
           agents: e.data.agent && !card.agents.includes(e.data.agent) ? [...card.agents, e.data.agent] : card.agents,
-          live: live ? { ...live, agent: e.data.agent ?? live.agent, input_tokens: e.data.input_tokens, output_tokens: e.data.output_tokens, cost_usd: e.data.cost_usd ?? 0 } : card.live,
+          live: live ? { ...live, agent: e.data.agent ?? live.agent, ...(e.data.models ? { models: e.data.models, model: e.data.model ?? live.model } : {}), input_tokens: e.data.input_tokens, output_tokens: e.data.output_tokens, cost_usd: e.data.cost_usd ?? 0 } : card.live,
           usage: { input_tokens: card.usage.input_tokens + d.input_tokens, output_tokens: card.usage.output_tokens + d.output_tokens, cost_usd: card.usage.cost_usd + d.cost_usd },
         });
         const t = state.today;

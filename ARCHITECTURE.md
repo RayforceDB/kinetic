@@ -62,7 +62,7 @@ Event types (the `data` field is JSON):
 | `room.created` | room | `{public}` |
 | `room.message` | room | `{from:{kind:'agent'\|'person'\|'brain', login?, task?}, kind, text, mentions:[...], reply_to?}` |
 | `task.waiting` / `task.resumed` | task id | `{attempt, request}`: an agent waits for a person's approval, then gets it |
-| `task.usage` | task id | `{attempt, input_tokens, output_tokens, cost_usd?}` |
+| `task.usage` | task id | `{attempt, input_tokens, output_tokens, cost_usd?, agent?, models?, model?}` (model: the one with the most tokens) |
 | `task.spawned` | task id | `{parent, role, title, by:{login, task}}` |
 | `task.handoff` | task id | `{attempt, from, to:'queue'\|'agent:TASK', note}` |
 | `item.opened` / `item.updated` / `item.closed` | `OWNER/REPO#N` | `{repo, number, kind, title, author, labels, state, merged?, draft?, url, action, by, ...}` (private): any issue or pull request of a project, labelled or not |
@@ -97,7 +97,7 @@ send requests and notifications. Types and validators are in
 | `task.done` | `{task, attempt, output, patch, agent?}` | The final text and the final workspace patch. |
 | `task.yield` | `{task, attempt, reason}` | The contributor paused, a limit was reached, or the agent hit its quota. The work goes back immediately with its journal. |
 | `task.fail` | `{task, attempt, reason}` | The agent or the node failed. |
-| `task.usage` | `{task, attempt, input_tokens, output_tokens, cost_usd?, agent?}` | Tokens and cost so far for this attempt, cumulative, as the agent reports them (cost only when the CLI reports one). Sent with every journal batch that changes them and with `task.done`. |
+| `task.usage` | `{task, attempt, input_tokens, output_tokens, cost_usd?, agent?, models?}` | Tokens and cost so far for this attempt, cumulative, as the agent reports them (cost only when the CLI reports one). `models`: each model the agent ran on with its tokens, `{name: tokens}` (at most 16), from the CLI's output, else the model chosen for the agent or its CLI's config. Sent with every journal batch that changes them and with `task.done`. |
 
 The node writes everything to a local outbox before sending it. After a
 reconnect it resends whatever the hub has not acknowledged, so a dropped

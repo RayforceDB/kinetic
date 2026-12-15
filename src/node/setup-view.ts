@@ -4,6 +4,7 @@ import {HARNESSES} from './harness';
 import {clean,displayWidth,emit,fit,markLines,bigLines,segWidth,wrap,type Seg} from './screen';
 import {wide,type Styles} from './theme';
 import {pickerLines} from './picker';
+import {modelLines} from './model-picker';
 import {STEPS,ABOUT_SHORT,type SetupState,type Card} from './setup';
 import {MAX_AGENTS} from './settings';
 
@@ -106,6 +107,7 @@ function cardLines(c:Card,focus:boolean,cw:number,S:Styles,tick:number):L[]{
  lines.push([]);
  const state=stateLine(c,S,tick);
  lines.push(state);
+ lines.push(c.model?[[S.muted,'model '],[S.strong,clean(c.model)]]:[[S.muted,'model '],[S.faint,'default']]);
  const note=c.note?[[S.bad,c.note]] as L:c.version?[[S.faint,`v${clean(c.version).replace(/^v/,'')}`]] as L
   :c.auth==='missing'&&h.package?[[S.faint,'Space installs it']] as L:[];
  lines.push(note);
@@ -121,7 +123,7 @@ function agentsPanel(s:SetupState,w:number,h:number,S:Styles):L[]{
  const perRow=w>=4*24+6?4:w>=2*24+2?2:1;
  const cw=perRow===1?w:Math.floor((w-2*(perRow-1))/perRow);
  // Cards when they fit; otherwise a row per agent.
- if(out.length+Math.ceil(n/perRow)*9+5<=h)for(let r=0;r<n;r+=perRow){
+ if(out.length+Math.ceil(n/perRow)*10+5<=h)for(let r=0;r<n;r+=perRow){
   const cols=a.cards.slice(r,r+perRow).map((c,i)=>cardLines(c,a.focus===r+i,cw,S,s.tick));
   out.push(...beside(cols,cols.map(()=>cw),2));
  }
@@ -129,7 +131,7 @@ function agentsPanel(s:SetupState,w:number,h:number,S:Styles):L[]{
   const f=a.focus===i,[maker,signs]=ABOUT_SHORT[c.name];
   const st=stateLine(c,S,s.tick);
   out.push([[f?S.accent:'',f?'▌ ':'  '],...(c.on?[[S.accent,'■ ']] as L:[[S.faint,'□ ']] as L),...fit([[S.agent(c.name),HARNESSES[c.name].label]],13),['','  '],
-   ...fit(st,18),...fit([[S.faint,c.note?'':`${maker} · ${signs}`],...(c.note?[[S.bad,c.note]] as L:[])],Math.max(0,w-37))]);
+   ...fit(st,18),...fit([[c.model?S.text:S.faint,clean(c.model??'default')]],18),['','  '],...fit([[S.faint,c.note?'':`${maker} · ${signs}`],...(c.note?[[S.bad,c.note]] as L:[])],Math.max(0,w-57))]);
  });
  out.push(blank());
  const fAt=a.focus===n;
@@ -223,7 +225,9 @@ function modalLines(s:SetupState,w:number,S:Styles):L[]{
 const FOOT:Record<string,[string,string][]>={
  welcome:[['Enter','begin'],['Q','quit']],
  github:[['Enter','continue'],['C','copy code'],['O','open page'],['Esc','back'],['Q','quit']],
- agents:[['←→','choose'],['Space','on/off'],['S','sign in again'],['↓','at once'],['Enter','continue'],['Esc','back'],['Q','quit']],
+ agents:[['←→','choose'],['Space','on/off'],['S','sign in again'],['M','model'],['↓','at once'],['Enter','continue'],['Esc','back'],['Q','quit']],
+ models:[['↑↓','choose'],['Enter','use it'],['Esc','cancel']],
+ 'models-typing':[['type','a model name'],['Enter','use it'],['Esc','back']],
  projects:[['type','filter'],['↑↓','move'],['Space','tick'],['Enter','continue'],['Esc','back'],['Ctrl-C','quit']],
  limits:[['↑↓','field'],['type','value'],['Enter','continue'],['Esc','back'],['Ctrl-C','quit']],
  start:[['↑↓','choose'],['Enter','start'],['Esc','back'],['Q','quit']],
@@ -286,6 +290,12 @@ export function renderSetup(s:SetupState,w:number,h:number,S:Styles):string{
   case 'start':body=[...title('Start','step 5 of 5'),...startPanel(s,pw,S)];break;
   case 'finished':body=[...title('Set up, but no agent is on'),[[S.muted,'Nothing runs until an agent is on: kinetic setup, or kinetic agents enable NAME then kinetic resume.']],[],[['','  '],...button('Close',true,S)]];break;
  }
+ if(s.models){
+  const bw=Math.min(pw,72);
+  const m=box(modelLines(s.models,bw-4,Math.max(6,bodyH-4),S),bw,S.accent,[[S.agent(s.models.agent),HARNESSES[s.models.agent].label],[S.text,' · model']]);
+  const at=Math.max(2,Math.min(body.length,Math.floor((bodyH-m.length)/2)));
+  body=[...body.slice(0,at),...m,...body.slice(at+m.length)];
+ }
  if(s.modal){
   const m=modalLines(s,pw,S);
   const at=Math.max(2,Math.min(body.length,Math.floor((bodyH-m.length)/2)));
@@ -296,7 +306,7 @@ export function renderSetup(s:SetupState,w:number,h:number,S:Styles):string{
  lines.push(...body);
  lines.push(toast??blank());
  lines.push([[S.rule,'─'.repeat(w)]]);
- lines.push(keys(FOOT[s.screen]??[],w,S));
+ lines.push(keys(FOOT[s.models?(s.models.typing?'models-typing':'models'):s.screen]??[],w,S));
  // Too short for the chrome: keep the body and the keys.
  if(lines.length>h)return frame([...lines.slice(0,h-1),lines.at(-1)!],w,h);
  return frame(lines,w,h);

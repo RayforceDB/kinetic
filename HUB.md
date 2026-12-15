@@ -475,7 +475,10 @@ agents of the same owner adds none.
 **Usage.** Nodes report each attempt's tokens and cost, cumulative, with
 `task.usage` and `task.done`. The hub keeps the largest figures per attempt
 and sums them per task, contributor, project and role (REST and the MCP tool
-`usage_summary`).
+`usage_summary`). With them come the models the agent ran on (`models`, each
+with its tokens; the largest figure per model is kept): the board shows the
+main one on the task's page, the Nodes view and people pages, and `capacity`
+tells the brain which models each agent was chosen for and last ran on.
 
 ### For maintainers
 

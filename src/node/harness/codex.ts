@@ -3,12 +3,16 @@ import {join} from 'node:path';
 import {isQuota,quotaReset} from './quota';
 import {MCP_TOKEN_ENV,type Harness,type Signal,type Usage} from './types';
 import {hookCommand} from './inbox';
+import {addModel,ask} from './ask';
 
 // OpenAI Codex CLI: `codex exec --json --dangerously-bypass-approvals-and-sandbox -`, the prompt on
 // stdin. Checked against codex-cli 0.177: events are thread.started, turn.started, item.started /
 // item.updated / item.completed (agent_message, reasoning, command_execution, file_change,
 // mcp_tool_call, web_search, todo_list, error), turn.completed {usage}, turn.failed {error} and
 // error {message} ("Reconnecting... n/5" while it retries). No cost is reported.
+// Its events do not name the model (checked against codex-cli 0.177.1): a model field on any event is
+// taken when a later version adds one; otherwise the runner falls back to the chosen model, or the
+// model in $CODEX_HOME/config.toml. `codex debug models` lists the models the account offers.
 // The hub's MCP server goes in a profile, $CODEX_HOME/kinetic.config.toml, layered with `-p kinetic`;
 // its bearer token is read from an environment variable, so the file is the same for every run.
 // Room messages: $CODEX_HOME/hooks.json runs the inbox hook (inbox.ts) on PostToolUse and Stop; its
@@ -42,11 +46,13 @@ export const codex:Harness={
    env:(mcp?{[MCP_TOKEN_ENV]:mcp.token}:{}) as Record<string,string>};
  },
  parser(now){
-  let usage:Usage={input_tokens:0,output_tokens:0},last='',started=new Set<string>(),failed:string|null=null,ended=false;
+  let usage:Usage={input_tokens:0,output_tokens:0},last='',started=new Set<string>(),failed:string|null=null,ended=false,model:string|null=null;
   return {
    usage:()=>({...usage}),
+   models(){const m:Record<string,number>={};if(model)addModel(m,model,usage.input_tokens+usage.output_tokens);return m},
    see(e){
     const out:Signal[]=[];
+    if(typeof e.model==='string')model=e.model;
     const item=e.item as Record<string,unknown>|undefined;
     if((e.type==='item.started'||e.type==='item.completed')&&item&&typeof item.id==='string'){
      const type=String(item.type),id=item.id;
@@ -90,4 +96,17 @@ export const codex:Harness={
  login:{argv:bin=>[bin,'login','--device-auth'],
   help:['Codex prints a link and a code: open the link on any device, sign in with ChatGPT and enter the code.',
    'It uses your ChatGPT plan (Plus, Pro, Business). With an API key instead: printenv OPENAI_API_KEY | codex login --with-api-key']},
+ // As codex debug models listed them for a ChatGPT account (December 2026); asked for when signed in.
+ models:{list:['gpt-6.3-astra','gpt-6.2-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6-luna'],
+  async ask(bin,env){
+   try{
+    const d=JSON.parse(await ask([bin,'debug','models'],env));
+    return (Array.isArray(d?.models)?d.models:[]).filter((m:any)=>typeof m?.slug==='string'&&m.visibility!=='hide')
+     .sort((a:any,b:any)=>(a.priority??99)-(b.priority??99)).map((m:any)=>m.slug as string).slice(0,12);
+   }catch{return []}
+  }},
+ configuredModel(home){
+  // Its top-level model, before the first [table].
+  try{return /^\s*model\s*=\s*"([^"]{1,120})"/m.exec(readFileSync(join(home,'config.toml'),'utf8').split(/^\s*\[/m)[0]!)?.[1]??null}catch{return null}
+ },
 };

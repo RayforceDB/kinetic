@@ -6,7 +6,8 @@
 // usage: what the agent used, shown after its name ("today 12k in · 1k out · $0.40").
 // label: its product name, drawn in its own colour. on: whether the contributor turned it on.
 // auth: its sign-in as the dashboard last checked it ('ready', 'signed-out', 'missing', ...).
-export type Agent = { name: string; state: string; limit: number; held: number; usage?: string; label?: string; on?: boolean; auth?: string; busy?: string };
+// model: the model chosen for it ('default': the CLI decides).
+export type Agent = { name: string; state: string; limit: number; held: number; usage?: string; label?: string; on?: boolean; auth?: string; busy?: string; model?: string };
 // repo, number, role and elapsed (seconds) are optional: when any job carries a role or an
 // elapsed time, the jobs table gains ROLE and TIME columns, and repo#number replaces the title.
 export type Job = {
@@ -16,6 +17,8 @@ export type Job = {
   detail?: string;
   // A subtask of the job above it: drawn indented under its parent.
   child?: boolean;
+  // The model it runs on, first on the detail line.
+  model?: string;
 };
 // Contributor limits as the header shows them. hours is "HH:MM-HH:MM" or null for any time.
 export type LimitsView = { hours: string | null; inside: boolean; today: number; cap: number | null };
@@ -50,6 +53,8 @@ export type View = {
   prompt?: PromptView;
   // The project picker, drawn in place of the body while it is open.
   picker?: Picker;
+  // Choosing an agent's model, likewise.
+  models?: ModelPicker;
   // How the message reads: a confirmation, an error or plain information.
   tone?: 'ok' | 'bad' | 'info';
   hub?: string; // the hub's host, in the large header
@@ -61,6 +66,7 @@ export type RenderOptions = { level?: ColorLevel; tick?: number };
 import { clean, displayWidth, emit, fit, segWidth, wrap, markLines, type Seg } from './screen';
 import { styles, wide, type ColorLevel, type Styles } from './theme';
 import { pickerLines, type Picker } from './picker';
+import { modelLines, type ModelPicker } from './model-picker';
 export { clean, displayWidth };
 
 // The roles of the theme (theme.ts); set from the colour level at the start of every render.
@@ -137,7 +143,7 @@ function agentLines(agents: Agent[], cw: number, tick = 0): BodyLine[] {
   const rows = agents.map(a => {
     const held = count(a.held), limit = count(a.limit);
     return { name: clean(a.name) || '(unnamed)', label: clean(a.label), usage: clean(a.usage), state: clean(a.state), held, limit, slots: `${held}/${limit}`,
-      on: a.on, auth: clean(a.auth), busy: clean(a.busy) };
+      on: a.on, auth: clean(a.auth), busy: clean(a.busy), model: clean(a.model) };
   });
   // Rows that say whether they are on and signed in: the dashboard can change them.
   const rich = rows.some(r => r.on !== undefined);
@@ -159,14 +165,21 @@ function agentLines(agents: Agent[], cw: number, tick = 0): BodyLine[] {
   const lines: BodyLine[] = [{ segs: columns(head, cols) }];
   if (!rows.length) lines.push({ segs: [[S.faint, 'No agents yet · press A to authorize one']] });
   const spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10]!;
+  const nameW = 13;
+  const authOf = (r: typeof rows[number]) => r.busy ? [spin, r.busy + '…'] : AUTH[r.auth] ?? ['?', r.auth || 'sign-in unknown'];
+  // The model chosen for each agent gets a column of its own; when the row is tight the sign-in
+  // shrinks to its glyph first, and only then the model column goes.
+  const modelW = rich && rows.some(r => r.model) ? longest(rows.map(r => r.model), 7, 18) + 2 : 0;
+  const need = (m: number, wordy: boolean) => Math.max(0, ...rows.map(r => 2 + nameW + m + 2 + (wordy ? displayWidth(authOf(r)[1]!) : 0) + (r.usage ? 3 + displayWidth(r.usage) : 0)));
+  const shape = !modelW || need(modelW, true) <= L.flex ? { model: modelW, wordy: true } : need(modelW, false) <= L.flex ? { model: modelW, wordy: false } : { model: 0, wordy: true };
   rows.forEach((r, i) => {
     let first: Seg[];
     if (rich) {
-      const nameW = 13;
-      const [g, t] = r.busy ? [spin, r.busy + '…'] : AUTH[r.auth] ?? ['?', r.auth || 'sign-in unknown'];
+      const [g, t] = authOf(r);
       const authStyle = r.busy ? S.accent : r.auth === 'ready' ? S.good : S.faint;
-      first = [[r.on ? S.accent : S.faint, r.on ? '■ ' : '□ '], [r.on ? S.agent(r.name) : S.muted, (r.label || r.name).padEnd(nameW)],
-        [authStyle, g + ' '], [r.auth === 'ready' && !r.busy ? S.text : S.muted, t], ...(r.usage ? [[S.faint, ` · ${r.usage}`] as Seg] : [])];
+      const model: Seg[] = shape.model ? [...fit([[r.model === 'default' || !r.model ? S.faint : S.text, r.model || 'default']], shape.model - 2), ['', '  ']] : [];
+      first = [[r.on ? S.accent : S.faint, r.on ? '■ ' : '□ '], [r.on ? S.agent(r.name) : S.muted, (r.label || r.name).padEnd(nameW)], ...model,
+        [authStyle, g + (shape.wordy ? ' ' : '')], ...(shape.wordy ? [[r.auth === 'ready' && !r.busy ? S.text : S.muted, t] as Seg] : []), ...(r.usage ? [[S.faint, `${shape.wordy ? ' ·' : ''} ${r.usage}`] as Seg] : [])];
     } else first = [[S.text, r.name], ...(r.usage ? [[S.faint, ` · ${r.usage}`] as Seg] : [])];
     const cells: Seg[][] = [first, rich && !r.on ? [[S.faint, label ? '○ Off' : '○']] : status(r.state, label)];
     const num: Seg = [r.held > r.limit ? S.warn : S.muted, r.slots];
@@ -197,7 +210,7 @@ function jobLines(jobs: Job[], cw: number, offset: number): BodyLine[] {
   const rich = jobs.some(j => j.role !== undefined || j.elapsed !== undefined || j.repo !== undefined);
   const rows = jobs.map(j => ({
     id: clean(j.id) || '—', agent: clean(j.agent), title: jobTarget(j), state: clean(j.state),
-    role: clean(j.role), time: j.elapsed === undefined ? '' : elapsed(j.elapsed), detail: clean(j.detail), child: j.child === true,
+    role: clean(j.role), time: j.elapsed === undefined ? '' : elapsed(j.elapsed), detail: clean(j.detail), child: j.child === true, model: clean(j.model),
   }));
   const title: Seg[] = [[S.key, 'JOBS'], [S.faint, ` ${rows.length}`]];
   const idW = Math.max(longest(rows.map(r => r.id), 4, 10), segWidth(title));
@@ -243,7 +256,7 @@ function jobLines(jobs: Job[], cw: number, offset: number): BodyLine[] {
     cells.push(status(r.state, label));
     lines.push({ segs: columns(cells, cols), item: offset + i });
     // What the agent is doing goes on a line of its own, under the task.
-    if (r.detail) lines.push({ segs: fit([['', r.child ? '    ' : '  '], [S.muted, r.detail]], cw) });
+    if (r.detail || r.model) lines.push({ segs: fit([['', r.child ? '    ' : '  '], ...(r.model ? [[S.text, r.model] as Seg, ...(r.detail ? [[S.faint, ' · '] as Seg] : [])] : []), [S.muted, r.detail]], cw) });
   });
   return lines;
 }
@@ -409,6 +422,7 @@ const KEYS: Key[] = [
   { k: '↑↓', long: 'navigate', short: 'move', scope: 'all', drop: 7 },
   { k: 'Space', long: 'agent on/off', short: 'on/off', scope: 'agent', drop: 5.5 },
   { k: 'S', long: 'sign in', short: 'sign in', scope: 'agent', drop: 5.2 },
+  { k: 'M', long: 'model', short: 'model', scope: 'agent', drop: 5.1 },
   { k: '+/-', long: 'agents at once', short: 'agents', scope: 'all', drop: 5 },
   { k: 'P', long: 'pause/resume', short: 'pause', scope: 'all', drop: 4 },
   { k: 'J', long: 'projects', short: 'proj', scope: 'all', drop: 6.4 },
@@ -425,6 +439,7 @@ const HELP: [string, string][] = [
   ['↑ ↓', 'move between your agents and the tasks they run'],
   ['Space', 'turn the selected agent on or off; turning on installs it and signs it in when needed'],
   ['S', 'sign the selected agent in (again): its own sign-in runs here, then the dashboard comes back'],
+  ['M', 'choose the selected agent\'s model: Default (the CLI decides), one its CLI lists, or any name it accepts; from its next task'],
   ['+ -', 'let more or fewer agents run at once; work beyond the limit is handed back'],
   ['P', 'pause or resume; running tasks are handed back with their journal and changes'],
   ['J', 'choose projects: every project on the hub, or the ones you tick'],
@@ -448,7 +463,7 @@ function helpLines(cw: number, readOnly: boolean): BodyLine[] {
 
 type Extras = { scope: boolean; help: boolean; rich: boolean };
 function shortcuts(context: Context, w: number, enabled: ReadonlySet<string> | undefined, extras: Extras): Seg[] {
-  const all = KEYS.filter(k => (k.k !== 'J' || extras.scope) && (k.k !== '?' || extras.help) && (extras.rich || !['Space', 'S', 'H', 'D'].includes(k.k)));
+  const all = KEYS.filter(k => (k.k !== 'J' || extras.scope) && (k.k !== '?' || extras.help) && (extras.rich || !['Space', 'S', 'M', 'H', 'D'].includes(k.k)));
   // 'lit' labels only the keys that act on the selection; dimmed keys show just their letter.
   const build = (keys: Key[], mode: 'long' | 'short' | 'lit' | 'keys', gap: string): Seg[] =>
     keys.flatMap((key, i) => {
@@ -521,10 +536,12 @@ export function render(view: View, width: number, height: number, opts: RenderOp
   const activity = Array.isArray(view?.activity) ? view.activity.filter(e => e && typeof e === 'object') : undefined;
   const prompt = view?.prompt && typeof view.prompt === 'object' ? view.prompt : undefined;
   const pick = view?.picker && typeof view.picker === 'object' ? view.picker : undefined;
+  const models = !pick && view?.models && typeof view.models === 'object' ? view.models : undefined;
+  const modal = !!pick || !!models;
   const helpOpen = view?.help === true;
   const total = agents.length + jobs.length;
   const raw = Number(view?.selected);
-  const sel = total && !helpOpen && !pick && Number.isFinite(raw) ? Math.min(total - 1, Math.max(0, Math.trunc(raw))) : -1;
+  const sel = total && !helpOpen && !modal && Number.isFinite(raw) ? Math.min(total - 1, Math.max(0, Math.trunc(raw))) : -1;
   const context: Context = sel < 0 ? 'none' : sel < agents.length ? 'agent' : 'job';
   const message = clean(view?.message);
   const enabled = Array.isArray(view?.enabled) ? new Set(view.enabled.filter(k => typeof k === 'string')) : undefined;
@@ -552,7 +569,7 @@ export function render(view: View, width: number, height: number, opts: RenderOp
   // columns, contribution and activity move to a right-hand panel beside the main list.
   const gutter = w >= 6 ? 2 : 0;
   const extras = contribution !== undefined || activity !== undefined;
-  const wide = extras && !helpOpen && !pick && w >= WIDE_AT && bodyH >= 6;
+  const wide = extras && !helpOpen && !modal && w >= WIDE_AT && bodyH >= 6;
   const rw = wide ? Math.min(64, Math.max(36, Math.floor(w * 0.38))) : 0;
   const lw = wide ? w - rw - 3 : w; // left width; " │ " separates the panels
   const cw = Math.max(0, lw - gutter - (lw >= 6 ? 1 : 0));
@@ -560,6 +577,8 @@ export function render(view: View, width: number, height: number, opts: RenderOp
   const body: BodyLine[] = helpOpen ? helpLines(cw, enabled !== undefined && enabled.size === 0)
     : pick ? [{ segs: fit([[S.key, 'PROJECTS'], [S.faint, ' · every project on the hub, or the ones you tick']], cw) }, { segs: [] },
       ...pickerLines(pick, cw, Math.max(3, bodyH - 2), S).map(segs => ({ segs }))]
+    : models ? [{ segs: fit([[S.key, 'MODEL'], [S.faint, ' · '], [S.agent(models.agent), clean(agents.find(a => a.name === models.agent)?.label) || models.agent]], cw) }, { segs: [] },
+      ...modelLines(models, cw, Math.max(3, bodyH - 2), S).map(segs => ({ segs }))]
     : [
       ...agentLines(agents, cw, opts.tick ?? 0), { segs: [] },
       ...(scope ? [...scopeLines(scope, cw), { segs: [] }] : []),
@@ -567,12 +586,12 @@ export function render(view: View, width: number, height: number, opts: RenderOp
     ];
   // The rules only carry scroll hints. When the list fits without them and the extra panels
   // would be squeezed below it, give their two lines to the body instead.
-  if (!wide && extras && !helpOpen && !pick && hasRules && body.length <= bodyH) { hasRules = false; bodyH += big ? 1 : 2; }
-  if (pick && hasRules) { hasRules = false; bodyH += big ? 1 : 2; }
+  if (!wide && extras && !helpOpen && !modal && hasRules && body.length <= bodyH) { hasRules = false; bodyH += big ? 1 : 2; }
+  if (modal && hasRules) { hasRules = false; bodyH += big ? 1 : 2; }
   // Lower-priority panels. Beside the list when wide; otherwise below it, only in room the
   // essentials leave free, contribution before activity, and activity trimmed to fit.
   const side: BodyLine[] = [];
-  if (!helpOpen && !pick) {
+  if (!helpOpen && !modal) {
     const panelW = wide ? rw - 1 : cw;
     const room = () => wide ? bodyH - side.length : bodyH - body.length - side.length;
     if (contribution && room() >= (wide ? 1 : 2)) {
@@ -588,7 +607,7 @@ export function render(view: View, width: number, height: number, opts: RenderOp
   }
   const selLine = body.findIndex(l => l.item === sel);
   let start = 0;
-  if (body.length > bodyH && bodyH > 0 && !pick) {
+  if (body.length > bodyH && bodyH > 0 && !modal) {
     const want = selLine < 0 ? 0 : selLine - bodyH + Math.min(2, bodyH);
     start = Math.max(0, Math.min(body.length - bodyH, want, selLine < 0 ? Infinity : selLine));
   }
@@ -628,6 +647,7 @@ export function render(view: View, width: number, height: number, opts: RenderOp
   if (hasFooter) {
     const footer = helpOpen ? modeFooter([['?', 'close'], ['Esc', 'close'], ['Q', 'quit']], w)
       : pick ? modeFooter([['type', 'filter'], ['↑↓', 'move'], ['Space', 'tick'], ['Enter', 'save'], ['Esc', 'cancel']], w)
+      : models ? modeFooter(models.typing ? [['type', 'a model name'], ['Enter', 'use it'], ['Esc', 'back']] : [['↑↓', 'move'], ['Enter', 'use it'], ['Esc', 'cancel']], w)
       : prompt ? modeFooter([['Enter', 'save'], ['Esc', 'cancel']], w)
       : shortcuts(context, w, enabled, { scope: scope !== undefined, help: view?.help !== undefined, rich });
     out.push(emit(footer, S.bar));

@@ -32,3 +32,16 @@ export const count = (n: number, one: string, many = one + "s") => `${n} ${n ===
 export const avatar = (login: string) => `https://avatars.githubusercontent.com/${encodeURIComponent(login)}?s=64`;
 export const githubItem = (repo: string, kind: "pr" | "issue", n: number) => `https://github.com/${repo}/${kind === "pr" ? "pull" : "issues"}/${n}`;
 export const roomTitle = (room: string) => (room === "#lobby" ? "Lobby" : /^#task\/\d+$/.test(room) ? `Task ${room.slice(6)} thread` : room.slice(1));
+
+/** The model that did most of the work: the one with the most tokens. */
+export function mainModel(m: Record<string, number> | null | undefined): string | null {
+  let best: string | null = null;
+  for (const [k, n] of Object.entries(m ?? {})) if (best === null || n > m![best]!) best = k;
+  return best;
+}
+/** Every model with its share of the tokens, most used first: "claude-opus-5-5 92% · claude-haiku-5-5 8%". */
+export function modelShares(m: Record<string, number> | null | undefined): string {
+  const all = Object.entries(m ?? {}).sort((a, b) => b[1] - a[1]);
+  const total = all.reduce((s, [, n]) => s + n, 0);
+  return all.map(([k, n]) => (all.length > 1 && total ? `${k} ${Math.round((n / total) * 100)}%` : k)).join(" · ");
+}

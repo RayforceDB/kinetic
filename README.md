@@ -73,8 +73,8 @@ Q stops) in five steps, shown as a rail across the top:
    print a link to open and take the code back, Codex shows a link and a code
    to enter on any device, OpenCode asks for a provider and its key; Gemini
    CLI also takes an API key typed in the setup. Each login is kept in
-   `~/.kinetic/NAME`. Below the cards, say how many tasks may run at once,
-   across all of them.
+   `~/.kinetic/NAME`. `M` on a card chooses its model (see below). Below the
+   cards, say how many tasks may run at once, across all of them.
 3. **Projects.** Every project on the hub, or the ones you tick in the hub's
    list (type to filter; a name not listed yet can be added as `owner/name`).
 4. **Hours and a daily cap.** Optional: only between 22:00 and 07:00, say,
@@ -100,12 +100,28 @@ and is noted in the activity:
 | `↑` `↓` | Select an agent or a task |
 | `Space` | Turn the selected agent on or off (turning on installs it and signs it in when needed) |
 | `S` | Sign the selected agent in (again); its own sign-in runs, then the dashboard comes back |
+| `M` | Choose the selected agent's model, from its next task |
 | `+` `-` | More or fewer tasks at once |
 | `P` | Pause (running tasks go back to the hub with their work) or resume |
 | `J` | Choose projects: every project on the hub, or the ones you tick |
 | `H` / `D` | Active hours (`22:00-07:00`, empty for any time) / daily cap (empty for none) |
 | `R` | Have the node read its settings again |
 | `?` / `Q` | Every key / leave the dashboard (a background node keeps running) |
+
+**Choosing models.** Each agent runs on the model its CLI picks unless you
+choose one: `M` on its card in the setup or its row in the dashboard, or
+`kinetic agents model NAME MODEL` (`default` goes back to the CLI's choice).
+The list offers Default, the models the CLI itself lists where it can say
+(`codex debug models`, `gemini models`, `opencode models`; Claude Code's
+aliases `fable`, `opus`, `sonnet`, `haiku`), and Other to type any name the
+CLI accepts (`claude-opus-5-5[1m]`, `provider/model` for OpenCode). A change
+applies from the agent's next task. The model a task actually ran on is
+reported as it runs: Claude Code and Gemini CLI name it in their output
+(several, with the tokens of each, when a subagent or a router used
+another); Codex and OpenCode do not, so the chosen model counts, else the one
+in the CLI's own config. The dashboard shows it on each running task, the
+hub on the task's page, the Nodes view and the people pages, and the brain
+sees chosen and actual models in `capacity` to give hard work to strong ones.
 
 A sign-in that works (in the setup, the dashboard or `kinetic agents login
 NAME`) turns that agent on, unless you turned it off yourself. The screens use

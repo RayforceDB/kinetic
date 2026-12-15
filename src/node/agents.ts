@@ -28,7 +28,7 @@ export function readAgents(db:Database):AgentChoice[]{
 }
 export const agentChoice=(db:Database,name:AgentName)=>readAgents(db).find(a=>a.name===name)!;
 export function setAgent(db:Database,name:AgentName,change:Partial<Omit<AgentChoice,'name'>>):AgentChoice{
- if(change.model!==undefined&&change.model!==null&&!/^[A-Za-z0-9._:/@-]{1,120}$/.test(change.model))throw Error('A model is a name like gpt-5.5, gemini-3.1-pro or provider/model');
+ if(change.model!==undefined&&change.model!==null&&!/^[A-Za-z0-9._:/@\[\]-]{1,120}$/.test(change.model))throw Error('A model is a name like gpt-5.5, gemini-3.1-pro or provider/model');
  db.run('PRAGMA busy_timeout=2000');
  db.transaction(()=>{
   const a={...agentChoice(db,name),...change};

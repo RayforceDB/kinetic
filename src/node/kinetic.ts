@@ -18,7 +18,7 @@ import {changeScope,describeScope,projectScope} from './project-scope';
 import {describeLimits,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
 import {readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
 import {blocked,parseAgentNames,readAgents,setAgent,signedIn} from './agents';
-import {AGENT_NAMES,HARNESSES,agentBin,agentEnv,agentHome,authStatus,install,isAgentName,version,type AgentName} from './harness';
+import {AGENT_NAMES,HARNESSES,agentBin,agentEnv,agentHome,authStatus,install,isAgentName,listModels,version,type AgentName} from './harness';
 import {geminiApiKey} from './harness/gemini';
 // Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
@@ -178,7 +178,7 @@ async function loginHere(name:AgentName){
  return ok&&st==='ready';
 }
 function agentOps(origin:string):AgentOps{
- return {status:agentStatus,install:agentInstall,login:loginHere,projects:()=>hubProjects(origin),
+ return {status:agentStatus,install:agentInstall,login:loginHere,projects:()=>hubProjects(origin),models:n=>listModels(n,dir),
   apiKey:async(name,key)=>{if(name!=='gemini')throw Error('Only Gemini CLI takes an API key here');geminiApiKey(agentHome('gemini',dir),key)}};
 }
 // The clipboard of the terminal (OSC 52), where the terminal allows it.

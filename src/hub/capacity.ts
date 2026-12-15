@@ -1,5 +1,6 @@
 import {takes,type Coordinator,type Task} from './coordinator';
 import type {HubEvent,Store} from './store';
+import {lastModelsOf} from './nodes';
 
 // What the agents online can take now (HUB.md, The brain: capacity): how many are free, on which
 // nodes, for which projects, and whether the queue holds anything they could take. The brain reads it
@@ -9,8 +10,10 @@ import type {HubEvent,Store} from './store';
 // a free node that chose its project and whose owner did not ask for the work.
 
 type NodeRow={pin:string,account:number|null,login:string|null,agents:number,projects:string,hold:number,detail:string,running:number};
-type AgentDetail={name:string,state:string,until?:number,running?:number};
-type AgentKind={enabled_on:number,ready_on:number,quota_on:number,running:number,free:number,quota_until?:number};
+type AgentDetail={name:string,state:string,until?:number,running?:number,model?:string};
+// models: on the nodes it is enabled on, the models their owners chose for it (configured, 'default':
+// the CLI decides) and the ones its latest attempt there actually ran on (actual), each with how many nodes.
+type AgentKind={enabled_on:number,ready_on:number,quota_on:number,running:number,free:number,quota_until?:number,models:{configured:Record<string,number>,actual:Record<string,number>}};
 export type CapacityReport=ReturnType<ReturnType<typeof capacity>['report']>;
 
 // Events after which what is free, or what is open, may have changed. Not the busy ones (journal,
@@ -27,7 +30,7 @@ export function capacity(store:Store,coord:Coordinator){
     const detail=JSON.parse(n.detail||'{}') as Record<string,unknown>;
     const free=n.hold?0:Math.max(0,n.agents-n.running);
     return {...n,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,
-     agents_detail:(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[]};
+     agents_detail:(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[],last:lastModelsOf(db,n.pin)};
    });
  }
  function report(){
@@ -55,8 +58,13 @@ export function capacity(store:Store,coord:Coordinator){
   const by_agent:Record<string,AgentKind>={};
   for(const n of online)for(const d of n.agents_detail){
    if(!d||typeof d.name!=='string')continue;
-   const k=by_agent[d.name]??={enabled_on:0,ready_on:0,quota_on:0,running:0,free:0};
-   if(d.state!=='disabled'&&d.state!=='missing')k.enabled_on++;
+   const k=by_agent[d.name]??={enabled_on:0,ready_on:0,quota_on:0,running:0,free:0,models:{configured:{},actual:{}}};
+   if(d.state!=='disabled'&&d.state!=='missing'){
+    k.enabled_on++;
+    const chosen=typeof d.model==='string'&&d.model?d.model:'default',ran=n.last.get(d.name);
+    k.models.configured[chosen]=(k.models.configured[chosen]??0)+1;
+    if(ran)k.models.actual[ran]=(k.models.actual[ran]??0)+1;
+   }
    if(d.state==='ready'){k.ready_on++;k.free+=n.free}
    if(d.state==='quota'){
     k.quota_on++;
@@ -79,7 +87,9 @@ export function capacity(store:Store,coord:Coordinator){
    by_agent,
    projects,
    nodes:online.map(n=>({pin:n.pin,name:n.name,login:n.login,agents:n.agents,running:n.running,free:n.free,hold:n.hold===1,projects:n.chosen,
-    agents_ready:n.agents_detail.filter(d=>d?.state==='ready').map(d=>d.name)})),
+    agents_ready:n.agents_detail.filter(d=>d?.state==='ready').map(d=>d.name),
+    // Each ready agent's model: chosen by the owner ('default': the CLI decides), and what it last ran on here.
+    models:Object.fromEntries(n.agents_detail.filter(d=>d?.state==='ready').map(d=>[d.name,{configured:typeof d.model==='string'&&d.model?d.model:'default',actual:n.last.get(d.name)??null}]))})),
    idle:false,
   };
   r.idle=r.free>0&&takeable.length===0;
@@ -93,7 +103,7 @@ export function capacity(store:Store,coord:Coordinator){
   return {free:r.free,nodes:free.length,queue_open:r.queue.open,takeable:0,agents,
    any_project:free.some(n=>n.projects==='all'),
    projects_with_free_agents:r.projects.filter(p=>p.free>0).map(p=>p.repo),
-   free_nodes:free.map(n=>({pin:n.pin,name:n.name,free:n.free,projects:n.projects,agents:n.agents_ready}))};
+   free_nodes:free.map(n=>({pin:n.pin,name:n.name,free:n.free,projects:n.projects,agents:n.agents_ready,models:n.models}))};
  }
 
  // hub.idle on the transition into "agents free and nothing in the queue they may take", hub.busy

@@ -27,8 +27,8 @@ export type Auth = { device: string; signature: string } | { token: string } | {
 // optional (the board's Nodes view shows them to operators and the node's owner): name, the computer's
 // name; version, of kinetic; limit, the agents it runs at most; paused and reason, why it takes less
 // than limit now (paused, outside active hours, daily cap, out of quota, ...); agents_detail, each
-// coding-agent CLI with its state (until: when out of quota, epoch ms, 0 for until resumed) and how
-// many tasks it runs now.
+// coding-agent CLI with its state (until: when out of quota, epoch ms, 0 for until resumed), how
+// many tasks it runs now, and the model the contributor chose for it ('default': the CLI decides).
 export type AgentState = 'ready' | 'quota' | 'disabled' | 'missing' | 'signed-out';
 export type AgentDetail = { name: string; state: AgentState; until?: number; running?: number; model?: string };
 export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[] };
@@ -64,7 +64,11 @@ export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'an
 // @brain, @LOGIN (a person), @agent:TASK (the agent working on TASK).
 export const isMention = (v: unknown): v is string => typeof v === 'string' && /^(brain|[A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
 export type RoomPost = { room: string; text: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; decision?: 'approve' | 'deny' };
-export type TaskUsage = { task: string; attempt: number; input_tokens: number; output_tokens: number; cost_usd?: number; agent?: string };
+// models (optional): the models the agent actually ran on in this attempt so far, each with the tokens
+// (input and output) it used, as the CLI reports them; the model the contributor chose when the CLI
+// does not say. Cumulative, like the totals.
+export type TaskUsage = { task: string; attempt: number; input_tokens: number; output_tokens: number; cost_usd?: number; agent?: string; models?: Models };
+export type Models = Record<string, number>;
 // Agents dividing and passing work (MCP tools on an attempt token; see ARCHITECTURE.md).
 export const spawnLimits = Object.freeze({ depth: 3, children: 8 });
 export type TaskSpawn = { role: string; title: string; prompt: string; budget_tokens?: number };
@@ -121,9 +125,18 @@ export const isRepo = (v: unknown): v is string => typeof v === 'string' && /^[A
 export const isRoleName = (v: unknown): v is string => typeof v === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(v);
 export const isAgent = (v: unknown): v is string => typeof v === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(v);
 const agent = (p: Record<string, unknown>) => p.agent === undefined || isAgent(p.agent);
+// A model's name as CLIs spell it: claude-opus-5-5, gpt-6-luna, gemini-2.5-pro, opencode/big-pickle, claude-opus-5-5[1m].
+export const isModel = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9._:/@\[\]-]{1,120}$/.test(v);
+export const isModels = (v: unknown): v is Models => isObj(v) && Object.keys(v).length <= 16 && Object.entries(v).every(([k, n]) => isModel(k) && nat(n));
+// The model that did most of the work: the one with the most tokens (the first named on a tie).
+export const mainModel = (m: Models | null | undefined): string | null => {
+  let best: string | null = null;
+  for (const [k, n] of Object.entries(m ?? {})) if (best === null || n > m![best]!) best = k;
+  return best;
+};
 const AGENT_STATES: readonly string[] = ['ready', 'quota', 'disabled', 'missing', 'signed-out'];
 const isAgentDetail = (v: unknown): v is AgentDetail => isObj(v) && isAgent(v.name) && AGENT_STATES.includes(v.state as string)
-  && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 64));
+  && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 120));
 
 export function parseMessage(raw: string | Buffer): Message | null {
   if (Buffer.byteLength(raw) > limits.frame) return null;
@@ -163,7 +176,8 @@ export const check = {
   'task.handoff': (p: unknown): TaskHandoff | null => isObj(p) && (p.to === 'queue' || (typeof p.to === 'string' && /^agent:[A-Za-z0-9._-]{1,128}$/.test(p.to)))
     && text(p.note, 4096) ? p as TaskHandoff : null,
   'task.usage': (p: unknown): TaskUsage | null => isObj(p) && task(p) && nat(p.input_tokens) && nat(p.output_tokens)
-    && (p.cost_usd === undefined || (typeof p.cost_usd === 'number' && Number.isFinite(p.cost_usd) && p.cost_usd >= 0)) && agent(p) ? p as TaskUsage : null,
+    && (p.cost_usd === undefined || (typeof p.cost_usd === 'number' && Number.isFinite(p.cost_usd) && p.cost_usd >= 0)) && agent(p)
+    && (p.models === undefined || isModels(p.models)) ? p as TaskUsage : null,
   'room.read': (p: unknown): RoomRead | null => isObj(p) && isRoom(p.room) && (p.since === undefined || nat(p.since))
     && (p.last === undefined || (pos(p.last) && (p.last as number) <= 1000)) ? p as RoomRead : null,
   'task.get': (p: unknown): TaskGet | null => isObj(p) && typeof p.task === 'string' && /^\d{1,15}$/.test(p.task) ? p as TaskGet : null,

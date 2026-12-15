@@ -18,13 +18,16 @@ test('capacity counts free agents per node, CLI and project, respecting chosen p
   const op=h.token('brain');
   const A=h.pairNode({login:'alice',id:501,name:'laptop'}),B=h.pairNode({login:'bob',id:502}),C=h.pairNode({login:'carol',id:503});
   const a=await h.connect(A),b=await h.connect(B),c=await h.connect(C);
-  await a.request('ready',{agents:2,projects:['octo/a'],name:'atlas',agents_detail:[{name:'claude',state:'ready',running:0},{name:'codex',state:'quota',until:1900000000000,running:0}]});
+  await a.request('ready',{agents:2,projects:['octo/a'],name:'atlas',agents_detail:[{name:'claude',state:'ready',running:0,model:'opus'},{name:'codex',state:'quota',until:1900000000000,running:0,model:'default'}]});
   await c.request('ready',{agents:1,projects:['octo/b'],agents_detail:[{name:'claude',state:'ready',running:0}]});
   h.hub.coord.hold(C.pin,true,{token:'test'});
   await b.request('ready',{agents:1,projects:'all',agents_detail:[{name:'claude',state:'ready',running:0},{name:'gemini',state:'disabled'}]});
   // Alice asked for this one: her node may not take it, Bob's does.
   const t1=open(h,'octo/a',1,501);
-  expect((await b.next('task.assign')).task).toBe(String(t1));
+  const given=await b.next('task.assign');
+  expect(given.task).toBe(String(t1));
+  // What Bob's agent actually ran on, as its node reports it.
+  await b.request('task.usage',{task:given.task,attempt:given.attempt,input_tokens:900,output_tokens:100,agent:'claude',models:{'claude-sonnet-5-5':1000}});
   // And another of hers: nobody free may take it.
   open(h,'octo/a',2,501);
   await Bun.sleep(20);
@@ -33,11 +36,17 @@ test('capacity counts free agents per node, CLI and project, respecting chosen p
   expect(r).toMatchObject({nodes_online:3,nodes_held:1,nodes_free:1,agents_total:4,running:1,free:2,waiting_for_person:0,idle:true,
    queue:{open:1,takeable:0,by_project:{'octo/a':1},by_role:{fix:1}}});
   expect(r.by_agent).toEqual({
-   claude:{enabled_on:3,ready_on:3,quota_on:0,running:0,free:2},
-   codex:{enabled_on:1,ready_on:0,quota_on:1,running:0,free:0,quota_until:1900000000000},
-   gemini:{enabled_on:0,ready_on:0,quota_on:0,running:0,free:0}});
+   claude:{enabled_on:3,ready_on:3,quota_on:0,running:0,free:2,models:{configured:{opus:1,default:2},actual:{'claude-sonnet-5-5':1}}},
+   codex:{enabled_on:1,ready_on:0,quota_on:1,running:0,free:0,quota_until:1900000000000,models:{configured:{default:1},actual:{}}},
+   gemini:{enabled_on:0,ready_on:0,quota_on:0,running:0,free:0,models:{configured:{},actual:{}}}});
   expect(r.projects).toEqual([{repo:'octo/a',nodes:2,free:2,open:1,takeable:0},{repo:'octo/b',nodes:1,free:0,open:0,takeable:0}]);
-  expect(r.nodes.find((n:any)=>n.pin===A.pin)).toEqual({pin:A.pin,name:'atlas',login:'alice',agents:2,running:0,free:2,hold:false,projects:['octo/a'],agents_ready:['claude']});
+  expect(r.nodes.find((n:any)=>n.pin===A.pin)).toEqual({pin:A.pin,name:'atlas',login:'alice',agents:2,running:0,free:2,hold:false,projects:['octo/a'],agents_ready:['claude'],
+   models:{claude:{configured:'opus',actual:null}}});
+  expect(r.nodes.find((n:any)=>n.pin===B.pin).models).toEqual({claude:{configured:'default',actual:'claude-sonnet-5-5'}});
+  // The Nodes view: each agent with the model chosen and the one it last ran on, each running task with its model.
+  const bob=(await h.tool(op,'nodes_list')).nodes.find((n:any)=>n.pin===B.pin);
+  expect(bob.agents_detail.find((d:any)=>d.name==='claude')).toEqual({name:'claude',state:'ready',running:0,last_model:'claude-sonnet-5-5'});
+  expect(bob.running[0]).toMatchObject({agent:'claude',model:'claude-sonnet-5-5',models:{'claude-sonnet-5-5':1000}});
   expect(r.nodes.find((n:any)=>n.pin===C.pin)).toMatchObject({hold:true,free:0});
   // Someone else's task in octo/b: Carol's node is held, Bob's busy, Alice did not choose it.
   open(h,'octo/b',3);
@@ -56,10 +65,10 @@ test('nodes_list and node_get show the board\'s Nodes view to the brain',async()
   const op=h.token('brain');
   const A=h.pairNode({login:'alice',id:501,name:'laptop'});
   const a=await h.connect(A);
-  await a.request('ready',{agents:1,projects:'all',name:'atlas',version:'1.0.1',limit:2,paused:true,reason:'daily cap reached',agents_detail:[{name:'claude',state:'ready',running:0}]});
+  await a.request('ready',{agents:1,projects:'all',name:'atlas',version:'1.0.1',limit:2,paused:true,reason:'daily cap reached',agents_detail:[{name:'claude',state:'ready',running:0,model:'opus'}]});
   const list=await h.tool(op,'nodes_list');
   expect(list.nodes).toEqual([expect.objectContaining({pin:A.pin,login:'alice',device:'laptop',name:'atlas',version:'1.0.1',online:true,hold:false,agents:1,limit:2,
-   paused:true,reason:'daily cap reached',projects:'all',agents_detail:[{name:'claude',state:'ready',running:0}],running:[]})]);
+   paused:true,reason:'daily cap reached',projects:'all',agents_detail:[{name:'claude',state:'ready',running:0,model:'opus',last_model:null}],running:[]})]);
   const one=await h.tool(op,'node_get',{pin:A.pin});
   expect(one.node.pin).toBe(A.pin);
   expect(one.history.map((e:any)=>e.type)).toEqual(['node.ready']);

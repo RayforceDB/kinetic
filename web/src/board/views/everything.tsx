@@ -102,7 +102,7 @@ export function Everything() {
             <ul className="now">
               {working.map((c) => (
                 <li key={c.id}>
-                  <AgentMark agent={c.live!.agent} />
+                  <AgentMark agent={c.live!.agent} model={c.live!.model} />
                   <div>
                     <p className="now-who">
                       {c.live!.login ? <Link to={`/u/${c.live!.login}`}>@{c.live!.login}</Link> : "An agent"}

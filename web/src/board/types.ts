@@ -2,7 +2,9 @@
 
 export type Usage = { input_tokens: number; output_tokens: number; cost_usd: number };
 export type Column = "todo" | "doing" | "waiting" | "done" | "closed";
-export type Live = { login: string | null; agent: string | null; since: number; attempt: number } & Usage;
+/** model: the model the agent runs on (the one with the most tokens so far), models: each it ran on with its tokens; null until its node says. */
+export type Models = Record<string, number>;
+export type Live = { login: string | null; agent: string | null; since: number; attempt: number; model?: string | null; models?: Models | null } & Usage;
 export type Card = {
   id: number;
   parent: number | null;
@@ -88,6 +90,9 @@ export type Attempt = {
   n: number;
   login: string | null;
   agent: string | null;
+  /** The model that did most of the attempt's work, and every model it ran on with its tokens; null until its node says. */
+  model?: string | null;
+  models?: Models | null;
   assigned_at: number;
   ended_at: number | null;
   outcome: string | null;

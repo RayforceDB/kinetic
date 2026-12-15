@@ -7,10 +7,10 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
  ▀▀▀ ▀███▄    ● Taking work · up to 2 at once
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   AGENTS 1 on                                                                                   STATE             TASKS
-▌ ■ Claude Code  ✓ signed in                                                                    ● Ready        ──   0/2
-  □ Codex        ✓ signed in                                                                    ○ Off
-  □ Gemini CLI   ✓ signed in                                                                    ○ Off
-  □ OpenCode     ○ not signed in                                                                ○ Off
+▌ ■ Claude Code  default  ✓ signed in                                                           ● Ready        ──   0/2
+  □ Codex        default  ✓ signed in                                                           ○ Off
+  □ Gemini CLI   default  ✓ signed in                                                           ○ Off
+  □ OpenCode     default  ○ not signed in                                                       ○ Off
 
   PROJECTS all registered projects  J to choose
 
@@ -30,7 +30,7 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
 
 
 
- ↑↓ move  Space on/off  S sign in  +/- agents  P pause  J proj  H hours  D cap  ? help  Q quit"
+ ↑↓ move  Space on/off  S sign in  M model  +/- agents  P pause  J proj  H hours  D cap  ? help  Q quit"
 `;
 
 exports[`snapshots: the dashboard idle, with running tasks, help, and the projects picker: running 1`] = `
@@ -40,20 +40,20 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
  ▀▀▀ ▀███▄    ● Taking work · up to 2 at once
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   AGENTS 3 on                                                                            STATE                    TASKS
-  ■ Claude Code  ✓ signed in                                                             ● Ready               ━─   1/2
-  ■ Codex        ✓ signed in                                                             ● Ready               ━━   2/2
-  ■ Gemini CLI   ✓ signed in                                                             ● Out of quota        ──   0/2
-  □ OpenCode     ○ not signed in                                                         ○ Off
+  ■ Claude Code  default  ✓ signed in                                                    ● Ready               ━─   1/2
+  ■ Codex        default  ✓ signed in                                                    ● Ready               ━━   2/2
+  ■ Gemini CLI   default  ✓ signed in                                                    ● Out of quota        ──   0/2
+  □ OpenCode     default  ○ not signed in                                                ○ Off
 
   PROJECTS all registered projects  J to choose
 
   JOBS 3  TASK                                                          ROLE       TIME  AGENT   STATE
 ▌ RayforceDB/rayforce#412                                               review  12m 34s  claude  ● running
-    42 events · Edit · 182.3k in · 9.1k out · $0.84
+    default model · 42 events · Edit · 182.3k in · 9.1k out · $0.84
   RayforceDB/kinetic#88                                                 fix      2m 08s  codex   ● running
-    continued from another agent · 17 events · Edit · 182.3k in · 9.1k out · $0.84
+    default model · continued from another agent · 17 events · Edit · 182.3k in · 9.1k out · $0.84
   ↳ RayforceDB/kinetic#88                                               test        41s  codex   ● waiting for approval
-      42 events · Edit
+      default model · 42 events · Edit
 
   YOUR CONTRIBUTION  0 today · 0 7 days · 0 all time
   Today 0 in · 0 out
@@ -63,7 +63,7 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
   11:59 ◆ connection Online
 
  ✓ Up to 3 at once
- ↑↓ move  Space on/off  S sign in  +/- agents  P pause  J proj  H hours  D cap  ? help  Q quit"
+ ↑↓ move  Space on/off  S sign in  M model  +/- agents  P pause  J proj  H hours  D cap  ? help  Q quit"
 `;
 
 exports[`snapshots: the dashboard idle, with running tasks, help, and the projects picker: running 80x24 1`] = `
@@ -73,24 +73,24 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
  ▀▀▀ ▀███▄    ● Taking work · up to 2 at once
 ────────────────────────────────────────────────────────────────────────────────
   AGENTS 3 on                                    STATE                    TASKS
-  ■ Claude Code  ✓ signed in                     ● Ready               ━─   1/2
-  ■ Codex        ✓ signed in                     ● Ready               ━━   2/2
-  ■ Gemini CLI   ✓ signed in                     ● Out of quota        ──   0/2
-  □ OpenCode     ○ not signed in                 ○ Off
+  ■ Claude Code  default  ✓ signed in            ● Ready               ━─   1/2
+  ■ Codex        default  ✓ signed in            ● Ready               ━━   2/2
+  ■ Gemini CLI   default  ✓ signed in            ● Out of quota        ──   0/2
+  □ OpenCode     default  ○ not signed in        ○ Off
 
   PROJECTS all registered projects  J to choose
 
   JOBS 3  TASK                  ROLE       TIME  AGENT   STATE
 ▌ RayforceDB/rayforce#412       review  12m 34s  claude  ● running
-    42 events · Edit · 182.3k in · 9.1k out · $0.84
+    default model · 42 events · Edit · 182.3k in · 9.1k out · $0.84
   RayforceDB/kinetic#88         fix      2m 08s  codex   ● running
-    continued from another agent · 17 events · Edit · 182.3k in · 9.1k out · $…
+    default model · continued from another agent · 17 events · Edit · 182.3k i…
   ↳ RayforceDB/kinetic#88       test        41s  codex   ● waiting for approval
-      42 events · Edit
+      default model · 42 events · Edit
 
 
 
- ↑↓ move  Space  S  +/- agents  P pause  J proj  H hours  D cap  ? help  Q quit"
+ ↑↓ move Space S M +/- agents P pause J proj H hours D cap ? help Q quit"
 `;
 
 exports[`snapshots: the dashboard idle, with running tasks, help, and the projects picker: help 1`] = `
@@ -104,6 +104,8 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
   ↑ ↓    move between your agents and the tasks they run
   Space  turn the selected agent on or off; turning on installs it and signs it in when needed
   S      sign the selected agent in (again): its own sign-in runs here, then the dashboard comes back
+  M      choose the selected agent's model: Default (the CLI decides), one its CLI lists, or any name it accepts; from
+         its next task
   + -    let more or fewer agents run at once; work beyond the limit is handed back
   P      pause or resume; running tasks are handed back with their journal and changes
   J      choose projects: every project on the hub, or the ones you tick
@@ -116,8 +118,6 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
   Every change reaches the running node at once. Roles and tasks come from the hub; a task another agent started
   continues from its journal and changes. The same settings work from a shell: kinetic limits hours 22:00-07:00 ·
   kinetic limits daily 20 · kinetic agents enable codex.
-
-
 
 
 

@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { parseMessage, check, checkFromHub, request, notify, authMessage, limits } from './bus';
+import { parseMessage, check, checkFromHub, request, notify, authMessage, limits, mainModel } from './bus';
 
 test('messages are JSON-RPC 2.0 and bounded', () => {
   expect(parseMessage(JSON.stringify(request(1, 'ready', { agents: 1, projects: 'all' })))).toMatchObject({ method: 'ready' });
@@ -68,6 +68,25 @@ test('the agent a node ran an attempt with is optional, and a plain name when gi
     expect(check['task.journal']({ task: 't7', attempt: 1, n: 1, entries: [], agent })).toBeNull();
     expect(check['task.done']({ task: 't7', attempt: 1, output: 'ok', patch: '', agent })).toBeNull();
   }
+});
+
+test('the models an attempt ran on are optional: model names with their tokens', () => {
+  const usage = { task: 't7', attempt: 1, input_tokens: 1, output_tokens: 2 };
+  for (const models of [{}, { 'claude-opus-5-5': 1200, 'claude-haiku-5-5': 40 }, { 'gpt-6-luna': 0 }, { 'opencode/big-pickle': 9 }, { 'claude-opus-5-5[1m]': 3 }])
+    expect(check['task.usage']({ ...usage, models })).not.toBeNull();
+  for (const models of [[], 'opus', { 'a b': 1 }, { opus: -1 }, { opus: 1.5 }, { ['x'.repeat(121)]: 1 }, Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`m${i}`, 1]))])
+    expect(check['task.usage']({ ...usage, models })).toBeNull();
+  // task.done carries them in its usage; the hub checks that usage like task.usage.
+  expect(check['task.done']({ task: 't7', attempt: 1, output: 'ok', patch: '', usage: { input_tokens: 1, output_tokens: 2, models: { opus: 3 } } })).not.toBeNull();
+  expect(mainModel({ 'claude-haiku-5-5': 40, 'claude-opus-5-5': 1200 })).toBe('claude-opus-5-5');
+  expect(mainModel({})).toBeNull();
+  expect(mainModel(null)).toBeNull();
+});
+
+test('ready names the model chosen for each agent', () => {
+  const ready = (model: unknown) => check.ready({ agents: 1, projects: 'all', agents_detail: [{ name: 'claude', state: 'ready', model }] });
+  for (const model of ['default', 'opus', 'claude-opus-5-5', 'x'.repeat(120)]) expect(ready(model)).not.toBeNull();
+  for (const model of [7, 'x'.repeat(121)]) expect(ready(model)).toBeNull();
 });
 
 test('spawning and handing off work are validated', () => {

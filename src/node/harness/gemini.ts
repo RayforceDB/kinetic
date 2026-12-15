@@ -3,13 +3,16 @@ import {join} from 'node:path';
 import {duration,isQuota,quotaReset} from './quota';
 import {MCP_TOKEN_ENV,type Harness,type Signal,type Usage} from './types';
 import {hookCommand} from './inbox';
+import {addModel,ask} from './ask';
 
 // Google Gemini CLI: `gemini -p '' --output-format stream-json --yolo --skip-trust`, the prompt on
 // stdin (gemini puts stdin before the -p text). Checked against gemini-cli 0.73: events are init,
 // message (role user, then assistant text with delta:true), tool_use {tool_name, tool_id,
 // parameters}, tool_result {tool_id, status, output, error}, error {severity, message} and one
 // result {status:'success'|'error', error?:{type,message}, stats:{input_tokens, output_tokens, ...}}.
-// No cost is reported. GEMINI_CLI_HOME moves ~/.gemini under ~/.kinetic/gemini. The hub's MCP
+// No cost is reported. Models: init names the one asked for ('auto' when none was), and the result's
+// stats.models the ones that answered, with their tokens (checked against gemini-cli 0.73: a failed
+// run lists the models it routed to with 0 tokens). GEMINI_CLI_HOME moves ~/.gemini under ~/.kinetic/gemini. The hub's MCP
 // server goes in that user settings.json (headers expand $KINETIC_MCP_TOKEN from the environment,
 // so the file is the same for every run); user-level MCP servers only load in a trusted folder,
 // hence GEMINI_CLI_TRUST_WORKSPACE. MCP tools are named mcp_<server>_<tool>.
@@ -48,11 +51,16 @@ export const gemini:Harness={
   return {argv:[bin,'-p','','--output-format','stream-json','--yolo','--skip-trust',...model?['-m',model]:[]],env:(mcp?{[MCP_TOKEN_ENV]:mcp.token}:{}) as Record<string,string>};
  },
  parser(now){
-  let usage:Usage={input_tokens:0,output_tokens:0},text='',lastText='',error='';
+  let usage:Usage={input_tokens:0,output_tokens:0},text='',lastText='',error='',init:string|null=null,used:Record<string,number>={};
   return {
    usage:()=>({...usage}),
+   models(){
+    if(Object.keys(used).length)return {...used};
+    const m:Record<string,number>={};if(init&&init!=='auto')addModel(m,init,usage.input_tokens+usage.output_tokens);return m;
+   },
    see(e){
     const out:Signal[]=[];
+    if(e.type==='init'&&typeof e.model==='string')init=e.model;
     if(e.type==='message'&&e.role==='assistant'&&typeof e.content==='string'){text+=e.content;if(text.trim())lastText=text}
     if(e.type==='tool_use'&&typeof e.tool_name==='string'){
      text='';
@@ -64,6 +72,11 @@ export const gemini:Harness={
     if(e.type==='result'){
      const st=e.stats as Record<string,unknown>|undefined;
      if(st)usage={...usage,input_tokens:Math.max(usage.input_tokens,n(st.input_tokens)),output_tokens:Math.max(usage.output_tokens,n(st.output_tokens))};
+     if(st?.models&&typeof st.models==='object'){
+      const m:Record<string,number>={};
+      for(const [name,u] of Object.entries(st.models as Record<string,Record<string,unknown>>)){const t=n(u?.total_tokens)||n(u?.input_tokens)+n(u?.output_tokens);if(t)addModel(m,name,t)}
+      if(Object.keys(m).length)used=m;
+     }
      const err=e.error as {type?:unknown,message?:unknown}|undefined;
      if(e.status==='success')out.push({kind:'final',text:lastText.trim(),error:false});
      else{
@@ -89,4 +102,11 @@ export const gemini:Harness={
  login:{argv:bin=>[bin],
   help:['Gemini opens its own screen: choose "Sign in with Google", open the link it prints, approve, and paste the',
    'authorization code back. When it shows its prompt, type /quit. (Or answer k to use a Gemini API key instead.)']},
+ // As gemini models listed them (0.73); asked for when installed.
+ models:{list:['auto','gemini-2.5-pro','gemini-3.5-flash','gemini-3.1-flash-lite'],
+  async ask(bin,env){
+   try{const d=JSON.parse(await ask([bin,'models','-o','json'],env));return (Array.isArray(d)?d:[]).map((m:any)=>m?.id).filter((x:unknown):x is string=>typeof x==='string').slice(0,12)}
+   catch{return []}
+  }},
+ configuredModel(home){const m=settings(home).model;const name=typeof m==='string'?m:m?.name;return typeof name==='string'&&name&&name!=='auto'?name:null},
 };

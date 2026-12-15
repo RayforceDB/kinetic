@@ -32,11 +32,12 @@ export function Avatar({ login, size = 24 }: { login: string; size?: number }) {
 }
 
 /** The coding agent a task ran with: its mark and name. */
-export function AgentMark({ agent, withName = false }: { agent: string | null | undefined; withName?: boolean }) {
+/** A coding agent's mark; withName adds its name, model the model it ran on. */
+export function AgentMark({ agent, withName = false, model }: { agent: string | null | undefined; withName?: boolean; model?: string | null }) {
   if (!agent) return null;
   const b = BRANDS[agent];
   return (
-    <span className="agent" title={b?.title ?? agent}>
+    <span className="agent" title={`${b?.title ?? agent}${model ? ` · ${model}` : ""}`}>
       {b ? (
         <svg viewBox="0 0 24 24" aria-hidden="true" className="agent-mark">
           <path d={b.path} fill={`#${b.hex === "FFFFFF" ? "e6e6e6" : b.hex}`} />
@@ -45,6 +46,7 @@ export function AgentMark({ agent, withName = false }: { agent: string | null | 
         <span className="agent-mark agent-x" aria-hidden="true">{agent.slice(0, 1).toUpperCase()}</span>
       )}
       {withName ? <span>{b?.title ?? agent}</span> : <span className="sr-only">{b?.title ?? agent}</span>}
+      {withName && model ? <span className="agent-model">{model}</span> : null}
     </span>
   );
 }
@@ -223,7 +225,7 @@ export function TaskCard({ c, children, compact = false }: { c: Card; children?:
           {c.live ? (
             <span className={`working ${pulse ? "live" : ""}`}>
               {pulse && <span className="dot" aria-hidden="true" />}
-              <AgentMark agent={c.live.agent} />
+              <AgentMark agent={c.live.agent} model={c.live.model} />
               {c.live.login ? <>@{c.live.login}</> : "an agent"}
               {c.state === "waiting" && <span className="muted"> · waiting on a person</span>}
             </span>

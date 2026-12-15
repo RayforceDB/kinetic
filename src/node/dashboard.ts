@@ -7,6 +7,8 @@ import {describeScope} from './project-scope';
 import {picker,pickerKey,loaded,failed,applyPicker,type Picker,type ProjectItem} from './picker';
 import {AGENT_NAMES,HARNESSES,type AgentName,type AuthState} from './harness';
 import {letter,type Key} from './keys';
+import {modelPicker,modelKey,modelsAsked,type ModelPicker} from './model-picker';
+import {mainModel} from '../shared/bus';
 import type {Term} from './term';
 import type {Snapshot} from './node';
 
@@ -22,6 +24,8 @@ export type Control={
  pause():Promise<Result>,
  atOnce(delta:number):Promise<Result>,
  setAgent(name:AgentName,on:boolean):Promise<Result>,
+ /** The model for an agent's next tasks; null: the CLI decides. */
+ model(name:AgentName,model:string|null):Promise<Result>,
  /** After a sign-in that worked: on, unless turned off on purpose. */
  signedIn(name:AgentName):Promise<Result>,
  projects(p:Picker):Promise<Result>,
@@ -36,6 +40,8 @@ export type AgentOps={
  login:(name:AgentName)=>Promise<boolean>,
  apiKey:(name:AgentName,key:string)=>Promise<void>,
  projects:()=>Promise<ProjectItem[]>,
+ /** The models the agent's CLI lists, or [] when it cannot say. */
+ models?:(name:AgentName)=>Promise<string[]>,
 };
 
 /**
@@ -60,6 +66,10 @@ export function dbControl(db:Database,apply:(note:string)=>Promise<boolean>|bool
    setAgent(db,name,on?{enabled:true}:{enabled:false,off:true});
    if(on&&!readSettings(db).enabled)writeSettings(db,{enabled:true});
    return done(on?`On: ${label(name)}`:`Off: ${label(name)} · its running tasks go back to the hub with their work`);
+  },
+  async model(name,model){
+   setAgent(db,name,{model});
+   return done(`${label(name)} runs on ${model??'the model it chooses itself'} from its next task`);
   },
   async signedIn(name){
    const was=agentChoice(db,name).enabled,on=signedIn(db,name);
@@ -87,21 +97,24 @@ const dayOf=(d:Date)=>`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 const stamp=(at:number,now:Date)=>{const d=new Date(at);return (dayOf(d)===dayOf(now)?'':`${pad(d.getMonth()+1)}-${pad(d.getDate())} `)+`${pad(d.getHours())}:${pad(d.getMinutes())}`};
 const KIND:Record<string,string>={online:'online',connecting:'connecting',offline:'offline',unpaired:'not-paired',denied:'denied'};
 const tokens=(n:number)=>n>=1e6?`${(n/1e6).toFixed(1)}M`:n>=1e3?`${(n/1e3).toFixed(1)}k`:String(n);
-export const KEYS_ON=['+/-','P','J','Space','S','H','D'];
+export const KEYS_ON=['+/-','P','J','Space','S','M','H','D'];
 
 export type ViewOptions={node:string,now:Date,selected:number,message:string,help:boolean,prompt:View['prompt']|string|null,readOnly:boolean,
- auth?:Partial<Record<AgentName,string>>,busy?:Partial<Record<AgentName,string>>,picker?:Picker|null,tone?:View['tone'],version?:string};
+ auth?:Partial<Record<AgentName,string>>,busy?:Partial<Record<AgentName,string>>,picker?:Picker|null,models?:ModelPicker|null,tone?:View['tone'],version?:string};
 /** The view of one snapshot. Every agent has a row; subtasks are listed under their parent when this node runs both. */
 export function toView(s:Snapshot|null,o:ViewOptions):View{
  const prompt=typeof o.prompt==='string'?{label:'Projects',value:o.prompt,hint:'owner/name adds · -owner/name removes · all'}:o.prompt??undefined;
- const base={node:o.node,selected:o.selected,message:o.message,help:o.help,...prompt?{prompt}:{},...o.picker?{picker:o.picker}:{},...o.tone?{tone:o.tone}:{},...o.version?{version:o.version}:{}};
+ const base={node:o.node,selected:o.selected,message:o.message,help:o.help,...prompt?{prompt}:{},...o.picker?{picker:o.picker}:{},...o.models?{models:o.models}:{},...o.tone?{tone:o.tone}:{},...o.version?{version:o.version}:{}};
  if(!s)return {...base,connection:'Not running',connectionKind:'offline',agents:[],jobs:[],enabled:[]};
  const running=s.running.filter(r=>r.phase!=='stopping').length;
  const state=s.reason?s.reason[0]!.toUpperCase()+s.reason.slice(1):'Ready';
  const ids=new Set(s.running.map(r=>r.task));
  const order=[...s.running.filter(r=>!r.parent||!ids.has(r.parent))];
  for(const r of s.running.filter(r=>r.parent&&ids.has(r.parent)))order.splice(order.findIndex(p=>p.task===r.parent)+1,0,r);
+ // The model a task runs on: what the CLI said, else the one chosen for its agent (until the CLI says).
+ const chosen=(n:string)=>s.agents?.find(a=>a.name===n)?.model??null;
  const jobs:Job[]=order.map(r=>({id:`${r.task}#${r.attempt}`,agent:r.agent??'claude',title:r.title,repo:r.repo,number:r.number,role:r.role,
+  model:mainModel(r.models)??chosen(r.agent??'claude')??'default model',
   elapsed:Math.max(0,(o.now.getTime()-r.started)/1000),child:!!(r.parent&&ids.has(r.parent)),
   state:r.waiting?'waiting for approval':r.phase==='stopping'?(r.handoff?'handing off':'handing back'):r.phase,
   detail:[r.continued?'continued from another agent':'',r.parent&&!ids.has(r.parent)?`subtask of ${r.parent}`:'',`${r.events} events`,r.lastTool?r.lastTool.replace(/^mcp__kinetic__/,'#'):'',
@@ -109,7 +122,7 @@ export function toView(s:Snapshot|null,o:ViewOptions):View{
  // One row per agent CLI, on or off: whether it is on and signed in, its state, the tasks it holds of the shared limit, and what it used today.
  const day=(u:{input_tokens:number,output_tokens:number,cost_usd?:number})=>u.input_tokens||u.output_tokens?`today ${tokens(u.input_tokens)} in · ${tokens(u.output_tokens)} out${u.cost_usd?` · $${u.cost_usd.toFixed(2)}`:''}`:'';
  const agents:Agent[]=(s.agents??[]).map(a=>({name:a.name,label:a.label,on:a.enabled,auth:o.auth?.[a.name]??'checking',...o.busy?.[a.name]?{busy:o.busy[a.name]}:{},
-  state:a.quotaUntil!==null?'Out of quota':!a.enabled?'Off':state,limit:s.settings.agents,held:a.running,...day(a.usage.today)?{usage:day(a.usage.today)}:{}}));
+  model:a.model??'default',state:a.quotaUntil!==null?'Out of quota':!a.enabled?'Off':state,limit:s.settings.agents,held:a.running,...day(a.usage.today)?{usage:day(a.usage.today)}:{}}));
  const host=s.hub.replace(/^https?:\/\//,'');
  const status=s.settings.paused?'Paused · P resumes':s.reason?`Not taking work: ${s.reason}`
   :s.connection.kind!=='online'?`Not connected yet · takes work once the hub answers`:`Taking work · up to ${s.settings.agents} at once`;
@@ -130,7 +143,7 @@ const PROMPT:Record<Prompt['kind'],{label:string,hint:string,ok:RegExp,max:numbe
 /** The dashboard's state and keys, apart from the terminal. */
 export class Dash{
  selected=0;help=false;message='';tone:Result['tone']='info';at=0;tick=0;
- prompt:Prompt|null=null;picker:Picker|null=null;
+ prompt:Prompt|null=null;picker:Picker|null=null;models:ModelPicker|null=null;
  auth:Partial<Record<AgentName,AuthState>>={};busy:Partial<Record<AgentName,string>>={};
  private pending=new Set<Promise<unknown>>();
  onChange:()=>void=()=>{};
@@ -152,7 +165,7 @@ export class Dash{
   const p=this.prompt;
   return toView(this.source.snapshot(),{node:this.o.node,now:this.now(),selected:this.selected,message:this.message,tone:this.tone,help:this.help,
    prompt:p?{label:PROMPT[p.kind].label,value:p.kind==='gemini'?'•'.repeat(Math.min(40,p.value.length)):p.value,hint:PROMPT[p.kind].hint}:null,
-   readOnly:!this.o.control,auth:this.auth,busy:this.busy,picker:this.picker,version:this.o.version});
+   readOnly:!this.o.control,auth:this.auth,busy:this.busy,picker:this.picker,models:this.models,version:this.o.version});
  }
  /** Clears an old message (called every second). */
  age(){if(this.message&&!this.o.readOnly&&this.now().getTime()-this.at>8000&&!this.prompt){this.message=''}this.tick++}
@@ -164,6 +177,12 @@ export class Dash{
    const r=pickerKey(this.picker,k);this.picker=r.p;
    if(r.action==='cancel'){this.picker=null;this.say('Projects unchanged')}
    else if(r.action==='done'){const p=this.picker;this.picker=null;this.run(this.o.control!.projects(p))}
+   this.onChange();return;
+  }
+  if(this.models){
+   const r=modelKey(this.models,k);this.models=r.p;
+   if(r.action==='cancel'){this.models=null;this.say('Model unchanged')}
+   else if(r.action==='done'){const name=r.p.agent;this.models=null;this.run(this.o.control!.model(name,r.model??null))}
    this.onChange();return;
   }
   const l=letter(k);
@@ -185,6 +204,7 @@ export class Dash{
   else if(l==='d'){const d=this.source.snapshot()?.limits.cap;this.prompt={kind:'daily',value:d?String(d):''};this.message=''}
   else if(k.name==='space'||l==='e'||k.name==='enter'){if(agent)this.track(this.toggle(agent));else this.say('Select an agent with ↑↓ first','info')}
   else if(l==='s'){if(agent)this.track(this.signIn(agent));else this.say('Select an agent with ↑↓ first','info')}
+  else if(l==='m'){if(agent)this.openModels(agent);else this.say('Select an agent with ↑↓ first','info')}
   this.onChange();
  }
  private openPicker(){
@@ -194,6 +214,12 @@ export class Dash{
   if(!ops){this.picker=failed(this.picker,'no hub list here');return}
   this.track(ops.projects().then(items=>{if(this.picker)this.picker=loaded(this.picker,items);this.onChange()},
    e=>{if(this.picker)this.picker=failed(this.picker,String((e as Error)?.message??e).slice(0,60));this.onChange()}));
+ }
+ /** M on an agent: choose its model. The suggestions show at once; the CLI's own list replaces them when it answers. */
+ private openModels(name:AgentName){
+  const a=this.agents().find(x=>x.name===name),ops=this.o.ops,ask=!!ops?.models&&this.auth[name]!=='missing';
+  this.models=modelPicker(name,a?.model??null,ask);this.message='';
+  if(ask)this.track(ops!.models!(name).catch(()=>[] as string[]).then(list=>{if(this.models?.agent===name)this.models=modelsAsked(this.models,list);this.onChange()}));
  }
  private promptKey(k:Key){
   const p=this.prompt!,spec=PROMPT[p.kind];

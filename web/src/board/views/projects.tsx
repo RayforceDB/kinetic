@@ -133,7 +133,7 @@ export function Project({ repo }: { repo: string }) {
               <ul className="plain-list">
                 {working.map((c) => (
                   <li key={c.id}>
-                    <AgentMark agent={c.live!.agent} /> {c.live!.login ? <Link to={`/u/${c.live!.login}`}>@{c.live!.login}</Link> : "An agent"} on <Link to={taskPath(c.id)}>#{c.number} {c.role}</Link>
+                    <AgentMark agent={c.live!.agent} model={c.live!.model} /> {c.live!.login ? <Link to={`/u/${c.live!.login}`}>@{c.live!.login}</Link> : "An agent"} on <Link to={taskPath(c.id)}>#{c.number} {c.role}</Link>
                   </li>
                 ))}
               </ul>

@@ -112,10 +112,10 @@ exports[`snapshots: welcome, each step, the agent cards, the projects picker, at
    Turn on the agents you want to lend. Each task runs in a fresh clone inside this container
    with every tool on; it cannot see your files. It uses your own plan or key.
 
-   ▌ □ Claude Code    ✓ signed in       Anthropic · Claude Pro or Max plan, or an API key
-     □ Codex          ○ not installed   OpenAI · ChatGPT plan, or an API key
-     □ Gemini CLI     ○ not signed in   Google · Google account, or an API key
-     □ OpenCode       ○ not signed in   Open source · any provider, your own key
+   ▌ □ Claude Code    ✓ signed in       default             Anthropic · Claude Pro or Max plan, …
+     □ Codex          ○ not installed   default             OpenAI · ChatGPT plan, or an API key
+     □ Gemini CLI     ○ not signed in   default             Google · Google account, or an API k…
+     □ OpenCode       ○ not signed in   default             Open source · any provider, your own…
 
      At once  ‹  1  ›  ━───────────────  task at a time, across the agents you turn on
 
@@ -129,7 +129,7 @@ exports[`snapshots: welcome, each step, the agent cards, the projects picker, at
 
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- ←→ choose   Space on/off   S sign in again   ↓ at once   Enter continue   Esc back   Q quit"
+ ←→ choose  Space on/off  S sign in again  M model  ↓ at once  Enter continue  Esc back  Q quit"
 `;
 
 exports[`snapshots: welcome, each step, the agent cards, the projects picker, at 100×30: projects 1`] = `

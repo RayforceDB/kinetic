@@ -1,5 +1,5 @@
 import {createHash,randomBytes} from 'node:crypto';
-import {isRepo,isRoleName,limits,PROTOCOL,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
+import {isRepo,isRoleName,limits,mainModel,PROTOCOL,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,projectRoom,taskRoom} from './rooms';
 import type {Emit,HubEvent,Store} from './store';
 
@@ -16,7 +16,7 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,instructions:string|null,
  merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null};
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
- outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null};
+ outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null,models?:string|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null};
 export class Refused extends Error{constructor(readonly code:'denied'|'stale'|'invalid'|'not-found',message:string){super(message)}}
 
@@ -91,11 +91,21 @@ export function coordinator(store:Store,origin?:string){
  function agentOf(a:Attempt,agent?:string){
   if(agent&&!a.agent){db.run('UPDATE attempt SET agent=? WHERE task=? AND n=? AND agent IS NULL',[agent,a.task,a.n]);a.agent=agent}
  }
- function usageIn(emit:Emit,t:Task,a:Attempt,u:{input_tokens:number,output_tokens:number,cost_usd?:number}){
+ // The models an attempt ran on: cumulative like its usage, so each keeps the largest figure seen.
+ function modelsOf(a:Attempt,m?:Record<string,number>):Record<string,number>|null{
+  let old:Record<string,number>={};try{old=a.models?JSON.parse(a.models):{}}catch{}
+  if(!m)return a.models?old:null;
+  const out={...old};for(const [k,n] of Object.entries(m))out[k]=Math.max(out[k]??0,n);
+  // Kept to 16 models, the most used.
+  return Object.fromEntries(Object.entries(out).sort((x,y)=>y[1]-x[1]).slice(0,16));
+ }
+ function usageIn(emit:Emit,t:Task,a:Attempt,u:{input_tokens:number,output_tokens:number,cost_usd?:number,models?:Record<string,number>}){
   const input=Math.max(a.input_tokens,u.input_tokens),output=Math.max(a.output_tokens,u.output_tokens),cost=Math.max(a.cost_usd,u.cost_usd??0);
-  if(input===a.input_tokens&&output===a.output_tokens&&cost===a.cost_usd)return {changed:false};
-  db.run('UPDATE attempt SET input_tokens=?,output_tokens=?,cost_usd=? WHERE task=? AND n=?',[input,output,cost,t.id,a.n]);
-  emit('task.usage',String(t.id),{attempt:a.n,input_tokens:input,output_tokens:output,cost_usd:cost,...a.agent?{agent:a.agent}:{}},true);
+  const models=modelsOf(a,u.models),json=models?JSON.stringify(models):null;
+  if(input===a.input_tokens&&output===a.output_tokens&&cost===a.cost_usd&&json===(a.models??null))return {changed:false};
+  db.run('UPDATE attempt SET input_tokens=?,output_tokens=?,cost_usd=?,models=? WHERE task=? AND n=?',[input,output,cost,json,t.id,a.n]);
+  a.models=json;
+  emit('task.usage',String(t.id),{attempt:a.n,input_tokens:input,output_tokens:output,cost_usd:cost,...a.agent?{agent:a.agent}:{},...models?{models,model:mainModel(models)}:{}},true);
   // A subtree over its budget stops: its live tasks are cancelled.
   for(const b of overBudget(t.id)){
    const node=task(b)!;

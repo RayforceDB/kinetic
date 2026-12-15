@@ -15,6 +15,20 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   the hub says when agents become free with nothing in the queue they may
   take, and when that stops. Checked once after a change, written only on a
   transition, a second `hub.idle` at most once a minute.
+- Choose each agent's model in the setup and the dashboard (`M`): Default (the
+  CLI decides), the models the CLI lists (`codex debug models`, `gemini
+  models`, `opencode models`; Claude Code's aliases), or any name typed. It
+  applies from the next task.
+- The model a task actually ran on is reported and shown everywhere. Nodes
+  read it from Claude Code's and Gemini CLI's output (each model with its
+  tokens); for Codex and OpenCode, whose output does not name it, the chosen
+  model or the one in the CLI's config. `task.usage` gains `models`
+  (`{model: tokens}`), `ready`'s `agents_detail[].model` is the chosen one
+  (`default` when the CLI decides). The hub keeps them per attempt (schema
+  version 12) and shows them on the board's task page, node cards (each
+  agent's chosen and last actual model), running tasks and people pages; in
+  `/api/v1/work` and `/api/v1/contributors` (`models`); and in `capacity`
+  (`by_agent[].models`, `nodes[].models`) and `nodes_list` for the brain.
 
 ## 1.0.1
 

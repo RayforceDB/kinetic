@@ -3,16 +3,16 @@ import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { callWhenLive, useHub } from "../hub";
-import { ago, cost, span, tokens } from "../format";
+import { ago, cost, span, tokens, mainModel, modelShares } from "../format";
 import { taskPath } from "../route";
 import type { Message, Usage } from "../types";
 import { AgentMark, Avatar, Empty, Link, Rich, Section, StateBadge, useTick, RoleTag } from "../ui";
 import { roomTitle } from "../format";
 import { roomPath } from "../route";
 
-type Contributor = { login: string; id: number; since: number | null; finished: number; attempted: number; credited: number; usage: Usage; agents: string[] };
+type Contributor = { login: string; id: number; since: number | null; finished: number; attempted: number; credited: number; usage: Usage; agents: string[]; models?: Record<string, number> };
 type Profile = Contributor & {
-  recent: { task: number; repo: string; number: number; role: string; kind: "pr" | "issue"; ended: string | null; agent: string | null; assigned_at: number; settled_at: number | null; usage: Usage }[];
+  recent: { task: number; repo: string; number: number; role: string; kind: "pr" | "issue"; ended: string | null; agent: string | null; models?: Record<string, number>; assigned_at: number; settled_at: number | null; usage: Usage }[];
 };
 
 function useJson<T>(url: string): T | null | undefined {
@@ -116,10 +116,10 @@ export function Person({ login }: { login: string }) {
           </dl>
         )}
       </div>
-      {p && p.agents.length > 0 && <p className="agents-used">Agents used: {p.agents.map((a) => <AgentMark key={a} agent={a} withName />)}</p>}
+      {p && p.agents.length > 0 && <p className="agents-used">Agents used: {p.agents.map((a) => <AgentMark key={a} agent={a} withName />)}{p.models && Object.keys(p.models).length > 0 && <span className="muted"> · models: {modelShares(p.models)}</span>}</p>}
       {now.length > 0 && (
         <Section title={`Working now · ${now.length}`} id="u-now" icon={KindIcon.live}>
-          <ul className="plain-list">{now.map((c) => <li key={c.id}><span className="dot live" aria-hidden="true" /> <AgentMark agent={c.live!.agent} /> <Link to={taskPath(c.id)}>{c.title}</Link> <span className="muted">· {c.repo}#{c.number} · {span(c.live!.since, Date.now())}</span></li>)}</ul>
+          <ul className="plain-list">{now.map((c) => <li key={c.id}><span className="dot live" aria-hidden="true" /> <AgentMark agent={c.live!.agent} model={c.live!.model} /> <Link to={taskPath(c.id)}>{c.title}</Link> <span className="muted">· {c.repo}#{c.number} · {span(c.live!.since, Date.now())}</span></li>)}</ul>
         </Section>
       )}
       <Section title="Tasks" id="u-tasks" icon={NavIcon.tasks}>
@@ -131,7 +131,7 @@ export function Person({ login }: { login: string }) {
                 {p.recent.map((a, i) => (
                   <tr key={i}>
                     <th scope="row"><Link to={taskPath(a.task)}>{a.repo}#{a.number}</Link> <RoleTag role={a.role} /></th>
-                    <td><AgentMark agent={a.agent} withName /></td>
+                    <td><AgentMark agent={a.agent} withName model={mainModel(a.models)} /></td>
                     <td>{a.ended ? ENDED[a.ended] ?? a.ended : <StateBadge state="assigned" />}</td>
                     <td className="muted">{ago(a.settled_at ?? a.assigned_at)}</td>
                     <td className="num">{tokens(a.usage.input_tokens + a.usage.output_tokens)}</td>

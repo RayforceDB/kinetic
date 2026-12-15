@@ -58,4 +58,10 @@ export async function version(name:AgentName,state=stateDir()):Promise<string|nu
   return text.split('\n').at(-1)?.replace(/^[a-z-]+ /i,'').replace(/ \(.*\)$/,'').slice(0,40)||null;
  }catch{return null}
 }
+/** The models an agent's CLI lists for its account, or [] when it cannot say (then the harness's own list is the hint). */
+export async function listModels(name:AgentName,state=stateDir()):Promise<string[]>{
+ const h=HARNESSES[name],bin=agentBin(name,process.env,state);
+ if(!bin||!h.models.ask)return [];
+ try{return await h.models.ask(bin,agentEnv(name,state))}catch{return []}
+}
 export {AGENT_NAMES};

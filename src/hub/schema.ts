@@ -532,6 +532,9 @@ export const migrations:((db:Database)=>void)[]=[
    PRIMARY KEY (repo, number, role)
   ) STRICT`);
  },
+ // Version 12: the models an attempt's agent ran on, as its node reports them (task.usage models):
+ // JSON {model: tokens}, null until the node says.
+ db=>{if(!columns(db,'attempt').has('models'))db.run('ALTER TABLE attempt ADD COLUMN models TEXT')},
 ];
 export const schemaVersion=migrations.length;
 

@@ -24,6 +24,8 @@ export type Parser={
  /** Called once the stream ended: anything the CLI only implies by stopping. */
  end?():Signal[],
  usage():Usage,
+ /** The models the stream says the agent ran on, each with the tokens it used; empty when it does not say. */
+ models():Record<string,number>,
 };
 export type Mcp={url:string,token:string};
 // hook: the inbox hook script (inbox.ts), for CLIs that run a command after each tool call.
@@ -49,5 +51,13 @@ export type Harness={
  limit:string,
  /** How room messages reach the running agent: its own hook after each tool call, or the inbox file it is told to read. */
  delivery:'hook'|'file',
+ /**
+  * Models to offer when the contributor chooses one. Only a hint: any name the CLI accepts works
+  * (kinetic agents model NAME MODEL). list is what to show when the CLI cannot be asked; ask, when
+  * the CLI can list its models, asks it (signed in, its list follows the account).
+  */
+ models:{list:string[],ask?:(bin:string,env:Record<string,string>)=>Promise<string[]>},
+ /** The model the CLI uses when Kinetic names none, when its own config says (else null: the CLI decides). */
+ configuredModel?(home:string):string|null,
 };
 export const MCP_TOKEN_ENV='KINETIC_MCP_TOKEN';

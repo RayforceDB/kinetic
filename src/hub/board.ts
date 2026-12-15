@@ -4,6 +4,7 @@ import {redact,type Store} from './store';
 import {defaultRole} from './github-events';
 import {defaultRoles} from './schema';
 import {outcome} from './item-events';
+import {mainModel} from '../shared/bus';
 
 // What the board reads over the bus (ARCHITECTURE.md, The board): one snapshot
 // for the first paint, one task at a time and a person's recent messages, each
@@ -16,16 +17,19 @@ const recentMs=7*24*3600_000;
 const worked="(a.outcome='done' OR a.entries>0 OR a.checkpoint>=0)";
 const cardSql=`SELECT t.id,t.parent,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.created_at,t.ended_at,t.comment_url,t.pull_url,
  t.merged_at,t.closed_at,t.review_state,t.checks,
- (SELECT json_object('login',a.login,'agent',a.agent,'since',a.assigned_at,'attempt',a.n,'input_tokens',a.input_tokens,'output_tokens',a.output_tokens,'cost_usd',a.cost_usd) FROM attempt a WHERE a.task=t.id AND a.outcome IS NULL) AS live,
+ (SELECT json_object('login',a.login,'agent',a.agent,'models',json(a.models),'since',a.assigned_at,'attempt',a.n,'input_tokens',a.input_tokens,'output_tokens',a.output_tokens,'cost_usd',a.cost_usd) FROM attempt a WHERE a.task=t.id AND a.outcome IS NULL) AS live,
  (SELECT json_group_array(login) FROM (SELECT a.login,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.login IS NOT NULL AND ${worked} GROUP BY a.account ORDER BY first)) AS contributors,
  (SELECT json_group_array(agent) FROM (SELECT a.agent,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.agent IS NOT NULL GROUP BY a.agent ORDER BY first)) AS agents,
  (SELECT COUNT(*) FROM attempt a WHERE a.task=t.id AND a.outcome IN ('yield','lost','failed','handoff')) AS handoffs,
  (SELECT json_object('input_tokens',coalesce(sum(u.input_tokens),0),'output_tokens',coalesce(sum(u.output_tokens),0),'cost_usd',round(coalesce(sum(u.cost_usd),0),6)) FROM attempt u WHERE u.task=t.id) AS usage
  FROM task t`;
 export type Card=Record<string,unknown>&{id:number,repo:string,state:string};
+// An attempt's models column as the views show it: models {name: tokens} and model, the main one (both null when unknown).
+const liveOf=(v:string)=>{const l=JSON.parse(v);return {...l,model:mainModel(l.models)}};
+export const modelsField=(v:unknown)=>{let m:Record<string,number>|null=null;try{m=typeof v==='string'?JSON.parse(v):null}catch{}return {models:m,model:mainModel(m)}};
 const card=(r:Record<string,unknown>):Card=>{
  const {merged_at:_m,closed_at:_c,review_state:_r,checks:_k,...rest}=r;
- return {...rest,outcome:outcome(r),live:r.live?JSON.parse(String(r.live)):null,contributors:JSON.parse(String(r.contributors)),
+ return {...rest,outcome:outcome(r),live:r.live?liveOf(String(r.live)):null,contributors:JSON.parse(String(r.contributors)),
   agents:JSON.parse(String(r.agents)),usage:JSON.parse(String(r.usage))} as unknown as Card;
 };
 // The board's columns.
@@ -133,10 +137,11 @@ export function board(store:Store,rooms:Rooms,access:Access){
    const sees=access.seesTask(who,id),approves=access.approves(who,id);
    const t=db.query<{body:string|null,ref:string,base:string|null,output:string|null,published_at:number|null,prompt:string|null,budget_tokens:number|null,instructions:string|null},[number]>(
     'SELECT body,ref,base,output,published_at,prompt,budget_tokens,instructions FROM task WHERE id=?').get(id)!;
-   const attempts=db.query<Record<string,unknown>,[number]>(`SELECT n,login,agent,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd
+   const attempts=db.query<Record<string,unknown>,[number]>(`SELECT n,login,agent,models,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd
     FROM attempt WHERE task=? ORDER BY n`).all(id)
     // Why an agent failed may quote its workspace: only for those who see the task.
-    .map(a=>({...a,reason:sees||a.outcome==='yield'||a.outcome==='lost'||a.outcome==='cancelled'?a.reason:null}));
+    // models: what its agent ran on, by tokens; model: the one that did most of it.
+    .map(a=>({...a,...modelsField(a.models),reason:sees||a.outcome==='yield'||a.outcome==='lost'||a.outcome==='cancelled'?a.reason:null}));
    // result.* and task.instructed events are private: only those who see the task get them in its history.
    const timeline=store.since(0,2000,{types:sees?timelineTypes:timelineTypes.filter(t=>!privateTimeline(t)),subject:String(id)}).map(e=>sees?e:redact(e)).map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:e.data}));
    const parent=c.parent!==null?cards('WHERE t.id=?',Number(c.parent))[0]??null:null;

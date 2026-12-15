@@ -12,6 +12,7 @@ import {AGENT_NAMES,HARNESSES,type AgentName,type AuthState} from './harness';
 import {answer,remaining,type Step,type Outcome} from './first-run';
 import {picker,pickerKey,loaded,failed,applyPicker,type Picker,type ProjectItem} from './picker';
 import {letter,type Key} from './keys';
+import {modelPicker,modelKey,modelsAsked,type ModelPicker} from './model-picker';
 
 export type StepId='github'|'agents'|'projects'|'limits'|'start';
 export const STEPS:{id:StepId,label:string,step:Step}[]=[
@@ -30,8 +31,11 @@ export type SetupIO={
  projects:()=>Promise<ProjectItem[]>,
  open?:(url:string)=>void,
  copy?:(text:string)=>void,
+ /** The models the agent's CLI lists (harness models.ask), or [] when it cannot say. */
+ models?:(agent:AgentName)=>Promise<string[]>,
 };
-export type Card={name:AgentName,auth:AuthState|'checking',on:boolean,userOff?:boolean,busy:''|'installing'|'signing in'|'checking',version?:string|null,note?:string};
+// model: the one chosen for it, null when the CLI decides.
+export type Card={name:AgentName,auth:AuthState|'checking',on:boolean,userOff?:boolean,busy:''|'installing'|'signing in'|'checking',version?:string|null,note?:string,model:string|null};
 export type Toast={text:string,tone:'ok'|'bad'|'info'};
 export type SetupState={
  screen:'welcome'|StepId|'finished',
@@ -42,6 +46,8 @@ export type SetupState={
  agents:{cards:Card[],focus:number,atOnce:number},
  // Gemini's sign-in asks how: Google, or an API key typed here.
  modal?:{agent:AgentName,phase:'choose'|'key',key:string,error?:string},
+ // Choosing an agent's model (M on its card).
+ models?:ModelPicker,
  projects:Picker,
  // focus: 0 hours, 1 daily cap, 2 continue.
  limits:{hours:string,daily:string,focus:number,error?:string},
@@ -78,7 +84,7 @@ export class Setup{
   this.state={
    screen:'welcome',done,hub:o.hub,
    github:paired(db)?{phase:'ok',login:pairedLogin(db)}:{phase:'idle'},
-   agents:{cards:AGENT_NAMES.map(name=>({name,auth:'checking',on:agents.find(a=>a.name===name)!.enabled&&done.includes('agents'),busy:'checking'})),focus:0,atOnce:s.agents},
+   agents:{cards:AGENT_NAMES.map(name=>({name,auth:'checking',on:agents.find(a=>a.name===name)!.enabled&&done.includes('agents'),busy:'checking',model:agents.find(a=>a.name===name)!.model})),focus:0,atOnce:s.agents},
    projects:picker(projectScope(db)),
    limits:{hours:lim.hours?formatHours(lim.hours):'',daily:lim.daily?String(lim.daily):'',focus:0},
    start:{background:s.background},
@@ -114,7 +120,7 @@ export class Setup{
   if(next)return next.id;
   return 'agents';
  }
- private go(screen:SetupState['screen']){this.set(s=>{s.screen=screen;s.toast=undefined;s.modal=undefined})}
+ private go(screen:SetupState['screen']){this.set(s=>{s.screen=screen;s.toast=undefined;s.modal=undefined;s.models=undefined})}
  private next(from:StepId){
   const i=STEPS.findIndex(s=>s.id===from);
   this.set(s=>{if(!s.done.includes(from))s.done.push(from)});
@@ -131,13 +137,14 @@ export class Setup{
  /** Whether a key goes to a text field (so letters are typed, not commands). */
  typing(){
   const s=this.state;
-  return !!s.modal&&s.modal.phase==='key'||s.screen==='projects'||(s.screen==='limits'&&s.limits.focus<2);
+  return !!s.modal&&s.modal.phase==='key'||!!s.models?.typing||s.screen==='projects'||(s.screen==='limits'&&s.limits.focus<2);
  }
  key(k:Key){
   const s=this.state;
   if(s.outcome)return;
   if(k.name==='ctrl-c'){this.end('stopped');return}
   if(s.modal){this.modalKey(k);return}
+  if(s.models){this.modelsKey(k);return}
   if(letter(k)==='q'&&!this.typing()){this.end('stopped');return}
   switch(s.screen){
    case 'welcome':
@@ -194,6 +201,7 @@ export class Setup{
    if(k.name==='up')return a.focus?move(a.focus-1):undefined;
    if(k.name==='space'||k.name==='enter'){this.track(this.toggle(a.cards[a.focus]!.name));return}
    if(letter(k)==='s'){this.track(this.signIn(a.cards[a.focus]!.name,true));return}
+   if(letter(k)==='m'){this.openModels(a.cards[a.focus]!.name);return}
    return;
   }
   if(a.focus===n){
@@ -243,6 +251,25 @@ export class Setup{
   const st=await this.check(name);
   if(st==='ready'){this.set(()=>c.on=true);this.toast(`${h.label} is signed in`,'ok')}
   else{this.set(()=>c.note='not signed in · Space tries again');this.toast(`${h.label} is not signed in yet`,'bad')}
+ }
+ /** M on a card: choose its model. The suggestions show at once; the CLI's own list replaces them when it answers. */
+ openModels(name:AgentName){
+  const c=this.card(name),ask=!!this.io.models&&c.auth!=='missing';
+  this.set(s=>{s.models=modelPicker(name,c.model,ask);s.toast=undefined});
+  if(ask)this.track(this.io.models!(name).catch(()=>[] as string[]).then(list=>{if(this.state.models?.agent===name)this.set(s=>s.models=modelsAsked(s.models!,list))}));
+ }
+ private modelsKey(k:Key){
+  if(k.name==='ctrl-c'){this.end('stopped');return}
+  const r=modelKey(this.state.models!,k);
+  if(r.action==='cancel'){this.set(s=>s.models=undefined);return}
+  if(r.action==='done'){
+   const p=r.p,model=r.model??null;
+   try{setAgent(this.db,p.agent,{model})}catch(e){this.set(s=>s.models={...p,error:String((e as Error)?.message??e)});return}
+   this.set(s=>{s.models=undefined;this.card(p.agent).model=model});
+   this.toast(`${HARNESSES[p.agent].label} runs on ${model??'the model it chooses itself'} · from its next task`,'ok');
+   return;
+  }
+  this.set(s=>s.models=r.p);
  }
  private modalKey(k:Key){
   const m=this.state.modal!;

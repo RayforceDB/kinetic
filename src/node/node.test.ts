@@ -54,7 +54,7 @@ test('the node proves its key, says what it is ready for, runs an assignment and
  expect(typeof ready.params.name).toBe('string');expect(typeof ready.params.version).toBe('string');
  expect(ready.params).toMatchObject({agents:2,projects:'all',limit:2,paused:false});
  // What the hub's Nodes view shows: each agent CLI and its state.
- expect(ready.params.agents_detail.find((a:any)=>a.name==='claude')).toEqual({name:'claude',state:'ready',running:0});
+ expect(ready.params.agents_detail.find((a:any)=>a.name==='claude')).toEqual({name:'claude',state:'ready',running:0,model:'default'});
  const answer=await t.bus.call('task.assign',assignment({mcp:{url:'https://hub.example/mcp',token:'tok'}}));
  expect(answer.result).toEqual({accepted:true});
  const done=await t.bus.waitFor(g=>g.method==='task.done');
@@ -280,6 +280,46 @@ test('the dashboard of a background node: its keys reach the node through the co
  // The screen draws it: all four agents, on and off.
  const screen=render(d.view(),120,40).replace(/\x1b\[[0-9;]*m/g,'');
  for(const s of ['Claude Code','Codex','Gemini CLI','OpenCode','○ Off','Paused · P resumes'])expect(screen).toContain(s);
+ stop!();db.close();
+ await t.close();
+});
+
+test('the dashboard chooses each agent\'s model: the node says it to the hub, the next task runs on it, and the task shows the model it ran on',async()=>{
+ const t=node('slow');
+ await t.bus.waitFor(g=>g.method==='ready');
+ const db=new Database(join(t.dir,'node.db'));
+ let last:any=null;const subs=new Set<()=>void>();
+ const stop=await watch(t.socket,s=>{last=s;for(const f of subs)f()});
+ const source={snapshot:()=>last,subscribe:(f:()=>void)=>{subs.add(f);return ()=>{subs.delete(f)}}};
+ const ops:AgentOps={status:async()=>'ready',install:async()=>true,login:async()=>true,apiKey:async()=>{},projects:async()=>[],models:async n=>n==='claude'?['opus','sonnet']:[]};
+ const d=new Dash(source,{node:'atlas',control:dbControl(db,note=>notify(t.socket,note)),ops});
+ const press=async(s:string)=>{for(const k of decode(s))d.key(k);await d.settle()};
+ const until=async(f:()=>boolean)=>{for(let i=0;i<100&&!f();i++)await Bun.sleep(20);expect(f()).toBe(true)};
+ await until(()=>last!==null&&last.agents.length===4);await d.settle();
+ // Claude is selected: M lists Default, then what its CLI lists, then Other. ↓↓ Enter: sonnet.
+ await press('m');
+ expect(d.models?.options).toEqual(['opus','sonnet']);
+ expect(render(d.view(),120,40).replace(/\x1b\[[0-9;]*m/g,'')).toContain('Other…');
+ await press('\x1b[B\x1b[B\r');
+ expect(d.models).toBeNull();
+ expect(d.message).toBe('Claude Code runs on sonnet from its next task');
+ await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents_detail.find((a:any)=>a.name==='claude').model==='sonnet');
+ await until(()=>last.agents.find((a:any)=>a.name==='claude').model==='sonnet');
+ expect(render(d.view(),160,40).replace(/\x1b\[[0-9;]*m/g,'')).toMatch(/Claude Code\s+sonnet/);
+ // The next task runs on it, and its line shows the model the CLI said it ran on.
+ await t.bus.call('task.assign',assignment());
+ await until(()=>last.running.length===1&&Object.keys(last.running[0].models).length>0);
+ expect(t.calls()[0].argv).toEqual(expect.arrayContaining(['--model','sonnet']));
+ const screen=render(d.view(),160,40).replace(/\x1b\[[0-9;]*m/g,'');
+ expect(screen).toContain('claude-fable-5 · ');
+ const usage=await t.bus.waitFor(g=>g.method==='task.usage'&&!!g.params.models);
+ expect(usage.params.models).toEqual({'claude-fable-5':expect.any(Number)});
+ // Other: any name; then back to Default.
+ await press('m\x1b[F\rclaude-opus-5-5[1m]\r');
+ expect(agentChoice(db,'claude').model).toBe('claude-opus-5-5[1m]');
+ await press('m\x1b[H\r');
+ expect(agentChoice(db,'claude').model).toBeNull();
+ await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents_detail.find((a:any)=>a.name==='claude').model==='default');
  stop!();db.close();
  await t.close();
 });

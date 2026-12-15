@@ -1,6 +1,6 @@
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync,copyFileSync,existsSync,appendFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {limits,type JournalEntry,type RoomDelivery,type TaskAssign,type YieldReason} from '../shared/bus';
+import {isModel,limits,type JournalEntry,type RoomDelivery,type TaskAssign,type YieldReason} from '../shared/bus';
 import type {Method} from './outbox';
 import {agentEnv,agentHome,harness,stateDir,type AgentName,type Signal} from './harness';
 import {inbox as makeInbox,INBOX_ENV,writeHook,type Inbox} from './harness/inbox';
@@ -18,7 +18,8 @@ export type Send=(method:Method,params:{task:string,attempt:number}&Record<strin
 export type Phase='preparing'|'running'|'stopping';
 export type Usage={input_tokens:number,output_tokens:number,cost_usd?:number};
 // waiting: the agent asked a person to approve something (approval.request) and has no answer yet.
-export type Progress={phase:Phase,events:number,lastTool?:string,checkpoints:number,room?:{tool:string,room?:string},usage:Usage,waiting:boolean,handoff?:string};
+// models: the models the agent ran on so far, by tokens (the CLI's word, or the model chosen for it when the CLI does not say).
+export type Progress={phase:Phase,events:number,lastTool?:string,checkpoints:number,room?:{tool:string,room?:string},usage:Usage,models:Record<string,number>,waiting:boolean,handoff?:string};
 const isApproval=(tool:string)=>/^approval[._]request$/.test(tool);
 const isHandoff=(tool:string)=>/^task[._]handoff$/.test(tool);
 // handed-off: the agent passed the task on (task.handoff); the hub released the attempt, so nothing more is sent for it.
@@ -100,8 +101,15 @@ type Proc={kill:(s?:number|NodeJS.Signals)=>void,exited:Promise<number>};
 export function runAgent(a:TaskAssign,o:RunOptions){
  const name=o.agent??'claude',h=harness(name),state=o.state??stateDir(),now=o.now??(()=>new Date());
  const env={...agentEnv(name,state,o.env),GIT_TERMINAL_PROMPT:'0'} as Record<string,string>;
- const p:Progress={phase:'preparing',events:0,checkpoints:0,usage:{input_tokens:0,output_tokens:0},waiting:false};
- const parser=h.parser(now),approvals=new Set<string>();let usageDirty=false,usageLast=JSON.stringify(p.usage);
+ const p:Progress={phase:'preparing',events:0,checkpoints:0,usage:{input_tokens:0,output_tokens:0},models:{},waiting:false};
+ const parser=h.parser(now),approvals=new Set<string>();let usageDirty=false,usageLast=JSON.stringify([p.usage,p.models]);
+ // When the stream does not name the model: the one chosen for this agent, else the one its own config names.
+ const fallback=o.model||(()=>{try{return h.configuredModel?.(agentHome(name,state))??null}catch{return null}})();
+ const models=():Record<string,number>=>{
+  const m=parser.models();if(Object.keys(m).length||!fallback||!isModel(fallback))return Object.fromEntries(Object.entries(m).slice(0,16));
+  const u=parser.usage();return {[fallback]:u.input_tokens+u.output_tokens};
+ };
+ const usage=()=>{const m=models();return {...parser.usage(),...Object.keys(m).length?{models:m}:{}}};
  const tell=()=>o.progress?.({...p});
  let stopping:Stop|null=null,handoffs=new Map<string,string>(),child:Proc|null=null,cli:Proc|null=null,finalizing=false,killer:ReturnType<typeof setTimeout>|undefined;
  let jn=0,cn=0,lastPatch:string|null=null,quota:number|null=null,final:{text:string,error:boolean}|null=null,stderr='';
@@ -189,7 +197,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  function journal(entries:JournalEntry[]){
   for(const b of batches(entries.map(tag)))o.send('task.journal',{...id,n:++jn,entries:b,agent:name});
   // Usage goes with the batch that changed it, cumulative, so the last one the hub has is the total.
-  if(usageDirty){usageDirty=false;o.send('task.usage',{...id,...parser.usage(),agent:name})}
+  if(usageDirty){usageDirty=false;o.send('task.usage',{...id,...usage(),agent:name})}
  }
  function signal(x:Signal){
   if(x.kind==='tool'){
@@ -217,7 +225,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   else if(x.kind==='final')final={text:x.text,error:x.error};
   else if(x.kind==='quota'){quota=x.until||quota||0;o.quota?.(quota)}
  }
- function usageNow(){const u=parser.usage(),k=JSON.stringify(u);if(k!==usageLast){usageLast=k;p.usage=u;usageDirty=true}}
+ function usageNow(){const u=parser.usage(),m=models(),k=JSON.stringify([u,m]);if(k!==usageLast){usageLast=k;p.usage=u;p.models=m;usageDirty=true}}
  function seen(e:JournalEntry){
   p.events++;
   for(const x of parser.see(e))signal(x);
@@ -250,7 +258,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   for(const x of parser.end?.()??[])signal(x);
   shown();
   usageNow();
-  if(usageDirty){usageDirty=false;o.send('task.usage',{...id,...parser.usage(),agent:name})}
+  if(usageDirty){usageDirty=false;o.send('task.usage',{...id,...usage(),agent:name})}
   return code;
  }
  async function finish(why:Exclude<RunEnd['outcome'],'done'|'cancelled'>,reason:string,yieldReason?:YieldReason):Promise<RunEnd>{
@@ -277,7 +285,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    await chain;
    let patch:string;
    try{patch=await diff()}catch(e){return await finish('failed',(e as Error).message)}
-   const done={...id,output:clip(f.text,limits.output),patch,usage:parser.usage(),agent:name};
+   const done={...id,output:clip(f.text,limits.output),patch,usage:usage(),agent:name};
    if(bytes(JSON.stringify(done))>FRAME)return await finish('failed','the final changes are too large to send to the hub');
    o.send('task.done',done);
    return {outcome:'done',reason:''};

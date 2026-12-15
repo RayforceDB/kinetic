@@ -67,7 +67,9 @@ export function startNode(o:NodeOptions){
    name:hostname().slice(0,64),version:pkg.version,limit:Math.min(st.agents,32),paused:st.paused||stopped,
    ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:{},
    agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
-    ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),...x.model?{model:x.model.slice(0,64)}:{}}))};
+    ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),
+    // The model chosen for it ('default': the CLI decides). Hubs before 1.1 take at most 64 characters: a longer name is left out, not cut.
+    ...!x.model?{model:'default'}:x.model.length<=64?{model:x.model}:{}}))};
  };
  const bus=busClient({url:busUrl(o.origin),publicKey:o.publicKey,key:o.key,outbox:box,ready,assign,cancel,log,WebSocket:o.WebSocket,
   // A room message for a running agent: into its workspace's inbox, where its hook shows it at the next step.
