@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.0.6
 
 - The hub no longer announces a release GitHub has not published: its own
   version counts as the latest only once GitHub's `/releases/latest` is that
