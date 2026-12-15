@@ -4,7 +4,9 @@ import {generateKeyPairSync,createPrivateKey,createPublicKey} from 'node:crypto'
 import {hostname} from 'node:os';
 import {REFUSED} from './local-model';
 import {forgetKey} from './device-key';
-export const DEFAULT_HUB='https://kinetic.rayforcedb.com';
+export const DEFAULT_HUB='https://hub.rayforcedb.com';
+// The public hub's earlier origin, now the project site; keys recorded with it belong to DEFAULT_HUB.
+const MOVED:Record<string,string>={'https://kinetic.rayforcedb.com':DEFAULT_HUB};
 const origin=DEFAULT_HUB;
 const engines:Engine[]=['claude','codex'];
 export const host=origin;
@@ -27,7 +29,7 @@ export function hub(db:Database,requested:string|undefined=process.env.KINETIC_H
  const hasDevice=db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='device'").get()!==null;
  const row=hasDevice?db.query(db.query("SELECT 1 FROM pragma_table_info('device') WHERE name='hub'").get()
   ?'SELECT hub FROM device':'SELECT NULL AS hub FROM device').get() as {hub:string|null}|null:null;
- const stored=row?row.hub??DEFAULT_HUB:null;
+ const stored=row?(row.hub&&MOVED[row.hub])??row.hub??DEFAULT_HUB:null;
  if(stored&&wanted&&stored!==wanted)throw new HubMismatch(stored,wanted);
  return stored??wanted??DEFAULT_HUB;
 }

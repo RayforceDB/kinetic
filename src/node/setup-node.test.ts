@@ -162,3 +162,11 @@ test('keys paired before hubs were recorded keep the default',async()=>{
  expect(hub(db,undefined)).toBe(DEFAULT_HUB);
  expect(()=>hub(db,'https://kinetic.example.org')).toThrow(HubMismatch);
 });
+test('a key recorded with the public hub\'s old origin follows it to its new one',()=>{
+ using db=new Database(':memory:');
+ db.run('CREATE TABLE device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL,hub TEXT)');
+ db.run("INSERT INTO device VALUES(1,'a','k',1,'https://kinetic.rayforcedb.com')");
+ expect(DEFAULT_HUB).toBe('https://hub.rayforcedb.com');
+ expect(hub(db,undefined)).toBe(DEFAULT_HUB);
+ expect(hub(db,'https://hub.rayforcedb.com')).toBe(DEFAULT_HUB);
+});

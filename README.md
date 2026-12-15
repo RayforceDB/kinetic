@@ -75,7 +75,7 @@ the service runs, `kinetic` shows a read-only dashboard, and while a dashboard
 is open the service waits for it to close. On Linux, run
 `loginctl enable-linger $USER` to keep the service running after you log out.
 
-Nodes use the hub at `kinetic.rayforcedb.com`. To join another one, set
+Nodes use the hub at `hub.rayforcedb.com`. To join another one, set
 `KINETIC_HUB=https://its.origin` the first time you sign in. The node
 remembers which hub its key belongs to, and `kinetic reset` forgets it.
 
