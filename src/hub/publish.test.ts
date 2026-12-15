@@ -158,3 +158,49 @@ test('a patch the target branch already has is not proposed again, unless forced
   expect(gh.pulls).toHaveLength(1);
  }finally{await h.stop()}
 });
+
+// A follow-up on a pull request whose head branch has a slash (a stack on kinetic/task-N) targets that
+// branch; the ref lookup sends the slash as is (the App's path check refuses any '%').
+for(const target of ['kinetic/task-510','feature'])test(`a follow-up targeting ${target} is published against it, once`,async()=>{
+ const gh=fakeGitHub();
+ const head=gh.addRepo(9,{id:100,full_name:'octo/project',files:{'README.md':'# Project\n'}});
+ gh.refs.set(`octo/project ${target}`,head);
+ gh.items.get('octo/project')!.push({number:7,title:'Groundwork',labels:['kinetic:fix'],user,pr:{head,headRef:target}});
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const id=await finish(h,readme);
+  await h.hub.publish.idle();
+  expect(h.hub.coord.task(id)).toMatchObject({target,publish_error:null,published_at:expect.any(Number)});
+  expect(gh.pulls).toEqual([expect.objectContaining({head:`kinetic/task-${id}`,base:target})]);
+  expect(gh.calls).toContain(`GET /repos/octo/project/git/ref/heads/${target}`);
+  expect(gh.fileAt('octo/project',`kinetic/task-${id}`,'README.md')).toBe('# Project!\n');
+  // Republished: the pull request already there is returned, not opened again.
+  const token=createToken(h.db,'brain');
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:gh.pulls[0]!.html_url});
+  expect(gh.pulls).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+test('work a slash-named target already has is not proposed again; a target that cannot be looked up still gets its pull request',async()=>{
+ const gh=fakeGitHub();
+ const head=gh.addRepo(9,{id:100,full_name:'octo/project',files:{'README.md':'# Project\n'}});
+ gh.refs.set('octo/project kinetic/task-510',head);
+ gh.refs.set('octo/project feat#x',head);
+ gh.items.get('octo/project')!.push({number:7,title:'Groundwork',labels:['kinetic:fix'],user,pr:{head,headRef:'kinetic/task-510'}},
+  {number:8,title:'Odd',labels:['kinetic:fix'],user,pr:{head,headRef:'feat#x'}});
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:2,projects:'all'});
+  const a=await c.next('task.assign'),b=await c.next('task.assign');
+  const [slash,odd]=h.hub.coord.task(Number(a.task))!.target==='kinetic/task-510'?[a,b]:[b,a];
+  gh.push('octo/project','kinetic/task-510',{'README.md':'Intro\n# Project!\n'});
+  for(const t of [slash,odd])await c.request('task.done',{task:t.task,attempt:t.attempt,output:'Fixed.',patch:readme});
+  await h.hub.publish.idle();
+  expect(events(h,'task.publish_skipped')).toMatchObject([{subject:slash.task,reason:'already-applied',detail:expect.stringContaining('kinetic/task-510 at')}]);
+  expect(gh.pulls).toEqual([expect.objectContaining({head:`kinetic/task-${odd.task}`,base:'feat#x'})]);
+  expect(gh.calls.filter(c=>c.includes('/git/ref/heads/feat'))).toEqual([]);
+ }finally{await h.stop()}
+});
