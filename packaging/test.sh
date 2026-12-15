@@ -1,76 +1,77 @@
 #!/bin/sh
+# Offline fixtures for build.sh, install.sh and the kinetic wrapper. Nothing is downloaded and no
+# container is started: curl, uname, bun and docker are stand-ins that check how they are called.
 set -eu
 
 packaging_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+root="$packaging_dir/.."
 fixture_dir=$(mktemp -d)
 trap 'rm -rf "$fixture_dir"' 0
 trap 'exit 1' HUP INT TERM
+version=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' "$root/package.json" | head -n 1)
 
+check() { "$@" || { printf 'Check failed: %s\n' "$*" >&2; exit 1; }; }
+has() { grep -Fx -- "$1" "$2" >/dev/null || { printf 'Expected the line: %s\nin %s:\n' "$1" "$2" >&2; cat "$2" >&2; exit 1; }; }
+contains() { grep -F -- "$1" "$2" >/dev/null || { printf 'Expected: %s\nin %s:\n' "$1" "$2" >&2; cat "$2" >&2; exit 1; }; }
+lacks() { if grep -F -- "$1" "$2" >/dev/null; then printf 'Did not expect: %s\nin %s\n' "$1" "$2" >&2; exit 1; fi; }
+
+# ---------- build.sh ----------
 fixture_repo="$fixture_dir/repo with spaces"
 build_tools="$fixture_dir/build-tools"
-install_tools="$fixture_dir/install-tools"
-mkdir -p "$fixture_repo/packaging" "$fixture_repo/src/node" "$fixture_repo/src/hub" "$build_tools" "$install_tools"
+mkdir -p "$fixture_repo/packaging/node" "$fixture_repo/src/node" "$fixture_repo/src/shared" "$fixture_repo/src/hub" "$build_tools"
 cp "$packaging_dir/build.sh" "$fixture_repo/packaging/"
+cp "$packaging_dir/node/kinetic" "$packaging_dir/node/Dockerfile" "$fixture_repo/packaging/node/"
+cp "$root/package.json" "$root/tsconfig.json" "$fixture_repo/"
 printf '%s\n' 'console.log("fixture");' > "$fixture_repo/src/node/kinetic.ts"
+printf '%s\n' 'test fixture' > "$fixture_repo/src/node/kinetic.test.ts"
+printf '%s\n' 'export {};' > "$fixture_repo/src/shared/bus.ts"
 printf '%s\n' 'console.log("fixture");' > "$fixture_repo/src/hub/kinetic-hub.ts"
 
 cat > "$build_tools/bun" <<'STUB'
 #!/bin/sh
 set -eu
 [ "$#" -eq 7 ]
-[ "$1" = build ]
-[ "$2" = --compile ]
-[ "$3" = --no-compile-autoload-dotenv ]
-[ "$4" = --no-compile-autoload-bunfig ]
-shift 2
-case "${5##*/}" in
-    kinetic.ts) name=kinetic ;;
-    kinetic-hub.ts) name=kinetic-hub ;;
+[ "$1 $2 $3 $4" = 'build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig' ]
+[ "${7##*/}" = kinetic-hub.ts ]
+case "$5" in
+    --target=bun-linux-x64-baseline) asset=kinetic-hub-linux-x64 ;;
+    --target=bun-linux-arm64) asset=kinetic-hub-linux-arm64 ;;
     *) exit 1 ;;
 esac
-case "$name $3" in
-    *' --target=bun-linux-x64-baseline') asset=$name-linux-x64 ;;
-    *' --target=bun-linux-arm64') asset=$name-linux-arm64 ;;
-    'kinetic --target=bun-darwin-x64') asset=kinetic-darwin-x64 ;;
-    'kinetic --target=bun-darwin-arm64') asset=kinetic-darwin-arm64 ;;
-    *) exit 1 ;;
-esac
-case "$4" in
-    --outfile=/*/"$asset") outfile=${4#--outfile=} ;;
-    *) exit 1 ;;
-esac
-[ -f "$5" ]
+case "$6" in --outfile=/*/"$asset") outfile=${6#--outfile=} ;; *) exit 1 ;; esac
 printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$asset" > "$outfile"
 chmod 755 "$outfile"
 STUB
 chmod +x "$build_tools/bun"
-PATH="$build_tools:$PATH" sh "$fixture_repo/packaging/build.sh"
+PATH="$build_tools:$PATH" sh "$fixture_repo/packaging/build.sh" > /dev/null
 release_dir="$fixture_repo/packaging/dist"
-[ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d '[:space:]')" = 6 ]
-for asset in kinetic-linux-x64 kinetic-linux-arm64 kinetic-darwin-x64 kinetic-darwin-arm64 kinetic-hub-linux-x64 kinetic-hub-linux-arm64; do
-    [ "$("$release_dir/$asset")" = "$asset" ]
+check [ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d '[:space:]')" = 4 ]
+for asset in kinetic kinetic-node.tar.gz kinetic-hub-linux-x64 kinetic-hub-linux-arm64; do
     grep -q "  $asset\$" "$release_dir/SHA256SUMS"
 done
+check [ "$("$release_dir/kinetic-hub-linux-x64")" = kinetic-hub-linux-x64 ]
+check [ "$(sh "$release_dir/kinetic" version)" = "$version" ]
+gzip -dc "$release_dir/kinetic-node.tar.gz" | tar -tf - > "$fixture_dir/context.txt"
+has Dockerfile "$fixture_dir/context.txt"
+has package.json "$fixture_dir/context.txt"
+has src/node/kinetic.ts "$fixture_dir/context.txt"
+has src/shared/bus.ts "$fixture_dir/context.txt"
+lacks kinetic.test.ts "$fixture_dir/context.txt"
+lacks src/hub "$fixture_dir/context.txt"
 
-for utility in awk chmod mkdir mktemp mv rm; do
+# ---------- install.sh ----------
+install_tools="$fixture_dir/install-tools"
+mkdir -p "$install_tools"
+for utility in awk cat chmod gzip head mkdir mktemp mv rm sed tar; do
     ln -s "$(command -v "$utility")" "$install_tools/$utility"
 done
 for utility in sha256sum shasum; do
-    if command -v "$utility" >/dev/null 2>&1; then
-        ln -s "$(command -v "$utility")" "$install_tools/$utility"
-    fi
+    if command -v "$utility" >/dev/null 2>&1; then ln -s "$(command -v "$utility")" "$install_tools/$utility"; fi
 done
-
 cat > "$install_tools/uname" <<'STUB'
 #!/bin/sh
-set -eu
-case "$1" in
-    -s) printf '%s\n' "$FIXTURE_OS" ;;
-    -m) printf '%s\n' "$FIXTURE_ARCH" ;;
-    *) exit 1 ;;
-esac
+case "$1" in -s) printf '%s\n' "$FIXTURE_OS" ;; -m) printf 'x86_64\n' ;; *) exit 1 ;; esac
 STUB
-
 cat > "$install_tools/curl" <<'STUB'
 #!/bin/sh
 set -eu
@@ -83,100 +84,176 @@ case "${12}" in
     https://github.com/RayforceDB/kinetic/releases/download/v1.2.3/*)
         name=${12##*/}
         case "$name" in
-            SHA256SUMS|kinetic-linux-x64|kinetic-linux-arm64|kinetic-darwin-x64|kinetic-darwin-arm64)
-                exec "$FIXTURE_CP" "$FIXTURE_RELEASE/$name" "${11}" ;;
+            SHA256SUMS|kinetic|kinetic-node.tar.gz) exec "$FIXTURE_CP" "$FIXTURE_RELEASE/$name" "${11}" ;;
         esac ;;
 esac
 exit 1
 STUB
 chmod +x "$install_tools/uname" "$install_tools/curl"
-
 shell=$(command -v sh)
-export FIXTURE_RELEASE="$release_dir"
-export FIXTURE_CP="$(command -v cp)"
-
+export FIXTURE_RELEASE="$release_dir" FIXTURE_CP="$(command -v cp)"
 run_installer() {
-    FIXTURE_OS="$1" FIXTURE_ARCH="$2" HOME="$3" \
-        PATH="$install_tools${FIXTURE_EXTRA_PATH:+:$FIXTURE_EXTRA_PATH}" SHELL="${FIXTURE_SHELL:-/bin/sh}" \
+    FIXTURE_OS="$1" HOME="$2" PATH="$install_tools${FIXTURE_EXTRA_PATH:+:$FIXTURE_EXTRA_PATH}" SHELL="${FIXTURE_SHELL:-/bin/sh}" \
         "$shell" "$packaging_dir/../install.sh"
 }
 
-for platform in 'Linux x86_64 linux-x64' 'Linux aarch64 linux-arm64' \
-    'Darwin x86_64 darwin-x64' 'Darwin arm64 darwin-arm64'; do
-    read -r os arch platform_name <<EOF
-$platform
-EOF
-    fixture_home="$fixture_dir/home $platform_name"
+for os in Linux Darwin; do
+    fixture_home="$fixture_dir/home $os"
     mkdir -p "$fixture_home"
     printf '%s\n' 'profile fixture' > "$fixture_home/.profile"
-    output=$(run_installer "$os" "$arch" "$fixture_home")
-    printf '%s\n' "$output" | grep -Fx '  export PATH="$HOME/.local/bin:$PATH"' >/dev/null
-    printf '%s\n' "$output" | grep -Fx "$fixture_home/.local/bin is not on your PATH yet." >/dev/null
-    printf '%s\n' "$output" | grep -Fx "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.profile" >/dev/null
-    printf '%s\n' "$output" | grep -Fx "Next, run: $fixture_home/.local/bin/kinetic" >/dev/null
-    [ "$("$fixture_home/.local/bin/kinetic")" = "kinetic-$platform_name" ]
-    [ "$(cat "$fixture_home/.profile")" = 'profile fixture' ]
-    [ ! -e "$fixture_home/.bashrc" ]
-    [ ! -e "$fixture_home/.zshrc" ]
+    run_installer "$os" "$fixture_home" > "$fixture_dir/out.txt"
+    has "Installed kinetic $version to $fixture_home/.local/bin/kinetic" "$fixture_dir/out.txt"
+    has '  export PATH="$HOME/.local/bin:$PATH"' "$fixture_dir/out.txt"
+    has "$fixture_home/.local/bin is not on your PATH yet." "$fixture_dir/out.txt"
+    has "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.profile" "$fixture_dir/out.txt"
+    has "Next, run: $fixture_home/.local/bin/kinetic" "$fixture_dir/out.txt"
+    # No docker or podman on this PATH: the installer says what else is needed.
+    contains 'install Docker' "$fixture_dir/out.txt"
+    check [ "$(sh "$fixture_home/.local/bin/kinetic" version)" = "$version" ]
+    check [ -f "$fixture_home/.local/share/kinetic/node-$version/Dockerfile" ]
+    check [ -f "$fixture_home/.local/share/kinetic/node-$version/src/node/kinetic.ts" ]
+    check [ "$(cat "$fixture_home/.profile")" = 'profile fixture' ]
+    check [ ! -e "$fixture_home/.bashrc" ]
 done
+fixture_home="$fixture_dir/home Linux"
 
-fixture_home="$fixture_dir/home linux-x64"
-
-# The PATH hint names the startup file of the user's shell; nothing is written to it.
 expect_hint() {
-    line=$1
-    shift
-    output=$(run_installer "$@")
-    printf '%s\n' "$output" | grep -Fx -- "$line" >/dev/null ||
-        { printf 'Expected the line: %s\n%s\n' "$line" "$output" >&2; exit 1; }
-    printf '%s\n' "$output" | grep -Fx '  export PATH="$HOME/.local/bin:$PATH"' >/dev/null
+    line=$1; shift
+    run_installer "$@" > "$fixture_dir/out.txt"
+    has "$line" "$fixture_dir/out.txt"
 }
-FIXTURE_SHELL=/bin/zsh expect_hint "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshrc" Linux x86_64 "$fixture_home"
-FIXTURE_SHELL=/usr/bin/bash expect_hint "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc" Linux x86_64 "$fixture_home"
-FIXTURE_SHELL=/bin/bash expect_hint "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bash_profile" Darwin arm64 "$fixture_home"
-FIXTURE_SHELL=/opt/homebrew/bin/fish expect_hint '  fish_add_path ~/.local/bin' Darwin arm64 "$fixture_home"
-[ ! -e "$fixture_home/.bashrc" ] && [ ! -e "$fixture_home/.zshrc" ] && [ ! -e "$fixture_home/.bash_profile" ]
+FIXTURE_SHELL=/bin/zsh expect_hint "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshrc" Linux "$fixture_home"
+FIXTURE_SHELL=/usr/bin/bash expect_hint "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc" Linux "$fixture_home"
+FIXTURE_SHELL=/bin/bash expect_hint "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bash_profile" Darwin "$fixture_home"
+FIXTURE_SHELL=/opt/homebrew/bin/fish expect_hint '  fish_add_path ~/.local/bin' Darwin "$fixture_home"
+check [ ! -e "$fixture_home/.bashrc" ]
+check [ ! -e "$fixture_home/.zshrc" ]
 
-# Already on PATH: no hint, and the next step is plain kinetic.
-output=$(FIXTURE_EXTRA_PATH="$fixture_home/.local/bin" run_installer Linux x86_64 "$fixture_home")
-printf '%s\n' "$output" | grep -Fx 'Next, run: kinetic' >/dev/null
-if printf '%s\n' "$output" | grep -F 'not on your PATH' >/dev/null; then
-    printf '%s\n' 'Expected no PATH hint when ~/.local/bin is on PATH.' >&2
-    exit 1
-fi
+# Already on PATH, with Docker installed: no hints, and the next step is plain kinetic.
+docker_only="$fixture_dir/docker-only"
+mkdir -p "$docker_only"
+printf '#!/bin/sh\nexit 0\n' > "$docker_only/docker"
+chmod +x "$docker_only/docker"
+FIXTURE_EXTRA_PATH="$fixture_home/.local/bin:$docker_only" run_installer Linux "$fixture_home" > "$fixture_dir/out.txt"
+has 'Next, run: kinetic' "$fixture_dir/out.txt"
+lacks 'not on your PATH' "$fixture_dir/out.txt"
+lacks 'install Docker' "$fixture_dir/out.txt"
 
 if [ -x "$install_tools/shasum" ]; then
     rm -f "$install_tools/sha256sum"
-    run_installer Linux amd64 "$fixture_home" > /dev/null
+    run_installer Linux "$fixture_home" > /dev/null
 fi
 
-# A pinned version downloads from that tag.
 pinned_home="$fixture_dir/home pinned"
 mkdir -p "$pinned_home"
-KINETIC_VERSION=1.2.3 run_installer Linux x86_64 "$pinned_home" > /dev/null
-[ "$("$pinned_home/.local/bin/kinetic")" = kinetic-linux-x64 ]
+KINETIC_VERSION=1.2.3 run_installer Linux "$pinned_home" > /dev/null
+check [ -x "$pinned_home/.local/bin/kinetic" ]
 
 expect_failure() {
-    message=$1
-    shift
+    message=$1; shift
     if run_installer "$@" > "$fixture_dir/install.log" 2>&1; then
-        printf 'Expected installer to fail: %s\n' "$message" >&2
-        exit 1
+        printf 'Expected installer to fail: %s\n' "$message" >&2; exit 1
     fi
-    grep -F "$message" "$fixture_dir/install.log" >/dev/null
+    contains "$message" "$fixture_dir/install.log"
 }
-
 for bad in v1.2.3 1.2 1.2.3-rc1 '1.2.3;x' latest/../x; do
-    KINETIC_VERSION=$bad expect_failure 'KINETIC_VERSION must look like 1.2.3' Linux x86_64 "$fixture_home"
+    KINETIC_VERSION=$bad expect_failure 'KINETIC_VERSION must look like 1.2.3' Linux "$fixture_home"
 done
-KINETIC_VERSION=9.9.9 expect_failure 'Could not download' Linux x86_64 "$fixture_home"
-expect_failure 'Supported operating systems' FreeBSD x86_64 "$fixture_home"
-expect_failure 'Supported architectures' Linux riscv64 "$fixture_home"
-printf '%s\n' 'tampered binary' >> "$release_dir/kinetic-linux-x64"
-expect_failure 'SHA-256 mismatch' Linux x86_64 "$fixture_home"
-printf '%s\n' 'invalid kinetic-linux-x64' >> "$release_dir/SHA256SUMS"
-expect_failure 'Expected one valid SHA-256 entry' Linux x86_64 "$fixture_home"
-[ "$("$fixture_home/.local/bin/kinetic")" = kinetic-linux-x64 ]
-[ -z "$(find "$fixture_home/.local/bin" -name '.kinetic-install.*' -print)" ]
+KINETIC_VERSION=9.9.9 expect_failure 'Could not download' Linux "$fixture_home"
+expect_failure 'Supported operating systems' FreeBSD "$fixture_home"
+cp "$release_dir/kinetic" "$fixture_dir/kinetic.good"
+printf '%s\n' '# tampered' >> "$release_dir/kinetic"
+expect_failure 'SHA-256 mismatch for kinetic' Linux "$fixture_home"
+cp "$fixture_dir/kinetic.good" "$release_dir/kinetic"
+printf 'x' >> "$release_dir/kinetic-node.tar.gz"
+expect_failure 'SHA-256 mismatch for kinetic-node.tar.gz' Linux "$fixture_home"
+printf '%s\n' 'invalid kinetic' >> "$release_dir/SHA256SUMS"
+expect_failure 'Expected one valid SHA-256 entry for kinetic' Linux "$fixture_home"
+# A failed install leaves the installed one in place, and no temporary files.
+check [ "$(sh "$fixture_home/.local/bin/kinetic" version)" = "$version" ]
+check [ -z "$(find "$fixture_home/.local/bin" -name '.kinetic-install.*' -print)" ]
+
+# ---------- the kinetic wrapper ----------
+# A docker stand-in that records every call and keeps the container's state in a file.
+engine_dir="$fixture_dir/engine"
+mkdir -p "$engine_dir/bin"
+cat > "$engine_dir/bin/docker" <<'STUB'
+#!/bin/sh
+d=$FIXTURE_ENGINE
+printf '%s\n' "${0##*/} $*" >> "$d/calls"
+case "$1" in
+    info) exit 0 ;;
+    container) [ -f "$d/state" ] || exit 1; cat "$d/state" ;;
+    image) [ -f "$d/image" ] || exit 1 ;;
+    build|pull) touch "$d/image" ;;
+    run)
+        case " $* " in
+            *" status --check "*) exit "${FIXTURE_CHECK:-0}" ;;
+            *" --detach "*) printf 'running\n' > "$d/state" ;;
+        esac ;;
+    stop) printf 'exited\n' > "$d/state" ;;
+    rm) rm -f "$d/state" ;;
+esac
+exit 0
+STUB
+chmod +x "$engine_dir/bin/docker"
+cp "$engine_dir/bin/docker" "$engine_dir/bin/podman"
+wrapper="$fixture_home/.local/bin/kinetic"
+wrap() {
+    rm -f "$engine_dir/calls"
+    FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH="$engine_dir/bin:/usr/bin:/bin" TZ=Europe/Berlin "$shell" "$wrapper" "$@" > "$engine_dir/out" 2>&1
+}
+calls="$engine_dir/calls"
+share="$fixture_home/.local/share/kinetic/node-$version"
+common="--init --cap-drop ALL --security-opt no-new-privileges --volume $fixture_home/.kinetic:/home/kinetic/.kinetic"
+
+# kinetic up: builds the image once, checks the setup, then starts the background container.
+wrap up
+contains "docker build --quiet --tag kinetic-node:$version --build-arg UID=$(id -u) --build-arg GID=$(id -g) --file $share/Dockerfile $share" "$calls"
+contains "docker run $common" "$calls"
+contains "--env TZ=Europe/Berlin" "$calls"
+contains "--rm kinetic-node:$version status --check" "$calls"
+contains "--detach --name kinetic-node --restart unless-stopped kinetic-node:$version run" "$calls"
+contains 'Kinetic runs in the background' "$engine_dir/out"
+check [ "$(stat -c %a "$fixture_home/.kinetic" 2>/dev/null || stat -f %Lp "$fixture_home/.kinetic")" = 700 ]
+# Running: commands go into the running container, and up says so.
+wrap pause
+has "docker exec --interactive kinetic-node kinetic pause" "$calls"
+wrap limits agents 3
+has "docker exec --interactive kinetic-node kinetic limits agents 3" "$calls"
+wrap up
+contains 'already running' "$engine_dir/out"
+lacks 'build' "$calls"
+wrap reset --yes || true
+contains 'kinetic down first' "$engine_dir/out"
+# kinetic down stops it and hands the work back; then commands run in a one-off container.
+wrap down
+has "docker stop --time 30 kinetic-node" "$calls"
+has "docker rm -f kinetic-node" "$calls"
+wrap status
+contains "--rm --interactive kinetic-node:$version status" "$calls"
+lacks 'docker build' "$calls"
+# Not set up yet: up refuses instead of starting a container that cannot work.
+FIXTURE_CHECK=78 wrap up || true
+contains 'Not set up yet: run kinetic first.' "$engine_dir/out"
+lacks '--detach' "$calls"
+# A published image replaces the local build.
+rm -f "$engine_dir/image"
+KINETIC_IMAGE=ghcr.io/rayforcedb/kinetic-node:$version wrap status
+has "docker image inspect ghcr.io/rayforcedb/kinetic-node:$version" "$calls"
+has "docker pull ghcr.io/rayforcedb/kinetic-node:$version" "$calls"
+lacks 'docker build' "$calls"
+# Podman maps this user into the container.
+KINETIC_ENGINE=podman wrap status
+contains "podman run $common" "$calls"
+contains '--userns=keep-id' "$calls"
+# Extra options reach the container.
+KINETIC_DOCKER_ARGS='--memory 8g --cpus 4' wrap status
+contains '--memory 8g --cpus 4' "$calls"
+# Without docker or podman it says what to install.
+if FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH=/nonexistent "$shell" "$wrapper" up > "$engine_dir/out" 2>&1; then exit 1; fi
+contains 'install Docker' "$engine_dir/out"
+wrap nonsense || true
+contains 'Usage: kinetic' "$engine_dir/out"
 
 printf '%s\n' 'Offline packaging fixtures passed.'

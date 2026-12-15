@@ -1,0 +1,220 @@
+#!/bin/sh
+# kinetic: runs the Kinetic node in a container. install.sh puts this file at ~/.local/bin/kinetic.
+#
+# The node and the agents it runs live in a container built from the kinetic-node image; the agents
+# have every tool, and the container is what keeps them from the rest of this computer. All they
+# share with it is ~/.kinetic: the node's database, its pairing key (mode 600) and Claude's login.
+#
+# Settings:
+#   KINETIC_HUB          the hub to pair with (default: the public hub)
+#   KINETIC_IMAGE        use this image (for example a published ghcr.io one) instead of building
+#   KINETIC_SOURCE       build the image from this Kinetic checkout instead of the installed release
+#   KINETIC_ENGINE       docker or podman (default: whichever is installed, docker first)
+#   KINETIC_DOCKER_ARGS  more options for the container, split on spaces (--memory 8g, --cpus 4, ...)
+#   KINETIC_HOME         the state directory (default ~/.kinetic)
+set -eu
+
+version='@VERSION@'
+name=${KINETIC_CONTAINER:-kinetic-node}
+state=${KINETIC_HOME:-${HOME:?Set HOME}/.kinetic}
+share=${XDG_DATA_HOME:-$HOME/.local/share}/kinetic
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'kinetic: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    cat <<'EOF'
+Usage: kinetic [command]
+
+  (none)      Set up this computer if needed, then open the dashboard. While Kinetic runs in the
+              background, the dashboard watches it.
+  setup       Walk through the setup again
+  up          Start Kinetic in the background; it starts again after a reboot until kinetic down
+  down        Stop it; running tasks go back to the hub with their work
+  logs        Follow what it does
+  status      Pairing, choices, limits, usage and running tasks
+  pause       Take no new work; running tasks go back to the hub with their work
+  resume      Take work again
+  projects    Show or choose projects: projects all | add OWNER/NAME... | remove OWNER/NAME...
+  limits      Show or set limits: limits agents N | hours HH:MM-HH:MM|off | daily N|off
+  reset --yes Forget this computer's pairing (history and choices stay)
+  version     Print the version
+
+Kinetic needs Docker or Podman. Your agents run inside its container with every tool turned on;
+they see ~/.kinetic and nothing else of this computer.
+EOF
+}
+
+engine=${KINETIC_ENGINE:-}
+if [ -z "$engine" ]; then
+    if command -v docker >/dev/null 2>&1; then engine=docker
+    elif command -v podman >/dev/null 2>&1; then engine=podman
+    fi
+fi
+need_engine() {
+    [ -n "$engine" ] && command -v "$engine" >/dev/null 2>&1 ||
+        fail 'Kinetic runs in a container: install Docker (https://docs.docker.com/get-docker/) or Podman, then run kinetic again.'
+    "$engine" info >/dev/null 2>&1 ||
+        fail "$engine is installed but not running, or this user may not use it. Start it (Docker Desktop on macOS), then run kinetic again."
+}
+
+case "$version" in @*) version=dev ;; esac
+if [ -n "${KINETIC_IMAGE:-}" ]; then image=$KINETIC_IMAGE
+elif [ -n "${KINETIC_SOURCE:-}" ]; then image=kinetic-node:dev
+else image=kinetic-node:$version
+fi
+
+status_of() { "$engine" container inspect --format '{{.State.Status}}' "$name" 2>/dev/null || true; }
+alive() { case "$(status_of)" in running|restarting) return 0 ;; *) return 1 ;; esac; }
+
+# The image: pulled when KINETIC_IMAGE names one, otherwise built once per version from the
+# installed release (or every time from a checkout, where Docker's cache keeps it quick).
+image_ready() {
+    if [ -n "${KINETIC_IMAGE:-}" ]; then
+        "$engine" image inspect "$image" >/dev/null 2>&1 || "$engine" pull "$image" >/dev/null || fail "Could not pull $image."
+        return
+    fi
+    if [ -n "${KINETIC_SOURCE:-}" ]; then
+        context=$KINETIC_SOURCE dockerfile=$KINETIC_SOURCE/packaging/node/Dockerfile
+        "$engine" image inspect "$image" >/dev/null 2>&1 && quiet=1
+    else
+        "$engine" image inspect "$image" >/dev/null 2>&1 && return
+        context=$share/node-$version dockerfile=$share/node-$version/Dockerfile
+    fi
+    [ -f "$dockerfile" ] || fail "The Kinetic image sources are missing ($dockerfile). Run the installer again."
+    [ -n "${quiet:-}" ] || say 'Preparing the Kinetic container. The first time takes a minute or two.' >&2
+    log=$(mktemp)
+    if ! "$engine" build --quiet --tag "$image" --build-arg "UID=$(id -u)" --build-arg "GID=$(id -g)" \
+        --file "$dockerfile" "$context" >"$log" 2>&1; then
+        cat "$log" >&2; rm -f "$log"
+        fail 'The container image could not be built.'
+    fi
+    rm -f "$log"
+}
+
+# The host's time zone, so active hours are local time inside the container too.
+timezone() {
+    if [ -n "${TZ:-}" ]; then printf '%s' "$TZ"; return; fi
+    if [ -r /etc/timezone ]; then head -n 1 /etc/timezone; return; fi
+    link=$(readlink /etc/localtime 2>/dev/null || true)
+    case "$link" in *zoneinfo/*) printf '%s' "${link#*zoneinfo/}" ;; esac
+}
+
+# --init reaps what the agents' shells leave behind and passes signals on. No capability and no
+# privilege gain: the agents need neither to clone, build and test.
+set_common() {
+    mkdir -p "$state" && chmod 700 "$state"
+    set -- --init --cap-drop ALL --security-opt no-new-privileges \
+        --volume "$state:/home/kinetic/.kinetic" --env "KINETIC_HOST=$(hostname 2>/dev/null || echo node)" \
+        --env "TERM=${TERM:-dumb}"
+    tz=$(timezone)
+    [ -z "$tz" ] || set -- "$@" --env "TZ=$tz"
+    [ -z "${KINETIC_HUB:-}" ] || set -- "$@" --env "KINETIC_HUB=$KINETIC_HUB"
+    # Rootless Podman maps this user to the container's user, so files in ~/.kinetic stay theirs.
+    [ "$engine" != podman ] || set -- "$@" --userns=keep-id
+    # shellcheck disable=SC2086
+    [ -z "${KINETIC_DOCKER_ARGS:-}" ] || set -- "$@" $KINETIC_DOCKER_ARGS
+    common=$(for a in "$@"; do printf '%s\n' "$a"; done)
+}
+# Runs the engine with the common options spliced in after "run" and its first options.
+run_with() {
+    sub=$1; shift
+    old_ifs=$IFS; IFS='
+'
+    # shellcheck disable=SC2086
+    set -- $common "$@"
+    IFS=$old_ifs
+    "$engine" "$sub" "$@"
+}
+# Asked once, here: inside $(...) standard output is never a terminal.
+if [ -t 0 ] && [ -t 1 ]; then tty=1; else tty=; fi
+terminal() { if [ -n "$tty" ]; then printf -- '--interactive\n--tty'; else printf -- '--interactive'; fi; }
+oneoff() {
+    old_ifs=$IFS; IFS='
+'
+    # shellcheck disable=SC2046
+    set -- --rm $(terminal) "$@"
+    IFS=$old_ifs
+    run_with run "$@"
+}
+inside() {
+    old_ifs=$IFS; IFS='
+'
+    # shellcheck disable=SC2046
+    set -- $(terminal) "$name" kinetic "$@"
+    IFS=$old_ifs
+    "$engine" exec "$@"
+}
+prepare() { need_engine; image_ready; set_common; }
+clear_stopped() { [ -z "$(status_of)" ] || "$engine" rm -f "$name" >/dev/null; }
+
+up() {
+    if alive; then say "Kinetic is already running in the background. kinetic opens its dashboard."; return 0; fi
+    prepare
+    if ! run_with run --rm "$image" status --check; then
+        fail 'Not set up yet: run kinetic first.'
+    fi
+    clear_stopped
+    run_with run --detach --name "$name" --restart unless-stopped "$image" run >/dev/null
+    sleep 1
+    alive || { "$engine" logs --tail 20 "$name" >&2 || true; fail 'It stopped right away (the lines above say why).'; }
+    say 'Kinetic runs in the background. kinetic shows the dashboard, kinetic logs what it does, kinetic down stops it.'
+}
+dashboard() { exec "$engine" exec --interactive --tty "$name" kinetic dashboard; }
+
+command=${1:-}
+[ "$#" -eq 0 ] || shift
+case "$command" in
+    ''|start|setup)
+        need_engine
+        if alive && [ "$command" != setup ]; then
+            [ -t 0 ] && [ -t 1 ] || fail 'Kinetic is running in the background. Its dashboard needs a terminal; kinetic status works anywhere.'
+            dashboard
+        fi
+        image_ready; set_common
+        [ -t 0 ] && [ -t 1 ] || fail 'The setup asks questions: run kinetic in a terminal.'
+        code=0
+        if [ "$command" = setup ]; then oneoff "$image" first-run --all || code=$?
+        else oneoff "$image" first-run || code=$?
+        fi
+        case $code in
+            # Answers given while it runs reach the running node at once.
+            0) if alive; then "$engine" exec "$name" kinetic refresh >/dev/null || true; else up; fi; dashboard ;;
+            3) alive && { say 'Kinetic is running in the background; kinetic down stops it first.'; exit 1; }
+               clear_stopped
+               old_ifs=$IFS; IFS='
+'
+               # shellcheck disable=SC2046
+               set -- --rm --interactive --tty --name "$name" "$image" start
+               IFS=$old_ifs
+               run_with run "$@" ;;
+            *) exit "$code" ;;
+        esac ;;
+    up) [ "$#" -eq 0 ] || { usage >&2; exit 2; }; up ;;
+    down)
+        need_engine
+        if [ -z "$(status_of)" ]; then say 'Kinetic is not running.'; exit 0; fi
+        # The node hands its tasks back before it exits; that can take a few seconds.
+        "$engine" stop --time 30 "$name" >/dev/null 2>&1 || true
+        "$engine" rm -f "$name" >/dev/null
+        say 'Stopped. Running tasks went back to the hub with their work.' ;;
+    logs)
+        need_engine
+        [ -n "$(status_of)" ] || fail 'Kinetic is not running in the background, so there is no log. kinetic up starts it.'
+        exec "$engine" logs --follow --tail 100 "$name" ;;
+    dashboard)
+        need_engine
+        alive || fail 'Kinetic is not running in the background. kinetic up starts it, or kinetic runs it here.'
+        dashboard ;;
+    status|pause|resume|projects|limits|reset)
+        need_engine
+        if alive; then
+            [ "$command" != reset ] || fail 'Kinetic is running: kinetic down first, then kinetic reset --yes.'
+            inside "$command" "$@"
+        else
+            prepare; oneoff "$image" "$command" "$@"
+        fi ;;
+    version|--version) say "$version" ;;
+    help|--help|-h) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

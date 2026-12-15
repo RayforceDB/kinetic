@@ -37,16 +37,22 @@ jobs:
           sh packaging/test.sh
       - name: Build
         run: sh packaging/build.sh
-      - name: Smoke test the Linux x64 binary
+      - name: Smoke test the wrapper and the node image
         run: |
-          home=$(mktemp -d)
-          HOME=$home packaging/dist/kinetic-linux-x64 --version | grep -qx "${GITHUB_REF_NAME#v}"
-          HOME=$home packaging/dist/kinetic-linux-x64 status
+          sh packaging/dist/kinetic version | grep -qx "${GITHUB_REF_NAME#v}"
+          context=$(mktemp -d)
+          gzip -dc packaging/dist/kinetic-node.tar.gz | tar -xf - -C "$context"
+          docker build --quiet --tag kinetic-node:smoke --build-arg "UID=$(id -u)" --build-arg "GID=$(id -g)" "$context"
+          state=$(mktemp -d)
+          docker run --rm --init --cap-drop ALL --security-opt no-new-privileges --volume "$state:/home/kinetic/.kinetic" kinetic-node:smoke version | grep -qx "${GITHUB_REF_NAME#v}"
+          docker run --rm --init --cap-drop ALL --security-opt no-new-privileges --volume "$state:/home/kinetic/.kinetic" kinetic-node:smoke status
+          docker run --rm --entrypoint claude kinetic-node:smoke --version
       - name: Smoke test the Linux x64 hub binary
         run: sh packaging/hub-smoke.sh packaging/dist/kinetic-hub-linux-x64 "${GITHUB_REF_NAME#v}"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
+            packaging/dist/kinetic
             packaging/dist/kinetic-*
             packaging/dist/SHA256SUMS
       - name: Publish
@@ -55,5 +61,5 @@ jobs:
         run: |
           notes=$(awk -v v="${GITHUB_REF_NAME#v}" '/^## /{p=($2==v)} p' CHANGELOG.md | tail -n +2)
           [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
-          gh release create "$GITHUB_REF_NAME" packaging/dist/kinetic-* packaging/dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" packaging/dist/kinetic packaging/dist/kinetic-* packaging/dist/SHA256SUMS \
             --title "Kinetic ${GITHUB_REF_NAME#v}" --notes "$notes" --verify-tag

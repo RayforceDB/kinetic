@@ -1,14 +1,19 @@
 #!/bin/sh
 set -eu
 
+# Release files:
+#   kinetic                 the host wrapper (POSIX sh) that runs the node in a container
+#   kinetic-node.tar.gz     what the wrapper builds the kinetic-node image from
+#   kinetic-hub-linux-*     the hub, compiled; it embeds the public site from site/
+#   SHA256SUMS
 packaging_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-entry="$packaging_dir/../src/node/kinetic.ts"
-hub_entry="$packaging_dir/../src/hub/kinetic-hub.ts"
+root="$packaging_dir/.."
+hub_entry="$root/src/hub/kinetic-hub.ts"
 output_dir="$packaging_dir/dist"
 
-for file in "$entry" "$hub_entry"; do
+for file in "$hub_entry" "$root/src/node/kinetic.ts" "$packaging_dir/node/kinetic" "$packaging_dir/node/Dockerfile" "$root/package.json"; do
     if [ ! -f "$file" ]; then
-        printf 'Cannot build: expected %s.\n' "${file#"$packaging_dir/../"}" >&2
+        printf 'Cannot build: expected %s.\n' "${file#"$root/"}" >&2
         exit 1
     fi
 done
@@ -22,17 +27,29 @@ else
     exit 1
 fi
 
+version=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' "$root/package.json" | head -n 1)
+[ -n "$version" ] || { printf '%s\n' 'Cannot build: package.json has no version like 1.2.3.' >&2; exit 1; }
+
 build_dir=$(mktemp -d "$packaging_dir/build.XXXXXX")
 trap 'rm -rf "$build_dir"' 0
 trap 'exit 1' HUP INT TERM
 
-cd "$packaging_dir/.."
-for target in linux-x64-baseline linux-arm64 darwin-x64 darwin-arm64; do
-    asset="kinetic-${target%-baseline}"
-    bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target="bun-$target" --outfile="$build_dir/$asset" "$entry"
-    (cd "$build_dir" && checksum "$asset") >> "$build_dir/SHA256SUMS"
-done
-# The hub runs on Linux servers. It embeds the public site from site/.
+cd "$root"
+# The wrapper knows its version, so it builds and names the image of exactly this release.
+sed "s/^version='@VERSION@'\$/version='$version'/" "$packaging_dir/node/kinetic" > "$build_dir/kinetic"
+grep -q "^version='$version'\$" "$build_dir/kinetic" || { printf '%s\n' 'Cannot build: the wrapper has no version line.' >&2; exit 1; }
+chmod 755 "$build_dir/kinetic"
+# The image's build context: the Dockerfile at its root, then the node's sources without tests.
+context="$build_dir/context"
+mkdir -p "$context/src"
+cp "$packaging_dir/node/Dockerfile" package.json tsconfig.json "$context/"
+cp -R src/node src/shared "$context/src/"
+find "$context/src" -name '*.test.ts' -exec rm -f {} +
+(cd "$context" && tar -cf - Dockerfile package.json tsconfig.json src | gzip -n -9) > "$build_dir/kinetic-node.tar.gz"
+rm -rf "$context"
+(cd "$build_dir" && checksum kinetic kinetic-node.tar.gz) >> "$build_dir/SHA256SUMS"
+
+# The hub runs on Linux servers.
 for target in linux-x64-baseline linux-arm64; do
     asset="kinetic-hub-${target%-baseline}"
     bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target="bun-$target" --outfile="$build_dir/$asset" "$hub_entry"
@@ -41,6 +58,6 @@ done
 
 mkdir -p "$output_dir"
 rm -f "$output_dir/SHA256SUMS"
-mv "$build_dir"/kinetic-* "$output_dir/"
+mv "$build_dir"/kinetic "$build_dir"/kinetic-* "$output_dir/"
 mv "$build_dir/SHA256SUMS" "$output_dir/"
-printf 'Release files are in %s\n' "$output_dir"
+printf 'Release files for %s are in %s\n' "$version" "$output_dir"

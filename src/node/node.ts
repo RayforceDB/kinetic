@@ -38,7 +38,7 @@ export function startNode(o:NodeOptions){
  const label=(a:TaskAssign)=>`${a.repo}#${a.number} ${a.role.name}`;
  const ready=()=>{const w=want(db,active().length,now());return {agents:w.agents,projects:w.projects}};
  const bus=busClient({url:busUrl(o.origin),publicKey:o.publicKey,key:o.key,outbox:box,ready,assign,cancel,log,WebSocket:o.WebSocket,
-  onState:s=>{record(db,'connection',s.text);log(`connection ${s.text}`);changed()}});
+  onState:s=>{record(db,"connection",s.text);changed()}});
 
  function assign(a:TaskAssign){
   const id=`${a.task}#${a.attempt}`;

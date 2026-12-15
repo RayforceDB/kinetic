@@ -28,6 +28,7 @@ const COMMANDS:[string,string][]=[
  ['resume','Take work again (also after a Claude usage limit)'],
  ['projects','Show or choose projects: projects all | add OWNER/NAME... | remove OWNER/NAME...'],
  ['limits',`Show or set limits: limits agents 1-${MAX_AGENTS} | hours HH:MM-HH:MM|off | daily N|off`],
+ ['refresh','Tell the running node to read its settings again'],
  ['reset','Forget this computer\'s key and pairing; keeps history and choices (requires --yes)'],
  ['version','Print the version'],
  ['help','Show this help'],
@@ -82,6 +83,7 @@ try{
  db.run('PRAGMA journal_mode=WAL');db.run('PRAGMA busy_timeout=2000');
  const origin=cmd==='reset'?'':hub(db);
  if(cmd==='status')await status(db,origin);
+ else if(cmd==='refresh'){if(!await notify(socketPath())){console.error('Kinetic is not running.');process.exitCode=1}}
  else if(cmd==='pause'){pause(db);say('Paused · running tasks go back to the hub with their work. kinetic resume takes work again.');await changed()}
  else if(cmd==='resume'){
   if(!readSettings(db).enabled)writeSettings(db,{enabled:true});
@@ -172,7 +174,7 @@ async function status(db:Database,origin:string){
  say(`Node: running · ${snap.connection.text} · ${snap.running.length} task${snap.running.length===1?'':'s'} running${snap.outbox?` · ${snap.outbox} to send`:''}`);
  for(const r of snap.running)say(`  ${r.repo}#${r.number} ${r.role} · ${r.waiting?'waiting for approval':r.phase} · ${r.events} events · ${describeUsage(r.usage)}${r.continued?' · continued':''}`);
 }
-const stamp=()=>{const d=new Date(),p=(n:number)=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`};
+function stamp(){const d=new Date(),p=(n:number)=>String(n).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`}
 // kinetic run: the node with its activity on stdout. Not set up: it says so and waits to be
 // stopped, so a container restart policy does not spin.
 async function headless(db:Database,origin:string){
