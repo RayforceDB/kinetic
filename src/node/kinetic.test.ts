@@ -25,14 +25,14 @@ test('commands parse strictly and print help and the version',()=>{
  const h=home('a');
  expect(cli(h,['version']).out.trim()).toBe(pkg.version);
  expect(cli(h,['help']).out).toContain('limits agents');
- for(const bad of [['nope'],['limits','agents','99'],['projects','add'],['reset','--no'],['limits','hours','25:00-01:00']])expect(cli(h,bad).code).toBe(2);
+ for(const bad of [['nope'],['status','--json','--json'],['status','--json','--bad'],['limits','agents','99'],['projects','add'],['reset','--no'],['limits','hours','25:00-01:00']])expect(cli(h,bad).code).toBe(2);
  expect(existsSync(join(h,'.kinetic'))).toBe(false); // a typo writes nothing
 });
 
 test('settings commands write the database, and a running node is told',async()=>{
  const h=home('b');
  let told=0;const socket=join(h,'node.sock');
- const server=serve(socket,{changed:()=>told++,state:()=>({})});
+ const server=serve(socket,{changed:()=>told++,state:()=>({connection:{kind:'online'},running:[{}]})});
  const run=(args:string[])=>new Promise<{code:number,out:string}>(res=>{
   const p=Bun.spawn([process.execPath,entry,...args],{env:{...process.env,HOME:h,KINETIC_HUB:'',KINETIC_SOCKET:socket},stdout:'pipe',stderr:'pipe',stdin:'ignore'});
   Promise.all([new Response(p.stdout).text(),p.exited]).then(([out,code])=>res({code,out}));
@@ -42,6 +42,7 @@ test('settings commands write the database, and a running node is told',async()=
  const paused=await run(['pause']);
  expect(paused.out).toContain('The running node took the change.');
  expect(told).toBe(3);
+ expect(JSON.parse((await run(['status','--json'])).out).node).toEqual({running:true,online:true,tasks:1});
  server.stop();
  const status=cli(h,['status']);
  expect(status.out).toContain('Not paired');
@@ -49,6 +50,12 @@ test('settings commands write the database, and a running node is told',async()=
  expect(status.out).toContain('not taking work: not enabled');
  expect(status.out).toContain('Node: not running');
  expect(cli(h,['status','--check']).code).toBe(78);
+ const checked=cli(h,['status','--json','--check']);
+ expect(checked.code).toBe(78);
+ const zero={input_tokens:0,output_tokens:0};
+ expect(JSON.parse(checked.out)).toEqual({paired:false,login:null,hub:'https://hub.rayforcedb.com',enabled:false,
+  agents:{limit:3,enabled:['claude']},projects:['octo/demo'],hours:null,daily:{cap:null,today:0},
+  usage:{today:zero,total:zero},node:{running:false,online:false,tasks:0}});
  expect(statSync(join(h,'.kinetic')).mode&0o777).toBe(0o700);
  expect(cli(h,['resume']).out).toContain('Resumed');
  const db=new Database(join(h,'.kinetic','node.db'));
@@ -69,6 +76,9 @@ test('setup without a terminal says what is left; reset forgets the key',()=>{
  db.close();
  expect(cli(h,['status','--check']).code).toBe(0);
  expect(cli(h,['status']).out).toContain('Paired as @octocat');
+ const checked=cli(h,['status','--check','--json']);
+ expect(checked.code).toBe(0);
+ expect(JSON.parse(checked.out)).toMatchObject({paired:true,login:'octocat',projects:'all'});
  expect(cli(h,['reset']).code).toBe(2);
  expect(cli(h,['reset','--yes']).out).toContain('Reset');
  expect(existsSync(join(dir,'node.key'))).toBe(false);

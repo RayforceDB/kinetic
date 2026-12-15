@@ -10,7 +10,7 @@ import {startNode,type Snapshot} from './node';
 import {notify,socketPath,watch} from './control';
 import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
-import {describeLimits,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
+import {describeLimits,formatHours,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
 import {readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
 import {applyScopeInput} from './scope-prompt';
 import {blocked,parseAgentNames,readAgents,setAgent} from './agents';
@@ -26,7 +26,7 @@ const COMMANDS:[string,string][]=[
  ['start','Set up if needed, then run the node with the dashboard in this terminal'],
  ['first-run','The guided setup; --all asks every step again'],
  ['dashboard','Watch the running node'],
- ['status','Show pairing, choices, limits, usage and the running node'],
+ ['status','Show pairing, choices, limits, usage and the running node (--json for scripts)'],
  ['pause','Take no new work; running tasks are handed back with their journal and changes'],
  ['resume','Take work again (also after an agent\'s usage limit)'],
  ['agents','Show the agents: agents enable|disable NAME... | login NAME | model NAME MODEL|default | update'],
@@ -44,7 +44,7 @@ const argsOk=cmd==='projects'?rest.length===0||(rest[0]==='all'&&rest.length===1
  :cmd==='limits'?rest.length===0||(rest.length===2&&['hours','daily','agents'].includes(rest[0]!))
  :cmd==='reset'?rest.length<=1&&(!rest.length||rest[0]==='--yes')
  :cmd==='first-run'?rest.length<=1&&(!rest.length||rest[0]==='--all')
- :cmd==='status'?rest.length<=1&&(!rest.length||rest[0]==='--check')
+ :cmd==='status'?rest.every(a=>a==='--check'||a==='--json')&&new Set(rest).size===rest.length
  :cmd==='agents'?rest.length===0||(['enable','disable'].includes(rest[0]!)&&rest.length>1)||(rest[0]==='login'&&rest.length===2)
   ||(rest[0]==='model'&&rest.length===3)||(rest[0]==='update'&&rest.length<=2)
  :rest.length===0;
@@ -178,18 +178,29 @@ function nodeOptions(db:Database,origin:string){
 }
 async function status(db:Database,origin:string){
  const d=device(db),s=readSettings(db),w=want(db),u=usageTotals(db);
- const problem=ready(db);
- if(rest[0]==='--check'){if(problem)console.error(problem==='unpaired'?'Not set up yet: run kinetic.':'The pairing key is missing: kinetic reset --yes, then kinetic.');process.exitCode=problem?78:0;return}
+ const problem=ready(db),json=rest.includes('--json');
+ if(rest.includes('--check')){
+  if(problem)console.error(problem==='unpaired'?'Not set up yet: run kinetic.':'The pairing key is missing: kinetic reset --yes, then kinetic.');
+  process.exitCode=problem?78:0;
+  if(!json)return;
+ }
+ const agents=readAgents(db).filter(a=>a.enabled),scope=projectScope(db),limits=limitState(db);
+ const f=await follow(),snap=f?.source.snapshot();f?.close();
+ if(json){
+  say(JSON.stringify({paired:!!d?.approved,login:d?.login??null,hub:origin,enabled:s.enabled,
+   agents:{limit:s.agents,enabled:agents.map(a=>a.name)},projects:scope.mode==='all'?'all':scope.repos,
+   hours:limits.hours?formatHours(limits.hours):null,daily:{cap:limits.daily,today:limits.today},usage:u,
+   node:{running:!!f,online:snap?.connection.kind==='online',tasks:snap?.running.length??0}}));
+  return;
+ }
  say(d?.approved?`Paired as ${d.login?'@'+d.login:'(unknown login)'} · hub ${origin}`:`Not paired · hub ${origin}`);
  if(problem==='key')say('The key of this pairing is missing: kinetic reset --yes, then kinetic.');
  say(`Kinetic: ${s.enabled?'enabled':'not enabled'} · up to ${s.agents} at once${w.reason?` · not taking work: ${REASON[w.reason]}`:''}`);
- for(const a of readAgents(db).filter(a=>a.enabled))say(`  ${a.name.padEnd(9)} ${HARNESSES[a.name].label}${a.model?` · ${a.model}`:''}${blocked(a,new Date())?` · ${quotaText(a.quotaUntil!)}`:''}`);
- say(describeScope(projectScope(db)));
- for(const l of describeLimits(limitState(db)))say(l);
+ for(const a of agents)say(`  ${a.name.padEnd(9)} ${HARNESSES[a.name].label}${a.model?` · ${a.model}`:''}${blocked(a,new Date())?` · ${quotaText(a.quotaUntil!)}`:''}`);
+ say(describeScope(scope));
+ for(const l of describeLimits(limits))say(l);
  say(`Usage today: ${describeUsage(u.today)}`);say(`Usage all time: ${describeUsage(u.total)}`);
- const f=await follow();
  if(!f){say('Node: not running · kinetic up starts it');return}
- const snap=f.source.snapshot();f.close();
  if(!snap){say('Node: running');return}
  say(`Node: running · ${snap.connection.text} · ${snap.running.length} task${snap.running.length===1?'':'s'} running${snap.outbox?` · ${snap.outbox} to send`:''}`);
  for(const r of snap.running)say(`  ${r.repo}#${r.number} ${r.role} · ${r.agent} · ${r.waiting?'waiting for approval':r.phase} · ${r.events} events · ${describeUsage(r.usage)}${r.continued?' · continued':''}`);

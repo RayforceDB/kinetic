@@ -245,6 +245,8 @@ contains "--detach --name kinetic-node --restart unless-stopped kinetic-node:$ve
 contains 'Kinetic runs in the background' "$engine_dir/out"
 check [ "$(stat -c %a "$fixture_home/.kinetic" 2>/dev/null || stat -f %Lp "$fixture_home/.kinetic")" = 700 ]
 # Running: commands go into the running container, and up says so.
+wrap status --json --check
+has "docker exec --interactive kinetic-node kinetic status --json --check" "$calls"
 wrap pause
 has "docker exec --interactive kinetic-node kinetic pause" "$calls"
 wrap limits agents 3
@@ -260,8 +262,8 @@ contains 'kinetic down first' "$engine_dir/out"
 wrap down
 has "docker stop --time 30 kinetic-node" "$calls"
 has "docker rm -f kinetic-node" "$calls"
-wrap status
-contains "--rm --interactive kinetic-node:$version status" "$calls"
+wrap status --json
+contains "--rm --interactive kinetic-node:$version status --json" "$calls"
 wrap agents login opencode
 contains "--rm --interactive kinetic-node:$version agents login opencode" "$calls"
 lacks 'docker build' "$calls"
