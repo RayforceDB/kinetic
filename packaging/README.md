@@ -4,14 +4,22 @@ Run `./packaging/build.sh` to compile `src/node/kinetic.ts`.
 The build requires Bun and either `sha256sum` or `shasum`. Bun may download
 target runtimes for cross-compilation.
 
-The script writes five release files to `packaging/dist/`. The Linux x64 build
-uses Bun's baseline target.
+It also compiles the hub, `src/hub/kinetic-hub.ts`, which embeds the public
+site from `site/`. The script writes seven release files to
+`packaging/dist/`. The Linux x64 builds use Bun's baseline target.
 
 - `kinetic-linux-x64`
 - `kinetic-linux-arm64`
 - `kinetic-darwin-x64`
 - `kinetic-darwin-arm64`
+- `kinetic-hub-linux-x64`
+- `kinetic-hub-linux-arm64`
 - `SHA256SUMS`
+
+`sh packaging/hub-smoke.sh path/to/kinetic-hub [version]` starts a compiled
+hub on a scratch database and checks health, the embedded site and backups.
+`packaging/hub/` holds the hub's systemd unit, Dockerfile and Compose setup;
+see [HUB.md](../HUB.md).
 
 The installer expects those exact asset names on the latest GitHub release of
 `RayforceDB/kinetic`. Keep the manifest and binaries together from the same

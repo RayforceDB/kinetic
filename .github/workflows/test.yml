@@ -43,3 +43,22 @@ jobs:
           test -z "$(git status --porcelain -- panel/ site/ docs/)" || { git status --porcelain -- panel/ site/ docs/; exit 1; }
       - name: Node binary builds
         run: bun build --compile --outfile="$RUNNER_TEMP/kinetic" src/node/kinetic.ts
+      - name: Hub binary builds and serves its embedded site
+        run: |
+          bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile="$RUNNER_TEMP/kinetic-hub" src/hub/kinetic-hub.ts
+          sh packaging/hub-smoke.sh "$RUNNER_TEMP/kinetic-hub" "$(bun -e 'console.log((await Bun.file("package.json").json()).version)')"
+  hub-image:
+    name: Hub image builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build -f packaging/hub/Dockerfile -t kinetic-hub:ci .
+      - name: Run
+        run: |
+          docker run --rm kinetic-hub:ci --version
+          docker run --rm -e KINETIC_HUB_CONFIG= -e KINETIC_HUB_ORIGIN=https://hub.example.org -e KINETIC_HUB_OPERATOR_VERIFIER=$(printf '%064d' 0) \
+            kinetic-hub:ci check --offline

@@ -9,9 +9,10 @@ trap 'exit 1' HUP INT TERM
 fixture_repo="$fixture_dir/repo with spaces"
 build_tools="$fixture_dir/build-tools"
 install_tools="$fixture_dir/install-tools"
-mkdir -p "$fixture_repo/packaging" "$fixture_repo/src/node" "$build_tools" "$install_tools"
+mkdir -p "$fixture_repo/packaging" "$fixture_repo/src/node" "$fixture_repo/src/hub" "$build_tools" "$install_tools"
 cp "$packaging_dir/build.sh" "$fixture_repo/packaging/"
 printf '%s\n' 'console.log("fixture");' > "$fixture_repo/src/node/kinetic.ts"
+printf '%s\n' 'console.log("fixture");' > "$fixture_repo/src/hub/kinetic-hub.ts"
 
 cat > "$build_tools/bun" <<'STUB'
 #!/bin/sh
@@ -22,18 +23,22 @@ set -eu
 [ "$3" = --no-compile-autoload-dotenv ]
 [ "$4" = --no-compile-autoload-bunfig ]
 shift 2
-case "$3" in
-    --target=bun-linux-x64-baseline) asset=kinetic-linux-x64 ;;
-    --target=bun-linux-arm64) asset=kinetic-linux-arm64 ;;
-    --target=bun-darwin-x64) asset=kinetic-darwin-x64 ;;
-    --target=bun-darwin-arm64) asset=kinetic-darwin-arm64 ;;
+case "${5##*/}" in
+    kinetic.ts) name=kinetic ;;
+    kinetic-hub.ts) name=kinetic-hub ;;
+    *) exit 1 ;;
+esac
+case "$name $3" in
+    *' --target=bun-linux-x64-baseline') asset=$name-linux-x64 ;;
+    *' --target=bun-linux-arm64') asset=$name-linux-arm64 ;;
+    'kinetic --target=bun-darwin-x64') asset=kinetic-darwin-x64 ;;
+    'kinetic --target=bun-darwin-arm64') asset=kinetic-darwin-arm64 ;;
     *) exit 1 ;;
 esac
 case "$4" in
     --outfile=/*/"$asset") outfile=${4#--outfile=} ;;
     *) exit 1 ;;
 esac
-[ "${5##*/}" = kinetic.ts ]
 [ -f "$5" ]
 printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$asset" > "$outfile"
 chmod 755 "$outfile"
@@ -41,7 +46,11 @@ STUB
 chmod +x "$build_tools/bun"
 PATH="$build_tools:$PATH" sh "$fixture_repo/packaging/build.sh"
 release_dir="$fixture_repo/packaging/dist"
-[ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d '[:space:]')" = 4 ]
+[ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d '[:space:]')" = 6 ]
+for asset in kinetic-linux-x64 kinetic-linux-arm64 kinetic-darwin-x64 kinetic-darwin-arm64 kinetic-hub-linux-x64 kinetic-hub-linux-arm64; do
+    [ "$("$release_dir/$asset")" = "$asset" ]
+    grep -q "  $asset\$" "$release_dir/SHA256SUMS"
+done
 
 for utility in awk chmod mkdir mktemp mv rm; do
     ln -s "$(command -v "$utility")" "$install_tools/$utility"
