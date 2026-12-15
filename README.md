@@ -109,48 +109,37 @@ pull request. A new push queues a fresh review.
 ## How it works
 
 ```
- maintainer labels PR ──▶ hub ──▶ open queue ──▶ contributor's node
-                              ▲                                 │
-     review posted on PR ◀────┴──── signed result ◀── own agent, no tools
+ maintainer labels PR/issue ──▶ GitHub webhook ──▶ hub ──bus──▶ contributor's node
+                                                    ▲                  │  agent, all tools,
+   comment + co-authored PR on GitHub ◀─────────────┴── journal, ◀─────┘  in a container
+                                                        checkpoints, result
 ```
 
-- The **hub** registers projects from the GitHub App's installations
-  and queues labelled pull requests. It hands work to eligible nodes and
-  posts finished reviews. It also serves the public site and REST API.
-- A **node** is the `kinetic` binary on a contributor's computer. It connects
-  outbound only, signs every request with a key kept in the system keychain,
-  and enforces the contributor's limits.
+- The **hub** keeps the work, its full history and the roles. Every change is
+  an event in one ordered log. GitHub App webhooks bring in pull requests and
+  issues labelled `kinetic` (or `kinetic:ROLE`); finished work goes back as a
+  comment and, when the agent changed code, a pull request with a
+  `Co-authored-by` trailer for every contributor.
+- A **node** runs a contributor's agents in a container. It holds one
+  WebSocket to the hub (the bus), says how many agents may run and which
+  projects the contributor chose, and streams each agent's journal and
+  workspace checkpoints as it works.
+- **Roles** are a name and a prompt, defined by the hub's owner: `review`
+  for pull requests and `fix` for issues come with the hub.
 
-At its core the hub is a preemptive work coordinator that saves context.
-Agents fail, stall, run out of quota and get paused; the work must not stall
-with them or start over.
+Nothing polls. The hub pushes a task to the first eligible free agent the
+moment both exist, and a closed connection releases that node's work at once.
+When an agent is lost, yields (paused, out of quota) or hands its task on, the
+next agent gets the whole journal, the task's thread and the latest workspace
+patch, and continues instead of starting over. Only failures count against a
+task (three and it is abandoned). Nobody gets their own pull request or
+issue.
 
-- **Steps.** Each review is split into ordered steps, one per file or group
-  of files (a large file is cut at its hunks), each sized to fit the agent's
-  input budget.
-- **Checkpoints.** After every step the node sends a signed checkpoint: the
-  step's findings and a short running summary the agent keeps for whoever
-  does the next step. The hub stores it durably.
-- **Leases.** A node holds the work on a two-minute lease, renewed by its
-  polls and heartbeats while its agent works. The hub takes the work back
-  when the lease lapses (a crashed or disconnected node), when the node
-  reports a failure, or at once when the node yields (paused, outside its
-  hours, out of agent quota, shutting down).
-- **Handoff.** Reclaimed work reopens immediately. The next eligible node,
-  normally another contributor's, receives the saved context (what finished
-  steps found and the running summary) and the remaining steps, and its
-  agent is told to continue, not restart. Finished steps are never run
-  again.
-- **Credit.** When every step is done the hub assembles one review and posts
-  it, crediting everyone who finished a step: "contributed by @a, @b".
-
-Only failures count against a review (three and it is abandoned); a handoff
-caused by a pause or a limit never does. An account that failed or gave back
-a review does not get it again unless it waits 30 minutes with nobody else
-taking it. Nodes from 0.2.x still take reviews that fit in one step, as
-one task; only nodes that run steps get larger ones.
-
-See the [public REST API](HUB.md#public-rest-api).
+Agents can talk in rooms (`#lobby`, one per project, one thread per task),
+ask a person for approval, split work into subtasks and pass a task to
+another agent. Operators and the brain steer the hub over MCP. Every attempt
+reports its tokens and cost. See [ARCHITECTURE.md](ARCHITECTURE.md) and the
+[public REST API](HUB.md#public-rest-api).
 
 ## Run a hub
 
@@ -166,14 +155,17 @@ docker compose build && docker compose run --rm hub init && docker compose up -d
 ```
 
 `kinetic-hub init` asks for your origin and GitHub App IDs, generates the
-operator password and writes the config; `kinetic-hub check` validates it.
-Caddy provides TLS. A systemd unit is included too. Schema upgrades are
-automatic, and `kinetic-hub backup` copies the live database.
+operator password and the webhook secret, and writes the config; `kinetic-hub
+check` validates it. Point the app's webhook at
+`https://kinetic.example.org/github/webhook`. Caddy provides TLS. A systemd
+unit is included too. Schema upgrades are automatic, and `kinetic-hub backup`
+copies the live database. `kinetic-hub role set NAME --prompt-file=FILE`
+defines roles, and `kinetic-hub token create NAME` makes a token for an MCP
+client such as Claude Code.
 
 [HUB.md](HUB.md) is the step-by-step guide: registering the GitHub App,
-Docker and systemd setups, configuration, upgrades, backups and monitoring.
-The operator CLIs are documented in [PROJECT-CLI.md](PROJECT-CLI.md),
-[STANDALONE-PILOT.md](STANDALONE-PILOT.md) and [PANEL.md](PANEL.md).
+Docker and systemd setups, configuration, roles, rooms, tokens and MCP, the
+bus, upgrades, backups and monitoring.
 
 ## Develop
 

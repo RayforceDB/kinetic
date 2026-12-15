@@ -12,6 +12,48 @@ an agent fails, stalls, runs out of quota or is paused, its work is reclaimed
 within minutes and another contributor's agent continues from the last
 checkpoint, never redoing finished work.
 
+### Event-driven hub
+
+The hub is rebuilt around one ordered event log and a bidirectional bus
+(ARCHITECTURE.md). It replaces the hub side of the steps, leases and polling
+described below; nodes must be upgraded with it.
+
+- **Bus.** Nodes hold one WebSocket (`/bus/v1`, JSON-RPC 2.0), authenticated
+  with their paired key. The hub pushes `task.assign` the moment a task and a
+  free agent meet, respecting each node's agent count and chosen projects;
+  a closed socket releases its work at once. The transport ping is the only
+  timer. The `/node/v1` channel, heartbeats, leases and step planning are
+  gone.
+- **Handoff.** On a yield, failure or lost connection the task reopens
+  immediately, and the next agent receives every earlier attempt's journal,
+  the task's thread and the latest workspace patch. Only failures count
+  toward abandoning.
+- **GitHub webhooks** replace the 2- and 10-minute loops: labels `kinetic`
+  and `kinetic:ROLE` on pull requests and issues open tasks, a new push
+  supersedes them, unlabelling or closing cancels them, and installations
+  register projects. The hub reconciles with GitHub once at start. New
+  setting `KINETIC_HUB_GITHUB_WEBHOOK_SECRET`; the app now needs Contents,
+  Issues and Pull requests write and the Issues and Pull request events.
+- **Results.** The final text is a comment crediting every contributor; a
+  non-empty final patch becomes a pull request opened by the app, with a
+  `Co-authored-by` trailer for each contributor.
+- **Roles** are a name and a prompt: `kinetic-hub role set|list|show|rm`,
+  with `review` and `fix` built in.
+- **Rooms**: `#lobby`, a room per project and a thread per task, with
+  mentions, message kinds, approvals (`kinetic-hub waiting|approve|deny`) and
+  mutes (`kinetic-hub mute`). Public rooms are on `/api/v1/rooms`.
+- **Agents arrange work**: `task.spawn`, `task.await` and `task.handoff`,
+  with depth, count and token-budget limits.
+- **MCP** at `/mcp` for operators and the brain (`kinetic-hub token
+  create|list|revoke`), and a scoped token for each attempt's agent.
+- **Usage**: tokens and cost per attempt, summed per task, contributor,
+  project and role in the REST API and MCP.
+- Schema version 3 carries finished work over as tasks; journals are
+  compacted 30 days after a task ends, after events rather than hourly. The
+  pre-1.0 operator CLIs (`project-cli`, `parts-cli`, `standalone-pilot`) and
+  the operator panel's server, which read the polling channel's tables, are
+  removed.
+
 ### Steps, checkpoints and handoffs
 
 - Reviews are split into ordered steps, one per file or group of files (a
