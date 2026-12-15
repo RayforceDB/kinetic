@@ -32,7 +32,8 @@ const requiresSchema={type:'array',items:{type:'string'},maxItems:8,description:
 const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to wait at most'};
 class ToolError extends Error{}
 
-export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,rules?:Rules};
+export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,rules?:Rules,
+ publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>}};
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
  const {db}=store,rest=restApi(db);
@@ -265,6 +266,15 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const required=needs!==undefined?coord.require(n,needs,by(c)):null;
     const told=text!==undefined?instruct(n,text,a.append===true,c):null;
     return {task:String(n),...told??{},...required?{requires:required.requires,needs:required.needs}:{}};
+   }},
+  'task_republish':{description:'Publish a finished task again from the start: its pull request (for a patch) and its comment, as when it finished. Resets the failed tries and the error (publish_tries, publish_error; a failure retries by itself after 1 min, 5 min, 30 min and 2 h, then waits for this). Nothing is posted twice: an existing branch, pull request or comment is found again. Refused with the reason for a subtask, a task that is not done (superseded, cancelled, ...), or (unless force) a stale one whose pull request moved past its head. Use it instead of rebuilding a patch by hand.',
+   inputSchema:obj({task:taskId,force:{...B,description:'Publish a stale result anyway (it is marked stale on GitHub)'}},['task']),
+   run:async(a,c)=>{
+    if(!options.publish)throw new ToolError('Not available');
+    const n=id(a.task);
+    const r=await options.publish.republish(n,{force:a.force===true});
+    audit('action.task_republish',String(n),{task:String(n),published:r.published,...a.force===true?{force:true}:{}},c);
+    return r;
    }},
   'task_prioritize':{description:'Set a task\'s priority; higher goes to free agents first.',inputSchema:obj({id:taskId,priority:I},['id','priority']),
    run:a=>{coord.prioritize(id(a.id),a.priority);return {ok:true}}},

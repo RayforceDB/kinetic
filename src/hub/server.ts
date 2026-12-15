@@ -53,6 +53,8 @@ export type Options={
  // Ask GitHub for the newest Kinetic release, to tell nodes to update (releases.ts). Without it the
  // hub's own version is the latest it announces.
  releases?:{url?:string,fetch?:typeof fetch,refreshMs?:number,settleMs?:number,current?:string},
+ // Waits before each retry of a failed publication (publish.ts, retryDelays).
+ publish?:{delays?:number[]},
 };
 
 // Requests per client address per minute.
@@ -99,13 +101,13 @@ export function createHub(options:Options){
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const items=projectItems(options.db,app,{now,log});
  const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release});
- const publish=publisher(store,coord,app,log);
+ const publish=publisher(store,coord,app,log,options.publish);
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline);
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,items,capacity,rules:pipeline,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,items,capacity,rules:pipeline,publish,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -175,7 +177,7 @@ export function createHub(options:Options){
    await publish.pending();
   },
   async stop(){
-   bus.stop();idleWatch.stop();stopRetention();release.stop();shutdown.abort();
+   bus.stop();idleWatch.stop();stopRetention();release.stop();publish.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

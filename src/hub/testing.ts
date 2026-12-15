@@ -156,6 +156,11 @@ export function fakeGitHub(){
  const refs=new Map<string,string>();     // repo branch -> commit sha
  const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string}>();
  const calls:string[]=[];
+ // Directories of a commit's tree, as non-recursive tree reads name them: sha -> the root tree and the directory's path.
+ const subtrees=new Map<string,{root:string,prefix:string}>();
+ // recursiveTreeBytes: a recursive tree read answers this many bytes (a repository too large for one response).
+ // fail: the next `times` calls whose "METHOD /path?query" starts with `call` answer `status`.
+ const limits:{recursiveTreeBytes?:number,fail?:{call:string,status:number,times:number}}={};
  // A pull request's changed files and reviews ('owner/repo#N'); check runs and commit statuses per commit sha.
  const files=new Map<string,FakeFile[]>(),reviews=new Map<string,{id:number,user:{login:string},state:string,body:string,submitted_at:string}[]>();
  const checkRuns=new Map<string,{name:string,status:string,conclusion:string|null}[]>(),statuses=new Map<string,{context:string,state:string}[]>();
@@ -179,6 +184,7 @@ export function fakeGitHub(){
   const url=new URL(String(input)),method=init.method??'GET',path=url.pathname;
   const body=init.body?JSON.parse(String(init.body)):undefined;
   calls.push(`${method} ${path}${url.search}`);
+  if(limits.fail&&limits.fail.times>0&&`${method} ${path}${url.search}`.startsWith(limits.fail.call)){limits.fail.times--;return json({message:'Server Error'},limits.fail.status)}
   let m:RegExpExecArray|null;
   if((m=/^\/app\/installations\/(\d+)\/access_tokens$/.exec(path)))return json({token:'ghs_'+m[1],expires_at:new Date(Date.now()+3600_000).toISOString()},201);
   if(path==='/app/installations')return json(page([...installations.keys()].map(id=>({id})),url));
@@ -297,7 +303,26 @@ export function fakeGitHub(){
    const c=sha&&commits.get(sha);
    return c?json({sha,commit:{tree:{sha:c.tree},message:c.message}}):json({message:'Not Found'},404);
   }
-  if((m=/^\/git\/trees\/([0-9a-f]+)$/.exec(rest))){const t=trees.get(m[1]!);return t?json({sha:m[1],tree:t,truncated:false}):json({message:'Not Found'},404)}
+  if((m=/^\/git\/trees\/([0-9a-f]+)$/.exec(rest))){
+   // Recursive: the whole tree, flat (as large as the repository); otherwise one directory, its subdirectories as trees.
+   if(url.searchParams.get('recursive')){
+    if(limits.recursiveTreeBytes)return new Response(JSON.stringify({sha:m[1],tree:[],pad:'x'.repeat(limits.recursiveTreeBytes)}),{headers:{'content-type':'application/json'}});
+    const t=trees.get(m[1]!);return t?json({sha:m[1],tree:t,truncated:false}):json({message:'Not Found'},404);
+   }
+   const at=subtrees.get(m[1]!)??(trees.has(m[1]!)?{root:m[1]!,prefix:''}:null);
+   if(!at)return json({message:'Not Found'},404);
+   const out=new Map<string,{path:string,mode:string,type:string,sha:string}>();
+   for(const e of trees.get(at.root)!){
+    if(!e.path.startsWith(at.prefix))continue;
+    const name=e.path.slice(at.prefix.length),slash=name.indexOf('/');
+    if(slash<0){out.set(name,{...e,path:name});continue}
+    const dir=name.slice(0,slash),sub=sha1(`subtree ${at.root} ${at.prefix}${dir}/`);
+    subtrees.set(sub,{root:at.root,prefix:`${at.prefix}${dir}/`});
+    out.set(dir,{path:dir,mode:'040000',type:'tree',sha:sub});
+   }
+   return json({sha:m[1],tree:[...out.values()],truncated:false});
+  }
+  if((m=/^\/git\/commits\/([0-9a-f]{40})$/.exec(rest))&&method==='GET'){const c=commits.get(m[1]!);return c?json({sha:m[1],tree:{sha:c.tree},parents:c.parents.map(sha=>({sha})),message:c.message}):json({message:'Not Found'},404)}
   if((m=/^\/git\/blobs\/([0-9a-f]+)$/.exec(rest))){const b=blobs.get(m[1]!);return b!==undefined?json({sha:m[1],content:Buffer.from(b).toString('base64'),encoding:'base64'}):json({message:'Not Found'},404)}
   if(rest==='/git/blobs'&&method==='POST'){const s=sha1('blob '+body.content);blobs.set(s,body.content);return json({sha:s},201)}
   if(rest==='/git/trees'&&method==='POST'){
@@ -321,7 +346,7 @@ export function fakeGitHub(){
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:1,
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
  }
- return {key,fetch:fetcher,calls,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,
+ return {key,fetch:fetcher,calls,limits,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,
   // What GitHub would send for an item: a webhook payload.
   payload(action:string,repoName:string,number:number,extra:Record<string,unknown>={}){
    const repo=repoOf(repoName)!,i=items.get(repo.full_name)!.find(x=>x.number===number)!;

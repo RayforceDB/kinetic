@@ -72,7 +72,8 @@ function applyHunks(original:string,f:FilePatch):string{
  for(const h of f.hunks){
   const start=h.oldStart===0?0:h.oldStart-1;
   if(start<pos)throw new PatchError('Overlapping hunks');
-  out.push(...src.slice(pos,start));pos=start;
+  // A loop, not push(...slice): spreading a large file's lines overflows the stack.
+  for(;pos<start;pos++)out.push(src[pos]!);
   for(const l of h.lines){
    const body=l.slice(1);
    if(l[0]==='+'){out.push(body);continue}
@@ -81,7 +82,7 @@ function applyHunks(original:string,f:FilePatch):string{
    pos++;
   }
  }
- out.push(...src.slice(pos));
+ for(;pos<src.length;pos++)out.push(src[pos]!);
  if(!out.length)return '';
  const newline=f.noNewline.new?false:f.hunks.length?true:hadNewline;
  return out.join('\n')+(newline?'\n':'');
