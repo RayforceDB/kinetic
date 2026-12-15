@@ -444,8 +444,15 @@ secret set:
     "Tests for #N: title", "Docs and tests for #N: title" or "Part of #N:
     title" as its commit subject and pull request title, and a description
     that says it is partial work leaving the issue open, never "Fixes #N".
-    A line `SCOPE: fix` makes any patch a fix (an issue about the docs);
-    the last `SCOPE` line counts. Credit, the branch, the marker and the
+    The line may be Markdown (`**SCOPE:** partial`, `- \`Scope: partial\``,
+    `## SCOPE: partial`), and any case. A line `SCOPE: fix`, with nothing
+    after it, makes any patch a fix (an issue about the docs); when lines
+    disagree, partial wins. The paths are a conservative guess: a fix that
+    only changes Markdown or test files (a docs or test-suite issue) is
+    taken as partial and leaves its issue open unless it says `SCOPE: fix`,
+    and nodes older than this change, whose agents are not told about
+    `SCOPE`, get that guess alone: a partial source change from them still
+    says "Fixes #N". Credit, the branch, the marker and the
     label coming off are the same as for a fix, and partial work does not
     make a later fix `fixed-elsewhere`. A branch or pull request an earlier
     attempt left with a closing subject or description is not rewritten:

@@ -37,15 +37,27 @@ const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array
 // How much of an issue a task's pull request does (HUB.md, Publishing). Only a fix says "Fixes #N", which
 // closes the issue when it is merged. Partial work, a patch that touches only documentation or only tests,
 // or whose final message has a line SCOPE: partial, names the issue neutrally ("Tests for #N") and leaves
-// it open. A line SCOPE: fix makes any patch a fix (a documentation issue fixed in the docs); the last
-// SCOPE line counts. A pull request's task is never partial: it follows up on the pull request either way.
+// it open. A line SCOPE: fix makes any patch a fix (a documentation issue fixed in the docs), unless
+// another line says partial (scopeSaid). A pull request's task is never partial: it follows up on the
+// pull request either way.
 export type Scope={partial:false}|{partial:true,what:'Docs'|'Tests'|'Docs and tests'|'Part'};
 const docPath=/(^|\/)(docs?|documentation)\/|\.(md|markdown|mdx|rst|adoc|asciidoc)$|(^|\/)(readme|changelog|changes|news|authors|contributing)(\.[^/]*)?$/i;
 const testPath=/(^|\/)(tests?|__tests__|spec|specs|testdata)\/|(^|\/)test_[^/]*$|[._-](test|tests|spec)\.[^/.]+$|[a-z0-9]Tests?\.(java|kt|scala|cs|swift|groovy)$/;
+// What a final message says of its scope, plain or in Markdown ("SCOPE: partial", "**SCOPE:** partial",
+// "- `Scope: fix`"), one line each. Conservative where it matters: a line that says partial counts even
+// with words after it, a fix only on a line of its own, and one partial line outweighs any fix line.
+const scopeLine=/^[ \t>#*_`-]*scope[ \t*_`]*:[ \t*_`]*(partial|fix)(.*)$/gim;
+export function scopeSaid(output:string|null):'partial'|'fix'|null{
+ let said:'partial'|'fix'|null=null;
+ for(const m of (output??'').matchAll(scopeLine)){
+  if(m[1]!.toLowerCase()==='partial')return 'partial';
+  if(/^[ \t*_`.!]*$/.test(m[2]!))said='fix';
+ }
+ return said;
+}
 export function scopeOf(t:{kind:string,patch:string,output:string|null}):Scope{
  if(t.kind!=='issue')return {partial:false};
- let said:string|null=null;
- for(const m of (t.output??'').matchAll(/^[\s>*_`-]*scope[*_`]*\s*:\s*[*_`]*(partial|fix)\b/gim))said=m[1]!.toLowerCase();
+ const said=scopeSaid(t.output);
  if(said==='fix')return {partial:false};
  let paths:string[]=[];
  try{paths=parsePatch(t.patch).flatMap(f=>[f.from,f.to]).filter((p):p is string=>!!p)}catch(e){if(!(e instanceof PatchError))throw e}

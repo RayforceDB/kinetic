@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,startHub,type StartedHub} from './testing';
-import {references,scopeOf} from './publish';
+import {references,scopeOf,scopeSaid} from './publish';
 import {linkedIssues} from './prs';
 
 // Publishing on a large repository, retries after a failure, and task_republish.
@@ -175,9 +175,13 @@ test('the scope of an issue task: docs or tests only, or what its final message 
   expect(issue(added(p,'x'))).toEqual({partial:true,what:'Tests'});
  expect(issue(readme+added('test/empty.c','x'))).toEqual({partial:true,what:'Docs and tests'});
  expect(issue(readme+source)).toEqual({partial:false});
- // Said outright, the last SCOPE line counting.
+ // Said outright, plain or in Markdown; when lines disagree, partial wins.
  expect(issue(source,'Done.\n\n**SCOPE: partial**')).toEqual({partial:true,what:'Part'});
- expect(issue(readme,'SCOPE: partial\nSCOPE: fix')).toEqual({partial:false});
+ expect(issue(source,'Done.\n\n**SCOPE:** partial')).toEqual({partial:true,what:'Part'});
+ expect(issue(readme,'Fixed the typo.\n\n**SCOPE:** fix')).toEqual({partial:false});
+ expect(issue(readme,'SCOPE: partial\nSCOPE: fix')).toEqual({partial:true,what:'Docs'});
+ expect(issue(source,'SCOPE: partial\nSCOPE: fix')).toEqual({partial:true,what:'Part'});
+ expect(issue(source,'SCOPE: fix\nSCOPE: partial')).toEqual({partial:true,what:'Part'});
  expect(issue(source,'The scope: partial in prose is not a line.')).toEqual({partial:false});
  // A pull request's task follows up either way; a patch that cannot be read is not called partial.
  expect(scopeOf({kind:'pr',patch:readme,output:'SCOPE: partial'})).toEqual({partial:false});
@@ -191,6 +195,18 @@ test('the scope of an issue task: docs or tests only, or what its final message 
   for(const text of [r.title,r.body])expect(linkedIssues(text,0)).toEqual([]);
  }
  expect(references({...t,kind:'pr'},{partial:false}).body).toBe('Follows up on #6.');
+});
+
+test('a SCOPE line, plain or in Markdown, partial leniently and fix only on a line of its own',()=>{
+ for(const o of ['SCOPE: partial','scope: Partial','SCOPE:partial','  SCOPE:   partial  ','**SCOPE:** partial','**Scope**: partial','__SCOPE:__ partial',
+  '`SCOPE: partial`','SCOPE: **partial**','- SCOPE: partial','> SCOPE: partial','## SCOPE: partial','SCOPE: partial (the writer is left)','SCOPE: partially',
+  'Done.\r\nSCOPE: partial\r\n'])expect([o,scopeSaid(o)]).toEqual([o,'partial']);
+ for(const o of ['SCOPE: fix','SCOPE: FIX.','**SCOPE:** fix','**SCOPE: fix**','`SCOPE: fix`','- SCOPE: fix','Done.\r\nSCOPE: fix\r\n'])expect([o,scopeSaid(o)]).toEqual([o,'fix']);
+ // Not a SCOPE line, or a fix with more said after it: nothing is said.
+ for(const o of [null,'','Done.','The scope: partial in prose is not a line.','SCOPE:\npartial','SCOPE: fixed most of it','SCOPE: fix, except the writer',
+  'SCOPE: full','SCOPES: partial','Scope of this: partial'])expect([o,scopeSaid(o)]).toEqual([o,null]);
+ // One partial line outweighs any fix line, in either order.
+ for(const o of ['SCOPE: fix\nSCOPE: partial','**SCOPE:** partial\nSCOPE: fix','SCOPE: fix\nSCOPE: fix\n- SCOPE: partial'])expect(scopeSaid(o)).toBe('partial');
 });
 
 // Publishes a task with this patch and output; returns the task and its pull request.
@@ -209,6 +225,8 @@ for(const [name,patch,output,head] of [
  ['documentation only',readme,'Documented the reader.','Docs for #6'],
  ['tests only',added('test/empty.test.ts','test("empty",()=>{});'),'Added a regression.','Tests for #6'],
  ['a source change the agent calls partial',source,'The writer still needs work.\nSCOPE: partial','Part of #6'],
+ ['a source change the agent calls partial in bold',source,'The writer still needs work.\n\n**SCOPE:** partial','Part of #6'],
+ ['a source change the agent calls both, partial winning',source,'SCOPE: fix\nThe writer still needs work.\nSCOPE: partial','Part of #6'],
 ] as const)test(`an issue's pull request with ${name} does not close the issue`,async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh});
@@ -231,7 +249,7 @@ for(const [name,patch,output,head] of [
 });
 
 test('a fix still closes the issue, also docs-only work the agent calls a fix',async()=>{
- for(const [patch,output] of [[source,'Fixed.'],[readme,'Fixed the typo.\nSCOPE: fix']] as const){
+ for(const [patch,output] of [[source,'Fixed.'],[readme,'Fixed the typo.\nSCOPE: fix'],[readme,'Fixed the typo.\n\n**SCOPE:** fix'],[source,'Fixed.\nSCOPE: fixed most of it']] as const){
   const {gh}=world();
   const h=await startHub({fake:gh});
   try{
