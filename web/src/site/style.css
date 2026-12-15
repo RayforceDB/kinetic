@@ -160,7 +160,7 @@ nav ul { list-style: none; margin: 0; padding: 0; display: flex; gap: 4px; }
 
 /* Install command */
 .install { display: flex; align-items: stretch; margin: 28px 0 0; max-width: 640px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow: hidden; }
-.install code { flex: 1; min-width: 0; padding: 14px 16px; overflow-wrap: anywhere; font: 500 0.75rem/1.6 var(--mono); color: var(--ink); background: none; border-radius: 0; }
+.install code { flex: 1; min-width: 0; padding: 14px 16px; overflow-wrap: normal; font: 500 0.75rem/1.6 var(--mono); color: var(--ink); background: none; border-radius: 0; }
 .install .prompt { color: var(--accent); user-select: none; }
 .install button { flex: none; display: inline-flex; align-items: center; gap: 8px; padding: 0 16px; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--ink2); font: 500 0.6875rem var(--mono); letter-spacing: 0.14em; text-transform: uppercase; cursor: pointer; transition: color 0.2s, background-color 0.2s; }
 .install button:hover { color: #000; background: var(--accent); }
@@ -362,7 +362,7 @@ thead th.num { font-size: 0.6875rem; padding-right: 20px; }
 .install-bar i { width: 10px; height: 10px; border-radius: 50%; background: #2f2f2f; }
 .install-bar span { margin-left: 10px; font: 500 0.6875rem var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); }
 .install-main { display: flex; align-items: stretch; gap: 0; background: #000; }
-.install-main code { flex: 1; min-width: 0; padding: clamp(20px, 3.4vw, 36px); font: 500 clamp(0.8rem, 1.55vw, 1.2rem)/1.7 var(--mono); color: var(--ink); background: none; overflow-wrap: anywhere; cursor: text; border-radius: 0; }
+.install-main code { flex: 1; min-width: 0; padding: clamp(20px, 3.4vw, 36px); font: 500 clamp(0.8rem, 1.55vw, 1.2rem)/1.7 var(--mono); color: var(--ink); background: none; overflow-wrap: normal; word-break: normal; cursor: text; border-radius: 0; }
 .install-main code .prompt { color: var(--accent); user-select: none; }
 .install-main code:focus-visible { outline-offset: -4px; }
 .install-main code ::selection { background: var(--accent); color: #000; }

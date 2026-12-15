@@ -4,6 +4,7 @@ import { BRANDS } from "./brands";
 import { REPO_URL } from "./base";
 import { Reveal } from "./landing";
 import { INSTALL } from "./base";
+import { Breakable } from "./ui";
 
 const AGENTS = [
   { id: "claude", name: "Claude Code", mark: "#D97757", signs: "A Claude Pro or Max plan, or an Anthropic API key" },
@@ -55,7 +56,7 @@ function InstallCard() {
       <div className="install-main">
         <code ref={cmd} tabIndex={0} onClick={select} aria-label="Install command">
           <span className="prompt" aria-hidden="true">$ </span>
-          <span>{INSTALL}</span>
+          <span><Breakable text={INSTALL} /></span>
         </code>
         <button type="button" className={`install-copy ${copied ? "done" : ""}`} onClick={copy} aria-label="Copy the install command">
           {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}

@@ -7,6 +7,7 @@ import { HandoffScroll } from "./handoff";
 import { BRAIN_KIT_URL, TENERAL_URL, APP_URL, BOARD_URL, HUB_DOCS_URL, INSTALL, REPO_URL } from "./base";
 import { parseStats } from "./api";
 import { num, type Section } from "./format";
+import { Breakable } from "./ui";
 import { useCountUp, useReducedMotion, useSeen } from "./hooks";
 import { useApi } from "./useApi";
 
@@ -39,7 +40,7 @@ export function Install({ compact = false }: { compact?: boolean }) {
     <div className={`install ${compact ? "compact" : ""}`}>
       <code tabIndex={0} aria-label="Install command">
         <span className="prompt" aria-hidden="true">$ </span>
-        {INSTALL}
+        <Breakable text={INSTALL} />
       </code>
       <button type="button" onClick={copy} aria-label="Copy the install command">
         {done ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
