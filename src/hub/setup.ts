@@ -114,7 +114,7 @@ export async function init({path,force,given,ask,out}:InitOptions):Promise<numbe
  }
  if(clientSecret){
   out('');
-  out('For signing in to the board, add this Callback URL in the app settings:');
+  out('For signing in to the board, add this Redirect URI in the app settings (Identifying and authorizing users):');
   out(`  ${origin}/auth/github/callback`);
  }
  out('');
@@ -177,7 +177,7 @@ export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,o
   else fail(`No ${envName('github-webhook-secret')}: GitHub webhooks would be refused, so no labelled work would arrive.`);
  }else warn('No GitHub App ID and key: projects cannot join and results are not posted.');
  if(!config.github)warn('No GitHub client ID: nodes pair only when the operator approves them at /pair.');
- if(config.github?.clientSecret)ok(`board sign-in with GitHub; the app's Callback URL must be ${config.origin}/auth/github/callback`);
+ if(config.github?.clientSecret)ok(`board sign-in with GitHub; the app's Redirect URI must be ${config.origin}/auth/github/callback`);
  else warn(`No ${envName('github-client-secret')}: nobody can sign in to the board, so it is read-only and approvals are decided with kinetic-hub approve.`);
  if(config.operators.size)ok(`operators ${[...config.operators].join(', ')}`);
 

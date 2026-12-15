@@ -28,7 +28,7 @@ hub hears about labels through its webhook.
 1. Open your organization's (or account's) Settings > Developer settings >
    GitHub Apps > New GitHub App.
 2. Name it, and set the homepage URL to your hub's origin
-   (`https://kinetic.example.org`). Set the **Callback URL** to
+   (`https://kinetic.example.org`). Under "Identifying and authorizing users", set the **Redirect URI** (older screens call it Callback URL) to
    `https://kinetic.example.org/auth/github/callback`, for signing in to the
    board. Leave "Request user authorization (OAuth) during installation" and
    "Expire user authorization tokens" as they are.
