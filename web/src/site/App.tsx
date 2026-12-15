@@ -10,10 +10,8 @@ import { BOARD_URL, TENERAL_URL, HUB_DOCS_URL, REPO_URL } from "./base";
 const NAV: { to: string; label: string; page: Route["page"][] }[] = [
   { to: "#/node", label: "Run a node", page: [] },
   { to: "#/how", label: "How it works", page: [] },
+  { to: "#/brain", label: "Brain", page: [] },
   { to: "#/bring", label: "Open source", page: [] },
-  { to: "#/projects", label: "Projects", page: ["projects"] },
-  { to: "#/work", label: "Work", page: ["work"] },
-  { to: "#/contributors", label: "Contributors", page: ["contributors", "profile"] },
 ];
 
 const samePage = (a: Route, b: Route) => a.page === b.page && a.login === b.login;
@@ -136,6 +134,8 @@ export function App() {
               <li><a href="#/how">How it works</a></li>
               <li><a href="#/node">Run a node</a></li>
               <li><a href="#/bring">Bring a project</a></li>
+              <li><a href="#/projects">Projects</a></li>
+              <li><a href="#/work">Work</a></li>
               <li><a href="#/contributors">Contributors</a></li>
             </ul>
             <ul>

@@ -72,7 +72,7 @@ nav ul { list-style: none; margin: 0; padding: 0; display: flex; gap: 4px; }
 .bar-end { display: flex; gap: 8px; align-items: center; }
 .icon-btn { display: none; place-items: center; width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; }
 .icon-btn svg { width: 18px; height: 18px; }
-@media (max-width: 1000px) {
+@media (max-width: 1100px) {
   .bar { gap: 12px; }
   .icon-btn.menu { display: inline-grid; }
   .bar nav { position: absolute; left: 0; right: 0; top: 64px; margin: 0; padding: 8px var(--pad) 20px; background: #000; border-bottom: 1px solid var(--line); visibility: hidden; opacity: 0; transform: translateY(-8px); transition: opacity 0.25s, transform 0.25s var(--ease), visibility 0s 0.25s; }
@@ -392,5 +392,5 @@ thead th.num { font-size: 0.6875rem; padding-right: 20px; }
 .faq details[open] summary svg { transform: rotate(180deg); }
 .faq details p { margin: 0 0 18px; color: var(--ink2); max-width: 44em; }
 .bar nav a { white-space: nowrap; }
-@media (min-width: 1001px) and (max-width: 1240px) { .bar nav a { padding: 8px 8px; letter-spacing: 0.08em; font-size: 0.6875rem; } .bar { gap: 16px; } }
+
 @media (max-width: 700px) { .cmds, .cmds tbody, .cmds tr, .cmds th, .cmds td { display: block; } .cmds tr { padding: 12px 0; border-bottom: 1px solid var(--line2); } .cmds th, .cmds td { border: 0; padding: 0; white-space: normal; } .cmds td { margin-top: 4px; } .cmds tr:last-child { border-bottom: 0; } }
