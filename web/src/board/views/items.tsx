@@ -68,7 +68,10 @@ function Give({ repo, item, roles, onDone }: { repo: string; item: ProjectItem; 
   if (!open)
     return (
       <div className="give">
-        <button type="button" className="btn small give-btn" onClick={() => setOpen(true)}><Bot aria-hidden="true" /> Give to agents</button>
+        <button type="button" className="btn small give-btn" onClick={() => setOpen(true)}
+          title={item.tasks.some((t) => t.state === "done") ? "Agents already did this once; this asks them again" : undefined}>
+          <Bot aria-hidden="true" /> {item.tasks.some((t) => t.state === "done") ? "Give again" : "Give to agents"}
+        </button>
       </div>
     );
   return (
@@ -141,11 +144,26 @@ export function ProjectItemsSection({ repo }: { repo: string }) {
                   </p>
                 </div>
                 <div className="item-side">
-                  {last ? (
-                    <Link to={taskPath(last.id)} className="item-task" label={`Task ${last.id}`}>
-                      <span className="mono">task {last.id}</span> <span className="tag">{last.role}</span> <StateBadge state={last.state} />
+                  {i.result_of ? (
+                    <Link to={taskPath(i.result_of.task)} className="item-task" label={`Result of #${i.result_of.number}`}>
+                      <span className="muted small">Kinetic's result for</span> <span className="mono">#{i.result_of.number}</span>
                     </Link>
-                  ) : <span className="muted small">{i.labels.some(isKinetic) ? "labelled; the task opens when GitHub tells the hub" : "no task"}</span>}
+                  ) : null}
+                  {last ? (
+                    <span className="item-task-line">
+                      <Link to={taskPath(last.id)} className="item-task" label={`Task ${last.id}`}>
+                        <span className="mono">task {last.id}</span> <span className="tag">{last.role}</span> <StateBadge state={last.state} />
+                      </Link>
+                      {!live.length && last.state === "done" && last.pull_url ? (
+                        <a className="item-result" href={last.pull_url} rel="noopener noreferrer">
+                          → PR #{last.pull_url.split("/").pop()} <ExternalLink aria-hidden="true" />
+                        </a>
+                      ) : null}
+                      {!live.length && last.state === "done" && i.kind === "pr" && i.labels.some(isKinetic) ? (
+                        <span className="muted small">reviewed; a new push gets a fresh review</span>
+                      ) : null}
+                    </span>
+                  ) : !i.result_of ? <span className="muted small">{i.labels.some(isKinetic) ? "labelled; the task opens when GitHub tells the hub" : "no task"}</span> : null}
                   {data.can_give && <Give repo={repo} item={i} roles={roles} onDone={() => void load()} />}
                 </div>
               </li>

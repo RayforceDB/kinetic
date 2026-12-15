@@ -112,6 +112,8 @@ export type ProjectItem = {
   updated_at: string | null;
   draft: boolean;
   comments: number;
-  tasks: { id: number; role: string; state: string }[];
+  tasks: { id: number; role: string; state: string; pull_url?: string | null }[];
+  /** A pull request Kinetic opened: the item and task it came from. */
+  result_of?: { task: number; number: number };
 };
 export type ProjectItems = { repo: string; fetched_at: number; truncated: boolean; can_give: boolean; items: ProjectItem[] };

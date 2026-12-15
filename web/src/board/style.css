@@ -614,6 +614,10 @@ svg.lucide { stroke-width: 1.75; }
 .item-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .item-task { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; font-size: 0.75rem; color: var(--ink2); }
 .item-task:hover { color: var(--ink); }
+.item-task-line { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.item-result { display: inline-flex; align-items: center; gap: 4px; font-size: 0.75rem; color: var(--accent); text-decoration: none; }
+.item-result:hover { text-decoration: underline; }
+.item-result svg { width: 12px; height: 12px; }
 .give { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: center; }
 .give .btn.give-btn:hover { border-color: var(--accent); color: var(--accent); }
 .give select { font-size: 0.75rem; padding: 5px 8px; max-width: 220px; }

@@ -137,6 +137,9 @@ test('a finished task is published: a pull request with co-author trailers, then
   expect(comment!.body).toContain(`Proposed change: ${pr.html_url}`);
   expect(comment!.body).toContain(`<!-- kinetic:task:${issue.id} -->`);
   expect(events(h,'task.published').map(e=>e.kind)).toEqual(['pull_request','comment']);
+  // The issue's request is met: its kinetic label comes off (issue 6 had kinetic:fix); the pull request keeps its own.
+  expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual([]);
+  expect(gh.items.get('octo/project')!.find(i=>i.number===5)!.labels).toEqual(['kinetic']);
   expect(h.hub.coord.task(issue.id)).toMatchObject({pull_url:pr.html_url,comment_url:comment!.html_url});
   // Publishing again changes nothing; a lost database row is recovered from the marker and branch.
   h.db.run('UPDATE task SET published_at=NULL,comment_url=NULL,pull_url=NULL WHERE id=?',[issue.id]);
@@ -164,6 +167,8 @@ test('a review with no patch is a comment only; a patch that does not apply stil
   expect(gh.pulls).toEqual([]);
   expect(gh.comments.get('octo/project#5')![0]!.body).toContain('Looks right.');
   expect(gh.comments.get('octo/project#6')![0]!.body).toContain('Tried.');
+  // No pull request opened, so the issue keeps its label.
+  expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual(['kinetic:fix']);
  }finally{await h.stop()}
 });
 

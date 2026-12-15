@@ -1,6 +1,7 @@
 import {GitHubError,type GitHubApp} from './github-app';
 import type {Coordinator,Task} from './coordinator';
 import {applyPatch,PatchError} from './patch';
+import {roleFor} from './github-events';
 import type {Store} from './store';
 
 // Publishing a finished task, as soon as task.done is in the log. A non-empty
@@ -39,7 +40,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  const {db}=store,running=new Map<number,Promise<void>>();
  const installation=(repo:string)=>db.query<{installation_id:number},[string]>('SELECT installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.installation_id??null;
 
- async function call(inst:number,method:'GET'|'POST',path:string,body?:unknown,expect:number[]=[200,201]){
+ async function call(inst:number,method:'GET'|'POST'|'DELETE',path:string,body?:unknown,expect:number[]=[200,201]){
   const r=await app!.installationCall(inst,method,path,body);
   if(!expect.includes(r.status))throw new GitHubError(r.status,path.split('?')[0]!);
   return r;
@@ -105,6 +106,12 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return typeof posted?.html_url==='string'?posted.html_url:'';
  }
 
+ async function unlabel(t:Task,inst:number){
+  for(const name of [`kinetic:${t.role}`,...(roleFor('kinetic','issue')===t.role?['kinetic']:[])]){
+   const r=await app!.installationCall(inst,'DELETE',`/repos/${t.repo}/issues/${t.number}/labels/${name}`); // role names are [a-z0-9-]: safe in a path
+   if(r.status!==200&&r.status!==404)log({level:'warn',job:'publish',task:t.id,label:name,status:r.status});
+  }
+ }
  async function run(id:number){
   const t=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
@@ -130,6 +137,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     }
    }
    const url=t.comment_url??await comment(t,inst,people,pull);
+   // An issue's label asked for this work; with a pull request opened the request is met, so the
+   // label comes off (merging closes the issue: the pull request says "Fixes #N"). A pull request
+   // keeps its label, so a new push gets a fresh review.
+   if(t.kind==='issue'&&pull)await unlabel(t,inst);
    store.write(emit=>{
     db.run('UPDATE task SET comment_url=?,published_at=?,publish_error=NULL WHERE id=?',[url,store.now(),id]);
     if(!t.comment_url)emit('task.published',String(id),{url,kind:'comment'},true);

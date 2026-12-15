@@ -47,12 +47,16 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
   return {items,at:now(),truncated};
  }
  // What Kinetic did for each item: its tasks (not subtasks), newest first.
+ // A pull request Kinetic opened points back at the item and task it came from (result_of).
  function tasksOf(full:string){
-  const out=new Map<number,{id:number,role:string,state:string}[]>();
-  for(const t of db.query<{id:number,number:number,role:string,state:string},[string]>(`SELECT id,number,role,state FROM task
-   WHERE lower(repo)=lower(?) AND parent IS NULL ORDER BY id DESC LIMIT 5000`).all(full))
-   out.set(t.number,[...out.get(t.number)??[],{id:t.id,role:t.role,state:t.state}]);
-  return out;
+  const out=new Map<number,{id:number,role:string,state:string,pull_url:string|null}[]>(),results=new Map<number,{task:number,number:number}>();
+  for(const t of db.query<{id:number,number:number,role:string,state:string,pull_url:string|null},[string]>(`SELECT id,number,role,state,pull_url FROM task
+   WHERE lower(repo)=lower(?) AND parent IS NULL ORDER BY id DESC LIMIT 5000`).all(full)){
+   out.set(t.number,[...out.get(t.number)??[],{id:t.id,role:t.role,state:t.state,pull_url:t.pull_url}]);
+   const pr=t.pull_url?/\/pull\/(\d+)$/.exec(t.pull_url):null;
+   if(pr&&!results.has(Number(pr[1])))results.set(Number(pr[1]),{task:t.id,number:t.number});
+  }
+  return {out,results};
  }
 
  const api={
@@ -70,8 +74,9 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
      if(!c)throw e instanceof ItemsError?e:new ItemsError('unavailable','Could not read the project from GitHub');
     }
    }
-   const tasks=tasksOf(p.full_name);
-   return {repo:p.full_name,fetched_at:c.at,truncated:c.truncated,items:c.items.map(i=>({...i,tasks:(tasks.get(i.number)??[]).slice(0,5)}))};
+   const {out:tasks,results}=tasksOf(p.full_name);
+   return {repo:p.full_name,fetched_at:c.at,truncated:c.truncated,items:c.items.map(i=>({...i,tasks:(tasks.get(i.number)??[]).slice(0,5),
+    ...i.kind==='pr'&&results.has(i.number)?{result_of:results.get(i.number)}:{}}))};
   },
   // Adds `kinetic` (role omitted) or `kinetic:ROLE`; the webhook opens the task.
   async give(repo:string,number:number,role?:string){
