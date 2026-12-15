@@ -421,13 +421,33 @@ secret set:
     until they are ready for review.
 - **Start-up reconciliation**, once: the registry is synced with GitHub, every
   active project's open items with a `kinetic` label are taken in, and live
-  tasks whose label or item is gone are cancelled. Before a task the label
-  listings missed is cancelled, its item is read again from GitHub: it is
-  kept if it carries the role's label now, if a pipeline rule opened it (a
-  rule's task has no label to lose) or if the item cannot be read; otherwise
-  it ends with the reason `gone`, `closed`, `draft` or `no longer labelled`.
-  Tasks opened while the scan runs are left alone. Finished tasks not yet
-  published are published. There are no periodic loops.
+  tasks whose label or item is gone are cancelled. Only tasks that were live
+  when the scan began are checked; tasks opened while it runs are left alone.
+  A checked task whose item and role the label listings did not include is
+  not cancelled from the listings alone: its item is read again from GitHub,
+  and the first of these that applies decides:
+  1. the item cannot be read (a network error, or an answer other than 200,
+     404 or 410): the task is kept, and the next start-up checks it again;
+  2. GitHub answers 404 or 410: cancelled with the reason `gone`;
+  3. the item is not open: cancelled with `closed`;
+  4. a pipeline rule opened the task: kept (a rule's task never had a label,
+     so its labels and draft state are not checked);
+  5. no label on the item asks for the task's role (`kinetic` for the kind's
+     default role, or `kinetic:ROLE`): cancelled with `no longer labelled`;
+  6. the item is a draft pull request: cancelled with `draft`;
+  7. otherwise the task is kept.
+
+  Start-up and webhooks handle these cases differently. At run time, a
+  `closed` webhook cancels every live task of the item with `closed`, rule
+  tasks included. An `unlabeled` webhook cancels the live tasks of the removed
+  label's role with the reason `unlabeled`, rule tasks of that role included.
+  Marking a pull request as a draft (`converted_to_draft`) and deleting an
+  issue cancel nothing at run time: the tasks keep running until the item
+  closes, its label is removed, or start-up reconciliation ends them with
+  `draft` or `gone`. Webhooks also use `closed`. Only start-up uses
+  `no longer labelled`, `gone` and `draft`; a webhook that removes a label
+  uses `unlabeled`.
+  Finished tasks not yet published are published. There are no periodic loops.
 - **Publishing**, the moment a task is done (`task.done`):
   - a non-empty final patch becomes a branch `kinetic/task-ID`, created by the
     app from the task's commit with the patch applied, and a pull request

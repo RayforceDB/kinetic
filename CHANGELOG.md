@@ -5,13 +5,20 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
-- Start-up reconciliation no longer cancels work as "no longer labelled" when
-  it was opened by a pipeline rule (such tasks carry no label by design), when
-  its label was added while the scan ran, or when GitHub's label listing lags.
-  A task the listings missed is checked against its item as it is now; it
-  still ends when the label is really gone (`no longer labelled`), the item is
-  closed (`closed`), deleted (`gone`) or a labelled pull request became a
-  draft (`draft`).
+- Start-up reconciliation no longer cancels a task as `no longer labelled`
+  when a pipeline rule opened it (a rule's task has no label), when it was
+  opened while the scan ran, or when GitHub's label listing lags. Before, every
+  live task missing from the listings was cancelled as `no longer labelled`.
+  Now such a task's item is read again, and the first of these that applies
+  decides: if the item cannot be read, the task is kept; if it is deleted
+  (404 or 410), the task is cancelled as `gone`; if it is closed, as
+  `closed`; if a rule opened the task, it is kept; if no label asks for its
+  role, it is cancelled as `no longer labelled`; if the item is a draft pull
+  request, as `draft`. `gone` and `draft` are new reasons, and `closed` is new
+  at start-up. Webhooks are unchanged: removing a label still cancels that
+  role's tasks, rule tasks included, as `unlabeled`, and marking a pull
+  request as a draft or deleting an issue still cancels nothing until the
+  next start-up.
 
 ## 1.0.4
 

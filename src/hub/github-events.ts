@@ -220,10 +220,14 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   `SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state='done'${ref?' AND ref=?':''} LIMIT 1`)
   .get(...(ref?[repo,number,role,ref]:[repo,number,role]) as [string,number,string]);
  // Why a live task the label listings did not account for is to end, asked of GitHub for its item
- // as it is now (the listings may lag, or a label may have been added since); null keeps it. A task
- // a pipeline rule opened (rule_task) was never owned by a label, so only its item closing ends it
- // here; a new head supersedes it when something opens work there (Coordinator.open). An item that
- // cannot be read now is left alone: the next webhook or start-up decides.
+ // as it is now (the listings may lag, or a label may have been added since); null keeps it.
+ // Checked in order: unreadable (throw, or a status other than 200/404/410) keeps it; 404/410 is
+ // 'gone'; not open is 'closed'; a task a pipeline rule opened (rule_task) is then kept, as it was
+ // never owned by a label, so labels and draft are not checked for it; no label for the role is
+ // 'no longer labelled'; a draft pull request is 'draft'. Webhooks differ (see event): removing a
+ // label cancels that role's tasks, rule tasks included, as 'unlabeled', and converted_to_draft or
+ // a deleted issue cancels nothing. A task kept because its item could not be read is checked again
+ // at the next start-up.
  async function staleReason(inst:number,repo:string,t:{id:number,kind:string,number:number,role:string}):Promise<string|null>{
   let r:{status:number,body:unknown};
   try{r=await app!.installationCall(inst,'GET',`/repos/${repo}/${t.kind==='pr'?'pulls':'issues'}/${t.number}`)}
