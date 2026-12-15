@@ -194,6 +194,9 @@ case "$1" in
         # The node's await-update: --now answers at once; the updater's first wait too, and the
         # next one finds the container gone (kinetic down meanwhile).
         case "$*" in
+            *" kinetic status --json"*)
+                printf '%s\n' '{"paired":true,"node":{"running":true}}'
+                case " $* " in *" --check "*) exit "${FIXTURE_CHECK:-0}" ;; esac; exit 0 ;;
             *" kinetic await-update --now") exit 0 ;;
             *" kinetic await-update")
                 n=$(($(cat "$d/awaits" 2>/dev/null || echo 0) + 1)); printf '%s\n' "$n" > "$d/awaits"
@@ -216,6 +219,9 @@ case "$1" in
         done ;;
     run)
         case " $* " in
+            *" status --json "*)
+                printf '%s\n' '{"paired":true,"node":{"running":false}}'
+                case " $* " in *" --check "*) exit "${FIXTURE_CHECK:-0}" ;; esac; exit 0 ;;
             *" status --check "*) exit "${FIXTURE_CHECK:-0}" ;;
             *" --detach "*)
                 printf 'running\n' > "$d/state"
@@ -260,6 +266,11 @@ wrap() {
     rm -f "$engine_dir/calls"
     FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH="$engine_dir/bin:/usr/bin:/bin" KINETIC_UPDATER="${FIXTURE_UPDATER-none}" XDG_CONFIG_HOME= TZ=Europe/Berlin TERM=xterm COLORTERM=truecolor "$shell" "$wrapper" "$@" > "$engine_dir/out" 2>&1
 }
+# The same with standard output and error apart, for what scripts read (kinetic status --json | jq).
+wrap_split() {
+    rm -f "$engine_dir/calls"
+    FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH="$engine_dir/bin:/usr/bin:/bin" KINETIC_UPDATER="${FIXTURE_UPDATER-none}" XDG_CONFIG_HOME= TZ=Europe/Berlin TERM=xterm COLORTERM=truecolor "$shell" "$wrapper" "$@" > "$engine_dir/stdout" 2> "$engine_dir/stderr"
+}
 calls="$engine_dir/calls"
 share="$fixture_home/.local/share/kinetic/node-$version"
 common="--init --volume $fixture_home/.kinetic:/home/kinetic/.kinetic"
@@ -294,6 +305,15 @@ wrap limits agents 3
 has "docker exec --interactive --env TERM=xterm --env COLORTERM=truecolor kinetic-node kinetic limits agents 3" "$calls"
 wrap agents enable codex gemini
 has "docker exec --interactive --env TERM=xterm --env COLORTERM=truecolor kinetic-node kinetic agents enable codex gemini" "$calls"
+wrap status --json --check
+has "docker exec --interactive --env TERM=xterm --env COLORTERM=truecolor kinetic-node kinetic status --json --check" "$calls"
+# Its JSON reaches standard output as it is, alone (no --tty: not a terminal), and the exit code too.
+wrap_split status --json
+check [ "$(cat "$engine_dir/stdout")" = '{"paired":true,"node":{"running":true}}' ]
+check [ ! -s "$engine_dir/stderr" ]
+lacks '--tty' "$calls"
+if FIXTURE_CHECK=78 wrap_split status --json --check; then exit 1; else check [ "$?" -eq 78 ]; fi
+check [ "$(cat "$engine_dir/stdout")" = '{"paired":true,"node":{"running":true}}' ]
 wrap up
 contains 'already running' "$engine_dir/out"
 lacks 'build' "$calls"
@@ -305,6 +325,14 @@ has "docker stop --time 30 kinetic-node" "$calls"
 has "docker rm -f kinetic-node" "$calls"
 wrap status
 contains "--rm --interactive kinetic-node:$version status" "$calls"
+# Stopped: status --json runs in a one-off container, with the same JSON-only output and exit code.
+wrap_split status --json
+contains "--rm --interactive kinetic-node:$version status --json" "$calls"
+lacks '--tty' "$calls"
+check [ "$(cat "$engine_dir/stdout")" = '{"paired":true,"node":{"running":false}}' ]
+check [ ! -s "$engine_dir/stderr" ]
+if FIXTURE_CHECK=78 wrap_split status --json --check; then exit 1; else check [ "$?" -eq 78 ]; fi
+contains "--rm --interactive kinetic-node:$version status --json --check" "$calls"
 wrap agents login opencode
 contains "--rm --interactive kinetic-node:$version agents login opencode" "$calls"
 lacks 'docker build' "$calls"

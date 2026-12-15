@@ -18,8 +18,8 @@ import {askUpdate,awaitUpdate,notify,socketPath,watch} from './control';
 import {describeUpdate,updateMode} from './update';
 import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
-import {describeLimits,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
-import {readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
+import {describeLimits,formatHours,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
+import {contribution,readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
 import {blocked,parseAgentNames,readAgents,setAgent,signedIn} from './agents';
 import {AGENT_NAMES,HARNESSES,agentBin,agentEnv,agentHome,authStatus,install,isAgentName,listModels,version,type AgentName} from './harness';
 import {geminiApiKey} from './harness/gemini';
@@ -33,7 +33,7 @@ const COMMANDS:[string,string][]=[
  ['start','Set up if needed, then run the node with the dashboard in this terminal'],
  ['first-run','The guided setup; --all asks every step again'],
  ['dashboard','The running node: watch it and change its settings'],
- ['status','Show pairing, choices, limits, usage and the running node'],
+ ['status','Show pairing, choices, limits, usage and the running node; --json as one object, --check for the exit code'],
  ['pause','Take no new work; running tasks are handed back with their journal and changes'],
  ['resume','Take work again (also after an agent\'s usage limit)'],
  ['agents','Show the agents: agents enable|disable NAME... | login NAME | model NAME MODEL|default | update'],
@@ -52,7 +52,7 @@ const argsOk=cmd==='projects'?rest.length===0||(rest[0]==='all'&&rest.length===1
  :cmd==='limits'?rest.length===0||(rest.length===2&&['hours','daily','agents'].includes(rest[0]!))
  :cmd==='reset'?rest.length<=1&&(!rest.length||rest[0]==='--yes')
  :cmd==='first-run'?rest.length<=1&&(!rest.length||rest[0]==='--all')
- :cmd==='status'?rest.length<=1&&(!rest.length||rest[0]==='--check')
+ :cmd==='status'?new Set(rest).size===rest.length&&rest.every(a=>a==='--check'||a==='--json')
  :cmd==='await-update'?rest.length<=1&&(!rest.length||rest[0]==='--now')
  :cmd==='agents'?rest.length===0||(['enable','disable'].includes(rest[0]!)&&rest.length>1)||(rest[0]==='login'&&rest.length===2)
   ||(rest[0]==='model'&&rest.length===3)||(rest[0]==='update'&&rest.length<=2)
@@ -244,10 +244,45 @@ function nodeOptions(db:Database,origin:string){
  return {db,origin,publicKey,key,state:dir,work:process.env.KINETIC_WORK||join(tmpdir(),'kinetic-work'),
   gitBase:process.env.KINETIC_GIT_BASE||undefined,socket:socketPath()};
 }
+// kinetic status --check: no summary, an exit code (78: not set up) and why on stderr.
+function check(problem:ReturnType<typeof ready>){if(problem)console.error(problem==='unpaired'?'Not set up yet: run kinetic.':'The pairing key is missing: kinetic reset --yes, then kinetic.');process.exitCode=problem?78:0}
+function iso(t:number){return new Date(t).toISOString()}
+// kinetic status --json: what the text says, for scripts. Fields are only ever added. Times are ISO 8601
+// (UTC); a quota "until" of null means until kinetic resume. node.running false: no node answers on
+// this computer; true without "online": it answered but sent no snapshot in time.
+function statusJson(db:Database,origin:string,problem:ReturnType<typeof ready>,running:boolean,snap:Snapshot|null,now=new Date()){
+ const d=device(db),s=readSettings(db),w=want(db,0,now),u=usageTotals(db),l=limitState(db,now);
+ // Capacity as the running node computes it, with the tasks it runs counted (as under a daily cap);
+ // without a node, what one would offer now.
+ const c=snap?.want??w,runningNow=snap?.running.length??0;
+ const agents=readAgents(db).filter(a=>a.enabled);
+ return {paired:!!d?.approved,login:d?.approved?d.login??null:null,hub:origin,key:problem!=='key',
+  enabled:s.enabled,paused:s.paused,reason:w.reason?REASON[w.reason]:null,
+  agents:{limit:s.agents,enabled:agents.map(a=>a.name),usable:w.usable,
+   list:agents.map(a=>({name:a.name,label:HARNESSES[a.name].label,model:a.model??null,
+    quota:blocked(a,now)?{until:a.quotaUntil?iso(a.quotaUntil):null}:null}))},
+  capacity:{limit:s.agents,offered:c.agents,running:runningNow,free:Math.max(0,c.agents-runningNow),wake:c.wake?iso(c.wake):null},
+  contribution:snap?.contribution??contribution(db,now),
+  projects:w.projects,network:network(dir),updates:updateMode(dir),
+  hours:l.hours?formatHours(l.hours):null,inside_hours:l.inside,daily:{cap:l.daily,today:l.today,reached:!!l.daily&&l.today>=l.daily},usage:u,
+  node:!running?{running:false}:!snap?{running:true}:{running:true,version:snap.update?.current??pkg.version,
+   online:snap.connection.kind==='online',connection:snap.connection.text,tasks:snap.running.length,outbox:snap.outbox,
+   update:snap.update??null,
+   runs:snap.running.map(r=>({task:r.task,attempt:r.attempt,parent:r.parent??null,repo:r.repo,kind:r.kind,number:r.number,role:r.role,title:r.title,
+    agent:r.agent,phase:r.phase,waiting:r.waiting,events:r.events,started:iso(r.started),continued:r.continued,usage:r.usage,
+    checkpoints:r.checkpoints,handoff:r.handoff??null}))}};
+}
 async function status(db:Database,origin:string){
- const d=device(db),s=readSettings(db),w=want(db),u=usageTotals(db);
  const problem=ready(db);
- if(rest[0]==='--check'){if(problem)console.error(problem==='unpaired'?'Not set up yet: run kinetic.':'The pairing key is missing: kinetic reset --yes, then kinetic.');process.exitCode=problem?78:0;return}
+ if(rest.includes('--json')){
+  // The text below as one object, from the same sources; with --check, the same exit code.
+  const f=await follow(),snap=f?.source.snapshot()??null;f?.close();
+  console.log(JSON.stringify(statusJson(db,origin,problem,!!f,snap)));
+  if(rest.includes('--check'))check(problem);
+  return;
+ }
+ if(rest[0]==='--check'){check(problem);return}
+ const d=device(db),s=readSettings(db),w=want(db),u=usageTotals(db);
  say(d?.approved?`Paired as ${d.login?'@'+d.login:'(unknown login)'} · hub ${origin}`:`Not paired · hub ${origin}`);
  if(problem==='key')say('The key of this pairing is missing: kinetic reset --yes, then kinetic.');
  say(`Kinetic: ${s.enabled?'enabled':'not enabled'} · up to ${s.agents} at once${w.reason?` · not taking work: ${REASON[w.reason]}`:''}`);
@@ -302,7 +337,8 @@ async function start(db:Database,origin:string){
  finally{console.log('Stopping · handing running tasks back…');await n.stop()}
 }
 
-const quotaText=(until:number)=>until?`out of quota until ${new Date(until).toLocaleString()}`:'out of quota until kinetic resume';
+// A declaration, not a const: kinetic status runs before this line is reached.
+function quotaText(until:number){return until?`out of quota until ${new Date(until).toLocaleString()}`:'out of quota until kinetic resume'}
 // kinetic agents: which agent CLIs run tasks, their sign-in, model, quota and usage.
 async function agents(db:Database){
  const [what,...args]=rest;

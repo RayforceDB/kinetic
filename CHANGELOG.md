@@ -3,6 +3,23 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- `kinetic status --json` prints the status as one JSON object on one line for
+  scripts and monitoring (#16): pairing, hub and key, enabled/paused and why no
+  work is taken, the enabled agents with their model and quota (`until` in
+  ISO 8601 UTC, `null` until `kinetic resume`) and which can take work, the
+  capacity (limit, offered, running, free and the next `wake`, as the running
+  node computes it), finished-task contribution, the projects, network, update
+  mode, active hours, daily cap and usage, and, when the node runs, its
+  version, connection, outbox, update state and each running task (repo,
+  number, role, agent, phase, waiting, events, checkpoints, handoff, usage).
+  Fields are only ever added. With `--check` it also sets the exit code (78:
+  not set up).
+  The wrapper passes it through from the running or a one-off container.
+- `kinetic status` no longer stops with an error when an enabled agent is out
+  of quota.
+
 ## 1.0.5
 
 - A node says which agent runs a task as soon as the task starts, so the board shows it while the repository is still being cloned; the board keeps a neutral mark until it knows.
