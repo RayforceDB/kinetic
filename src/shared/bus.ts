@@ -44,6 +44,10 @@ export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'an
 export const isMention = (v: unknown): v is string => typeof v === 'string' && /^(brain|[A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
 export type RoomPost = { room: string; text: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; decision?: 'approve' | 'deny' };
 export type TaskUsage = { task: string; attempt: number; input_tokens: number; output_tokens: number; cost_usd?: number };
+// Agents dividing and passing work (MCP tools on an attempt token; see ARCHITECTURE.md).
+export const spawnLimits = Object.freeze({ depth: 3, children: 8 });
+export type TaskSpawn = { role: string; title: string; prompt: string; budget_tokens?: number };
+export type TaskHandoff = { to: 'queue' | `agent:${string}`; note: string };
 export type RoomRead = { room: string; since?: number };
 export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[A-Za-z0-9._/-]{1,140}$/.test(v);
 
@@ -89,6 +93,10 @@ export const check = {
   'room.post': (p: unknown): RoomPost | null => isObj(p) && isRoom(p.room) && str(p.text, 16 * 1024) && (p.reply_to === undefined || pos(p.reply_to))
     && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention)))
     && (p.kind === 'approval.reply' ? (p.decision === 'approve' || p.decision === 'deny') && pos(p.reply_to) : p.decision === undefined) ? p as RoomPost : null,
+  'task.spawn': (p: unknown): TaskSpawn | null => isObj(p) && isRoleName(p.role) && str(p.title, 200) && str(p.prompt, limits.prompt)
+    && (p.budget_tokens === undefined || pos(p.budget_tokens)) ? p as TaskSpawn : null,
+  'task.handoff': (p: unknown): TaskHandoff | null => isObj(p) && (p.to === 'queue' || (typeof p.to === 'string' && /^agent:[A-Za-z0-9._-]{1,128}$/.test(p.to)))
+    && text(p.note, 4096) ? p as TaskHandoff : null,
   'task.usage': (p: unknown): TaskUsage | null => isObj(p) && task(p) && nat(p.input_tokens) && nat(p.output_tokens)
     && (p.cost_usd === undefined || (typeof p.cost_usd === 'number' && Number.isFinite(p.cost_usd) && p.cost_usd >= 0)) ? p as TaskUsage : null,
   'room.read': (p: unknown): RoomRead | null => isObj(p) && isRoom(p.room) && (p.since === undefined || nat(p.since)) ? p as RoomRead : null,

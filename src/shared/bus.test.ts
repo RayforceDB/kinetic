@@ -47,3 +47,11 @@ test('mentions, message kinds, approvals and usage are validated', () => {
   expect(check['task.usage']({ task: 't7', attempt: 1, input_tokens: 1200, output_tokens: 300, cost_usd: 0.04 })).not.toBeNull();
   expect(check['task.usage']({ task: 't7', attempt: 1, input_tokens: -1, output_tokens: 0 })).toBeNull();
 });
+
+test('spawning and handing off work are validated', () => {
+  expect(check['task.spawn']({ role: 'test', title: 'Cover the parser', prompt: 'Write tests for src/parse.ts.', budget_tokens: 200000 })).not.toBeNull();
+  expect(check['task.spawn']({ role: 'Test!', title: 'x', prompt: 'y' })).toBeNull();
+  expect(check['task.handoff']({ to: 'queue', note: 'Needs someone who knows Rust.' })).not.toBeNull();
+  expect(check['task.handoff']({ to: 'agent:t9', note: '' })).not.toBeNull();
+  expect(check['task.handoff']({ to: 'bob', note: '' })).toBeNull();
+});
