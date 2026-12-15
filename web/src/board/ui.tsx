@@ -34,7 +34,14 @@ export function Avatar({ login, size = 24 }: { login: string; size?: number }) {
 /** The coding agent a task ran with: its mark and name. */
 /** A coding agent's mark; withName adds its name, model the model it ran on. */
 export function AgentMark({ agent, withName = false, model }: { agent: string | null | undefined; withName?: boolean; model?: string | null }) {
-  if (!agent) return null;
+  // Before a node says which agent runs a task: a neutral mark, so lists keep their shape.
+  if (!agent)
+    return (
+      <span className="agent agent-pending" title="the agent is starting">
+        <span className="agent-mark agent-x" aria-hidden="true">·</span>
+        <span className="sr-only">agent starting</span>
+      </span>
+    );
   const b = BRANDS[agent];
   return (
     <span className="agent" title={`${b?.title ?? agent}${model ? ` · ${model}` : ""}`}>

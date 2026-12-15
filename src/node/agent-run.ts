@@ -247,6 +247,8 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   if(stopping)throw new Stopped();
   // PWD too: OpenCode takes its project directory from it, not from the process's working directory.
   // KINETIC_INBOX: where the inbox hook finds this run's messages.
+  // Say at once which agent runs this, so the hub and the board show it before the first event.
+  journal([{type:'kinetic.start',agent:name,...o.model?{model:o.model}:{}}]);
   const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,PWD:dir,[INBOX_ENV]:join(dir,KINETIC_DIR,'inbox')},stdin:new Blob([buildPrompt(a,h.delivery,o.tools)]),stdout:'pipe',stderr:'pipe'});
   cli=proc;p.phase='running';tell();
   const errs=(async()=>{for await(const c of proc.stderr as ReadableStream<Uint8Array>){stderr=(stderr+Buffer.from(c).toString()).slice(-4096)}})();

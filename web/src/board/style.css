@@ -885,3 +885,4 @@ body { background: var(--bg); color: var(--ink); }
 .btn.upd { border-color: color-mix(in srgb, #5ec8d8 50%, var(--line)); color: #5ec8d8; background: transparent; }
 .person-nodes li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .person-nodes .node-st { margin-left: 0; }
+.agent-pending .agent-mark { opacity: 0.45; }
