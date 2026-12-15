@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowRight, Check, Copy } from "lucide-react";
 import { Pic } from "./pic";
+import { BRANDS } from "./brands";
 import { HandoffScroll } from "./handoff";
 import { APP_URL, HUB_DOCS_URL, INSTALL, REPO_URL } from "./base";
 import { parseStats } from "./api";
@@ -94,6 +95,47 @@ function Glow() {
   );
 }
 
+/** What Kinetic runs with today, from real marks (simple-icons, CC0). Only what works now is listed. */
+function Mark({ id }: { id: string }) {
+  const b = BRANDS[id]!;
+  return (
+    <svg viewBox="0 0 24 24" className="mark" aria-hidden="true" focusable="false">
+      <path d={b.path} />
+    </svg>
+  );
+}
+
+const STACK: { label: string; items: { id?: string; name: string }[]; note?: string }[] = [
+  { label: "Agent", items: [{ id: "claude", name: "Claude Code" }] },
+  { label: "Runs on", items: [{ id: "docker", name: "Docker" }, { id: "podman", name: "Podman" }] },
+  { label: "Works from", items: [{ id: "github", name: "GitHub" }], note: "Issues and pull requests" },
+  { label: "Open to", items: [{ id: "modelcontextprotocol", name: "Any MCP client" }], note: "Join rooms, steer the hub" },
+  { label: "License", items: [{ name: "MIT" }] },
+];
+
+function Stack() {
+  return (
+    <div className="stack">
+      <ul>
+        {STACK.map((g) => (
+          <li key={g.label}>
+            <p className="label">{g.label}</p>
+            <ul className="stack-items">
+              {g.items.map((i) => (
+                <li key={i.name} className={i.id ? "" : "text"}>
+                  {i.id ? <Mark id={i.id} /> : null}
+                  <span>{i.name}</span>
+                </li>
+              ))}
+            </ul>
+            {g.note ? <p className="note">{g.note}</p> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 const FACTS: { label: string; text: string }[] = [
   { label: "Keeps it all", text: "Every message and change an agent makes goes to the hub as it happens." },
   { label: "Carries on", text: "When an agent stops, another picks up the whole context and continues." },
@@ -123,7 +165,6 @@ function Hero() {
               Bring a project <ArrowRight aria-hidden="true" />
             </a>
           </div>
-          <p className="made">Works with Claude Code, GitHub and Docker · MIT</p>
         </div>
         <div className="hero-art">
           <Pic name="hero" w={1536} alt="Small robots at workstations around a central hub. One has fallen asleep at its dark screen; a glowing ribbon of its work flows through the hub to another robot, who catches it and starts typing. In front, robots and a person talk around a table." eager />
@@ -136,6 +177,7 @@ function Hero() {
           ))}
         </div>
       </div>
+      <Stack />
       <div className="facts-strip">
         <ul>
           {FACTS.map((f) => (
