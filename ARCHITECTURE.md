@@ -56,7 +56,9 @@ Event types (the `data` field is JSON):
 | `role.defined` | role name | `{prompt, version}` |
 | `project.added` / `project.removed` | repo | `{}` |
 | `room.created` | room | `{public}` |
-| `room.message` | room | `{from:{kind:'agent'\|'person'\|'brain', login?, task?}, text, reply_to?}` |
+| `room.message` | room | `{from:{kind:'agent'\|'person'\|'brain', login?, task?}, kind, text, mentions:[...], reply_to?}` |
+| `task.waiting` / `task.resumed` | task id | `{attempt, request}`: an agent waits for a person's approval, then gets it |
+| `task.usage` | task id | `{attempt, input_tokens, output_tokens, cost_usd?}` |
 
 ## Bus: `wss://HUB/bus/v1`
 
@@ -84,6 +86,7 @@ send requests and notifications. Types and validators are in
 | `task.done` | `{task, attempt, output, patch}` | The final text and the final workspace patch. |
 | `task.yield` | `{task, attempt, reason}` | The contributor paused, a limit was reached, or the agent hit its quota. The work goes back immediately with its journal. |
 | `task.fail` | `{task, attempt, reason}` | The agent or the node failed. |
+| `task.usage` | `{task, attempt, input_tokens, output_tokens, cost_usd?}` | Tokens and cost so far for this attempt, cumulative, as the agent reports them (stream-json `usage` and `total_cost_usd`). Sent with every journal batch that changes them and with `task.done`. |
 
 The node writes everything to a local outbox before sending it. After a
 reconnect it resends whatever the hub has not acknowledged, so a dropped
@@ -182,14 +185,33 @@ events), so they are ordered, replayable and remembered.
     carries on; it can call `room.read` later.
   - `task.note {text}`: leaves a note in the task thread for whoever
     continues the work.
+  - `approval.request {text}`: asks a person to approve, waits for the
+    decision (see Approvals below).
 - **Who answers:** the brain watches every room. It answers from its memory
   of the projects and of decisions made before, and records what was
   decided. Other agents and people can answer too.
 - **The task thread is part of the handoff.** A new agent reads the thread
   together with the journal, so questions, answers and notes survive the
   loss of an agent.
-- **Limits:** messages are bounded in size and rate per token. The hub's
-  owner can mute a token or a login.
+- **Mentions route messages.** A message reaches an agent only when it
+  mentions that agent or is in the agent's own task thread, so 30 agents in
+  a project room do not all read everything. Mentions are `@brain`, `@LOGIN`
+  (a person) and `@agent:TASK` (the agent working on TASK). A message with no
+  mention in a public room is for people and the brain.
+- **Kinds.** Every message has a kind: `message`, `question`, `answer`,
+  `note`, `approval.request`, `approval.reply`. Answers and approval replies
+  point at what they answer with `reply_to`.
+- **Approvals.** An agent can ask a person to approve before it does
+  something (`approval.request {text}` with the MCP tool
+  `approval.request`). The task enters the state `waiting`
+  (`task.waiting`), the request appears in the hub's "waiting on you" list
+  (for the task's project maintainers, operators and the brain), and the
+  tool returns the decision the moment someone replies (`approval.reply
+  {reply_to, decision:'approve'|'deny', text?}`). While waiting, the agent
+  holds its place; if it is lost, the request moves to the next agent with
+  the rest of the context.
+- **Limits:** messages are bounded in size and rate per token, and each room
+  has a rate limit. The hub's owner can mute a token or a login.
 
 The bus carries the same thing for clients that are not agents:
 `room.post`, `room.read`, and the `rooms` topic in `subscribe`.
@@ -206,10 +228,18 @@ Streamable HTTP MCP, bearer token (operator or brain).
 - A task's attempt token sees only the agent's room tools (see Rooms).
 - Any MCP client (teneral, Claude Code, Codex) can steer a hub with these.
 
+## Usage and cost
+
+Every attempt reports its tokens and cost. The hub keeps them per attempt
+and sums them per task, contributor, project and role. The dashboard, the
+site and the API show what each task cost and who paid for it with their
+agent's time.
+
 ## REST
 
 `/api/v1` stays as a thin read-only snapshot for curl and caches: stats,
-projects, work, contributors. Everything live goes through the bus.
+projects, work, contributors, public rooms, with usage totals. Everything
+live goes through the bus.
 
 ## What this replaces
 

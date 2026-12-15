@@ -24,7 +24,7 @@ export type Auth = { device: string; signature: string } | { token: string };
 export type Ready = { agents: number; projects: 'all' | string[] };
 export type TaskJournal = { task: string; attempt: number; n: number; entries: JournalEntry[] };
 export type TaskCheckpoint = { task: string; attempt: number; n: number; patch: string };
-export type TaskDone = { task: string; attempt: number; output: string; patch: string };
+export type TaskDone = { task: string; attempt: number; output: string; patch: string; usage?: Omit<TaskUsage, 'task' | 'attempt'> };
 export type YieldReason = 'paused' | 'limit' | 'quota' | 'stopped';
 export type TaskYield = { task: string; attempt: number; reason: YieldReason };
 export type TaskFail = { task: string; attempt: number; reason: string };
@@ -38,7 +38,12 @@ export type TaskAssign = {
 export type TaskCancel = { task: string; attempt: number; reason: string };
 export type Subscribe = { topics: string[]; since?: number };
 export type Event = { seq: number; ts: number; type: string; subject: string; data: unknown };
-export type RoomPost = { room: string; text: string; reply_to?: number };
+export type MessageKind = 'message' | 'question' | 'answer' | 'note' | 'approval.request' | 'approval.reply';
+export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'answer', 'note', 'approval.request', 'approval.reply'];
+// @brain, @LOGIN (a person), @agent:TASK (the agent working on TASK).
+export const isMention = (v: unknown): v is string => typeof v === 'string' && /^(brain|[A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
+export type RoomPost = { room: string; text: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; decision?: 'approve' | 'deny' };
+export type TaskUsage = { task: string; attempt: number; input_tokens: number; output_tokens: number; cost_usd?: number };
 export type RoomRead = { room: string; since?: number };
 export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[A-Za-z0-9._/-]{1,140}$/.test(v);
 
@@ -46,7 +51,7 @@ export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[
 export type NodeToHub = {
   auth: Auth; ready: Ready; subscribe: Subscribe; snapshot: Record<string, never>;
   'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail;
-  'room.post': RoomPost; 'room.read': RoomRead;
+  'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
 };
 export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event };
 
@@ -81,7 +86,11 @@ export const check = {
   'task.done': (p: unknown): TaskDone | null => isObj(p) && task(p) && text(p.output, limits.output) && text(p.patch, limits.patch) ? p as TaskDone : null,
   'task.yield': (p: unknown): TaskYield | null => isObj(p) && task(p) && ['paused', 'limit', 'quota', 'stopped'].includes(p.reason as string) ? p as TaskYield : null,
   'task.fail': (p: unknown): TaskFail | null => isObj(p) && task(p) && text(p.reason, 4096) ? p as TaskFail : null,
-  'room.post': (p: unknown): RoomPost | null => isObj(p) && isRoom(p.room) && str(p.text, 16 * 1024) && (p.reply_to === undefined || pos(p.reply_to)) ? p as RoomPost : null,
+  'room.post': (p: unknown): RoomPost | null => isObj(p) && isRoom(p.room) && str(p.text, 16 * 1024) && (p.reply_to === undefined || pos(p.reply_to))
+    && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention)))
+    && (p.kind === 'approval.reply' ? (p.decision === 'approve' || p.decision === 'deny') && pos(p.reply_to) : p.decision === undefined) ? p as RoomPost : null,
+  'task.usage': (p: unknown): TaskUsage | null => isObj(p) && task(p) && nat(p.input_tokens) && nat(p.output_tokens)
+    && (p.cost_usd === undefined || (typeof p.cost_usd === 'number' && Number.isFinite(p.cost_usd) && p.cost_usd >= 0)) ? p as TaskUsage : null,
   'room.read': (p: unknown): RoomRead | null => isObj(p) && isRoom(p.room) && (p.since === undefined || nat(p.since)) ? p as RoomRead : null,
 };
 

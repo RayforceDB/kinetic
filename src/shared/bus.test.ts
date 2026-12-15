@@ -37,3 +37,13 @@ test('rooms and the attempt MCP token are validated', () => {
   expect(checkFromHub['task.assign']({ ...a, mcp: { url: 'https://hub.example.org/mcp', token: 'tok' } })).not.toBeNull();
   expect(checkFromHub['task.assign']({ ...a, mcp: { url: 'file:///etc', token: 'tok' } })).toBeNull();
 });
+
+test('mentions, message kinds, approvals and usage are validated', () => {
+  expect(check['room.post']({ room: '#o/r', text: 'Which migration style?', kind: 'question', mentions: ['brain', 'agent:t7'] })).not.toBeNull();
+  expect(check['room.post']({ room: '#o/r', text: 'x', mentions: ['not a mention!'] })).toBeNull();
+  expect(check['room.post']({ room: '#task/t7', text: 'ok', kind: 'approval.reply', reply_to: 12, decision: 'approve' })).not.toBeNull();
+  expect(check['room.post']({ room: '#task/t7', text: 'ok', kind: 'approval.reply', decision: 'approve' })).toBeNull();
+  expect(check['room.post']({ room: '#task/t7', text: 'ok', decision: 'deny' })).toBeNull();
+  expect(check['task.usage']({ task: 't7', attempt: 1, input_tokens: 1200, output_tokens: 300, cost_usd: 0.04 })).not.toBeNull();
+  expect(check['task.usage']({ task: 't7', attempt: 1, input_tokens: -1, output_tokens: 0 })).toBeNull();
+});
