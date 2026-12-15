@@ -870,3 +870,18 @@ body { background: var(--bg); color: var(--ink); }
 .rule-when { margin: 6px 0 0; font-size: 0.8125rem; }
 .reserve p { margin: 0 0 6px; }
 .reserve .warn { color: var(--accent); }
+/* Updates: one colour, apart from the node statuses. */
+.node-upd, .upd-ind { --upd: #5ec8d8; display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px; font-size: 0.75rem; white-space: nowrap;
+  color: var(--upd); background: color-mix(in srgb, var(--upd) 12%, transparent); border: 1px solid color-mix(in srgb, var(--upd) 35%, transparent); text-decoration: none; }
+.node-upd svg, .upd-ind svg { width: 13px; height: 13px; }
+.node-upd.upd-updating svg { animation: upd-spin 1.6s linear infinite; }
+.node-upd.upd-updated { --upd: #7fbf95; }
+@keyframes upd-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .node-upd.upd-updating svg { animation: none; } }
+.upd-ind { font: 500 0.6875rem var(--mono); letter-spacing: 0.06em; }
+.upd-ind:hover { background: color-mix(in srgb, var(--upd) 20%, transparent); }
+.upd-text { color: #5ec8d8; }
+.upd-stat dd, .upd-stat dt svg { color: #5ec8d8; }
+.btn.upd { border-color: color-mix(in srgb, #5ec8d8 50%, var(--line)); color: #5ec8d8; background: transparent; }
+.person-nodes li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.person-nodes .node-st { margin-left: 0; }

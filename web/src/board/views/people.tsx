@@ -1,4 +1,5 @@
 import * as L from "lucide-react";
+import { PersonNodes } from "./nodes";
 import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
@@ -122,6 +123,7 @@ export function Person({ login }: { login: string }) {
           <ul className="plain-list">{now.map((c) => <li key={c.id}><span className="dot live" aria-hidden="true" /> <AgentMark agent={c.live!.agent} model={c.live!.model} /> <Link to={taskPath(c.id)}>{c.title}</Link> <span className="muted">· {c.repo}#{c.number} · {span(c.live!.since, Date.now())}</span></li>)}</ul>
         </Section>
       )}
+      <PersonNodes login={login} />
       <Section title="Tasks" id="u-tasks" icon={NavIcon.tasks}>
         {p === undefined ? <p className="quiet">Loading...</p> : !p || !p.recent.length ? <p className="quiet">No agent of @{login} has worked on a task on this hub.</p> : (
           <div className="table-wrap">

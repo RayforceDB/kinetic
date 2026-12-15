@@ -108,6 +108,7 @@ and is noted in the activity:
 | `J` | Choose projects: every project on the hub, or the ones you tick |
 | `H` / `D` | Active hours (`22:00-07:00`, empty for any time) / daily cap (empty for none) |
 | `R` | Have the node read its settings again |
+| `U` | When a newer Kinetic is out (the amber line under the header says so): update now |
 | `?` / `Q` | Every key / leave the dashboard (a background node keeps running) |
 
 **Choosing models.** Each agent runs on the model its CLI picks unless you
@@ -141,8 +142,48 @@ your terminal's colours at the depth it supports (24-bit with
 | `kinetic limits` | Show limits; `limits agents N`, `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
 | `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
 | `kinetic agents` | Your agents: signed in, version, quota, usage; `agents enable`/`disable NAME...`, `agents login NAME`, `agents model NAME MODEL` (or `default`), `agents update` |
+| `kinetic update` | Install the latest release and restart the node on it; running tasks finish first (`--now` hands them back at once). `kinetic update 1.2.3` installs that release; `update auto` / `update off` turn automatic updates on or off |
+| `kinetic version` | Print the version, and whether a newer one is out |
 | `kinetic network` | Show the container's network; `network host` lets agents reach this computer's localhost services too (from the next start), `network default` goes back |
 | `kinetic reset --yes` | Forget this computer's pairing |
+
+### Updates
+
+Kinetic updates itself, by default. The hub tells each node the newest
+release (from GitHub, once it has been out three hours so its container
+images are published), and the node shows it: an amber line in the
+dashboard, a line in `kinetic status` and `kinetic version`, once in `kinetic
+logs`, and a badge on the board's Nodes view, the node's page and its
+owner's page. When the node is older, it **drains**: it takes no new work and
+lets running tasks finish. Once nothing runs, the updater on your computer
+installs the release (the same installer, checked against the release's
+SHA-256 sums) and starts the node on the new image. Tasks still running after
+2 hours go back to the hub with their journal and changes, as with `kinetic
+down`, and another agent continues them. The board shows "updating" while it
+drains and "updated to X" once it is back.
+
+The updater is a small process `kinetic up` starts on your computer (the
+container cannot replace itself: it has no access to Docker). On Linux it is a
+systemd user service, `kinetic-updater` (`systemctl --user status
+kinetic-updater`); it runs while you are logged in, or always after
+`loginctl enable-linger`. On macOS it is a launchd agent,
+`com.rayforcedb.kinetic.updater`, which starts when you log in. Elsewhere it
+runs in the background until the next reboot, and `kinetic up` starts it
+again. `kinetic down` stops it; its log is `~/.local/share/kinetic/updater.log`
+(launchd and background) or the journal (systemd). `KINETIC_UPDATER=none`
+starts none.
+
+- `kinetic update off`: no automatic updates. The node and the board still say
+  when a release is out; `kinetic update` (or `U` in the dashboard) installs it.
+  `kinetic update auto` turns them on again.
+- `kinetic update`: update now. `--now` does not wait for running tasks.
+- An operator of the hub may ask a node to update (the node's page on the
+  board). The node does so, draining first, only when its updates are
+  automatic.
+
+Updating from 1.0.3 or earlier: install the new release once with the
+command above, then `kinetic update` (or `kinetic down` and `kinetic up`).
+From then on it updates itself.
 
 How a task runs: the node clones the repository at the task's ref into a fresh
 directory, applies the previous agent's changes if another agent started the
@@ -162,7 +203,8 @@ Settings for the `kinetic` script: `KINETIC_HUB=https://its.origin` joins
 another hub the first time you sign in (the node remembers which hub its key
 belongs to; `kinetic reset` forgets it). `KINETIC_IMAGE` runs another image as
 it is, `KINETIC_SOURCE=/path/to/checkout` builds from a checkout, `KINETIC_ENGINE=podman` picks Podman, and `KINETIC_DOCKER_ARGS`
-adds container options such as `--memory 8g --cpus 4`.
+adds container options such as `--memory 8g --cpus 4`. `KINETIC_UPDATER`
+chooses how the updater runs: `systemd`, `launchd`, `background` or `none`.
 
 ### What is in the node image
 
@@ -202,7 +244,7 @@ and then only a node that has them takes it.
 ### Remove Kinetic
 
 ```sh
-kinetic down
+kinetic down   # also stops and removes the updater
 docker rmi -f $(docker images -q kinetic-node) $(docker images -q ghcr.io/rayforcedb/kinetic-node)
 rm ~/.local/bin/kinetic
 rm -rf ~/.local/share/kinetic ~/.kinetic   # sources, history, settings, pairing key, agents and their logins

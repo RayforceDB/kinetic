@@ -23,6 +23,11 @@ export type NodeCard = {
   // The toolchains it reported, by command with their versions (pkg:NAME: a Debian package its agents
   // added), and the requirements they meet; null when its kinetic is too old to say.
   tools?: Record<string, string> | null; provides?: string[];
+  // Updates: the newest release the hub knows; whether this node is older; what it says of its own
+  // updates (null: its kinetic is too old to say); its last update in the past week.
+  latest?: string | null; update_available?: boolean;
+  update?: { mode: "auto" | "off"; updater: boolean; state: "current" | "available" | "draining" | "updating"; to?: string } | null;
+  updated?: { from: string; at: number } | null;
 };
 type Attempt = { task: number; attempt: number; agent: string | null; model?: string | null; assigned_at: number; ended_at: number | null; outcome: string | null; reason: string | null; repo: string; number: number; title: string; role: string } & Omit<Usage, "attempts">;
 type Detail = { node: NodeCard; attempts: Attempt[]; history: { seq: number; ts: number; type: string; data: any }[]; operator: boolean };
@@ -91,6 +96,28 @@ function Status({ n }: { n: NodeCard }) {
   return <span className={`node-st st-${st}`}><span className="st-dot" aria-hidden="true" /> {text}</span>;
 }
 
+/** What a node's update looks like: updating, an update available, or just updated. Null when there is nothing to say. */
+export function updateState(n: NodeCard): { kind: "updating" | "available" | "updated"; text: string; title: string } | null {
+  const u = n.update;
+  if (n.online && u && (u.state === "draining" || u.state === "updating"))
+    return { kind: "updating", text: u.state === "draining" ? `updating to ${u.to ?? n.latest ?? "the latest"} · finishing tasks` : `updating to ${u.to ?? n.latest ?? "the latest"}…`,
+      title: u.state === "draining" ? "It takes no new work; once its running tasks finish, its computer installs the new release and starts it again." : "Its computer is installing the new release and starting it again." };
+  if (n.update_available && n.latest)
+    return { kind: "available", text: `update available → ${n.latest}`,
+      title: !u ? `Kinetic ${n.latest} is out; this node runs ${n.version}, too old to update itself: its owner runs kinetic update.`
+        : u.mode === "off" ? `Kinetic ${n.latest} is out. Its owner turned automatic updates off: they run kinetic update.`
+        : !u.updater ? `Kinetic ${n.latest} is out. No updater runs on its computer: kinetic up starts it, or kinetic update installs the release.`
+        : `Kinetic ${n.latest} is out. It updates itself as soon as it is idle.` };
+  if (n.updated && Date.now() - n.updated.at < 24 * 3600_000)
+    return { kind: "updated", text: `updated to ${n.version}`, title: `From ${n.updated.from}, ${ago(n.updated.at)}` };
+  return null;
+}
+function UpdateBadge({ n }: { n: NodeCard }) {
+  const u = updateState(n);
+  if (!u) return null;
+  return <span className={`node-upd upd-${u.kind}`} title={u.title}>{u.kind === "updated" ? <L.CircleCheck aria-hidden="true" /> : <L.ArrowUpCircle aria-hidden="true" />} {u.text}</span>;
+}
+
 const label = (n: NodeCard) => n.name ?? n.device ?? `node ${n.pin.slice(0, 8)}`;
 const usageLine = (u: Usage) => `${tokens(u.input_tokens + u.output_tokens)} · ${cost(u.cost_usd)}`;
 
@@ -104,6 +131,7 @@ function NodeRow({ n }: { n: NodeCard }) {
           <span className="muted small mono">{n.pin.slice(0, 12)}</span>
         </div>
         <Status n={n} />
+        <UpdateBadge n={n} />
       </header>
       <dl className="node-facts">
         <div><dt><L.User aria-hidden="true" /> Owner</dt><dd>{n.login ? <Link to={personPath(n.login)} className="who"><Avatar login={n.login} size={18} />@{n.login}</Link> : <span className="muted">unknown</span>}</dd></div>
@@ -131,7 +159,8 @@ function NodeRow({ n }: { n: NodeCard }) {
         </ul>
       )}
       <footer className="node-foot muted small">
-        {n.version ? <span><L.Tag aria-hidden="true" /> kinetic {n.version}</span> : null}
+        {n.version ? <span><L.Tag aria-hidden="true" /> kinetic {n.version}{n.latest && n.latest !== n.version && n.update_available ? <span className="upd-text"> · {n.latest} out</span> : null}</span> : null}
+        {n.update ? <span title={n.update.mode === "auto" ? "It updates itself when idle" : "Its owner runs kinetic update"}><L.RefreshCw aria-hidden="true" /> updates {n.update.mode === "auto" ? (n.update.updater ? "automatic" : "automatic, no updater running") : "off"}</span> : null}
         <span><L.Cable aria-hidden="true" /> {n.protocol}</span>
       </footer>
     </article>
@@ -145,6 +174,7 @@ export function Nodes() {
   const { data, error } = useLive<{ nodes: NodeCard[]; operator: boolean }>("nodes.list", {}, signedIn);
   const list = data?.nodes ?? [];
   const online = list.filter((n) => n.online);
+  const outdated = online.filter((n) => n.update_available).length;
   return (
     <div className="page wide">
       <div className="page-head">
@@ -156,6 +186,7 @@ export function Nodes() {
         <dl className="stats">
           <div><dt><L.Server aria-hidden="true" /> Online</dt><dd>{s.agents.nodes}<span className="sub">nodes</span></dd></div>
           <div><dt><L.Bot aria-hidden="true" /> Agents</dt><dd>{s.agents.agents}<span className="sub">may run now</span></dd></div>
+          {signedIn && data ? <div className={outdated ? "upd-stat" : undefined}><dt><L.ArrowUpCircle aria-hidden="true" /> Can update</dt><dd>{outdated}<span className="sub">{list.find((n) => n.latest)?.latest ? `to ${list.find((n) => n.latest)!.latest}` : "nodes"}</span></dd></div> : null}
         </dl>
       </div>
       {!signedIn ? (
@@ -186,6 +217,7 @@ const HISTORY: Record<string, (d: any) => string> = {
   "node.ready": () => "Connected",
   "node.lost": () => "Disconnected; its running work went back to the queue",
   "node.held": (d) => `${d.hold ? "Held" : "Let go"} by ${d.by?.login ? "@" + d.by.login : d.by?.token ?? "an operator"}`,
+  "node.update": (d) => `Asked to update to ${d.latest} by ${d.by?.login ? "@" + d.by.login : d.by?.token ?? "an operator"}`,
   "node.released": (d) => `${d.attempts?.length ?? 0} running task${d.attempts?.length === 1 ? "" : "s"} handed back by ${d.by?.login ? "@" + d.by.login : d.by?.token ?? "an operator"}`,
 };
 const OUTCOME: Record<string, string> = { done: "done", yield: "handed back", lost: "lost", failed: "failed", cancelled: "cancelled", handoff: "handed off" };
@@ -203,10 +235,11 @@ export function NodeView({ pin }: { pin: string }) {
   const signedIn = s.viewer.kind === "person";
   const { data, error, reload } = useLive<Detail>("node.get", { pin }, signedIn);
   const [busy, setBusy] = useState("");
-  const act = async (what: "hold" | "release", hold?: boolean) => {
+  const act = async (what: "hold" | "release" | "update", hold?: boolean) => {
     if (what === "release" && !confirm("Hand back every task this node runs? Its agents stop after a last checkpoint and the tasks go to other agents.")) return;
+    if (what === "update" && !confirm("Update this node? It takes no new work, lets its running tasks finish (at most 2 hours), then its computer installs the new release and starts it again.")) return;
     setBusy(what);
-    try { await call(what === "hold" ? "node.hold" : "node.release", what === "hold" ? { pin, hold } : { pin }); reload(); } catch (e) { alert((e as Error).message); } finally { setBusy(""); }
+    try { await call(what === "hold" ? "node.hold" : what === "update" ? "node.update" : "node.release", what === "hold" ? { pin, hold } : { pin }); reload(); } catch (e) { alert((e as Error).message); } finally { setBusy(""); }
   };
   if (!signedIn) return <div className="page"><Empty pic="hand" title="Nodes are shown to their owners."><p>{s.session.signIn ? <><a href={signInUrl()}>Sign in with GitHub</a> to see yours.</> : null}</p></Empty></div>;
   if (error) return <div className="page"><Empty pic="hand" title="No such node, or not yours."><p><Link to="/nodes">See your nodes</Link>.</p></Empty></div>;
@@ -225,6 +258,13 @@ export function NodeView({ pin }: { pin: string }) {
             <button type="button" className="btn" disabled={!!busy} onClick={() => void act("hold", !n.hold)}>
               {n.hold ? <><L.Play aria-hidden="true" /> Let it take work</> : <><L.Hand aria-hidden="true" /> Hold: no new work</>}
             </button>
+            {n.update_available && (
+              <button type="button" className="btn upd" disabled={!!busy || !n.online || n.update?.state === "draining" || n.update?.state === "updating" || n.update?.mode === "off" || !n.update?.updater}
+                title={!n.online ? "It is offline" : !n.update ? "Too old to update itself: its owner runs kinetic update" : n.update.mode === "off" ? "Its owner turned automatic updates off" : !n.update.updater ? "No updater runs on its computer" : `Update to ${n.latest}: running tasks finish first`}
+                onClick={() => void act("update")}>
+                <L.ArrowUpCircle aria-hidden="true" /> {n.update?.state === "draining" || n.update?.state === "updating" ? "Updating…" : `Update this node to ${n.latest}`}
+              </button>
+            )}
             <button type="button" className="btn danger" disabled={!!busy || !n.running.length} onClick={() => void act("release")}>
               <L.Undo2 aria-hidden="true" /> Hand back {n.running.length || ""} running
             </button>
@@ -268,5 +308,45 @@ export function NodeView({ pin }: { pin: string }) {
         ) : <p className="quiet">Nothing yet.</p>}
       </Section>
     </div>
+  );
+}
+
+/** The header's note for operators: how many nodes online run an older Kinetic. */
+export function UpdatesIndicator() {
+  const s = useHub();
+  const { data } = useLive<{ nodes: NodeCard[]; operator: boolean }>("nodes.list", {}, s.viewer.kind === "person" && s.viewer.operator);
+  if (!data?.operator) return null;
+  const n = data.nodes.filter((x) => x.online && x.update_available);
+  if (!n.length) return null;
+  const updating = n.filter((x) => x.update?.state === "draining" || x.update?.state === "updating").length;
+  return (
+    <Link to="/nodes" className="upd-ind" label={`Kinetic ${n[0]!.latest} is out: ${n.length} node${n.length === 1 ? "" : "s"} can update${updating ? `, ${updating} updating now` : ""}`}>
+      <L.ArrowUpCircle aria-hidden="true" /> {n.length} node{n.length === 1 ? "" : "s"} can update{updating ? ` · ${updating} updating` : ""}
+    </Link>
+  );
+}
+
+/** A person's own nodes, on their page: what they run and whether an update is waiting. Only for them and the operators. */
+export function PersonNodes({ login }: { login: string }) {
+  const s = useHub();
+  const mine = s.viewer.kind === "person" && (s.viewer.operator || s.viewer.login?.toLowerCase() === login.toLowerCase());
+  const { data } = useLive<{ nodes: NodeCard[]; operator: boolean }>("nodes.list", {}, mine);
+  if (!mine || !data) return null;
+  const list = data.nodes.filter((n) => n.login?.toLowerCase() === login.toLowerCase());
+  if (!list.length) return null;
+  const waiting = list.filter((n) => n.update_available).length;
+  return (
+    <Section title={`Nodes · ${list.length}${waiting ? ` · ${waiting} can update` : ""}`} id="u-nodes" icon={L.Server}>
+      <ul className="plain-list person-nodes">
+        {list.map((n) => (
+          <li key={n.pin}>
+            <Status n={n} /> <Link to={nodePath(n.pin)}>{label(n)}</Link>
+            <span className="muted small mono">kinetic {n.version ?? "?"}</span>
+            <UpdateBadge n={n} />
+            {n.update_available && n.update?.mode === "off" && s.viewer.login?.toLowerCase() === login.toLowerCase() ? <span className="muted small">run <code>kinetic update</code> on it</span> : null}
+          </li>
+        ))}
+      </ul>
+    </Section>
   );
 }

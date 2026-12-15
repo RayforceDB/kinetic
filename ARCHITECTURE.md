@@ -82,7 +82,9 @@ send requests and notifications. Types and validators are in
 
 ### Connecting
 
-1. The hub sends a `hello` notification: `{protocol:'kinetic.bus.v1', nonce, now}`.
+1. The hub sends a `hello` notification: `{protocol:'kinetic.bus.v1', nonce, now, latest?}`.
+   `latest` is the newest Kinetic release the hub knows; an older node updates
+   itself (HUB.md, Node updates). A node drops a `latest` that is not a version.
 2. A node answers with `auth`:
    `{device, signature}`. The signature is ed25519 over
    `"kinetic.bus.v1\n" + nonce`, made with the node's paired key (pairing is
@@ -95,7 +97,7 @@ send requests and notifications. Types and validators are in
 
 | method | params | meaning |
 | --- | --- | --- |
-| `ready` | `{agents, projects:'all'\|[repo...], tools?}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. `tools {COMMAND: VERSION}`: the toolchains its agents can run (python3, gcc, make, cargo, go, node, javac, ...; Debian packages agents added as `pkg:NAME`; at most 64), looked for at start and after every task. |
+| `ready` | `{agents, projects:'all'\|[repo...], tools?}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. `tools {COMMAND: VERSION}`: the toolchains its agents can run (python3, gcc, make, cargo, go, node, javac, ...; Debian packages agents added as `pkg:NAME`; at most 64), looked for at start and after every task. `update {mode, updater, state, to?}`: how the node updates (mode `auto`\|`off`; `updater`: the host's updater is attached; state `current`\|`available`\|`draining`\|`updating`). |
 | `task.journal` | `{task, attempt, n, entries, agent?}` | The agent's events as they happen: messages, tool calls and results, from the agent CLI's JSON stream, each tagged with `agent` (the CLI that wrote it). `n` is the per-attempt sequence, so delivery is idempotent. |
 | `task.checkpoint` | `{task, attempt, n, patch}` | A snapshot of the workspace: `git diff` against the task's base ref, after every agent turn that changed files. |
 | `task.done` | `{task, attempt, output, patch, agent?}` | The final text and the final workspace patch. |
@@ -113,6 +115,8 @@ connection loses nothing the node produced.
 | --- | --- | --- |
 | `task.assign` | `{task, attempt, role:{name,prompt}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. |
 | `task.cancel` | `{task, attempt, reason}` | Stop, for example because the PR got a new head. |
+| `hub.latest` | `{latest}` | The hub learned of a newer release while the node was connected. |
+| `node.update` | `{latest, by?}` | An operator asks the node to update. It drains first, and goes ahead only when its owner left updates automatic. |
 
 The hub pushes `task.assign` as soon as a matching task and a free agent
 exist. Nothing polls.

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowUpRight, CircleCheck, Coins, Hand, LogOut, Bot } from "lucide-react";
 import { SideNav } from "./nav";
-import { Nodes, NodeView } from "./views/nodes";
+import { Nodes, NodeView, UpdatesIndicator } from "./views/nodes";
 import { Logo } from "../site/logo";
 import { signInUrl, signOut, useHub } from "./hub";
 import { cost, tokens } from "./format";
@@ -140,6 +140,7 @@ export function App() {
           </span>
           <Counters />
           <div className="bar-end">
+            <UpdatesIndicator />
             <a className="site-link" href={SITE} rel="noopener">
               <span className="long">Project </span>site <ArrowUpRight aria-hidden="true" />
             </a>

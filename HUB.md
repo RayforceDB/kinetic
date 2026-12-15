@@ -216,6 +216,7 @@ silently.
 | `KINETIC_HUB_GITHUB_WEBHOOK_SECRET` | | The app's webhook secret (16 to 256 characters). Without it `/github/webhook` answers 503 and no labelled work arrives |
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
+| `KINETIC_HUB_RELEASE_CHECK` | `true` | Ask GitHub for the newest Kinetic release (at start, then every 6 hours), which [nodes update to](#node-updates). `false`: the hub's own version is the newest it announces |
 
 Without either verifier setting, `kinetic-hub serve` reads the verifier on
 stdin, as hubs before 1.0 did:
@@ -268,6 +269,32 @@ before 1.0 cannot talk to a 1.0 hub: contributors install the new node with
 A hub refuses to start on a database from a newer version, so a downgrade
 cannot damage it. To go back, restore the backup taken before the upgrade,
 then install the older binary.
+
+## Node updates
+
+Nodes update themselves (README, Updates). The hub says which release is the
+newest: its own version, or a newer release of RayforceDB/kinetic on GitHub
+(`/releases/latest`, asked at start, then every 6 hours, and when a node
+connects after that long without an answer). A release is announced once it
+has been out 3 hours, when its container images are published. Nodes hear it
+in `hello` (`latest`) and, when the hub learns of it later, in `hub.latest
+{latest}`. A node older than it, with automatic updates on and its
+computer's updater running, takes no new work (`ready` says `agents: 0`,
+`reason: "updating to X"`), lets its tasks finish (2 hours at most, then
+hands them back with their work) and is replaced by the updater. Each node
+reports `update {mode: auto|off, updater, state: current|available|draining|updating, to}`
+in `ready`.
+
+On the board, operators see "N nodes can update" in the header and a "Can
+update" count on Nodes; each node's card shows "update available → X",
+"updating…" or "updated to X" (for a day), and its owner sees the same on
+their own page. An operator may ask a node to update now: "Update this node"
+on its page, `node.update {pin}` on the bus. The hub sends the node
+`node.update {latest, by}` and records a `node.update` event; the node goes
+ahead only when its owner left updates automatic and its updater runs.
+`capacity` gives the brain `latest`, `nodes_outdated` and each node's
+`version`, `outdated` and `updating`; `nodes_list` each node's `latest`,
+`update_available`, `update` and `updated {from, at}`.
 
 ## Backups
 
@@ -661,8 +688,10 @@ everything on the hub, and from there one layer at a time.
   history. A node sends this with `ready` on every change. Operators may
   *hold* a node (it takes no new work: `node.hold {pin, hold}`) and *hand
   back* what it runs (`node.release {pin}`: the attempts go back to the
-  queue and the node's agents stop after a last checkpoint). `node.*`
-  events reach operators and the node's owner only.
+  queue and the node's agents stop after a last checkpoint), and ask a node
+  to update to the newest release (`node.update {pin}`; see
+  [Node updates](#node-updates)). `node.*` events reach operators and the
+  node's owner only.
 - **Task**: its state, the handoff timeline ("@carol's Gemini CLI stopped: out
   of quota", then "@dave's OpenCode continued"), the live journal (what the
   agent says, its tool calls folded, the files it changes), checkpoints,
@@ -903,14 +932,15 @@ owner did not ask for the work, it has what the task requires (the task's
 | `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it") |
 | `by_agent {NAME: {enabled_on, ready_on, quota_on, running, free, quota_until?}}` | Each coding-agent CLI as the nodes report it: nodes it is enabled and ready on, nodes out of its quota and the earliest end of one (epoch ms, 0: until resumed), tasks it runs, and the free agents of the nodes it is ready on (a node's free slots count for every CLI ready there) |
 | `projects [{repo, nodes, free, open, takeable}]` | Each project (registered, with open tasks, or chosen by a node): unheld online nodes that chose it, their free agents, its open and takeable tasks |
-| `nodes [{pin, name, login, agents, running, free, hold, projects, agents_ready, tools, provides}]` | Each online node, briefly, with its toolchains (`null`: it did not say) and the requirements they meet |
+| `nodes [{pin, name, login, version, outdated, updating, agents, running, free, hold, projects, agents_ready, tools, provides}]` | Each online node, briefly, with its kinetic version (outdated: older than `latest`; updating: draining for an update), its toolchains (`null`: it did not say) and the requirements they meet |
+| `latest`, `nodes_outdated` | The newest Kinetic release the hub knows, and how many nodes online are older ([Node updates](#node-updates)) |
 | `idle` | Agents are free and nothing open is theirs to take |
 | `deficit`, `replenish` | Free slots no open task can fill, why, and what would fill them (see Deficit) |
 
 `nodes_list {}` and `node_get {pin}` give the nodes as the board's Nodes view
 shows them to operators: owner, name, version, online, hold, agents and
 limit, paused and why, chosen projects, each CLI with its state, its
-toolchains (`tools`, `provides`), the tasks running, usage, and for one node its last 100 attempts and its history.
+toolchains (`tools`, `provides`), the tasks running, usage, updates (`latest`, `update_available`, `update`, `updated`), and for one node its last 100 attempts and its history.
 
 The brain need not ask over and over. On the bus topic `capacity` (tokens and
 operators signed in on the board) the hub writes `hub.idle` the moment agents

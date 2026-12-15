@@ -630,7 +630,8 @@ export function render(view: View, width: number, height: number, opts: RenderOp
   const blocked = hasStatus || big ? '' : blockedBy(limits);
   if (big) out.push(...bigHeader(view, w, limits, above ? `↑ ${above} more` : ''));
   else if (hasHeader) out.push(emit(fit(header(clean(view?.node), clean(view?.connection), w, clean(view?.login), clean(view?.connectionKind), blocked), w), S.bar));
-  if (hasUpdate) out.push(emit(fit([['', ' '], [S.warn, '↑ ' + update]], w)));
+  // In the one accent, amber: a badge, then what to do.
+  if (hasUpdate) out.push(emit(fit([['', ' '], [S.badge, ' ↑ UPDATE '], ['', ' '], [S.key, update]], w)));
   for (const row of codeRows) out.push(emit(fit(row, w)));
   if (hasStatus) out.push(emit(limitsLine(limits!, w), S.bar));
   if (hasRules && !big) out.push(emit(fit(rule(w, above ? `↑ ${above} more` : ''), w)));

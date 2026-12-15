@@ -31,6 +31,37 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   on the board beside the roles.
 - Database schema version 14 (`rule`, `rule_task`, `task.stale_at`); the hub
   migrates on start.
+- Nodes update themselves. The hub tells every node the newest release (its
+  own version, or a newer one on GitHub, asked at start and every 6 hours and
+  announced once it has been out 3 hours, so its images are published;
+  `KINETIC_HUB_RELEASE_CHECK=false` turns the asking off). A node older than
+  it drains: it takes no new work, running tasks finish (after 2 hours they go
+  back to the hub with their work), and then the updater on the contributor's
+  computer installs the release and starts the node on it.
+- The updater: `kinetic up` starts it as a systemd user service on Linux
+  (`kinetic-updater`), a launchd agent on macOS
+  (`com.rayforcedb.kinetic.updater`), or a background process elsewhere;
+  `kinetic down` removes it. It waits on the node through `docker exec`
+  (`kinetic await-update`), polls nothing, and installs only the latest
+  official release, verified against its SHA-256 sums.
+- `kinetic update` installs the latest release now and restarts the node on
+  it after its running tasks finish (`--now`: at once; `kinetic update 1.2.3`:
+  that release). `kinetic update off` / `auto` turn automatic updates off or
+  on (on by default).
+- An update is visible everywhere: an amber line under the dashboard's header
+  with `U` to update now, `kinetic status`, `kinetic version`, the node's log,
+  the setup's Start step; on the board a badge on each node ("update available
+  → X", "updating…", "updated to X"), "N nodes can update" in the header for
+  operators, a "Can update" count on Nodes, the contributor's own nodes on
+  their page, and an operator's "Update this node" on the node's page
+  (`node.update`; the node goes ahead only when its updates are automatic).
+- Bus (additive): `hello` carries `latest`; the hub sends `hub.latest` when it
+  learns of a newer release and `node.update` when an operator asks; `ready`
+  carries `update` (mode, updater, state, to). `capacity` and `nodes_list`
+  give each node's `version`, `outdated`/`update_available` and update state,
+  and `capacity` the `latest` release and `nodes_outdated`.
+- Releases include `install.sh`, which `kinetic update` runs after checking it
+  against the release's `SHA256SUMS`.
 
 ## 1.0.3
 
