@@ -26,7 +26,7 @@ interface Target {
   out: string;
   /** Remote URLs the bundled script may contain, as host prefixes (React ships a few in strings). */
   scriptHosts?: string[];
-  /** The public site: avatar images, the API base, the display font and illustrations. */
+  /** The public site: avatar images, the API base, the mono font and illustrations. */
   site?: {
     apiBase: string;
     /** CSP connect-src sources. */
@@ -92,12 +92,10 @@ async function build(t: Target) {
   const faces = [
     `@font-face{font-family:Manrope;font-weight:200 800;src:url(data:font/woff2;base64,${(await font("@fontsource-variable/manrope", "manrope-latin-wght-normal.woff2")).toString("base64")})}`,
   ];
-  if (t.site) {
-    for (const style of ["normal", "italic"])
-      faces.push(
-        `@font-face{font-family:"Instrument Serif";font-weight:400;font-style:${style};font-display:swap;src:url(data:font/woff2;base64,${(await font("@fontsource/instrument-serif", `instrument-serif-latin-400-${style}.woff2`)).toString("base64")})}`,
-      );
-  }
+  if (t.site)
+    faces.push(
+      `@font-face{font-family:"JetBrains Mono";font-weight:100 800;font-display:swap;src:url(data:font/woff2;base64,${(await font("@fontsource-variable/jetbrains-mono", "jetbrains-mono-latin-wght-normal.woff2")).toString("base64")})}`,
+    );
   await Bun.write(join(t.out, "style.css"), (await readFile(join(t.out, "style.css"), "utf8")) + faces.join(""));
 
   const csp = (html: string) => (t.site ? html.replaceAll("%CONNECT_SRC%", t.site.connect) : html);

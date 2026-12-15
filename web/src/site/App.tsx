@@ -8,6 +8,7 @@ import { applyTheme, storedTheme, type Theme } from "./theme";
 
 const NAV: { to: string; label: string; page: Route["page"][] }[] = [
   { to: "#/how", label: "How it works", page: [] },
+  { to: "#/oss", label: "Open source", page: [] },
   { to: "#/projects", label: "Projects", page: ["projects"] },
   { to: "#/work", label: "Work", page: ["work"] },
   { to: "#/contributors", label: "Contributors", page: ["contributors", "profile"] },
@@ -22,6 +23,8 @@ function useRoute(): Route {
   }, []);
   return parseRoute(hash);
 }
+
+const TITLE = "Kinetic - preemptive work coordination for coding agents";
 
 const NEXT: Record<Theme, Theme> = { system: "light", light: "dark", dark: "system" };
 const THEME_LABEL: Record<Theme, string> = { system: "Theme: system", light: "Theme: light", dark: "Theme: dark" };
@@ -74,7 +77,7 @@ export function App() {
   useEffect(() => {
     const names = { overview: "", projects: "Projects", work: "Work", contributors: "Contributors", profile: route.login ?? "Profile", missing: "Not found" };
     const name = names[route.page];
-    document.title = name ? `${name} - Kinetic` : "Kinetic - give your coding agent's time to open source";
+    document.title = name ? `${name} - Kinetic` : TITLE;
   }, [route.page, route.login]);
   return (
     <>
@@ -126,11 +129,13 @@ export function App() {
               <Logo />
               Kinetic
             </a>
-            <p>Volunteer computing for open source, with coding agents.</p>
+            <p>A preemptive work coordinator for coding agents, with context saving. Applied first to volunteer reviews for open source.</p>
           </div>
           <nav aria-label="Footer">
             <ul>
               <li><a href="#/how">How it works</a></li>
+              <li><a href="#/guarantees">Guarantees</a></li>
+              <li><a href="#/api">API</a></li>
               <li><a href="#/give">Contribute</a></li>
               <li><a href="#/bring">Bring a project</a></li>
               <li><a href="#/contributors">Ledger</a></li>

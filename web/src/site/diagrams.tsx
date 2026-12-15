@@ -1,399 +1,360 @@
-// Hand-built diagrams for the landing page. Colours come from CSS classes
-// (style.css, "Diagrams"), so both themes apply; there are no inline styles.
+// Hand-built system diagrams for the landing page. Colours come from CSS
+// classes (style.css, "Diagrams"), so both themes apply; no inline styles.
 import { useId, type ReactNode } from "react";
 
-function Arrowhead({ id, className = "ah" }: { id: string; className?: string }) {
+function Arrow({ id, kind = "" }: { id: string; kind?: string }) {
   return (
-    <marker id={id} viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M0 0 10 5 0 10z" className={className} />
+    <marker id={id} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 1 9 5 0 9z" className={`ah ${kind}`} />
     </marker>
   );
 }
 
-function Badge({ x, y, n }: { x: number; y: number; n: number }) {
-  return (
-    <g className="badge" aria-hidden="true">
-      <circle cx={x} cy={y} r="15" />
-      <text x={x} y={y + 5} textAnchor="middle">
-        {n}
-      </text>
-    </g>
-  );
+const mid = () => useId().replace(/:/g, "");
+
+/** A diamond: a saved checkpoint. */
+function Ckpt({ x, y, r = 6, ghost }: { x: number; y: number; r?: number; ghost?: boolean }) {
+  return <path d={`M${x} ${y - r}L${x + r} ${y}L${x} ${y + r}L${x - r} ${y}Z`} className={ghost ? "ckpt ghost" : "ckpt"} />;
 }
 
-function Zone({ x, label, sub, kind }: { x: number; label: string; sub: string; kind: string }) {
+function Cross({ x, y, r = 6 }: { x: number; y: number; r?: number }) {
+  return <path d={`M${x - r} ${y - r}l${2 * r} ${2 * r}M${x + r} ${y - r}l${-2 * r} ${2 * r}`} className="x" />;
+}
+
+/** A step block on a node's track. */
+function Step({
+  x,
+  y,
+  w,
+  n,
+  kind,
+  note,
+}: {
+  x: number;
+  y: number;
+  w: number;
+  n: number;
+  kind: "done" | "lost" | "todo" | "restored";
+  note: string;
+}) {
   return (
     <g>
-      <rect x={x} y="14" width="320" height="472" rx="26" className={`zone ${kind}`} />
-      <text x={x + 24} y="50" className="zone-t">
-        {label}
+      <rect x={x} y={y} width={w} height="30" rx="4" className={`step ${kind === "restored" ? "" : kind}`} />
+      <text x={x + 10} y={y + 19} className={kind === "done" ? "t-on" : kind === "lost" ? "t-w" : "t-s"}>
+        step {n}
       </text>
-      <text x={x + 24} y="72" className="zone-s">
-        {sub}
+      <text x={x + w - 10} y={y + 19} textAnchor="end" className={kind === "done" ? "t-on" : kind === "lost" ? "t-w" : "t-d"}>
+        {note}
       </text>
     </g>
   );
 }
 
-function Flow({ d, marker, dash }: { d: string; marker: string; dash?: boolean }) {
+function HubBox({ y, h, title, children }: { y: number; h: number; title: string; children?: ReactNode }) {
   return (
     <g>
-      <path d={d} className="wire" markerEnd={`url(#${marker})`} />
-      {dash ? null : <path d={d} className="wire-flow" />}
-    </g>
-  );
-}
-
-/** Small stylised person (head and shoulders). */
-function Person({ x, y, r = 9, className = "face" }: { x: number; y: number; r?: number; className?: string }) {
-  return (
-    <g className={className}>
-      <circle cx={x} cy={y} r={r} />
-      <circle cx={x} cy={y - r * 0.22} r={r * 0.36} className="face-head" />
-      <path d={`M${x - r * 0.62} ${y + r * 0.62}a${r * 0.62} ${r * 0.5} 0 0 1 ${r * 1.24} 0`} className="face-head" />
+      <rect x="36" y={y} width="244" height={h} rx="6" className="box" />
+      <text x="50" y={y + 22} className="t-s">
+        {title}
+      </text>
+      {children}
     </g>
   );
 }
 
 /**
- * The whole path of one review, in three places: the project on GitHub, the hub,
- * and a contributor's computer. Numbers match the step list under it.
+ * The whole path of a task: queued at the hub, leased to a node, worked step
+ * by step with a checkpoint after each, lost mid-way, reclaimed, resumed by
+ * a fresh agent elsewhere from the saved context, then assembled and credited.
  */
-export function FlowDiagram() {
-  const m = useId().replace(/:/g, "");
-  const ah = `${m}-ah`;
+export function SystemDiagram() {
+  const m = mid();
+  const a = `${m}-a`;
+  const i = `${m}-i`;
+  const n = `${m}-n`;
+  const STEP_W = 150;
+  const xs = [0, 1, 2, 3].map((k) => 446 + k * (STEP_W + 22));
   return (
-    <svg className="diagram flow" viewBox="0 0 1120 500" role="img" aria-labelledby={`${m}-t`}>
+    <svg className="diagram diagram-wide" viewBox="0 0 1160 470" role="img" aria-labelledby={`${m}-t`}>
       <title id={`${m}-t`}>
-        How a review travels: a maintainer labels a pull request on GitHub, the hub queues it, a contributor's node
-        takes it, their own agent reviews the public diff with no tools, the node returns a signed result, and the hub
-        posts the review on the pull request crediting the contributor.
+        System diagram. The hub holds a queue, short leases, the saved context of each task and the assembled
+        results. It leases a task to node A, whose agent finishes steps 1 and 2 and saves a checkpoint to the hub
+        after each, while heartbeats renew its lease. During step 3 node A runs out of quota and its heartbeats stop.
+        The lease expires and the hub reclaims the task, then leases it to node B with the saved context. Node B's
+        agent starts at step 3, finishes steps 3 and 4, and returns the result, which the hub assembles and credits to
+        both contributors.
       </title>
       <defs>
-        <Arrowhead id={ah} />
+        <Arrow id={a} kind="a" />
+        <Arrow id={i} kind="i" />
+        <Arrow id={n} />
       </defs>
-      <Zone x={16} kind="gh" label="GitHub" sub="where the project lives" />
-      <Zone x={400} kind="hub" label="Kinetic hub" sub="queues work, posts reviews" />
-      <Zone x={784} kind="you" label="Contributor's computer" sub="the kinetic node and their own agent" />
 
-      {/* 1: pull request with the label */}
-      <g>
-        <rect x="40" y="96" width="272" height="128" rx="16" className="card" />
-        <g className="ink-2" transform="translate(60 116)">
-          <circle cx="6" cy="4" r="4" className="hollow" />
-          <circle cx="6" cy="24" r="4" className="hollow" />
-          <circle cx="22" cy="24" r="4" className="hollow" />
-          <path d="M6 8v12M22 20V12a4 4 0 0 0-4-4h-6" className="stroke" />
-        </g>
-        <text x="96" y="126" className="t-b">
-          Pull request
-        </text>
-        <text x="96" y="146" className="t-s">
-          owner/project #42
-        </text>
-        <rect x="60" y="160" width="120" height="7" rx="3.5" className="bar-add" />
-        <rect x="186" y="160" width="62" height="7" rx="3.5" className="bar-del" />
-        <g transform="translate(60 182)">
-          <rect width="98" height="26" rx="13" className="pill-accent" />
-          <path d="M10 13.5l4.5-4.5h6v6l-4.5 4.5z" className="pill-icon" />
-          <circle cx="17.5" cy="11.5" r="1.4" className="pill-dot" />
-          <text x="30" y="18" className="t-pill">
-            kinetic
-          </text>
-        </g>
-        <Person x={286} y={195} r={13} className="face maint" />
-        <Badge x={40} y={96} n={1} />
-      </g>
+      {/* The hub */}
+      <rect x="16" y="16" width="284" height="438" rx="10" className="region" />
+      <text x="36" y="42" className="t-h">
+        hub
+      </text>
+      <text x="280" y="42" textAnchor="end" className="t-d">
+        kinetic-hub · SQLite
+      </text>
 
-      {/* 2: open queue */}
-      <Flow d="M312 160H418" marker={ah} />
-      <text x="365" y="148" textAnchor="middle" className="t-w">
-        labelled
-      </text>
-      <g>
-        <rect x="424" y="96" width="272" height="128" rx="16" className="card" />
-        <text x="444" y="126" className="t-b">
-          Open queue
-        </text>
-        <text x="676" y="126" textAnchor="end" className="t-s">
-          current head
-        </text>
-        {[0, 1, 2].map((i) => (
-          <g key={i} transform={`translate(444 ${140 + i * 25})`}>
-            <rect width="232" height="19" rx="6" className={i === 0 ? "ticket hot" : "ticket"} />
-            <circle cx="11" cy="9.5" r="3.5" className={i === 0 ? "dot-accent" : "dot-muted"} />
-            <rect x="22" y="7" width={[96, 120, 80][i]} height="5" rx="2.5" className="ticket-line" />
-          </g>
-        ))}
-        <Badge x={424} y={96} n={2} />
-      </g>
-
-      {/* 3: the node takes work */}
-      <Flow d="M696 160H802" marker={ah} />
-      <text x="749" y="148" textAnchor="middle" className="t-w">
-        work
-      </text>
-      <text x="749" y="182" textAnchor="middle" className="t-w2">
-        node asks
-      </text>
-      <text x="749" y="197" textAnchor="middle" className="t-w2">
-        outbound, signed
-      </text>
-      <g>
-        <rect x="808" y="96" width="272" height="128" rx="16" className="card" />
-        <g transform="translate(828 110)">
-          <rect width="30" height="24" rx="6" className="term" />
-          <path d="M7 8l5 4-5 4M15 17h8" className="term-ink" />
-        </g>
-        <text x="868" y="126" className="t-b">
-          kinetic node
-        </text>
-        <text x="868" y="144" className="t-s">
-          key in the system keychain
-        </text>
-        {[
-          ["your limits", 828, 72],
-          ["your projects", 908, 90],
-          ["pause any time", 828, 104],
-        ].map(([label, x, w], i) => (
-          <g key={label as string} transform={`translate(${x} ${i < 2 ? 160 : 190})`}>
-            <rect width={w as number} height="22" rx="11" className="chip" />
-            <text x={(w as number) / 2} y="15" textAnchor="middle" className="t-chip">
-              {label}
+      <HubBox y={58} h={78} title="QUEUE">
+        {[0, 1, 2].map((k) => (
+          <g key={k}>
+            <rect x={50 + k * 76} y="92" width="68" height="28" rx="4" className={k === 0 ? "box hot" : "box"} />
+            <circle cx={62 + k * 76} cy="106" r="3.5" className={k === 0 ? "dot" : "dot dim"} />
+            <text x={72 + k * 76} y="110" className={k === 0 ? "t-a" : "t-d"}>
+              {k === 0 ? "task" : "···"}
             </text>
           </g>
         ))}
-        <Person x={1052} y={196} r={13} className="face you" />
-        <Badge x={808} y={96} n={3} />
-      </g>
+      </HubBox>
+      <path d="M158 136V152" className="wire" markerEnd={`url(#${n})`} />
 
-      {/* 4: the sandboxed agent */}
-      <Flow d="M944 224V308" marker={ah} />
-      <text x="954" y="262" className="t-w">
-        public diff
-      </text>
-      <g>
-        <rect x="808" y="316" width="272" height="146" rx="16" className="sandbox" />
-        <text x="828" y="344" className="t-b">
-          Their own agent
+      <HubBox y={156} h={96} title="LEASES · ~2 min">
+        <text x="50" y="202" className="t-s">
+          node-a
         </text>
-        <text x="828" y="362" className="t-s">
-          own subscription or API key
+        <text x="266" y="202" textAnchor="end" className="t-w">
+          expired → reclaimed
         </text>
-        <g transform="translate(828 378)">
-          <rect width="58" height="64" rx="8" className="sheet" />
-          {[12, 22, 32, 42, 52].map((y, i) => (
-            <rect key={y} x="9" y={y} width={[36, 28, 40, 22, 32][i]} height="4" rx="2" className={i === 2 ? "bar-add" : i === 3 ? "bar-del" : "sheet-line"} />
-          ))}
-        </g>
-        <path d="M894 410h22" className="wire thin" markerEnd={`url(#${ah})`} />
-        <g transform="translate(930 384)">
-          <rect width="54" height="50" rx="14" className="bot" />
-          <circle cx="27" cy="24" r="6" className="bot-eye" />
-          <path d="M27 0v-6" className="bot-ant" />
-          <circle cx="27" cy="-8" r="3.5" className="dot-accent" />
-        </g>
-        <g transform="translate(998 382)">
-          {["no tools", "empty dir"].map((t, i) => (
-            <g key={t} transform={`translate(0 ${i * 28})`}>
-              <rect width="74" height="22" rx="11" className="chip safe" />
-              <text x="37" y="15" textAnchor="middle" className="t-chip">
-                {t}
-              </text>
-            </g>
-          ))}
-        </g>
-        <Badge x={808} y={316} n={4} />
-      </g>
+        <text x="50" y="232" className="t-s">
+          node-b
+        </text>
+        <rect x="112" y="223" width="96" height="10" rx="2" className="lease-bg" />
+        <rect x="112" y="223" width="66" height="10" rx="2" className="pill" />
+        <text x="266" y="232" textAnchor="end" className="t-a">
+          active
+        </text>
+      </HubBox>
 
-      {/* 5: signed result back to the hub, credited in the ledger */}
-      <Flow d="M808 389H702" marker={ah} />
-      <text x="755" y="377" textAnchor="middle" className="t-w">
-        signed
+      <HubBox y={270} h={78} title="SAVED CONTEXT">
+        <Ckpt x={58} y={320} />
+        <Ckpt x={80} y={320} />
+        <Ckpt x={102} y={320} ghost />
+        <Ckpt x={124} y={320} ghost />
+        <text x="266" y="324" textAnchor="end" className="t-s">
+          one per finished step
+        </text>
+      </HubBox>
+
+      <HubBox y={366} h={74} title="RESULT">
+        <text x="50" y="414" className="t-a">
+          assembled
+        </text>
+        <text x="266" y="414" textAnchor="end" className="t-s">
+          credit: @alice @bob
+        </text>
+        <text x="50" y="430" className="t-d">
+          one task, two contributors
+        </text>
+      </HubBox>
+
+      {/* Node A */}
+      <rect x="420" y="40" width="724" height="186" rx="10" className="box" />
+      <text x="440" y="68" className="t-h">
+        node-a
       </text>
-      <text x="755" y="410" textAnchor="middle" className="t-w2">
+      <text x="500" y="68" className="t-s">
+        @alice's agent
+      </text>
+      <text x="1126" y="68" textAnchor="end" className="t-d">
+        signed · outbound only · local limits
+      </text>
+      <Step x={xs[0]!} y={92} w={STEP_W} n={1} kind="done" note="done" />
+      <Step x={xs[1]!} y={92} w={STEP_W} n={2} kind="done" note="done" />
+      <Step x={xs[2]!} y={92} w={STEP_W} n={3} kind="lost" note="lost" />
+      <Step x={xs[3]!} y={92} w={STEP_W} n={4} kind="todo" note="" />
+      <Ckpt x={xs[0]! + STEP_W + 11} y={107} />
+      <Ckpt x={xs[1]! + STEP_W + 11} y={107} />
+      <Cross x={xs[2]! + 96} y={146} r={5} />
+      <text x={xs[2]! + 108} y={150} className="t-w">
+        quota exhausted
+      </text>
+      {/* Heartbeats renew the lease until the agent stops. */}
+      {Array.from({ length: 12 }, (_, k) => xs[0]! + 8 + k * 36).map((x) => (
+        <path key={x} d={`M${x} 140v12`} className="beat" />
+      ))}
+      <text x={xs[0]!} y={176} className="t-d">
+        heartbeats renew the lease
+      </text>
+      <text x={xs[2]! + 108} y={176} className="t-d">
+        heartbeats stop
+      </text>
+      <text x={xs[0]!} y={206} className="t-s">
+        finished steps 1–2 are checkpointed to the hub and never redone
+      </text>
+
+      {/* Node B */}
+      <rect x="420" y="254" width="724" height="186" rx="10" className="box hot" />
+      <text x="440" y="282" className="t-h">
+        node-b
+      </text>
+      <text x="500" y="282" className="t-s">
+        @bob's agent · another machine
+      </text>
+      <text x="1126" y="282" textAnchor="end" className="t-d">
+        fresh agent, same task
+      </text>
+      <Step x={xs[0]!} y={306} w={STEP_W} n={1} kind="restored" note="from context" />
+      <Step x={xs[1]!} y={306} w={STEP_W} n={2} kind="restored" note="from context" />
+      <Step x={xs[2]!} y={306} w={STEP_W} n={3} kind="done" note="done" />
+      <Step x={xs[3]!} y={306} w={STEP_W} n={4} kind="done" note="done" />
+      <Ckpt x={xs[2]! + STEP_W + 11} y={321} />
+      <path d={`M${xs[2]! - 11} 350V366H${xs[3]! + STEP_W}V350`} className="wire a" />
+      <text x={xs[2]! - 11} y={386} className="t-a">
+        resumes at step 3
+      </text>
+      <text x={xs[0]!} y={420} className="t-s">
+        the agent starts from the saved context, not from scratch
+      </text>
+
+      {/* Wires between hub and nodes */}
+      <path d="M280 186H336V96H412" className="wire a" markerEnd={`url(#${a})`} />
+      <text x="344" y="88" className="t-a">
+        lease
+      </text>
+      <path d="M420 150H368V218H288" className="wire i" markerEnd={`url(#${i})`} />
+      <text x="374" y="168" className="t-i">
+        beat
+      </text>
+      <path d="M420 196H384V292H288" className="wire a" markerEnd={`url(#${a})`} />
+      <text x="390" y="244" className="t-a">
+        ckpt
+      </text>
+      <path d="M280 316H346V320H412" className="wire a" markerEnd={`url(#${a})`} />
+      <text x="300" y="338" className="t-a">
+        reclaim
+      </text>
+      <text x="300" y="352" className="t-a">
+        + context
+      </text>
+      <path d="M420 410H288" className="wire a" markerEnd={`url(#${a})`} />
+      <text x="320" y="402" className="t-a">
         result
       </text>
-      <Badge x={755} y={436} n={5} />
-      <g>
-        <rect x="424" y="316" width="272" height="146" rx="16" className="card" />
-        <text x="444" y="344" className="t-b">
-          Public ledger
-        </text>
-        <text x="676" y="344" textAnchor="end" className="t-s">
-          every task credited
-        </text>
-        {[0, 1, 2].map((i) => (
-          <g key={i} transform={`translate(444 ${360 + i * 30})`}>
-            <rect width="232" height="24" rx="7" className={i === 0 ? "ticket hot" : "ticket"} />
-            <Person x={14} y={12} r={8} className={i === 0 ? "face you" : "face other"} />
-            {i === 0 ? (
-              <>
-                <text x="30" y="17" className="t-login">
-                  @login
-                </text>
-                <text x="220" y="17" textAnchor="end" className="t-plus">
-                  +1 review
-                </text>
-              </>
-            ) : (
-              <rect x="30" y="10" width={[0, 70, 54][i]} height="5" rx="2.5" className="ticket-line" />
-            )}
-          </g>
-        ))}
-      </g>
+      <path d="M412 320H346" className="flow" />
+    </svg>
+  );
+}
 
-      {/* 6: the review posted on the pull request */}
-      <Flow d="M424 389H318" marker={ah} />
-      <text x="371" y="377" textAnchor="middle" className="t-w">
-        posted
-      </text>
-      <g>
-        <rect x="40" y="316" width="272" height="146" rx="16" className="card" />
-        <Person x={66} y={342} r={13} className="face you" />
-        <text x="88" y="340" className="t-b">
-          Kinetic review
-        </text>
-        <text x="88" y="357" className="t-s">
-          contributed by <tspan className="t-login">@login</tspan>
-        </text>
-        {[0, 1, 2].map((i) => (
-          <rect key={i} x="60" y={378 + i * 13} width={[220, 190, 140][i]} height="5" rx="2.5" className="ticket-line" />
-        ))}
-        <g transform="translate(60 424)">
-          <rect width="150" height="22" rx="11" className="chip" />
-          <text x="75" y="15" textAnchor="middle" className="t-chip">
-            advice, not approval
+/**
+ * One task on a time axis: node A works two steps and stops, its lease runs
+ * out after the last heartbeat, and node B resumes at step 3.
+ */
+export function TimelineDiagram() {
+  const m = mid();
+  const a = `${m}-a`;
+  const L = 172; // lanes start
+  const beatsA = Array.from({ length: 13 }, (_, k) => 196 + k * 34);
+  const lastBeat = beatsA[beatsA.length - 1]!;
+  const expire = lastBeat + 150;
+  const beatsB = Array.from({ length: 9 }, (_, k) => expire + 26 + k * 36);
+  return (
+    <svg className="diagram diagram-wide" viewBox="0 0 1160 330" role="img" aria-labelledby={`${m}-t`}>
+      <title id={`${m}-t`}>
+        Timeline of one task handed off mid-way. The hub leases the task to node A. Node A finishes step 1 and step
+        2, saving a checkpoint after each, while heartbeats renew its lease. Partway through step 3 it stops. About two
+        minutes after the last heartbeat the lease expires and the hub reclaims the task. Node B receives a new lease
+        and the saved context, finishes steps 3 and 4, and the hub assembles the result.
+      </title>
+      <defs>
+        <Arrow id={a} kind="a" />
+      </defs>
+      {/* lanes */}
+      {[
+        ["hub", "leases, context"],
+        ["node-a", "@alice"],
+        ["node-b", "@bob"],
+      ].map(([name, sub], k) => (
+        <g key={name}>
+          <rect x={L} y={34 + k * 84} width={1160 - L - 12} height="64" rx="6" className="lane" />
+          <text x="16" y={62 + k * 84} className="t-h">
+            {name}
+          </text>
+          <text x="16" y={80 + k * 84} className="t-d">
+            {sub}
           </text>
         </g>
-        <Badge x={40} y={316} n={6} />
-      </g>
-    </svg>
-  );
-}
-
-function Panel({ children, label, m }: { children: ReactNode; label: string; m: string }) {
-  return (
-    <svg className="diagram fair" viewBox="0 0 320 200" role="img" aria-label={label}>
-      <defs>
-        <Arrowhead id={`${m}-a`} />
-        <Arrowhead id={`${m}-x`} className="ah-off" />
-      </defs>
-      {children}
-    </svg>
-  );
-}
-
-function Node({ x, y, who, label, className }: { x: number; y: number; who: string; label: string; className?: string }) {
-  return (
-    <g transform={`translate(${x} ${y})`} className={className}>
-      <rect width="116" height="44" rx="12" className="card" />
-      <Person x={22} y={22} r={12} className={`face ${who}`} />
-      <text x="42" y="27" className="t-s strong">
-        {label}
+      ))}
+      {/* time grid */}
+      {Array.from({ length: 12 }, (_, k) => L + 80 * k + 20).map((x) => (
+        <path key={x} d={`M${x} 26V290`} className="grid-l" />
+      ))}
+      <path d={`M${L} 300H1146`} className="axis" markerEnd={`url(#${a})`} />
+      <text x="1146" y="320" textAnchor="end" className="t-d">
+        time
       </text>
-    </g>
-  );
-}
 
-function Mark({ x, y, ok }: { x: number; y: number; ok: boolean }) {
-  return (
-    <g transform={`translate(${x} ${y})`} className={ok ? "mark ok" : "mark no"}>
-      <circle r="11" />
-      <path d={ok ? "M-5 0l3.5 3.5L5-4" : "M-4-4l8 8M4-4l-8 8"} />
-    </g>
-  );
-}
-
-/** Nobody is given their own pull request. */
-export function FairOwn() {
-  const m = useId().replace(/:/g, "");
-  return (
-    <Panel m={m} label="A pull request opened by you is never sent to your node; it goes to another contributor's node.">
-      <g transform="translate(16 78)">
-        <rect width="104" height="48" rx="12" className="card" />
-        <text x="14" y="21" className="t-b sm">
-          Your PR
-        </text>
-        <text x="14" y="38" className="t-s">
-          by <tspan className="t-login">@you</tspan>
-        </text>
-      </g>
-      <path d="M120 92C150 92 160 50 190 46" className="wire off" markerEnd={`url(#${m}-x)`} />
-      <path d="M120 112C150 112 160 150 190 154" className="wire" markerEnd={`url(#${m}-a)`} />
-      <Node x={196} y={24} who="you" label="your node" className="dim" />
-      <Node x={196} y={132} who="other" label="another node" />
-      <Mark x={156} y={64} ok={false} />
-      <Mark x={156} y={140} ok />
-    </Panel>
-  );
-}
-
-/** A failed or refused attempt reopens the work for a different account. */
-export function FairOnce() {
-  const m = useId().replace(/:/g, "");
-  return (
-    <Panel m={m} label="If a contributor's attempt fails, the work reopens for a different contributor; the same account never gets it again.">
-      <g transform="translate(16 78)">
-        <rect width="92" height="48" rx="12" className="card" />
-        <text x="14" y="21" className="t-b sm">
-          Task
-        </text>
-        <text x="14" y="38" className="t-s">
-          open
-        </text>
-      </g>
-      <path d="M108 92C140 92 160 46 190 46" className="wire" markerEnd={`url(#${m}-a)`} />
-      <path d="M196 70C150 96 150 112 196 140" className="wire off" markerEnd={`url(#${m}-a)`} />
-      <text x="104" y="112" className="t-w2">
-        reopens
+      {/* hub lane: lease A, expiry, lease B, assembled */}
+      <rect x="190" y="58" width={expire - 190} height="16" rx="3" className="lease-bg" />
+      <path d={`M190 66H${expire}`} className="lease" />
+      <text x="196" y="52" className="t-i">
+        lease → node-a
       </text>
-      <Node x={196} y={24} who="other" label="attempt 1" />
-      <Node x={196} y={132} who="third" label="attempt 2" />
-      <Mark x={300} y={26} ok={false} />
-      <Mark x={300} y={134} ok />
-    </Panel>
-  );
-}
+      <path d={`M${lastBeat} 46V82M${expire} 46V82`} className="wire w" />
+      <path d={`M${lastBeat + 4} 88H${expire - 4}`} className="wire w" />
+      <text x={(lastBeat + expire) / 2} y="52" textAnchor="middle" className="t-w">
+        ≈ 2 min, no heartbeat
+      </text>
+      <Cross x={expire} y={66} r={5} />
+      <text x={expire + 10} y="92" className="t-w">
+        reclaimed
+      </text>
+      <rect x={expire + 14} y="58" width={1110 - expire - 14} height="16" rx="3" className="lease-bg" />
+      <path d={`M${expire + 14} 66H1110`} className="lease" />
+      <text x={expire + 90} y="52" className="t-i">
+        lease → node-b
+      </text>
+      <Ckpt x={1124} y={66} r={7} />
+      <text x="1124" y="92" textAnchor="end" className="t-a">
+        assembled
+      </text>
 
-/** Every finished review names its contributor, on GitHub and in the ledger. */
-export function FairCredit() {
-  const m = useId().replace(/:/g, "");
-  return (
-    <Panel m={m} label="A finished review is posted as contributed by the contributor's GitHub login and counted in the public ledger.">
-      <g transform="translate(16 50)">
-        <rect width="136" height="100" rx="12" className="card" />
-        <Person x={24} y={24} r={11} className="face you" />
-        <text x="42" y="22" className="t-b sm">
-          Review
-        </text>
-        <text x="42" y="38" className="t-s">
-          by <tspan className="t-login">@login</tspan>
-        </text>
-        {[0, 1, 2].map((i) => (
-          <rect key={i} x="14" y={56 + i * 12} width={[106, 92, 64][i]} height="5" rx="2.5" className="ticket-line" />
-        ))}
-      </g>
-      <path d="M152 100H182" className="wire" markerEnd={`url(#${m}-a)`} />
-      <g transform="translate(188 34)">
-        <rect width="118" height="132" rx="12" className="card" />
-        <text x="14" y="24" className="t-b sm">
-          Ledger
-        </text>
-        {[0, 1, 2].map((i) => (
-          <g key={i} transform={`translate(10 ${38 + i * 30})`}>
-            <rect width="98" height="24" rx="7" className={i === 0 ? "ticket hot" : "ticket"} />
-            <Person x={13} y={12} r={8} className={`face ${["you", "other", "third"][i]}`} />
-            {i === 0 ? (
-              <text x="88" y="17" textAnchor="end" className="t-plus">
-                +1
-              </text>
-            ) : (
-              <rect x="28" y="10" width={[0, 50, 38][i]} height="5" rx="2.5" className="ticket-line" />
-            )}
-          </g>
-        ))}
-      </g>
-    </Panel>
+      {/* node-a lane */}
+      <rect x="190" y="132" width="150" height="20" rx="3" className="step done" />
+      <text x="200" y="146" className="t-on">
+        step 1
+      </text>
+      <Ckpt x={348} y={142} />
+      <rect x="356" y="132" width="150" height="20" rx="3" className="step done" />
+      <text x="366" y="146" className="t-on">
+        step 2
+      </text>
+      <Ckpt x={514} y={142} />
+      <rect x="522" y="132" width={lastBeat - 522} height="20" rx="3" className="step lost" />
+      <text x="532" y="146" className="t-w">
+        step 3
+      </text>
+      <Cross x={lastBeat + 10} y={142} r={5} />
+      <text x={lastBeat + 22} y="146" className="t-w">
+        agent stops
+      </text>
+      {beatsA.map((x) => (
+        <path key={x} d={`M${x} 160v8`} className="beat" />
+      ))}
+
+      {/* hand-off arrow */}
+      <path d={`M514 152C514 230 ${expire - 20} 186 ${expire + 12} 222`} className="wire a" markerEnd={`url(#${a})`} />
+      <text x={expire + 4} y="258" textAnchor="end" className="t-a">
+        resumes with the saved context of steps 1–2
+      </text>
+
+      {/* node-b lane */}
+      <rect x={expire + 26} y="216" width="170" height="20" rx="3" className="step done" />
+      <text x={expire + 36} y="230" className="t-on">
+        step 3
+      </text>
+      <Ckpt x={expire + 204} y={226} />
+      <rect x={expire + 212} y="216" width={1100 - expire - 212} height="20" rx="3" className="step done" />
+      <text x={expire + 222} y="230" className="t-on">
+        step 4
+      </text>
+      <Ckpt x={1108} y={226} />
+      {beatsB.map((x) => (
+        <path key={x} d={`M${x} 244v8`} className="beat" />
+      ))}
+    </svg>
   );
 }
