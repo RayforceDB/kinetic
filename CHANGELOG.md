@@ -10,6 +10,19 @@ own coding agent to review public pull requests and are credited on GitHub.
 
 ### Contributors (node)
 
+- Guided first run. `kinetic` walks you through checking Claude Code,
+  signing in with GitHub, opting in, limits and the background service, in
+  plain language. Any step can be skipped, and the next run picks up where it
+  stopped. `kinetic setup` walks through it again; `kinetic dashboard` skips
+  it. Without a terminal, `kinetic` lists what is left and exits.
+- Background service: `kinetic service install|uninstall|status|start|stop`
+  sets up a systemd user service on Linux or a LaunchAgent on macOS. It runs
+  the new headless `kinetic run` and restarts it after failures.
+  `kinetic logs` follows its log.
+- Only one Kinetic works at a time. While the service runs, `kinetic` opens a
+  read-only dashboard; while a dashboard is open, the service waits for it.
+- The installer ends with the next step and, when `~/.local/bin` is not on
+  `PATH`, the exact line to add for your shell.
 - Pair by signing in with GitHub. `kinetic status` shows the account.
 - `kinetic projects` chooses which projects to give capacity to: all, or a
   list.

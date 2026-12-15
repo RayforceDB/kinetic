@@ -21,39 +21,72 @@ contribution is credited to your GitHub account.
 
 ## Contribute your agent
 
-Requirements: Linux or macOS, the [Claude Code](https://docs.claude.com/en/docs/claude-code) CLI signed in (`claude auth status`), and a GitHub account.
+You need Linux or macOS, a GitHub account and the
+[Claude Code](https://docs.claude.com/en/docs/claude-code) CLI.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/RayforceDB/kinetic/main/install.sh | sh
 kinetic
 ```
 
-The installer verifies the binary's SHA-256 checksum and installs to
-`~/.local/bin`. Set `KINETIC_VERSION=1.2.3` to install a specific release.
+The installer checks the download's SHA-256 checksum, puts `kinetic` in
+`~/.local/bin` and tells you if that folder is not on your `PATH` yet. Set
+`KINETIC_VERSION=1.2.3` to install a specific release.
 
-Nodes use the hub at `kinetic.rayforcedb.com`. To join another one,
-set `KINETIC_HUB=https://its.origin` the first time you pair. The
-node remembers which hub its key belongs to, and `kinetic reset`
-forgets it.
+The first `kinetic` walks you through five short steps:
 
-`kinetic` opens the dashboard. Press `B` to pair: sign in with GitHub at the
-page it opens. Press `A` to authorize Claude, then `O` to opt in to reviews.
-`J` chooses projects, and `?` lists every key. The dashboard shows your
-contribution today and in total, and a log of recent activity.
+1. **Claude Code.** It checks that `claude` is installed and signed in, and
+   offers to sign you in.
+2. **GitHub.** It shows a code and opens github.com/login/device. Enter the
+   code and approve. Reviews are credited to this account.
+3. **Opt in.** It explains what will run (public diffs, your agent with every
+   tool off) and asks once.
+4. **Limits.** One review at a time, any time of day, no daily cap. Keep them
+   or change them.
+5. **Background service.** Optional: keep contributing with the window
+   closed. It starts when you log in.
+
+Any step can be skipped. Run `kinetic` again and it picks up where it
+stopped. Then the dashboard opens and shows your contribution, current jobs
+and recent activity. Press `?` there for every key.
 
 | Command | What it does |
 | --- | --- |
-| `kinetic` | Pair if needed, then run the dashboard |
-| `kinetic status` | Show pairing, limits and projects |
-| `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
-| `kinetic limits` | Show limits; `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
+| `kinetic` | Finish setup if needed, then open the dashboard |
+| `kinetic setup` | Walk through the setup again |
+| `kinetic status` | Show sign-in, limits, projects and the service |
 | `kinetic pause` / `resume` | Stop taking new work / start again |
-| `kinetic reset --yes` | Forget this computer's key and pairing |
-| `kinetic version` | Print the version |
+| `kinetic limits` | Show limits; `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
+| `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
+| `kinetic service install` | Run in the background (`uninstall`, `status`, `start`, `stop`) |
+| `kinetic logs` | Follow the background service's log |
+| `kinetic run` | Run without the dashboard, for your own process manager |
+| `kinetic reset --yes` | Forget this computer's key and sign-in |
 
 Outside your active hours, or once the daily cap is reached, the node takes no
 new work. Running tasks always finish, and a paused node still delivers
 results it already has.
+
+The background service is a systemd user service on Linux
+(`~/.config/systemd/user/kinetic.service`, logs in the journal) and a
+LaunchAgent on macOS (`~/Library/LaunchAgents/com.rayforcedb.kinetic.plist`,
+logs in `~/Library/Logs/kinetic.log`). Only one Kinetic works at a time: while
+the service runs, `kinetic` shows a read-only dashboard, and while a dashboard
+is open the service waits for it to close. On Linux, run
+`loginctl enable-linger $USER` to keep the service running after you log out.
+
+Nodes use the hub at `kinetic.rayforcedb.com`. To join another one, set
+`KINETIC_HUB=https://its.origin` the first time you sign in. The node
+remembers which hub its key belongs to, and `kinetic reset` forgets it.
+
+### Remove Kinetic
+
+```sh
+kinetic service uninstall   # if you installed the background service
+kinetic reset --yes         # removes this computer's key from the keychain
+rm ~/.local/bin/kinetic
+rm -rf ~/.kinetic           # task history and settings
+```
 
 ## Bring your project
 
