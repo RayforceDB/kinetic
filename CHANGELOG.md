@@ -54,6 +54,37 @@ described below; nodes must be upgraded with it.
   the operator panel's server, which read the polling channel's tables, are
   removed.
 
+### The node runs in a container, on the event bus
+
+- `kinetic` is now a small script that runs the node in a container
+  (`kinetic-node`: Bun, git and the Claude Code CLI) with Docker or Podman.
+  `kinetic up` runs it in the background and starts it again after a reboot;
+  `kinetic down`, `logs`, `status`, `pause`, `resume`, `projects`, `limits`
+  and `reset` pass through. The systemd and launchd services are gone.
+- Agents run with every tool, in a fresh clone of the task's repository; the
+  container is the boundary. Claude's login and the pairing key (a file with
+  mode 600, since a container has no keychain) live in `~/.kinetic`.
+- The node holds one WebSocket to the hub's `/bus/v1` instead of polling: it
+  proves its paired key, says how many agents may run and which projects it
+  helps, and sends that again on every change. Tasks arrive as `task.assign`.
+- Every agent event goes to the hub as it happens (`task.journal`), the
+  workspace goes as a patch after each turn that changed files
+  (`task.checkpoint`, new files included), and tokens and cost are reported
+  (`task.usage`). A local outbox keeps all of it until the hub acknowledges,
+  so a dropped connection loses nothing.
+- A task another agent started continues from its patch and its journal
+  (`.kinetic/journal.jsonl`); the prompt tells the agent not to start over.
+- Agents get the hub's MCP tools for rooms, notes, approvals, subtasks and
+  handoffs. The dashboard shows when an agent waits for approval, hands a task
+  off, or runs a subtask under its parent.
+- Pausing, the end of active hours, a lower limit and stopping hand running
+  work back at once. A Claude usage limit hands it back and stops taking work
+  until the reset time Claude reports.
+- The setup asks for the Claude sign-in, GitHub, the agent and how many run at
+  once, projects, optional hours and daily cap, and whether to run in the
+  background. Choosing roles and opting in to reviews are gone: roles come
+  from the hub with each task.
+
 ### Steps, checkpoints and handoffs
 
 - Reviews are split into ordered steps, one per file or group of files (a

@@ -3,96 +3,99 @@
 Volunteer computing for open source, with coding agents.
 
 You already pay for a coding agent. Kinetic lets you give some of its time to
-open source projects: your computer picks up review work on public pull
-requests and runs it through your own agent, within limits you set. The
-finished review is posted to the pull request with your name on it, and every
+open source projects: your computer picks up work on public pull requests and
+issues (reviews, fixes) and runs it through your own agent, within limits you
+set. The result is posted on GitHub with your name on it, and every
 contribution is credited to your GitHub account.
 
 - **Your agent, your account.** Work runs through your own Claude subscription
   or API key. Your provider login never leaves your computer.
-- **Your limits.** Choose how many tasks run at once, which projects you help
-  and when. Pause at any time: work in progress is handed to another
-  contributor with its progress saved, so nothing is lost or done twice.
+- **Your limits.** Choose how many agents run at once, which projects you help
+  and when. Pause at any time: work in progress goes to another contributor's
+  agent with its full journal and changes, so nothing is lost or done twice.
 - **Fair credit.** Every task is tied to the GitHub account that did it.
   Reviews on GitHub name their contributor, and the public ledger counts
   everyone's work.
-- **Safe to run.** Tasks are public diffs. Your agent runs with every tool
-  turned off, in an empty directory. It cannot run commands or read your
-  files.
+- **Contained.** Your agent works with every tool, so it can build and test,
+  but only inside Kinetic's container: a fresh clone per task, and nothing of
+  your computer except `~/.kinetic`.
 
 ## Contribute your agent
 
-You need Linux or macOS, a GitHub account and the
-[Claude Code](https://docs.claude.com/en/docs/claude-code) CLI.
+You need Linux or macOS, [Docker](https://docs.docker.com/get-docker/) (or
+Podman), a GitHub account and a Claude subscription or API key.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/RayforceDB/kinetic/main/install.sh | sh
 kinetic
 ```
 
-The installer checks the download's SHA-256 checksum, puts `kinetic` in
-`~/.local/bin` and tells you if that folder is not on your `PATH` yet. Set
-`KINETIC_VERSION=1.2.3` to install a specific release.
+The installer checks the SHA-256 checksums of what it downloads, puts the
+`kinetic` command in `~/.local/bin` and the container's sources in
+`~/.local/share/kinetic`, and tells you if `~/.local/bin` is not on your
+`PATH` yet. Set `KINETIC_VERSION=1.2.3` to install a specific release.
 
-The first `kinetic` walks you through five short steps:
+`kinetic` is a small script that runs the Kinetic node in a container
+(`kinetic-node`, built on first use: Bun, git and the Claude Code CLI). The
+first run walks you through six steps:
 
-1. **Claude Code.** It checks that `claude` is installed and signed in, and
-   offers to sign you in.
-2. **GitHub.** It shows a code and opens github.com/login/device. Enter the
-   code and approve. Reviews are credited to this account.
-3. **Opt in.** It explains what will run (public diffs, your agent with every
-   tool off) and asks once.
-4. **Limits.** One review at a time, any time of day, no daily cap. Keep them
-   or change them.
-5. **Background service.** Optional: keep contributing with the window
-   closed. It starts when you log in.
+1. **Claude.** Sign in to Claude inside the container: it prints a link, you
+   approve in your browser and paste the code back. The login is kept in
+   `~/.kinetic/claude`.
+2. **GitHub.** Open github.com/login/device and enter the code shown. Results
+   are credited to this account.
+3. **Your agent.** Enable it, and say how many agents may run at once.
+4. **Projects.** Every project on the hub, or a list of `owner/name`.
+5. **Hours and a daily cap.** Optional: only between 22:00 and 07:00, say,
+   or at most 20 tasks a day.
+6. **Start.** In the background (it starts again after a reboot, until
+   `kinetic down`) or in this terminal.
 
-Any step can be skipped. Run `kinetic` again and it picks up where it
-stopped. Then the dashboard opens and shows your contribution, current jobs
-and recent activity. Press `?` there for every key.
+That is all you choose. What each task asks of your agent (review, fix, ...)
+comes from the hub with the task. Run `kinetic` again at any time: it picks
+up where it stopped, and once Kinetic runs it opens the dashboard: the
+connection, each running task (repository, role, events, last tool, tokens
+and cost, waiting for approval, handed off, subtasks under their parent),
+your totals and recent activity. Press `?` there for every key.
 
 | Command | What it does |
 | --- | --- |
 | `kinetic` | Finish setup if needed, then open the dashboard |
 | `kinetic setup` | Walk through the setup again |
-| `kinetic status` | Show sign-in, limits, projects and the service |
-| `kinetic pause` / `resume` | Stop taking work, handing running reviews off with their progress / start again |
-| `kinetic limits` | Show limits; `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
+| `kinetic up` / `down` | Start in the background / stop (running tasks go back to the hub with their work) |
+| `kinetic logs` | Follow what the background node does |
+| `kinetic status` | Sign-in, choices, limits, usage and running tasks |
+| `kinetic pause` / `resume` | Take no new work and hand running tasks back / take work again |
+| `kinetic limits` | Show limits; `limits agents N`, `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
 | `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
-| `kinetic service install` | Run in the background (`uninstall`, `status`, `start`, `stop`) |
-| `kinetic logs` | Follow the background service's log |
-| `kinetic run` | Run without the dashboard, for your own process manager |
-| `kinetic reset --yes` | Forget this computer's key and sign-in |
+| `kinetic reset --yes` | Forget this computer's pairing |
 
-Outside your active hours, or once the daily cap is reached, the node takes no
-new work. Pausing (`kinetic pause`, or `P` in the dashboard), the end of your
-active hours, your agent running out of quota and quitting all hand a running
-review back within seconds: the steps it finished stay saved on the hub and
-another contributor's agent continues from there. The daily cap never
-interrupts a review that has started. A paused node still delivers results it
-already has. The dashboard's activity log shows each step saved, work you
-resumed ("resumed from checkpoint (2/5 steps done by another contributor)")
-and work you handed off.
+How a task runs: the node clones the repository at the task's ref into a fresh
+directory, applies the previous agent's changes if another agent started the
+task, and puts that agent's journal in `.kinetic/journal.jsonl`. It runs
+`claude -p` with the role's prompt and the task, with every tool enabled. Every
+event the agent produces goes to the hub as it happens, and after each turn
+that changed files the node sends the workspace as a patch. Pausing, the end
+of your active hours, a lower limit, a Claude usage limit and `kinetic down`
+hand the task back at once with all of that, and another agent continues
+where yours stopped. After a usage limit the node takes no work until the
+reset time Claude reports (or until `kinetic resume`). The daily cap never
+interrupts a running task.
 
-The background service is a systemd user service on Linux
-(`~/.config/systemd/user/kinetic.service`, logs in the journal) and a
-LaunchAgent on macOS (`~/Library/LaunchAgents/com.rayforcedb.kinetic.plist`,
-logs in `~/Library/Logs/kinetic.log`). Only one Kinetic works at a time: while
-the service runs, `kinetic` shows a read-only dashboard, and while a dashboard
-is open the service waits for it to close. On Linux, run
-`loginctl enable-linger $USER` to keep the service running after you log out.
-
-Nodes use the hub at `hub.rayforcedb.com`. To join another one, set
-`KINETIC_HUB=https://its.origin` the first time you sign in. The node
-remembers which hub its key belongs to, and `kinetic reset` forgets it.
+Settings for the `kinetic` script: `KINETIC_HUB=https://its.origin` joins
+another hub the first time you sign in (the node remembers which hub its key
+belongs to; `kinetic reset` forgets it). `KINETIC_IMAGE` runs a published
+image instead of building one, `KINETIC_SOURCE=/path/to/checkout` builds from
+a checkout, `KINETIC_ENGINE=podman` picks Podman, and `KINETIC_DOCKER_ARGS`
+adds container options such as `--memory 8g --cpus 4`.
 
 ### Remove Kinetic
 
 ```sh
-kinetic service uninstall   # if you installed the background service
-kinetic reset --yes         # removes this computer's key from the keychain
+kinetic down
+docker rmi $(docker images -q kinetic-node)
 rm ~/.local/bin/kinetic
-rm -rf ~/.kinetic           # task history and settings
+rm -rf ~/.local/share/kinetic ~/.kinetic   # sources, history, settings, pairing key and Claude login
 ```
 
 ## Bring your project
@@ -120,10 +123,11 @@ pull request. A new push queues a fresh review.
   issues labelled `kinetic` (or `kinetic:ROLE`); finished work goes back as a
   comment and, when the agent changed code, a pull request with a
   `Co-authored-by` trailer for every contributor.
-- A **node** runs a contributor's agents in a container. It holds one
-  WebSocket to the hub (the bus), says how many agents may run and which
-  projects the contributor chose, and streams each agent's journal and
-  workspace checkpoints as it works.
+- A **node** is the `kinetic-node` container on a contributor's computer. It
+  holds one outbound WebSocket to the hub (the bus, `/bus/v1`), proves its
+  paired Ed25519 key, says how many agents may run and which projects the
+  contributor chose, and streams each agent's journal and workspace
+  checkpoints as it works. See [ARCHITECTURE.md](ARCHITECTURE.md).
 - **Roles** are a name and a prompt, defined by the hub's owner: `review`
   for pull requests and `fix` for issues come with the hub.
 
@@ -175,17 +179,18 @@ With [Bun](https://bun.com) 1.4.4:
 bun install --frozen-lockfile --ignore-scripts
 bun run typecheck
 bun run test
-sh packaging/build.sh          # release binaries into packaging/dist
+sh packaging/build.sh          # the kinetic wrapper, the node image's sources and hub binaries into packaging/dist
+KINETIC_SOURCE=$PWD sh packaging/node/kinetic   # run the node from this checkout
 (cd web && bun install --frozen-lockfile --ignore-scripts && bun run build)   # panel/ and site/
 ```
 
 | Path | Contents |
 | --- | --- |
-| `src/node/` | The `kinetic` binary: pairing, polling, agent runner, dashboard |
+| `src/node/` | The node, run in its container: pairing, bus client, outbox, agent runner, dashboard |
 | `src/hub/` | Server, pairing, open queue, GitHub App, REST API, operator CLIs |
 | `src/shared/` | Task packets and slot accounting used by both sides |
 | `web/` | Sources of the operator panel (`panel/`) and public site (`site/`) |
-| `packaging/` | Release build, installer tests, keychain smoke tests, hub service files (`packaging/hub/`) |
+| `packaging/` | Release build, installer and wrapper tests, the node's container and wrapper (`packaging/node/`), hub service files (`packaging/hub/`) |
 
 Releases are cut by pushing a `vX.Y.Z` tag that matches `package.json`. CI
 builds, attests and publishes them. See [CHANGELOG.md](CHANGELOG.md).

@@ -1,19 +1,14 @@
-# Standalone Kinetic CLI packaging
+# Kinetic packaging
 
-Run `./packaging/build.sh` to compile `src/node/kinetic.ts`.
-The build requires Bun and either `sha256sum` or `shasum`. Bun may download
-target runtimes for cross-compilation.
+Run `./packaging/build.sh` for the release files. It needs Bun and either
+`sha256sum` or `shasum`, and writes to `packaging/dist/`:
 
-It also compiles the hub, `src/hub/kinetic-hub.ts`, which embeds the public
-site from `site/`. The script writes seven release files to
-`packaging/dist/`. The Linux x64 builds use Bun's baseline target.
-
-- `kinetic-linux-x64`
-- `kinetic-linux-arm64`
-- `kinetic-darwin-x64`
-- `kinetic-darwin-arm64`
-- `kinetic-hub-linux-x64`
-- `kinetic-hub-linux-arm64`
+- `kinetic`: the host wrapper, a POSIX sh script with the release's version
+  (from `packaging/node/kinetic`)
+- `kinetic-node.tar.gz`: the node image's build context (the Dockerfile from
+  `packaging/node/`, `package.json`, `src/node`, `src/shared`, no tests)
+- `kinetic-hub-linux-x64`, `kinetic-hub-linux-arm64`: the hub, which embeds
+  the public site from `site/`
 - `SHA256SUMS`
 
 `sh packaging/hub-smoke.sh path/to/kinetic-hub [version]` starts a compiled
@@ -21,34 +16,42 @@ hub on a scratch database and checks health, the embedded site and backups.
 `packaging/hub/` holds the hub's systemd unit, Dockerfile and Compose setup;
 see [HUB.md](../HUB.md).
 
-The installer expects those exact asset names on the latest GitHub release of
-`RayforceDB/kinetic`. Keep the manifest and binaries together from the same
-build.
+## The node's container
+
+`packaging/node/Dockerfile` builds `kinetic-node` from `oven/bun:1.4.4` with
+git, tzdata and the Claude Code CLI (its official installer; `CLAUDE_VERSION`
+pins one). It runs as a user with the contributor's uid and gid (build
+arguments `UID`, `GID`), with `CLAUDE_CONFIG_DIR=~/.kinetic/claude`. Its
+entry point is the `kinetic` command; the default is `kinetic run`.
+
+The wrapper builds the image once per version from
+`~/.local/share/kinetic/node-VERSION` (where the installer unpacks
+`kinetic-node.tar.gz`), or from a checkout with `KINETIC_SOURCE`, or pulls
+`KINETIC_IMAGE` instead. It runs the container with `--init --cap-drop ALL
+--security-opt no-new-privileges`, `~/.kinetic` mounted at
+`/home/kinetic/.kinetic`, the host's time zone and, with Podman,
+`--userns=keep-id`. `kinetic up` adds `--restart unless-stopped`.
 
 ## Install
 
-With a copy of `install.sh`, run `sh install.sh`. The installer uses `curl`
-and either `sha256sum` or `shasum` to download and verify the binary for the
-current platform. It installs to `$HOME/.local/bin/kinetic` as the current
-user. Git, Bun, and sudo are unnecessary on the install machine.
-
-Run `"$HOME/.local/bin/kinetic"` directly, or add its directory to `PATH`
-for the current shell:
-
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-kinetic
-```
-
-For future shells, add the export to your shell's startup file yourself if
-needed. The installer leaves shell profiles untouched.
+With a copy of `install.sh`, run `sh install.sh`. It downloads `SHA256SUMS`,
+`kinetic` and `kinetic-node.tar.gz` from the release, checks both against the
+manifest, installs `$HOME/.local/bin/kinetic` and unpacks the image sources.
+It needs `curl`, `tar`, `gzip` and `sha256sum` or `shasum`; Docker or Podman
+is needed to run `kinetic`. Shell profiles are left untouched.
 
 ## Offline fixtures
 
-Run `./packaging/test.sh` to check the build commands and installer against
-local fixtures.
+`./packaging/test.sh` checks the build, the installer and the wrapper against
+local stand-ins for curl, uname, bun and docker. `bash packaging/pty-test.sh`
+drives the node's guided setup in a terminal.
 
-## Pairing vault
+## Pairing vault (legacy)
+
+This section and the smoke test below cover `setup-node.ts`, the keychain
+pairing of nodes before the container. The node now keeps its key in
+`~/.kinetic/node.key`; `setup-node.ts` stays only while the hub's older tests
+import it.
 
 The standalone CLI includes Bun, and `setup-node.ts` uses the destination
 machine's credential store for its device private key. Linux needs libsecret
