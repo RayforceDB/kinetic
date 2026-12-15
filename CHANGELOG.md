@@ -22,6 +22,87 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 - `kinetic status` no longer stops with an error when an enabled agent is out
   of quota.
 
+## 1.0.6
+
+- The hub no longer announces a release GitHub has not published: its own
+  version counts as the latest only once GitHub's `/releases/latest` is that
+  version and it has been out 3 hours (or with `KINETIC_HUB_RELEASE_CHECK=false`).
+  A hub deployed before its release sent nodes to their updater, which
+  installed GitHub's previous release, found nothing newer and slept.
+- When the updater installs nothing newer, it tells the node (`kinetic
+  await-update --none VERSION`) instead of restarting it, and waits on it
+  again after 5 minutes instead of sleeping 6 hours (the node showed "once
+  kinetic up has started the updater" meanwhile). The node goes back to work
+  and leaves that release alone for 6 hours, kept in `~/.kinetic/update-retry`
+  so a restart does not drain for it again; a newer release goes ahead.
+- A node never runs more tasks than its limit (it showed Tasks 11/10): a run
+  stopped while git cloned could hang forever (git's remote helper outlived
+  git and held its output open), and the node kept it but no longer counted
+  it, so it took another task. Commands and agents now run in their own
+  process group and a stop reaches all of it; a command's output is read for
+  at most a second after it exited; a stopped run that has not ended after a
+  minute is given up. Every run counts until it ended, and one the hub no
+  longer counts lowers what the node offers. A new attempt of a task the node
+  still runs replaces the old run instead of running beside it, and an
+  assignment the node refuses goes straight back to the hub (before, the hub
+  kept it as running there). The node's attempt log closes every end (handed
+  back and cancelled ones stayed open in `task_ledger`), and attempts a
+  previous process left open are closed at start.
+- Publishing works on large repositories: the hub no longer reads a
+  repository's whole tree (which GitHub cannot send in one response, so
+  finished tasks never became pull requests: "Oversize GitHub response"), but
+  walks only the directories along the patched paths and reads those files,
+  up to 32 MiB each. A failure is retried once per failure, after 1 min,
+  5 min, 30 min and 2 h (`task.publish_failed`), and `task_republish {task,
+  force?}` (MCP) starts over, refusing stale, superseded or unfinished tasks
+  with the reason. Applying a patch to a file of a million lines no longer
+  overflows the stack.
+- Retries and the resumption of publishing at start no longer publish work
+  nobody wants any more: a stale or superseded result, one whose item is
+  closed, an issue's fix when the issue already has an open or merged pull
+  request that fixes it (Kinetic's or anyone's, from GitHub's timeline), or
+  a task that finished more than 24 h ago. Before opening a pull request the
+  hub also checks the target branch: a patch whose every hunk is already
+  there is not proposed again. Each is a private `task.publish_skipped
+  {reason, detail}`; `task_republish` publishes such a task when asked
+  (`force` also for an already-applied patch).
+- `pr_status` takes GitHub's own verdict into account: new blockers
+  `review-required` (GraphQL `reviewDecision`), `behind-base`,
+  `blocked-by-protection` and `mergeability-unknown`, and `ready_to_merge`
+  needs GitHub's merge state `clean`, `has_hooks` or `unstable` (only checks
+  that are not required failing). It reports `review_decision` and
+  `merge_state_status` when the installation's token can ask GraphQL.
+- Metrics count `merged_to_default` (pull requests merged into the default
+  branch) apart from `merged_intermediate` (merged into another branch, a
+  step of a stack), and `issues_closed_by_merge`; lead times and cost per
+  merged change use only the default branch's merges. `result.merged` says
+  the branch it was merged into (`base`, `default_branch`). The board shows
+  both.
+- Pull request heads only move forward: the hub keeps GitHub's `updated_at`
+  with a head, so a webhook delivered late or a read of GitHub that raced a
+  push never supersedes or cancels the newer head's work, nor marks its
+  results stale.
+- Pull request status: `pr_status {repo, number}` and `prs_status {repo?,
+  state?}` (MCP; bus `pr.status`, `project.prs`) give, at the current head,
+  Kinetic's roles with their verdicts and agents, live and stale work, the
+  roles the rules require and which are missing, GitHub's checks, reviews and
+  mergeability, linked issues, dependencies (named, or stacked branches), the
+  blockers and `ready_to_merge`. A private `pr.status` event (topic `items`)
+  says when a pull request Kinetic works on changes them. The board shows
+  status cards in a project's Pull requests and on a task's page.
+- Verdicts: a result's last line `VERDICT: approve|changes|comment` is kept
+  as `task.verdict` and in `task.done`; the default review role and the
+  node's prompt for pull requests ask for it.
+- Metrics: `metrics {repo?, since?, until?}` (MCP; bus `metrics`): pull
+  requests Kinetic opened that were merged, lead times between stages (issue,
+  first agent, pull request, reviews done, merged), queue wait, rework, stale
+  and thrown-away work, tokens and cost per merged change. The board shows
+  them on a project's page to its maintainers and operators, and on
+  Everything to operators.
+- Database schema version 15 (`item.head_at`, `task.verdict`, `pr_state`;
+  the default review role gets the verdict line unless it was changed); the
+  hub migrates on start.
+
 ## 1.0.5
 
 - A node says which agent runs a task as soon as the task starts, so the board shows it while the repository is still being cloned; the board keeps a neutral mark until it knows.

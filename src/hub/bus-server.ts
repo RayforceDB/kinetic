@@ -10,6 +10,8 @@ import {stats} from './api';
 import type {Access,Who} from './access';
 import type {Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
+import type {PrStatusApi} from './prs';
+import type {MetricsApi} from './metrics';
 import {mentionsIn,taskOf} from './rooms';
 import {nodes as nodeViews} from './nodes';
 
@@ -28,7 +30,7 @@ export type Peer={
 export type BusOptions={pingMs?:number,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
- access?:Access,board?:Board,items?:ProjectItems,
+ access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,metrics?:MetricsApi,
  sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
 type Socket=ServerWebSocket<Peer>;
 
@@ -42,7 +44,7 @@ const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
 // Pipeline rules, defined, removed and fired (rules.ts): topic rules.
 const brainTopics=['items','results','capacity','rules'];
 const allTopics=new Set([...nodeTopics,...brainTopics,'all']);
-const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',hub:'capacity',rule:'rules'};
+const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',hub:'capacity',rule:'rules'};
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
 // Events after which an assignment may have become possible.
@@ -81,7 +83,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(p.kind==='person'){
    // A signed-in board: rooms it may read, and the journal and checkpoints of tasks it may see. Never node identities.
    if(e.type.startsWith('room.'))return rooms.canRead(person(p)!,e.subject);
-   if(e.type.startsWith('item.')||e.type.startsWith('result.')||e.type.startsWith('hub.')||e.type.startsWith('rule.'))return !!options.access?.operator(who(p));
+   if(e.type.startsWith('item.')||e.type.startsWith('result.')||e.type.startsWith('pr.')||e.type.startsWith('hub.')||e.type.startsWith('rule.'))return !!options.access?.operator(who(p));
    if(e.type==='task.journal'||e.type==='task.checkpoint'||e.type==='task.instructed'){const id=Number(e.subject);return Number.isSafeInteger(id)&&!!options.access?.seesTask(who(p),id)}
    // A node's comings and goings: for the operators and the node's owner.
    if(e.type.startsWith('node.'))return !!options.access?.operator(who(p))||(p.account!=null&&views?.owner(e.subject)===p.account);
@@ -286,6 +288,26 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    const version=coord.defineRole(r.name,r.prompt,by,r.project,r.requires);
    const made=coord.roleIn(r.name,r.project??'');
    return {name:r.name,version,...made?.project?{project:made.project}:{}};
+  }
+  // Pull requests' way to a merge (prs.ts): what GitHub shows and Kinetic's public work, for every board.
+  if(method==='project.prs'||method==='pr.status'){
+   const r=method==='pr.status'?check['pr.status'](params):check['project.prs'](params);
+   if(!r||!options.prs)throw new Refused('invalid',method==='pr.status'?'pr.status takes {repo, number}':'project.prs takes {repo?, state?}');
+   const mapped=(e:unknown)=>{throw e instanceof ItemsError?new Refused(e.code==='not-found'?'not-found':'invalid',e.message):e};
+   if(method==='pr.status'){const q=r as {repo:string,number:number};return options.prs.get(q.repo,q.number).catch(mapped)}
+   const q=r as {repo?:string,state?:'open'|'all'};
+   return options.prs.list(q.repo??null,q.state??'open').catch(mapped);
+  }
+  // Metrics (metrics.ts): a project's for its maintainers and the operators; the whole hub's for the operators.
+  if(method==='metrics'){
+   const r=check.metrics(params),access=options.access;
+   if(!r||!options.metrics)throw new Refused('invalid','metrics takes {repo?, since?}');
+   const w=who(p);
+   const allowed=async()=>p.kind==='token'||!!access?.operator(w)||(!!r.repo&&!!access&&w.kind==='person'&&(await access.prepare(w,[r.repo]),access.maintains(w,r.repo)));
+   return allowed().then(ok=>{
+    if(!ok)throw new Refused('denied',r.repo?`Only maintainers of ${r.repo} and the hub's operators see its metrics`:'Only the hub\'s operators see the whole hub\'s metrics');
+    return options.metrics!({repo:r.repo??null,since:r.since});
+   });
   }
   if(method==='project.items'||method==='project.give'||method==='project.withdraw'){
    const items=options.items,access=options.access;

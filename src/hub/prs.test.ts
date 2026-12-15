@@ -1,0 +1,286 @@
+import {test,expect} from 'bun:test';
+import {createToken} from './tokens';
+import {fakeGitHub,startHub,type StartedHub} from './testing';
+import {dependsOn,linkedIssues} from './prs';
+import {spread} from './metrics';
+
+// A pull request's way to a merge (prs.ts) and the metrics of merged work (metrics.ts).
+
+const repo='octo/project',user={id:42,login:'maintainer'};
+const B='b'.repeat(40);
+const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string,public:number},[string]>('SELECT subject,data,public FROM event WHERE type=? ORDER BY seq').all(type)
+ .map(e=>({subject:e.subject,public:e.public,...JSON.parse(e.data)}));
+const kinds=(s:any)=>s.blockers.map((b:any)=>b.kind).sort();
+
+test('dependencies and linked issues are read from the description',()=>{
+ expect(dependsOn('Depends on #7 and #8. Follow-up to #3; stacked on #4, blocked by: #9. See #10.',5)).toEqual([7,8,3,4,9]);
+ expect(dependsOn('Depends on #5',5)).toEqual([]);
+ expect(linkedIssues('Fixes #6, closes #12 and resolves: #13. Mentions #14.',5)).toEqual([6,12,13]);
+ expect(spread([5,1,3,2,4])).toEqual({count:5,median_ms:3,p90_ms:5});
+ expect(spread([])).toEqual({count:0,median_ms:null,p90_ms:null});
+});
+
+test('pr_status: roles and verdicts at the head, checks, reviews, dependencies, blockers; pr.status when they change',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push(
+  {number:5,title:'Speed up parsing',body:'Depends on #7. Fixes #6.',labels:['kinetic'],user,pr:{head:B,headRef:'speed'}},
+  {number:6,title:'Parsing is slow',labels:[],user},
+  {number:7,title:'Groundwork',labels:[],user,pr:{head:'7'.repeat(40),headRef:'ground'}},
+  {number:8,title:'On top of groundwork',labels:[],user,pr:{head:'8'.repeat(40),headRef:'top',base:'ground'}},
+ );
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  h.hub.coord.defineRole('audit','Audit the change.');
+  h.hub.rules.define('gate',{on:['pull_request.opened'],roles:[{role:'audit'}]});
+  await h.hub.start();
+  const token=createToken(h.db,'brain');
+  // The review the label asked for is queued; the audit the rule wants has not run; #7 is not merged.
+  let s=await h.tool(token,'pr_status',{repo,number:5});
+  expect(s).toMatchObject({repo,number:5,state:'open',kinetic:false,head:{sha:B,ref:'speed'},labels:['kinetic'],linked_issues:[6],
+   depends_on:[{number:7,why:'body',state:'open',merged:false}],required_roles:['audit'],missing_roles:['audit'],
+   running:[{role:'review',task:'1',state:'queued',by:null,current:true}],checks:{state:'none'},reviews:{state:'none'},ready_to_merge:false});
+  expect(kinds(s)).toEqual(['dependency','missing-role','running']);
+  // The review finishes asking for changes: its verdict is kept and blocks.
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  let a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'The loop is wrong.\n\n**VERDICT: changes**',patch:''});
+  expect(h.hub.coord.task(1)!.verdict).toBe('changes');
+  expect(events(h,'task.done').at(-1)).toMatchObject({verdict:'changes'});
+  await Bun.sleep(30);
+  s=await h.tool(token,'pr_status',{repo,number:5});
+  expect(s.roles).toEqual([expect.objectContaining({role:'review',task:'1',state:'done',verdict:'changes',by:'alice',current:true,stale:false})]);
+  expect(kinds(s)).toEqual(['dependency','missing-role','verdict-changes']);
+  const told=events(h,'pr.status');
+  expect(told.length).toBeGreaterThan(0);
+  expect(told.at(-1)).toMatchObject({subject:`${repo}#5`,public:0,repo,number:5,head:B,kinetic:false,ready_to_merge:false,added:['verdict-changes'],removed:['running']});
+  // CI fails, a maintainer requests changes, and the branch conflicts.
+  gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'failure'}]);
+  gh.reviews.set(`${repo}#5`,[{id:1,user:{login:'carol'},state:'CHANGES_REQUESTED',body:'No.',submitted_at:'2026-12-02T00:00:00Z'}]);
+  gh.items.get(repo)![0]!.pr!.mergeable=false;
+  s=await h.hub.prs.get(repo,5,true);
+  expect(kinds(s)).toEqual(['changes-requested','checks-failing','conflicts','dependency','missing-role','verdict-changes']);
+  expect(s.reviews).toEqual({state:'changes_requested',reviews:[{author:'carol',state:'changes_requested',commit_id:null,current:false}]});
+  // All of it is sorted out: #7 merged, CI green, carol approves, the audit and a second review approve.
+  gh.items.get(repo)![2]!.pr!.merged=true;gh.items.get(repo)![2]!.state='closed';
+  gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'success'}]);
+  gh.reviews.set(`${repo}#5`,[...gh.reviews.get(`${repo}#5`)!,{id:2,user:{login:'carol'},state:'APPROVED',body:'',submitted_at:'2026-12-03T00:00:00Z'}]);
+  gh.items.get(repo)![0]!.pr!.mergeable=true;
+  h.hub.coord.open({repo,kind:'pr',number:5,ref:B,role:'audit',title:'Speed up parsing'});
+  a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Sound.\nVERDICT: approve',patch:''});
+  h.hub.coord.reopen(1);
+  a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed now.\nVERDICT: approve',patch:''});
+  await Bun.sleep(30);
+  s=await h.tool(token,'pr_status',{repo,number:5});
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[],missing_roles:[],reviews:{state:'approved'},checks:{state:'success'},depends_on:[{number:7,state:'merged',merged:true}]});
+  expect(s.roles.map((r:any)=>[r.role,r.verdict])).toEqual([['review','approve'],['audit','approve']]);
+  expect(events(h,'pr.status').at(-1)).toMatchObject({ready_to_merge:true,blockers:[],was:{ready_to_merge:false},added:[]});
+  // A new head makes the results stale.
+  gh.items.get(repo)![0]!.pr!.head='c'.repeat(40);
+  await h.webhook('pull_request',gh.payload('synchronize',repo,5));
+  s=await h.hub.prs.get(repo,5,true);
+  expect(s.stale.map((x:any)=>x.role).sort()).toEqual(['audit','review']);
+  expect(s.ready_to_merge).toBe(false);
+  // Stacked: #8's base is #7's branch.
+  s=await h.tool(token,'pr_status',{repo,number:8});
+  expect(s.depends_on).toEqual([{number:7,why:'stacked',state:'merged',merged:true,url:`https://github.com/${repo}/pull/7`}]);
+  // prs_status: every pull request Kinetic has a part in.
+  const all=await h.tool(token,'prs_status',{repo});
+  expect(all.prs.map((p:any)=>p.number)).toEqual([5]);
+  // The board asks too.
+  const board=await h.connect(null);
+  expect(await board.request('pr.status',{repo,number:5})).toMatchObject({number:5,head:{sha:'c'.repeat(40)}});
+  expect((await board.request('project.prs',{repo})).prs).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+test("pr_status: GitHub's verdict, required reviews, a branch behind its base and protection, counts toward ready_to_merge",async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,required:['ci']});
+ gh.items.get(repo)!.push({number:87,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}},
+  {number:3,title:'x',labels:[],user,pr:{head:'d'.repeat(40),headRef:'x',mergeableState:'unstable'}});
+ gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'success'}]);
+ gh.checkRuns.set('d'.repeat(40),[{name:'ci',status:'completed',conclusion:'success'},{name:'lint',status:'completed',conclusion:'failure'}]);
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  const pr=gh.items.get(repo)![0]!.pr!;
+  // Kinetic sees nothing in the way, but the base branch's protection wants an approving review.
+  pr.mergeableState='blocked';
+  gh.graphql.set(`${repo}#87`,{reviewDecision:'REVIEW_REQUIRED',mergeStateStatus:'BLOCKED'});
+  let s=await h.hub.prs.get(repo,87,true);
+  expect(s).toMatchObject({ready_to_merge:false,mergeable_state:'blocked',merge_state_status:'BLOCKED',review_decision:'REVIEW_REQUIRED'});
+  expect(kinds(s)).toEqual(['review-required']);
+  // Without GraphQL, blocked alone still blocks, and says why it likely is.
+  gh.graphql.delete(`${repo}#87`);
+  s=await h.hub.prs.get(repo,87,true);
+  expect(kinds(s)).toEqual(['blocked-by-protection']);
+  expect(s.blockers[0].detail).toContain('required review');
+  // Approved, but behind a base that must be up to date.
+  gh.graphql.set(`${repo}#87`,{reviewDecision:'APPROVED',mergeStateStatus:'BEHIND'});
+  pr.mergeableState='behind';
+  s=await h.hub.prs.get(repo,87,true);
+  expect(kinds(s)).toEqual(['behind-base']);
+  // GitHub has not worked it out yet.
+  pr.mergeableState='unknown';gh.graphql.delete(`${repo}#87`);
+  s=await h.hub.prs.get(repo,87,true);
+  expect(kinds(s)).toEqual(['mergeability-unknown']);
+  // Unstable (a check that is not required fails, required ones pass): GitHub lets it merge.
+  s=await h.hub.prs.get(repo,3,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[],checks:{required:['ci'],failing:[]}});
+  pr.mergeableState='clean';gh.graphql.set(`${repo}#87`,{reviewDecision:'APPROVED',mergeStateStatus:'CLEAN'});
+  s=await h.hub.prs.get(repo,87,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
+ }finally{await h.stop()}
+});
+
+test('pr.status: a clean merge tree GitHub blocks for a required review is not ready, until GitHub clears the block (#31)',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,required:['ci']});
+ gh.items.get(repo)!.push({number:87,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins',mergeable:true,mergeableState:'blocked'}});
+ gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'success'}]);
+ gh.graphql.set(`${repo}#87`,{reviewDecision:'REVIEW_REQUIRED',mergeStateStatus:'BLOCKED'});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  // mergeable=true, blocked, checks passing, no reviews: blocked, with the review named as the reason.
+  await h.hub.prs.check(repo,87);
+  let e=events(h,'pr.status').at(-1);
+  expect(e).toMatchObject({number:87,ready_to_merge:false,was:null,added:['review-required']});
+  let s=await h.hub.prs.get(repo,87);
+  expect(s).toMatchObject({mergeable:true,mergeable_state:'blocked',checks:{state:'success'},reviews:{state:'none'},ready_to_merge:false});
+  expect(s.blockers[0].detail).toContain('there is none');
+  // Nothing changed: nothing more to tell.
+  const n=events(h,'pr.status').length;
+  await h.hub.prs.check(repo,87);
+  expect(events(h,'pr.status').length).toBe(n);
+  // Without GitHub's review signal, blocked alone still keeps it from ready, with a blocker that says why.
+  gh.graphql.delete(`${repo}#87`);
+  await h.hub.prs.check(repo,87);
+  e=events(h,'pr.status').at(-1);
+  expect(e).toMatchObject({ready_to_merge:false,added:['blocked-by-protection'],removed:['review-required']});
+  expect(e.blockers[0].detail).toContain('required review');
+  // GitHub clears the block: ready, and the change is told.
+  gh.items.get(repo)![0]!.pr!.mergeableState='clean';
+  gh.graphql.set(`${repo}#87`,{reviewDecision:'APPROVED',mergeStateStatus:'CLEAN'});
+  await h.hub.prs.check(repo,87);
+  e=events(h,'pr.status').at(-1);
+  expect(e).toMatchObject({ready_to_merge:true,blockers:[],was:{ready_to_merge:false,blockers:['blocked-by-protection']},added:[],removed:['blocked-by-protection']});
+  // And blocked again (say, a new push dismissed the approval): not ready again.
+  gh.items.get(repo)![0]!.pr!.mergeableState='blocked';
+  gh.graphql.set(`${repo}#87`,{reviewDecision:'REVIEW_REQUIRED',mergeStateStatus:'BLOCKED'});
+  await h.hub.prs.check(repo,87);
+  expect(events(h,'pr.status').at(-1)).toMatchObject({ready_to_merge:false,was:{ready_to_merge:true},added:['review-required']});
+ }finally{await h.stop()}
+});
+
+test('metrics: merged fixes, lead times between stages, queue wait, rework and waste, cost per merged change',async()=>{
+ let now=1_000_000_000;
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,files:{'a.txt':'a\n'}});
+ gh.items.get(repo)!.push({number:6,title:'Wrong letter',labels:[],user});
+ const h=await startHub({fake:gh,now:()=>now});
+ try{
+  await h.hub.start();
+  const token=createToken(h.db,'brain');
+  // The issue is opened, labelled 10 s later; an agent takes it after 20 s more and finishes in 60 s.
+  await h.webhook('issues',gh.payload('opened',repo,6));
+  now+=10_000;
+  gh.items.get(repo)![0]!.labels=['kinetic:fix'];
+  await h.webhook('issues',gh.payload('labeled',repo,6,{label:{name:'kinetic:fix'}}));
+  now+=20_000;
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const a=await c.next('task.assign');
+  now+=60_000;
+  await c.request('task.usage',{task:a.task,attempt:a.attempt,input_tokens:900,output_tokens:100,cost_usd:0.5});
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed.',patch:'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n'});
+  await h.hub.publish.idle();
+  const t=h.hub.coord.task(Number(a.task))!;
+  expect(t.pull_url).toContain('/pull/1000');
+  // Reviewed on the pull request 100 s later, merged 200 s after that.
+  now+=100_000;
+  const r=h.hub.coord.open({repo,kind:'pr',number:1000,ref:'f'.repeat(40),role:'review',title:'Fix #6'});
+  const b=await c.next('task.assign');
+  await c.request('task.done',{task:b.task,attempt:b.attempt,output:'Good.\nVERDICT: approve',patch:''});
+  now+=200_000;
+  h.db.run('UPDATE task SET merged_at=? WHERE id=?',[now,t.id]);
+  // The merge closes the issue ("Fixes #6").
+  gh.items.get(repo)![0]!.state='closed';
+  await h.webhook('issues',gh.payload('closed',repo,6));
+  // A task thrown away.
+  const x=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'review',title:'x'});
+  h.hub.coord.cancel(x.id,'no');
+  const m=await h.tool(token,'metrics',{repo,since:now-86400_000});
+  expect(m).toMatchObject({repo,merged_to_default:{count:1,prs:[{number:1000,task:String(t.id),item:6,base:'main',lead_ms:390_000}]},
+   merged_intermediate:{count:0,prs:[]},issues_closed_by_merge:1,
+   lead_times:{issue_to_assigned:{count:1,median_ms:30_000},assigned_to_pr:{count:1,median_ms:60_000},pr_to_reviewed:{count:1,median_ms:100_000},
+    reviewed_to_merged:{count:1,median_ms:200_000},issue_to_merged:{count:1,median_ms:390_000}},
+   queue_wait:{count:2,median_ms:10_000},wasted:{cancelled:1,stale:0},tokens:{total:1000,per_merged:1000},cost_usd:{total:0.5,per_merged:0.5}});
+  expect(r.created).toBe(true);
+  const hub=await h.tool(token,'metrics',{});
+  expect(hub.projects).toEqual([expect.objectContaining({repo,merged_to_default:expect.objectContaining({count:1})})]);
+  // A follow-up merged into a feature branch (a step of a stack) is not a fix on the default branch;
+  // one whose base was moved to the default branch before its merge is.
+  const stack=(number:number,target:string)=>{
+   const o=h.hub.coord.open({repo,kind:'pr',number:5,ref:'e'.repeat(40),base:'main',target,role:`follow${number}`,title:'Follow-up'});
+   h.db.run("UPDATE task SET state='done',pull_url=? WHERE id=?",[`https://github.com/${repo}/pull/${number}`,o.id]);
+   gh.items.get(repo)!.push({number,title:'Follow-up',labels:[],user,pr:{head:String(number).repeat(40).slice(0,40),headRef:`kinetic/task-${o.id}`,base:target,merged:true},state:'closed'});
+   return o.id;
+  };
+  stack(1001,'feature');
+  const moved=stack(1002,'feature2');
+  gh.items.get(repo)!.at(-1)!.pr!.base='main';
+  now+=1000;
+  await h.webhook('pull_request',gh.payload('closed',repo,1001));
+  await h.webhook('pull_request',gh.payload('closed',repo,1002));
+  const m2=await h.tool(token,'metrics',{repo,since:now-86400_000});
+  expect(m2).toMatchObject({merged_to_default:{count:2},merged_intermediate:{count:1,prs:[{number:1001,base:'feature'}]},issues_closed_by_merge:1});
+  expect(m2.merged_to_default.prs[0]).toMatchObject({number:1002,task:String(moved),base:'main'});
+  // A board that is not an operator does not see them.
+  const board=await h.connect(null);
+  await expect(board.request('metrics',{})).rejects.toThrow('operators');
+ }finally{await h.stop()}
+});
+
+test('pr_status: a stacked pull request whose base branch has a slash (kinetic/task-N) is resolved, listed and told',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push(
+  {number:2891,title:'Groundwork',labels:[],user,pr:{head:'1'.repeat(40),headRef:'kinetic/task-510',mergeableState:'clean'}},
+  {number:2892,title:'On top',labels:[],user,pr:{head:'2'.repeat(40),headRef:'kinetic/task-511',base:'kinetic/task-510',mergeableState:'clean'}},
+  {number:2893,title:'Odd base',labels:[],user,pr:{head:'3'.repeat(40),headRef:'odd',base:'feat&x=1',mergeableState:'clean'}},
+ );
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  const token=createToken(h.db,'brain');
+  // Kinetic has a part in #2892: a review queued on it.
+  h.hub.coord.open({repo,kind:'pr',number:2892,ref:'2'.repeat(40),role:'review',title:'On top'});
+  let s=await h.tool(token,'pr_status',{repo,number:2892});
+  expect(s).toMatchObject({number:2892,base:{ref:'kinetic/task-510'},ready_to_merge:false,
+   depends_on:[{number:2891,why:'stacked',state:'open',merged:false,url:`https://github.com/${repo}/pull/2891`}]});
+  expect(kinds(s)).toContain('dependency');
+  // The slash is sent as is, never percent-encoded (the path check refuses '%').
+  expect(gh.calls.some(c=>c.includes('head=octo:kinetic/task-510&'))).toBe(true);
+  // Listed by prs_status, not dropped as failed, and a pr.status event tells its blockers.
+  const all=await h.tool(token,'prs_status',{repo});
+  expect(all.failed).toBeUndefined();
+  expect(all.prs.map((p:any)=>p.number)).toEqual([2892]);
+  await h.hub.prs.check(repo,2892);
+  expect(events(h,'pr.status').filter(e=>e.number===2892).at(-1)).toMatchObject({subject:`${repo}#2892`,ready_to_merge:false,
+   blockers:expect.arrayContaining([expect.objectContaining({kind:'dependency'})])});
+  // Its base merged: nothing in the way any more.
+  gh.items.get(repo)![0]!.pr!.merged=true;gh.items.get(repo)![0]!.state='closed';
+  s=await h.hub.prs.get(repo,2892,true);
+  expect(s.depends_on).toEqual([{number:2891,why:'stacked',state:'merged',merged:true,url:`https://github.com/${repo}/pull/2891`}]);
+  expect(kinds(s)).not.toContain('dependency');
+  // A base the lookup cannot ask about safely: not ready, a dependency blocker says why.
+  s=await h.hub.prs.get(repo,2893,true);
+  expect(s).toMatchObject({base:{ref:'feat&x=1'},depends_on:[],ready_to_merge:false});
+  expect(s.blockers).toContainEqual({kind:'dependency',detail:expect.stringContaining('feat&x=1')});
+ }finally{await h.stop()}
+});

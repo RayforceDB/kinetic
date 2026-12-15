@@ -109,3 +109,18 @@ export function Async<T>({
   if (state.status === "error") return <ErrorBox message={state.message} retry={retry} offline={state.offline} />;
   return <>{children(state.data)}</>;
 }
+
+/** A command with a line-break opportunity after each slash, so it only ever wraps at sensible points. */
+export function Breakable({ text }: { text: string }) {
+  const parts = text.split("/");
+  return (
+    <>
+      {parts.map((p, i) => (
+        <span key={i}>
+          {p}
+          {i < parts.length - 1 ? <>/<wbr /></> : null}
+        </span>
+      ))}
+    </>
+  );
+}

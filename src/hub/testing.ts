@@ -141,7 +141,7 @@ export function busClient(address:string,headers?:Record<string,string>):BusClie
 // commit, issues and pull requests with labels, comments, and the git data API.
 // allow: the merge methods the repository allows (all by default); required: its default branch's required checks.
 export type FakeRepo={id:number,full_name:string,private?:boolean,default_branch?:string,files?:Record<string,string>,head?:string,allow?:{merge?:boolean,squash?:boolean,rebase?:boolean},required?:string[]};
-export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string},state?:'open'|'closed'};
+export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string,updatedAt?:string},state?:'open'|'closed'};
 export type FakeFile={filename:string,status:string,additions:number,deletions:number};
 export type FakeGitHub=ReturnType<typeof fakeGitHub>;
 let rsaPem:string|null=null;
@@ -156,9 +156,16 @@ export function fakeGitHub(){
  const refs=new Map<string,string>();     // repo branch -> commit sha
  const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string}>();
  const calls:string[]=[];
+ // Directories of a commit's tree, as non-recursive tree reads name them: sha -> the root tree and the directory's path.
+ const subtrees=new Map<string,{root:string,prefix:string}>();
+ // recursiveTreeBytes: a recursive tree read answers this many bytes (a repository too large for one response).
+ // fail: the next `times` calls whose "METHOD /path?query" starts with `call` answer `status`.
+ const limits:{recursiveTreeBytes?:number,fail?:{call:string,status:number,times:number}}={};
  // A pull request's changed files and reviews ('owner/repo#N'); check runs and commit statuses per commit sha.
  const files=new Map<string,FakeFile[]>(),reviews=new Map<string,{id:number,user:{login:string},state:string,body:string,submitted_at:string}[]>();
  const checkRuns=new Map<string,{name:string,status:string,conclusion:string|null}[]>(),statuses=new Map<string,{context:string,state:string}[]>();
+ // An issue's timeline events ('owner/repo#N'); GraphQL's reviewDecision and mergeStateStatus of a pull request ('owner/repo#N').
+ const timelines=new Map<string,unknown[]>(),graphql=new Map<string,{reviewDecision?:string|null,mergeStateStatus?:string|null}>();
  // Collaborator permissions: 'owner/repo login' (lowercase) -> admin, maintain, write, triage or read.
  const permissions=new Map<string,string>();
  const sha1=(s:string)=>createHash('sha1').update(s).digest('hex');
@@ -179,6 +186,7 @@ export function fakeGitHub(){
   const url=new URL(String(input)),method=init.method??'GET',path=url.pathname;
   const body=init.body?JSON.parse(String(init.body)):undefined;
   calls.push(`${method} ${path}${url.search}`);
+  if(limits.fail&&limits.fail.times>0&&`${method} ${path}${url.search}`.startsWith(limits.fail.call)){limits.fail.times--;return json({message:'Server Error'},limits.fail.status)}
   let m:RegExpExecArray|null;
   if((m=/^\/app\/installations\/(\d+)\/access_tokens$/.exec(path)))return json({token:'ghs_'+m[1],expires_at:new Date(Date.now()+3600_000).toISOString()},201);
   if(path==='/app/installations')return json(page([...installations.keys()].map(id=>({id})),url));
@@ -186,6 +194,10 @@ export function fakeGitHub(){
    const id=Number(String((init.headers as Record<string,string>).Authorization).replace('token ghs_',''));
    const all=installations.get(id)??[];
    return json({total_count:all.length,repositories:page(all.map(r=>({id:r.id,full_name:r.full_name,private:!!r.private})),url)});
+  }
+  if(path==='/graphql'&&method==='POST'){
+   const v=body?.variables??{},pr=graphql.get(`${v.owner}/${v.name}#${v.number}`);
+   return pr?json({data:{repository:{pullRequest:{reviewDecision:pr.reviewDecision??null,mergeStateStatus:pr.mergeStateStatus??null}}}}):json({message:'Not Found'},404);
   }
   if(!(m=/^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(path)))return json({message:'Not Found'},404);
   const repo=repoOf(m[1]!),rest=m[2]??'';
@@ -285,7 +297,8 @@ export function fakeGitHub(){
   }
   if(rest==='/pulls'&&method==='GET'){
    const head=url.searchParams.get('head')?.split(':')[1];
-   return json(pulls.filter(p=>p.repo===name&&p.head===head).map(p=>({html_url:p.html_url})));
+   return json([...pulls.filter(p=>p.repo===name&&p.head===head).map(p=>({number:p.number,html_url:p.html_url})),
+    ...list.filter(i=>i.pr&&(i.pr.headRef??'feature')===head).map(i=>pullJson(repo,i))]);
   }
   if(rest==='/pulls'&&method==='POST'){
    const number=1000+pulls.length,html_url=`https://github.com/${name}/pull/${number}`;
@@ -297,7 +310,26 @@ export function fakeGitHub(){
    const c=sha&&commits.get(sha);
    return c?json({sha,commit:{tree:{sha:c.tree},message:c.message}}):json({message:'Not Found'},404);
   }
-  if((m=/^\/git\/trees\/([0-9a-f]+)$/.exec(rest))){const t=trees.get(m[1]!);return t?json({sha:m[1],tree:t,truncated:false}):json({message:'Not Found'},404)}
+  if((m=/^\/git\/trees\/([0-9a-f]+)$/.exec(rest))){
+   // Recursive: the whole tree, flat (as large as the repository); otherwise one directory, its subdirectories as trees.
+   if(url.searchParams.get('recursive')){
+    if(limits.recursiveTreeBytes)return new Response(JSON.stringify({sha:m[1],tree:[],pad:'x'.repeat(limits.recursiveTreeBytes)}),{headers:{'content-type':'application/json'}});
+    const t=trees.get(m[1]!);return t?json({sha:m[1],tree:t,truncated:false}):json({message:'Not Found'},404);
+   }
+   const at=subtrees.get(m[1]!)??(trees.has(m[1]!)?{root:m[1]!,prefix:''}:null);
+   if(!at)return json({message:'Not Found'},404);
+   const out=new Map<string,{path:string,mode:string,type:string,sha:string}>();
+   for(const e of trees.get(at.root)!){
+    if(!e.path.startsWith(at.prefix))continue;
+    const name=e.path.slice(at.prefix.length),slash=name.indexOf('/');
+    if(slash<0){out.set(name,{...e,path:name});continue}
+    const dir=name.slice(0,slash),sub=sha1(`subtree ${at.root} ${at.prefix}${dir}/`);
+    subtrees.set(sub,{root:at.root,prefix:`${at.prefix}${dir}/`});
+    out.set(dir,{path:dir,mode:'040000',type:'tree',sha:sub});
+   }
+   return json({sha:m[1],tree:[...out.values()],truncated:false});
+  }
+  if((m=/^\/git\/commits\/([0-9a-f]{40})$/.exec(rest))&&method==='GET'){const c=commits.get(m[1]!);return c?json({sha:m[1],tree:{sha:c.tree},parents:c.parents.map(sha=>({sha})),message:c.message}):json({message:'Not Found'},404)}
   if((m=/^\/git\/blobs\/([0-9a-f]+)$/.exec(rest))){const b=blobs.get(m[1]!);return b!==undefined?json({sha:m[1],content:Buffer.from(b).toString('base64'),encoding:'base64'}):json({message:'Not Found'},404)}
   if(rest==='/git/blobs'&&method==='POST'){const s=sha1('blob '+body.content);blobs.set(s,body.content);return json({sha:s},201)}
   if(rest==='/git/trees'&&method==='POST'){
@@ -309,6 +341,7 @@ export function fakeGitHub(){
   if(rest==='/git/commits'&&method==='POST'){const s=sha1('commit '+JSON.stringify(body));commits.set(s,{tree:body.tree,parents:body.parents,message:body.message});return json({sha:s},201)}
   if(rest==='/git/refs'&&method==='POST'){refs.set(`${name} ${String(body.ref).replace('refs/heads/','')}`,body.sha);return json({ref:body.ref},201)}
   if((m=/^\/git\/ref\/heads\/(.+)$/.exec(rest))){const s=refs.get(`${name} ${m[1]}`);return s?json({object:{sha:s}}):json({message:'Not Found'},404)}
+  if((m=/^\/issues\/(\d+)\/timeline$/.exec(rest))&&method==='GET')return json(page(timelines.get(`${name}#${m[1]}`)??[],url));
   if((m=/^\/issues\/(\d+)\/comments$/.exec(rest))){
    const k=`${name}#${m[1]}`,all=comments.get(k)??[];
    if(method==='POST'){const c={id:all.length+1,body:body.body,html_url:`https://github.com/${name}/issues/${m[1]}#issuecomment-${all.length+1}`,user:{login:'kinetic[bot]'},performed_via_github_app:{id:1}};comments.set(k,[...all,c]);return json(c,201)}
@@ -317,11 +350,23 @@ export function fakeGitHub(){
   return json({message:'Not Found'},404);
  }) as unknown as typeof fetch;
  function pullJson(repo:FakeRepo,i:FakeItem){
-  return {number:i.number,state:i.state??'open',draft:!!i.pr!.draft,merged:!!i.pr!.merged,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
+  return {number:i.number,state:i.state??'open',...i.pr!.updatedAt?{updated_at:i.pr!.updatedAt}:{},draft:!!i.pr!.draft,merged:!!i.pr!.merged,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:1,
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
  }
- return {key,fetch:fetcher,calls,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,
+ return {key,fetch:fetcher,calls,limits,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,timelines,graphql,
+  // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
+  push(repoName:string,branch:string,changed:Record<string,string|null>){
+   const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));
+   for(const [path,content] of Object.entries(changed)){
+    if(content===null){base.delete(path);continue}
+    const b=sha1('blob '+content);blobs.set(b,content);base.set(path,{path,mode:'100644',type:'blob',sha:b});
+   }
+   const entries=[...base.values()],tree=sha1('tree '+JSON.stringify(entries));trees.set(tree,entries);
+   const sha=sha1('commit '+tree+parent);commits.set(sha,{tree,parents:[parent],message:'push'});
+   refs.set(`${repoName} ${branch}`,sha);
+   return sha;
+  },
   // What GitHub would send for an item: a webhook payload.
   payload(action:string,repoName:string,number:number,extra:Record<string,unknown>={}){
    const repo=repoOf(repoName)!,i=items.get(repo.full_name)!.find(x=>x.number===number)!;

@@ -110,7 +110,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   return out;
  }
  // Whether a rule's filters let this item through; files are fetched only when a rule asks for paths.
- async function passes(w:RuleWhen,i:RuleItem,files:()=>Promise<string[]|null>){
+ async function passes(w:RuleWhen,i:Omit<RuleItem,"opening">,files:()=>Promise<string[]|null>){
   if(i.kind==='pr'&&i.draft&&w.draft!==true)return false;
   if(w.bots===false&&i.bot)return false;
   const labels=new Set(i.labels.map(l=>l.toLowerCase()));
@@ -131,6 +131,9 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   const opened:string[]=[],skipped:{role:string,reason:string,task?:string}[]=[];
   for(const r of rule.roles){
    if(!coord.role(r.role,i.repo)){skipped.push({role:r.role,reason:'no-role'});continue}
+   // A head the pull request has moved past (a late webhook, a slow read): the newer head's work stands.
+   const now=i.kind==='pr'?coord.currentHead(i.repo,i.number):null;
+   if(now&&now!==head){skipped.push({role:r.role,reason:'older-head'});continue}
    // Never the same work twice: a task for this item, role and head (for an issue, any live or finished one) is enough.
    const had=i.kind==='pr'
     ?db.query<{id:number},[string,number,string,string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ref=? AND parent IS NULL ORDER BY id DESC LIMIT 1").get(i.repo,i.number,r.role,head)
@@ -184,6 +187,30 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   },
   // Whether any rule of the repository listens for one of these triggers (so a caller fetches what an item needs only then).
   wants:(repo:string,triggers:string[])=>applying(repo).some(r=>r.on.some(t=>triggers.includes(t))),
+  // The roles the project's rules want done at a pull request's head before it merges: those of every
+  // rule that fires on a pull request's heads (pull_request.kinetic for Kinetic's own, opened and
+  // synchronize for any; and the chains task.done:ROLE behind them) and whose filters it passes.
+  async required(i:Omit<RuleItem,'opening'>&{kinetic:boolean}):Promise<{role:string,rule:string}[]>{
+   if(i.kind!=='pr')return [];
+   const rs=applying(i.repo);
+   let files:Promise<string[]|null>|null=null;
+   const filesOnce=()=>files??=changedFiles(i.repo,i.number);
+   const out=new Map<string,string>();
+   const direct=['pull_request.opened','pull_request.synchronize',...i.kinetic?['pull_request.kinetic']:[]];
+   const fired=new Set<string>();
+   for(const r of rs)if(r.on.some(t=>direct.includes(t))&&await passes(r.when,i,filesOnce)){fired.add(r.name);for(const x of r.roles)if(!out.has(x.role))out.set(x.role,r.name)}
+   // Chains: a rule on task.done:ROLE runs once ROLE is wanted.
+   for(let more=true;more;){
+    more=false;
+    for(const r of rs){
+     if(fired.has(r.name)||!r.on.some(t=>t.startsWith('task.done:')&&out.has(t.slice('task.done:'.length))))continue;
+     if(!await passes(r.when,i,filesOnce))continue;
+     fired.add(r.name);more=true;
+     for(const x of r.roles)if(!out.has(x.role))out.set(x.role,r.name);
+    }
+   }
+   return [...out].map(([role,rule])=>({role,rule}));
+  },
   // Something happened to an item: every rule of its repository listening for one of the triggers opens its roles.
   async fire(triggers:string[],i:RuleItem){
    const matching=applying(i.repo).map(r=>({r,on:r.on.find(t=>triggers.includes(t))})).filter((x):x is {r:Rule,on:string}=>!!x.on);
@@ -201,6 +228,9 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   // A pull request moved to a new head: what was done for an older one is stale.
   headMoved(repo:string,number:number,head:string){
    return store.write(emit=>{
+    // Only the head the pull request is at now makes others stale, never an older one told late.
+    const now=coord.currentHead(repo,number);
+    if(now&&now!==head)return 0;
     const rows=db.query<{id:number,ref:string},[string,number,string]>("SELECT id,ref FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL AND state='done' AND ref<>? AND stale_at IS NULL").all(repo,number,head);
     for(const t of rows){
      db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);

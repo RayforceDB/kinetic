@@ -3,7 +3,7 @@ import {mkdtempSync,readdirSync,readFileSync,existsSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {check} from '../shared/bus';
-import {fixtureRepo,fakeClaude,assignment} from './fixtures';
+import {fixtureRepo,fakeClaude,assignment,hangingGit} from './fixtures';
 import {runAgent,buildPrompt,quotaReset,batches,fitEntry,usageTracker} from './agent-run';
 
 const root=mkdtempSync(join(tmpdir(),'kinetic-run-'));
@@ -197,3 +197,38 @@ test('an agent without a hook is told to read the inbox file',()=>{
  expect(p).toContain('.kinetic/inbox.md. Read that file between steps');
  expect(buildPrompt(assignment({mcp:{url:'https://hub.test/mcp',token:'x'}}))).toContain('shown to you after your tool calls');
 });
+
+// Production: a clone was still running when the hub cancelled the attempt. Stopping git left its
+// remote helper behind with the output pipe open, the run never ended, and the node kept counting
+// a slot nobody used (Tasks 11/10).
+const alive=(pid:number)=>{try{process.kill(pid,0);return true}catch{return false}};
+test('a stop during a clone that hangs ends the run at once, and nothing it started is left running',async()=>{
+ const pids=join(mkdtempSync(join(root,'pids-')),'pids'),PATH=`${hangingGit(root)}:${process.env.PATH}`;
+ const sent:string[]=[];
+ const run=runAgent(assignment({repo:'hang/demo'}),{work:join(root,'work'),bin:claude,state:join(root,'state'),gitBase,env:{PATH,FAKE_GIT_PIDS:pids},send:m=>{sent.push(m)}});
+ for(let i=0;i<100&&!(existsSync(pids)&&readFileSync(pids,'utf8').trim().split('\n').length>=2);i++)await Bun.sleep(20);
+ expect(run.progress().phase).toBe('preparing');
+ const t0=Date.now();
+ run.stop('cancel');
+ expect(await run.end).toEqual({outcome:'cancelled',reason:'cancelled by the hub'});
+ expect(Date.now()-t0).toBeLessThan(3000);
+ await Bun.sleep(50);
+ for(const pid of readFileSync(pids,'utf8').trim().split('\n').map(Number))expect(alive(pid)).toBe(false);
+ expect(sent).toEqual([]);
+});
+
+test('a run that does not end after a stop is given up, and the hub hears of the yield',async()=>{
+ const pids=join(mkdtempSync(join(root,'pids-')),'pids'),PATH=`${hangingGit(root)}:${process.env.PATH}`;
+ const sent:{method:string,params:any}[]=[];
+ const run=runAgent(assignment({repo:'hang/demo'}),{work:join(root,'work'),bin:claude,state:join(root,'state'),gitBase,abandonMs:300,
+  env:{PATH,FAKE_GIT_PIDS:pids,FAKE_GIT_IGNORE_TERM:'1'},send:(method,params)=>{sent.push({method,params})}});
+ for(let i=0;i<100&&!existsSync(pids);i++)await Bun.sleep(20);
+ const t0=Date.now();
+ run.stop('paused');
+ expect(await run.end).toEqual({outcome:'yielded',reason:'paused'});
+ expect(Date.now()-t0).toBeLessThan(2000);
+ expect(sent).toEqual([{method:'task.yield',params:{task:'t1',attempt:1,reason:'paused'}}]);
+ // SIGKILL follows SIGTERM: nothing is left.
+ await Bun.sleep(5500);
+ for(const pid of readFileSync(pids,'utf8').trim().split('\n').map(Number))expect(alive(pid)).toBe(false);
+},15000);

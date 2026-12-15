@@ -128,6 +128,10 @@ export type RoleName = { name: string; project?: string };
 export type RoleDefine = { name: string; prompt: string; base?: number; project?: string; requires?: string[] };
 // A project's open issues and pull requests; maintainers and operators give one to agents (adds the label) or withdraw it.
 export type ProjectItemsQuery = { repo: string };
+// The board: the pull requests Kinetic has a part in (all, or one project's), one pull request's status, and metrics.
+export type ProjectPrs = { repo?: string; state?: 'open' | 'all' };
+export type PrRef = { repo: string; number: number };
+export type MetricsQuery = { repo?: string; since?: number };
 export type ProjectGive = { repo: string; number: number; role?: string };
 export type ProjectWithdraw = { repo: string; number: number };
 export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[A-Za-z0-9._/-]{1,140}$/.test(v);
@@ -153,6 +157,7 @@ export type NodeToHub = {
   'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
   'task.get': TaskGet; 'messages.by': MessagesBy;
   'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw;
+  'project.prs': ProjectPrs; 'pr.status': PrRef; metrics: MetricsQuery;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute;
   'nodes.list': Record<string, never>; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef;
@@ -233,6 +238,9 @@ export const check = {
     && (p.limit === undefined || (pos(p.limit) && (p.limit as number) <= 200)) ? p as MessagesBy : null,
   'project.items': (p: unknown): ProjectItemsQuery | null => isObj(p) && isRepo(p.repo) ? p as ProjectItemsQuery : null,
   'project.give': (p: unknown): ProjectGive | null => isObj(p) && isRepo(p.repo) && pos(p.number) && (p.role === undefined || isRoleName(p.role)) ? p as ProjectGive : null,
+  'project.prs': (p: unknown): ProjectPrs | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.state === undefined || p.state === 'open' || p.state === 'all') ? p as ProjectPrs : null,
+  'pr.status': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as PrRef : null,
+  metrics: (p: unknown): MetricsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.since === undefined || nat(p.since)) ? p as MetricsQuery : null,
   'project.withdraw': (p: unknown): ProjectWithdraw | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as ProjectWithdraw : null,
   'role.history': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,
   'role.remove': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,

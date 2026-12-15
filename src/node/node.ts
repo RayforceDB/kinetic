@@ -7,7 +7,7 @@ import pkg from '../../package.json';
 import {busClient,type BusState} from './bus-client';
 import {outbox} from './outbox';
 import {runAgent,type AgentRun,type Progress} from './agent-run';
-import {want,readSettings,writeSettings,recordStart,recordEnd,contribution,usageTotals,REASON,type Usage,type UsageTotals,type Want,type Settings,type Contribution} from './settings';
+import {want,readSettings,writeSettings,recordStart,recordEnd,closeLeftOpen,contribution,usageTotals,REASON,type Usage,type UsageTotals,type Want,type Settings,type Contribution} from './settings';
 import {record,recent,type Activity} from './activity';
 import {busUrl,login} from './pair';
 import {projectScope,type Scope} from './project-scope';
@@ -17,7 +17,7 @@ import {agentChoice,blocked,readAgents,setAgent} from './agents';
 import {agentBin,harness,stateDir,type AgentName} from './harness';
 import {detectTools} from './toolchain';
 import {network,type NetworkMode} from './network';
-import {updateMode,updates,type UpdateView} from './update';
+import {retryFile,updateMode,updates,type UpdateView} from './update';
 
 // The node: one bus connection, up to N agents, and the contributor's choices. Everything here
 // happens because something happened: the hub assigned or cancelled, an agent finished, the
@@ -47,13 +47,17 @@ const MAX_WAIT=2**31-1;
 export function startNode(o:NodeOptions){
  const {db}=o,now=o.now??(()=>new Date()),log=o.log??(()=>{});
  const box=outbox(db);
- const runs=new Map<string,{a:TaskAssign,run:AgentRun,started:number,continued:boolean,agent:AgentName}>();
+ // This process runs nothing yet: what the attempt log still shows as running ended with the last one.
+ closeLeftOpen(db,(o.now??(()=>new Date()))());
+ // Every run whose agent has not ended, keyed TASK#ATTEMPT. replaced: the hub gave its task a new
+ // attempt here, which holds the slot now; the old one is stopping.
+ const runs=new Map<string,{a:TaskAssign,run:AgentRun,started:number,continued:boolean,agent:AgentName,replaced?:boolean}>();
  const state=o.state??stateDir(),bin=(name:AgentName)=>o.bins?.[name]??agentBin(name,process.env,state);
  // Which agent runs the next task: of those that may take work and are installed, the one running
  // the fewest now; on a tie, the one that started a task longest ago, so work goes round.
  const picked=new Map<AgentName,number>();let picks=0;
  function choose(usable:AgentName[]):AgentName|null{
-  const load=(n:AgentName)=>active().filter(r=>r.agent===n).length;
+  const load=(n:AgentName)=>held().filter(r=>r.agent===n).length;
   const ready=usable.filter(n=>bin(n));
   if(!ready.length)return null;
   return ready.reduce((best,n)=>load(n)<load(best)||(load(n)===load(best)&&(picked.get(n)??-1)<(picked.get(best)??-1))?n:best);
@@ -77,15 +81,22 @@ export function startNode(o:NodeOptions){
  // Many events arrive together (a chunk of agent output); watchers get one update for them.
  function changed(){if(queued)return;queued=true;queueMicrotask(()=>{queued=false;for(const f of listeners)try{f()}catch{};control?.publish()})}
  const active=()=>[...runs.values()].filter(r=>r.run.progress().phase!=='stopping');
- const running=(name:AgentName)=>[...runs.values()].filter(r=>r.agent===name).length;
+ // The slots in use: every run still alive, stopping ones too (a stop takes a while, and one that
+ // hangs must not let the node take more than its limit), but not one replaced by a newer attempt of
+ // its task, whose slot that attempt took over. Runs end at most a minute after a stop (agent-run).
+ const held=()=>[...runs.values()].filter(r=>!r.replaced);
+ // Stopping runs the hub may no longer count (it cancelled them, or lost them in a reconnect): the
+ // node offers that many fewer agents until they end, so the hub's count and the node's agree.
+ const lingering=()=>held().filter(r=>r.run.progress().phase==='stopping').length;
+ const running=(name:AgentName)=>held().filter(r=>r.agent===name).length;
  const label=(a:TaskAssign)=>`${a.repo}#${a.number} ${a.role.name}`;
  // Stopping, the node is ready for nothing, and says so before it hands its work back.
  // An enabled agent that is not installed cannot take work either.
  // With it, what the hub's Nodes view shows the operators and this node's owner: its name and
  // version, how many agents it runs at most, why it takes less now, and each agent CLI's state.
  const ready=():Ready=>{
-  const w=want(db,active().length,now()),st=readSettings(db),t=now();
-  return {agents:stopped||!upd.accepting()||!w.usable.some(n=>bin(n))?0:w.agents,projects:w.projects,
+  const w=want(db,held().length,now()),st=readSettings(db),t=now();
+  return {agents:stopped||!upd.accepting()||!w.usable.some(n=>bin(n))?0:Math.max(0,w.agents-lingering()),projects:w.projects,
    name:hostname().slice(0,64),version,limit:Math.min(st.agents,32),paused:st.paused||stopped,
    ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:upd.reason()?{reason:upd.reason()!}:{},
    update:upd.ready(),
@@ -99,7 +110,7 @@ export function startNode(o:NodeOptions){
  // Updates (update.ts): the host's updater replaces this node when it is idle and older than the hub's latest release.
  const upd=updates({current:version,mode:()=>updateMode(state),running:()=>runs.size,drained:()=>bus.drained(10_000),drainMs:o.drainMs,
   handBack:()=>{for(const r of active())r.run.stop('stopped')},
-  changed:()=>{if(!stopped)bus.refresh();changed()},log:s=>record(db,'update',s),now:()=>now().getTime()});
+  changed:()=>{if(!stopped)bus.refresh();changed()},log:s=>record(db,'update',s),now:()=>now().getTime(),retry:retryFile(state)});
  const bus=busClient({url:busUrl(o.origin),publicKey:o.publicKey,key:o.key,outbox:box,ready,assign,cancel,log,WebSocket:o.WebSocket,
   // A room message for a running agent: into its workspace's inbox, where its hook shows it at the next step.
   latest:v=>upd.latest(v),
@@ -116,11 +127,17 @@ export function startNode(o:NodeOptions){
  function assign(a:TaskAssign){
   const id=`${a.task}#${a.attempt}`;
   if(runs.has(id))return {ok:true} as const;
-  const w=want(db,active().length,now());
-  if(stopped||active().length>=w.agents)return {ok:false,code:codes.busy,message:w.reason?`not taking work: ${REASON[w.reason]}`:'no free agent'} as const;
-  if(!upd.accepting())return {ok:false,code:codes.busy,message:`not taking work: ${upd.reason()}`} as const;
+  // A new attempt of a task this node still runs: the hub ended the old one (a cancel that has not
+  // arrived, or a reconnect). It replaces the old run, which stops, and takes over its slot.
+  for(const r of runs.values())if(r.a.task===a.task&&!r.replaced){r.replaced=true;r.run.stop('cancel');record(db,'cancelled',`${label(r.a)} · replaced by attempt ${a.attempt}`)}
+  const w=want(db,held().length,now());
+  // Refused, the attempt goes straight back to the hub (which does not read the refusal), after the
+  // ready that says why, so it is not handed back here at once.
+  const refuse=(message:string)=>{bus.refresh();box.put('task.yield',{task:a.task,attempt:a.attempt,reason:'limit'});changed();return {ok:false,code:codes.busy,message} as const};
+  if(stopped||held().length>=w.agents)return refuse(w.reason?`not taking work: ${REASON[w.reason]}`:'no free agent');
+  if(!upd.accepting())return refuse(`not taking work: ${upd.reason()}`);
   const agent=choose(w.usable);
-  if(!agent)return {ok:false,code:codes.busy,message:'no enabled agent is installed'} as const;
+  if(!agent)return refuse('no enabled agent is installed');
   picked.set(agent,++picks);
   const continued=a.journal.length>0||a.patch.length>0;
   const sub=a.parent?` · subtask of ${a.parent}`:'';
@@ -157,12 +174,17 @@ export function startNode(o:NodeOptions){
   setAgent(db,name,{quotaUntil:until});
   record(db,'settings',`${harness(name).limit} · ${name} takes ${until?`work again at ${new Date(until).toLocaleString()}`:'no work until kinetic resume'}`);
  }
- function cancel(c:TaskCancel){runs.get(`${c.task}#${c.attempt}`)?.run.stop(/^handoff\b/.test(c.reason)?'handoff':'cancel')}
+ function cancel(c:TaskCancel){
+  const r=runs.get(`${c.task}#${c.attempt}`);if(!r)return;
+  r.run.stop(/^handoff\b/.test(c.reason)?'handoff':'cancel');
+  // The hub no longer counts it: until it ended, the node offers one agent less.
+  refresh();
+ }
  // Applies the current choices: hands back work beyond what may run now, tells the hub, and
  // schedules the next moment the answer changes by itself.
  function refresh(){
   if(stopped)return;
-  const w=want(db,active().length,now());
+  const w=want(db,held().length,now());
   // The hub hears the new capacity first: a yield it got before would come straight back.
   bus.refresh();
   // An agent that was disabled or ran out of quota hands its tasks back; the others carry on.
@@ -182,7 +204,7 @@ export function startNode(o:NodeOptions){
   return {today:add(t.today),total:add(t.total)};
  }
  function snapshot():Snapshot{
-  const w=want(db,active().length,now()),lim=limitState(db,now());
+  const w=want(db,held().length,now()),lim=limitState(db,now());
   return {hub:o.origin,login:login(db),connection:bus.state(),want:w,...w.reason?{reason:REASON[w.reason]}:{},settings:readSettings(db),
    running:[...runs.values()].map(r=>({task:r.a.task,attempt:r.a.attempt,...r.a.parent?{parent:r.a.parent}:{},repo:r.a.repo,kind:r.a.kind,number:r.a.number,role:r.a.role.name,title:r.a.title,started:r.started,continued:r.continued,agent:r.agent,...r.run.progress()})),
    outbox:box.size(),activity:recent(db,40),scope:projectScope(db),
@@ -192,7 +214,7 @@ export function startNode(o:NodeOptions){
  }
  const control=o.socket?serve(o.socket,{changed:note=>{record(db,'settings',note||'Settings changed');upd.refresh();refresh()},state:snapshot,
   // The host's updater (kinetic await-update), and the owner asking to update now (U, kinetic update).
-  attach:send=>upd.attach(send),
+  attach:send=>upd.attach(send),none:installed=>upd.none(installed),
   update:force=>!force&&upd.ready().state==='current'?{ok:false,text:`Kinetic ${version} is the latest release the hub knows`}:upd.request('asked by the owner')}):null;
  bus.start();refresh();void lookForTools();
  return {

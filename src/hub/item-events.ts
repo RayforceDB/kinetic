@@ -48,7 +48,7 @@ const htmlUrl=(repo:string,kind:'pr'|'issue',number:number,given:unknown)=>typeo
 
 export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{}){
  const {db}=store;
- type Row={repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string,state:string,merged:number,draft:number,url:string,head:string|null,checks:string|null};
+ type Row={repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string,state:string,merged:number,draft:number,url:string,head:string|null,head_at:number|null,checks:string|null};
  const known=(repo:string,number:number)=>db.query<Row,[string,number]>('SELECT * FROM item WHERE lower(repo)=lower(?) AND number=?').get(repo,number);
  const fromRow=(r:Row):ItemSummary=>({repo:r.repo,number:r.number,kind:r.kind,title:r.title,author:r.author,labels:JSON.parse(r.labels),state:r.state==='closed'?'closed':'open',
   ...r.kind==='pr'?{merged:r.merged===1,draft:r.draft===1}:{},url:r.url});
@@ -62,14 +62,24 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   return {repo,number:i.number,kind,title:String(i.title??'').slice(0,300),author:login(i.user),labels:labelsOf(i),state:i.state==='closed'?'closed':'open',
    ...kind==='pr'?{merged,draft}:{},url:htmlUrl(repo,kind,i.number,kind==='pr'&&i.pull_request?.html_url?i.pull_request.html_url:i.html_url)};
  }
- function keep(s:ItemSummary,head?:string|null){
+ // A pull request's head only moves forward: a head is taken when GitHub's updated_at for it (at) is no
+ // older than the one the known head came with. A webhook delivered late, or a read of GitHub that
+ // raced a push, never puts back an older head. Equal times keep the order things arrived in, unless
+ // strict (a read of the API, which must not undo a webhook of the same second). Returns the head kept.
+ function keep(s:ItemSummary,head?:string|null,at?:number|null,strict=false):string|null{
   const before=known(s.repo,s.number);
-  const checks=head&&before?.head&&before.head!==head?null:before?.checks??null;   // a new head starts its checks afresh
-  db.run(`INSERT INTO item (repo,number,kind,title,author,labels,state,merged,draft,url,head,checks,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+  const t=typeof at==='number'&&Number.isFinite(at)?at:null;
+  const older=!!head&&!!before?.head&&before.head!==head&&t!==null&&before.head_at!==null&&(strict?t<=before.head_at:t<before.head_at);
+  const next=older?before!.head:head??before?.head??null;
+  const nextAt=older?before!.head_at:head&&head!==before?.head?t:Math.max(t??0,before?.head_at??0)||null;
+  const checks=next&&before?.head&&before.head!==next?null:before?.checks??null;   // a new head starts its checks afresh
+  db.run(`INSERT INTO item (repo,number,kind,title,author,labels,state,merged,draft,url,head,head_at,checks,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
    ON CONFLICT (repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,author=excluded.author,labels=excluded.labels,state=excluded.state,merged=excluded.merged,
-    draft=excluded.draft,url=excluded.url,head=coalesce(excluded.head,item.head),checks=excluded.checks,updated_at=excluded.updated_at`,
-   [before?.repo??s.repo,s.number,s.kind,s.title,s.author,JSON.stringify(s.labels),s.state,s.merged?1:0,s.draft?1:0,s.url,head??null,checks,store.now()]);
+    draft=excluded.draft,url=excluded.url,head=excluded.head,head_at=excluded.head_at,checks=excluded.checks,updated_at=excluded.updated_at`,
+   [before?.repo??s.repo,s.number,s.kind,s.title,s.author,JSON.stringify(s.labels),s.state,s.merged?1:0,s.draft?1:0,s.url,next,nextAt,checks,store.now()]);
+  return next;
  }
+ const updatedAt=(i:Record<string,any>)=>typeof i.updated_at==='string'?Date.parse(i.updated_at):null;
  const subject=(s:{repo:string,number:number})=>`${s.repo}#${s.number}`;
  const resultBase=(t:Task,s:{repo:string,number:number,url:string})=>({task:String(t.id),repo:s.repo,number:s.number,url:s.url,role:t.role,item:t.number,item_kind:t.kind});
 
@@ -77,10 +87,12 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   const kind=name==='pull_request'?'pr':'issue';
   const i=record(kind==='pr'?p.pull_request:p.issue)!;
   const s=summary(repo,kind,i);
-  const head=kind==='pr'&&typeof i.head?.sha==='string'?i.head.sha:null;
-  keep(s,head);
+  const given=kind==='pr'&&typeof i.head?.sha==='string'?i.head.sha:null;
+  const head=kind==='pr'?keep(s,given,updatedAt(i)):(keep(s),null);
+  // A webhook about a head the pull request has moved past says so: what it asks for is at the newer head.
+  const older=!!given&&!!head&&given!==head;
   const by=login(p.sender);
-  const pr=kind==='pr'?{head,base:typeof i.base?.ref==='string'?i.base.ref:null}:{};
+  const pr=kind==='pr'?{head,base:typeof i.base?.ref==='string'?i.base.ref:null,...older?{older_head:given}:{}}:{};
   if(action==='opened'||action==='reopened'){
    emit('item.opened',subject(s),{...s,action,by,...pr,body:excerpt(i.body)});
    if(kind==='pr'&&action==='reopened')for(const t of coord.tasksForPull(repo,s.number))db.run('UPDATE task SET closed_at=NULL WHERE id=?',[t.id]);
@@ -91,7 +103,9 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    if(kind==='pr')for(const t of coord.tasksForPull(repo,s.number)){
     const merged=s.merged===true;
     db.run(`UPDATE task SET ${merged?'merged_at':'closed_at'}=? WHERE id=?`,[store.now(),t.id]);
-    emit(merged?'result.merged':'result.closed',String(t.id),{...resultBase(t,s),by});
+    // Where it was merged, so metrics tell a fix on the default branch from a step of a stack.
+    const into=merged&&typeof i.base?.ref==='string'?{base:i.base.ref,...typeof record(p.repository)?.default_branch==='string'?{default_branch:p.repository.default_branch}:{}}:{};
+    emit(merged?'result.merged':'result.closed',String(t.id),{...resultBase(t,s),by,...into});
    }
    return 'closed';
   }
@@ -191,7 +205,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
      const i=record(p.pull_request),r=record(p.review);
      if(action!=='submitted'||!i||!r||!posInt(i.number))return 'ignored';
      const s=summary(repo,'pr',i);
-     keep(s,typeof i.head?.sha==='string'?i.head.sha:null);
+     keep(s,typeof i.head?.sha==='string'?i.head.sha:null,updatedAt(i));
      const review={id:r.id,author:login(r.user),state:String(r.state??'').toLowerCase().slice(0,40),...excerpt(r.body),url:typeof r.html_url==='string'?r.html_url:s.url};
      emit('item.reviewed',subject(s),{...s,action,by:login(p.sender),review});
      for(const t of coord.tasksForPull(repo,s.number)){
@@ -205,6 +219,14 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    });
   },
   known,
+  // A pull request as the API returned it (reconciling, or one Kinetic just opened): recorded like a
+  // webhook, but its head never replaces one learned at the same time or later. Returns the head to use.
+  observe(repo:string,pr:Record<string,any>):string|null{
+   if(!posInt(pr.number))return null;
+   return store.write(()=>keep(summary(repo,'pr',pr),typeof pr.head?.sha==='string'?pr.head.sha:null,updatedAt(pr),true));
+  },
+  // The head the hub knows a pull request is at, or null.
+  head:(repo:string,number:number)=>known(repo,number)?.head??null,
  };
 }
 export type ItemEvents=ReturnType<typeof itemEvents>;

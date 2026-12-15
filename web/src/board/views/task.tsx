@@ -1,3 +1,4 @@
+import { TaskPrStatus } from "./prs";
 import * as L from "lucide-react";
 import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useRef, useState } from "react";
@@ -177,6 +178,7 @@ export function TaskView({ id }: { id: number }) {
           {t.outcome && <div><dt>Pull request</dt><dd><OutcomeLine o={t.outcome} /></dd></div>}
           {d.checkpoints && <div><dt>Checkpoints</dt><dd>{d.checkpoints.length}{d.checkpoints.length > 0 && <span className="sub mono">{d.checkpoints.at(-1)!.patch_sha.slice(0, 12)}, {ago(d.checkpoints.at(-1)!.ts)}</span>}</dd></div>}
         </dl>
+        <TaskPrStatus task={t} />
         {t.contributors.length > 0 && (
           <Section title="Credited" id="t-credit" icon={L.Award}>
             <ul className="plain-list">{t.contributors.map((l) => <li key={l}><Avatar login={l} size={20} /> <Link to={`/u/${l}`}>@{l}</Link></li>)}</ul>

@@ -63,7 +63,7 @@ const targets: Target[] = [
     name: "docs",
     src: join(root, "src", "site"),
     out: join(root, "..", "docs"),
-    scriptHosts: [...siteHosts, PUBLIC_HUB],
+    scriptHosts: [...siteHosts, PUBLIC_HUB, "https://kinetic.rayforcedb.com/install.sh"],
     site: { apiBase: `${PUBLIC_HUB}/api/v1`, connect: PUBLIC_HUB, notFound: true },
   },
 ];
@@ -106,9 +106,15 @@ async function build(t: Target) {
   const csp = (html: string) => html.replaceAll("%CONNECT_SRC%", t.site.connect);
   await Bun.write(join(t.out, "index.html"), csp(await readFile(join(t.src, "index.html"), "utf8")));
   const pages = ["index.html"];
+  const extras: string[] = [];
   if (t.site.notFound) {
     await Bun.write(join(t.out, "404.html"), csp(await readFile(join(t.src, "404.html"), "utf8")));
     pages.push("404.html");
+    // The installer is served from the site too (curl -fsSL https://kinetic.rayforcedb.com/install.sh | sh):
+    // the very file raw.githubusercontent serves from main and the release uploads.
+    const installer = await readFile(join(root, "..", "install.sh"));
+    await Bun.write(join(t.out, "install.sh"), installer);
+    extras.push("install.sh");
   }
   const images: string[] = [];
   await rm(join(t.out, "img"), { recursive: true, force: true });
@@ -147,7 +153,7 @@ async function build(t: Target) {
   const found = problems.filter(Boolean);
   if (found.length) throw Error(`${t.name}:\n${found.join("\n")}`);
 
-  for (const f of [...pages, "app.js", "style.css", ...images]) {
+  for (const f of [...pages, ...extras, "app.js", "style.css", ...images]) {
     console.log(`${t.name}/${f.padEnd(20)} ${(Bun.file(join(t.out, f)).size / 1024).toFixed(1)} KiB`);
   }
 }

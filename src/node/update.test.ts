@@ -12,15 +12,16 @@ import {device} from './pair';
 import {writeSettings} from './settings';
 import {askUpdate,awaitUpdate} from './control';
 import {recent} from './activity';
-import {describeUpdate,setUpdateMode,updateBanner,updateMode,updates,type UpdateMode} from './update';
+import {describeUpdate,retryFile,setUpdateMode,updateBanner,updateMode,updates,type Retry,type UpdateMode} from './update';
+import {updateNone} from './control';
 
 // Updates (update.ts; README, Updates): the node drains, then the host's updater replaces it.
 
-function harness(o:{mode?:UpdateMode,running?:number,drainMs?:number,staleMs?:number,retryMs?:number}={}){
- let mode=o.mode??'auto',running=o.running??0,now=1_000_000,handedBack=0;
+function harness(o:{mode?:UpdateMode,running?:number,drainMs?:number,staleMs?:number,retryMs?:number,retry?:{read():Retry|null,write(r:Retry|null):void},now?:number}={}){
+ let mode=o.mode??'auto',running=o.running??0,now=o.now??1_000_000,handedBack=0;
  const lines:string[]=[];
  const u=updates({current:'1.0.3',mode:()=>mode,running:()=>running,drained:async()=>{},handBack:()=>{handedBack++;running=0;u.idle()},
-  changed:()=>{},log:s=>lines.push(s),now:()=>now,drainMs:o.drainMs??60_000,staleMs:o.staleMs??60_000,retryMs:o.retryMs});
+  changed:()=>{},log:s=>lines.push(s),now:()=>now,drainMs:o.drainMs??60_000,staleMs:o.staleMs??60_000,retryMs:o.retryMs,retry:o.retry});
  return {u,lines,set:(m:UpdateMode)=>{mode=m},run:(n:number)=>{running=n},tick:(ms:number)=>{now+=ms},handedBack:()=>handedBack};
 }
 const tick=()=>Bun.sleep(5);
@@ -109,6 +110,41 @@ test('an operator asks; with updates automatic it drains. A host that never repl
  expect(t.u.accepting()).toBe(false);
 });
 
+test('the updater installed nothing newer: back to work, and that version is left alone for hours, across a restart; a newer one goes ahead',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-update-'));
+ try{
+  const keep=retryFile(dir);
+  const t=harness({retryMs:6*3600_000,retry:keep});
+  const sent:string[]=[];
+  t.u.attach(v=>sent.push(v));
+  t.u.latest('1.0.5');await tick();
+  expect(sent).toEqual(['1.0.5']);
+  expect(t.u.ready().state).toBe('updating');
+  // The updater installed 1.0.4, GitHub's latest: nothing newer than what runs.
+  expect(t.u.none('1.0.3')).toMatchObject({ok:true});
+  expect(t.u.accepting()).toBe(true);
+  expect(t.lines.at(-1)).toContain('found no Kinetic 1.0.5 to install');
+  expect(keep.read()).toMatchObject({version:'1.0.5'});
+  // The updater attaches again soon: no drain for the same version.
+  t.u.attach(v=>sent.push(v));t.u.latest('1.0.5');await tick();
+  expect(t.u.accepting()).toBe(true);
+  expect(t.u.view()).toMatchObject({state:'available',retry:expect.any(Number)});
+  expect(describeUpdate(t.u.view())).toContain('could not be installed yet');
+  expect(updateBanner(t.u.view())).toContain('could not be installed yet');
+  // Restarted (the pause is kept on disk): still no drain for 1.0.5.
+  const again=harness({retryMs:6*3600_000,retry:retryFile(dir)});
+  again.u.attach(()=>{});again.u.latest('1.0.5');await tick();
+  expect(again.u.accepting()).toBe(true);
+  // Six hours later it tries again.
+  again.tick(6*3600_000+1);again.u.refresh();
+  expect(again.u.accepting()).toBe(false);
+  // A newer release does not wait for the pause of another.
+  const newer=harness({retryMs:6*3600_000,retry:retryFile(dir)});
+  newer.u.attach(()=>{});newer.u.latest('1.0.6');await tick();
+  expect(newer.u.accepting()).toBe(false);
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
+
 test('the mode lives in ~/.kinetic/update, automatic unless off',()=>{
  const dir=mkdtempSync(join(tmpdir(),'kinetic-update-'));
  try{
@@ -176,5 +212,10 @@ test('an operator\'s request reaches the node; with updates off it is only noted
   // The owner's kinetic update (await-update --now) goes ahead anyway; nothing runs, so at once.
   expect(await awaitUpdate(t.socket,true)).toEqual({to:'1.0.4'});
   expect(await waiting).toEqual({to:'1.0.4'});
+  // The updater installed nothing newer (kinetic await-update --none): the node takes work again.
+  await t.bus.waitFor(g=>g.method==='ready'&&g.params.update?.state==='updating');
+  expect(await updateNone(t.socket,'1.0.3')).toMatchObject({ok:true});
+  await t.bus.waitFor(g=>g.method==='ready'&&g.params.update?.state==='available'&&g.params.agents>0);
+  expect(t.n.updates.accepting()).toBe(true);
  }finally{await t.close()}
 });

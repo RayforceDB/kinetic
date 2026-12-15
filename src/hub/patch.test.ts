@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {applyPatch,PatchError} from './patch';
+import {applyPatch,patchContained,PatchError} from './patch';
 
 const files:Record<string,string>={'a.txt':'one\ntwo\nthree\nfour\nfive\n','old.txt':'gone\n','name.txt':'same\n','tail.txt':'no newline'};
 const read=async(p:string)=>p in files?{content:files[p]!,mode:'100644'}:null;
@@ -30,4 +30,14 @@ test('refuses what it cannot apply exactly',async()=>{
  expect(await bad('diff --git a/missing b/missing\n--- a/missing\n+++ b/missing\n@@ -1 +1 @@\n-a\n+b\n')).toContain('not in the commit');
  expect(await bad('diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n')).toContain('Truncated');
  expect(await bad('hello\n')).toContain('Not a git diff');
+});
+
+test('patchContained: every hunk already on the branch, wherever it moved',async()=>{
+ const patch='diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+c\ndiff --git a/g b/g\ndeleted file mode 100644\n--- a/g\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n';
+ const at=(files:Record<string,string>)=>async(p:string)=>p in files?{content:files[p]!}:null;
+ expect(await patchContained(patch,at({f:'top\na\nc\n'}))).toBe(true);
+ expect(await patchContained(patch,at({f:'a\nb\n'}))).toBe(false);
+ expect(await patchContained(patch,at({f:'a\nc\na\nb\n'}))).toBe(false);   // the old side is still there too
+ expect(await patchContained(patch,at({f:'a\nc\n',g:'x\n'}))).toBe(false); // g is not deleted
+ expect(await patchContained(patch,at({}))).toBe(false);
 });

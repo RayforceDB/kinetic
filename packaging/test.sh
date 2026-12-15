@@ -2,6 +2,9 @@
 # Offline fixtures for build.sh, install.sh and the kinetic wrapper. Nothing is downloaded and no
 # container is started: curl, uname, bun and docker are stand-ins that check how they are called.
 set -eu
+# Never reach a real node on this machine: outside wrap (whose engine is a stand-in) the
+# fixtures name a container no one runs.
+export KINETIC_CONTAINER=kinetic-fixture-node
 
 packaging_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root="$packaging_dir/.."
@@ -264,7 +267,7 @@ cp "$engine_dir/bin/docker" "$engine_dir/bin/podman"
 wrapper="$fixture_home/.local/bin/kinetic"
 wrap() {
     rm -f "$engine_dir/calls"
-    FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH="$engine_dir/bin:/usr/bin:/bin" KINETIC_UPDATER="${FIXTURE_UPDATER-none}" XDG_CONFIG_HOME= TZ=Europe/Berlin TERM=xterm COLORTERM=truecolor "$shell" "$wrapper" "$@" > "$engine_dir/out" 2>&1
+    FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH="$engine_dir/bin:/usr/bin:/bin" KINETIC_UPDATER="${FIXTURE_UPDATER-none}" KINETIC_CONTAINER=kinetic-node XDG_CONFIG_HOME= TZ=Europe/Berlin TERM=xterm COLORTERM=truecolor "$shell" "$wrapper" "$@" > "$engine_dir/out" 2>&1
 }
 # The same with standard output and error apart, for what scripts read (kinetic status --json | jq).
 wrap_split() {
@@ -526,5 +529,19 @@ contains "Updated to Kinetic $version" "$engine_dir/out"
 contains 'The Kinetic container is gone' "$engine_dir/out"
 has "docker exec kinetic-node kinetic await-update" "$calls"
 check [ "$(sh "$wrapper" version)" = "$version" ]
+# The node asked, yet the release installs nothing newer (the hub announced one GitHub has not
+# published): the node hears so and goes back to work without a restart, and the updater waits on it
+# again after a short pause instead of sleeping for hours.
+printf 'running\n' > "$engine_dir/state"; printf 'kinetic-node:%s\n' "$version" > "$engine_dir/image"; rm -f "$engine_dir/awaits"
+export KINETIC_UPDATER_PAUSE=0
+wrap updater
+unset KINETIC_UPDATER_PAUSE
+contains 'The node is ready to update.' "$engine_dir/out"
+contains "Kinetic $version is the latest, and it is what runs." "$engine_dir/out"
+has "docker exec kinetic-node kinetic await-update --none $version" "$calls"
+lacks 'docker stop' "$calls"
+check [ "$(grep -c 'kinetic await-update$' "$calls")" -eq 2 ]
+contains 'The Kinetic container is gone' "$engine_dir/out"
+lacks 'sleep 21600' "$wrapper"
 
 printf '%s\n' 'Offline packaging fixtures passed.'

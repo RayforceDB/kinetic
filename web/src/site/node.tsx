@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Box, Download, KeyRound, LayoutDashboard, Monitor, Pause, Play, RotateCcw, Terminal, UserRound, Copy, Check } from "lucide-react";
+import { Box, Check, Copy, KeyRound, Monitor, UserRound } from "lucide-react";
 import { BRANDS } from "./brands";
 import { REPO_URL } from "./base";
-import { Reveal } from "./landing";
+import { Install, Reveal } from "./landing";
 import { INSTALL } from "./base";
-import { useReducedMotion, useVisible } from "./hooks";
+import { Breakable } from "./ui";
 
 const AGENTS = [
   { id: "claude", name: "Claude Code", mark: "#D97757", signs: "A Claude Pro or Max plan, or an Anthropic API key" },
@@ -19,160 +19,6 @@ const NEEDS = [
   { Icon: UserRound, title: "A GitHub account", text: "Your work is credited to it." },
   { Icon: KeyRound, title: "One agent to lend", text: "A plan or an API key for at least one of the agents below." },
 ];
-
-const CMD = INSTALL;
-const OUTPUT = ["Installed kinetic to ~/.local/bin/kinetic", "", "Next, run: kinetic"];
-
-/** The timeline of the demo, in ms. Frames are the real setup screens. */
-const FRAMES: { key: string; at: number }[] = [
-  { key: "welcome", at: 4700 },
-  { key: "github", at: 6500 },
-  { key: "agents", at: 8800 },
-  { key: "projects", at: 11800 },
-  { key: "limits", at: 14000 },
-  { key: "start", at: 16000 },
-  { key: "dashboard", at: 18000 },
-];
-const T_OUT = 1900; // installer output starts
-const T_RUN = 3900; // `kinetic` is typed
-const T_DASH = 18000;
-const T_END = 24500;
-const PHASES = [
-  { Icon: Download, title: "Install", text: "One command. No root: it goes to ~/.local/bin.", at: 0, end: T_RUN },
-  { Icon: Terminal, title: "Set up", text: "GitHub sign-in, your agents, projects and limits.", at: T_RUN, end: T_DASH },
-  { Icon: LayoutDashboard, title: "Run", text: "The dashboard shows your agents and every task they take.", at: T_DASH, end: T_END },
-];
-const CAPTIONS: { from: number; text: string }[] = [
-  { from: 0, text: "Install: one command." },
-  { from: T_RUN, text: "Run kinetic. It opens a guided setup." },
-  { from: 6500, text: "Sign in with GitHub. Your work is credited to this account." },
-  { from: 8800, text: "Turn on the agents you want to lend. Each signs in with its own login." },
-  { from: 11800, text: "Every project on the hub, or only the ones you tick." },
-  { from: 14000, text: "Optional: active hours and a daily cap." },
-  { from: 16000, text: "Start it in the background, so it carries on after a reboot." },
-  { from: T_DASH, text: "Then the dashboard: your agents, running tasks, totals and activity." },
-];
-
-const typed = (text: string, t: number, from: number, per = 28) => text.slice(0, Math.max(0, Math.min(text.length, Math.floor((t - from) / per))));
-
-function Demo() {
-  const reduced = useReducedMotion();
-  const [wrap, visible] = useVisible<HTMLDivElement>();
-  const [t, setT] = useState(0);
-  const [playing, setPlaying] = useState(true);
-  const [held, setHeld] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const started = useRef(false);
-  const run = !reduced && playing && !held && visible;
-  // Start from the top the first time the block is on screen.
-  useEffect(() => {
-    if (visible && !started.current) {
-      started.current = true;
-      setT(0);
-    }
-  }, [visible]);
-  useEffect(() => {
-    if (!run) return;
-    let raf = 0;
-    let last = performance.now();
-    const tick = (now: number) => {
-      const dt = now - last;
-      last = now;
-      setT((v) => Math.min(T_END, v + dt));
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [run]);
-  const time = reduced ? T_END : t;
-  const done = time >= T_END;
-  const frame = [...FRAMES].reverse().find((f) => time >= f.at)?.key ?? null;
-  const caption = [...CAPTIONS].reverse().find((c) => time >= c.from)!.text;
-  const phase = time >= T_DASH ? 2 : time >= T_RUN ? 1 : 0;
-  const showText = frame === null;
-  const out = Math.max(0, Math.min(OUTPUT.length, Math.floor((time - T_OUT) / 380)));
-  const reveal = time >= T_DASH ? Math.min(1, (time - T_DASH) / 2600) : 0;
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(INSTALL);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Clipboard may be blocked; the command stays selectable.
-    }
-  };
-  const jump = (at: number) => {
-    setT(at);
-    setPlaying(true);
-  };
-  return (
-    <div className="demo" ref={wrap} onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)} onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}>
-      <div className="term">
-        <div className="term-bar">
-          <i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" />
-          <span aria-hidden="true">{time < T_RUN ? "sh" : "kinetic"}</span>
-          <button type="button" className="term-copy" onClick={copy} aria-label="Copy the install command">
-            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-            <span>{copied ? "Copied" : "Copy command"}</span>
-          </button>
-        </div>
-        <div className="term-body">
-          <pre className={`term-text ${showText ? "on" : ""}`} aria-hidden={!showText}>
-            <span className="prompt">$ </span>{typed(CMD, time, 150, 22)}
-            {time - 150 < CMD.length * 22 && !reduced ? <i className="caret" /> : null}
-            {"\n"}
-            {OUTPUT.slice(0, out).map((l, i) => (
-              <span key={i} className="out">{l || " "}{"\n"}</span>
-            ))}
-            {time >= T_RUN ? <><span className="prompt">$ </span>{typed("kinetic", time, T_RUN, 70)}<i className="caret" /></> : null}
-          </pre>
-          {FRAMES.map((f) => (
-            <img
-              key={f.key}
-              className={`term-shot ${frame === f.key ? "on" : ""} ${f.key === "dashboard" ? "dash" : ""}`}
-              style={f.key === "dashboard" ? ({ "--reveal": `${reveal * 100}%` } as React.CSSProperties) : undefined}
-              src={`img/tui-${f.key}-1180.webp`}
-              srcSet={`img/tui-${f.key}-640.webp 640w, img/tui-${f.key}-1180.webp 1180w`}
-              sizes="(max-width: 900px) 100vw, 900px"
-              width={1180}
-              height={760}
-              alt={frame === f.key ? `The Kinetic terminal: ${caption}` : ""}
-              loading="lazy"
-              decoding="async"
-            />
-          ))}
-        </div>
-        <div className="term-foot">
-          <p aria-live="off">{caption}</p>
-          {!reduced && (
-            <span className="term-ctl">
-              <button type="button" aria-label={playing ? "Pause the animation" : "Play the animation"} aria-pressed={!playing} onClick={() => setPlaying((v) => !v)}>
-                {playing && !done ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
-              </button>
-              <button type="button" aria-label="Replay from the start" onClick={() => jump(0)}>
-                <RotateCcw aria-hidden="true" />
-              </button>
-            </span>
-          )}
-        </div>
-      </div>
-      <ol className="phases">
-        {PHASES.map((p, n) => {
-          const fill = reduced ? 1 : Math.max(0, Math.min(1, (time - p.at) / (p.end - p.at)));
-          return (
-            <li key={p.title} className={phase === n ? "on" : ""}>
-              <button type="button" onClick={() => jump(p.at + (n === 0 ? 0 : 200))} aria-current={phase === n ? "step" : undefined}>
-                <span className="phase-bar" aria-hidden="true"><span style={{ transform: `scaleX(${fill})` }} /></span>
-                <span className="phase-head"><p.Icon aria-hidden="true" />{p.title}</span>
-                <span className="phase-text">{p.text}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ol>
-    </div>
-  );
-}
 
 export function RunNode() {
   return (
@@ -220,8 +66,11 @@ export function RunNode() {
           ))}
         </Reveal>
 
-        <Reveal className="demo-wrap">
-          <Demo />
+        <Reveal className="install-wrap">
+          <Install center />
+          <p className="install-then">
+            Then run <code>kinetic</code>. It walks you through GitHub sign-in, your agents and your projects.
+          </p>
         </Reveal>
 
         <Reveal as="p" className="fine node-note">

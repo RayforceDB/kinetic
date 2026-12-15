@@ -50,7 +50,9 @@ Event types (the `data` field is JSON):
 | `task.journal` | task id | `{attempt, n, entries:[...]}` (private) |
 | `task.checkpoint` | task id | `{attempt, n, patch_sha}` (private) |
 | `task.released` | task id | `{attempt, reason:'yield'\|'lost'\|'failed'\|'cancelled', detail?}` |
-| `task.done` | task id | `{attempt, contributors:[login...]}` |
+| `task.done` | task id | `{attempt, contributors:[login...], verdict?}` (verdict: approve, changes or comment, from the result's last `VERDICT:` line) |
+| `task.publish_failed` | task id | `{error, tries, retry_at?}` (private): publishing failed; one retry is scheduled per failure |
+| `task.republish` | task id | `{tries, error?}` (private): `task_republish` started publishing over |
 | `task.published` | task id | `{url, kind:'comment'\|'pull_request'}` |
 | `task.abandoned` | task id | `{failures}` |
 | `node.ready` | node pin | `{agents, projects}` (private) |
@@ -60,6 +62,7 @@ Event types (the `data` field is JSON):
 | `hub.low` | `hub` | `{deficit, reason, free, by_node, by_project, replenish, ...}`: free slots no open task can fill, when that starts, grows or a slot frees (private, topic `capacity`; HUB.md, Deficit) |
 | `task.stale` | task id | `{repo, number, ref, head}`: the pull request moved past the head the finished task was done for |
 | `rule.fired` | rule name | `{rule, on, repo, number, kind, head, opened, skipped}` (private, topic `rules`): a pipeline rule opened tasks (HUB.md, Rules) |
+| `pr.status` | `OWNER/REPO#N` | `{repo, number, url, head, kinetic, task?, ready_to_merge, blockers, was, added, removed}` (private, topic `items`): a pull request Kinetic works on changed its readiness, blockers or head (HUB.md, Pull request status) |
 | `rule.defined` / `rule.removed` | rule name | `{project?, on, roles, when, version}` (private, topic `rules`) |
 | `role.defined` | role name | `{prompt, version}` |
 | `project.added` / `project.removed` | repo | `{}` |
@@ -97,7 +100,7 @@ send requests and notifications. Types and validators are in
 
 | method | params | meaning |
 | --- | --- | --- |
-| `ready` | `{agents, projects:'all'\|[repo...], tools?}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. `tools {COMMAND: VERSION}`: the toolchains its agents can run (python3, gcc, make, cargo, go, node, javac, ...; Debian packages agents added as `pkg:NAME`; at most 64), looked for at start and after every task. `update {mode, updater, state, to?}`: how the node updates (mode `auto`\|`off`; `updater`: the host's updater is attached; state `current`\|`available`\|`draining`\|`updating`). |
+| `ready` | `{agents, projects:'all'\|[repo...], tools?}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. A run the hub no longer counts (cancelled, or lost in a reconnect) that is still stopping lowers `agents` by one until it ended, so the hub's count of open attempts and the node's live runs agree. An assignment the node cannot take is answered with an error and handed straight back (`task.yield`, reason `limit`). `tools {COMMAND: VERSION}`: the toolchains its agents can run (python3, gcc, make, cargo, go, node, javac, ...; Debian packages agents added as `pkg:NAME`; at most 64), looked for at start and after every task. `update {mode, updater, state, to?}`: how the node updates (mode `auto`\|`off`; `updater`: the host's updater is attached; state `current`\|`available`\|`draining`\|`updating`). |
 | `task.journal` | `{task, attempt, n, entries, agent?}` | The agent's events as they happen: messages, tool calls and results, from the agent CLI's JSON stream, each tagged with `agent` (the CLI that wrote it). `n` is the per-attempt sequence, so delivery is idempotent. |
 | `task.checkpoint` | `{task, attempt, n, patch}` | A snapshot of the workspace: `git diff` against the task's base ref, after every agent turn that changed files. |
 | `task.done` | `{task, attempt, output, patch, agent?}` | The final text and the final workspace patch. |
@@ -162,6 +165,22 @@ socket that misses two pings is closed. A closed socket is the event
   tasks of the old one and marks finished ones stale (`task.stale_at`).
   Rules are deterministic; choosing other work, exceptions and merges stay
   with the brain.
+- **Monotonic heads.** `item.head_at` keeps GitHub's `updated_at` for the
+  known head; `item-events.ts` (`keep`) never replaces a head with an older
+  one, and `Coordinator.open` refuses to open or supersede for a head the
+  pull request moved past, so a late webhook or a read of GitHub that raced
+  a push cannot cancel newer work.
+- **Publishing** (`publish.ts`) resolves only the patched paths, a directory
+  at a time, and retries a failure once per failure (1 min, 5 min, 30 min,
+  2 h); `task_republish` starts over.
+- **Pull request status** (`prs.ts`) puts together, per pull request at its
+  head, Kinetic's results and verdicts (`task.verdict`), live and stale work,
+  the roles the rules require (`rules.required`), GitHub's checks, reviews,
+  mergeability and dependencies, into blockers and `ready_to_merge`; the last
+  status told is kept in `pr_state`, and `pr.status` is written when it
+  changes. **Metrics** (`metrics.ts`) are read from tasks, attempts and the
+  event log: merged pull requests, lead times between stages, queue wait,
+  rework, waste and cost per merged change.
 - **Deficit.** `capacity` matches free slots to the open tasks they may take
   (`deficitOf` in `capacity.ts`, using `takes()`), and says for each free node
   why the rest is not its own (no tasks in its projects, toolchains it lacks,

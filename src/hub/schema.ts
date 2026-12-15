@@ -355,6 +355,16 @@ CREATE TABLE IF NOT EXISTS mute (
 const dropped=['panel_clock','node_refusal_reason','node_refusal','node_failure','node_release','node_dispatch','panel_poll','device_nonce',
  'work_step','work_attempt','work_publication','work','intake_skips','intake_queued'];
 
+// The default review role as hubs before version 15 had it: replaced by the one asking for a verdict line.
+const reviewV1=`You are reviewing a pull request for its maintainers. Read the change and the code around it, build and run the tests if the project has them, and check what the change claims to do.
+
+Post one clear, actionable review as your final answer, in Markdown:
+- Start with a one-line verdict: looks good, needs changes, or cannot tell.
+- List concrete problems, most important first, each with the file and line, why it is wrong and how to fix it.
+- Mention tests that are missing or that you ran, and their result.
+- Leave out praise, style nits a formatter would catch, and anything you are not sure of.
+
+Do not change files: a review has no patch.`;
 export const defaultRoles:Record<string,string>={
  review:`You are reviewing a pull request for its maintainers. Read the change and the code around it, build and run the tests if the project has them, and check what the change claims to do.
 
@@ -363,6 +373,8 @@ Post one clear, actionable review as your final answer, in Markdown:
 - List concrete problems, most important first, each with the file and line, why it is wrong and how to fix it.
 - Mention tests that are missing or that you ran, and their result.
 - Leave out praise, style nits a formatter would catch, and anything you are not sure of.
+
+End with one line that is exactly VERDICT: approve (it can be merged as it is), VERDICT: changes (it needs changes first) or VERDICT: comment (you cannot tell). The hub reads it to show where the pull request stands.
 
 Do not change files: a review has no patch.`,
  fix:`You are fixing a GitHub issue for its maintainers. Understand the issue, find its cause, and implement the fix in the working tree.
@@ -577,7 +589,32 @@ export const migrations:((db:Database)=>void)[]=[
   db.exec(rulesDdl);
   if(!columns(db,'task').has('stale_at'))db.run('ALTER TABLE task ADD COLUMN stale_at INTEGER');
  },
+ // Version 15: when a pull request's known head was current on GitHub (item.head_at, its updated_at in
+ // ms), so an older head never replaces a newer one; a finished task's verdict (task.verdict: approve,
+ // changes or comment, from its final message's VERDICT line); the last status told for each pull request
+ // (pr_state, prs.ts), so pr.status is emitted when it changes; and the default review role asks for the
+ // verdict line, unless an operator changed it.
+ db=>{
+  if(!columns(db,'item').has('head_at'))db.run('ALTER TABLE item ADD COLUMN head_at INTEGER');
+  if(!columns(db,'task').has('verdict'))db.run('ALTER TABLE task ADD COLUMN verdict TEXT');
+  db.exec(prStateDdl);
+  const r=db.query<{prompt:string,version:number},[]>("SELECT prompt,version FROM role WHERE name='review' AND project=''").get();
+  if(r&&r.prompt===reviewV1){
+   const now=Date.now();
+   db.run("UPDATE role SET prompt=?,version=?,updated_at=? WHERE name='review' AND project=''",[defaultRoles.review!,r.version+1,now]);
+   db.run('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,?)',[now,'role.defined','review',JSON.stringify({prompt:defaultRoles.review,version:r.version+1}),0]);
+  }
+ },
 ];
+export const prStateDdl=`
+CREATE TABLE IF NOT EXISTS pr_state (
+ repo TEXT NOT NULL,
+ number INTEGER NOT NULL,
+ status TEXT NOT NULL,
+ updated_at INTEGER NOT NULL,
+ PRIMARY KEY (repo, number)
+) STRICT;
+`;
 export const schemaVersion=migrations.length;
 
 export const userVersion=(db:Database)=>db.query<{user_version:number},[]>('PRAGMA user_version').get()!.user_version;

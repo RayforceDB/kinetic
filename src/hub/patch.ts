@@ -72,7 +72,8 @@ function applyHunks(original:string,f:FilePatch):string{
  for(const h of f.hunks){
   const start=h.oldStart===0?0:h.oldStart-1;
   if(start<pos)throw new PatchError('Overlapping hunks');
-  out.push(...src.slice(pos,start));pos=start;
+  // A loop, not push(...slice): spreading a large file's lines overflows the stack.
+  for(;pos<start;pos++)out.push(src[pos]!);
   for(const l of h.lines){
    const body=l.slice(1);
    if(l[0]==='+'){out.push(body);continue}
@@ -81,7 +82,7 @@ function applyHunks(original:string,f:FilePatch):string{
    pos++;
   }
  }
- out.push(...src.slice(pos));
+ for(;pos<src.length;pos++)out.push(src[pos]!);
  if(!out.length)return '';
  const newline=f.noNewline.new?false:f.hunks.length?true:hadNewline;
  return out.join('\n')+(newline?'\n':'');
@@ -100,4 +101,35 @@ export async function applyPatch(patch:string,read:(path:string)=>Promise<{conte
   if(f.rename&&f.from&&f.from!==f.to)changes.push({path:f.from,from:f.from,mode:null,content:null});
  }
  return changes;
+}
+
+// Whether a branch already has everything a patch does, wherever its lines have moved: each hunk's new
+// side (its context and added lines) is in the file in one piece and, for a hunk that removes lines,
+// its old side is not; deleted and renamed-away files are gone. `read` gives the branch's content of a
+// path, or null. Used before publishing, so work that landed another way is not proposed again.
+export async function patchContained(patch:string,read:(path:string)=>Promise<{content:string}|null>):Promise<boolean>{
+ const files=parsePatch(patch);
+ if(!files.length)return false;
+ const has=(lines:string[],block:string[])=>{
+  if(!block.length)return true;
+  for(let i=0;i+block.length<=lines.length;i++){
+   let j=0;
+   while(j<block.length&&lines[i+j]===block[j])j++;
+   if(j===block.length)return true;
+  }
+  return false;
+ };
+ for(const f of files){
+  if(f.to===null){if(f.from!==null&&await read(f.from))return false;continue}
+  if(f.rename&&f.from&&f.from!==f.to&&await read(f.from))return false;
+  const now=await read(f.to);
+  if(!now)return false;
+  const lines=now.content.replace(/\n$/,'').split('\n');
+  for(const h of f.hunks){
+   const after=h.lines.filter(l=>l[0]!=='-').map(l=>l.slice(1)),before=h.lines.filter(l=>l[0]!=='+').map(l=>l.slice(1));
+   if(!has(lines,after))return false;
+   if(h.lines.some(l=>l[0]==='-')&&has(lines,before))return false;
+  }
+ }
+ return true;
 }

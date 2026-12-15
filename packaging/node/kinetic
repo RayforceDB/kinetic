@@ -345,8 +345,11 @@ restart_on_this() {
     fi
     running=$("$engine" container inspect --format '{{.Config.Image}}' "$name" 2>/dev/null || true)
     if [ "$running" = "$image" ]; then
-        # The node asked the updater, yet nothing newer is out: start it again, so it works again.
-        if [ -n "${KINETIC_UPDATER_RUNNING:-}" ]; then stop_node; start_node; fi
+        # The node asked the updater, yet nothing newer is out: it goes back to work and leaves that
+        # release alone for a while. A node that cannot hear it is started again instead.
+        if [ -n "${KINETIC_UPDATER_RUNNING:-}" ]; then
+            "$engine" exec "$name" kinetic await-update --none "$version" >/dev/null 2>&1 || { stop_node; start_node; }
+        fi
         ensure_updater
         say "Kinetic $version is the latest, and it is what runs."; return 0
     fi
@@ -384,8 +387,9 @@ updater() {
             0)  say "$(stamp) The node is ready to update."
                 before=$(version_of "$installed")
                 if "$installed" update; then
-                    # Nothing newer was out: do not ask GitHub again for a while.
-                    if [ "$(version_of "$installed")" = "$before" ]; then sleep 21600; fi
+                    # Nothing newer was out: the node backs off for that release by itself (it asks
+                    # again in 6 hours), so wait on it again after a short pause.
+                    if [ "$(version_of "$installed")" = "$before" ]; then sleep "${KINETIC_UPDATER_PAUSE:-300}"; fi
                     exec "$installed" updater
                 fi
                 say "$(stamp) The update failed; trying again in 10 minutes."

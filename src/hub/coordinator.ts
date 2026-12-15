@@ -15,7 +15,15 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  author_id:number|null,state:TaskState,priority:number,failures:number,attempts:number,patch:string,output:string|null,
  comment_url:string|null,pull_url:string|null,published_at:number|null,publish_tries:number,publish_error:string|null,created_at:number,ended_at:number|null,compacted:number,
  parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,instructions:string|null,
- merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null};
+ merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null,verdict?:Verdict|null};
+export type Verdict='approve'|'changes'|'comment';
+// A result's verdict: the last line of its final message that reads VERDICT: approve, changes or comment
+// (Markdown emphasis or a code span around it is fine); null when it gives none.
+export function verdictOf(output:string|null|undefined):Verdict|null{
+ let v:Verdict|null=null;
+ for(const m of (output??'').matchAll(/^[\s>*_`-]*verdict[*_`]*\s*:\s*[*_`]*(approve|changes|comment)\b/gim))v=m[1]!.toLowerCase() as Verdict;
+ return v;
+}
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
  outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null,models?:string|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null};
@@ -54,6 +62,8 @@ const subtree=(id:string)=>`WITH RECURSIVE sub(id) AS (SELECT ${id} UNION ALL SE
 export function coordinator(store:Store,origin?:string){
  const {db}=store;
  const task=(id:number)=>db.query<Task,[number]>('SELECT * FROM task WHERE id=?').get(id);
+ // The head GitHub last said a pull request is at (item-events.ts), or null.
+ const currentHead=(repo:string,number:number)=>db.query<{head:string|null},[string,number]>("SELECT head FROM item WHERE lower(repo)=lower(?) AND number=? AND kind='pr'").get(repo,number)?.head??null;
  const attempt=(id:number,n:number)=>db.query<Attempt,[number,number]>('SELECT * FROM attempt WHERE task=? AND n=?').get(id,n);
  // A role as a task in repo gets it: the project's own role of that name wins over the hub-wide one.
  // Without repo, only the hub-wide role.
@@ -207,6 +217,7 @@ export function coordinator(store:Store,origin?:string){
    });
   },
   // Pull requests Kinetic opened for its tasks: the tasks whose pull_url is repo's pull request number.
+  currentHead,
   tasksForPull:(repo:string,number:number)=>db.query<Task,[string,string]>("SELECT * FROM task WHERE lower(repo)=lower(?) AND parent IS NULL AND pull_url LIKE ? ORDER BY id").all(repo,`%/pull/${number}`)
    .filter(t=>t.pull_url!.toLowerCase()===`https://github.com/${repo.toLowerCase()}/pull/${number}`),
 
@@ -217,6 +228,13 @@ export function coordinator(store:Store,origin?:string){
    return store.write(emit=>{
     const old=db.query<Task,[string,number,string]>(`SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ${live} AND parent IS NULL`).get(o.repo,o.number,o.role);
     if(old&&old.ref===o.ref)return {id:old.id,created:false};
+    // Heads only move forward (item-events.ts, keep): an opening for a head the pull request has moved
+    // past never supersedes the live work, and opens nothing.
+    const head=o.kind==='pr'?currentHead(o.repo,o.number):null;
+    if(head&&head!==o.ref){
+     if(old)return {id:old.id,created:false};
+     throw new Refused('stale',`${o.repo}#${o.number} is at ${head.slice(0,12)} now, not ${o.ref.slice(0,12)}`);
+    }
     if(old)stop(emit,old,'superseded','superseded');
     const title=clip(o.title,1024)||`${o.repo}#${o.number}`,body=o.body==null?null:clip(o.body,60*1024);
     const {id}=db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,base,target,role,title,body,author_id,state,created_at)
@@ -518,8 +536,9 @@ export function coordinator(store:Store,origin?:string){
     const late=a.outcome==='lost'||a.outcome==='yield';
     if(a.outcome!==null&&!(late&&t.state==='open'&&t.attempts===a.n))throw new Refused('stale','The attempt has ended');
     db.run("UPDATE attempt SET outcome='done',reason=NULL,ended_at=? WHERE task=? AND n=?",[store.now(),t.id,a.n]);
-    db.run("UPDATE task SET state='done',output=?,patch=?,ended_at=? WHERE id=?",[p.output,p.patch,store.now(),t.id]);
-    emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login)},true);
+    const verdict=verdictOf(p.output);
+    db.run("UPDATE task SET state='done',output=?,patch=?,ended_at=?,verdict=? WHERE id=?",[p.output,p.patch,store.now(),verdict,t.id]);
+    emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{}},true);
     // Work on a pull request that moved to a new head meanwhile is stale (rules.ts, headMoved).
     const head=t.kind==='pr'&&t.parent===null?db.query<{head:string|null},[string,number]>("SELECT head FROM item WHERE lower(repo)=lower(?) AND number=? AND kind='pr'").get(t.repo,t.number)?.head:null;
     if(head&&head!==t.ref){

@@ -13,13 +13,17 @@ function github(tags:{tag:string,published:number}[]){
  return {fetch:f,asked};
 }
 
-test('the latest is the hub\'s own version or a newer settled release on GitHub',async()=>{
+test('the latest is the newest settled release on GitHub',async()=>{
  let now=Date.UTC(2026,11,15,12);
  const changes:string[]=[];
- const gh=github([{tag:'v1.0.4',published:now-hour},{tag:'v1.0.4',published:now-hour},{tag:'v1.0.2',published:0},{tag:'garbage',published:0}]);
+ const gh=github([{tag:'v1.0.3',published:now-10*hour},{tag:'v1.0.4',published:now-hour},{tag:'v1.0.4',published:now-hour},{tag:'v1.0.2',published:0},{tag:'garbage',published:0}]);
  const r=releases({current:'1.0.3',url:'https://api.example/latest',fetch:gh.fetch,now:()=>now,onChange:v=>changes.push(v)});
  try{
+  // Until GitHub answers the hub knows no latest, not even its own version.
+  expect(r.latest()).toBe(null);
+  await r.check();
   expect(r.latest()).toBe('1.0.3');
+  changes.length=0;
   // Published an hour ago: its images may not be out yet, so it waits until three hours have passed.
   await r.check();
   expect(r.latest()).toBe('1.0.3');
@@ -42,6 +46,29 @@ test('the latest is the hub\'s own version or a newer settled release on GitHub'
  const off=releases({current:'1.0.3',url:null});
  await off.check();
  expect(off.latest()).toBe('1.0.3');
+});
+
+test('a hub deployed before its own release is announced only once GitHub has published it and it settled',async()=>{
+ // Production: the hub ran 1.0.5 while GitHub's latest was still 1.0.4. Announcing 1.0.5 sent a
+ // node to its updater, which installed GitHub's latest (1.0.4), found nothing newer and slept.
+ let now=Date.UTC(2026,11,15,22);
+ const changes:string[]=[];
+ const gh=github([{tag:'v1.0.4',published:now-48*hour},{tag:'v1.0.5',published:now+hour},{tag:'v1.0.5',published:now+hour}]);
+ const r=releases({current:'1.0.5',url:'https://api.example/latest',fetch:gh.fetch,now:()=>now,onChange:v=>changes.push(v)});
+ try{
+  expect(r.latest()).toBe(null);
+  await r.check();
+  expect(r.latest()).toBe('1.0.4');
+  // Released an hour later: still settling, so 1.0.4 stays the latest.
+  now+=2*hour;await r.check();
+  expect(r.latest()).toBe('1.0.4');
+  now+=3*hour;await r.check();
+  expect(r.latest()).toBe('1.0.5');
+  expect(changes).toEqual(['1.0.4','1.0.5']);
+ }finally{r.stop()}
+ // GitHub never answers: nothing is announced.
+ const down=releases({current:'1.0.5',url:'https://api.example/latest',fetch:(async()=>new Response('',{status:503})) as unknown as typeof fetch});
+ try{await down.check();expect(down.latest()).toBe(null)}finally{down.stop()}
 });
 
 test('nodes hear the latest release, see which nodes are outdated, and operators ask one to update',async()=>{
