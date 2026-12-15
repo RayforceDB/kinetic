@@ -40,11 +40,13 @@ Usage: kinetic [command]
   limits      Show or set limits: limits agents N | hours HH:MM-HH:MM|off | daily N|off
   agents      Show the agents (Claude Code, Codex, Gemini CLI, OpenCode); agents enable|disable NAME...,
               agents login NAME, agents model NAME MODEL|default, agents update
+  network     Show or choose the container's network: network default | host (host: agents also
+              reach this computer's localhost services; applies from the next start)
   reset --yes Forget this computer's pairing (history and choices stay)
   version     Print the version
 
-Kinetic needs Docker or Podman. Your agents run inside its container with every tool turned on;
-they see ~/.kinetic and nothing else of this computer.
+Kinetic needs Docker or Podman. Your agents run inside its container with no restrictions there
+(sudo, any package); they see ~/.kinetic and nothing else of this computer.
 EOF
 }
 
@@ -168,12 +170,24 @@ timezone() {
     case "$link" in *zoneinfo/*) printf '%s' "${link#*zoneinfo/}" ;; esac
 }
 
-# --init reaps what the agents' shells leave behind and passes signals on. No capability and no
-# privilege gain: the agents need neither to clone, build and test.
+# The network the container uses: the engine's default (its own network, with outbound internet),
+# or, when the owner chose it with kinetic network host, this computer's (agents then reach its
+# localhost services too). Read at every start of a container.
+network_mode() {
+    mode=default
+    [ ! -f "$state/network" ] || mode=$(head -n 1 "$state/network" 2>/dev/null || true)
+    case "$mode" in host) printf host ;; *) printf default ;; esac
+}
+# --init reaps what the agents' shells leave behind and passes signals on. Inside the container the
+# agents have no restrictions: the engine's default capabilities, sudo (so no no-new-privileges),
+# any package. The container is the boundary: no --privileged, no other mount of this computer
+# (SECURITY.md).
 set_common() {
     mkdir -p "$state" && chmod 700 "$state"
-    set -- --init --cap-drop ALL --security-opt no-new-privileges \
+    network=$(network_mode)
+    set -- --init \
         --volume "$state:/home/kinetic/.kinetic" --env "KINETIC_HOST=$(hostname 2>/dev/null || echo node)" \
+        --env "KINETIC_NETWORK=$network" \
         --env "TERM=${TERM:-dumb}" --env "COLORTERM=${COLORTERM:-}"
     [ -z "${NO_COLOR:-}" ] || set -- "$@" --env "NO_COLOR=$NO_COLOR"
     tz=$(timezone)
@@ -181,6 +195,7 @@ set_common() {
     [ -z "${KINETIC_HUB:-}" ] || set -- "$@" --env "KINETIC_HUB=$KINETIC_HUB"
     # Rootless Podman maps this user to the container's user, so files in ~/.kinetic stay theirs.
     [ "$engine" != podman ] || set -- "$@" --userns=keep-id
+    [ "$network" != host ] || set -- "$@" --network host
     # shellcheck disable=SC2086
     [ -z "${KINETIC_DOCKER_ARGS:-}" ] || set -- "$@" $KINETIC_DOCKER_ARGS
     common=$(for a in "$@"; do printf '%s\n' "$a"; done)
@@ -296,6 +311,27 @@ case "$command" in
         else
             prepare; oneoff "$image" "$command" "$@"
         fi ;;
+    network)
+        case "${1:-}" in
+            '') mode=$(network_mode)
+                if [ "$mode" = host ]; then say "Network: host. Agents use this computer's network, its localhost services included."
+                else say "Network: default. Agents reach the internet from the container's own network, not this computer's localhost."
+                fi
+                if alive; then
+                    now=$("$engine" container inspect --format '{{.HostConfig.NetworkMode}}' "$name" 2>/dev/null || true)
+                    { [ "$now" = host ] && [ "$mode" = host ]; } || { [ "$now" != host ] && [ "$mode" = default ]; } \
+                        || say 'The running node still uses the other one: kinetic down, then kinetic up.'
+                fi ;;
+            host|default)
+                [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+                mkdir -p "$state" && chmod 700 "$state"
+                printf '%s\n' "$1" > "$state/network"
+                if [ "$1" = host ]; then say "Network: host from the next start. Agents will reach this computer's localhost services too."
+                else say 'Network: default from the next start.'
+                fi
+                if alive; then say 'Kinetic is running: kinetic down, then kinetic up, to apply it.'; fi ;;
+            *) usage >&2; exit 2 ;;
+        esac ;;
     version|--version) say "$version" ;;
     help|--help|-h) usage ;;
     *) usage >&2; exit 2 ;;

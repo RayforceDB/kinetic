@@ -36,7 +36,7 @@ const card=(r:Record<string,unknown>):Card=>{
 export const column=(state:string)=>state==='open'?'todo':state==='assigned'?'doing':state==='waiting'?'waiting':state==='done'?'done':'closed';
 // Public task events, in the order they happened: the task's history as anyone may see it.
 const timelineTypes=['task.opened','result.merged','result.closed','result.reviewed','result.checks','task.started','task.released','task.handoff','task.waiting','task.resumed','task.done','task.published',
- 'task.abandoned','task.cancelled','task.superseded','task.reopened','task.spawned','task.prioritized','task.instructed'];
+ 'task.abandoned','task.cancelled','task.superseded','task.reopened','task.spawned','task.prioritized','task.required','task.instructed'];
 // Private timeline events: only those who see the task get them.
 const privateTimeline=(type:string)=>type.startsWith('result.')||type==='task.instructed';
 const clipText=(v:string,max:number)=>v.length>max?v.slice(0,max)+'…':v;

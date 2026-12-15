@@ -34,11 +34,12 @@ function paired(){
  writeSettings(db,{enabled:true,agents:2});
  return {dir,db,key:privateKey,publicKey:pub};
 }
-function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string},agents?:('claude'|'codex'|'gemini'|'opencode')[],env?:Record<string,string>}={}){
+function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string},agents?:('claude'|'codex'|'gemini'|'opencode')[],env?:Record<string,string>,tools?:()=>Promise<Record<string,string>>}={}){
  const s=paired(),bus=fakeBus({devices:[s.publicKey],ack:over.ack});
  if(over.agents)for(const a of ['claude','codex','gemini','opencode'] as const)setAgent(s.db,a,{enabled:over.agents.includes(a)});
  const log=mkdtempSync(join(root,'calls-')),socket=join(s.dir,'node.sock');
- const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins,state:s.dir,work:join(s.dir,'work'),gitBase,socket,env:{FAKE_MODE:mode,FAKE_LOG:log,...over.env}});
+ const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins,state:s.dir,work:join(s.dir,'work'),gitBase,socket,env:{FAKE_MODE:mode,FAKE_LOG:log,...over.env},
+  tools:over.tools??(async()=>({python3:'3.13.5',make:'4.4.1'}))});
  const calls=()=>readdirSync(log).sort().map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
  return {...s,bus,n,socket,calls,async close(){await n.stop(3000);bus.stop()}};
 }
@@ -329,4 +330,25 @@ test('without a node to reach, the dashboard is read-only and says why',async()=
  d.key({name:'char',ch:'p'});
  expect(d.message).toBe('Read-only: cannot write ~/.kinetic/node.db');
  expect(d.view().enabled).toEqual([]);
+});
+
+test('the node tells the hub its toolchains, and again when a task changed them',async()=>{
+ let found:Record<string,string>={python3:'3.13.5'};
+ const t=node('edit',{tools:async()=>found});
+ try{
+  const first=await t.bus.waitFor(g=>g.method==='ready'&&!!g.params.tools);
+  expect(first.params.tools).toEqual({python3:'3.13.5'});
+  expect(check.ready(first.params)).not.toBeNull();
+  // The task installs Rust with rustup: the node looks again when it ends.
+  found={python3:'3.13.5',cargo:'1.100.1'};
+  await t.bus.call('task.assign',assignment());
+  await t.bus.waitFor(g=>g.method==='task.done');
+  const later=await t.bus.waitFor(g=>g.method==='ready'&&!!g.params.tools?.cargo);
+  expect(later.params.tools).toEqual({python3:'3.13.5',cargo:'1.100.1'});
+  // Nothing changed: no new ready for it.
+  const n=t.bus.got.filter(g=>g.method==='ready').length;
+  expect(await t.n.tools()).toEqual(found);
+  await Bun.sleep(20);
+  expect(t.bus.got.filter(g=>g.method==='ready').length).toBe(n);
+ }finally{await t.close()}
 });

@@ -174,3 +174,19 @@ test('snapshots: welcome, each step, the agent cards, the projects picker, at 10
  await drive(s,['\r']);shots.start=shot();
  for(const [k,v] of Object.entries(shots))expect(v).toMatchSnapshot(k);
 });
+
+test('the Start step offers this computer\'s network as an advanced option, off by default',async()=>{
+ const t=harness({status:{claude:['ready']}});
+ const chosen:string[]=[];
+ const s=new Setup(t.db,t.io,{hub:'h',network:{mode:'default',set:m=>chosen.push(m)}});await s.settle();
+ s.state.screen='start';
+ expect(screen(s)).toContain("this computer's network: off");
+ await drive(s,['n']);
+ expect(screen(s)).toContain("this computer's network: on");
+ expect(screen(s)).toContain('localhost');
+ await drive(s,['\r']);
+ expect(chosen).toEqual(['host']);
+ // Without the option (a setup that may not choose it), nothing is shown.
+ const u=new Setup(t.db,t.io,{hub:'h'});await u.settle();u.state.screen='start';
+ expect(screen(u)).not.toContain('network');
+});

@@ -432,7 +432,8 @@ or its pin, `signature` an ed25519 signature (base64 or hex) over
 `kinetic.bus.v1\n` + nonce. Operators and the brain send `auth {token}`.
 Anonymous sockets may only `subscribe` to public topics and call `snapshot`.
 Then a node sends `ready {agents, projects}` whenever its capacity or chosen
-projects change (`agents: 0` pauses), and for each attempt `task.journal`,
+projects change (`agents: 0` pauses), with `tools` (the toolchains its agents
+can run, see What a task requires) at start and whenever they change, and for each attempt `task.journal`,
 `task.checkpoint`, `task.usage`, then `task.done`, `task.yield` or
 `task.fail`. Journal entries and checkpoints are idempotent by task, attempt
 and `n`; a repeated `task.done`, `task.yield` or `task.fail` is acknowledged
@@ -441,10 +442,44 @@ without effect. The hub sends `task.assign` and `task.cancel`.
 **Assignment.** A task goes to the first eligible free agent, highest
 priority first, then oldest. Eligible: the node is connected and ready, has
 fewer running attempts than `agents`, chose the task's project (or `all`),
-and its account is not the item's author. An account whose attempt failed,
+its account is not the item's author, and it has what the task requires
+(see What a task requires). An account whose attempt failed,
 yielded or handed the task on waits while another eligible node exists. Among
 free nodes the least busy goes first, then the one waiting longest. A node
 should send `ready` with its new capacity before it yields.
+
+### What a task requires
+
+Agents build and test on the node that takes the task, so a task may say what
+it needs there: `requires`, a list of at most eight of
+
+| Requirement | Met by a node reporting |
+| --- | --- |
+| `python` | `python3` |
+| `cc`, `cxx` | a C compiler (`gcc` or `clang`), a C++ one (`g++` or `clang++`) |
+| `make`, `cmake`, `ninja`, `meson` | that command |
+| `rust`, `go`, `node`, `npm`, `bun`, `java`, `zig`, `uv` | `cargo`, `go`, `node`, `npm`, `bun`, `javac`, `zig`, `uv` |
+| `gdb`, `valgrind`, `sqlite`, `mise` | `gdb`, `valgrind`, `sqlite3`, `mise` |
+| `pkg:NAME` | the Debian package NAME, which agents on that node added with `kinetic-install` |
+
+Nodes report what they found in `ready {tools: {COMMAND: VERSION}}` (Kinetic
+1.1 and later; at most 64, packages as `pkg:NAME`), at start and after every
+task, since an agent may have installed one. A node that reports no `tools`
+takes no task that requires anything. The board shows each node's toolchains
+on its card and page; `capacity` and `nodes_list` give them to the brain.
+
+A task's `requires` comes from `item_give {requires}` (kept per item and role
+until the webhook opens the task, like `priority`; `item_withdraw` drops it),
+`task_instruct {task, requires}` on a live task (`[]` clears it), or
+`task_spawn {requires}` for a subtask; a pull request's task superseded by a
+new push keeps it. Without its own, a task requires what its role does:
+`role_define {name, prompt, requires}` sets a role's default (left out, a
+redefinition keeps it; `[]` clears it). Each change writes a public
+`task.required {requires}` event. A running attempt is not moved; the
+requirement applies to the next assignment. The `kinetic-node` image has
+Python, C and C++, make, CMake, Ninja, Meson, Rust, Go, Node.js, Java, Zig and
+uv, so requirements matter mostly for older nodes and for packages agents
+added (README.md, What is in the node image).
 
 **Losing an agent.** The only timer is the transport ping: every 20 s the hub
 pings each socket and closes one that missed two. A closed socket is
@@ -776,13 +811,13 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `tasks_list {state?, repo?, limit?, before?}`, `task_get {id, journal?}` | Tasks, with attempts, subtasks, usage, latest patch, journal and thread |
 | `events_since {since?, limit?, types?}` | The event log |
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
-| `role_define {name, prompt, project?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
+| `role_define {name, prompt, project?, requires?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
 | `token_create {name, scope?}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
 | `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The brain) |
-| `item_give {repo, number, role, priority?, instructions?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents, withdraw it, comment on it, through the App |
+| `item_give {repo, number, role, priority?, requires?, instructions?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents, withdraw it, comment on it, through the App |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The brain) |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
-| `task_instruct {task, instructions, append?}` | What one live task needs past its role's reusable prompt (see Task instructions) |
+| `task_instruct {task, instructions?, append?, requires?}` | What one live task needs past its role's reusable prompt (see Task instructions), and on a node (see What a task requires) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 | `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The brain) |
 
@@ -842,7 +877,7 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | --- | --- |
 | `project_items {repo, state?, kind?, labelled?}` | The project's items from GitHub (open by default, or `closed`, `all`), newest activity first, with labels, the Kinetic tasks for each and, for Kinetic's own pull requests, `result_of`. `labelled` keeps those with (true) or without (false) a `kinetic` label. Open items are kept for a minute, as on the board |
 | `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` and `pending_instructions` |
-| `item_give {repo, number, role, priority?, note?}` | Adds `kinetic:ROLE` through the App; the webhook opens the task. If the label is already there and no task of that role is live, it is taken off and put back, so the work is asked for again. `priority` is applied to the task the moment it opens (kept meanwhile per item and role), or at once when one is live; so are `instructions`, private (see Task instructions). `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
+| `item_give {repo, number, role, priority?, note?}` | Adds `kinetic:ROLE` through the App; the webhook opens the task. If the label is already there and no task of that role is live, it is taken off and put back, so the work is asked for again. `priority` is applied to the task the moment it opens (kept meanwhile per item and role), or at once when one is live; so are `requires` (see What a task requires) and `instructions`, private (see Task instructions). `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
 | `item_withdraw {repo, number, role?}` | Removes the item's `kinetic` labels (or the one asking for `role`, including plain `kinetic` when `role` is the default for its kind); the webhook cancels the live tasks |
 | `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator. Team mentions, and every mention when there are more than three, are neutralised |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}` | Merges a pull request: `PUT pulls/N/merge`. `method` is `merge`, `squash` or `rebase`; by default `squash` if the repository allows it, else the first it allows. `sha` is the head the caller checked: refused if the branch moved since (the hub always sends the head it read, so a push in between fails too). Refused, with the reason, when the pull request is a draft, closed, already merged, conflicting (`mergeable` false), or, unless `force: true`, its checks fail or have not finished: the base branch's required checks when GitHub names them to the App, otherwise every check at the head; a required check that has not reported counts as pending. GitHub's own refusals (a review required by branch protection, a method the repository forbids) come back as `GitHub answered 405: ...`. Returns `{merged, sha, message, method, checks {state, failing}, forced?, branch_deleted?}`; a merged `kinetic/task-N` branch in the same repository is deleted |
@@ -850,29 +885,30 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | `item_review {repo, number, event, body?}` | Reviews a pull request as the App: `event` is `APPROVE`, `REQUEST_CHANGES` or `COMMENT`; `body` (signed, mentions neutralised) is required unless approving. GitHub refuses an approval of the App's own pull requests (`Can not approve your own pull request`), and the error says so; Kinetic's pull requests are reviewed by people or another App. Returns `{id, state, url}` |
 | `item_labels {repo, number, add?, remove?}` | Adds and removes any labels (names up to 50 characters, no commas; matched without case). GitHub creates a label added that the repository lacks. Adding only adds; removing sets the item's whole label list. A `kinetic` label added or removed opens or cancels work as `item_give` and `item_withdraw` do, without their checks. Returns `{labels, added, removed}` |
 | `item_update_branch {repo, number}` | Brings a pull request up to date with its base (`PUT pulls/N/update-branch`, a merge of the base into the head, which must not have moved). Conflicts are GitHub's to report: an agent must resolve them |
-| `role_define {name, prompt, project?}` | A hub-wide role, or with `project` one project's (see Project roles) |
+| `role_define {name, prompt, project?, requires?}` | A hub-wide role, or with `project` one project's (see Project roles); `requires`, what its tasks need on a node by default |
 
 **Capacity.** The brain gives work for the agents there are: `capacity {}`
 says what they can take now. Free counts as the hub hands out work: an online
 node that no operator holds, with fewer attempts running than the agents it
-offers. A task is takeable when a free node chose its project (or all) and
-its owner did not ask for the work, and its role exists.
+offers. A task is takeable when a free node chose its project (or all), its
+owner did not ask for the work, it has what the task requires (the task's
+`requires`, else its role's), and its role exists.
 
 | Field | |
 | --- | --- |
 | `nodes_online`, `nodes_held`, `nodes_free` | Nodes connected, held by an operator, with a free agent |
 | `agents_total`, `running`, `free` | Agents the online nodes offer now (past pauses, hours and caps), attempts running, agents free |
 | `waiting_for_person` | Tasks whose agent waits on an approval (they keep their agent) |
-| `queue {open, takeable, by_project, by_role}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps) |
+| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it") |
 | `by_agent {NAME: {enabled_on, ready_on, quota_on, running, free, quota_until?}}` | Each coding-agent CLI as the nodes report it: nodes it is enabled and ready on, nodes out of its quota and the earliest end of one (epoch ms, 0: until resumed), tasks it runs, and the free agents of the nodes it is ready on (a node's free slots count for every CLI ready there) |
 | `projects [{repo, nodes, free, open, takeable}]` | Each project (registered, with open tasks, or chosen by a node): unheld online nodes that chose it, their free agents, its open and takeable tasks |
-| `nodes [{pin, name, login, agents, running, free, hold, projects, agents_ready}]` | Each online node, briefly |
+| `nodes [{pin, name, login, agents, running, free, hold, projects, agents_ready, tools, provides}]` | Each online node, briefly, with its toolchains (`null`: it did not say) and the requirements they meet |
 | `idle` | Agents are free and nothing open is theirs to take |
 
 `nodes_list {}` and `node_get {pin}` give the nodes as the board's Nodes view
 shows them to operators: owner, name, version, online, hold, agents and
-limit, paused and why, chosen projects, each CLI with its state, the tasks
-running, usage, and for one node its last 100 attempts and its history.
+limit, paused and why, chosen projects, each CLI with its state, its
+toolchains (`tools`, `provides`), the tasks running, usage, and for one node its last 100 attempts and its history.
 
 The brain need not ask over and over. On the bus topic `capacity` (tokens and
 operators signed in on the board) the hub writes `hub.idle` the moment agents
@@ -885,7 +921,7 @@ no sooner than a minute after the last. Both are private, subject `hub`:
 
 | Event | Data |
 | --- | --- |
-| `hub.idle` | `free`, `nodes` (with a free agent), `queue_open` (open tasks none of them may take), `takeable: 0`, `agents {NAME: free}` (CLIs ready on those nodes), `any_project` (a free node takes every project), `projects_with_free_agents [repo]`, `free_nodes [{pin, name, free, projects, agents}]` |
+| `hub.idle` | `free`, `nodes` (with a free agent), `queue_open` (open tasks none of them may take), `takeable: 0`, `agents {NAME: free}` (CLIs ready on those nodes), `any_project` (a free node takes every project), `projects_with_free_agents [repo]`, `free_nodes [{pin, name, free, projects, agents, provides}]`, and when open tasks require what no free node has, `notes` and `requirements` as in `capacity` |
 | `hub.busy` | `free`, `running`, `queue_open`, `takeable` |
 
 The topic also carries the public `hub.capacity`.

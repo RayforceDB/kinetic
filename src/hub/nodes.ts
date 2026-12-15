@@ -4,6 +4,8 @@ import type {Store} from './store';
 import {keyFingerprint} from './device-pair';
 import {mainModel} from '../shared/bus';
 import {modelsField} from './board';
+import {toolsOf} from './coordinator';
+import {provides} from '../shared/bus';
 
 // The board's Nodes view (HUB.md, The board): the computers that run agents for this hub. Operators
 // see every node; a signed-in person sees their own (by GitHub account); nobody else sees any, only
@@ -49,6 +51,8 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>){
    online:connected&&r.online===1,seen_at:r.seen_at,connected_at:connected?r.connected_at:null,hold:r.hold===1,
    agents:r.agents,limit:typeof detail.limit==='number'?detail.limit:null,paused:detail.paused===true,reason:typeof detail.reason==='string'?detail.reason:null,
    projects:JSON.parse(r.projects) as 'all'|string[],agents_detail,
+   // The toolchains it reported (null: it did not say) and the requirements (REQUIREMENTS) they meet.
+   tools:toolsOf(r.detail),provides:provides(toolsOf(r.detail)),
    running,today:usage(r.pin,d.getTime()),total:usage(r.pin,0),week:{done:outcomes.done??0,handed_back:(outcomes.yield??0)+(outcomes.lost??0)+(outcomes.handoff??0),failed:outcomes.failed??0,cancelled:outcomes.cancelled??0}};
  }
  return {

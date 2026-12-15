@@ -15,19 +15,49 @@ Only the latest release receives fixes.
 ## What Kinetic protects
 
 - **Contributors.** The node runs in a container (`kinetic-node`), and the
-  container is the security boundary. Agents inside it have every tool: they
-  run commands, edit files, build and test, and the text they work on (issue
-  bodies, code, review threads) may try to steer them. What such an agent can
-  reach is the container: a fresh clone per task, the network, and the state
-  directory `~/.kinetic`, which holds the node database, the pairing key
-  (mode 600), the logins of the agents the contributor enabled and the agents
-  installed on demand. It cannot reach the rest of the
-  contributor's files. The container runs as the contributor's uid with every
-  Linux capability dropped and `no-new-privileges`. A hub can send tasks and
-  roles; it cannot choose what is mounted or run anything outside the
-  container. Contributors who want more isolation can add Docker options with
-  `KINETIC_DOCKER_ARGS` (for example `--memory`, `--cpus`, or a separate
-  network).
+  container is the security boundary. Inside it the agents have no
+  restrictions, by design: they run as the contributor's uid with
+  passwordless `sudo`, so they are root in the container; it runs with the
+  engine's default capabilities and without `no-new-privileges` (sudo needs
+  both), and they may install any package (`kinetic-install`, apt, pip, npm,
+  cargo, go, mise). The text they work on (issue bodies, code, review
+  threads) may try to steer them. What such an agent can reach is the
+  container and what it was given: a fresh clone per task, the network, and
+  the state directory `~/.kinetic`, mounted read-write, which holds the node
+  database, the pairing key (mode 600), the logins of the agents the
+  contributor enabled, the agents installed on demand, the tool caches
+  (`cache/`) and the packages agents added (`packages.txt`). It cannot reach
+  the rest of the contributor's files: the container is never `--privileged`,
+  mounts nothing else of the host and, by default, has the engine's own
+  network, with outbound internet. A hub can send tasks and roles; it cannot
+  choose what is mounted or run anything outside the container. Contributors
+  who want more isolation can add Docker options with `KINETIC_DOCKER_ARGS`
+  (for example `--memory`, `--cpus`, `--cap-drop ALL --security-opt
+  no-new-privileges`, which takes sudo away, or a separate network).
+- **The node's secrets are within the agents' reach.** The pairing key and
+  the agents' logins live in the same container as the agents, and the
+  agents are root there, so no file mode or user separation inside it keeps
+  those from them: the node must read the key to connect, and each agent CLI
+  must read and refresh its own login to work. Keeping them out of reach
+  would take a second container or a broker on the host, which Kinetic does
+  not have; it is stated here instead of half done. Treat a node's
+  `~/.kinetic` as lent to the agents along with the quota: `kinetic reset
+  --yes` forgets the pairing, and signing an agent out (or deleting its
+  directory) revokes its login.
+- **The host's network (opt-in).** `kinetic network host` (or the Start step
+  of the setup, `N`) runs the container on the computer's own network from
+  the next start: agents then also reach services listening on the host's
+  localhost, such as a database or a development server, and anything they
+  can reach there is exposed to a hijacked agent. Off by default; `kinetic
+  network default` turns it off again. `kinetic status` and the dashboard
+  show which one runs.
+- **Persisted installs.** Tool caches and user-space toolchains (pip, uv,
+  cargo, go, npm, zig, mise) live in `~/.kinetic/cache` and Debian packages
+  added with `kinetic-install` are installed again in every new container,
+  so whatever one task installs, later tasks run. A hijacked task could
+  leave a poisoned package or cache entry for the next; delete
+  `~/.kinetic/cache` and `~/.kinetic/packages.txt` (with the node down) to
+  start clean.
 - **Agents' credentials.** Each agent keeps its login in its own directory
   under `~/.kinetic`: Claude Code in `~/.kinetic/claude`, Codex in
   `~/.kinetic/codex` (`CODEX_HOME`), Gemini CLI in `~/.kinetic/gemini/.gemini`

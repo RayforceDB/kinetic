@@ -35,9 +35,11 @@ the pull fails it builds the image instead, from
 `~/.local/share/kinetic/node-VERSION` (where the installer unpacks
 `kinetic-node.tar.gz`). `KINETIC_SOURCE` builds from a checkout, and
 `KINETIC_IMAGE` pulls and runs that image as it is. The wrapper runs the
-container with `--init --cap-drop ALL --security-opt no-new-privileges`, `~/.kinetic` mounted at
-`/home/kinetic/.kinetic`, the host's time zone and, with Podman,
-`--userns=keep-id`. `kinetic up` adds `--restart unless-stopped`.
+container with `--init` and the engine's default capabilities (agents have
+passwordless sudo inside; never `--privileged`), `~/.kinetic` mounted at
+`/home/kinetic/.kinetic`, `KINETIC_NETWORK` set to the network it chose
+(`--network host` when `kinetic network host` asked for it), the host's time
+zone and, with Podman, `--userns=keep-id`. `kinetic up` adds `--restart unless-stopped`.
 
 ## Install
 

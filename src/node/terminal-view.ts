@@ -60,6 +60,7 @@ export type View = {
   hub?: string; // the hub's host, in the large header
   status?: string; // what the node does now: "Taking work · up to 2 at once", "Paused"
   version?: string;
+  network?: string; // the container's network (default, or host: this computer's), in the large header
 };
 export type RenderOptions = { level?: ColorLevel; tick?: number };
 
@@ -406,7 +407,9 @@ function bigHeader(view: View, w: number, limits: LimitsView | undefined, note: 
   const cw = segWidth(conn);
   const top: Seg[] = segWidth(title) + cw + 2 <= rw ? [...fit(title, rw - cw - 1), ...conn, ['', ' ']] : fit([...title.slice(0, 1), ['', '  '], ...conn], rw);
   const hub = clean(view?.hub), version = clean(view?.version);
-  const second: Seg[] = [[S.muted, hub ? `hub ${hub}` : ''], ...(version ? [[S.faint, `   Kinetic ${version}`] as Seg] : [])];
+  const net = clean(view?.network);
+  const second: Seg[] = [[S.muted, hub ? `hub ${hub}` : ''], ...(version ? [[S.faint, `   Kinetic ${version}`] as Seg] : []),
+    ...(net ? [[S.faint, '   network '] as Seg, [/^host/.test(net) ? S.warn : S.faint, net] as Seg] : [])];
   const third: Seg[] = limits ? limitsLine(limits, rw, '') : [];
   const st = clean(view?.status);
   const fourth: Seg[] = st ? [[/^(paused|not|no |every)/i.test(st) ? S.warn : S.good, /^(paused|not|no |every)/i.test(st) ? '○ ' : '● '], [S.text, st]] : [];

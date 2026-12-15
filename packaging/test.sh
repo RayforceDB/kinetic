@@ -238,7 +238,7 @@ wrap() {
 }
 calls="$engine_dir/calls"
 share="$fixture_home/.local/share/kinetic/node-$version"
-common="--init --cap-drop ALL --security-opt no-new-privileges --volume $fixture_home/.kinetic:/home/kinetic/.kinetic"
+common="--init --volume $fixture_home/.kinetic:/home/kinetic/.kinetic"
 
 published="ghcr.io/rayforcedb/kinetic-node:$version"
 # kinetic up: without the published image (offline, say) it builds the image once from the
@@ -250,6 +250,12 @@ contains 'Building it from the installed release instead.' "$engine_dir/out"
 lacks "docker tag" "$calls"
 contains "docker build --quiet --tag kinetic-node:$version --build-arg UID=$(id -u) --build-arg GID=$(id -g) --file $share/Dockerfile $share" "$calls"
 contains "docker run $common" "$calls"
+# No restrictions inside the container (the engine's default capabilities, sudo), and no host access.
+lacks '--cap-drop' "$calls"
+lacks 'no-new-privileges' "$calls"
+lacks '--privileged' "$calls"
+lacks '--network' "$calls"
+contains "--env KINETIC_NETWORK=default" "$calls"
 contains "--env TZ=Europe/Berlin" "$calls"
 # The terminal's colour depth reaches the container, so the TUI draws in the official colours.
 contains "--env COLORTERM=truecolor" "$calls"
@@ -346,6 +352,31 @@ rmdir "$fixture_home/Applications/Docker.app"
 if FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH=/nonexistent "$shell" "$wrapper" up > "$engine_dir/out" 2>&1; then exit 1; fi
 contains 'install Docker' "$engine_dir/out"
 wrap nonsense || true
+contains 'Usage: kinetic' "$engine_dir/out"
+# The network: default unless the owner chooses this computer's, which applies from the next start.
+wrap network
+contains 'Network: default.' "$engine_dir/out"
+wrap network host
+check [ "$(cat "$fixture_home/.kinetic/network")" = host ]
+contains 'Network: host from the next start.' "$engine_dir/out"
+lacks 'docker run' "$calls"
+wrap network
+contains 'Network: host.' "$engine_dir/out"
+wrap up
+contains '--network host' "$calls"
+contains '--env KINETIC_NETWORK=host' "$calls"
+wrap network default
+contains 'kinetic down, then kinetic up' "$engine_dir/out"
+wrap down
+wrap status
+lacks '--network' "$calls"
+contains '--env KINETIC_NETWORK=default' "$calls"
+KINETIC_ENGINE=podman wrap network host
+KINETIC_ENGINE=podman wrap status
+contains 'podman run' "$calls"
+contains '--network host' "$calls"
+wrap network default
+wrap network bridge || true
 contains 'Usage: kinetic' "$engine_dir/out"
 
 printf '%s\n' 'Offline packaging fixtures passed.'

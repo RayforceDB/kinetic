@@ -3,6 +3,46 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- The node image is a full development environment: GCC 14, Clang/LLVM/lld
+  19, gdb, valgrind, strace, make, CMake, Ninja, Meson, autotools,
+  pkg-config and common `-dev` libraries; Python 3.13 with venv, pip, pipx
+  and uv; Node.js 26 with npm; Go 1.27; Rust stable (rustup, rustfmt,
+  clippy); Zig 0.17; OpenJDK 25; mise for anything else. Pinned, with
+  checksums, for amd64 and arm64. The image grows from about 0.67 GB to
+  3.7 GB on disk (amd64; about 1.5 GB to download).
+- No restrictions inside the container: agents have passwordless `sudo`, and
+  the wrapper runs the container with the engine's default capabilities and
+  without `no-new-privileges` (it used `--cap-drop ALL` and
+  `no-new-privileges`). The container stays the boundary: never
+  `--privileged`, no host mount but `~/.kinetic`. SECURITY.md says what that
+  means for the node's key and the agents' logins.
+- `kinetic-install PACKAGE...` installs Debian packages and records them in
+  `~/.kinetic/packages.txt`; a new container installs them again before the
+  node takes work.
+- Tool caches and user-space toolchains go to `~/.kinetic/cache` (pip, uv,
+  cargo, go, npm, Bun, Zig, mise), and their bin directories are on the
+  agents' `PATH`, so what one task installs the next reuses instead of
+  downloading it into `/tmp`. The prompt tells agents what the node has,
+  where installs go, and never to claim untested work as tested.
+- `kinetic network host|default`: an opt-in to run the container on the
+  computer's own network, so agents reach its localhost services (off by
+  default; applies from the next start). `kinetic status`, the dashboard
+  header and the setup's Start step (`N`) show it.
+- Nodes report their toolchains with versions in `ready` (`tools`, additive;
+  Debian packages agents added as `pkg:NAME`), at start and after every
+  task. The board shows them on each node's card and page; `capacity` and
+  `nodes_list` give them to the brain.
+- Tasks may require toolchains: `requires` (`python`, `cc`, `cxx`, `make`,
+  `cmake`, `rust`, `go`, `node`, `java`, `zig`, `uv`, ... or `pkg:NAME`) on
+  `item_give` (pending until the task opens, like priority), `task_instruct`,
+  `task_spawn`, and as a role's default (`role_define`, `role.define`). The
+  hub assigns such a task only to a node that has them, through the same
+  eligibility check `capacity` uses; `capacity` and `hub.idle` say when open
+  tasks need what no free node has ("2 open tasks need python; no free node
+  has it"). `task.required` events record each change. Schema version 13.
+
 ## 1.0.2
 
 - The brain sees what agents are free for. The MCP tool `capacity` gives the

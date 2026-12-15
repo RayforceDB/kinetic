@@ -200,6 +200,14 @@ function startPanel(s:SetupState,w:number,S:Styles):L[]{
  out.push(blank());
  const agents=s.agents.cards.filter(c=>c.on).map(c=>HARNESSES[c.name].label);
  out.push([[S.muted,'Ready: '],[S.text,agents.length?`${agents.join(', ')} · up to ${s.agents.atOnce} at once`:'no agent on']]);
+ if(s.start.network){
+  // Advanced: the container's network. Off by default; on, agents reach this computer's localhost services too.
+  const host=s.start.network==='host';
+  out.push(blank());
+  out.push([[S.faint,'Advanced  '],[S.key,'N'],[S.muted,'  this computer\'s network: '],[host?S.warn:S.text,host?'on':'off']]);
+  out.push(...wrap(host?'Agents also reach services on this computer\'s localhost (databases, dev servers). Applies from the next start.'
+   :'Off: agents reach the internet from the container\'s own network, not this computer\'s localhost.',w).map(t=>[[S.faint,t]] as L));
+ }
  out.push(blank());
  out.push([['','  '],...button('Start Kinetic ›',true,S)]);
  return out;
@@ -231,6 +239,7 @@ const FOOT:Record<string,[string,string][]>={
  projects:[['type','filter'],['↑↓','move'],['Space','tick'],['Enter','continue'],['Esc','back'],['Ctrl-C','quit']],
  limits:[['↑↓','field'],['type','value'],['Enter','continue'],['Esc','back'],['Ctrl-C','quit']],
  start:[['↑↓','choose'],['Enter','start'],['Esc','back'],['Q','quit']],
+ startNet:[['↑↓','choose'],['N','network'],['Enter','start'],['Esc','back'],['Q','quit']],
  finished:[['Enter','close']],
 };
 
@@ -306,7 +315,7 @@ export function renderSetup(s:SetupState,w:number,h:number,S:Styles):string{
  lines.push(...body);
  lines.push(toast??blank());
  lines.push([[S.rule,'─'.repeat(w)]]);
- lines.push(keys(FOOT[s.models?(s.models.typing?'models-typing':'models'):s.screen]??[],w,S));
+ lines.push(keys(FOOT[s.models?(s.models.typing?'models-typing':'models'):s.screen==='start'&&s.start.network?'startNet':s.screen]??[],w,S));
  // Too short for the chrome: keep the body and the keys.
  if(lines.length>h)return frame([...lines.slice(0,h-1),lines.at(-1)!],w,h);
  return frame(lines,w,h);

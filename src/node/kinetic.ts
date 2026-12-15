@@ -12,6 +12,8 @@ import {tty} from './term';
 import {record} from './activity';
 import type {ProjectItem} from './picker';
 import {startNode,type Snapshot} from './node';
+import {restorePackages} from './toolchain';
+import {chooseNetwork,chosenNetwork,describeNetwork,network} from './network';
 import {notify,socketPath,watch} from './control';
 import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
@@ -199,7 +201,7 @@ async function setup(db:Database,origin:string,all:boolean){
  const ops=agentOps(origin);
  const io:SetupIO={...ops,version:n=>version(n,dir),copy,open,
   pair:say=>pair(db,dir,{post:poster(origin),say,wait:()=>Bun.sleep(3000),origin})};
- const outcome=await runSetup(db,io,tty(),{all,hub:origin});
+ const outcome=await runSetup(db,io,tty(),{all,hub:origin,network:{mode:chosenNetwork(dir),set:m=>chooseNetwork(dir,m)}});
  if(outcome==='background')say('All set. Starting Kinetic in the background; kinetic opens the dashboard, kinetic down stops it.');
  else if(outcome==='foreground')say('All set. Opening the dashboard; Q stops Kinetic.');
  else if(outcome==='stopped')say('Setup stopped. Run kinetic again to pick up where you left off.');
@@ -234,6 +236,7 @@ async function status(db:Database,origin:string){
  say(`Kinetic: ${s.enabled?'enabled':'not enabled'} · up to ${s.agents} at once${w.reason?` · not taking work: ${REASON[w.reason]}`:''}`);
  for(const a of readAgents(db).filter(a=>a.enabled))say(`  ${a.name.padEnd(9)} ${HARNESSES[a.name].label}${a.model?` · ${a.model}`:''}${blocked(a,new Date())?` · ${quotaText(a.quotaUntil!)}`:''}`);
  say(describeScope(projectScope(db)));
+ say(describeNetwork(network(dir)));
  for(const l of describeLimits(limitState(db)))say(l);
  say(`Usage today: ${describeUsage(u.today)}`);say(`Usage all time: ${describeUsage(u.total)}`);
  const f=await follow();
@@ -257,6 +260,8 @@ async function headless(db:Database,origin:string){
   using _lock=acquireInstance(join(dir,'instance.lock'));
   log(`Kinetic ${pkg.version} · ${login(db)?'@'+login(db):'paired'} · hub ${origin}`);
   const off=listen(a=>log(`${a.kind.padEnd(10)} ${a.text}`));
+  // A new container starts from the image: the packages agents added come back before work does.
+  await restorePackages(dir,{log});
   const n=startNode({...nodeOptions(db,origin),log});
   await stopped;
   log('Stopping · handing running tasks back');
@@ -270,6 +275,7 @@ async function start(db:Database,origin:string){
  const o=await setup(db,origin,false);if(o==='stopped'||o==='incomplete'){process.exitCode=1;return}
  const problem=ready(db);if(problem)throw Error(problem);
  using _lock=acquireInstance(join(dir,'instance.lock'));
+ await restorePackages(dir,{log:s=>console.log(s)});
  const n=startNode(nodeOptions(db,origin));
  const control=dbControl(db,note=>{record(db,'settings',note);n.refresh();return true});
  try{await dashboard({snapshot:n.snapshot,subscribe:n.subscribe},{node,term:tty(),control,ops:agentOps(origin),version:pkg.version})}

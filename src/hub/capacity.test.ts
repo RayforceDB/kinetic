@@ -41,7 +41,7 @@ test('capacity counts free agents per node, CLI and project, respecting chosen p
    gemini:{enabled_on:0,ready_on:0,quota_on:0,running:0,free:0,models:{configured:{},actual:{}}}});
   expect(r.projects).toEqual([{repo:'octo/a',nodes:2,free:2,open:1,takeable:0},{repo:'octo/b',nodes:1,free:0,open:0,takeable:0}]);
   expect(r.nodes.find((n:any)=>n.pin===A.pin)).toEqual({pin:A.pin,name:'atlas',login:'alice',agents:2,running:0,free:2,hold:false,projects:['octo/a'],agents_ready:['claude'],
-   models:{claude:{configured:'opus',actual:null}}});
+   tools:null,provides:[],models:{claude:{configured:'opus',actual:null}}});
   expect(r.nodes.find((n:any)=>n.pin===B.pin).models).toEqual({claude:{configured:'default',actual:'claude-sonnet-5-5'}});
   // The Nodes view: each agent with the model chosen and the one it last ran on, each running task with its model.
   const bob=(await h.tool(op,'nodes_list')).nodes.find((n:any)=>n.pin===B.pin);
@@ -137,5 +137,55 @@ test('a second hub.idle waits for the quiet time; a restarted hub remembers the 
   await Bun.sleep(50);
   again.stop();
   expect(events(h,'hub.idle').length).toBe(2);
+ }finally{await h.stop()}
+});
+
+test('a task that requires toolchains goes only to a node that has them, and capacity agrees',async()=>{
+ const h=await startHub();
+ try{
+  project(h,1,'octo/a');
+  const op=h.token('brain');
+  const P=h.pairNode({login:'pat',id:601}),C=h.pairNode({login:'cid',id:602}),O=h.pairNode({login:'old',id:603});
+  const p=await h.connect(P),c=await h.connect(C),o=await h.connect(O);
+  // A node with Python only, one with a C toolchain only, one too old to say.
+  await p.request('ready',{agents:1,projects:'all',name:'py',tools:{python3:'3.13.5',uv:'0.13.15'}});
+  await c.request('ready',{agents:1,projects:'all',name:'cc',tools:{clang:'19.1.7',make:'4.4.1','pkg:libpq-dev':'17.2-1'}});
+  await o.request('ready',{agents:1,projects:'all',name:'old'});
+  // The role says C and make by default; one task asks for Python instead.
+  await h.tool(op,'role_define',{name:'fix',prompt:'Fix it.',requires:['cc','make']});
+  expect((await h.tool(op,'role_define',{name:'fix',prompt:'Fix it, again.'})).requires).toEqual(['cc','make']);
+  h.hub.coord.pendRequires('octo/a',2,'fix',['python']);
+  const t1=open(h,'octo/a',1);
+  const a1=await c.next('task.assign');
+  expect(a1.task).toBe(String(t1));
+  const t2=open(h,'octo/a',2);
+  expect((await p.next('task.assign')).task).toBe(String(t2));
+  expect(h.db.query('SELECT 1 FROM pending_requires').all()).toEqual([]);
+  // Rust: no node has it. It waits, and capacity says why, though the old node is free.
+  const t3=open(h,'octo/a',3);
+  expect((await h.tool(op,'task_instruct',{task:String(t3),requires:['rust']})).requires).toEqual(['rust']);
+  await Bun.sleep(20);
+  expect(o.seen('task.assign')).toEqual([]);
+  const r=await h.tool(op,'capacity');
+  expect(r).toMatchObject({free:1,idle:true,queue:{open:1,takeable:0,requirements:[{requires:'rust',open:1,takeable:0,nodes:0,free_nodes:0}],
+   notes:['1 open task needs rust; no node online has it']}});
+  expect(r.nodes.find((n:any)=>n.pin===C.pin)).toMatchObject({tools:{clang:'19.1.7',make:'4.4.1'},provides:['cc','make','pkg:libpq-dev']});
+  expect(r.nodes.find((n:any)=>n.pin===O.pin)).toMatchObject({tools:null,provides:[]});
+  // The board's Nodes view (and nodes_list) shows them too.
+  const card=(await h.tool(op,'nodes_list')).nodes.find((n:any)=>n.pin===P.pin);
+  expect(card).toMatchObject({tools:{python3:'3.13.5',uv:'0.13.15'},provides:['python','uv']});
+  expect(require('node:fs').readFileSync(require('node:path').join(import.meta.dir,'../../board/app.js'),'utf8')).toContain('Toolchains');
+  // A Debian package an agent added: the C node has it, and is busy.
+  await h.tool(op,'task_instruct',{task:String(t3),requires:['pkg:libpq-dev']});
+  expect((await h.tool(op,'capacity')).queue.notes).toEqual(['1 open task needs pkg:libpq-dev; no free node has it']);
+  await expect(h.tool(op,'task_instruct',{task:String(t3),requires:['cobol']})).rejects.toThrow('requires is a list');
+  await expect(h.tool(op,'task_instruct',{task:String(t3)})).rejects.toThrow('Give instructions, requires or both');
+  // Clearing it, the role's default applies (cc and make): still nobody free has them.
+  await h.tool(op,'task_instruct',{task:String(t3),requires:[]});
+  expect((await h.tool(op,'task_get',{id:String(t3),journal:false})).needs).toEqual(['cc','make']);
+  // Once the C node is free, it takes it.
+  await c.request('task.done',{task:a1.task,attempt:a1.attempt,output:'done',patch:''});
+  expect((await c.next('task.assign')).task).toBe(String(t3));
+  expect(h.db.query<{type:string},[]>("SELECT type FROM event WHERE type='task.required'").all().length).toBeGreaterThanOrEqual(3);
  }finally{await h.stop()}
 });

@@ -20,6 +20,9 @@ export type NodeCard = {
   agents: number; limit: number | null; paused: boolean; reason: string | null; projects: "all" | string[];
   agents_detail: AgentDetail[]; running: Running[]; today: Usage; total: Usage;
   week: { done: number; handed_back: number; failed: number; cancelled: number };
+  // The toolchains it reported, by command with their versions (pkg:NAME: a Debian package its agents
+  // added), and the requirements they meet; null when its kinetic is too old to say.
+  tools?: Record<string, string> | null; provides?: string[];
 };
 type Attempt = { task: number; attempt: number; agent: string | null; model?: string | null; assigned_at: number; ended_at: number | null; outcome: string | null; reason: string | null; repo: string; number: number; title: string; role: string } & Omit<Usage, "attempts">;
 type Detail = { node: NodeCard; attempts: Attempt[]; history: { seq: number; ts: number; type: string; data: any }[]; operator: boolean };
@@ -106,6 +109,7 @@ function NodeRow({ n }: { n: NodeCard }) {
         <div><dt><L.User aria-hidden="true" /> Owner</dt><dd>{n.login ? <Link to={personPath(n.login)} className="who"><Avatar login={n.login} size={18} />@{n.login}</Link> : <span className="muted">unknown</span>}</dd></div>
         <div><dt><L.Gauge aria-hidden="true" /> Agents</dt><dd className="num">{n.running.length}<span className="muted"> running of {n.limit ?? n.agents}</span>{n.online && n.agents < (n.limit ?? n.agents) && n.reason ? <span className="muted"> · {n.reason}</span> : null}</dd></div>
         <div><dt><L.FolderGit2 aria-hidden="true" /> Projects</dt><dd>{n.projects === "all" ? "all" : n.projects.length ? n.projects.slice(0, 3).map((p) => <Link key={p} to={projectPath(p)} className="chip">{p}</Link>) : <span className="muted">none</span>}{n.projects !== "all" && n.projects.length > 3 ? <span className="muted"> +{n.projects.length - 3}</span> : null}</dd></div>
+        <div><dt><L.Wrench aria-hidden="true" /> Builds</dt><dd>{n.tools ? (n.provides?.length ? n.provides.map((p) => <span key={p} className="chip" title={toolTitle(n, p)}>{p}</span>) : <span className="muted">no toolchain found</span>) : <span className="muted">not reported (kinetic before 1.1)</span>}</dd></div>
         <div><dt><L.Coins aria-hidden="true" /> Today</dt><dd className="num">{usageLine(n.today)}</dd></div>
         <div><dt><L.Sigma aria-hidden="true" /> All time</dt><dd className="num">{usageLine(n.total)}<span className="muted"> · {n.total.attempts} attempts</span></dd></div>
         <div><dt><L.History aria-hidden="true" /> This week</dt><dd className="num">{n.week.done} done · {n.week.handed_back} handed back · {n.week.failed} failed</dd></div>
@@ -186,6 +190,13 @@ const HISTORY: Record<string, (d: any) => string> = {
 };
 const OUTCOME: Record<string, string> = { done: "done", yield: "handed back", lost: "lost", failed: "failed", cancelled: "cancelled", handoff: "handed off" };
 
+// The commands behind a requirement, with their versions, for its chip's tooltip.
+const REQ: Record<string, string[]> = { python: ["python3"], cc: ["gcc", "clang"], cxx: ["g++", "clang++"], make: ["make"], cmake: ["cmake"], ninja: ["ninja"], meson: ["meson"],
+  gdb: ["gdb"], valgrind: ["valgrind"], rust: ["cargo"], go: ["go"], node: ["node"], npm: ["npm"], bun: ["bun"], java: ["javac"], zig: ["zig"], uv: ["uv"], sqlite: ["sqlite3"], mise: ["mise"] };
+function toolTitle(n: NodeCard, p: string): string {
+  return (REQ[p] ?? [p]).filter((t) => n.tools?.[t]).map((t) => `${t} ${n.tools![t]}`).join(", ");
+}
+
 export function NodeView({ pin }: { pin: string }) {
   useTick();
   const s = useHub();
@@ -221,6 +232,12 @@ export function NodeView({ pin }: { pin: string }) {
         )}
       </div>
       <NodeRow n={n} />
+      {n.tools && Object.keys(n.tools).length > 0 && (
+        <Section title={`Toolchains · ${Object.keys(n.tools).length}`} id="n-tools" icon={L.Wrench}>
+          <p className="quiet">What its agents build and test with, as the node found it. A task that requires one goes only to nodes that have it.</p>
+          <p className="chips">{Object.entries(n.tools).map(([k, v]) => <span key={k} className="chip mono">{k} <span className="muted">{v}</span></span>)}</p>
+        </Section>
+      )}
       <Section title={`Attempts · ${data.attempts.length}`} id="n-attempts" icon={L.ListChecks}>
         {data.attempts.length ? (
           <div className="table-wrap">

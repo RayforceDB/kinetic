@@ -91,7 +91,7 @@ send requests and notifications. Types and validators are in
 
 | method | params | meaning |
 | --- | --- | --- |
-| `ready` | `{agents, projects:'all'\|[repo...]}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. |
+| `ready` | `{agents, projects:'all'\|[repo...], tools?}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. `tools {COMMAND: VERSION}`: the toolchains its agents can run (python3, gcc, make, cargo, go, node, javac, ...; Debian packages agents added as `pkg:NAME`; at most 64), looked for at start and after every task. |
 | `task.journal` | `{task, attempt, n, entries, agent?}` | The agent's events as they happen: messages, tool calls and results, from the agent CLI's JSON stream, each tagged with `agent` (the CLI that wrote it). `n` is the per-attempt sequence, so delivery is idempotent. |
 | `task.checkpoint` | `{task, attempt, n, patch}` | A snapshot of the workspace: `git diff` against the task's base ref, after every agent turn that changed files. |
 | `task.done` | `{task, attempt, output, patch, agent?}` | The final text and the final workspace patch. |
@@ -144,6 +144,14 @@ socket that misses two pings is closed. A closed socket is the event
   opens a task with the default role for its kind. A label `kinetic:NAME`
   opens one with role NAME. A new PR head supersedes the open task. At
   startup the hub reconciles with GitHub once. There is no periodic polling.
+- **What a task requires.** A task may require toolchains on its node
+  (`requires`: `python`, `cc`, `make`, `rust`, ... or `pkg:NAME`; the
+  vocabulary is `REQUIREMENTS` in `src/shared/bus.ts`), its own (from
+  `item_give`, `task_instruct`, `task_spawn`) or else its role's default. One
+  helper, `takes()` in `coordinator.ts`, decides whether a node may take a
+  task (project, author, requirements); the pump and `capacity` both use it,
+  so what capacity calls takeable is what the pump hands out. A node that
+  reports no `tools` takes no task that requires any.
 - **Fairness.** Nobody gets a task on their own PR or issue. An account whose
   attempt failed does not get the same task again while someone else is
   eligible. Each task is open to the first eligible free agent; the brain may
@@ -164,10 +172,22 @@ socket that misses two pings is closed. A closed socket is the event
 - **Install.** `install.sh` installs a small `kinetic` wrapper. The wrapper
   needs Docker (or Podman), pulls the release's `kinetic-node` image from
   ghcr.io (or builds it from the release's sources when it cannot), and runs
-  it with the state directory `~/.kinetic` mounted. The image has Bun, git
-  and the Claude Code CLI. Codex, Gemini CLI and OpenCode are installed with
-  Bun into `~/.kinetic/tools` the first time the contributor enables one.
-  Each agent's login is kept in `~/.kinetic/NAME`.
+  it with the state directory `~/.kinetic` mounted. The image has Bun, git,
+  the Claude Code CLI and a development environment (C and C++, Python and
+  uv, Node.js, Go, Rust, Zig, Java, mise; README.md, What is in the node
+  image). Codex, Gemini CLI and OpenCode are installed with Bun into
+  `~/.kinetic/tools` the first time the contributor enables one. Each
+  agent's login is kept in `~/.kinetic/NAME`.
+- **No restrictions inside.** Agents have passwordless sudo and the engine's
+  default capabilities; the container (no `--privileged`, no host mount but
+  `~/.kinetic`, the engine's network unless the owner chose `kinetic network
+  host`) is the boundary (SECURITY.md). `src/node/toolchain.ts` points every
+  tool cache and user-space toolchain at `~/.kinetic/cache` and puts their bin
+  directories on the agents' `PATH`, so what one task installs the next
+  reuses; `kinetic-install` records Debian packages in
+  `~/.kinetic/packages.txt`, which `kinetic run` installs again in a new
+  container before it starts the node. The node reports the toolchains it
+  finds in `ready`, and the prompt names them and says where installs go.
 - **What the contributor chooses:** which agents to enable (any of Claude
   Code, Codex, Gemini CLI and OpenCode), how many may run at once in total,
   and which projects (all, or a list). Optionally active hours and a daily

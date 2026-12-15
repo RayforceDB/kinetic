@@ -51,7 +51,7 @@ jobs:
   images:
     name: Hub and node images build
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -67,6 +67,8 @@ jobs:
         run: docker build -f packaging/node/Dockerfile -t kinetic-node:ci .
       - name: Node image runs
         run: |
-          docker run --rm --init --cap-drop ALL --security-opt no-new-privileges kinetic-node:ci version
-          docker run --rm --init --cap-drop ALL --security-opt no-new-privileges kinetic-node:ci status
+          docker run --rm --init kinetic-node:ci version
+          docker run --rm --init kinetic-node:ci status
           docker run --rm --entrypoint claude kinetic-node:ci --version
+          # The development environment agents get, and sudo for what is missing.
+          docker run --rm --init --entrypoint sh kinetic-node:ci -c 'python3 --version && uv --version && gcc --version && clang --version && make --version && cmake --version && node --version && npm --version && go version && cargo --version && zig version && javac -version && mise --version && sudo -n true'

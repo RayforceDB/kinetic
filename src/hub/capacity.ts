@@ -1,4 +1,5 @@
-import {takes,type Coordinator,type Task} from './coordinator';
+import {takes,toolsOf,type Coordinator,type Task} from './coordinator';
+import {provides,unmet} from '../shared/bus';
 import type {HubEvent,Store} from './store';
 import {lastModelsOf} from './nodes';
 
@@ -7,7 +8,8 @@ import {lastModelsOf} from './nodes';
 // with the MCP tool capacity, and hears hub.idle when free agents start sitting with nothing they may
 // take (and hub.busy when that stops). Free counts as the coordinator's pump does: an online node not
 // held by an operator, with fewer attempts running than the agents it offers; a task is takeable by
-// a free node that chose its project and whose owner did not ask for the work.
+// a free node that chose its project, whose owner did not ask for the work, and that has the toolchains
+// the task requires (its own requires, else its role's).
 
 type NodeRow={pin:string,account:number|null,login:string|null,agents:number,projects:string,hold:number,detail:string,running:number};
 type AgentDetail={name:string,state:string,until?:number,running?:number,model?:string};
@@ -29,7 +31,7 @@ export function capacity(store:Store,coord:Coordinator){
    .map(n=>{
     const detail=JSON.parse(n.detail||'{}') as Record<string,unknown>;
     const free=n.hold?0:Math.max(0,n.agents-n.running);
-    return {...n,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,
+    return {...n,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),
      agents_detail:(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[],last:lastModelsOf(db,n.pin)};
    });
  }
@@ -39,7 +41,19 @@ export function capacity(store:Store,coord:Coordinator){
   const roles=new Map<string,boolean>();
   const hasRole=(t:Task)=>{const k=t.role+'\n'+t.repo.toLowerCase();if(!roles.has(k))roles.set(k,!!coord.role(t.role,t.repo));return roles.get(k)!};
   // Takeable: a free node may take it now (the pump hands it out at once, so after it this is 0 unless agents are short).
-  const takeable=open.filter(t=>hasRole(t)&&free.some(n=>takes(n,t)));
+  const needs=new Map<number,string[]>(open.map(t=>[t.id,coord.needs(t)]));
+  const takeable=open.filter(t=>hasRole(t)&&free.some(n=>takes(n,{...t,needs:needs.get(t.id)})));
+  // Each requirement open tasks have: how many need it, how many of those a free node could take now,
+  // and how many nodes online (not held) and free have it. A note says when none free has it.
+  const reqs=new Map<string,{requires:string,open:number,takeable:number,nodes:number,free_nodes:number}>();
+  const takeableIds=new Set(takeable.map(t=>t.id));
+  for(const t of open)for(const r of needs.get(t.id)!){
+   const k=reqs.get(r)??{requires:r,open:0,takeable:0,nodes:online.filter(n=>!n.hold&&!unmet(n.tools,[r]).length).length,free_nodes:free.filter(n=>!unmet(n.tools,[r]).length).length};
+   k.open++;if(takeableIds.has(t.id))k.takeable++;reqs.set(r,k);
+  }
+  const requirements=[...reqs.values()].sort((a,b)=>b.open-a.open||a.requires.localeCompare(b.requires));
+  const notes=requirements.filter(r=>r.free_nodes===0&&r.takeable<r.open)
+   .map(r=>`${r.open} open task${r.open===1?' needs':'s need'} ${r.requires}; ${r.nodes?'no free node has it':'no node online has it'}`);
   const count=(list:Task[],key:(t:Task)=>string)=>{const o:Record<string,number>={};for(const t of list)o[key(t)]=(o[key(t)]??0)+1;return o};
 
   // Projects: those registered, those with open tasks, and those nodes chose; named as registered.
@@ -83,11 +97,13 @@ export function capacity(store:Store,coord:Coordinator){
    running:sum(n=>n.running),
    free:sum(n=>n.free),
    waiting_for_person:db.query<{n:number},[]>("SELECT COUNT(*) AS n FROM task WHERE state='waiting'").get()!.n,
-   queue:{open:open.length,takeable:takeable.length,by_project:count(open,t=>t.repo),by_role:count(open,t=>t.role)},
+   queue:{open:open.length,takeable:takeable.length,by_project:count(open,t=>t.repo),by_role:count(open,t=>t.role),requirements,notes},
    by_agent,
    projects,
    nodes:online.map(n=>({pin:n.pin,name:n.name,login:n.login,agents:n.agents,running:n.running,free:n.free,hold:n.hold===1,projects:n.chosen,
     agents_ready:n.agents_detail.filter(d=>d?.state==='ready').map(d=>d.name),
+    // The toolchains it reported (null: it did not say, so it takes no task that requires any) and the requirements they meet.
+    tools:n.tools,provides:provides(n.tools).concat(Object.keys(n.tools??{}).filter(k=>k.startsWith('pkg:'))),
     // Each ready agent's model: chosen by the owner ('default': the CLI decides), and what it last ran on here.
     models:Object.fromEntries(n.agents_detail.filter(d=>d?.state==='ready').map(d=>[d.name,{configured:typeof d.model==='string'&&d.model?d.model:'default',actual:n.last.get(d.name)??null}]))})),
    idle:false,
@@ -101,9 +117,10 @@ export function capacity(store:Store,coord:Coordinator){
   const agents:Record<string,number>={};
   for(const n of free)for(const a of n.agents_ready)agents[a]=(agents[a]??0)+n.free;
   return {free:r.free,nodes:free.length,queue_open:r.queue.open,takeable:0,agents,
+   ...r.queue.notes.length?{notes:r.queue.notes,requirements:r.queue.requirements}:{},
    any_project:free.some(n=>n.projects==='all'),
    projects_with_free_agents:r.projects.filter(p=>p.free>0).map(p=>p.repo),
-   free_nodes:free.map(n=>({pin:n.pin,name:n.name,free:n.free,projects:n.projects,agents:n.agents_ready,models:n.models}))};
+   free_nodes:free.map(n=>({pin:n.pin,name:n.name,free:n.free,projects:n.projects,agents:n.agents_ready,models:n.models,provides:n.provides}))};
  }
 
  // hub.idle on the transition into "agents free and nothing in the queue they may take", hub.busy

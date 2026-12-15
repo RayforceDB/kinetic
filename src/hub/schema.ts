@@ -535,6 +535,21 @@ export const migrations:((db:Database)=>void)[]=[
  // Version 12: the models an attempt's agent ran on, as its node reports them (task.usage models):
  // JSON {model: tokens}, null until the node says.
  db=>{if(!columns(db,'attempt').has('models'))db.run('ALTER TABLE attempt ADD COLUMN models TEXT')},
+ // Version 13: what a task needs on a node (requires: a JSON list of REQUIREMENTS, null for none
+ // asked), a role's default for its tasks, and requires item_give asked for before the webhook
+ // opened the task, kept per (repo, number, role) like pending_priority.
+ db=>{
+  if(!columns(db,'task').has('requires'))db.run('ALTER TABLE task ADD COLUMN requires TEXT');
+  if(!columns(db,'role').has('requires'))db.run('ALTER TABLE role ADD COLUMN requires TEXT');
+  db.exec(`CREATE TABLE IF NOT EXISTS pending_requires (
+   repo TEXT NOT NULL,
+   number INTEGER NOT NULL,
+   role TEXT NOT NULL,
+   requires TEXT NOT NULL,
+   created_at INTEGER NOT NULL,
+   PRIMARY KEY (repo, number, role)
+  ) STRICT`);
+ },
 ];
 export const schemaVersion=migrations.length;
 

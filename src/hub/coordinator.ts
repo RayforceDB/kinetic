@@ -1,6 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto';
-import {isRepo,isRoleName,limits,mainModel,PROTOCOL,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
+import {isRepo,isRequires,isRoleName,limits,mainModel,PROTOCOL,unmet,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,projectRoom,taskRoom} from './rooms';
+import {REQUIREMENTS as REQ} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
@@ -14,7 +15,7 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  author_id:number|null,state:TaskState,priority:number,failures:number,attempts:number,patch:string,output:string|null,
  comment_url:string|null,pull_url:string|null,published_at:number|null,publish_tries:number,publish_error:string|null,created_at:number,ended_at:number|null,compacted:number,
  parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,instructions:string|null,
- merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null};
+ merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null};
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
  outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null,models?:string|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null};
@@ -38,10 +39,16 @@ function instructionsText(v:unknown):string{
  if(Buffer.byteLength(text)>limits.instructions)throw new Refused('invalid',`Instructions are at most ${limits.instructions} bytes`);
  return text;
 }
+// Whether a node may take a task: it chose the task's project (or all), its owner did not ask for the
+// work, and it has the toolchains the task requires (its own, or its role's: coordinator.needs).
+export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|null},t:{repo:string,author_id:number|null,needs?:readonly string[]|null})=>
+ (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0;
+// The toolchains a node reported in ready (detail.tools), or null when it did not say.
+export const toolsOf=(detail:string|null|undefined):Tools|null=>{try{const d=JSON.parse(detail||'{}');return d&&typeof d.tools==='object'&&d.tools&&!Array.isArray(d.tools)?d.tools as Tools:null}catch{return null}};
+// requires as the hub keeps it: a JSON list, null for none.
+const requiresJson=(v:readonly string[]|null|undefined)=>v&&v.length?JSON.stringify([...v]):null;
+export const parseRequires=(v:string|null|undefined):string[]|null=>{if(!v)return null;try{const r=JSON.parse(v);return isRequires(r)?r:null}catch{return null}};
 // A task and every subtask under it.
-// Whether a node may take a task: it chose the task's project (or all), and its owner did not ask for the work.
-export const takes=(n:{chosen:'all'|string[],account:number|null},t:{repo:string,author_id:number|null})=>
- (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id);
 const subtree=(id:string)=>`WITH RECURSIVE sub(id) AS (SELECT ${id} UNION ALL SELECT t.id FROM task t JOIN sub ON t.parent=sub.id) SELECT id FROM sub`;
 
 export function coordinator(store:Store,origin?:string){
@@ -50,8 +57,8 @@ export function coordinator(store:Store,origin?:string){
  const attempt=(id:number,n:number)=>db.query<Attempt,[number,number]>('SELECT * FROM attempt WHERE task=? AND n=?').get(id,n);
  // A role as a task in repo gets it: the project's own role of that name wins over the hub-wide one.
  // Without repo, only the hub-wide role.
- type RoleRow={name:string,project:string|null,prompt:string,version:number,updated_at:number};
- const roleCols="name,nullif(project,'') AS project,prompt,version,updated_at";
+ type RoleRow={name:string,project:string|null,prompt:string,version:number,updated_at:number,requires:string|null};
+ const roleCols="name,nullif(project,'') AS project,prompt,version,updated_at,requires";
  const role=(name:string,repo?:string|null)=>db.query<RoleRow,[string,string]>(
   `SELECT ${roleCols} FROM role WHERE name=? AND (project='' OR lower(project)=lower(?)) ORDER BY project='' LIMIT 1`).get(name,repo??'');
  // Exactly the role of that scope ('' or null: hub-wide), without falling back.
@@ -145,7 +152,7 @@ export function coordinator(store:Store,origin?:string){
   });
   return made&&api.assignment(id,made.k,made.token);
  }
- const nodeRow=(pin:string)=>db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number},[string]>('SELECT * FROM node WHERE pin=?').get(pin);
+ const nodeRow=(pin:string)=>db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,detail:string},[string]>('SELECT * FROM node WHERE pin=?').get(pin);
  // How many agents the online nodes offer, as a public event when it changes (node.* events are private).
  let capacity:{agents:number,nodes:number}|null=null;
  function capacityIn(emit:Emit){
@@ -156,13 +163,18 @@ export function coordinator(store:Store,origin?:string){
  }
  const hubNote=(emit:Emit,room:string,text:string)=>emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[]},false);
 
+ const requiresArg=(v:unknown)=>{if(!isRequires(v))throw new Refused('invalid',`requires is a list of at most 8 of ${Object.keys(REQ).join(', ')}, or pkg:NAME (a Debian package)`);return v};
  const api={
   task,attempt,role,roleIn,contributors,
+  // What a task needs on a node: its own requires, else its role's, else nothing.
+  needs(t:{requires:string|null,role:string,repo:string}):string[]{return parseRequires(t.requires)??parseRequires(role(t.role,t.repo)?.requires)??[]},
   // Every role, hub-wide first, then each project's; or those a project's tasks may use.
   roles:(repo?:string)=>db.query<RoleRow,[string|null]>(`SELECT ${roleCols} FROM role WHERE ?1 IS NULL OR project='' OR lower(project)=lower(?1) ORDER BY name,project`).all(repo??null),
   // by: who changed it (a person on the board, or a token), kept in the event for the role's history.
   // project: the repository the role belongs to; omitted, the role is the hub's.
-  defineRole(name:string,prompt:string,by?:{login:string}|{token:string,scope:string},project?:string|null){
+  // requires: what its tasks need on a node by default; undefined keeps what it had, [] clears it.
+  defineRole(name:string,prompt:string,by?:{login:string}|{token:string,scope:string},project?:string|null,requires?:string[]){
+   if(requires!==undefined)requiresArg(requires);
    if(!isRoleName(name))throw new Refused('invalid','Role names are lowercase letters, digits and dashes, starting with a letter, at most 32');
    if(!prompt.trim()||Buffer.byteLength(prompt)>limits.prompt)throw new Refused('invalid',`A prompt is 1 to ${limits.prompt} bytes`);
    let scope='';
@@ -173,9 +185,10 @@ export function coordinator(store:Store,origin?:string){
     scope=known;
    }
    return store.write(emit=>{
-    const version=(roleIn(name,scope)?.version??0)+1;
-    db.run('INSERT INTO role (name,project,prompt,version,updated_at) VALUES (?,?,?,?,?) ON CONFLICT (name,project) DO UPDATE SET prompt=excluded.prompt,version=excluded.version,updated_at=excluded.updated_at',[name,scope,prompt,version,store.now()]);
-    emit('role.defined',name,{prompt,version,...scope?{project:scope}:{},...by?{by}:{}});
+    const had=roleIn(name,scope),version=(had?.version??0)+1;
+    const req=requires!==undefined?requiresJson(requires):had?.requires??null;
+    db.run('INSERT INTO role (name,project,prompt,version,updated_at,requires) VALUES (?,?,?,?,?,?) ON CONFLICT (name,project) DO UPDATE SET prompt=excluded.prompt,version=excluded.version,updated_at=excluded.updated_at,requires=excluded.requires',[name,scope,prompt,version,store.now(),req]);
+    emit('role.defined',name,{prompt,version,...scope?{project:scope}:{},...req?{requires:JSON.parse(req)}:{},...by?{by}:{}});
     return version;
    });
   },
@@ -218,6 +231,14 @@ export function coordinator(store:Store,origin?:string){
     if(priority!==null){
      db.run('UPDATE task SET priority=? WHERE id=?',[priority,id]);
      emit('task.prioritized',String(id),{priority},true);
+    }
+    // Requirements the brain gave with the item (item_give), or those the superseded task had.
+    const req=db.query<{requires:string},[string,number,string]>('SELECT requires FROM pending_requires WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role);
+    const requires=req?.requires??old?.requires??null;
+    if(req)db.run('DELETE FROM pending_requires WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);
+    if(requires){
+     db.run('UPDATE task SET requires=? WHERE id=?',[requires,id]);
+     emit('task.required',String(id),{requires:JSON.parse(requires)},true);
     }
     // Instructions the brain gave with the item (item_give), or those the superseded task had.
     const asked=db.query<{instructions:string},[string,number,string]>('SELECT instructions FROM pending_instructions WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role);
@@ -263,6 +284,27 @@ export function coordinator(store:Store,origin?:string){
    if(!Number.isSafeInteger(priority)||Math.abs(priority)>1_000_000)throw new Refused('invalid','Priority is a whole number');
    db.run('INSERT INTO pending_priority (repo,number,role,priority,created_at) VALUES (lower(?),?,?,?,?) ON CONFLICT (repo,number,role) DO UPDATE SET priority=excluded.priority,created_at=excluded.created_at',
     [repo,number,roleName,priority,store.now()]);
+  },
+  // What the task the item's next webhook opens with this role needs on a node; replaces earlier ones ([] drops them).
+  pendRequires(repo:string,number:number,roleName:string,requires:string[]){
+   requiresArg(requires);
+   if(!requires.length){api.dropPendingRequires(repo,number,roleName);return}
+   db.run('INSERT INTO pending_requires (repo,number,role,requires,created_at) VALUES (lower(?),?,?,?,?) ON CONFLICT (repo,number,role) DO UPDATE SET requires=excluded.requires,created_at=excluded.created_at',
+    [repo,number,roleName,requiresJson(requires),store.now()]);
+  },
+  dropPendingRequires:(repo:string,number:number,roleName?:string)=>db.run('DELETE FROM pending_requires WHERE repo=lower(?) AND number=? AND (?3 IS NULL OR role=?3)',[repo,number,roleName??null]).changes,
+  // What one live task needs on a node, replacing what it had ([] clears it: the role's default applies).
+  // Only nodes with those toolchains get it from then on; a running attempt goes on.
+  require(id:number,requires:string[],by?:By){
+   requiresArg(requires);
+   return store.write(emit=>{
+    const t=task(id);
+    if(!t)throw new Refused('not-found','No such task');
+    if(!['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is ${t.state}; requires is for live tasks`);
+    db.run('UPDATE task SET requires=? WHERE id=?',[requiresJson(requires),id]);
+    emit('task.required',String(id),{requires,...by?{by}:{}},true);
+    return {task:String(id),requires,needs:api.needs({...t,requires:requiresJson(requires)})};
+   });
   },
   dropPendingPriority:(repo:string,number:number,roleName?:string)=>db.run('DELETE FROM pending_priority WHERE repo=lower(?) AND number=? AND (?3 IS NULL OR role=?3)',[repo,number,roleName??null]).changes,
   // Instructions for the task the item's next webhook opens with this role; replace earlier ones
@@ -380,15 +422,16 @@ export function coordinator(store:Store,origin?:string){
   // Assigns open tasks to free, eligible agents. Returns what to send.
   pump():{pin:string,assign:TaskAssign}[]{
    const out:{pin:string,assign:TaskAssign}[]=[];
-   const nodes=db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,running:number},[]>(`
+   const nodes=db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,running:number,detail:string},[]>(`
     SELECT n.*,(SELECT COUNT(*) FROM attempt a WHERE a.node=n.pin AND a.outcome IS NULL) AS running FROM node n WHERE n.online=1 AND n.agents>0 AND n.hold=0`).all()
-    .map(n=>({...n,chosen:JSON.parse(n.projects) as 'all'|string[]}));
+    .map(n=>({...n,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail)}));
    if(!nodes.some(n=>n.running<n.agents))return out;
    const open=db.query<Task,[]>("SELECT * FROM task WHERE state='open' ORDER BY priority DESC,id").all();
    for(const t of open){
     const r=role(t.role,t.repo);
     if(!r)continue;
-    const eligible=nodes.filter(n=>takes(n,t));
+    const needs=parseRequires(t.requires)??parseRequires(r.requires)??[];
+    const eligible=nodes.filter(n=>takes(n,{...t,needs}));
     if(!eligible.length)continue;
     // An account whose attempt failed or was handed back waits while someone else is eligible.
     const tried=new Set(db.query<{who:string},[number]>("SELECT DISTINCT coalesce('a'||account,'n'||node) AS who FROM attempt WHERE task=? AND outcome IN ('failed','yield','handoff')").all(t.id).map(r=>r.who));
@@ -524,9 +567,10 @@ export function coordinator(store:Store,origin?:string){
     if(!role(p.role,t.repo))throw new Refused('invalid',`No role ${p.role} for ${t.repo}`);
     if(overBudget(t.id).length||[...function*(){for(let x:Task|null=t;x;x=x.parent!==null?task(x.parent):null)if(x.budget_tokens!==null&&tokens(x.id)>=x.budget_tokens)yield x}()].length)
      throw new Refused('invalid','The token budget is spent');
-    const {id}=db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,base,target,role,title,body,author_id,state,created_at,parent,depth,prompt,budget_tokens)
-     VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?) RETURNING id`).get(t.repo,t.kind,t.number,t.ref,t.base,t.target,p.role,p.title,t.body,t.author_id,store.now(),t.id,t.depth+1,p.prompt,p.budget_tokens??null)!;
-    emit('task.opened',String(id),{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,...t.base?{base:t.base}:{},role:p.role,title:p.title,parent:String(t.id)},true);
+    if(p.requires!==undefined)requiresArg(p.requires);
+    const {id}=db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,base,target,role,title,body,author_id,state,created_at,parent,depth,prompt,budget_tokens,requires)
+     VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?) RETURNING id`).get(t.repo,t.kind,t.number,t.ref,t.base,t.target,p.role,p.title,t.body,t.author_id,store.now(),t.id,t.depth+1,p.prompt,p.budget_tokens??null,requiresJson(p.requires))!;
+    emit('task.opened',String(id),{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,...t.base?{base:t.base}:{},role:p.role,title:p.title,parent:String(t.id),...p.requires?.length?{requires:p.requires}:{}},true);
     emit('task.spawned',String(id),{parent:String(t.id),role:p.role,title:p.title,by:{login:a.login,task:String(t.id)}},true);
     createRoom(emit,store,taskRoom(id),false,id);
     hubNote(emit,taskRoom(t.id),`Spawned subtask ${taskRoom(id)} (${p.role}): ${p.title}`);
@@ -549,7 +593,7 @@ export function coordinator(store:Store,origin?:string){
     const n=run&&nodeRow(run.node);
     const busy=n?db.query<{n:number},[string]>('SELECT COUNT(*) AS n FROM attempt WHERE node=? AND outcome IS NULL').get(n.pin)!.n:0;
     const chosen:'all'|string[]=n?JSON.parse(n.projects):[];
-    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&takes({chosen,account:n.account},t0))target=n;
+    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&takes({chosen,account:n.account,tools:toolsOf(n.detail)},{...t0,needs:api.needs(t0)}))target=n;
    }
    store.write(emit=>{
     const t=task(a.task)!;

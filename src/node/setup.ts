@@ -13,6 +13,7 @@ import {answer,remaining,type Step,type Outcome} from './first-run';
 import {picker,pickerKey,loaded,failed,applyPicker,type Picker,type ProjectItem} from './picker';
 import {letter,type Key} from './keys';
 import {modelPicker,modelKey,modelsAsked,type ModelPicker} from './model-picker';
+import type {NetworkMode} from './network';
 
 export type StepId='github'|'agents'|'projects'|'limits'|'start';
 export const STEPS:{id:StepId,label:string,step:Step}[]=[
@@ -51,7 +52,8 @@ export type SetupState={
  projects:Picker,
  // focus: 0 hours, 1 daily cap, 2 continue.
  limits:{hours:string,daily:string,focus:number,error?:string},
- start:{background:boolean},
+ // network: the container's network (advanced, N), when the setup may choose it; host is this computer's.
+ start:{background:boolean,network?:NetworkMode},
  toast?:Toast,
  tick:number,
  outcome?:Outcome,
@@ -76,7 +78,8 @@ export class Setup{
  private finish!:(o:Outcome)=>void;
  readonly result:Promise<Outcome>;
  onChange:()=>void=()=>{};
- constructor(private db:Database,private io:SetupIO,o:{all?:boolean,hub:string}){
+ constructor(private db:Database,private io:SetupIO,o:{all?:boolean,hub:string,network?:{mode:NetworkMode,set:(m:NetworkMode)=>void}}){
+  this.net=o.network;
   this.result=new Promise(r=>this.finish=r);
   const left=remaining(db);
   const done=STEPS.filter(s=>!left.includes(s.step)).map(s=>s.id);
@@ -87,7 +90,7 @@ export class Setup{
    agents:{cards:AGENT_NAMES.map(name=>({name,auth:'checking',on:agents.find(a=>a.name===name)!.enabled&&done.includes('agents'),busy:'checking',model:agents.find(a=>a.name===name)!.model})),focus:0,atOnce:s.agents},
    projects:picker(projectScope(db)),
    limits:{hours:lim.hours?formatHours(lim.hours):'',daily:lim.daily?String(lim.daily):'',focus:0},
-   start:{background:s.background},
+   start:{background:s.background,...o.network?{network:o.network.mode}:{}},
    tick:0,
    resumed:done.length>0,
   };
@@ -96,6 +99,7 @@ export class Setup{
   this.track(this.loadProjects());
  }
  private all:boolean;
+ private net?:{mode:NetworkMode,set:(m:NetworkMode)=>void};
  private set(f:(s:SetupState)=>void){f(this.state);this.onChange()}
  private track<T>(p:Promise<T>):Promise<T>{this.pending.add(p);p.finally(()=>this.pending.delete(p)).catch(()=>{});return p}
  /** Waits until nothing is in flight (for tests and the driver). */
@@ -347,8 +351,10 @@ export class Setup{
  private startKey(k:Key){
   if(k.name==='escape'){this.back();return}
   if(['up','down','left','right','tab','backtab','space'].includes(k.name)){this.set(s=>s.start.background=!s.start.background);return}
+  if(this.net&&k.name==='char'&&(k.ch==='n'||k.ch==='N')){this.set(s=>s.start.network=s.start.network==='host'?'default':'host');return}
   if(k.name==='enter'){
    const bg=this.state.start.background;
+   if(this.net&&this.state.start.network&&this.state.start.network!==this.net.mode){this.net.set(this.state.start.network);this.net.mode=this.state.start.network}
    writeSettings(this.db,{background:bg});answer(this.db,'start');
    this.set(s=>{if(!s.done.includes('start'))s.done.push('start')});
    if(!readSettings(this.db).enabled||!readAgents(this.db).some(a=>a.enabled)){this.go('finished');return}

@@ -31,7 +31,33 @@ export type Auth = { device: string; signature: string } | { token: string } | {
 // many tasks it runs now, and the model the contributor chose for it ('default': the CLI decides).
 export type AgentState = 'ready' | 'quota' | 'disabled' | 'missing' | 'signed-out';
 export type AgentDetail = { name: string; state: AgentState; until?: number; running?: number; model?: string };
-export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[] };
+// tools: the build toolchains its agents can run, by command, with the version each reports
+// (python3, gcc, make, cargo, go, node, ...; see TOOLS), and the Debian packages its agents added
+// (kinetic-install), as pkg:NAME. A task that requires one goes only to a node that has it
+// (REQUIREMENTS); a node that does not say has none.
+export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools };
+export type Tools = Record<string, string>;
+// The commands a node looks for and reports in ready's tools.
+export const TOOLS: readonly string[] = ['python3', 'pip', 'uv', 'pipx', 'gcc', 'g++', 'clang', 'clang++', 'make', 'cmake', 'ninja', 'meson', 'gdb', 'valgrind',
+  'cargo', 'rustc', 'go', 'node', 'npm', 'bun', 'zig', 'java', 'javac', 'sqlite3', 'mise'];
+// What a task may require (item_give, task_instruct, a role, task_spawn), and which reported tools
+// satisfy each: any one of them. cc: a C compiler; cxx: a C++ compiler. Past these, pkg:NAME is a
+// Debian package an agent added on the node with kinetic-install.
+export const REQUIREMENTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  python: ['python3'], cc: ['gcc', 'clang'], cxx: ['g++', 'clang++'], make: ['make'], cmake: ['cmake'], rust: ['cargo'], go: ['go'],
+  ninja: ['ninja'], meson: ['meson'], gdb: ['gdb'], valgrind: ['valgrind'],
+  node: ['node'], npm: ['npm'], bun: ['bun'], java: ['javac'], zig: ['zig'], uv: ['uv'], sqlite: ['sqlite3'], mise: ['mise'],
+});
+const isPackage = (v: string) => /^pkg:[a-z0-9][a-z0-9+.-]{0,62}$/.test(v);
+const satisfiers = (r: string): readonly string[] => REQUIREMENTS[r] ?? (isPackage(r) ? [r] : []);
+export const isRequirement = (v: unknown): v is string => typeof v === 'string' && (Object.hasOwn(REQUIREMENTS, v) || isPackage(v));
+// At most 8 requirements, each from REQUIREMENTS, no repeats.
+export const isRequires = (v: unknown): v is string[] => Array.isArray(v) && v.length <= 8 && v.every(isRequirement) && new Set(v).size === v.length;
+// Which requirements a node's tools satisfy, and the requirements of a list they leave unmet.
+export const provides = (tools: Tools | null | undefined): string[] => Object.keys(REQUIREMENTS).filter(r => REQUIREMENTS[r]!.some(t => !!tools && Object.hasOwn(tools, t)));
+export const unmet = (tools: Tools | null | undefined, requires: readonly string[] | null | undefined): string[] => (requires ?? []).filter(r => !satisfiers(r).some(t => !!tools && Object.hasOwn(tools, t)));
+const isTools = (v: unknown): v is Tools => isObj(v) && Object.keys(v).length <= 64
+  && Object.entries(v).every(([k, x]) => (/^[a-z][a-z0-9+._-]{0,31}$/.test(k) || isPackage(k)) && typeof x === 'string' && x.length <= 64);
 // The board's Nodes view: operators see every node, a signed-in person their own. Operators hold a
 // node (it takes no new work) and release what it runs (back to the queue, with its work).
 export type NodeRef = { pin: string };
@@ -71,7 +97,8 @@ export type TaskUsage = { task: string; attempt: number; input_tokens: number; o
 export type Models = Record<string, number>;
 // Agents dividing and passing work (MCP tools on an attempt token; see ARCHITECTURE.md).
 export const spawnLimits = Object.freeze({ depth: 3, children: 8 });
-export type TaskSpawn = { role: string; title: string; prompt: string; budget_tokens?: number };
+// requires (optional): what the subtask needs on its node (REQUIREMENTS); omitted, its role's.
+export type TaskSpawn = { role: string; title: string; prompt: string; budget_tokens?: number; requires?: string[] };
 export type TaskHandoff = { to: 'queue' | `agent:${string}`; note: string };
 // last: only the newest N messages (after since, when given).
 export type RoomRead = { room: string; since?: number; last?: number };
@@ -81,8 +108,9 @@ export type MessagesBy = { login: string; limit?: number };
 // The board's roles: anyone reads them; operators define and remove them. base is the version the
 // editor started from (0 for a new role): a change made meanwhile is refused as stale.
 // project: the repository a role belongs to (OWNER/NAME); omitted, the hub-wide role.
+// requires: what its tasks need on a node by default (REQUIREMENTS); omitted, kept as it was.
 export type RoleName = { name: string; project?: string };
-export type RoleDefine = { name: string; prompt: string; base?: number; project?: string };
+export type RoleDefine = { name: string; prompt: string; base?: number; project?: string; requires?: string[] };
 // A project's open issues and pull requests; maintainers and operators give one to agents (adds the label) or withdraw it.
 export type ProjectItemsQuery = { repo: string };
 export type ProjectGive = { repo: string; number: number; role?: string };
@@ -156,7 +184,8 @@ export const check = {
     && (p.name === undefined || (typeof p.name === 'string' && p.name.length <= 64)) && (p.version === undefined || (typeof p.version === 'string' && p.version.length <= 32))
     && (p.limit === undefined || (nat(p.limit) && (p.limit as number) <= limits.agents)) && (p.paused === undefined || typeof p.paused === 'boolean')
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 120))
-    && (p.agents_detail === undefined || (Array.isArray(p.agents_detail) && p.agents_detail.length <= 8 && p.agents_detail.every(isAgentDetail))) ? p as Ready : null,
+    && (p.agents_detail === undefined || (Array.isArray(p.agents_detail) && p.agents_detail.length <= 8 && p.agents_detail.every(isAgentDetail)))
+    && (p.tools === undefined || isTools(p.tools)) ? p as Ready : null,
   'node.get': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.release': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.hold': (p: unknown): NodeHold | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) && typeof p.hold === 'boolean' ? p as NodeHold : null,
@@ -172,7 +201,7 @@ export const check = {
     && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention)))
     && (p.kind === 'approval.reply' ? (p.decision === 'approve' || p.decision === 'deny') && pos(p.reply_to) : p.decision === undefined) ? p as RoomPost : null,
   'task.spawn': (p: unknown): TaskSpawn | null => isObj(p) && isRoleName(p.role) && str(p.title, 200) && str(p.prompt, limits.prompt)
-    && (p.budget_tokens === undefined || pos(p.budget_tokens)) ? p as TaskSpawn : null,
+    && (p.budget_tokens === undefined || pos(p.budget_tokens)) && (p.requires === undefined || isRequires(p.requires)) ? p as TaskSpawn : null,
   'task.handoff': (p: unknown): TaskHandoff | null => isObj(p) && (p.to === 'queue' || (typeof p.to === 'string' && /^agent:[A-Za-z0-9._-]{1,128}$/.test(p.to)))
     && text(p.note, 4096) ? p as TaskHandoff : null,
   'task.usage': (p: unknown): TaskUsage | null => isObj(p) && task(p) && nat(p.input_tokens) && nat(p.output_tokens)
@@ -193,7 +222,7 @@ export const check = {
   'room.route': (p: unknown): RoomRoute | null => isObj(p) && isRoom(p.room) && (p.text === undefined || text(p.text, 16 * 1024)) && (p.reply_to === undefined || pos(p.reply_to))
     && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention))) ? p as RoomRoute : null,
   'role.define': (p: unknown): RoleDefine | null => isObj(p) && isRoleName(p.name) && typeof p.prompt === 'string' && text(p.prompt, limits.prompt)
-    && (p.base === undefined || nat(p.base)) && (p.project === undefined || isRepo(p.project)) ? p as RoleDefine : null,
+    && (p.base === undefined || nat(p.base)) && (p.project === undefined || isRepo(p.project)) && (p.requires === undefined || isRequires(p.requires)) ? p as RoleDefine : null,
 };
 
 // Validators a node applies to what its hub sends.

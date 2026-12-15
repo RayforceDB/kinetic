@@ -175,7 +175,11 @@ test('spawn limits: depth, count and token budgets',async()=>{
   const p=await working(h,'alice',7);
   await expect(h.tool(p.assign.mcp.token,'task_spawn',{role:'nope',title:'t',prompt:'x'})).rejects.toThrow('No role');
   const budgeted=(await h.tool(p.assign.mcp.token,'task_spawn',{role:'review',title:'small',prompt:'x',budget_tokens:100})).task;
-  for(let i=1;i<8;i++)await h.tool(p.assign.mcp.token,'task_spawn',{role:'review',title:`part ${i}`,prompt:'x'});
+  // A subtask may say what it needs on a node; nodes that do not report it never get it.
+  await expect(h.tool(p.assign.mcp.token,'task_spawn',{role:'review',title:'bad',prompt:'x',requires:['cobol']})).rejects.toThrow('requires');
+  const zig=(await h.tool(p.assign.mcp.token,'task_spawn',{role:'review',title:'zig',prompt:'x',requires:['zig']})).task;
+  expect(h.hub.coord.needs(h.hub.coord.task(Number(zig))!)).toEqual(['zig']);
+  for(let i=2;i<8;i++)await h.tool(p.assign.mcp.token,'task_spawn',{role:'review',title:`part ${i}`,prompt:'x'});
   await expect(h.tool(p.assign.mcp.token,'task_spawn',{role:'review',title:'ninth',prompt:'x'})).rejects.toThrow('at most 8');
   // The budgeted subtask is the oldest open one: the next agent takes it.
   const e=await working(h,'erin',11);

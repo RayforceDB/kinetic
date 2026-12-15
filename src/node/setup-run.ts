@@ -7,7 +7,7 @@ import {styles} from './theme';
 import type {Term} from './term';
 import type {Outcome} from './first-run';
 
-export async function runSetup(db:Database,io:SetupIO,term:Term,o:{all?:boolean,hub:string}):Promise<Outcome>{
+export async function runSetup(db:Database,io:SetupIO,term:Term,o:ConstructorParameters<typeof Setup>[2]):Promise<Outcome>{
  const S=styles(term.level);
  let s:Setup|null=null,queued=false;
  const paint=()=>{

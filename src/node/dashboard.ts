@@ -127,6 +127,7 @@ export function toView(s:Snapshot|null,o:ViewOptions):View{
  const status=s.settings.paused?'Paused · P resumes':s.reason?`Not taking work: ${s.reason}`
   :s.connection.kind!=='online'?`Not connected yet · takes work once the hub answers`:`Taking work · up to ${s.settings.agents} at once`;
  return {...base,connection:s.connection.text,connectionKind:KIND[s.connection.kind]??'error',login:s.login,hub:host,status,
+  ...s.network?{network:s.network.mode+(s.network.pending?` · ${s.network.chosen} next start`:'')}:{},
   agents:s.agents?agents:[{name:'claude',state,limit:s.settings.agents,held:running}],jobs,limits:s.limits,scope:s.scope,
   contribution:{...s.contribution,usage:{today:describeUsage(s.usage.today),total:describeUsage(s.usage.total)}},
   activity:s.activity.map(e=>({time:stamp(e.at,o.now),kind:e.kind,text:e.text})),

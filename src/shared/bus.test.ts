@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { parseMessage, check, checkFromHub, request, notify, authMessage, limits, mainModel } from './bus';
+import { parseMessage, check, checkFromHub, request, notify, authMessage, limits, mainModel, isRequires, provides, unmet } from './bus';
 
 test('messages are JSON-RPC 2.0 and bounded', () => {
   expect(parseMessage(JSON.stringify(request(1, 'ready', { agents: 1, projects: 'all' })))).toMatchObject({ method: 'ready' });
@@ -124,4 +124,39 @@ test('live delivery: room.message to nodes, room.delivered from them, room.seen 
  expect(check['room.route']({room:'#lobby'})).not.toBeNull();
  expect(check['room.route']({room:'#lobby',text:'@agent:5 hi',mentions:['brain'],reply_to:2})).not.toBeNull();
  expect(check['room.route']({room:'#lobby',mentions:['not a mention']})).toBeNull();
+});
+
+test('a node may report its toolchains in ready, bounded', () => {
+  const r = { agents: 1, projects: 'all' as const };
+  expect(check.ready({ ...r, tools: { python3: '3.13.5', gcc: '14.2.0', 'g++': '14.2.0', make: '4.4.1' } })).not.toBeNull();
+  expect(check.ready({ ...r, tools: {} })).not.toBeNull();
+  expect(check.ready({ ...r, tools: { Python: '3' } })).toBeNull();
+  expect(check.ready({ ...r, tools: { python3: 3 } })).toBeNull();
+  expect(check.ready({ ...r, tools: { python3: 'x'.repeat(65) } })).toBeNull();
+  expect(check.ready({ ...r, tools: ['python3'] })).toBeNull();
+  expect(check.ready({ ...r, tools: { 'pkg:libpq-dev': '17.2-1' } })).not.toBeNull();
+  expect(check.ready({ ...r, tools: { 'pkg:Bad Name': '1' } })).toBeNull();
+  expect(check.ready({ ...r, tools: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`t${i}`, '1'])) })).toBeNull();
+});
+
+test('requirements come from a small vocabulary, and tools satisfy them', () => {
+  expect(isRequires(['python', 'cc', 'make'])).toBe(true);
+  expect(isRequires([])).toBe(true);
+  expect(isRequires(['python', 'python'])).toBe(false);
+  expect(isRequires(['cobol'])).toBe(false);
+  expect(isRequires('python')).toBe(false);
+  const tools = { python3: '3.13.5', clang: '19.1.7', make: '4.4.1' };
+  expect(provides(tools)).toEqual(['python', 'cc', 'make']);
+  expect(provides(undefined)).toEqual([]);
+  expect(unmet(tools, ['python', 'cc'])).toEqual([]);
+  expect(unmet(tools, ['rust', 'cc', 'go'])).toEqual(['rust', 'go']);
+  expect(unmet(null, ['python'])).toEqual(['python']);
+  expect(unmet(null, undefined)).toEqual([]);
+  expect(isRequires(['pkg:libpq-dev', 'python'])).toBe(true);
+  expect(isRequires(['pkg:'])).toBe(false);
+  expect(unmet({ 'pkg:libpq-dev': '17' }, ['pkg:libpq-dev', 'pkg:libgdal-dev'])).toEqual(['pkg:libgdal-dev']);
+  expect(check['task.spawn']({ role: 'fix', title: 'T', prompt: 'P', requires: ['python'] })).not.toBeNull();
+  expect(check['task.spawn']({ role: 'fix', title: 'T', prompt: 'P', requires: ['perl'] })).toBeNull();
+  expect(check['role.define']({ name: 'fix', prompt: 'P', requires: ['cc', 'make'] })).not.toBeNull();
+  expect(check['role.define']({ name: 'fix', prompt: 'P', requires: 'cc' })).toBeNull();
 });

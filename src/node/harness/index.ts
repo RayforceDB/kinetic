@@ -5,6 +5,7 @@ import {claude} from './claude';
 import {codex} from './codex';
 import {gemini} from './gemini';
 import {opencode} from './opencode';
+import {makeCache,toolchainEnv} from '../toolchain';
 import {AGENT_NAMES,type AgentName,type AuthState,type Harness} from './types';
 export * from './types';
 
@@ -22,11 +23,15 @@ export function agentBin(name:AgentName,env:Record<string,string|undefined>=proc
  if(own)return Bun.which(own)??own;
  return Bun.which(HARNESSES[name].bin,{PATH:`${join(toolsDir(state),'bin')}:${env.PATH??''}`});
 }
-/** The environment an agent runs with: ours, then where it keeps its state, then the caller's. */
+/**
+ * The environment an agent runs with: ours, with the tool caches and user-space toolchains in
+ * ~/.kinetic/cache (toolchain.ts), then where it keeps its state, then the caller's.
+ */
 export function agentEnv(name:AgentName,state=stateDir(),extra:Record<string,string|undefined>={}):Record<string,string>{
  // Its home must exist before the CLI runs: Codex refuses a CODEX_HOME that is missing.
  try{mkdirSync(agentHome(name,state),{recursive:true,mode:0o700})}catch{} // a test may keep a file there
- const base={...process.env,PATH:`${join(toolsDir(state),'bin')}:${process.env.PATH??''}`};
+ makeCache(state);
+ const base={...process.env,...toolchainEnv(state,process.env.PATH??'')};
  return Object.fromEntries(Object.entries({...base,...HARNESSES[name].env(agentHome(name,state)),...extra}).filter(([,v])=>v!==undefined)) as Record<string,string>;
 }
 export async function authStatus(name:AgentName,state=stateDir(),env:Record<string,string|undefined>=process.env):Promise<AuthState>{

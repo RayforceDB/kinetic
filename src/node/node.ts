@@ -1,6 +1,6 @@
 import type {Database} from 'bun:sqlite';
 import type {KeyObject} from 'node:crypto';
-import {codes,type Ready,type TaskAssign,type TaskCancel,type YieldReason} from '../shared/bus';
+import {codes,type Ready,type TaskAssign,type TaskCancel,type Tools,type YieldReason} from '../shared/bus';
 import {hostname} from 'node:os';
 // Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
@@ -15,6 +15,8 @@ import {formatHours,limitState} from './limits';
 import {serve} from './control';
 import {agentChoice,blocked,readAgents,setAgent} from './agents';
 import {agentBin,harness,stateDir,type AgentName} from './harness';
+import {detectTools} from './toolchain';
+import {network,type NetworkMode} from './network';
 
 // The node: one bus connection, up to N agents, and the contributor's choices. Everything here
 // happens because something happened: the hub assigned or cancelled, an agent finished, the
@@ -24,7 +26,8 @@ export type RunView={task:string,attempt:number,parent?:string,repo:string,kind:
 // Each agent CLI: whether it is enabled, out of quota (until), how many tasks it runs and what it used.
 export type AgentView={name:AgentName,label:string,enabled:boolean,quotaUntil:number|null,model:string|null,running:number,usage:UsageTotals};
 export type Snapshot={hub:string,login?:string,connection:BusState,want:Want,reason?:string,settings:Settings,running:RunView[],outbox:number,
- activity:Activity[],scope:Scope,limits:{hours:string|null,inside:boolean,today:number,cap:number|null},contribution:Contribution,usage:UsageTotals,agents:AgentView[]};
+ activity:Activity[],scope:Scope,limits:{hours:string|null,inside:boolean,today:number,cap:number|null},contribution:Contribution,usage:UsageTotals,agents:AgentView[],
+ network?:{mode:NetworkMode,chosen:NetworkMode,pending:boolean},tools?:Tools|null};
 export type NodeOptions={
  db:Database,origin:string,publicKey:string,key:KeyObject,
  // The command of each agent; one not given is looked up on PATH and in ~/.kinetic/tools/bin.
@@ -33,6 +36,8 @@ export type NodeOptions={
  work:string,gitBase?:string,socket?:string,
  WebSocket?:typeof WebSocket,log?:(s:string)=>void,now?:()=>Date,keep?:boolean,
  env?:Record<string,string|undefined>,
+ // The toolchains agents can run (default: detectTools); asked at start and after each task, which may have installed one.
+ tools?:()=>Promise<Tools>,
 };
 const MAX_WAIT=2**31-1;
 
@@ -50,6 +55,20 @@ export function startNode(o:NodeOptions){
   if(!ready.length)return null;
   return ready.reduce((best,n)=>load(n)<load(best)||(load(n)===load(best)&&(picked.get(n)??-1)<(picked.get(best)??-1))?n:best);
  }
+ // The toolchains found, once looked for; the hub sends a task that requires one only to a node that has it.
+ let tools:Tools|null=null,looking:Promise<void>|null=null,again=false;
+ function lookForTools(){
+  if(looking){again=true;return looking}
+  looking=(async()=>{
+   do{again=false;
+    try{
+     const found=await (o.tools??(()=>detectTools(state,{env:{...process.env,...o.env}})))();
+     if(JSON.stringify(found)!==JSON.stringify(tools)){tools=found;if(!stopped)bus.refresh();changed()}
+    }catch(e){log(`could not look for toolchains: ${(e as Error).message}`)}
+   }while(again&&!stopped);
+  })().finally(()=>{looking=null});
+  return looking;
+ }
  const listeners=new Set<()=>void>();
  let wasOnline=false,queued=false,wake:ReturnType<typeof setTimeout>|undefined,stopped=false;
  // Many events arrive together (a chunk of agent output); watchers get one update for them.
@@ -66,6 +85,7 @@ export function startNode(o:NodeOptions){
   return {agents:stopped||!w.usable.some(n=>bin(n))?0:w.agents,projects:w.projects,
    name:hostname().slice(0,64),version:pkg.version,limit:Math.min(st.agents,32),paused:st.paused||stopped,
    ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:{},
+   ...tools?{tools}:{},
    agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
     ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),
     // The model chosen for it ('default': the CLI decides). Hubs before 1.1 take at most 64 characters: a longer name is left out, not cut.
@@ -94,7 +114,7 @@ export function startNode(o:NodeOptions){
   const sub=a.parent?` · subtask of ${a.parent}`:'';
   recordStart(db,{...a,continued,agent},now());
   record(db,continued?'resumed':'started',`${label(a)} · ${agent} · ${continued?`continuing another agent's work (${a.journal.length} events${a.patch?', changes applied':''})`:a.title.slice(0,80)}${sub}`);
-  const run=runAgent(a,{work:o.work,agent,bin:bin(agent)!,model:agentChoice(db,agent).model,state,gitBase:o.gitBase,keep:o.keep,env:o.env,now,
+  const run=runAgent(a,{work:o.work,agent,bin:bin(agent)!,model:agentChoice(db,agent).model,state,gitBase:o.gitBase,keep:o.keep,env:o.env,now,tools:tools??undefined,
    send:(method,params)=>box.put(method,params),progress:changed,
    room:(tool,room)=>record(db,'room',`${label(a)} · ${tool}${room?' '+room:''}`),
    // The hub must hear "no capacity" before the yield, or it hands the task straight back.
@@ -111,6 +131,8 @@ export function startNode(o:NodeOptions){
    else record(db,'failed',`${label(a)} · ${end.reason.slice(0,140)}`);
    if(end.quota)blockAgent(agent,end.quota.until);
    refresh();
+   // The agent may have installed a toolchain the hub should hear of.
+   void lookForTools();
   },e=>{runs.delete(id);log(`run ${id} crashed: ${(e as Error)?.message}`);refresh()});
   refresh();
   return {ok:true} as const;
@@ -153,12 +175,15 @@ export function startNode(o:NodeOptions){
    running:[...runs.values()].map(r=>({task:r.a.task,attempt:r.a.attempt,...r.a.parent?{parent:r.a.parent}:{},repo:r.a.repo,kind:r.a.kind,number:r.a.number,role:r.a.role.name,title:r.a.title,started:r.started,continued:r.continued,agent:r.agent,...r.run.progress()})),
    outbox:box.size(),activity:recent(db,40),scope:projectScope(db),
    limits:{hours:lim.hours?formatHours(lim.hours):null,inside:lim.inside,today:lim.today,cap:lim.daily},contribution:contribution(db,now()),usage:withRunning(usageTotals(db,now())),
-   agents:readAgents(db).map(x=>({name:x.name,label:harness(x.name).label,enabled:x.enabled,quotaUntil:blocked(x,now())?x.quotaUntil:null,model:x.model,running:running(x.name),usage:withRunning(usageTotals(db,now(),x.name),x.name)}))};
+   agents:readAgents(db).map(x=>({name:x.name,label:harness(x.name).label,enabled:x.enabled,quotaUntil:blocked(x,now())?x.quotaUntil:null,model:x.model,running:running(x.name),usage:withRunning(usageTotals(db,now(),x.name),x.name)})),
+   network:network(state,{...process.env,...o.env}),tools};
  }
  const control=o.socket?serve(o.socket,{changed:note=>{record(db,'settings',note||'Settings changed');refresh()},state:snapshot}):null;
- bus.start();refresh();
+ bus.start();refresh();void lookForTools();
  return {
   snapshot,refresh,bus,
+  /** Looks for toolchains again; resolves once the hub has been told of a change. */
+  tools:()=>lookForTools().then(()=>tools),
   subscribe(f:()=>void){listeners.add(f);return ()=>{listeners.delete(f)}},
   /** Hands every running attempt back ('stopped'), waits for the hub to have it, and closes. */
   async stop(grace=15000){
