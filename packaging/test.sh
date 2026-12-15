@@ -2,6 +2,9 @@
 # Offline fixtures for build.sh, install.sh and the kinetic wrapper. Nothing is downloaded and no
 # container is started: curl, uname, bun and docker are stand-ins that check how they are called.
 set -eu
+# Never reach a real node on this machine: outside wrap (whose engine is a stand-in) the
+# fixtures name a container no one runs.
+export KINETIC_CONTAINER=kinetic-fixture-node
 
 packaging_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root="$packaging_dir/.."
@@ -258,7 +261,7 @@ cp "$engine_dir/bin/docker" "$engine_dir/bin/podman"
 wrapper="$fixture_home/.local/bin/kinetic"
 wrap() {
     rm -f "$engine_dir/calls"
-    FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH="$engine_dir/bin:/usr/bin:/bin" KINETIC_UPDATER="${FIXTURE_UPDATER-none}" XDG_CONFIG_HOME= TZ=Europe/Berlin TERM=xterm COLORTERM=truecolor "$shell" "$wrapper" "$@" > "$engine_dir/out" 2>&1
+    FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH="$engine_dir/bin:/usr/bin:/bin" KINETIC_UPDATER="${FIXTURE_UPDATER-none}" KINETIC_CONTAINER=kinetic-node XDG_CONFIG_HOME= TZ=Europe/Berlin TERM=xterm COLORTERM=truecolor "$shell" "$wrapper" "$@" > "$engine_dir/out" 2>&1
 }
 calls="$engine_dir/calls"
 share="$fixture_home/.local/share/kinetic/node-$version"
