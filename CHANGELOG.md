@@ -5,13 +5,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
-- Nodes use the public hub at https://hub.rayforcedb.com; kinetic.rayforcedb.com is now the project site.
-
 Kinetic becomes volunteer computing for open source. Contributors donate their
 own coding agent to review public pull requests and are credited on GitHub.
 
 ### Contributors (node)
 
+- Nodes use the public hub at `https://hub.rayforcedb.com`.
+  `kinetic.rayforcedb.com` is now the project site.
 - Guided first run. `kinetic` walks you through checking Claude Code,
   signing in with GitHub, opting in, limits and the background service, in
   plain language. Any step can be skipped, and the next run picks up where it
