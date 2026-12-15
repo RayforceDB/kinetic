@@ -136,8 +136,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const {sha:parent,tree:baseTree}=await commitAt(inst,repo,t.ref);
    // Work that already reached the target branch another way (another pull request, a push) is not
    // proposed again: when the branch has moved past the task's commit and has every hunk already.
-   if(!force){
-    const at=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${encodeURIComponent(target)}`,undefined,[200,404]);
+   // The target goes into the ref path as is (a '/' as in kinetic/task-N is part of the ref there; the
+   // App's path check refuses any '%'), so a target with characters that would need encoding is not
+   // looked up, and its work is proposed as when the target is not found.
+   if(!force&&/^[A-Za-z0-9._/-]+$/.test(target)){
+    const at=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${target}`,undefined,[200,404]);
     const head=record(record(at.body)?.object)?.sha;
     if(at.status===200&&typeof head==='string'&&head!==parent){
      const there=await commitAt(inst,repo,head);
