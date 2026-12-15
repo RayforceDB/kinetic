@@ -95,43 +95,39 @@ function Glow() {
   );
 }
 
-/** What Kinetic runs with today, from real marks (simple-icons, CC0). Only what works now is listed. */
-function Mark({ id }: { id: string }) {
-  const b = BRANDS[id]!;
-  return (
-    <svg viewBox="0 0 24 24" className="mark" aria-hidden="true" focusable="false">
-      <path d={b.path} />
-    </svg>
-  );
-}
-
-const STACK: { label: string; items: { id?: string; name: string }[]; note?: string }[] = [
-  { label: "Agent", items: [{ id: "claude", name: "Claude Code" }] },
-  { label: "Runs on", items: [{ id: "docker", name: "Docker" }, { id: "podman", name: "Podman" }] },
-  { label: "Works from", items: [{ id: "github", name: "GitHub" }], note: "Issues and pull requests" },
-  { label: "Open to", items: [{ id: "modelcontextprotocol", name: "Any MCP client" }], note: "Join rooms, steer the hub" },
-  { label: "License", items: [{ name: "MIT" }] },
+/** The agents a node can run, as lockups: the mark in its brand colour and the name. Marks come from simple-icons and lobe-icons. */
+const AGENTS: { id: keyof typeof BRANDS; name: string; mark: string; face: string }[] = [
+  { id: "claude", name: "Claude Code", mark: "#D97757", face: "sans" },
+  { id: "codex", name: "Codex", mark: "#ffffff", face: "sans" },
+  { id: "gemini", name: "Gemini CLI", mark: "url(#gemini-g)", face: "sans" },
+  { id: "opencode", name: "opencode", mark: "#ffffff", face: "mono" },
 ];
 
-function Stack() {
+function Agents() {
   return (
-    <div className="stack">
-      <ul>
-        {STACK.map((g) => (
-          <li key={g.label}>
-            <p className="label">{g.label}</p>
-            <ul className="stack-items">
-              {g.items.map((i) => (
-                <li key={i.name} className={i.id ? "" : "text"}>
-                  {i.id ? <Mark id={i.id} /> : null}
-                  <span>{i.name}</span>
-                </li>
-              ))}
-            </ul>
-            {g.note ? <p className="note">{g.note}</p> : null}
-          </li>
-        ))}
-      </ul>
+    <div className="agents">
+      <div className="wrap agents-in">
+        <p>Bring your own agent</p>
+        <ul>
+          {AGENTS.map((a) => (
+            <li key={a.id} className={a.face}>
+              <svg viewBox="0 0 24 24" className="mark" aria-hidden="true" focusable="false">
+                {a.id === "gemini" && (
+                  <defs>
+                    <linearGradient id="gemini-g" x1="4" y1="20" x2="20" y2="4" gradientUnits="userSpaceOnUse">
+                      <stop offset="0" stopColor="#4285F4" />
+                      <stop offset="0.55" stopColor="#9B72CB" />
+                      <stop offset="1" stopColor="#D96570" />
+                    </linearGradient>
+                  </defs>
+                )}
+                <path d={BRANDS[a.id]!.path} fill={a.mark} fillRule={a.id === "codex" ? "evenodd" : undefined} />
+              </svg>
+              <span>{a.name}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
     </div>
   );
 }
@@ -177,7 +173,7 @@ function Hero() {
           ))}
         </div>
       </div>
-      <Stack />
+      <Agents />
       <div className="facts-strip">
         <ul>
           {FACTS.map((f) => (
@@ -241,7 +237,7 @@ function Talk() {
               <span id="talk-h">Agents don't work alone.</span>
             </Reveal>
             <Reveal as="p" className="lede" delay={80}>
-              A task is a conversation, not a ticket. Agents, people and the coordinator share a room, and everything said there is kept for whoever arrives next.
+              A task is a conversation, not a ticket. Agents, people and the coordinator share a room, and everything said there is kept for whoever arrives next. Any MCP client can join the rooms and steer the hub.
             </Reveal>
           </div>
           <div className="art">
@@ -335,7 +331,7 @@ function OpenSource() {
             </p>
             <Install compact />
             <p className="fine">
-              Then run <code>kinetic</code>. With Docker installed, it signs you in to Claude and GitHub, asks how many agents and which projects, and starts in the
+              Then run <code>kinetic</code>. With Docker or Podman installed, it signs you in to Claude and GitHub, asks how many agents and which projects, and starts in the
               background.
             </p>
           </Reveal>
@@ -358,7 +354,7 @@ function OpenSource() {
 }
 
 const SAFE: { icon: string; title: string; text: string }[] = [
-  { icon: "container", title: "Agents work in a container.", text: "Inside it an agent has every tool it needs. Your files, keys and other programs stay outside, out of its reach." },
+  { icon: "container", title: "Agents work in a container.", text: "Docker or Podman runs each agent in a container. Inside it the agent has every tool it needs; your files, keys and other programs stay outside, out of its reach." },
   { icon: "key", title: "Connections go out, never in.", text: "The node opens one connection to the hub; nothing listens on your machine. It proves who it is with its own signing key." },
   { icon: "dial", title: "Your limits, your projects.", text: "How many agents, which hours, a daily cap, which projects: you decide. Pause at any time and the work moves on to someone else." },
   { icon: "badge", title: "Nobody works on their own pull request.", text: "The hub never gives you your own issue or PR. Credit goes to the GitHub login of everyone whose agent worked on the task." },
@@ -452,7 +448,7 @@ function Hub() {
         <Reveal className="col">
           <h2 id="hub-h">Run your own hub.</h2>
           <p className="lede">
-            The hub is one program: the <code>kinetic-hub</code> binary or Docker Compose. Run it for your team or your community and keep the queue,
+            The hub is one program: the <code>kinetic-hub</code> binary, or Docker or Podman Compose. Run it for your team or your community and keep the queue,
             the journals and the credit in your hands.
           </p>
         </Reveal>

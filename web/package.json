@@ -16,6 +16,7 @@
     "simple-icons": "^16.41.0"
   },
   "devDependencies": {
+    "@lobehub/icons-static-svg": "^1.107.0",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "typescript": "7.0.2"

@@ -311,19 +311,16 @@ main:focus { outline: none; }
 thead th.num { font-size: 0.6875rem; padding-right: 20px; }
 @media (max-width: 520px) { .bar { gap: 8px; } .btn.small-btn { padding: 9px 10px; gap: 8px; font-size: 0.6875rem; } }
 
-/* Stack: what Kinetic runs with today, real marks in grey that turn amber on hover */
-.stack { margin-top: clamp(32px, 5vw, 64px); border-top: 1px solid var(--line); }
-.stack > ul { list-style: none; margin: 0 auto; padding: 0; display: grid; grid-template-columns: 1fr 1.2fr 1.3fr 1.4fr 0.8fr; width: min(var(--max), 100% - 2 * var(--pad)); border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
-.stack > ul > li { padding: 22px 24px 24px; border-right: 1px solid var(--line); }
-.stack > ul > li:last-child { border-right: 0; }
-.stack .label { color: var(--mute); margin: 0 0 14px; font-size: 0.6875rem; }
-.stack-items { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px 22px; }
-.stack-items li { display: inline-flex; align-items: center; gap: 9px; color: var(--ink2); font: 500 0.875rem var(--sans); transition: color 0.2s; }
-.stack-items li:hover { color: var(--accent); }
-.stack-items li.text { font: 700 0.9375rem var(--mono); letter-spacing: 0.08em; color: var(--ink); }
-.mark { width: 20px; height: 20px; flex: none; fill: currentColor; }
-.stack .note { margin: 10px 0 0; font: 400 0.75rem/1.4 var(--sans); color: var(--mute); }
-@media (max-width: 1000px) { .stack > ul { grid-template-columns: 1fr 1fr 1fr; } .stack > ul > li { border-bottom: 1px solid var(--line); } }
-@media (max-width: 620px) { .stack > ul { grid-template-columns: 1fr 1fr; border-left: 0; border-right: 0; } .stack > ul > li:nth-child(2n) { border-right: 0; } }
-.stack + .facts-strip { margin-top: 0; }
+/* Agents: one row of lockups, mark in brand colour plus name */
+.agents { border-top: 1px solid var(--line); margin-top: clamp(32px, 5vw, 64px); }
+.agents-in { display: flex; align-items: center; gap: 24px clamp(32px, 5vw, 72px); padding: 34px 0; }
+.agents-in > p { margin: 0; flex: none; color: var(--ink2); font: 400 1rem var(--sans); }
+.agents ul { list-style: none; margin: 0; padding: 0; display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 20px 40px; }
+.agents li { display: inline-flex; align-items: center; gap: 12px; color: var(--ink); white-space: nowrap; }
+.agents .mark { width: 30px; height: 30px; flex: none; }
+.agents li span { font: 500 1.75rem/1 var(--sans); letter-spacing: -0.02em; }
+.agents li.mono span { font: 500 1.625rem/1 var(--mono); letter-spacing: -0.04em; }
+@media (max-width: 1000px) { .agents-in { flex-direction: column; align-items: center; text-align: center; } .agents ul { flex-wrap: wrap; justify-content: center; gap: 22px 36px; } }
+@media (max-width: 520px) { .agents li span { font-size: 1.375rem; } .agents li.mono span { font-size: 1.25rem; } .agents .mark { width: 26px; height: 26px; } .agents ul { gap: 20px 28px; } }
+.agents + .facts-strip { margin-top: 0; }
 @media (max-width: 640px) { .btn.small-btn { display: none; } }
