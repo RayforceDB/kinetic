@@ -9,7 +9,7 @@ export const apiUrl = (path: string): string => `${API_BASE}${path}`;
 
 export const REPO_URL = "https://github.com/RayforceDB/kinetic";
 export const HUB_DOCS_URL = "https://github.com/RayforceDB/kinetic/blob/main/HUB.md";
-export const APP_URL = "https://github.com/apps/kinetic-by-rayforce";
+export const APP_URL = "https://github.com/apps/rayforcedb";
 export const INSTALL = "curl -fsSL https://raw.githubusercontent.com/RayforceDB/kinetic/main/install.sh | sh";
 
 // The live board: the public hub's own app, with every room, task and agent.
