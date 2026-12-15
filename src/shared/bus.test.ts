@@ -27,3 +27,13 @@ test('assignments are validated by the node', () => {
   expect(checkFromHub['task.assign']({ ...a, kind: 'commit' })).toBeNull();
   expect(authMessage('n1')).toBe('kinetic.bus.v1\nn1');
 });
+
+test('rooms and the attempt MCP token are validated', () => {
+  expect(check['room.post']({ room: '#RayforceDB/kinetic', text: 'How do we name migrations?' })).not.toBeNull();
+  expect(check['room.post']({ room: 'lobby', text: 'x' })).toBeNull();
+  expect(check['room.post']({ room: '#lobby', text: '' })).toBeNull();
+  expect(check['room.read']({ room: '#task/t1', since: 3 })).not.toBeNull();
+  const a = { task: 't1', attempt: 1, role: { name: 'fix', prompt: 'Fix it.' }, repo: 'o/r', kind: 'issue', number: 9, ref: 'main', title: 'T', journal: [], patch: '' };
+  expect(checkFromHub['task.assign']({ ...a, mcp: { url: 'https://hub.example.org/mcp', token: 'tok' } })).not.toBeNull();
+  expect(checkFromHub['task.assign']({ ...a, mcp: { url: 'file:///etc', token: 'tok' } })).toBeNull();
+});
