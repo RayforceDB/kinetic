@@ -137,6 +137,46 @@ test("pr_status: GitHub's verdict, required reviews, a branch behind its base an
  }finally{await h.stop()}
 });
 
+test('pr.status: a clean merge tree GitHub blocks for a required review is not ready, until GitHub clears the block (#31)',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,required:['ci']});
+ gh.items.get(repo)!.push({number:87,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins',mergeable:true,mergeableState:'blocked'}});
+ gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'success'}]);
+ gh.graphql.set(`${repo}#87`,{reviewDecision:'REVIEW_REQUIRED',mergeStateStatus:'BLOCKED'});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  // mergeable=true, blocked, checks passing, no reviews: blocked, with the review named as the reason.
+  await h.hub.prs.check(repo,87);
+  let e=events(h,'pr.status').at(-1);
+  expect(e).toMatchObject({number:87,ready_to_merge:false,was:null,added:['review-required']});
+  let s=await h.hub.prs.get(repo,87);
+  expect(s).toMatchObject({mergeable:true,mergeable_state:'blocked',checks:{state:'success'},reviews:{state:'none'},ready_to_merge:false});
+  expect(s.blockers[0].detail).toContain('there is none');
+  // Nothing changed: nothing more to tell.
+  const n=events(h,'pr.status').length;
+  await h.hub.prs.check(repo,87);
+  expect(events(h,'pr.status').length).toBe(n);
+  // Without GitHub's review signal, blocked alone still keeps it from ready, with a blocker that says why.
+  gh.graphql.delete(`${repo}#87`);
+  await h.hub.prs.check(repo,87);
+  e=events(h,'pr.status').at(-1);
+  expect(e).toMatchObject({ready_to_merge:false,added:['blocked-by-protection'],removed:['review-required']});
+  expect(e.blockers[0].detail).toContain('required review');
+  // GitHub clears the block: ready, and the change is told.
+  gh.items.get(repo)![0]!.pr!.mergeableState='clean';
+  gh.graphql.set(`${repo}#87`,{reviewDecision:'APPROVED',mergeStateStatus:'CLEAN'});
+  await h.hub.prs.check(repo,87);
+  e=events(h,'pr.status').at(-1);
+  expect(e).toMatchObject({ready_to_merge:true,blockers:[],was:{ready_to_merge:false,blockers:['blocked-by-protection']},added:[],removed:['blocked-by-protection']});
+  // And blocked again (say, a new push dismissed the approval): not ready again.
+  gh.items.get(repo)![0]!.pr!.mergeableState='blocked';
+  gh.graphql.set(`${repo}#87`,{reviewDecision:'REVIEW_REQUIRED',mergeStateStatus:'BLOCKED'});
+  await h.hub.prs.check(repo,87);
+  expect(events(h,'pr.status').at(-1)).toMatchObject({ready_to_merge:false,was:{ready_to_merge:true},added:['review-required']});
+ }finally{await h.stop()}
+});
+
 test('metrics: merged fixes, lead times between stages, queue wait, rework and waste, cost per merged change',async()=>{
  let now=1_000_000_000;
  const gh=fakeGitHub();
