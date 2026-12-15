@@ -13,8 +13,8 @@ const claude=fakeClaude(root);
 function harness(mode:string,a=assignment()){
  const log=mkdtempSync(join(root,'log-')),sent:{method:string,params:any}[]=[];
  const run=runAgent(a,{work:join(root,'work'),bin:claude,state:join(root,'state'),gitBase,env:{FAKE_MODE:mode,FAKE_LOG:log},send:(method,params)=>{sent.push({method,params})}});
- const calls=()=>readdirSync(log).map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
- return {run,sent,calls,of:(m:string)=>sent.filter(s=>s.method===m).map(s=>s.params)};
+ const calls=()=>readdirSync(log).filter(f=>f.startsWith('call-')).map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
+ return {run,sent,calls,log,of:(m:string)=>sent.filter(s=>s.method===m).map(s=>s.params)};
 }
 
 test('a run streams the journal, checkpoints new and changed files, reports usage and finishes',async()=>{
@@ -44,7 +44,8 @@ test('a run streams the journal, checkpoints new and changed files, reports usag
  expect(done.usage).toEqual({input_tokens:3311,output_tokens:80,cost_usd:0.0123});
  // The CLI is called headless, with every tool, and the prompt carries role and task.
  const [call]=h.calls();
- expect(call.argv).toEqual(['-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions']);
+ expect(call.argv.slice(0,6)).toEqual(['-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions','--settings']);
+ expect(call.argv.length).toBe(7);
  expect(call.prompt.startsWith('You fix issues.')).toBe(true);
  expect(call.prompt).toContain('issue #3 in octo/demo: Fix the readme');
  expect(call.prompt).toContain('It is wrong.');
@@ -74,7 +75,7 @@ test('a continuation applies the previous patch, writes its journal and says to 
  expect(call.prompt).toContain('.kinetic/journal.jsonl');
  expect(call.prompt).toContain('Do not start over');
  // The hub's MCP endpoint goes to the agent as a server with the attempt's token.
- expect(call.argv.slice(-3)).toEqual(['--mcp-config',join(call.cwd,'.kinetic','mcp.json'),'--strict-mcp-config']);
+ expect(call.argv.slice(-5,-2)).toEqual(['--mcp-config',join(call.cwd,'.kinetic','mcp.json'),'--strict-mcp-config']);
  expect(call.mcp).toEqual({mcpServers:{kinetic:{type:'http',url:'https://hub.example/mcp',headers:{Authorization:'Bearer tok-123'}}}});
  expect(call.prompt).toContain('#task/t1');expect(call.prompt).toContain('task_note');expect(call.prompt).toContain('approval_request');expect(call.prompt).toContain('task_handoff');
  // Both agents' work is in the final patch.
@@ -149,4 +150,36 @@ test('quota reset times and batching',()=>{
  u.see({type:'assistant',message:{id:'m1',usage:{input_tokens:1,output_tokens:2}}}); // same message, another content block
  expect(u.total()).toEqual({input_tokens:1,output_tokens:2});
  expect(buildPrompt({...assignment(),kind:'pr',number:9})).toContain('https://github.com/octo/demo/pull/9');
+});
+
+test('a room message the hub pushes reaches the running agent through its hook, and the hub hears delivered then read',async()=>{
+ const h=harness('inbox');
+ await new Promise<void>(r=>{const t=setInterval(()=>{if(h.run.progress().phase==='running'&&h.of('task.journal').length){clearInterval(t);r()}},20)});
+ const d={task:'t1',attempt:1,seq:41,room:'#task/t1',from:{kind:'person',login:'maint'},kind:'message' as const,text:'Also cover the "empty" input\\ please.'};
+ h.run.deliver(d);
+ h.run.deliver(d); // again after a reconnect: once
+ h.run.deliver({...d,attempt:2}); // not this attempt's
+ const end=await h.run.end;
+ expect(end.outcome).toBe('done');
+ const out=readdirSync(h.log).find(f=>f.startsWith('hook-'))!;
+ const hook=JSON.parse(readFileSync(join(h.log,out),'utf8'));
+ expect(hook.hookSpecificOutput.hookEventName).toBe('PostToolUse');
+ const context=hook.hookSpecificOutput.additionalContext;
+ expect(context).toContain('[Kinetic room message #41 in #task/t1 from @maint (a person)]');
+ expect(context).toContain('Also cover the "empty" input\\ please.');
+ expect(context).toContain('room_post {room: "#task/t1", text, reply_to: 41}');
+ expect(h.of('task.done')[0].output).toContain('Also cover the "empty" input');
+ expect(h.of('room.delivered')).toEqual([{task:'t1',attempt:1,seq:41,state:'delivered'},{task:'t1',attempt:1,seq:41,state:'read'}]);
+ for(const x of h.of('room.delivered'))expect(check['room.delivered'](x)).not.toBeNull();
+ // The CLI got its hooks with --settings, and the prompt says messages come.
+ const [call]=h.calls();
+ const settings=JSON.parse(call.argv[call.argv.indexOf('--settings')+1]);
+ expect(Object.keys(settings.hooks)).toEqual(['PostToolUse','Stop']);
+ expect(call.prompt).toContain('[Kinetic room message]');
+});
+
+test('an agent without a hook is told to read the inbox file',()=>{
+ const p=buildPrompt(assignment({mcp:{url:'https://hub.test/mcp',token:'x'}}),'file');
+ expect(p).toContain('.kinetic/inbox.md. Read that file between steps');
+ expect(buildPrompt(assignment({mcp:{url:'https://hub.test/mcp',token:'x'}}))).toContain('shown to you after your tool calls');
 });

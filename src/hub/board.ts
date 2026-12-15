@@ -56,13 +56,28 @@ export function board(store:Store,rooms:Rooms,access:Access){
   return {kind:'person',login:who.login,operator:access.operator(who),maintains:projects.map(p=>p.repo).filter(r=>access.maintains(who,r))};
  }
  // Rooms the viewer may read, newest activity first, with their last messages.
+ // A signed-in person also gets how far they read each room (seen, a seq) and how many messages
+ // others wrote there since (unread, at most 99). Their first look starts with everything read.
  function roomList(who:Who,recent=3,max=60){
   const visible=rooms.list(who as Reader).sort((a,b)=>(b.last??0)-(a.last??0));
+  const account=who.kind==='person'&&who.account!==null?who.account:null;
+  let cursors=new Map<string,number>();
+  if(account!==null){
+   cursors=new Map(db.query<{room:string,seq:number},[number]>('SELECT room,seq FROM room_read WHERE account=?').all(account).map(r=>[r.room,r.seq]));
+   if(!cursors.size&&visible.length){
+    const t=now();
+    db.transaction(()=>{for(const r of visible){const seq=r.last??0;db.run('INSERT OR IGNORE INTO room_read (account,room,seq,at) VALUES (?,?,?,?)',[account,r.room,seq,t]);cursors.set(r.room,seq)}})();
+   }
+  }
+  const login=who.kind==='person'?who.login:'';
+  const unread=(room:string,since:number)=>db.query<{n:number},[string,number,string]>(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>?
+   AND lower(coalesce(json_extract(data,'$.from.login'),''))<>lower(?) LIMIT 99)`).get(room,since,login)!.n;
   return visible.map((r,i)=>{
    const task=taskOf(r.room);
    const last=i<max&&r.last?store.since(r.last-1,1)[0]:undefined;
    const messages=i<max&&r.messages?rooms.read(who as Reader,r.room,0,recent,recent).map(m=>({...m,text:clipText(m.text,600)})):[];
-   return {room:r.room,public:r.public,task,messages:r.messages,last_ts:last?.ts??null,recent:messages};
+   const read=account!==null?{seen:cursors.get(r.room)??0,unread:r.last&&r.last>(cursors.get(r.room)??0)?unread(r.room,cursors.get(r.room)??0):0}:{};
+   return {room:r.room,public:r.public,task,messages:r.messages,last:r.last,last_ts:last?.ts??null,recent:messages,...read};
   });
  }
  // What waits on this viewer: approvals they may decide, and questions that mention them unanswered.

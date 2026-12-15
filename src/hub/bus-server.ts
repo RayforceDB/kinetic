@@ -3,14 +3,14 @@ import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
 import {authMessage,check,codes,fail,limits,notify,parseMessage,PROTOCOL,reply,type Message,type TaskAssign} from '../shared/bus';
 import {Refused,type Coordinator} from './coordinator';
 import {keyFingerprint} from './device-pair';
-import {RoomError,type Rooms,type Speaker} from './rooms';
+import {RoomError,type Rooms,type Speaker,type Message as RoomMessage,type Recipient} from './rooms';
 import {redact,type HubEvent,type Store} from './store';
 import {tokenName,tokenScope} from './tokens';
 import {stats} from './api';
 import type {Access,Who} from './access';
 import type {Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
-import {taskOf} from './rooms';
+import {mentionsIn,taskOf} from './rooms';
 
 // The bus (ARCHITECTURE.md, Bus): JSON-RPC 2.0 over one WebSocket per client.
 // Nodes prove their paired key, operators and the brain bring a token, anyone
@@ -112,6 +112,30 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(triggers.has(e.type))pump();
  });
 
+ // Live delivery: a message meant for a running agent goes to its node at once, which puts it in
+ // front of the agent at its next step and says so (room.delivered).
+ rooms.onDeliver((m:RoomMessage,to:Recipient[])=>{
+  for(const a of to){
+   const ws=nodes.get(a.node);
+   if(ws)send(ws,notify('room.message',{task:String(a.task),attempt:a.attempt,seq:m.seq,room:m.room,from:m.from,kind:m.kind,text:m.text,...m.reply_to!==undefined?{reply_to:m.reply_to}:{}}));
+  }
+ });
+ // Whether the brain is listening: a token client subscribed to rooms. Boards hear when that changes.
+ const brainOnline=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('rooms')||ws.data.topics.has('all')));
+ let brainWas=false;
+ function presence(){
+  const now=brainOnline();
+  if(now===brainWas)return;
+  brainWas=now;
+  for(const ws of sockets)if(ws.data.kind!=='node'&&ws.data.kind!=='token'&&ws.data.topics)send(ws,notify('presence',{brain:now}));
+ }
+ // Delivery and read states of the messages a reader got, for the board's "delivered to the agent".
+ function deliveries(name:string,messages:{seq:number}[]){
+  if(!messages.length)return [];
+  return db.query<{data:string},[string,number,number]>("SELECT data FROM event WHERE subject=? AND type='room.delivered' AND json_extract(data,'$.seq') BETWEEN ? AND ? ORDER BY seq")
+   .all(name,messages[0]!.seq,messages.at(-1)!.seq).map(r=>JSON.parse(r.data));
+ }
+
  function authenticate(ws:Socket,params:unknown):unknown{
   const p=ws.data,a=check.auth(params);
   if(!a||p.kind!=='anonymous')throw new Refused('invalid','auth takes {device, signature} or {token}, once');
@@ -176,6 +200,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   }
   // Live events follow with nothing in between: delivery is synchronous.
   p.topics=more?null:topics;
+  if(p.kind==='token')presence();
   return {seq:last,replayed:sent,more};
  }
 
@@ -185,7 +210,26 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const roles=coord.roles().map(r=>p.kind==='token'?r:{name:r.name,version:r.version});
   const seq=store.head();
   const extra=options.board?{board:await options.board.snapshot(who(p))}:{};
-  return {seq,stats:stats(db),tasks,roles,...extra};
+  return {seq,stats:stats(db),tasks,roles,brain:{online:brainOnline()},...extra};
+ }
+
+ // Before a person posts: what GitHub says about the task of the room and the tasks of mentioned agents.
+ function prepareFor(p:Peer,room:string,text:string,mentions?:string[]){
+  const access=options.access;
+  if(!access)return Promise.resolve();
+  const tasks=new Set<number>();
+  const t=taskOf(room);if(t!==null)tasks.add(t);
+  for(const m of [...mentions??[],...mentionsIn(text)]){const x=/^agent:(\d{1,15})$/.exec(m);if(x)tasks.add(Number(x[1]))}
+  return Promise.all([...tasks].slice(0,16).map(id=>access.prepareTask(who(p),id))).then(()=>{});
+ }
+ // A person's read cursor of a room moves forward only; their other boards hear it.
+ function seen(p:Peer,room:string,seq:number){
+  const head=store.head();
+  const at=Math.min(seq,head);
+  db.run('INSERT INTO room_read (account,room,seq,at) VALUES (?,?,?,?) ON CONFLICT (account,room) DO UPDATE SET seq=max(seq,excluded.seq),at=excluded.at',[p.account!,room,at,store.now()]);
+  const now=db.query<{seq:number},[number,string]>('SELECT seq FROM room_read WHERE account=? AND room=?').get(p.account!,room)!.seq;
+  for(const ws of sockets)if(ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics)send(ws,notify('room.seen',{room,seq:now}));
+  return now;
  }
 
  function call(ws:Socket,method:string,params:unknown):unknown{
@@ -252,22 +296,45 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     return done;
    }).catch(mapped);
   }
-  if(method==='room.post'||method==='room.read'){
+  if(method==='room.post'||method==='room.read'||method==='room.route'){
    const speaker=person(p);
    if(method==='room.read'){
     const r=check['room.read'](params);
     if(!r)throw new Refused('invalid','room.read takes {room, since?, last?}');
     const task=taskOf(r.room);
-    const read=()=>({messages:rooms.read(speaker??{kind:'anonymous'},r.room,r.since,200,r.last)});
+    // People also get how far they read the room and what became of messages meant for agents.
+    const read=()=>{
+     const messages=rooms.read(speaker??{kind:'anonymous'},r.room,r.since,200,r.last);
+     if(!speaker||p.kind==='node')return {messages};
+     const seen=p.kind==='person'?db.query<{seq:number},[number,string]>('SELECT seq FROM room_read WHERE account=? AND room=?').get(p.account??-1,r.room)?.seq??null:null;
+     return {messages,deliveries:deliveries(r.room,messages),...p.kind==='person'?{seen}:{},brain:{online:brainOnline()}};
+    };
     return task!==null&&options.access&&speaker?.kind==='person'?options.access.prepareTask(who(p),task).then(read):read();
+   }
+   if(method==='room.route'){
+    const r=check['room.route'](params);
+    if(!r)throw new Refused('invalid','room.route takes {room, text?, kind?, mentions?, reply_to?}');
+    if(!speaker)throw new Refused('denied','Sign in with GitHub, or use a token, to post');
+    const route=()=>({...rooms.route(speaker,r.room,r.text??'',{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to}),brain_online:brainOnline()});
+    return speaker.kind==='person'?prepareFor(p,r.room,r.text??'',r.mentions).then(route):route();
    }
    const r=check['room.post'](params);
    if(!r)throw new Refused('invalid','room.post takes {room, text, reply_to?}');
    if(!speaker)throw new Refused('denied','Sign in with GitHub, or use a token, to post');
-   const post=()=>rooms.post(speaker,r.room,r.text,{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to,decision:r.decision});
-   const task=taskOf(r.room);
-   // Whether a person maintains the task's project is GitHub's answer: ask before deciding.
-   return task!==null&&options.access&&speaker.kind==='person'?options.access.prepareTask(who(p),task).then(post):post();
+   const post=()=>{
+    const m=rooms.post(speaker,r.room,r.text,{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to,decision:r.decision});
+    // What a person writes they have read.
+    if(p.kind==='person'&&p.account!=null)seen(p,r.room,m.seq);
+    return m;
+   };
+   // Whether a person maintains the task's project, or may talk to a mentioned agent, is GitHub's answer: ask before deciding.
+   return speaker.kind==='person'?prepareFor(p,r.room,r.text,r.mentions).then(post):post();
+  }
+  if(method==='room.seen'){
+   const r=check['room.seen'](params);
+   if(!r)throw new Refused('invalid','room.seen takes {room, seq}');
+   if(p.kind!=='person'||p.account==null)throw new Refused('denied','Sign in with GitHub to keep what you read');
+   return {room:r.room,seq:seen(p,r.room,r.seq)};
   }
   if(p.kind!=='node')throw new Refused('denied',p.kind==='anonymous'?'Authenticate first':'Only nodes call this');
   const pin=p.pin!;
@@ -283,6 +350,18 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    case 'task.yield':{const r=check['task.yield'](params);if(!r)throw new Refused('invalid','Invalid task.yield');return {ok:true,...coord.yield(pin,r)}}
    case 'task.usage':{const r=check['task.usage'](params);if(!r)throw new Refused('invalid','Invalid task.usage');return {ok:true,...coord.usage(pin,r)}}
    case 'task.fail':{const r=check['task.fail'](params);if(!r)throw new Refused('invalid','Invalid task.fail');return {ok:true,...coord.fail(pin,r)}}
+   case 'room.delivered':{
+    const r=check['room.delivered'](params);if(!r)throw new Refused('invalid','Invalid room.delivered');
+    const a=/^\d{1,15}$/.test(r.task)?coord.attempt(Number(r.task),r.attempt):null;
+    if(!a||a.node!==pin)throw new Refused('denied','Not your attempt');
+    const m=rooms.message(r.seq);
+    if(!m)throw new Refused('invalid','No such message');
+    // Once per message, attempt and state: a node sends again after a reconnect.
+    const known=db.query("SELECT 1 FROM event WHERE subject=? AND type='room.delivered' AND json_extract(data,'$.seq')=? AND json_extract(data,'$.task')=? AND json_extract(data,'$.attempt')=? AND json_extract(data,'$.state')=?")
+     .get(m.room,r.seq,Number(r.task),r.attempt,r.state);
+    if(!known)store.write(emit=>emit('room.delivered',m.room,{seq:r.seq,task:Number(r.task),attempt:r.attempt,state:r.state},false));
+    return {ok:true};
+   }
   }
   throw new Refused('not-found','Unknown method');
  }
@@ -324,6 +403,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   close(ws){
    sockets.delete(ws);
    const p=ws.data;
+   if(p.kind==='token')presence();
    if(p.kind==='node'&&!p.replaced&&nodes.get(p.pin!)===ws){nodes.delete(p.pin!);coord.lost(p.pin!)}
   },
  };

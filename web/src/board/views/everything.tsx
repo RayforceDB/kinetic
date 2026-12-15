@@ -21,7 +21,7 @@ export function RoomTile({ r }: { r: RoomInfo }) {
           {r.task !== null && task ? <><span className="hash">&#8627; </span>{task.repo.split("/")[1]}#{task.number} thread</> : <><span className="hash">#</span>{roomTitle(r.room)}</>}
         </Link>
         <span className="tile-meta">
-          {fresh && <span className="dot live" aria-label="New message" />}
+          {(r.unread ?? 0) > 0 ? <span className="unread-n" title="New since you looked">{(r.unread ?? 0) > 98 ? "99+" : r.unread} new</span> : fresh && <span className="dot live" aria-label="New message" />}
           {!r.public && <span className="tag">private</span>}
           {r.last_ts ? ago(r.last_ts) : "quiet"}
         </span>

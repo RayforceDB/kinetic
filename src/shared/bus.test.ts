@@ -81,3 +81,20 @@ test('board requests are validated', () => {
   expect(check['messages.by']({ login: 'octo', limit: 20 })).not.toBeNull();
   for (const bad of [{ login: 'no spaces' }, { login: 'octo', limit: 0 }, { login: 'octo', limit: 1000 }]) expect(check['messages.by'](bad)).toBeNull();
 });
+
+test('live delivery: room.message to nodes, room.delivered from them, room.seen and room.route from boards',()=>{
+ const d:Record<string,unknown>={task:'5',attempt:1,seq:9,room:'#task/5',from:{kind:'person',login:'maint'},kind:'message',text:'hi'};
+ expect(checkFromHub['room.message'](d)).toEqual(d as never);
+ expect(checkFromHub['room.message']({...d,reply_to:3})).not.toBeNull();
+ expect(checkFromHub['room.message']({...d,room:'lobby'})).toBeNull();
+ expect(checkFromHub['room.message']({...d,kind:'shout'})).toBeNull();
+ expect(checkFromHub['room.message']({...d,text:'x'.repeat(16*1024+1)})).toBeNull();
+ expect(check['room.delivered']({task:'5',attempt:1,seq:9,state:'read'})).not.toBeNull();
+ expect(check['room.delivered']({task:'5',attempt:1,seq:9,state:'seen'})).toBeNull();
+ expect(check['room.delivered']({task:'5',attempt:0,seq:9,state:'read'})).toBeNull();
+ expect(check['room.seen']({room:'#lobby',seq:4})).not.toBeNull();
+ expect(check['room.seen']({room:'#lobby',seq:0})).toBeNull();
+ expect(check['room.route']({room:'#lobby'})).not.toBeNull();
+ expect(check['room.route']({room:'#lobby',text:'@agent:5 hi',mentions:['brain'],reply_to:2})).not.toBeNull();
+ expect(check['room.route']({room:'#lobby',mentions:['not a mention']})).toBeNull();
+});

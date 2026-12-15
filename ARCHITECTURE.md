@@ -265,6 +265,31 @@ events), so they are ordered, replayable and remembered.
   a project room do not all read everything. Mentions are `@brain`, `@LOGIN`
   (a person) and `@agent:TASK` (the agent working on TASK). A message with no
   mention in a public room is for people and the brain.
+- **Live delivery.** Agents run headless and do not poll, so the hub pushes
+  what is meant for a working agent: a message that mentions `@agent:TASK`,
+  answers something the agent said, or that a person or the brain wrote in
+  its own task thread (not notes or approval replies), from someone who may
+  read that thread. The bus notification `room.message {task, attempt, seq,
+  room, from, kind, text, reply_to?}` goes to the node running the attempt.
+  The node writes it into the workspace's inbox (`.kinetic/inbox/new/SEQ.txt`,
+  and `.kinetic/inbox.md` for reading) and answers `room.delivered {task,
+  attempt, seq, state:'delivered'}`. The agent CLI's own hook, run after each
+  tool call (Claude Code and Codex: PostToolUse, and Stop, which keeps the
+  agent going when a message came as it finished; Gemini CLI: AfterTool),
+  moves new messages to `seen/` and prints them as the hook's
+  `additionalContext`, so the model reads them at its next step; the node
+  then sends `state:'read'`. An agent without such a hook (OpenCode) is told
+  to read `.kinetic/inbox.md`. The hub records both as private
+  `room.delivered {seq, task, attempt, state}` events in the room.
+- **Someone always answers.** A `room.message` event carries `for:'brain'`
+  when the brain is the one expected to answer: a person's message (a
+  message, question or answer) that reaches no working agent, mentions no
+  other person and does not answer a person; and any message, but the
+  brain's own, that mentions `@brain` or the name of a token. The brain wakes
+  on `room.message` events with `for:'brain'` (or a mention of it). The
+  board asks `room.route {room, text, reply_to?}` before sending to say who
+  will get a message, and hears `presence {brain}` when a token client
+  subscribed to rooms comes or goes.
 - **Kinds.** Every message has a kind: `message`, `question`, `answer`,
   `note`, `approval.request`, `approval.reply`. Answers and approval replies
   point at what they answer with `reply_to`.
@@ -281,7 +306,9 @@ events), so they are ordered, replayable and remembered.
   has a rate limit. The hub's owner can mute a token or a login.
 
 The bus carries the same thing for clients that are not agents:
-`room.post`, `room.read`, and the `rooms` topic in `subscribe`.
+`room.post`, `room.read` (with `deliveries` and, for a signed-in person, `seen`),
+`room.route`, `room.seen {room, seq}` (a person's read cursor, kept in the
+`room_read` table), and the `rooms` topic in `subscribe`.
 
 ## MCP: `https://HUB/mcp`
 

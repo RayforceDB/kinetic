@@ -1,7 +1,8 @@
-import {mkdirSync,renameSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {isQuota,quotaReset} from './quota';
 import {MCP_TOKEN_ENV,type Harness,type Signal,type Usage} from './types';
+import {hookCommand} from './inbox';
 
 // OpenAI Codex CLI: `codex exec --json --dangerously-bypass-approvals-and-sandbox -`, the prompt on
 // stdin. Checked against codex-cli 0.177: events are thread.started, turn.started, item.started /
@@ -10,15 +11,26 @@ import {MCP_TOKEN_ENV,type Harness,type Signal,type Usage} from './types';
 // error {message} ("Reconnecting... n/5" while it retries). No cost is reported.
 // The hub's MCP server goes in a profile, $CODEX_HOME/kinetic.config.toml, layered with `-p kinetic`;
 // its bearer token is read from an environment variable, so the file is the same for every run.
+// Room messages: $CODEX_HOME/hooks.json runs the inbox hook (inbox.ts) on PostToolUse and Stop; its
+// additionalContext reaches the model after the tool's output (checked against codex-cli 0.177.1).
+// The file is the same for every run (the hook finds the run's inbox from the environment), and
+// --dangerously-bypass-hook-trust runs it without the interactive trust prompt.
 const toml=(s:string)=>JSON.stringify(s); // a TOML basic string is a JSON string for these values
 const n=(v:unknown)=>Number.isSafeInteger(v)&&(v as number)>0?v as number:0;
 const TOOL:Record<string,string>={command_execution:'shell',file_change:'edit',web_search:'web_search',mcp_tool_call:'mcp'};
 
 export const codex:Harness={
- name:'codex',label:'Codex',bin:'codex',package:'@openai/codex',limit:'Codex usage limit',
+ name:'codex',label:'Codex',bin:'codex',package:'@openai/codex',limit:'Codex usage limit',delivery:'hook',
  env:home=>({CODEX_HOME:home}),
- launch({bin,home,mcp,model}){
+ launch({bin,home,mcp,model,hook}){
   let profile:string[]=[];
+  if(hook){
+   mkdirSync(home,{recursive:true,mode:0o700});
+   const hooks=JSON.stringify({hooks:{PostToolUse:[{matcher:'*',hooks:[{type:'command',command:hookCommand(hook,'PostToolUse')}]}],
+    Stop:[{hooks:[{type:'command',command:hookCommand(hook,'Stop')}]}]}},null,1)+'\n';
+   const file=join(home,'hooks.json');
+   if(!existsSync(file)||readFileSync(file,'utf8')!==hooks){const tmp=`${file}.${process.pid}.${Date.now()}`;writeFileSync(tmp,hooks,{mode:0o600});renameSync(tmp,file)}
+  }
   if(mcp){
    mkdirSync(home,{recursive:true,mode:0o700});
    const file=join(home,'kinetic.config.toml'),tmp=`${file}.${process.pid}.${Date.now()}`;
@@ -26,7 +38,7 @@ export const codex:Harness={
    renameSync(tmp,file);
    profile=['-p','kinetic'];
   }
-  return {argv:[bin,'exec','--json','--color','never','--dangerously-bypass-approvals-and-sandbox','--skip-git-repo-check','--ephemeral',...profile,...model?['-m',model]:[],'-'],
+  return {argv:[bin,'exec','--json','--color','never','--dangerously-bypass-approvals-and-sandbox','--skip-git-repo-check','--ephemeral',...hook?['--dangerously-bypass-hook-trust']:[],...profile,...model?['-m',model]:[],'-'],
    env:(mcp?{[MCP_TOKEN_ENV]:mcp.token}:{}) as Record<string,string>};
  },
  parser(now){

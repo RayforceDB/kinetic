@@ -555,6 +555,30 @@ every handoff. Operators and the brain may create more rooms (`room_create`).
   `approval.reply`. Mentions (`@brain`, `@LOGIN`, `@agent:TASK`, given or
   written in the text) route messages: outside its own thread an agent sees
   only messages that mention it or answer it.
+- **Live delivery.** A message for an agent that is working now reaches it at
+  its next step, without the agent asking: what mentions `@agent:TASK`, what
+  answers something the agent said, and what a person or the brain writes in
+  its own task thread (not notes, not approval replies). The hub pushes it to
+  the agent's node (`room.message` on the bus); the node puts it in the
+  workspace's inbox (`.kinetic/inbox/`, also `.kinetic/inbox.md`) and the
+  agent CLI's own hook shows it to the agent after its next tool call: Claude
+  Code (PostToolUse and Stop hooks through `--settings`), Codex
+  (`$CODEX_HOME/hooks.json`, run with `--dangerously-bypass-hook-trust`) and
+  Gemini CLI (an AfterTool hook in its settings). OpenCode has no such hook;
+  its prompt tells it to read `.kinetic/inbox.md` between steps. The node
+  reports `room.delivered` events (`state: delivered`, then `read` once the
+  agent was shown it), and the board shows them under the message. A person
+  talks into an agent only if they may read that task's thread.
+- **Someone always answers.** A message a person writes that reaches no
+  working agent and names no other person is for the brain: its event has
+  `for: 'brain'`. So does every message that mentions `@brain` or the name of a
+  token (the brain's, such as `@MorrowTeneral`), whoever writes it, except the
+  brain itself. "done?" in the thread of a finished task, or a question in
+  `#lobby`, is therefore the brain's to answer. The board says before sending
+  who will get a message, and when no brain is connected.
+- Read marks: the board keeps how far each signed-in person read each room
+  (`room.seen` on the bus, the `room_read` table); a first look counts
+  everything as read. Signed out, the browser keeps it.
 - Limits: 16 KiB a message, 20 messages a minute per speaker, 120 a minute
   per room. `kinetic-hub mute LOGIN|TOKEN` silences a person (and their
   agents) or a token.

@@ -502,6 +502,15 @@ export const migrations:((db:Database)=>void)[]=[
  // version 7 both may do everything; the scope only labels who acted in the audit trail.
  db=>{if(!columns(db,'token').has('scope'))db.run("ALTER TABLE token ADD COLUMN scope TEXT NOT NULL DEFAULT 'operator' CHECK (scope IN ('operator','brain'))")},
  db=>brainSchema(db),
+ // Version 9: how far each signed-in person has read each room (the board's unread marks), by
+ // GitHub account id: the seq of the last room.message they saw there.
+ db=>db.exec(`CREATE TABLE IF NOT EXISTS room_read (
+  account INTEGER NOT NULL,
+  room TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (account, room)
+ ) STRICT`),
 ];
 export const schemaVersion=migrations.length;
 

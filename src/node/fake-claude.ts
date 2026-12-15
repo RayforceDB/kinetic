@@ -1,6 +1,7 @@
 // A stand-in for `claude -p --output-format stream-json --verbose` in tests. It records how it was
 // called, edits the workspace like an agent would, and prints events shaped like the real CLI's.
 // FAKE_MODE (or FAKE_MODE_<AGENT> for one agent): edit (default) · slow (edits, then waits to be stopped) · quota · fail · approval · handoff
+// · inbox (after its first tool, runs the PostToolUse hook from --settings until it prints a room message, and says what it heard)
 import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 const mode=process.env.FAKE_MODE_CLAUDE??process.env.FAKE_MODE??'edit',log=process.env.FAKE_LOG;
@@ -36,6 +37,23 @@ if(mode==='handoff'){
  assistant([{type:'tool_use',id:'toolu_4',name:'mcp__kinetic__task.handoff',input:{to:'agent:t9',note:'needs Rust'}}]);
  toolResult('toolu_4','handed off to agent:t9');
  await new Promise(()=>{setInterval(()=>{},1000)}); // the node stops it
+}
+if(mode==='inbox'){
+ const argv=process.argv.slice(2),i=argv.indexOf('--settings');
+ const command=JSON.parse(argv[i+1]!).hooks.PostToolUse[0].hooks[0].command as string;
+ let heard='';
+ for(let n=0;n<400&&!heard;n++){
+  const r=Bun.spawnSync(['sh','-c',command],{stdin:new Blob([JSON.stringify({hook_event_name:'PostToolUse',tool_name:'Write'})])});
+  heard=r.stdout.toString().trim();
+  if(!heard)await Bun.sleep(25);
+ }
+ if(log)writeFileSync(join(log,`hook-${Date.now()}.out`),heard);
+ const context=heard?JSON.parse(heard).hookSpecificOutput.additionalContext:'';
+ assistant([{type:'tool_use',id:'toolu_5',name:'Read',input:{file_path:'README.md'}}]);
+ toolResult('toolu_5','# demo');
+ assistant([{type:'text',text:`Heard: ${context}`}],usage(5,40));
+ out({type:'result',subtype:'success',is_error:false,result:`Heard: ${context}`,total_cost_usd:0.01,num_turns:3,usage:usage(5,40)});
+ process.exit(0);
 }
 if(mode==='slow'){
  assistant([{type:'tool_use',id:'toolu_3',name:'mcp__kinetic__room.post',input:{room:'#lobby',text:'working on it'}}]);

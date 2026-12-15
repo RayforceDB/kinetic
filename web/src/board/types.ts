@@ -45,8 +45,15 @@ export type Message = {
   mentions: string[];
   reply_to?: number;
   decision?: "approve" | "deny";
+  /** "brain": the coordinator is the one to answer it (nobody working got it). */
+  for?: "brain";
 };
-export type RoomInfo = { room: string; public: boolean; task: number | null; messages: number; last_ts: number | null; recent: Message[] };
+/** last: the seq of its newest message; seen: how far this viewer read it; unread: messages by others since (at most 99). */
+export type RoomInfo = { room: string; public: boolean; task: number | null; messages: number; last?: number | null; last_ts: number | null; recent: Message[]; seen?: number; unread?: number };
+/** What became of a message meant for a running agent: in its inbox (delivered), shown to it (read). */
+export type Delivery = { seq: number; task: number; attempt: number; state: "delivered" | "read" };
+/** Who a message would reach (room.route). */
+export type Route = { agents: number[]; brain: boolean; mentions: string[]; brain_online: boolean };
 export type Waiting = {
   kind: "approval" | "question";
   request: number;
@@ -61,6 +68,7 @@ export type Waiting = {
 export type Viewer = { kind: "anonymous" | "person" | "brain" | "agent"; login?: string; operator: boolean; maintains: string[] };
 export type Snapshot = {
   seq: number;
+  brain?: { online: boolean };
   board: {
     viewer: Viewer;
     agents: { agents: number; nodes: number };

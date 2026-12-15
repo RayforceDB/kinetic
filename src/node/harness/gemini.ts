@@ -2,6 +2,7 @@ import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:f
 import {join} from 'node:path';
 import {duration,isQuota,quotaReset} from './quota';
 import {MCP_TOKEN_ENV,type Harness,type Signal,type Usage} from './types';
+import {hookCommand} from './inbox';
 
 // Google Gemini CLI: `gemini -p '' --output-format stream-json --yolo --skip-trust`, the prompt on
 // stdin (gemini puts stdin before the -p text). Checked against gemini-cli 0.73: events are init,
@@ -12,6 +13,9 @@ import {MCP_TOKEN_ENV,type Harness,type Signal,type Usage} from './types';
 // server goes in that user settings.json (headers expand $KINETIC_MCP_TOKEN from the environment,
 // so the file is the same for every run); user-level MCP servers only load in a trusted folder,
 // hence GEMINI_CLI_TRUST_WORKSPACE. MCP tools are named mcp_<server>_<tool>.
+// Room messages: the same settings.json has an AfterTool hook running the inbox hook (inbox.ts), with
+// hooksConfig.enabled; gemini appends its hookSpecificOutput.additionalContext to the tool result as
+// <hook_context> (read in gemini-cli 0.73's source; not run against a signed-in gemini here).
 const dir=(home:string)=>join(home,'.gemini');
 const n=(v:unknown)=>Number.isSafeInteger(v)&&(v as number)>0?v as number:0;
 function settings(home:string):Record<string,any>{
@@ -31,13 +35,16 @@ export function geminiApiKey(home:string,key:string){
 }
 
 export const gemini:Harness={
- name:'gemini',label:'Gemini CLI',bin:'gemini',package:'@google/gemini-cli',limit:'Gemini quota',
+ name:'gemini',label:'Gemini CLI',bin:'gemini',package:'@google/gemini-cli',limit:'Gemini quota',delivery:'hook',
  env:home=>({GEMINI_CLI_HOME:home,GEMINI_CLI_TRUST_WORKSPACE:'true',NO_BROWSER:'true'}),
- launch({bin,home,mcp,model}){
+ launch({bin,home,mcp,model,hook}){
   const s=settings(home),servers={...s.mcpServers};
   if(mcp)servers.kinetic={httpUrl:mcp.url,headers:{Authorization:`Bearer $${MCP_TOKEN_ENV}`},trust:true};
   else delete servers.kinetic;
-  if(JSON.stringify(servers)!==JSON.stringify(s.mcpServers??{}))save(home,{...s,mcpServers:servers});
+  const {AfterTool:_old,...hooks}={...s.hooks} as Record<string,unknown>,config={...s.hooksConfig};
+  if(hook){hooks.AfterTool=[{matcher:'*',hooks:[{type:'command',name:'kinetic-inbox',command:hookCommand(hook,'AfterTool')}]}];config.enabled=true}
+  const next={...s,mcpServers:servers,hooks,hooksConfig:config};
+  if(JSON.stringify(next)!==JSON.stringify(s))save(home,next);
   return {argv:[bin,'-p','','--output-format','stream-json','--yolo','--skip-trust',...model?['-m',model]:[]],env:(mcp?{[MCP_TOKEN_ENV]:mcp.token}:{}) as Record<string,string>};
  },
  parser(now){

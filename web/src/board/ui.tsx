@@ -166,11 +166,11 @@ export function Decide({ request, room, onDone }: { request: number; room: strin
 }
 
 /** One message in a room, styled by its kind. */
-export function MessageItem({ m, decided, canDecide, replyTo, onAnswer }: { m: Message; decided?: Message; canDecide?: boolean; replyTo?: Message; onAnswer?: (m: Message) => void }) {
+export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status }: { m: Message; decided?: Message; canDecide?: boolean; replyTo?: Message; onAnswer?: (m: Message) => void; status?: ReactNode }) {
   const me = useHub().session.user?.login;
   const kind = m.kind;
   return (
-    <li className={`msg k-${kind.replace(".", "-")} ${m.from.kind === "agent" ? "from-agent" : ""}`} id={`m${m.seq}`}>
+    <li className={`msg k-${kind.replace(".", "-")} ${m.from.kind === "agent" ? "from-agent" : ""} ${m.reply_to !== undefined ? "is-reply" : ""}`} id={`m${m.seq}`}>
       <div className="msg-head">
         <Speaker from={m.from} />
         {kind !== "message" && <span className={`kind kind-${kind.replace(".", "-")}`}>{KIND_LABEL[kind]}</span>}
@@ -195,6 +195,7 @@ export function MessageItem({ m, decided, canDecide, replyTo, onAnswer }: { m: M
           <p className="msg-foot waiting-note">Waiting for a maintainer of the project or an operator to approve or deny.</p>
         )
       )}
+      {status}
     </li>
   );
 }

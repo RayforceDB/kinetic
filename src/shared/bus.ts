@@ -69,6 +69,20 @@ export type ProjectItemsQuery = { repo: string };
 export type ProjectGive = { repo: string; number: number; role?: string };
 export type ProjectWithdraw = { repo: string; number: number };
 export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[A-Za-z0-9._/-]{1,140}$/.test(v);
+// Live delivery (ARCHITECTURE.md, Rooms). Hub to node: a room message for a running agent, one that
+// mentions @agent:TASK, answers something the agent said, or was written in its task thread by a
+// person or the brain. The node puts it in front of the agent at its next step.
+export type RoomDelivery = { task: string; attempt: number; seq: number; room: string; from: Record<string, unknown>; kind: MessageKind; text: string; reply_to?: number };
+// Node to hub: how far a delivered message got. delivered: in the agent's inbox; read: shown to the agent.
+export type DeliveryState = 'delivered' | 'read';
+export type RoomDelivered = { task: string; attempt: number; seq: number; state: DeliveryState };
+// The board: a signed-in person has read a room up to seq.
+export type RoomSeen = { room: string; seq: number };
+// The board's composer, before sending: who a message like this would reach (the working agents and
+// whether the brain answers). Nothing is posted.
+export type RoomRoute = { room: string; text?: string; kind?: MessageKind; mentions?: string[]; reply_to?: number };
+// A room.message event's for: 'brain' when the brain (the coordinator) is the one expected to answer it.
+export const FOR_BRAIN = 'brain';
 
 // Methods each side may call, with their params.
 export type NodeToHub = {
@@ -78,8 +92,9 @@ export type NodeToHub = {
   'task.get': TaskGet; 'messages.by': MessagesBy;
   'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
+  'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute;
 };
-export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event };
+export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event; 'room.message': RoomDelivery };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown, max = 1024) => typeof v === 'string' && v.length > 0 && v.length <= max;
@@ -133,6 +148,10 @@ export const check = {
   'project.withdraw': (p: unknown): ProjectWithdraw | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as ProjectWithdraw : null,
   'role.history': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,
   'role.remove': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,
+  'room.delivered': (p: unknown): RoomDelivered | null => isObj(p) && task(p) && pos(p.seq) && (p.state === 'delivered' || p.state === 'read') ? p as RoomDelivered : null,
+  'room.seen': (p: unknown): RoomSeen | null => isObj(p) && isRoom(p.room) && pos(p.seq) ? p as RoomSeen : null,
+  'room.route': (p: unknown): RoomRoute | null => isObj(p) && isRoom(p.room) && (p.text === undefined || text(p.text, 16 * 1024)) && (p.reply_to === undefined || pos(p.reply_to))
+    && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention))) ? p as RoomRoute : null,
   'role.define': (p: unknown): RoleDefine | null => isObj(p) && isRoleName(p.name) && typeof p.prompt === 'string' && text(p.prompt, limits.prompt)
     && (p.base === undefined || nat(p.base)) && (p.project === undefined || isRepo(p.project)) ? p as RoleDefine : null,
 };
@@ -147,6 +166,8 @@ export const checkFromHub = {
     && (p.parent === undefined || str(p.parent, 128))
     && (p.mcp === undefined || (isObj(p.mcp) && typeof p.mcp.url === 'string' && /^https?:\/\//.test(p.mcp.url) && str(p.mcp.token, 256))) ? p as TaskAssign : null,
   'task.cancel': (p: unknown): TaskCancel | null => isObj(p) && task(p) && text(p.reason, 1024) ? p as TaskCancel : null,
+  'room.message': (p: unknown): RoomDelivery | null => isObj(p) && task(p) && pos(p.seq) && isRoom(p.room) && isObj(p.from)
+    && MESSAGE_KINDS.includes(p.kind as MessageKind) && typeof p.text === 'string' && text(p.text, 16 * 1024) && (p.reply_to === undefined || pos(p.reply_to)) ? p as RoomDelivery : null,
   event: (p: unknown): Event | null => isObj(p) && pos(p.seq) && nat(p.ts) && str(p.type, 64) && typeof p.subject === 'string' ? p as Event : null,
 };
 

@@ -26,7 +26,8 @@ export type Parser={
  usage():Usage,
 };
 export type Mcp={url:string,token:string};
-export type LaunchInput={bin:string,dir:string,kinetic:string,home:string,mcp?:Mcp,model?:string|null};
+// hook: the inbox hook script (inbox.ts), for CLIs that run a command after each tool call.
+export type LaunchInput={bin:string,dir:string,kinetic:string,home:string,mcp?:Mcp,model?:string|null,hook?:string};
 // The prompt always goes on stdin, so its size is not bound by the command line.
 export type Launch={argv:string[],env:Record<string,string>};
 export type AuthState='ready'|'signed-out'|'missing'|'unknown';
@@ -46,5 +47,7 @@ export type Harness={
  login:{argv:(bin:string)=>string[],env?:Record<string,string>,help:string[]},
  /** What the CLI says once it is out of quota, for the contributor. */
  limit:string,
+ /** How room messages reach the running agent: its own hook after each tool call, or the inbox file it is told to read. */
+ delivery:'hook'|'file',
 };
 export const MCP_TOKEN_ENV='KINETIC_MCP_TOKEN';

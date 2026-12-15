@@ -10,29 +10,6 @@ import { Avatar, Link } from "./ui";
 // going on in each, the rooms with what is new, then the person and how to
 // give an agent's time. On narrow screens only the views remain, as a strip.
 
-const SEEN_KEY = "kinetic.board.seen";
-function readSeen(): Record<string, number> {
-  try { return JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}") ?? {}; } catch { return {}; }
-}
-/** Rooms count as read once their view was open with their latest message. */
-export function markSeen(room: string, ts: number | null) {
-  if (!ts) return;
-  const seen = readSeen();
-  if ((seen[room] ?? 0) >= ts) return;
-  seen[room] = ts;
-  try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch { /* private mode */ }
-  dispatchEvent(new Event("kinetic-seen"));
-}
-function useSeen() {
-  const [seen, setSeen] = useState(readSeen);
-  useEffect(() => {
-    const on = () => setSeen(readSeen());
-    addEventListener("kinetic-seen", on);
-    addEventListener("storage", on);
-    return () => { removeEventListener("kinetic-seen", on); removeEventListener("storage", on); };
-  }, []);
-  return seen;
-}
 function usePref(key: string, initial: boolean): [boolean, (v: boolean) => void] {
   const [v, set] = useState(() => { const s = localStorage.getItem(key); return s === null ? initial : s === "1"; });
   return [v, (x) => { set(x); try { localStorage.setItem(key, x ? "1" : "0"); } catch { /* ignore */ } }];
@@ -42,17 +19,11 @@ type Item = { to: string; label: string; icon: (typeof NavIcon)[keyof typeof Nav
 
 export function SideNav({ route }: { route: Route }) {
   const s = useHub();
-  const seen = useSeen();
   const cards = [...s.work.values()];
   const doing = cards.filter((c) => c.state === "assigned").length;
   const rooms = [...s.rooms.values()].filter((r) => r.last_ts).sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0));
-  const unread = rooms.filter((r) => (r.last_ts ?? 0) > (seen[r.room] ?? 0) && r.messages > 0);
-  // A first visit starts with everything read: only what arrives later counts as new.
-  useEffect(() => {
-    if (!s.ready || localStorage.getItem(SEEN_KEY) !== null) return;
-    for (const r of s.rooms.values()) markSeen(r.room, r.last_ts);
-    if (!s.rooms.size) try { localStorage.setItem(SEEN_KEY, "{}"); } catch { /* ignore */ }
-  }, [s.ready]);
+  // Rooms with messages this viewer has not seen: the hub keeps the count (or this browser, signed out).
+  const unread = rooms.filter((r) => (r.unread ?? 0) > 0);
   const groups: { label: string; items: Item[] }[] = [
     { label: "Overview", items: [
       { to: "/", label: "Everything", icon: NavIcon.everything, views: ["everything"] },
@@ -92,7 +63,7 @@ export function SideNav({ route }: { route: Route }) {
           <p className="side-label">Recent rooms</p>
           <ul className="side-rooms">
             {rooms.slice(0, 6).map((r) => {
-              const isNew = (r.last_ts ?? 0) > (seen[r.room] ?? 0);
+              const n = r.unread ?? 0;
               const fresh = (s.pulse.get(r.room) ?? 0) > Date.now() - 60_000;
               const I = r.public ? Hash : Lock;
               return (
@@ -100,7 +71,7 @@ export function SideNav({ route }: { route: Route }) {
                   <Link to={roomPath(r.room)} className={route.view === "room" && route.room === r.room ? "on" : undefined}>
                     <I aria-hidden="true" className="sm" />
                     <span className="side-text ellipsis">{roomTitle(r.room)}</span>
-                    {fresh ? <span className="dot live" title="Active now" /> : isNew ? <span className="unread" title="New messages" /> : null}
+                    {n > 0 ? <span className={`unread-n ${fresh ? "fresh" : ""}`} title={`${n} new message${n === 1 ? "" : "s"}`}>{n > 98 ? "99+" : n}</span> : fresh ? <span className="dot live" title="Active now" /> : null}
                   </Link>
                 </li>
               );

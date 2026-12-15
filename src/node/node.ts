@@ -58,6 +58,8 @@ export function startNode(o:NodeOptions){
  // An enabled agent that is not installed cannot take work either.
  const ready=()=>{const w=want(db,active().length,now());return {agents:stopped||!w.usable.some(n=>bin(n))?0:w.agents,projects:w.projects}};
  const bus=busClient({url:busUrl(o.origin),publicKey:o.publicKey,key:o.key,outbox:box,ready,assign,cancel,log,WebSocket:o.WebSocket,
+  // A room message for a running agent: into its workspace's inbox, where its hook shows it at the next step.
+  message:d=>{const r=runs.get(`${d.task}#${d.attempt}`);if(!r)return;r.run.deliver(d);record(db,'room',`${label(r.a)} · message #${d.seq} in ${d.room} for the agent`);changed()},
   onState:s=>{
    record(db,"connection",s.text);
    // The hub releases every attempt of a node whose socket closed, so ours are another agent's

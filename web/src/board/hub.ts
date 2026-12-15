@@ -20,6 +20,8 @@ export type State = {
   rooms: Map<string, RoomInfo>;
   waiting: Waiting[];
   pulse: Map<string, number>; // room -> when its latest message arrived live
+  /** Whether the brain (the coordinator) is connected and listening to rooms. */
+  brain: boolean;
   error: string | null;
 };
 
@@ -35,6 +37,7 @@ const empty = (): State => ({
   rooms: new Map(),
   waiting: [],
   pulse: new Map(),
+  brain: false,
   error: null,
 });
 
@@ -184,12 +187,14 @@ function apply(e: HubEvent) {
       }
       break;
     case "room.message": {
-      const m: Message = { seq: e.seq, ts: e.ts, room: e.subject, from: e.data.from, kind: e.data.kind ?? "message", text: e.data.text, mentions: e.data.mentions ?? [],
-        ...(e.data.reply_to !== undefined ? { reply_to: e.data.reply_to } : {}), ...(e.data.decision ? { decision: e.data.decision } : {}) };
+      const m = toMessage(e);
       const rooms = new Map(state.rooms);
       const t = /^#task\/(\d+)$/.exec(e.subject);
       const r = rooms.get(e.subject) ?? { room: e.subject, public: false, task: t ? Number(t[1]) : null, messages: 0, last_ts: null, recent: [] };
-      rooms.set(e.subject, { ...r, messages: r.messages + 1, last_ts: e.ts, recent: [...r.recent, m].slice(-3) });
+      const mine = !!state.viewer.login && m.from.kind === "person" && m.from.login?.toLowerCase() === state.viewer.login.toLowerCase();
+      const read = mine ? { seen: e.seq, unread: 0 } : { unread: (r.unread ?? 0) + (e.seq > (r.seen ?? 0) ? 1 : 0) };
+      rooms.set(e.subject, { ...r, ...read, messages: r.messages + 1, last: e.seq, last_ts: e.ts, recent: [...r.recent, m].slice(-3) });
+      if (mine && state.viewer.kind === "anonymous") remember(e.subject, e.seq, r.messages + 1);
       const pulse = new Map(state.pulse);
       pulse.set(e.subject, Date.now());
       let waiting = state.waiting;
@@ -209,6 +214,40 @@ function apply(e: HubEvent) {
   for (const l of listeners) l(e);
 }
 
+/** A room.message event as a message. */
+export function toMessage(e: HubEvent): Message {
+  return { seq: e.seq, ts: e.ts, room: e.subject, from: e.data.from, kind: e.data.kind ?? "message", text: e.data.text, mentions: e.data.mentions ?? [],
+    ...(e.data.reply_to !== undefined ? { reply_to: e.data.reply_to } : {}), ...(e.data.decision ? { decision: e.data.decision } : {}), ...(e.data.for === "brain" ? { for: "brain" as const } : {}) };
+}
+
+// How far this board read each room. Signed in, the hub keeps it (room_read); signed out, this
+// browser does: the seq of the last message seen and how many messages the room had then.
+const READ_KEY = "kinetic.board.read";
+type Local = Record<string, { seq: number; n: number }>;
+function local(): Local | null {
+  try { const v = localStorage.getItem(READ_KEY); return v === null ? null : (JSON.parse(v) ?? {}); } catch { return {}; }
+}
+function remember(room: string, seq: number, n: number) {
+  const all = local() ?? {};
+  all[room] = { seq: Math.max(seq, all[room]?.seq ?? 0), n: Math.max(n, all[room]?.n ?? 0) };
+  try { localStorage.setItem(READ_KEY, JSON.stringify(all)); } catch { /* private mode */ }
+}
+function setRoom(room: string, patch: Partial<RoomInfo>) {
+  const r = state.rooms.get(room);
+  if (!r) return;
+  const rooms = new Map(state.rooms);
+  rooms.set(room, { ...r, ...patch });
+  set({ rooms });
+}
+/** The viewer has seen a room up to seq (its view is open and visible). */
+export function markRead(room: string, seq: number | null | undefined) {
+  const r = state.rooms.get(room);
+  if (!seq || !r || ((r.seen ?? 0) >= seq && !r.unread)) return;
+  setRoom(room, { seen: Math.max(seq, r.seen ?? 0), unread: 0 });
+  if (state.viewer.kind === "person") void call("room.seen", { room, seq }).catch(() => {});
+  else remember(room, seq, r.messages);
+}
+
 async function session(): Promise<Session> {
   try {
     const r = await fetch("/auth/session", { credentials: "same-origin", cache: "no-store" });
@@ -221,14 +260,24 @@ async function session(): Promise<Session> {
 
 function load(s: Snapshot) {
   const b = s.board;
+  let rooms = b.rooms;
+  if (b.viewer.kind !== "person") {
+    // Signed out: this browser's own cursors. A first visit starts with everything read.
+    const mine = local();
+    if (mine === null) for (const r of rooms) remember(r.room, r.last ?? 0, r.messages);
+    const now = local() ?? {};
+    if (mine === null && !rooms.length) try { localStorage.setItem(READ_KEY, "{}"); } catch { /* ignore */ }
+    rooms = rooms.map((r) => { const c = now[r.room]; return { ...r, seen: c?.seq ?? 0, unread: Math.min(99, Math.max(0, r.messages - (c?.n ?? 0))) }; });
+  }
   set({
     ready: true,
+    brain: !!s.brain?.online,
     viewer: b.viewer,
     agents: b.agents,
     today: b.today,
     work: new Map(b.work.map((c) => [c.id, c])),
     projects: b.projects.map((p) => p.repo),
-    rooms: new Map(b.rooms.map((r) => [r.room, r])),
+    rooms: new Map(rooms.map((r) => [r.room, r])),
     waiting: b.waiting,
   });
 }
@@ -258,6 +307,13 @@ async function open() {
     // Not in the log: a project's issues or pull requests changed on GitHub.
     if (m.method === "project.items") {
       for (const l of listeners) l({ seq: 0, ts: Date.now(), type: "project.items", subject: String(m.params?.repo ?? ""), data: {} });
+      return;
+    }
+    // Whether the brain listens; how far this person read a room (on another of their boards).
+    if (m.method === "presence") return set({ brain: !!m.params?.brain });
+    if (m.method === "room.seen") {
+      const r = state.rooms.get(m.params?.room);
+      if (r && m.params.seq >= (r.seen ?? 0)) setRoom(r.room, { seen: m.params.seq, unread: 0 });
       return;
     }
     if (m.method !== "hello") return;

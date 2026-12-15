@@ -24,7 +24,7 @@ function run(agent:AgentName,mode:string,a=assignment({mcp}),now?:()=>Date){
 const until=(f:()=>boolean)=>new Promise<void>(r=>{const t=setInterval(()=>{if(f()){clearInterval(t);r()}},20)});
 
 const expected:Record<'codex'|'gemini'|'opencode',{argv:string[],usage:object}>={
- codex:{argv:['exec','--json','--color','never','--dangerously-bypass-approvals-and-sandbox','--skip-git-repo-check','--ephemeral','-p','kinetic','-'],usage:{input_tokens:36972,output_tokens:149}},
+ codex:{argv:['exec','--json','--color','never','--dangerously-bypass-approvals-and-sandbox','--skip-git-repo-check','--ephemeral','--dangerously-bypass-hook-trust','-p','kinetic','-'],usage:{input_tokens:36972,output_tokens:149}},
  gemini:{argv:['-p','','--output-format','stream-json','--yolo','--skip-trust'],usage:{input_tokens:5400,output_tokens:120}},
  opencode:{argv:['run','--format','json','--auto'],usage:{input_tokens:18651+1792+209+20480,output_tokens:44+67+3+1,cost_usd:0.0025}},
 };
@@ -58,10 +58,19 @@ for(const agent of ['codex','gemini','opencode'] as const)describe(agent,()=>{
    expect(call.env.CODEX_HOME).toBe(join(state,'codex'));
    expect(call.codexProfile).toContain('[mcp_servers.kinetic]\nurl = "https://hub.example/mcp"\nbearer_token_env_var = "KINETIC_MCP_TOKEN"\n');
    expect(call.codexProfile).not.toContain('tok-123'); // the token stays in the run's environment
+   // Room messages: hooks.json runs the inbox hook after each tool call and on stop.
+   const hooks=JSON.parse(readFileSync(join(state,'codex','hooks.json'),'utf8')).hooks;
+   expect(hooks.PostToolUse[0].hooks[0].command).toBe(`sh ${JSON.stringify(join(state,'hooks','kinetic-inbox-hook.sh'))} PostToolUse`);
+   expect(hooks.Stop[0].hooks[0].command).toContain('Stop');
   }
+  // Every run finds its own inbox from the environment.
+  expect(call.env.KINETIC_INBOX).toBe(join(call.cwd,'.kinetic','inbox'));
+  expect(call.prompt).toContain(agent==='opencode'?'Read that file between steps':'[Kinetic room message]');
   if(agent==='gemini'){
    expect(call.env.GEMINI_CLI_HOME).toBe(join(state,'gemini'));expect(call.env.GEMINI_CLI_TRUST_WORKSPACE).toBe('true');
    expect(call.geminiSettings.mcpServers.kinetic).toEqual({httpUrl:'https://hub.example/mcp',headers:{Authorization:'Bearer $KINETIC_MCP_TOKEN'},trust:true});
+   expect(call.geminiSettings.hooksConfig.enabled).toBe(true);
+   expect(call.geminiSettings.hooks.AfterTool[0]).toMatchObject({matcher:'*',hooks:[{type:'command',command:`sh ${JSON.stringify(join(state,'hooks','kinetic-inbox-hook.sh'))} AfterTool`}]});
   }
   if(agent==='opencode'){
    expect(call.env.XDG_CONFIG_HOME).toBe(join(state,'opencode','config'));expect(call.env.XDG_DATA_HOME).toBe(join(state,'opencode','data'));

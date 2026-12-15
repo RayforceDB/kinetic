@@ -51,3 +51,18 @@ maybe('a pause hands the task back to the hub with its work',async()=>{
   expect(t.events('task.released').find(e=>e.subject===id).reason).toBe('yield');
  }finally{await t.close()}
 },30000);
+
+maybe('a message in the task thread reaches the running agent through its hook; the hub hears delivered and read',async()=>{
+ const t=await setup('inbox');
+ try{
+  await t.until(()=>t.node.bus.online());
+  const id=t.open();
+  await t.until(()=>t.node.snapshot().running.some(r=>r.task===id&&r.phase==='running'));
+  const brain=t.h.token('brain');
+  const m=await t.h.tool(brain,'room_post',{room:`#task/${id}`,text:'Please also cover the empty input.'});
+  await t.until(()=>t.events('task.done').some(e=>e.subject===id));
+  expect((t.h.db.query('SELECT output FROM task WHERE id=?').get(Number(id)) as any).output).toContain('Please also cover the empty input.');
+  await t.until(()=>t.events('room.delivered').filter(e=>e.seq===m.seq).length===2);
+  expect(t.events('room.delivered').map(e=>[e.subject,e.task,e.state])).toEqual([[`#task/${id}`,Number(id),'delivered'],[`#task/${id}`,Number(id),'read']]);
+ }finally{await t.close()}
+},30000);

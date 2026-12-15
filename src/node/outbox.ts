@@ -4,7 +4,8 @@ import type {Database} from 'bun:sqlite';
 // and leaves only when the hub has answered it. After a reconnect the bus client sends whatever is
 // still here, in order. Journal and checkpoint messages carry a per-attempt `n`, and done, yield
 // and fail end an attempt, so a message the hub already had is harmless when it comes again.
-export type Method='task.journal'|'task.usage'|'task.checkpoint'|'task.done'|'task.yield'|'task.fail';
+// room.delivered: a room message the hub pushed is in the agent's inbox, or the agent read it.
+export type Method='task.journal'|'task.usage'|'task.checkpoint'|'task.done'|'task.yield'|'task.fail'|'room.delivered';
 export type Item={id:number,method:Method,params:Record<string,unknown>};
 const TABLE='CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,method TEXT NOT NULL,task TEXT NOT NULL,attempt INTEGER NOT NULL,params TEXT NOT NULL,at INTEGER NOT NULL)';
 

@@ -3,11 +3,15 @@ import {join} from 'node:path';
 import type {JournalEntry} from '../../shared/bus';
 import {isQuota,quotaReset} from './quota';
 import type {Harness,Signal,Usage} from './types';
+import {hookCommand} from './inbox';
 
 // Claude Code: `claude -p --output-format stream-json --verbose --dangerously-skip-permissions`,
 // the prompt on stdin, the hub's MCP server from a per-run --mcp-config. Events: system init,
 // assistant messages (text and tool_use blocks, usage per message), user messages (tool_result
 // blocks), rate_limit_event, and one result with the final text, totals and cost.
+// Room messages: --settings adds PostToolUse and Stop hooks that run the inbox hook (inbox.ts); its
+// hookSpecificOutput.additionalContext reaches the model after the tool result, also in -p mode
+// (checked against Claude Code 2.1.347).
 /** Usage from stream-json: per assistant message (deduplicated by message id), then the result's totals. */
 export function usageTracker(){
  const byMessage=new Map<string,{i:number,o:number}>();let total:Usage={input_tokens:0,output_tokens:0},last=JSON.stringify(total);
@@ -38,12 +42,15 @@ export function usageTracker(){
 const kinetic=(name:string)=>name.startsWith('mcp__kinetic__')?name.slice(14):undefined;
 
 export const claude:Harness={
- name:'claude',label:'Claude Code',bin:'claude',limit:'Claude usage limit',
+ name:'claude',label:'Claude Code',bin:'claude',limit:'Claude usage limit',delivery:'hook',
  env:home=>({CLAUDE_CONFIG_DIR:home,DISABLE_AUTOUPDATER:'1'}),
- launch({bin,kinetic:dir,mcp}){
+ launch({bin,kinetic:dir,mcp,hook}){
   const file=mcp?join(dir,'mcp.json'):null;
   if(file)writeFileSync(file,JSON.stringify({mcpServers:{kinetic:{type:'http',url:mcp!.url,headers:{Authorization:`Bearer ${mcp!.token}`}}}},null,1),{mode:0o600});
-  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[]],env:{}};
+  const settings=hook?['--settings',JSON.stringify({hooks:{
+   PostToolUse:[{matcher:'*',hooks:[{type:'command',command:hookCommand(hook,'PostToolUse')}]}],
+   Stop:[{hooks:[{type:'command',command:hookCommand(hook,'Stop')}]}]}})]:[];
+  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[],...settings],env:{}};
  },
  parser(now){
   const usage=usageTracker();

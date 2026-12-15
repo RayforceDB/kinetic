@@ -1,5 +1,5 @@
 import {sign,type KeyObject} from 'node:crypto';
-import {authMessage,checkFromHub,codes,fail,limits,parseMessage,reply,request,type Ready,type TaskAssign,type TaskCancel} from '../shared/bus';
+import {authMessage,checkFromHub,codes,fail,limits,parseMessage,reply,request,type Ready,type RoomDelivery,type TaskAssign,type TaskCancel} from '../shared/bus';
 import type {Item,Outbox} from './outbox';
 
 // The node's one connection to its hub: a WebSocket to /bus/v1 carrying JSON-RPC 2.0. The hub
@@ -12,6 +12,8 @@ export type Accept={ok:true}|{ok:false,code:number,message:string};
 export type BusOptions={
  url:string,publicKey:string,key:KeyObject,outbox:Outbox,
  ready:()=>Ready,assign:(a:TaskAssign)=>Accept,cancel:(c:TaskCancel)=>void,
+ // A room message for one of this node's running agents (live delivery).
+ message?:(d:RoomDelivery)=>void,
  onState?:(s:BusState)=>void,log?:(line:string)=>void,
  WebSocket?:typeof WebSocket,random?:()=>number,base?:number,cap?:number,
 };
@@ -81,6 +83,12 @@ export function busClient(o:BusOptions){
    const c=checkFromHub['task.cancel'](m.params);
    if(!c){answer(fail(id??0,codes.params,'invalid task.cancel'));return}
    o.cancel(c);answer(reply(id??0,{ok:true}));return;
+  }
+  if(m.method==='room.message'){
+   const d=checkFromHub['room.message'](m.params);
+   if(d)o.message?.(d);else log('ignored an invalid room.message');
+   if(id!==undefined)answer(d?reply(id,{ok:true}):fail(id,codes.params,'invalid room.message'));
+   return;
   }
   if(id!==undefined)answer(fail(id,codes.method,`unknown method ${m.method}`));
  }

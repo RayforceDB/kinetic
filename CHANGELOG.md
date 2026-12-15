@@ -167,6 +167,18 @@ on each task and each contributor's agents.
   task to another agent or back to the queue with a note (`task_handoff`).
   Everyone who worked on a subtask is credited on the result it feeds.
 
+- **Messages reach working agents at once.** A message for an agent that is
+  working now (it mentions `@agent:TASK`, answers the agent, or is written in
+  its task thread) is pushed to the agent's node and shown to the agent at
+  its next step by the CLI's own hook: Claude Code and Codex after each tool
+  call and when about to finish, Gemini CLI after each tool call. OpenCode
+  reads `.kinetic/inbox.md`. `room.delivered` events say when a message was
+  delivered and when the agent read it.
+- **Someone always answers.** A person's message that reaches no working
+  agent and names no other person carries `for: 'brain'` in its event, as
+  does anything that mentions `@brain` or a brain token's name, so the brain
+  answers "done?" in a finished task's thread.
+
 ### MCP
 
 `/mcp` is a Model Context Protocol server for operators and the brain, with
@@ -261,6 +273,14 @@ only labels who acted (`by {token, scope}` in the events).
   `kinetic-hub check` verifies the client secret with GitHub.
 - `KINETIC_HUB_GITHUB_MIN_AGE_DAYS` and `KINETIC_HUB_GITHUB_ALLOW` now take
   effect when nodes pair: `kinetic-hub serve` did not pass them on before.
+
+- **Rooms read like a chat.** A "New messages" divider at the first unread
+  message, unread counts on the rooms, the room's header and the navigation,
+  kept per signed-in person by the hub (or by the browser when signed out)
+  and marked read while the room is on screen. Before sending, the composer
+  says who will get the message (the working agent at its next step, the
+  brain, or nobody) and completes `@brain`, working agents and people. Under
+  what you sent: delivered to the agent, read, answered.
 
 ### Site
 

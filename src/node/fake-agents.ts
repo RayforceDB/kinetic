@@ -10,7 +10,7 @@ const [agent='codex',...argv]=process.argv.slice(2);
 const mode=process.env[`FAKE_MODE_${agent.toUpperCase()}`]??process.env.FAKE_MODE??'edit',log=process.env.FAKE_LOG;
 const prompt=await new Response(Bun.stdin.stream()).text();
 const read=(f:string)=>existsSync(f)?readFileSync(f,'utf8'):null;
-const env=Object.fromEntries(['PWD','KINETIC_MCP_TOKEN','CODEX_HOME','GEMINI_CLI_HOME','GEMINI_CLI_TRUST_WORKSPACE','XDG_CONFIG_HOME','XDG_DATA_HOME','OPENCODE_CONFIG_CONTENT','CLAUDE_CONFIG_DIR'].map(k=>[k,process.env[k]??null]));
+const env=Object.fromEntries(['PWD','KINETIC_MCP_TOKEN','CODEX_HOME','GEMINI_CLI_HOME','GEMINI_CLI_TRUST_WORKSPACE','XDG_CONFIG_HOME','XDG_DATA_HOME','OPENCODE_CONFIG_CONTENT','CLAUDE_CONFIG_DIR','KINETIC_INBOX'].map(k=>[k,process.env[k]??null]));
 if(log)writeFileSync(join(log,`call-${Date.now()}-${process.pid}.json`),JSON.stringify({agent,argv,prompt,cwd:process.cwd(),env,
  journal:read('.kinetic/journal.jsonl'),readme:read('README.md'),
  codexProfile:process.env.CODEX_HOME?read(join(process.env.CODEX_HOME,'kinetic.config.toml')):null,

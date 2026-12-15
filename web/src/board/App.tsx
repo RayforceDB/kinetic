@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowUpRight, CircleCheck, Coins, Hand, LogOut, Bot } from "lucide-react";
-import { SideNav, markSeen } from "./nav";
+import { SideNav } from "./nav";
 import { Logo } from "../site/logo";
 import { signInUrl, signOut, useHub } from "./hub";
 import { cost, tokens } from "./format";
@@ -121,8 +121,6 @@ export function App() {
     const n = names[route.view];
     document.title = n ? `${n} - Kinetic board` : `Kinetic board - ${location.host}`;
   }, [path]);
-  const seenRoom = route.view === "room" ? s.rooms.get(route.room)?.last_ts ?? null : null;
-  useEffect(() => { if (route.view === "room") markSeen(route.room, seenRoom); }, [route.view === "room" ? route.room : "", seenRoom]);
   return (
     <>
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); main.current?.focus(); }}>Skip to content</a>

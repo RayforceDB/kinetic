@@ -34,17 +34,20 @@ export type StartedHub={url:string,origin:string,db:Database,hub:Hub,stop:()=>Pr
  tool:(token:string,name:string,args?:Record<string,unknown>)=>Promise<any>,
 };
 
-const origin='https://hub.test';
+const testOrigin='https://hub.test';
 let counter=0;
 
-export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier'>>&{db?:Database,fake?:FakeGitHub}={}):Promise<StartedHub>{
+// tls: served over https on a fixed port, with the hub's origin https://localhost:PORT, so a
+// browser's board signs in (screenshots).
+export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier'>>&{db?:Database,fake?:FakeGitHub,tls?:{port:number,cert:string,key:string}}={}):Promise<StartedHub>{
  const db=opts.db??new Database(':memory:');
- const {fake,...rest}=opts;
+ const {fake,tls,...rest}=opts;
+ const origin=tls?`https://localhost:${tls.port}`:testOrigin;
  const hub=createHub({db,origin,verifier:'0'.repeat(64),log:()=>{},webhookSecret:'test-webhook-secret',
   ...fake?{githubApp:githubApp({appId:1,privateKey:fake.key,fetch:fake.fetch})}:{},...rest});
- const server=Bun.serve({hostname:'127.0.0.1',port:0,development:false,
+ const server=Bun.serve({hostname:tls?'localhost':'127.0.0.1',port:tls?.port??0,development:false,...tls?{tls:{cert:tls.cert,key:tls.key}}:{},
   fetch:(req,self)=>hub(req,'127.0.0.1',self),websocket:hub.websocket});
- const url=`http://127.0.0.1:${server.port}`;
+ const url=tls?`https://localhost:${tls.port}`:`http://127.0.0.1:${server.port}`;
  const started:StartedHub={url,origin,db,hub,
   async stop(){await hub.stop();await server.stop(true)},
   pairNode(o={}){

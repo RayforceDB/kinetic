@@ -10,6 +10,8 @@ import {MCP_TOKEN_ENV,type Harness,type Signal,type Usage} from './types';
 // responseHeaders}}}. It exits 0 even after an error. Its config, login and sessions follow the XDG
 // directories, kept under ~/.kinetic/opencode. Per run, OPENCODE_CONFIG_CONTENT grants every
 // permission and adds the hub's MCP server ({env:...} reads the token); its tools are <server>_<tool>.
+// Room messages: OpenCode has no command hook that adds to what the model reads (its plugins are
+// JavaScript modules, not checked here), so the agent is told to read .kinetic/inbox.md between steps.
 const n=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&v>0?v:0;
 const xdg=(home:string)=>({XDG_CONFIG_HOME:join(home,'config'),XDG_DATA_HOME:join(home,'data'),XDG_STATE_HOME:join(home,'state'),XDG_CACHE_HOME:join(home,'cache')});
 /** When a 429's headers say to come back, as epoch ms; 0 when they do not. */
@@ -24,7 +26,7 @@ function retryAt(headers:unknown,now:Date):number{
 }
 
 export const opencode:Harness={
- name:'opencode',label:'OpenCode',bin:'opencode',package:'opencode-ai',limit:'OpenCode provider limit',
+ name:'opencode',label:'OpenCode',bin:'opencode',package:'opencode-ai',limit:'OpenCode provider limit',delivery:'file',
  env:home=>({...xdg(home),OPENCODE_DISABLE_AUTOUPDATE:'1'}),
  launch({bin,mcp,model}){
   const config={$schema:'https://opencode.ai/config.json',autoupdate:false,share:'disabled',permission:'allow',
