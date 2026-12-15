@@ -265,7 +265,7 @@ test('project items: anyone lists them; maintainers and operators give and withd
   const list=await boards.anon.request('project.items',{repo});
   expect(list.can_give).toBe(false);
   expect(list.items.map((i:any)=>[i.number,i.kind,i.labels])).toEqual([[9,'issue',['kinetic:fix']],[12,'pr',['bug']]]);
-  expect(list.items[0].tasks).toEqual([{id,role:'fix',state:'assigned'}]);
+  expect(list.items[0].tasks).toEqual([{id,role:'fix',state:'assigned',pull_url:null}]);
   expect(list.items[1].url).toBe(`https://github.com/${repo}/pull/12`);
   // Kept for a minute: other boards do not ask GitHub again.
   const can:Record<string,boolean>={};
