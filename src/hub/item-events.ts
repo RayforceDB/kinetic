@@ -205,6 +205,12 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    });
   },
   known,
+  // A pull request as GitHub has it now, read at start-up rather than told by a webhook: its row
+  // (head included, so a result finishing on an older head is stale) is brought up to date quietly.
+  refresh(repo:string,pr:Record<string,any>){
+   if(!posInt(pr.number))return;
+   keep(summary(repo,'pr',pr),typeof pr.head?.sha==='string'?pr.head.sha:null);
+  },
  };
 }
 export type ItemEvents=ReturnType<typeof itemEvents>;

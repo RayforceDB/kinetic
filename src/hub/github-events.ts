@@ -136,7 +136,9 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   base:kind==='pr'?o.base??null:null,draft:item.draft===true,bot:record(item.user)?.type==='Bot'||String(record(item.user)?.login??'').endsWith('[bot]'),
   labels:labelsOf(item).filter((l:unknown):l is string=>typeof l==='string'),url:typeof item.html_url==='string'?item.html_url:null,opening:o});
  // What the rules of the project open for this webhook (rules.ts). A new head first makes earlier results stale.
- async function ruleEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,item:Record<string,any>,repo:string):Promise<string|null>{
+ // still: asked after each await, right before anything opens; false opens nothing more (a start-up's
+ // replay a webhook has overtaken, missedPush). Webhooks pass none.
+ async function ruleEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,item:Record<string,any>,repo:string,still?:()=>boolean):Promise<string|null>{
   if(!rules||item.state!=='open')return null;
   if(kind==='pr'&&action==='synchronize'&&typeof item.head?.sha==='string')rules.headMoved(repo,item.number,item.head.sha);
   const label=typeof record(p.label)?.name==='string'?String(p.label.name):null;
@@ -148,12 +150,12 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   ]:action==='labeled'&&label?[`issue.labeled:${label}`]:[];
   if(!triggers.length||!rules.wants(repo,triggers))return null;
   const o=kind==='pr'?pullOpening(repo,item):await issueOpening(repo,item,String(record(p.repository)?.default_branch??'main'),record(p.installation)?.id??null);
-  if(!o)return null;
-  const fired=await rules.fire(triggers,ruleItem(kind,item,o));
+  if(!o||(still&&!still()))return null;
+  const fired=await rules.fire(triggers,ruleItem(kind,item,o),still);
   return fired.length?`rules ${fired.map(f=>`${f.rule}:${f.opened.join(',')||'-'}`).join(' ')}`:null;
  }
  // Kinetic's labels: kinetic and kinetic:ROLE ask for a role's work.
- async function labelEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,item:Record<string,any>,repo:string){
+ async function labelEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,item:Record<string,any>,repo:string,still?:()=>boolean){
   if(item.state!=='open'||item.draft===true)return 'ignored';
   // A label just added asks for that role's work, even if it was done before. Anything else (a new
   // push, reopening, adding an unrelated label) does not redo finished work.
@@ -164,6 +166,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const o=kind==='pr'?pullOpening(repo,item):await issueOpening(repo,item,String(record(p.repository)?.default_branch??'main'),record(p.installation)?.id??null);
   if(!o)return 'ignored';
   if(!added)names=names.filter(r=>!finished(repo,item.number,r,kind==='pr'?o.ref:null));
+  if(still&&!still())return 'ignored';
   return names.length?`opened ${openFor(o,names).join(',')}`:'ignored';
  }
 
@@ -219,26 +222,56 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  const finished=(repo:string,number:number,role:string,ref:string|null)=>!!db.query(
   `SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state='done'${ref?' AND ref=?':''} LIMIT 1`)
   .get(...(ref?[repo,number,role,ref]:[repo,number,role]) as [string,number,string]);
- // Why a live task the label listings did not account for is to end, asked of GitHub for its item
- // as it is now (the listings may lag, or a label may have been added since); null keeps it.
- // Checked in order: unreadable (throw, or a status other than 200/404/410) keeps it; 404/410 is
- // 'gone'; not open is 'closed'; a task a pipeline rule opened (rule_task) is then kept, as it was
- // never owned by a label, so labels and draft are not checked for it; no label for the role is
- // 'no longer labelled'; a draft pull request is 'draft'. Webhooks differ (see event): removing a
- // label cancels that role's tasks, rule tasks included, as 'unlabeled', and converted_to_draft or
- // a deleted issue cancels nothing. A task kept because its item could not be read is checked again
- // at the next start-up.
- async function staleReason(inst:number,repo:string,t:{id:number,kind:string,number:number,role:string}):Promise<string|null>{
+ // A live task the label listings did not account for, asked of GitHub for its item as it is now
+ // (the listings may lag, or a label may have been added since): {why} ends it, {item} is the item
+ // read to decide further (moved and kept), null keeps it. Unreadable (throw, or a status other than
+ // 200/404/410) keeps it; 404/410 is 'gone'; not open is 'closed'. A task kept because its item
+ // could not be read is checked again at the next start-up.
+ async function current(inst:number,repo:string,t:{id:number,kind:string,number:number}):Promise<{why:string}|{item:Record<string,any>}|null>{
   let r:{status:number,body:unknown};
   try{r=await app!.installationCall(inst,'GET',`/repos/${repo}/${t.kind==='pr'?'pulls':'issues'}/${t.number}`)}
   catch(e){log({level:'warn',job:'reconcile',repo,number:t.number,task:t.id,error:String((e as Error)?.message??e).slice(0,200)});return null}
-  if(r.status===404||r.status===410)return 'gone';
+  if(r.status===404||r.status===410)return {why:'gone'};
   const item=record(r.body);
   if(r.status!==200||!item){log({level:'warn',job:'reconcile',repo,number:t.number,task:t.id,status:r.status});return null}
-  if(item.state!=='open')return 'closed';
+  if(item.state!=='open')return {why:'closed'};
+  return {item};
+ }
+ // Why a live task on an open item is to end, null keeps it: a task a pipeline rule opened
+ // (rule_task) is kept, as it was never owned by a label, so labels and draft are not checked for
+ // it; no label for the role is 'no longer labelled'; a draft pull request is 'draft'. Webhooks
+ // differ (see event): removing a label cancels that role's tasks, rule tasks included, as
+ // 'unlabeled', and converted_to_draft or a deleted issue cancels nothing.
+ function staleReason(repo:string,t:{id:number,kind:string,number:number,role:string},item:Record<string,any>):string|null{
   if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND task=?').get(repo,t.number,t.role,t.id))return null;
   if(!roles(item,t.kind==='pr'?'pr':'issue').includes(t.role))return 'no longer labelled';
   return t.kind==='pr'&&item.draft===true?'draft':null;
+ }
+ // A pull request that got a new head while the hub was down: what the synchronize webhook it
+ // missed would have done (event), once per pull request and start-up. Its row takes the new head,
+ // results finished on older heads are marked stale (rules.ts, headMoved), the rules listening for
+ // pull_request.synchronize (and pull_request.kinetic, on Kinetic's own) open their roles at the new
+ // head, and so do its kinetic labels for work not done there yet; each supersedes the live task of
+ // its role at the old head. Rules and coord.open never open the same (item, role, head) twice, so
+ // a start-up again opens nothing more. A live task nothing opened over keeps running, as after a
+ // live push, and its result is marked stale when it finishes. Returns how many tasks it opened.
+ // knew: the head the hub knew before GitHub was asked. A webhook about the item since (the row's head
+ // is no longer knew) knows more than the answer, so nothing is replayed; and one arriving while the
+ // replay awaits (a rule's changed files) moves the row off this head, after which the replay opens
+ // nothing more, in rules or by label, and so cannot supersede the webhook's work at the newer head.
+ async function missedPush(repo:string,pr:Record<string,any>,knew:string|null){
+  const head=String(pr.head.sha);
+  const now=()=>items.known(repo,pr.number)?.head??null;
+  if(now()!==knew)return 0;
+  const at=()=>coord.liveTasks(repo,pr.number).filter(t=>t.ref===head).length;
+  const had=at();
+  items.refresh(repo,pr);
+  const still=()=>now()===head;
+  if(rules)await ruleEvent('pr','synchronize',{},pr,repo,still);
+  await labelEvent('pr','synchronize',{},pr,repo,still);
+  const opened=Math.max(0,at()-had);
+  log({level:'info',job:'reconcile',repo,number:pr.number,head,moved:true,opened});
+  return opened;
  }
  // Opens tasks for a project's labelled open items, and cancels live tasks whose label or item is
  // gone (staleReason).
@@ -256,15 +289,37 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const seen=new Set<string>();let opened=0;
   const info=record(await app.installationJson(inst,`/repos/${project.fullName}`));
   const defaultBranch=typeof info?.default_branch==='string'?info.default_branch:'main';
-  const items=new Map<number,Record<string,any>>();
-  for(const label of labels)for(const i of await list(inst,`/repos/${project.fullName}/issues?labels=${label}&state=open`))if(posInt(i?.number))items.set(i.number,i);
-  for(const item of items.values()){
+  const listed=new Map<number,Record<string,any>>();
+  for(const label of labels)for(const i of await list(inst,`/repos/${project.fullName}/issues?labels=${label}&state=open`))if(posInt(i?.number))listed.set(i.number,i);
+  // Pull requests found at a new head (missedPush), each handled once.
+  const moved=new Set<number>();
+  for(const item of listed.values()){
    const kind=item.pull_request?'pr':'issue';
    let o:Omit<Opening,'role'>|null;
    if(kind==='pr'){
+    const knew=items.known(project.fullName,item.number)?.head??null;
     const pr=record(await app.installationJson(inst,`/repos/${project.fullName}/pulls/${item.number}`));
     if(!pr||pr.state!=='open'||pr.draft===true)continue;
     o=pullOpening(project.fullName,{...pr,labels:item.labels});
+    // A webhook told the hub of another head while GitHub was being asked: it knows more than this
+    // answer, and has opened (or superseded) what that head needs. Nothing here acts on the older
+    // answer, and the item's tasks are left to that webhook rather than checked against it below.
+    const now=items.known(project.fullName,item.number)?.head??null;
+    if(o&&now!==knew&&now!==o.ref){
+     for(const t of coord.liveTasks(project.fullName,item.number))seen.add(`${item.number} ${t.role}`);
+     for(const r of roles(item,kind))seen.add(`${item.number} ${r}`);
+     continue;
+    }
+    // The hub knew another head, or has live work at one, and no webhook told it of the item
+    // meanwhile: a push it missed. (A webhook at this very head is not overtaken: what it did not
+    // open, the labels below open there, once.)
+    const behind=!!o&&((!!knew&&knew!==o.ref)||coord.liveTasks(project.fullName,item.number).some(t=>t.ref!==o!.ref));
+    if(o&&behind&&now===knew){
+     for(const r of roles(item,kind))seen.add(`${item.number} ${r}`);
+     moved.add(item.number);
+     opened+=await missedPush(project.fullName,{...pr,labels:item.labels},knew);
+     continue;
+    }
    }else o=await issueOpening(project.fullName,item,defaultBranch,inst);
    if(!o)continue;
    const names=roles(item,kind);
@@ -278,9 +333,20 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   for(const id of before){
    const t=isLive(id);
    if(!t||seen.has(`${t.number} ${t.role}`))continue;
-   const why=await staleReason(inst,project.fullName,t);
+   // The head the hub knew before asking: a webhook about the item while the answer is awaited knows more than it.
+   const knew=items.known(project.fullName,t.number)?.head??null;
+   const c=await current(inst,project.fullName,t);
    // Asked again after the await: the task may have ended or been superseded meanwhile.
-   if(why&&isLive(id)){coord.cancel(id,why);cancelled++}
+   if(!c||!isLive(id))continue;
+   if('why' in c){coord.cancel(id,c.why);cancelled++;continue}
+   const head=t.kind==='pr'&&typeof c.item.head?.sha==='string'?c.item.head.sha:null;
+   if(head&&head!==t.ref){
+    if((items.known(project.fullName,t.number)?.head??null)!==knew)continue;
+    if(!moved.has(t.number)){moved.add(t.number);opened+=await missedPush(project.fullName,c.item,knew)}
+    if(!isLive(id))continue;
+   }
+   const why=staleReason(project.fullName,t,c.item);
+   if(why){coord.cancel(id,why);cancelled++}
   }
   return {opened,cancelled};
  }

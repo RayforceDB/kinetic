@@ -447,6 +447,33 @@ secret set:
   `draft` or `gone`. Webhooks also use `closed`. Only start-up uses
   `no longer labelled`, `gone` and `draft`; a webhook that removes a label
   uses `unlabeled`.
+  A pull request whose head moved while the hub was down (GitHub reports a
+  head other than the one the hub recorded, or than a live task's) is handled
+  as the missed `synchronize` webhook would have been, once per start-up: the
+  hub records the new head, so results finished on the old head are marked
+  stale and published with a stale banner; rules on `pull_request.synchronize`
+  (and `pull_request.kinetic` on Kinetic's own pull requests) open their roles
+  at the new head, and so do its `kinetic` labels; each new task supersedes the
+  live task of its role at the old head. If nothing opens a role at the new head
+  (say, a rule only on `pull_request.opened`), its old task keeps running, as
+  after a live push, and its result is marked stale when it finishes. If the
+  pull request cannot be read, nothing changes until the next start-up. If a
+  webhook about the pull request arrives while it is being read, the webhook
+  decides: a labelled pull request read at a head the webhook has moved past
+  gets nothing opened at that head, and a replay that a webhook for a newer
+  head overtakes while it waits (say, for the changed files a rule's `paths`
+  needs) opens nothing more, by rule or by label, so the newer head's tasks
+  are never superseded by older ones. The webhook that moved the head is
+  trusted to have opened what that head needs, which `synchronize` does. A
+  webhook that records a head but opens nothing (`edited`, a submitted
+  review) leaves the new head without the labels' and push rules' work if
+  its `synchronize` never arrived. There is no periodic reconciliation, so
+  only a later webhook repairs this without a restart: another push
+  (`synchronize`), `labeled` (that role), `reopened` or `ready_for_review`.
+  At the next start-up the labels open their roles at the recorded head. Push
+  rules are replayed there too, but only if the pull request still has live
+  tasks at an older head. Another start-up opens nothing again: the same role is never opened
+  twice at the same head.
   Finished tasks not yet published are published. There are no periodic loops.
 - **Publishing**, the moment a task is done (`task.done`):
   - a non-empty final patch becomes a branch `kinetic/task-ID`, created by the
