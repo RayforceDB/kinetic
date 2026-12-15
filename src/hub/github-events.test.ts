@@ -184,3 +184,25 @@ test('the hub creates the kinetic labels in every project, and a new role\'s lab
   expect(gh.labels.get('octo/project')).toEqual(['kinetic:review','kinetic:triage']);
  }finally{await h.stop()}
 });
+
+test('finished work is not redone by a restart, a new push to the default branch or an unrelated label',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.github.reconcile();
+  const issue=()=>tasks(h).filter(t=>t.number===6);
+  expect(issue().length).toBe(1);
+  h.db.run("UPDATE task SET state='done' WHERE number=6");   // as if an agent finished it
+  // A restart after the default branch moved on: the issue stays done.
+  gh.refs.set('octo/project main','c'.repeat(40));
+  await h.hub.github.reconcile();
+  expect(issue().length).toBe(1);
+  // Adding an unrelated label does not reopen it.
+  expect((await (await h.webhook('issues',gh.payload('labeled','octo/project',6,{label:{name:'bug'}}))).json()).result).toBe('ignored');
+  expect(issue().length).toBe(1);
+  // Labelling it again asks for the work anew.
+  const r=await (await h.webhook('issues',gh.payload('labeled','octo/project',6,{label:{name:'kinetic:fix'}}))).json();
+  expect(r.result).toMatch(/^opened /);
+  expect(issue().length).toBe(2);
+ }finally{await h.stop()}
+});

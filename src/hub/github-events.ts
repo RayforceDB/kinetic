@@ -111,11 +111,16 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   }
   if(!['labeled','opened','reopened','ready_for_review','synchronize'].includes(action))return 'ignored';
   if(item.state!=='open'||item.draft===true)return 'ignored';
-  const names=roles(item,kind);
+  // A label just added asks for that role's work, even if it was done before. Anything else (a new
+  // push, reopening, adding an unrelated label) does not redo finished work.
+  const added=action==='labeled'?roleFor(record(p.label)?.name,kind):null;
+  if(action==='labeled'&&!added)return 'ignored';
+  let names=added?[added]:roles(item,kind);
   if(!names.length)return 'ignored';
   const o=kind==='pr'?pullOpening(repo,item):await issueOpening(repo,item,String(record(p.repository)?.default_branch??'main'),record(p.installation)?.id??null);
   if(!o)return 'ignored';
-  return `opened ${openFor(o,names).join(',')}`;
+  if(!added)names=names.filter(r=>!finished(repo,item.number,r,kind==='pr'?o.ref:null));
+  return names.length?`opened ${openFor(o,names).join(',')}`:'ignored';
  }
 
  async function list(inst:number,path:string):Promise<any[]>{
@@ -150,6 +155,10 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   if(e.type!=='role.defined'||!app)return;
   for(const p of listProjects(db))void ensureLabels(p.installationId,p.fullName,[]).catch(err=>log({level:'error',job:'labels',repo:p.fullName,error:String((err as Error)?.message??err).slice(0,300)}));
  });
+ // Whether an item's work for a role is done: for a pull request at this head, for an issue at all.
+ const finished=(repo:string,number:number,role:string,ref:string|null)=>!!db.query(
+  `SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state='done'${ref?' AND ref=?':''} LIMIT 1`)
+  .get(...(ref?[repo,number,role,ref]:[repo,number,role]) as [string,number,string]);
  // Opens tasks for a project's labelled open items, and cancels live tasks whose label or item is gone.
  async function reconcileProject(repo:string){
   if(!app)return {opened:0,cancelled:0};
@@ -175,7 +184,9 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    if(!o)continue;
    const names=roles(item,kind);
    for(const r of names)seen.add(`${item.number} ${r}`);
-   opened+=openFor(o,names).length;
+   // Work already finished stays finished across restarts: an issue once per label, a pull request once per head.
+   // Labelling again (a webhook) asks for it anew.
+   opened+=openFor(o,names.filter(r=>!finished(project.fullName,item.number,r,kind==='pr'?o.ref:null))).length;
   }
   let cancelled=0;
   for(const t of db.query<{number:number,role:string},[string]>("SELECT DISTINCT number,role FROM task WHERE lower(repo)=lower(?) AND parent IS NULL AND state IN ('open','assigned','waiting')").all(project.fullName))
