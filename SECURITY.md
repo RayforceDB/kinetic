@@ -34,12 +34,20 @@ Only the latest release receives fixes.
   and every result is attributed to the account that produced it. The
   attempt's MCP token reaches only the hub's room and task tools for that
   attempt and expires with it.
-- **Hubs.** Node requests are signed with Ed25519, are bound to a
-  60-second window and cannot be replayed. Pairing and the node channel are
-  rate limited and size limited.
-- **Projects.** Tasks carry public pull request diffs only. Model output is
-  treated as untrusted data.
+- **Hubs.** A node proves its paired Ed25519 key by signing a fresh nonce the
+  hub sends on each bus connection, so a signature cannot be replayed.
+  Operator and brain tokens are stored only as SHA-256 hashes; an attempt's
+  token sees only that attempt. GitHub webhooks are verified with the App's
+  secret. Pairing, the bus, MCP and the REST API are rate limited and size
+  limited, and the public API never returns keys, journals, patches or model
+  output.
+- **Projects.** The hub takes work only from public repositories that
+  installed its GitHub App, and only for items a maintainer labelled. Results
+  come back as a comment and, when an agent changed code, a pull request from
+  a `kinetic/task-ID` branch: nothing is merged, approved or pushed to an
+  existing branch. Model output is untrusted data: mentions and issue
+  references in it are neutralized before it is posted.
 
 A contributor's agent usage counts against their own provider plan or API
-key. The local limits (`kinetic pause`, task limits, project choice) are
-theirs to set.
+key. The local limits (`kinetic pause`, agents at once, active hours, a daily
+cap, project choice) are theirs to set.

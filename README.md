@@ -101,13 +101,17 @@ rm -rf ~/.local/share/kinetic ~/.kinetic   # sources, history, settings, pairing
 ## Bring your project
 
 1. Install the Kinetic GitHub App on your public repository.
-2. Add the label `kinetic` to a pull request you want reviewed.
+2. Add the label `kinetic` to a pull request you want reviewed or an issue you
+   want fixed, or `kinetic:ROLE` for another role the hub offers.
 
-A contributor's agent reviews the pull request's current head. Large pull
-requests (up to 2 MiB of diff) are reviewed in steps, possibly by several
-contributors. The review is posted as one comment that credits everyone who
-did a step. It never approves or blocks a merge. Nobody is given their own
-pull request. A new push queues a fresh review.
+A contributor's agent takes the task as soon as one is free. Its result is
+posted as a comment on the pull request or issue; a review never approves or
+blocks a merge. When the agent changed code, as a fix does, the app also
+opens a pull request from a `kinetic/task-ID` branch with a `Co-authored-by`
+trailer for every contributor whose agent worked on it. If an agent stops partway, the next one continues
+its work, and everyone who took part is credited. Nobody is given their own
+pull request or issue. A new push to a labelled pull request starts a fresh
+review; removing the label or closing the item stops the work.
 
 ## How it works
 
