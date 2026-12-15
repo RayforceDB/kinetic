@@ -44,7 +44,7 @@ export function finishRate(finished: number, attempted: number): number | null {
 }
 
 /** Sections of the home page that links can jump to: #/how, #/give, ... */
-export const SECTIONS = ["how", "handoff", "guarantees", "fairness", "safety", "api", "oss", "give", "bring", "live", "hubs"] as const;
+export const SECTIONS = ["how", "talk", "give", "bring", "safety", "live", "hub"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 export interface Route {

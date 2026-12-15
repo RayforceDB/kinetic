@@ -151,7 +151,7 @@ test('the public site is served with a strict content security policy',async()=>
   expect(r.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
   expect((await r.text()).length).toBeGreaterThan(500);
  }
- const img=await send('/img/hero-1280.webp');
+ const img=await send('/img/hero-1536.webp');
  expect(img.status).toBe(200);
  expect(img.headers.get('content-type')).toBe('image/webp');
  expect(img.headers.get('content-security-policy')).toContain("default-src 'none'");

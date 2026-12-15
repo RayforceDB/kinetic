@@ -87,9 +87,13 @@ async function build(t: Target) {
     minify: true,
   });
   check(css, `${t.name} stylesheet`);
+  const woff = async (pkg: string, file: string) => (await font(pkg, file)).toString("base64");
+  const face = (family: string, weight: string, b64: string) =>
+    `@font-face{font-family:"${family}";font-weight:${weight};font-display:swap;src:url(data:font/woff2;base64,${b64}) format("woff2")}`;
   const faces = [
-    `@font-face{font-family:Manrope;font-weight:200 800;src:url(data:font/woff2;base64,${(await font("@fontsource-variable/manrope", "manrope-latin-wght-normal.woff2")).toString("base64")})}`,
-    `@font-face{font-family:"JetBrains Mono";font-weight:100 800;font-display:swap;src:url(data:font/woff2;base64,${(await font("@fontsource-variable/jetbrains-mono", "jetbrains-mono-latin-wght-normal.woff2")).toString("base64")})}`,
+    face("Orbitron", "400 900", await woff("@fontsource-variable/orbitron", "orbitron-latin-wght-normal.woff2")),
+    face("Inter", "100 900", await woff("@fontsource-variable/inter", "inter-latin-wght-normal.woff2")),
+    face("JetBrains Mono", "100 800", await woff("@fontsource-variable/jetbrains-mono", "jetbrains-mono-latin-wght-normal.woff2")),
   ];
   await Bun.write(join(t.out, "style.css"), (await readFile(join(t.out, "style.css"), "utf8")) + faces.join(""));
 

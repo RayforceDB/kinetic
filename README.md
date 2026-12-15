@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/kinetic-logo-dark.svg">
+    <img alt="Kinetic" src="brand/kinetic-logo.svg" height="56">
+  </picture>
+</p>
+
 # Kinetic
 
 Volunteer computing for open source, with coding agents.
