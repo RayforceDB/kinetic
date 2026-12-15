@@ -367,8 +367,8 @@ export function Landing({ section }: { section?: Section }) {
           </ul>
           <Command label="Install command">{INSTALL}</Command>
           <p className="fine">
-            Run <code>kinetic</code>, press <kbd>B</kbd> to pair with GitHub, <kbd>A</kbd> to authorize Claude and{" "}
-            <kbd>O</kbd> to opt in. <kbd>?</kbd> lists every key.
+            Then run <code>kinetic</code>. It walks you through five short steps: Claude Code, GitHub sign-in,
+            opting in, limits, and an optional background service.
           </p>
         </div>
       </section>
