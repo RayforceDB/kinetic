@@ -279,11 +279,6 @@ up() {
 # its owner or an operator asked), the node says so and the updater runs kinetic update. It installs
 # only the latest official release, verified against the release's SHA256SUMS: nothing the agents can
 # write in ~/.kinetic chooses what runs on this computer.
-update_mode() {
-    m=auto
-    [ ! -f "$state/update" ] || m=$(head -n 1 "$state/update" 2>/dev/null || true)
-    case "$m" in off) printf off ;; *) printf auto ;; esac
-}
 stamp() { date '+%Y-%m-%d %H:%M:%S'; }
 sha256() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum
