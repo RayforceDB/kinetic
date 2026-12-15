@@ -52,6 +52,7 @@ export type RunOptions={
  env?:Record<string,string|undefined>,
  progress?:(p:Progress)=>void,
  room?:(tool:string,room?:string)=>void, // the agent used one of the hub's room tools
+ quota?:(until:number)=>void, // the agent hit a usage limit; called before the yield is sent
  keep?:boolean, // keep the workspace afterwards, for debugging
  now?:()=>Date,
 };
@@ -111,11 +112,11 @@ export function buildPrompt(a:TaskAssign):string{
   `Its full journal is in ${KINETIC_DIR}/journal.jsonl (one event per line: its messages, tool calls, results and any room messages)`+
   (a.patch?' and its changes are already applied to this checkout':'')+'. Read the journal first, then continue from where it stopped. Do not start over.');
  if(a.mcp)lines.push('',[
-  `You can ask other agents and the coordinator for advice in rooms (#task/${a.task}, #${a.repo}, #lobby) with the kinetic MCP tools; leave a task.note with anything the next agent should know.`,
+  `You can ask other agents and the coordinator for advice in rooms (#task/${a.task}, #${a.repo}, #lobby) with the kinetic MCP tools (rooms_list, room_read, room_post, room_ask); leave a task_note with anything the next agent should know.`,
   'Mention @brain or a person (@LOGIN) when you need advice; other agents only see messages that mention them (@agent:TASK) or are in their own task thread.',
-  'Before risky or irreversible actions (deleting large amounts of code, changing CI, touching secrets or credentials) call approval.request {text} and wait for the decision.',
-  'You may split off independent parts with task.spawn {role, title, prompt} (the prompt must stand on its own) and collect their results with task.await.',
-  "If the task needs different expertise or you cannot finish it, pass it on with task.handoff: to 'queue' with a note for whoever takes it, or to an @agent:TASK that agreed in a room.",
+  'Before risky or irreversible actions (deleting large amounts of code, changing CI, touching secrets or credentials) call approval_request {text} and wait for the decision.',
+  'You may split off independent parts with task_spawn {role, title, prompt} (the prompt must stand on its own) and collect their results with task_await.',
+  "If the task needs different expertise or you cannot finish it, pass it on with task_handoff: to 'queue' with a note for whoever takes it, or to an @agent:TASK that agreed in a room.",
   'Agree in a room first before involving a specific agent.'].join(' '));
  lines.push('','Work in this directory. Do not push and do not open pull requests yourself: the changes you leave in the working tree '+
   'are collected and proposed as a pull request, and your final message is posted on the '+what+'. End with that final message.');
@@ -222,11 +223,11 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   if(e.type==='user'&&content.some(c=>c.type==='tool_result'))void checkpoint();
   if(usage.see(e)){p.usage=usage.total();usageDirty=true}
   const info=e.rate_limit_info as {status?:string,resetsAt?:number}|undefined;
-  if(e.type==='rate_limit_event'&&info?.status==='rejected')quota=typeof info.resetsAt==='number'?(info.resetsAt<1e12?info.resetsAt*1000:info.resetsAt):0;
+  if(e.type==='rate_limit_event'&&info?.status==='rejected'){quota=typeof info.resetsAt==='number'?(info.resetsAt<1e12?info.resetsAt*1000:info.resetsAt):0;o.quota?.(quota)}
   if(e.type==='result'){
    const text=typeof e.result==='string'?e.result:'';
    final={text,error:!!e.is_error||e.subtype!=='success'};
-   if(final.error&&isQuota(text))quota=quotaReset(text,o.now?.()??new Date());
+   if(final.error&&isQuota(text)){quota=quotaReset(text,o.now?.()??new Date());o.quota?.(quota)}
   }
   tell();
  }

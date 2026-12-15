@@ -73,7 +73,7 @@ test('a continuation applies the previous patch, writes its journal and says to 
  // The hub's MCP endpoint goes to the agent as a server with the attempt's token.
  expect(call.argv.slice(-3)).toEqual(['--mcp-config',join(call.cwd,'.kinetic','mcp.json'),'--strict-mcp-config']);
  expect(call.mcp).toEqual({mcpServers:{kinetic:{type:'http',url:'https://hub.example/mcp',headers:{Authorization:'Bearer tok-123'}}}});
- expect(call.prompt).toContain('#task/t1');expect(call.prompt).toContain('task.note');expect(call.prompt).toContain('approval.request');
+ expect(call.prompt).toContain('#task/t1');expect(call.prompt).toContain('task_note');expect(call.prompt).toContain('approval_request');expect(call.prompt).toContain('task_handoff');
  // Both agents' work is in the final patch.
  expect(h.of('task.done')[0].patch).toContain('+edited by fake claude\n+edited by fake claude');
 });

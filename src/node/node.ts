@@ -31,14 +31,21 @@ export function startNode(o:NodeOptions){
  const box=outbox(db);
  const runs=new Map<string,{a:TaskAssign,run:AgentRun,started:number,continued:boolean}>();
  const listeners=new Set<()=>void>();
- let queued=false,wake:ReturnType<typeof setTimeout>|undefined,stopped=false;
+ let wasOnline=false,queued=false,wake:ReturnType<typeof setTimeout>|undefined,stopped=false;
  // Many events arrive together (a chunk of agent output); watchers get one update for them.
  function changed(){if(queued)return;queued=true;queueMicrotask(()=>{queued=false;for(const f of listeners)try{f()}catch{};control?.publish()})}
  const active=()=>[...runs.values()].filter(r=>r.run.progress().phase!=='stopping');
  const label=(a:TaskAssign)=>`${a.repo}#${a.number} ${a.role.name}`;
- const ready=()=>{const w=want(db,active().length,now());return {agents:w.agents,projects:w.projects}};
+ // Stopping, the node is ready for nothing, and says so before it hands its work back.
+ const ready=()=>{const w=want(db,active().length,now());return {agents:stopped?0:w.agents,projects:w.projects}};
  const bus=busClient({url:busUrl(o.origin),publicKey:o.publicKey,key:o.key,outbox:box,ready,assign,cancel,log,WebSocket:o.WebSocket,
-  onState:s=>{record(db,"connection",s.text);changed()}});
+  onState:s=>{
+   record(db,"connection",s.text);
+   // The hub releases every attempt of a node whose socket closed, so ours are another agent's
+   // now: stop them; what they did is in the outbox and goes when the node is back.
+   if(s.kind!=='online'&&wasOnline)for(const r of active())r.run.stop('stopped');
+   wasOnline=s.kind==='online';changed();
+  }});
 
  function assign(a:TaskAssign){
   const id=`${a.task}#${a.attempt}`;
@@ -51,7 +58,9 @@ export function startNode(o:NodeOptions){
   record(db,continued?'resumed':'started',`${label(a)} · ${continued?`continuing another agent's work (${a.journal.length} events${a.patch?', changes applied':''})`:a.title.slice(0,80)}${sub}`);
   const run=runAgent(a,{work:o.work,claude:o.claude,gitBase:o.gitBase,keep:o.keep,env:o.env,now,
    send:(method,params)=>box.put(method,params),progress:changed,
-   room:(tool,room)=>record(db,'room',`${label(a)} · ${tool}${room?' '+room:''}`)});
+   room:(tool,room)=>record(db,'room',`${label(a)} · ${tool}${room?' '+room:''}`),
+   // The hub must hear "no capacity" before the yield, or it hands the task straight back.
+   quota:until=>{if(readSettings(db).quotaUntil===null){writeSettings(db,{quotaUntil:until});quotaNote(until)}refresh()}});
   runs.set(id,{a,run,started:now().getTime(),continued});
   run.end.then(end=>{
    runs.delete(id);
@@ -62,10 +71,7 @@ export function startNode(o:NodeOptions){
    else if(end.outcome==='cancelled')record(db,'cancelled',`${label(a)} · cancelled by the hub`);
    else if(end.outcome==='handed-off')record(db,'handed-off',`${label(a)} · handed off to ${end.reason==='queue'?'the queue':'@'+end.reason.replace(/^@/,'')}`);
    else record(db,'failed',`${label(a)} · ${end.reason.slice(0,140)}`);
-   if(end.quota){
-    writeSettings(db,{quotaUntil:end.quota.until});
-    record(db,'settings',end.quota.until?`Claude usage limit · taking work again at ${new Date(end.quota.until).toLocaleString()}`:'Claude usage limit · taking no work until kinetic resume');
-   }
+   if(end.quota&&readSettings(db).quotaUntil===null){writeSettings(db,{quotaUntil:end.quota.until});quotaNote(end.quota.until)}
    refresh();
   },e=>{runs.delete(id);log(`run ${id} crashed: ${(e as Error)?.message}`);refresh()});
   refresh();
@@ -73,17 +79,19 @@ export function startNode(o:NodeOptions){
  }
  // A handoff the agent made is released by the hub as a cancel with reason 'handoff': the agent stops,
  // the workspace goes as a last checkpoint, and the outbox keeps flushing.
+ const quotaNote=(until:number)=>record(db,'settings',until?`Claude usage limit · taking work again at ${new Date(until).toLocaleString()}`:'Claude usage limit · taking no work until kinetic resume');
  function cancel(c:TaskCancel){runs.get(`${c.task}#${c.attempt}`)?.run.stop(/^handoff\b/.test(c.reason)?'handoff':'cancel')}
  // Applies the current choices: hands back work beyond what may run now, tells the hub, and
  // schedules the next moment the answer changes by itself.
  function refresh(){
   if(stopped)return;
   const w=want(db,active().length,now()),running=active();
+  // The hub hears the new capacity first: a yield it got before would come straight back.
+  bus.refresh();
   if(running.length>w.agents){
    const why:YieldReason=w.reason==='paused'||w.reason==='disabled'?'paused':w.reason==='quota'?'quota':'limit';
    for(const r of running.sort((x,y)=>y.started-x.started).slice(0,running.length-w.agents))r.run.stop(why);
   }
-  bus.refresh();
   clearTimeout(wake);wake=undefined;
   if(w.wake!==undefined)wake=setTimeout(refresh,Math.min(MAX_WAIT,Math.max(0,w.wake-now().getTime()+50)));
   changed();
@@ -107,7 +115,7 @@ export function startNode(o:NodeOptions){
   subscribe(f:()=>void){listeners.add(f);return ()=>{listeners.delete(f)}},
   /** Hands every running attempt back ('stopped'), waits for the hub to have it, and closes. */
   async stop(grace=15000){
-   if(stopped)return;stopped=true;clearTimeout(wake);
+   if(stopped)return;stopped=true;clearTimeout(wake);bus.refresh();
    for(const r of runs.values())r.run.stop('stopped');
    let t:ReturnType<typeof setTimeout>|undefined;
    await Promise.race([Promise.allSettled([...runs.values()].map(r=>r.run.end)),new Promise(r=>t=setTimeout(r,grace))]);clearTimeout(t);

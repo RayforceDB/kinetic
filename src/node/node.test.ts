@@ -36,6 +36,8 @@ function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:strin
  const calls=()=>readdirSync(log).map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
  return {...s,bus,n,socket,calls,async close(){await n.stop(3000);bus.stop()}};
 }
+// The hub must hear that the node has no room before it gets the work back.
+const readyBeforeYield=(t:ReturnType<typeof node>)=>{const g=t.bus.got,y=g.findIndex(x=>x.method==='task.yield');expect(y).toBeGreaterThan(-1);expect(g.findIndex(x=>x.method==='ready'&&x.params.agents===0)).toBeLessThan(y)};
 const idle=(n:ReturnType<typeof node>['n'])=>new Promise<void>(r=>{const f=()=>{if(!n.snapshot().running.length){off();r()}};const off=n.subscribe(f);f()});
 
 test('the node proves its key, says what it is ready for, runs an assignment and drains its outbox',async()=>{
@@ -89,6 +91,7 @@ test('a pause hands running work back with its checkpoint and says agents 0',asy
  const y=await t.bus.waitFor(g=>g.method==='task.yield');
  expect(y.params).toEqual({task:'t1',attempt:1,reason:'paused'});
  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===0);
+ readyBeforeYield(t);
  // Paused: a new assignment is refused as busy.
  const r=await t.bus.call('task.assign',assignment({task:'t2'}));
  expect(r.error.code).toBe(4029);
@@ -123,6 +126,25 @@ test('what the hub did not acknowledge is sent again after a reconnect',async()=
  await t.close();
 });
 
+test('a lower limit hands back the newest work; a lost connection stops the rest and resends it',async()=>{
+ const t=node('slow');
+ await t.bus.waitFor(g=>g.method==='ready');
+ await t.bus.call('task.assign',assignment({task:'a'}));
+ await t.bus.waitFor(g=>g.method==='task.checkpoint'&&g.params.task==='a');
+ await t.bus.call('task.assign',assignment({task:'b'}));
+ await t.bus.waitFor(g=>g.method==='task.checkpoint'&&g.params.task==='b');
+ writeSettings(t.db,{agents:1});await notify(t.socket);
+ expect((await t.bus.waitFor(g=>g.method==='task.yield')).params).toEqual({task:'b',attempt:1,reason:'limit'});
+ expect(t.n.snapshot().running.map(r=>r.task)).toEqual(['a']);
+ const before=t.bus.got.length;
+ t.bus.drop();
+ await idle(t.n);
+ // Back online, the hub gets what the stopped agent sent last.
+ await t.bus.waitFor((g)=>t.bus.got.indexOf(g)>=before&&g.method==='task.yield'&&g.params.task==='a');
+ expect(await t.n.bus.drained(3000)).toBe(true);
+ await t.close();
+});
+
 test('a quota message yields the attempt and stops taking work until the reset',async()=>{
  const t=node('quota');
  await t.bus.waitFor(g=>g.method==='ready');
@@ -130,6 +152,7 @@ test('a quota message yields the attempt and stops taking work until the reset',
  expect((await t.bus.waitFor(g=>g.method==='task.yield')).params.reason).toBe('quota');
  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===0);
  expect(readSettings(t.db).quotaUntil).toBe(1900000000000);
+ readyBeforeYield(t);
  expect(t.n.snapshot().reason).toBe('Claude usage limit reached');
  await t.close();
 });
