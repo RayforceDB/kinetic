@@ -83,3 +83,78 @@ test('a failed publication is retried once per failure, and task_republish start
   await expect(h.tool(token,'task_republish',{task:String(id)})).rejects.toThrow('superseded');
  }finally{await h.stop()}
 });
+
+const readme='diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# Project\n+# Project!\n';
+
+test('a retry does not publish a stale result, and resumption at start skips work no longer wanted',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
+ try{
+  await h.hub.start();
+  // The first try fails; before the retry, the result goes stale.
+  gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
+  const id=await finish(h,readme);
+  await h.hub.publish.idle();
+  h.db.run('UPDATE task SET stale_at=1 WHERE id=?',[id]);
+  for(let i=0;i<50&&!events(h,'task.publish_skipped').length;i++)await Bun.sleep(10);
+  await h.hub.publish.idle();
+  expect(events(h,'task.publish_skipped')).toEqual([{subject:String(id),reason:'stale',detail:expect.stringContaining('newer head')}]);
+  expect(h.hub.coord.task(id)).toMatchObject({published_at:null,publish_tries:5,publish_error:expect.stringMatching(/^Skipped \(stale\)/)});
+  expect(gh.pulls).toHaveLength(0);
+  expect(gh.comments.get('octo/project#6')??[]).toHaveLength(0);
+  // Resumption at start: each reason in turn.
+  const reset=(sql='')=>h.db.run(`UPDATE task SET stale_at=NULL,publish_tries=1,publish_error='GitHub response 502',ended_at=?${sql} WHERE id=?`,[h.hub.store.now(),id]);
+  const reason=async()=>{await h.hub.publish.pending();return events(h,'task.publish_skipped').at(-1)?.reason};
+  reset(',ended_at=1');
+  expect(await reason()).toBe('too-old');
+  reset();
+  h.db.run("INSERT INTO item (repo,number,kind,title,labels,state,url,updated_at) VALUES ('octo/project',6,'issue','x','[]','closed','u',1) ON CONFLICT DO UPDATE SET state='closed'");
+  expect(await reason()).toBe('item-closed');
+  h.db.run("UPDATE item SET state='open' WHERE number=6");
+  // Another of Kinetic's tasks already has a pull request for the issue.
+  const other=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix',title:'again'});
+  h.db.run("UPDATE task SET pull_url='https://github.com/octo/project/pull/77',merged_at=5,role='fix2' WHERE id=?",[other.id]);
+  reset();
+  expect(await reason()).toBe('fixed-elsewhere');
+  h.db.run("UPDATE task SET pull_url=NULL WHERE id=?",[other.id]);
+  // A newer task for the same role is live.
+  h.db.run("UPDATE task SET role=(SELECT role FROM task WHERE id=?) WHERE id=?",[id,other.id]);
+  reset();
+  expect(await reason()).toBe('superseded');
+  h.hub.coord.cancel(other.id,'no');
+  // Someone else's pull request says it fixes the issue.
+  gh.timelines.set('octo/project#6',[{event:'labeled'},{event:'cross-referenced',source:{issue:{number:80,state:'open',body:'Fixes #6.',html_url:'https://github.com/octo/project/pull/80',pull_request:{merged_at:null},repository:{full_name:'octo/project'}}}}]);
+  reset();
+  expect(await reason()).toBe('fixed-elsewhere');
+  expect(events(h,'task.publish_skipped').at(-1).detail).toContain('/pull/80');
+  // With none of those, it is published; task_republish publishes a skipped one when asked.
+  gh.timelines.set('octo/project#6',[{event:'cross-referenced',source:{issue:{number:81,state:'closed',body:'Fixes #6.',pull_request:{merged_at:null}}}}]);
+  reset();
+  await h.hub.publish.pending();
+  expect(h.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/')});
+  expect(gh.pulls).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+test('a patch the target branch already has is not proposed again, unless forced',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const a=await c.next('task.assign');
+  // While the agent works, the same change lands on main another way (with a line added above it).
+  gh.push('octo/project','main',{'README.md':'Intro\n# Project!\n'});
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed.',patch:readme});
+  const id=Number(a.task);
+  await h.hub.publish.idle();
+  expect(events(h,'task.publish_skipped')).toEqual([{subject:String(id),reason:'already-applied',detail:expect.stringContaining('already has every change')}]);
+  expect(gh.pulls).toHaveLength(0);
+  expect(gh.comments.get('octo/project#6')??[]).toHaveLength(0);
+  const token=createToken(h.db,'brain');
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:false,skipped:'already-applied'});
+  expect(await h.tool(token,'task_republish',{task:String(id),force:true})).toMatchObject({published:true,pull_url:expect.stringContaining('/pull/')});
+  expect(gh.pulls).toHaveLength(1);
+ }finally{await h.stop()}
+});
