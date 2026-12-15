@@ -9,6 +9,7 @@ import type { Attempt, Message, Outcome, TaskDetail } from "../types";
 import { AgentMark, Avatar, Decide, Empty, itemUrl, Link, Rich, Section, Speaker, StateBadge, useTick, RoleTag } from "../ui";
 import { Journal } from "../journal";
 import { Composer, Thread } from "./rooms";
+import { ActivityList } from "./items";
 
 const OUTCOME: Record<string, string> = {
   done: "finished the task",
@@ -143,6 +144,13 @@ export function TaskView({ id }: { id: number }) {
         {t.output && (
           <Section title="Result" id="t-out" icon={L.CircleCheck}>
             <div className="output">{t.output}</div>
+          </Section>
+        )}
+
+        {d.actions && d.actions.length > 0 && (
+          <Section title={`Done through the App · ${d.actions.length}`} id="t-actions" icon={L.Bot}>
+            <p className="quiet small">What the brain and operators did on GitHub to this task's item and its pull request. Only operators see this.</p>
+            <ActivityList activity={d.actions} />
           </Section>
         )}
 

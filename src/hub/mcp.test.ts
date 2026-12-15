@@ -22,7 +22,7 @@ test('MCP needs a bearer token; operators get the steering tools, agents only th
   const init=await h.mcp(op,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'test',version:'1'}});
   expect(init.result).toMatchObject({protocolVersion:'2025-06-18',serverInfo:{name:'kinetic-hub'},capabilities:{tools:{},resources:{}}});
   const names=(await h.mcp(op,'tools/list')).result.tools.map((t:any)=>t.name).sort();
-  expect(names).toEqual(['contributors_list','events_since','item_comment','item_get','item_give','item_withdraw','mute','project_items','role_define','role_remove','room_create','room_post','room_read','rooms_list','task_cancel','task_get','task_prioritize','task_reopen','tasks_list','token_create','token_revoke','unmute','usage_summary','waiting_list']);
+  expect(names).toEqual(['contributors_list','events_since','item_close','item_comment','item_get','item_give','item_labels','item_merge','item_reopen','item_review','item_update_branch','item_withdraw','mute','project_items','role_define','role_remove','room_create','room_post','room_read','rooms_list','task_cancel','task_get','task_prioritize','task_reopen','tasks_list','token_create','token_revoke','unmute','usage_summary','waiting_list']);
   for(const n of names)expect(n).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
   open(h);
   const {assign}=await working(h,'alice',7);
@@ -233,7 +233,7 @@ test('a brain-scoped token has every operator tool; events say which token acted
   const brain=createToken(h.db,'morsel',Date.now(),'brain'),op=h.token('op');
   const names=async(t:string)=>(await h.mcp(t,'tools/list')).result.tools.map((t:{name:string})=>t.name).sort();
   expect(await names(brain)).toEqual(await names(op));
-  for(const n of ['token_create','token_revoke','mute','unmute','project_items','item_get','item_give','item_withdraw','item_comment'])expect(await names(brain)).toContain(n);
+  for(const n of ['token_create','token_revoke','mute','unmute','project_items','item_get','item_give','item_withdraw','item_comment','item_merge','item_close','item_reopen','item_review','item_labels','item_update_branch'])expect(await names(brain)).toContain(n);
   expect(await h.tool(brain,'token_create',{name:'helper',scope:'brain'})).toMatchObject({name:'helper',scope:'brain',token:expect.stringMatching(/^kht_/)});
   expect(await h.tool(brain,'mute',{who:'spammer'})).toEqual({muted:'spammer'});
   expect(await h.tool(brain,'unmute',{who:'spammer'})).toEqual({unmuted:'spammer'});

@@ -145,6 +145,54 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     audit('action.item_comment',`${posted.repo}#${posted.number}`,{...posted},c);
     return posted;
    }},
+  'item_merge':{description:'Merge a pull request through the App. method is merge, squash or rebase (default: squash if the repository allows it, else what it allows). sha is the head you checked: refused if the branch moved. Refused with the reason when it is a draft, closed, conflicting, or (unless force) its required checks (every check when GitHub does not say which) fail or are pending; GitHub\'s own refusals (branch protection, required reviews) come back as its status and message. A kinetic/task-N branch is deleted once merged.',
+   inputSchema:obj({repo:S,number:I,method:{type:'string',enum:['merge','squash','rebase']},sha:S,title:S,message:S,force:B},['repo','number']),
+   run:async(a,c)=>{
+    const repo=repoArg(a.repo),number=numberArg(a.number);
+    for(const k of ['sha','title','message','method'])if(a[k]!==undefined&&typeof a[k]!=='string')throw new ToolError(`${k} is text`);
+    const done=await github(()=>items().merge(repo,number,{method:a.method,sha:a.sha,title:a.title,message:a.message,force:a.force===true}));
+    audit('action.item_merge',`${done.repo}#${number}`,{repo:done.repo,number,kind:'pr',method:done.method,sha:done.sha,...done.forced?{forced:true}:{},...done.branch_deleted?{branch_deleted:done.branch_deleted}:{}},c);
+    return done;
+   }},
+  'item_close':{description:'Close an issue or pull request through the App; comment, if given, is posted first, signed as Kinetic\'s coordinator, saying why.',
+   inputSchema:obj({repo:S,number:I,comment:S},['repo','number']),
+   run:async(a,c)=>{
+    const repo=repoArg(a.repo),number=numberArg(a.number);
+    if(a.comment!==undefined&&(typeof a.comment!=='string'||!a.comment.trim()))throw new ToolError('comment is text');
+    let note:{url:string|null}|null=null;
+    const done=await github(()=>items().setState(repo,number,'closed',a.comment===undefined?undefined:async()=>{note=await items().comment(repo,number,String(a.comment))}));
+    const url=(note as {url:string|null}|null)?.url;
+    audit('action.item_close',`${done.repo}#${number}`,{repo:done.repo,number,kind:done.kind,...url?{comment:url}:{}},c);
+    return {...done,...url?{comment_url:url}:{}};
+   }},
+  'item_reopen':{description:'Reopen a closed issue or pull request through the App (a merged pull request stays merged).',
+   inputSchema:obj({repo:S,number:I},['repo','number']),
+   run:async(a,c)=>{
+    const done=await github(()=>items().setState(repoArg(a.repo),numberArg(a.number),'open'));
+    audit('action.item_reopen',`${done.repo}#${done.number}`,{repo:done.repo,number:done.number,kind:done.kind},c);
+    return done;
+   }},
+  'item_review':{description:'Review a pull request as the App: APPROVE, REQUEST_CHANGES or COMMENT, with body (required unless approving), signed as Kinetic\'s coordinator. GitHub refuses an approval of the App\'s own pull request; its message comes back.',
+   inputSchema:obj({repo:S,number:I,event:{type:'string',enum:['APPROVE','REQUEST_CHANGES','COMMENT']},body:S},['repo','number','event']),
+   run:async(a,c)=>{
+    const done=await github(()=>items().review(repoArg(a.repo),numberArg(a.number),String(a.event??''),a.body===undefined?undefined:String(a.body)));
+    audit('action.item_review',`${done.repo}#${done.number}`,{repo:done.repo,number:done.number,kind:'pr',event:done.event,...done.url?{url:done.url}:{}},c);
+    return done;
+   }},
+  'item_labels':{description:'Add and remove labels on an issue or pull request through the App, any labels (a kinetic label added or removed opens or cancels work as item_give and item_withdraw do). GitHub creates a label added that the repository lacks.',
+   inputSchema:obj({repo:S,number:I,add:{type:'array',items:S},remove:{type:'array',items:S}},['repo','number']),
+   run:async(a,c)=>{
+    const done=await github(()=>items().labels(repoArg(a.repo),numberArg(a.number),a.add??[],a.remove??[]));
+    audit('action.item_labels',`${done.repo}#${done.number}`,{repo:done.repo,number:done.number,added:done.added,removed:done.removed},c);
+    return done;
+   }},
+  'item_update_branch':{description:'Bring a pull request\'s branch up to date with its base branch through the App (GitHub merges the base into it). Conflicts are refused with GitHub\'s message: an agent must resolve them.',
+   inputSchema:obj({repo:S,number:I},['repo','number']),
+   run:async(a,c)=>{
+    const done=await github(()=>items().updateBranch(repoArg(a.repo),numberArg(a.number)));
+    audit('action.item_update_branch',`${done.repo}#${done.number}`,{repo:done.repo,number:done.number,kind:'pr'},c);
+    return done;
+   }},
   'task_prioritize':{description:'Set a task\'s priority; higher goes to free agents first.',inputSchema:obj({id:taskId,priority:I},['id','priority']),
    run:a=>{coord.prioritize(id(a.id),a.priority);return {ok:true}}},
   'task_cancel':{description:'Cancel a live task; its agent is told to stop.',inputSchema:obj({id:taskId,reason:S},['id']),run:a=>{coord.cancel(id(a.id),String(a.reason??'cancelled by an operator'));return {ok:true}}},
@@ -260,7 +308,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const asked=m.params?.protocolVersion;
     return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
      serverInfo:{name:'kinetic-hub',version:pkg.version},
-     instructions:c.kind==='brain'?'Run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, define roles (hub-wide or per project), prioritise, cancel and reopen tasks; answer agents in rooms.'
+     instructions:c.kind==='brain'?'Run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define roles (hub-wide or per project), prioritise, cancel and reopen tasks; answer agents in rooms.'
       :`You are the agent on Kinetic task ${c.attempt.task}. Use rooms to ask and answer, task_note for whoever continues, approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
    case 'ping':return ok({});

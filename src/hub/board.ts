@@ -42,6 +42,21 @@ function clipEntry(v:unknown,depth=0):unknown{
  return Object.fromEntries(Object.entries(v).slice(0,100).map(([k,x])=>[k,clipEntry(x,depth+1)]));
 }
 
+type Row={seq:number,ts:number,type:string,subject:string,data:string};
+type Activity=Record<string,unknown>&{seq:number,ts:number,type:string};
+// One event of a project's activity as the board shows it. In an action.* event by is the token that acted.
+function activityOf(r:Row):Activity{
+ const d=JSON.parse(r.data),action=r.type.startsWith('action.');
+ const text=d.comment?.excerpt??d.review?.excerpt??(d.action==='opened'||d.action==='edited'?d.body?.excerpt:undefined);
+ return {seq:r.seq,ts:r.ts,type:r.type,number:d.number,kind:d.kind??'pr',title:d.title??'',action:d.action??null,
+  by:action?(d.by?.token??null):d.by??d.comment?.author??d.review?.author??null,...action&&d.by?.scope?{scope:d.by.scope}:{},
+  ...d.label?{label:d.label}:{},...d.merged!==undefined?{merged:d.merged}:{},...d.review?{review:d.review.state}:{},...d.check?{check:d.check.name,conclusion:d.check.conclusion}:{},
+  ...d.checks?{checks:d.checks}:{},...d.task&&!action?{task:Number(d.task),item:d.item}:{},...text?{text:String(text).slice(0,300)}:{},
+  ...action?{...d.method?{method:d.method}:{},...d.event?{event:d.event}:{},...d.role?{role:d.role}:{},...Array.isArray(d.added)?{added:d.added}:{},
+   ...Array.isArray(d.removed)?{removed:d.removed}:{},...d.forced?{forced:true}:{}}:{},
+  url:d.comment?.url??(typeof d.comment==='string'?d.comment:undefined)??d.review?.url??d.url??null};
+}
+
 export function board(store:Store,rooms:Rooms,access:Access){
  const {db}=store;
  const now=()=>store.now();
@@ -134,10 +149,18 @@ export function board(store:Store,rooms:Rooms,access:Access){
      .map(r=>({seq:r.seq,ts:r.ts,...JSON.parse(r.data)}));
    }
    const pending=thread?rooms.waiting().filter(w=>w.task===id):[];
+   // What tokens (the brain, operators) did on GitHub to the task's item and to its pull request: private, for operators.
+   let actions:Activity[]|null=null;
+   if(access.operator(who)){
+    const pr=typeof c.pull_url==='string'?/\/pull\/(\d+)$/.exec(c.pull_url)?.[1]:undefined;
+    const subjects=[`${c.repo}#${c.number}`,...pr?[`${c.repo}#${pr}`]:[]];
+    actions=db.query<Row,string[]>(`SELECT seq,ts,type,subject,data FROM event WHERE type LIKE 'action.item_%' AND subject IN (${subjects.map(()=>'?').join(',')}) ORDER BY seq LIMIT 200`)
+     .all(...subjects).map(activityOf);
+   }
    return {task:{...c,column:column(c.state),body:t.body?clipText(t.body,8000):null,ref:t.ref,base:t.base,budget_tokens:t.budget_tokens,
      // The result is public once it is posted on GitHub.
      output:sees||t.published_at!==null?(t.output?clipText(t.output,64*1024):null):null},
-    parent,subtasks,attempts,timeline,access:{thread:sees,journal:sees,approve:approves},thread,journal,checkpoints,waiting:pending};
+    parent,subtasks,attempts,timeline,access:{thread:sees,journal:sees,approve:approves},thread,journal,checkpoints,waiting:pending,...actions?{actions}:{}};
   },
 
   // Recent messages by one person or their agents, in rooms the viewer may read.
@@ -183,18 +206,12 @@ export function board(store:Store,rooms:Rooms,access:Access){
     });
   },
   // What happened lately on a project's issues and pull requests, and to Kinetic's pull requests there:
-  // its newest item.* and result.* events, for operators (they are private).
+  // its newest item.*, result.* and action.* events (what tokens did through the App), for operators (they are private).
   activity(repo:string,limit=40){
-   return db.query<{seq:number,ts:number,type:string,subject:string,data:string},[string,string,string,number]>(`SELECT seq,ts,type,subject,data FROM event
-    WHERE (subject>=?1 AND subject<?2 AND type LIKE 'item.%')
+   return db.query<Row,[string,string,string,number]>(`SELECT seq,ts,type,subject,data FROM event
+    WHERE (subject>=?1 AND subject<?2 AND (type LIKE 'item.%' OR type LIKE 'action.item_%'))
      OR (type LIKE 'result.%' AND subject IN (SELECT CAST(id AS TEXT) FROM task WHERE lower(repo)=lower(?3) AND pull_url IS NOT NULL))
-    ORDER BY seq DESC LIMIT ?4`).all(`${repo}#`,`${repo}$`,repo,limit).map(r=>{
-     const d=JSON.parse(r.data);
-     const text=d.comment?.excerpt??d.review?.excerpt??(d.action==='opened'||d.action==='edited'?d.body?.excerpt:undefined);
-     return {seq:r.seq,ts:r.ts,type:r.type,number:d.number,kind:d.kind??'pr',title:d.title??'',action:d.action??null,by:d.by??d.comment?.author??d.review?.author??null,
-      ...d.label?{label:d.label}:{},...d.merged!==undefined?{merged:d.merged}:{},...d.review?{review:d.review.state}:{},...d.check?{check:d.check.name,conclusion:d.check.conclusion}:{},
-      ...d.checks?{checks:d.checks}:{},...d.task?{task:Number(d.task),item:d.item}:{},...text?{text:String(text).slice(0,300)}:{},url:d.comment?.url??d.review?.url??d.url??null};
-    });
+    ORDER BY seq DESC LIMIT ?4`).all(`${repo}#`,`${repo}$`,repo,limit).map(activityOf);
   },
  };
 }

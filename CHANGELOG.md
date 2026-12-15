@@ -206,7 +206,14 @@ only labels who acted (`by {token, scope}` in the events).
   reviews, checks, Kinetic's tasks), `item_give` (label `kinetic:ROLE`
   through the App, with a priority applied when the task opens and an
   optional note posted on the item), `item_withdraw` and `item_comment`
-  (signed as Kinetic's coordinator, mass mentions neutralised).
+  (signed as Kinetic's coordinator, mass mentions neutralised); and
+  `item_merge` (default method squash when allowed; refused, with the
+  reason, for drafts, conflicts, a moved head and, unless `force`, failing
+  or pending required checks; GitHub's refusals come back with its status
+  and message; a merged `kinetic/task-N` branch is deleted), `item_close`,
+  `item_reopen`, `item_review`, `item_labels` and `item_update_branch`.
+  Each writes a private `action.*` event with `by {token, scope}`, shown in
+  a project's activity and on the task's page for operators.
 - **Project roles.** A role may belong to one project (`role_define
   {project}`, `kinetic-hub role set --project`, or the board's Roles view):
   it serves that project only, wins there over the hub-wide role of the same

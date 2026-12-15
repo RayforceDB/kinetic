@@ -33,7 +33,7 @@ export type GitHubApp={
  // POSTs JSON as the installation and returns the parsed reply; any status other than 200 or 201 throws.
  installationPost(installationId:number,path:string,body:unknown,maxBytes?:number):Promise<unknown>,
  // Any method as the installation; the status is returned, not thrown. The body is null when it is not JSON.
- installationCall(installationId:number,method:'GET'|'POST'|'PATCH'|'DELETE',path:string,body?:unknown,maxBytes?:number):Promise<{status:number,body:unknown}>,
+ installationCall(installationId:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,maxBytes?:number):Promise<{status:number,body:unknown}>,
 };
 
 export class GitHubError extends Error{

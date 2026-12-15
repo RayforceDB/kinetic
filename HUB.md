@@ -39,12 +39,14 @@ hub hears about labels through its webhook.
    prints both; you can also fill them in after step 8).
 5. Under Permissions > Repository permissions, grant exactly:
    - Metadata: read
-   - Contents: read and write (to push a branch with an agent's change)
-   - Issues: read and write (to comment the result on an issue, and to add
-     or remove the `kinetic` labels when a maintainer gives work from the
-     board)
-   - Pull requests: read and write (to comment on pull requests and open
-     pull requests with agents' changes)
+   - Contents: read and write (to push a branch with an agent's change,
+     merge pull requests and delete Kinetic's merged branches)
+   - Issues: read and write (to comment the result on an issue, add or
+     remove labels when work is given from the board or by the brain, and
+     close or reopen issues)
+   - Pull requests: read and write (to comment on pull requests, open
+     pull requests with agents' changes, and review, merge, close, reopen
+     and update them when the brain or an operator asks)
    - Checks: read, and Commit statuses: read (so the brain hears how pull
      requests' checks end)
 
@@ -775,6 +777,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `token_create {name, scope?}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
 | `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The brain) |
 | `item_give {repo, number, role, priority?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents, withdraw it, comment on it, through the App |
+| `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The brain) |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 
@@ -837,13 +840,28 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | `item_give {repo, number, role, priority?, note?}` | Adds `kinetic:ROLE` through the App; the webhook opens the task. If the label is already there and no task of that role is live, it is taken off and put back, so the work is asked for again. `priority` is applied to the task the moment it opens (kept meanwhile per item and role), or at once when one is live. `note` is posted on the item as a short comment, signed as Kinetic's coordinator |
 | `item_withdraw {repo, number, role?}` | Removes the item's `kinetic` labels (or the one asking for `role`, including plain `kinetic` when `role` is the default for its kind); the webhook cancels the live tasks |
 | `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator. Team mentions, and every mention when there are more than three, are neutralised |
+| `item_merge {repo, number, method?, sha?, title?, message?, force?}` | Merges a pull request: `PUT pulls/N/merge`. `method` is `merge`, `squash` or `rebase`; by default `squash` if the repository allows it, else the first it allows. `sha` is the head the caller checked: refused if the branch moved since (the hub always sends the head it read, so a push in between fails too). Refused, with the reason, when the pull request is a draft, closed, already merged, conflicting (`mergeable` false), or, unless `force: true`, its checks fail or have not finished: the base branch's required checks when GitHub names them to the App, otherwise every check at the head; a required check that has not reported counts as pending. GitHub's own refusals (a review required by branch protection, a method the repository forbids) come back as `GitHub answered 405: ...`. Returns `{merged, sha, message, method, checks {state, failing}, forced?, branch_deleted?}`; a merged `kinetic/task-N` branch in the same repository is deleted |
+| `item_close {repo, number, comment?}`, `item_reopen {repo, number}` | Closes or reopens an issue or pull request. `comment` is posted first (signed as Kinetic's coordinator), once the item is known to be open. A merged pull request cannot be closed or reopened |
+| `item_review {repo, number, event, body?}` | Reviews a pull request as the App: `event` is `APPROVE`, `REQUEST_CHANGES` or `COMMENT`; `body` (signed, mentions neutralised) is required unless approving. GitHub refuses an approval of the App's own pull requests (`Can not approve your own pull request`), and the error says so; Kinetic's pull requests are reviewed by people or another App. Returns `{id, state, url}` |
+| `item_labels {repo, number, add?, remove?}` | Adds and removes any labels (names up to 50 characters, no commas; matched without case). GitHub creates a label added that the repository lacks. Adding only adds; removing sets the item's whole label list. A `kinetic` label added or removed opens or cancels work as `item_give` and `item_withdraw` do, without their checks. Returns `{labels, added, removed}` |
+| `item_update_branch {repo, number}` | Brings a pull request up to date with its base (`PUT pulls/N/update-branch`, a merge of the base into the head, which must not have moved). Conflicts are GitHub's to report: an agent must resolve them |
 | `role_define {name, prompt, project?}` | A hub-wide role, or with `project` one project's (see Project roles) |
 
 Errors say what was wrong (`No role docs for octo/other`, `octo/project#8 is
 closed`, `No item #99 in octo/project`, `nobody/here is not a project on this
-hub`). The brain's changes are events like anyone's: `item_give`,
-`item_withdraw` and `item_comment` also write `action.item_give`,
-`action.item_withdraw` and `action.item_comment` with `by {token, scope}`.
+hub`, `octo/project#4 is not ready: checks failing: lint; pending: test`,
+`octo/project#10 was not merged: GitHub answered 405: At least 1 approving
+review is required by reviewers with write access.`). The brain's changes
+are events like anyone's: each `item_*` tool that changes GitHub also writes
+a private `action.<tool>` event (`action.item_give`, `action.item_withdraw`,
+`action.item_comment`, `action.item_merge`, `action.item_close`,
+`action.item_reopen`, `action.item_review`, `action.item_labels`,
+`action.item_update_branch`) with subject `OWNER/REPO#N`, what was done
+(`method`, `sha`, `event`, `added`, `removed`, ...) and `by {token, scope}`.
+Operators see them on the board, in a project's recent activity ("morsel
+(brain) merged #6 (squash)") and on the task whose item or pull request they
+touched. The webhooks GitHub then sends (`item.closed` with `merged`,
+`result.merged`, ...) follow as for a change made on GitHub.
 
 ## Routes
 

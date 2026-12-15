@@ -216,6 +216,126 @@ test('MCP: project_items, item_get, item_give with a pending priority and a note
  }finally{await h.stop()}
 });
 
+test('MCP: item_merge merges through the App, refusing drafts, conflicts, moved heads and unfinished checks, and deletes Kinetic\'s branch',async()=>{
+ const {gh,h}=await world();
+ try{
+  const brain=createToken(h.db,'morsel',Date.now(),'brain');
+  const ok='a'.repeat(40),bot={id:7,login:'kinetic[bot]'};
+  gh.items.get(repo)!.push(
+   {number:6,title:'Fix the parser',labels:['kinetic:fix'],user:bot,pr:{head:ok,headRef:'kinetic/task-7'}},
+   {number:7,title:'WIP',labels:[],user,pr:{head:'b'.repeat(40),draft:true}},
+   {number:9,title:'Conflicts',labels:[],user,pr:{head:'c'.repeat(40),mergeable:false}},
+   {number:10,title:'Needs a review',labels:[],user,pr:{head:ok,block:'At least 1 approving review is required by reviewers with write access.'}},
+  );
+  gh.refs.set(`${repo} kinetic/task-7`,ok);
+  gh.checkRuns.set(ok,[{name:'test',status:'completed',conclusion:'success'}]);
+  gh.checkRuns.set('d'.repeat(40),[{name:'test',status:'completed',conclusion:'success'},{name:'lint',status:'in_progress',conclusion:null}]);
+  gh.statuses.set('d'.repeat(40),[{context:'ci/legacy',state:'failure'}]);
+  // Checks not finished, or failing: refused with the summary, unless forced.
+  await expect(h.tool(brain,'item_merge',{repo,number:4})).rejects.toThrow(`${repo}#4 is not ready: checks failing: ci/legacy; pending: lint. Wait for them, or pass force: true`);
+  // Refusals before GitHub is asked.
+  await expect(h.tool(brain,'item_merge',{repo,number:7})).rejects.toThrow('is a draft');
+  await expect(h.tool(brain,'item_merge',{repo,number:9})).rejects.toThrow('conflicts with its base branch');
+  await expect(h.tool(brain,'item_merge',{repo,number:3})).rejects.toThrow(`${repo}#3 is an issue, not a pull request`);
+  await expect(h.tool(brain,'item_merge',{repo,number:99})).rejects.toThrow(`No pull request #99 in ${repo}`);
+  await expect(h.tool(brain,'item_merge',{repo,number:6,sha:'e'.repeat(40)})).rejects.toThrow(`moved: its head is ${ok}`);
+  await expect(h.tool(brain,'item_merge',{repo,number:6,method:'octopus'})).rejects.toThrow();
+  // GitHub's own refusal (branch protection) comes back with its status and message.
+  await expect(h.tool(brain,'item_merge',{repo,number:10})).rejects.toThrow(`${repo}#10 was not merged: GitHub answered 405: At least 1 approving review is required`);
+  expect(gh.calls.filter(c=>c.startsWith('PUT')).length).toBe(1);
+  // Kinetic's pull request, checks green: squashed by default, its branch deleted, the action recorded.
+  const calls=gh.calls.length;
+  const merged=await h.tool(brain,'item_merge',{repo,number:6,sha:ok,title:'Fix the parser (#6)'});
+  expect(merged).toMatchObject({repo,number:6,merged:true,method:'squash',message:'Pull Request successfully merged',branch_deleted:'kinetic/task-7',checks:{state:'success'}});
+  expect(merged.sha).toMatch(/^[0-9a-f]{40}$/);
+  expect(gh.calls.slice(calls).filter(c=>!c.startsWith('GET'))).toEqual([`PUT /repos/${repo}/pulls/6/merge`,`DELETE /repos/${repo}/git/refs/heads/kinetic/task-7`]);
+  expect(gh.refs.has(`${repo} kinetic/task-7`)).toBe(false);
+  expect(events(h,'action.item_merge')).toEqual([{subject:`${repo}#6`,public:0,repo,number:6,kind:'pr',method:'squash',sha:merged.sha,branch_deleted:'kinetic/task-7',by:{token:'morsel',scope:'brain'}}]);
+  await expect(h.tool(brain,'item_merge',{repo,number:6})).rejects.toThrow('is already merged');
+  // Forced past its checks, as the owner said; someone else's branch stays.
+  const forced=await h.tool(brain,'item_merge',{repo,number:4,force:true,method:'merge'});
+  expect(forced).toMatchObject({merged:true,method:'merge',forced:true,checks:{state:'pending',failing:['ci/legacy']}});
+  expect(forced.branch_deleted).toBeUndefined();
+  // The repository's allowed methods decide the default; a method it forbids is refused.
+  const r=gh.installations.get(9)!.find(r=>r.full_name===other)!;
+  r.allow={squash:false};r.required=['test'];
+  gh.items.get(other)!.push({number:1,title:'A',labels:[],user,pr:{head:'f'.repeat(40)}},{number:2,title:'B',labels:[],user,pr:{head:'1'.repeat(40)}});
+  // Only the required checks count: lint is still running, test passed.
+  gh.checkRuns.set('f'.repeat(40),[{name:'test',status:'completed',conclusion:'success'},{name:'lint',status:'in_progress',conclusion:null}]);
+  await expect(h.tool(brain,'item_merge',{repo:other,number:1,method:'squash'})).rejects.toThrow(`${other} does not allow squash merges; it allows merge, rebase`);
+  expect(await h.tool(brain,'item_merge',{repo:other,number:1})).toMatchObject({merged:true,method:'merge'});
+  // A required check that has not reported is pending.
+  await expect(h.tool(brain,'item_merge',{repo:other,number:2})).rejects.toThrow('required checks pending: test');
+ }finally{await h.stop()}
+});
+
+test('MCP: item_close, item_reopen, item_review, item_labels and item_update_branch through the App, each recorded',async()=>{
+ const {gh,h}=await world();
+ try{
+  const brain=createToken(h.db,'morsel',Date.now(),'brain'),op=createToken(h.db,'anna');
+  const bot={id:7,login:'kinetic[bot]'};
+  gh.items.get(repo)!.push({number:6,title:'Kinetic fix',labels:[],user:bot,pr:{head:'a'.repeat(40),headRef:'kinetic/task-7'}},{number:9,title:'Conflicts',labels:[],user,pr:{head:'c'.repeat(40),mergeable:false}});
+  // Close with a reason, posted first; then reopen.
+  const closed=await h.tool(brain,'item_close',{repo,number:3,comment:'Duplicate of #5.'});
+  expect(closed).toMatchObject({repo,number:3,kind:'issue',state:'closed',comment_url:expect.stringContaining('issuecomment')});
+  expect(gh.items.get(repo)![0]!.state).toBe('closed');
+  expect(gh.comments.get(`${repo}#3`)!.at(-1)!.body).toStartWith('Duplicate of #5.');
+  const comments=gh.comments.get(`${repo}#3`)!.length;
+  await expect(h.tool(brain,'item_close',{repo,number:3,comment:'Again'})).rejects.toThrow(`${repo}#3 is already closed`);
+  expect(gh.comments.get(`${repo}#3`)!.length).toBe(comments);
+  expect(await h.tool(op,'item_reopen',{repo,number:3})).toEqual({repo,number:3,kind:'issue',state:'open'});
+  await expect(h.tool(op,'item_reopen',{repo,number:3})).rejects.toThrow('is already open');
+  expect(await h.tool(brain,'item_close',{repo,number:4})).toEqual({repo,number:4,kind:'pr',state:'closed'});
+  expect(gh.calls).toContain(`PATCH /repos/${repo}/pulls/4`);
+  await h.tool(brain,'item_reopen',{repo,number:4});
+  expect(events(h,'action.item_close').map(e=>[e.subject,e.by.token])).toEqual([[`${repo}#3`,'morsel'],[`${repo}#4`,'morsel']]);
+  expect(events(h,'action.item_reopen').map(e=>[e.subject,e.by])).toEqual([[`${repo}#3`,{token:'anna',scope:'operator'}],[`${repo}#4`,{token:'morsel',scope:'brain'}]]);
+  // Reviews: approve someone's pull request; GitHub refuses approving the App's own; a body is needed to ask for changes.
+  const approved=await h.tool(brain,'item_review',{repo,number:4,event:'APPROVE',body:'Tested locally: @team/core fine.'});
+  expect(approved).toMatchObject({repo,number:4,event:'APPROVE',state:'approved',url:expect.stringContaining('pullrequestreview')});
+  expect(gh.reviews.get(`${repo}#4`)!.at(-1)!.body).toContain("Posted by Kinetic's coordinator");
+  expect(gh.reviews.get(`${repo}#4`)!.at(-1)!.body).not.toContain('@team/core');
+  await expect(h.tool(brain,'item_review',{repo,number:6,event:'APPROVE'})).rejects.toThrow('GitHub answered 422: Unprocessable Entity (Can not approve your own pull request)');
+  await expect(h.tool(brain,'item_review',{repo,number:4,event:'REQUEST_CHANGES'})).rejects.toThrow('body says why');
+  await expect(h.tool(brain,'item_review',{repo,number:4,event:'LGTM',body:'x'})).rejects.toThrow();
+  await expect(h.tool(brain,'item_review',{repo,number:3,event:'COMMENT',body:'x'})).rejects.toThrow('is an issue, not a pull request');
+  expect(await h.tool(brain,'item_review',{repo,number:6,event:'REQUEST_CHANGES',body:'Add a test.'})).toMatchObject({state:'changes_requested'});
+  expect(events(h,'action.item_review').map(e=>e.event)).toEqual(['APPROVE','REQUEST_CHANGES']);
+  // Labels: any labels, spaces and all; adding only adds, removing sets the whole list.
+  expect(await h.tool(brain,'item_labels',{repo,number:3,add:['good first issue','bug']})).toEqual({repo,number:3,labels:['bug','good first issue'],added:['good first issue'],removed:[]});
+  expect(gh.calls.at(-1)).toBe(`POST /repos/${repo}/issues/3/labels`);
+  expect(await h.tool(brain,'item_labels',{repo,number:3,add:['triaged'],remove:['BUG','absent']})).toEqual({repo,number:3,labels:['good first issue','triaged'],added:['triaged'],removed:['bug']});
+  expect(gh.calls.at(-1)).toBe(`PUT /repos/${repo}/issues/3/labels`);
+  expect(gh.items.get(repo)![0]!.labels).toEqual(['good first issue','triaged']);
+  await expect(h.tool(brain,'item_labels',{repo,number:3})).rejects.toThrow('at least one');
+  await expect(h.tool(brain,'item_labels',{repo,number:3,add:['a,b']})).rejects.toThrow('no commas');
+  await expect(h.tool(brain,'item_labels',{repo,number:99,add:['x']})).rejects.toThrow('No item #99');
+  expect(events(h,'action.item_labels').at(-1)).toMatchObject({subject:`${repo}#3`,added:['triaged'],removed:['bug'],by:{token:'morsel'}});
+  // Update a branch; conflicts are GitHub's to report.
+  expect(await h.tool(brain,'item_update_branch',{repo,number:4})).toEqual({repo,number:4,updated:true,message:'Updating pull request branch.'});
+  await expect(h.tool(brain,'item_update_branch',{repo,number:9})).rejects.toThrow(`${repo}#9 was not updated: GitHub answered 422: merge conflict between base and head`);
+  expect(events(h,'action.item_update_branch').length).toBe(1);
+  // A merged pull request cannot be reopened.
+  gh.checkRuns.set('a'.repeat(40),[{name:'test',status:'completed',conclusion:'success'}]);
+  await h.tool(brain,'item_merge',{repo,number:6});
+  await expect(h.tool(brain,'item_reopen',{repo,number:6})).rejects.toThrow(`${repo}#6 is merged`);
+  await expect(h.tool(brain,'item_close',{repo,number:6})).rejects.toThrow(`${repo}#6 is merged`);
+  // The board: the project's activity and the task's page show what was done, and by whom.
+  const boss=await h.board(h.signIn('boss',1));
+  const seen=await boss.request('project.items',{repo});
+  const acts=seen.activity.filter((a:any)=>a.type.startsWith('action.'));
+  expect(acts[0]).toMatchObject({type:'action.item_merge',number:6,by:'morsel',scope:'brain',method:'squash'});
+  expect(acts.map((a:any)=>a.type)).toContain('action.item_labels');
+  await h.webhook('issues',gh.payload('labeled',repo,5,{label:{name:'kinetic:fix'}}));
+  h.db.run('UPDATE task SET pull_url=? WHERE number=5',[`https://github.com/${repo}/pull/6`]);
+  const id=h.db.query<{id:number},[]>('SELECT id FROM task WHERE number=5').get()!.id;
+  const page=await boss.request('task.get',{task:String(id)});
+  expect(page.actions.map((a:any)=>[a.type,a.number])).toEqual([['action.item_review',6],['action.item_merge',6]]);
+  const anon=await h.board();
+  expect((await anon.request('task.get',{task:String(id)})).actions).toBeUndefined();
+ }finally{await h.stop()}
+});
+
 test('mass mentions are neutralised',()=>{
  expect(quiet('@a and @b')).toBe('@a and @b');
  expect(quiet('ping @org/team')).toBe('ping @​org/team');

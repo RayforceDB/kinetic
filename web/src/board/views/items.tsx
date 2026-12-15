@@ -91,10 +91,20 @@ function Give({ repo, item, roles, onDone }: { repo: string; item: ProjectItem; 
   );
 }
 
-/** One line of what happened on the project's items, as the brain hears it (item.* and result.* events). */
-function activityText(a: Activity): { icon: L.LucideIcon; text: string } {
+const list = (xs?: string[]) => (xs ?? []).join(", ");
+/** One line of what happened on the project's items, as the brain hears it (item.* and result.* events), and what tokens did (action.* events). */
+export function activityText(a: Activity): { icon: L.LucideIcon; text: string } {
   const what = a.kind === "pr" ? "pull request" : "issue";
   switch (a.type) {
+    case "action.item_merge": return { icon: L.GitMerge, text: `merged #${a.number}${a.method ? ` (${a.method})` : ""}${a.forced ? ", forced past its checks" : ""}` };
+    case "action.item_close": return { icon: a.kind === "pr" ? L.GitPullRequestClosed : L.CircleX, text: `closed the ${what}` };
+    case "action.item_reopen": return { icon: L.RotateCcw, text: `reopened the ${what}` };
+    case "action.item_review": return { icon: a.event === "APPROVE" ? L.CircleCheck : a.event === "REQUEST_CHANGES" ? L.CircleAlert : L.Eye, text: a.event === "APPROVE" ? "approved the pull request" : a.event === "REQUEST_CHANGES" ? "requested changes" : "reviewed with a comment" };
+    case "action.item_labels": return { icon: L.Tag, text: [a.added?.length ? `added ${list(a.added)}` : "", a.removed?.length ? `removed ${list(a.removed)}` : ""].filter(Boolean).join(", ") || "left the labels as they were" };
+    case "action.item_update_branch": return { icon: L.GitBranch, text: "brought the branch up to date with its base" };
+    case "action.item_give": return { icon: L.Bot, text: `gave it to agents${a.role ? ` as ${a.role}` : ""}` };
+    case "action.item_withdraw": return { icon: Undo2, text: `withdrew it from agents${a.removed?.length ? ` (${list(a.removed)})` : ""}` };
+    case "action.item_comment": return { icon: L.MessageSquare, text: "commented as Kinetic's coordinator" };
     case "item.opened": return { icon: a.kind === "pr" ? L.GitPullRequest : L.CircleDot, text: `${a.action === "reopened" ? "reopened" : "opened"} the ${what}` };
     case "item.closed": return { icon: a.merged ? L.GitMerge : L.CircleX, text: a.merged ? "merged the pull request" : `closed the ${what}` };
     case "item.commented": return { icon: L.MessageSquare, text: "commented" };
@@ -109,17 +119,17 @@ function activityText(a: Activity): { icon: L.LucideIcon; text: string } {
   }
 }
 
-function ActivityList({ activity }: { activity: Activity[] }) {
-  if (!activity.length) return <p className="column-empty">Nothing yet: events arrive as GitHub sends them.</p>;
+export function ActivityList({ activity, empty = "Nothing yet: events arrive as GitHub sends them." }: { activity: Activity[]; empty?: string }) {
+  if (!activity.length) return <p className="column-empty">{empty}</p>;
   return (
     <ul className="activity">
       {activity.map((a) => {
         const { icon: I, text } = activityText(a);
         return (
-          <li key={a.seq} className={`act ${a.type.startsWith("result.") ? "act-result" : ""}`}>
+          <li key={a.seq} className={`act ${a.type.startsWith("result.") ? "act-result" : a.type.startsWith("action.") ? "act-action" : ""}`}>
             <I aria-hidden="true" className="act-icon" />
             <span className="act-body">
-              <span className="mono">#{a.number}</span> {a.by ? <strong>@{a.by}</strong> : null} {text}
+              <span className="mono">#{a.number}</span> {a.by ? a.type.startsWith("action.") ? <strong title={a.scope === "brain" ? "The brain's token" : "An operator's token"}>{a.by}{a.scope === "brain" ? " (brain)" : ""}</strong> : <strong>@{a.by}</strong> : null} {text}
               {a.task ? <> · <Link to={taskPath(a.task)} label={`Task ${a.task}`}>task {a.task}</Link></> : null}
               {a.title && !a.type.startsWith("result.") ? <span className="muted"> · {a.title}</span> : null}
               {a.text ? <span className="act-text">{a.text}</span> : null}

@@ -67,7 +67,7 @@ Event types (the `data` field is JSON):
 | `item.opened` / `item.updated` / `item.closed` | `OWNER/REPO#N` | `{repo, number, kind, title, author, labels, state, merged?, draft?, url, action, by, ...}` (private): any issue or pull request of a project, labelled or not |
 | `item.commented` / `item.reviewed` / `item.checks` | `OWNER/REPO#N` | the same, with `comment`, `review`, or `check, checks, failing` (private) |
 | `result.merged` / `result.closed` / `result.reviewed` / `result.checks` | task id | `{task, repo, number, url, role, item, item_kind, ...}` (private): what became of the pull request Kinetic opened for the task |
-| `action.item_give` / `action.item_withdraw` / `action.item_comment` | `OWNER/REPO#N` | what a token asked of GitHub, with `by {token, scope}` (private) |
+| `action.item_give` / `action.item_withdraw` / `action.item_comment` / `action.item_merge` / `action.item_close` / `action.item_reopen` / `action.item_review` / `action.item_labels` / `action.item_update_branch` | `OWNER/REPO#N` | what a token asked of GitHub, with `by {token, scope}` (private) |
 
 ## Bus: `wss://HUB/bus/v1`
 
@@ -323,8 +323,11 @@ tool, and the token's scope only labels who acted in the events).
 - Write tools: `role_define` (hub-wide or `project`), `task_prioritize`,
   `task_cancel`, `task_reopen`, `room_create`, `room_post`, `item_give`
   (label `kinetic:ROLE` through the App, with a priority applied when the
-  task opens and an optional note), `item_withdraw`, `item_comment`, tokens
-  and mutes.
+  task opens and an optional note), `item_withdraw`, `item_comment`,
+  `item_merge` (refused for drafts, conflicts, a moved head and, unless
+  forced, unfinished checks; deletes Kinetic's merged branch),
+  `item_close`, `item_reopen`, `item_review`, `item_labels`,
+  `item_update_branch`, tokens and mutes.
 - A task's attempt token sees only the agent's room tools (see Rooms).
 - Any MCP client (teneral, Claude Code, Codex) can steer a hub with these.
   Tool names are snake_case (`^[a-zA-Z0-9_-]{1,64}$`, what model APIs

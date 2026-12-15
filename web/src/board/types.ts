@@ -32,6 +32,8 @@ export type Outcome = { state: "open" | "merged" | "closed"; merged_at: number |
 export type Activity = {
   seq: number; ts: number; type: string; number: number; kind: "pr" | "issue"; title: string; action: string | null; by: string | null; url: string | null;
   label?: string; merged?: boolean; review?: string; check?: string; conclusion?: string; checks?: string; task?: number; item?: number; text?: string;
+  /** action.* events: by is the token that acted, scope says whether it is the brain's or an operator's. */
+  scope?: "brain" | "operator"; method?: string; event?: string; role?: string; added?: string[]; removed?: string[]; forced?: boolean;
 };
 export type From = { kind: "agent" | "person" | "brain"; login?: string; task?: number; name?: string };
 export type MessageKind = "message" | "question" | "answer" | "note" | "approval.request" | "approval.reply";
@@ -105,6 +107,8 @@ export type TaskDetail = {
   journal: JournalBatch[] | null;
   checkpoints: { seq: number; ts: number; attempt: number; n: number; patch_sha: string }[] | null;
   waiting: Waiting[];
+  /** Operators only: what tokens did through the App to the task's item and its pull request (action.* events). */
+  actions?: Activity[];
 };
 export type Role = {
   name: string;

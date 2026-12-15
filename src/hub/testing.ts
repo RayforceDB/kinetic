@@ -138,8 +138,9 @@ export function busClient(address:string,headers?:Record<string,string>):BusClie
 
 // A fake GitHub API for the App: installations, repositories with files at one
 // commit, issues and pull requests with labels, comments, and the git data API.
-export type FakeRepo={id:number,full_name:string,private?:boolean,default_branch?:string,files?:Record<string,string>,head?:string};
-export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean},state?:'open'|'closed'};
+// allow: the merge methods the repository allows (all by default); required: its default branch's required checks.
+export type FakeRepo={id:number,full_name:string,private?:boolean,default_branch?:string,files?:Record<string,string>,head?:string,allow?:{merge?:boolean,squash?:boolean,rebase?:boolean},required?:string[]};
+export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string},state?:'open'|'closed'};
 export type FakeFile={filename:string,status:string,additions:number,deletions:number};
 export type FakeGitHub=ReturnType<typeof fakeGitHub>;
 let rsaPem:string|null=null;
@@ -189,7 +190,57 @@ export function fakeGitHub(){
   const repo=repoOf(m[1]!),rest=m[2]??'';
   if(!repo)return json({message:'Not Found'},404);
   const name=repo.full_name,list=items.get(name)!;
-  if(rest==='')return json({id:repo.id,full_name:name,private:!!repo.private,default_branch:repo.default_branch??'main'});
+  if(rest==='')return json({id:repo.id,full_name:name,private:!!repo.private,default_branch:repo.default_branch??'main',
+   allow_merge_commit:repo.allow?.merge!==false,allow_squash_merge:repo.allow?.squash!==false,allow_rebase_merge:repo.allow?.rebase!==false});
+  if((m=/^\/branches\/(.+)$/.exec(rest))&&method==='GET'){
+   if(!refs.has(`${name} ${m[1]}`))return json({message:'Branch not found'},404);
+   const req=m[1]===(repo.default_branch??'main')?repo.required:undefined;
+   return json({name:m[1],protected:!!req,protection:{enabled:!!req,required_status_checks:req?{enforcement_level:'everyone',contexts:req,checks:req.map(context=>({context,app_id:null}))}:null}});
+  }
+  // Merging, closing and reopening, reviewing, setting labels, updating a branch, deleting a branch.
+  if((m=/^\/pulls\/(\d+)\/(merge|update-branch|reviews)$/.exec(rest))&&method!=='GET'){
+   const i=list.find(i=>i.number===Number(m![1])&&i.pr);
+   if(!i)return json({message:'Not Found'},404);
+   if(m[2]==='reviews'){
+    if(i.user.login==='kinetic[bot]'&&body.event==='APPROVE')return json({message:'Unprocessable Entity',errors:['Can not approve your own pull request']},422);
+    if(body.event!=='APPROVE'&&!body.body)return json({message:'Unprocessable Entity',errors:['Review body is required']},422);
+    const k=`${name}#${i.number}`,all=reviews.get(k)??[],state={APPROVE:'APPROVED',REQUEST_CHANGES:'CHANGES_REQUESTED',COMMENT:'COMMENTED'}[String(body.event)]??'PENDING';
+    const r={id:all.length+1,user:{login:'kinetic[bot]'},state,body:body.body??'',submitted_at:'2026-12-02T00:00:00Z'};
+    reviews.set(k,[...all,r]);
+    return json({...r,html_url:`https://github.com/${name}/pull/${i.number}#pullrequestreview-${r.id}`});
+   }
+   if(m[2]==='update-branch'){
+    if(body?.expected_head_sha&&body.expected_head_sha!==i.pr!.head)return json({message:'expected head sha didn\'t match current head ref.'},422);
+    if(i.pr!.mergeable===false)return json({message:'merge conflict between base and head'},422);
+    return json({message:'Updating pull request branch.',url:`https://github.com/${name}/pull/${i.number}`},202);
+   }
+   if((i.state??'open')!=='open')return json({message:'Pull Request is not mergeable'},405);
+   if(body?.sha&&body.sha!==i.pr!.head)return json({message:'Head branch was modified. Review and try the merge again.'},409);
+   const way=String(body?.merge_method??'merge') as 'merge'|'squash'|'rebase';
+   if(repo.allow?.[way]===false)return json({message:`${way==='merge'?'Merge commits':way==='squash'?'Squash merges':'Rebase merges'} are not allowed on this repository.`},405);
+   if(i.pr!.block)return json({message:i.pr!.block},405);
+   if(i.pr!.mergeable===false)return json({message:'Pull Request is not mergeable'},405);
+   const sha=i.pr!.mergeSha??sha1('merge '+name+i.number);
+   i.pr!.merged=true;i.state='closed';
+   return json({sha,merged:true,message:'Pull Request successfully merged'});
+  }
+  if((m=/^\/(pulls|issues)\/(\d+)$/.exec(rest))&&method==='PATCH'){
+   const i=list.find(i=>i.number===Number(m![2])&&(m![1]==='issues'||i.pr));
+   if(!i)return json({message:'Not Found'},404);
+   if(body.state==='open'&&i.pr?.merged)return json({message:'Validation Failed',errors:[{message:'state cannot be changed. The pull request has already been merged.'}]},422);
+   if(body.state)i.state=body.state;
+   return json({number:i.number,state:i.state??'open'});
+  }
+  if((m=/^\/issues\/(\d+)\/labels$/.exec(rest))&&method==='PUT'){
+   const i=list.find(i=>i.number===Number(m![1]));
+   if(!i)return json({message:'Not Found'},404);
+   i.labels=[...body.labels];
+   return json(i.labels.map(n=>({name:n})));
+  }
+  if((m=/^\/git\/refs\/heads\/(.+)$/.exec(rest))&&method==='DELETE'){
+   if(!refs.delete(`${name} ${m[1]}`))return json({message:'Reference does not exist'},422);
+   return new Response(null,{status:204});
+  }
   if(rest==='/labels'&&method==='POST'){
    const have=new Set([...list.flatMap(i=>i.labels),...labels.get(name)??[]].map(n=>n.toLowerCase()));
    if(have.has(String(body.name).toLowerCase()))return json({message:'Validation Failed',errors:[{code:'already_exists'}]},422);
@@ -212,7 +263,7 @@ export function fakeGitHub(){
    const i=list.find(i=>i.number===Number(m![1]));
    if(!i)return json({message:'Not Found'},404);
    const named=()=>i.labels.map(n=>({name:n}));
-   if(!m[2]&&method==='GET')return json({number:i.number,title:i.title,body:i.body??null,state:i.state??'open',labels:named(),user:i.user,...i.pr?{pull_request:{html_url:`https://github.com/${name}/pull/${i.number}`}}:{},
+   if(!m[2]&&method==='GET')return json({number:i.number,title:i.title,body:i.body??null,state:i.state??'open',labels:named(),user:i.user,...i.pr?{pull_request:{html_url:`https://github.com/${name}/pull/${i.number}`,merged_at:i.pr.merged?'2026-12-02T00:00:00Z':null}}:{},
     html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,comments:(comments.get(`${name}#${i.number}`)??[]).length,created_at:'2026-11-30T00:00:00Z',updated_at:'2026-12-01T00:00:00Z'});
    if(m[2]&&!m[3]&&method==='POST'){for(const l of body.labels)if(!i.labels.includes(l))i.labels.push(l);return json(named())}
    if(m[3]&&method==='DELETE'){const l=decodeURIComponent(m[3]);if(!i.labels.includes(l))return json({message:'Label does not exist'},404);i.labels=i.labels.filter(x=>x!==l);return json(named())}
@@ -266,7 +317,7 @@ export function fakeGitHub(){
  }) as unknown as typeof fetch;
  function pullJson(repo:FakeRepo,i:FakeItem){
   return {number:i.number,state:i.state??'open',draft:!!i.pr!.draft,merged:!!i.pr!.merged,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
-   html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:true,mergeable_state:'clean',additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:1,
+   html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:1,
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
  }
  return {key,fetch:fetcher,calls,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,

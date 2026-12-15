@@ -36,7 +36,7 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
  const live=(repo:string,number:number,role:string)=>db.query<{id:number},[string,number,string]>(
   "SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting')").get(repo,number,role)?.id??null;
  const need=()=>{if(!app)throw new ItemsError('unavailable','This hub does not act as a GitHub App');return app};
- const call=async(inst:number,method:'GET'|'POST'|'DELETE',path:string,body?:unknown,max=4*1024*1024)=>{
+ const call=async(inst:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,max=4*1024*1024)=>{
   try{return await need().installationCall(inst,method,path,body,max)}
   catch(e){throw e instanceof ItemsError?e:new ItemsError('unavailable',`Could not reach GitHub: ${String((e as Error)?.message??e).slice(0,120)}`)}
  };
@@ -79,6 +79,38 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
   }
   return {out,results};
  }
+
+ // Check runs and commit statuses at a commit, and their state over all of them.
+ async function checksAt(inst:number,full:string,head:string){
+  const json=async(path:string)=>{const r=await call(inst,'GET',`/repos/${full}${path}`);return r.status===200?r.body as any:null};
+  const runs=await json(`/commits/${head}/check-runs?per_page=100`);
+  const status=await json(`/commits/${head}/status`);
+  const list=(Array.isArray(runs?.check_runs)?runs.check_runs:[]).map((r:any)=>({name:String(r.name??''),status:r.status??null,conclusion:r.conclusion??null,url:r.html_url??null}));
+  const statuses=(Array.isArray(status?.statuses)?status.statuses:[]).map((s:any)=>({name:String(s.context??''),status:'completed',conclusion:s.state==='pending'?null:s.state,url:s.target_url??null}));
+  const all:{name:string,status:string|null,conclusion:string|null,url:string|null}[]=[...list,...statuses];
+  const done=Object.fromEntries(all.filter(r=>r.conclusion).map(r=>[r.name,String(r.conclusion)]));
+  const st=checksState({sha:head,runs:done});
+  return {sha:head,state:all.some(r=>!r.conclusion)?'pending':st?.state??'none',failing:st?.failing??[],runs:all.slice(0,100)};
+ }
+ // GitHub's refusal, whole: its status and message (and a validation error's details), so the caller knows why.
+ function refused(r:{status:number,body:unknown},what:string){
+  const b=r.body as any,msg=typeof b?.message==='string'?b.message.slice(0,300):'';
+  const details=(Array.isArray(b?.errors)?b.errors:[]).map((e:any)=>typeof e==='string'?e:typeof e?.message==='string'?e.message:typeof e?.code==='string'?e.code:null).filter(Boolean).slice(0,5).join('; ');
+  const code=r.status===404||r.status===410?'not-found':r.status===403||r.status===405||r.status===409||r.status===422?'invalid':'unavailable';
+  return new ItemsError(code,`${what}: GitHub answered ${r.status}${msg?`: ${msg}`:''}${details?` (${details.slice(0,300)})`:''}`);
+ }
+ const labelsOf=(i:any):string[]=>(Array.isArray(i?.labels)?i.labels:[]).map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown):n is string=>typeof n==='string');
+ async function pull(inst:number,full:string,number:number){
+  const r=await call(inst,'GET',`/repos/${full}/pulls/${number}`);
+  if(r.status===404){
+   const i=await call(inst,'GET',`/repos/${full}/issues/${number}`);
+   throw new ItemsError(i.status===200?'invalid':'not-found',i.status===200?`${full}#${number} is an issue, not a pull request`:`No pull request #${number} in ${full}`);
+  }
+  if(r.status!==200)throw refused(r,`Could not read ${full}#${number}`);
+  return r.body as any;
+ }
+ const methods=['squash','merge','rebase'] as const;
+ type Method=typeof methods[number];
 
  const api={
   async list(repo:string,state:ItemState='open'){
@@ -191,16 +223,7 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
      const reviews=await json(`/pulls/${number}/reviews?per_page=100`);
      out.reviews=(Array.isArray(reviews)?reviews:[]).slice(-30).map(r=>({id:r.id,author:r.user?.login??null,state:String(r.state??'').toLowerCase(),submitted_at:r.submitted_at??null,
       ...excerpt(r.body,2000)}));
-     if(head){
-      const runs=await json(`/commits/${head}/check-runs?per_page=100`);
-      const status=await json(`/commits/${head}/status`);
-      const list=(Array.isArray(runs?.check_runs)?runs.check_runs:[]).map((r:any)=>({name:String(r.name??''),status:r.status??null,conclusion:r.conclusion??null,url:r.html_url??null}));
-      const statuses=(Array.isArray(status?.statuses)?status.statuses:[]).map((s:any)=>({name:String(s.context??''),status:'completed',conclusion:s.state==='pending'?null:s.state,url:s.target_url??null}));
-      const all=[...list,...statuses];
-      const done=Object.fromEntries(all.filter(r=>r.conclusion).map(r=>[r.name,String(r.conclusion)]));
-      const st=checksState({sha:head,runs:done});
-      out.checks={sha:head,state:all.some(r=>!r.conclusion)?'pending':st?.state??'none',failing:st?.failing??[],runs:all.slice(0,100)};
-     }
+     if(head)out.checks=await checksAt(inst,full,head);
     }
    }
    // Kinetic's tasks for this item, and the task a pull request of Kinetic's came from.
@@ -223,6 +246,125 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    if(r.status!==201&&r.status!==200)throw new ItemsError('unavailable',`GitHub answered ${r.status}`);
    const b=r.body as any;
    return {repo:p.full_name,number,id:b?.id??null,url:typeof b?.html_url==='string'?b.html_url:null};
+  },
+  // Merges a pull request through the App (HUB.md, The brain). Refused, with the reason, when it is a draft,
+  // closed, conflicting, its head moved from sha, the method is not allowed, or (unless force) its checks
+  // (the base branch's required ones when GitHub says which) fail or have not finished. A branch Kinetic
+  // pushed for a task (kinetic/task-N) is deleted once merged.
+  async merge(repo:string,number:number,o:{method?:string,sha?:string,title?:string,message?:string,force?:boolean}={}){
+   const p=project(repo);
+   need();
+   const full=p.full_name,inst=p.installation_id;
+   if(o.method!==undefined&&!(methods as readonly string[]).includes(o.method))throw new ItemsError('invalid','method is merge, squash or rebase');
+   if(o.sha!==undefined&&!/^[0-9a-f]{40}$/.test(o.sha))throw new ItemsError('invalid','sha is the 40-character head commit');
+   const pr=await pull(inst,full,number);
+   if(pr.merged===true)throw new ItemsError('invalid',`${full}#${number} is already merged`);
+   if(pr.state!=='open')throw new ItemsError('invalid',`${full}#${number} is closed`);
+   if(pr.draft===true)throw new ItemsError('invalid',`${full}#${number} is a draft: mark it ready for review first`);
+   const head=typeof pr.head?.sha==='string'?pr.head.sha:null;
+   if(o.sha!==undefined&&head!==o.sha)throw new ItemsError('invalid',`${full}#${number} moved: its head is ${head}, not ${o.sha}`);
+   if(pr.mergeable===false)throw new ItemsError('invalid',`${full}#${number} cannot be merged: ${pr.mergeable_state==='dirty'?'it conflicts with its base branch (item_update_branch cannot fix conflicts; an agent must)':`GitHub says ${pr.mergeable_state??'not mergeable'}`}`);
+   const r0=await call(inst,'GET',`/repos/${full}`);
+   const settings=r0.status===200?r0.body as any:{};
+   const allowed=methods.filter(m=>settings?.[`allow_${m==='merge'?'merge_commit':m+'_merge'}`]!==false);
+   const method:Method=(o.method as Method|undefined)??allowed[0]??'squash';
+   if(!allowed.includes(method))throw new ItemsError('invalid',`${full} does not allow ${method} merges; it allows ${allowed.join(', ')||'none'}`);
+   let checks:Awaited<ReturnType<typeof checksAt>>|null=null;
+   if(head){
+    checks=await checksAt(inst,full,head);
+    if(o.force!==true){
+     // The base branch's required checks, when GitHub tells the App; otherwise every check counts.
+     const b=await call(inst,'GET',`/repos/${full}/branches/${pr.base?.ref}`).catch(()=>({status:0,body:null}));
+     const rsc=b.status===200?(b.body as any)?.protection?.required_status_checks:null;
+     const named:string[]|null=rsc?[...new Set<string>([...(Array.isArray(rsc.contexts)?rsc.contexts:[]),...(Array.isArray(rsc.checks)?rsc.checks.map((c:any)=>c?.context):[])].filter((n:unknown):n is string=>typeof n==='string'))]:null;
+     const required=named&&named.length?named:null;
+     const runs=required?checks.runs.filter(r=>required.includes(r.name)):checks.runs;
+     const failing=[...new Set(runs.filter(r=>r.conclusion&&!['success','neutral','skipped'].includes(r.conclusion)).map(r=>r.name))];
+     const pending=[...new Set([...runs.filter(r=>!r.conclusion).map(r=>r.name),...(required??[]).filter(n=>!checks!.runs.some(r=>r.name===n))])].filter(n=>!failing.includes(n));
+     if(failing.length||pending.length)
+      throw new ItemsError('invalid',`${full}#${number} is not ready: ${required?'required ':''}checks ${[failing.length?`failing: ${failing.join(', ')}`:'',pending.length?`pending: ${pending.join(', ')}`:''].filter(Boolean).join('; ')}. Wait for them, or pass force: true if the owner said to merge anyway`);
+    }
+   }
+   const r=await call(inst,'PUT',`/repos/${full}/pulls/${number}/merge`,{merge_method:method,...head?{sha:head}:{},
+    ...o.title!==undefined?{commit_title:String(o.title).slice(0,250)}:{},...o.message!==undefined?{commit_message:String(o.message).slice(0,16*1024)}:{}});
+   if(r.status!==200)throw refused(r,`${full}#${number} was not merged`);
+   const b=r.body as any;
+   api.invalidate(full);
+   // The branch Kinetic pushed for a task goes once its work is merged.
+   const ref=typeof pr.head?.ref==='string'?pr.head.ref:'';
+   let branch_deleted:string|undefined;
+   if(/^kinetic\/task-\d+$/.test(ref)&&String(pr.head?.repo?.full_name??'').toLowerCase()===full.toLowerCase()){
+    const d=await call(inst,'DELETE',`/repos/${full}/git/refs/heads/${ref}`).catch(e=>{log({level:'warn',job:'project-items',repo:full,error:String((e as Error)?.message??e).slice(0,200)});return null});
+    if(d&&(d.status===204||d.status===200||d.status===422))branch_deleted=ref;
+   }
+   return {repo:full,number,merged:b?.merged!==false,sha:typeof b?.sha==='string'?b.sha:null,message:typeof b?.message==='string'?b.message:null,method,
+    ...checks?{checks:{state:checks.state,failing:checks.failing}}:{},...o.force===true?{forced:true}:{},...branch_deleted?{branch_deleted}:{}};
+  },
+  // Closes or reopens an issue or pull request, as the App.
+  // before(): run once the change is known to make sense, before it is made (the closing comment).
+  async setState(repo:string,number:number,state:'open'|'closed',before?:()=>Promise<void>){
+   const p=project(repo);
+   need();
+   const full=p.full_name,inst=p.installation_id;
+   const item=await call(inst,'GET',`/repos/${full}/issues/${number}`);
+   if(item.status!==200)throw new ItemsError('not-found',`No item #${number} in ${full}`);
+   const i=item.body as any,kind:'pr'|'issue'=i?.pull_request?'pr':'issue';
+   if(kind==='pr'&&i?.pull_request?.merged_at)throw new ItemsError('invalid',`${full}#${number} is merged`);
+   if((i?.state==='closed'?'closed':'open')===state)throw new ItemsError('invalid',`${full}#${number} is already ${state}`);
+   await before?.();
+   const r=await call(inst,'PATCH',`/repos/${full}/${kind==='pr'?'pulls':'issues'}/${number}`,{state});
+   if(r.status!==200)throw refused(r,`${full}#${number} was not ${state==='open'?'reopened':'closed'}`);
+   api.invalidate(full);
+   return {repo:full,number,kind,state};
+  },
+  // A review as the App: approve, request changes or comment, signed as Kinetic's coordinator.
+  async review(repo:string,number:number,event:string,body?:string){
+   const p=project(repo);
+   need();
+   const full=p.full_name;
+   if(!['APPROVE','REQUEST_CHANGES','COMMENT'].includes(event))throw new ItemsError('invalid','event is APPROVE, REQUEST_CHANGES or COMMENT');
+   const text=typeof body==='string'?body.trim():'';
+   if(text.length>60_000)throw new ItemsError('invalid','body is at most 60000 characters');
+   if(!text&&event!=='APPROVE')throw new ItemsError('invalid',`body says why: GitHub requires it to ${event==='COMMENT'?'comment':'request changes'}`);
+   const pr=await pull(p.installation_id,full,number);
+   if(pr.state!=='open')throw new ItemsError('invalid',`${full}#${number} is ${pr.merged?'merged':'closed'}`);
+   const r=await call(p.installation_id,'POST',`/repos/${full}/pulls/${number}/reviews`,{event,...text?{body:coordinatorBody(text)}:{},...typeof pr.head?.sha==='string'?{commit_id:pr.head.sha}:{}});
+   if(r.status!==200&&r.status!==201)throw refused(r,`The review on ${full}#${number} was not posted`);
+   const b=r.body as any;
+   return {repo:full,number,event,id:b?.id??null,state:typeof b?.state==='string'?b.state.toLowerCase():null,url:typeof b?.html_url==='string'?b.html_url:null};
+  },
+  // Adds and removes labels, any labels; GitHub creates a label added that the repository lacks.
+  async labels(repo:string,number:number,add:string[]=[],remove:string[]=[]){
+   const p=project(repo);
+   need();
+   const full=p.full_name,inst=p.installation_id;
+   const ok=(l:unknown)=>typeof l==='string'&&l.trim()===l&&l.length>=1&&l.length<=50&&!/[\x00-\x1f,]/.test(l);
+   if(!Array.isArray(add)||!Array.isArray(remove)||add.length+remove.length===0||add.length+remove.length>50||![...add,...remove].every(ok))
+    throw new ItemsError('invalid','add and remove are label names (1 to 50 characters, no commas), at least one in all');
+   const item=await call(inst,'GET',`/repos/${full}/issues/${number}`);
+   if(item.status!==200)throw new ItemsError('not-found',`No item #${number} in ${full}`);
+   const have=labelsOf(item.body),lower=(l:string)=>l.toLowerCase();
+   const removed=have.filter(l=>remove.map(lower).includes(lower(l)));
+   const added=[...new Set(add)].filter(l=>!have.map(lower).includes(lower(l))&&!remove.map(lower).includes(lower(l)));
+   const next=[...have.filter(l=>!removed.includes(l)),...added];
+   let r;
+   // Only adding: add, so a label someone else changed meanwhile is kept. Otherwise set the whole list (names with spaces cannot be deleted one by one by path).
+   if(!removed.length){if(!added.length)return {repo:full,number,labels:have,added,removed};r=await call(inst,'POST',`/repos/${full}/issues/${number}/labels`,{labels:added})}
+   else r=await call(inst,'PUT',`/repos/${full}/issues/${number}/labels`,{labels:next});
+   if(r.status!==200&&r.status!==201)throw refused(r,`The labels of ${full}#${number} were not changed`);
+   api.invalidate(full);
+   return {repo:full,number,labels:Array.isArray(r.body)?labelsOf({labels:r.body}):next,added,removed};
+  },
+  // Brings a pull request's branch up to date with its base (a merge of the base into it).
+  async updateBranch(repo:string,number:number){
+   const p=project(repo);
+   need();
+   const full=p.full_name;
+   const pr=await pull(p.installation_id,full,number);
+   if(pr.state!=='open')throw new ItemsError('invalid',`${full}#${number} is ${pr.merged?'merged':'closed'}`);
+   const r=await call(p.installation_id,'PUT',`/repos/${full}/pulls/${number}/update-branch`,typeof pr.head?.sha==='string'?{expected_head_sha:pr.head.sha}:{});
+   if(r.status!==202&&r.status!==200)throw refused(r,`${full}#${number} was not updated`);
+   return {repo:full,number,updated:true,message:typeof (r.body as any)?.message==='string'?(r.body as any).message:null};
   },
   invalidate:(repo:string)=>{for(const st of ['open','closed','all'] as const)cache.delete(key(repo,st))},
  };
