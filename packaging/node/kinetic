@@ -82,12 +82,14 @@ need_engine() {
         elif [ -d /Applications/Docker.app ] || [ -d "$HOME/Applications/Docker.app" ]; then app=Docker
         fi
         if [ -n "$app" ]; then
-            say "Docker is not running. Starting $app..."
+            # Progress on standard error: standard output stays what the command prints
+            # (kinetic status --json | jq gets only the JSON).
+            say "Docker is not running. Starting $app..." >&2
             open -a "$app" >/dev/null 2>&1 || true
             waited=0
             while [ "$waited" -lt 120 ]; do
                 sleep 2; waited=$((waited + 2))
-                if "$engine" info >/dev/null 2>&1; then say "$app is running."; return 0; fi
+                if "$engine" info >/dev/null 2>&1; then say "$app is running." >&2; return 0; fi
             done
             fail "$app did not start within two minutes. Open it yourself, wait until it says it is running, then run kinetic again."
         fi
