@@ -162,7 +162,7 @@ export type PrStatus = {
   result_of?: { task: string; number: number; kind: string; role: string };
   head: { sha: string | null; ref: string | null }; base: { ref: string | null }; labels: string[];
   linked_issues: number[]; depends_on: { number: number; why: "body" | "stacked"; state: string; merged: boolean; url: string }[];
-  mergeable: boolean | null; mergeable_state: string | null;
+  mergeable: boolean | null; mergeable_state: string | null; merge_state_status: string | null; review_decision: string | null;
   checks: { state: string; failing: string[]; pending: string[]; required: string[] | null };
   reviews: { state: string; reviews: { author: string | null; state: string; commit_id: string | null; current: boolean }[] };
   roles: { role: string; task: string; state: string; verdict: string | null; by: string | null; ref: string; current: boolean; stale: boolean; url: string | null }[];
@@ -172,8 +172,9 @@ export type PrStatus = {
   blockers: { kind: string; detail: string }[]; ready_to_merge: boolean; computed_at: number;
 };
 export type Spread = { count: number; median_ms: number | null; p90_ms: number | null };
+export type MergedPr = { repo: string; number: number; url: string; task: string; role: string; item: number; base: string | null; merged_at: number; lead_ms: number | null };
 type MetricsBody = {
-  merged: { count: number; prs: { repo: string; number: number; url: string; task: string; role: string; item: number; merged_at: number; lead_ms: number | null }[] };
+  merged_to_default: { count: number; prs: MergedPr[] }; merged_intermediate: { count: number; prs: MergedPr[] }; issues_closed_by_merge: number;
   lead_times: { issue_to_assigned: Spread; assigned_to_pr: Spread; pr_to_reviewed: Spread; reviewed_to_merged: Spread; issue_to_merged: Spread };
   queue_wait: Spread; tasks: { opened: number; done: number };
   rework: { revise_tasks: number; per_merged: number | null };

@@ -168,17 +168,38 @@ test('metrics: merged fixes, lead times between stages, queue wait, rework and w
   await c.request('task.done',{task:b.task,attempt:b.attempt,output:'Good.\nVERDICT: approve',patch:''});
   now+=200_000;
   h.db.run('UPDATE task SET merged_at=? WHERE id=?',[now,t.id]);
+  // The merge closes the issue ("Fixes #6").
+  gh.items.get(repo)![0]!.state='closed';
+  await h.webhook('issues',gh.payload('closed',repo,6));
   // A task thrown away.
   const x=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'review',title:'x'});
   h.hub.coord.cancel(x.id,'no');
   const m=await h.tool(token,'metrics',{repo,since:now-86400_000});
-  expect(m).toMatchObject({repo,merged:{count:1,prs:[{number:1000,task:String(t.id),item:6,lead_ms:390_000}]},
+  expect(m).toMatchObject({repo,merged_to_default:{count:1,prs:[{number:1000,task:String(t.id),item:6,base:'main',lead_ms:390_000}]},
+   merged_intermediate:{count:0,prs:[]},issues_closed_by_merge:1,
    lead_times:{issue_to_assigned:{count:1,median_ms:30_000},assigned_to_pr:{count:1,median_ms:60_000},pr_to_reviewed:{count:1,median_ms:100_000},
     reviewed_to_merged:{count:1,median_ms:200_000},issue_to_merged:{count:1,median_ms:390_000}},
    queue_wait:{count:2,median_ms:10_000},wasted:{cancelled:1,stale:0},tokens:{total:1000,per_merged:1000},cost_usd:{total:0.5,per_merged:0.5}});
   expect(r.created).toBe(true);
   const hub=await h.tool(token,'metrics',{});
-  expect(hub.projects).toEqual([expect.objectContaining({repo,merged:expect.objectContaining({count:1})})]);
+  expect(hub.projects).toEqual([expect.objectContaining({repo,merged_to_default:expect.objectContaining({count:1})})]);
+  // A follow-up merged into a feature branch (a step of a stack) is not a fix on the default branch;
+  // one whose base was moved to the default branch before its merge is.
+  const stack=(number:number,target:string)=>{
+   const o=h.hub.coord.open({repo,kind:'pr',number:5,ref:'e'.repeat(40),base:'main',target,role:`follow${number}`,title:'Follow-up'});
+   h.db.run("UPDATE task SET state='done',pull_url=? WHERE id=?",[`https://github.com/${repo}/pull/${number}`,o.id]);
+   gh.items.get(repo)!.push({number,title:'Follow-up',labels:[],user,pr:{head:String(number).repeat(40).slice(0,40),headRef:`kinetic/task-${o.id}`,base:target,merged:true},state:'closed'});
+   return o.id;
+  };
+  stack(1001,'feature');
+  const moved=stack(1002,'feature2');
+  gh.items.get(repo)!.at(-1)!.pr!.base='main';
+  now+=1000;
+  await h.webhook('pull_request',gh.payload('closed',repo,1001));
+  await h.webhook('pull_request',gh.payload('closed',repo,1002));
+  const m2=await h.tool(token,'metrics',{repo,since:now-86400_000});
+  expect(m2).toMatchObject({merged_to_default:{count:2},merged_intermediate:{count:1,prs:[{number:1001,base:'feature'}]},issues_closed_by_merge:1});
+  expect(m2.merged_to_default.prs[0]).toMatchObject({number:1002,task:String(moved),base:'main'});
   // A board that is not an operator does not see them.
   const board=await h.connect(null);
   await expect(board.request('metrics',{})).rejects.toThrow('operators');

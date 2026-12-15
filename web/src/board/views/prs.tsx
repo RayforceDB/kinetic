@@ -15,7 +15,8 @@ import { Link, RoleTag, Section } from "../ui";
 const errorText = (e: unknown) => (e instanceof HubError ? e.message : "Could not reach the hub");
 const BLOCKER: Record<string, string> = {
   closed: "Closed", draft: "Draft", conflicts: "Conflicts", "checks-failing": "Checks failing", "checks-pending": "Checks pending",
-  "changes-requested": "Changes requested", "verdict-changes": "Agents asked for changes", running: "Agents at work", "missing-role": "Roles not run", dependency: "Waits on another PR",
+  "changes-requested": "Changes requested", "review-required": "Review required", "behind-base": "Behind its base", "blocked-by-protection": "Blocked by protection",
+  "mergeability-unknown": "Mergeability unknown", "verdict-changes": "Agents asked for changes", running: "Agents at work", "missing-role": "Roles not run", dependency: "Waits on another PR",
 };
 const VERDICT: Record<string, string> = { approve: "approves", changes: "asks for changes", comment: "comments" };
 const pullOf = (url: string | null | undefined) => { const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url ?? ""); return m ? { repo: m[1]!, number: Number(m[2]) } : null; };
@@ -131,7 +132,8 @@ export function MetricsPanel({ repo }: { repo?: string }) {
     <Section title={`Metrics · last ${days} days`} id={repo ? "p-metrics" : "h-metrics"} icon={L.Gauge}
       action={<select className="small" aria-label="Window" value={days} onChange={(e) => setDays(Number(e.target.value))}>{[1, 7, 30, 90].map((d) => <option key={d} value={d}>{d} day{d === 1 ? "" : "s"}</option>)}</select>}>
       <dl className="stats metrics">
-        <div><dt>Fixes merged</dt><dd>{m.merged.count}</dd></div>
+        <div><dt>Fixes merged</dt><dd>{m.merged_to_default.count}<span className="sub">into the default branch, {m.issues_closed_by_merge} issue{m.issues_closed_by_merge === 1 ? "" : "s"} closed</span></dd></div>
+        <div><dt>Merged into other branches</dt><dd>{m.merged_intermediate.count}<span className="sub">steps of stacks, not counted as fixes</span></dd></div>
         <div><dt>Cost per merged</dt><dd>{m.cost_usd.per_merged === null ? "-" : cost(m.cost_usd.per_merged)}<span className="sub">{m.tokens.per_merged === null ? "" : `${tokens(m.tokens.per_merged)} tokens`}</span></dd></div>
         <div><dt>Queue wait</dt><dd>{dur(m.queue_wait.median_ms)}<span className="sub">p90 {dur(m.queue_wait.p90_ms)}</span></dd></div>
         <div><dt>Rework</dt><dd>{m.rework.revise_tasks}<span className="sub">{m.rework.per_merged === null ? "revisions" : `${m.rework.per_merged} per merged`}</span></dd></div>
@@ -139,16 +141,16 @@ export function MetricsPanel({ repo }: { repo?: string }) {
         <div><dt>Spent</dt><dd>{cost(m.cost_usd.total)}<span className="sub">{tokens(m.tokens.total)} tokens, {m.tasks.done}/{m.tasks.opened} tasks done</span></dd></div>
       </dl>
       <dl className="stats metrics">{STAGES.map(([k, label]) => <Stage key={k} label={label} s={m.lead_times[k]} />)}</dl>
-      {m.merged.prs.length > 0 && (
+      {m.merged_to_default.prs.length + m.merged_intermediate.prs.length > 0 && (
         <ul className="plain-list small">
-          {m.merged.prs.slice(0, 8).map((p) => (
-            <li key={p.url}><a href={p.url} rel="noopener noreferrer">{repo ? "" : `${p.repo}`}#{p.number}</a> <span className="muted">from #{p.item}, merged {ago(p.merged_at)}{p.lead_ms !== null ? `, ${dur(p.lead_ms)} end to end` : ""}</span> <Link to={taskPath(Number(p.task))} className="muted">task {p.task}</Link></li>
+          {[...m.merged_to_default.prs.slice(0, 8), ...m.merged_intermediate.prs.slice(0, 4)].map((p) => (
+            <li key={p.url}><a href={p.url} rel="noopener noreferrer">{repo ? "" : `${p.repo}`}#{p.number}</a> <span className="muted">from #{p.item}, merged {p.base ? <>into <span className="mono">{p.base}</span> </> : ""}{ago(p.merged_at)}{p.lead_ms !== null ? `, ${dur(p.lead_ms)} end to end` : ""}</span> <Link to={taskPath(Number(p.task))} className="muted">task {p.task}</Link></li>
           ))}
         </ul>
       )}
       {!repo && m.projects && m.projects.length > 1 && (
         <ul className="plain-list small">
-          {m.projects.map((p) => <li key={p.repo}><span className="mono">{p.repo}</span> <span className="muted">{p.merged.count} merged · issue to merged {dur(p.lead_times.issue_to_merged.median_ms)} · {cost(p.cost_usd.total)}</span></li>)}
+          {m.projects.map((p) => <li key={p.repo}><span className="mono">{p.repo}</span> <span className="muted">{p.merged_to_default.count} merged{p.merged_intermediate.count ? ` (+${p.merged_intermediate.count} into other branches)` : ""} · {p.issues_closed_by_merge} closed · issue to merged {dur(p.lead_times.issue_to_merged.median_ms)} · {cost(p.cost_usd.total)}</span></li>)}
         </ul>
       )}
     </Section>

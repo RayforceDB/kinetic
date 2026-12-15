@@ -103,7 +103,9 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    if(kind==='pr')for(const t of coord.tasksForPull(repo,s.number)){
     const merged=s.merged===true;
     db.run(`UPDATE task SET ${merged?'merged_at':'closed_at'}=? WHERE id=?`,[store.now(),t.id]);
-    emit(merged?'result.merged':'result.closed',String(t.id),{...resultBase(t,s),by});
+    // Where it was merged, so metrics tell a fix on the default branch from a step of a stack.
+    const into=merged&&typeof i.base?.ref==='string'?{base:i.base.ref,...typeof record(p.repository)?.default_branch==='string'?{default_branch:p.repository.default_branch}:{}}:{};
+    emit(merged?'result.merged':'result.closed',String(t.id),{...resultBase(t,s),by,...into});
    }
    return 'closed';
   }
