@@ -212,7 +212,7 @@ export function Contributors() {
   return (
     <section aria-labelledby="h">
       <h1 id="h">Contributors</h1>
-      <p className="muted">Ranked by finished reviews. Every entry is a GitHub account.</p>
+      <p className="muted">Ranked by the reviews they are credited on. Every entry is a GitHub account.</p>
       <Async state={list.state} retry={list.retry} what="contributors">
         {(p) =>
           p.items.length === 0 ? (

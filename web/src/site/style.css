@@ -1416,7 +1416,8 @@ td > a:first-child {
   background: var(--accent-soft);
 }
 .pill.superseded,
-.pill.expired {
+.pill.expired,
+.pill.yielded {
   color: var(--muted);
 }
 .pill.abandoned,
