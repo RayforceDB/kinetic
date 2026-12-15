@@ -8,26 +8,25 @@ export type Agent = { name: string; state: string; limit: number; held: number }
 export type Job = {
   id: string; agent: string; title: string; state: string;
   repo?: string; number?: number; part?: string; role?: string; elapsed?: number;
+  // What the agent is doing, after the target: "42 events · Edit · 12k in · 1k out".
+  detail?: string;
+  // A subtask of the job above it: drawn indented under its parent.
+  child?: boolean;
 };
 // Contributor limits as the header shows them. hours is "HH:MM-HH:MM" or null for any time.
 export type LimitsView = { hours: string | null; inside: boolean; today: number; cap: number | null };
 // The projects this node gives to: every registered project, or a chosen list.
 export type ScopeView = { mode: 'all' } | { mode: 'list'; repos: string[] };
 export type ActivityView = { time: string; kind: string; text: string };
-export type ContributionView = { today: number; week: number; total: number };
+export type ContributionView = { today: number; week: number; total: number; usage?: { today: string; total: string } };
 // An inline text prompt shown in place of the message line, with an optional hint.
 export type PromptView = { label: string; value: string; hint?: string };
-// Opt-in to tool-free public project tasks, one row per role. `on` is the persisted choice.
-export type Project = { role: string; label: string; on: boolean };
 export type View = {
   node: string;
   connection: string;
   agents: Agent[];
   jobs: Job[];
-  // Optional: public task opt-in rows, shown between agents and jobs. When given, the O key
-  // appears in the legend and `selected` counts these rows after the agents.
-  projects?: Project[];
-  selected: number; // index into agents, then projects, then jobs
+  selected: number; // index into agents, then jobs
   message: string;
   // Optional: shortcut labels (as shown in the legend, e.g. 'A', '+/-') that act on the
   // current selection. When given, every other action key is dimmed. ↑↓ and Q are always on.
@@ -270,12 +269,12 @@ function jobLines(jobs: Job[], cw: number, offset: number): BodyLine[] {
   const rich = jobs.some(j => j.role !== undefined || j.elapsed !== undefined || j.repo !== undefined);
   const rows = jobs.map(j => ({
     id: clean(j.id) || '—', agent: clean(j.agent), title: jobTarget(j), state: clean(j.state),
-    role: clean(j.role), time: j.elapsed === undefined ? '' : elapsed(j.elapsed),
+    role: clean(j.role), time: j.elapsed === undefined ? '' : elapsed(j.elapsed), detail: clean(j.detail), child: j.child === true,
   }));
   const title: Seg[] = [[S.key, 'JOBS'], [S.faint, ` ${rows.length}`]];
   const idW = Math.max(longest(rows.map(r => r.id), 4, 10), segWidth(title));
   const agentW = longest(rows.map(r => r.agent), 5, 14);
-  const stateW = longest(rows.map(r => r.state), 5, 12) + 2;
+  const stateW = longest(rows.map(r => r.state), 5, 20) + 2;
   const roleW = longest(rows.map(r => r.role), 4, 8);
   const timeW = longest(rows.map(r => r.time), 4, 8);
   type Shape = { id: boolean; agent: boolean; label: boolean; role: boolean; time: boolean };
@@ -309,12 +308,14 @@ function jobLines(jobs: Job[], cw: number, offset: number): BodyLine[] {
   rows.forEach((r, i) => {
     const cells: Seg[][] = [];
     if (id) cells.push([[S.muted, r.id]]);
-    cells.push([[S.text, r.title || '(untitled)']]);
+    cells.push([...(r.child ? [[S.faint, '↳ '] as Seg] : []), [S.text, r.title || '(untitled)']]);
     if (role) cells.push([[S.muted, r.role]]);
     if (time) cells.push([[S.muted, r.time]]);
     if (agent) cells.push([[S.muted, r.agent]]);
     cells.push(status(r.state, label));
     lines.push({ segs: columns(cells, cols), item: offset + i });
+    // What the agent is doing goes on a line of its own, under the task.
+    if (r.detail) lines.push({ segs: fit([['', r.child ? '    ' : '  '], [S.muted, r.detail]], cw) });
   });
   return lines;
 }
@@ -352,6 +353,9 @@ const ACTIVITY: Record<string, Tone> = {
   resumed: { style: S.info, glyph: '↻' },
   checkpoint: { style: S.good, glyph: '•' },
   'handed-off': { style: S.warn, glyph: '⇢' },
+  room: { style: S.accent, glyph: '#' },
+  cancelled: { style: S.muted, glyph: '⊘' },
+  settings: { style: S.muted, glyph: '◇' },
 };
 
 /** The newest `n` events, oldest first, under a title. */
@@ -377,30 +381,16 @@ function contributionLines(c: ContributionView, cw: number): BodyLine[] {
   const n = (label: string, v: unknown): Seg[] => [[S.strong, String(count(v))], [S.muted, ` ${label}`]];
   const sep: Seg = [S.faint, ' · '];
   const full: Seg[] = [[S.key, 'YOUR CONTRIBUTION'], ['', '  '], ...n('today', c.today), sep, ...n('7 days', c.week), sep, ...n('all time', c.total)];
-  if (segWidth(full) <= cw) return [{ segs: fit(full, cw) }];
+  const usage: BodyLine[] = c.usage && typeof c.usage === 'object'
+    ? [{ segs: fit([[S.muted, 'Today '], [S.text, clean(c.usage.today)]], cw) }, { segs: fit([[S.muted, 'All time '], [S.text, clean(c.usage.total)]], cw) }] : [];
+  if (segWidth(full) <= cw) return [{ segs: fit(full, cw) }, ...usage];
   return [
     { segs: fit([[S.key, 'YOUR CONTRIBUTION']], cw) },
     { segs: fit([...n('today', c.today), sep, ...n('7d', c.week), sep, ...n('all', c.total)], cw) },
+    ...usage,
   ];
 }
 
-function projectLines(projects: Project[], cw: number, offset: number): BodyLine[] {
-  const rows = projects.map(p => ({ label: clean(p.label) || clean(p.role) || '(unnamed)', on: p.on === true }));
-  const on = rows.filter(r => r.on).length;
-  const L = layout(cw, [
-    { fixed: [5], min: 10, data: { label: true } },
-    { fixed: [1], min: 0, data: { label: false } },
-  ]);
-  const { label } = L.data;
-  const cols: Col[] = [{ w: L.flex }, { w: L.fixed[0]! }];
-  const title: Seg[] = [[S.key, 'PUBLIC TASKS'], [S.faint, ` ${on}/${rows.length} on · tool-free · public repos`]];
-  const lines: BodyLine[] = [{ segs: columns([title, [[S.faint, label ? 'OPT' : '']]], cols) }];
-  rows.forEach((r, i) => {
-    const state: Seg[] = r.on ? [[S.good, label ? '● On' : '●']] : [[S.muted, label ? '○ Off' : '○']];
-    lines.push({ segs: columns([[[S.text, r.label]], state], cols), item: offset + i });
-  });
-  return lines;
-}
 
 // ---------- chrome ----------
 
@@ -469,18 +459,13 @@ function limitsLine(l: LimitsView, w: number): Seg[] {
   return fit(short, w);
 }
 
-type Context = 'agent' | 'project' | 'job' | 'none';
+type Context = 'agent' | 'job' | 'none';
 type Key = { k: string; long: string; short: string; scope: 'all' | Exclude<Context, 'none'>; drop: number };
 const KEYS: Key[] = [
   { k: '↑↓', long: 'navigate', short: 'move', scope: 'all', drop: 7 },
-  { k: 'A', long: 'add/authorize', short: 'add', scope: 'all', drop: 6 },
-  { k: '+/-', long: 'limit', short: 'limit', scope: 'agent', drop: 5 },
-  { k: 'P', long: 'pause/resume', short: 'pause', scope: 'agent', drop: 4 },
-  { k: 'R', long: 'revoke', short: 'revoke', scope: 'agent', drop: 3 },
-  { k: 'S', long: 'stop job', short: 'stop', scope: 'job', drop: 2 },
-  { k: 'O', long: 'opt in/out', short: 'opt', scope: 'project', drop: 6.5 },
+  { k: '+/-', long: 'agents at once', short: 'agents', scope: 'all', drop: 5 },
+  { k: 'P', long: 'pause/resume', short: 'pause', scope: 'all', drop: 4 },
   { k: 'J', long: 'projects', short: 'proj', scope: 'all', drop: 6.4 },
-  { k: 'B', long: 'pair', short: 'pair', scope: 'all', drop: 1 },
   { k: '?', long: 'help', short: 'help', scope: 'all', drop: 8 },
   { k: 'Q', long: 'quit', short: 'quit', scope: 'all', drop: Infinity },
 ];
@@ -489,19 +474,14 @@ const ALWAYS = new Set(['↑↓', 'Q', '?']);
 
 // Every key with what it does, for the help overlay.
 const HELP: [string, string][] = [
-  ['↑ ↓', 'move between agents, public task roles and jobs'],
-  ['A', 'add the selected agent; signs it in first if needed'],
-  ['+ -', 'raise or lower the selected agent\'s local task limit'],
-  ['P', 'pause or resume the selected agent; running reviews are handed off'],
-  ['R', 'revoke the selected agent (press twice); running tasks drain'],
-  ['O', 'opt in or out of the selected public task role'],
+  ['↑ ↓', 'move between your agent and the tasks it runs'],
+  ['+ -', 'let more or fewer agents run at once; work beyond the limit is handed back'],
+  ['P', 'pause or resume; running tasks are handed back with their journal and changes'],
   ['J', 'choose projects: owner/name adds, -owner/name removes, all = every project'],
-  ['S', 'stop the selected running job (press twice)'],
-  ['B', 'pair this computer with your GitHub account'],
   ['?', 'show or hide this help · Esc also closes it'],
-  ['Q', 'quit · running reviews are handed off first'],
+  ['Q', 'quit the dashboard'],
 ];
-const HELP_NOTE = 'Limits are set from a shell: kinetic limits hours 22:00-07:00 · kinetic limits daily 20 · kinetic limits shows them. The PROJECTS row lists who you give to; the header shows your active hours and today\'s count.';
+const HELP_NOTE = 'Roles and tasks come from the hub; a task another agent started continues from its journal and changes. Limits are set from a shell: kinetic limits hours 22:00-07:00 · kinetic limits daily 20 · kinetic limits agents 2. The header shows your active hours and today\'s count.';
 
 /** Splits text into lines of at most `w` columns at spaces; a longer word is cut by fit(). */
 function wrap(text: string, w: number): string[] {
@@ -525,9 +505,9 @@ function helpLines(cw: number): BodyLine[] {
   return lines;
 }
 
-type Extras = { projects: boolean; scope: boolean; help: boolean };
+type Extras = { scope: boolean; help: boolean };
 function shortcuts(context: Context, w: number, enabled: ReadonlySet<string> | undefined, extras: Extras): Seg[] {
-  const all = KEYS.filter(k => (k.scope !== 'project' || extras.projects) && (k.k !== 'J' || extras.scope) && (k.k !== '?' || extras.help));
+  const all = KEYS.filter(k => (k.k !== 'J' || extras.scope) && (k.k !== '?' || extras.help));
   // 'lit' labels only the keys that act on the selection; dimmed keys show just their letter.
   const build = (keys: Key[], mode: 'long' | 'short' | 'lit' | 'keys', gap: string): Seg[] =>
     keys.flatMap((key, i) => {
@@ -593,18 +573,16 @@ export function render(view: View, width: number, height: number): string {
 
   const agents = Array.isArray(view?.agents) ? view.agents.filter(a => a && typeof a === 'object') : [];
   const jobs = Array.isArray(view?.jobs) ? view.jobs.filter(j => j && typeof j === 'object') : [];
-  const projects = Array.isArray(view?.projects) ? view.projects.filter(p => p && typeof p === 'object') : undefined;
   const scope = view?.scope && typeof view.scope === 'object' ? view.scope : undefined;
   const limits = view?.limits && typeof view.limits === 'object' ? view.limits : undefined;
   const contribution = view?.contribution && typeof view.contribution === 'object' ? view.contribution : undefined;
   const activity = Array.isArray(view?.activity) ? view.activity.filter(e => e && typeof e === 'object') : undefined;
   const prompt = view?.prompt && typeof view.prompt === 'object' ? view.prompt : undefined;
   const helpOpen = view?.help === true;
-  const pn = projects?.length ?? 0;
-  const total = agents.length + pn + jobs.length;
+  const total = agents.length + jobs.length;
   const raw = Number(view?.selected);
   const sel = total && !helpOpen && Number.isFinite(raw) ? Math.min(total - 1, Math.max(0, Math.trunc(raw))) : -1;
-  const context: Context = sel < 0 ? 'none' : sel < agents.length ? 'agent' : sel < agents.length + pn ? 'project' : 'job';
+  const context: Context = sel < 0 ? 'none' : sel < agents.length ? 'agent' : 'job';
   const message = clean(view?.message);
   const enabled = Array.isArray(view?.enabled) ? new Set(view.enabled.filter(k => typeof k === 'string')) : undefined;
 
@@ -634,9 +612,8 @@ export function render(view: View, width: number, height: number): string {
 
   const body: BodyLine[] = helpOpen ? helpLines(cw) : [
     ...agentLines(agents, cw), { segs: [] },
-    ...(projects ? [...projectLines(projects, cw, agents.length), { segs: [] }] : []),
     ...(scope ? [...scopeLines(scope, cw), { segs: [] }] : []),
-    ...jobLines(jobs, cw, agents.length + pn),
+    ...jobLines(jobs, cw, agents.length),
   ];
   // The rules only carry scroll hints. When the list fits without them and the extra panels
   // would be squeezed below it, give their two lines to the body instead.
@@ -695,7 +672,7 @@ export function render(view: View, width: number, height: number): string {
   if (hasFooter) {
     const footer = helpOpen ? modeFooter([['?', 'close'], ['Esc', 'close'], ['Q', 'quit']], w)
       : prompt ? modeFooter([['Enter', 'save'], ['Esc', 'cancel']], w)
-      : shortcuts(context, w, enabled, { projects: projects !== undefined, scope: scope !== undefined, help: view?.help !== undefined });
+      : shortcuts(context, w, enabled, { scope: scope !== undefined, help: view?.help !== undefined });
     out.push(emit(footer, S.bar));
   }
   return out.join('\n');

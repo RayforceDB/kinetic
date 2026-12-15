@@ -81,7 +81,7 @@ test('header, sections and full shortcut legend on a wide terminal', () => {
   for (const s of ['AGENTS 2', 'JOBS 2', 'claude', 'paused', '2/3', 'Refactor ledger compaction', 'queued', '› Limit for claude set to 3'])
     expect(text).toContain(s);
   expect(lines.at(-1)).toContain(
-    '↑↓ navigate   A add/authorize   +/- limit   P pause/resume   R revoke   S stop job   B pair   Q quit');
+    '↑↓ navigate   +/- agents at once   P pause/resume   Q quit');
 });
 
 test('shortcuts shrink gracefully and always keep quit', () => {
@@ -89,7 +89,7 @@ test('shortcuts shrink gracefully and always keep quit', () => {
     const footer = plain(render(view(), w, 6)).at(-1)!;
     expect(footer).toMatch(/Q/);
   }
-  expect(plain(render(view(), 70, 6)).at(-1)).toContain('S stop');
+  expect(plain(render(view(), 70, 6)).at(-1)).toContain('P pause');
 });
 
 test('selection marks the right row and stays visible when scrolled', () => {
@@ -127,8 +127,8 @@ test('empty state shows guidance, never invented data', () => {
 test('shortcuts dim actions that do not apply to the selection', () => {
   const footer = (selected: number) => render(view({ selected }), 120, 8).split('\n').at(-1)!;
   const key = (frame: string, k: string) => frame.match(new RegExp(`\\x1b\\[([0-9;]*)m${k.replace(/[+]/g, '\\+')}`))![1];
-  expect(key(footer(0), 'S')).not.toBe(key(footer(2), 'S'));
-  expect(key(footer(0), 'P')).not.toBe(key(footer(2), 'P'));
+  const only = (selected: number) => render(view({ selected, enabled: selected ? [] : ['P'] }), 120, 8).split('\n').at(-1)!;
+  expect(key(only(0), 'P')).not.toBe(key(only(2), 'P'));
   expect(key(footer(0), 'Q')).toBe(key(footer(2), 'Q'));
 });
 
@@ -137,30 +137,6 @@ test('degenerate sizes are safe', () => {
     expect(render(view(), w, h)).toBe(h === Infinity ? render(view(), 5, 2048) : '');
   expect(plain(render(view(), 1, 1))).toEqual([expect.any(String)]);
   expect(plain(render(view(), 2.9, 2.9))).toHaveLength(2);
-});
-
-test('an unsupported provider reads as unsupported, not ready, and its controls are dimmed', () => {
-  const v = view({
-    agents: [
-      { name: 'claude', state: 'Enabled', limit: 1, held: 0 },
-      { name: 'codex', state: 'Unsupported', limit: 0, held: 0 },
-    ],
-    jobs: [], selected: 1, enabled: ['B'],
-  });
-  const frame = render(v, 120, 10);
-  const lines = plain(frame);
-  const row = lines.find(l => l.includes('codex'))!;
-  expect(row).toContain('✕ Unsupported');
-  expect(row).not.toMatch(/Enabled|ready|●/);
-  const footer = frame.split('\n').at(-1)!;
-  const style = (k: string) => footer.match(new RegExp(`\\x1b\\[([0-9;]*)m${k.replace(/[+]/g, '\\+')}`))![1];
-  for (const k of ['A', '+/-', 'P', 'R', 'S']) expect(style(k)).not.toBe(style('Q'));
-  for (const k of ['↑↓', 'B']) expect(style(k)).toBe(style('Q'));
-  // The same keys light up when the caller says they act on the selection.
-  const on = render({ ...v, selected: 0, enabled: ['B', '+/-', 'P', 'R'] }, 120, 10).split('\n').at(-1)!;
-  const onStyle = (k: string) => on.match(new RegExp(`\\x1b\\[([0-9;]*)m${k.replace(/[+]/g, '\\+')}`))![1];
-  for (const k of ['+/-', 'P', 'R']) expect(onStyle(k)).toBe(onStyle('Q'));
-  for (const k of ['A', 'S']) expect(onStyle(k)).not.toBe(onStyle('Q'));
 });
 
 test('the pairing code stays whole and visible at every width and height', () => {
@@ -181,91 +157,11 @@ test('the pairing code stays whole and visible at every width and height', () =>
   expect(render(view(), 40, 10)).toBe(render({ ...view(), code: '' }, 40, 10));
 });
 
-const projects = (on: string[] = []) => [
-  { role: 'review', label: 'Reviews', on: on.includes('review') },
-  { role: 'code', label: 'Code proposals', on: on.includes('code') },
-  { role: 'test', label: 'Test proposals', on: on.includes('test') },
-];
-
-test('public task opt-in rows sit between agents and jobs and show each persisted choice', () => {
-  const frame = render(view({ projects: projects(['code']), selected: 3 }), 100, 20);
-  const lines = plain(frame);
-  const text = lines.join('\n');
-  expect(text).toContain('PUBLIC TASKS 1/3 on · tool-free · public repos');
-  const row = (s: string) => lines.find(l => l.includes(s))!;
-  expect(row('Reviews')).toMatch(/○ Off\s*$/);
-  expect(row('Code proposals')).toMatch(/● On\s*$/);
-  expect(row('Test proposals')).toMatch(/○ Off\s*$/);
-  const order = ['AGENTS', 'codex', 'PUBLIC TASKS', 'Reviews', 'Test proposals', 'JOBS', 'Refactor ledger'].map(s => lines.findIndex(l => l.includes(s)));
-  expect(order).toEqual([...order].sort((a, b) => a - b));
-  // Index 3 is the second project row; jobs shift down by three.
-  expect(lines.filter(l => l.startsWith('▌'))).toEqual([expect.stringContaining('Code proposals')]);
-  expect(plain(render(view({ projects: projects(), selected: 5 }), 100, 20)).find(l => l.startsWith('▌'))).toContain('Refactor ledger');
-  expect(lines.at(-1)).toContain('O opt  B pair');
-  expect(plain(render(view({ projects: projects() }), 120, 20)).at(-1)).toContain('S stop job   O opt in/out   B pair   Q quit');
-  // Off by default means every row reads Off; nothing is implied on.
-  const off = plain(render(view({ projects: projects() }), 100, 20)).join('\n');
-  expect(off).toContain('PUBLIC TASKS 0/3 on');
-  expect(off).not.toContain('● On');
-});
-
-test('without projects the renderer and legend are unchanged', () => {
-  for (const [w, h] of [[120, 16], [40, 10], [16, 6]] as const) {
-    expect(plain(render(view(), w, h)).at(-1)).not.toContain('O');
-    expect(render(view(), w, h)).toBe(render({ ...view(), projects: undefined }, w, h));
-  }
-});
-
-test('narrow TUI: opt-in rows fill every size, stay selectable, and keep O over other keys', () => {
-  const v = view({ projects: projects(['review', 'test']), selected: 2, enabled: ['B', 'O'] });
-  for (const p of [v, { ...hostile, projects: [{ role: 'x', label: '\x1b[31m界界界 evil‮', on: true }, ...projects()] }])
-    for (let w = 1; w <= 130; w += 1)
-      for (const h of [1, 2, 4, 7, 12, 24]) {
-        const lines = plain(render(p, w, h));
-        expect(lines).toHaveLength(h);
-        for (const line of lines) expect(cols(line)).toBe(w);
-        expect(lines.join('')).not.toMatch(/[\x00-\x1f‮]/);
-      }
-  for (const w of [12, 16, 20, 24, 30, 40]) {
-    const lines = plain(render(v, w, 14));
-    const marked = lines.filter(l => l.startsWith('▌'));
-    expect(marked).toHaveLength(1);
-    expect(marked[0]).toMatch(/Rev|R…|●/);
-    expect(lines.at(-1)).toMatch(/O/);
-    expect(lines.at(-1)).toMatch(/Q/);
-  }
-  // Wide enough for labels: On/Off words. Narrower: the glyph alone still differs by state.
-  const at = (w: number) => plain(render(v, w, 14));
-  expect(at(24).find(l => l.includes('Reviews'))).toMatch(/● On/);
-  expect(at(24).find(l => l.includes('Code'))).toMatch(/○ Off/);
-  const tiny = at(12);
-  expect(tiny.find(l => l.includes('Rev'))!.trimEnd()).toMatch(/●$/);
-  expect(tiny.find(l => l.includes('Cod'))!.trimEnd()).toMatch(/○$/);
-  // A short terminal scrolls to keep the selected project row visible.
-  for (const h of [3, 5, 6]) {
-    const sel = plain(render({ ...v, selected: 4 }, 30, h)).filter(l => l.startsWith('▌'));
-    expect(sel).toHaveLength(1);
-    expect(sel[0]).toContain('Test');
-  }
-});
-
-test('O is lit only when the caller enables it for a selected project row', () => {
-  const style = (frame: string, k: string) => frame.split('\n').at(-1)!.match(new RegExp(`\\x1b\\[([0-9;]*)m${k}`))![1];
-  const onRow = render(view({ projects: projects(), selected: 2, enabled: ['B', 'O'] }), 120, 12);
-  const onAgent = render(view({ projects: projects(), selected: 0, enabled: ['B', '+/-', 'P', 'R'] }), 120, 12);
-  expect(style(onRow, 'O')).toBe(style(onRow, 'Q'));
-  expect(style(onRow, 'P')).not.toBe(style(onRow, 'Q'));
-  expect(style(onAgent, 'O')).not.toBe(style(onAgent, 'Q'));
-  // With no explicit enabled list, scope decides.
-  const scoped = render(view({ projects: projects(), selected: 3 }), 120, 12);
-  expect(style(scoped, 'O')).toBe(style(scoped, 'Q'));
-  expect(style(scoped, 'S')).not.toBe(style(scoped, 'Q'));
-});
 
 // ---------- rich dashboard sections ----------
 
 const rich = (over: Partial<View> = {}): View => ({
-  ...view({ projects: projects(['review']) }),
+  ...view(),
   node: 'atlas-01',
   login: 'octocat',
   connection: 'Online',
@@ -389,7 +285,7 @@ test('help overlay lists every key and hides the selection', () => {
   const lines = plain(render(rich({ help: true }), 100, 30));
   const text = lines.join('\n');
   expect(text).toContain('HELP · every key');
-  for (const k of ['↑ ↓', 'A ', '+ -', 'P ', 'R ', 'O ', 'J ', 'S ', 'B ', '? ', 'Q '])
+  for (const k of ['↑ ↓', '+ -', 'P ', 'J ', '? ', 'Q '])
     expect(lines.some(l => l.startsWith('  ' + k))).toBe(true);
   expect(text).toContain('kinetic limits hours 22:00-07:00');
   expect(lines.some(l => l.startsWith('▌'))).toBe(false);
@@ -414,22 +310,22 @@ test('the project prompt replaces the message line and keeps the typed text visi
 test('80×24: the essentials fit and lower-priority panels drop out first', () => {
   const lines = plain(render(rich(), 80, 24));
   const text = lines.join('\n');
-  for (const s of ['@octocat', '● Online', 'Active hours 22:00-07:00', '3/10', 'AGENTS 2', 'claude', 'codex', 'PUBLIC TASKS',
-    'Reviews', 'Test proposals', 'PROJECTS', 'JOBS 1', 'RayforceDB/rayforce#412', 'YOUR CONTRIBUTION', 'ACTIVITY'])
+  for (const s of ['@octocat', '● Online', 'Active hours 22:00-07:00', '3/10', 'AGENTS 2', 'claude', 'codex', 
+    'PROJECTS', 'JOBS 1', 'RayforceDB/rayforce#412', 'YOUR CONTRIBUTION', 'ACTIVITY'])
     expect(text).toContain(s);
   expect(lines.at(-1)).toMatch(/\? help.*Q quit/);
   // With more jobs the activity panel gives way, then contribution; every job stays reachable.
-  const busy = rich({ jobs: Array.from({ length: 5 }, (_, i) => ({ ...rich().jobs[0]!, id: `${i}`.repeat(32), number: 100 + i })) });
+  const busy = rich({ jobs: Array.from({ length: 9 }, (_, i) => ({ ...rich().jobs[0]!, id: `${i}`.repeat(32), number: 100 + i })) });
   const b = plain(render(busy, 80, 24)).join('\n');
-  for (let i = 0; i < 5; i++) expect(b).toContain(`#${100 + i}`);
+  for (let i = 0; i < 9; i++) expect(b).toContain(`#${100 + i}`);
   expect(b).not.toContain('ACTIVITY');
   expect(b).toContain('YOUR CONTRIBUTION');
-  const more = rich({ jobs: Array.from({ length: 8 }, (_, i) => ({ ...rich().jobs[0]!, id: `${i}`.repeat(32), number: 100 + i })) });
+  const more = rich({ jobs: Array.from({ length: 12 }, (_, i) => ({ ...rich().jobs[0]!, id: `${i}`.repeat(32), number: 100 + i })) });
   const m = plain(render(more, 80, 24)).join('\n');
   expect(m).not.toContain('ACTIVITY');
   expect(m).not.toContain('YOUR CONTRIBUTION');
   // Selecting the last job scrolls it into view.
-  expect(plain(render({ ...more, selected: 12 }, 80, 24)).find(l => l.startsWith('▌'))).toContain('#107');
+  expect(plain(render({ ...more, selected: 13 }, 80, 24)).find(l => l.startsWith('▌'))).toContain('#111');
 });
 
 test('wide terminals put contribution and activity beside the list', () => {

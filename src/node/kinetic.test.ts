@@ -1,183 +1,115 @@
-import {test,expect} from 'bun:test';
+import {test,expect,afterAll} from 'bun:test';
 import {Database} from 'bun:sqlite';
-import {mkdtempSync,rmSync,mkdirSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {mkdtempSync,rmSync,existsSync,writeFileSync,statSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
-import {controls} from './live';
+import {tmpdir} from 'node:os';
+import {generateKeyPairSync} from 'node:crypto';
+import {serve} from './control';
+import {want,writeSettings,recordStart} from './settings';
+import {setHours,setDaily} from './limits';
+import {toView} from './dashboard';
+import {render} from './terminal-view';
 import pkg from '../../package.json';
-import {record} from './activity';
-import {enabledRoles} from '../shared/project-policy';
 
-async function cli(home:string,...args:string[]){
- const p=Bun.spawn([process.execPath,join(import.meta.dir,'kinetic.ts'),...args],{env:{...process.env,HOME:home},stdin:'ignore',stdout:'pipe',stderr:'pipe'});
- const [out,err,code]=await Promise.all([new Response(p.stdout).text(),new Response(p.stderr).text(),p.exited]);
- return {out,err,code};
+const root=mkdtempSync(join(tmpdir(),'kinetic-cli-'));
+afterAll(()=>rmSync(root,{recursive:true,force:true}));
+const entry=join(import.meta.dir,'kinetic.ts');
+function cli(home:string,args:string[],env:Record<string,string>={}){
+ const r=Bun.spawnSync([process.execPath,entry,...args],{env:{...process.env,HOME:home,KINETIC_HUB:'',KINETIC_SOCKET:join(home,'node.sock'),...env},stdin:'ignore'});
+ return {code:r.exitCode,out:r.stdout.toString(),err:r.stderr.toString()};
 }
+const home=(n:string)=>{const h=join(root,n);mkdirSync(h);return h};
 
-test('help, version, usage errors and the reset confirmation',async()=>{
- const home=mkdtempSync(join(tmpdir(),'kinetic-cli-'));
- try{
-  const help=await cli(home,'help');
-  expect(help.code).toBe(0);
-  for(const c of ['start','setup','dashboard','run','service','logs','status','pause','resume','reset','version','help'])expect(help.out).toMatch(new RegExp(`^  ${c} +\\S`,'m'));
-  expect(help.out).toContain('Walk through the guided setup again');
-  expect((await cli(home,'--help')).out).toBe(help.out);
-  for(const v of ['--version','version'])expect(await cli(home,v)).toEqual({out:pkg.version+'\n',err:'',code:0});
-  for(const args of [['bogus'],['status','extra'],['reset','--force'],['reset','--yes','extra'],['pause','--yes'],['service'],['service','bogus'],['service','install','now'],['run','now'],['logs','x']]){
-   const r=await cli(home,...args);
-   expect(r.code).toBe(2);expect(r.out).toBe('');expect(r.err).toContain('Usage: kinetic');
-  }
-  const plan=await cli(home,'reset');
-  expect(plan.code).toBe(2);expect(plan.err).toContain('kinetic reset --yes');expect(plan.out).toBe('');
- }finally{rmSync(home,{recursive:true,force:true})}
+test('commands parse strictly and print help and the version',()=>{
+ const h=home('a');
+ expect(cli(h,['version']).out.trim()).toBe(pkg.version);
+ expect(cli(h,['help']).out).toContain('limits agents');
+ for(const bad of [['nope'],['limits','agents','99'],['projects','add'],['reset','--no'],['limits','hours','25:00-01:00']])expect(cli(h,bad).code).toBe(2);
+ expect(existsSync(join(h,'.kinetic'))).toBe(false); // a typo writes nothing
 });
 
-test('pause and resume from the CLI; reset refuses while a node holds the lock',async()=>{
- const home=mkdtempSync(join(tmpdir(),'kinetic-cli-')),dir=join(home,'.kinetic');
- try{
-  mkdirSync(dir,{mode:0o700});
-  {using db=new Database(join(dir,'node.db'),{create:true});const c=controls(db);c.change('claude','a');c.change('claude','+');c.change('claude','p')}
-  const limit=()=>{using db=new Database(join(dir,'node.db'));return db.query("select slots from role_policy where provider='claude'").values()};
-  expect(await cli(home,'pause')).toMatchObject({code:0,out:expect.stringContaining('claude: limit 0, held 0')});
-  expect(limit()).toEqual([[0]]);
-  expect(await cli(home,'resume')).toMatchObject({code:0,out:expect.stringContaining('claude: limit 2, held 0')});
-  expect(limit()).toEqual([[2]]);
-  expect(await cli(home,'reset','--yes')).toMatchObject({code:0,out:expect.stringContaining('Nothing to reset')});
-  const holder=Bun.spawn([process.execPath,'-e',`
-   import {acquireInstance} from ${JSON.stringify(join(import.meta.dir,'instance.ts'))};
-   acquireInstance(${JSON.stringify(join(dir,'instance.lock'))});console.log('held');await Bun.sleep(60000);`],{stdout:'pipe'});
-  try{
-   await holder.stdout.getReader().read();
-   const r=await cli(home,'reset','--yes');
-   expect(r.code).toBe(1);expect(r.err).toContain('already running');
-  }finally{holder.kill('SIGKILL');await holder.exited}
- }finally{rmSync(home,{recursive:true,force:true})}
+test('settings commands write the database, and a running node is told',async()=>{
+ const h=home('b');
+ let told=0;const socket=join(h,'node.sock');
+ const server=serve(socket,{changed:()=>told++,state:()=>({})});
+ const run=(args:string[])=>new Promise<{code:number,out:string}>(res=>{
+  const p=Bun.spawn([process.execPath,entry,...args],{env:{...process.env,HOME:h,KINETIC_HUB:'',KINETIC_SOCKET:socket},stdout:'pipe',stderr:'pipe',stdin:'ignore'});
+  Promise.all([new Response(p.stdout).text(),p.exited]).then(([out,code])=>res({code,out}));
+ });
+ expect((await run(['limits','agents','3'])).out).toContain('Agents at once: 3');
+ expect((await run(['projects','add','octo/demo'])).out).toContain('Projects: octo/demo');
+ const paused=await run(['pause']);
+ expect(paused.out).toContain('The running node took the change.');
+ expect(told).toBe(3);
+ server.stop();
+ const status=cli(h,['status']);
+ expect(status.out).toContain('Not paired');
+ expect(status.out).toContain('up to 3 at once');
+ expect(status.out).toContain('not taking work: not enabled');
+ expect(status.out).toContain('Node: not running');
+ expect(cli(h,['status','--check']).code).toBe(78);
+ expect(statSync(join(h,'.kinetic')).mode&0o777).toBe(0o700);
+ expect(cli(h,['resume']).out).toContain('Resumed');
+ const db=new Database(join(h,'.kinetic','node.db'));
+ expect(db.query('SELECT enabled,agents,paused FROM node_settings').get()).toEqual({enabled:1,agents:3,paused:0});
+ db.close();
 });
 
-test('unknown failures print their own message instead of a keychain hint',async()=>{
- const home=mkdtempSync(join(tmpdir(),'kinetic-cli-')),dir=join(home,'.kinetic');
- try{
-  mkdirSync(dir,{mode:0o700});
-  {using db=new Database(join(dir,'node.db'),{create:true});db.run('CREATE TABLE role_policy(provider TEXT PRIMARY KEY)')}
-  const r=await cli(home,'status');
-  expect(r.code).toBe(1);expect(r.err).toStartWith('Kinetic failed: ');expect(r.err).not.toContain('keychain');
- }finally{rmSync(home,{recursive:true,force:true})}
+test('setup without a terminal says what is left; reset forgets the key',()=>{
+ const h=home('c');
+ const r=cli(h,['first-run']);
+ expect(r.code).toBe(1);expect(r.err).toContain('sign in with GitHub');
+ const dir=join(h,'.kinetic');
+ const db=new Database(join(dir,'node.db'));
+ const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+ db.run('CREATE TABLE IF NOT EXISTS device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL,login TEXT,hub TEXT)');
+ db.run("INSERT INTO device VALUES(1,'a',?,1,'octocat','https://hub.rayforcedb.com')",[publicKey.export({format:'der',type:'spki'}).toString('base64')]);
+ writeFileSync(join(dir,'node.key'),privateKey.export({format:'pem',type:'pkcs8'}).toString(),{mode:0o600});
+ db.close();
+ expect(cli(h,['status','--check']).code).toBe(0);
+ expect(cli(h,['status']).out).toContain('Paired as @octocat');
+ expect(cli(h,['reset']).code).toBe(2);
+ expect(cli(h,['reset','--yes']).out).toContain('Reset');
+ expect(existsSync(join(dir,'node.key'))).toBe(false);
+ expect(cli(h,['status','--check']).code).toBe(78);
+ // A paired computer keeps its hub; another one is refused.
 });
 
-test('limits: show, set and clear active hours and a daily cap; bad values change nothing',async()=>{
- const home=mkdtempSync(join(tmpdir(),'kinetic-cli-'));
- try{
-  expect(await cli(home,'limits')).toEqual({code:0,err:'',out:'Active hours: any time\nDaily cap: none · 0 tasks started today\n'});
-  const hours=await cli(home,'limits','hours','22:00-07:00');
-  expect(hours.code).toBe(0);expect(hours.out).toMatch(/^Active hours: 22:00-07:00 local · (inside now|outside now, taking no new work)$/m);
-  expect((await cli(home,'limits','daily','12')).out).toContain('Daily cap: 0/12 tasks started today');
-  for(const args of [['hours','7-8'],['hours','10:00-10:00'],['daily','-3'],['daily','lots']]){
-   const r=await cli(home,'limits',...args);
-   expect(r.code).toBe(2);expect(r.out).toBe('');expect(r.err).not.toContain('Usage');
-  }
-  for(const args of [['daily'],['hours','off','extra'],['weekly','3']]){
-   const r=await cli(home,'limits',...args);
-   expect(r.code).toBe(2);expect(r.err).toContain('Usage: kinetic');
-  }
-  const status=await cli(home,'status');
-  expect(status.out).toContain('Active hours: 22:00-07:00 local');
-  expect(status.out).toContain('Daily cap: 0/12 tasks started today');
-  expect((await cli(home,'limits','daily','off')).out).toContain('Daily cap: none');
-  expect((await cli(home,'limits','hours','off')).out).toContain('Active hours: any time');
-  expect((await cli(home,'help')).out).toMatch(/^  limits +Show or set limits/m);
- }finally{rmSync(home,{recursive:true,force:true})}
+test('want: paused, hours, daily cap and quota, each with the moment it changes by itself',()=>{
+ const db=new Database(':memory:');
+ const at=(h:number,m=0)=>new Date(2026,11,15,h,m);
+ expect(want(db,0,at(10))).toEqual({agents:0,projects:'all',reason:'disabled'});
+ writeSettings(db,{enabled:true,agents:3});
+ expect(want(db,0,at(10))).toEqual({agents:3,projects:'all'});
+ setHours(db,{start:22*60,end:7*60});
+ expect(want(db,0,at(10))).toEqual({agents:0,projects:'all',reason:'hours',wake:at(22).getTime()});
+ expect(want(db,0,at(23))).toEqual({agents:3,projects:'all',wake:new Date(2026,11,16,7).getTime()});
+ setHours(db,null);setDaily(db,2);
+ recordStart(db,{task:'t1',attempt:1,repo:'o/r',kind:'pr',number:1,role:{name:'review'},title:'x',continued:false},at(9));
+ // One left: running work counts, new work stops at the cap.
+ expect(want(db,1,at(10)).agents).toBe(2);
+ recordStart(db,{task:'t2',attempt:1,repo:'o/r',kind:'pr',number:2,role:{name:'review'},title:'x',continued:false},at(9));
+ expect(want(db,1,at(10))).toEqual({agents:1,projects:'all',reason:'daily',wake:new Date(2026,11,16).getTime()});
+ setDaily(db,0);
+ writeSettings(db,{quotaUntil:at(15).getTime()});
+ expect(want(db,0,at(10))).toEqual({agents:0,projects:'all',reason:'quota',wake:at(15).getTime()});
+ expect(want(db,0,at(16)).agents).toBe(3);
+ writeSettings(db,{quotaUntil:0,paused:true});
+ expect(want(db,0,at(16)).reason).toBe('paused');
 });
 
-const pairHome=(dir:string)=>{
- mkdirSync(dir,{mode:0o700,recursive:true});
- using db=new Database(join(dir,'node.db'),{create:true});
- db.run('CREATE TABLE device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL,login TEXT,hub TEXT)');
- db.run("INSERT INTO device VALUES(1,'acct','key',1,'octo',NULL)");
-};
-
-test('without a terminal, kinetic says what setup is left and exits; run and service need a paired computer',async()=>{
- const home=mkdtempSync(join(tmpdir(),'kinetic-cli-'));
- try{
-  const first=await cli(home);
-  expect(first.code).toBe(1);expect(first.out).toBe('');
-  expect(first.err).toContain('Kinetic is not set up yet. Run kinetic in a terminal to finish setup:\n  · sign in with GitHub\n  · opt in to reviews\n  · choose limits');
-  expect(await cli(home,'run')).toEqual({code:78,out:'',err:'This computer is not signed in. Run kinetic in a terminal to set it up.\n'});
-  expect(await cli(home,'service','install')).toMatchObject({code:1,err:'This computer is not signed in yet. Run kinetic to set it up first.\n'});
-  expect(await cli(home,'service','uninstall')).toMatchObject({code:0,out:'The background service is not installed.\n'});
-  expect((await cli(home,'logs')).err).toContain('The background service is not installed');
-  expect((await cli(home,'status')).out).toMatch(/^Background service: (not installed · kinetic service install|not available on this system)$/m);
- }finally{rmSync(home,{recursive:true,force:true})}
-});
-
-test('kinetic run waits while another process holds the lock and stops cleanly on SIGTERM',async()=>{
- const home=mkdtempSync(join(tmpdir(),'kinetic-cli-')),dir=join(home,'.kinetic');
- try{
-  pairHome(dir);
-  const holder=Bun.spawn([process.execPath,'-e',`
-   import {acquireInstance} from ${JSON.stringify(join(import.meta.dir,'instance.ts'))};
-   acquireInstance(${JSON.stringify(join(dir,'instance.lock'))});console.log('held');await Bun.sleep(60000);`],{stdout:'pipe'});
-  try{
-   await holder.stdout.getReader().read();
-   const run=Bun.spawn([process.execPath,join(import.meta.dir,'kinetic.ts'),'run'],{env:{...process.env,HOME:home},stdin:'ignore',stdout:'pipe',stderr:'pipe'});
-   const out=new Response(run.stdout).text();
-   await Bun.sleep(1500);run.kill('SIGTERM');
-   expect(await run.exited).toBe(0);
-   expect(await out).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d Kinetic is open in a terminal · waiting for it to close\n$/);
-  }finally{holder.kill('SIGKILL');await holder.exited}
- }finally{rmSync(home,{recursive:true,force:true})}
-});
-
-test('first run in a terminal: guided steps, skips, then the dashboard; the next run resumes',async()=>{
- const home=mkdtempSync(join(tmpdir(),'kinetic-cli-'));
- const SGR=/\x1b\[[0-9;?]*[a-zA-Z]/g;
- async function session(keys:string[]){
-  // No claude on PATH: step 1 explains how to install it.
-  const inner=`stty rows 30 cols 100; HOME='${home}' PATH=/nonexistent '${process.execPath}' '${join(import.meta.dir,'kinetic.ts')}'; echo "exit $?"`;
-  const term=Bun.spawn(['script','-qec',inner,'/dev/null'],{stdin:'pipe',stdout:'pipe',stderr:'ignore'});
-  const screen=new Response(term.stdout).text();
-  try{
-   for(const k of keys){await Bun.sleep(700);term.stdin.write(k);term.stdin.flush()}
-   await Bun.sleep(700);term.stdin.end();await term.exited;
-   return (await screen).replace(SGR,'').replaceAll('\r','');
-  }finally{term.kill('SIGKILL')}
- }
- try{
-  let text=await session(['s\n','s\n','\n','\n','q']);
-  for(const l of ['1/5 · Claude Code','  Install it: https://docs.claude.com/en/docs/claude-code/setup','  Skipped · reviews need a signed-in Claude Code',
-   '2/5 · Sign in with GitHub','  Skipped · you can sign in next time','  Skipped · this needs Claude Code (step 1)','  ✓ Keeping them.',
-   'Not finished yet: sign in with GitHub, opt in to reviews','Press Enter to open the dashboard (Q quits it).','exit 0'])expect(text).toContain(l);
-  // Second run: limits were answered, so they are confirmed, not asked; Ctrl-D stops with a hint.
-  text=await session(['s\n','s\n','\x04']);
-  expect(text).toContain('  ✓ 1 review at a time, any time of day, no daily cap.');
-  expect(text).toContain('Stopped. Run kinetic again to pick up where you left off.');
-  expect(text).toContain('exit 1');
- }finally{rmSync(home,{recursive:true,force:true})}
-});
-
-test('while another process holds the lock, kinetic opens a read-only view and changes nothing',async()=>{
- const home=mkdtempSync(join(tmpdir(),'kinetic-cli-')),dir=join(home,'.kinetic');
- try{
-  pairHome(dir);
-  {using db=new Database(join(dir,'node.db'));record(db,'connection','Online')}
-  const holder=Bun.spawn([process.execPath,'-e',`
-   import {acquireInstance} from ${JSON.stringify(join(import.meta.dir,'instance.ts'))};
-   acquireInstance(${JSON.stringify(join(dir,'instance.lock'))});console.log('held');await Bun.sleep(60000);`],{stdout:'pipe'});
-  try{
-   await holder.stdout.getReader().read();
-   const inner=`stty rows 30 cols 110; HOME='${home}' '${process.execPath}' '${join(import.meta.dir,'kinetic.ts')}'; echo "exit $?"`;
-   const term=Bun.spawn(['script','-qec',inner,'/dev/null'],{stdin:'pipe',stdout:'pipe',stderr:'ignore'});
-   const screen=new Response(term.stdout).text();
-   // Down to the Reviews row, then O, A, P: none of them act.
-   for(const k of ['\x1b[B','\x1b[B','o','a','p','q']){await Bun.sleep(400);term.stdin.write(k);term.stdin.flush()}
-   await Bun.sleep(700);term.stdin.end();await term.exited;
-   const text=(await screen).replace(/\x1b\[[0-9;?]*[a-zA-Z]/g,'');
-   expect(text).toContain('Read-only · Kinetic is running in another terminal');
-   expect(text).toContain('Online');
-   expect(text).toContain('exit 0');
-   using db=new Database(join(dir,'node.db'),{readonly:true});
-   expect(enabledRoles(db)).toEqual([]);
-   expect(db.query("SELECT count(*) n FROM sqlite_master WHERE name='local_access'").get()).toEqual({n:1});
-   expect(db.query('SELECT count(*) n FROM local_access').get()).toEqual({n:0});
-  }finally{holder.kill('SIGKILL');await holder.exited}
- }finally{rmSync(home,{recursive:true,force:true})}
+test('the dashboard shows tasks with their state, handoffs, subtasks under parents and usage',()=>{
+ const run=(o:object)=>({task:'t1',attempt:1,repo:'octo/demo',kind:'pr',number:7,role:'review',title:'Fix it',started:0,continued:false,phase:'running',events:42,lastTool:'Edit',checkpoints:1,usage:{input_tokens:12300,output_tokens:900,cost_usd:0.42},waiting:false,...o});
+ const snap={hub:'https://hub',login:'octocat',connection:{kind:'online',text:'Online'},want:{agents:2,projects:'all'},settings:{enabled:true,agents:2,paused:false,quotaUntil:null,background:true},
+  running:[run({continued:true}),run({task:'c1',number:8,parent:'t1',waiting:true,lastTool:'mcp__kinetic__approval.request'}),run({task:'t3',number:9,phase:'stopping',handoff:'agent:t9'})],
+  outbox:0,activity:[{at:0,kind:'room',text:'octo/demo#7 review · room.post #lobby'}],scope:{mode:'all'},limits:{hours:null,inside:true,today:3,cap:null},contribution:{today:1,week:2,total:3},
+  usage:{today:{input_tokens:1000,output_tokens:100,cost_usd:1.5},total:{input_tokens:2000000,output_tokens:3000}}} as never;
+ const v=toView(snap,{node:'atlas',now:new Date(60000),selected:0,message:'',help:false,prompt:null,readOnly:true});
+ expect(v.jobs.map(j=>[j.number,j.child,j.state])).toEqual([[7,false,'running'],[8,true,'waiting for approval'],[9,false,'handing off']]);
+ expect(v.jobs[0]!.detail).toBe('continued from another agent · 42 events · Edit · 12.3k in · 900 out · $0.42');
+ expect(v.jobs[1]!.detail).toContain('#approval.request');
+ expect(v.enabled).toEqual([]);
+ const text=render(v,160,30).replace(/\x1b\[[0-9;]*m/g,'');
+ for(const s of ['@octocat','Online','octo/demo#7','↳ octo/demo#8','waiting for approval','handing off','1.0k in · 100 out · $1.50','2.0M in · 3.0k out','room.post #lobby'])expect(text).toContain(s);
+ expect(toView(null,{node:'atlas',now:new Date(),selected:0,message:'',help:false,prompt:null,readOnly:true}).connection).toBe('Not running');
 });

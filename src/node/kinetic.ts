@@ -1,176 +1,210 @@
-import {connect} from "./node-loop";
-import {runtime} from "./live-run";
-import {dashboard} from './dashboard';
 import {Database} from 'bun:sqlite';
-import {homedir} from 'node:os';
+import {homedir,hostname,tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {mkdirSync,lstatSync} from 'node:fs';
-import {hub,HubMismatch,setup,reset,RESET} from './setup-node';
-import {status,login} from './providers';
+import {chmodSync,lstatSync,mkdirSync} from 'node:fs';
 import {acquireInstance} from './instance';
-import {controls} from './live';
-import {explain,guide,lineReader,login as account,paired,contributing,remaining} from './first-run';
-import {host,service} from './service';
-import {listen,recent} from './activity';
+import {deviceKey,hub,HubMismatch,login,pair,poster,reset,device} from './pair';
+import {guide,lineReader,remaining,explain} from './first-run';
+import {dashboard,type Source} from './dashboard';
+import {startNode,type Snapshot} from './node';
+import {notify,socketPath,watch} from './control';
+import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
 import {describeLimits,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
-import {failAbandoned} from '../shared/role-slots';
-import {NodeError,poster} from './node-error';
-// Imported, not read at run time, so `bun build --compile` embeds it.
+import {readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
+import {applyScopeInput} from './scope-prompt';
+// Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
+
+// The kinetic command inside the node's container. The host wrapper (packaging/node/kinetic)
+// passes its commands through: `docker exec` into the running node, or a one-off container.
 const COMMANDS:[string,string][]=[
- ['start','Set up this computer if needed, then open the dashboard (default)'],
- ['setup','Walk through the guided setup again'],
- ['dashboard','Open the dashboard, skipping the guided setup'],
- ['run','Run the node without the dashboard (what the background service runs)'],
- ['service','Background service: service install | uninstall | status | start | stop'],
- ['logs','Follow the background service\'s log'],
- ['status','Show pairing state and local task limits'],
- ['pause','Stop taking work; running reviews are handed off with their checkpoints'],
- ['resume','Restore the limit of every authorized agent to its capacity'],
+ ['run','Run the node without a dashboard (what the background container runs)'],
+ ['start','Set up if needed, then run the node with the dashboard in this terminal'],
+ ['first-run','The guided setup; --all asks every step again'],
+ ['dashboard','Watch the running node'],
+ ['status','Show pairing, choices, limits, usage and the running node'],
+ ['pause','Take no new work; running tasks are handed back with their journal and changes'],
+ ['resume','Take work again (also after a Claude usage limit)'],
  ['projects','Show or choose projects: projects all | add OWNER/NAME... | remove OWNER/NAME...'],
- ['limits','Show or set limits: limits hours HH:MM-HH:MM|off | daily N|off (local time)'],
- ['reset','Remove this computer\'s key and pairing; keeps task history (requires --yes)'],
- ['version','Print the version (also --version)'],
- ['help','Show this help (also --help, -h)'],
+ ['limits',`Show or set limits: limits agents 1-${MAX_AGENTS} | hours HH:MM-HH:MM|off | daily N|off`],
+ ['reset','Forget this computer\'s key and pairing; keeps history and choices (requires --yes)'],
+ ['version','Print the version'],
+ ['help','Show this help'],
 ];
 const usage=()=>['Usage: kinetic [command]','',...COMMANDS.map(([c,d])=>`  ${c.padEnd(10)} ${d}`)].join('\n');
 const [first='start',...rest]=Bun.argv.slice(2);
 const cmd=({'--help':'help','-h':'help','--version':'version'} as Record<string,string>)[first]??first;
-const projectArgs=cmd==='projects'&&(rest.length===0||(rest[0]==='all'&&rest.length===1)||(['add','remove'].includes(rest[0]!)&&rest.length>1));
-const limitArgs=cmd==='limits'&&(rest.length===0||(rest.length===2&&['hours','daily'].includes(rest[0]!)));
-const SERVICE=['install','uninstall','status','start','stop'] as const;
-const serviceArgs=cmd==='service'&&rest.length===1&&(SERVICE as readonly string[]).includes(rest[0]!);
-if(!COMMANDS.some(([c])=>c===cmd)||(cmd==='projects'?!projectArgs:cmd==='limits'?!limitArgs:cmd==='service'?!serviceArgs:rest.length>(cmd==='reset'?1:0)||(rest.length&&rest[0]!=='--yes'))){console.error(usage());process.exit(2)}
-// The value is checked before any file is touched, so a typo changes nothing.
+const argsOk=cmd==='projects'?rest.length===0||(rest[0]==='all'&&rest.length===1)||(['add','remove'].includes(rest[0]!)&&rest.length>1)
+ :cmd==='limits'?rest.length===0||(rest.length===2&&['hours','daily','agents'].includes(rest[0]!))
+ :cmd==='reset'?rest.length<=1&&(!rest.length||rest[0]==='--yes')
+ :cmd==='first-run'?rest.length<=1&&(!rest.length||rest[0]==='--all')
+ :cmd==='status'?rest.length<=1&&(!rest.length||rest[0]==='--check')
+ :rest.length===0;
+if(!COMMANDS.some(([c])=>c===cmd)||!argsOk){console.error(usage());process.exit(2)}
+if(cmd==='help'){console.log(usage());process.exit(0)}
+if(cmd==='version'){console.log(pkg.version);process.exit(0)}
+if(cmd==='reset'&&rest[0]!=='--yes'){console.error('kinetic reset forgets this computer\'s key and pairing. History and choices are kept.\nRun kinetic reset --yes to continue.');process.exit(2)}
+// Checked before anything is written, so a typo changes nothing.
 let limitChange:((db:Database)=>void)|undefined;
 if(cmd==='limits'&&rest.length){
  const [what,value]=rest as [string,string];
  try{
-  if(what==='hours'){const hours=value==='off'?null:parseHours(value);limitChange=db=>setHours(db,hours)}
-  else{const daily=value==='off'?0:parseDaily(value);limitChange=db=>setDaily(db,daily)}
+  if(what==='hours'){const h=value==='off'?null:parseHours(value);limitChange=db=>setHours(db,h)}
+  else if(what==='daily'){const d=value==='off'?0:parseDaily(value);limitChange=db=>setDaily(db,d)}
+  else{const n=parseAgents(value);limitChange=db=>writeSettings(db,{agents:n})}
  }catch(e){console.error((e as Error).message);process.exit(2)}
 }
 
-if(cmd==='help'){console.log(usage());process.exit(0)}
-if(cmd==='version'){console.log(pkg.version);process.exit(0)}
-if(cmd==='reset'&&rest[0]!=='--yes'){
- console.error('kinetic reset removes this computer\'s key from the system keychain and forgets its pairing.\nTask history and local limits are kept. Run kinetic afterwards to pair again.\nRun kinetic reset --yes to continue.');
- process.exit(2);
+const dir=join(homedir(),'.kinetic');
+const node=process.env.KINETIC_HOST||hostname();
+const say=(s:string)=>console.log(s);
+// Tells a running node about a change; says whether it took it.
+async function changed(){if(await notify(socketPath()))say('The running node took the change.')}
+const claudeBin=process.env.KINETIC_CLAUDE||'claude';
+async function claudeStatus():Promise<'ready'|'signed-out'|'missing'|'unknown'>{
+ if(!Bun.which(claudeBin))return 'missing';
+ try{
+  const p=Bun.spawn([claudeBin,'auth','status','--json'],{stdin:'ignore',stdout:'pipe',stderr:'ignore'});
+  const text=await new Response(p.stdout).text();await p.exited;
+  return JSON.parse(text).loggedIn===true?'ready':'signed-out';
+ }catch{return 'unknown'}
 }
+async function claudeLogin(){return await Bun.spawn([claudeBin,'auth','login'],{stdio:['inherit','inherit','inherit']}).exited===0}
+
 try{
  process.umask(0o077);
- const dir=join(homedir(),'.kinetic');mkdirSync(dir,{recursive:true,mode:0o700});
- const s=lstatSync(dir);if(!s.isDirectory()||s.uid!==process.getuid!()||(s.mode&0o077))throw Error('directory');
+ mkdirSync(dir,{recursive:true,mode:0o700});
+ const st=lstatSync(dir);
+ if(!st.isDirectory()||st.uid!==process.getuid!())throw Error('directory');
+ if(st.mode&0o077)chmodSync(dir,0o700);
  using db=new Database(join(dir,'node.db'),{create:true});
- // Reset must work whichever hub is requested; it forgets the pairing anyway.
+ db.run('PRAGMA journal_mode=WAL');db.run('PRAGMA busy_timeout=2000');
  const origin=cmd==='reset'?'':hub(db);
- const ui:import("./setup-node").UI={status,login,vault:Bun.secrets,say:console.log,wait:()=>Bun.sleep(3000),open:url=>{const bin=Bun.which(process.platform==="darwin"?"open":"xdg-open");if(bin)Bun.spawn([bin,url],{stdin:"ignore",stdout:"ignore",stderr:"ignore"}).unref()},post:poster(origin),origin};
- if(cmd==='status'||cmd==='pause'||cmd==='resume'){await setup(db,cmd,ui);if(cmd==='status')console.log([describeScope(projectScope(db)),...describeLimits(limitState(db)),...service(host()).status()].join('\n'))}
- else if(cmd==='limits'){limitChange?.(db);console.log(describeLimits(limitState(db)).join('\n'))}
- else if(cmd==='projects')console.log(describeScope(rest.length?changeScope(db,rest[0] as 'all'|'add'|'remove',rest.slice(1)):projectScope(db)));
+ if(cmd==='status')await status(db,origin);
+ else if(cmd==='pause'){pause(db);say('Paused · running tasks go back to the hub with their work. kinetic resume takes work again.');await changed()}
+ else if(cmd==='resume'){
+  if(!readSettings(db).enabled)writeSettings(db,{enabled:true});
+  resume(db);say('Resumed · taking work again.');await changed();
+ }
+ else if(cmd==='limits'){
+  limitChange?.(db);
+  say(`Agents at once: ${readSettings(db).agents}`);for(const l of describeLimits(limitState(db)))say(l);
+  if(limitChange)await changed();
+ }
+ else if(cmd==='projects'){
+  say(describeScope(rest.length?changeScope(db,rest[0] as 'all'|'add'|'remove',rest.slice(1)):projectScope(db)));
+  if(rest.length)await changed();
+ }
  else if(cmd==='reset'){
-  // A running node may be signing with the key; refuse rather than pull it away.
-  using _instance=acquireInstance(join(dir,'instance.lock'));
-  const done=await reset(db,Bun.secrets);
-  console.log(done==='none'?'Nothing to reset · this computer is not paired':'Reset · run kinetic to pair again');
-  if(done==='kept')console.error('Could not remove the key from the system keychain. Remove the com.rayforcedb.kinetic entry by hand.');
- }else if(cmd==='service'){
-  if(rest[0]==='install'&&!paired(db))throw Error('unpaired');
-  const svc=service(host());
-  try{for(const line of svc[rest[0] as typeof SERVICE[number]]())console.log(line)}catch(e){console.error((e as Error).message);process.exitCode=1}
- }else if(cmd==='logs'){
-  const svc=service(host()),follow=svc.logs();
-  if(!svc.installed()){console.error('The background service is not installed, so there is no log yet. Install it with kinetic service install.');process.exitCode=1}
-  else if(!Bun.which(follow[0]!)){console.error(`Cannot follow the log: ${follow[0]} is not available.`);process.exitCode=1}
-  else process.exitCode=await Bun.spawn(follow,{stdio:['inherit','inherit','inherit']}).exited;
- }else if(cmd==='run'){
-  if(!paired(db)){console.error('This computer is not signed in. Run kinetic in a terminal to set it up.');process.exitCode=78}
-  else await headless(db,ui,join(dir,'instance.lock'),origin);
- }else await start(db,ui,join(dir,'instance.lock'));
+  using _lock=acquireInstance(join(dir,'instance.lock'));
+  say(reset(db,dir)==='none'?'Nothing to reset · this computer is not paired':'Reset · run kinetic to pair again');
+ }
+ else if(cmd==='first-run'){
+  // For the host wrapper: 0 starts the background container, 3 runs in the foreground.
+  const outcome=await setup(db,origin,rest[0]==='--all');
+  process.exitCode=outcome==='background'?0:outcome==='foreground'?3:1;
+ }
+ else if(cmd==='dashboard'){
+  const s=await follow();
+  if(!s){console.error('Kinetic is not running. kinetic up starts it in the background.');process.exitCode=1}
+  else try{await dashboard(s.source,{node,watch:'Read-only · the background node · kinetic pause, limits and projects change it'})}finally{s.close()}
+ }
+ else if(cmd==='run')await headless(db,origin);
+ else await start(db,origin);
 }catch(e){
  const message=String((e as Error)?.message??e);
  const errors:Record<string,string>={
-  running:'Kinetic is already running for this user, as the background service or in another terminal. Stop it first (kinetic service stop); kinetic status works alongside it.',
-  directory:'Expected a private ~/.kinetic directory owned by you (mode 700).',
+  running:'Kinetic is already running (kinetic down stops the background node).',
+  directory:'Expected ~/.kinetic to be a directory owned by you.',
   terminal:'Run kinetic in a terminal.',
-  pair:'Pairing failed or expired. Run kinetic again.',
-  vault:'Could not store or read this computer\'s key in the system keychain. Check that it is available and unlocked.',
-  [RESET]:RESET,
-  hub:'KINETIC_HUB must be an https origin, such as https://kinetic.example.org.',
-  unpaired:'This computer is not signed in yet. Run kinetic to set it up first.',
+  hub:'KINETIC_HUB must be an https origin, such as https://hub.example.org.',
+  key:'The key of this pairing is missing from ~/.kinetic. Run kinetic reset --yes, then kinetic to pair again.',
+  unpaired:'This computer is not signed in yet. Run kinetic to set it up.',
  };
- console.error(e instanceof HubMismatch?message:errors[message]??(e instanceof NodeError&&e.kind==='offline'?'Cannot reach the hub. Check your connection.':`Kinetic failed: ${message}`));
+ console.error(e instanceof HubMismatch?message:errors[message]??`Kinetic failed: ${message}`);
  process.exitCode=1;
 }
 
-// Holding the lock proves no other node process owns an unfinished claim.
-async function work(db:Database,ui:import('./setup-node').UI,lock:Database,show:(link:ReturnType<typeof connect>,node:ReturnType<typeof runtime>)=>Promise<void>){
- using _instance=lock;
- const node=runtime(db);
- for(const provider of ['claude','codex'] as const)failAbandoned(db,provider);
- const link=connect(db,node,ui);
- // Keep repeated interrupts from abandoning a provider while shutdown waits for exit.
- const signals=["SIGINT","SIGTERM","SIGHUP"] as const;
- const draining=()=>{};
- for(const s of signals)process.on(s,draining);
- try{await show(link,node)}finally{
-  try{await link.stop(()=>console.error('Stopping · handing running reviews back…'))}finally{for(const s of signals)process.off(s,draining)}
- }
+async function setup(db:Database,origin:string,all:boolean){
+ if(!process.stdin.isTTY){console.error(explain(remaining(db)));return 'incomplete' as const}
+ const reader=lineReader(process.stdin,process.stdout);
+ try{
+  return await guide(db,{say,ask:reader.ask,claude:claudeStatus,login:claudeLogin,
+   pair:say=>pair(db,dir,{post:poster(origin),say,wait:()=>Bun.sleep(3000),origin})},{all});
+ }finally{reader.close()}
 }
-function take(path:string){try{return acquireInstance(path)}catch(e){if((e as Error).message==='running')return undefined;throw e}}
-
-// kinetic, kinetic setup and kinetic dashboard: the guided setup when something is left, then the
-// dashboard. When another process holds the lock, a read-only view of it instead.
-async function start(db:Database,ui:import('./setup-node').UI,path:string){
- const tty=!!process.stdin.isTTY&&!!process.stdout.isTTY,svc=service(host());
- const lock=take(path);
- if(!lock){
-  if(!tty)throw Error('running');
-  const last=()=>recent(db).findLast(e=>e.kind==='connection')?.text;
-  const kind=(t?:string)=>!t?'connecting':t==='Online'?'online':t==='Not paired'?'not-paired':t.startsWith('Offline')?'offline':'error';
-  return dashboard(db,ui,controls(db),()=>last()??'Running',()=>kind(last()),undefined,
-   svc.active()?'Read-only · the background service is running · kinetic service stop to take over':'Read-only · Kinetic is running in another terminal');
- }
- if(cmd!=='dashboard'){
-  const todo=remaining(db,svc.supported?{installed:svc.installed()}:undefined);
-  if(cmd==='setup'||todo.length){
-   if(!tty){lock.close();console.error(todo.length?explain(todo):'Run kinetic setup in a terminal.');process.exitCode=1;return}
-   const reader=lineReader(process.stdin,process.stdout);
-   try{
-    const io={say:(s:string)=>console.log(s),ask:reader.ask,claude:()=>ui.status('claude'),login:()=>ui.login('claude'),
-     pair:(say:(s:string)=>void)=>setup(db,'pair',{...ui,say}),
-     service:svc.supported?{installed:svc.installed,install:svc.install,describe:process.platform==='darwin'?'a launchd agent in ~/Library/LaunchAgents':'a systemd user service'}:null};
-    if(!await guide(db,io,{all:cmd==='setup'})||await reader.ask('\nPress Enter to open the dashboard (Q quits it). ')===null){
-     lock.close();console.log('\nStopped. Run kinetic again to pick up where you left off.');process.exitCode=1;return;
-    }
-   }finally{reader.close()}
-  }
- }
- await work(db,ui,lock,(link,node)=>dashboard(db,ui,node.control,link.state,link.kind));
+// A snapshot of the running node, kept current from its control socket.
+async function follow():Promise<{source:Source,close:()=>void}|null>{
+ let last:Snapshot|null=null;const subs=new Set<()=>void>();
+ let ready:()=>void;const first=new Promise<void>(r=>ready=r);
+ const close=await watch(socketPath(),s=>{last=s;ready();for(const f of subs)f()},()=>{last=null;for(const f of subs)f()});
+ if(!close)return null;
+ await Promise.race([first,Bun.sleep(2000)]);
+ return {source:{snapshot:()=>last,subscribe:f=>{subs.add(f);return ()=>{subs.delete(f)}}},close};
 }
-
-// kinetic run: the node without the dashboard, logging what it does to stdout. While a dashboard
-// holds the lock it waits, and takes over once that closes.
-async function headless(db:Database,ui:import('./setup-node').UI,path:string,origin:string){
- const pad=(n:number)=>String(n).padStart(2,'0');
- const log=(s:string)=>{const d=new Date();console.log(`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${s}`)};
+function ready(db:Database){
+ const d=device(db);
+ if(!d?.approved)return 'unpaired';
+ try{deviceKey(db,dir)}catch{return 'key'}
+ return null;
+}
+function nodeOptions(db:Database,origin:string){
+ const {publicKey,key}=deviceKey(db,dir);
+ return {db,origin,publicKey,key,claude:claudeBin,work:process.env.KINETIC_WORK||join(tmpdir(),'kinetic-work'),
+  gitBase:process.env.KINETIC_GIT_BASE||undefined,socket:socketPath()};
+}
+async function status(db:Database,origin:string){
+ const d=device(db),s=readSettings(db),w=want(db),u=usageTotals(db);
+ const problem=ready(db);
+ if(rest[0]==='--check'){if(problem)console.error(problem==='unpaired'?'Not set up yet: run kinetic.':'The pairing key is missing: kinetic reset --yes, then kinetic.');process.exitCode=problem?78:0;return}
+ say(d?.approved?`Paired as ${d.login?'@'+d.login:'(unknown login)'} · hub ${origin}`:`Not paired · hub ${origin}`);
+ if(problem==='key')say('The key of this pairing is missing: kinetic reset --yes, then kinetic.');
+ say(`Agent: ${s.enabled?'enabled':'not enabled'} · up to ${s.agents} at once${w.reason?` · not taking work: ${REASON[w.reason]}`:''}`);
+ if(w.reason==='quota'&&s.quotaUntil)say(`  Claude usage limit · taking work again at ${new Date(s.quotaUntil).toLocaleString()}`);
+ say(describeScope(projectScope(db)));
+ for(const l of describeLimits(limitState(db)))say(l);
+ say(`Usage today: ${describeUsage(u.today)}`);say(`Usage all time: ${describeUsage(u.total)}`);
+ const f=await follow();
+ if(!f){say('Node: not running · kinetic up starts it');return}
+ const snap=f.source.snapshot();f.close();
+ if(!snap){say('Node: running');return}
+ say(`Node: running · ${snap.connection.text} · ${snap.running.length} task${snap.running.length===1?'':'s'} running${snap.outbox?` · ${snap.outbox} to send`:''}`);
+ for(const r of snap.running)say(`  ${r.repo}#${r.number} ${r.role} · ${r.waiting?'waiting for approval':r.phase} · ${r.events} events · ${describeUsage(r.usage)}${r.continued?' · continued':''}`);
+}
+const stamp=()=>{const d=new Date(),p=(n:number)=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`};
+// kinetic run: the node with its activity on stdout. Not set up: it says so and waits to be
+// stopped, so a container restart policy does not spin.
+async function headless(db:Database,origin:string){
+ const log=(s:string)=>console.log(`${stamp()} ${s}`);
  const stop=new AbortController(),signals=['SIGINT','SIGTERM','SIGHUP'] as const,quit=()=>stop.abort();
  for(const s of signals)process.on(s,quit);
+ const stopped=new Promise<void>(r=>stop.signal.addEventListener('abort',()=>r(),{once:true}));
  try{
-  let lock=take(path);
-  if(!lock)log('Kinetic is open in a terminal · waiting for it to close');
-  while(!lock&&!stop.signal.aborted){
-   await new Promise<void>(r=>{const t=setTimeout(r,5000);stop.signal.addEventListener('abort',()=>{clearTimeout(t);r()},{once:true})});
-   if(!stop.signal.aborted)lock=take(path);
-  }
-  if(!lock)return;
-  const who=account(db);
-  log(`Kinetic ${pkg.version} · ${who?'@'+who:'paired'} · hub ${origin}`);
-  if(!contributing(db))log('Not opted in to reviews · run kinetic in a terminal to opt in');
-  for(const line of describeLimits(limitState(db)))log(line);
+  const problem=ready(db);
+  if(problem){log(problem==='unpaired'?'Not set up yet · run kinetic in a terminal':'The pairing key is missing · kinetic reset --yes, then kinetic');await stopped;return}
+  using _lock=acquireInstance(join(dir,'instance.lock'));
+  log(`Kinetic ${pkg.version} · ${login(db)?'@'+login(db):'paired'} · hub ${origin}`);
   const off=listen(a=>log(`${a.kind.padEnd(10)} ${a.text}`));
-  try{await work(db,ui,lock,()=>new Promise(r=>stop.signal.aborted?r():stop.signal.addEventListener('abort',()=>r(),{once:true})))}finally{off()}
+  const n=startNode({...nodeOptions(db,origin),log});
+  await stopped;
+  log('Stopping · handing running tasks back');
+  await n.stop();off();
   log('Stopped');
  }finally{for(const s of signals)process.off(s,quit)}
+}
+// kinetic start: setup when something is left, then the node and its dashboard in this terminal.
+async function start(db:Database,origin:string){
+ if(!process.stdin.isTTY||!process.stdout.isTTY)throw Error('terminal');
+ if(remaining(db).length||await claudeStatus()!=='ready'){const o=await setup(db,origin,false);if(o==='stopped'||o==='incomplete'){process.exitCode=1;return}}
+ const problem=ready(db);if(problem)throw Error(problem);
+ using _lock=acquireInstance(join(dir,'instance.lock'));
+ const n=startNode(nodeOptions(db,origin));
+ const actions={
+  agents:(d:number)=>{const s=readSettings(db),agents=Math.max(1,Math.min(MAX_AGENTS,s.agents+d));writeSettings(db,{agents});n.refresh();return `Up to ${agents} at once`},
+  pause:()=>{const p=!readSettings(db).paused;if(p)pause(db);else{writeSettings(db,{enabled:true});resume(db)}n.refresh();return p?'Paused · running tasks go back with their work':'Resumed'},
+  projects:(line:string)=>{const m=applyScopeInput(db,line);n.refresh();return m},
+ };
+ try{await dashboard({snapshot:n.snapshot,subscribe:n.subscribe},{node,actions})}
+ finally{console.log('Stopping · handing running tasks back…');await n.stop()}
 }
