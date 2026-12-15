@@ -1,5 +1,6 @@
 import type {Database} from 'bun:sqlite';
 import {reviewPartFormat} from '../shared/part-packet';
+import {stepTaskFormat} from '../shared/step-packet';
 
 // A local record of when this node started and finished each task, so the daily cap can count
 // starts per local day and the dashboard can show what ran for which project. role_run (shared)
@@ -23,17 +24,20 @@ export function describeTask(task:{role:string,instruction:string}):TaskInfo{
  const info:TaskInfo={role:task.role};
  let header:unknown;
  try{header=JSON.parse(task.instruction.split('\n',1)[0]!)}catch{return info}
- if(!Array.isArray(header)||(header[0]!=='kinetic.project-task.v1'&&header[0]!==reviewPartFormat))return info;
+ if(!Array.isArray(header)||(header[0]!=='kinetic.project-task.v1'&&header[0]!==reviewPartFormat&&header[0]!==stepTaskFormat))return info;
  const [,repo,number]=header;
  if(typeof repo==='string'&&REPO.test(repo))info.repo=repo;
  if(Number.isSafeInteger(number)&&number>0)info.number=number;
  if(header[0]===reviewPartFormat&&Number.isInteger(header[7])&&Number.isInteger(header[8]))info.part=`${header[7]+1}/${header[8]}`;
+ // Stepped work has no fixed part: recordProgress keeps the step it is on in the ledger.
  return info;
 }
+/** " part 2/5" for review parts, " step 2/5" for stepped work. */
+export const partLabel=(part?:string)=>part?(part.startsWith('step ')?` ${part}`:` part ${part}`):'';
 /** A short label such as "owner/name#12 review" or "task 0123abcd review". */
 export function taskLabel(id:string,info:TaskInfo){
  const where=info.repo?`${info.repo}${info.number?'#'+info.number:''}`:`task ${id.slice(0,8)}`;
- return `${where} ${info.role}${info.part?` part ${info.part}`:''}`;
+ return `${where} ${info.role}${partLabel(info.part)}`;
 }
 
 /** Records a start. Called right after admission returns 'started', in the same synchronous turn. */
@@ -42,6 +46,11 @@ export function recordStart(db:Database,task:{id:string,role:string,instruction:
  db.run(TABLE);
  db.run('INSERT OR IGNORE INTO task_ledger(id,day,started,role,repo,number,part) VALUES(?,?,?,?,?,?,?)',
   [task.id,localDay(now),now.getTime(),info.role,info.repo??null,info.number??null,info.part??null]);
+}
+/** The step a running stepped task is on, for the dashboard. */
+export function recordProgress(db:Database,id:string,step:number,total:number){
+ if(!exists(db))return;
+ db.run('UPDATE task_ledger SET part=? WHERE id=?',[`step ${step+1}/${total}`,id]);
 }
 export function recordFinish(db:Database,id:string,outcome:'finished'|'failed',now=new Date()){
  if(!exists(db))return;

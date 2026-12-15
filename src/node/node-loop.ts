@@ -13,7 +13,8 @@ const pause=(ms:number,signal:AbortSignal)=>new Promise<void>(done=>{
  const timer=setTimeout(done,ms);signal.addEventListener('abort',()=>{clearTimeout(timer);done()},{once:true});
 });
 export function connect(db:Database,node:ReturnType<typeof runtime>,ui:UI,{random=Math.random,sleep=pause,beat}:Options={}){
- const controller=new AbortController(),signal=controller.signal;let state='Paired · connecting',kind:Connection='connecting',failures=0,last:unknown;
+ // polling stops the loop; signal, aborted last, ends running tasks and their exchanges.
+ const controller=new AbortController(),signal=controller.signal,polling=new AbortController();let state='Paired · connecting',kind:Connection='connecting',failures=0,last:unknown;
  const tasks=new Set<Promise<void>>(),live:UI={...ui,status:cachedStatus(ui.status)};
  const paired=()=>!!db.query("select 1 from sqlite_master where name='device'").get()&&!!db.query('select 1 from device where approved=1').get();
  // Connection changes go to the activity log once, not on every poll.
@@ -29,24 +30,33 @@ export function connect(db:Database,node:ReturnType<typeof runtime>,ui:UI,{rando
  // (admitRole) keeps the number running within the local limit.
  async function once(){
   let offer;
-  try{offer=await poll(db,node,live,signal);ok()}catch(e){fail(e);return}
-  if(!offer)return;
+  try{offer=await poll(db,node,live,polling.signal,signal);ok()}catch(e){if(!polling.signal.aborted)fail(e);return}
+  // Stopping: an offer that arrives now is not started. A run grant left
+  // unadmitted is fenced as a lost grant on the next start.
+  if(!offer||polling.signal.aborted)return;
   const task=handle(db,node,offer,signal,status,beat).then(ok,fail).finally(()=>tasks.delete(task));
   tasks.add(task);
  }
  // Only one poll is in flight at a time. Every 3 s while healthy; after failures, full jitter
  // up to 60 s, never sooner than Retry-After.
  const loop=(async()=>{
-  while(!signal.aborted){
+  while(!polling.signal.aborted){
    if(paired())await once();
-   await sleep(backoff(failures,last,random),signal);
+   await sleep(backoff(failures,last,random),polling.signal);
   }
  })();
- const halt=()=>{for(const job of node.control.jobs())if(job.state==='running')node.control.stop(job.id)};
- return {state:()=>state,kind:()=>kind,running:()=>tasks.size,async stop(stopping=()=>{}){
+ // Stepped work yields: its checkpoints are on the hub and another node continues it.
+ // Anything else is stopped, as before.
+ const halt=()=>{for(const job of node.control.jobs())if(job.state==='running'&&!node.control.yield(job.id,'stopped'))node.control.stop(job.id)};
+ return {state:()=>state,kind:()=>kind,running:()=>tasks.size,async stop(stopping=()=>{},grace=12000){
   if(tasks.size)stopping();
-  controller.abort();halt();await loop;
-  // A task admitted by the last poll is tracked by now; stop it too, then wait for every task.
-  halt();await Promise.allSettled([...tasks]);
+  polling.abort();halt();await loop;
+  // A task admitted by the last poll is tracked by now; stop it too. Give every task a
+  // moment to tell the hub (a yield is handed on at once), then end their exchanges.
+  halt();
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  await Promise.race([Promise.allSettled([...tasks]),new Promise(r=>{timer=setTimeout(r,grace)})]);
+  clearTimeout(timer);
+  controller.abort();await Promise.allSettled([...tasks]);
  }};
 }

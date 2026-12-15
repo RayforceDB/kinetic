@@ -23,9 +23,8 @@ test('each attempt round is a distinct task, and invalid work is rejected',()=>{
   expect(()=>addWork(db,bad)).toThrow();
 });
 
-import {claimWork,settleWork,maxAttempts,silentMs} from './open-queue';
-import {initDispatch,nextDispatch,recordFailure,recordRefusal,recordResult} from './node-dispatch';
-import {recordPoll} from './panel-data';
+import {claimWork,settleWork,maxAttempts,leaseMs,releaseQueued,renewLeases,retakeMs} from './open-queue';
+import {initDispatch,nextDispatch,recordFailure,recordRefusal,recordResult,recordYield} from './node-dispatch';
 
 const pin=(d:string)=>d.repeat(64);
 const taker=(d:string,accountId:number,extra:object={})=>({pin:pin(d),accountId,roles:['review'],...extra});
@@ -58,32 +57,70 @@ test('a finished attempt completes the work and records who did it',()=>{
  expect(db.query('SELECT account_id,outcome FROM work_attempt').all()).toEqual([{account_id:2002,outcome:'finished'}]);
 });
 
-test('failed and refused attempts reopen under a new round for someone else, up to a limit',()=>{
+test('failed and refused attempts reopen under a new round for someone else; only failures count toward the limit',()=>{
  using db=ledger();addWork(db,work('b'));
  const first=claimWork(db,taker('c',2002))!;
  nextDispatch(db,pin('c'),true);recordFailure(db,pin('c'),first.id,first.digest,'exited');settleWork(db);
- expect(workState(db)).toEqual({state:'open',attempts:1});
+ expect(db.query('SELECT state,attempts,failures FROM work').get()).toEqual({state:'open',attempts:1,failures:1});
  // The same account does not get the item again.
  expect(claimWork(db,taker('e',2002))).toBeNull();
  const second=claimWork(db,taker('d',3003))!;
  expect(second.id).toBe(attemptTask(work('b'),2).id);
+ // A refusal (paused, no free slot) is a handoff, not a failure.
  nextDispatch(db,pin('d'),true);recordRefusal(db,pin('d'),second.id,second.digest,'declined');settleWork(db);
- const third=claimWork(db,taker('f',4004))!;
- nextDispatch(db,pin('f'),true);recordFailure(db,pin('f'),third.id,third.digest,'not-started');settleWork(db);
- expect(workState(db)).toEqual({state:'abandoned',attempts:maxAttempts});
- expect(claimWork(db,taker('g',5005))).toBeNull();
+ expect(db.query('SELECT state,failures FROM work').get()).toEqual({state:'open',failures:1});
+ for(const [d,account] of [['1',4004],['2',5005]] as const){
+  const t=claimWork(db,taker(d,account))!;
+  nextDispatch(db,pin(d),true);recordFailure(db,pin(d),t.id,t.digest,'not-started');settleWork(db);
+ }
+ expect(db.query('SELECT state,attempts,failures FROM work').get()).toEqual({state:'abandoned',attempts:4,failures:maxAttempts});
+ expect(db.query('SELECT outcome,reason FROM work_attempt ORDER BY round').all()).toEqual([
+  {outcome:'failed',reason:'exited'},{outcome:'refused',reason:'declined'},{outcome:'failed',reason:'not-started'},{outcome:'failed',reason:'not-started'}]);
+ expect(claimWork(db,taker('h',6006))).toBeNull();
 });
 
-test('an attempt on a node silent for hours goes to someone else',()=>{
+test('a running attempt keeps its lease while its node polls, and loses it two minutes after',()=>{
  using db=ledger();addWork(db,work('b'),0);
  const t0=1_000_000;
  claimWork(db,taker('c',2002),t0);nextDispatch(db,pin('c'),true);
- recordPoll(db,pin('c'),{held:1,limit:1,available:0},t0+1000);
- settleWork(db,t0+silentMs);
+ renewLeases(db,pin('c'),t0+1000);
+ settleWork(db,t0+1000+leaseMs);
  expect(workState(db)).toEqual({state:'assigned',attempts:1});
- settleWork(db,t0+1000+silentMs+1);
+ settleWork(db,t0+1000+leaseMs+1);
  expect(workState(db)).toEqual({state:'open',attempts:1});
- expect(db.query('SELECT outcome FROM work_attempt').get()).toEqual({outcome:'expired'});
+ // It saved no checkpoint, so the missed lease counts as a failure.
+ expect(db.query('SELECT outcome,reason FROM work_attempt').get()).toEqual({outcome:'expired',reason:'lease'});
+ expect(db.query('SELECT failures FROM work').get()).toEqual({failures:1});
+ // The reclaimed dispatch is terminal: never offered again, no result accepted.
+ expect(nextDispatch(db,pin('c'),true)).toBeNull();
+ const task=attemptTask(work('b'),1);
+ expect(()=>recordResult(db,pin('c'),{id:task.id,digest:task.digest,output:review})).toThrow('released');
+});
+
+test('work queued for a node that never starts it is reclaimed after the lease, or at once when it has no capacity',()=>{
+ using db=ledger();addWork(db,work('b'),0);addWork(db,{...work('c'),number:8},0);
+ const t0=1_000_000;
+ claimWork(db,taker('c',2002),t0);
+ // Polls do not renew queued work: the node is busy and never takes it.
+ renewLeases(db,pin('c'),t0+60_000);
+ settleWork(db,t0+leaseMs+1);
+ expect(db.query('SELECT outcome,reason FROM work_attempt').get()).toEqual({outcome:'expired',reason:'lease'});
+ claimWork(db,taker('d',3003),t0+leaseMs+2);
+ releaseQueued(db,pin('d'),'paused',t0+leaseMs+3);
+ settleWork(db,t0+leaseMs+3);
+ expect(db.query('SELECT outcome,reason FROM work_attempt WHERE node_pin=?').get(pin('d'))).toEqual({outcome:'yielded',reason:'paused'});
+ expect(db.query('SELECT failures FROM work WHERE number=7').get()).toEqual({failures:1});
+});
+
+test('an account that gave work back gets it again only after it waited open for retakeMs',()=>{
+ using db=ledger();addWork(db,work('b'),0);
+ const t0=1_000_000;
+ const first=claimWork(db,taker('c',2002),t0)!;nextDispatch(db,pin('c'),true);
+ recordYield(db,pin('c'),first.id,first.digest,'paused');settleWork(db,t0+10);
+ expect(db.query('SELECT outcome,reason FROM work_attempt').get()).toEqual({outcome:'yielded',reason:'paused'});
+ expect(db.query('SELECT state,failures FROM work').get()).toEqual({state:'open',failures:0});
+ expect(claimWork(db,taker('c',2002),t0+10+retakeMs-1)).toBeNull();
+ expect(claimWork(db,taker('c',2002),t0+10+retakeMs)).not.toBeNull();
 });
 
 test('a reservation that never reached the ledger is released',()=>{

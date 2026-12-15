@@ -16,7 +16,7 @@ test('expired and stale records are pruned; the ledger is kept',()=>{
  db.run("INSERT INTO intake_queued VALUES ('o/r',1,'a',?),('o/r',2,'b',?)",[old,recent]);
  db.run("INSERT INTO device_pair_keys (public_key,approved_at) VALUES ('k1',1)");
  db.run("INSERT INTO work (repo,number,base,head,role,source,author_id,state,created_at) VALUES ('o/r',1,'b','h','review','s',1,'done',1)");
- expect(prune(db,now)).toEqual({nonces:1,pairRequests:2,githubPairRequests:1,intakeSkips:1,intakeQueued:1});
+ expect(prune(db,now)).toEqual({nonces:1,pairRequests:2,githubPairRequests:1,intakeSkips:1,intakeQueued:1,checkpoints:0});
  expect(db.query('SELECT nonce FROM device_nonce').all()).toEqual([{nonce:'live'}]);
  expect(db.query('SELECT code FROM device_pair_requests').all()).toEqual([{code:'C'}]);
  expect(db.query('SELECT code FROM github_pair_requests').all()).toEqual([{code:'Y'}]);
@@ -24,18 +24,18 @@ test('expired and stale records are pruned; the ledger is kept',()=>{
  expect(db.query('SELECT number FROM intake_queued').all()).toEqual([{number:2}]);
  expect(db.query('SELECT count(*) AS n FROM device_pair_keys').get()).toEqual({n:1});
  expect(db.query('SELECT count(*) AS n FROM work').get()).toEqual({n:1});
- expect(prune(db,now)).toEqual({nonces:0,pairRequests:0,githubPairRequests:0,intakeSkips:0,intakeQueued:0});
+ expect(prune(db,now)).toEqual({nonces:0,pairRequests:0,githubPairRequests:0,intakeSkips:0,intakeQueued:0,checkpoints:0});
 });
 
 test('pruning skips tables a database does not have',()=>{
- expect(prune(new Database(':memory:'))).toEqual({nonces:0,pairRequests:0,githubPairRequests:0,intakeSkips:0,intakeQueued:0});
+ expect(prune(new Database(':memory:'))).toEqual({nonces:0,pairRequests:0,githubPairRequests:0,intakeSkips:0,intakeQueued:0,checkpoints:0});
 });
 
 test('retention runs at once and then on its interval, and logs failures',async()=>{
  const db=new Database(':memory:');migrate(db);
  const lines:Record<string,unknown>[]=[];
  const stop=retention(db,l=>lines.push(l),20);
- expect(lines).toEqual([{level:'info',job:'retention',nonces:0,pairRequests:0,githubPairRequests:0,intakeSkips:0,intakeQueued:0}]);
+ expect(lines).toEqual([{level:'info',job:'retention',nonces:0,pairRequests:0,githubPairRequests:0,intakeSkips:0,intakeQueued:0,checkpoints:0}]);
  db.close();
  await Bun.sleep(50);
  stop();

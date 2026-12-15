@@ -79,11 +79,17 @@ const FIXED_ENV: Record<string, string> = {
 export class ProviderError extends Error {}
 
 export class GenerationFailed extends ProviderError {
-  constructor(readonly kind: 'not-started' | 'exited', message: string) {
+  // quota: the provider said the account hit a usage, rate or credit limit. Not the task's fault.
+  constructor(readonly kind: 'not-started' | 'exited', message: string, readonly quota = false) {
     super(message);
     this.name = 'GenerationFailed';
   }
 }
+
+// What Claude Code prints when the account is out of quota or rate limited. A
+// heuristic: a miss only turns a handoff into a failure.
+const QUOTA = /usage limit|limit reached|rate.?limit|quota|credit balance|overloaded/i;
+export const isQuotaMessage = (text: string) => QUOTA.test(text);
 
 export function ask(provider: 'claude' | 'codex', prompt: string): Promise<string> {
   return askWith(provider, prompt, DEFAULT_LIMITS);
@@ -159,7 +165,7 @@ export async function askWith(provider: Provider, prompt: string, limits: Limits
       try { proc.stdin.write(input); await proc.stdin.end(); }
       catch { /* child exited early; its exit status decides */ }
     })();
-    const [code, out] = await Promise.race([
+    const [code, out, err] = await Promise.race([
       Promise.all([
         exit,
         collect(proc.stdout, limits.maxOutputBytes, () => fail('Provider output too large')).catch(() => {
@@ -177,6 +183,8 @@ export async function askWith(provider: Provider, prompt: string, limits: Limits
     ]);
     if (failure !== undefined) throw new GenerationFailed('exited', failure);
     if (code !== 0) {
+      const said = new TextDecoder('utf-8').decode(Buffer.concat([out, err]));
+      if (isQuotaMessage(said)) throw new GenerationFailed('exited', 'Provider usage limit reached', true);
       throw new GenerationFailed('exited', `Provider exited with ${code}`);
     }
     let text: string;

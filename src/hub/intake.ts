@@ -1,8 +1,9 @@
 import type {Database} from 'bun:sqlite';
 import type {GitHubApp} from './github-app';
 import {addWork} from './open-queue';
-import {publicPacket} from './project-source';
+import {publicPacket,publicReviewSource} from './project-source';
 import {listProjects,repoName,type Project} from './registry';
+import {planSteps} from '../shared/step-packet';
 
 // Intake: a maintainer opts a pull request in by labelling it `kinetic`.
 // Each run reads the labelled open PRs of every active project through the
@@ -42,6 +43,7 @@ export function initIntake(db:Database){
 function skipReason(e:unknown):SkipReason|null{
  const m=String((e as Error)?.message??e);
  if(/^Oversize/.test(m))return 'oversize';
+ if(m==='Unsupported file count'||m==='Unsupported path'||m==='Unsupported file status')return 'unsupported-patch';
  if(m==='Incomplete or unsupported patch')return 'unsupported-patch';
  return null;
 }
@@ -94,8 +96,14 @@ export async function runIntake(db:Database,app:GitHubApp,now=Date.now()):Promis
     if(known('intake_skips',repo,number,head)){summary.skipped++;continue}
     if(known('intake_queued',repo,number,head)){summary.existing++;continue}
     let source:string;
-    try{source=(await publicPacket({repo,number,base,head,role:'review',round:1},reader)).task.source}
-    catch(e){
+    try{
+     const pick={repo,number,base,head,role:'review' as const,round:1};
+     // A patch over 64 KiB is read in full (up to 2 MiB, checked file by file
+     // against GitHub's inventory) and reviewed in steps.
+     try{source=(await publicPacket(pick,reader)).task.source}
+     catch(e){if(skipReason(e)!=='oversize')throw e;source=(await publicReviewSource(pick,reader)).source}
+     planSteps(source);
+    }catch(e){
      const reason=skipReason(e);
      if(!reason)throw e;
      db.run('INSERT OR REPLACE INTO intake_skips (repo,number,head,reason,at) VALUES (?,?,?,?,?)',[repo,number,head,reason,now]);

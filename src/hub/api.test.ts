@@ -27,16 +27,16 @@ function world(){
 
 test('stats, projects and the contributor ledger describe who did what',async()=>{
  const {get}=world();
- expect((await get('/api/v1/stats')).body).toEqual({contributors:2,projects:1,work:{open:1,assigned:1,done:1,superseded:0,abandoned:0},finished:1});
+ expect((await get('/api/v1/stats')).body).toEqual({contributors:2,projects:1,work:{open:1,assigned:1,done:1,superseded:0,abandoned:0},finished:1,steps:1,handoffs:0});
  expect((await get('/api/v1/projects')).body).toEqual({items:[{repo:'octo/project',open:1,done:1}]});
  const people=(await get('/api/v1/contributors')).body;
  expect(people).toEqual({items:[
-  {login:'alice',id:2002,devices:2,since:100,finished:1,attempted:1},
-  {login:'bob',id:3003,devices:1,since:300,finished:0,attempted:1},
+  {login:'alice',id:2002,devices:2,since:100,finished:1,attempted:1,steps:1,credited:1},
+  {login:'bob',id:3003,devices:1,since:300,finished:0,attempted:1,steps:0,credited:0},
  ],next:null});
  const alice=await get('/api/v1/contributors/ALICE');
- expect(alice.body).toMatchObject({id:2002,login:'alice',devices:2,finished:1});
- expect(alice.body.recent).toEqual([{repo:'octo/project',number:1,role:'review',head:'b'.repeat(40),outcome:'finished',assigned_at:expect.any(Number),settled_at:5000}]);
+ expect(alice.body).toMatchObject({id:2002,login:'alice',devices:2,finished:1,steps:1,credited:1});
+ expect(alice.body.recent).toEqual([{repo:'octo/project',number:1,role:'review',head:'b'.repeat(40),outcome:'finished',assigned_at:expect.any(Number),settled_at:5000,steps:1,reason:null}]);
  expect(alice.cors).toBe('*');
  expect((await get('/api/v1/contributors/nobody')).status).toBe(404);
 });
@@ -45,6 +45,7 @@ test('work lists filter and page, and nothing private leaks',async()=>{
  const {get}=world();
  const all=(await get('/api/v1/work?limit=2')).body;
  expect(all.items.map((w:any)=>[w.number,w.state,w.contributor])).toEqual([[1,'done','alice'],[2,'assigned',null]]);
+ expect(all.items.map((w:any)=>[w.steps,w.steps_done,w.handoffs,w.contributors])).toEqual([[1,1,0,['alice']],[1,0,0,[]]]);
  const rest=(await get(`/api/v1/work?limit=2&cursor=${all.next}`)).body;
  expect(rest).toEqual({items:[expect.objectContaining({number:3,state:'open'})],next:null});
  expect((await get('/api/v1/work?state=open&repo=OCTO/project')).body.items.map((w:any)=>w.number)).toEqual([3]);
@@ -63,6 +64,6 @@ test('only GET under /api/v1 is served',async()=>{
 
 test('a hub without sign-in or registry still answers',async()=>{
  const db=new Database(':memory:');const handle=api(db);
- expect(await handle(new Request('https://k.example/api/v1/stats'))!.json()).toEqual({contributors:0,projects:0,work:{open:0,assigned:0,done:0,superseded:0,abandoned:0},finished:0});
+ expect(await handle(new Request('https://k.example/api/v1/stats'))!.json()).toEqual({contributors:0,projects:0,work:{open:0,assigned:0,done:0,superseded:0,abandoned:0},finished:0,steps:0,handoffs:0});
  expect(await handle(new Request('https://k.example/api/v1/contributors'))!.json()).toEqual({items:[],next:null});
 });

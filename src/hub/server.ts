@@ -8,6 +8,7 @@ import {githubApp} from './github-app';
 import {githubLoops,type Job,type Scheduler} from './github-loops';
 import {checkOrigin} from './origin';
 import {migrate} from './schema';
+import {graceLeases} from './open-queue';
 import {siteFiles} from './site-files';
 export {checkOrigin};
 
@@ -54,6 +55,8 @@ export function createHub(options:Options):Hub{
  const origin=checkOrigin(options.origin);
  migrate(options.db);
  const now=options.now??Date.now;
+ // Nodes could not reach a stopped hub: open attempts get a fresh lease.
+ graceLeases(options.db,now());
  const operator=panelAccess(options.verifier);
  const pair=pairing(options.db),channel=deviceChannel(options.db);
  const rest=api(options.db);

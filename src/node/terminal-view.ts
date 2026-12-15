@@ -262,7 +262,7 @@ function jobTarget(j: Job): string {
   if (!repo) return clean(j.title);
   const n = typeof j.number === 'number' && Number.isSafeInteger(j.number) && j.number > 0 ? `#${j.number}` : '';
   const part = clean(j.part);
-  return `${repo}${n}${part ? ` part ${part}` : ''}`;
+  return `${repo}${n}${part ? (part.startsWith('step ') ? ` ${part}` : ` part ${part}`) : ''}`;
 }
 
 function jobLines(jobs: Job[], cw: number, offset: number): BodyLine[] {
@@ -349,6 +349,9 @@ const ACTIVITY: Record<string, Tone> = {
   declined: { style: S.warn, glyph: '⊘' },
   delivered: { style: S.accent, glyph: '↑' },
   connection: { style: S.muted, glyph: '◆' },
+  resumed: { style: S.info, glyph: '↻' },
+  checkpoint: { style: S.good, glyph: '•' },
+  'handed-off': { style: S.warn, glyph: '⇢' },
 };
 
 /** The newest `n` events, oldest first, under a title. */

@@ -1,13 +1,14 @@
 import type {Database} from 'bun:sqlite';
 
 // What this node did recently, for the dashboard: tasks started, finished, failed and declined,
-// results delivered, and connection changes. Kept in memory per database and mirrored to a small
+// work resumed from another attempt's checkpoint, steps saved, work handed off, results
+// delivered, and connection changes. Kept in memory per database and mirrored to a small
 // capped table, so a restart still shows recent history. Recording never throws: a full disk or
 // a locked database must not change what a task does.
-export type ActivityKind='started'|'finished'|'failed'|'declined'|'delivered'|'connection';
+export type ActivityKind='started'|'finished'|'failed'|'declined'|'delivered'|'connection'|'resumed'|'checkpoint'|'handed-off';
 export type Activity={at:number,kind:ActivityKind,text:string};
 export const KEEP=200;
-const KINDS=new Set<string>(['started','finished','failed','declined','delivered','connection']);
+const KINDS=new Set<string>(['started','finished','failed','declined','delivered','connection','resumed','checkpoint','handed-off']);
 const TABLE="CREATE TABLE IF NOT EXISTS activity(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,text TEXT NOT NULL)";
 const memory=new WeakMap<Database,Activity[]>();
 const listeners=new Set<(a:Activity)=>void>();

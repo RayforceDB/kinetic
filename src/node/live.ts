@@ -1,5 +1,5 @@
 import {Database} from 'bun:sqlite';
-import {configure,heldSql,type Engine,roleFailure} from '../shared/role-slots';
+import {configure,heldSql,type Engine,roleFailure,type YieldReason} from '../shared/role-slots';
 export function controls(db:Database){
  for(const name of ['claude','codex'] as const)configure(db,name,0,true);
  db.run('CREATE TABLE IF NOT EXISTS local_access(provider TEXT PRIMARY KEY,capacity INTEGER NOT NULL CHECK(capacity BETWEEN 1 AND 64))');
@@ -23,10 +23,18 @@ export function controls(db:Database){
   db.run('UPDATE role_policy SET slots=? WHERE provider=?',[limit,name]);
   return key==='r'?'Access revoked · existing tasks drain':limit?`Local limit: ${limit}`:'Paused · P to resume';
  });
- const owned=new Map<string,AbortController>();
+ const owned=new Map<string,AbortController>(),yieldable=new Set<string>(),reasons=new Map<string,YieldReason>();
  const jobs=()=> (db.query('SELECT id,digest,provider FROM role_run WHERE output IS NULL ORDER BY rowid').all() as {id:string,digest:string,provider:Engine}[]).filter(r=>!roleFailure(db,r.id,r.digest,r.provider)).map(r=>({id:r.id,agent:r.provider,title:r.id.slice(0,12),state:!owned.has(r.id)?'unconfirmed':owned.get(r.id)!.signal.aborted?'stopping':'running'}));
- return {agents,jobs,change:change.immediate.bind(change),async track<T>(id:string,run:(signal:AbortSignal)=>Promise<T>){
+ return {agents,jobs,change:change.immediate.bind(change),async track<T>(id:string,run:(signal:AbortSignal)=>Promise<T>,canYield=false){
   if(owned.has(id)||!jobs().some(j=>j.id===id))throw Error('Unknown or active job');
-  const c=new AbortController();owned.set(id,c);try{return await run(c.signal)}finally{owned.delete(id)}
- },stop(id:string){const c=owned.get(id);if(!c||c.signal.aborted)return false;c.abort();return true}};
+  const c=new AbortController();owned.set(id,c);if(canYield)yieldable.add(id);
+  try{return await run(c.signal)}finally{owned.delete(id);yieldable.delete(id);reasons.delete(id)}
+ },stop(id:string){const c=owned.get(id);if(!c||c.signal.aborted)return false;c.abort();return true},
+ // Stepped work is handed back rather than stopped: its checkpoints are on the hub.
+ // False for work that cannot yield (single reviews), which only stop() ends.
+ yield(id:string,reason:YieldReason){
+  const c=owned.get(id);if(!c||!yieldable.has(id))return false;
+  if(!reasons.has(id))reasons.set(id,reason);
+  if(!c.signal.aborted)c.abort();return true;
+ },yielding:(id:string)=>reasons.get(id)};
 }

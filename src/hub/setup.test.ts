@@ -106,7 +106,7 @@ test('check names each problem',dir(async d=>{
 test('check reports the database schema and an unreachable GitHub',dir(async d=>{
  const db=new Database(join(d,'hub.db'));db.run('PRAGMA user_version=99');db.close();
  const r=await runCheck(d,{},{status:0,body:null});
- expect(r.out).toContain('FAIL  Database schema version 99 is newer than this hub supports (1); upgrade kinetic-hub.');
+ expect(r.out).toContain('FAIL  Database schema version 99 is newer than this hub supports (2); upgrade kinetic-hub.');
  const raw=gather(new Map(),{KINETIC_HUB_ORIGIN:'https://h.test',KINETIC_HUB_DB:join(d,'other.db'),KINETIC_HUB_OPERATOR_VERIFIER:'ab'.repeat(32),KINETIC_HUB_GITHUB_CLIENT_ID:'Iv23liEXAMPLE'});
  const out:string[]=[];
  const offline=(async()=>{throw Error('getaddrinfo ENOTFOUND')}) as unknown as typeof fetch;

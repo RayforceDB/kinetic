@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { types } from 'node:util';
 import { checkResult, checkTask } from '../shared/role-packet';
+import { releaseDdl } from './schema';
 
 type Dispatch = { op: 'run' | 'lookup'; task: ReturnType<typeof checkTask> };
 type FailureKind = 'not-started' | 'exited';
@@ -82,6 +83,38 @@ export function initDispatch(db: Database): void {
       BEFORE UPDATE OF state, result ON node_dispatch
       WHEN NEW.state = 'finished' AND EXISTS (SELECT 1 FROM node_failure WHERE id = NEW.id)
       BEGIN SELECT RAISE(ABORT, 'Dispatch assignment already has a failure'); END`);
+    // A dispatch the node yielded or the hub reclaimed is terminal: it is never
+    // offered again and accepts no result, failure or refusal.
+    db.exec(releaseDdl);
+  });
+}
+
+export function isReleased(db: Database, id: string): boolean {
+  return db.query('SELECT 1 FROM node_release WHERE id = ?').get(id) !== null;
+}
+
+export type YieldReason = 'paused' | 'hours' | 'quota' | 'stopped';
+export const yieldReasons: readonly YieldReason[] = ['paused', 'hours', 'quota', 'stopped'];
+// Records that the node gave a running assignment back (paused, outside its
+// hours, out of agent quota, or stopping). An exact replay is a no-op.
+export function recordYield(db: Database, nodePin: string, id: string, digest: string, reason: YieldReason): void {
+  checkPin(nodePin);
+  if (!isHex(id, 32)) throw Error('Invalid role yield ID');
+  if (!isHex(digest, 64)) throw Error('Invalid role yield digest');
+  if (!yieldReasons.includes(reason)) throw Error('Invalid role yield reason');
+  write(db, () => {
+    checkDispatchedBinding(db, nodePin, id, digest, 'yield');
+    if (db.query('SELECT 1 FROM node_refusal WHERE id = ?').get(id)) throw Error('Dispatch assignment was refused');
+    if (db.query('SELECT 1 FROM node_failure WHERE id = ?').get(id)) throw Error('Dispatch assignment already has a failure');
+    const saved = db.query<{ released_by: string; reason: string }, [string]>(
+      'SELECT released_by, reason FROM node_release WHERE id = ?',
+    ).get(id);
+    if (saved) {
+      if (saved.released_by !== 'node' || saved.reason !== reason) throw Error('Conflicting dispatch release');
+      return;
+    }
+    db.run("INSERT INTO node_release (id, node_pin, released_by, reason, at) VALUES (?, ?, 'node', ?, ?)", [id, nodePin, reason, Date.now()]);
+    stamp(db, id, 'ended_at');
   });
 }
 
@@ -118,6 +151,7 @@ export function nextDispatch(
         AND (?3 IS NULL OR json_extract(task, '$.digest') = ?3)
         AND NOT EXISTS (SELECT 1 FROM node_refusal WHERE node_refusal.id = node_dispatch.id)
         AND NOT EXISTS (SELECT 1 FROM node_failure WHERE node_failure.id = node_dispatch.id)
+        AND NOT EXISTS (SELECT 1 FROM node_release WHERE node_release.id = node_dispatch.id)
       ORDER BY position LIMIT 1
     `).get(nodePin, Number(available), fixedDigest ?? null);
     if (!saved) return null;
@@ -159,6 +193,7 @@ export function recordResult(db: Database, nodePin: string, result: unknown): bo
     if (db.query('SELECT 1 FROM node_failure WHERE id = ?').get(id)) {
       throw Error('Dispatch assignment already has a failure');
     }
+    if (isReleased(db, id)) throw Error('Dispatch assignment was released');
     const packet = JSON.stringify(checkResult(JSON.parse(saved.task), result));
     if (saved.state === 'finished') {
       if (saved.result !== packet) throw Error('Conflicting dispatch result');
@@ -170,7 +205,7 @@ export function recordResult(db: Database, nodePin: string, result: unknown): bo
   });
 }
 
-function checkDispatchedBinding(db: Database, nodePin: string, id: string, digest: string, outcome: 'refusal' | 'failure') {
+function checkDispatchedBinding(db: Database, nodePin: string, id: string, digest: string, outcome: 'refusal' | 'failure' | 'yield') {
   const saved = db.query<Pick<Assignment, 'node_pin' | 'task' | 'state'>, [string]>(
     'SELECT node_pin, task, state FROM node_dispatch WHERE id = ?',
   ).get(id);
@@ -179,6 +214,7 @@ function checkDispatchedBinding(db: Database, nodePin: string, id: string, diges
   }
   if (checkTask(JSON.parse(saved.task)).digest !== digest) throw Error(`Role ${outcome} binding mismatch`);
   if (saved.state === 'finished') throw Error('Dispatch assignment already has a result');
+  if (outcome !== 'yield' && isReleased(db, id)) throw Error('Dispatch assignment was released');
 }
 
 // Records a refusal the node has confirmed for one of its pending assignments.

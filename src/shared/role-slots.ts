@@ -80,6 +80,39 @@ export function failRole(db:Database,id:string,digest:string,provider:Engine,kin
   db.run('INSERT INTO role_failure(id,digest,provider,kind) VALUES(?,?,?,?)',[id,digest,provider,kind]);
  });
 }
+// Why a stepped role was given back instead of finished: the contributor paused or
+// ran out of active hours, the agent hit its quota, the node stopped, or the hub
+// had already reclaimed the attempt. A yield frees the slot like a failure (it is
+// recorded as one, kind 'exited') and is reported to the hub as a yield, not a failure.
+export type YieldReason='paused'|'hours'|'quota'|'stopped'|'reclaimed';
+const yieldReasons:readonly string[]=['paused','hours','quota','stopped','reclaimed'];
+const hasYields=(db:Database)=>db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='role_yield'").get()!==null;
+export function roleYield(db:Database,id:string,digest:string):YieldReason|null{
+ pin(id,digest);
+ if(!hasYields(db))return null;
+ const row=db.query('SELECT digest,reason FROM role_yield WHERE id=?').get(id) as {digest:string,reason:string}|null;
+ if(!row)return null;
+ if(row.digest!==digest||!yieldReasons.includes(row.reason))throw Error('Invalid yield receipt');
+ return row.reason as YieldReason;
+}
+export function yieldRole(db:Database,id:string,digest:string,provider:Engine,reason:YieldReason):void{
+ pin(id,digest);engine(provider);
+ if(!yieldReasons.includes(reason))throw Error('Invalid yield');
+ tx(db,()=>{
+  const saved=recoverRole(db,id,digest);
+  if(!saved)throw Error('Not assigned');
+  if(saved.provider!==provider)throw Error('Provider changed');
+  if(saved.output!==null)throw Error('Role finished');
+  const prior=roleYield(db,id,digest);
+  if(prior===reason)return;
+  if(prior)throw Error('Conflicting yield');
+  if(roleFailure(db,id,digest,provider))throw Error('Role failed');
+  db.run("CREATE TABLE IF NOT EXISTS role_failure(id TEXT PRIMARY KEY,digest TEXT NOT NULL,provider TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('not-started','exited')))");
+  db.run('CREATE TABLE IF NOT EXISTS role_yield(id TEXT PRIMARY KEY,digest TEXT NOT NULL,reason TEXT NOT NULL)');
+  db.run("INSERT INTO role_failure(id,digest,provider,kind) VALUES(?,?,?,'exited')",[id,digest,provider]);
+  db.run('INSERT INTO role_yield(id,digest,reason) VALUES(?,?,?)',[id,digest,reason]);
+ });
+}
 // Fails every claim of this provider that has neither output nor a failure.
 // Call only while holding the node instance lock: such claims then belong to
 // a process that has exited, which can no longer deliver a result here.

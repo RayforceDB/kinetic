@@ -14,6 +14,7 @@ import raw from '../shared/offline-task.json';
 import {pilotTask} from '../shared/pilot-task';
 import {projectTask} from '../shared/project-packet';
 import {reviewPartFormat,reviewPartTask} from '../shared/part-packet';
+import {stepFormat} from '../shared/step-packet';
 import {makeTask} from '../shared/role-packet';
 import {enabledRoles,toggleRole} from '../shared/project-policy';
 import {verifyProject} from './standalone-pilot';
@@ -244,7 +245,7 @@ test('project lookup fences a delayed run grant and replays a lost refusal after
    const run=f.ui(async(_path,data)=>{
     const {body}=JSON.parse((data as {payload:string}).payload);
     if(body.op==='poll'){
-     expect(body).toEqual({op:'poll',limit:1,held:0,projectRoles:['review'],reviewPart:reviewPartFormat});
+     expect(body).toEqual({op:'poll',limit:1,held:0,projectRoles:['review'],reviewPart:reviewPartFormat,steps:stepFormat});
      return delayed;
     }
     expect(body).toEqual(refusal);

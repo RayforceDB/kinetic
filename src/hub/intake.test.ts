@@ -32,6 +32,9 @@ function fakeGitHub(prs:PR[]){
   const m=/^\/repos\/octo\/proj\/(?:pulls\/(\d+)|compare\/(\w+)\.\.\.(\w+))$/.exec(path);
   if(m?.[1]){const p=prs.find(p=>p.number===Number(m[1]));if(p)return Response.json(pull(p))}
   if(m?.[3]){const p=prs.find(p=>p.head===m[3]);if(p)return new Response(p.patch??diff)}
+  // The file inventory GitHub reports, read for patches over 64 KiB.
+  const files=/^\/repos\/octo\/proj\/pulls\/(\d+)\/files\?per_page=100&page=1$/.exec(path);
+  if(files)return Response.json([{status:'modified',filename:'a',additions:1,deletions:1}]);
   return Response.json({message:'Not Found'},{status:404});
  }) as unknown as typeof globalThis.fetch;
  return {fetch,calls,broken,prs};
@@ -58,17 +61,21 @@ test('labelled, ready, public PRs become review work credited to their authors',
   {number:6,head:'1'.repeat(40),patch:diff.replace('+b\n','+'+'x'.repeat(70000)+'\n')},
   {number:7,head:'2'.repeat(40),patch:diff+'Binary files a/x and b/x differ\n'},
   {number:8,head:'3'.repeat(40),author:777},
+  {number:9,head:'4'.repeat(40),patch:diff.replace('+b\n','+'+'x'.repeat(2200000)+'\n')},
  ]);
  gh.broken.add('/repos/octo/proj/compare/'+BASE+'...'+'3'.repeat(40));
  const summary=await runIntake(db,app,1000);
- expect(summary).toEqual({projects:1,seen:8,added:1,existing:0,skipped:6,failed:1,
+ expect(summary).toEqual({projects:1,seen:9,added:2,existing:0,skipped:6,failed:1,
   errors:['octo/proj#8: GitHub response 502 for /repos/octo/proj/compare/'+BASE+'...'+'3'.repeat(40)]});
- expect(db.query('SELECT repo,number,base,head,role,source,author_id,state FROM work').all()).toEqual([
-  {repo:'octo/proj',number:1,base:BASE,head:head('b'),role:'review',source:diff,author_id:501,state:'open'},
+ // A patch over 64 KiB is reviewed in steps instead of skipped.
+ expect(db.query('SELECT repo,number,base,head,role,author_id,state,steps FROM work').all()).toEqual([
+  {repo:'octo/proj',number:1,base:BASE,head:head('b'),role:'review',author_id:501,state:'open',steps:1},
+  {repo:'octo/proj',number:6,base:BASE,head:'1'.repeat(40),role:'review',author_id:501,state:'open',steps:3},
  ]);
+ expect(db.query('SELECT source FROM work WHERE number=1').get()).toEqual({source:diff});
  expect(db.query('SELECT repo,number,head,reason,at FROM intake_skips ORDER BY number').all()).toEqual([
-  {repo:'octo/proj',number:6,head:'1'.repeat(40),reason:'oversize',at:1000},
   {repo:'octo/proj',number:7,head:'2'.repeat(40),reason:'unsupported-patch',at:1000},
+  {repo:'octo/proj',number:9,head:'4'.repeat(40),reason:'oversize',at:1000},
  ]);
  // Inactive projects are not read; every read is installation-authenticated.
  expect(gh.calls.some(c=>c.path.includes('octo/archived'))).toBe(false);
