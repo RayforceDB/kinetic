@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowRight, Check, Copy } from "lucide-react";
 import { Pic } from "./pic";
 import { RunNode } from "./node";
@@ -21,30 +21,40 @@ export function Reveal({ children, delay = 0, as: Tag = "div", className = "", i
   );
 }
 
-export function Install({ compact = false }: { compact?: boolean }) {
+export function Install({ center = false }: { center?: boolean }) {
   const [done, setDone] = useState(false);
+  const cmd = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!done) return;
     const t = setTimeout(() => setDone(false), 1800);
     return () => clearTimeout(t);
   }, [done]);
+  const select = () => {
+    const el = cmd.current;
+    const sel = getSelection();
+    if (!el || !sel) return;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  };
   const copy = async () => {
+    select();
     try {
       await navigator.clipboard.writeText(INSTALL);
       setDone(true);
     } catch {
-      // Clipboard may be blocked; the command stays selectable.
+      // Clipboard may be blocked; the command stays selected for a manual copy.
     }
   };
   return (
-    <div className={`install ${compact ? "compact" : ""}`}>
-      <code tabIndex={0} aria-label="Install command">
+    <div className={`install ${center ? "center" : ""}`}>
+      <code ref={cmd} tabIndex={0} onClick={select} aria-label="Install command">
         <span className="prompt" aria-hidden="true">$ </span>
         <Breakable text={INSTALL} />
       </code>
-      <button type="button" onClick={copy} aria-label="Copy the install command">
+      <button type="button" className={done ? "done" : ""} onClick={copy} aria-label={done ? "Copied" : "Copy the install command"} title={done ? "Copied" : "Copy"}>
         {done ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-        <span>{done ? "Copied" : "Copy"}</span>
       </button>
       <span className="sr-only" role="status">
         {done ? "Copied to the clipboard" : ""}
@@ -382,9 +392,9 @@ function OpenSource() {
               Your own Claude Code agent works on the projects you pick, on your subscription or API key, and only within limits you set: how many
               agents at once, which hours, a daily cap. It runs in a container on your machine. Setup is one command and a short guided session.
             </p>
-            <Install compact />
+            <Install />
             <p className="fine">
-              <a href="#/node">Step by step, with screenshots.</a> Then run <code>kinetic</code>. With Docker or Podman installed, it signs you in to Claude and GitHub, asks how many agents and which projects, and starts in the
+              <a href="#/node">Everything you need is in Run a node.</a> Then run <code>kinetic</code>. With Docker or Podman installed, it signs you in to Claude and GitHub, asks how many agents and which projects, and starts in the
               background.
             </p>
           </Reveal>

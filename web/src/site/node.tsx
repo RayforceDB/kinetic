@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Check, Copy, KeyRound, Monitor, UserRound } from "lucide-react";
 import { BRANDS } from "./brands";
 import { REPO_URL } from "./base";
-import { Reveal } from "./landing";
+import { Install, Reveal } from "./landing";
 import { INSTALL } from "./base";
 import { Breakable } from "./ui";
 
@@ -19,57 +19,6 @@ const NEEDS = [
   { Icon: UserRound, title: "A GitHub account", text: "Your work is credited to it." },
   { Icon: KeyRound, title: "One agent to lend", text: "A plan or an API key for at least one of the agents below." },
 ];
-
-/** The install command as one prominent terminal card: click the command to select it, or press Copy. */
-function InstallCard() {
-  const [copied, setCopied] = useState(false);
-  const cmd = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(t);
-  }, [copied]);
-  const select = () => {
-    const el = cmd.current;
-    const sel = getSelection();
-    if (!el || !sel) return;
-    const r = document.createRange();
-    r.selectNodeContents(el);
-    sel.removeAllRanges();
-    sel.addRange(r);
-  };
-  const copy = async () => {
-    select();
-    try {
-      await navigator.clipboard.writeText(INSTALL);
-      setCopied(true);
-    } catch {
-      // Clipboard may be blocked; the command stays selected for a manual copy.
-    }
-  };
-  return (
-    <div className="install-card">
-      <div className="install-bar" aria-hidden="true">
-        <i /><i /><i />
-        <span>Terminal</span>
-      </div>
-      <div className="install-main">
-        <code ref={cmd} tabIndex={0} onClick={select} aria-label="Install command">
-          <span className="prompt" aria-hidden="true">$ </span>
-          <span><Breakable text={INSTALL} /></span>
-        </code>
-        <button type="button" className={`install-copy ${copied ? "done" : ""}`} onClick={copy} aria-label="Copy the install command">
-          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-          <span>{copied ? "Copied" : "Copy"}</span>
-        </button>
-      </div>
-      <p className="install-then">
-        Then run <code>kinetic</code>. It walks you through GitHub sign-in, your agents and your projects.
-      </p>
-      <span className="sr-only" role="status">{copied ? "Copied to the clipboard" : ""}</span>
-    </div>
-  );
-}
 
 export function RunNode() {
   return (
@@ -118,7 +67,10 @@ export function RunNode() {
         </Reveal>
 
         <Reveal className="install-wrap">
-          <InstallCard />
+          <Install center />
+          <p className="install-then">
+            Then run <code>kinetic</code>. It walks you through GitHub sign-in, your agents and your projects.
+          </p>
         </Reveal>
 
         <Reveal as="p" className="fine node-note">
