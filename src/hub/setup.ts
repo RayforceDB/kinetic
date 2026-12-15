@@ -1,0 +1,186 @@
+import {Database} from 'bun:sqlite';
+import {accessSync,constants,existsSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {createHash,randomBytes} from 'node:crypto';
+import {dirname,join} from 'node:path';
+import {appJwt,rsaKey,API,API_VERSION} from './github-app';
+import {envName,formatEnvFile,label,resolve,type Raw,type Setting} from './config';
+import {checkOrigin} from './origin';
+import {schemaVersion,userVersion} from './schema';
+
+// `kinetic-hub init` writes a hub's env file; `kinetic-hub check` validates
+// one before the hub starts on it.
+
+export const DEFAULT_CONFIG='/etc/kinetic-hub/hub.env';
+export const DEFAULT_DB='/var/lib/kinetic-hub/hub.db';
+// Repository permissions the app needs, and nothing more.
+export const APP_PERMISSIONS:Record<string,string>={metadata:'read',contents:'read',issues:'read',pull_requests:'write'};
+
+export type Ask=(question:string,fallback?:string)=>Promise<string|null>;   // null at end of input
+const errno=(e:unknown)=>(e as NodeJS.ErrnoException).code??(e as Error).message;
+
+export type InitOptions={path:string,force?:boolean,given:Map<string,string>,ask:Ask,out:(line:string)=>void};
+
+export async function init({path,force,given,ask,out}:InitOptions):Promise<number>{
+ if(existsSync(path)&&!force){
+  out(`${path} already exists. Pass --force to replace it; that also replaces the operator password.`);
+  return 2;
+ }
+ try{mkdirSync(dirname(path),{recursive:true,mode:0o700});accessSync(dirname(path),constants.W_OK)}
+ catch(e){out(`Cannot write to ${dirname(path)} (${errno(e)}). Create it for the hub's user first, for example: sudo install -d -o kinetic-hub -m 700 ${dirname(path)}`);return 2}
+
+ // A value from a flag, or asked until valid. Blank is allowed when `optional`.
+ async function field(name:Setting,question:string,check:(v:string)=>string|null,fallback?:string,optional=false):Promise<string|null>{
+  if(given.has(name)){
+   const v=given.get(name)!,problem=v||!optional?check(v):null;
+   if(problem){out(`--${name}: ${problem}`);return null}
+   return v;
+  }
+  for(;;){
+   const v=await ask(question,fallback);
+   if(v===null)return null;
+   const answer=v.trim()||fallback||'';
+   if(!answer&&optional)return '';
+   const problem=check(answer);
+   if(!problem)return answer;
+   out(`  ${problem}`);
+  }
+ }
+ const origin=await field('origin','Public https origin of this hub (for example https://kinetic.example.org)',v=>{
+  try{checkOrigin(v);return null}catch{return 'Expected a bare https origin, such as https://kinetic.example.org'}});
+ if(origin===null)return 2;
+ out('GitHub App settings are under Settings > Developer settings > GitHub Apps; HUB.md explains how to create the app.');
+ const clientId=await field('github-client-id','GitHub App client ID, starts with Iv (blank: operator approves every node)',
+  v=>/^[A-Za-z0-9._-]{8,64}$/.test(v)?null:'A client ID looks like Iv23liEXAMPLE.',undefined,true);
+ if(clientId===null)return 2;
+ const appId=await field('github-app-id','GitHub App numeric App ID (blank: no project intake)',
+  v=>/^[1-9]\d{0,15}$/.test(v)?null:'The App ID is a number, shown at the top of the app settings page.',undefined,true);
+ if(appId===null)return 2;
+ let keyPath='';
+ if(appId){
+  const key=await field('github-app-key','Path of the app private key (.pem)',v=>{
+   try{rsaKey(readFileSync(v,'utf8'));return null}
+   catch(e){return e instanceof Error&&e.message.startsWith('GitHub App')?`${v} is not an RSA private key.`:`Cannot read ${v} (${errno(e)}).`}
+  },join(dirname(path),'github-app.pem'));
+  if(key===null)return 2;
+  keyPath=key;
+ }
+ const password=randomBytes(32).toString('hex');
+ const verifier=createHash('sha256').update(password).digest('hex');
+ const values:[string,string][]=[
+  [envName('origin'),origin],
+  [envName('db'),given.get('db')||DEFAULT_DB],
+  [envName('listen'),given.get('listen')||'127.0.0.1:8080'],
+  [envName('trust-proxy'),given.get('trust-proxy')??'true'],
+  ...(clientId?[[envName('github-client-id'),clientId] as [string,string]]:[]),
+  ...(appId?[[envName('github-app-id'),appId],[envName('github-app-key'),keyPath]] as [string,string][]:[]),
+  [envName('operator-verifier'),verifier],
+ ];
+ const text=formatEnvFile([
+  `Kinetic hub settings, written by kinetic-hub init on ${new Date().toISOString().slice(0,10)}.`,
+  'Every variable can also be given as a flag: KINETIC_HUB_SOME_NAME is --some-name.',
+  'KINETIC_HUB_OPERATOR_VERIFIER is the SHA-256 of the operator password; to change',
+  'the password, run kinetic-hub init --force again. See HUB.md for every setting.',
+ ],values);
+ const partial=`${path}.partial-${randomBytes(4).toString('hex')}`;
+ try{writeFileSync(partial,text,{mode:0o600,flag:'wx'});renameSync(partial,path)}
+ catch(e){rmSync(partial,{force:true});out(`Cannot write ${path} (${errno(e)}).`);return 2}
+ out('');
+ out(`Wrote ${path} (mode 600).`);
+ out('');
+ out('Operator password. It is shown only now; store it in a password manager:');
+ out(`  ${password}`);
+ out(`Sign in at ${origin}/pair as "kinetic" with it to approve nodes by hand.`);
+ out('');
+ out('Next:');
+ out(`  1. kinetic-hub check --config=${path}  (Docker: docker compose run --rm hub check)`);
+ out('  2. Start the hub: systemctl enable --now kinetic-hub, or docker compose up -d.');
+ out(`  3. Open ${origin}/healthz; it answers {"ok":true}.`);
+ return 0;
+}
+
+export type CheckOptions={fetch?:typeof fetch,offline?:boolean,now?:()=>number,out:(line:string)=>void};
+
+// Validates settings, files, the database and, unless offline, the GitHub
+// credentials. Returns 0 when nothing failed.
+export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,offline,now=Date.now,out}:CheckOptions):Promise<number>{
+ let failed=0;
+ const ok=(m:string)=>out(`ok    ${m}`),warn=(m:string)=>out(`warn  ${m}`),fail=(m:string)=>{failed++;out(`FAIL  ${m}`)};
+ const file=raw.values.get('config');
+ if(file&&!gatherErrors.some(e=>e.includes(`config ${file} `)||e.includes(`Config ${file} `)))ok(`config ${file}`);
+ for(const e of gatherErrors)fail(e);
+ const {config,errors}=resolve(raw);
+ for(const e of errors)fail(e);
+ if(!config){out(`${failed} problem${failed===1?'':'s'}.`);return 1}
+ ok(`origin ${config.origin}`);
+ ok(`listen ${config.hostname}:${config.port}${config.tls?' with TLS':config.trustProxy?' behind a trusted proxy':''}`);
+ if(!config.tls&&!config.trustProxy&&!['127.0.0.1','::1','localhost'].includes(config.hostname))
+  warn('Listening without TLS and without trust-proxy; put a TLS-terminating proxy in front and set KINETIC_HUB_TRUST_PROXY=true.');
+ if(config.verifier)ok('operator verifier set');
+ else fail(`No operator verifier: set ${envName('operator-verifier')} or ${envName('operator-verifier-file')} (kinetic-hub init writes one).`);
+ for(const [what,file] of config.tls?[['TLS certificate',config.tls.cert],['TLS key',config.tls.key]]:[]){
+  try{readFileSync(file!,'utf8');ok(`${what} ${file}`)}catch(e){fail(`Cannot read ${what} ${file} (${errno(e)}).`)}
+ }
+
+ // The database: writable, and a schema this hub can run.
+ if(!existsSync(config.db)){
+  try{accessSync(dirname(config.db),constants.W_OK);ok(`database ${config.db} will be created at start`)}
+  catch(e){
+   // systemd's StateDirectory= creates the directory when the service first starts.
+   if(errno(e)==='ENOENT')warn(`${dirname(config.db)} does not exist yet. systemd creates it at first start; otherwise create it, writable by the hub's user.`);
+   else fail(`Cannot create the database: ${dirname(config.db)} is not writable (${errno(e)}).`);
+  }
+ }else{
+  let db:Database|null=null;
+  try{
+   db=new Database(config.db,{readwrite:true,create:false});
+   db.run('PRAGMA busy_timeout=5000');
+   db.run('BEGIN IMMEDIATE');db.run('ROLLBACK');
+   const v=userVersion(db);
+   if(v>schemaVersion)fail(`Database schema version ${v} is newer than this hub supports (${schemaVersion}); upgrade kinetic-hub.`);
+   else ok(`database ${config.db}, schema version ${v}${v<schemaVersion?`; the hub upgrades it to ${schemaVersion} at start and keeps a backup`:''}`);
+  }catch(e){fail(`Cannot write the database ${config.db} (${(e as Error).message}). Run check as the hub's user.`)}
+  finally{db?.close()}
+ }
+
+ let appKey:string|null=null;
+ if(config.githubApp){
+  try{appKey=readFileSync(config.githubApp.keyPath,'utf8');rsaKey(appKey);ok(`GitHub App key ${config.githubApp.keyPath}`)}
+  catch(e){appKey=null;fail(e instanceof Error&&e.message.startsWith('GitHub App')?`${label(raw,'github-app-key')}: ${config.githubApp.keyPath} is not a PEM RSA private key.`:`Cannot read ${label(raw,'github-app-key')} ${config.githubApp.keyPath} (${errno(e)}).`)}
+ }else warn('No GitHub App ID and key: projects cannot join and reviews are not posted.');
+ if(!config.github)warn('No GitHub client ID: nodes pair only when the operator approves them at /pair.');
+
+ if(offline){out(failed?`${failed} problem${failed===1?'':'s'}.`:'Configuration is valid (GitHub not contacted).');return failed?1:0}
+ const github=async(url:string,init:RequestInit={})=>{
+  const r=await fetcher(url,{...init,redirect:'error',signal:AbortSignal.timeout(10000),
+   headers:{Accept:'application/json','User-Agent':'kinetic-hub','X-GitHub-Api-Version':API_VERSION,...init.headers}});
+  return {status:r.status,body:(await r.json().catch(()=>null) as Record<string,any>|null)??{}};
+ };
+ if(config.githubApp&&appKey){
+  try{
+   const {status,body}=await github(`${API}/app`,{headers:{Authorization:`Bearer ${appJwt(config.githubApp.appId,appKey,now())}`}});
+   if(status===200){
+    ok(`GitHub App "${body.name}" (${body.html_url}), installed on ${body.installations_count??'?'} account(s)`);
+    if(config.github&&body.client_id&&body.client_id!==config.github.clientId)
+     fail(`${label(raw,'github-client-id')} is ${config.github.clientId}, but App ID ${config.githubApp.appId} has client ID ${body.client_id}.`);
+    const granted:Record<string,string>=body.permissions??{};
+    const wrong=Object.entries(APP_PERMISSIONS).filter(([p,v])=>granted[p]!==v).map(([p,v])=>`${p}: ${v}`);
+    const extra=Object.keys(granted).filter(p=>!(p in APP_PERMISSIONS));
+    if(wrong.length)warn(`The app should have ${wrong.join(', ')} (it has ${JSON.stringify(granted)}).`);
+    if(extra.length)warn(`The app has permissions Kinetic does not use: ${extra.join(', ')}. Remove them.`);
+    if(Array.isArray(body.events)&&body.events.length)warn(`The app subscribes to events (${body.events.join(', ')}); Kinetic uses none.`);
+   }else if(status===401)fail(`GitHub rejected App ID ${config.githubApp.appId} with this key. Check the App ID and that the key belongs to this app and is not revoked.`);
+   else fail(`GitHub answered ${status} for the app.`);
+  }catch(e){warn(`Could not reach GitHub to check the app (${(e as Error).message}).`)}
+ }
+ if(config.github){
+  try{
+   const {status,body}=await github('https://github.com/login/device/code',{method:'POST',
+    headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:config.github.clientId}).toString()});
+   if(status===200&&typeof body.device_code==='string')ok('GitHub sign-in: Device Flow is enabled for the client ID');
+   else if(body.error==='device_flow_disabled')fail('Device Flow is off. Check "Enable Device Flow" in the app settings.');
+   else fail(`GitHub does not accept client ID ${config.github.clientId} (${body.error??status}).`);
+  }catch(e){warn(`Could not reach GitHub to check sign-in (${(e as Error).message}).`)}
+ }
+ out(failed?`${failed} problem${failed===1?'':'s'}.`:'Configuration is valid.');
+ return failed?1:0;
+}

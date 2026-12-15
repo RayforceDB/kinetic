@@ -1,0 +1,156 @@
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {checkOrigin} from './origin';
+
+// Hub settings come from flags, the environment and an env file, in that
+// order of precedence. Every flag --some-name has the variable
+// KINETIC_HUB_SOME_NAME. The env file (--config or KINETIC_HUB_CONFIG) holds
+// KINETIC_HUB_* lines in the format systemd's EnvironmentFile and Docker's
+// env_file read; other variables in it are ignored.
+
+export const settings=['config','db','origin','listen','tls-cert','tls-key','trust-proxy',
+ 'github-client-id','github-min-age-days','github-allow','github-app-id','github-app-key',
+ 'operator-verifier','operator-verifier-file'] as const;
+export type Setting=(typeof settings)[number];
+export const envName=(s:string)=>'KINETIC_HUB_'+s.toUpperCase().replace(/-/g,'_');
+const bySetting=new Map(settings.map(s=>[envName(s),s]));
+
+export type Source={kind:'flag'|'env'|'file'|'default',file?:string};
+export type Raw={values:Map<Setting,string>,sources:Map<Setting,Source>};
+
+// KEY=value lines; # comments and blank lines skipped; one pair of matching
+// quotes around a value is removed.
+export function parseEnvFile(text:string):Map<string,string>{
+ const out=new Map<string,string>();
+ for(const [i,line] of text.split(/\r?\n/).entries()){
+  const t=line.trim();
+  if(!t||t.startsWith('#'))continue;
+  const m=/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(t);
+  if(!m)throw Error(`line ${i+1} is not KEY=value`);
+  const v=m[2]!;
+  out.set(m[1]!,/^(["']).*\1$/.test(v)&&v.length>=2?v.slice(1,-1):v);
+ }
+ return out;
+}
+
+export function formatEnvFile(header:string[],values:[string,string][]):string{
+ for(const [k,v] of values)if(/[\r\n]/.test(v)||!/^[A-Z_][A-Z0-9_]*$/.test(k))throw Error(`Cannot write ${k}`);
+ return [...header.map(h=>h?`# ${h}`:''),'',...values.map(([k,v])=>`${k}=${v}`),''].join('\n');
+}
+
+// Parses --name[=value] flags; anything else lands in `rest`.
+export function parseFlags(argv:string[]):{flags:Map<string,string>,rest:string[],errors:string[]}{
+ const flags=new Map<string,string>(),rest:string[]=[],errors:string[]=[];
+ for(const arg of argv){
+  const m=/^--([a-z][a-z0-9-]*)(?:=(.*))?$/s.exec(arg);
+  if(!m){rest.push(arg);continue}
+  if(flags.has(m[1]!))errors.push(`--${m[1]} is given twice.`);
+  flags.set(m[1]!,m[2]??'true');
+ }
+ return {flags,rest,errors};
+}
+
+// Merges flags, environment and env file. Unknown flags and unknown
+// KINETIC_HUB_* variables are errors, so a typo never goes unnoticed.
+export function gather(flags:Map<string,string>,env:Record<string,string|undefined>,
+ read:(path:string)=>string=p=>readFileSync(p,'utf8'),extraFlags:string[]=[]):Raw&{errors:string[]}{
+ const values=new Map<Setting,string>(),sources=new Map<Setting,Source>(),errors:string[]=[];
+ for(const [k,v] of flags){
+  if((settings as readonly string[]).includes(k)){values.set(k as Setting,v);sources.set(k as Setting,{kind:'flag'})}
+  else if(!extraFlags.includes(k))errors.push(`Unknown option --${k}.`);
+ }
+ for(const [k,v] of Object.entries(env)){
+  if(!k.startsWith('KINETIC_HUB_')||v===undefined)continue;
+  const s=bySetting.get(k);
+  if(!s){errors.push(`Unknown variable ${k}.`);continue}
+  if(!values.has(s)){values.set(s,v);sources.set(s,{kind:'env'})}
+ }
+ const file=values.get('config');
+ if(file){
+  let parsed:Map<string,string>|null=null;
+  try{parsed=parseEnvFile(read(file))}
+  catch(e){
+   const code=(e as NodeJS.ErrnoException).code;
+   errors.push(code==='ENOENT'?`Config ${file} does not exist; kinetic-hub init writes it.`:`Cannot read config ${file}: ${code??(e as Error).message}.`);
+  }
+  for(const [k,v] of parsed??[]){
+   if(!k.startsWith('KINETIC_HUB_'))continue;
+   const s=bySetting.get(k);
+   if(!s||s==='config'){errors.push(`Unknown variable ${k} in ${file}.`);continue}
+   if(!values.has(s)){values.set(s,v);sources.set(s,{kind:'file',file})}
+  }
+ }
+ // systemd's StateDirectory= sets STATE_DIRECTORY.
+ const state=env.STATE_DIRECTORY?.split(':')[0];
+ if(!values.has('db')&&state){values.set('db',join(state,'hub.db'));sources.set('db',{kind:'default'})}
+ return {values,sources,errors};
+}
+
+// How to name a setting in a message: the way the operator gave it.
+export function label(raw:Raw,s:Setting):string{
+ const src=raw.sources.get(s);
+ if(src?.kind==='flag')return `--${s}`;
+ if(src?.kind==='env')return envName(s);
+ if(src?.kind==='file')return `${envName(s)} in ${src.file}`;
+ return `--${s} or ${envName(s)}`;
+}
+
+export type HubConfig={
+ db:string,
+ origin:string,
+ hostname:string,port:number,
+ tls?:{cert:string,key:string},          // file paths
+ trustProxy:boolean,
+ github?:{clientId:string,minAgeDays:number,allow?:Set<string>},
+ githubApp?:{appId:number,keyPath:string},
+ verifier?:string,                        // absent: the caller may read it on stdin
+ verifierFile?:string,
+};
+
+const truthy=new Set(['1','true','yes','on']),falsy=new Set(['','0','false','no','off']);
+
+// Validates the merged settings. `read` loads a verifier file.
+export function resolve(raw:Raw,read:(path:string)=>string=p=>readFileSync(p,'utf8')):{config:HubConfig|null,errors:string[]}{
+ const errors:string[]=[];
+ const get=(s:Setting)=>raw.values.get(s);
+ const has=(s:Setting)=>raw.values.has(s)&&get(s)!=='';
+ const need=(s:Setting)=>{if(!has(s))errors.push(`${label(raw,s)} is required.`);return get(s)??''};
+ const db=need('db');
+ let origin='';
+ if(need('origin'))try{origin=checkOrigin(get('origin')!)}
+ catch{errors.push(`${label(raw,'origin')} must be a bare https origin, such as https://kinetic.example.org (got ${get('origin')}).`)}
+ const listen=/^(.+):(\d{1,5})$/.exec(get('listen')||'127.0.0.1:8080');
+ if(!listen||Number(listen[2])>65535)errors.push(`${label(raw,'listen')} must be ADDRESS:PORT, such as 127.0.0.1:8080.`);
+ if(has('tls-cert')!==has('tls-key'))errors.push(`${label(raw,'tls-cert')} and ${label(raw,'tls-key')} go together.`);
+ const proxy=(get('trust-proxy')??'').toLowerCase();
+ if(!truthy.has(proxy)&&!falsy.has(proxy))errors.push(`${label(raw,'trust-proxy')} must be true or false.`);
+ let github:HubConfig['github'];
+ const age=Number(get('github-min-age-days')||30);
+ if(!Number.isInteger(age)||age<0)errors.push(`${label(raw,'github-min-age-days')} must be a whole number of days.`);
+ if(has('github-client-id')){
+  const clientId=get('github-client-id')!;
+  if(!/^[A-Za-z0-9._-]{8,64}$/.test(clientId))errors.push(`${label(raw,'github-client-id')} is not a valid client ID (it starts with Iv).`);
+  github={clientId,minAgeDays:age,allow:has('github-allow')?new Set(get('github-allow')!.split(',').map(l=>l.trim().toLowerCase()).filter(Boolean)):undefined};
+ }else if(has('github-allow')||has('github-min-age-days'))errors.push(`${label(raw,'github-allow')} and ${label(raw,'github-min-age-days')} need ${label(raw,'github-client-id')}.`);
+ let githubApp:HubConfig['githubApp'];
+ if(has('github-app-id')!==has('github-app-key'))errors.push(`${label(raw,'github-app-id')} and ${label(raw,'github-app-key')} go together.`);
+ else if(has('github-app-id')){
+  const id=get('github-app-id')!;
+  if(!/^[1-9]\d{0,15}$/.test(id)||!Number.isSafeInteger(Number(id)))errors.push(`${label(raw,'github-app-id')} must be the GitHub App's numeric App ID, not its client ID.`);
+  githubApp={appId:Number(id),keyPath:get('github-app-key')!};
+ }
+ let verifier:string|undefined,verifierFile:string|undefined;
+ if(has('operator-verifier')&&has('operator-verifier-file'))errors.push(`Give ${label(raw,'operator-verifier')} or ${label(raw,'operator-verifier-file')}, not both.`);
+ else if(has('operator-verifier'))verifier=get('operator-verifier')!.trim();
+ else if(has('operator-verifier-file')){
+  verifierFile=get('operator-verifier-file')!;
+  try{verifier=read(verifierFile).trim()}
+  catch(e){errors.push(`Cannot read ${label(raw,'operator-verifier-file')} ${verifierFile}: ${(e as NodeJS.ErrnoException).code??(e as Error).message}.`)}
+ }
+ if(verifier!==undefined&&!/^[a-f0-9]{64}$/.test(verifier))
+  errors.push(`The operator verifier must be 64 lowercase hex characters, the SHA-256 of the operator password (${label(raw,verifierFile?'operator-verifier-file':'operator-verifier')}).`);
+ if(errors.length)return {config:null,errors};
+ return {errors,config:{db,origin,hostname:listen![1]!.replace(/^\[|\]$/g,''),port:Number(listen![2]),
+  tls:has('tls-cert')?{cert:get('tls-cert')!,key:get('tls-key')!}:undefined,
+  trustProxy:truthy.has(proxy),github,githubApp,verifier,verifierFile}};
+}
