@@ -10,6 +10,7 @@ import {runAgent,type AgentRun,type Progress} from './agent-run';
 import {want,readSettings,writeSettings,recordStart,recordEnd,closeLeftOpen,contribution,usageTotals,REASON,type Usage,type UsageTotals,type Want,type Settings,type Contribution} from './settings';
 import {record,recent,type Activity} from './activity';
 import {busUrl,login} from './pair';
+import {hostName,machineOf} from './machine';
 import {projectScope,type Scope} from './project-scope';
 import {formatHours,limitState} from './limits';
 import {serve} from './control';
@@ -41,6 +42,8 @@ export type NodeOptions={
  tools?:()=>Promise<Tools>,
  // This node's version (default: the package's) and how long an update waits for running tasks (default 2 hours).
  version?:string,drainMs?:number,
+ // The host's name, for ready's machine (default: hostName(); null: say none).
+ host?:string|null,
 };
 const MAX_WAIT=2**31-1;
 
@@ -94,13 +97,14 @@ export function startNode(o:NodeOptions){
  // An enabled agent that is not installed cannot take work either.
  // With it, what the hub's Nodes view shows the operators and this node's owner: its name and
  // version, how many agents it runs at most, why it takes less now, and each agent CLI's state.
+ const host=o.host===undefined?hostName():o.host;
  const ready=():Ready=>{
-  const w=want(db,held().length,now()),st=readSettings(db),t=now();
+  const w=want(db,held().length,now()),st=readSettings(db),t=now(),machine=machineOf(login(db),host);
   return {agents:stopped||!upd.accepting()||!w.usable.some(n=>bin(n))?0:Math.max(0,w.agents-lingering()),projects:w.projects,
    name:hostname().slice(0,64),version,limit:Math.min(st.agents,32),paused:st.paused||stopped,
    ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:upd.reason()?{reason:upd.reason()!}:{},
    update:upd.ready(),
-   ...tools?{tools}:{},
+   ...tools?{tools}:{},...machine?{machine}:{},
    agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
     ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),
     // The model chosen for it ('default': the CLI decides). Hubs before 1.1 take at most 64 characters: a longer name is left out, not cut.

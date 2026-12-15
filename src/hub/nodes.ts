@@ -26,7 +26,8 @@ function lastModelsOf(db:Store['db'],pin:string){
 const updateOf=(detail:Record<string,unknown>)=>{const u=detail.update as Record<string,unknown>|undefined;return u&&typeof u==='object'&&!Array.isArray(u)?u:null};
 export function nodes(store:Store,access:Access,online:()=>Set<string>,latest:()=>string|null=()=>null){
  const {db}=store;
- type Row={pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,seen_at:number,detail:string,connected_at:number|null,hold:number,device:string|null};
+ type Row={pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,seen_at:number,detail:string,connected_at:number|null,hold:number,device:string|null,
+  replaced_by:string|null,replaced_at:number|null,forgotten_at:number|null};
  // The name the node was paired with, by its key's fingerprint.
  const devices=()=>new Map(db.query<{public_key:string,name:string|null},[]>('SELECT public_key,name FROM device_pair_keys').all().map(d=>[keyFingerprint(d.public_key),d.name]));
  const rows=(where:string,...args:(string|number)[])=>{const names=devices();return db.query<Row,(string|number)[]>(`SELECT n.* FROM node n ${where}`).all(...args).map(r=>({...r,device:names.get(r.pin)??null}))};
@@ -69,6 +70,9 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>,latest:()
    // and its last update (from, at) in the past week.
    latest:newest,update_available:newer(newest,version),update:updateOf(detail),updated:lastUpdate(r.pin,version),
    online:connected&&r.online===1,seen_at:r.seen_at,connected_at:connected?r.connected_at:null,hold:r.hold===1,
+   // Replaced by a reinstall on the same machine (the pin that took its place, and when), or forgotten
+   // by its owner or an operator: hidden from list unless asked for.
+   replaced_by:r.replaced_by??null,replaced_at:r.replaced_at??null,forgotten_at:r.forgotten_at??null,
    agents:r.agents,limit:typeof detail.limit==='number'?detail.limit:null,paused:detail.paused===true,reason:typeof detail.reason==='string'?detail.reason:null,
    projects:JSON.parse(r.projects) as 'all'|string[],agents_detail,
    // The toolchains it reported (null: it did not say) and the requirements (REQUIREMENTS) they meet.
@@ -76,9 +80,10 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>,latest:()
    running,today:usage(r.pin,d.getTime()),total:usage(r.pin,0),week:{done:outcomes.done??0,handed_back:(outcomes.yield??0)+(outcomes.lost??0)+(outcomes.handoff??0),failed:outcomes.failed??0,cancelled:outcomes.cancelled??0}};
  }
  return {
-  list(who:Who){
+  // replaced: also the nodes replaced by a reinstall or forgotten (hidden by default).
+  list(who:Who,opts:{replaced?:boolean}={}){
    if(who.kind==='anonymous')return null;
-   const all=rows(ORDER).filter(r=>may(who,r)).map(card);
+   const all=rows(opts.replaced?ORDER:`WHERE n.replaced_by IS NULL AND n.forgotten_at IS NULL ${ORDER}`).filter(r=>may(who,r)).map(card);
    return {nodes:all,operator:access.operator(who)};
   },
   // One node with its history: attempts it ran and what happened to it (connected, lost, held).
@@ -90,9 +95,10 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>,latest:()
     // Why an attempt failed may quote the workspace: only for those who see the task.
     .map(a=>({...a,...modelsField(a.models),reason:a.outcome==='failed'&&!access.seesTask(who,Number(a.task))?null:a.reason}));
    const history=db.query<{seq:number,ts:number,type:string,data:string},[string]>(`SELECT seq,ts,type,data FROM event WHERE subject=?1
-    AND (type IN ('node.lost','node.held','node.released','node.update') OR (type='node.ready' AND json_extract(data,'$.connected')=1)) ORDER BY seq DESC LIMIT 100`).all(pin)
+    AND (type IN ('node.lost','node.held','node.released','node.update','node.replaced','node.forgotten') OR (type='node.ready' AND json_extract(data,'$.connected')=1)) ORDER BY seq DESC LIMIT 100`).all(pin)
     .map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:JSON.parse(e.data)}));
-   return {node:card(r),attempts,history,operator:access.operator(who)};
+   // mine: the viewer owns it (they may forget it, as operators may).
+   return {node:card(r),attempts,history,operator:access.operator(who),mine:who.kind==='person'&&who.account!==null&&r.account===who.account};
   },
   owner:(pin:string)=>db.query<{account:number|null},[string]>('SELECT account FROM node WHERE pin=?').get(pin)?.account??null,
  };

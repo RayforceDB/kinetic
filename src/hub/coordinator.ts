@@ -398,8 +398,37 @@ export function coordinator(store:Store,origin?:string){
      ON CONFLICT (pin) DO UPDATE SET account=excluded.account,login=excluded.login,agents=excluded.agents,projects=excluded.projects,online=1,seen_at=excluded.seen_at,
       detail=excluded.detail,connected_at=CASE WHEN node.online=1 AND node.connected_at IS NOT NULL THEN node.connected_at ELSE excluded.connected_at END`,
      [pin,who.account,who.login,agents,JSON.stringify(projects==='all'?'all':projects.map(p=>p.toLowerCase())),now,JSON.stringify(detail),now]);
+    // Back after it was replaced or forgotten: it shows again.
+    db.run('UPDATE node SET replaced_by=NULL,replaced_at=NULL,forgotten_at=NULL WHERE pin=? AND (replaced_by IS NOT NULL OR forgotten_at IS NOT NULL)',[pin]);
     emit('node.ready',pin,{agents,projects,...detail,...!was?.online?{connected:true}:{}});
+    // The same owner's offline nodes on the same machine are this one under an older key (a
+    // reinstall): replaced by it, hidden from the Nodes view; their attempts and credit stay.
+    const machine=typeof detail.machine==='string'?detail.machine:null;
+    if(machine&&(who.account!==null||who.login))
+     for(const old of db.query<{pin:string},[string,string,number|null,string|null]>(`SELECT pin FROM node WHERE pin<>? AND online=0 AND replaced_by IS NULL
+      AND json_extract(detail,'$.machine')=? AND (account=?3 OR (?3 IS NULL AND account IS NULL AND lower(login)=lower(?4)))`).all(pin,machine,who.account,who.login)){
+      const running=db.query<Attempt,[string]>('SELECT * FROM attempt WHERE node=? AND outcome IS NULL').all(old.pin);
+      for(const a of running)end(emit,task(a.task)!,a,'lost','replaced by a new node on the same machine');
+      db.run('UPDATE node SET replaced_by=?,replaced_at=? WHERE pin=?',[pin,now,old.pin]);
+      emit('node.replaced',old.pin,{by:pin,released:running.map(a=>({task:a.task,attempt:a.n}))});
+     }
     capacityIn(emit);
+   });
+  },
+  // The node's owner or an operator forgets an offline node: hidden from the Nodes view, its open
+  // attempts back to the queue, its history and credit kept. Refused while it is online.
+  forget(pin:string,by:Record<string,unknown>){
+   return store.write(emit=>{
+    const n=db.query<{online:number,forgotten_at:number|null},[string]>('SELECT online,forgotten_at FROM node WHERE pin=?').get(pin);
+    if(!n)throw new Refused('not-found','No such node');
+    if(n.online)throw new Refused('invalid','The node is online: only an offline node can be forgotten');
+    const running=db.query<Attempt,[string]>('SELECT * FROM attempt WHERE node=? AND outcome IS NULL').all(pin);
+    for(const a of running)end(emit,task(a.task)!,a,'lost','node forgotten');
+    if(n.forgotten_at===null){
+     db.run('UPDATE node SET forgotten_at=? WHERE pin=?',[store.now(),pin]);
+     emit('node.forgotten',pin,{by,released:running.map(a=>({task:a.task,attempt:a.n}))});
+    }
+    return running.map(a=>({task:a.task,attempt:a.n}));
    });
   },
   // An operator holds a node: it takes no new work until let go. by: who did it, for the log.

@@ -605,6 +605,13 @@ export const migrations:((db:Database)=>void)[]=[
    db.run('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,?)',[now,'role.defined','review',JSON.stringify({prompt:defaultRoles.review,version:r.version+1}),0]);
   }
  },
+ // Version 16: a node that came back under a new key on the same machine (its owner reinstalled):
+ // the old pin's replaced_by is the new one (and when); and a node its owner or an operator forgot
+ // (forgotten_at). Both are hidden from the Nodes view; their attempts and credit stay.
+ db=>{
+  for(const [column,type] of [['replaced_by','TEXT'],['replaced_at','INTEGER'],['forgotten_at','INTEGER']])
+   if(!columns(db,'node').has(column))db.run(`ALTER TABLE node ADD COLUMN ${column} ${type}`);
+ },
 ];
 export const prStateDdl=`
 CREATE TABLE IF NOT EXISTS pr_state (

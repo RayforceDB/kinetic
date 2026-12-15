@@ -3,6 +3,21 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- A reinstalled node no longer leaves its old self on the board as a second,
+  offline node beside the new one. Nodes report which machine they run on
+  (`ready`'s `machine`: SHA-256 of the owner's login and the host's name,
+  never the name), and the hub takes a new node on the same owner's machine
+  as the replacement of the old offline one: hidden from the Nodes view and
+  people pages (`nodes.list {replaced: true}` and "Show nodes replaced by a
+  reinstall or forgotten" list them), its open attempts back to the queue,
+  its history and credit kept (`node.replaced`). Its owner or an operator may
+  forget an offline node ("Forget this node", `node.forget {pin}`). Older
+  nodes, which do not say their machine: once their owner has a node online,
+  their offline nodes not seen for an hour fold under "N earlier nodes".
+  Schema version 16.
+
 ## 1.0.6
 
 - The hub no longer announces a release GitHub has not published: its own

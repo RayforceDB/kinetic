@@ -362,14 +362,27 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    // Whether a person maintains the task's project, or may talk to a mentioned agent, is GitHub's answer: ask before deciding.
    return speaker.kind==='person'?prepareFor(p,r.room,r.text,r.mentions).then(post):post();
   }
-  if(method==='nodes.list'||method==='node.get'||method==='node.hold'||method==='node.release'||method==='node.update'){
+  if(method==='nodes.list'||method==='node.get'||method==='node.hold'||method==='node.release'||method==='node.update'||method==='node.forget'){
    if(!views)throw new Refused('not-found','Unknown method');
    const w=who(p);
    if(p.kind==='anonymous'||p.kind==='node')throw new Refused('denied','Sign in to see your nodes');
-   if(method==='nodes.list')return views.list(w);
+   if(method==='nodes.list'){
+    const l=check['nodes.list'](params);
+    if(!l)throw new Refused('invalid','nodes.list takes {replaced?}');
+    return views.list(w,l);
+   }
    const r=method==='node.hold'?check['node.hold'](params):method==='node.update'?check['node.update'](params):check[method](params);
    if(!r)throw new Refused('invalid',`${method} takes {pin${method==='node.hold'?', hold':''}}`);
    if(method==='node.get'){const n=views.get(w,r.pin);if(!n)throw new Refused('not-found','No such node');return n}
+   if(method==='node.forget'){
+    // Its owner or an operator; an online node is refused (forgetting is for computers gone for good).
+    // Anyone else is told what node.get tells them: there is no such node.
+    if(!views.get(w,r.pin))throw new Refused('not-found','No such node');
+    if(nodes.has(r.pin))throw new Refused('invalid','The node is online: only an offline node can be forgotten');
+    const released=coord.forget(r.pin,p.kind==='person'?{login:p.login!}:{token:p.name!});
+    if(released.length)pump();
+    return {pin:r.pin,forgotten:true,released};
+   }
    if(!options.access?.operator(w))throw new Refused('denied','Only the hub\'s operators hold or release nodes');
    const by=p.kind==='person'?{login:p.login!}:{token:p.name!};
    if(method==='node.update'){

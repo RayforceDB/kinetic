@@ -5,6 +5,7 @@ import { NavIcon } from "../icons";
 import { ago, cost, span, tokens } from "../format";
 import { nodePath, personPath, projectPath, taskPath } from "../route";
 import { AgentMark, Avatar, Empty, Link, Section, useTick, RoleTag } from "../ui";
+import { groupNodes } from "../node-groups";
 
 // The computers that run agents for this hub. Operators see every node and may hold one (it takes
 // no new work) or hand back what it runs; a signed-in contributor sees their own; signed out, only
@@ -28,9 +29,12 @@ export type NodeCard = {
   latest?: string | null; update_available?: boolean;
   update?: { mode: "auto" | "off"; updater: boolean; state: "current" | "available" | "draining" | "updating"; to?: string } | null;
   updated?: { from: string; at: number } | null;
+  // Replaced by a reinstall on the same machine (the pin that took its place), or forgotten by its
+  // owner or an operator: listed only when asked for (nodes.list {replaced: true}).
+  replaced_by?: string | null; replaced_at?: number | null; forgotten_at?: number | null;
 };
 type Attempt = { task: number; attempt: number; agent: string | null; model?: string | null; assigned_at: number; ended_at: number | null; outcome: string | null; reason: string | null; repo: string; number: number; title: string; role: string } & Omit<Usage, "attempts">;
-type Detail = { node: NodeCard; attempts: Attempt[]; history: { seq: number; ts: number; type: string; data: any }[]; operator: boolean };
+type Detail = { node: NodeCard; attempts: Attempt[]; history: { seq: number; ts: number; type: string; data: any }[]; operator: boolean; mine?: boolean };
 
 /** Calls again whenever a node.* event arrives (a node connected, changed, was lost or held). */
 function useLive<T>(method: string, params: unknown, enabled: boolean): { data: T | null; error: string | null; reload: () => void } {
@@ -87,7 +91,9 @@ function Status({ n }: { n: NodeCard }) {
   const st = nodeState(n);
   const since = n.connected_at ? ` · online ${span(n.connected_at, Date.now())}` : "";
   const text =
-    st === "offline" ? `offline · seen ${ago(n.seen_at)}`
+    st === "offline" && n.replaced_by ? `replaced · seen ${ago(n.seen_at)}`
+    : st === "offline" && n.forgotten_at ? `forgotten · seen ${ago(n.seen_at)}`
+    : st === "offline" ? `offline · seen ${ago(n.seen_at)}`
     : st === "held" ? "held by an operator"
     : st === "working" ? `working · ${n.running.length} of ${n.limit ?? n.agents}${since}`
     : st === "quota" ? `out of quota${since}`
@@ -134,6 +140,7 @@ function NodeRow({ n }: { n: NodeCard }) {
         <UpdateBadge n={n} />
       </header>
       <dl className="node-facts">
+        {n.replaced_by ? <div><dt><L.Replace aria-hidden="true" /> Replaced by</dt><dd><Link to={nodePath(n.replaced_by)} className="mono">{n.replaced_by.slice(0, 12)}</Link><span className="muted"> · reinstalled on the same machine{n.replaced_at ? ` ${ago(n.replaced_at)}` : ""}</span></dd></div> : null}
         <div><dt><L.User aria-hidden="true" /> Owner</dt><dd>{n.login ? <Link to={personPath(n.login)} className="who"><Avatar login={n.login} size={18} />@{n.login}</Link> : <span className="muted">unknown</span>}</dd></div>
         <div><dt><L.Gauge aria-hidden="true" /> Agents</dt><dd className="num">{n.running.length}<span className="muted"> running of {n.limit ?? n.agents}</span>{n.online && n.agents < (n.limit ?? n.agents) && n.reason ? <span className="muted"> · {n.reason}</span> : null}</dd></div>
         <div><dt><L.FolderGit2 aria-hidden="true" /> Projects</dt><dd>{n.projects === "all" ? "all" : n.projects.length ? n.projects.slice(0, 3).map((p) => <Link key={p} to={projectPath(p)} className="chip">{p}</Link>) : <span className="muted">none</span>}{n.projects !== "all" && n.projects.length > 3 ? <span className="muted"> +{n.projects.length - 3}</span> : null}</dd></div>
@@ -171,9 +178,11 @@ export function Nodes() {
   useTick();
   const s = useHub();
   const signedIn = s.viewer.kind === "person";
-  const { data, error } = useLive<{ nodes: NodeCard[]; operator: boolean }>("nodes.list", {}, signedIn);
+  const [showReplaced, setShowReplaced] = useState(false);
+  const { data, error } = useLive<{ nodes: NodeCard[]; operator: boolean }>("nodes.list", showReplaced ? { replaced: true } : {}, signedIn);
   const list = data?.nodes ?? [];
-  const online = list.filter((n) => n.online);
+  const groups = groupNodes(list, Date.now());
+  const online = groups.online;
   const outdated = online.filter((n) => n.update_available).length;
   return (
     <div className="page wide">
@@ -202,14 +211,42 @@ export function Nodes() {
           <Section title={`Online · ${online.length}`} id="n-on" icon={L.Plug}>
             {online.length ? <div className="node-grid">{online.map((n) => <NodeRow key={n.pin} n={n} />)}</div> : <p className="quiet">None of {data.operator ? "the" : "your"} nodes is connected now.</p>}
           </Section>
-          {list.length > online.length && (
-            <Section title={`Offline · ${list.length - online.length}`} id="n-off" icon={L.PlugZap}>
-              <div className="node-grid">{list.filter((n) => !n.online).map((n) => <NodeRow key={n.pin} n={n} />)}</div>
+          {groups.offline.length + groups.earlier.length > 0 && (
+            <Section title={`Offline · ${groups.offline.length + groups.earlier.length}`} id="n-off" icon={L.PlugZap}>
+              {groups.offline.length ? <div className="node-grid">{groups.offline.map((n) => <NodeRow key={n.pin} n={n} />)}</div> : null}
+              <EarlierNodes list={groups.earlier} />
             </Section>
           )}
+          {groups.replaced.length > 0 && (
+            <Section title={`Replaced and forgotten · ${groups.replaced.length}`} id="n-replaced" icon={L.Archive}>
+              <div className="node-grid">{groups.replaced.map((n) => <NodeRow key={n.pin} n={n} />)}</div>
+            </Section>
+          )}
+          <label className="quiet show-replaced">
+            <input type="checkbox" checked={showReplaced} onChange={(e) => setShowReplaced(e.currentTarget.checked)} /> Show nodes replaced by a reinstall or forgotten
+          </label>
         </>
       )}
     </div>
+  );
+}
+
+/** Offline nodes of a person who has one online, not seen for over an hour: folded, one line each. */
+function EarlierNodes({ list }: { list: NodeCard[] }) {
+  if (!list.length) return null;
+  return (
+    <details className="earlier-nodes">
+      <summary>{list.length} earlier node{list.length === 1 ? "" : "s"} <span className="muted">· offline, their owner has a node online now</span></summary>
+      <ul className="plain-list person-nodes">
+        {list.map((n) => (
+          <li key={n.pin}>
+            <Status n={n} /> <Link to={nodePath(n.pin)}>{label(n)}</Link>
+            {n.login ? <span className="muted small">@{n.login}</span> : null}
+            <span className="muted small mono">kinetic {n.version ?? "?"} · {n.total.attempts} attempts</span>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -218,6 +255,8 @@ const HISTORY: Record<string, (d: any) => string> = {
   "node.lost": () => "Disconnected; its running work went back to the queue",
   "node.held": (d) => `${d.hold ? "Held" : "Let go"} by ${d.by?.login ? "@" + d.by.login : d.by?.token ?? "an operator"}`,
   "node.update": (d) => `Asked to update to ${d.latest} by ${d.by?.login ? "@" + d.by.login : d.by?.token ?? "an operator"}`,
+  "node.replaced": (d) => `Replaced by node ${String(d.by ?? "").slice(0, 12)}, reinstalled on the same machine${d.released?.length ? `; ${d.released.length} open task${d.released.length === 1 ? "" : "s"} went back to the queue` : ""}`,
+  "node.forgotten": (d) => `Forgotten by ${d.by?.login ? "@" + d.by.login : d.by?.token ?? "an operator"}${d.released?.length ? `; ${d.released.length} open task${d.released.length === 1 ? "" : "s"} went back to the queue` : ""}`,
   "node.released": (d) => `${d.attempts?.length ?? 0} running task${d.attempts?.length === 1 ? "" : "s"} handed back by ${d.by?.login ? "@" + d.by.login : d.by?.token ?? "an operator"}`,
 };
 const OUTCOME: Record<string, string> = { done: "done", yield: "handed back", lost: "lost", failed: "failed", cancelled: "cancelled", handoff: "handed off" };
@@ -235,6 +274,11 @@ export function NodeView({ pin }: { pin: string }) {
   const signedIn = s.viewer.kind === "person";
   const { data, error, reload } = useLive<Detail>("node.get", { pin }, signedIn);
   const [busy, setBusy] = useState("");
+  const forget = async () => {
+    if (!confirm("Forget this node? It disappears from the Nodes view; its attempts and credit stay. If it connects again, it shows again.")) return;
+    setBusy("forget");
+    try { await call("node.forget", { pin }); reload(); } catch (e) { alert((e as Error).message); } finally { setBusy(""); }
+  };
   const act = async (what: "hold" | "release" | "update", hold?: boolean) => {
     if (what === "release" && !confirm("Hand back every task this node runs? Its agents stop after a last checkpoint and the tasks go to other agents.")) return;
     if (what === "update" && !confirm("Update this node? It takes no new work, lets its running tasks finish (at most 2 hours), then its computer installs the new release and starts it again.")) return;
@@ -268,6 +312,12 @@ export function NodeView({ pin }: { pin: string }) {
             <button type="button" className="btn danger" disabled={!!busy || !n.running.length} onClick={() => void act("release")}>
               <L.Undo2 aria-hidden="true" /> Hand back {n.running.length || ""} running
             </button>
+            {!n.online && !n.forgotten_at ? <button type="button" className="btn" disabled={!!busy} onClick={() => void forget()} title="Hide this offline node for good; its history and credit stay"><L.EyeOff aria-hidden="true" /> Forget this node</button> : null}
+          </div>
+        )}
+        {!data.operator && data.mine && !n.online && !n.forgotten_at && (
+          <div className="head-actions">
+            <button type="button" className="btn" disabled={!!busy} onClick={() => void forget()} title="Hide this offline node for good; its history and credit stay"><L.EyeOff aria-hidden="true" /> Forget this node</button>
           </div>
         )}
       </div>
@@ -332,8 +382,9 @@ export function PersonNodes({ login }: { login: string }) {
   const mine = s.viewer.kind === "person" && (s.viewer.operator || s.viewer.login?.toLowerCase() === login.toLowerCase());
   const { data } = useLive<{ nodes: NodeCard[]; operator: boolean }>("nodes.list", {}, mine);
   if (!mine || !data) return null;
-  const list = data.nodes.filter((n) => n.login?.toLowerCase() === login.toLowerCase());
-  if (!list.length) return null;
+  const all = data.nodes.filter((n) => n.login?.toLowerCase() === login.toLowerCase());
+  if (!all.length) return null;
+  const g = groupNodes(all, Date.now()), list = [...g.online, ...g.offline];
   const waiting = list.filter((n) => n.update_available).length;
   return (
     <Section title={`Nodes · ${list.length}${waiting ? ` · ${waiting} can update` : ""}`} id="u-nodes" icon={L.Server}>
@@ -347,6 +398,7 @@ export function PersonNodes({ login }: { login: string }) {
           </li>
         ))}
       </ul>
+      <EarlierNodes list={g.earlier} />
     </Section>
   );
 }

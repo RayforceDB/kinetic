@@ -725,6 +725,26 @@ everything on the hub, and from there one layer at a time.
   to update to the newest release (`node.update {pin}`; see
   [Node updates](#node-updates)). `node.*` events reach operators and the
   node's owner only.
+
+  A reinstall gives a node a new key, so the hub sees a new pin. A node
+  reports `machine` in `ready`: SHA-256 of its owner's GitHub login and its
+  host's name (`KINETIC_HOST`, which the host wrapper passes into the
+  container; outside a container the system's name), never the name itself,
+  so it stays the same across restarts, updates and reinstalls. When a node
+  becomes ready with the `machine` of an offline node of the same owner, the
+  older pin is *replaced* by it (`node.replaced {by, released}` on the old
+  pin): any attempt it still held goes back to the queue, and it is hidden
+  from `nodes.list` (and the people pages); its attempts and credit stay with
+  the person. `nodes.list {replaced: true}` (the board's "Show nodes replaced
+  by a reinstall or forgotten") lists them too, with `replaced_by`,
+  `replaced_at` and `forgotten_at`. A node's owner or an operator may
+  *forget* an offline node (`node.forget {pin}`, "Forget this node" on its
+  page; refused while it is online): hidden the same way, its open attempts
+  released, `node.forgotten {by, released}`. A replaced or forgotten node
+  that connects again shows again. Nodes from before `machine` are never
+  replaced, but in the Nodes view and on a person's page, once that person
+  has a node online, their offline nodes not seen for over an hour fold
+  under "N earlier nodes" instead of standing beside it.
 - **Task**: its state, the handoff timeline ("@carol's Gemini CLI stopped: out
   of quota", then "@dave's OpenCode continued"), the live journal (what the
   agent says, its tool calls folded, the files it changes), checkpoints,
@@ -976,7 +996,7 @@ owner did not ask for the work, it has what the task requires (the task's
 `nodes_list {}` and `node_get {pin}` give the nodes as the board's Nodes view
 shows them to operators: owner, name, version, online, hold, agents and
 limit, paused and why, chosen projects, each CLI with its state, its
-toolchains (`tools`, `provides`), the tasks running, usage, updates (`latest`, `update_available`, `update`, `updated`), and for one node its last 100 attempts and its history.
+toolchains (`tools`, `provides`), the tasks running, usage, updates (`latest`, `update_available`, `update`, `updated`), and for one node its last 100 attempts and its history. Nodes replaced by a reinstall or forgotten are left out unless `nodes_list {replaced: true}`.
 
 The brain need not ask over and over. On the bus topic `capacity` (tokens and
 operators signed in on the board) the hub writes `hub.idle` the moment agents

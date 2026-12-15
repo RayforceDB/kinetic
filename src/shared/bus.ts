@@ -49,7 +49,11 @@ export type AgentDetail = { name: string; state: AgentState; until?: number; run
 // (python3, gcc, make, cargo, go, node, ...; see TOOLS), and the Debian packages its agents added
 // (kinetic-install), as pkg:NAME. A task that requires one goes only to a node that has it
 // (REQUIREMENTS); a node that does not say has none.
-export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState };
+// machine: which computer it runs on, the same across restarts, updates and reinstalls (a new key):
+// SHA-256 hex of its owner's login and its host's name (machineId), never the name itself. A hub
+// takes a node that reports the machine of an offline node of the same owner as its replacement.
+export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string };
+export const isMachine = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 export type Tools = Record<string, string>;
 // The commands a node looks for and reports in ready's tools.
 export const TOOLS: readonly string[] = ['python3', 'pip', 'uv', 'pipx', 'gcc', 'g++', 'clang', 'clang++', 'make', 'cmake', 'ninja', 'meson', 'gdb', 'valgrind',
@@ -76,6 +80,10 @@ const isTools = (v: unknown): v is Tools => isObj(v) && Object.keys(v).length <=
 // node (it takes no new work) and release what it runs (back to the queue, with its work).
 export type NodeRef = { pin: string };
 export type NodeHold = { pin: string; hold: boolean };
+// nodes.list: replaced (default false) also lists nodes replaced by a reinstall or forgotten.
+export type NodesList = { replaced?: boolean };
+// node.forget (board to hub, the node's owner or an operator): hide an offline node for good; its
+// open attempts go back to the queue, its history and credit stay. It shows again if it reconnects.
 // node.update (board to hub, operators): ask a node to update to the latest release.
 // agent (optional, on journal, usage and done): the coding-agent CLI the node ran the attempt with,
 // such as claude, codex, gemini or opencode. The hub records it on the attempt; nothing depends on it.
@@ -160,7 +168,7 @@ export type NodeToHub = {
   'project.prs': ProjectPrs; 'pr.status': PrRef; metrics: MetricsQuery;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute;
-  'nodes.list': Record<string, never>; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef;
+  'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
 };
 export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event; 'room.message': RoomDelivery; 'hub.latest': HubLatest; 'node.update': NodeUpdate };
 
@@ -208,7 +216,10 @@ export const check = {
     && (p.limit === undefined || (nat(p.limit) && (p.limit as number) <= limits.agents)) && (p.paused === undefined || typeof p.paused === 'boolean')
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 120))
     && (p.agents_detail === undefined || (Array.isArray(p.agents_detail) && p.agents_detail.length <= 8 && p.agents_detail.every(isAgentDetail)))
-    && (p.tools === undefined || isTools(p.tools)) && (p.update === undefined || isUpdate(p.update)) ? p as Ready : null,
+    && (p.tools === undefined || isTools(p.tools)) && (p.update === undefined || isUpdate(p.update))
+    && (p.machine === undefined || isMachine(p.machine)) ? p as Ready : null,
+  'nodes.list': (p: unknown): NodesList | null => p === undefined || p === null ? {} : isObj(p) && (p.replaced === undefined || typeof p.replaced === 'boolean') ? p as NodesList : null,
+  'node.forget': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.get': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.release': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.update': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,

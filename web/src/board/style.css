@@ -885,6 +885,11 @@ body { background: var(--bg); color: var(--ink); }
 .btn.upd { border-color: color-mix(in srgb, #5ec8d8 50%, var(--line)); color: #5ec8d8; background: transparent; }
 .person-nodes li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .person-nodes .node-st { margin-left: 0; }
+/* A person's offline nodes past their online one, folded (node-groups.ts). */
+.earlier-nodes { margin-top: 12px; }
+.earlier-nodes summary { cursor: pointer; color: var(--ink2); font-size: 0.875rem; }
+.earlier-nodes .person-nodes { margin-top: 8px; }
+.show-replaced { display: flex; align-items: center; gap: 6px; margin-top: 16px; cursor: pointer; }
 .agent-pending .agent-mark { opacity: 0.45; }
 
 /* Pull requests' way to a merge (views/prs.tsx). */
