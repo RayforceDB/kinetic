@@ -3,6 +3,42 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- Publishing works on large repositories: the hub no longer reads a
+  repository's whole tree (which GitHub cannot send in one response, so
+  finished tasks never became pull requests: "Oversize GitHub response"), but
+  walks only the directories along the patched paths and reads those files,
+  up to 32 MiB each. A failure is retried once per failure, after 1 min,
+  5 min, 30 min and 2 h (`task.publish_failed`), and `task_republish {task,
+  force?}` (MCP) starts over, refusing stale, superseded or unfinished tasks
+  with the reason. Applying a patch to a file of a million lines no longer
+  overflows the stack.
+- Pull request heads only move forward: the hub keeps GitHub's `updated_at`
+  with a head, so a webhook delivered late or a read of GitHub that raced a
+  push never supersedes or cancels the newer head's work, nor marks its
+  results stale.
+- Pull request status: `pr_status {repo, number}` and `prs_status {repo?,
+  state?}` (MCP; bus `pr.status`, `project.prs`) give, at the current head,
+  Kinetic's roles with their verdicts and agents, live and stale work, the
+  roles the rules require and which are missing, GitHub's checks, reviews and
+  mergeability, linked issues, dependencies (named, or stacked branches), the
+  blockers and `ready_to_merge`. A private `pr.status` event (topic `items`)
+  says when a pull request Kinetic works on changes them. The board shows
+  status cards in a project's Pull requests and on a task's page.
+- Verdicts: a result's last line `VERDICT: approve|changes|comment` is kept
+  as `task.verdict` and in `task.done`; the default review role and the
+  node's prompt for pull requests ask for it.
+- Metrics: `metrics {repo?, since?, until?}` (MCP; bus `metrics`): pull
+  requests Kinetic opened that were merged, lead times between stages (issue,
+  first agent, pull request, reviews done, merged), queue wait, rework, stale
+  and thrown-away work, tokens and cost per merged change. The board shows
+  them on a project's page to its maintainers and operators, and on
+  Everything to operators.
+- Database schema version 15 (`item.head_at`, `task.verdict`, `pr_state`;
+  the default review role gets the verdict line unless it was changed); the
+  hub migrates on start.
+
 ## 1.0.5
 
 - A node says which agent runs a task as soon as the task starts, so the board shows it while the repository is still being cloned; the board keeps a neutral mark until it knows.

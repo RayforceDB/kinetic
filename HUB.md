@@ -435,11 +435,21 @@ secret set:
     headed "Kinetic ROLE · contributed by @a, @b", with the new pull
     request's link. @mentions and #references in agent output are
     neutralized.
+  - the hub reads only what the patch touches: the task's commit
+    (`git/commits`), the directories along each patched path one at a time
+    (never the whole tree, which on a large repository is more than one
+    GitHub response holds) and those files, each up to 32 MiB.
   - both steps are idempotent: the branch is named after the task and the
     comment carries a hidden marker, so a crash never posts twice. A failure
-    is recorded on the task (`publish_error`) and retried at the next start,
-    up to 5 times. A patch that cannot be applied (binary files, a hunk that
-    does not match) is skipped with a warning; the comment is still posted.
+    is recorded on the task (`publish_tries`, `publish_error`), written as a
+    private `task.publish_failed {error, tries, retry_at?}`, and tried again
+    once per failure after 1 minute, 5 minutes, 30 minutes and 2 hours (and
+    at the next start), 5 tries in all. `task_republish {task, force?}` (MCP)
+    resets the tries and starts over (a private `task.republish`); it refuses,
+    with the reason, a subtask, a task that is not done (superseded,
+    cancelled, ...) or, unless `force`, a stale one. A patch that cannot be
+    applied (binary files, a hunk that does not match) is skipped with a
+    warning; the comment is still posted.
   - subtasks are not published: their results return to the task that
     spawned them, and their contributors are credited on its result.
 
@@ -849,6 +859,9 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `task_instruct {task, instructions?, append?, requires?}` | What one live task needs past its role's reusable prompt (see Task instructions), and on a node (see What a task requires) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 | `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The brain) |
+| `pr_status {repo, number}`, `prs_status {repo?, state?}` | One pull request's way to a merge at its current head, or every pull request Kinetic has a part in (see Pull request status) |
+| `metrics {repo?, since?, until?}` | Merged fixes, lead times between stages, queue wait, rework, waste and cost per merged change (see Metrics) |
+| `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
 
 Resources: `kinetic://events?since=SEQ`, `kinetic://tasks`,
 `kinetic://tasks/{id}`, `kinetic://roles`, `kinetic://contributors`,
@@ -1048,6 +1061,15 @@ stale tasks, and a stale result posted on GitHub starts with "**Stale:**
 this was written for `abc123def456`, and the pull request has moved to a
 newer head since."
 
+Heads only move forward. The hub keeps, with a pull request's head, the
+`updated_at` GitHub gave with it, and takes a head only when it is not
+older: a webhook delivered late, or a read of GitHub that raced a push
+(reconciling, or the pull request Kinetic just opened), never puts back an
+older head. A late `synchronize` changes nothing; a late label asks for its
+work at the head the hub knows; and no task is opened, superseded or made
+stale for a head the pull request has moved past (`rule.fired` skips such a
+role with `reason: 'older-head'`).
+
 Rules open tasks directly: no label is added, and the item hears of the work
 only through its results. Each firing writes a private `rule.fired` event on
 the bus topic `rules` (tokens and operators on the board), with
@@ -1055,7 +1077,7 @@ the bus topic `rules` (tokens and operators on the board), with
 
 | Event | Subject | Data |
 | --- | --- | --- |
-| `rule.fired` | rule name | `{rule, project?, on, repo, number, kind, head, url, opened: [task id], skipped: [{role, reason: 'exists'\|'no-role', task?}]}`, when something opened or a role is missing |
+| `rule.fired` | rule name | `{rule, project?, on, repo, number, kind, head, url, opened: [task id], skipped: [{role, reason: 'exists'\|'no-role'\|'older-head', task?}]}`, when something opened or a role is missing |
 | `rule.defined` | rule name | `{project?, on, roles, when, version, by?}` |
 | `rule.removed` | rule name | `{project?, by?}` |
 
@@ -1102,6 +1124,73 @@ Operators see them on the board, in a project's recent activity ("morsel
 (brain) merged #6 (squash)") and on the task whose item or pull request they
 touched. The webhooks GitHub then sends (`item.closed` with `merged`,
 `result.merged`, ...) follow as for a change made on GitHub.
+
+### Pull request status
+
+`pr_status {repo, number}` gives one pull request's way to a merge, at its
+current head, read through the App and kept for 15 seconds:
+
+| Field | |
+| --- | --- |
+| `state`, `draft`, `author`, `labels`, `url`, `head {sha, ref}`, `base {ref}` | As GitHub has them |
+| `kinetic`, `result_of?` | Whether Kinetic opened it, and the task it is the result of |
+| `roles [{role, task, state, verdict, by, ref, current, stale, url}]` | Per role, Kinetic's task at this head (or its last result, marked stale): its verdict, and whose agent ran it |
+| `running [{role, task, state: queued\|running\|waiting, by, current}]`, `stale [{role, task, ref}]` | Live tasks, and results for older heads |
+| `required_roles`, `missing_roles` | What the project's rules want at this head (rules on `pull_request.opened`, `.synchronize`, `.kinetic` for Kinetic's own, and the chains behind them, whose filters it passes), and which have no current result yet |
+| `checks {state, failing, pending, required}` | As `item_merge` gates: the base branch's required checks when GitHub names them, otherwise every check |
+| `reviews {state, reviews [{author, state, commit_id, current}]}` | Each reviewer's standing review on GitHub; `state` is `changes_requested` if anyone's is, else `approved`, `commented` or `none` |
+| `mergeable`, `mergeable_state` | GitHub's |
+| `linked_issues` | "Fixes #N", "closes #N", "resolves #N", and the issue a Kinetic fix came from |
+| `depends_on [{number, why: body\|stacked, state, merged, url}]` | "Depends on #N", "follow-up to #N", "stacked on #N", "based on #N", "blocked by #N", "requires #N"; or stacked: its base branch is another pull request's head branch |
+| `blockers [{kind, detail}]`, `ready_to_merge` | What stands between it and a merge; ready when nothing does |
+
+Blocker kinds: `closed`, `draft`, `conflicts`, `checks-failing`,
+`checks-pending`, `changes-requested` (on GitHub), `verdict-changes` (a
+Kinetic result at this head asked for changes), `running` (Kinetic's work at
+this head is queued or running), `missing-role` (the rules want a role not
+yet run), `dependency` (a pull request it depends on is not merged).
+
+**Verdicts.** A result says what it concluded in its final message's last
+line `VERDICT: approve`, `VERDICT: changes` or `VERDICT: comment`; the hub
+keeps the last such line as `task.verdict` and in `task.done`. The default
+review role and the node's prompt for a pull request ask for it; a role an
+operator wrote should too.
+
+`prs_status {repo?, state?}` gives the same for every pull request Kinetic
+has a part in (it opened it and it is not merged or closed, or it worked on
+it in the last 30 days), in one project or all, ready ones first (at most
+40). When a pull request Kinetic works on changes its readiness, its
+blockers or its head, the hub writes a private `pr.status` event (topic
+`items`), a few seconds after the change that caused it:
+
+| Event | Subject | Data |
+| --- | --- | --- |
+| `pr.status` | `OWNER/REPO#N` | `{repo, number, url, title, head, kinetic, task?, ready_to_merge, blockers, was: {ready_to_merge, blockers: [kind]}\|null, added: [kind], removed: [kind]}` |
+
+The board shows the same as cards: in a project's "Pull requests", and on a
+task's page for the pull request it worked on or opened. The bus methods are
+`project.prs {repo?, state?}` and `pr.status {repo, number}`, open to every
+board.
+
+### Metrics
+
+`metrics {repo?, since?, until?}` measures what reached the default branch,
+over a window (by default the last 7 days), for one project or the hub with
+each project:
+
+| Field | |
+| --- | --- |
+| `merged {count, prs}` | Pull requests Kinetic opened that were merged in the window |
+| `lead_times` | For each, median and p90 (`{count, median_ms, p90_ms}`) of: `issue_to_assigned` (the hub first heard of the item, to the first agent on it), `assigned_to_pr`, `pr_to_reviewed` (the last of Kinetic's tasks on the pull request before the merge), `reviewed_to_merged`, `issue_to_merged` |
+| `queue_wait` | From a task opening to its first agent, for the window's tasks |
+| `tasks {opened, done}`, `rework {revise_tasks, per_merged}` | Finished changes to pull requests (a patch on a pull request's task) are rounds of rework |
+| `wasted {stale, superseded, cancelled, abandoned}` | Work thrown away |
+| `tokens`, `cost_usd` | `{total, per_merged}`: everything in the window, and what the merged changes' items cost each |
+
+Judge the work by merged fixes and lead times, not by how many reviews ran.
+The board shows them on a project's page to its maintainers and the
+operators, and hub-wide on Everything to the operators (bus method `metrics
+{repo?, since?}`).
 
 ## Routes
 
