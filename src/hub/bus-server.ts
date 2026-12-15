@@ -438,12 +438,13 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  };
 
  // The one timer: ping every socket; one that missed two pings is closed.
- const timer=setInterval(()=>{
+ function pingTick(){
   for(const ws of sockets){
    if(ws.data.missed>=2){ws.close(1001,'timeout');continue}
    ws.data.missed++;ws.ping();
   }
- },options.pingMs??20_000);
+ }
+ const timer=setInterval(pingTick,options.pingMs??20_000);
  timer.unref?.();
 
  // An issue or pull request of a project changed: open boards reload that project's list.
@@ -469,6 +470,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // A signed-out session: its boards fall back to anonymous by reconnecting.
   dropSession(id:string){for(const ws of sockets)if(ws.data.session?.id===id)ws.close(4001,'signed out')},
   peers:()=>[...sockets],
+  // One ping round now, as the timer does: for tests, which cannot wait out a real interval.
+  pingTick,
   send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify('task.assign',assign))},
   stop(){
    clearInterval(timer);

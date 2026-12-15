@@ -2,5 +2,5 @@
 !package.json
 !tsconfig.json
 !src/
-!site/
+!board/
 src/**/*.test.ts

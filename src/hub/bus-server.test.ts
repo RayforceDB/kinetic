@@ -224,7 +224,9 @@ test('the transport ping closes a socket that stops answering',async()=>{
   await Bun.sleep(200);
   expect(h.hub.bus.connected()).toEqual([n.pin]);
   // A peer that missed two pings is closed at the next tick, and its node is lost.
+  // Run the round now rather than waiting for the interval: a pong arriving in between would reset the count.
   for(const ws of h.hub.bus.peers())ws.data.missed=2;
+  h.hub.bus.pingTick();
   expect((await c.closed).code).toBe(1001);
   await Bun.sleep(20);
   expect(h.hub.bus.connected()).toEqual([]);
