@@ -12,7 +12,7 @@ const {gitBase,head}=fixtureRepo(root);
 const claude=fakeClaude(root);
 function harness(mode:string,a=assignment()){
  const log=mkdtempSync(join(root,'log-')),sent:{method:string,params:any}[]=[];
- const run=runAgent(a,{work:join(root,'work'),claude,gitBase,env:{FAKE_MODE:mode,FAKE_LOG:log},send:(method,params)=>{sent.push({method,params})}});
+ const run=runAgent(a,{work:join(root,'work'),bin:claude,state:join(root,'state'),gitBase,env:{FAKE_MODE:mode,FAKE_LOG:log},send:(method,params)=>{sent.push({method,params})}});
  const calls=()=>readdirSync(log).map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
  return {run,sent,calls,of:(m:string)=>sent.filter(s=>s.method===m).map(s=>s.params)};
 }
@@ -25,6 +25,8 @@ test('a run streams the journal, checkpoints new and changed files, reports usag
  expect(journal.length).toBeGreaterThan(0);
  expect(journal.map(j=>j.n)).toEqual(journal.map((_,i)=>i+1));
  expect(journal.flatMap(j=>j.entries).some((e:any)=>e.type==='system'&&e.subtype==='init')).toBe(true);
+ // Every batch and event names the agent that wrote it.
+ expect(journal.every(j=>j.agent==='claude'&&j.entries.every((e:any)=>e.agent==='claude'))).toBe(true);
  for(const j of journal)expect(check['task.journal'](j)).not.toBeNull();
  const cp=h.of('task.checkpoint');
  expect(cp.length).toBeGreaterThanOrEqual(1);
@@ -32,12 +34,13 @@ test('a run streams the journal, checkpoints new and changed files, reports usag
  const done=h.of('task.done')[0];
  expect(check['task.done'](done)).not.toBeNull();
  expect(done.output).toBe('Done: README updated and a note added.');
+ expect(done.agent).toBe('claude');
  expect(done.patch).toContain('new file mode');expect(done.patch).toContain('notes/new-file.txt');
  expect(done.patch).not.toContain('.kinetic');
  // Usage: per message as it goes (deduplicated), then the result's totals and cost.
  const usage=h.of('task.usage');
  for(const u of usage)expect(check['task.usage'](u)).not.toBeNull();
- expect(usage.at(-1)).toEqual({task:'t1',attempt:1,input_tokens:3311,output_tokens:80,cost_usd:0.0123});
+ expect(usage.at(-1)).toEqual({task:'t1',attempt:1,input_tokens:3311,output_tokens:80,cost_usd:0.0123,agent:'claude'});
  expect(done.usage).toEqual({input_tokens:3311,output_tokens:80,cost_usd:0.0123});
  // The CLI is called headless, with every tool, and the prompt carries role and task.
  const [call]=h.calls();

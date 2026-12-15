@@ -3,7 +3,8 @@
 #
 # The node and the agents it runs live in a container built from the kinetic-node image; the agents
 # have every tool, and the container is what keeps them from the rest of this computer. All they
-# share with it is ~/.kinetic: the node's database, its pairing key (mode 600) and Claude's login.
+# share with it is ~/.kinetic: the node's database, its pairing key (mode 600), the logins of the
+# agents (Claude Code, Codex, Gemini CLI, OpenCode) and the agents installed on demand (tools/).
 #
 # Settings:
 #   KINETIC_HUB          the hub to pair with (default: the public hub)
@@ -37,6 +38,8 @@ Usage: kinetic [command]
   resume      Take work again
   projects    Show or choose projects: projects all | add OWNER/NAME... | remove OWNER/NAME...
   limits      Show or set limits: limits agents N | hours HH:MM-HH:MM|off | daily N|off
+  agents      Show the agents (Claude Code, Codex, Gemini CLI, OpenCode); agents enable|disable NAME...,
+              agents login NAME, agents model NAME MODEL|default, agents update
   reset --yes Forget this computer's pairing (history and choices stay)
   version     Print the version
 
@@ -206,7 +209,7 @@ case "$command" in
         need_engine
         alive || fail 'Kinetic is not running in the background. kinetic up starts it, or kinetic runs it here.'
         dashboard ;;
-    status|pause|resume|projects|limits|reset)
+    status|pause|resume|projects|limits|agents|reset)
         need_engine
         if alive; then
             [ "$command" != reset ] || fail 'Kinetic is running: kinetic down first, then kinetic reset --yes.'

@@ -13,6 +13,9 @@ import {changeScope,describeScope,projectScope} from './project-scope';
 import {describeLimits,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
 import {readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
 import {applyScopeInput} from './scope-prompt';
+import {blocked,parseAgentNames,readAgents,setAgent} from './agents';
+import {AGENT_NAMES,HARNESSES,agentBin,agentEnv,agentHome,authStatus,install,isAgentName,version,type AgentName} from './harness';
+import {geminiApiKey} from './harness/gemini';
 // Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
 
@@ -25,7 +28,8 @@ const COMMANDS:[string,string][]=[
  ['dashboard','Watch the running node'],
  ['status','Show pairing, choices, limits, usage and the running node'],
  ['pause','Take no new work; running tasks are handed back with their journal and changes'],
- ['resume','Take work again (also after a Claude usage limit)'],
+ ['resume','Take work again (also after an agent\'s usage limit)'],
+ ['agents','Show the agents: agents enable|disable NAME... | login NAME | model NAME MODEL|default | update'],
  ['projects','Show or choose projects: projects all | add OWNER/NAME... | remove OWNER/NAME...'],
  ['limits',`Show or set limits: limits agents 1-${MAX_AGENTS} | hours HH:MM-HH:MM|off | daily N|off`],
  ['refresh','Tell the running node to read its settings again'],
@@ -41,6 +45,8 @@ const argsOk=cmd==='projects'?rest.length===0||(rest[0]==='all'&&rest.length===1
  :cmd==='reset'?rest.length<=1&&(!rest.length||rest[0]==='--yes')
  :cmd==='first-run'?rest.length<=1&&(!rest.length||rest[0]==='--all')
  :cmd==='status'?rest.length<=1&&(!rest.length||rest[0]==='--check')
+ :cmd==='agents'?rest.length===0||(['enable','disable'].includes(rest[0]!)&&rest.length>1)||(rest[0]==='login'&&rest.length===2)
+  ||(rest[0]==='model'&&rest.length===3)||(rest[0]==='update'&&rest.length<=2)
  :rest.length===0;
 if(!COMMANDS.some(([c])=>c===cmd)||!argsOk){console.error(usage());process.exit(2)}
 if(cmd==='help'){console.log(usage());process.exit(0)}
@@ -62,16 +68,26 @@ const node=process.env.KINETIC_HOST||hostname();
 const say=(s:string)=>console.log(s);
 // Tells a running node about a change; says whether it took it.
 async function changed(){if(await notify(socketPath()))say('The running node took the change.')}
-const claudeBin=process.env.KINETIC_CLAUDE||'claude';
-async function claudeStatus():Promise<'ready'|'signed-out'|'missing'|'unknown'>{
- if(!Bun.which(claudeBin))return 'missing';
- try{
-  const p=Bun.spawn([claudeBin,'auth','status','--json'],{stdin:'ignore',stdout:'pipe',stderr:'ignore'});
-  const text=await new Response(p.stdout).text();await p.exited;
-  return JSON.parse(text).loggedIn===true?'ready':'signed-out';
- }catch{return 'unknown'}
+const agentStatus=(name:AgentName)=>authStatus(name,dir);
+// Its own sign-in, on this terminal. Gemini can also take an API key, asked for here.
+async function agentLogin(name:AgentName,ask?:(q:string)=>Promise<string|null>):Promise<boolean>{
+ const h=HARNESSES[name],bin=agentBin(name,process.env,dir);
+ if(!bin){console.error(`${h.label} is not installed: kinetic agents enable ${name}`);return false}
+ if(name==='gemini'&&ask){
+  const how=(await ask('  Sign in with Google (Enter), or use a Gemini API key (k)? '))?.trim().toLowerCase();
+  if(how==='k'){
+   const key=(await ask('  Paste the API key from https://aistudio.google.com/apikey: '))?.trim();
+   if(!key)return false;
+   try{geminiApiKey(agentHome('gemini',dir),key);return true}catch(e){say(`  ${(e as Error).message}.`);return false}
+  }
+ }
+ return await Bun.spawn(h.login.argv(bin),{env:{...agentEnv(name,dir),...h.login.env},stdio:['inherit','inherit','inherit']}).exited===0;
 }
-async function claudeLogin(){return await Bun.spawn([claudeBin,'auth','login'],{stdio:['inherit','inherit','inherit']}).exited===0}
+async function agentInstall(name:AgentName){
+ const r=await install(name,dir);
+ if(!r.ok)console.error(r.output.split('\n').slice(-5).join('\n'));
+ return r.ok;
+}
 
 try{
  process.umask(0o077);
@@ -87,8 +103,12 @@ try{
  else if(cmd==='pause'){pause(db);say('Paused · running tasks go back to the hub with their work. kinetic resume takes work again.');await changed()}
  else if(cmd==='resume'){
   if(!readSettings(db).enabled)writeSettings(db,{enabled:true});
-  resume(db);say('Resumed · taking work again.');await changed();
+  resume(db);
+  const on=readAgents(db).filter(a=>a.enabled);
+  say(on.length?`Resumed · taking work again with ${on.map(a=>HARNESSES[a.name].label).join(', ')}.`:'Resumed, but no agent is enabled: kinetic agents enable NAME.');
+  await changed();
  }
+ else if(cmd==='agents')await agents(db);
  else if(cmd==='limits'){
   limitChange?.(db);
   say(`Agents at once: ${readSettings(db).agents}`);for(const l of describeLimits(limitState(db)))say(l);
@@ -132,7 +152,7 @@ async function setup(db:Database,origin:string,all:boolean){
  if(!process.stdin.isTTY){console.error(explain(remaining(db)));return 'incomplete' as const}
  const reader=lineReader(process.stdin,process.stdout);
  try{
-  return await guide(db,{say,ask:reader.ask,claude:claudeStatus,login:claudeLogin,
+  return await guide(db,{say,ask:reader.ask,status:agentStatus,install:agentInstall,login:n=>agentLogin(n,reader.ask),
    pair:say=>pair(db,dir,{post:poster(origin),say,wait:()=>Bun.sleep(3000),origin})},{all});
  }finally{reader.close()}
 }
@@ -153,7 +173,7 @@ function ready(db:Database){
 }
 function nodeOptions(db:Database,origin:string){
  const {publicKey,key}=deviceKey(db,dir);
- return {db,origin,publicKey,key,claude:claudeBin,work:process.env.KINETIC_WORK||join(tmpdir(),'kinetic-work'),
+ return {db,origin,publicKey,key,state:dir,work:process.env.KINETIC_WORK||join(tmpdir(),'kinetic-work'),
   gitBase:process.env.KINETIC_GIT_BASE||undefined,socket:socketPath()};
 }
 async function status(db:Database,origin:string){
@@ -162,8 +182,8 @@ async function status(db:Database,origin:string){
  if(rest[0]==='--check'){if(problem)console.error(problem==='unpaired'?'Not set up yet: run kinetic.':'The pairing key is missing: kinetic reset --yes, then kinetic.');process.exitCode=problem?78:0;return}
  say(d?.approved?`Paired as ${d.login?'@'+d.login:'(unknown login)'} · hub ${origin}`:`Not paired · hub ${origin}`);
  if(problem==='key')say('The key of this pairing is missing: kinetic reset --yes, then kinetic.');
- say(`Agent: ${s.enabled?'enabled':'not enabled'} · up to ${s.agents} at once${w.reason?` · not taking work: ${REASON[w.reason]}`:''}`);
- if(w.reason==='quota'&&s.quotaUntil)say(`  Claude usage limit · taking work again at ${new Date(s.quotaUntil).toLocaleString()}`);
+ say(`Kinetic: ${s.enabled?'enabled':'not enabled'} · up to ${s.agents} at once${w.reason?` · not taking work: ${REASON[w.reason]}`:''}`);
+ for(const a of readAgents(db).filter(a=>a.enabled))say(`  ${a.name.padEnd(9)} ${HARNESSES[a.name].label}${a.model?` · ${a.model}`:''}${blocked(a,new Date())?` · ${quotaText(a.quotaUntil!)}`:''}`);
  say(describeScope(projectScope(db)));
  for(const l of describeLimits(limitState(db)))say(l);
  say(`Usage today: ${describeUsage(u.today)}`);say(`Usage all time: ${describeUsage(u.total)}`);
@@ -172,7 +192,7 @@ async function status(db:Database,origin:string){
  const snap=f.source.snapshot();f.close();
  if(!snap){say('Node: running');return}
  say(`Node: running · ${snap.connection.text} · ${snap.running.length} task${snap.running.length===1?'':'s'} running${snap.outbox?` · ${snap.outbox} to send`:''}`);
- for(const r of snap.running)say(`  ${r.repo}#${r.number} ${r.role} · ${r.waiting?'waiting for approval':r.phase} · ${r.events} events · ${describeUsage(r.usage)}${r.continued?' · continued':''}`);
+ for(const r of snap.running)say(`  ${r.repo}#${r.number} ${r.role} · ${r.agent} · ${r.waiting?'waiting for approval':r.phase} · ${r.events} events · ${describeUsage(r.usage)}${r.continued?' · continued':''}`);
 }
 function stamp(){const d=new Date(),p=(n:number)=>String(n).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`}
 // kinetic run: the node with its activity on stdout. Not set up: it says so and waits to be
@@ -198,7 +218,8 @@ async function headless(db:Database,origin:string){
 // kinetic start: setup when something is left, then the node and its dashboard in this terminal.
 async function start(db:Database,origin:string){
  if(!process.stdin.isTTY||!process.stdout.isTTY)throw Error('terminal');
- if(remaining(db).length||await claudeStatus()!=='ready'){const o=await setup(db,origin,false);if(o==='stopped'||o==='incomplete'){process.exitCode=1;return}}
+ const signedOut=async()=>{for(const a of readAgents(db))if(a.enabled&&await agentStatus(a.name)!=='ready')return true;return false};
+ if(remaining(db).length||await signedOut()){const o=await setup(db,origin,false);if(o==='stopped'||o==='incomplete'){process.exitCode=1;return}}
  const problem=ready(db);if(problem)throw Error(problem);
  using _lock=acquireInstance(join(dir,'instance.lock'));
  const n=startNode(nodeOptions(db,origin));
@@ -209,4 +230,59 @@ async function start(db:Database,origin:string){
  };
  try{await dashboard({snapshot:n.snapshot,subscribe:n.subscribe},{node,actions})}
  finally{console.log('Stopping · handing running tasks back…');await n.stop()}
+}
+
+const quotaText=(until:number)=>until?`out of quota until ${new Date(until).toLocaleString()}`:'out of quota until kinetic resume';
+// kinetic agents: which agent CLIs run tasks, their sign-in, model, quota and usage.
+async function agents(db:Database){
+ const [what,...args]=rest;
+ if(!what){
+  const s=readSettings(db),now=new Date();
+  say(`Up to ${s.agents} task${s.agents===1?'':'s'} at once, across the enabled agents.`);
+  for(const a of readAgents(db)){
+   const h=HARNESSES[a.name],st=await agentStatus(a.name),v=st==='missing'?null:await version(a.name,dir),u=usageTotals(db,now,a.name);
+   say(`${a.enabled?'●':'○'} ${a.name.padEnd(9)} ${h.label}${v?` ${v}`:''} · ${a.enabled?'enabled':'off'} · ${st==='ready'?'signed in':st==='missing'?'not installed':st==='signed-out'?'not signed in':'sign-in unknown'}`
+    +`${a.model?` · model ${a.model}`:''}${a.enabled&&blocked(a,now)?` · ${quotaText(a.quotaUntil!)}`:''} · today ${describeUsage(u.today)} · all time ${describeUsage(u.total)}`);
+  }
+  say('kinetic agents enable NAME... · disable NAME... · login NAME · model NAME MODEL|default · update');
+  return;
+ }
+ if(what==='model'){
+  const [name,model]=args as [string,string];
+  if(!isAgentName(name))throw Error(`Unknown agent ${name}: choose from ${AGENT_NAMES.join(', ')}`);
+  setAgent(db,name,{model:model==='default'?null:model});
+  say(`${HARNESSES[name].label} uses ${model==='default'?'its default model':model}.`);await changed();return;
+ }
+ let names:AgentName[];
+ try{names=parseAgentNames(what==='update'&&!args.length?readAgents(db).filter(a=>a.enabled).map(a=>a.name):args)}catch(e){console.error((e as Error).message);process.exitCode=2;return}
+ if(what==='disable'){for(const n of names)setAgent(db,n,{enabled:false});say(`Off: ${names.map(n=>HARNESSES[n].label).join(', ')}. Their running tasks go back to the hub with their work.`);await changed();return}
+ if(what==='update'){
+  for(const n of names.filter(n=>HARNESSES[n].package)){say(`Updating ${HARNESSES[n].label}…`);say(await agentInstall(n)?`  ✓ ${HARNESSES[n].label} ${await version(n,dir)??''}`:'  failed')}
+  return;
+ }
+ const tty=!!process.stdin.isTTY;
+ for(const n of names){
+  const h=HARNESSES[n];
+  if(await agentStatus(n)==='missing'){
+   if(!h.package){console.error(`${h.label} is missing from this image. Update Kinetic.`);process.exitCode=1;continue}
+   say(`Installing ${h.label} (${h.package}) into ~/.kinetic/tools…`);
+   if(!await agentInstall(n)){console.error(`Could not install ${h.label}.`);process.exitCode=1;continue}
+  }
+  if(what==='login'||await agentStatus(n)!=='ready'){
+   if(!tty){console.error(`${h.label} is not signed in: run kinetic agents login ${n} in a terminal.`);if(what==='login'){process.exitCode=1;continue}}
+   else{
+    for(const l of h.login.help)say(l);
+    const reader=lineReader(process.stdin,process.stdout);
+    try{await agentLogin(n,reader.ask)}finally{reader.close()}
+    const st=await agentStatus(n);
+    say(st==='ready'?`✓ ${h.label} is signed in.`:`${h.label} is not signed in yet: kinetic agents login ${n}.`);
+   }
+  }
+  if(what==='enable'){
+   if(await agentStatus(n)!=='ready'){say(`${h.label} stays off until it is signed in: kinetic agents login ${n}, then kinetic agents enable ${n}.`);continue}
+   setAgent(db,n,{enabled:true});say(`On: ${h.label}.`);
+  }
+ }
+ if(what==='enable'&&!readSettings(db).enabled&&readAgents(db).some(a=>a.enabled))say('Kinetic itself is not enabled yet: kinetic resume.');
+ await changed();
 }

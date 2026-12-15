@@ -18,8 +18,8 @@ async function world(){
  const a=await h.connect(alice);
  await a.request('ready',{agents:1,projects:'all'});
  const x=await a.next('task.assign');
- await a.request('task.journal',{task:x.task,attempt:1,n:0,entries:[{type:'assistant',text:SECRET_OUTPUT}]});
- await a.request('task.usage',{task:x.task,attempt:1,input_tokens:1000,output_tokens:200,cost_usd:0.25});
+ await a.request('task.journal',{task:x.task,attempt:1,n:0,entries:[{type:'assistant',text:SECRET_OUTPUT,agent:'codex'}],agent:'codex'});
+ await a.request('task.usage',{task:x.task,attempt:1,input_tokens:1000,output_tokens:200,cost_usd:0.25,agent:'codex'});
  await a.request('task.done',{task:x.task,attempt:1,output:SECRET_OUTPUT,patch:SECRET_PATCH});
  const b=await h.connect(bob);
  await b.request('ready',{agents:1,projects:'all'});
@@ -39,12 +39,16 @@ test('stats, projects, work and contributors keep the shapes the site parses, wi
   expect(parseProjects(projects)).toHaveLength(1);
   const work=(await get('/api/v1/work')).body;
   expect(parseWork(work).items.map(w=>[w.number,w.state,w.contributor])).toEqual([[1,'done','alice'],[2,'assigned',null],[3,'assigned',null]]);
-  expect(work.items[0]).toMatchObject({id:t1,kind:'pr',title:'PR 1',status:'done',contributors:['alice'],usage:{input_tokens:1000,output_tokens:200,cost_usd:0.25}});
+  expect(work.items[0]).toMatchObject({id:t1,kind:'pr',title:'PR 1',status:'done',contributors:['alice'],agents:['codex'],usage:{input_tokens:1000,output_tokens:200,cost_usd:0.25}});
+  expect(work.items[1].agents).toEqual([]); // a node that does not say which agent
+  expect(h.db.query('SELECT agent FROM attempt WHERE task=?').get(t1)).toEqual({agent:'codex'});
   const people=(await get('/api/v1/contributors')).body;
   expect(parseContributors(people).items.map(p=>[p.login,p.finished,p.attempted])).toEqual([['alice',1,2],['bob',0,1]]);
   expect(people.items[0].usage).toEqual({input_tokens:1000,output_tokens:200,cost_usd:0.25});
+  expect(people.items.map((p:any)=>p.agents)).toEqual([['codex'],[]]);
   const profile=(await get('/api/v1/contributors/ALICE'));
   expect(parseProfile(profile.body).recent.map(r=>[r.number,r.outcome])).toEqual([[2,null],[1,'finished']]);
+  expect(profile.body.recent.map((r:any)=>r.agent)).toEqual([null,'codex']);expect(profile.body.agents).toEqual(['codex']);
   expect(profile.cors).toBe('*');
   expect((await get('/api/v1/work?state=weird')).status).toBe(400);
   expect((await get('/api/v1/work?state=done&repo=OCTO/project')).body.items.map((w:any)=>w.number)).toEqual([1]);

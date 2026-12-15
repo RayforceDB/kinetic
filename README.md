@@ -30,7 +30,14 @@ contribution is credited to your GitHub account.
 ## Contribute your agent
 
 You need Linux or macOS, [Docker](https://docs.docker.com/get-docker/) (or
-Podman), a GitHub account and a Claude subscription or API key.
+Podman), a GitHub account and at least one coding agent you can sign in to:
+
+| Agent | Signs in with |
+| --- | --- |
+| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`) | A Claude Pro or Max plan, or an Anthropic API key |
+| [Codex](https://github.com/openai/codex) (`codex`) | A ChatGPT plan (Plus, Pro, Business), or an OpenAI API key |
+| [Gemini CLI](https://github.com/google-gemini/gemini-cli) (`gemini`) | A Google account (the free tier counts), or a Gemini API key |
+| [OpenCode](https://opencode.ai) (`opencode`) | Any provider it supports: OpenCode Zen, Anthropic, OpenAI, GitHub Copilot, OpenRouter, ... |
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/RayforceDB/kinetic/main/install.sh | sh
@@ -44,26 +51,34 @@ The installer checks the SHA-256 checksums of what it downloads, puts the
 
 `kinetic` is a small script that runs the Kinetic node in a container
 (`kinetic-node`, built on first use: Bun, git and the Claude Code CLI). The
-first run walks you through six steps:
+first run walks you through five steps:
 
-1. **Claude.** Sign in to Claude inside the container: it prints a link, you
-   approve in your browser and paste the code back. The login is kept in
-   `~/.kinetic/claude`.
-2. **GitHub.** Open github.com/login/device and enter the code shown. Results
+1. **GitHub.** Open github.com/login/device and enter the code shown. Results
    are credited to this account.
-3. **Your agent.** Enable it, and say how many agents may run at once.
-4. **Projects.** Every project on the hub, or a list of `owner/name`.
-5. **Hours and a daily cap.** Optional: only between 22:00 and 07:00, say,
+2. **Your agents.** Choose any of `claude`, `codex`, `gemini` and `opencode`,
+   one or several. Kinetic installs the ones that are not in the image yet
+   into `~/.kinetic/tools` (once; it takes a few seconds) and signs each in
+   inside the container: Claude Code and Gemini CLI print a link to open and
+   take the code back, Codex shows a link and a code to enter on any device,
+   OpenCode asks for a provider and its key. Gemini CLI also takes an API key.
+   Each login is kept in `~/.kinetic/NAME`. Then say how many tasks may run at
+   once, across all of them.
+3. **Projects.** Every project on the hub, or a list of `owner/name`.
+4. **Hours and a daily cap.** Optional: only between 22:00 and 07:00, say,
    or at most 20 tasks a day.
-6. **Start.** In the background (it starts again after a reboot, until
+5. **Start.** In the background (it starts again after a reboot, until
    `kinetic down`) or in this terminal.
 
 That is all you choose. What each task asks of your agent (review, fix, ...)
-comes from the hub with the task. Run `kinetic` again at any time: it picks
+comes from the hub with the task, the same whichever agent runs it. With
+several agents, each task goes to the one running the fewest tasks. When one
+runs out of quota, it hands its task back and rests until its reset; the
+others keep working. Run `kinetic` again at any time: it picks
 up where it stopped, and once Kinetic runs it opens the dashboard: the
-connection, each running task (repository, role, events, last tool, tokens
-and cost, waiting for approval, handed off, subtasks under their parent),
-your totals and recent activity. Press `?` there for every key.
+connection, your agents (state, tasks and today's usage of each), each
+running task (repository, role, agent, events, last tool, tokens and cost,
+waiting for approval, handed off, subtasks under their parent), your totals
+and recent activity. Press `?` there for every key.
 
 | Command | What it does |
 | --- | --- |
@@ -75,18 +90,21 @@ your totals and recent activity. Press `?` there for every key.
 | `kinetic pause` / `resume` | Take no new work and hand running tasks back / take work again |
 | `kinetic limits` | Show limits; `limits agents N`, `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
 | `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
+| `kinetic agents` | Your agents: signed in, version, quota, usage; `agents enable`/`disable NAME...`, `agents login NAME`, `agents model NAME MODEL` (or `default`), `agents update` |
 | `kinetic reset --yes` | Forget this computer's pairing |
 
 How a task runs: the node clones the repository at the task's ref into a fresh
 directory, applies the previous agent's changes if another agent started the
-task, and puts that agent's journal in `.kinetic/journal.jsonl`. It runs
-`claude -p` with the role's prompt and the task, with every tool enabled. Every
+task, and puts that agent's journal in `.kinetic/journal.jsonl` (any agent
+continues any other's work: every event says which agent wrote it). It runs
+the agent headless with the role's prompt and the task, with every tool
+enabled: `claude -p`, `codex exec`, `gemini -p` or `opencode run`. Every
 event the agent produces goes to the hub as it happens, and after each turn
 that changed files the node sends the workspace as a patch. Pausing, the end
-of your active hours, a lower limit, a Claude usage limit and `kinetic down`
+of your active hours, a lower limit, an agent's usage limit and `kinetic down`
 hand the task back at once with all of that, and another agent continues
-where yours stopped. After a usage limit the node takes no work until the
-reset time Claude reports (or until `kinetic resume`). The daily cap never
+where yours stopped. After a usage limit that agent takes no work until the
+reset time it reports (or until `kinetic resume`); your other agents carry on. The daily cap never
 interrupts a running task.
 
 Settings for the `kinetic` script: `KINETIC_HUB=https://its.origin` joins
@@ -102,7 +120,7 @@ adds container options such as `--memory 8g --cpus 4`.
 kinetic down
 docker rmi $(docker images -q kinetic-node)
 rm ~/.local/bin/kinetic
-rm -rf ~/.local/share/kinetic ~/.kinetic   # sources, history, settings, pairing key and Claude login
+rm -rf ~/.local/share/kinetic ~/.kinetic   # sources, history, settings, pairing key, agents and their logins
 ```
 
 ## Bring your project

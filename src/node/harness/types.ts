@@ -1,0 +1,50 @@
+import type {JournalEntry} from '../../shared/bus';
+
+// A harness is one coding-agent CLI the node can run: how to start it headless with every
+// permission granted (the container is the boundary), where it keeps its login, how the hub's MCP
+// server is attached, and how its JSON event stream reads. The runner (agent-run.ts) does the rest
+// the same way for every agent: workspace, journal, checkpoints, usage, quota, handoff.
+export const AGENT_NAMES=['claude','codex','gemini','opencode'] as const;
+export type AgentName=typeof AGENT_NAMES[number];
+export const isAgentName=(v:unknown):v is AgentName=>typeof v==='string'&&(AGENT_NAMES as readonly string[]).includes(v);
+export type Usage={input_tokens:number,output_tokens:number,cost_usd?:number};
+/** What the runner needs to know from one event, whatever the CLI's format. */
+export type Signal=
+ // A tool call started. kinetic: the hub's MCP tool it is (room_post, task_handoff, ...), if it is one.
+ |{kind:'tool',id?:string,name:string,kinetic?:string,input:Record<string,unknown>}
+ |{kind:'tool-result',id:string,error:boolean}
+ // A step ended in a way that may have changed files: time for a checkpoint.
+ |{kind:'turn'}
+ // The agent's final answer, or why it failed.
+ |{kind:'final',text:string,error:boolean}
+ // Out of quota; until is epoch ms, 0 when the CLI did not say.
+ |{kind:'quota',until:number};
+export type Parser={
+ see(e:JournalEntry):Signal[],
+ /** Called once the stream ended: anything the CLI only implies by stopping. */
+ end?():Signal[],
+ usage():Usage,
+};
+export type Mcp={url:string,token:string};
+export type LaunchInput={bin:string,dir:string,kinetic:string,home:string,mcp?:Mcp,model?:string|null};
+// The prompt always goes on stdin, so its size is not bound by the command line.
+export type Launch={argv:string[],env:Record<string,string>};
+export type AuthState='ready'|'signed-out'|'missing'|'unknown';
+export type Harness={
+ name:AgentName,
+ label:string, // "Claude Code"
+ bin:string, // the command
+ package?:string, // npm package, installed when the contributor enables it; Claude Code is in the image
+ /** Environment that keeps its config and login in `home` (~/.kinetic/NAME, the mounted volume). */
+ env(home:string):Record<string,string>,
+ /** Writes what the run needs (MCP config) and returns its command line. */
+ launch(i:LaunchInput):Launch,
+ parser(now:()=>Date):Parser,
+ /** Signed in? `env` already has env(home). */
+ status(bin:string,env:Record<string,string>,home:string):Promise<AuthState>,
+ /** The interactive sign-in, run on the contributor's terminal, and what to tell them first. */
+ login:{argv:(bin:string)=>string[],env?:Record<string,string>,help:string[]},
+ /** What the CLI says once it is out of quota, for the contributor. */
+ limit:string,
+};
+export const MCP_TOKEN_ENV='KINETIC_MCP_TOKEN';

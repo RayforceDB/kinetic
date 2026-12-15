@@ -25,13 +25,17 @@ export function toView(s:Snapshot|null,o:{node:string,now:Date,selected:number,m
  const ids=new Set(s.running.map(r=>r.task));
  const order=[...s.running.filter(r=>!r.parent||!ids.has(r.parent))];
  for(const r of s.running.filter(r=>r.parent&&ids.has(r.parent)))order.splice(order.findIndex(p=>p.task===r.parent)+1,0,r);
- const jobs:Job[]=order.map(r=>({id:`${r.task}#${r.attempt}`,agent:'claude',title:r.title,repo:r.repo,number:r.number,role:r.role,
+ const jobs:Job[]=order.map(r=>({id:`${r.task}#${r.attempt}`,agent:r.agent??'claude',title:r.title,repo:r.repo,number:r.number,role:r.role,
   elapsed:Math.max(0,(o.now.getTime()-r.started)/1000),child:!!(r.parent&&ids.has(r.parent)),
   state:r.waiting?'waiting for approval':r.phase==='stopping'?(r.handoff?'handing off':'handing back'):r.phase,
   detail:[r.continued?'continued from another agent':'',r.parent&&!ids.has(r.parent)?`subtask of ${r.parent}`:'',`${r.events} events`,r.lastTool?r.lastTool.replace(/^mcp__kinetic__/,'#'):'',
    r.usage.input_tokens||r.usage.output_tokens?`${tokens(r.usage.input_tokens)} in · ${tokens(r.usage.output_tokens)} out${r.usage.cost_usd!==undefined?` · $${r.usage.cost_usd.toFixed(2)}`:''}`:''].filter(Boolean).join(' · ')}));
+ // One row per enabled agent CLI: its state, the tasks it holds of the shared limit, and what it used today.
+ const day=(u:{input_tokens:number,output_tokens:number,cost_usd?:number})=>u.input_tokens||u.output_tokens?`today ${tokens(u.input_tokens)} in · ${tokens(u.output_tokens)} out${u.cost_usd?` · $${u.cost_usd.toFixed(2)}`:''}`:'';
+ const agents=(s.agents??[]).filter(a=>a.enabled||a.running).map(a=>({name:a.name,
+  state:a.quotaUntil!==null?'Out of quota':!a.enabled?'Off':state,limit:s.settings.agents,held:a.running,...day(a.usage.today)?{usage:day(a.usage.today)}:{}}));
  return {...base,connection:s.connection.text,connectionKind:KIND[s.connection.kind]??'error',login:s.login,
-  agents:[{name:'claude',state,limit:s.settings.agents,held:running}],jobs,limits:s.limits,scope:s.scope,
+  agents:s.agents?agents:[{name:'claude',state,limit:s.settings.agents,held:running}],jobs,limits:s.limits,scope:s.scope,
   contribution:{...s.contribution,usage:{today:describeUsage(s.usage.today),total:describeUsage(s.usage.total)}},
   activity:s.activity.map(e=>({time:stamp(e.at,o.now),kind:e.kind,text:e.text})),
   enabled:o.readOnly?[]:['+/-','P','J']};

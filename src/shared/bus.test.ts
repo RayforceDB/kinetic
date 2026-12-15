@@ -48,6 +48,20 @@ test('mentions, message kinds, approvals and usage are validated', () => {
   expect(check['task.usage']({ task: 't7', attempt: 1, input_tokens: -1, output_tokens: 0 })).toBeNull();
 });
 
+test('the agent a node ran an attempt with is optional, and a plain name when given', () => {
+  const usage = { task: 't7', attempt: 1, input_tokens: 1, output_tokens: 2 };
+  for (const agent of ['claude', 'codex', 'gemini', 'opencode', 'some-new-cli']) {
+    expect(check['task.usage']({ ...usage, agent })).not.toBeNull();
+    expect(check['task.journal']({ task: 't7', attempt: 1, n: 1, entries: [{ type: 'x', agent }], agent })).not.toBeNull();
+    expect(check['task.done']({ task: 't7', attempt: 1, output: 'ok', patch: '', agent })).not.toBeNull();
+  }
+  for (const agent of ['', 'Codex', 'a b', 7, 'x'.repeat(40)]) {
+    expect(check['task.usage']({ ...usage, agent })).toBeNull();
+    expect(check['task.journal']({ task: 't7', attempt: 1, n: 1, entries: [], agent })).toBeNull();
+    expect(check['task.done']({ task: 't7', attempt: 1, output: 'ok', patch: '', agent })).toBeNull();
+  }
+});
+
 test('spawning and handing off work are validated', () => {
   expect(check['task.spawn']({ role: 'test', title: 'Cover the parser', prompt: 'Write tests for src/parse.ts.', budget_tokens: 200000 })).not.toBeNull();
   expect(check['task.spawn']({ role: 'Test!', title: 'x', prompt: 'y' })).toBeNull();

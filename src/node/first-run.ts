@@ -3,39 +3,50 @@ import {formatHours,parseDaily,parseHours,readLimits,setDaily,setHours} from './
 import {changeScope,describeScope,isRepo,projectScope} from './project-scope';
 import {readSettings,writeSettings,parseAgents,MAX_AGENTS} from './settings';
 import {login,paired,Refused} from './pair';
+import {parseAgentNames,readAgents,setAgent} from './agents';
+import {AGENT_NAMES,HARNESSES,type AgentName,type AuthState} from './harness';
 
-// The guided first run, inside the node's container: sign Claude in, sign in with GitHub, enable
-// the agent and say how many run at once, choose projects, optional hours and a daily cap, and
-// whether it runs in the background. Each answered step is remembered, so running kinetic again
-// picks up where it stopped; kinetic setup asks everything again. Roles are not chosen here: the
-// hub sends one with every task.
-export type Step='claude'|'github'|'agent'|'projects'|'limits'|'start';
+// The guided first run, inside the node's container: sign in with GitHub, choose the agents (Claude
+// Code, Codex, Gemini CLI, OpenCode: any of them), sign each in and say how many run at once, choose
+// projects, optional hours and a daily cap, and whether it runs in the background. Each answered
+// step is remembered, so running kinetic again picks up where it stopped; kinetic setup asks
+// everything again. Roles are not chosen here: the hub sends one with every task, whichever agent
+// runs it.
+export type Step='github'|'agent'|'projects'|'limits'|'start';
 export type Outcome='background'|'foreground'|'incomplete'|'stopped';
 export type IO={
  say:(line:string)=>void,
  ask:(question:string)=>Promise<string|null>, // null when input closed
- claude:()=>Promise<'ready'|'signed-out'|'missing'|'unknown'>,
- login:()=>Promise<boolean>, // runs `claude auth login` on this terminal
+ status:(agent:AgentName)=>Promise<AuthState>, // signed in? 'missing' when its CLI is not installed
+ install:(agent:AgentName)=>Promise<boolean>, // installs its CLI into ~/.kinetic/tools
+ login:(agent:AgentName)=>Promise<boolean>, // runs its sign-in on this terminal
  pair:(say:(s:string)=>void)=>Promise<void>,
+};
+// Who makes each agent and what it signs in with, for the contributor choosing.
+export const ABOUT:Record<AgentName,string>={
+ claude:'Anthropic · a Claude Pro or Max plan, or an Anthropic API key',
+ codex:'OpenAI · a ChatGPT plan (Plus, Pro, Business), or an OpenAI API key',
+ gemini:'Google · a Google account (free tier included), or a Gemini API key',
+ opencode:'open source · any provider: OpenCode Zen, Anthropic, OpenAI, GitHub Copilot, OpenRouter, ...',
 };
 const TABLE='CREATE TABLE IF NOT EXISTS node_setup(step TEXT PRIMARY KEY,at INTEGER NOT NULL)';
 const answered=(db:Database,step:Step)=>{db.run(TABLE);return !!db.query('SELECT 1 FROM node_setup WHERE step=?').get(step)};
 const answer=(db:Database,step:Step)=>{db.run(TABLE);db.run('INSERT OR REPLACE INTO node_setup VALUES(?,?)',[step,Date.now()])};
-/** Steps not done yet. Claude's sign-in is checked live, so it is not listed here. */
+/** Steps not done yet. The agents' sign-ins are checked live, so they are not listed here. */
 export function remaining(db:Database):Step[]{
  const out:Step[]=[];
  if(!paired(db))out.push('github');
  for(const s of ['agent','projects','limits','start'] as const)if(!answered(db,s))out.push(s);
  return out;
 }
-const TODO:Record<Step,string>={claude:'sign in to Claude',github:'sign in with GitHub',agent:'enable your agent',projects:'choose projects',limits:'choose limits',start:'choose how it runs'};
+const TODO:Record<Step,string>={github:'sign in with GitHub',agent:'choose and sign in your agents',projects:'choose projects',limits:'choose limits',start:'choose how it runs'};
 export const explain=(steps:Step[])=>['Kinetic is not set up yet. Run kinetic in a terminal to finish setup:',...steps.map(s=>`  · ${TODO[s]}`)].join('\n');
 const why=(e:unknown)=>{
  const m=String((e as Error)?.message??e);
  if(e instanceof Refused)return `the hub did not accept this GitHub account (${e.reason})`;
  return m==='offline'?'cannot reach the hub · check your connection':m==='pair'?'the code expired or was not approved':m==='key'?'the key file of this pairing is missing; run kinetic reset --yes, then kinetic':m;
 };
-const STEPS=6;
+const STEPS=5;
 
 export async function guide(db:Database,io:IO,{all=false}={}):Promise<Outcome>{
  const {say}=io;
@@ -60,23 +71,11 @@ export async function guide(db:Database,io:IO,{all=false}={}):Promise<Outcome>{
  const head=(n:number,title:string)=>{say('');say(`${n}/${STEPS} · ${title}`)};
  const ask=(step:Step)=>all||!answered(db,step);
 
- say('Welcome to Kinetic. Your computer lends its Claude to open-source projects: the hub sends');
- say('tasks (reviews, fixes), your agent works on them, and the results are credited to you on GitHub.');
+ say('Welcome to Kinetic. Your computer lends its coding agents to open-source projects: the hub sends');
+ say('tasks (reviews, fixes), your agents work on them, and the results are credited to you on GitHub.');
  say('Enter accepts the answer in capitals; Ctrl-C stops. Run kinetic again to pick up where you left off.');
 
- head(1,'Claude');
- let claude=await io.claude();
- while(claude!=='ready'){
-  if(claude==='missing'){say('  The Claude Code CLI is missing from this image. Update Kinetic, then run kinetic again.');return 'incomplete'}
-  say(claude==='signed-out'?'  Claude is not signed in here yet. Your login stays in ~/.kinetic/claude on this computer.':'  Could not confirm that Claude is signed in (claude auth status failed).');
-  const r=await yes('Sign in now? (Claude prints a link: open it, approve, and paste the code back here)');
-  if(r!=='yes')return r==='quit'?'stopped':'incomplete';
-  await io.login();
-  claude=await io.claude();
- }
- say('  ✓ Claude is signed in.');
-
- head(2,'Sign in with GitHub');
+ head(1,'Sign in with GitHub');
  if(!paired(db)){
   say('  Kinetic credits every result to your GitHub account. Nothing else is shared.');
   const r=await yes('Sign in with GitHub now?');
@@ -94,26 +93,58 @@ export async function guide(db:Database,io:IO,{all=false}={}):Promise<Outcome>{
  }
  const who=login(db);say(`  ✓ Signed in${who?` as @${who}`:''}.`);
 
- head(3,'Your agent');
- const s=readSettings(db);
- if(!ask('agent'))say(`  ✓ ${s.enabled?`Enabled · up to ${s.agents} at once`:'Not enabled · kinetic resume enables it'}.`);
- else{
-  say('  · The hub sends tasks from projects that asked for help; each comes with its role.');
+ // Installed and signed in, or the contributor said not now (the agent is then left off).
+ async function ready(name:AgentName):Promise<'ready'|'skipped'|'quit'>{
+  const h=HARNESSES[name];
+  let st=await io.status(name);
+  if(st==='missing'){
+   if(!h.package){say(`  ${h.label} is missing from this image. Update Kinetic, then run kinetic again.`);return 'skipped'}
+   say(`  Installing ${h.label} (${h.package}) into ~/.kinetic/tools, once…`);
+   if(!await io.install(name)){say(`  Could not install ${h.label}; check the connection and try kinetic agents enable ${name}.`);return 'skipped'}
+   st=await io.status(name);
+  }
+  while(st!=='ready'){
+   say(st==='signed-out'?`  ${h.label} is not signed in yet. Its login stays in ~/.kinetic/${name} on this computer.`:`  Could not confirm that ${h.label} is signed in.`);
+   for(const l of h.login.help)say(`  ${l}`);
+   const r=await yes(`Sign in to ${h.label} now?`);
+   if(r==='quit')return 'quit';
+   if(r==='no'){say(`  ${h.label} stays off until it is signed in: kinetic agents login ${name}.`);return 'skipped'}
+   await io.login(name);
+   st=await io.status(name);
+  }
+  say(`  ✓ ${h.label} is signed in.`);
+  return 'ready';
+ }
+ head(2,'Your agents');
+ const s=readSettings(db),on=()=>readAgents(db).filter(a=>a.enabled).map(a=>a.name);
+ if(!ask('agent')){
+  // Choices stand; sign-ins are checked every time, since a login can expire.
+  for(const n of on()){const r=await ready(n);if(r==='quit')return 'stopped';if(r==='skipped')setAgent(db,n,{enabled:false})}
+  const names=on();
+  say(`  ✓ ${s.enabled&&names.length?`${names.map(n=>HARNESSES[n].label).join(', ')} · up to ${s.agents} at once`:'Not enabled · kinetic agents enable NAME, then kinetic resume'}.`);
+ }else{
+  say('  · The hub sends tasks from projects that asked for help; each comes with its role, whichever agent runs it.');
   say('  · Each task runs in a fresh clone inside this container, with every tool on: the agent can');
   say('    run commands, build and test. It cannot see your files: only ~/.kinetic is shared with it.');
-  say('  · Its work goes back to the hub as it happens; if it stops, another agent continues from there.');
-  say(`  · It uses your Claude plan${who?`, and the results are credited to @${who}`:''}.`);
-  const r=await yes('Enable your agent?');
-  if(r==='quit')return 'stopped';
-  if(r==='yes'){
-   const n=await value(`How many agents may run at once (1-${MAX_AGENTS})?`,String(s.agents),parseAgents);
+  say('  · Its work goes back to the hub as it happens; if it stops, another agent (any of these) continues from there.');
+  say(`  · It uses your own plan or key with that agent${who?`, and the results are credited to @${who}`:''}.`);
+  say('  Choose any of these; with several, tasks go to whichever is free, and one out of quota leaves the rest working:');
+  for(const n of AGENT_NAMES)say(`    ${n.padEnd(9)} ${HARNESSES[n].label} · ${ABOUT[n]}`);
+  const dflt=on().join(' ')||'claude';
+  const pick=await value('Which agents? Names separated by spaces, or none:',dflt,t=>t.toLowerCase()==='none'?[]:parseAgentNames(t.split(/[\s,]+/).filter(Boolean)));
+  if(pick===null)return 'stopped';
+  const chosen:AgentName[]=[];
+  for(const n of pick.v){const r=await ready(n);if(r==='quit')return 'stopped';if(r==='ready')chosen.push(n)}
+  for(const n of AGENT_NAMES)setAgent(db,n,{enabled:chosen.includes(n)});
+  if(chosen.length){
+   const n=await value(`How many tasks may run at once, across these agents (1-${MAX_AGENTS})?`,String(s.agents),parseAgents);
    if(n===null)return 'stopped';
-   writeSettings(db,{enabled:true,agents:n.v});say(`  ✓ Enabled · up to ${n.v} at once.`);
-  }else{writeSettings(db,{enabled:false});say('  Not enabled · nothing runs until kinetic resume.')}
+   writeSettings(db,{enabled:true,agents:n.v});say(`  ✓ ${chosen.map(n=>HARNESSES[n].label).join(', ')} · up to ${n.v} at once.`);
+  }else{writeSettings(db,{enabled:false});say('  No agent enabled · nothing runs until kinetic agents enable NAME and kinetic resume.')}
   answer(db,'agent');
  }
 
- head(4,'Projects');
+ head(3,'Projects');
  if(!ask('projects'))say(`  ✓ ${describeScope(projectScope(db))}.`);
  else{
   const r=await yes('Help every project on the hub?');
@@ -134,7 +165,7 @@ export async function guide(db:Database,io:IO,{all=false}={}):Promise<Outcome>{
   answer(db,'projects');
  }
 
- head(5,'Hours and a daily cap (optional)');
+ head(4,'Hours and a daily cap (optional)');
  const lim=readLimits(db),describe=(h:typeof lim.hours,d:number|null)=>`${h?`only ${formatHours(h)} local time`:'any time of day'}, ${d?`at most ${d} tasks a day`:'no daily cap'}`;
  if(!ask('limits'))say(`  ✓ ${describe(lim.hours,lim.daily)}.`);
  else{
@@ -152,7 +183,7 @@ export async function guide(db:Database,io:IO,{all=false}={}):Promise<Outcome>{
   answer(db,'limits');
  }
 
- head(6,'Start');
+ head(5,'Start');
  let bg=readSettings(db).background;
  if(!ask('start'))say(`  ✓ ${bg?'Runs in the background':'Runs in this terminal'}.`);
  else{
@@ -163,7 +194,7 @@ export async function guide(db:Database,io:IO,{all=false}={}):Promise<Outcome>{
   bg=r==='yes';writeSettings(db,{background:bg});answer(db,'start');
  }
  say('');
- if(!readSettings(db).enabled){say('Set up, but your agent is not enabled. kinetic resume enables it.');return 'incomplete'}
+ if(!readSettings(db).enabled||!on().length){say('Set up, but no agent is enabled. kinetic agents enable NAME, then kinetic resume.');return 'incomplete'}
  say(bg?'All set. Starting Kinetic in the background; kinetic opens the dashboard, kinetic down stops it.':'All set. Opening the dashboard; Q stops Kinetic.');
  return bg?'background':'foreground';
 }

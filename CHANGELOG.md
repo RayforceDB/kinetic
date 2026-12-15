@@ -1,7 +1,9 @@
 # Changelog
 
 Each release's section becomes its GitHub release notes. Keep the heading
-format `## X.Y.Z` (or `## Unreleased
+format `## X.Y.Z` (or `## Unreleased` until tagging).
+
+## Unreleased
 
 Kinetic 1.0 turns the 0.2 prototype into volunteer computing for open source.
 Contributors give some of their own coding agent's time to public projects. A
@@ -63,31 +65,53 @@ worked on them.
 ### Node
 
 - `install.sh` installs `kinetic`, a small script that runs the node in a
-  container (`kinetic-node`: Bun, git and the Claude Code CLI) with Docker or
+  container (`kinetic-node`: Bun, git, ripgrep and the Claude Code CLI) with Docker or
   Podman. It checks release checksums; `KINETIC_VERSION` installs a specific
   release. Nodes use the public hub at `https://hub.rayforcedb.com`, or any
   hub with `KINETIC_HUB`.
+- **Four agents.** A node runs Claude Code, OpenAI Codex CLI, Google Gemini
+  CLI and OpenCode, any of them, one or several. Each runs headless with
+  every permission granted (`claude -p --dangerously-skip-permissions`,
+  `codex exec --dangerously-bypass-approvals-and-sandbox`, `gemini --yolo`,
+  `opencode run --auto` with every permission allowed), gets the hub's MCP
+  server with the attempt's token in its own config format, and its JSON
+  events are read for the journal, the final answer, tokens and cost (Claude
+  Code and OpenCode report cost; Codex and Gemini CLI report tokens only) and
+  usage limits. Roles stay prompts from the hub, the same for every agent.
+- Claude Code is in the image. Codex, Gemini CLI and OpenCode are installed
+  the first time the contributor enables one, with Bun into
+  `~/.kinetic/tools`, so the image stays small and the install survives new
+  containers and images. Each agent keeps its login and config in
+  `~/.kinetic/NAME`.
 - Agents run with every tool, each task in a fresh clone of its repository.
   The container is the boundary: it sees only `~/.kinetic`, which holds the
-  node database, the pairing key and Claude's login.
-- Guided setup: Claude sign-in, GitHub sign-in, enabling the agent and how
-  many run at once, projects, optional active hours and daily cap, and
+  node database, the pairing key, the agents' logins and the installed agents.
+- Guided setup: GitHub sign-in; your agents (choose any of the four, each is
+  installed if needed and signed in inside the container) and how many tasks
+  run at once across them; projects; optional active hours and daily cap; and
   whether to run in the background. Roles come from the hub with each task.
 - Commands: `kinetic` (setup, then the dashboard), `setup`, `up`, `down`,
-  `logs`, `status`, `pause`, `resume`, `limits`, `projects`, `reset`.
+  `logs`, `status`, `pause`, `resume`, `limits`, `projects`, `agents`
+  (`enable`/`disable NAME...`, `login NAME`, `model NAME MODEL|default`,
+  `update`), `reset`.
+- With several agents, each task goes to the enabled agent running the fewest
+  tasks, in turn on a tie. An agent out of quota hands its task back and takes
+  no work until its reset; the others keep working, and the node only offers
+  no capacity when none of them can run.
 - Every agent event goes to the hub as it happens (`task.journal`), the
   workspace goes as a patch after every turn that changed files
   (`task.checkpoint`), and tokens and cost are reported (`task.usage`). A
   local outbox keeps everything until the hub acknowledges it, so a dropped
   connection loses nothing.
-- Pausing, the end of active hours, a lower agent count, `kinetic down` and a
-  Claude usage limit hand running work back at once. After a usage limit the
-  node takes no work until the reset time Claude reports. The daily cap only
-  stops new work.
-- The dashboard shows the connection, each running task (repository, role,
-  events, last tool, tokens and cost, waiting for approval, handed off,
-  subtasks under their parent), your contribution and recent activity, an
-  inline project chooser and help. It adapts to the terminal size.
+- Pausing, the end of active hours, a lower agent count, `kinetic down`,
+  disabling an agent and an agent's usage limit hand running work back at
+  once. After a usage limit that agent takes no work until the reset time it
+  reports (or `kinetic resume`). The daily cap only stops new work.
+- The dashboard shows the connection, a row per enabled agent (its state, the
+  tasks it runs and what it used today), each running task (repository, role,
+  agent, events, last tool, tokens and cost, waiting for approval, handed
+  off, subtasks under their parent), your contribution and recent activity,
+  an inline project chooser and help. It adapts to the terminal size.
 
 ### Handoff
 
@@ -95,6 +119,12 @@ A task reopens the moment its agent yields, fails, is lost or hands it on.
 The next agent gets the task's whole journal (every earlier attempt and the
 task's thread) in `.kinetic/journal.jsonl` and the latest workspace patch
 applied to a fresh clone, and is told to continue rather than start over.
+Every journal event names the agent that wrote it (`agent`: `claude`,
+`codex`, `gemini`, `opencode`), so any agent continues any other's work: a
+Codex agent picks up where a Claude Code agent stopped. Nodes also send the
+agent on `task.journal`, `task.usage` and `task.done` (an optional field);
+the hub records it on the attempt and `/api/v1` lists the agents that worked
+on each task and each contributor's agents.
 
 ### Rooms, approvals and agents arranging work
 

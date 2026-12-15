@@ -22,9 +22,11 @@ export type JournalEntry = Record<string, unknown>; // one stream-json event fro
 export type Hello = { protocol: typeof PROTOCOL; nonce: string; now: number };
 export type Auth = { device: string; signature: string } | { token: string };
 export type Ready = { agents: number; projects: 'all' | string[] };
-export type TaskJournal = { task: string; attempt: number; n: number; entries: JournalEntry[] };
+// agent (optional, on journal, usage and done): the coding-agent CLI the node ran the attempt with,
+// such as claude, codex, gemini or opencode. The hub records it on the attempt; nothing depends on it.
+export type TaskJournal = { task: string; attempt: number; n: number; entries: JournalEntry[]; agent?: string };
 export type TaskCheckpoint = { task: string; attempt: number; n: number; patch: string };
-export type TaskDone = { task: string; attempt: number; output: string; patch: string; usage?: Omit<TaskUsage, 'task' | 'attempt'> };
+export type TaskDone = { task: string; attempt: number; output: string; patch: string; usage?: Omit<TaskUsage, 'task' | 'attempt' | 'agent'>; agent?: string };
 export type YieldReason = 'paused' | 'limit' | 'quota' | 'stopped';
 export type TaskYield = { task: string; attempt: number; reason: YieldReason };
 export type TaskFail = { task: string; attempt: number; reason: string };
@@ -45,7 +47,7 @@ export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'an
 // @brain, @LOGIN (a person), @agent:TASK (the agent working on TASK).
 export const isMention = (v: unknown): v is string => typeof v === 'string' && /^(brain|[A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
 export type RoomPost = { room: string; text: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; decision?: 'approve' | 'deny' };
-export type TaskUsage = { task: string; attempt: number; input_tokens: number; output_tokens: number; cost_usd?: number };
+export type TaskUsage = { task: string; attempt: number; input_tokens: number; output_tokens: number; cost_usd?: number; agent?: string };
 // Agents dividing and passing work (MCP tools on an attempt token; see ARCHITECTURE.md).
 export const spawnLimits = Object.freeze({ depth: 3, children: 8 });
 export type TaskSpawn = { role: string; title: string; prompt: string; budget_tokens?: number };
@@ -68,6 +70,8 @@ const nat = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
 const pos = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1;
 export const isRepo = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(v);
 export const isRoleName = (v: unknown): v is string => typeof v === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(v);
+export const isAgent = (v: unknown): v is string => typeof v === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(v);
+const agent = (p: Record<string, unknown>) => p.agent === undefined || isAgent(p.agent);
 
 export function parseMessage(raw: string | Buffer): Message | null {
   if (Buffer.byteLength(raw) > limits.frame) return null;
@@ -87,9 +91,9 @@ export const check = {
   subscribe: (p: unknown): Subscribe | null => isObj(p) && Array.isArray(p.topics) && p.topics.length <= 16 && p.topics.every(t => str(t, 64))
     && (p.since === undefined || nat(p.since)) ? p as Subscribe : null,
   'task.journal': (p: unknown): TaskJournal | null => isObj(p) && task(p) && nat(p.n) && Array.isArray(p.entries)
-    && p.entries.length <= limits.entries && p.entries.every(isObj) ? p as TaskJournal : null,
+    && p.entries.length <= limits.entries && p.entries.every(isObj) && agent(p) ? p as TaskJournal : null,
   'task.checkpoint': (p: unknown): TaskCheckpoint | null => isObj(p) && task(p) && nat(p.n) && text(p.patch, limits.patch) ? p as TaskCheckpoint : null,
-  'task.done': (p: unknown): TaskDone | null => isObj(p) && task(p) && text(p.output, limits.output) && text(p.patch, limits.patch) ? p as TaskDone : null,
+  'task.done': (p: unknown): TaskDone | null => isObj(p) && task(p) && text(p.output, limits.output) && text(p.patch, limits.patch) && agent(p) ? p as TaskDone : null,
   'task.yield': (p: unknown): TaskYield | null => isObj(p) && task(p) && ['paused', 'limit', 'quota', 'stopped'].includes(p.reason as string) ? p as TaskYield : null,
   'task.fail': (p: unknown): TaskFail | null => isObj(p) && task(p) && text(p.reason, 4096) ? p as TaskFail : null,
   'room.post': (p: unknown): RoomPost | null => isObj(p) && isRoom(p.room) && str(p.text, 16 * 1024) && (p.reply_to === undefined || pos(p.reply_to))
@@ -100,7 +104,7 @@ export const check = {
   'task.handoff': (p: unknown): TaskHandoff | null => isObj(p) && (p.to === 'queue' || (typeof p.to === 'string' && /^agent:[A-Za-z0-9._-]{1,128}$/.test(p.to)))
     && text(p.note, 4096) ? p as TaskHandoff : null,
   'task.usage': (p: unknown): TaskUsage | null => isObj(p) && task(p) && nat(p.input_tokens) && nat(p.output_tokens)
-    && (p.cost_usd === undefined || (typeof p.cost_usd === 'number' && Number.isFinite(p.cost_usd) && p.cost_usd >= 0)) ? p as TaskUsage : null,
+    && (p.cost_usd === undefined || (typeof p.cost_usd === 'number' && Number.isFinite(p.cost_usd) && p.cost_usd >= 0)) && agent(p) ? p as TaskUsage : null,
   'room.read': (p: unknown): RoomRead | null => isObj(p) && isRoom(p.room) && (p.since === undefined || nat(p.since)) ? p as RoomRead : null,
 };
 

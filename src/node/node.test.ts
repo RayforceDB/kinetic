@@ -5,12 +5,13 @@ import {mkdtempSync,readdirSync,readFileSync,rmSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fakeBus,type Got} from './fake-bus';
-import {fixtureRepo,fakeClaude,assignment} from './fixtures';
+import {fixtureRepo,fakeAgents,assignment} from './fixtures';
 import {startNode} from './node';
 import {busClient} from './bus-client';
 import {outbox} from './outbox';
 import {device} from './pair';
-import {writeSettings,pause,readSettings} from './settings';
+import {writeSettings,pause} from './settings';
+import {agentChoice,setAgent} from './agents';
 import {changeScope} from './project-scope';
 import {notify,watch} from './control';
 import {recent} from './activity';
@@ -18,7 +19,7 @@ import {recent} from './activity';
 const root=mkdtempSync(join(tmpdir(),'kinetic-node-'));
 afterAll(()=>rmSync(root,{recursive:true,force:true}));
 const {gitBase}=fixtureRepo(root);
-const claude=fakeClaude(root);
+const bins=fakeAgents(root);
 let count=0;
 function paired(){
  const dir=join(root,`state-${++count}`);mkdirSync(dir);
@@ -29,11 +30,12 @@ function paired(){
  writeSettings(db,{enabled:true,agents:2});
  return {dir,db,key:privateKey,publicKey:pub};
 }
-function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string}}={}){
+function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string},agents?:('claude'|'codex'|'gemini'|'opencode')[],env?:Record<string,string>}={}){
  const s=paired(),bus=fakeBus({devices:[s.publicKey],ack:over.ack});
+ if(over.agents)for(const a of ['claude','codex','gemini','opencode'] as const)setAgent(s.db,a,{enabled:over.agents.includes(a)});
  const log=mkdtempSync(join(root,'calls-')),socket=join(s.dir,'node.sock');
- const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,claude,work:join(s.dir,'work'),gitBase,socket,env:{FAKE_MODE:mode,FAKE_LOG:log}});
- const calls=()=>readdirSync(log).map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
+ const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins,state:s.dir,work:join(s.dir,'work'),gitBase,socket,env:{FAKE_MODE:mode,FAKE_LOG:log,...over.env}});
+ const calls=()=>readdirSync(log).sort().map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
  return {...s,bus,n,socket,calls,async close(){await n.stop(3000);bus.stop()}};
 }
 // The hub must hear that the node has no room before it gets the work back.
@@ -151,9 +153,9 @@ test('a quota message yields the attempt and stops taking work until the reset',
  await t.bus.call('task.assign',assignment());
  expect((await t.bus.waitFor(g=>g.method==='task.yield')).params.reason).toBe('quota');
  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===0);
- expect(readSettings(t.db).quotaUntil).toBe(1900000000000);
+ expect(agentChoice(t.db,'claude').quotaUntil).toBe(1900000000000);
  readyBeforeYield(t);
- expect(t.n.snapshot().reason).toBe('Claude usage limit reached');
+ expect(t.n.snapshot().reason).toBe('every agent is out of quota');
  await t.close();
 });
 
@@ -178,4 +180,38 @@ test('an unknown key is told apart from being offline',async()=>{
  await new Promise(r=>setTimeout(r,100));
  expect(states).toContain('unpaired');
  c.stop();bus.stop();
+});
+
+test('with several agents, tasks go to the least busy one, and the dashboard shows which runs what',async()=>{
+ const t=node('slow',{agents:['codex','gemini']});
+ await t.bus.waitFor(g=>g.method==='ready');
+ await t.bus.call('task.assign',assignment());
+ await t.bus.call('task.assign',assignment({task:'t2',number:4}));
+ await t.bus.waitFor(()=>t.calls().length===2);
+ expect(t.calls().map(c=>c.agent).sort()).toEqual(['codex','gemini']);
+ const snap=t.n.snapshot();
+ expect(snap.running.map(r=>r.agent).sort()).toEqual(['codex','gemini']);
+ expect(snap.agents.filter(a=>a.enabled).map(a=>[a.name,a.running])).toEqual([['codex',1],['gemini',1]]);
+ // Turning one off hands its task back; the other keeps working.
+ setAgent(t.db,'gemini',{enabled:false});t.n.refresh();
+ await t.bus.waitFor(g=>g.method==='task.yield');
+ expect(t.n.snapshot().running.filter(r=>r.phase!=='stopping').map(r=>r.agent)).toEqual(['codex']);
+ await t.close();
+});
+
+test('one agent out of quota hands back its task; the others keep the capacity and take the next',async()=>{
+ const t=node('edit',{agents:['claude','codex'],env:{FAKE_MODE_CLAUDE:'quota'}});
+ await t.bus.waitFor(g=>g.method==='ready');
+ await t.bus.call('task.assign',assignment());
+ expect((await t.bus.waitFor(g=>g.method==='task.yield')).params.reason).toBe('quota');
+ expect(agentChoice(t.db,'claude').quotaUntil).toBe(1900000000000);
+ // Capacity stays: the hub never heard agents 0.
+ expect(t.bus.got.filter(g=>g.method==='ready').every(g=>g.params.agents===2)).toBe(true);
+ expect(t.n.snapshot().want.usable).toEqual(['codex']);
+ await idle(t.n);
+ await t.bus.call('task.assign',assignment({task:'t2',number:4}));
+ const done=await t.bus.waitFor(g=>g.method==='task.done');
+ expect(done.params).toMatchObject({task:'t2',agent:'codex',output:'Done: README updated and a note added.'});
+ expect(t.calls().map(c=>c.agent??'claude')).toEqual(['claude','codex']);
+ await t.close();
 });

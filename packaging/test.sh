@@ -221,6 +221,8 @@ wrap pause
 has "docker exec --interactive kinetic-node kinetic pause" "$calls"
 wrap limits agents 3
 has "docker exec --interactive kinetic-node kinetic limits agents 3" "$calls"
+wrap agents enable codex gemini
+has "docker exec --interactive kinetic-node kinetic agents enable codex gemini" "$calls"
 wrap up
 contains 'already running' "$engine_dir/out"
 lacks 'build' "$calls"
@@ -232,6 +234,8 @@ has "docker stop --time 30 kinetic-node" "$calls"
 has "docker rm -f kinetic-node" "$calls"
 wrap status
 contains "--rm --interactive kinetic-node:$version status" "$calls"
+wrap agents login opencode
+contains "--rm --interactive kinetic-node:$version agents login opencode" "$calls"
 lacks 'docker build' "$calls"
 # Not set up yet: up refuses instead of starting a container that cannot work.
 FIXTURE_CHECK=78 wrap up || true

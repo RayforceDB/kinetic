@@ -14,7 +14,7 @@ public site all read from that log.
 | Part | What it is |
 | --- | --- |
 | Hub (`kinetic-hub`) | One process and one SQLite database. It holds the event log, tasks, roles, contributors and GitHub App state. It serves the bus, MCP, pairing, the read-only REST API and the site. |
-| Node (`kinetic`) | A container on a contributor's machine, started by a small host wrapper (`kinetic up`). It holds one bus connection to its hub and runs up to N agents with every tool enabled, each in a fresh workspace inside the container. |
+| Node (`kinetic`) | A container on a contributor's machine, started by a small host wrapper (`kinetic up`). It holds one bus connection to its hub and runs up to N agents (Claude Code, Codex, Gemini CLI or OpenCode, as the contributor chose) with every tool enabled, each in a fresh workspace inside the container. |
 | Brain (1.1) | A teneral individual that connects over MCP. It reads the event log, remembers projects and decisions, and sets priorities, splits work and defines roles. The hub never depends on it. |
 | GitHub | The GitHub App sends webhooks in, and the hub publishes comments and pull requests out. |
 
@@ -83,12 +83,12 @@ send requests and notifications. Types and validators are in
 | method | params | meaning |
 | --- | --- | --- |
 | `ready` | `{agents, projects:'all'\|[repo...]}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. |
-| `task.journal` | `{task, attempt, n, entries}` | The agent's events as they happen: messages, tool calls and results, from `claude --output-format stream-json`. `n` is the per-attempt sequence, so delivery is idempotent. |
+| `task.journal` | `{task, attempt, n, entries, agent?}` | The agent's events as they happen: messages, tool calls and results, from the agent CLI's JSON stream, each tagged with `agent` (the CLI that wrote it). `n` is the per-attempt sequence, so delivery is idempotent. |
 | `task.checkpoint` | `{task, attempt, n, patch}` | A snapshot of the workspace: `git diff` against the task's base ref, after every agent turn that changed files. |
-| `task.done` | `{task, attempt, output, patch}` | The final text and the final workspace patch. |
+| `task.done` | `{task, attempt, output, patch, agent?}` | The final text and the final workspace patch. |
 | `task.yield` | `{task, attempt, reason}` | The contributor paused, a limit was reached, or the agent hit its quota. The work goes back immediately with its journal. |
 | `task.fail` | `{task, attempt, reason}` | The agent or the node failed. |
-| `task.usage` | `{task, attempt, input_tokens, output_tokens, cost_usd?}` | Tokens and cost so far for this attempt, cumulative, as the agent reports them (stream-json `usage` and `total_cost_usd`). Sent with every journal batch that changes them and with `task.done`. |
+| `task.usage` | `{task, attempt, input_tokens, output_tokens, cost_usd?, agent?}` | Tokens and cost so far for this attempt, cumulative, as the agent reports them (cost only when the CLI reports one). Sent with every journal batch that changes them and with `task.done`. |
 
 The node writes everything to a local outbox before sending it. After a
 reconnect it resends whatever the hub has not acknowledged, so a dropped
@@ -148,14 +148,33 @@ socket that misses two pings is closed. A closed socket is the event
 - **Install.** `install.sh` installs a small `kinetic` wrapper. The wrapper
   needs Docker (or Podman), builds or pulls the `kinetic-node` image, and runs
   it with the state directory `~/.kinetic` mounted. The image has Bun, git
-  and the Claude Code CLI. Claude's login is kept in `~/.kinetic/claude`.
-- **What the contributor chooses:** enable the agent, how many agents may run
-  at once, and which projects (all, or a list). Optionally active hours and a
-  daily cap. There is nothing else to set: roles come from the hub.
+  and the Claude Code CLI. Codex, Gemini CLI and OpenCode are installed with
+  Bun into `~/.kinetic/tools` the first time the contributor enables one.
+  Each agent's login is kept in `~/.kinetic/NAME`.
+- **What the contributor chooses:** which agents to enable (any of Claude
+  Code, Codex, Gemini CLI and OpenCode), how many may run at once in total,
+  and which projects (all, or a list). Optionally active hours and a daily
+  cap. There is nothing else to set: roles come from the hub, the same prompt
+  whichever agent runs the task.
+- **Harnesses.** `src/node/harness/` has one module per agent CLI: its
+  headless command line with every approval bypassed, how the hub's MCP
+  server and the attempt's token reach it, how its JSON events read (tool
+  calls, the final answer, tokens and cost, usage limits with their reset
+  time) and how it signs in. The runner does the rest the same for all.
+- **Which agent runs a task.** Of the enabled agents that are not out of
+  quota, the one running the fewest tasks; on a tie, the one that started a
+  task longest ago. An agent out of quota hands its task back and rests until
+  its reset; `ready` only drops to 0 when no enabled agent can run.
+- **Any agent continues any other.** The journal is agent-neutral: each
+  event is the CLI's own JSON with an `agent` field naming the CLI, and the
+  continuation prompt says so. The hub records the agent on the attempt.
 - **Running a task.** Clone the repo at `ref` into a fresh directory. Apply
-  the predecessor's patch, if any. Write `.kinetic/journal.jsonl`. Run
-  `claude -p --output-format stream-json --dangerously-skip-permissions` with
-  the role prompt, the task and the continuation note. Stream its events as
+  the predecessor's patch, if any. Write `.kinetic/journal.jsonl`. Run the
+  chosen agent headless with the role prompt, the task and the continuation
+  note on stdin: `claude -p --output-format stream-json
+  --dangerously-skip-permissions`, `codex exec --json
+  --dangerously-bypass-approvals-and-sandbox`, `gemini -p '' --output-format
+  stream-json --yolo` or `opencode run --format json --auto`. Stream its events as
   `task.journal`, send `task.checkpoint` after every turn that changed files,
   and finish with `task.done`. Everything runs inside the container, which
   is the isolation boundary.

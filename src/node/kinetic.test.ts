@@ -5,7 +5,8 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {generateKeyPairSync} from 'node:crypto';
 import {serve} from './control';
-import {want,writeSettings,recordStart} from './settings';
+import {want,writeSettings,recordStart,resume} from './settings';
+import {setAgent} from './agents';
 import {setHours,setDaily} from './limits';
 import {toView} from './dashboard';
 import {render} from './terminal-view';
@@ -78,29 +79,39 @@ test('setup without a terminal says what is left; reset forgets the key',()=>{
 test('want: paused, hours, daily cap and quota, each with the moment it changes by itself',()=>{
  const db=new Database(':memory:');
  const at=(h:number,m=0)=>new Date(2026,11,15,h,m);
- expect(want(db,0,at(10))).toEqual({agents:0,projects:'all',reason:'disabled'});
+ expect(want(db,0,at(10))).toEqual({agents:0,projects:'all',usable:['claude'],reason:'disabled'});
  writeSettings(db,{enabled:true,agents:3});
- expect(want(db,0,at(10))).toEqual({agents:3,projects:'all'});
+ expect(want(db,0,at(10))).toEqual({agents:3,projects:'all',usable:['claude']});
  setHours(db,{start:22*60,end:7*60});
- expect(want(db,0,at(10))).toEqual({agents:0,projects:'all',reason:'hours',wake:at(22).getTime()});
- expect(want(db,0,at(23))).toEqual({agents:3,projects:'all',wake:new Date(2026,11,16,7).getTime()});
+ expect(want(db,0,at(10))).toEqual({agents:0,projects:'all',usable:['claude'],reason:'hours',wake:at(22).getTime()});
+ expect(want(db,0,at(23))).toEqual({agents:3,projects:'all',usable:['claude'],wake:new Date(2026,11,16,7).getTime()});
  setHours(db,null);setDaily(db,2);
  recordStart(db,{task:'t1',attempt:1,repo:'o/r',kind:'pr',number:1,role:{name:'review'},title:'x',continued:false},at(9));
  // One left: running work counts, new work stops at the cap.
  expect(want(db,1,at(10)).agents).toBe(2);
  recordStart(db,{task:'t2',attempt:1,repo:'o/r',kind:'pr',number:2,role:{name:'review'},title:'x',continued:false},at(9));
- expect(want(db,1,at(10))).toEqual({agents:1,projects:'all',reason:'daily',wake:new Date(2026,11,16).getTime()});
+ expect(want(db,1,at(10))).toEqual({agents:1,projects:'all',usable:['claude'],reason:'daily',wake:new Date(2026,11,16).getTime()});
  setDaily(db,0);
- writeSettings(db,{quotaUntil:at(15).getTime()});
- expect(want(db,0,at(10))).toEqual({agents:0,projects:'all',reason:'quota',wake:at(15).getTime()});
+ setAgent(db,'claude',{quotaUntil:at(15).getTime()});
+ expect(want(db,0,at(10))).toEqual({agents:0,projects:'all',usable:[],reason:'quota',wake:at(15).getTime()});
  expect(want(db,0,at(16)).agents).toBe(3);
- writeSettings(db,{quotaUntil:0,paused:true});
+ // With a second agent, one out of quota leaves the capacity as it is; both out takes it to 0.
+ setAgent(db,'codex',{enabled:true});
+ expect(want(db,0,at(10))).toEqual({agents:3,projects:'all',usable:['codex'],wake:at(15).getTime()});
+ setAgent(db,'codex',{quotaUntil:at(12).getTime()});
+ expect(want(db,0,at(10))).toEqual({agents:0,projects:'all',usable:[],reason:'quota',wake:at(12).getTime()});
+ expect(want(db,0,at(13)).usable).toEqual(['codex']);
+ setAgent(db,'codex',{enabled:false});setAgent(db,'claude',{enabled:false});
+ expect(want(db,0,at(16)).reason).toBe('none');
+ setAgent(db,'claude',{enabled:true,quotaUntil:0});writeSettings(db,{paused:true});
  expect(want(db,0,at(16)).reason).toBe('paused');
+ resume(db);
+ expect(want(db,0,at(16))).toEqual({agents:3,projects:'all',usable:['claude']});
 });
 
 test('the dashboard shows tasks with their state, handoffs, subtasks under parents and usage',()=>{
  const run=(o:object)=>({task:'t1',attempt:1,repo:'octo/demo',kind:'pr',number:7,role:'review',title:'Fix it',started:0,continued:false,phase:'running',events:42,lastTool:'Edit',checkpoints:1,usage:{input_tokens:12300,output_tokens:900,cost_usd:0.42},waiting:false,...o});
- const snap={hub:'https://hub',login:'octocat',connection:{kind:'online',text:'Online'},want:{agents:2,projects:'all'},settings:{enabled:true,agents:2,paused:false,quotaUntil:null,background:true},
+ const snap={hub:'https://hub',login:'octocat',connection:{kind:'online',text:'Online'},want:{agents:2,projects:'all'},settings:{enabled:true,agents:2,paused:false,background:true},
   running:[run({continued:true}),run({task:'c1',number:8,parent:'t1',waiting:true,lastTool:'mcp__kinetic__approval.request'}),run({task:'t3',number:9,phase:'stopping',handoff:'agent:t9'})],
   outbox:0,activity:[{at:0,kind:'room',text:'octo/demo#7 review · room.post #lobby'}],scope:{mode:'all'},limits:{hours:null,inside:true,today:3,cap:null},contribution:{today:1,week:2,total:3},
   usage:{today:{input_tokens:1000,output_tokens:100,cost_usd:1.5},total:{input_tokens:2000000,output_tokens:3000}}} as never;
@@ -112,4 +123,14 @@ test('the dashboard shows tasks with their state, handoffs, subtasks under paren
  const text=render(v,160,30).replace(/\x1b\[[0-9;]*m/g,'');
  for(const s of ['@octocat','Online','octo/demo#7','↳ octo/demo#8','waiting for approval','handing off','1.0k in · 100 out · $1.50','2.0M in · 3.0k out','room.post #lobby'])expect(text).toContain(s);
  expect(toView(null,{node:'atlas',now:new Date(),selected:0,message:'',help:false,prompt:null,readOnly:true}).connection).toBe('Not running');
+ // Several agents: one row each, with its tasks, its state and what it used today; each task names its agent.
+ const zero={input_tokens:0,output_tokens:0},agent=(name:string,o:object)=>({name,label:name,enabled:true,quotaUntil:null,model:null,running:0,usage:{today:zero,total:zero},...o});
+ const many={...(snap as object),running:[run({agent:'codex'}),run({task:'t4',number:10,agent:'gemini'})],
+  agents:[agent('claude',{quotaUntil:0}),agent('codex',{running:1,usage:{today:{input_tokens:36972,output_tokens:149},total:zero}}),agent('gemini',{running:1}),agent('opencode',{enabled:false})]} as never;
+ const w=toView(many,{node:'atlas',now:new Date(60000),selected:0,message:'',help:false,prompt:null,readOnly:true});
+ expect(w.agents.map(a=>[a.name,a.state,a.held,a.limit])).toEqual([['claude','Out of quota',0,2],['codex','Enabled',1,2],['gemini','Enabled',1,2]]);
+ expect(w.agents[1]!.usage).toBe('today 37.0k in · 149 out');
+ expect(w.jobs.map(j=>j.agent)).toEqual(['codex','gemini']);
+ const screen=render(w,160,30).replace(/\x1b\[[0-9;]*m/g,'');
+ for(const s of ['codex · today 37.0k in · 149 out','Out of quota','gemini'])expect(screen).toContain(s);
 });

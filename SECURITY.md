@@ -20,17 +20,33 @@ Only the latest release receives fixes.
   bodies, code, review threads) may try to steer them. What such an agent can
   reach is the container: a fresh clone per task, the network, and the state
   directory `~/.kinetic`, which holds the node database, the pairing key
-  (mode 600) and the Claude login. It cannot reach the rest of the
+  (mode 600), the logins of the agents the contributor enabled and the agents
+  installed on demand. It cannot reach the rest of the
   contributor's files. The container runs as the contributor's uid with every
   Linux capability dropped and `no-new-privileges`. A hub can send tasks and
   roles; it cannot choose what is mounted or run anything outside the
   container. Contributors who want more isolation can add Docker options with
   `KINETIC_DOCKER_ARGS` (for example `--memory`, `--cpus`, or a separate
   network).
-- **What an agent could still do.** Because the agent holds the Claude login
-  and the pairing key inside the container, a task that hijacks it could use
-  the contributor's Claude quota or speak to the hub as their node until the
-  pairing is reset (`kinetic reset --yes`). Hubs bound what a node may send,
+- **Agents' credentials.** Each agent keeps its login in its own directory
+  under `~/.kinetic`: Claude Code in `~/.kinetic/claude`, Codex in
+  `~/.kinetic/codex` (`CODEX_HOME`), Gemini CLI in `~/.kinetic/gemini/.gemini`
+  (`GEMINI_CLI_HOME`; an API key given at setup is in `.gemini/.env`, mode
+  600) and OpenCode in `~/.kinetic/opencode` (its XDG directories). They are
+  OAuth tokens or API keys for the contributor's own plans. Every agent runs
+  in the same container, so a hijacked agent of one kind can read the others'
+  logins; enable only the agents you are willing to lend. `kinetic agents
+  disable NAME` stops using one; delete its directory to forget its login.
+- **Agents installed on demand.** Codex (`@openai/codex`), Gemini CLI
+  (`@google/gemini-cli`) and OpenCode (`opencode-ai`) are installed from the
+  npm registry with Bun into `~/.kinetic/tools` when the contributor enables
+  them (and again with `kinetic agents update`). That trusts those packages
+  and the registry as a global `npm install` would; their install scripts do
+  not run. Claude Code comes with the image, from Anthropic's installer.
+- **What an agent could still do.** Because the agent holds the logins of the
+  enabled agents and the pairing key inside the container, a task that
+  hijacks it could use the contributor's quota with those agents or speak to
+  the hub as their node until the pairing is reset (`kinetic reset --yes`). Hubs bound what a node may send,
   and every result is attributed to the account that produced it. The
   attempt's MCP token reaches only the hub's room and task tools for that
   attempt and expires with it.

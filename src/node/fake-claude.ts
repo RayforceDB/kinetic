@@ -1,9 +1,9 @@
 // A stand-in for `claude -p --output-format stream-json --verbose` in tests. It records how it was
 // called, edits the workspace like an agent would, and prints events shaped like the real CLI's.
-// FAKE_MODE: edit (default) · slow (edits, then waits to be stopped) · quota · fail · approval · handoff
+// FAKE_MODE (or FAKE_MODE_<AGENT> for one agent): edit (default) · slow (edits, then waits to be stopped) · quota · fail · approval · handoff
 import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-const mode=process.env.FAKE_MODE??'edit',log=process.env.FAKE_LOG;
+const mode=process.env.FAKE_MODE_CLAUDE??process.env.FAKE_MODE??'edit',log=process.env.FAKE_LOG;
 const prompt=await new Response(Bun.stdin.stream()).text();
 if(log)writeFileSync(join(log,`call-${Date.now()}-${process.pid}.json`),JSON.stringify({argv:process.argv.slice(2),prompt,cwd:process.cwd(),
  journal:existsSync('.kinetic/journal.jsonl')?readFileSync('.kinetic/journal.jsonl','utf8'):null,

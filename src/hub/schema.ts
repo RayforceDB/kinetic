@@ -421,6 +421,8 @@ export const migrations:((db:Database)=>void)[]=[
  },
  db=>stepsSchema(db),
  db=>eventsSchema(db),
+ // Which coding agent (claude, codex, gemini, opencode, ...) a node ran an attempt with, when it says.
+ db=>{if(!columns(db,'attempt').has('agent'))db.run('ALTER TABLE attempt ADD COLUMN agent TEXT')},
 ];
 export const schemaVersion=migrations.length;
 

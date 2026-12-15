@@ -2,7 +2,8 @@
 // render() returns exactly `height` lines (joined by "\n", no trailing newline),
 // each exactly `width` display columns, so a caller can redraw with "\x1b[H" + frame.
 
-export type Agent = { name: string; state: string; limit: number; held: number };
+// usage: what the agent used, shown after its name ("today 12k in · 1k out · $0.40").
+export type Agent = { name: string; state: string; limit: number; held: number; usage?: string };
 // repo, number, role and elapsed (seconds) are optional: when any job carries a role or an
 // elapsed time, the jobs table gains ROLE and TIME columns, and repo#number replaces the title.
 export type Job = {
@@ -219,7 +220,7 @@ type BodyLine = { segs: Seg[]; item?: number };
 function agentLines(agents: Agent[], cw: number): BodyLine[] {
   const rows = agents.map(a => {
     const held = count(a.held), limit = count(a.limit);
-    return { name: clean(a.name) || '(unnamed)', state: clean(a.state), held, limit, slots: `${held}/${limit}` };
+    return { name: clean(a.name) || '(unnamed)', usage: clean(a.usage), state: clean(a.state), held, limit, slots: `${held}/${limit}` };
   });
   const stateW = longest(rows.map(r => r.state), 5, 12) + 2;
   const numW = longest(rows.map(r => r.slots), 5, 11);
@@ -239,7 +240,7 @@ function agentLines(agents: Agent[], cw: number): BodyLine[] {
   const lines: BodyLine[] = [{ segs: columns(head, cols) }];
   if (!rows.length) lines.push({ segs: [[S.faint, 'No agents yet · press A to authorize one']] });
   rows.forEach((r, i) => {
-    const cells: Seg[][] = [[[S.text, r.name]], status(r.state, label)];
+    const cells: Seg[][] = [[[S.text, r.name], ...(r.usage ? [[S.faint, ` · ${r.usage}`] as Seg] : [])], status(r.state, label)];
     const num: Seg = [r.held > r.limit ? S.warn : S.muted, r.slots];
     if (slots) cells.push(bar ? [...meter(r.held, r.limit, 8), ...fit([num], numW + 1, 'right')] : [num]);
     lines.push({ segs: columns(cells, cols), item: i });
@@ -463,14 +464,14 @@ const ALWAYS = new Set(['↑↓', 'Q', '?']);
 
 // Every key with what it does, for the help overlay.
 const HELP: [string, string][] = [
-  ['↑ ↓', 'move between your agent and the tasks it runs'],
+  ['↑ ↓', 'move between your agents and the tasks they run'],
   ['+ -', 'let more or fewer agents run at once; work beyond the limit is handed back'],
   ['P', 'pause or resume; running tasks are handed back with their journal and changes'],
   ['J', 'choose projects: owner/name adds, -owner/name removes, all = every project'],
   ['?', 'show or hide this help · Esc also closes it'],
   ['Q', 'quit the dashboard'],
 ];
-const HELP_NOTE = 'Roles and tasks come from the hub; a task another agent started continues from its journal and changes. Limits are set from a shell: kinetic limits hours 22:00-07:00 · kinetic limits daily 20 · kinetic limits agents 2. The header shows your active hours and today\'s count.';
+const HELP_NOTE = 'Roles and tasks come from the hub; a task another agent started continues from its journal and changes. Limits are set from a shell: kinetic limits hours 22:00-07:00 · kinetic limits daily 20 · kinetic limits agents 2. The header shows your active hours and today\'s count. AGENTS has a row per enabled agent (Claude Code, Codex, Gemini CLI, OpenCode) with its tasks and what it used today; kinetic agents enables more.';
 
 /** Splits text into lines of at most `w` columns at spaces; a longer word is cut by fit(). */
 function wrap(text: string, w: number): string[] {

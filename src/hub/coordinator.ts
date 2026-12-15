@@ -15,7 +15,7 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  comment_url:string|null,pull_url:string|null,published_at:number|null,publish_tries:number,publish_error:string|null,created_at:number,ended_at:number|null,compacted:number,
  parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null};
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
- outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number};
+ outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null};
 export class Refused extends Error{constructor(readonly code:'denied'|'stale'|'invalid'|'not-found',message:string){super(message)}}
 
@@ -66,11 +66,15 @@ export function coordinator(store:Store,origin?:string){
   db.run('UPDATE task SET state=?,ended_at=? WHERE id=?',[state,store.now(),t.id]);
  }
 
+ // The agent CLI an attempt ran with, the first time its node names it.
+ function agentOf(a:Attempt,agent?:string){
+  if(agent&&!a.agent){db.run('UPDATE attempt SET agent=? WHERE task=? AND n=? AND agent IS NULL',[agent,a.task,a.n]);a.agent=agent}
+ }
  function usageIn(emit:Emit,t:Task,a:Attempt,u:{input_tokens:number,output_tokens:number,cost_usd?:number}){
   const input=Math.max(a.input_tokens,u.input_tokens),output=Math.max(a.output_tokens,u.output_tokens),cost=Math.max(a.cost_usd,u.cost_usd??0);
   if(input===a.input_tokens&&output===a.output_tokens&&cost===a.cost_usd)return {changed:false};
   db.run('UPDATE attempt SET input_tokens=?,output_tokens=?,cost_usd=? WHERE task=? AND n=?',[input,output,cost,t.id,a.n]);
-  emit('task.usage',String(t.id),{attempt:a.n,input_tokens:input,output_tokens:output,cost_usd:cost},true);
+  emit('task.usage',String(t.id),{attempt:a.n,input_tokens:input,output_tokens:output,cost_usd:cost,...a.agent?{agent:a.agent}:{}},true);
   // A subtree over its budget stops: its live tasks are cancelled.
   for(const b of overBudget(t.id)){
    const node=task(b)!;
@@ -290,6 +294,7 @@ export function coordinator(store:Store,origin?:string){
   journal(pin:string,p:TaskJournal){
    const {t,a}=owned(pin,p);
    return store.write(emit=>{
+    agentOf(a,p.agent);
     if(db.query('SELECT 1 FROM journal WHERE task=? AND attempt=? AND n=?').get(t.id,a.n,p.n))return {duplicate:true};
     const e=emit('task.journal',String(t.id),{attempt:a.n,n:p.n,entries:p.entries});
     db.run('INSERT INTO journal (task,attempt,n,seq) VALUES (?,?,?,?)',[t.id,a.n,p.n,e.seq]);
@@ -312,11 +317,12 @@ export function coordinator(store:Store,origin?:string){
   // Usage is cumulative per attempt: the hub keeps the largest figures it has seen.
   usage(pin:string,p:TaskUsage){
    const {t,a}=owned(pin,p);
-   return store.write(emit=>usageIn(emit,t,a,p));
+   return store.write(emit=>{agentOf(a,p.agent);return usageIn(emit,t,a,p)});
   },
   done(pin:string,p:TaskDone){
    const {t,a}=owned(pin,p);
    return store.write(emit=>{
+    agentOf(a,p.agent);
     if(p.usage&&check['task.usage']({...p.usage,task:p.task,attempt:p.attempt}))usageIn(emit,t,a,p.usage);
     if(a.outcome==='done')return {duplicate:true};
     // A result that arrives after its connection dropped is still taken while nobody else has the task.

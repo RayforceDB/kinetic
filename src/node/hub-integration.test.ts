@@ -22,7 +22,7 @@ async function setup(mode:string){
  const db=new Database(join(dir,'node.db'),{create:true});
  device(db);db.run('INSERT INTO device(id,account,publicKey,approved,login,hub) VALUES(1,?,?,1,?,?)',['a',n.publicKey,'contributor',h.url]);
  writeSettings(db,{enabled:true,agents:1});
- const node=startNode({db,origin:h.url,publicKey:n.publicKey,key:n.privateKey,claude:fakeClaude(root),work:join(root,'work'),gitBase,env:{FAKE_MODE:mode}});
+ const node=startNode({db,origin:h.url,publicKey:n.publicKey,key:n.privateKey,bins:{claude:fakeClaude(root)},state:root,work:join(root,'work'),gitBase,env:{FAKE_MODE:mode}});
  const events=(type:string):any[]=>h.db.query('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map((e:any)=>({subject:e.subject,...JSON.parse(e.data)}));
  const until=async(f:()=>boolean,ms=15000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(25)}};
  const open=()=>String(h.hub.coord.open({repo:'octo/demo',kind:'issue',number:3,ref:'main',role:'fix',title:'Fix the readme',authorId:1}).id);
