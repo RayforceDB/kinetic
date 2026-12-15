@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.0.4
 
 - Pipeline rules: the follow-ups a project always wants, opened by the hub
   itself. `rule_define {name, project?, on, roles, when?}`, `rule_list`,
