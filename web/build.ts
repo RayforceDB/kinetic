@@ -1,8 +1,7 @@
-// Builds three static bundles from the same sources:
-//   src/            -> ../panel  the operator's private, read-only panel
+// Builds the public site twice from the same sources:
 //   src/site/       -> ../site   the public site as a hub serves it (same-origin API)
 //   src/site/       -> ../docs   the public site on GitHub Pages (API on the hub's origin)
-// Each gets index.html, app.js and style.css; the site bundles also get img/.
+// Each gets index.html, app.js, style.css and img/.
 // Output is generated and committed; CI fails if rebuilding changes it.
 import { copyFile, mkdir, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -25,9 +24,9 @@ interface Target {
   src: string;
   out: string;
   /** Remote URLs the bundled script may contain, as host prefixes (React ships a few in strings). */
-  scriptHosts?: string[];
-  /** The public site: avatar images, the API base, the mono font and illustrations. */
-  site?: {
+  scriptHosts: string[];
+  /** Avatar images and the API base. */
+  site: {
     apiBase: string;
     /** CSP connect-src sources. */
     connect: string;
@@ -47,7 +46,6 @@ const siteHosts = [
 ];
 
 const targets: Target[] = [
-  { name: "panel", src: join(root, "src"), out: join(root, "..", "panel") },
   {
     name: "site",
     src: join(root, "src", "site"),
@@ -77,7 +75,7 @@ async function build(t: Target) {
     splitting: false,
     define: {
       "process.env.NODE_ENV": '"production"',
-      ...(t.site ? { KINETIC_API: JSON.stringify(t.site.apiBase) } : {}),
+      KINETIC_API: JSON.stringify(t.site.apiBase),
     },
   });
   check(js, `${t.name} script`);
@@ -91,28 +89,23 @@ async function build(t: Target) {
   check(css, `${t.name} stylesheet`);
   const faces = [
     `@font-face{font-family:Manrope;font-weight:200 800;src:url(data:font/woff2;base64,${(await font("@fontsource-variable/manrope", "manrope-latin-wght-normal.woff2")).toString("base64")})}`,
+    `@font-face{font-family:"JetBrains Mono";font-weight:100 800;font-display:swap;src:url(data:font/woff2;base64,${(await font("@fontsource-variable/jetbrains-mono", "jetbrains-mono-latin-wght-normal.woff2")).toString("base64")})}`,
   ];
-  if (t.site)
-    faces.push(
-      `@font-face{font-family:"JetBrains Mono";font-weight:100 800;font-display:swap;src:url(data:font/woff2;base64,${(await font("@fontsource-variable/jetbrains-mono", "jetbrains-mono-latin-wght-normal.woff2")).toString("base64")})}`,
-    );
   await Bun.write(join(t.out, "style.css"), (await readFile(join(t.out, "style.css"), "utf8")) + faces.join(""));
 
-  const csp = (html: string) => (t.site ? html.replaceAll("%CONNECT_SRC%", t.site.connect) : html);
+  const csp = (html: string) => html.replaceAll("%CONNECT_SRC%", t.site.connect);
   await Bun.write(join(t.out, "index.html"), csp(await readFile(join(t.src, "index.html"), "utf8")));
   const pages = ["index.html"];
-  if (t.site?.notFound) {
+  if (t.site.notFound) {
     await Bun.write(join(t.out, "404.html"), csp(await readFile(join(t.src, "404.html"), "utf8")));
     pages.push("404.html");
   }
   const images: string[] = [];
-  if (t.site) {
-    await mkdir(join(t.out, "img"), { recursive: true });
-    for (const f of (await readdir(join(t.src, "img"))).sort()) {
-      if (!/^[a-z0-9-]+\.webp$/.test(f)) throw Error(`unexpected image ${f}`);
-      await copyFile(join(t.src, "img", f), join(t.out, "img", f));
-      images.push(`img/${f}`);
-    }
+  await mkdir(join(t.out, "img"), { recursive: true });
+  for (const f of (await readdir(join(t.src, "img"))).sort()) {
+    if (!/^[a-z0-9-]+\.webp$/.test(f)) throw Error(`unexpected image ${f}`);
+    await copyFile(join(t.src, "img", f), join(t.out, "img", f));
+    images.push(`img/${f}`);
   }
 
   // Guard the strict CSP: no inline script, no inline style, no eval, no remote
@@ -121,9 +114,7 @@ async function build(t: Target) {
   const app = await readFile(join(t.out, "app.js"), "utf8");
   const style = await readFile(join(t.out, "style.css"), "utf8");
   const remote = /https?:\/\/(?!www\.w3\.org\/)/i;
-  const stray = t.scriptHosts
-    ? (app.match(/https?:\/\/[^\s"'`\\)<>]*/gi) ?? []).filter((u) => !t.scriptHosts!.some((h) => u.startsWith(h)))
-    : [];
+  const stray = (app.match(/https?:\/\/[^\s"'`\\)<>]*/gi) ?? []).filter((u) => !t.scriptHosts.some((h) => u.startsWith(h)));
   const problems: (string | false)[] = [
     remote.test(style) && "style.css references a remote URL",
     /@import|url\((?!["']?data:)/i.test(style) && "style.css loads external resources",
@@ -132,12 +123,8 @@ async function build(t: Target) {
   ];
   for (const page of pages) {
     const html = await readFile(join(t.out, page), "utf8");
-    let checked = html;
-    if (t.site) {
-      checked = checked.replace(new RegExp(`(img-src [^;"]*?) ${AVATARS.replace(/[.]/g, "\\.")}(?=[;"\\s])`), "$1");
-      if (t.site.connect.startsWith("https://"))
-        checked = checked.replace(`connect-src ${t.site.connect};`, "connect-src;");
-    }
+    let checked = html.replace(new RegExp(`(img-src [^;"]*?) ${AVATARS.replace(/[.]/g, "\\.")}(?=[;"\\s])`), "$1");
+    if (t.site.connect.startsWith("https://")) checked = checked.replace(`connect-src ${t.site.connect};`, "connect-src;");
     problems.push(
       /<script(?![^>]*\bsrc=)[^>]*>/i.test(html) && `${page} has an inline <script>`,
       /<style\b|\sstyle=/i.test(html) && `${page} has inline styles`,

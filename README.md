@@ -181,15 +181,16 @@ bun run typecheck
 bun run test
 sh packaging/build.sh          # the kinetic wrapper, the node image's sources and hub binaries into packaging/dist
 KINETIC_SOURCE=$PWD sh packaging/node/kinetic   # run the node from this checkout
-(cd web && bun install --frozen-lockfile --ignore-scripts && bun run build)   # panel/ and site/
+(cd web && bun install --frozen-lockfile --ignore-scripts && bun run build)   # site/ and docs/
 ```
 
 | Path | Contents |
 | --- | --- |
 | `src/node/` | The node, run in its container: pairing, bus client, outbox, agent runner, dashboard |
-| `src/hub/` | Server, pairing, open queue, GitHub App, REST API, operator CLIs |
-| `src/shared/` | Task packets and slot accounting used by both sides |
-| `web/` | Sources of the operator panel (`panel/`) and public site (`site/`) |
+| `src/hub/` | Event log, coordinator, bus, rooms, MCP, GitHub App and publishing, pairing, REST API, operator CLIs |
+| `src/shared/` | The bus protocol: message types and validators used by both sides |
+| `web/` | Sources of the public site, built into `site/` (served by the hub) and `docs/` (GitHub Pages) |
+| `site/`, `docs/` | The built site, committed; CI checks it matches `web/` |
 | `packaging/` | Release build, installer and wrapper tests, the node's container and wrapper (`packaging/node/`), hub service files (`packaging/hub/`) |
 
 Releases are cut by pushing a `vX.Y.Z` tag that matches `package.json`. CI

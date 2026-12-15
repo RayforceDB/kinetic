@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "kinetic-panel-web",
+      "name": "kinetic-web",
       "dependencies": {
         "@fontsource-variable/jetbrains-mono": "5.3.1",
         "@fontsource-variable/manrope": "5.3.2",
