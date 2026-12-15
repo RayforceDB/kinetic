@@ -211,3 +211,45 @@ test('finished work is not redone by a restart, a new push to the default branch
   expect(issue().length).toBe(2);
  }finally{await h.stop()}
 });
+
+test('heads only move forward: a late webhook or a slow read of GitHub never supersedes newer work',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ const B='b'.repeat(40),C='c'.repeat(40),D='d'.repeat(40);
+ const pr=()=>gh.items.get('octo/project')![0]!.pr!;
+ try{
+  pr().updatedAt='2026-12-01T10:00:00Z';
+  await h.hub.start();
+  expect(tasks(h).filter(t=>t.number===5)).toEqual([expect.objectContaining({ref:B,state:'open'})]);
+  // c is pushed after b.
+  const late=gh.payload('synchronize','octo/project',5);   // what GitHub sent when b was pushed, delivered late below
+  pr().head=C;pr().updatedAt='2026-12-01T10:05:00Z';
+  await h.webhook('pull_request',gh.payload('synchronize','octo/project',5));
+  const atC=tasks(h).find(t=>t.number===5&&t.ref===C)!;
+  expect(atC.state).toBe('open');
+  // The push of b, delivered after the push of c: nothing changes.
+  const r=await (await h.webhook('pull_request',late)).json() as any;
+  expect(r.result).toContain('older head');
+  expect(h.hub.coord.task(atC.id)!.state).toBe('open');
+  expect(tasks(h).filter(t=>t.number===5&&t.state==='open')).toEqual([expect.objectContaining({ref:C})]);
+  expect(h.db.query("SELECT head FROM item WHERE number=5").get()).toEqual({head:C});
+  // A label added on an old snapshot asks for the work at the head the hub knows.
+  const labelled=gh.payload('labeled','octo/project',5,{label:{name:'kinetic:fix'}}) as any;
+  labelled.pull_request.head.sha=B;labelled.pull_request.updated_at='2026-12-01T10:01:00Z';labelled.pull_request.labels.push({name:'kinetic:fix'});
+  await h.webhook('pull_request',labelled);
+  expect(tasks(h).filter(t=>t.number===5&&t.role==='fix')).toEqual([expect.objectContaining({ref:C,state:'open'})]);
+  // A reconciliation whose read of GitHub predates the push of c (a replica behind): the work at c stands.
+  pr().head=B;pr().updatedAt='2026-12-01T10:00:00Z';
+  await h.hub.github.reconcileProject('octo/project');
+  expect(h.hub.coord.task(atC.id)!.state).toBe('open');
+  expect(tasks(h).filter(t=>t.number===5&&t.ref===B&&t.state==='open')).toEqual([]);
+  expect(h.db.query("SELECT head FROM item WHERE number=5").get()).toEqual({head:C});
+  // A newer head read from GitHub (a webhook that never came) does move it forward.
+  pr().head=D;pr().updatedAt='2026-12-01T10:09:00Z';
+  await h.hub.github.reconcileProject('octo/project');
+  expect(h.hub.coord.task(atC.id)!.state).toBe('superseded');
+  expect(tasks(h).filter(t=>t.number===5&&t.role==='review'&&t.state==='open')).toEqual([expect.objectContaining({ref:D})]);
+  // The opening itself refuses a head the pull request moved past.
+  expect(()=>h.hub.coord.open({repo:'octo/project',kind:'pr',number:5,ref:B,role:'audit',title:'x'})).toThrow('is at dddddddddddd now');
+ }finally{await h.stop()}
+});

@@ -141,7 +141,7 @@ export function busClient(address:string,headers?:Record<string,string>):BusClie
 // commit, issues and pull requests with labels, comments, and the git data API.
 // allow: the merge methods the repository allows (all by default); required: its default branch's required checks.
 export type FakeRepo={id:number,full_name:string,private?:boolean,default_branch?:string,files?:Record<string,string>,head?:string,allow?:{merge?:boolean,squash?:boolean,rebase?:boolean},required?:string[]};
-export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string},state?:'open'|'closed'};
+export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string,updatedAt?:string},state?:'open'|'closed'};
 export type FakeFile={filename:string,status:string,additions:number,deletions:number};
 export type FakeGitHub=ReturnType<typeof fakeGitHub>;
 let rsaPem:string|null=null;
@@ -342,7 +342,7 @@ export function fakeGitHub(){
   return json({message:'Not Found'},404);
  }) as unknown as typeof fetch;
  function pullJson(repo:FakeRepo,i:FakeItem){
-  return {number:i.number,state:i.state??'open',draft:!!i.pr!.draft,merged:!!i.pr!.merged,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
+  return {number:i.number,state:i.state??'open',...i.pr!.updatedAt?{updated_at:i.pr!.updatedAt}:{},draft:!!i.pr!.draft,merged:!!i.pr!.merged,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:1,
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
  }

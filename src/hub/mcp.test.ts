@@ -22,7 +22,7 @@ test('MCP needs a bearer token; operators get the steering tools, agents only th
   const init=await h.mcp(op,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'test',version:'1'}});
   expect(init.result).toMatchObject({protocolVersion:'2025-06-18',serverInfo:{name:'kinetic-hub'},capabilities:{tools:{},resources:{}}});
   const names=(await h.mcp(op,'tools/list')).result.tools.map((t:any)=>t.name).sort();
-  expect(names).toEqual(['capacity','contributors_list','events_since','item_close','item_comment','item_get','item_give','item_labels','item_merge','item_reopen','item_review','item_update_branch','item_withdraw','mute','node_get','nodes_list','project_items','role_define','role_remove','room_create','room_post','room_read','rooms_list','rule_define','rule_list','rule_remove','task_cancel','task_get','task_instruct','task_prioritize','task_reopen','tasks_list','token_create','token_revoke','unmute','usage_summary','waiting_list']);
+  expect(names).toEqual(['capacity','contributors_list','events_since','item_close','item_comment','item_get','item_give','item_labels','item_merge','item_reopen','item_review','item_update_branch','item_withdraw','mute','node_get','nodes_list','project_items','role_define','role_remove','room_create','room_post','room_read','rooms_list','rule_define','rule_list','rule_remove','task_cancel','task_get','task_instruct','task_prioritize','task_reopen','task_republish','tasks_list','token_create','token_revoke','unmute','usage_summary','waiting_list']);
   for(const n of names)expect(n).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
   open(h);
   const {assign}=await working(h,'alice',7);

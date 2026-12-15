@@ -104,6 +104,9 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  lines.push('',toolchainNote(tools));
  lines.push('','Work in this directory. Do not push and do not open pull requests yourself: the changes you leave in the working tree '+
   'are collected and proposed as a pull request, and your final message is posted on the '+what+'. End with that final message.');
+ // The hub reads the verdict of a review or audit to show where the pull request stands (task.verdict).
+ if(a.kind==='pr')lines.push('','If you review or audit the pull request rather than change it, make the last line of your final message exactly VERDICT: approve (it can be merged as it is), '+
+  'VERDICT: changes (it needs changes first) or VERDICT: comment (you cannot tell).');
  return lines.join('\n');
 }
 

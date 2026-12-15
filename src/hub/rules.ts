@@ -131,6 +131,9 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   const opened:string[]=[],skipped:{role:string,reason:string,task?:string}[]=[];
   for(const r of rule.roles){
    if(!coord.role(r.role,i.repo)){skipped.push({role:r.role,reason:'no-role'});continue}
+   // A head the pull request has moved past (a late webhook, a slow read): the newer head's work stands.
+   const now=i.kind==='pr'?coord.currentHead(i.repo,i.number):null;
+   if(now&&now!==head){skipped.push({role:r.role,reason:'older-head'});continue}
    // Never the same work twice: a task for this item, role and head (for an issue, any live or finished one) is enough.
    const had=i.kind==='pr'
     ?db.query<{id:number},[string,number,string,string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ref=? AND parent IS NULL ORDER BY id DESC LIMIT 1").get(i.repo,i.number,r.role,head)
@@ -201,6 +204,9 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   // A pull request moved to a new head: what was done for an older one is stale.
   headMoved(repo:string,number:number,head:string){
    return store.write(emit=>{
+    // Only the head the pull request is at now makes others stale, never an older one told late.
+    const now=coord.currentHead(repo,number);
+    if(now&&now!==head)return 0;
     const rows=db.query<{id:number,ref:string},[string,number,string]>("SELECT id,ref FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL AND state='done' AND ref<>? AND stale_at IS NULL").all(repo,number,head);
     for(const t of rows){
      db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);

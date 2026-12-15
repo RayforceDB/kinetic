@@ -1,6 +1,6 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {isRepo,isRoleName} from '../shared/bus';
-import type {Coordinator,Opening} from './coordinator';
+import {Refused,type Coordinator,type Opening} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {readText} from './http';
 import {applyRepos,dropInstallation,listProjects,syncProjects} from './registry';
@@ -67,7 +67,8 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const opened:number[]=[];
   for(const role of names){
    if(!coord.role(role,o.repo)){log({level:'warn',job:'intake',repo:o.repo,number:o.number,missingRole:role});continue}
-   opened.push(coord.open({...o,role}).id);
+   try{opened.push(coord.open({...o,role}).id)}
+   catch(e){if(!(e instanceof Refused&&e.code==='stale'))throw e;log({level:'info',job:'intake',repo:o.repo,number:o.number,role,skipped:e.message})}
   }
   return opened;
  }
@@ -121,8 +122,19 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    return role?`cancelled ${coord.cancelItem(repo,item.number,'unlabeled',role)}`:'ignored';
   }
   if(!['labeled','opened','reopened','ready_for_review','synchronize'].includes(action))return 'ignored';
-  const ruled=await ruleEvent(kind,action,p,item,repo);
-  const labelled=await labelEvent(kind,action,p,item,repo);
+  // A webhook GitHub sent before a newer head arrived (delivered late): its head is not the pull
+  // request's any more. A push it reports was already handled; anything else it asks for is done at
+  // the head the hub knows.
+  let it=item;
+  if(kind==='pr'){
+   const head=items.head(repo,item.number);
+   if(head&&typeof item.head?.sha==='string'&&head!==item.head.sha){
+    if(action==='synchronize')return `${noted}; older head ${String(item.head.sha).slice(0,12)}, at ${head.slice(0,12)} already`;
+    it={...item,head:{...item.head,sha:head}};
+   }
+  }
+  const ruled=await ruleEvent(kind,action,p,it,repo);
+  const labelled=await labelEvent(kind,action,p,it,repo);
   return ruled?`${labelled}; ${ruled}`:labelled;
  }
  // Kinetic's own pull request: on a kinetic/task-N branch of the repository, or one a task's pull_url names.
@@ -211,7 +223,8 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   void (async()=>{
    const pr=record(await app.installationJson(inst,`/repos/${repo}/pulls/${number}`));
    if(!pr||pr.state!=='open')return;
-   const o=pullOpening(repo,pr);
+   const head=items.observe(repo,pr);
+   const o=pullOpening(repo,head?{...pr,head:{...pr.head,sha:head}}:pr);
    if(o)await rules.fire(['pull_request.kinetic','pull_request.opened'],ruleItem('pr',pr,o));
   })().catch(err=>log({level:'error',job:'rules',repo,number,error:String((err as Error)?.message??err).slice(0,300)}));
  });
@@ -231,15 +244,18 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const seen=new Set<string>();let opened=0;
   const info=record(await app.installationJson(inst,`/repos/${project.fullName}`));
   const defaultBranch=typeof info?.default_branch==='string'?info.default_branch:'main';
-  const items=new Map<number,Record<string,any>>();
-  for(const label of labels)for(const i of await list(inst,`/repos/${project.fullName}/issues?labels=${label}&state=open`))if(posInt(i?.number))items.set(i.number,i);
-  for(const item of items.values()){
+  const labelled=new Map<number,Record<string,any>>();
+  for(const label of labels)for(const i of await list(inst,`/repos/${project.fullName}/issues?labels=${label}&state=open`))if(posInt(i?.number))labelled.set(i.number,i);
+  for(const item of labelled.values()){
    const kind=item.pull_request?'pr':'issue';
    let o:Omit<Opening,'role'>|null;
    if(kind==='pr'){
     const pr=record(await app.installationJson(inst,`/repos/${project.fullName}/pulls/${item.number}`));
     if(!pr||pr.state!=='open'||pr.draft===true)continue;
     o=pullOpening(project.fullName,{...pr,labels:item.labels});
+    // What GitHub answered may predate a push a webhook told meanwhile: the newer head stands.
+    const head=items.observe(project.fullName,pr);
+    if(o&&head)o={...o,ref:head};
    }else o=await issueOpening(project.fullName,item,defaultBranch,inst);
    if(!o)continue;
    const names=roles(item,kind);
