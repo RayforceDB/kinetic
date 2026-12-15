@@ -46,6 +46,8 @@ curl -fsS "${url}healthz" | grep -qx '{"ok":true}'
 curl -fsS "$url" | grep -q '<html'
 curl -fsS "${url}app.js" > /dev/null
 curl -fsS "${url}style.css" > /dev/null
+curl -fsS -o "$work/hero.webp" "${url}img/hero-1280.webp"
+head -c 12 "$work/hero.webp" | grep -q WEBP
 KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" health --config="$work/hub.env"
 "$binary" backup "$work/backup.db" --config="$work/hub.env" 2> "$work/backup.log"
 grep -q 'schema version' "$work/backup.log"
