@@ -219,12 +219,33 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  const finished=(repo:string,number:number,role:string,ref:string|null)=>!!db.query(
   `SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state='done'${ref?' AND ref=?':''} LIMIT 1`)
   .get(...(ref?[repo,number,role,ref]:[repo,number,role]) as [string,number,string]);
- // Opens tasks for a project's labelled open items, and cancels live tasks whose label or item is gone.
+ // Why a live task the label listings did not account for is to end, asked of GitHub for its item
+ // as it is now (the listings may lag, or a label may have been added since); null keeps it. A task
+ // a pipeline rule opened (rule_task) was never owned by a label, so only its item closing ends it
+ // here; a new head supersedes it when something opens work there (Coordinator.open). An item that
+ // cannot be read now is left alone: the next webhook or start-up decides.
+ async function staleReason(inst:number,repo:string,t:{id:number,kind:string,number:number,role:string}):Promise<string|null>{
+  let r:{status:number,body:unknown};
+  try{r=await app!.installationCall(inst,'GET',`/repos/${repo}/${t.kind==='pr'?'pulls':'issues'}/${t.number}`)}
+  catch(e){log({level:'warn',job:'reconcile',repo,number:t.number,task:t.id,error:String((e as Error)?.message??e).slice(0,200)});return null}
+  if(r.status===404||r.status===410)return 'gone';
+  const item=record(r.body);
+  if(r.status!==200||!item){log({level:'warn',job:'reconcile',repo,number:t.number,task:t.id,status:r.status});return null}
+  if(item.state!=='open')return 'closed';
+  if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND task=?').get(repo,t.number,t.role,t.id))return null;
+  if(!roles(item,t.kind==='pr'?'pr':'issue').includes(t.role))return 'no longer labelled';
+  return t.kind==='pr'&&item.draft===true?'draft':null;
+ }
+ // Opens tasks for a project's labelled open items, and cancels live tasks whose label or item is
+ // gone (staleReason).
  async function reconcileProject(repo:string){
   if(!app)return {opened:0,cancelled:0};
   const project=listProjects(db).find(p=>p.fullName.toLowerCase()===repo.toLowerCase());
   if(!project)return {opened:0,cancelled:0};
   const inst=project.installationId;
+  // The live tasks as the scan starts: only these can be found stale by it. A task a webhook opens
+  // while the scan runs (a label added meanwhile) knows more than the listings below.
+  const before=db.query<{id:number},[string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND parent IS NULL AND state IN ('open','assigned','waiting')").all(project.fullName).map(t=>t.id);
   const all=(await list(inst,`/repos/${project.fullName}/labels`)).map(l=>l?.name).filter((n:unknown):n is string=>typeof n==='string');
   await ensureLabels(inst,project.fullName,all);
   const labels=all.filter(n=>roleFor(n,'pr')!==null);
@@ -249,8 +270,14 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    opened+=openFor(o,names.filter(r=>!finished(project.fullName,item.number,r,kind==='pr'?o.ref:null))).length;
   }
   let cancelled=0;
-  for(const t of db.query<{number:number,role:string},[string]>("SELECT DISTINCT number,role FROM task WHERE lower(repo)=lower(?) AND parent IS NULL AND state IN ('open','assigned','waiting')").all(project.fullName))
-   if(!seen.has(`${t.number} ${t.role}`))cancelled+=coord.cancelItem(project.fullName,t.number,'no longer labelled',t.role);
+  const isLive=(id:number)=>{const t=coord.task(id);return t&&['open','assigned','waiting'].includes(t.state)?t:null};
+  for(const id of before){
+   const t=isLive(id);
+   if(!t||seen.has(`${t.number} ${t.role}`))continue;
+   const why=await staleReason(inst,project.fullName,t);
+   // Asked again after the await: the task may have ended or been superseded meanwhile.
+   if(why&&isLive(id)){coord.cancel(id,why);cancelled++}
+  }
   return {opened,cancelled};
  }
 

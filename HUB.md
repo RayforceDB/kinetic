@@ -421,7 +421,12 @@ secret set:
     until they are ready for review.
 - **Start-up reconciliation**, once: the registry is synced with GitHub, every
   active project's open items with a `kinetic` label are taken in, and live
-  tasks whose label or item is gone are cancelled. Finished tasks not yet
+  tasks whose label or item is gone are cancelled. Before a task the label
+  listings missed is cancelled, its item is read again from GitHub: it is
+  kept if it carries the role's label now, if a pipeline rule opened it (a
+  rule's task has no label to lose) or if the item cannot be read; otherwise
+  it ends with the reason `gone`, `closed`, `draft` or `no longer labelled`.
+  Tasks opened while the scan runs are left alone. Finished tasks not yet
   published are published. There are no periodic loops.
 - **Publishing**, the moment a task is done (`task.done`):
   - a non-empty final patch becomes a branch `kinetic/task-ID`, created by the

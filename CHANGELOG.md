@@ -3,6 +3,16 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- Start-up reconciliation no longer cancels work as "no longer labelled" when
+  it was opened by a pipeline rule (such tasks carry no label by design), when
+  its label was added while the scan ran, or when GitHub's label listing lags.
+  A task the listings missed is checked against its item as it is now; it
+  still ends when the label is really gone (`no longer labelled`), the item is
+  closed (`closed`), deleted (`gone`) or a labelled pull request became a
+  draft (`draft`).
+
 ## 1.0.4
 
 - Pipeline rules: the follow-ups a project always wants, opened by the hub

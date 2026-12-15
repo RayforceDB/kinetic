@@ -120,6 +120,38 @@ test('a task finishing after its pull request moved is stale, and its result say
  }finally{await h.stop()}
 });
 
+// Issue #21: a rule's task has no label to lose; start-up ends it only when its item is gone or closed.
+test('start-up keeps a rule\'s task on an open unlabelled pull request and cancels it once the pull request closes',async()=>{
+ const gh=world();
+ const {h,op}=await setup(gh);
+ const cancelled=()=>events(h,'task.cancelled').map(e=>[e.subject,e.reason]);
+ try{
+  await h.tool(op,'rule_define',{name:'review-kinetic',on:'pull_request.kinetic',roles:[{role:'review'},{role:'audit-a'}]});
+  await h.webhook('pull_request',gh.payload('opened',repo,20));
+  expect(tasks(h).map(t=>[t.number,t.role,t.ref,t.state])).toEqual([[20,'review',head1,'open'],[20,'audit-a',head1,'open']]);
+  // The head has not moved and the pull request has no kinetic label, by design.
+  expect(await h.hub.github.reconcile()).toMatchObject({cancelled:0,failed:0});
+  expect(tasks(h).map(t=>t.state)).toEqual(['open','open']);
+  // A new head: the rule opens there and supersedes the old tasks; start-up leaves the new ones alone.
+  item(gh,20).pr!.head=head2;
+  await h.webhook('pull_request',gh.payload('synchronize',repo,20));
+  expect(tasks(h).map(t=>[t.ref,t.state])).toEqual([[head1,'superseded'],[head1,'superseded'],[head2,'open'],[head2,'open']]);
+  expect(await h.hub.github.reconcile()).toMatchObject({cancelled:0});
+  // The rule firing again opens nothing twice.
+  await h.webhook('pull_request',gh.payload('reopened',repo,20));
+  expect(tasks(h)).toHaveLength(4);
+  expect(cancelled()).toEqual([]);
+  // Taking off a label explicitly still ends the work for its role.
+  await h.webhook('pull_request',gh.payload('unlabeled',repo,20,{label:{name:'kinetic:audit-a'}}));
+  expect(cancelled()).toEqual([['4','unlabeled']]);
+  // Closed while the hub was down: start-up cancels what is left, as closed.
+  item(gh,20).state='closed';
+  expect(await h.hub.github.reconcile()).toMatchObject({cancelled:1});
+  expect(tasks(h).map(t=>t.state)).toEqual(['superseded','superseded','cancelled','cancelled']);
+  expect(cancelled()).toEqual([['4','unlabeled'],['3','closed']]);
+ }finally{await h.stop()}
+});
+
 test('filters: drafts, bots, labels, base branches and changed paths',async()=>{
  const gh=world();
  gh.files.set(`${repo}#21`,[{filename:'docs/guide.md',status:'modified',additions:1,deletions:0}]);
