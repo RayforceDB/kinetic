@@ -245,3 +245,42 @@ test('metrics: merged fixes, lead times between stages, queue wait, rework and w
   await expect(board.request('metrics',{})).rejects.toThrow('operators');
  }finally{await h.stop()}
 });
+
+test('pr_status: a stacked pull request whose base branch has a slash (kinetic/task-N) is resolved, listed and told',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push(
+  {number:2891,title:'Groundwork',labels:[],user,pr:{head:'1'.repeat(40),headRef:'kinetic/task-510',mergeableState:'clean'}},
+  {number:2892,title:'On top',labels:[],user,pr:{head:'2'.repeat(40),headRef:'kinetic/task-511',base:'kinetic/task-510',mergeableState:'clean'}},
+  {number:2893,title:'Odd base',labels:[],user,pr:{head:'3'.repeat(40),headRef:'odd',base:'feat&x=1',mergeableState:'clean'}},
+ );
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  const token=createToken(h.db,'brain');
+  // Kinetic has a part in #2892: a review queued on it.
+  h.hub.coord.open({repo,kind:'pr',number:2892,ref:'2'.repeat(40),role:'review',title:'On top'});
+  let s=await h.tool(token,'pr_status',{repo,number:2892});
+  expect(s).toMatchObject({number:2892,base:{ref:'kinetic/task-510'},ready_to_merge:false,
+   depends_on:[{number:2891,why:'stacked',state:'open',merged:false,url:`https://github.com/${repo}/pull/2891`}]});
+  expect(kinds(s)).toContain('dependency');
+  // The slash is sent as is, never percent-encoded (the path check refuses '%').
+  expect(gh.calls.some(c=>c.includes('head=octo:kinetic/task-510&'))).toBe(true);
+  // Listed by prs_status, not dropped as failed, and a pr.status event tells its blockers.
+  const all=await h.tool(token,'prs_status',{repo});
+  expect(all.failed).toBeUndefined();
+  expect(all.prs.map((p:any)=>p.number)).toEqual([2892]);
+  await h.hub.prs.check(repo,2892);
+  expect(events(h,'pr.status').filter(e=>e.number===2892).at(-1)).toMatchObject({subject:`${repo}#2892`,ready_to_merge:false,
+   blockers:expect.arrayContaining([expect.objectContaining({kind:'dependency'})])});
+  // Its base merged: nothing in the way any more.
+  gh.items.get(repo)![0]!.pr!.merged=true;gh.items.get(repo)![0]!.state='closed';
+  s=await h.hub.prs.get(repo,2892,true);
+  expect(s.depends_on).toEqual([{number:2891,why:'stacked',state:'merged',merged:true,url:`https://github.com/${repo}/pull/2891`}]);
+  expect(kinds(s)).not.toContain('dependency');
+  // A base the lookup cannot ask about safely: not ready, a dependency blocker says why.
+  s=await h.hub.prs.get(repo,2893,true);
+  expect(s).toMatchObject({base:{ref:'feat&x=1'},depends_on:[],ready_to_merge:false});
+  expect(s.blockers).toContainEqual({kind:'dependency',detail:expect.stringContaining('feat&x=1')});
+ }finally{await h.stop()}
+});
