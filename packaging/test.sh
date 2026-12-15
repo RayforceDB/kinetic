@@ -251,6 +251,8 @@ wrap limits agents 3
 has "docker exec --interactive kinetic-node kinetic limits agents 3" "$calls"
 wrap agents enable codex gemini
 has "docker exec --interactive kinetic-node kinetic agents enable codex gemini" "$calls"
+wrap status --json --check
+has "docker exec --interactive kinetic-node kinetic status --json --check" "$calls"
 wrap up
 contains 'already running' "$engine_dir/out"
 lacks 'build' "$calls"

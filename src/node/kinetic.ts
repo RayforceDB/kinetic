@@ -10,7 +10,7 @@ import {startNode,type Snapshot} from './node';
 import {notify,socketPath,watch} from './control';
 import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
-import {describeLimits,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
+import {describeLimits,formatHours,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
 import {readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
 import {applyScopeInput} from './scope-prompt';
 import {blocked,parseAgentNames,readAgents,setAgent} from './agents';
@@ -26,7 +26,7 @@ const COMMANDS:[string,string][]=[
  ['start','Set up if needed, then run the node with the dashboard in this terminal'],
  ['first-run','The guided setup; --all asks every step again'],
  ['dashboard','Watch the running node'],
- ['status','Show pairing, choices, limits, usage and the running node'],
+ ['status','Show pairing, choices, limits, usage and the running node; --json as one object, --check for the exit code'],
  ['pause','Take no new work; running tasks are handed back with their journal and changes'],
  ['resume','Take work again (also after an agent\'s usage limit)'],
  ['agents','Show the agents: agents enable|disable NAME... | login NAME | model NAME MODEL|default | update'],
@@ -44,7 +44,7 @@ const argsOk=cmd==='projects'?rest.length===0||(rest[0]==='all'&&rest.length===1
  :cmd==='limits'?rest.length===0||(rest.length===2&&['hours','daily','agents'].includes(rest[0]!))
  :cmd==='reset'?rest.length<=1&&(!rest.length||rest[0]==='--yes')
  :cmd==='first-run'?rest.length<=1&&(!rest.length||rest[0]==='--all')
- :cmd==='status'?rest.length<=1&&(!rest.length||rest[0]==='--check')
+ :cmd==='status'?new Set(rest).size===rest.length&&rest.every(a=>a==='--check'||a==='--json')
  :cmd==='agents'?rest.length===0||(['enable','disable'].includes(rest[0]!)&&rest.length>1)||(rest[0]==='login'&&rest.length===2)
   ||(rest[0]==='model'&&rest.length===3)||(rest[0]==='update'&&rest.length<=2)
  :rest.length===0;
@@ -176,10 +176,23 @@ function nodeOptions(db:Database,origin:string){
  return {db,origin,publicKey,key,state:dir,work:process.env.KINETIC_WORK||join(tmpdir(),'kinetic-work'),
   gitBase:process.env.KINETIC_GIT_BASE||undefined,socket:socketPath()};
 }
+// kinetic status --check: no summary, an exit code (78: not set up) and why on stderr.
+function check(problem:ReturnType<typeof ready>){if(problem)console.error(problem==='unpaired'?'Not set up yet: run kinetic.':'The pairing key is missing: kinetic reset --yes, then kinetic.');process.exitCode=problem?78:0}
 async function status(db:Database,origin:string){
  const d=device(db),s=readSettings(db),w=want(db),u=usageTotals(db);
  const problem=ready(db);
- if(rest[0]==='--check'){if(problem)console.error(problem==='unpaired'?'Not set up yet: run kinetic.':'The pairing key is missing: kinetic reset --yes, then kinetic.');process.exitCode=problem?78:0;return}
+ if(rest.includes('--json')){
+  // The text below as one object, from the same sources; with --check, the same exit code.
+  const l=limitState(db),f=await follow(),snap=f?.source.snapshot();f?.close();
+  console.log(JSON.stringify({paired:!!d?.approved,login:d?.approved?d.login??null:null,hub:origin,key:problem!=='key',
+   enabled:s.enabled,paused:s.paused,reason:w.reason?REASON[w.reason]:null,
+   agents:{limit:s.agents,enabled:readAgents(db).filter(a=>a.enabled).map(a=>a.name)},
+   projects:w.projects,hours:l.hours?formatHours(l.hours):null,daily:{cap:l.daily,today:l.today},usage:u,
+   node:!f?{running:false}:!snap?{running:true}:{running:true,online:snap.connection.kind==='online',connection:snap.connection.text,tasks:snap.running.length,outbox:snap.outbox}}));
+  if(rest.includes('--check'))check(problem);
+  return;
+ }
+ if(rest[0]==='--check'){check(problem);return}
  say(d?.approved?`Paired as ${d.login?'@'+d.login:'(unknown login)'} · hub ${origin}`:`Not paired · hub ${origin}`);
  if(problem==='key')say('The key of this pairing is missing: kinetic reset --yes, then kinetic.');
  say(`Kinetic: ${s.enabled?'enabled':'not enabled'} · up to ${s.agents} at once${w.reason?` · not taking work: ${REASON[w.reason]}`:''}`);

@@ -33,7 +33,7 @@ Usage: kinetic [command]
   up          Start Kinetic in the background; it starts again after a reboot until kinetic down
   down        Stop it; running tasks go back to the hub with their work
   logs        Follow what it does
-  status      Pairing, choices, limits, usage and running tasks
+  status      Pairing, choices, limits, usage and running tasks; status --json prints one JSON object
   pause       Take no new work; running tasks go back to the hub with their work
   resume      Take work again
   projects    Show or choose projects: projects all | add OWNER/NAME... | remove OWNER/NAME...

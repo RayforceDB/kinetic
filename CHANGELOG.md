@@ -102,7 +102,8 @@ worked on them.
 - Commands: `kinetic` (setup, then the dashboard), `setup`, `up`, `down`,
   `logs`, `status`, `pause`, `resume`, `limits`, `projects`, `agents`
   (`enable`/`disable NAME...`, `login NAME`, `model NAME MODEL|default`,
-  `update`), `reset`.
+  `update`), `reset`. `kinetic status --json` prints the status as one JSON
+  object for scripts and monitoring.
 - With several agents, each task goes to the enabled agent running the fewest
   tasks, in turn on a tie. An agent out of quota hands its task back and takes
   no work until its reset; the others keep working, and the node only offers
