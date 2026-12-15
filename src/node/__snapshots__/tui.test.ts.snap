@@ -1,0 +1,160 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`snapshots: the dashboard idle, with running tasks, help, and the projects picker: idle 1`] = `
+"    ▄█████▀   K I N E T I C   node atlas · @octocat                                                            ● Online
+   ▄████▀     hub hub.example   Kinetic 0.2.0
+  ▄█▀██▄      Active hours any time   Today 0 tasks · no daily cap
+ ▀▀▀ ▀███▄    ● Taking work · up to 2 at once
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  AGENTS 1 on                                                                                   STATE             TASKS
+▌ ■ Claude Code  ✓ signed in                                                                    ● Ready        ──   0/2
+  □ Codex        ✓ signed in                                                                    ○ Off
+  □ Gemini CLI   ✓ signed in                                                                    ○ Off
+  □ OpenCode     ○ not signed in                                                                ○ Off
+
+  PROJECTS all registered projects  J to choose
+
+  JOBS 0  TITLE                                                                                          AGENT  STATE
+  No jobs
+
+  YOUR CONTRIBUTION  0 today · 0 7 days · 0 all time
+  Today 0 in · 0 out
+  All time 0 in · 0 out
+
+  ACTIVITY last 1
+  11:59 ◆ connection Online
+
+
+
+
+
+
+
+ ↑↓ move  Space on/off  S sign in  +/- agents  P pause  J proj  H hours  D cap  ? help  Q quit"
+`;
+
+exports[`snapshots: the dashboard idle, with running tasks, help, and the projects picker: running 1`] = `
+"    ▄█████▀   K I N E T I C   node atlas · @octocat                                                            ● Online
+   ▄████▀     hub hub.example   Kinetic 0.2.0
+  ▄█▀██▄      Active hours 22:00-07:00 · ● inside   Today 4/20 tasks
+ ▀▀▀ ▀███▄    ● Taking work · up to 2 at once
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  AGENTS 3 on                                                                            STATE                    TASKS
+  ■ Claude Code  ✓ signed in                                                             ● Ready               ━─   1/2
+  ■ Codex        ✓ signed in                                                             ● Ready               ━━   2/2
+  ■ Gemini CLI   ✓ signed in                                                             ● Out of quota        ──   0/2
+  □ OpenCode     ○ not signed in                                                         ○ Off
+
+  PROJECTS all registered projects  J to choose
+
+  JOBS 3  TASK                                                          ROLE       TIME  AGENT   STATE
+▌ RayforceDB/rayforce#412                                               review  12m 34s  claude  ● running
+    42 events · Edit · 182.3k in · 9.1k out · $0.84
+  RayforceDB/kinetic#88                                                 fix      2m 08s  codex   ● running
+    continued from another agent · 17 events · Edit · 182.3k in · 9.1k out · $0.84
+  ↳ RayforceDB/kinetic#88                                               test        41s  codex   ● waiting for approval
+      42 events · Edit
+
+  YOUR CONTRIBUTION  0 today · 0 7 days · 0 all time
+  Today 0 in · 0 out
+  All time 0 in · 0 out
+
+  ACTIVITY last 1
+  11:59 ◆ connection Online
+
+ ✓ Up to 3 at once
+ ↑↓ move  Space on/off  S sign in  +/- agents  P pause  J proj  H hours  D cap  ? help  Q quit"
+`;
+
+exports[`snapshots: the dashboard idle, with running tasks, help, and the projects picker: running 80x24 1`] = `
+"    ▄█████▀   K I N E T I C   node atlas · @octocat                    ● Online
+   ▄████▀     hub hub.example   Kinetic 0.2.0
+  ▄█▀██▄      Active hours 22:00-07:00 · ● inside   Today 4/20 tasks
+ ▀▀▀ ▀███▄    ● Taking work · up to 2 at once
+────────────────────────────────────────────────────────────────────────────────
+  AGENTS 3 on                                    STATE                    TASKS
+  ■ Claude Code  ✓ signed in                     ● Ready               ━─   1/2
+  ■ Codex        ✓ signed in                     ● Ready               ━━   2/2
+  ■ Gemini CLI   ✓ signed in                     ● Out of quota        ──   0/2
+  □ OpenCode     ○ not signed in                 ○ Off
+
+  PROJECTS all registered projects  J to choose
+
+  JOBS 3  TASK                  ROLE       TIME  AGENT   STATE
+▌ RayforceDB/rayforce#412       review  12m 34s  claude  ● running
+    42 events · Edit · 182.3k in · 9.1k out · $0.84
+  RayforceDB/kinetic#88         fix      2m 08s  codex   ● running
+    continued from another agent · 17 events · Edit · 182.3k in · 9.1k out · $…
+  ↳ RayforceDB/kinetic#88       test        41s  codex   ● waiting for approval
+      42 events · Edit
+
+
+
+ ↑↓ move  Space  S  +/- agents  P pause  J proj  H hours  D cap  ? help  Q quit"
+`;
+
+exports[`snapshots: the dashboard idle, with running tasks, help, and the projects picker: help 1`] = `
+"    ▄█████▀   K I N E T I C   node atlas · @octocat                                                            ● Online
+   ▄████▀     hub hub.example   Kinetic 0.2.0
+  ▄█▀██▄      Active hours 22:00-07:00 · ● inside   Today 4/20 tasks
+ ▀▀▀ ▀███▄    ● Taking work · up to 2 at once
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  HELP · every key
+
+  ↑ ↓    move between your agents and the tasks they run
+  Space  turn the selected agent on or off; turning on installs it and signs it in when needed
+  S      sign the selected agent in (again): its own sign-in runs here, then the dashboard comes back
+  + -    let more or fewer agents run at once; work beyond the limit is handed back
+  P      pause or resume; running tasks are handed back with their journal and changes
+  J      choose projects: every project on the hub, or the ones you tick
+  H      active hours, like 22:00-07:00 (empty: any time)
+  D      daily cap: tasks started a day (empty: no cap)
+  R      tell the node to read its settings again
+  ?      show or hide this help · Esc also closes it
+  Q      quit the dashboard
+
+  Every change reaches the running node at once. Roles and tasks come from the hub; a task another agent started
+  continues from its journal and changes. The same settings work from a shell: kinetic limits hours 22:00-07:00 ·
+  kinetic limits daily 20 · kinetic agents enable codex.
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ ? close   Esc close   Q quit"
+`;
+
+exports[`snapshots: the dashboard idle, with running tasks, help, and the projects picker: picker 1`] = `
+"    ▄█████▀   K I N E T I C   node atlas · @octocat                                                            ● Online
+   ▄████▀     hub hub.example   Kinetic 0.2.0
+  ▄█▀██▄      Active hours any time   Today 0 tasks · no daily cap
+ ▀▀▀ ▀███▄    ● Taking work · up to 2 at once
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  PROJECTS · every project on the hub, or the ones you tick
+
+  Filter › ray▏
+  3 on the hub · 1 chosen
+
+  ▌ ○ Every project on the hub  new ones too
+    ■ RayforceDB/kinetic  2 open
+    □ RayforceDB/rayforce  5 open
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ type filter   ↑↓ move   Space tick   Enter save   Esc cancel"
+`;

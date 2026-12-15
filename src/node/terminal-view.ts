@@ -1,9 +1,12 @@
-// Pure ANSI renderer for the live node manager. No I/O, no dependencies.
+// Pure ANSI renderer for the live node manager. No I/O.
 // render() returns exactly `height` lines (joined by "\n", no trailing newline),
 // each exactly `width` display columns, so a caller can redraw with "\x1b[H" + frame.
+// Colours are the theme's (theme.ts), at the depth the caller passes.
 
 // usage: what the agent used, shown after its name ("today 12k in · 1k out · $0.40").
-export type Agent = { name: string; state: string; limit: number; held: number; usage?: string };
+// label: its product name, drawn in its own colour. on: whether the contributor turned it on.
+// auth: its sign-in as the dashboard last checked it ('ready', 'signed-out', 'missing', ...).
+export type Agent = { name: string; state: string; limit: number; held: number; usage?: string; label?: string; on?: boolean; auth?: string; busy?: string };
 // repo, number, role and elapsed (seconds) are optional: when any job carries a role or an
 // elapsed time, the jobs table gains ROLE and TIME columns, and repo#number replaces the title.
 export type Job = {
@@ -45,116 +48,26 @@ export type View = {
   contribution?: ContributionView;
   help?: boolean; // when defined, the ? key is listed; when true, the help overlay replaces the body
   prompt?: PromptView;
+  // The project picker, drawn in place of the body while it is open.
+  picker?: Picker;
+  // How the message reads: a confirmation, an error or plain information.
+  tone?: 'ok' | 'bad' | 'info';
+  hub?: string; // the hub's host, in the large header
+  status?: string; // what the node does now: "Taking work · up to 2 at once", "Paused"
+  version?: string;
 };
+export type RenderOptions = { level?: ColorLevel; tick?: number };
 
-type Seg = readonly [style: string, text: string];
+import { clean, displayWidth, emit, fit, segWidth, wrap, markLines, type Seg } from './screen';
+import { styles, wide, type ColorLevel, type Styles } from './theme';
+import { pickerLines, type Picker } from './picker';
+export { clean, displayWidth };
 
-// 256-colour palette: one cool accent, three status hues, a grey ramp.
-const S = {
-  badge: '1;38;5;16;48;5;80',
-  bar: '48;5;235',
-  sel: '48;5;237',
-  accent: '38;5;80',
-  key: '1;38;5;80',
-  strong: '1;38;5;255',
-  text: '38;5;252',
-  muted: '38;5;246',
-  faint: '38;5;240',
-  rule: '38;5;238',
-  good: '38;5;114',
-  info: '38;5;75',
-  warn: '38;5;221',
-  bad: '38;5;203',
-};
+// The roles of the theme (theme.ts); set from the colour level at the start of every render.
+let S: Styles = styles('truecolor');
 
 const MAX_COLS = 4096;
 const MAX_ROWS = 2048;
-const MAX_TEXT = 4096;
-
-// ---------- text safety and width ----------
-
-const SPACE = /[\t\n\v\f\r\u0085\u2028\u2029]/u;
-const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}]/u; // C0/C1 controls (incl. ESC, CSI), bidi/format chars, lone surrogates
-const ZERO = /[\p{Mn}\p{Me}\u200b\u200d\ufe0e]/u;
-const EMOJI = /\p{Emoji_Presentation}/u;
-const WIDE: readonly [number, number][] = [
-  [0x1100, 0x115f], [0x2329, 0x232a], [0x2e80, 0x303e], [0x3041, 0x33ff], [0x3400, 0x4dbf],
-  [0x4e00, 0x9fff], [0xa000, 0xa4cf], [0xa960, 0xa97f], [0xac00, 0xd7a3], [0xf900, 0xfaff],
-  [0xfe10, 0xfe19], [0xfe30, 0xfe6f], [0xff00, 0xff60], [0xffe0, 0xffe6], [0x16fe0, 0x16fe4],
-  [0x17000, 0x18cff], [0x1b000, 0x1b2ff], [0x1f200, 0x1f2ff], [0x1f300, 0x1f64f],
-  [0x1f900, 0x1f9ff], [0x20000, 0x2fffd], [0x30000, 0x3fffd],
-];
-
-/** Turns any value into single-line printable text. Unsafe characters become a visible "?". */
-export function clean(value: unknown): string {
-  const s = typeof value === 'string' ? value
-    : typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean' ? String(value) : '';
-  let out = '';
-  let n = 0;
-  for (const ch of s) {
-    if (++n > MAX_TEXT) break;
-    if (SPACE.test(ch)) out += ' ';
-    else if (ch !== '\u200d' && UNSAFE.test(ch)) out += '?';
-    else out += ch;
-  }
-  return out.replace(/ {2,}/g, ' ').trim();
-}
-
-// Errs on the wide side: an over-estimate leaves a gap, an under-estimate would overflow.
-function charWidth(ch: string): number {
-  const cp = ch.codePointAt(0)!;
-  if (cp === 0xfe0f) return 1;
-  if (ZERO.test(ch)) return 0;
-  if (EMOJI.test(ch)) return 2;
-  for (const [a, b] of WIDE) if (cp >= a && cp <= b) return 2;
-  return 1;
-}
-
-export function displayWidth(text: string): number {
-  let w = 0;
-  for (const ch of text) w += charWidth(ch);
-  return w;
-}
-
-const segWidth = (segs: readonly Seg[]) => segs.reduce((a, [, t]) => a + displayWidth(t), 0);
-
-/** Pads or truncates (with an ellipsis) to exactly `w` columns. */
-function fit(segs: readonly Seg[], w: number, align: 'left' | 'right' = 'left'): Seg[] {
-  if (w <= 0) return [];
-  const total = segWidth(segs);
-  if (total <= w) {
-    const pad: Seg = ['', ' '.repeat(w - total)];
-    return align === 'right' ? [pad, ...segs] : [...segs, pad];
-  }
-  const out: Seg[] = [];
-  let used = 0;
-  outer: for (const [style, text] of segs) {
-    let acc = '';
-    for (const ch of text) {
-      const cw = charWidth(ch);
-      if (used + cw > w - 1) {
-        out.push([style, acc + '…']);
-        used += 1;
-        break outer;
-      }
-      acc += ch;
-      used += cw;
-    }
-    if (acc) out.push([style, acc]);
-  }
-  if (used < w) out.push(['', ' '.repeat(w - used)]);
-  return out;
-}
-
-function emit(segs: readonly Seg[], bg = ''): string {
-  let s = '';
-  for (const [style, text] of segs) {
-    if (!text) continue;
-    const codes = [bg, style].filter(Boolean).join(';');
-    s += `\x1b[0${codes ? ';' + codes : ''}m${text}`;
-  }
-  return s + '\x1b[0m';
-}
 
 // ---------- domain helpers ----------
 
@@ -164,7 +77,7 @@ function tone(state: string): Tone {
   const s = state.toLowerCase();
   if (/unsupport|unauth|deauth|revok|fail|error|stop|disconn|offline|refus|cancel|reject|expir|denied|lost|dead|crash/.test(s))
     return { style: S.bad, glyph: '✕' };
-  if (/pause|pend|queue|wait|connecting|busy|unconfirm|retry|hold|stale|degrad|draining/.test(s))
+  if (/pause|pend|queue|wait|connecting|busy|unconfirm|retry|hold|stale|degrad|draining|quota|outside|cap reached|handing/.test(s))
     return { style: S.warn, glyph: '●' };
   if (/inactive|idle/.test(s)) return { style: S.muted, glyph: '○' };
   if (/done|complete|verif|success|succeed|finish/.test(s)) return { style: S.good, glyph: '✓' };
@@ -217,32 +130,47 @@ const longest = (xs: string[], min: number, max: number) =>
 
 type BodyLine = { segs: Seg[]; item?: number };
 
-function agentLines(agents: Agent[], cw: number): BodyLine[] {
+const AUTH: Record<string, [string, string]> = {
+  ready: ['✓', 'signed in'], 'signed-out': ['○', 'not signed in'], missing: ['○', 'not installed'], unknown: ['?', 'sign-in unknown'], checking: ['·', 'checking'],
+};
+function agentLines(agents: Agent[], cw: number, tick = 0): BodyLine[] {
   const rows = agents.map(a => {
     const held = count(a.held), limit = count(a.limit);
-    return { name: clean(a.name) || '(unnamed)', usage: clean(a.usage), state: clean(a.state), held, limit, slots: `${held}/${limit}` };
+    return { name: clean(a.name) || '(unnamed)', label: clean(a.label), usage: clean(a.usage), state: clean(a.state), held, limit, slots: `${held}/${limit}`,
+      on: a.on, auth: clean(a.auth), busy: clean(a.busy) };
   });
-  const stateW = longest(rows.map(r => r.state), 5, 12) + 2;
+  // Rows that say whether they are on and signed in: the dashboard can change them.
+  const rich = rows.some(r => r.on !== undefined);
+  const stateW = longest(rows.map(r => r.state), 5, rich ? 20 : 12) + 2;
   const numW = longest(rows.map(r => r.slots), 5, 11);
   const L = layout(cw, [
-    { fixed: [stateW, 9 + numW], min: 12, data: { label: true, bar: true, slots: true } },
+    { fixed: [stateW, 9 + numW], min: rich ? 30 : 12, data: { label: true, bar: true, slots: true } },
     { fixed: [stateW, numW], min: 10, data: { label: true, bar: false, slots: true } },
     { fixed: [1, numW], min: 4, data: { label: false, bar: false, slots: true } },
     { fixed: [1], min: 0, data: { label: false, bar: false, slots: false } },
   ]);
   const { label, bar, slots } = L.data;
   const cols: Col[] = [{ w: L.flex }, { w: L.fixed[0]! }];
-  const head: Seg[][] = [[[S.key, 'AGENTS'], [S.faint, ` ${rows.length}`]], [[S.faint, label ? 'STATE' : '']]];
+  const head: Seg[][] = [[[S.key, 'AGENTS'], [S.faint, ` ${rich ? rows.filter(r => r.on).length + ' on' : rows.length}`]], [[S.faint, label ? 'STATE' : '']]];
   if (slots) {
     cols.push({ w: L.fixed[1]!, align: 'right' });
-    head.push([[S.faint, 'SLOTS']]);
+    head.push([[S.faint, rich ? 'TASKS' : 'SLOTS']]);
   }
   const lines: BodyLine[] = [{ segs: columns(head, cols) }];
   if (!rows.length) lines.push({ segs: [[S.faint, 'No agents yet · press A to authorize one']] });
+  const spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10]!;
   rows.forEach((r, i) => {
-    const cells: Seg[][] = [[[S.text, r.name], ...(r.usage ? [[S.faint, ` · ${r.usage}`] as Seg] : [])], status(r.state, label)];
+    let first: Seg[];
+    if (rich) {
+      const nameW = 13;
+      const [g, t] = r.busy ? [spin, r.busy + '…'] : AUTH[r.auth] ?? ['?', r.auth || 'sign-in unknown'];
+      const authStyle = r.busy ? S.accent : r.auth === 'ready' ? S.good : S.faint;
+      first = [[r.on ? S.accent : S.faint, r.on ? '■ ' : '□ '], [r.on ? S.agent(r.name) : S.muted, (r.label || r.name).padEnd(nameW)],
+        [authStyle, g + ' '], [r.auth === 'ready' && !r.busy ? S.text : S.muted, t], ...(r.usage ? [[S.faint, ` · ${r.usage}`] as Seg] : [])];
+    } else first = [[S.text, r.name], ...(r.usage ? [[S.faint, ` · ${r.usage}`] as Seg] : [])];
+    const cells: Seg[][] = [first, rich && !r.on ? [[S.faint, label ? '○ Off' : '○']] : status(r.state, label)];
     const num: Seg = [r.held > r.limit ? S.warn : S.muted, r.slots];
-    if (slots) cells.push(bar ? [...meter(r.held, r.limit, 8), ...fit([num], numW + 1, 'right')] : [num]);
+    if (slots) cells.push(rich && !r.on ? [] : bar ? [...meter(r.held, r.limit, 8), ...fit([num], numW + 1, 'right')] : [num]);
     lines.push({ segs: columns(cells, cols), item: i });
   });
   return lines;
@@ -392,17 +320,17 @@ function contributionLines(c: ContributionView, cw: number): BodyLine[] {
 // ---------- chrome ----------
 
 // One colour per connection category, so a glance tells waiting from broken.
-const CONNECTION: Record<string, Tone> = {
-  online: { style: S.good, glyph: '●' },
-  connecting: { style: S.info, glyph: '●' },
-  'not-paired': { style: S.warn, glyph: '○' },
-  offline: { style: S.bad, glyph: '✕' },
-  denied: { style: S.bad, glyph: '✕' },
-  error: { style: S.bad, glyph: '✕' },
+const CONNECTION: Record<string, () => Tone> = {
+  online: () => ({ style: S.good, glyph: '●' }),
+  connecting: () => ({ style: S.warn, glyph: '◌' }),
+  'not-paired': () => ({ style: S.muted, glyph: '○' }),
+  offline: () => ({ style: S.bad, glyph: '✕' }),
+  denied: () => ({ style: S.bad, glyph: '✕' }),
+  error: () => ({ style: S.bad, glyph: '✕' }),
 };
 
 function connectionSegs(connection: string, kind: string, labelled: boolean): Seg[] {
-  const t = Object.hasOwn(CONNECTION, kind) ? CONNECTION[kind]! : undefined;
+  const t = Object.hasOwn(CONNECTION, kind) ? CONNECTION[kind]!() : undefined;
   if (!t) return status(connection || 'unknown', labelled);
   return labelled ? [[t.style, t.glyph + ' '], [t.style, connection || kind]] : [[t.style, t.glyph]];
 }
@@ -411,16 +339,17 @@ function header(node: string, connection: string, w: number, login = '', kind = 
   const full = connectionSegs(connection, kind, true);
   const conn = fit(full, Math.min(segWidth(full), Math.max(8, Math.floor(w / 3))));
   const connW = segWidth(conn);
-  const badge: Seg = [S.badge, ' KINETIC '];
+  const badge: Seg = [S.title, 'KINETIC'];
   const who: Seg[] = login ? [[S.faint, ' · '], [S.accent, '@' + login]] : [];
   const name: Seg[] = node ? [[S.faint, 'node '], [S.strong, node], ...who] : [[S.faint, 'no node'], ...who];
   // When limits stop new work and there is no status line, the header still says so.
   const flag: Seg[] = blocked ? [[S.warn, blocked], ['', '  ']] : [];
   const flagW = segWidth(flag);
-  if (w >= 9 + 2 + 8 + 2 + connW + flagW + 1) return [...fit([badge, ['', '  '], ...name], w - connW - flagW - 1), ...flag, ...conn, ['', ' ']];
-  if (w >= 9 + 2 + 8 + 2 + connW + 1) return [...fit([badge, ['', '  '], ...name], w - connW - 1), ...conn, ['', ' ']];
-  if (w >= 2 + 4 + 1 + connW) return [...fit([[S.accent, '◆ '], [S.strong, node || '—']], w - connW - 1), ['', ' '], ...conn];
-  return fit([[S.accent, '◆ '], ...connectionSegs(connection, kind, false), ['', ' '], [S.strong, node || '—']], w);
+  const lead: Seg[] = [['', ' '], [S.accent, '◢ '], badge, ['', '  ']];
+  if (w >= 11 + 8 + 2 + connW + flagW + 1) return [...fit([...lead, ...name], w - connW - flagW - 1), ...flag, ...conn, ['', ' ']];
+  if (w >= 11 + 8 + 2 + connW + 1) return [...fit([...lead, ...name], w - connW - 1), ...conn, ['', ' ']];
+  if (w >= 2 + 4 + 1 + connW) return [...fit([[S.accent, '◢ '], [S.strong, node || '—']], w - connW - 1), ['', ' '], ...conn];
+  return fit([[S.accent, '◢ '], ...connectionSegs(connection, kind, false), ['', ' '], [S.strong, node || '—']], w);
 }
 
 /** What stops new work right now, if anything: outside active hours, or the daily cap reached. */
@@ -433,29 +362,58 @@ function blockedBy(l: LimitsView | undefined): string {
 }
 
 /** The limits status line under the header. */
-function limitsLine(l: LimitsView, w: number): Seg[] {
+function limitsLine(l: LimitsView, w: number, lead = ' '): Seg[] {
   const hours = clean(l.hours);
   const cap = count(l.cap), today = count(l.today);
   const capped = cap > 0 && today >= cap;
-  const segs: Seg[] = [['', ' '], [S.muted, 'Active hours ']];
+  const segs: Seg[] = [['', lead], [S.muted, 'Active hours ']];
   if (!hours) segs.push([S.text, 'any time']);
   else segs.push([S.text, hours], [S.faint, ' · '], l.inside === false ? [S.warn, '○ outside · no new work'] : [S.good, '● inside']);
   segs.push([S.faint, '   '], [S.muted, 'Today '], [capped ? S.warn : S.text, cap ? `${today}/${cap} tasks` : `${today} tasks`]);
   segs.push(cap ? (capped ? [S.warn, ' · cap reached'] : [S.faint, '']) : [S.faint, ' · no daily cap']);
   if (segWidth(segs) <= w) return fit(segs, w);
   // Compact: "22:00-07:00 ○ · 3/10".
-  const short: Seg[] = [['', ' '], ...(hours ? [[S.text, hours + ' '] as Seg, l.inside === false ? [S.warn, '○ off'] as Seg : [S.good, '● on'] as Seg] : [[S.text, 'any time'] as Seg]),
+  const short: Seg[] = [['', lead], ...(hours ? [[S.text, hours + ' '] as Seg, l.inside === false ? [S.warn, '○ off'] as Seg : [S.good, '● on'] as Seg] : [[S.text, 'any time'] as Seg]),
     [S.faint, ' · '], [capped ? S.warn : S.text, cap ? `${today}/${cap} today` : `${today} today`]];
   return fit(short, w);
+}
+
+/**
+ * The large header: the mark beside four lines (name and connection, the hub, the limits, what the
+ * node does now), then a hairline.
+ */
+function bigHeader(view: View, w: number, limits: LimitsView | undefined, note: string): string[] {
+  const logo = markLines(4, S);
+  const lw = segWidth(logo[0]!);
+  const rw = w - lw - 4;
+  const node = clean(view?.node), login = clean(view?.login);
+  const conn = connectionSegs(clean(view?.connection), clean(view?.connectionKind), true);
+  const title: Seg[] = [[S.title, wide('Kinetic')], ['', '   '], ...(node ? [[S.faint, 'node '] as Seg, [S.strong, node] as Seg] : [[S.faint, 'no node'] as Seg]),
+    ...(login ? [[S.faint, ' · '] as Seg, [S.accent, '@' + login] as Seg] : [])];
+  const cw = segWidth(conn);
+  const top: Seg[] = segWidth(title) + cw + 2 <= rw ? [...fit(title, rw - cw - 1), ...conn, ['', ' ']] : fit([...title.slice(0, 1), ['', '  '], ...conn], rw);
+  const hub = clean(view?.hub), version = clean(view?.version);
+  const second: Seg[] = [[S.muted, hub ? `hub ${hub}` : ''], ...(version ? [[S.faint, `   Kinetic ${version}`] as Seg] : [])];
+  const third: Seg[] = limits ? limitsLine(limits, rw, '') : [];
+  const st = clean(view?.status);
+  const fourth: Seg[] = st ? [[/^(paused|not|no |every)/i.test(st) ? S.warn : S.good, /^(paused|not|no |every)/i.test(st) ? '○ ' : '● '], [S.text, st]] : [];
+  const right = [top, second, third, fourth];
+  const out = logo.map((l, i) => emit([['', ' '], ...l, ['', '   '], ...fit(right[i]!, rw)]));
+  out.push(emit(fit(rule(w, note), w)));
+  return out;
 }
 
 type Context = 'agent' | 'job' | 'none';
 type Key = { k: string; long: string; short: string; scope: 'all' | Exclude<Context, 'none'>; drop: number };
 const KEYS: Key[] = [
   { k: '↑↓', long: 'navigate', short: 'move', scope: 'all', drop: 7 },
+  { k: 'Space', long: 'agent on/off', short: 'on/off', scope: 'agent', drop: 5.5 },
+  { k: 'S', long: 'sign in', short: 'sign in', scope: 'agent', drop: 5.2 },
   { k: '+/-', long: 'agents at once', short: 'agents', scope: 'all', drop: 5 },
   { k: 'P', long: 'pause/resume', short: 'pause', scope: 'all', drop: 4 },
   { k: 'J', long: 'projects', short: 'proj', scope: 'all', drop: 6.4 },
+  { k: 'H', long: 'hours', short: 'hours', scope: 'all', drop: 6.2 },
+  { k: 'D', long: 'daily cap', short: 'cap', scope: 'all', drop: 6.1 },
   { k: '?', long: 'help', short: 'help', scope: 'all', drop: 8 },
   { k: 'Q', long: 'quit', short: 'quit', scope: 'all', drop: Infinity },
 ];
@@ -465,29 +423,22 @@ const ALWAYS = new Set(['↑↓', 'Q', '?']);
 // Every key with what it does, for the help overlay.
 const HELP: [string, string][] = [
   ['↑ ↓', 'move between your agents and the tasks they run'],
+  ['Space', 'turn the selected agent on or off; turning on installs it and signs it in when needed'],
+  ['S', 'sign the selected agent in (again): its own sign-in runs here, then the dashboard comes back'],
   ['+ -', 'let more or fewer agents run at once; work beyond the limit is handed back'],
   ['P', 'pause or resume; running tasks are handed back with their journal and changes'],
-  ['J', 'choose projects: owner/name adds, -owner/name removes, all = every project'],
+  ['J', 'choose projects: every project on the hub, or the ones you tick'],
+  ['H', 'active hours, like 22:00-07:00 (empty: any time)'],
+  ['D', 'daily cap: tasks started a day (empty: no cap)'],
+  ['R', 'tell the node to read its settings again'],
   ['?', 'show or hide this help · Esc also closes it'],
   ['Q', 'quit the dashboard'],
 ];
-const HELP_NOTE = 'Roles and tasks come from the hub; a task another agent started continues from its journal and changes. Limits are set from a shell: kinetic limits hours 22:00-07:00 · kinetic limits daily 20 · kinetic limits agents 2. The header shows your active hours and today\'s count. AGENTS has a row per enabled agent (Claude Code, Codex, Gemini CLI, OpenCode) with its tasks and what it used today; kinetic agents enables more.';
+const HELP_NOTE = 'Every change reaches the running node at once. Roles and tasks come from the hub; a task another agent started continues from its journal and changes. The same settings work from a shell: kinetic limits hours 22:00-07:00 · kinetic limits daily 20 · kinetic agents enable codex.';
 
-/** Splits text into lines of at most `w` columns at spaces; a longer word is cut by fit(). */
-function wrap(text: string, w: number): string[] {
-  const out: string[] = [];
-  let line = '';
-  for (const word of text.split(' ')) {
-    if (line && displayWidth(line + ' ' + word) > w) { out.push(line); line = word; }
-    else line = line ? line + ' ' + word : word;
-  }
-  if (line) out.push(line);
-  return out;
-}
-
-function helpLines(cw: number): BodyLine[] {
-  const keyW = 4;
-  const lines: BodyLine[] = [{ segs: fit([[S.key, 'HELP'], [S.faint, ' · every key']], cw) }];
+function helpLines(cw: number, readOnly: boolean): BodyLine[] {
+  const keyW = 7;
+  const lines: BodyLine[] = [{ segs: fit([[S.key, 'HELP'], [S.faint, readOnly ? ' · read-only: only ↑↓, ? and Q work' : ' · every key']], cw) }, { segs: [] }];
   for (const [k, d] of HELP)
     wrap(d, Math.max(8, cw - keyW)).forEach((part, i) => lines.push({ segs: fit([[S.key, (i ? '' : k).padEnd(keyW)], [S.text, part]], cw) }));
   lines.push({ segs: [] });
@@ -495,13 +446,13 @@ function helpLines(cw: number): BodyLine[] {
   return lines;
 }
 
-type Extras = { scope: boolean; help: boolean };
+type Extras = { scope: boolean; help: boolean; rich: boolean };
 function shortcuts(context: Context, w: number, enabled: ReadonlySet<string> | undefined, extras: Extras): Seg[] {
-  const all = KEYS.filter(k => (k.k !== 'J' || extras.scope) && (k.k !== '?' || extras.help));
+  const all = KEYS.filter(k => (k.k !== 'J' || extras.scope) && (k.k !== '?' || extras.help) && (extras.rich || !['Space', 'S', 'H', 'D'].includes(k.k)));
   // 'lit' labels only the keys that act on the selection; dimmed keys show just their letter.
   const build = (keys: Key[], mode: 'long' | 'short' | 'lit' | 'keys', gap: string): Seg[] =>
     keys.flatMap((key, i) => {
-      const on = ALWAYS.has(key.k) || (enabled ? enabled.has(key.k) : key.scope === 'all' || key.scope === context);
+      const on = ALWAYS.has(key.k) || (enabled ? enabled.has(key.k) && (key.scope === 'all' || key.scope === context) : key.scope === 'all' || key.scope === context);
       const segs: Seg[] = i ? [['', gap]] : [];
       segs.push([on ? S.key : S.faint, key.k]);
       if (mode === 'long' || mode === 'short') segs.push([on ? S.muted : S.faint, ' ' + key[mode]]);
@@ -554,9 +505,10 @@ function modeFooter(hints: [string, string][], w: number): Seg[] {
 }
 
 // Two columns (main list beside activity) from this width up.
-const WIDE_AT = 110;
+const WIDE_AT = 140;
 
-export function render(view: View, width: number, height: number): string {
+export function render(view: View, width: number, height: number, opts: RenderOptions = {}): string {
+  S = styles(opts.level ?? 'truecolor');
   const w = Math.min(MAX_COLS, Math.floor(Number(width)));
   const h = Math.min(MAX_ROWS, Math.floor(Number(height)));
   if (!(w > 0) || !(h > 0)) return '';
@@ -568,50 +520,59 @@ export function render(view: View, width: number, height: number): string {
   const contribution = view?.contribution && typeof view.contribution === 'object' ? view.contribution : undefined;
   const activity = Array.isArray(view?.activity) ? view.activity.filter(e => e && typeof e === 'object') : undefined;
   const prompt = view?.prompt && typeof view.prompt === 'object' ? view.prompt : undefined;
+  const pick = view?.picker && typeof view.picker === 'object' ? view.picker : undefined;
   const helpOpen = view?.help === true;
   const total = agents.length + jobs.length;
   const raw = Number(view?.selected);
-  const sel = total && !helpOpen && Number.isFinite(raw) ? Math.min(total - 1, Math.max(0, Math.trunc(raw))) : -1;
+  const sel = total && !helpOpen && !pick && Number.isFinite(raw) ? Math.min(total - 1, Math.max(0, Math.trunc(raw))) : -1;
   const context: Context = sel < 0 ? 'none' : sel < agents.length ? 'agent' : 'job';
   const message = clean(view?.message);
   const enabled = Array.isArray(view?.enabled) ? new Set(view.enabled.filter(k => typeof k === 'string')) : undefined;
+  const rich = agents.some(a => a.on !== undefined);
 
   // Vertical budget: pairing code, header and shortcuts first, then the prompt or message,
-  // then the limits status line, then separators. The body takes the rest.
+  // then the limits status line, then separators. The body takes the rest. Tall and wide enough,
+  // the header is the large one, with the mark.
   const code = clean(view?.code).replace(/ /g, '');
   const codeRows = code ? codeLines(code, w).slice(0, h) : [];
+  const big = !code && rich && h >= 24 && w >= 72;
   let rem = h - codeRows.length;
   const hasHeader = rem >= 1;
   const hasFooter = rem >= 2;
-  rem = Math.max(0, rem - (hasHeader ? 1 : 0) - (hasFooter ? 1 : 0));
+  rem = Math.max(0, rem - (big ? 5 : hasHeader ? 1 : 0) - (hasFooter ? 1 : 0));
   const hasMessage = prompt ? rem >= 1 : message ? rem >= 2 : rem >= 6;
   if (hasMessage) rem--;
-  const hasStatus = limits !== undefined && rem >= 6;
+  const hasStatus = !big && limits !== undefined && rem >= 6;
   if (hasStatus) rem--;
   let hasRules = rem >= 5;
-  let bodyH = Math.max(0, rem - (hasRules ? 2 : 0));
+  // The large header ends with the upper rule itself.
+  let bodyH = Math.max(0, rem - (hasRules ? (big ? 1 : 2) : 0));
 
   // Body: one-column gutter for the selection marker, one column right margin. From WIDE_AT
   // columns, contribution and activity move to a right-hand panel beside the main list.
   const gutter = w >= 6 ? 2 : 0;
   const extras = contribution !== undefined || activity !== undefined;
-  const wide = extras && !helpOpen && w >= WIDE_AT && bodyH >= 6;
+  const wide = extras && !helpOpen && !pick && w >= WIDE_AT && bodyH >= 6;
   const rw = wide ? Math.min(64, Math.max(36, Math.floor(w * 0.38))) : 0;
   const lw = wide ? w - rw - 3 : w; // left width; " │ " separates the panels
   const cw = Math.max(0, lw - gutter - (lw >= 6 ? 1 : 0));
 
-  const body: BodyLine[] = helpOpen ? helpLines(cw) : [
-    ...agentLines(agents, cw), { segs: [] },
-    ...(scope ? [...scopeLines(scope, cw), { segs: [] }] : []),
-    ...jobLines(jobs, cw, agents.length),
-  ];
+  const body: BodyLine[] = helpOpen ? helpLines(cw, enabled !== undefined && enabled.size === 0)
+    : pick ? [{ segs: fit([[S.key, 'PROJECTS'], [S.faint, ' · every project on the hub, or the ones you tick']], cw) }, { segs: [] },
+      ...pickerLines(pick, cw, Math.max(3, bodyH - 2), S).map(segs => ({ segs }))]
+    : [
+      ...agentLines(agents, cw, opts.tick ?? 0), { segs: [] },
+      ...(scope ? [...scopeLines(scope, cw), { segs: [] }] : []),
+      ...jobLines(jobs, cw, agents.length),
+    ];
   // The rules only carry scroll hints. When the list fits without them and the extra panels
   // would be squeezed below it, give their two lines to the body instead.
-  if (!wide && extras && !helpOpen && hasRules && body.length <= bodyH) { hasRules = false; bodyH += 2; }
+  if (!wide && extras && !helpOpen && !pick && hasRules && body.length <= bodyH) { hasRules = false; bodyH += big ? 1 : 2; }
+  if (pick && hasRules) { hasRules = false; bodyH += big ? 1 : 2; }
   // Lower-priority panels. Beside the list when wide; otherwise below it, only in room the
   // essentials leave free, contribution before activity, and activity trimmed to fit.
   const side: BodyLine[] = [];
-  if (!helpOpen) {
+  if (!helpOpen && !pick) {
     const panelW = wide ? rw - 1 : cw;
     const room = () => wide ? bodyH - side.length : bodyH - body.length - side.length;
     if (contribution && room() >= (wide ? 1 : 2)) {
@@ -627,7 +588,7 @@ export function render(view: View, width: number, height: number): string {
   }
   const selLine = body.findIndex(l => l.item === sel);
   let start = 0;
-  if (body.length > bodyH && bodyH > 0) {
+  if (body.length > bodyH && bodyH > 0 && !pick) {
     const want = selLine < 0 ? 0 : selLine - bodyH + Math.min(2, bodyH);
     start = Math.max(0, Math.min(body.length - bodyH, want, selLine < 0 ? Infinity : selLine));
   }
@@ -636,11 +597,12 @@ export function render(view: View, width: number, height: number): string {
   const below = Math.max(0, body.length - start - bodyH);
 
   const out: string[] = [];
-  const blocked = hasStatus ? '' : blockedBy(limits);
-  if (hasHeader) out.push(emit(fit(header(clean(view?.node), clean(view?.connection), w, clean(view?.login), clean(view?.connectionKind), blocked), w), S.bar));
+  const blocked = hasStatus || big ? '' : blockedBy(limits);
+  if (big) out.push(...bigHeader(view, w, limits, above ? `↑ ${above} more` : ''));
+  else if (hasHeader) out.push(emit(fit(header(clean(view?.node), clean(view?.connection), w, clean(view?.login), clean(view?.connectionKind), blocked), w), S.bar));
   for (const row of codeRows) out.push(emit(fit(row, w)));
   if (hasStatus) out.push(emit(limitsLine(limits!, w), S.bar));
-  if (hasRules) out.push(emit(fit(rule(w, above ? `↑ ${above} more` : ''), w)));
+  if (hasRules && !big) out.push(emit(fit(rule(w, above ? `↑ ${above} more` : ''), w)));
   for (let i = 0; i < bodyH; i++) {
     const line = shown[i];
     const selected = line !== undefined && line.item !== undefined && line.item === sel;
@@ -657,12 +619,17 @@ export function render(view: View, width: number, height: number): string {
       const hint = clean(prompt.hint);
       // The typed text stays visible: the hint goes first when space runs out.
       out.push(emit(fit(hint && segWidth(segs) + displayWidth(hint) + 2 <= w ? [...segs, ['', '  '], [S.faint, hint]] : segs, w)));
-    } else out.push(emit(fit(message ? [['', ' '], [S.accent, '› '], [S.text, message]] : [], w)));
+    } else {
+      const t = view?.tone;
+      const mark: Seg = t === 'bad' ? [S.bad, '✕ '] : t === 'ok' ? [S.good, '✓ '] : [S.accent, '› '];
+      out.push(emit(fit(message ? [['', ' '], mark, [S.text, message]] : [], w)));
+    }
   }
   if (hasFooter) {
     const footer = helpOpen ? modeFooter([['?', 'close'], ['Esc', 'close'], ['Q', 'quit']], w)
+      : pick ? modeFooter([['type', 'filter'], ['↑↓', 'move'], ['Space', 'tick'], ['Enter', 'save'], ['Esc', 'cancel']], w)
       : prompt ? modeFooter([['Enter', 'save'], ['Esc', 'cancel']], w)
-      : shortcuts(context, w, enabled, { scope: scope !== undefined, help: view?.help !== undefined });
+      : shortcuts(context, w, enabled, { scope: scope !== undefined, help: view?.help !== undefined, rich });
     out.push(emit(footer, S.bar));
   }
   return out.join('\n');

@@ -139,7 +139,7 @@ export function startNode(o:NodeOptions){
    limits:{hours:lim.hours?formatHours(lim.hours):null,inside:lim.inside,today:lim.today,cap:lim.daily},contribution:contribution(db,now()),usage:withRunning(usageTotals(db,now())),
    agents:readAgents(db).map(x=>({name:x.name,label:harness(x.name).label,enabled:x.enabled,quotaUntil:blocked(x,now())?x.quotaUntil:null,model:x.model,running:running(x.name),usage:withRunning(usageTotals(db,now(),x.name),x.name)}))};
  }
- const control=o.socket?serve(o.socket,{changed:()=>{record(db,'settings','Settings changed');refresh()},state:snapshot}):null;
+ const control=o.socket?serve(o.socket,{changed:note=>{record(db,'settings',note||'Settings changed');refresh()},state:snapshot}):null;
  bus.start();refresh();
  return {
   snapshot,refresh,bus,

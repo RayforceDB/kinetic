@@ -5,11 +5,14 @@ import {AGENT_NAMES,HARNESSES,isAgentName,type AgentName} from './harness';
 // of quota (until a time, or until kinetic resume). One out of quota leaves the others working;
 // the node offers no capacity only when none of the enabled ones can run.
 const TABLE=`CREATE TABLE IF NOT EXISTS node_agents(name TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,quota_until INTEGER,model TEXT)`;
-export type AgentChoice={name:AgentName,enabled:boolean,quotaUntil:number|null,model:string|null};
+// off: the contributor turned it off themselves, so a later sign-in does not turn it back on.
+export type AgentChoice={name:AgentName,enabled:boolean,quotaUntil:number|null,model:string|null,off:boolean};
 // quotaUntil: null when not blocked; 0 means blocked until the contributor resumes.
 
 function table(db:Database){
  db.run(TABLE);
+ // The off column came later: added on first use to databases from before.
+ if(!db.query("SELECT 1 FROM pragma_table_info('node_agents') WHERE name='off'").get())db.run('ALTER TABLE node_agents ADD COLUMN off INTEGER NOT NULL DEFAULT 0');
  // Before there was a choice, the node ran Claude Code, and a quota block was the node's.
  if(!db.query('SELECT 1 FROM node_agents LIMIT 1').get()){
   const legacy=db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='node_settings'").get()
@@ -19,9 +22,9 @@ function table(db:Database){
 }
 export function readAgents(db:Database):AgentChoice[]{
  table(db);
- const rows=new Map((db.query('SELECT name,enabled,quota_until,model FROM node_agents').all() as {name:string,enabled:number,quota_until:number|null,model:string|null}[])
+ const rows=new Map((db.query('SELECT name,enabled,quota_until,model,off FROM node_agents').all() as {name:string,enabled:number,quota_until:number|null,model:string|null,off:number}[])
   .filter(r=>isAgentName(r.name)).map(r=>[r.name as AgentName,r]));
- return AGENT_NAMES.map(name=>{const r=rows.get(name);return {name,enabled:!!r?.enabled,quotaUntil:r?.quota_until??null,model:r?.model??null}});
+ return AGENT_NAMES.map(name=>{const r=rows.get(name);return {name,enabled:!!r?.enabled,quotaUntil:r?.quota_until??null,model:r?.model??null,off:!!r?.off}});
 }
 export const agentChoice=(db:Database,name:AgentName)=>readAgents(db).find(a=>a.name===name)!;
 export function setAgent(db:Database,name:AgentName,change:Partial<Omit<AgentChoice,'name'>>):AgentChoice{
@@ -29,7 +32,9 @@ export function setAgent(db:Database,name:AgentName,change:Partial<Omit<AgentCho
  db.run('PRAGMA busy_timeout=2000');
  db.transaction(()=>{
   const a={...agentChoice(db,name),...change};
-  db.run('INSERT OR REPLACE INTO node_agents(name,enabled,quota_until,model) VALUES(?,?,?,?)',[name,+a.enabled,a.quotaUntil,a.model]);
+  // Turning it on clears a turn-off; turning it off is only a turn-off when the caller says so.
+  if(change.enabled===true&&change.off===undefined)a.off=false;
+  db.run('INSERT OR REPLACE INTO node_agents(name,enabled,quota_until,model,off) VALUES(?,?,?,?,?)',[name,+a.enabled,a.quotaUntil,a.model,+a.off]);
  }).immediate();
  return agentChoice(db,name);
 }
@@ -43,4 +48,15 @@ export const parseAgentNames=(words:string[]):AgentName[]=>{
  for(const w of words){const n=w.toLowerCase().replace(/^claude-code$/,'claude').replace(/^gemini-cli$/,'gemini');if(!isAgentName(n))throw Error(`Unknown agent ${w}: choose from ${AGENT_NAMES.join(', ')}`);if(!out.includes(n))out.push(n)}
  return out;
 };
+/**
+ * After a sign-in that worked: the agent goes on, unless the contributor turned it off themselves.
+ * Returns whether it is on now.
+ */
+export function signedIn(db:Database,name:AgentName):boolean{
+ const a=agentChoice(db,name);
+ if(a.enabled)return true;
+ if(a.off)return false;
+ setAgent(db,name,{enabled:true});
+ return true;
+}
 export const label=(name:AgentName)=>HARNESSES[name].label;

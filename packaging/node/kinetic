@@ -150,7 +150,8 @@ set_common() {
     mkdir -p "$state" && chmod 700 "$state"
     set -- --init --cap-drop ALL --security-opt no-new-privileges \
         --volume "$state:/home/kinetic/.kinetic" --env "KINETIC_HOST=$(hostname 2>/dev/null || echo node)" \
-        --env "TERM=${TERM:-dumb}"
+        --env "TERM=${TERM:-dumb}" --env "COLORTERM=${COLORTERM:-}"
+    [ -z "${NO_COLOR:-}" ] || set -- "$@" --env "NO_COLOR=$NO_COLOR"
     tz=$(timezone)
     [ -z "$tz" ] || set -- "$@" --env "TZ=$tz"
     [ -z "${KINETIC_HUB:-}" ] || set -- "$@" --env "KINETIC_HUB=$KINETIC_HUB"
@@ -185,9 +186,15 @@ inside() {
     old_ifs=$IFS; IFS='
 '
     # shellcheck disable=SC2046
-    set -- $(terminal) "$name" kinetic "$@"
+    set -- $(terminal) $(term_env) "$name" kinetic "$@"
     IFS=$old_ifs
     "$engine" exec "$@"
+}
+# This terminal's kind and colour depth, for what runs inside: the background node was started from
+# another terminal, maybe.
+term_env() {
+    printf -- '--env\nTERM=%s\n--env\nCOLORTERM=%s' "${TERM:-dumb}" "${COLORTERM:-}"
+    [ -z "${NO_COLOR:-}" ] || printf -- '\n--env\nNO_COLOR=%s' "$NO_COLOR"
 }
 prepare() { need_engine; image_ready; set_common; }
 clear_stopped() { [ -z "$(status_of)" ] || "$engine" rm -f "$name" >/dev/null; }
@@ -204,7 +211,14 @@ up() {
     alive || { "$engine" logs --tail 20 "$name" >&2 || true; fail 'It stopped right away (the lines above say why).'; }
     say 'Kinetic runs in the background. kinetic shows the dashboard, kinetic logs what it does, kinetic down stops it.'
 }
-dashboard() { exec "$engine" exec --interactive --tty "$name" kinetic dashboard; }
+dashboard() {
+    old_ifs=$IFS; IFS='
+'
+    # shellcheck disable=SC2046
+    set -- --interactive --tty $(term_env) "$name" kinetic dashboard
+    IFS=$old_ifs
+    exec "$engine" exec "$@"
+}
 
 command=${1:-}
 [ "$#" -eq 0 ] || shift

@@ -95,10 +95,16 @@ worked on them.
 - Agents run with every tool, each task in a fresh clone of its repository.
   The container is the boundary: it sees only `~/.kinetic`, which holds the
   node database, the pairing key, the agents' logins and the installed agents.
-- Guided setup: GitHub sign-in; your agents (choose any of the four, each is
-  installed if needed and signed in inside the container) and how many tasks
-  run at once across them; projects; optional active hours and daily cap; and
-  whether to run in the background. Roles come from the hub with each task.
+- Guided setup, full screen: the Kinetic mark, a one-line welcome and a rail
+  of five steps. GitHub sign-in with the device code in large type and a live
+  wait; your agents as cards (choose any of the four with Space; each is
+  installed if needed and signed in inside the container, the setup stepping
+  aside for the agent's own sign-in and coming back with the result; Gemini
+  CLI also takes an API key typed in place) and how many tasks run at once
+  across them; projects from the hub's list, filtered as you type and ticked;
+  optional active hours and daily cap; background (recommended) or this
+  terminal. It picks up where it stopped; without a terminal it says what is
+  left. Roles come from the hub with each task.
 - Commands: `kinetic` (setup, then the dashboard), `setup`, `up`, `down`,
   `logs`, `status`, `pause`, `resume`, `limits`, `projects`, `agents`
   (`enable`/`disable NAME...`, `login NAME`, `model NAME MODEL|default`,
@@ -116,11 +122,24 @@ worked on them.
   disabling an agent and an agent's usage limit hand running work back at
   once. After a usage limit that agent takes no work until the reset time it
   reports (or `kinetic resume`). The daily cap only stops new work.
-- The dashboard shows the connection, a row per enabled agent (its state, the
-  tasks it runs and what it used today), each running task (repository, role,
-  agent, events, last tool, tokens and cost, waiting for approval, handed
-  off, subtasks under their parent), your contribution and recent activity,
-  an inline project chooser and help. It adapts to the terminal size.
+- The dashboard shows the connection, a row for each of the four agents (on
+  or off, signed in, its state, the tasks it runs and what it used today),
+  each running task (repository, role, agent, events, last tool, tokens and
+  cost, waiting for approval, handed off, subtasks under their parent), your
+  contribution and recent activity, and help. It adapts to the terminal size.
+  It changes the node, also one running in the background: turn agents on or
+  off (installing and signing in as needed) and sign them in, tasks at once,
+  pause, projects (the same picker as the setup), active hours and the daily
+  cap. Each change reaches the node at once, shows on screen with a short
+  message and is noted in the activity; it is read-only only when it cannot
+  write the node's settings, and says so.
+- A sign-in that works, in the setup, the dashboard or `kinetic agents login
+  NAME`, turns that agent on unless you turned it off yourself.
+- One theme for the terminal screens, the site's: black, white text, grey for
+  what is secondary, hairlines and amber as the one accent; red only for
+  errors. 24-bit colour with `COLORTERM=truecolor`, else the nearest of 256
+  colours, none with `NO_COLOR` or `TERM=dumb`. The `kinetic` script passes
+  the terminal's `TERM`, `COLORTERM` and `NO_COLOR` into the container.
 
 ### Handoff
 

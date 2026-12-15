@@ -212,7 +212,7 @@ test('header: node, @login, connection coloured by category, and the limits stat
   expect(lines[1]).toContain('Active hours 22:00-07:00 · ● inside');
   expect(lines[1]).toContain('Today 3/10 tasks');
   const glyphStyle = (kind: string, connection: string) =>
-    render(rich({ connectionKind: kind, connection }), 100, 24).split('\n')[0]!.match(/\x1b\[([0-9;]*)m(?:●|✕|▲|○) /)![1];
+    render(rich({ connectionKind: kind, connection }), 100, 24).split('\n')[0]!.match(/\x1b\[([0-9;]*)m(?:●|✕|▲|○|◌) /)![1];
   const online = glyphStyle('online', 'Online');
   expect(glyphStyle('offline', 'Offline · retrying')).not.toBe(online);
   expect(glyphStyle('not-paired', 'Not paired')).not.toBe(online);
@@ -337,5 +337,5 @@ test('wide terminals put contribution and activity beside the list', () => {
   // The selection highlight stays in the left panel.
   const sel = render(rich(), 140, 40).split('\n').find(l => l.replace(SGR, '').startsWith('▌'))!;
   expect(sel.replace(SGR, '')).toContain('claude');
-  expect(sel.indexOf('│')).toBeGreaterThan(sel.lastIndexOf('48;5;237'));
+  expect(sel.indexOf('│')).toBeGreaterThan(sel.lastIndexOf('48;2;28;28;28'));
 });

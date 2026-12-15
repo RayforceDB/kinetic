@@ -1,0 +1,265 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`snapshots: welcome, each step, the agent cards, the projects picker, at 100×30: welcome 1`] = `
+"
+
+
+
+
+
+
+                ▄██████████     K I N E T I C
+               ███████████
+             ▄███████████       Give your coding agent's spare time to open source,
+            ▄███████▀▀▀▀        credited to you on GitHub.
+           ████▀▀██▄
+          ████▀███████▄         Projects label the pull requests and issues they want help
+        ▄████   ▀███████▄       with. Your agents (Claude Code, Codex, Gemini CLI, OpenCode)
+                  ▀███████▄     take those tasks, in a container, within the hours and
+                                limits you set.
+
+
+                 ○ GITHUB ──── ○ AGENTS ──── ○ PROJECTS ──── ○ LIMITS ──── ○ START
+
+
+                                              Begin ›
+
+
+
+
+
+
+
+ Enter begin   Q quit"
+`;
+
+exports[`snapshots: welcome, each step, the agent cards, the projects picker, at 100×30: github 1`] = `
+"    ▄█████▀
+   ▄████▀     K I N E T I C   SETUP                                                     hub.example
+  ▄█▀██▄      Give your coding agent's spare time to open source, credited to you on GitHub.
+ ▀▀▀ ▀███▄
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ● GITHUB ──── ○ AGENTS ──── ○ PROJECTS ──── ○ LIMITS ──── ○ START
+────────────────────────────────────────────────────────────────────────────────────────────────────
+   SIGN IN WITH GITHUB  step 1 of 5
+
+   Kinetic credits every result to your GitHub account. It asks for nothing else: no repository
+   access, no email.
+
+      Sign in with GitHub ›
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Enter continue   C copy code   O open page   Esc back   Q quit"
+`;
+
+exports[`snapshots: welcome, each step, the agent cards, the projects picker, at 100×30: githubCode 1`] = `
+"    ▄█████▀
+   ▄████▀     K I N E T I C   SETUP                                                     hub.example
+  ▄█▀██▄      Give your coding agent's spare time to open source, credited to you on GitHub.
+ ▀▀▀ ▀███▄
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ● GITHUB ──── ○ AGENTS ──── ○ PROJECTS ──── ○ LIMITS ──── ○ START
+────────────────────────────────────────────────────────────────────────────────────────────────────
+   SIGN IN WITH GITHUB  step 1 of 5
+
+   Open https://github.com/login/device in a browser on any device and enter this code:
+
+       █ █ █▀▄   █ █▀▄     █▄█   █ █ █ ▀█▀
+       ███ █ █ ▄ █ █▀▄ ▀▀▀ █▀█ ▄ █ █▀█  █
+       ▀ ▀ ▀▀  ▀▀▀ ▀▀      ▀ ▀ ▀▀▀ ▀ ▀  ▀
+       WDJB-MJHT
+
+   ⠋ Waiting for you to approve it on GitHub…  the code lasts 15 minutes
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Enter continue   C copy code   O open page   Esc back   Q quit"
+`;
+
+exports[`snapshots: welcome, each step, the agent cards, the projects picker, at 100×30: agents 1`] = `
+"    ▄█████▀
+   ▄████▀     K I N E T I C   SETUP                                                     hub.example
+  ▄█▀██▄      Give your coding agent's spare time to open source, credited to you on GitHub.
+ ▀▀▀ ▀███▄
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ✓ GITHUB ──── ● AGENTS ──── ○ PROJECTS ──── ○ LIMITS ──── ○ START
+────────────────────────────────────────────────────────────────────────────────────────────────────
+   YOUR AGENTS  step 2 of 5
+
+   Turn on the agents you want to lend. Each task runs in a fresh clone inside this container
+   with every tool on; it cannot see your files. It uses your own plan or key.
+
+   ▌ □ Claude Code    ✓ signed in       Anthropic · Claude Pro or Max plan, or an API key
+     □ Codex          ○ not installed   OpenAI · ChatGPT plan, or an API key
+     □ Gemini CLI     ○ not signed in   Google · Google account, or an API key
+     □ OpenCode       ○ not signed in   Open source · any provider, your own key
+
+     At once  ‹  1  ›  ━───────────────  task at a time, across the agents you turn on
+
+     [ Continue › ]
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ←→ choose   Space on/off   S sign in again   ↓ at once   Enter continue   Esc back   Q quit"
+`;
+
+exports[`snapshots: welcome, each step, the agent cards, the projects picker, at 100×30: projects 1`] = `
+"    ▄█████▀
+   ▄████▀     K I N E T I C   SETUP                                                     hub.example
+  ▄█▀██▄      Give your coding agent's spare time to open source, credited to you on GitHub.
+ ▀▀▀ ▀███▄
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ✓ GITHUB ──── ✓ AGENTS ──── ● PROJECTS ──── ○ LIMITS ──── ○ START
+────────────────────────────────────────────────────────────────────────────────────────────────────
+   PROJECTS  step 3 of 5
+
+   Help every project on the hub, or only the ones you tick. Kinetic only takes tasks maintainers
+   labelled.
+
+   Filter › type to filter, or owner/name to add▏
+   3 on the hub
+
+   ▌ ● Every project on the hub  new ones too
+     □ octo/demo  2 open
+     □ RayforceDB/kinetic  2 open
+     □ RayforceDB/rayforce  2 open
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ type filter   ↑↓ move   Space tick   Enter continue   Esc back   Ctrl-C quit"
+`;
+
+exports[`snapshots: welcome, each step, the agent cards, the projects picker, at 100×30: projectsFilter 1`] = `
+"    ▄█████▀
+   ▄████▀     K I N E T I C   SETUP                                                     hub.example
+  ▄█▀██▄      Give your coding agent's spare time to open source, credited to you on GitHub.
+ ▀▀▀ ▀███▄
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ✓ GITHUB ──── ✓ AGENTS ──── ● PROJECTS ──── ○ LIMITS ──── ○ START
+────────────────────────────────────────────────────────────────────────────────────────────────────
+   PROJECTS  step 3 of 5
+
+   Help every project on the hub, or only the ones you tick. Kinetic only takes tasks maintainers
+   labelled.
+
+   Filter › kin▏
+   3 on the hub · 1 chosen
+
+     ○ Every project on the hub  new ones too
+   ▌ ■ RayforceDB/kinetic  2 open
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ type filter   ↑↓ move   Space tick   Enter continue   Esc back   Ctrl-C quit"
+`;
+
+exports[`snapshots: welcome, each step, the agent cards, the projects picker, at 100×30: limits 1`] = `
+"    ▄█████▀
+   ▄████▀     K I N E T I C   SETUP                                                     hub.example
+  ▄█▀██▄      Give your coding agent's spare time to open source, credited to you on GitHub.
+ ▀▀▀ ▀███▄
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ✓ GITHUB ──── ✓ AGENTS ──── ✓ PROJECTS ──── ● LIMITS ──── ○ START
+────────────────────────────────────────────────────────────────────────────────────────────────────
+   HOURS AND A DAILY CAP  step 4 of 5 · optional
+
+   Optional. Leave a field empty for any time of day and no daily cap. kinetic limits, or the
+   dashboard, changes them later.
+
+   ▌ Active hours   [ any time▏     ]  local time, like 22:00-07:00
+
+     Daily cap      [ no cap        ]  tasks started a day, like 20
+
+     [ Continue › ]
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ↑↓ field   type value   Enter continue   Esc back   Ctrl-C quit"
+`;
+
+exports[`snapshots: welcome, each step, the agent cards, the projects picker, at 100×30: start 1`] = `
+"    ▄█████▀
+   ▄████▀     K I N E T I C   SETUP                                                     hub.example
+  ▄█▀██▄      Give your coding agent's spare time to open source, credited to you on GitHub.
+ ▀▀▀ ▀███▄
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ✓ GITHUB ──── ✓ AGENTS ──── ✓ PROJECTS ──── ✓ LIMITS ──── ● START
+────────────────────────────────────────────────────────────────────────────────────────────────────
+   START  step 5 of 5
+
+   ╭─● In the background  RECOMMENDED ────────────────────────────────────────╮
+   │ Keeps working with this terminal closed and starts again after a reboot, │
+   │ until kinetic down. kinetic opens the dashboard any time.                │
+   ╰──────────────────────────────────────────────────────────────────────────╯
+   ╭─○ In this terminal ──────────────────────────────────────────────────────╮
+   │ Runs while the dashboard is open; Q stops it and hands running tasks     │
+   │ back.                                                                    │
+   ╰──────────────────────────────────────────────────────────────────────────╯
+
+   Ready: Claude Code · up to 2 at once
+
+      Start Kinetic ›
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ↑↓ choose   Enter start   Esc back   Q quit"
+`;

@@ -4,16 +4,20 @@ import {join} from 'node:path';
 import {chmodSync,lstatSync,mkdirSync} from 'node:fs';
 import {acquireInstance} from './instance';
 import {deviceKey,hub,HubMismatch,login,pair,poster,reset,device} from './pair';
-import {guide,lineReader,remaining,explain} from './first-run';
-import {dashboard,type Source} from './dashboard';
+import {lineReader,remaining,explain} from './first-run';
+import {dashboard,dbControl,type AgentOps,type Source} from './dashboard';
+import {runSetup} from './setup-run';
+import {needed,type SetupIO} from './setup';
+import {tty} from './term';
+import {record} from './activity';
+import type {ProjectItem} from './picker';
 import {startNode,type Snapshot} from './node';
 import {notify,socketPath,watch} from './control';
 import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
 import {describeLimits,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
 import {readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
-import {applyScopeInput} from './scope-prompt';
-import {blocked,parseAgentNames,readAgents,setAgent} from './agents';
+import {blocked,parseAgentNames,readAgents,setAgent,signedIn} from './agents';
 import {AGENT_NAMES,HARNESSES,agentBin,agentEnv,agentHome,authStatus,install,isAgentName,version,type AgentName} from './harness';
 import {geminiApiKey} from './harness/gemini';
 // Imported, not read at run time, so the version travels with the code.
@@ -25,7 +29,7 @@ const COMMANDS:[string,string][]=[
  ['run','Run the node without a dashboard (what the background container runs)'],
  ['start','Set up if needed, then run the node with the dashboard in this terminal'],
  ['first-run','The guided setup; --all asks every step again'],
- ['dashboard','Watch the running node'],
+ ['dashboard','The running node: watch it and change its settings'],
  ['status','Show pairing, choices, limits, usage and the running node'],
  ['pause','Take no new work; running tasks are handed back with their journal and changes'],
  ['resume','Take work again (also after an agent\'s usage limit)'],
@@ -130,7 +134,13 @@ try{
  else if(cmd==='dashboard'){
   const s=await follow();
   if(!s){console.error('Kinetic is not running. kinetic up starts it in the background.');process.exitCode=1}
-  else try{await dashboard(s.source,{node,watch:'Read-only · the background node · kinetic pause, limits and projects change it'})}finally{s.close()}
+  else try{
+   // This process shares the node's database: a change is written there, then the node is told.
+   let control;let readOnly:string|undefined;
+   try{db.run('BEGIN IMMEDIATE');db.run('COMMIT');control=dbControl(db,note=>notify(socketPath(),note))}
+   catch(e){readOnly=`Read-only: cannot write ~/.kinetic/node.db (${String((e as Error)?.message??e).slice(0,60)})`}
+   await dashboard(s.source,{node,term:tty(),control,readOnly,ops:agentOps(origin),version:pkg.version});
+  }finally{s.close()}
  }
  else if(cmd==='run')await headless(db,origin);
  else await start(db,origin);
@@ -148,13 +158,52 @@ try{
  process.exitCode=1;
 }
 
+// The hub's projects, for the picker.
+async function hubProjects(origin:string):Promise<ProjectItem[]>{
+ const r=await fetch(`${origin}/api/v1/projects`,{signal:AbortSignal.timeout(10000),redirect:'error'}).catch(()=>{throw Error('cannot reach the hub')});
+ if(!r.ok)throw Error(`the hub answered ${r.status}`);
+ const body=await r.json() as {items?:{repo?:unknown,open?:unknown,done?:unknown}[]};
+ return (body.items??[]).filter(i=>typeof i.repo==='string').slice(0,5000).map(i=>({repo:i.repo as string,open:Number(i.open)||0,done:Number(i.done)||0}));
+}
+// An agent's sign-in on this terminal, with what to expect first.
+async function loginHere(name:AgentName){
+ const h=HARNESSES[name];
+ process.stdout.write(`\x1b[2J\x1b[H\x1b[1mSigning in to ${h.label}\x1b[0m · its own sign-in runs below; you come back when it ends.\n\n`);
+ for(const l of h.login.help)say(`  ${l}`);
+ say('');
+ const ok=await agentLogin(name);
+ const st=await agentStatus(name);
+ say(st==='ready'?`\n✓ ${h.label} is signed in. Back in a moment…`:`\n${h.label} is not signed in yet. Back in a moment…`);
+ await Bun.sleep(st==='ready'?700:1500);
+ return ok&&st==='ready';
+}
+function agentOps(origin:string):AgentOps{
+ return {status:agentStatus,install:agentInstall,login:loginHere,projects:()=>hubProjects(origin),
+  apiKey:async(name,key)=>{if(name!=='gemini')throw Error('Only Gemini CLI takes an API key here');geminiApiKey(agentHome('gemini',dir),key)}};
+}
+// The clipboard of the terminal (OSC 52), where the terminal allows it.
+function copy(text:string){try{process.stdout.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`)}catch{}}
+// A browser, when this runs where one can open (not in the container).
+function open(url:string){
+ const bin=Bun.which('xdg-open')??Bun.which('open');
+ if(!bin||!(process.env.DISPLAY||process.env.WAYLAND_DISPLAY||process.platform==='darwin'))return;
+ try{Bun.spawn([bin,url],{stdio:['ignore','ignore','ignore']}).unref()}catch{}
+}
 async function setup(db:Database,origin:string,all:boolean){
- if(!process.stdin.isTTY){console.error(explain(remaining(db)));return 'incomplete' as const}
- const reader=lineReader(process.stdin,process.stdout);
- try{
-  return await guide(db,{say,ask:reader.ask,status:agentStatus,install:agentInstall,login:n=>agentLogin(n,reader.ask),
-   pair:say=>pair(db,dir,{post:poster(origin),say,wait:()=>Bun.sleep(3000),origin})},{all});
- }finally{reader.close()}
+ if(!process.stdin.isTTY||!process.stdout.isTTY){console.error(explain(remaining(db)));return 'incomplete' as const}
+ if(!all&&!await needed(db,agentStatus)){
+  const bg=readSettings(db).background;
+  if(!readSettings(db).enabled||!readAgents(db).some(a=>a.enabled)){say('Set up, but no agent is on: kinetic setup, or kinetic agents enable NAME.');return 'incomplete' as const}
+  return bg?'background' as const:'foreground' as const;
+ }
+ const ops=agentOps(origin);
+ const io:SetupIO={...ops,version:n=>version(n,dir),copy,open,
+  pair:say=>pair(db,dir,{post:poster(origin),say,wait:()=>Bun.sleep(3000),origin})};
+ const outcome=await runSetup(db,io,tty(),{all,hub:origin});
+ if(outcome==='background')say('All set. Starting Kinetic in the background; kinetic opens the dashboard, kinetic down stops it.');
+ else if(outcome==='foreground')say('All set. Opening the dashboard; Q stops Kinetic.');
+ else if(outcome==='stopped')say('Setup stopped. Run kinetic again to pick up where you left off.');
+ return outcome;
 }
 // A snapshot of the running node, kept current from its control socket.
 async function follow():Promise<{source:Source,close:()=>void}|null>{
@@ -218,17 +267,12 @@ async function headless(db:Database,origin:string){
 // kinetic start: setup when something is left, then the node and its dashboard in this terminal.
 async function start(db:Database,origin:string){
  if(!process.stdin.isTTY||!process.stdout.isTTY)throw Error('terminal');
- const signedOut=async()=>{for(const a of readAgents(db))if(a.enabled&&await agentStatus(a.name)!=='ready')return true;return false};
- if(remaining(db).length||await signedOut()){const o=await setup(db,origin,false);if(o==='stopped'||o==='incomplete'){process.exitCode=1;return}}
+ const o=await setup(db,origin,false);if(o==='stopped'||o==='incomplete'){process.exitCode=1;return}
  const problem=ready(db);if(problem)throw Error(problem);
  using _lock=acquireInstance(join(dir,'instance.lock'));
  const n=startNode(nodeOptions(db,origin));
- const actions={
-  agents:(d:number)=>{const s=readSettings(db),agents=Math.max(1,Math.min(MAX_AGENTS,s.agents+d));writeSettings(db,{agents});n.refresh();return `Up to ${agents} at once`},
-  pause:()=>{const p=!readSettings(db).paused;if(p)pause(db);else{writeSettings(db,{enabled:true});resume(db)}n.refresh();return p?'Paused · running tasks go back with their work':'Resumed'},
-  projects:(line:string)=>{const m=applyScopeInput(db,line);n.refresh();return m},
- };
- try{await dashboard({snapshot:n.snapshot,subscribe:n.subscribe},{node,actions})}
+ const control=dbControl(db,note=>{record(db,'settings',note);n.refresh();return true});
+ try{await dashboard({snapshot:n.snapshot,subscribe:n.subscribe},{node,term:tty(),control,ops:agentOps(origin),version:pkg.version})}
  finally{console.log('Stopping · handing running tasks back…');await n.stop()}
 }
 
@@ -255,7 +299,7 @@ async function agents(db:Database){
  }
  let names:AgentName[];
  try{names=parseAgentNames(what==='update'&&!args.length?readAgents(db).filter(a=>a.enabled).map(a=>a.name):args)}catch(e){console.error((e as Error).message);process.exitCode=2;return}
- if(what==='disable'){for(const n of names)setAgent(db,n,{enabled:false});say(`Off: ${names.map(n=>HARNESSES[n].label).join(', ')}. Their running tasks go back to the hub with their work.`);await changed();return}
+ if(what==='disable'){for(const n of names)setAgent(db,n,{enabled:false,off:true});say(`Off: ${names.map(n=>HARNESSES[n].label).join(', ')}. Their running tasks go back to the hub with their work.`);await changed();return}
  if(what==='update'){
   for(const n of names.filter(n=>HARNESSES[n].package)){say(`Updating ${HARNESSES[n].label}…`);say(await agentInstall(n)?`  ✓ ${HARNESSES[n].label} ${await version(n,dir)??''}`:'  failed')}
   return;
@@ -275,7 +319,13 @@ async function agents(db:Database){
     const reader=lineReader(process.stdin,process.stdout);
     try{await agentLogin(n,reader.ask)}finally{reader.close()}
     const st=await agentStatus(n);
-    say(st==='ready'?`✓ ${h.label} is signed in.`:`${h.label} is not signed in yet: kinetic agents login ${n}.`);
+    if(st!=='ready')say(`${h.label} is not signed in yet: kinetic agents login ${n}.`);
+    // A sign-in that worked turns the agent on, unless it was turned off on purpose.
+    else if(what==='login'){
+     const was=readAgents(db).find(a=>a.name===n)!.enabled,on=signedIn(db,n);
+     if(on&&!readSettings(db).enabled)writeSettings(db,{enabled:true});
+     say(`✓ ${h.label} is signed in${on?was?'.':' and on: it takes tasks now.':`, but stays off as you turned it off: kinetic agents enable ${n}.`}`);
+    }else say(`✓ ${h.label} is signed in.`);
    }
   }
   if(what==='enable'){

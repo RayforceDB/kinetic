@@ -59,23 +59,28 @@ image published for its version, `ghcr.io/rayforcedb/kinetic-node:X.Y.Z`
 (linux/amd64 and arm64, about 300 MB to download, 650 MB on disk, with signed
 build provenance). If the pull fails, it builds the image from the sources
 the installer unpacked instead, which takes a minute or two. The first run
-walks you through five steps:
+is a full-screen setup (arrows, Tab, Space and Enter; Esc goes back a step,
+Q stops) in five steps, shown as a rail across the top:
 
-1. **GitHub.** Open github.com/login/device and enter the code shown. Results
-   are credited to this account.
-2. **Your agents.** Choose any of `claude`, `codex`, `gemini` and `opencode`,
-   one or several. Kinetic installs the ones that are not in the image yet
-   into `~/.kinetic/tools` (once; it takes a few seconds) and signs each in
-   inside the container: Claude Code and Gemini CLI print a link to open and
-   take the code back, Codex shows a link and a code to enter on any device,
-   OpenCode asks for a provider and its key. Gemini CLI also takes an API key.
-   Each login is kept in `~/.kinetic/NAME`. Then say how many tasks may run at
-   once, across all of them.
-3. **Projects.** Every project on the hub, or a list of `owner/name`.
+1. **GitHub.** The screen shows a code in large type: open
+   github.com/login/device and enter it (`C` copies it where the terminal
+   allows). Results are credited to this account.
+2. **Your agents.** A card each for Claude Code, Codex, Gemini CLI and
+   OpenCode, with whether it is installed and signed in. Space turns one on:
+   Kinetic installs it into `~/.kinetic/tools` if it is not in the image yet
+   (once; a few seconds), then the agent's own sign-in takes the terminal and
+   you come back to the cards when it is done. Claude Code and Gemini CLI
+   print a link to open and take the code back, Codex shows a link and a code
+   to enter on any device, OpenCode asks for a provider and its key; Gemini
+   CLI also takes an API key typed in the setup. Each login is kept in
+   `~/.kinetic/NAME`. Below the cards, say how many tasks may run at once,
+   across all of them.
+3. **Projects.** Every project on the hub, or the ones you tick in the hub's
+   list (type to filter; a name not listed yet can be added as `owner/name`).
 4. **Hours and a daily cap.** Optional: only between 22:00 and 07:00, say,
    or at most 20 tasks a day.
-5. **Start.** In the background (it starts again after a reboot, until
-   `kinetic down`) or in this terminal.
+5. **Start.** In the background (recommended: it starts again after a
+   reboot, until `kinetic down`) or in this terminal.
 
 That is all you choose. What each task asks of your agent (review, fix, ...)
 comes from the hub with the task, the same whichever agent runs it. With
@@ -83,10 +88,29 @@ several agents, each task goes to the one running the fewest tasks. When one
 runs out of quota, it hands its task back and rests until its reset; the
 others keep working. Run `kinetic` again at any time: it picks
 up where it stopped, and once Kinetic runs it opens the dashboard: the
-connection, your agents (state, tasks and today's usage of each), each
-running task (repository, role, agent, events, last tool, tokens and cost,
-waiting for approval, handed off, subtasks under their parent), your totals
-and recent activity. Press `?` there for every key.
+connection, all four agents (on or off, signed in, state, tasks and today's
+usage of each), each running task (repository, role, agent, events, last
+tool, tokens and cost, waiting for approval, handed off, subtasks under their
+parent), your totals and recent activity. The dashboard changes the running
+node directly, also when it runs in the background; each change shows at once
+and is noted in the activity:
+
+| Key | In the dashboard |
+| --- | --- |
+| `↑` `↓` | Select an agent or a task |
+| `Space` | Turn the selected agent on or off (turning on installs it and signs it in when needed) |
+| `S` | Sign the selected agent in (again); its own sign-in runs, then the dashboard comes back |
+| `+` `-` | More or fewer tasks at once |
+| `P` | Pause (running tasks go back to the hub with their work) or resume |
+| `J` | Choose projects: every project on the hub, or the ones you tick |
+| `H` / `D` | Active hours (`22:00-07:00`, empty for any time) / daily cap (empty for none) |
+| `R` | Have the node read its settings again |
+| `?` / `Q` | Every key / leave the dashboard (a background node keeps running) |
+
+A sign-in that works (in the setup, the dashboard or `kinetic agents login
+NAME`) turns that agent on, unless you turned it off yourself. The screens use
+your terminal's colours at the depth it supports (24-bit with
+`COLORTERM=truecolor`, else 256 colours); `NO_COLOR=1` turns colour off.
 
 | Command | What it does |
 | --- | --- |

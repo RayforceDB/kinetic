@@ -128,9 +128,11 @@ test('the dashboard shows tasks with their state, handoffs, subtasks under paren
  const many={...(snap as object),running:[run({agent:'codex'}),run({task:'t4',number:10,agent:'gemini'})],
   agents:[agent('claude',{quotaUntil:0}),agent('codex',{running:1,usage:{today:{input_tokens:36972,output_tokens:149},total:zero}}),agent('gemini',{running:1}),agent('opencode',{enabled:false})]} as never;
  const w=toView(many,{node:'atlas',now:new Date(60000),selected:0,message:'',help:false,prompt:null,readOnly:true});
- expect(w.agents.map(a=>[a.name,a.state,a.held,a.limit])).toEqual([['claude','Out of quota',0,2],['codex','Enabled',1,2],['gemini','Enabled',1,2]]);
+ expect(w.agents.map(a=>[a.name,a.state,a.held,a.limit])).toEqual([['claude','Out of quota',0,2],['codex','Ready',1,2],['gemini','Ready',1,2],['opencode','Off',0,2]]);
+ // Every agent has a row, on or off, so an off one can be turned on from the dashboard.
+ expect(w.agents.map(a=>a.on)).toEqual([true,true,true,false]);
  expect(w.agents[1]!.usage).toBe('today 37.0k in · 149 out');
  expect(w.jobs.map(j=>j.agent)).toEqual(['codex','gemini']);
  const screen=render(w,160,30).replace(/\x1b\[[0-9;]*m/g,'');
- for(const s of ['codex · today 37.0k in · 149 out','Out of quota','gemini'])expect(screen).toContain(s);
+ for(const s of ['· today 37.0k in · 149 out','Out of quota','codex','gemini','○ Off'])expect(screen).toContain(s);
 });

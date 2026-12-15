@@ -223,7 +223,7 @@ cp "$engine_dir/bin/docker" "$engine_dir/bin/podman"
 wrapper="$fixture_home/.local/bin/kinetic"
 wrap() {
     rm -f "$engine_dir/calls"
-    FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH="$engine_dir/bin:/usr/bin:/bin" TZ=Europe/Berlin "$shell" "$wrapper" "$@" > "$engine_dir/out" 2>&1
+    FIXTURE_ENGINE="$engine_dir" HOME="$fixture_home" PATH="$engine_dir/bin:/usr/bin:/bin" TZ=Europe/Berlin TERM=xterm COLORTERM=truecolor "$shell" "$wrapper" "$@" > "$engine_dir/out" 2>&1
 }
 calls="$engine_dir/calls"
 share="$fixture_home/.local/share/kinetic/node-$version"
@@ -240,17 +240,19 @@ lacks "docker tag" "$calls"
 contains "docker build --quiet --tag kinetic-node:$version --build-arg UID=$(id -u) --build-arg GID=$(id -g) --file $share/Dockerfile $share" "$calls"
 contains "docker run $common" "$calls"
 contains "--env TZ=Europe/Berlin" "$calls"
+# The terminal's colour depth reaches the container, so the TUI draws in the official colours.
+contains "--env COLORTERM=truecolor" "$calls"
 contains "--rm kinetic-node:$version status --check" "$calls"
 contains "--detach --name kinetic-node --restart unless-stopped kinetic-node:$version run" "$calls"
 contains 'Kinetic runs in the background' "$engine_dir/out"
 check [ "$(stat -c %a "$fixture_home/.kinetic" 2>/dev/null || stat -f %Lp "$fixture_home/.kinetic")" = 700 ]
 # Running: commands go into the running container, and up says so.
 wrap pause
-has "docker exec --interactive kinetic-node kinetic pause" "$calls"
+has "docker exec --interactive --env TERM=xterm --env COLORTERM=truecolor kinetic-node kinetic pause" "$calls"
 wrap limits agents 3
-has "docker exec --interactive kinetic-node kinetic limits agents 3" "$calls"
+has "docker exec --interactive --env TERM=xterm --env COLORTERM=truecolor kinetic-node kinetic limits agents 3" "$calls"
 wrap agents enable codex gemini
-has "docker exec --interactive kinetic-node kinetic agents enable codex gemini" "$calls"
+has "docker exec --interactive --env TERM=xterm --env COLORTERM=truecolor kinetic-node kinetic agents enable codex gemini" "$calls"
 wrap up
 contains 'already running' "$engine_dir/out"
 lacks 'build' "$calls"

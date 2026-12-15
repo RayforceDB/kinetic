@@ -15,6 +15,9 @@ import {agentChoice,setAgent} from './agents';
 import {changeScope} from './project-scope';
 import {notify,watch} from './control';
 import {recent} from './activity';
+import {Dash,dbControl,type AgentOps} from './dashboard';
+import {decode} from './keys';
+import {render} from './terminal-view';
 
 const root=mkdtempSync(join(tmpdir(),'kinetic-node-'));
 afterAll(()=>rmSync(root,{recursive:true,force:true}));
@@ -214,4 +217,71 @@ test('one agent out of quota hands back its task; the others keep the capacity a
  expect(done.params).toMatchObject({task:'t2',agent:'codex',output:'Done: README updated and a note added.'});
  expect(t.calls().map(c=>c.agent??'claude')).toEqual(['claude','codex']);
  await t.close();
+});
+
+test('the dashboard of a background node: its keys reach the node through the control socket, and the node applies each at once',async()=>{
+ const t=node();
+ await t.bus.waitFor(g=>g.method==='ready');
+ // The dashboard's own process: its own connection to the database, the node's socket, and the state it streams.
+ const db=new Database(join(t.dir,'node.db'));
+ let last:any=null;const subs=new Set<()=>void>();
+ const stop=await watch(t.socket,s=>{last=s;for(const f of subs)f()});
+ const source={snapshot:()=>last,subscribe:(f:()=>void)=>{subs.add(f);return ()=>{subs.delete(f)}}};
+ const signed=new Set<string>(['claude','codex']);const logins:string[]=[];
+ const ops:AgentOps={status:async n=>signed.has(n)?'ready':'signed-out',install:async()=>true,login:async n=>{logins.push(n);signed.add(n);return true},
+  apiKey:async()=>{},projects:async()=>[{repo:'octo/demo',open:1},{repo:'octo/other',open:3}]};
+ const d=new Dash(source,{node:'atlas',control:dbControl(db,note=>notify(t.socket,note)),ops});
+ const press=async(s:string)=>{for(const k of decode(s))d.key(k);await d.settle()};
+ const until=async(f:()=>boolean)=>{for(let i=0;i<100&&!f();i++)await Bun.sleep(20);expect(f()).toBe(true)};
+ await until(()=>last!==null);await d.settle();
+ // + : one more at once; the hub hears it, the screen says it.
+ await press('+');
+ await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===3);
+ expect(d.message).toBe('Up to 3 at once');expect(d.tone).toBe('ok');
+ // J: the picker lists the hub's projects; typing filters, Space ticks, Enter saves.
+ await press('j');
+ expect(d.picker?.items.map(i=>i.repo)).toEqual(['octo/demo','octo/other']);
+ await press('other');await press(' ');await press('\r');
+ await t.bus.waitFor(g=>g.method==='ready'&&JSON.stringify(g.params.projects)==='["octo/other"]');
+ // Every agent has a row. ↓ Space turns Codex on; ↓↓ S signs OpenCode in, which turns it on.
+ await until(()=>last.agents.length===4);
+ await press('\x1b[B ');
+ await until(()=>last.agents.find((a:any)=>a.name==='codex').enabled);
+ expect(d.message).toBe('On: Codex');
+ await press('\x1b[B\x1b[Bs');
+ expect(logins).toEqual(['opencode']);
+ await until(()=>last.agents.find((a:any)=>a.name==='opencode').enabled);
+ expect(d.message).toBe('OpenCode is signed in and on');
+ // Space again turns it off, on purpose: a later sign-in leaves it off.
+ await press(' ');
+ await until(()=>!last.agents.find((a:any)=>a.name==='opencode').enabled);
+ await press('s');
+ expect(d.message).toContain('stays off');
+ // H and D: hours and a daily cap, typed in place; a bad value says why and changes nothing.
+ await press('h');await press('\x1522:00-07:00\r');
+ await until(()=>last.limits.hours==='22:00-07:00');
+ await press('d');await press('\x1599999\r');
+ expect(d.message).toContain('Daily cap must be a whole number');expect(d.tone).toBe('bad');
+ expect(last.limits.cap).toBe(null);
+ await press('d');await press('\x1512\r');
+ await until(()=>last.limits.cap===12);
+ // P pauses: capacity 0 at once.
+ await press('p');
+ await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===0);
+ expect(d.message).toContain('Paused');
+ await until(()=>last.settings.paused);
+ // The node's activity says what changed, as the dashboard put it.
+ for(const s of ['Up to 3 at once','On: Codex','Active hours 22:00-07:00 local time','Daily cap: 12 tasks'])expect(recent(t.db,40).some(a=>a.text===s)).toBe(true);
+ // The screen draws it: all four agents, on and off.
+ const screen=render(d.view(),120,40).replace(/\x1b\[[0-9;]*m/g,'');
+ for(const s of ['Claude Code','Codex','Gemini CLI','OpenCode','○ Off','Paused · P resumes'])expect(screen).toContain(s);
+ stop!();db.close();
+ await t.close();
+});
+
+test('without a node to reach, the dashboard is read-only and says why',async()=>{
+ const d=new Dash({snapshot:()=>null,subscribe:()=>()=>{}},{node:'n',readOnly:'Read-only: cannot write ~/.kinetic/node.db'});
+ d.key({name:'char',ch:'p'});
+ expect(d.message).toBe('Read-only: cannot write ~/.kinetic/node.db');
+ expect(d.view().enabled).toEqual([]);
 });
