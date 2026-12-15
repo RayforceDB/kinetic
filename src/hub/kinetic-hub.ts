@@ -169,7 +169,8 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
  try{
   migrate(db);
   const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};
-  handle=createHub({db,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log});
+  handle=createHub({db,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
+   ...config.releaseCheck?{releases:{}}:{}});
  }catch(e){
   db.close();
   const m=(e as Error).message;

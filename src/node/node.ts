@@ -17,6 +17,7 @@ import {agentChoice,blocked,readAgents,setAgent} from './agents';
 import {agentBin,harness,stateDir,type AgentName} from './harness';
 import {detectTools} from './toolchain';
 import {network,type NetworkMode} from './network';
+import {updateMode,updates,type UpdateView} from './update';
 
 // The node: one bus connection, up to N agents, and the contributor's choices. Everything here
 // happens because something happened: the hub assigned or cancelled, an agent finished, the
@@ -27,7 +28,7 @@ export type RunView={task:string,attempt:number,parent?:string,repo:string,kind:
 export type AgentView={name:AgentName,label:string,enabled:boolean,quotaUntil:number|null,model:string|null,running:number,usage:UsageTotals};
 export type Snapshot={hub:string,login?:string,connection:BusState,want:Want,reason?:string,settings:Settings,running:RunView[],outbox:number,
  activity:Activity[],scope:Scope,limits:{hours:string|null,inside:boolean,today:number,cap:number|null},contribution:Contribution,usage:UsageTotals,agents:AgentView[],
- network?:{mode:NetworkMode,chosen:NetworkMode,pending:boolean},tools?:Tools|null};
+ network?:{mode:NetworkMode,chosen:NetworkMode,pending:boolean},tools?:Tools|null,update?:UpdateView};
 export type NodeOptions={
  db:Database,origin:string,publicKey:string,key:KeyObject,
  // The command of each agent; one not given is looked up on PATH and in ~/.kinetic/tools/bin.
@@ -38,6 +39,8 @@ export type NodeOptions={
  env?:Record<string,string|undefined>,
  // The toolchains agents can run (default: detectTools); asked at start and after each task, which may have installed one.
  tools?:()=>Promise<Tools>,
+ // This node's version (default: the package's) and how long an update waits for running tasks (default 2 hours).
+ version?:string,drainMs?:number,
 };
 const MAX_WAIT=2**31-1;
 
@@ -82,17 +85,25 @@ export function startNode(o:NodeOptions){
  // version, how many agents it runs at most, why it takes less now, and each agent CLI's state.
  const ready=():Ready=>{
   const w=want(db,active().length,now()),st=readSettings(db),t=now();
-  return {agents:stopped||!w.usable.some(n=>bin(n))?0:w.agents,projects:w.projects,
-   name:hostname().slice(0,64),version:pkg.version,limit:Math.min(st.agents,32),paused:st.paused||stopped,
-   ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:{},
+  return {agents:stopped||!upd.accepting()||!w.usable.some(n=>bin(n))?0:w.agents,projects:w.projects,
+   name:hostname().slice(0,64),version,limit:Math.min(st.agents,32),paused:st.paused||stopped,
+   ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:upd.reason()?{reason:upd.reason()!}:{},
+   update:upd.ready(),
    ...tools?{tools}:{},
    agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
     ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),
     // The model chosen for it ('default': the CLI decides). Hubs before 1.1 take at most 64 characters: a longer name is left out, not cut.
     ...!x.model?{model:'default'}:x.model.length<=64?{model:x.model}:{}}))};
  };
+ const version=o.version??pkg.version;
+ // Updates (update.ts): the host's updater replaces this node when it is idle and older than the hub's latest release.
+ const upd=updates({current:version,mode:()=>updateMode(state),running:()=>runs.size,drained:()=>bus.drained(10_000),drainMs:o.drainMs,
+  handBack:()=>{for(const r of active())r.run.stop('stopped')},
+  changed:()=>{if(!stopped)bus.refresh();changed()},log:s=>record(db,'update',s),now:()=>now().getTime()});
  const bus=busClient({url:busUrl(o.origin),publicKey:o.publicKey,key:o.key,outbox:box,ready,assign,cancel,log,WebSocket:o.WebSocket,
   // A room message for a running agent: into its workspace's inbox, where its hook shows it at the next step.
+  latest:v=>upd.latest(v),
+  update:u=>{const r=upd.remote(u.latest,u.by??'an operator');if(r.ok)record(db,'update',`@${u.by??'an operator'} asked this node to update to ${u.latest}`)},
   message:d=>{const r=runs.get(`${d.task}#${d.attempt}`);if(!r)return;r.run.deliver(d);record(db,'room',`${label(r.a)} · message #${d.seq} in ${d.room} for the agent`);changed()},
   onState:s=>{
    record(db,"connection",s.text);
@@ -107,6 +118,7 @@ export function startNode(o:NodeOptions){
   if(runs.has(id))return {ok:true} as const;
   const w=want(db,active().length,now());
   if(stopped||active().length>=w.agents)return {ok:false,code:codes.busy,message:w.reason?`not taking work: ${REASON[w.reason]}`:'no free agent'} as const;
+  if(!upd.accepting())return {ok:false,code:codes.busy,message:`not taking work: ${upd.reason()}`} as const;
   const agent=choose(w.usable);
   if(!agent)return {ok:false,code:codes.busy,message:'no enabled agent is installed'} as const;
   picked.set(agent,++picks);
@@ -130,10 +142,10 @@ export function startNode(o:NodeOptions){
    else if(end.outcome==='handed-off')record(db,'handed-off',`${label(a)} · handed off to ${end.reason==='queue'?'the queue':'@'+end.reason.replace(/^@/,'')}`);
    else record(db,'failed',`${label(a)} · ${end.reason.slice(0,140)}`);
    if(end.quota)blockAgent(agent,end.quota.until);
-   refresh();
+   refresh();upd.idle();
    // The agent may have installed a toolchain the hub should hear of.
    void lookForTools();
-  },e=>{runs.delete(id);log(`run ${id} crashed: ${(e as Error)?.message}`);refresh()});
+  },e=>{runs.delete(id);log(`run ${id} crashed: ${(e as Error)?.message}`);refresh();upd.idle()});
   refresh();
   return {ok:true} as const;
  }
@@ -176,18 +188,21 @@ export function startNode(o:NodeOptions){
    outbox:box.size(),activity:recent(db,40),scope:projectScope(db),
    limits:{hours:lim.hours?formatHours(lim.hours):null,inside:lim.inside,today:lim.today,cap:lim.daily},contribution:contribution(db,now()),usage:withRunning(usageTotals(db,now())),
    agents:readAgents(db).map(x=>({name:x.name,label:harness(x.name).label,enabled:x.enabled,quotaUntil:blocked(x,now())?x.quotaUntil:null,model:x.model,running:running(x.name),usage:withRunning(usageTotals(db,now(),x.name),x.name)})),
-   network:network(state,{...process.env,...o.env}),tools};
+   network:network(state,{...process.env,...o.env}),tools,update:upd.view()};
  }
- const control=o.socket?serve(o.socket,{changed:note=>{record(db,'settings',note||'Settings changed');refresh()},state:snapshot}):null;
+ const control=o.socket?serve(o.socket,{changed:note=>{record(db,'settings',note||'Settings changed');upd.refresh();refresh()},state:snapshot,
+  // The host's updater (kinetic await-update), and the owner asking to update now (U, kinetic update).
+  attach:send=>upd.attach(send),
+  update:force=>!force&&upd.ready().state==='current'?{ok:false,text:`Kinetic ${version} is the latest release the hub knows`}:upd.request('asked by the owner')}):null;
  bus.start();refresh();void lookForTools();
  return {
-  snapshot,refresh,bus,
+  snapshot,refresh,bus,updates:upd,
   /** Looks for toolchains again; resolves once the hub has been told of a change. */
   tools:()=>lookForTools().then(()=>tools),
   subscribe(f:()=>void){listeners.add(f);return ()=>{listeners.delete(f)}},
   /** Hands every running attempt back ('stopped'), waits for the hub to have it, and closes. */
   async stop(grace=15000){
-   if(stopped)return;stopped=true;clearTimeout(wake);bus.refresh();
+   if(stopped)return;stopped=true;clearTimeout(wake);upd.stop();bus.refresh();
    for(const r of runs.values())r.run.stop('stopped');
    let t:ReturnType<typeof setTimeout>|undefined;
    await Promise.race([Promise.allSettled([...runs.values()].map(r=>r.run.end)),new Promise(r=>t=setTimeout(r,grace))]);clearTimeout(t);

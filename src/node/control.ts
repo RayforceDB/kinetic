@@ -8,8 +8,12 @@ import {join} from 'node:path';
 // in the container's own /tmp, not in the mounted state directory, so it works the same on every
 // kind of Docker; `docker exec` reaches it.
 export const socketPath=()=>process.env.KINETIC_SOCKET||join(tmpdir(),`kinetic-node-${process.getuid?.()??0}.sock`);
-type Conn={data:{buf:string,watching:boolean}};
-export function serve(path:string,h:{changed:(note?:string)=>void,state:()=>unknown}){
+type Conn={data:{buf:string,watching:boolean,detach?:()=>void}};
+// Two more for updates (update.ts): `await-update` is the host's updater, which stays connected and is
+// sent {"update":VERSION} when the node is ready to be replaced (with now: the owner asks to update
+// at once); `update` is the owner asking from the dashboard (U).
+type Answer={ok:boolean,text:string};
+export function serve(path:string,h:{changed:(note?:string)=>void,state:()=>unknown,attach?:(send:(to:string)=>void)=>()=>void,update?:(force:boolean)=>Answer}){
  if(existsSync(path))rmSync(path,{force:true});
  const watchers=new Set<import('bun').Socket<Conn['data']>>();
  const server=Bun.listen<Conn['data']>({unix:path,socket:{
@@ -19,15 +23,21 @@ export function serve(path:string,h:{changed:(note?:string)=>void,state:()=>unkn
    let i;
    while((i=s.data.buf.indexOf('\n'))>=0){
     const line=s.data.buf.slice(0,i);s.data.buf=s.data.buf.slice(i+1);
-    let m:{op?:unknown,note?:unknown};try{m=JSON.parse(line)}catch{s.end();return}
+    let m:{op?:unknown,note?:unknown,now?:unknown};try{m=JSON.parse(line)}catch{s.end();return}
     if(m.op==='changed'){h.changed(typeof m.note==='string'?m.note.replace(/[\x00-\x1f\x7f]/g,' ').slice(0,200):undefined);s.write('{"ok":true}\n')}
     else if(m.op==='watch'){s.data.watching=true;watchers.add(s);s.write(JSON.stringify({state:h.state()})+'\n')}
+    else if(m.op==='await-update'&&h.attach&&!s.data.detach){
+     s.data.detach=h.attach(to=>s.write(JSON.stringify({update:to})+'\n'));
+     const r=m.now===true&&h.update?h.update(true):{ok:true,text:'waiting'};
+     s.write(JSON.stringify(r)+'\n');
+    }
+    else if(m.op==='update'&&h.update)s.write(JSON.stringify(h.update(false))+'\n');
     else s.write('{"ok":false}\n');
    }
    if(s.data.buf.length>65536)s.end();
   },
-  close(s){watchers.delete(s)},
-  error(s){watchers.delete(s)},
+  close(s){watchers.delete(s);s.data.detach?.();s.data.detach=undefined},
+  error(s){watchers.delete(s);s.data.detach?.();s.data.detach=undefined},
  }});
  return {
   /** Sends the current state to every watcher. */
@@ -45,6 +55,42 @@ export async function notify(path=socketPath(),note?:string):Promise<boolean>{
    data(s){end(true);s.end()},
    close(){end(false)},error(){end(false)},connectError(){end(false)},
   }}).catch(()=>end(false));
+ });
+}
+/** Asks a running node to update now (the dashboard's U). Null when no node is running. */
+export async function askUpdate(path=socketPath()):Promise<Answer|null>{
+ if(!existsSync(path))return null;
+ return new Promise<Answer|null>(resolve=>{
+  let done=false,buf='';const end=(v:Answer|null)=>{if(!done){done=true;resolve(v)}};
+  Bun.connect<undefined>({unix:path,socket:{
+   open(s){s.write('{"op":"update"}\n')},
+   data(s,chunk){buf+=chunk.toString();const i=buf.indexOf('\n');if(i<0)return;try{end(JSON.parse(buf.slice(0,i)))}catch{end(null)}s.end()},
+   close(){end(null)},error(){end(null)},connectError(){end(null)},
+  }}).catch(()=>end(null));
+ });
+}
+/**
+ * The host's updater: waits, connected, until the node is ready to be replaced, and resolves with the
+ * version to update to. With now, asks the node to update at once (it drains first). Resolves null
+ * when the node stops or is not running, or {refused} when the node cannot.
+ */
+export async function awaitUpdate(path=socketPath(),now=false):Promise<{to:string}|{refused:string}|null>{
+ if(!existsSync(path))return null;
+ return new Promise(resolve=>{
+  let done=false,buf='';const end=(v:{to:string}|{refused:string}|null)=>{if(!done){done=true;resolve(v)}};
+  Bun.connect<undefined>({unix:path,socket:{
+   open(s){s.write(JSON.stringify({op:'await-update',now})+'\n')},
+   data(s,chunk){
+    buf+=chunk.toString();let i;
+    while((i=buf.indexOf('\n'))>=0){
+     const line=buf.slice(0,i);buf=buf.slice(i+1);
+     let m:{update?:unknown,ok?:unknown,text?:unknown};try{m=JSON.parse(line)}catch{continue}
+     if(typeof m.update==='string'){end({to:m.update});s.end();return}
+     if(m.ok===false){end({refused:String(m.text??'refused')});s.end();return}
+    }
+   },
+   close(){end(null)},error(){end(null)},connectError(){end(null)},
+  }}).catch(()=>end(null));
  });
 }
 /** Follows a running node's state. Resolves to a closer, or null when no node is running. */

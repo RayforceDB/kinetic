@@ -1,5 +1,5 @@
 import {sign,type KeyObject} from 'node:crypto';
-import {authMessage,checkFromHub,codes,fail,limits,parseMessage,reply,request,type Ready,type RoomDelivery,type TaskAssign,type TaskCancel} from '../shared/bus';
+import {authMessage,checkFromHub,codes,fail,limits,parseMessage,reply,request,type NodeUpdate,type Ready,type RoomDelivery,type TaskAssign,type TaskCancel} from '../shared/bus';
 import type {Item,Outbox} from './outbox';
 
 // The node's one connection to its hub: a WebSocket to /bus/v1 carrying JSON-RPC 2.0. The hub
@@ -14,6 +14,9 @@ export type BusOptions={
  ready:()=>Ready,assign:(a:TaskAssign)=>Accept,cancel:(c:TaskCancel)=>void,
  // A room message for one of this node's running agents (live delivery).
  message?:(d:RoomDelivery)=>void,
+ // The newest Kinetic release, as the hub says (hello, hub.latest), and an operator's request to update.
+ latest?:(version:string)=>void,
+ update?:(u:NodeUpdate)=>void,
  onState?:(s:BusState)=>void,log?:(line:string)=>void,
  WebSocket?:typeof WebSocket,random?:()=>number,base?:number,cap?:number,
 };
@@ -59,6 +62,7 @@ export function busClient(o:BusOptions){
   const answer=(r:unknown)=>{if(id!==undefined)send(r)};
   if(m.method==='hello'){
    const h=checkFromHub.hello(m.params);if(!h){ws?.close(4000,'bad hello');return}
+   if(h.latest)o.latest?.(h.latest);
    const signature=sign(null,Buffer.from(authMessage(h.nonce)),o.key).toString('base64');
    call('auth',{device:o.publicKey,signature},r=>{
     if(r.error){
@@ -83,6 +87,14 @@ export function busClient(o:BusOptions){
    const c=checkFromHub['task.cancel'](m.params);
    if(!c){answer(fail(id??0,codes.params,'invalid task.cancel'));return}
    o.cancel(c);answer(reply(id??0,{ok:true}));return;
+  }
+  if(m.method==='hub.latest'||m.method==='node.update'){
+   const u=m.method==='hub.latest'?checkFromHub['hub.latest'](m.params):checkFromHub['node.update'](m.params);
+   if(u&&m.method==='hub.latest')o.latest?.(u.latest);
+   else if(u)o.update?.(u as NodeUpdate);
+   else log(`ignored an invalid ${m.method}`);
+   if(id!==undefined)answer(u?reply(id,{ok:true}):fail(id,codes.params,`invalid ${m.method}`));
+   return;
   }
   if(m.method==='room.message'){
    const d=checkFromHub['room.message'](m.params);

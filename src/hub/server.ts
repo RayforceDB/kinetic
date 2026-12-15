@@ -22,6 +22,9 @@ import {capacity as makeCapacity} from './capacity';
 import {rules as makeRules} from './rules';
 import {projectItems} from './project-items';
 import {retention} from './retention';
+import {GITHUB_LATEST,releases as makeReleases} from './releases';
+// Imported, not read at run time, so the version travels with the code.
+import pkg from '../../package.json';
 import {BUS_PATH,type TaskAssign} from '../shared/bus';
 export {checkOrigin};
 
@@ -47,6 +50,9 @@ export type Options={
  idle?:{delayMs?:number,quietMs?:number,lowMs?:number},
  log?:(line:Record<string,unknown>)=>void,
  now?:()=>number,
+ // Ask GitHub for the newest Kinetic release, to tell nodes to update (releases.ts). Without it the
+ // hub's own version is the latest it announces.
+ releases?:{url?:string,fetch?:typeof fetch,refreshMs?:number,settleMs?:number,current?:string},
 };
 
 // Requests per client address per minute.
@@ -87,10 +93,12 @@ export function createHub(options:Options){
   admit:user=>admits(user,{minAgeDays:options.github?.policy?.minAgeDays},now()),operator:login=>operators.has(login.toLowerCase()),
   onLogout:id=>bus.dropSession(id)});
  const pipeline=makeRules(store,coord,app,log);
- const capacity=makeCapacity(store,coord);
+ const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
+  fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
+ const capacity=makeCapacity(store,coord,()=>release.latest());
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const items=projectItems(options.db,app,{now,log});
- const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items});
+ const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release});
  const publish=publisher(store,coord,app,log);
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline);
  const deliver=(pin:string,assign:TaskAssign)=>{
@@ -158,15 +166,16 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,
+  store,coord,rooms,bus,publish,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
+   void release.check();
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}
    catch(e){log({level:'error',job:'reconcile',error:String((e as Error)?.message??e).slice(0,500)})}
    await publish.pending();
   },
   async stop(){
-   bus.stop();idleWatch.stop();stopRetention();shutdown.abort();
+   bus.stop();idleWatch.stop();stopRetention();release.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

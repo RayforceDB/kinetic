@@ -195,8 +195,8 @@ function startPanel(s:SetupState,w:number,S:Styles):L[]{
  const bw=Math.min(w,76);
  const opt=(on:boolean,title:string,tag:string,text:string)=>box(wrap(text,bw-4).map(t=>[[on?S.text:S.muted,t]] as L),bw,on?S.accent:S.rule,
   [[on?S.accent:S.faint,on?'● ':'○ '],[on?S.strong:S.text,title],...(tag?[['','  '],[S.accent,tag]] as L:[])]);
- out.push(...opt(bg,'In the background','RECOMMENDED','Keeps working with this terminal closed and starts again after a reboot, until kinetic down. kinetic opens the dashboard any time.'));
- out.push(...opt(!bg,'In this terminal','','Runs while the dashboard is open; Q stops it and hands running tasks back.'));
+ out.push(...opt(bg,'In the background','RECOMMENDED','Keeps working with this terminal closed and starts again after a reboot, until kinetic down. It updates itself to each new release when idle (kinetic update off turns that off). kinetic opens the dashboard any time.'));
+ out.push(...opt(!bg,'In this terminal','','Runs while the dashboard is open; Q stops it and hands running tasks back. Updates: kinetic update.'));
  out.push(blank());
  const agents=s.agents.cards.filter(c=>c.on).map(c=>HARNESSES[c.name].label);
  out.push([[S.muted,'Ready: '],[S.text,agents.length?`${agents.join(', ')} · up to ${s.agents.atOnce} at once`:'no agent on']]);

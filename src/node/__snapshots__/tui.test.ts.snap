@@ -112,14 +112,14 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
   H      active hours, like 22:00-07:00 (empty: any time)
   D      daily cap: tasks started a day (empty: no cap)
   R      tell the node to read its settings again
+  U      update Kinetic now, when a newer release is out: running tasks finish first, then this computer installs it
+         and starts the node again
   ?      show or hide this help · Esc also closes it
   Q      quit the dashboard
 
   Every change reaches the running node at once. Roles and tasks come from the hub; a task another agent started
   continues from its journal and changes. The same settings work from a shell: kinetic limits hours 22:00-07:00 ·
   kinetic limits daily 20 · kinetic agents enable codex.
-
-
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 

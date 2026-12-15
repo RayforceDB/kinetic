@@ -243,18 +243,18 @@ exports[`snapshots: welcome, each step, the agent cards, the projects picker, at
 
    ╭─● In the background  RECOMMENDED ────────────────────────────────────────╮
    │ Keeps working with this terminal closed and starts again after a reboot, │
-   │ until kinetic down. kinetic opens the dashboard any time.                │
+   │ until kinetic down. It updates itself to each new release when idle      │
+   │ (kinetic update off turns that off). kinetic opens the dashboard any     │
+   │ time.                                                                    │
    ╰──────────────────────────────────────────────────────────────────────────╯
    ╭─○ In this terminal ──────────────────────────────────────────────────────╮
    │ Runs while the dashboard is open; Q stops it and hands running tasks     │
-   │ back.                                                                    │
+   │ back. Updates: kinetic update.                                           │
    ╰──────────────────────────────────────────────────────────────────────────╯
 
    Ready: Claude Code · up to 2 at once
 
       Start Kinetic ›
-
-
 
 
 

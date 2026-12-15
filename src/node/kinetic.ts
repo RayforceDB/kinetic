@@ -14,7 +14,8 @@ import type {ProjectItem} from './picker';
 import {startNode,type Snapshot} from './node';
 import {restorePackages} from './toolchain';
 import {chooseNetwork,chosenNetwork,describeNetwork,network} from './network';
-import {notify,socketPath,watch} from './control';
+import {askUpdate,awaitUpdate,notify,socketPath,watch} from './control';
+import {describeUpdate,updateMode} from './update';
 import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
 import {describeLimits,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
@@ -40,6 +41,7 @@ const COMMANDS:[string,string][]=[
  ['limits',`Show or set limits: limits agents 1-${MAX_AGENTS} | hours HH:MM-HH:MM|off | daily N|off`],
  ['refresh','Tell the running node to read its settings again'],
  ['reset','Forget this computer\'s key and pairing; keeps history and choices (requires --yes)'],
+ ['await-update','For the host\'s updater: wait until the running node is ready to be replaced; --now asks it to update now'],
  ['version','Print the version'],
  ['help','Show this help'],
 ];
@@ -51,12 +53,27 @@ const argsOk=cmd==='projects'?rest.length===0||(rest[0]==='all'&&rest.length===1
  :cmd==='reset'?rest.length<=1&&(!rest.length||rest[0]==='--yes')
  :cmd==='first-run'?rest.length<=1&&(!rest.length||rest[0]==='--all')
  :cmd==='status'?rest.length<=1&&(!rest.length||rest[0]==='--check')
+ :cmd==='await-update'?rest.length<=1&&(!rest.length||rest[0]==='--now')
  :cmd==='agents'?rest.length===0||(['enable','disable'].includes(rest[0]!)&&rest.length>1)||(rest[0]==='login'&&rest.length===2)
   ||(rest[0]==='model'&&rest.length===3)||(rest[0]==='update'&&rest.length<=2)
  :rest.length===0;
 if(!COMMANDS.some(([c])=>c===cmd)||!argsOk){console.error(usage());process.exit(2)}
 if(cmd==='help'){console.log(usage());process.exit(0)}
-if(cmd==='version'){console.log(pkg.version);process.exit(0)}
+if(cmd==='version'){
+ console.log(pkg.version);
+ // The running node knows whether a newer release is out.
+ const f=await follow(),line=describeUpdate(f?.source.snapshot()?.update);f?.close();
+ if(line)console.log(line);
+ process.exit(0);
+}
+// For the host's updater (the wrapper's kinetic updater and kinetic update): 0 and the version when the
+// node is ready to be replaced, 1 when it refuses, 3 when no node runs (or it stopped meanwhile).
+if(cmd==='await-update'){
+ const r=await awaitUpdate(socketPath(),rest[0]==='--now');
+ if(!r){console.error('Kinetic is not running.');process.exit(3)}
+ if('refused' in r){console.error(r.refused);process.exit(1)}
+ console.log(r.to);process.exit(0);
+}
 if(cmd==='reset'&&rest[0]!=='--yes'){console.error('kinetic reset forgets this computer\'s key and pairing. History and choices are kept.\nRun kinetic reset --yes to continue.');process.exit(2)}
 // Checked before anything is written, so a typo changes nothing.
 let limitChange:((db:Database)=>void)|undefined;
@@ -139,7 +156,7 @@ try{
   else try{
    // This process shares the node's database: a change is written there, then the node is told.
    let control;let readOnly:string|undefined;
-   try{db.run('BEGIN IMMEDIATE');db.run('COMMIT');control=dbControl(db,note=>notify(socketPath(),note))}
+   try{db.run('BEGIN IMMEDIATE');db.run('COMMIT');control=dbControl(db,note=>notify(socketPath(),note),{update:async()=>{const r=await askUpdate(socketPath());return r?{text:r.text,tone:r.ok?'ok':'bad'}:{text:'The node did not answer',tone:'bad'}}})}
    catch(e){readOnly=`Read-only: cannot write ~/.kinetic/node.db (${String((e as Error)?.message??e).slice(0,60)})`}
    await dashboard(s.source,{node,term:tty(),control,readOnly,ops:agentOps(origin),version:pkg.version});
   }finally{s.close()}
@@ -237,13 +254,16 @@ async function status(db:Database,origin:string){
  for(const a of readAgents(db).filter(a=>a.enabled))say(`  ${a.name.padEnd(9)} ${HARNESSES[a.name].label}${a.model?` · ${a.model}`:''}${blocked(a,new Date())?` · ${quotaText(a.quotaUntil!)}`:''}`);
  say(describeScope(projectScope(db)));
  say(describeNetwork(network(dir)));
+ say(`Updates: ${updateMode(dir)==='auto'?'automatic · it updates itself when idle (kinetic update off turns this off)':'off · kinetic update installs the latest; kinetic update auto turns them on'}`);
  for(const l of describeLimits(limitState(db)))say(l);
  say(`Usage today: ${describeUsage(u.today)}`);say(`Usage all time: ${describeUsage(u.total)}`);
  const f=await follow();
  if(!f){say('Node: not running · kinetic up starts it');return}
  const snap=f.source.snapshot();f.close();
  if(!snap){say('Node: running');return}
- say(`Node: running · ${snap.connection.text} · ${snap.running.length} task${snap.running.length===1?'':'s'} running${snap.outbox?` · ${snap.outbox} to send`:''}`);
+ say(`Node: running · Kinetic ${snap.update?.current??pkg.version} · ${snap.connection.text} · ${snap.running.length} task${snap.running.length===1?'':'s'} running${snap.outbox?` · ${snap.outbox} to send`:''}`);
+ const up=describeUpdate(snap.update);if(up)say(up);
+ else if(snap.update&&!snap.update.updater&&snap.update.mode==='auto')say('Updates: no host updater is attached · kinetic up starts it');
  for(const r of snap.running)say(`  ${r.repo}#${r.number} ${r.role} · ${r.agent} · ${r.waiting?'waiting for approval':r.phase} · ${r.events} events · ${describeUsage(r.usage)}${r.continued?' · continued':''}`);
 }
 function stamp(){const d=new Date(),p=(n:number)=>String(n).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`}
@@ -277,7 +297,7 @@ async function start(db:Database,origin:string){
  using _lock=acquireInstance(join(dir,'instance.lock'));
  await restorePackages(dir,{log:s=>console.log(s)});
  const n=startNode(nodeOptions(db,origin));
- const control=dbControl(db,note=>{record(db,'settings',note);n.refresh();return true});
+ const control=dbControl(db,note=>{record(db,'settings',note);n.refresh();return true},{update:async()=>{const r=n.updates.request('asked by the owner');return {text:r.text,tone:r.ok?'ok':'bad'}}});
  try{await dashboard({snapshot:n.snapshot,subscribe:n.subscribe},{node,term:tty(),control,ops:agentOps(origin),version:pkg.version})}
  finally{console.log('Stopping · handing running tasks back…');await n.stop()}
 }

@@ -1,3 +1,4 @@
+import { isVersion } from './version';
 // The kinetic.bus.v1 contract between hub and nodes, operators and subscribers:
 // JSON-RPC 2.0 over one WebSocket, one message per text frame. See ARCHITECTURE.md.
 export const PROTOCOL = 'kinetic.bus.v1';
@@ -19,7 +20,20 @@ export type Kind = 'pr' | 'issue';
 export type Role = { name: string; prompt: string };
 export type JournalEntry = Record<string, unknown>; // one stream-json event from the agent
 
-export type Hello = { protocol: typeof PROTOCOL; nonce: string; now: number };
+// latest (optional): the newest Kinetic release the hub knows of; a node older than it updates
+// itself when its owner allows (README, Updates). Hubs before 1.0.4 do not send it.
+export type Hello = { protocol: typeof PROTOCOL; nonce: string; now: number; latest?: string };
+// Hub to node, later: the hub learned of a newer release while the node was connected.
+export type HubLatest = { latest: string };
+// Hub to node: an operator asked this node to update to latest. It drains first (finishes what runs,
+// takes nothing new) and updates only when its owner allows remote updates (automatic updates on).
+export type NodeUpdate = { latest: string; by?: string };
+// What a node says of its own updates in ready: mode, whether it updates by itself (auto) or only
+// when its owner runs kinetic update (off); updater, whether the host's updater is attached (it is
+// what replaces the container); state, current, an update is available, draining (taking no new
+// work before it updates), or updating (the host is replacing it); to, the version it goes to.
+export type UpdateMode = 'auto' | 'off';
+export type UpdateState = { mode: UpdateMode; updater: boolean; state: 'current' | 'available' | 'draining' | 'updating'; to?: string };
 // session: a signed-in board's per-session token (the CSRF token /auth/session returns); the
 // session itself comes from the HttpOnly cookie on the WebSocket upgrade, from the hub's own origin.
 export type Auth = { device: string; signature: string } | { token: string } | { session: string };
@@ -35,7 +49,7 @@ export type AgentDetail = { name: string; state: AgentState; until?: number; run
 // (python3, gcc, make, cargo, go, node, ...; see TOOLS), and the Debian packages its agents added
 // (kinetic-install), as pkg:NAME. A task that requires one goes only to a node that has it
 // (REQUIREMENTS); a node that does not say has none.
-export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools };
+export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState };
 export type Tools = Record<string, string>;
 // The commands a node looks for and reports in ready's tools.
 export const TOOLS: readonly string[] = ['python3', 'pip', 'uv', 'pipx', 'gcc', 'g++', 'clang', 'clang++', 'make', 'cmake', 'ninja', 'meson', 'gdb', 'valgrind',
@@ -62,6 +76,7 @@ const isTools = (v: unknown): v is Tools => isObj(v) && Object.keys(v).length <=
 // node (it takes no new work) and release what it runs (back to the queue, with its work).
 export type NodeRef = { pin: string };
 export type NodeHold = { pin: string; hold: boolean };
+// node.update (board to hub, operators): ask a node to update to the latest release.
 // agent (optional, on journal, usage and done): the coding-agent CLI the node ran the attempt with,
 // such as claude, codex, gemini or opencode. The hub records it on the attempt; nothing depends on it.
 export type TaskJournal = { task: string; attempt: number; n: number; entries: JournalEntry[]; agent?: string };
@@ -140,9 +155,9 @@ export type NodeToHub = {
   'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute;
-  'nodes.list': Record<string, never>; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef;
+  'nodes.list': Record<string, never>; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef;
 };
-export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event; 'room.message': RoomDelivery };
+export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event; 'room.message': RoomDelivery; 'hub.latest': HubLatest; 'node.update': NodeUpdate };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown, max = 1024) => typeof v === 'string' && v.length > 0 && v.length <= max;
@@ -162,6 +177,9 @@ export const mainModel = (m: Models | null | undefined): string | null => {
   for (const [k, n] of Object.entries(m ?? {})) if (best === null || n > m![best]!) best = k;
   return best;
 };
+const UPDATE_STATES: readonly string[] = ['current', 'available', 'draining', 'updating'];
+const isUpdate = (v: unknown): v is UpdateState => isObj(v) && (v.mode === 'auto' || v.mode === 'off') && typeof v.updater === 'boolean'
+  && UPDATE_STATES.includes(v.state as string) && (v.to === undefined || isVersion(v.to));
 const AGENT_STATES: readonly string[] = ['ready', 'quota', 'disabled', 'missing', 'signed-out'];
 const isAgentDetail = (v: unknown): v is AgentDetail => isObj(v) && isAgent(v.name) && AGENT_STATES.includes(v.state as string)
   && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 120));
@@ -185,9 +203,10 @@ export const check = {
     && (p.limit === undefined || (nat(p.limit) && (p.limit as number) <= limits.agents)) && (p.paused === undefined || typeof p.paused === 'boolean')
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 120))
     && (p.agents_detail === undefined || (Array.isArray(p.agents_detail) && p.agents_detail.length <= 8 && p.agents_detail.every(isAgentDetail)))
-    && (p.tools === undefined || isTools(p.tools)) ? p as Ready : null,
+    && (p.tools === undefined || isTools(p.tools)) && (p.update === undefined || isUpdate(p.update)) ? p as Ready : null,
   'node.get': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.release': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
+  'node.update': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.hold': (p: unknown): NodeHold | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) && typeof p.hold === 'boolean' ? p as NodeHold : null,
   subscribe: (p: unknown): Subscribe | null => isObj(p) && Array.isArray(p.topics) && p.topics.length <= 16 && p.topics.every(t => str(t, 64))
     && (p.since === undefined || nat(p.since)) ? p as Subscribe : null,
@@ -227,7 +246,15 @@ export const check = {
 
 // Validators a node applies to what its hub sends.
 export const checkFromHub = {
-  hello: (p: unknown): Hello | null => isObj(p) && p.protocol === PROTOCOL && str(p.nonce, 256) && nat(p.now) ? p as Hello : null,
+  // A latest that does not parse is dropped, not a reason to refuse the hub.
+  hello: (p: unknown): Hello | null => {
+    if (!isObj(p) || p.protocol !== PROTOCOL || !str(p.nonce, 256) || !nat(p.now)) return null;
+    const { latest, ...rest } = p;
+    return (isVersion(latest) ? { ...rest, latest } : rest) as Hello;
+  },
+  'hub.latest': (p: unknown): HubLatest | null => isObj(p) && isVersion(p.latest) ? { latest: p.latest } : null,
+  'node.update': (p: unknown): NodeUpdate | null => isObj(p) && isVersion(p.latest) && (p.by === undefined || str(p.by, 64))
+    ? { latest: p.latest, ...typeof p.by === 'string' ? { by: p.by } : {} } : null,
   'task.assign': (p: unknown): TaskAssign | null => isObj(p) && task(p) && isObj(p.role) && isRoleName(p.role.name) && text(p.role.prompt, limits.prompt)
     && isRepo(p.repo) && (p.kind === 'pr' || p.kind === 'issue') && pos(p.number) && str(p.ref, 256) && (p.base === undefined || str(p.base, 256))
     && text(p.title, 1024) && (p.body === undefined || text(p.body, 64 * 1024)) && Array.isArray(p.journal) && p.journal.every(isObj)

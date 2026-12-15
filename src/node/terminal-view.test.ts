@@ -339,3 +339,18 @@ test('wide terminals put contribution and activity beside the list', () => {
   expect(sel.replace(SGR, '')).toContain('claude');
   expect(sel.indexOf('│')).toBeGreaterThan(sel.lastIndexOf('48;2;28;28;28'));
 });
+
+test('an available update is an amber line under the header, and U shows only when it acts', () => {
+  const banner = 'Kinetic 1.0.4 is available · U to update now · it updates itself when idle';
+  const on = plain(render(view({ update: banner, enabled: ['U'] }), 100, 20));
+  expect(on[1]).toContain('↑ ' + banner);
+  expect(on.at(-1)).toContain('U update');
+  const lit = render(view({ update: banner }), 100, 20, { level: 'truecolor' }).split('\n')[1]!;
+  expect(lit).toMatch(/\x1b\[[0-9;]*m↑ Kinetic 1\.0\.4/);
+  // Without an update: no line, no U.
+  const off = plain(render(view({ enabled: ['U'] }), 100, 20));
+  expect(off.join('\n')).not.toContain('available');
+  expect(off.at(-1)).not.toContain('U update');
+  // Too short a screen keeps the essentials first.
+  expect(plain(render(view({ update: banner }), 100, 3)).join('\n')).not.toContain('available');
+});

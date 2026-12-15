@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { parseMessage, check, checkFromHub, request, notify, authMessage, limits, mainModel, isRequires, provides, unmet } from './bus';
+import { parseMessage, check, checkFromHub, request, notify, authMessage, limits, mainModel, isRequires, provides, unmet, PROTOCOL } from './bus';
 
 test('messages are JSON-RPC 2.0 and bounded', () => {
   expect(parseMessage(JSON.stringify(request(1, 'ready', { agents: 1, projects: 'all' })))).toMatchObject({ method: 'ready' });
@@ -159,4 +159,26 @@ test('requirements come from a small vocabulary, and tools satisfy them', () => 
   expect(check['task.spawn']({ role: 'fix', title: 'T', prompt: 'P', requires: ['perl'] })).toBeNull();
   expect(check['role.define']({ name: 'fix', prompt: 'P', requires: ['cc', 'make'] })).not.toBeNull();
   expect(check['role.define']({ name: 'fix', prompt: 'P', requires: 'cc' })).toBeNull();
+});
+
+test('hello may carry the latest release; one that does not parse is dropped, not refused', () => {
+  const hello = (latest?: unknown) => checkFromHub.hello({ protocol: PROTOCOL, nonce: 'n', now: 1, ...latest === undefined ? {} : { latest } });
+  expect(hello()).toEqual({ protocol: PROTOCOL, nonce: 'n', now: 1 });
+  expect(hello('1.0.4')).toEqual({ protocol: PROTOCOL, nonce: 'n', now: 1, latest: '1.0.4' });
+  for (const bad of ['v1.0.4', '1.0', 7, '1.0.4; rm -rf /', 'x'.repeat(300)]) expect(hello(bad)).toEqual({ protocol: PROTOCOL, nonce: 'n', now: 1 });
+  expect(checkFromHub['hub.latest']({ latest: '2.0.0' })).toEqual({ latest: '2.0.0' });
+  expect(checkFromHub['hub.latest']({ latest: 'latest' })).toBeNull();
+  expect(checkFromHub['node.update']({ latest: '1.0.4', by: 'alice' })).toEqual({ latest: '1.0.4', by: 'alice' });
+  expect(checkFromHub['node.update']({ latest: '../1.0.4' })).toBeNull();
+});
+
+test('ready may say how the node updates', () => {
+  const ready = (update: unknown) => check.ready({ agents: 1, projects: 'all', update });
+  expect(ready({ mode: 'auto', updater: true, state: 'current' })).not.toBeNull();
+  expect(ready({ mode: 'off', updater: false, state: 'available', to: '1.0.4' })).not.toBeNull();
+  expect(ready({ mode: 'auto', updater: true, state: 'draining', to: '1.0.4' })).not.toBeNull();
+  for (const bad of [{ mode: 'sometimes', updater: true, state: 'current' }, { mode: 'auto', state: 'current' }, { mode: 'auto', updater: true, state: 'gone' },
+    { mode: 'auto', updater: true, state: 'available', to: 'next' }, 'auto']) expect(ready(bad)).toBeNull();
+  expect(check['node.update']({ pin: 'a'.repeat(64) })).not.toBeNull();
+  expect(check['node.update']({ pin: 'node' })).toBeNull();
 });

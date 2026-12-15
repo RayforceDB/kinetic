@@ -61,6 +61,8 @@ export type View = {
   status?: string; // what the node does now: "Taking work · up to 2 at once", "Paused"
   version?: string;
   network?: string; // the container's network (default, or host: this computer's), in the large header
+  // A newer Kinetic, or an update in progress: one amber line right under the header. With it the U key shows.
+  update?: string;
 };
 export type RenderOptions = { level?: ColorLevel; tick?: number };
 
@@ -295,6 +297,7 @@ const ACTIVITY: Record<string, Tone> = {
   room: { style: S.accent, glyph: '#' },
   cancelled: { style: S.muted, glyph: '⊘' },
   settings: { style: S.muted, glyph: '◇' },
+  update: { style: S.warn, glyph: '↑' },
 };
 
 /** The newest `n` events, oldest first, under a title. */
@@ -431,6 +434,7 @@ const KEYS: Key[] = [
   { k: 'J', long: 'projects', short: 'proj', scope: 'all', drop: 6.4 },
   { k: 'H', long: 'hours', short: 'hours', scope: 'all', drop: 6.2 },
   { k: 'D', long: 'daily cap', short: 'cap', scope: 'all', drop: 6.1 },
+  { k: 'U', long: 'update', short: 'update', scope: 'all', drop: 6.5 },
   { k: '?', long: 'help', short: 'help', scope: 'all', drop: 8 },
   { k: 'Q', long: 'quit', short: 'quit', scope: 'all', drop: Infinity },
 ];
@@ -449,6 +453,7 @@ const HELP: [string, string][] = [
   ['H', 'active hours, like 22:00-07:00 (empty: any time)'],
   ['D', 'daily cap: tasks started a day (empty: no cap)'],
   ['R', 'tell the node to read its settings again'],
+  ['U', 'update Kinetic now, when a newer release is out: running tasks finish first, then this computer installs it and starts the node again'],
   ['?', 'show or hide this help · Esc also closes it'],
   ['Q', 'quit the dashboard'],
 ];
@@ -464,9 +469,9 @@ function helpLines(cw: number, readOnly: boolean): BodyLine[] {
   return lines;
 }
 
-type Extras = { scope: boolean; help: boolean; rich: boolean };
+type Extras = { scope: boolean; help: boolean; rich: boolean; update?: boolean };
 function shortcuts(context: Context, w: number, enabled: ReadonlySet<string> | undefined, extras: Extras): Seg[] {
-  const all = KEYS.filter(k => (k.k !== 'J' || extras.scope) && (k.k !== '?' || extras.help) && (extras.rich || !['Space', 'S', 'M', 'H', 'D'].includes(k.k)));
+  const all = KEYS.filter(k => (k.k !== 'U' || extras.update) && (k.k !== 'J' || extras.scope) && (k.k !== '?' || extras.help) && (extras.rich || !['Space', 'S', 'M', 'H', 'D'].includes(k.k)));
   // 'lit' labels only the keys that act on the selection; dimmed keys show just their letter.
   const build = (keys: Key[], mode: 'long' | 'short' | 'lit' | 'keys', gap: string): Seg[] =>
     keys.flatMap((key, i) => {
@@ -560,6 +565,9 @@ export function render(view: View, width: number, height: number, opts: RenderOp
   const hasHeader = rem >= 1;
   const hasFooter = rem >= 2;
   rem = Math.max(0, rem - (big ? 5 : hasHeader ? 1 : 0) - (hasFooter ? 1 : 0));
+  const update = clean(view?.update);
+  const hasUpdate = !!update && rem >= 3;
+  if (hasUpdate) rem--;
   const hasMessage = prompt ? rem >= 1 : message ? rem >= 2 : rem >= 6;
   if (hasMessage) rem--;
   const hasStatus = !big && limits !== undefined && rem >= 6;
@@ -622,6 +630,7 @@ export function render(view: View, width: number, height: number, opts: RenderOp
   const blocked = hasStatus || big ? '' : blockedBy(limits);
   if (big) out.push(...bigHeader(view, w, limits, above ? `↑ ${above} more` : ''));
   else if (hasHeader) out.push(emit(fit(header(clean(view?.node), clean(view?.connection), w, clean(view?.login), clean(view?.connectionKind), blocked), w), S.bar));
+  if (hasUpdate) out.push(emit(fit([['', ' '], [S.warn, '↑ ' + update]], w)));
   for (const row of codeRows) out.push(emit(fit(row, w)));
   if (hasStatus) out.push(emit(limitsLine(limits!, w), S.bar));
   if (hasRules && !big) out.push(emit(fit(rule(w, above ? `↑ ${above} more` : ''), w)));
@@ -652,7 +661,7 @@ export function render(view: View, width: number, height: number, opts: RenderOp
       : pick ? modeFooter([['type', 'filter'], ['↑↓', 'move'], ['Space', 'tick'], ['Enter', 'save'], ['Esc', 'cancel']], w)
       : models ? modeFooter(models.typing ? [['type', 'a model name'], ['Enter', 'use it'], ['Esc', 'back']] : [['↑↓', 'move'], ['Enter', 'use it'], ['Esc', 'cancel']], w)
       : prompt ? modeFooter([['Enter', 'save'], ['Esc', 'cancel']], w)
-      : shortcuts(context, w, enabled, { scope: scope !== undefined, help: view?.help !== undefined, rich });
+      : shortcuts(context, w, enabled, { scope: scope !== undefined, help: view?.help !== undefined, rich, update: !!update && (enabled?.has('U') ?? false) });
     out.push(emit(footer, S.bar));
   }
   return out.join('\n');

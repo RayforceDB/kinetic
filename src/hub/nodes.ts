@@ -6,6 +6,7 @@ import {mainModel} from '../shared/bus';
 import {modelsField} from './board';
 import {toolsOf} from './coordinator';
 import {provides} from '../shared/bus';
+import {isVersion,newer} from '../shared/version';
 
 // The board's Nodes view (HUB.md, The board): the computers that run agents for this hub. Operators
 // see every node; a signed-in person sees their own (by GitHub account); nobody else sees any, only
@@ -21,7 +22,9 @@ function lastModelsOf(db:Store['db'],pin:string){
   if(!out.has(a.agent)){const m=mainModel(modelsField(a.models).models);if(m)out.set(a.agent,m)}
  return out;
 }
-export function nodes(store:Store,access:Access,online:()=>Set<string>){
+// What a node said of its updates (ready's update), or null when its kinetic is too old to say.
+const updateOf=(detail:Record<string,unknown>)=>{const u=detail.update as Record<string,unknown>|undefined;return u&&typeof u==='object'&&!Array.isArray(u)?u:null};
+export function nodes(store:Store,access:Access,online:()=>Set<string>,latest:()=>string|null=()=>null){
  const {db}=store;
  type Row={pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,seen_at:number,detail:string,connected_at:number|null,hold:number,device:string|null};
  // The name the node was paired with, by its key's fingerprint.
@@ -34,6 +37,18 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>){
  const usage=(pin:string,since:number)=>db.query<{input_tokens:number,output_tokens:number,cost_usd:number,attempts:number},[string,number]>(`SELECT coalesce(sum(input_tokens),0) AS input_tokens,
   coalesce(sum(output_tokens),0) AS output_tokens,round(coalesce(sum(cost_usd),0),6) AS cost_usd,COUNT(*) AS attempts FROM attempt WHERE node=? AND assigned_at>=?`).get(pin,since)!;
  const lastModels=(pin:string)=>lastModelsOf(db,pin);
+ // The version it ran before this one, and when it came back on this one: the last week's connections.
+ function lastUpdate(pin:string,version:string|null){
+  if(!isVersion(version))return null;
+  const seen=db.query<{ts:number,v:string|null},[string,number]>(`SELECT ts,json_extract(data,'$.version') AS v FROM event WHERE subject=? AND type='node.ready'
+   AND json_extract(data,'$.connected')=1 AND ts>=? ORDER BY seq DESC LIMIT 50`).all(pin,store.now()-7*day);
+  let at:number|null=null;
+  for(const e of seen){
+   if(e.v===version){at=e.ts;continue}
+   return at!==null&&isVersion(e.v)&&newer(version,e.v)?{from:e.v,at}:null;
+  }
+  return null;
+ }
  function card(r:Row){
   const now=store.now(),detail=JSON.parse(r.detail||'{}') as Record<string,unknown>;
   const running=db.query<Record<string,unknown>,[string]>(`SELECT a.task,a.n AS attempt,a.agent,a.models,a.assigned_at AS since,t.repo,t.number,t.kind,t.title,t.role,t.state,
@@ -47,7 +62,12 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>){
   const d=new Date(now);d.setUTCHours(0,0,0,0);
   // Connected: its socket is open now (the table can lag a hub restart).
   const connected=online().has(r.pin);
-  return {pin:r.pin,login:r.login,device:r.device,name:typeof detail.name==='string'?detail.name:null,version:typeof detail.version==='string'?detail.version:null,protocol:PROTOCOL,
+  const version=typeof detail.version==='string'?detail.version:null,newest=latest();
+  return {pin:r.pin,login:r.login,device:r.device,name:typeof detail.name==='string'?detail.name:null,version,protocol:PROTOCOL,
+   // Updates: the newest release the hub knows, whether this node is older (update_available), what it
+   // says of its own updates (mode auto|off, updater attached, state current|available|draining|updating),
+   // and its last update (from, at) in the past week.
+   latest:newest,update_available:newer(newest,version),update:updateOf(detail),updated:lastUpdate(r.pin,version),
    online:connected&&r.online===1,seen_at:r.seen_at,connected_at:connected?r.connected_at:null,hold:r.hold===1,
    agents:r.agents,limit:typeof detail.limit==='number'?detail.limit:null,paused:detail.paused===true,reason:typeof detail.reason==='string'?detail.reason:null,
    projects:JSON.parse(r.projects) as 'all'|string[],agents_detail,
@@ -70,7 +90,7 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>){
     // Why an attempt failed may quote the workspace: only for those who see the task.
     .map(a=>({...a,...modelsField(a.models),reason:a.outcome==='failed'&&!access.seesTask(who,Number(a.task))?null:a.reason}));
    const history=db.query<{seq:number,ts:number,type:string,data:string},[string]>(`SELECT seq,ts,type,data FROM event WHERE subject=?1
-    AND (type IN ('node.lost','node.held','node.released') OR (type='node.ready' AND json_extract(data,'$.connected')=1)) ORDER BY seq DESC LIMIT 100`).all(pin)
+    AND (type IN ('node.lost','node.held','node.released','node.update') OR (type='node.ready' AND json_extract(data,'$.connected')=1)) ORDER BY seq DESC LIMIT 100`).all(pin)
     .map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:JSON.parse(e.data)}));
    return {node:card(r),attempts,history,operator:access.operator(who)};
   },

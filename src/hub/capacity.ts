@@ -2,6 +2,7 @@ import {takes,toolsOf,type Coordinator,type Task} from './coordinator';
 import {provides,unmet} from '../shared/bus';
 import type {HubEvent,Store} from './store';
 import {lastModelsOf} from './nodes';
+import {newer} from '../shared/version';
 
 // What the agents online can take now (HUB.md, The brain: capacity): how many are free, on which
 // nodes, for which projects, and whether the queue holds anything they could take. The brain reads it
@@ -80,7 +81,8 @@ export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>
  return {deficit:{total,free:slots.length,filled,by_node,by_project},replenish:replenish.slice(0,20)};
 }
 
-export function capacity(store:Store,coord:Coordinator){
+// latest: the newest Kinetic release the hub knows (releases.ts); a node older than it is outdated.
+export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()=>null){
  const {db}=store;
  function nodes(){
   return db.query<NodeRow,[]>(`SELECT n.pin,n.account,n.login,n.agents,n.projects,n.hold,n.detail,
@@ -88,7 +90,9 @@ export function capacity(store:Store,coord:Coordinator){
    .map(n=>{
     const detail=JSON.parse(n.detail||'{}') as Record<string,unknown>;
     const free=n.hold?0:Math.max(0,n.agents-n.running);
+    const version=typeof detail.version==='string'?detail.version:null,update=detail.update as {state?:unknown}|undefined;
     return {...n,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),
+     version,outdated:newer(latest(),version),updating:update?.state==='draining'||update?.state==='updating',
      agents_detail:(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[],last:lastModelsOf(db,n.pin)};
    });
  }
@@ -151,6 +155,9 @@ export function capacity(store:Store,coord:Coordinator){
   const r={
    nodes_online:online.length,
    nodes_held:online.filter(n=>n.hold).length,
+   // The newest release, and the nodes online older than it (they update themselves when idle, if their owners allow).
+   latest:latest(),
+   nodes_outdated:online.filter(n=>n.outdated).length,
    nodes_free:free.length,
    agents_total:sum(n=>n.agents),
    running:sum(n=>n.running),
@@ -159,7 +166,7 @@ export function capacity(store:Store,coord:Coordinator){
    queue:{open:open.length,takeable:takeable.length,by_project:count(open,t=>t.repo),by_role:count(open,t=>t.role),requirements,notes},
    by_agent,
    projects,
-   nodes:online.map(n=>({pin:n.pin,name:n.name,login:n.login,agents:n.agents,running:n.running,free:n.free,hold:n.hold===1,projects:n.chosen,
+   nodes:online.map(n=>({pin:n.pin,name:n.name,login:n.login,version:n.version,outdated:n.outdated,updating:n.updating,agents:n.agents,running:n.running,free:n.free,hold:n.hold===1,projects:n.chosen,
     agents_ready:n.agents_detail.filter(d=>d?.state==='ready').map(d=>d.name),
     // The toolchains it reported (null: it did not say, so it takes no task that requires any) and the requirements they meet.
     tools:n.tools,provides:provides(n.tools).concat(Object.keys(n.tools??{}).filter(k=>k.startsWith('pkg:'))),

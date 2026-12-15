@@ -40,7 +40,7 @@ test('capacity counts free agents per node, CLI and project, respecting chosen p
    codex:{enabled_on:1,ready_on:0,quota_on:1,running:0,free:0,quota_until:1900000000000,models:{configured:{default:1},actual:{}}},
    gemini:{enabled_on:0,ready_on:0,quota_on:0,running:0,free:0,models:{configured:{},actual:{}}}});
   expect(r.projects).toEqual([{repo:'octo/a',nodes:2,free:2,open:1,takeable:0},{repo:'octo/b',nodes:1,free:0,open:0,takeable:0}]);
-  expect(r.nodes.find((n:any)=>n.pin===A.pin)).toEqual({pin:A.pin,name:'atlas',login:'alice',agents:2,running:0,free:2,hold:false,projects:['octo/a'],agents_ready:['claude'],
+  expect(r.nodes.find((n:any)=>n.pin===A.pin)).toEqual({pin:A.pin,name:'atlas',login:'alice',version:null,outdated:false,updating:false,agents:2,running:0,free:2,hold:false,projects:['octo/a'],agents_ready:['claude'],
    tools:null,provides:[],models:{claude:{configured:'opus',actual:null}}});
   expect(r.nodes.find((n:any)=>n.pin===B.pin).models).toEqual({claude:{configured:'default',actual:'claude-sonnet-5-5'}});
   // The Nodes view: each agent with the model chosen and the one it last ran on, each running task with its model.

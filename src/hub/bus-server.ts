@@ -26,6 +26,8 @@ export type Peer={
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
 };
 export type BusOptions={pingMs?:number,log?:(line:Record<string,unknown>)=>void,
+ // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
+ releases?:{latest():string|null,touch():void},
  access?:Access,board?:Board,items?:ProjectItems,
  sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
 type Socket=ServerWebSocket<Peer>;
@@ -49,7 +51,7 @@ const triggers=new Set(['task.opened','task.released','task.reopened','task.prio
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
  const sockets=new Set<Socket>(),nodes=new Map<string,Socket>();
- const views=options.access?nodeViews(store,options.access,()=>new Set(nodes.keys())):null;
+ const views=options.access?nodeViews(store,options.access,()=>new Set(nodes.keys()),()=>options.releases?.latest()??null):null;
  let ids=0,scheduled=false;
 
  const send=(ws:Socket,m:Message)=>{
@@ -174,6 +176,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(old&&old!==ws){old.data.replaced=true;nodes.delete(pin);coord.lost(pin);old.close(4000,'replaced')}
   Object.assign(p,{kind:'node',pin,account:row.github_id,login:row.github_login});
   nodes.set(pin,ws);
+  options.releases?.touch();
   return {kind:'node',node:pin,...row.github_login?{login:row.github_login}:{}};
  }
  function findDevice(device:string){
@@ -337,16 +340,26 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    // Whether a person maintains the task's project, or may talk to a mentioned agent, is GitHub's answer: ask before deciding.
    return speaker.kind==='person'?prepareFor(p,r.room,r.text,r.mentions).then(post):post();
   }
-  if(method==='nodes.list'||method==='node.get'||method==='node.hold'||method==='node.release'){
+  if(method==='nodes.list'||method==='node.get'||method==='node.hold'||method==='node.release'||method==='node.update'){
    if(!views)throw new Refused('not-found','Unknown method');
    const w=who(p);
    if(p.kind==='anonymous'||p.kind==='node')throw new Refused('denied','Sign in to see your nodes');
    if(method==='nodes.list')return views.list(w);
-   const r=method==='node.hold'?check['node.hold'](params):check[method](params);
+   const r=method==='node.hold'?check['node.hold'](params):method==='node.update'?check['node.update'](params):check[method](params);
    if(!r)throw new Refused('invalid',`${method} takes {pin${method==='node.hold'?', hold':''}}`);
    if(method==='node.get'){const n=views.get(w,r.pin);if(!n)throw new Refused('not-found','No such node');return n}
    if(!options.access?.operator(w))throw new Refused('denied','Only the hub\'s operators hold or release nodes');
    const by=p.kind==='person'?{login:p.login!}:{token:p.name!};
+   if(method==='node.update'){
+    // The node drains (finishes what runs, takes nothing new), then its host replaces it; only
+    // when its owner allows it (automatic updates on), which the node decides.
+    const latest=options.releases?.latest()??null,ws=nodes.get(r.pin);
+    if(!ws)throw new Refused('invalid','The node is not connected');
+    if(!latest)throw new Refused('invalid','The hub knows of no release to update to');
+    const sent=send(ws,notify('node.update',{latest,by:'login' in by?by.login:by.token}));
+    store.write(emit=>emit('node.update',r.pin,{latest,by},false));
+    return {pin:r.pin,latest,sent};
+   }
    if(method==='node.hold'){
     const on=(r as unknown as {hold:boolean}).hold;
     coord.hold(r.pin,on,by);
@@ -406,7 +419,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   sendPings:false,
   open(ws){
    sockets.add(ws);
-   send(ws,notify('hello',{protocol:PROTOCOL,nonce:ws.data.nonce,now:store.now()}));
+   const latest=options.releases?.latest();
+   send(ws,notify('hello',{protocol:PROTOCOL,nonce:ws.data.nonce,now:store.now(),...latest?{latest}:{}}));
   },
   message(ws,raw){
    const p=ws.data;p.missed=0;
@@ -476,6 +490,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   peers:()=>[...sockets],
   // One ping round now, as the timer does: for tests, which cannot wait out a real interval.
   pingTick,
+  // A newer release: every node hears it at once (hub.latest).
+  announce(latest:string){for(const ws of nodes.values())send(ws,notify('hub.latest',{latest}))},
   send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify('task.assign',assign))},
   stop(){
    clearInterval(timer);

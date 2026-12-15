@@ -11,6 +11,7 @@ import {modelPicker,modelKey,modelsAsked,type ModelPicker} from './model-picker'
 import {mainModel} from '../shared/bus';
 import type {Term} from './term';
 import type {Snapshot} from './node';
+import {updateBanner} from './update';
 
 // The dashboard: the node's state as it changes, and every setting it can change. It draws from a
 // Snapshot, which comes from the node in this process (kinetic start) or from the running node's
@@ -32,6 +33,8 @@ export type Control={
  hours(text:string):Promise<Result>,
  daily(text:string):Promise<Result>,
  refresh():Promise<Result>,
+ /** U: update now (the node drains first, then the host replaces it). */
+ update?():Promise<Result>,
 };
 // What the dashboard does with an agent's CLI, inside the container.
 export type AgentOps={
@@ -48,7 +51,7 @@ export type AgentOps={
  * Settings changes on the node database; `apply` tells the node (its socket, or a refresh in this
  * process) and says whether it heard.
  */
-export function dbControl(db:Database,apply:(note:string)=>Promise<boolean>|boolean):Control{
+export function dbControl(db:Database,apply:(note:string)=>Promise<boolean>|boolean,more:{update?:()=>Promise<Result>}={}):Control{
  const done=async(text:string,note=text):Promise<Result>=>await apply(note)?{text,tone:'ok'}:{text:`${text} · saved, but the node did not answer; it applies when the node starts`,tone:'bad'};
  const label=(n:AgentName)=>HARNESSES[n].label;
  return {
@@ -89,6 +92,7 @@ export function dbControl(db:Database,apply:(note:string)=>Promise<boolean>|bool
    setDaily(db,d);return done(d?`Daily cap: ${d} tasks`:'No daily cap');
   },
   async refresh(){return done('The node read its settings again','Settings read again')},
+  ...more.update?{update:more.update}:{},
  };
 }
 
@@ -104,7 +108,9 @@ export type ViewOptions={node:string,now:Date,selected:number,message:string,hel
 /** The view of one snapshot. Every agent has a row; subtasks are listed under their parent when this node runs both. */
 export function toView(s:Snapshot|null,o:ViewOptions):View{
  const prompt=typeof o.prompt==='string'?{label:'Projects',value:o.prompt,hint:'owner/name adds · -owner/name removes · all'}:o.prompt??undefined;
- const base={node:o.node,selected:o.selected,message:o.message,help:o.help,...prompt?{prompt}:{},...o.picker?{picker:o.picker}:{},...o.models?{models:o.models}:{},...o.tone?{tone:o.tone}:{},...o.version?{version:o.version}:{}};
+ // An update, when there is one, is the line under the header, in amber.
+ const banner=updateBanner(s?.update);
+ const base={...banner?{update:banner}:{},node:o.node,selected:o.selected,message:o.message,help:o.help,...prompt?{prompt}:{},...o.picker?{picker:o.picker}:{},...o.models?{models:o.models}:{},...o.tone?{tone:o.tone}:{},...o.version?{version:o.version}:{}};
  if(!s)return {...base,connection:'Not running',connectionKind:'offline',agents:[],jobs:[],enabled:[]};
  const running=s.running.filter(r=>r.phase!=='stopping').length;
  const state=s.reason?s.reason[0]!.toUpperCase()+s.reason.slice(1):'Ready';
@@ -131,7 +137,7 @@ export function toView(s:Snapshot|null,o:ViewOptions):View{
   agents:s.agents?agents:[{name:'claude',state,limit:s.settings.agents,held:running}],jobs,limits:s.limits,scope:s.scope,
   contribution:{...s.contribution,usage:{today:describeUsage(s.usage.today),total:describeUsage(s.usage.total)}},
   activity:s.activity.map(e=>({time:stamp(e.at,o.now),kind:e.kind,text:e.text})),
-  enabled:o.readOnly?[]:KEYS_ON};
+  enabled:o.readOnly?[]:banner&&s.update?.state==='available'&&s.update.updater?[...KEYS_ON,'U']:KEYS_ON};
 }
 
 type Prompt={kind:'hours'|'daily'|'gemini',value:string};
@@ -200,6 +206,7 @@ export class Dash{
   else if(l==='-')this.run(c.atOnce(-1));
   else if(l==='p')this.run(c.pause());
   else if(l==='r')this.run(c.refresh());
+  else if(l==='u'){if(c.update)this.run(c.update());else this.say('Run kinetic update on this computer','info')}
   else if(l==='j')this.openPicker();
   else if(l==='h'){const h=this.source.snapshot()?.limits.hours;this.prompt={kind:'hours',value:h??''};this.message=''}
   else if(l==='d'){const d=this.source.snapshot()?.limits.cap;this.prompt={kind:'daily',value:d?String(d):''};this.message=''}
