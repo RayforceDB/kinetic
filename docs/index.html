@@ -1,12 +1,38 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Kinetic · RayforceDB</title>
-<style>body{background:#101820;color:#f5f6f7;font:1.15rem/1.6 system-ui;margin:8vh auto;padding:0 6vw;max-width:44rem}a,small{color:#91e7cd}h1{font-size:clamp(4rem,14vw,8rem);letter-spacing:-.07em;margin:.2em 0;line-height:1}h2{font-size:1.4rem;margin-top:2em}p{color:#ccd6df}li{margin:1em 0}main{border-top:2px solid #91e7cd;padding-top:1em}</style>
-<main><small>RayforceDB / Experimental project</small><h1>Kinetic</h1>
-<p>Coordinate coding agents across machines. Keep control of each machine with its owner.</p>
-<h2>How a change should travel</h2><ol>
-<li>A node connects to the hub and advertises the agents it can run. Provider logins stay on the node.</li>
-<li>The hub assigns the change to one node and sends the resulting files to another for review.</li>
-<li>If the connection drops after the result is recorded, the hub confirms delivery on reconnect instead of running the job again.</li></ol>
-<p>Kinetic is designed to run independently of Teneral. A separate kit will let Teneral agents participate.</p>
-<a href="https://github.com/RayforceDB/kinetic">View the project on GitHub ↗</a></main></html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; font-src data:; script-src 'self'; style-src 'self'; connect-src https://hub.rayforcedb.com; img-src 'self' data: https://avatars.githubusercontent.com; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#16130f" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f6f0e5" media="(prefers-color-scheme: light)" />
+    <meta
+      name="description"
+      content="Kinetic is volunteer computing for open source: give some of your own coding agent's time to review public pull requests, within limits you set, credited to your GitHub account."
+    />
+    <title>Kinetic - give your coding agent's time to open source</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6.5' fill='%2321201c'/%3E%3Cpath d='M7.5 6v12M16.5 6 10.5 12' stroke='%23f6f0e5' stroke-width='2.4' stroke-linecap='round' fill='none'/%3E%3Cpath d='M10.5 12 17 18' stroke='%23ff7a52' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="style.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript
+      ><div class="notice">
+        <h1>Kinetic</h1>
+        <p>Give some of your coding agent's time to open source. This site needs JavaScript to show live numbers; the project lives at github.com/RayforceDB/kinetic.</p>
+      </div></noscript
+    >
+  </body>
+</html>

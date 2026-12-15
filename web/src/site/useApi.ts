@@ -1,20 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiShapeError } from "./api";
+import { apiUrl } from "./base";
+
+/** The hub could not be reached at all (offline, not deployed yet, or down). */
+export class Unreachable extends Error {}
 
 export type Load<T> =
   | { status: "loading" }
-  | { status: "error"; message: string }
+  | { status: "error"; message: string; offline: boolean }
   | { status: "ok"; data: T };
 
 async function get<T>(path: string, parse: (raw: unknown) => T, signal: AbortSignal): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, { signal, headers: { accept: "application/json" } });
+    res = await fetch(apiUrl(path), { signal, headers: { accept: "application/json" } });
   } catch (e) {
     if (signal.aborted) throw e;
-    throw new Error("Could not reach the Kinetic server.");
+    throw new Unreachable("The Kinetic hub can't be reached right now.");
   }
   if (res.status === 404) throw new Error("Not found.");
+  if (res.status === 502 || res.status === 503 || res.status === 504)
+    throw new Unreachable("The Kinetic hub can't be reached right now.");
   if (!res.ok) throw new Error(`The server answered ${res.status}.`);
   let raw: unknown;
   try {
@@ -25,10 +31,13 @@ async function get<T>(path: string, parse: (raw: unknown) => T, signal: AbortSig
   return parse(raw);
 }
 
-const describe = (e: unknown) =>
-  e instanceof Error ? e.message : "Something went wrong.";
+const failed = (e: unknown) => ({
+  status: "error" as const,
+  message: e instanceof Error ? e.message : "Something went wrong.",
+  offline: e instanceof Unreachable,
+});
 
-/** Loads one endpoint; reloads when the path changes or retry() is called. */
+/** Loads one API endpoint ("/stats"); reloads when the path changes or retry() is called. */
 export function useApi<T>(path: string, parse: (raw: unknown) => T) {
   const [state, setState] = useState<Load<T>>({ status: "loading" });
   const [tick, setTick] = useState(0);
@@ -40,7 +49,7 @@ export function useApi<T>(path: string, parse: (raw: unknown) => T) {
     get(path, (r) => parseRef.current(r), ctl.signal).then(
       (data) => setState({ status: "ok", data }),
       (e) => {
-        if (!ctl.signal.aborted) setState({ status: "error", message: describe(e) });
+        if (!ctl.signal.aborted) setState(failed(e));
       },
     );
     return () => ctl.abort();
@@ -71,7 +80,7 @@ export function usePaged<T>(base: string, parse: (raw: unknown) => PageData<T>) 
     get(base, (r) => parseRef.current(r), ctl.signal).then(
       (data) => setState({ status: "ok", data }),
       (e) => {
-        if (!ctl.signal.aborted) setState({ status: "error", message: describe(e) });
+        if (!ctl.signal.aborted) setState(failed(e));
       },
     );
     return () => ctl.abort();

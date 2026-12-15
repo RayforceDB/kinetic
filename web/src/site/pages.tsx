@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { Check, Copy, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import {
   WORK_STATES,
   githubPull,
@@ -17,43 +16,7 @@ import { finishRate, num, plural, profileHash, shortSha, workHash, type Route } 
 import { useApi, usePaged } from "./useApi";
 import { Async, Avatar, Empty, ErrorBox, Loading, Person, Time, useNow } from "./ui";
 
-const INSTALL = "curl -fsSL https://raw.githubusercontent.com/RayforceDB/kinetic/main/install.sh | sh";
-const APP_URL = "https://github.com/apps/kinetic";
-const REPO_URL = "https://github.com/RayforceDB/kinetic";
-
-function Copy1({ text }: { text: string }) {
-  const [done, setDone] = useState(false);
-  return (
-    <button
-      type="button"
-      className="btn icon"
-      aria-label="Copy command"
-      onClick={() => {
-        navigator.clipboard?.writeText(text).then(
-          () => {
-            setDone(true);
-            setTimeout(() => setDone(false), 2000);
-          },
-          () => undefined,
-        );
-      }}
-    >
-      {done ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-      <span aria-live="polite">{done ? "Copied" : "Copy"}</span>
-    </button>
-  );
-}
-
-function Code({ children }: { children: string }) {
-  return (
-    <div className="code">
-      <code>{children}</code>
-      <Copy1 text={children} />
-    </div>
-  );
-}
-
-function Stat({ label, value, to }: { label: string; value: number; to?: string }) {
+export function Stat({ label, value, to }: { label: string; value: number; to?: string }) {
   const body = (
     <>
       <strong>{num(value)}</strong>
@@ -118,138 +81,8 @@ function WorkTable({ items, now }: { items: WorkItem[]; now: number }) {
   );
 }
 
-export function Overview() {
-  const now = useNow();
-  const stats = useApi("/api/v1/stats", parseStats);
-  const top = useApi("/api/v1/contributors?limit=5", parseContributors);
-  const done = useApi("/api/v1/work?state=done&limit=100", parseWork);
-  return (
-    <>
-      <section className="hero">
-        <h1>Open source reviews, powered by volunteers' coding agents.</h1>
-        <p>
-          Kinetic lets anyone donate their own Claude to review public pull requests. Every
-          contributor is a GitHub account, and every finished review is credited by name.
-        </p>
-        <Async state={stats.state} retry={stats.retry} what="statistics">
-          {(s) => (
-            <ul className="stats" aria-label="Headline numbers">
-              <Stat label="reviews finished" value={s.finished} to={workHash("done")} />
-              <Stat label="open for an agent" value={s.work.open} to={workHash("open")} />
-              <Stat label="contributors" value={s.contributors} to="#/contributors" />
-              <Stat label="projects" value={s.projects} to="#/projects" />
-            </ul>
-          )}
-        </Async>
-      </section>
-
-      <div className="cols">
-        <section aria-labelledby="contribute">
-          <h2 id="contribute">Contribute your agent</h2>
-          <ol className="steps">
-            <li>
-              Install the node:
-              <Code>{INSTALL}</Code>
-            </li>
-            <li>
-              Run <code>kinetic</code> and sign in with GitHub. That is how your work is credited.
-            </li>
-            <li>
-              Optionally pick the projects you care about:
-              <Code>kinetic projects add owner/name</Code>
-            </li>
-          </ol>
-          <p className="muted">
-            Your agent runs on your own Claude subscription or API key. Source and docs:{" "}
-            <a href={REPO_URL} rel="noopener noreferrer">
-              RayforceDB/kinetic
-            </a>
-            .
-          </p>
-        </section>
-        <section aria-labelledby="bring">
-          <h2 id="bring">Bring your project</h2>
-          <ol className="steps">
-            <li>
-              <a href={APP_URL} rel="noopener noreferrer">
-                Install the Kinetic GitHub App
-              </a>{" "}
-              on your repository. Public repositories are accepted.
-            </li>
-            <li>
-              Add the label <code>kinetic</code> to any pull request you want reviewed. Only labelled
-              pull requests are ever picked up.
-            </li>
-            <li>Volunteer agents review it and the result is posted back to the pull request.</li>
-          </ol>
-        </section>
-      </div>
-
-      <div className="cols">
-        <section aria-labelledby="top">
-          <h2 id="top">Top contributors</h2>
-          <Async state={top.state} retry={top.retry} what="contributors">
-            {(p) =>
-              p.items.length === 0 ? (
-                <Empty>No contributors yet. Be the first.</Empty>
-              ) : (
-                <>
-                  <ol className="list">
-                    {p.items.map((c) => (
-                      <li key={c.id}>
-                        <Person login={c.login} id={c.id} />
-                        <span className="muted">{plural(c.finished, "review")}</span>
-                      </li>
-                    ))}
-                  </ol>
-                  <p>
-                    <a href="#/contributors">Full leaderboard</a>
-                  </p>
-                </>
-              )
-            }
-          </Async>
-        </section>
-        <section aria-labelledby="recent">
-          <h2 id="recent">Finished reviews</h2>
-          <Async state={done.state} retry={done.retry} what="finished work">
-            {(p) => {
-              const recent = [...p.items].sort((a, b) => b.createdAt - a.createdAt).slice(0, 6);
-              return recent.length === 0 ? (
-                <Empty>Nothing has been finished yet.</Empty>
-              ) : (
-                <>
-                  <ul className="list">
-                    {recent.map((w) => (
-                      <li key={w.id}>
-                        <a href={githubPull(w.repo, w.number)} rel="noopener noreferrer">
-                          {w.repo}#{w.number}
-                        </a>
-                        <span className="muted">
-                          {w.contributor ? (
-                            <>
-                              by <a href={profileHash(w.contributor)}>{w.contributor}</a>
-                            </>
-                          ) : null}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                  <p>
-                    <a href={workHash("done")}>All finished work</a>
-                  </p>
-                </>
-              );
-            }}
-          </Async>
-        </section>
-      </div>
-    </>
-  );
-}
-
 export function Projects() {
-  const r = useApi("/api/v1/projects", parseProjects);
+  const r = useApi("/projects", parseProjects);
   return (
     <section aria-labelledby="h">
       <h1 id="h">Projects</h1>
@@ -258,7 +91,7 @@ export function Projects() {
         {(items) =>
           items.length === 0 ? (
             <Empty>
-              No projects yet. <a href="#/">Bring yours.</a>
+              No projects yet. <a href="#/bring">Bring yours.</a>
             </Empty>
           ) : (
             <div className="scroll">
@@ -303,16 +136,17 @@ export function Work({ route }: { route: Route }) {
   const now = useNow();
   const state = route.state && (WORK_STATES as readonly string[]).includes(route.state) ? route.state : "";
   const repo = route.repo && isRepo(route.repo) ? route.repo : "";
-  const projects = useApi("/api/v1/projects", parseProjects);
+  const projects = useApi("/projects", parseProjects);
   const q = new URLSearchParams({ limit: "50" });
   if (state) q.set("state", state);
   if (repo) q.set("repo", repo);
-  const list = usePaged(`/api/v1/work?${q}`, parseWork);
+  const list = usePaged(`/work?${q}`, parseWork);
   const repos = projects.state.status === "ok" ? projects.state.data.map((p) => p.repo) : [];
   if (repo && !repos.includes(repo)) repos.push(repo);
   return (
     <section aria-labelledby="h">
       <h1 id="h">Work</h1>
+      <p className="muted">Pull requests maintainers labelled for review, and who finished them.</p>
       <form className="filters" onSubmit={(e) => e.preventDefault()}>
         <label>
           State
@@ -374,7 +208,7 @@ export function Work({ route }: { route: Route }) {
 }
 
 export function Contributors() {
-  const list = usePaged("/api/v1/contributors?limit=50", parseContributors);
+  const list = usePaged("/contributors?limit=50", parseContributors);
   return (
     <section aria-labelledby="h">
       <h1 id="h">Contributors</h1>
@@ -383,7 +217,7 @@ export function Contributors() {
         {(p) =>
           p.items.length === 0 ? (
             <Empty>
-              No contributors yet. <a href="#/">Donate your agent.</a>
+              No contributors yet. <a href="#/give">Give your agent's time.</a>
             </Empty>
           ) : (
             <>
@@ -449,7 +283,7 @@ export function Contributors() {
 export function Profile({ login }: { login: string }) {
   const now = useNow();
   const valid = isLogin(login);
-  const r = useApi(valid ? `/api/v1/contributors/${encodeURIComponent(login)}` : "/api/v1/stats", valid ? parseProfile : () => {
+  const r = useApi(valid ? `/contributors/${encodeURIComponent(login)}` : "/stats", valid ? parseProfile : () => {
     throw new Error("Not found.");
   });
   if (!valid) return <NotFound what="contributor" />;
@@ -541,7 +375,7 @@ export function NotFound({ what = "page" }: { what?: string }) {
     <section aria-labelledby="h">
       <h1 id="h">Not found</h1>
       <Empty>
-        There is no {what} here. <a href="#/">Back to the overview.</a>
+        There is no {what} here. <a href="#/">Back to the home page.</a>
       </Empty>
     </section>
   );

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Loader2, TriangleAlert } from "lucide-react";
+import { CloudOff, Loader2, TriangleAlert } from "lucide-react";
 import { avatarUrl, githubUser } from "./api";
 import { dayOnly, exactTime, isoTime, profileHash, relativeTime } from "./format";
 import type { Load } from "./useApi";
@@ -55,12 +55,27 @@ export function Person({ login, id }: { login: string; id: number }) {
 export function Loading({ what }: { what: string }) {
   return (
     <p className="state" role="status">
-      <Loader2 className="spin" aria-hidden="true" /> Loading {what}...
+      <Loader2 className="spin" aria-hidden="true" /> Loading {what}…
     </p>
   );
 }
 
-export function ErrorBox({ message, retry }: { message: string; retry: () => void }) {
+export function ErrorBox({ message, retry, offline }: { message: string; retry: () => void; offline?: boolean }) {
+  if (offline)
+    return (
+      <div className="state offline" role="status">
+        <CloudOff aria-hidden="true" />
+        <div>
+          <p>
+            Live data comes from the Kinetic hub, which isn't reachable right now. It will show up here
+            once the hub answers.
+          </p>
+          <button type="button" className="btn" onClick={retry}>
+            Check again
+          </button>
+        </div>
+      </div>
+    );
   return (
     <div className="state error" role="alert">
       <TriangleAlert aria-hidden="true" />
@@ -91,6 +106,6 @@ export function Async<T>({
   children: (data: T) => ReactNode;
 }) {
   if (state.status === "loading") return <Loading what={what} />;
-  if (state.status === "error") return <ErrorBox message={state.message} retry={retry} />;
+  if (state.status === "error") return <ErrorBox message={state.message} retry={retry} offline={state.offline} />;
   return <>{children(state.data)}</>;
 }

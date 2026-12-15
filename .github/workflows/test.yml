@@ -32,13 +32,14 @@ jobs:
           bun run test
       - name: Packaging fixtures
         run: sh packaging/test.sh
-      - name: Panel and site assets match web sources
+      - name: Panel, site and Pages assets match web sources
         run: |
           cd web
           bun install --frozen-lockfile --ignore-scripts
           bun run typecheck
           bun run build
           cd ..
-          git diff --exit-code -- panel/ site/
+          git diff --exit-code -- panel/ site/ docs/
+          test -z "$(git status --porcelain -- panel/ site/ docs/)" || { git status --porcelain -- panel/ site/ docs/; exit 1; }
       - name: Node binary builds
         run: bun build --compile --outfile="$RUNNER_TEMP/kinetic" src/node/kinetic.ts

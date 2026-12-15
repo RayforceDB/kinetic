@@ -43,14 +43,19 @@ export function finishRate(finished: number, attempted: number): number | null {
   return attempted > 0 ? Math.round((Math.min(finished, attempted) / attempted) * 100) : null;
 }
 
+/** Sections of the home page that links can jump to: #/how, #/give, ... */
+export const SECTIONS = ["how", "give", "bring", "fairness", "safety", "live", "hubs"] as const;
+export type Section = (typeof SECTIONS)[number];
+
 export interface Route {
   page: "overview" | "projects" | "work" | "contributors" | "profile" | "missing";
+  section?: Section;
   login?: string;
   state?: string;
   repo?: string;
 }
 
-/** Parses location.hash: #/, #/projects, #/work?state=&repo=, #/contributors, #/u/login. */
+/** Parses location.hash: #/, #/how (a home page section), #/projects, #/work?state=&repo=, #/contributors, #/u/login. */
 export function parseRoute(hash: string): Route {
   const raw = hash.replace(/^#/, "");
   const [path = "", query = ""] = raw.split("?", 2);
@@ -58,6 +63,7 @@ export function parseRoute(hash: string): Route {
   const q = new URLSearchParams(query);
   if (parts.length === 0) return { page: "overview" };
   const [head, arg] = parts;
+  if (parts.length === 1 && (SECTIONS as readonly string[]).includes(head!)) return { page: "overview", section: head as Section };
   if (parts.length === 1 && head === "projects") return { page: "projects" };
   if (parts.length === 1 && head === "contributors") return { page: "contributors" };
   if (parts.length === 1 && head === "work") {

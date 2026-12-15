@@ -37,6 +37,9 @@ test("hash routes", () => {
   expect(parseRoute("#/u/alice")).toEqual({ page: "profile", login: "alice" });
   expect(parseRoute("#/u/%E0%A4%A")).toEqual({ page: "missing" });
   expect(parseRoute("#/u")).toEqual({ page: "missing" });
+  expect(parseRoute("#/how")).toEqual({ page: "overview", section: "how" });
+  expect(parseRoute("#/bring")).toEqual({ page: "overview", section: "bring" });
+  expect(parseRoute("#/how/x")).toEqual({ page: "missing" });
   expect(parseRoute("#/nope")).toEqual({ page: "missing" });
   expect(parseRoute("#/projects/x")).toEqual({ page: "missing" });
 });

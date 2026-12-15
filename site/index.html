@@ -8,20 +8,20 @@
     />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; font-src data:; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data: https://avatars.githubusercontent.com; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; font-src data:; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; base-uri 'none'; form-action 'none'"
     />
     <meta name="referrer" content="no-referrer" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#0b0f18" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#16130f" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f6f0e5" media="(prefers-color-scheme: light)" />
     <meta
       name="description"
-      content="Kinetic is volunteer computing for open source: contributors donate their coding agent to review public pull requests."
+      content="Kinetic is volunteer computing for open source: give some of your own coding agent's time to review public pull requests, within limits you set, credited to your GitHub account."
     />
-    <title>Kinetic - volunteer agents for open source</title>
+    <title>Kinetic - give your coding agent's time to open source</title>
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6.5' fill='%2316161d'/%3E%3Cpath d='M7.5 6v12M16.5 6 10.5 12' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' fill='none'/%3E%3Cpath d='M10.5 12 17 18' stroke='%236fb3e6' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6.5' fill='%2321201c'/%3E%3Cpath d='M7.5 6v12M16.5 6 10.5 12' stroke='%23f6f0e5' stroke-width='2.4' stroke-linecap='round' fill='none'/%3E%3Cpath d='M10.5 12 17 18' stroke='%23ff7a52' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E"
     />
     <link rel="stylesheet" href="style.css" />
     <script src="app.js" defer></script>
@@ -29,7 +29,10 @@
   <body>
     <div id="root"></div>
     <noscript
-      ><p class="notice">Kinetic's public site needs JavaScript to load live numbers.</p></noscript
+      ><div class="notice">
+        <h1>Kinetic</h1>
+        <p>Give some of your coding agent's time to open source. This site needs JavaScript to show live numbers; the project lives at github.com/RayforceDB/kinetic.</p>
+      </div></noscript
     >
   </body>
 </html>

@@ -154,10 +154,17 @@ test('the public site is served with a strict content security policy',async()=>
   const r=await send(path);
   expect(r.status).toBe(200);
   expect(r.headers.get('content-type')).toStartWith(type!);
-  expect(r.headers.get('content-security-policy')).toContain("img-src data: https://avatars.githubusercontent.com;");
+  expect(r.headers.get('content-security-policy')).toContain("img-src 'self' data: https://avatars.githubusercontent.com;");
   expect(r.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
   expect((await r.text()).length).toBeGreaterThan(500);
  }
+ const img=await send('/img/hero-1280.webp');
+ expect(img.status).toBe(200);
+ expect(img.headers.get('content-type')).toBe('image/webp');
+ expect(img.headers.get('content-security-policy')).toContain("default-src 'none'");
+ expect((await img.arrayBuffer()).byteLength).toBeGreaterThan(10000);
  expect((await send('/',{method:'POST'})).status).toBe(405);
  expect((await send('/site/app.js')).status).toBe(404);
+ expect((await send('/img/../index.html')).status).not.toBe(500);
+ expect((await send('/img/missing.webp')).status).toBe(404);
 });

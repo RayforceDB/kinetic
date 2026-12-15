@@ -1,5 +1,5 @@
 import {Database} from 'bun:sqlite';
-import {readFileSync} from 'node:fs';
+import {readFileSync,readdirSync} from 'node:fs';
 import {pairing} from './device-pair';
 import {deviceChannel} from './device-channel';
 import {panelAccess} from './panel-auth';
@@ -28,11 +28,14 @@ export type Options={
 // Requests per client address per minute.
 const limits:Record<string,number>={'/api':240,'/pair/request':5,'/pair/status':60,'/pair':60,'/node/v1':240,other:60};
 export const bodyLimit=512*1024;
-// The public site: three static files built from web/ into site/.
+// The public site, built from web/ into site/: three files and the
+// illustrations in site/img.
+const siteDir=`${import.meta.dir}/../../site`;
 const siteFiles:Record<string,[string,string]>={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],
  '/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
+try{for(const f of readdirSync(`${siteDir}/img`))if(/^[a-z0-9-]+\.webp$/.test(f))siteFiles[`/img/${f}`]=[`img/${f}`,'image/webp']}catch{}
 const siteHeaders={'Cache-Control':'public, max-age=300','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
- 'Content-Security-Policy':"default-src 'none'; font-src data:; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data: https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
+ 'Content-Security-Policy':"default-src 'none'; font-src data:; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
 
 function rateLimiter(now:()=>number){
  const windows=new Map<string,{start:number,count:number}>();
@@ -82,7 +85,7 @@ export function createHub(options:Options):Hub{
   const site=siteFiles[path];
   if(site){
    if(req.method!=='GET'&&req.method!=='HEAD')return plain(405);
-   return new Response(Bun.file(`${import.meta.dir}/../../site/${site[0]}`),{headers:{...siteHeaders,'Content-Type':site[1]}});
+   return new Response(Bun.file(`${siteDir}/${site[0]}`),{headers:{...siteHeaders,'Content-Type':site[1]}});
   }
   if(path==='/node/v1')return channel(forwarded);
   if(path==='/pair'){
