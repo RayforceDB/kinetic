@@ -87,7 +87,8 @@ export FIXTURE_RELEASE="$release_dir"
 export FIXTURE_CP="$(command -v cp)"
 
 run_installer() {
-    FIXTURE_OS="$1" FIXTURE_ARCH="$2" HOME="$3" PATH="$install_tools" \
+    FIXTURE_OS="$1" FIXTURE_ARCH="$2" HOME="$3" \
+        PATH="$install_tools${FIXTURE_EXTRA_PATH:+:$FIXTURE_EXTRA_PATH}" SHELL="${FIXTURE_SHELL:-/bin/sh}" \
         "$shell" "$packaging_dir/../install.sh"
 }
 
@@ -101,6 +102,9 @@ EOF
     printf '%s\n' 'profile fixture' > "$fixture_home/.profile"
     output=$(run_installer "$os" "$arch" "$fixture_home")
     printf '%s\n' "$output" | grep -Fx '  export PATH="$HOME/.local/bin:$PATH"' >/dev/null
+    printf '%s\n' "$output" | grep -Fx "$fixture_home/.local/bin is not on your PATH yet." >/dev/null
+    printf '%s\n' "$output" | grep -Fx "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.profile" >/dev/null
+    printf '%s\n' "$output" | grep -Fx "Next, run: $fixture_home/.local/bin/kinetic" >/dev/null
     [ "$("$fixture_home/.local/bin/kinetic")" = "kinetic-$platform_name" ]
     [ "$(cat "$fixture_home/.profile")" = 'profile fixture' ]
     [ ! -e "$fixture_home/.bashrc" ]
@@ -108,6 +112,30 @@ EOF
 done
 
 fixture_home="$fixture_dir/home linux-x64"
+
+# The PATH hint names the startup file of the user's shell; nothing is written to it.
+expect_hint() {
+    line=$1
+    shift
+    output=$(run_installer "$@")
+    printf '%s\n' "$output" | grep -Fx -- "$line" >/dev/null ||
+        { printf 'Expected the line: %s\n%s\n' "$line" "$output" >&2; exit 1; }
+    printf '%s\n' "$output" | grep -Fx '  export PATH="$HOME/.local/bin:$PATH"' >/dev/null
+}
+FIXTURE_SHELL=/bin/zsh expect_hint "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshrc" Linux x86_64 "$fixture_home"
+FIXTURE_SHELL=/usr/bin/bash expect_hint "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc" Linux x86_64 "$fixture_home"
+FIXTURE_SHELL=/bin/bash expect_hint "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bash_profile" Darwin arm64 "$fixture_home"
+FIXTURE_SHELL=/opt/homebrew/bin/fish expect_hint '  fish_add_path ~/.local/bin' Darwin arm64 "$fixture_home"
+[ ! -e "$fixture_home/.bashrc" ] && [ ! -e "$fixture_home/.zshrc" ] && [ ! -e "$fixture_home/.bash_profile" ]
+
+# Already on PATH: no hint, and the next step is plain kinetic.
+output=$(FIXTURE_EXTRA_PATH="$fixture_home/.local/bin" run_installer Linux x86_64 "$fixture_home")
+printf '%s\n' "$output" | grep -Fx 'Next, run: kinetic' >/dev/null
+if printf '%s\n' "$output" | grep -F 'not on your PATH' >/dev/null; then
+    printf '%s\n' 'Expected no PATH hint when ~/.local/bin is on PATH.' >&2
+    exit 1
+fi
+
 if [ -x "$install_tools/shasum" ]; then
     rm -f "$install_tools/sha256sum"
     run_installer Linux amd64 "$fixture_home" > /dev/null

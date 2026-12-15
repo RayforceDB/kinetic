@@ -73,9 +73,26 @@ chmod 755 "$work_dir/$asset"
 mv -f "$work_dir/$asset" "$destination"
 printf 'Installed kinetic to %s\n' "$destination"
 case ":${PATH-}:" in
-    *":$bin_dir:"*) ;;
+    *":$bin_dir:"*) run=kinetic ;;
     *)
+        run=$destination
+        # Name the startup file of the user's login shell, so the fix survives new terminals.
+        case "${SHELL-}" in
+            */zsh) rc='~/.zshrc' ;;
+            */bash) if [ "$os" = darwin ]; then rc='~/.bash_profile'; else rc='~/.bashrc'; fi ;;
+            */fish) rc= ;;
+            *) rc='~/.profile' ;;
+        esac
+        printf '\n%s\n' "$bin_dir is not on your PATH yet."
+        if [ -n "$rc" ]; then
+            printf '%s\n' "To add it for new terminals, run:" \
+                "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> $rc"
+        else
+            printf '%s\n' 'To add it for new terminals, run:' '  fish_add_path ~/.local/bin'
+        fi
         printf '%s\n' 'To use kinetic by name in this shell, run:' \
             '  export PATH="$HOME/.local/bin:$PATH"'
         ;;
 esac
+printf '\n%s\n' "Next, run: $run"
+printf '%s\n' 'It walks you through setup: Claude Code, GitHub sign-in, opting in and limits.'
