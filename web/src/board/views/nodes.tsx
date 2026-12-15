@@ -64,11 +64,28 @@ function AgentChip({ a }: { a: AgentDetail }) {
   );
 }
 
+/** One status per node, each with its own colour: working, free, not taking work, out of quota, held, offline. */
+export function nodeState(n: NodeCard): "working" | "free" | "paused" | "quota" | "held" | "offline" {
+  if (!n.online) return "offline";
+  if (n.hold) return "held";
+  if (n.running.length > 0) return "working";
+  const enabled = n.agents_detail.filter((a) => a.state !== "disabled" && a.state !== "missing");
+  if (enabled.length > 0 && enabled.every((a) => a.state === "quota")) return "quota";
+  if (n.agents === 0 || n.paused) return "paused";
+  return "free";
+}
+
 function Status({ n }: { n: NodeCard }) {
-  if (!n.online) return <span className="node-st off"><L.PlugZap aria-hidden="true" /> offline · seen {ago(n.seen_at)}</span>;
-  if (n.hold) return <span className="node-st held"><L.Hand aria-hidden="true" /> held by an operator</span>;
-  if (n.agents === 0) return <span className="node-st idle"><L.PauseCircle aria-hidden="true" /> online · takes no work{n.reason ? `: ${n.reason}` : ""}</span>;
-  return <span className="node-st on"><span className="dot live" aria-hidden="true" /> online{n.connected_at ? ` for ${span(n.connected_at, Date.now())}` : ""}</span>;
+  const st = nodeState(n);
+  const since = n.connected_at ? ` · online ${span(n.connected_at, Date.now())}` : "";
+  const text =
+    st === "offline" ? `offline · seen ${ago(n.seen_at)}`
+    : st === "held" ? "held by an operator"
+    : st === "working" ? `working · ${n.running.length} of ${n.limit ?? n.agents}${since}`
+    : st === "quota" ? `out of quota${since}`
+    : st === "paused" ? `takes no work${n.reason ? `: ${n.reason}` : ""}`
+    : `free · ${n.limit ?? n.agents} may run${since}`;
+  return <span className={`node-st st-${st}`}><span className="st-dot" aria-hidden="true" /> {text}</span>;
 }
 
 const label = (n: NodeCard) => n.name ?? n.device ?? `node ${n.pin.slice(0, 8)}`;
@@ -76,7 +93,7 @@ const usageLine = (u: Usage) => `${tokens(u.input_tokens + u.output_tokens)} · 
 
 function NodeRow({ n }: { n: NodeCard }) {
   return (
-    <article className={`node-card ${n.online ? "is-on" : "is-off"} ${n.hold ? "is-held" : ""}`}>
+    <article className={`node-card ${n.online ? "is-on" : "is-off"} ${n.hold ? "is-held" : ""} st-${nodeState(n)}`}>
       <header className="node-head">
         <L.Server aria-hidden="true" className="node-icon" />
         <div className="node-title">

@@ -840,3 +840,22 @@ body { background: var(--bg); color: var(--ink); }
 *::-webkit-scrollbar-thumb:active { background-color: var(--accent); }
 *::-webkit-scrollbar-corner { background: transparent; }
 .instr-view { max-height: 360px; }
+
+/* Node statuses, one colour each. */
+.node-card { --st: var(--mute); }
+.node-card.st-working, .node-st.st-working { --st: #f5a524; }
+.node-card.st-free, .node-st.st-free { --st: #7fbf95; }
+.node-card.st-paused, .node-st.st-paused { --st: #86b0e0; }
+.node-card.st-quota, .node-st.st-quota { --st: #e3a27c; }
+.node-card.st-held, .node-st.st-held { --st: #c792ea; }
+.node-card.st-offline, .node-st.st-offline { --st: #6b6b75; }
+.node-st { color: var(--st) !important; padding: 3px 10px 3px 8px; border-radius: 999px;
+  background: color-mix(in srgb, var(--st) 12%, transparent); border: 1px solid color-mix(in srgb, var(--st) 30%, transparent); }
+.node-st .st-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--st); }
+.node-st.st-working .st-dot { box-shadow: 0 0 0 0 color-mix(in srgb, var(--st) 60%, transparent); animation: st-pulse 1.8s var(--ease) infinite; }
+@keyframes st-pulse { 70% { box-shadow: 0 0 0 6px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+@media (prefers-reduced-motion: reduce) { .node-st.st-working .st-dot { animation: none; } }
+.node-card { border-color: color-mix(in srgb, var(--st) 22%, var(--line)); }
+.node-card.st-offline { opacity: 0.8; }
+.agent-chip.as-signed-out .chip-state { color: var(--no); }
+.agent-chip.as-missing .chip-state, .agent-chip.as-disabled .chip-state { color: var(--mute); }
