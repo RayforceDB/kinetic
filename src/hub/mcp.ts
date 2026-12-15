@@ -11,6 +11,8 @@ import {isKineticLabel,ItemsError,type ItemState,type ProjectItems} from './proj
 import type {Capacity} from './capacity';
 import {TRIGGERS,type Rules} from './rules';
 import type {Nodes} from './nodes';
+import type {PrStatusApi} from './prs';
+import type {MetricsApi} from './metrics';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator and brain tokens steer the hub,
@@ -33,7 +35,7 @@ const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to w
 class ToolError extends Error{}
 
 export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,rules?:Rules,
- publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>}};
+ publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>},prs?:PrStatusApi,metrics?:MetricsApi};
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
  const {db}=store,rest=restApi(db);
@@ -55,6 +57,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const by=(c:Caller)=>c.kind==='brain'?{token:c.name,scope:c.scope??'operator'}:undefined;
  const items=()=>{if(!options.items)throw new ToolError('This hub does not act as a GitHub App');return options.items};
  const rules=()=>{if(!options.rules)throw new ToolError('Not available');return options.rules};
+ const prs=()=>{if(!options.prs)throw new ToolError('Not available');return options.prs};
  const repoArg=(v:unknown)=>{if(typeof v!=='string'||!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(v))throw new ToolError('repo is OWNER/NAME');return v};
  const numberArg=(v:unknown)=>{if(!Number.isSafeInteger(v)||(v as number)<1)throw new ToolError('number is the issue or pull request number');return v as number};
  // GitHub's refusals as the tool's error.
@@ -276,6 +279,13 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     audit('action.task_republish',String(n),{task:String(n),published:r.published,...a.force===true?{force:true}:{}},c);
     return r;
    }},
+  'pr_status':{description:'One pull request\'s way to a merge, at its current head: Kinetic\'s roles that ran there with their verdicts (approve, changes, comment) and on whose agent, those running or queued, results that are stale (done for an older head), the roles the project\'s rules want at this head and which are missing, GitHub\'s checks (the required ones when GitHub says which), reviews, mergeability, labels, the issues it closes, the pull requests it depends on ("depends on #N", "follow-up to #N", or stacked: its base is another pull request\'s branch), and from all of it blockers [{kind, detail}] and ready_to_merge. Check it before item_merge, and to see what to do next for a pull request.',
+   inputSchema:obj({repo:S,number:I},['repo','number']),run:a=>github(()=>prs().get(repoArg(a.repo),numberArg(a.number)))},
+  'prs_status':{description:'pr_status for every pull request Kinetic has a part in (it opened it, or works or worked on it lately), in one project or all: ready ones first. state open (default) or all (also merged and closed ones Kinetic opened).',
+   inputSchema:obj({repo:S,state:{type:'string',enum:['open','all']}}),run:a=>github(()=>prs().list(a.repo===undefined?null:repoArg(a.repo),a.state==='all'?'all':'open'))},
+  'metrics':{description:'How well Kinetic moves fixes to the default branch over a window (since, ms since the epoch; default the last 7 days), in one project or each: pull requests Kinetic opened that were merged, lead times between stages (issue opened, first agent on it, pull request opened, reviews done, merged: median and p90), time tasks waited in the queue, rework (finished changes to pull requests), stale and thrown-away work, tokens and cost in all and per merged change. Judge the work by merged fixes and lead times, not by how many reviews ran.',
+   inputSchema:obj({repo:S,since:{...I,minimum:0},until:{...I,minimum:0}}),
+   run:a=>{if(!options.metrics)throw new ToolError('Not available');return options.metrics({repo:a.repo===undefined?null:repoArg(a.repo),since:a.since,until:a.until})}},
   'task_prioritize':{description:'Set a task\'s priority; higher goes to free agents first.',inputSchema:obj({id:taskId,priority:I},['id','priority']),
    run:a=>{coord.prioritize(id(a.id),a.priority);return {ok:true}}},
   'task_cancel':{description:'Cancel a live task; its agent is told to stop.',inputSchema:obj({id:taskId,reason:S},['id']),run:a=>{coord.cancel(id(a.id),String(a.reason??'cancelled by an operator'));return {ok:true}}},

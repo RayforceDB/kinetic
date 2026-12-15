@@ -21,6 +21,8 @@ import {mcp as makeMcp} from './mcp';
 import {capacity as makeCapacity} from './capacity';
 import {rules as makeRules} from './rules';
 import {projectItems} from './project-items';
+import {prStatus} from './prs';
+import {metrics as makeMetrics} from './metrics';
 import {retention} from './retention';
 import {GITHUB_LATEST,releases as makeReleases} from './releases';
 // Imported, not read at run time, so the version travels with the code.
@@ -55,6 +57,8 @@ export type Options={
  releases?:{url?:string,fetch?:typeof fetch,refreshMs?:number,settleMs?:number,current?:string},
  // Waits before each retry of a failed publication (publish.ts, retryDelays).
  publish?:{delays?:number[]},
+ // How long after a change a pull request's status is computed again for pr.status (prs.ts).
+ prStatus?:{delayMs?:number},
 };
 
 // Requests per client address per minute.
@@ -98,16 +102,18 @@ export function createHub(options:Options){
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
  const capacity=makeCapacity(store,coord,()=>release.latest());
+  const items=projectItems(options.db,app,{now,log});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
- const items=projectItems(options.db,app,{now,log});
- const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release});
+ const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,log});
+ const measure=makeMetrics(options.db,now);
+ const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,metrics:measure});
  const publish=publisher(store,coord,app,log,options.publish);
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline);
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,items,capacity,rules:pipeline,publish,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,items,capacity,rules:pipeline,publish,prs,metrics:measure,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -168,7 +174,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,
+  store,coord,rooms,bus,publish,prs,metrics:measure,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();
@@ -177,7 +183,7 @@ export function createHub(options:Options){
    await publish.pending();
   },
   async stop(){
-   bus.stop();idleWatch.stop();stopRetention();release.stop();publish.stop();shutdown.abort();
+   bus.stop();idleWatch.stop();stopRetention();release.stop();publish.stop();prs.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

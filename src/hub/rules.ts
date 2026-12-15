@@ -110,7 +110,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   return out;
  }
  // Whether a rule's filters let this item through; files are fetched only when a rule asks for paths.
- async function passes(w:RuleWhen,i:RuleItem,files:()=>Promise<string[]|null>){
+ async function passes(w:RuleWhen,i:Omit<RuleItem,"opening">,files:()=>Promise<string[]|null>){
   if(i.kind==='pr'&&i.draft&&w.draft!==true)return false;
   if(w.bots===false&&i.bot)return false;
   const labels=new Set(i.labels.map(l=>l.toLowerCase()));
@@ -187,6 +187,30 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   },
   // Whether any rule of the repository listens for one of these triggers (so a caller fetches what an item needs only then).
   wants:(repo:string,triggers:string[])=>applying(repo).some(r=>r.on.some(t=>triggers.includes(t))),
+  // The roles the project's rules want done at a pull request's head before it merges: those of every
+  // rule that fires on a pull request's heads (pull_request.kinetic for Kinetic's own, opened and
+  // synchronize for any; and the chains task.done:ROLE behind them) and whose filters it passes.
+  async required(i:Omit<RuleItem,'opening'>&{kinetic:boolean}):Promise<{role:string,rule:string}[]>{
+   if(i.kind!=='pr')return [];
+   const rs=applying(i.repo);
+   let files:Promise<string[]|null>|null=null;
+   const filesOnce=()=>files??=changedFiles(i.repo,i.number);
+   const out=new Map<string,string>();
+   const direct=['pull_request.opened','pull_request.synchronize',...i.kinetic?['pull_request.kinetic']:[]];
+   const fired=new Set<string>();
+   for(const r of rs)if(r.on.some(t=>direct.includes(t))&&await passes(r.when,i,filesOnce)){fired.add(r.name);for(const x of r.roles)if(!out.has(x.role))out.set(x.role,r.name)}
+   // Chains: a rule on task.done:ROLE runs once ROLE is wanted.
+   for(let more=true;more;){
+    more=false;
+    for(const r of rs){
+     if(fired.has(r.name)||!r.on.some(t=>t.startsWith('task.done:')&&out.has(t.slice('task.done:'.length))))continue;
+     if(!await passes(r.when,i,filesOnce))continue;
+     fired.add(r.name);more=true;
+     for(const x of r.roles)if(!out.has(x.role))out.set(x.role,r.name);
+    }
+   }
+   return [...out].map(([role,rule])=>({role,rule}));
+  },
   // Something happened to an item: every rule of its repository listening for one of the triggers opens its roles.
   async fire(triggers:string[],i:RuleItem){
    const matching=applying(i.repo).map(r=>({r,on:r.on.find(t=>triggers.includes(t))})).filter((x):x is {r:Rule,on:string}=>!!x.on);

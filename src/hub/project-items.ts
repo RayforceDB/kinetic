@@ -92,6 +92,19 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
   const st=checksState({sha:head,runs:done});
   return {sha:head,state:all.some(r=>!r.conclusion)?'pending':st?.state??'none',failing:st?.failing??[],runs:all.slice(0,100)};
  }
+ // The checks that gate a merge at a head: the base branch's required ones when GitHub tells the App
+ // (otherwise every check), which of them fail and which have not finished.
+ async function gate(inst:number,full:string,head:string,baseRef:string){
+  const checks=await checksAt(inst,full,head);
+  const b=baseRef?await call(inst,'GET',`/repos/${full}/branches/${baseRef}`).catch(()=>({status:0,body:null})):{status:0,body:null};
+  const rsc=b.status===200?(b.body as any)?.protection?.required_status_checks:null;
+  const named:string[]|null=rsc?[...new Set<string>([...(Array.isArray(rsc.contexts)?rsc.contexts:[]),...(Array.isArray(rsc.checks)?rsc.checks.map((c:any)=>c?.context):[])].filter((n:unknown):n is string=>typeof n==='string'))]:null;
+  const required=named&&named.length?named:null;
+  const runs=required?checks.runs.filter(r=>required.includes(r.name)):checks.runs;
+  const failing=[...new Set(runs.filter(r=>r.conclusion&&!['success','neutral','skipped'].includes(r.conclusion)).map(r=>r.name))];
+  const pending=[...new Set([...runs.filter(r=>!r.conclusion).map(r=>r.name),...(required??[]).filter(n=>!checks.runs.some(r=>r.name===n))])].filter(n=>!failing.includes(n));
+  return {checks,required,failing,pending};
+ }
  // GitHub's refusal, whole: its status and message (and a validation error's details), so the caller knows why.
  function refused(r:{status:number,body:unknown},what:string){
   const b=r.body as any,msg=typeof b?.message==='string'?b.message.slice(0,300):'';
@@ -273,19 +286,10 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    if(!allowed.includes(method))throw new ItemsError('invalid',`${full} does not allow ${method} merges; it allows ${allowed.join(', ')||'none'}`);
    let checks:Awaited<ReturnType<typeof checksAt>>|null=null;
    if(head){
-    checks=await checksAt(inst,full,head);
-    if(o.force!==true){
-     // The base branch's required checks, when GitHub tells the App; otherwise every check counts.
-     const b=await call(inst,'GET',`/repos/${full}/branches/${pr.base?.ref}`).catch(()=>({status:0,body:null}));
-     const rsc=b.status===200?(b.body as any)?.protection?.required_status_checks:null;
-     const named:string[]|null=rsc?[...new Set<string>([...(Array.isArray(rsc.contexts)?rsc.contexts:[]),...(Array.isArray(rsc.checks)?rsc.checks.map((c:any)=>c?.context):[])].filter((n:unknown):n is string=>typeof n==='string'))]:null;
-     const required=named&&named.length?named:null;
-     const runs=required?checks.runs.filter(r=>required.includes(r.name)):checks.runs;
-     const failing=[...new Set(runs.filter(r=>r.conclusion&&!['success','neutral','skipped'].includes(r.conclusion)).map(r=>r.name))];
-     const pending=[...new Set([...runs.filter(r=>!r.conclusion).map(r=>r.name),...(required??[]).filter(n=>!checks!.runs.some(r=>r.name===n))])].filter(n=>!failing.includes(n));
-     if(failing.length||pending.length)
-      throw new ItemsError('invalid',`${full}#${number} is not ready: ${required?'required ':''}checks ${[failing.length?`failing: ${failing.join(', ')}`:'',pending.length?`pending: ${pending.join(', ')}`:''].filter(Boolean).join('; ')}. Wait for them, or pass force: true if the owner said to merge anyway`);
-    }
+    const g=await gate(inst,full,head,String(pr.base?.ref??''));
+    checks=g.checks;
+    if(o.force!==true&&(g.failing.length||g.pending.length))
+     throw new ItemsError('invalid',`${full}#${number} is not ready: ${g.required?'required ':''}checks ${[g.failing.length?`failing: ${g.failing.join(', ')}`:'',g.pending.length?`pending: ${g.pending.join(', ')}`:''].filter(Boolean).join('; ')}. Wait for them, or pass force: true if the owner said to merge anyway`);
    }
    const r=await call(inst,'PUT',`/repos/${full}/pulls/${number}/merge`,{merge_method:method,...head?{sha:head}:{},
     ...o.title!==undefined?{commit_title:String(o.title).slice(0,250)}:{},...o.message!==undefined?{commit_message:String(o.message).slice(0,16*1024)}:{}});
@@ -368,6 +372,10 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    if(r.status!==202&&r.status!==200)throw refused(r,`${full}#${number} was not updated`);
    return {repo:full,number,updated:true,message:typeof (r.body as any)?.message==='string'?(r.body as any).message:null};
   },
+  // A project's installation and name as registered (ItemsError when it is not a project), and GitHub through it.
+  project,
+  call:(repo:string,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,max?:number)=>{const p=project(repo);need();return call(p.installation_id,method,`/repos/${p.full_name}${path}`,body,max)},
+  gate:(repo:string,head:string,baseRef:string)=>{const p=project(repo);need();return gate(p.installation_id,p.full_name,head,baseRef)},
   invalidate:(repo:string)=>{for(const st of ['open','closed','all'] as const)cache.delete(key(repo,st))},
  };
  return api;

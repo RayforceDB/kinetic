@@ -1,0 +1,248 @@
+import type {Coordinator,Task} from './coordinator';
+import {ItemsError,type ProjectItems} from './project-items';
+import type {Rules} from './rules';
+import type {Emit,HubEvent,Store} from './store';
+
+// One pull request's way to a merge, at its current head (HUB.md, Pull request status): which of
+// Kinetic's roles ran there and what they concluded (task.verdict), which are running or queued and on
+// whose agent, which results are stale (older heads), GitHub's checks, reviews, mergeability and labels,
+// the issues it closes, the pull requests it depends on (named in its description, or stacked: its base
+// is another pull request's branch), and from all of it the blockers and whether it is ready to merge.
+// Read through the App on demand and kept for a few seconds. When what blocks a pull request Kinetic
+// works on changes, a private pr.status event says so (topic items), so the brain is woken by the
+// change instead of asking again.
+//
+// pr.status   subject OWNER/REPO#N, data {repo, number, url, title, head, kinetic, task?, ready_to_merge,
+//             blockers, was: {ready_to_merge, blockers}|null, added, removed}
+
+export type Blocker={kind:'closed'|'draft'|'conflicts'|'checks-failing'|'checks-pending'|'changes-requested'|'verdict-changes'|'running'|'missing-role'|'dependency',detail:string};
+export type RoleResult={role:string,task:string,state:string,verdict:string|null,by:string|null,ref:string,current:boolean,stale:boolean,url:string|null};
+export type PrStatus={repo:string,number:number,url:string,title:string,state:'open'|'closed'|'merged',draft:boolean,author:string|null,kinetic:boolean,
+ result_of?:{task:string,number:number,kind:string,role:string},head:{sha:string|null,ref:string|null},base:{ref:string|null},labels:string[],
+ linked_issues:number[],depends_on:{number:number,why:'body'|'stacked',state:string,merged:boolean,url:string}[],
+ mergeable:boolean|null,mergeable_state:string|null,
+ checks:{state:string,failing:string[],pending:string[],required:string[]|null},
+ reviews:{state:'approved'|'changes_requested'|'commented'|'none',reviews:{author:string|null,state:string,commit_id:string|null,current:boolean}[]},
+ roles:RoleResult[],running:{role:string,task:string,state:string,by:string|null,current:boolean}[],stale:{role:string,task:string,ref:string}[],
+ required_roles:string[],missing_roles:string[],blockers:Blocker[],ready_to_merge:boolean,computed_at:number};
+
+const live=['open','assigned','waiting'];
+const ttlMs=15_000;
+const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
+// "Fixes #12", "closes #3, #4".
+export function linkedIssues(body:string|null|undefined,self:number):number[]{
+ const out=new Set<number>();
+ for(const m of (body??'').matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+((?:#\d{1,9}(?:\s*,\s*|\s+and\s+|\s+)?)+)/gi))
+  for(const n of m[1]!.matchAll(/#(\d{1,9})/g))if(Number(n[1])!==self)out.add(Number(n[1]));
+ return [...out].slice(0,20);
+}
+// "Depends on #12", "follow-up to #3", "stacked on #4", "based on #5", "blocked by #6", "requires #7".
+export function dependsOn(body:string|null|undefined,self:number):number[]{
+ const out=new Set<number>();
+ for(const m of (body??'').matchAll(/\b(?:depends\s+on|follows?[\s-]*up\s+(?:to|on)|follow-?up\s+(?:to|on|of)|stacked\s+on(?:\s+top\s+of)?|based\s+on|blocked\s+by|requires|needs)\s*:?\s+((?:#\d{1,9}(?:\s*,\s*|\s+and\s+|\s+)?)+)/gi))
+  for(const n of m[1]!.matchAll(/#(\d{1,9})/g))if(Number(n[1])!==self)out.add(Number(n[1]));
+ return [...out].slice(0,10);
+}
+
+export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,rules:Rules|null,
+ options:{delayMs?:number,log?:(line:Record<string,unknown>)=>void}={}){
+ const {db}=store,log=options.log??(()=>{}),delayMs=options.delayMs??3000;
+ const cache=new Map<string,{at:number,value:Promise<PrStatus>}>();
+ const defaults=new Map<string,{at:number,branch:string}>();
+ const key=(repo:string,n:number)=>`${repo.toLowerCase()}#${n}`;
+ const need=()=>{if(!items)throw new ItemsError('unavailable','This hub does not act as a GitHub App');return items};
+ const by=(task:number)=>db.query<{login:string|null},[number]>('SELECT login FROM attempt WHERE task=? ORDER BY n DESC LIMIT 1').get(task)?.login??null;
+ const get=async(repo:string,path:string)=>{const r=await need().call(repo,'GET',path);return r.status===200?r.body:null};
+
+ async function defaultBranch(repo:string){
+  const d=defaults.get(repo.toLowerCase());
+  if(d&&store.now()-d.at<600_000)return d.branch;
+  const info=record(await get(repo,''));
+  const branch=typeof info?.default_branch==='string'?info.default_branch:'main';
+  defaults.set(repo.toLowerCase(),{at:store.now(),branch});
+  return branch;
+ }
+
+ async function compute(repo0:string,number:number):Promise<PrStatus>{
+  const p=need().project(repo0),repo=p.full_name;
+  const r=await need().call(repo,'GET',`/pulls/${number}`);
+  if(r.status===404)throw new ItemsError('not-found',`No pull request #${number} in ${repo}`);
+  if(r.status!==200)throw new ItemsError('unavailable',`Could not read ${repo}#${number}: GitHub answered ${r.status}`);
+  const pr=r.body as Record<string,any>;
+  const head=typeof pr.head?.sha==='string'?pr.head.sha:null,baseRef=typeof pr.base?.ref==='string'?pr.base.ref:null;
+  const state:PrStatus['state']=pr.merged===true||pr.merged_at?'merged':pr.state==='closed'?'closed':'open';
+  const labels=(Array.isArray(pr.labels)?pr.labels:[]).map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown):n is string=>typeof n==='string');
+  const url=typeof pr.html_url==='string'?pr.html_url:`https://github.com/${repo}/pull/${number}`;
+  // Kinetic's part: the task whose result this pull request is, and the tasks on it.
+  const origin=coord.tasksForPull(repo,number)[0]??null;
+  const ownBranch=typeof pr.head?.ref==='string'&&/^kinetic\/task-\d+$/.test(pr.head.ref);
+  const kinetic=!!origin||ownBranch;
+  const tasks=db.query<Task,[string,number]>("SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL ORDER BY id").all(repo,number);
+  const roles:RoleResult[]=[],stale:PrStatus['stale']=[];
+  for(const role of [...new Set(tasks.map(t=>t.role))]){
+   const mine=tasks.filter(t=>t.role===role);
+   const atHead=mine.filter(t=>t.ref===head&&!['superseded','cancelled'].includes(t.state)).at(-1)??null;
+   const lastDone=mine.filter(t=>t.state==='done').at(-1)??null;
+   const t=atHead??lastDone??mine.at(-1)!;
+   const current=t.ref===head;
+   roles.push({role,task:String(t.id),state:t.state,verdict:t.verdict??null,by:by(t.id),ref:t.ref,current,stale:!current||t.stale_at!==null,url:t.comment_url});
+   if(lastDone&&(lastDone.ref!==head||lastDone.stale_at!==null))stale.push({role,task:String(lastDone.id),ref:lastDone.ref});
+  }
+  const running=tasks.filter(t=>live.includes(t.state)).map(t=>({role:t.role,task:String(t.id),state:t.state==='open'?'queued':t.state==='assigned'?'running':'waiting',by:t.state==='open'?null:by(t.id),current:t.ref===head}));
+  // GitHub: checks at the head, reviews, dependencies.
+  const gate=head&&state==='open'?await need().gate(repo,head,baseRef??''):null;
+  const reviewsRaw=await get(repo,`/pulls/${number}/reviews?per_page=100`);
+  const list=(Array.isArray(reviewsRaw)?reviewsRaw:[]).map((x:any)=>({author:typeof x?.user?.login==='string'?x.user.login:null,state:String(x?.state??'').toLowerCase(),commit_id:typeof x?.commit_id==='string'?x.commit_id:null}));
+  // Each reviewer's standing review: their last approval or change request (a dismissal clears it), else their last comment.
+  const standing=new Map<string,{author:string|null,state:string,commit_id:string|null,current:boolean}>();
+  for(const x of list){
+   const k=x.author??'?',was=standing.get(k);
+   if(x.state==='approved'||x.state==='changes_requested'||x.state==='dismissed'||!was||was.state==='commented')standing.set(k,{...x,current:x.commit_id===head});
+  }
+  const reviews=[...standing.values()].filter(x=>x.state!=='dismissed'&&x.state!=='pending');
+  const reviewState=reviews.some(x=>x.state==='changes_requested')?'changes_requested':reviews.some(x=>x.state==='approved')?'approved':reviews.length?'commented':'none';
+  const deps=new Map<number,'body'|'stacked'>();
+  for(const n of dependsOn(pr.body,number))deps.set(n,'body');
+  if(baseRef&&state==='open'&&baseRef!==await defaultBranch(repo)){
+   const owner=repo.split('/')[0]!;
+   const under=await get(repo,`/pulls?head=${owner}:${encodeURIComponent(baseRef)}&state=all&per_page=5`);
+   for(const u of Array.isArray(under)?under:[])if(Number.isSafeInteger(u?.number)&&u.number!==number){deps.set(u.number,'stacked');break}
+  }
+  const depends_on:PrStatus['depends_on']=[];
+  for(const [n,why] of [...deps].slice(0,5)){
+   const d=record(await get(repo,`/pulls/${n}`))??record(await get(repo,`/issues/${n}`));
+   const merged=d?.merged===true||!!d?.merged_at||!!d?.pull_request?.merged_at;
+   depends_on.push({number:n,why,state:merged?'merged':d?.state==='closed'?'closed':d?'open':'unknown',merged,url:`https://github.com/${repo}/pull/${n}`});
+  }
+  const linked=linkedIssues(pr.body,number);
+  if(origin?.kind==='issue'&&!linked.includes(origin.number))linked.unshift(origin.number);
+  // What the project's rules want done at this head.
+  const required=rules?(await rules.required({repo,kind:'pr',number,head,base:baseRef,draft:pr.draft===true,
+   bot:pr.user?.type==='Bot'||String(pr.user?.login??'').endsWith('[bot]'),labels,url,kinetic})).map(x=>x.role):[];
+  const doneAtHead=new Set(tasks.filter(t=>t.state==='done'&&t.ref===head&&t.stale_at===null).map(t=>t.role));
+  const runningAtHead=new Set(running.filter(x=>x.current).map(x=>x.role));
+  const missing=required.filter(r=>!doneAtHead.has(r));
+  // What stands between it and a merge.
+  const blockers:Blocker[]=[];
+  if(state!=='open')blockers.push({kind:'closed',detail:state==='merged'?'already merged':'closed'});
+  if(pr.draft===true)blockers.push({kind:'draft',detail:'a draft: mark it ready for review first'});
+  if(pr.mergeable===false)blockers.push({kind:'conflicts',detail:pr.mergeable_state==='dirty'?'conflicts with its base branch: an agent must resolve them':`GitHub says ${pr.mergeable_state??'not mergeable'}`});
+  if(gate?.failing.length)blockers.push({kind:'checks-failing',detail:`${gate.required?'required ':''}checks failing: ${gate.failing.join(', ')}`});
+  if(gate?.pending.length)blockers.push({kind:'checks-pending',detail:`${gate.required?'required ':''}checks pending: ${gate.pending.join(', ')}`});
+  const asked=reviews.filter(x=>x.state==='changes_requested').map(x=>x.author??'someone');
+  if(asked.length)blockers.push({kind:'changes-requested',detail:`changes requested on GitHub by ${asked.join(', ')}`});
+  const against=roles.filter(x=>x.current&&!x.stale&&x.state==='done'&&x.verdict==='changes');
+  if(against.length)blockers.push({kind:'verdict-changes',detail:`Kinetic ${against.map(x=>`${x.role} (task ${x.task})`).join(', ')} asked for changes at this head`});
+  const inFlight=running.filter(x=>x.current);
+  if(inFlight.length)blockers.push({kind:'running',detail:`${inFlight.map(x=>`${x.role} ${x.state}${x.by?` on ${x.by}'s agent`:''} (task ${x.task})`).join(', ')}`});
+  const notStarted=missing.filter(r=>!runningAtHead.has(r));
+  if(notStarted.length&&state==='open')blockers.push({kind:'missing-role',detail:`the project's rules want ${notStarted.join(', ')} at this head, not done yet`});
+  const open=depends_on.filter(d=>!d.merged);
+  if(open.length)blockers.push({kind:'dependency',detail:`depends on ${open.map(d=>`#${d.number} (${d.why==='stacked'?'its base branch':'named'}, ${d.state})`).join(', ')}, not merged`});
+  return {repo,number,url,title:String(pr.title??''),state,draft:pr.draft===true,author:typeof pr.user?.login==='string'?pr.user.login:null,kinetic,
+   ...origin?{result_of:{task:String(origin.id),number:origin.number,kind:origin.kind,role:origin.role}}:{},
+   head:{sha:head,ref:typeof pr.head?.ref==='string'?pr.head.ref:null},base:{ref:baseRef},labels,linked_issues:linked,depends_on,
+   mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:typeof pr.mergeable_state==='string'?pr.mergeable_state:null,
+   checks:gate?{state:gate.failing.length?'failure':gate.pending.length?'pending':gate.checks.runs.length?'success':'none',failing:gate.failing,pending:gate.pending,required:gate.required}
+    :{state:'none',failing:[],pending:[],required:null},
+   reviews:{state:reviewState,reviews},roles,running,stale,required_roles:required,missing_roles:missing,blockers,
+   ready_to_merge:state==='open'&&blockers.length===0,computed_at:store.now()};
+ }
+
+ function status(repo:string,number:number,fresh=false):Promise<PrStatus>{
+  const k=key(repo,number),c=cache.get(k);
+  if(c&&!fresh&&store.now()-c.at<ttlMs)return c.value;
+  const value=compute(repo,number);
+  cache.set(k,{at:store.now(),value});
+  value.catch(()=>{if(cache.get(k)?.value===value)cache.delete(k)});
+  return value;
+ }
+
+ // The pull requests Kinetic has a part in: those it opened and not yet merged or closed, and those it
+ // has live tasks on or finished one on in the last 30 days; open ones first, newest first.
+ function relevant(repo:string|null,all:boolean):{repo:string,number:number}[]{
+  const since=store.now()-30*86400_000;
+  const rows=db.query<{repo:string,number:number,last:number},[string|null,number]>(`
+   SELECT repo,number,max(id) AS last FROM (
+    SELECT t.repo,t.number,t.id FROM task t WHERE t.kind='pr' AND t.parent IS NULL AND (?1 IS NULL OR lower(t.repo)=lower(?1))
+     AND (t.state IN ('open','assigned','waiting') OR t.ended_at>?2)
+    UNION ALL
+    SELECT t.repo,CAST(substr(t.pull_url,instr(t.pull_url,'/pull/')+6) AS INTEGER),t.id FROM task t WHERE t.pull_url IS NOT NULL AND t.parent IS NULL
+     AND (?1 IS NULL OR lower(t.repo)=lower(?1))${all?'':' AND t.merged_at IS NULL AND t.closed_at IS NULL'})
+   GROUP BY lower(repo),number ORDER BY last DESC LIMIT 200`).all(repo,since);
+  const out:{repo:string,number:number}[]=[];
+  for(const r of rows){
+   if(!all&&db.query("SELECT 1 FROM item WHERE lower(repo)=lower(?) AND number=? AND state='closed'").get(r.repo,r.number))continue;
+   if(!db.query('SELECT 1 FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(r.repo))continue;
+   out.push({repo:r.repo,number:r.number});
+  }
+  return out.slice(0,40);
+ }
+ async function list(repo:string|null,state:'open'|'all'='open'){
+  if(repo)need().project(repo);
+  const want=relevant(repo,state==='all');
+  const out:PrStatus[]=[],failed:{repo:string,number:number,error:string}[]=[];
+  for(let i=0;i<want.length;i+=4)await Promise.all(want.slice(i,i+4).map(w=>status(w.repo,w.number).then(s=>{if(state==='all'||s.state==='open')out.push(s)},
+   e=>{failed.push({...w,error:String((e as Error)?.message??e).slice(0,200)})})));
+  out.sort((a,b)=>Number(b.ready_to_merge)-Number(a.ready_to_merge)||b.number-a.number);
+  return {prs:out,...failed.length?{failed}:{}};
+ }
+
+ // pr.status: told when a pull request Kinetic has a part in changes its readiness, blockers or head.
+ const timers=new Map<string,ReturnType<typeof setTimeout>>();
+ let stopped=false;
+ const told=(repo:string,number:number)=>{
+  const r=db.query<{status:string},[string,number]>('SELECT status FROM pr_state WHERE repo=lower(?) AND number=?').get(repo,number);
+  try{return r?JSON.parse(r.status) as {ready_to_merge:boolean,blockers:string[],head:string|null}:null}catch{return null}
+ };
+ async function check(repo:string,number:number){
+  const s=await status(repo,number,true);
+  const now={ready_to_merge:s.ready_to_merge,blockers:[...new Set<string>(s.blockers.map(b=>b.kind))].sort(),head:s.head.sha};
+  const was=told(s.repo,number);
+  if(was&&JSON.stringify(was)===JSON.stringify(now))return null;
+  // A pull request first seen closed has nothing to say.
+  if(!was&&s.state!=='open')return null;
+  return store.write((emit:Emit)=>{
+   db.run('INSERT INTO pr_state (repo,number,status,updated_at) VALUES (lower(?),?,?,?) ON CONFLICT (repo,number) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at',
+    [s.repo,number,JSON.stringify(now),store.now()]);
+   return emit('pr.status',`${s.repo}#${number}`,{repo:s.repo,number,url:s.url,title:s.title,head:s.head.sha,kinetic:s.kinetic,...s.result_of?{task:s.result_of.task}:{},
+    ready_to_merge:s.ready_to_merge,blockers:s.blockers,was:was?{ready_to_merge:was.ready_to_merge,blockers:was.blockers}:null,
+    added:now.blockers.filter(k=>!was?.blockers.includes(k)),removed:(was?.blockers??[]).filter(k=>!now.blockers.includes(k))},false);
+  });
+ }
+ function soon(repo:string,number:number){
+  if(stopped||!items||!Number.isSafeInteger(number)||number<1)return;
+  const k=key(repo,number);
+  cache.delete(k);
+  clearTimeout(timers.get(k));
+  const t=setTimeout(()=>{timers.delete(k);void check(repo,number).catch(e=>log({level:'warn',job:'pr-status',repo,number,error:String((e as Error)?.message??e).slice(0,200)}))},delayMs);
+  (t as {unref?:()=>void}).unref?.();
+  timers.set(k,t);
+ }
+ // Whether Kinetic has a part in this pull request: then its changes are worth telling.
+ const involved=(repo:string,number:number)=>!!db.query("SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL LIMIT 1").get(repo,number)
+  ||coord.tasksForPull(repo,number).length>0||!!db.query('SELECT 1 FROM pr_state WHERE repo=lower(?) AND number=?').get(repo,number);
+ const pullOf=(url:unknown)=>{const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d{1,9})$/.exec(String(url??''));return m?{repo:m[1]!,number:Number(m[2])}:null};
+ const taskTypes=new Set(['task.opened','task.started','task.done','task.stale','task.superseded','task.cancelled','task.abandoned','task.reopened','task.waiting','task.resumed','task.released']);
+ store.listen((e:HubEvent)=>{
+  let at:{repo:string,number:number}|null=null;
+  if(e.type.startsWith('item.')&&e.data?.kind==='pr')at={repo:e.data.repo,number:e.data.number};
+  else if(e.type.startsWith('result.'))at={repo:e.data?.repo,number:e.data?.number};
+  else if(e.type==='task.published'&&e.data?.kind==='pull_request')at=pullOf(e.data.url);
+  else if(taskTypes.has(e.type)){
+   const t=coord.task(Number(e.subject));
+   if(t&&t.parent===null){
+    if(t.kind==='pr')at={repo:t.repo,number:t.number};
+    const own=pullOf(t.pull_url);
+    if(own&&own.number!==at?.number)soon(own.repo,own.number);
+   }
+  }
+  if(at&&typeof at.repo==='string'&&involved(at.repo,at.number))soon(at.repo,at.number);
+ });
+
+ return {
+  get:status,list,check,
+  stop(){stopped=true;for(const t of timers.values())clearTimeout(t);timers.clear()},
+ };
+}
+export type PrStatusApi=ReturnType<typeof prStatus>;
