@@ -80,6 +80,16 @@ Only the latest release receives fixes.
   and every result is attributed to the account that produced it. The
   attempt's MCP token reaches only the hub's room and task tools for that
   attempt and expires with it.
+- **Updates.** The updater runs on the contributor's computer, outside the
+  container, as their user (a systemd user service, a launchd agent or a
+  background process). It takes nothing from `~/.kinetic` or from the
+  container but a yes: when the node says it is ready, it installs the
+  latest official release from GitHub, checking `install.sh` against the
+  release's `SHA256SUMS`, and the installer checks the rest the same way. A
+  hijacked agent can make the node ask early (an extra restart onto the same
+  official release) or keep it from asking (no update), never choose what
+  runs on the host. `kinetic update off` leaves updating to the owner;
+  `KINETIC_UPDATER=none` starts no updater.
 - **Hubs.** A node proves its paired Ed25519 key by signing a fresh nonce the
   hub sends on each bus connection, so a signature cannot be replayed.
   Operator and brain tokens are stored only as SHA-256 hashes; an attempt's
