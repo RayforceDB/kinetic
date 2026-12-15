@@ -355,41 +355,40 @@ thead th.num { font-size: 0.6875rem; padding-right: 20px; }
 *::-webkit-scrollbar-thumb:active { background-color: #f5a524; }
 *::-webkit-scrollbar-corner { background: transparent; }
 
-/* The run-a-node demo: one terminal that installs, sets up and runs */
-.demo-wrap { margin-top: clamp(40px, 6vw, 72px); }
-.demo { max-width: 960px; margin: 0 auto; }
-.term { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 30px 80px -40px rgb(245 165 36 / 0.25); }
-.term-bar { display: flex; align-items: center; gap: 7px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
-.term-bar i { width: 10px; height: 10px; border-radius: 50%; background: #2f2f2f; }
-.term-bar > span { margin-left: 10px; font: 500 0.6875rem var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); }
-.term-copy { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink2); font: 500 0.6875rem var(--mono); letter-spacing: 0.12em; text-transform: uppercase; cursor: pointer; transition: color 0.2s, border-color 0.2s; }
-.term-copy:hover { color: var(--accent); border-color: var(--accent); }
-.term-copy svg { width: 13px; height: 13px; }
-.term-copy span { margin: 0; font: inherit; }
-.term-body { position: relative; background: #000; aspect-ratio: 1180 / 760; overflow: hidden; }
-.term-text { position: absolute; inset: 0; margin: 0; padding: clamp(16px, 4vw, 40px); font: 500 clamp(0.72rem, 1.8vw, 1.05rem)/1.8 var(--mono); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; opacity: 0; transition: opacity 0.4s; }
-.term-text.on { opacity: 1; }
-.term-text .prompt { color: var(--accent); }
-.term-text .out { color: var(--ink2); }
-.caret { display: inline-block; width: 0.55em; height: 1.1em; margin-left: 2px; vertical-align: -0.2em; background: var(--accent); animation: blink 1s steps(2) infinite; }
-@keyframes blink { 50% { opacity: 0; } }
-.term-shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity 0.6s var(--ease); }
-.term-shot.on { opacity: 1; }
-.term-shot.dash { clip-path: inset(0 0 calc(100% - var(--reveal, 100%)) 0); }
-.term-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; border-top: 1px solid var(--line); }
-.term-foot p { margin: 0; color: var(--ink2); font-size: 0.9375rem; min-height: 1.5em; }
-.term-ctl { display: inline-flex; gap: 6px; flex: none; }
-.term-ctl button { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 50%; background: transparent; color: var(--ink2); cursor: pointer; transition: color 0.2s, border-color 0.2s; }
-.term-ctl button:hover { color: var(--ink); border-color: var(--ink); }
-.term-ctl svg { width: 13px; height: 13px; }
-.phases { list-style: none; margin: 18px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-.phases button { width: 100%; text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; display: block; }
-.phase-bar { display: block; height: 2px; background: var(--line); margin-bottom: 14px; overflow: hidden; }
-.phase-bar span { display: block; height: 100%; background: var(--accent); transform-origin: left; transform: scaleX(0); }
-.phase-head { display: flex; align-items: center; gap: 10px; font: 500 0.75rem var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); transition: color 0.2s; }
-.phase-head svg { width: 16px; height: 16px; }
-.phases li.on .phase-head, .phases button:hover .phase-head { color: var(--accent); }
-.phase-text { display: block; margin-top: 8px; color: var(--ink2); font-size: 0.9375rem; line-height: 1.5; }
-@media (max-width: 640px) { .phases { grid-template-columns: 1fr; gap: 14px; } .term-copy span { display: none; } .term-foot p { font-size: 0.875rem; } }
+/* The install command: one prominent terminal card */
+.install-wrap { margin-top: clamp(40px, 6vw, 72px); }
+.install-card { max-width: 980px; margin: 0 auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: 0 30px 90px -40px rgb(245 165 36 / 0.35); }
+.install-bar { display: flex; align-items: center; gap: 7px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.install-bar i { width: 10px; height: 10px; border-radius: 50%; background: #2f2f2f; }
+.install-bar span { margin-left: 10px; font: 500 0.6875rem var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); }
+.install-main { display: flex; align-items: stretch; gap: 0; background: #000; }
+.install-main code { flex: 1; min-width: 0; padding: clamp(20px, 3.4vw, 36px); font: 500 clamp(0.8rem, 1.55vw, 1.2rem)/1.7 var(--mono); color: var(--ink); background: none; overflow-wrap: anywhere; cursor: text; border-radius: 0; }
+.install-main code .prompt { color: var(--accent); user-select: none; }
+.install-main code:focus-visible { outline-offset: -4px; }
+.install-main code ::selection { background: var(--accent); color: #000; }
+.install-copy { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-width: 9.5rem; padding: 0 26px; border: 0; border-left: 1px solid var(--line); background: var(--white); color: #000; font: 500 0.8125rem var(--mono); letter-spacing: 0.14em; text-transform: uppercase; cursor: pointer; transition: background-color 0.2s, transform 0.2s var(--ease); }
+.install-copy:hover { background: var(--accent); }
+.install-copy:active { transform: scale(0.98); }
+.install-copy.done { background: var(--accent); }
+.install-copy svg { width: 17px; height: 17px; }
+.install-then { margin: 0; padding: 18px clamp(20px, 3.4vw, 36px); border-top: 1px solid var(--line); color: var(--ink2); font-size: 1rem; }
+.install-then code { color: var(--accent); background: none; padding: 0; }
+@media (max-width: 640px) { .install-main { flex-direction: column; } .install-copy { border-left: 0; border-top: 1px solid var(--line); min-height: 52px; } }
 .node-note { max-width: 52em; margin: clamp(32px, 5vw, 56px) auto 0; text-align: center; }
 .node-note code { font-size: 0.85em; }
+
+/* Section transitions while scrolling: an amber line sweeps across the top edge as a section
+   arrives, a soft glow settles under it, and the illustrations drift gently. Transform and
+   opacity only; all of it off under reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .home .band { position: relative; }
+  .home .band:not(.hero)::before { content: ""; position: absolute; left: 0; right: 0; top: -1px; height: 1px; background: linear-gradient(90deg, transparent, var(--accent) 50%, transparent); transform: scaleX(0.05); opacity: 0; pointer-events: none; }
+  .home .band:not(.hero)::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 280px; background: radial-gradient(60% 100% at 50% 0, rgb(245 165 36 / 0.09), transparent 70%); opacity: 0; transition: opacity 1.6s var(--ease); pointer-events: none; }
+  .home .band.in::before { animation: sweep 1.6s var(--ease) both; }
+  .home .band.in::after { opacity: 1; }
+  @keyframes sweep { 0% { transform: scaleX(0.05); opacity: 0; } 35% { opacity: 1; } 100% { transform: scaleX(1); opacity: 0.35; } }
+  @supports (animation-timeline: view()) {
+    .home .split .art { animation: drift linear both; animation-timeline: view(); animation-range: cover 0% cover 100%; }
+    @keyframes drift { from { transform: translateY(28px); } to { transform: translateY(-28px); } }
+  }
+}

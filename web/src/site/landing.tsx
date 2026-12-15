@@ -528,6 +528,26 @@ export function Landing({ section }: { section?: Section }) {
     if (!el) return;
     requestAnimationFrame(() => el.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" }));
   }, [section, reduced]);
+  // Mark each section as it arrives so its edge sweep and glow can play (see style.css).
+  useEffect(() => {
+    const bands = Array.from(document.querySelectorAll<HTMLElement>("main.home .band"));
+    if (typeof IntersectionObserver === "undefined") {
+      bands.forEach((b) => b.classList.add("in"));
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries)
+          if (e.isIntersecting) {
+            e.target.classList.add("in");
+            io.unobserve(e.target);
+          }
+      },
+      { rootMargin: "0px 0px -22% 0px" },
+    );
+    bands.forEach((b) => io.observe(b));
+    return () => io.disconnect();
+  }, []);
   return (
     <>
       <Hero />
