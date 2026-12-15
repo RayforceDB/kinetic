@@ -15,6 +15,9 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>){
  // The name the node was paired with, by its key's fingerprint.
  const devices=()=>new Map(db.query<{public_key:string,name:string|null},[]>('SELECT public_key,name FROM device_pair_keys').all().map(d=>[keyFingerprint(d.public_key),d.name]));
  const rows=(where:string,...args:(string|number)[])=>{const names=devices();return db.query<Row,(string|number)[]>(`SELECT n.* FROM node n ${where}`).all(...args).map(r=>({...r,device:names.get(r.pin)??null}))};
+ // A stable order, so cards do not jump as nodes report in: online ones by owner and name (their
+ // seen_at moves with every message), then offline ones by when they were last seen.
+ const ORDER="ORDER BY n.online DESC, CASE WHEN n.online=1 THEN lower(coalesce(n.login,'')) END, CASE WHEN n.online=1 THEN lower(coalesce(json_extract(n.detail,'$.name'),'')) END, CASE WHEN n.online=0 THEN n.seen_at END DESC, n.pin LIMIT 500";
  const may=(who:Who,r:{account:number|null})=>access.operator(who)||(who.kind==='person'&&who.account!==null&&r.account===who.account);
  const usage=(pin:string,since:number)=>db.query<{input_tokens:number,output_tokens:number,cost_usd:number,attempts:number},[string,number]>(`SELECT coalesce(sum(input_tokens),0) AS input_tokens,
   coalesce(sum(output_tokens),0) AS output_tokens,round(coalesce(sum(cost_usd),0),6) AS cost_usd,COUNT(*) AS attempts FROM attempt WHERE node=? AND assigned_at>=?`).get(pin,since)!;
@@ -36,7 +39,7 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>){
  return {
   list(who:Who){
    if(who.kind==='anonymous')return null;
-   const all=rows('ORDER BY n.online DESC,n.seen_at DESC LIMIT 500').filter(r=>may(who,r)).map(card);
+   const all=rows(ORDER).filter(r=>may(who,r)).map(card);
    return {nodes:all,operator:access.operator(who)};
   },
   // One node with its history: attempts it ran and what happened to it (connected, lost, held).
