@@ -44,13 +44,13 @@ const kinetic=(name:string)=>name.startsWith('mcp__kinetic__')?name.slice(14):un
 export const claude:Harness={
  name:'claude',label:'Claude Code',bin:'claude',limit:'Claude usage limit',delivery:'hook',
  env:home=>({CLAUDE_CONFIG_DIR:home,DISABLE_AUTOUPDATER:'1'}),
- launch({bin,kinetic:dir,mcp,hook}){
+ launch({bin,kinetic:dir,mcp,hook,model}){
   const file=mcp?join(dir,'mcp.json'):null;
   if(file)writeFileSync(file,JSON.stringify({mcpServers:{kinetic:{type:'http',url:mcp!.url,headers:{Authorization:`Bearer ${mcp!.token}`}}}},null,1),{mode:0o600});
   const settings=hook?['--settings',JSON.stringify({hooks:{
    PostToolUse:[{matcher:'*',hooks:[{type:'command',command:hookCommand(hook,'PostToolUse')}]}],
    Stop:[{hooks:[{type:'command',command:hookCommand(hook,'Stop')}]}]}})]:[];
-  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[],...settings],env:{}};
+  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[],...model?['--model',model]:[],...settings],env:{}};
  },
  parser(now){
   const usage=usageTracker();

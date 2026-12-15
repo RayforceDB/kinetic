@@ -175,3 +175,14 @@ test('an agent home exists before its CLI runs, so a first codex login works', (
     expect(statSync(env.CODEX_HOME!).mode & 0o777).toBe(0o700);
   } finally { rmSync(s, { recursive: true, force: true }); }
 });
+
+test('a model chosen for an agent reaches its command line, Claude Code included', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kinetic-model-'));
+  try {
+    const flag = (name: AgentName, model?: string) =>
+      HARNESSES[name].launch({ bin: name, home: join(dir, name), kinetic: dir, ...(model ? { model } : {}) } as never).argv;
+    expect(flag('claude', 'claude-sonnet-5-5')).toEqual(expect.arrayContaining(['--model', 'claude-sonnet-5-5']));
+    expect(flag('claude')).not.toContain('--model');
+    expect(flag('codex', 'gpt-5.5')).toEqual(expect.arrayContaining(['-m', 'gpt-5.5']));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
