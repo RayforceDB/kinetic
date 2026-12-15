@@ -1,5 +1,5 @@
 import {test,expect,afterAll,describe} from 'bun:test';
-import {mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync,mkdirSync} from 'node:fs';
+import {mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync,mkdirSync,existsSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {check} from '../shared/bus';
@@ -156,4 +156,13 @@ test('quota reset times from every CLI',()=>{
  expect(quotaReset('try again in 2 days 3 hours',now)).toBe(now.getTime()+(2*86400+3*3600)*1000);
  expect(quotaReset("You've hit your limit · resets 3pm (Europe/Berlin)",now)).toBe(new Date(2026,11,15,15,0).getTime());
  expect(duration('1h 5m')).toBe(3900000);
+});
+
+test('an agent home exists before its CLI runs, so a first codex login works', () => {
+  const s = mkdtempSync(join(tmpdir(), 'kinetic-home-'));
+  try {
+    const env = agentEnv('codex', s);
+    expect(existsSync(env.CODEX_HOME!)).toBe(true);
+    expect(statSync(env.CODEX_HOME!).mode & 0o777).toBe(0o700);
+  } finally { rmSync(s, { recursive: true, force: true }); }
 });

@@ -1,3 +1,4 @@
+import {mkdirSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {claude} from './claude';
@@ -23,6 +24,8 @@ export function agentBin(name:AgentName,env:Record<string,string|undefined>=proc
 }
 /** The environment an agent runs with: ours, then where it keeps its state, then the caller's. */
 export function agentEnv(name:AgentName,state=stateDir(),extra:Record<string,string|undefined>={}):Record<string,string>{
+ // Its home must exist before the CLI runs: Codex refuses a CODEX_HOME that is missing.
+ try{mkdirSync(agentHome(name,state),{recursive:true,mode:0o700})}catch{} // a test may keep a file there
  const base={...process.env,PATH:`${join(toolsDir(state),'bin')}:${process.env.PATH??''}`};
  return Object.fromEntries(Object.entries({...base,...HARNESSES[name].env(agentHome(name,state)),...extra}).filter(([,v])=>v!==undefined)) as Record<string,string>;
 }
