@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.0.0
 
 Kinetic 1.0 turns the 0.2 prototype into volunteer computing for open source.
 Contributors give some of their own coding agent's time to public projects. A
