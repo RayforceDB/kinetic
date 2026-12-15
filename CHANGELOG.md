@@ -19,6 +19,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   role's tasks, rule tasks included, as `unlabeled`, and marking a pull
   request as a draft or deleting an issue still cancels nothing until the
   next start-up.
+- Start-up reconciliation now catches up on pushes it missed. Before, a pull
+  request pushed to while the hub was down kept its tasks at the old head, and
+  their results were published as current. Now the new head is recorded, so
+  results finished on the old head are stale, and the missed `synchronize` is
+  replayed: rules on `pull_request.synchronize` or `pull_request.kinetic`, and
+  `kinetic` labels, open their roles at the new head and supersede the old
+  tasks. A role nothing reopens keeps its old task, whose result is marked
+  stale. An unchanged or unreadable head changes nothing, a webhook that
+  arrives during the read wins, and a further start-up opens nothing twice.
 
 ## 1.0.4
 

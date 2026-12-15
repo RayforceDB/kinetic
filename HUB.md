@@ -447,6 +447,20 @@ secret set:
   `draft` or `gone`. Webhooks also use `closed`. Only start-up uses
   `no longer labelled`, `gone` and `draft`; a webhook that removes a label
   uses `unlabeled`.
+  A pull request whose head moved while the hub was down (GitHub reports a
+  head other than the one the hub recorded, or than a live task's) is handled
+  as the missed `synchronize` webhook would have been, once per start-up: the
+  hub records the new head, so results finished on the old head are marked
+  stale and published with a stale banner; rules on `pull_request.synchronize`
+  (and `pull_request.kinetic` on Kinetic's own pull requests) open their roles
+  at the new head, and so do its `kinetic` labels; each new task supersedes the
+  live task of its role at the old head. If nothing opens a role at the new head
+  (say, a rule only on `pull_request.opened`), its old task keeps running, as
+  after a live push, and its result is marked stale when it finishes. If the
+  pull request cannot be read, nothing changes until the next start-up. If a
+  webhook about the pull request arrives while it is being read, the webhook
+  decides. Another start-up opens nothing again: the same role is never opened
+  twice at the same head.
   Finished tasks not yet published are published. There are no periodic loops.
 - **Publishing**, the moment a task is done (`task.done`):
   - a non-empty final patch becomes a branch `kinetic/task-ID`, created by the
