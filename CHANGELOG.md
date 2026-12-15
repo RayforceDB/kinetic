@@ -10,6 +10,12 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   version and it has been out 3 hours (or with `KINETIC_HUB_RELEASE_CHECK=false`).
   A hub deployed before its release sent nodes to their updater, which
   installed GitHub's previous release, found nothing newer and slept.
+- When the updater installs nothing newer, it tells the node (`kinetic
+  await-update --none VERSION`) instead of restarting it, and waits on it
+  again after 5 minutes instead of sleeping 6 hours (the node showed "once
+  kinetic up has started the updater" meanwhile). The node goes back to work
+  and leaves that release alone for 6 hours, kept in `~/.kinetic/update-retry`
+  so a restart does not drain for it again; a newer release goes ahead.
 - Publishing works on large repositories: the hub no longer reads a
   repository's whole tree (which GitHub cannot send in one response, so
   finished tasks never became pull requests: "Oversize GitHub response"), but

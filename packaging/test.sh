@@ -482,5 +482,19 @@ contains "Updated to Kinetic $version" "$engine_dir/out"
 contains 'The Kinetic container is gone' "$engine_dir/out"
 has "docker exec kinetic-node kinetic await-update" "$calls"
 check [ "$(sh "$wrapper" version)" = "$version" ]
+# The node asked, yet the release installs nothing newer (the hub announced one GitHub has not
+# published): the node hears so and goes back to work without a restart, and the updater waits on it
+# again after a short pause instead of sleeping for hours.
+printf 'running\n' > "$engine_dir/state"; printf 'kinetic-node:%s\n' "$version" > "$engine_dir/image"; rm -f "$engine_dir/awaits"
+export KINETIC_UPDATER_PAUSE=0
+wrap updater
+unset KINETIC_UPDATER_PAUSE
+contains 'The node is ready to update.' "$engine_dir/out"
+contains "Kinetic $version is the latest, and it is what runs." "$engine_dir/out"
+has "docker exec kinetic-node kinetic await-update --none $version" "$calls"
+lacks 'docker stop' "$calls"
+check [ "$(grep -c 'kinetic await-update$' "$calls")" -eq 2 ]
+contains 'The Kinetic container is gone' "$engine_dir/out"
+lacks 'sleep 21600' "$wrapper"
 
 printf '%s\n' 'Offline packaging fixtures passed.'

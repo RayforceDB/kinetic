@@ -17,7 +17,7 @@ import {agentChoice,blocked,readAgents,setAgent} from './agents';
 import {agentBin,harness,stateDir,type AgentName} from './harness';
 import {detectTools} from './toolchain';
 import {network,type NetworkMode} from './network';
-import {updateMode,updates,type UpdateView} from './update';
+import {retryFile,updateMode,updates,type UpdateView} from './update';
 
 // The node: one bus connection, up to N agents, and the contributor's choices. Everything here
 // happens because something happened: the hub assigned or cancelled, an agent finished, the
@@ -99,7 +99,7 @@ export function startNode(o:NodeOptions){
  // Updates (update.ts): the host's updater replaces this node when it is idle and older than the hub's latest release.
  const upd=updates({current:version,mode:()=>updateMode(state),running:()=>runs.size,drained:()=>bus.drained(10_000),drainMs:o.drainMs,
   handBack:()=>{for(const r of active())r.run.stop('stopped')},
-  changed:()=>{if(!stopped)bus.refresh();changed()},log:s=>record(db,'update',s),now:()=>now().getTime()});
+  changed:()=>{if(!stopped)bus.refresh();changed()},log:s=>record(db,'update',s),now:()=>now().getTime(),retry:retryFile(state)});
  const bus=busClient({url:busUrl(o.origin),publicKey:o.publicKey,key:o.key,outbox:box,ready,assign,cancel,log,WebSocket:o.WebSocket,
   // A room message for a running agent: into its workspace's inbox, where its hook shows it at the next step.
   latest:v=>upd.latest(v),
@@ -192,7 +192,7 @@ export function startNode(o:NodeOptions){
  }
  const control=o.socket?serve(o.socket,{changed:note=>{record(db,'settings',note||'Settings changed');upd.refresh();refresh()},state:snapshot,
   // The host's updater (kinetic await-update), and the owner asking to update now (U, kinetic update).
-  attach:send=>upd.attach(send),
+  attach:send=>upd.attach(send),none:installed=>upd.none(installed),
   update:force=>!force&&upd.ready().state==='current'?{ok:false,text:`Kinetic ${version} is the latest release the hub knows`}:upd.request('asked by the owner')}):null;
  bus.start();refresh();void lookForTools();
  return {

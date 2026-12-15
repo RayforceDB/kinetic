@@ -11,9 +11,10 @@ export const socketPath=()=>process.env.KINETIC_SOCKET||join(tmpdir(),`kinetic-n
 type Conn={data:{buf:string,watching:boolean,detach?:()=>void}};
 // Two more for updates (update.ts): `await-update` is the host's updater, which stays connected and is
 // sent {"update":VERSION} when the node is ready to be replaced (with now: the owner asks to update
-// at once); `update` is the owner asking from the dashboard (U).
+// at once); `update` is the owner asking from the dashboard (U); `update-none` is the updater saying it
+// installed nothing newer ({installed}: the version it has), so the node goes back to work.
 type Answer={ok:boolean,text:string};
-export function serve(path:string,h:{changed:(note?:string)=>void,state:()=>unknown,attach?:(send:(to:string)=>void)=>()=>void,update?:(force:boolean)=>Answer}){
+export function serve(path:string,h:{changed:(note?:string)=>void,state:()=>unknown,attach?:(send:(to:string)=>void)=>()=>void,update?:(force:boolean)=>Answer,none?:(installed:string)=>Answer}){
  if(existsSync(path))rmSync(path,{force:true});
  const watchers=new Set<import('bun').Socket<Conn['data']>>();
  const server=Bun.listen<Conn['data']>({unix:path,socket:{
@@ -23,7 +24,7 @@ export function serve(path:string,h:{changed:(note?:string)=>void,state:()=>unkn
    let i;
    while((i=s.data.buf.indexOf('\n'))>=0){
     const line=s.data.buf.slice(0,i);s.data.buf=s.data.buf.slice(i+1);
-    let m:{op?:unknown,note?:unknown,now?:unknown};try{m=JSON.parse(line)}catch{s.end();return}
+    let m:{op?:unknown,note?:unknown,now?:unknown,installed?:unknown};try{m=JSON.parse(line)}catch{s.end();return}
     if(m.op==='changed'){h.changed(typeof m.note==='string'?m.note.replace(/[\x00-\x1f\x7f]/g,' ').slice(0,200):undefined);s.write('{"ok":true}\n')}
     else if(m.op==='watch'){s.data.watching=true;watchers.add(s);s.write(JSON.stringify({state:h.state()})+'\n')}
     else if(m.op==='await-update'&&h.attach&&!s.data.detach){
@@ -31,6 +32,7 @@ export function serve(path:string,h:{changed:(note?:string)=>void,state:()=>unkn
      const r=m.now===true&&h.update?h.update(true):{ok:true,text:'waiting'};
      s.write(JSON.stringify(r)+'\n');
     }
+    else if(m.op==='update-none'&&h.none)s.write(JSON.stringify(h.none(typeof m.installed==='string'?m.installed.replace(/[^0-9A-Za-z.+-]/g,'').slice(0,40):''))+'\n');
     else if(m.op==='update'&&h.update)s.write(JSON.stringify(h.update(false))+'\n');
     else s.write('{"ok":false}\n');
    }
@@ -58,12 +60,15 @@ export async function notify(path=socketPath(),note?:string):Promise<boolean>{
  });
 }
 /** Asks a running node to update now (the dashboard's U). Null when no node is running. */
-export async function askUpdate(path=socketPath()):Promise<Answer|null>{
+export function askUpdate(path=socketPath()):Promise<Answer|null>{return ask(path,{op:'update'})}
+/** The host's updater installed nothing newer than installed: the node goes back to work. Null when no node is running. */
+export function updateNone(path=socketPath(),installed=''):Promise<Answer|null>{return ask(path,{op:'update-none',installed})}
+async function ask(path:string,msg:Record<string,unknown>):Promise<Answer|null>{
  if(!existsSync(path))return null;
  return new Promise<Answer|null>(resolve=>{
   let done=false,buf='';const end=(v:Answer|null)=>{if(!done){done=true;resolve(v)}};
   Bun.connect<undefined>({unix:path,socket:{
-   open(s){s.write('{"op":"update"}\n')},
+   open(s){s.write(JSON.stringify(msg)+'\n')},
    data(s,chunk){buf+=chunk.toString();const i=buf.indexOf('\n');if(i<0)return;try{end(JSON.parse(buf.slice(0,i)))}catch{end(null)}s.end()},
    close(){end(null)},error(){end(null)},connectError(){end(null)},
   }}).catch(()=>end(null));

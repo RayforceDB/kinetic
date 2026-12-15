@@ -160,7 +160,10 @@ installs the release (the same installer, checked against the release's
 SHA-256 sums) and starts the node on the new image. Tasks still running after
 2 hours go back to the hub with their journal and changes, as with `kinetic
 down`, and another agent continues them. The board shows "updating" while it
-drains and "updated to X" once it is back.
+drains and "updated to X" once it is back. If the updater finds nothing newer
+to install (the release is not out where it looks yet), the node goes back to
+work at once and leaves that release alone for 6 hours, even across a
+restart; the updater waits on it again after a few minutes.
 
 The updater is a small process `kinetic up` starts on your computer (the
 container cannot replace itself: it has no access to Docker). On Linux it is a

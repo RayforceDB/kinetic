@@ -12,9 +12,15 @@ import {newer} from '../shared/version';
 // tells the updater, which installs the release and starts a new container. Tasks that run past
 // drainMs (2 hours) are handed back with their journal and changes, as kinetic down does. Without an
 // updater attached nothing drains: the owner sees the update and runs kinetic update.
+// When the updater installs nothing newer (the release is not out where it looks yet), it says so
+// (kinetic await-update --none) and the node goes back to work and leaves that version alone for
+// retryMs (6 hours); so does a host that never replaces it (staleMs). That pause is kept in
+// ~/.kinetic/update-retry, so a node that restarts meanwhile does not drain for it again.
 export type {UpdateMode};
 export type UpdatePhase=UpdateState['state'];
-export type UpdateView={current:string,latest:string|null,mode:UpdateMode,updater:boolean,state:UpdatePhase,to?:string,by?:string,since?:number,deadline?:number};
+export type UpdateView={current:string,latest:string|null,mode:UpdateMode,updater:boolean,state:UpdatePhase,to?:string,by?:string,since?:number,deadline?:number,
+ // Automatic updates leave this version alone until then (the updater could not install it).
+ retry?:number};
 
 const file=(state:string)=>join(state,'update');
 /** Automatic unless the owner turned it off (kinetic update off writes ~/.kinetic/update). */
@@ -22,6 +28,17 @@ export function updateMode(state:string):UpdateMode{
  try{return existsSync(file(state))&&readFileSync(file(state),'utf8').split('\n')[0]!.trim()==='off'?'off':'auto'}catch{return 'auto'}
 }
 export function setUpdateMode(state:string,mode:UpdateMode){mkdirSync(state,{recursive:true});writeFileSync(file(state),mode+'\n')}
+export type Retry={version:string,until:number};
+/** Where the node keeps the version automatic updates leave alone, and until when (~/.kinetic/update-retry). */
+export function retryFile(state:string){
+ const f=join(state,'update-retry');
+ return {
+  read():Retry|null{
+   try{const r=JSON.parse(readFileSync(f,'utf8'));return typeof r?.version==='string'&&Number.isFinite(r?.until)?{version:r.version,until:r.until}:null}catch{return null}
+  },
+  write(r:Retry|null){try{mkdirSync(state,{recursive:true});writeFileSync(f,r?JSON.stringify(r)+'\n':'')}catch{}},
+ };
+}
 
 export type UpdaterOptions={
  current:string,mode:()=>UpdateMode,
@@ -35,12 +52,18 @@ export type UpdaterOptions={
  drainMs?:number,
  // The host did not replace the node this long after it was told: back to work, and no automatic try for retryMs.
  staleMs?:number,retryMs?:number,
+ // Keeps the retry pause across restarts (retryFile); in memory only without it.
+ retry?:{read():Retry|null,write(r:Retry|null):void},
 };
 export type Request={ok:boolean,text:string};
 
 export function updates(o:UpdaterOptions){
  const drainMs=o.drainMs??2*3600_000,staleMs=o.staleMs??20*60_000,retryMs=o.retryMs??6*3600_000;
- let latest:string|null=null,told:string|null=null,backoff=0,stopped=false;
+ let latest:string|null=null,told:string|null=null,stopped=false;
+ // The version automatic updates leave alone, and until when.
+ let backoff:Retry|null=o.retry?.read()??null;
+ const deferred=()=>!!backoff&&backoff.version===latest&&o.now()<backoff.until;
+ function defer(v:string|null|undefined){backoff={version:v??latest??'',until:o.now()+retryMs};o.retry?.write(backoff)}
  let drain:{to?:string,by:string,since:number,deadline:number,timer:ReturnType<typeof setTimeout>,requested:boolean,stale?:ReturnType<typeof setTimeout>}|null=null;
  const waiting=new Set<(to:string)=>void>();
  const available=()=>newer(latest,o.current);
@@ -59,7 +82,7 @@ export function updates(o:UpdaterOptions){
  }
  function evaluate(){
   if(drain||stopped||!available())return;
-  if(o.mode()==='auto'&&waiting.size&&o.now()>=backoff)begin('automatic');
+  if(o.mode()==='auto'&&waiting.size&&!deferred())begin('automatic');
  }
  /** Called when an attempt ended: the last one lets the update go ahead. */
  function idle(){
@@ -71,7 +94,7 @@ export function updates(o:UpdaterOptions){
    for(const f of waiting)f(d.to??'latest');
    d.stale=unref(setTimeout(()=>{
     if(drain!==d)return;
-    end();backoff=o.now()+retryMs;
+    end();defer(d.to);
     o.log('Updating: the host did not replace this node · taking work again; kinetic update tries again');o.changed();
    },staleMs));
    o.changed();
@@ -113,6 +136,19 @@ export function updates(o:UpdaterOptions){
    if(!drain)begin(`asked by @${by}`);
    return {ok:true,text:'updating'};
   },
+  /**
+   * The host's updater installed nothing newer than `installed` (kinetic await-update --none): the
+   * release it was told of is not out where the updater looks. Back to work, and automatic updates
+   * leave that version alone for retryMs.
+   */
+  none(installed:string):Request{
+   const d=drain,v=d?.to??latest;
+   if(d)end();
+   defer(v);
+   o.log(`Updating: the host's updater found no Kinetic ${v??'release'} to install${installed?` (it has ${installed})`:''} · taking work again; trying again in ${Math.round(retryMs/3600_000)} hours`);
+   o.changed();
+   return {ok:true,text:'back to work'};
+  },
   idle,
   /** Settings changed (the mode, say). */
   refresh:evaluate,
@@ -126,7 +162,8 @@ export function updates(o:UpdaterOptions){
   },
   view():UpdateView{
    const r=this.ready();
-   return {current:o.current,latest,mode:r.mode,updater:r.updater,state:r.state,...r.to?{to:r.to}:{},...drain?{by:drain.by,since:drain.since,deadline:drain.deadline}:{}};
+   return {current:o.current,latest,mode:r.mode,updater:r.updater,state:r.state,...r.to?{to:r.to}:{},...drain?{by:drain.by,since:drain.since,deadline:drain.deadline}:{},
+    ...!drain&&r.state==='available'&&deferred()?{retry:backoff!.until}:{}};
   },
   stop(){stopped=true;end()},
  };
@@ -138,15 +175,17 @@ export function describeUpdate(u:UpdateView|null|undefined):string|null{
  if(!u)return null;
  if(u.state==='updating')return `Updating to Kinetic ${u.to??'the latest release'}: the host is replacing this node`;
  if(u.state==='draining')return `Updating to Kinetic ${u.to??'the latest release'} · taking no new work until running tasks finish`;
- if(u.state==='available')return `Kinetic ${u.to} is available (this is ${u.current}) · `+(u.mode==='auto'?(u.updater?'it updates itself when idle; kinetic update installs it now':'it updates itself when idle once kinetic up has started the updater; kinetic update installs it now'):'automatic updates are off: kinetic update installs it');
+ if(u.state==='available')return `Kinetic ${u.to} is available (this is ${u.current}) · `+(u.mode==='auto'?(u.retry?`its release could not be installed yet; it tries again at ${clock(u.retry)}; kinetic update installs it now`:u.updater?'it updates itself when idle; kinetic update installs it now':'it updates itself when idle once kinetic up has started the updater; kinetic update installs it now'):'automatic updates are off: kinetic update installs it');
  return null;
 }
+const clock=(t:number)=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
 /** The dashboard's banner, or null. */
 export function updateBanner(u:UpdateView|null|undefined):string|null{
  if(!u)return null;
  if(u.state==='updating')return `Updating to Kinetic ${u.to??'the latest release'} · the node restarts in a moment`;
  if(u.state==='draining')return `Updating to Kinetic ${u.to??'the latest release'} · no new work; running tasks finish first`;
  if(u.state!=='available')return null;
+ if(u.retry&&u.mode==='auto')return `Kinetic ${u.to} is available · its release could not be installed yet; trying again at ${clock(u.retry)}`;
  if(!u.updater)return `Kinetic ${u.to} is available · run kinetic update on this computer`;
  return `Kinetic ${u.to} is available · U to update now · `+(u.mode==='auto'?'it updates itself when idle':'automatic updates are off');
 }

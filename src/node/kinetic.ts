@@ -14,7 +14,7 @@ import type {ProjectItem} from './picker';
 import {startNode,type Snapshot} from './node';
 import {restorePackages} from './toolchain';
 import {chooseNetwork,chosenNetwork,describeNetwork,network} from './network';
-import {askUpdate,awaitUpdate,notify,socketPath,watch} from './control';
+import {askUpdate,awaitUpdate,notify,socketPath,updateNone,watch} from './control';
 import {describeUpdate,updateMode} from './update';
 import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
@@ -41,7 +41,7 @@ const COMMANDS:[string,string][]=[
  ['limits',`Show or set limits: limits agents 1-${MAX_AGENTS} | hours HH:MM-HH:MM|off | daily N|off`],
  ['refresh','Tell the running node to read its settings again'],
  ['reset','Forget this computer\'s key and pairing; keeps history and choices (requires --yes)'],
- ['await-update','For the host\'s updater: wait until the running node is ready to be replaced; --now asks it to update now'],
+ ['await-update','For the host\'s updater: wait until the running node is ready to be replaced; --now asks it to update now; --none VERSION says nothing newer than VERSION could be installed'],
  ['version','Print the version'],
  ['help','Show this help'],
 ];
@@ -53,7 +53,7 @@ const argsOk=cmd==='projects'?rest.length===0||(rest[0]==='all'&&rest.length===1
  :cmd==='reset'?rest.length<=1&&(!rest.length||rest[0]==='--yes')
  :cmd==='first-run'?rest.length<=1&&(!rest.length||rest[0]==='--all')
  :cmd==='status'?rest.length<=1&&(!rest.length||rest[0]==='--check')
- :cmd==='await-update'?rest.length<=1&&(!rest.length||rest[0]==='--now')
+ :cmd==='await-update'?(rest.length<=1&&(!rest.length||rest[0]==='--now'))||(rest[0]==='--none'&&rest.length<=2)
  :cmd==='agents'?rest.length===0||(['enable','disable'].includes(rest[0]!)&&rest.length>1)||(rest[0]==='login'&&rest.length===2)
   ||(rest[0]==='model'&&rest.length===3)||(rest[0]==='update'&&rest.length<=2)
  :rest.length===0;
@@ -68,6 +68,12 @@ if(cmd==='version'){
 }
 // For the host's updater (the wrapper's kinetic updater and kinetic update): 0 and the version when the
 // node is ready to be replaced, 1 when it refuses, 3 when no node runs (or it stopped meanwhile).
+if(cmd==='await-update'&&rest[0]==='--none'){
+ // The updater installed nothing newer: the node goes back to work and leaves that release alone for a while.
+ const r=await updateNone(socketPath(),rest[1]??'');
+ if(!r){console.error('Kinetic is not running.');process.exit(3)}
+ console.log(r.text);process.exit(r.ok?0:1);
+}
 if(cmd==='await-update'){
  const r=await awaitUpdate(socketPath(),rest[0]==='--now');
  if(!r){console.error('Kinetic is not running.');process.exit(3)}
