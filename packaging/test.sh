@@ -396,6 +396,25 @@ FIXTURE_DOWN=1 FIXTURE_OS=Darwin wrap status
 contains 'Docker is not running. Starting Docker' "$engine_dir/out"
 contains 'open -a Docker' "$calls"
 rm -f "$engine_dir/opened"
+# Starting it is progress for a person, not output: status --json keeps standard output to the one
+# JSON line (kinetic status --json | jq), the progress goes to standard error, the exit code stays.
+FIXTURE_DOWN=1 FIXTURE_OS=Darwin wrap_split status --json
+check [ "$(cat "$engine_dir/stdout")" = '{"paired":true,"node":{"running":false}}' ]
+check [ "$(wc -l < "$engine_dir/stdout" | tr -d '[:space:]')" = 1 ]
+has 'Docker is not running. Starting Docker...' "$engine_dir/stderr"
+has 'Docker is running.' "$engine_dir/stderr"
+contains 'open -a Docker' "$calls"
+contains "--rm --interactive kinetic-node:$version status --json" "$calls"
+rm -f "$engine_dir/opened"
+if FIXTURE_DOWN=1 FIXTURE_OS=Darwin FIXTURE_CHECK=78 wrap_split status --json --check; then exit 1; else check [ "$?" -eq 78 ]; fi
+check [ "$(cat "$engine_dir/stdout")" = '{"paired":true,"node":{"running":false}}' ]
+has 'Docker is not running. Starting Docker...' "$engine_dir/stderr"
+rm -f "$engine_dir/opened"
+# Already running (warm): nothing is started and nothing but the JSON is printed.
+FIXTURE_OS=Darwin wrap_split status --json
+check [ "$(cat "$engine_dir/stdout")" = '{"paired":true,"node":{"running":false}}' ]
+check [ ! -s "$engine_dir/stderr" ]
+lacks 'open -a' "$calls"
 # On Linux it says to start it.
 if FIXTURE_DOWN=1 wrap status; then exit 1; fi
 contains 'installed but not running' "$engine_dir/out"
