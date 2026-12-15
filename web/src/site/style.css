@@ -394,3 +394,12 @@ thead th.num { font-size: 0.6875rem; padding-right: 20px; }
 .bar nav a { white-space: nowrap; }
 
 @media (max-width: 700px) { .cmds, .cmds tbody, .cmds tr, .cmds th, .cmds td { display: block; } .cmds tr { padding: 12px 0; border-bottom: 1px solid var(--line2); } .cmds th, .cmds td { border: 0; padding: 0; white-space: normal; } .cmds td { margin-top: 4px; } .cmds tr:last-child { border-bottom: 0; } }
+
+/* Scrollbars in the site's style: thin, dark, amber while you hold them. */
+* { scrollbar-width: thin; scrollbar-color: #2e2e34 transparent; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: #2e2e34; border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
+*::-webkit-scrollbar-thumb:hover { background-color: #45454d; }
+*::-webkit-scrollbar-thumb:active { background-color: #f5a524; }
+*::-webkit-scrollbar-corner { background: transparent; }
