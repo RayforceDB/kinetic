@@ -111,6 +111,9 @@ export function revise(emit:Emit,db:Database,now:number,t:{id:number,repo:string
  return {draft:d.id,revision:n};
 }
 
+// Why drafts.gate refused an item_give: a duplicate (a live writer, a writer on a draft's pull request),
+// no triage yet, or the writer rounds spent. Kept in the audit trail (metrics counts duplicates).
+export type GateRefusal='duplicate'|'triage'|'rounds';
 export type DraftBlocker={kind:'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed',detail:string};
 export type DraftStatus={repo:string,number:number,draft:number,state:Draft['state'],base_ref:string,base:string|null,pull_url:string|null,published_rev:number|null,
  revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number,compacted?:boolean}[],
@@ -208,11 +211,11 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
  // first apply to it); operator: an operator token, whose writer past the budget grants one more round.
  // trivial: the lead says the issue needs no triage before a writer (item_give trivial, with its why).
  function gate(repo:string,number:number,kind:'pr'|'issue',role:string,who:{lead:boolean,operator:boolean,name:string,trivial?:boolean}):
-  {already:{task:string,verdict:string|null,revision?:number,head?:string}}|{refuse:string}|null{
+  {already:{task:string,verdict:string|null,revision?:number,head?:string}}|{refuse:string,kind:GateRefusal}|null{
   const writer=isWriter(role);
   if(kind==='pr'){
    const d=draftOfPull(db,repo,number);
-   if(d&&writer)return {refuse:`${repo}#${number} publishes the draft of ${d.repo}#${d.number}: give writers on the issue (#${d.number}), where the draft continues, and publish its next revision with draft_publish`};
+   if(d&&writer)return {kind:'duplicate',refuse:`${repo}#${number} publishes the draft of ${d.repo}#${d.number}: give writers on the issue (#${d.number}), where the draft continues, and publish its next revision with draft_publish`};
    if(!who.lead||writer)return null;
    const head=db.query<{head:string|null},[string,number]>("SELECT head FROM item WHERE lower(repo)=lower(?) AND number=? AND kind='pr'").get(repo,number)?.head;
    if(!head)return null;
@@ -224,7 +227,7 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
   if(writer){
    const other=db.query<{id:number,role:string},[string,number,string]>(`SELECT id,role FROM task WHERE lower(repo)=lower(?) AND number=? AND parent IS NULL AND ${live} AND role<>?`)
     .all(repo,number,role).find(t=>isWriter(t.role));
-   if(other)return {refuse:`${repo}#${number} has a live writer, ${other.role} (task ${other.id}): one line of work per item. Give it instructions (task_instruct) instead.`};
+   if(other)return {kind:'duplicate',refuse:`${repo}#${number} has a live writer, ${other.role} (task ${other.id}): one line of work per item. Give it instructions (task_instruct) instead.`};
    // Triage first (design G): done is agreed before code. A lead's first writer on an issue without a
    // draft needs a finished triage, unless the lead says the issue is trivial. Only where the project
    // has a triage role (hub-wide or its own): without one there is nothing to give first.
@@ -232,14 +235,14 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
    const triages=()=>!!db.query("SELECT 1 FROM role WHERE name='triage' AND (project='' OR lower(project)=lower(?))").get(repo);
    if(who.lead&&kind==='issue'&&!d&&!again&&!who.trivial&&triages()&&!triageOf(db,repo,number)){
     const running=db.query<{id:number},[string,number]>(`SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role='triage' AND parent IS NULL AND ${live}`).get(repo,number);
-    return {refuse:`${repo}#${number} has no triage result yet${running?`: triage (task ${running.id}) is running; give ${role} once it finished`:`: give it to triage first (item_give role triage), which agrees the scope, the paths and the acceptance criteria before code`}. `+
+    return {kind:'triage',refuse:`${repo}#${number} has no triage result yet${running?`: triage (task ${running.id}) is running; give ${role} once it finished`:`: give it to triage first (item_give role triage), which agrees the scope, the paths and the acceptance criteria before code`}. `+
      `If the issue is trivial (a typo, a one-line change everyone agrees on), give ${role} with trivial: true and say why.`};
    }
    if(!d||!spent(d)||again)return null;
    if(who.operator){grant(d,{token:who.name});return null}
    if(!who.lead)return null;
    const q=ask(d,`The lead asked for another ${role}.`);
-   return {refuse:`The draft of ${repo}#${number} has used its writer rounds (${used(d)} after the first revision; the budget is ${rounds+d.granted}). `+
+   return {kind:'rounds',refuse:`The draft of ${repo}#${number} has used its writer rounds (${used(d)} after the first revision; the budget is ${rounds+d.granted}). `+
     `The hub asked the project's maintainers and the operators${q?` (question ${q} in ${draftRoom(db,d)})`:''}; an answer grants one more round. Publish what is approved (draft_status, draft_publish) or wait for them.`};
   }
   if(!who.lead||!d)return null;

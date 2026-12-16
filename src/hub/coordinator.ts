@@ -72,6 +72,11 @@ function instructionsText(v:unknown):string{
 // the revision's changes for the reviewer's own).
 export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|null,ready_agents?:readonly Offer[]|null,drafts?:boolean},t:{repo:string,author_id:number|null,needs?:readonly string[]|null,run?:RunNeeds|null,reviews?:boolean})=>
  (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run)&&(!t.reviews||n.drafts===true);
+// Review independence (HUB.md, Independence and evidence): of the nodes online that may take a review
+// of a draft revision, the writer's node only when no other is among them. writer: the pin of the node
+// whose attempt wrote the revision, or null. The pump and capacity both use it, so they agree.
+export const reviewers=<N extends {pin:string}>(eligible:N[],writer:string|null):N[]=>
+ writer!==null&&eligible.some(n=>n.pin!==writer)?eligible.filter(n=>n.pin!==writer):eligible;
 // Whether a node said in ready that it applies drafts (detail.drafts).
 export const draftsOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.drafts===true}catch{return false}};
 // The toolchains a node reported in ready (detail.tools), or null when it did not say.
@@ -243,6 +248,8 @@ export function coordinator(store:Store,origin?:string){
  const requiresArg=(v:unknown)=>{if(!isRequires(v))throw new Refused('invalid',`requires is a list of at most 8 of ${Object.keys(REQ).join(', ')}, or pkg:NAME (a Debian package)`);return v};
  const api={
   task,attempt,role,roleIn,contributors,
+  // The node whose attempt wrote the draft revision a review task reviews, or null (not a draft review).
+  reviewWriter:(t:Task):string|null=>reviewsDraft(t)?writerOf(t.draft!,t.draft_rev!)?.node??null:null,
   // What a task needs on a node: its own requires, else its role's, else nothing.
   needs(t:{requires:string|null,role:string,repo:string}):string[]{return parseRequires(t.requires)??parseRequires(role(t.role,t.repo)?.requires)??[]},
   // The model tier and effort a task runs with at least: its role's, raised by its own (a subtask's) where
@@ -605,9 +612,7 @@ export function coordinator(store:Store,origin?:string){
     // Review independence (HUB.md, Independence and evidence): a review of a draft revision is not run on
     // the node that wrote the revision while any other eligible node is online, even a busy one (the
     // review waits for it); only when no other node online may take it does the writer's node review.
-    const wrote=reviewsDraft(t)?writerOf(t.draft!,t.draft_rev!):null;
-    const others=wrote?eligible.filter(n=>n.pin!==wrote.node):eligible;
-    const candidates=others.length?others:eligible;
+    const candidates=reviewers(eligible,api.reviewWriter(t));
     const fresh=candidates.filter(n=>!tried.has(who(n)));
     const pool=(fresh.length?fresh:candidates).filter(n=>n.running<n.agents);
     if(!pool.length)continue;

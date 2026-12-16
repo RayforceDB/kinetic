@@ -131,6 +131,11 @@ test('review independence: a draft revision is reviewed on another node while on
   const review=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='review')!;
   expect(review).toMatchObject({state:'open',draft_rev:1});
   await expect(writer.next('task.assign',200)).rejects.toThrow('No task.assign');
+  // capacity agrees with the pump: not takeable by the writer's free node, and says why.
+  const cap=await h.tool(lead,'capacity',{});
+  expect(cap.queue).toMatchObject({open:1,takeable:0});
+  expect(cap.queue.notes).toContain(`review of ${repo}#6 (task ${review.id}) waits for a node other than its writer's`);
+  expect(cap.deficit.filled).toBe(0);
   await done(h,other,busy,'Plan.\nPATHS: README.md');
   const r=await other.next('task.assign');
   expect(r.task).toBe(String(review.id));
@@ -138,7 +143,7 @@ test('review independence: a draft revision is reviewed on another node while on
   await done(h,other,r,'Looks right.\nVERDICT: approve');
   expect(h.hub.coord.task(review.id)!.verdict).toBe('comment');
   expect(events(h,'task.done').at(-1)).toMatchObject({subject:String(review.id),verdict:'comment',unproven:true});
-  expect(events(h,'room.message').some(e=>e.subject===`#task/${review.id}`&&/RAN: or CHECKED:/.test(e.text))).toBe(true);
+  expect(events(h,'room.message').some(e=>e.subject===`#${repo}/6`&&e.task===review.id&&/RAN: or CHECKED:/.test(e.text))).toBe(true);
   expect((await h.tool(lead,'draft_status',{repo,number:6})).blockers.map((x:any)=>x.kind)).toEqual(['verdict-unclear']);
  }finally{await h.stop()}
 });

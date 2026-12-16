@@ -1729,17 +1729,22 @@ few lines in final messages, one per line, plain or in Markdown
   one project, `{repo, items, paths}`, at most 20), and the lead's
   `item_give` of a writer on an issue answers `overlaps {paths, source,
   with, note}` when the writer's expected paths touch other live work. The
-  hub does not block: the lead merges the items or orders them.
+  hub does not block: the lead merges the items or orders them. Refusals
+  of the lead's `item_give` are audited (`action.item_give {refused:
+  duplicate | triage | rounds}`), the kind carried with the refusal.
 - **Reviews on another node.** A task that reviews a draft revision is not
   assigned to the node whose attempt wrote that revision while any other
   node online may take it, even a busy one: the review waits for it rather
   than for a timer. Only when no other node online may take it does the
-  writer's node review it.
+  writer's node review it. `capacity` counts it the same way: not takeable
+  by the writer's node, and while only that node is free a note says
+  "review of OWNER/REPO#N (task T) waits for a node other than its
+  writer's"; such a slot is no deficit either.
 - **Evidence.** A review of a draft revision ending `VERDICT: approve`
   counts as `VERDICT: comment` unless its final message has a `RAN:` or
   `CHECKED:` line with something after it: `task.verdict` is `comment`,
-  `task.done` says `unproven: true`, and a hub note in the task's room says
-  why. Nodes from 1.2.0 ask reviews of drafts for these lines (only they
+  `task.done` says `unproven: true`, and a hub note in the item's room (with
+  the task) says why. Nodes from 1.2.0 ask reviews of drafts for these lines (only they
   review drafts). Reviews of pull requests are unchanged.
 - **Continuity.** A writer that continues a draft from its latest revision
   goes first to the node whose attempt wrote that revision when it is free

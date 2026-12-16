@@ -17,7 +17,7 @@ import {TRIGGERS,type Rules} from './rules';
 import type {Nodes} from './nodes';
 import type {PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
-import type {Drafts} from './drafts';
+import type {Drafts,GateRefusal} from './drafts';
 import {isWriter} from './rules';
 import {expectedPaths,overlapsWith} from './quality';
 
@@ -50,8 +50,6 @@ export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>vo
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
 class Already{constructor(readonly value:Record<string,unknown>){}}
-// What kind of refusal an item_give met (drafts.ts gate), for the audit trail and metrics.
-const refusalKind=(text:string)=>/live writer|publishes the draft of/.test(text)?'duplicate':/no triage result/.test(text)?'triage':/writer rounds/.test(text)?'rounds':'other';
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
  const {db}=store,rest=restApi(db);
@@ -215,12 +213,12 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     let requires:{task:string}|{pending:true}|undefined;
     let instructions:{task:string,delivered:boolean}|{pending:true}|undefined;
     let whyAt:{task:string}|{pending:true}|undefined;
-    let refused:string|undefined;
+    let refused:GateRefusal|undefined;
     const given=await github(()=>items().give(repo,number,role,(kind,name)=>{
      // The draft's word first (drafts.ts): one writer per item, its rounds, one result per revision.
      if(options.drafts&&c.kind==='brain'){
       const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='brain',operator:c.scope==='operator',name:c.name,trivial});
-      if(g&&'refuse' in g){refused=g.refuse;throw new ToolError(g.refuse)}
+      if(g&&'refuse' in g){refused=g.kind;throw new ToolError(g.refuse)}
       if(g&&'already' in g)throw new Already(g.already);
      }
      const t=coord.liveTasks(repo,number).find(t=>t.role===role);
@@ -243,7 +241,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     })).catch(e=>{
      if(e instanceof Already)return {already:e.value};
      // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
-     if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused:refusalKind(refused),...why?{why}:{}},c);
+     if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused,...why?{why}:{}},c);
      if(whyAt&&'pending' in whyAt)coord.dropPendingWhy(repo,number,role);
      if(priority&&'pending' in priority)coord.dropPendingPriority(repo,number,role);
      if(instructions&&'pending' in instructions)coord.dropPendingInstructions(repo,number,role);
