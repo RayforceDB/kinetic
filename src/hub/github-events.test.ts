@@ -159,12 +159,29 @@ test('reviews and inapplicable patches leave private notes',async()=>{
   await c.request('ready',{agents:2,projects:'all'});
   const x=await c.next('task.assign'),y=await c.next('task.assign');
   const review=x.kind==='pr'?x:y,fix=x.kind==='pr'?y:x;
+  const before=gh.calls.length;
   await c.request('task.done',{task:review.task,attempt:1,output:'Looks right.',patch:''});
   await c.request('task.done',{task:fix.task,attempt:1,output:'Tried.',patch:'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-not what is there\n+x\n'});
   await h.hub.publish.idle();
   expect(gh.pulls).toEqual([]);
   expect(gh.comments.size).toBe(0);
-  for(const [id,text] of [[review.task,"Looks right."],[fix.task,"Tried."]])expect(events(h,"room.message").find(e=>e.report===Number(id))).toMatchObject({text,mentions:[]});
+  expect(gh.calls.slice(before).filter(call=>/^(POST|PATCH|PUT|DELETE) /.test(call))).toEqual([]);
+  expect(events(h,'task.published')).toEqual([]);
+  const error='Hunk does not apply at line 1',reason=`Patch rejected: ${error}`;
+  expect(events(h,'task.patch_rejected')).toEqual([{subject:fix.task,attempt:1,step:'pull_request',error}]);
+  // Delivery is private for both tasks; only the fix failed publication.
+  const reports=events(h,'room.message').filter(e=>e.report!=null);
+  expect(reports).toHaveLength(2);
+  for(const [id,text,publish_error] of [
+   [review.task,'Looks right.',null],
+   [fix.task,`Tried.\n\n**No pull request:** ${reason}`,reason],
+  ] as const){
+   const room=`#task/${id}`;
+   expect(reports.find(e=>e.report===Number(id))).toMatchObject({subject:room,kind:'note',attempt:1,text,mentions:[]});
+   expect(h.db.query('SELECT public,task FROM room WHERE name=?').get(room)).toEqual({public:0,task:Number(id)});
+   expect(h.hub.coord.task(Number(id))).toMatchObject({state:'done',pull_url:null,comment_url:null,published_at:null,publish_error});
+  }
+  expect(h.db.query("SELECT seq FROM event WHERE public=1 AND type IN ('room.message','task.patch_rejected')").all()).toEqual([]);
   // No pull request opened, so the issue keeps its label.
   expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual(['kinetic:fix']);
  }finally{await h.stop()}
