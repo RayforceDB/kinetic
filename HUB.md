@@ -492,7 +492,18 @@ secret set:
     whose comment is not out yet gets no first comment for such work, even
     when its pull request is already open on GitHub (recorded by a hub that
     stopped before the comment, or found by its branch): it is skipped, and
-    only `task_republish` publishes its comment.
+    only `task_republish` publishes its comment. Before skipping it, the hub
+    looks for the task's comment by its marker: a comment that is already on
+    GitHub (posted by a hub that stopped before recording it) is recorded as
+    delivered, never posted again, and the task finishes what that hub left:
+    its pull request (recorded or found by its branch) is taken up and the
+    comment corrected to link it, or, with none, the comment is recorded as
+    it was posted (a rejected patch's pull request is then skipped). A
+    lookup that fails is a failure, retried like any other, not a skip.
+  - once an issue's pull request is opened, the issue's `kinetic:ROLE` label
+    (and `kinetic`, for the issues' default role) comes off. It stays while
+    a newer task of the same role on the issue is open, assigned or waiting:
+    the label asked for that work, and removing it would cancel it.
   - once the pull request of a task whose comment is out is recorded, its
     `publish_error` says `Pull request opened; its comment is not yet
     corrected` until the comment is edited: a hub that stops in between (a

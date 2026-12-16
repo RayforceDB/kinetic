@@ -226,7 +226,12 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   await call(inst,'PATCH',`/repos/${t.repo}/issues/comments/${found.id}`,{body});
  }
 
+ // The label is left on while a newer task of the same role on the item is live: it asked for that work
+ // (added again after this task was done), and removing it would cancel it (github-events.ts, unlabeled).
  async function unlabel(t:Task,inst:number){
+  const newer=db.query<{id:number},[string,number,string,number]>(`SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND id>?
+   AND state IN ('open','assigned','waiting') LIMIT 1`).get(t.repo,t.number,t.role,t.id);
+  if(newer){log({level:'info',job:'publish',task:t.id,labels:'kept',newer:newer.id});return}
   for(const name of [`kinetic:${t.role}`,...(roleFor('kinetic','issue')===t.role?['kinetic']:[])]){
    const r=await app!.installationCall(inst,'DELETE',`/repos/${t.repo}/issues/${t.number}/labels/${name}`); // role names are [a-z0-9-]: safe in a path
    if(r.status!==200&&r.status!==404)log({level:'warn',job:'publish',task:t.id,label:name,status:r.status});
@@ -293,15 +298,37 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(inst===null)return fail('The project is not registered');
   const people=coord.contributors(id);
   try{
-   let pull=t.pull_url,rejected:string|null=null,looked=false;
+   // out: the task's comment once it is known to be out (recorded, or found by its marker after a restart).
+   let pull=t.pull_url,rejected:string|null=null,looked=false,out=t.comment_url;
    // By itself, a try publishes nothing new for work nobody wants any more (stale). With no comment out
    // yet, that holds whatever GitHub already has: a pull request opened for the task (recorded, or found
    // by its branch after a crash or a lost answer) is no reason to post a first comment on stale, superseded
    // or closed work. A task whose comment is out and that owes only its pull request opens none for such
    // work either, but a pull request already open for it is not new: it is taken up, and its comment corrected.
-   if(mode==='auto'&&t.comment_url===null){
+   if(mode==='auto'&&out===null){
     const s=await stale(t,inst);
-    if(s)return skip(t,s);
+    if(s){
+     // A comment GitHub has although none is recorded (a hub stopped after posting it, before recording it)
+     // is delivered all the same: recorded, never posted again. Looked up before skipping: a lookup that
+     // fails is a failure (retried), not a reason to skip. With no such comment, the task is skipped.
+     const found=await findComment(t,inst);
+     if(!found)return skip(t,s);
+     out=String(found.html_url??'');
+     if(!pull&&t.patch.trim()){pull=await findPull(t,inst);looked=true}
+     // Its pull request (rejected, or skipped for an issue's pull request) is not opened now for unwanted
+     // work: the delivery is recorded and the pull request skipped, the comment left as it was posted.
+     if(!pull){
+      const url=out;
+      store.write(emit=>{
+       db.run('UPDATE task SET comment_url=?,published_at=coalesce(published_at,?),publish_error=NULL WHERE id=?',[url,store.now(),id]);
+       emit('task.published',String(id),{url,kind:'comment'},true);
+      });
+      if(t.patch.trim())skip(t,s);
+      return;
+     }
+     // With a pull request, it goes on as a task whose comment is out: taken up, the comment corrected
+     // to link it, the issue's labels cleaned up (unlabel), and the delivery recorded.
+    }
    }else if(mode==='auto'&&!pull){
     if(t.patch.trim()){pull=await findPull(t,inst);looked=true}
     if(!pull){
@@ -312,7 +339,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const recordPull=(url:string)=>store.write(emit=>{
     // A comment that is out still has to be corrected: until it is, the error says so, and is retriable (a
     // restart before the correction makes it, not the rejection the comment still reports, or no error).
-    db.run('UPDATE task SET pull_url=?,publish_error=? WHERE id=?',[url,t.comment_url!==null?pendingCorrection:t.publish_error,id]);
+    db.run('UPDATE task SET pull_url=?,publish_error=? WHERE id=?',[url,out!==null?pendingCorrection:t.publish_error,id]);
     emit('task.published',String(id),{url,kind:'pull_request'},true);
    });
    if(pull&&!t.pull_url)recordPull(pull);
@@ -331,10 +358,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      else{rejected=e.message.slice(0,300-rejectedPrefix.length);log({level:'warn',job:'publish',task:id,patch:rejected})}
     }
    }
-   const url=t.comment_url??await comment(t,inst,people,pull,rejected);
+   const url=out??await comment(t,inst,people,pull,rejected);
    // A comment that went out before: brought up to date before the task is said to be published in full
    // (a failure here is retried, with the pull request already recorded).
-   if(t.comment_url!==null)await correctComment(t,inst,people,pull,rejected);
+   if(out!==null)await correctComment(t,inst,people,pull,rejected);
    // An issue's label asked for this work; with a pull request opened the request is met, so the
    // label comes off (merging closes the issue: the pull request says "Fixes #N"). A pull request
    // keeps its label, so a new push gets a fresh review.

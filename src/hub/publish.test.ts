@@ -727,8 +727,8 @@ test(`a comment-only task whose pull request failed (502), ${how}, on a ${when}`
 // No comment is out yet, but GitHub already has the task's pull request: its answer to the hub was lost (found
 // by its branch), or the hub recorded it and was killed before posting the comment (held there, never stopped).
 // Meanwhile the work went stale or its issue closed. The resumption at start posts no first comment for it:
-// it is skipped at once, with no request to GitHub, and a second resumption asks nothing either. Work still
-// wanted takes the pull request up and gets its one comment linking it.
+// it looks for the task's comment by its marker (one read: there is none), and is skipped; a second resumption
+// asks nothing. Work still wanted takes the pull request up and gets its one comment linking it.
 for(const [how,lost] of [['stale','found'],['item-closed','found'],['unchanged','found'],['stale','recorded'],['item-closed','recorded'],['unchanged','recorded']] as const)
 test(`a pull request ${lost==='found'?'opened by GitHub with its answer lost':'recorded by a hub killed before its comment'}, ${how}: the restart ${how==='unchanged'?'comments once':'posts no first comment'}`,async()=>{
  const {gh}=world();
@@ -778,7 +778,7 @@ test(`a pull request ${lost==='found'?'opened by GitHub with its answer lost':'r
    expect(asked.filter(c=>c.startsWith('POST /repos/octo/project/issues/6/comments'))).toHaveLength(1);
    expect(asked.filter(c=>c.startsWith('PATCH '))).toHaveLength(0);
   }else{
-   expect(since()).toEqual([]);
+   expect(since()).toEqual(['GET /repos/octo/project/issues/6/comments?per_page=100&page=1']);
    expect(comments()).toHaveLength(0);
    expect(h2.hub.coord.task(id)).toMatchObject({comment_url:null,published_at:null,publish_tries:5,pull_url:lost==='found'?null:url,publish_error:expect.stringMatching(new RegExp(`^Skipped \\(${how}\\)`))});
    expect(events(h2,'task.publish_skipped').at(-1)).toMatchObject({subject:String(id),reason:how});
@@ -799,4 +799,151 @@ test(`a pull request ${lost==='found'?'opened by GitHub with its answer lost':'r
    expect(gh.pulls).toHaveLength(1);
   }
  }finally{if(h2)await h2.stop();if(lost==='recorded'){release();await h.hub.publish.idle().catch(()=>{});await h.stop()}else if(!h2)await h.stop()}
+});
+
+// The hub posted the task's comment and was killed before recording it (held at the label's DELETE that
+// follows, never released): GitHub has the comment with its marker, the hub only the pull request. Meanwhile
+// the work went stale, its issue closed, or a newer task took the label up again; or nothing changed. The
+// resumption at start recovers the comment by its marker and records the delivery: never a second comment.
+// The issue's labels (kinetic:fix, and kinetic: fix is the issues' default role) come off once, unless the newer task's assignment still needs them; a second
+// resumption asks GitHub nothing.
+for(const how of ['stale','item-closed','superseded','unchanged'] as const)
+test(`a comment posted by a hub killed before recording it, ${how}: the restart records it, no second comment`,async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ let h2:StartedHub|null=null,release=()=>{};
+ try{
+  await h.hub.start();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  const held=gh.hold('DELETE /repos/octo/project/issues/6/labels/');
+  release=held.release;
+  const id=await finish(h,readme);
+  await held.reached;
+  expect(comments()).toHaveLength(1);
+  const posted=comments()[0]!,url=gh.pulls[0]!.html_url;
+  expect(posted.body).toContain(marker(id));
+  expect(h.hub.coord.task(id)).toMatchObject({pull_url:url,comment_url:null,published_at:null,publish_error:null});
+  let newer:number|null=null;
+  if(how==='stale')h.db.run('UPDATE task SET stale_at=1 WHERE id=?',[id]);
+  if(how==='item-closed'){
+   gh.items.get('octo/project')![0]!.state='closed';
+   h.db.run("INSERT INTO item (repo,number,kind,title,labels,state,url,updated_at) VALUES ('octo/project',6,'issue','x','[]','closed','u',1) ON CONFLICT DO UPDATE SET state='closed'");
+  }
+  if(how==='superseded'){
+   // The label added again: a newer fix task, taken by the node still connected.
+   await h.webhook('issues',gh.payload('labeled','octo/project',6,{label:{name:'kinetic:fix'}}));
+   newer=h.db.query<{id:number},[number]>("SELECT id FROM task WHERE id>? AND role='fix' AND state IN ('open','assigned','waiting')").get(id)?.id??null;
+   expect(newer).not.toBeNull();
+  }
+  const publishing=(from:number)=>gh.calls.slice(from).filter(c=>/^\S+ \/repos\/octo\/project\/(pulls|git\/|issues\/(6\/(comments|labels)|comments\/))/.test(c));
+  h2=await startHub({fake:gh,db:h.db});
+  const before=gh.calls.length;
+  await h2.hub.start();
+  await h2.hub.publish.idle();
+  const asked=publishing(before);
+  expect(h2.hub.coord.task(id)).toMatchObject({pull_url:url,comment_url:posted.html_url,published_at:expect.any(Number),publish_error:null});
+  expect(comments()).toHaveLength(1);
+  expect(asked.filter(c=>c.startsWith('POST '))).toEqual([]);
+  expect(asked.filter(c=>c.startsWith('PATCH '))).toHaveLength(how==='stale'?1:0);   // the comment now says it is stale
+  expect(comments()[0]!.body).toContain(`Proposed change: ${url}`);
+  expect(events(h2,'task.published').filter(e=>e.subject===String(id)&&e.kind==='comment')).toEqual([{subject:String(id),url:posted.html_url,kind:'comment'}]);
+  const deletes=asked.filter(c=>c.startsWith('DELETE '));
+  const labels=()=>gh.items.get('octo/project')![0]!.labels;
+  if(how==='superseded'){
+   // The newer task's label stays, and its assignment with it.
+   expect(deletes).toEqual([]);
+   expect(labels()).toContain('kinetic:fix');
+   expect(['open','assigned','waiting']).toContain(h2.hub.coord.task(newer!)!.state);
+  }else{
+   expect(deletes).toEqual(['DELETE /repos/octo/project/issues/6/labels/kinetic:fix','DELETE /repos/octo/project/issues/6/labels/kinetic']);
+   expect(labels()).not.toContain('kinetic:fix');
+  }
+  // A second resumption, and a retry asked by itself, ask GitHub nothing more.
+  const settled=gh.calls.length;
+  await h2.hub.publish.pending();
+  await h2.hub.publish.publish(id,'auto');
+  await h2.hub.publish.idle();
+  expect(publishing(settled)).toEqual([]);
+  expect(comments()).toHaveLength(1);
+  expect(gh.pulls).toHaveLength(1);
+ }finally{if(h2)await h2.stop();release();await h.hub.publish.idle().catch(()=>{});await h.stop()}
+});
+
+// The same restart, stale, when reading the comments fails once (502): the resumption neither skips the task nor
+// posts a comment; it fails and is retried. The next resumption recovers the comment and cleans the label up
+// once; a third asks GitHub nothing.
+test('a comment posted by a hub killed before recording it, stale, with its lookup failing once: retried, then recorded',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ let h2:StartedHub|null=null,release=()=>{};
+ try{
+  await h.hub.start();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  const held=gh.hold('DELETE /repos/octo/project/issues/6/labels/');
+  release=held.release;
+  const id=await finish(h,readme);
+  await held.reached;
+  const posted=comments()[0]!;
+  h.db.run('UPDATE task SET stale_at=1 WHERE id=?',[id]);
+  const publishing=(from:number)=>gh.calls.slice(from).filter(c=>/^\S+ \/repos\/octo\/project\/(pulls|git\/|issues\/(6\/(comments|labels)|comments\/))/.test(c));
+  h2=await startHub({fake:gh,db:h.db});
+  gh.limits.fail={call:'GET /repos/octo/project/issues/6/comments',status:502,times:1};
+  let before=gh.calls.length;
+  await h2.hub.start();
+  await h2.hub.publish.idle();
+  expect(publishing(before)).toEqual(['GET /repos/octo/project/issues/6/comments?per_page=100&page=1']);
+  expect(h2.hub.coord.task(id)).toMatchObject({comment_url:null,published_at:null,publish_tries:1,publish_error:expect.stringContaining('502')});
+  expect(events(h2,'task.publish_skipped')).toEqual([]);
+  expect(comments()).toHaveLength(1);
+  // The second resumption.
+  before=gh.calls.length;
+  await h2.hub.publish.pending();
+  await h2.hub.publish.idle();
+  const asked=publishing(before);
+  expect(h2.hub.coord.task(id)).toMatchObject({comment_url:posted.html_url,published_at:expect.any(Number),publish_error:null});
+  expect(asked.filter(c=>c.startsWith('POST '))).toEqual([]);
+  expect(asked.filter(c=>c.startsWith('DELETE '))).toEqual(['DELETE /repos/octo/project/issues/6/labels/kinetic:fix','DELETE /repos/octo/project/issues/6/labels/kinetic']);
+  expect(comments()).toHaveLength(1);
+  before=gh.calls.length;
+  await h2.hub.publish.pending();
+  await h2.hub.publish.idle();
+  expect(publishing(before)).toEqual([]);
+ }finally{if(h2)await h2.stop();release();await h.hub.publish.idle().catch(()=>{});await h.stop()}
+});
+
+// A comment posted before the hub could record it, with no pull request: a comment-only task, or one whose patch
+// was rejected (the comment says so). Stale at the restart, it is recorded as delivered as it was posted (not
+// edited), and a rejected patch's pull request is skipped, not opened.
+for(const kind of ['comment-only','rejected'] as const)
+test(`a ${kind} comment posted by a hub stopped before recording it, stale: the restart records it as posted`,async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ let h2:StartedHub|null=null;
+ try{
+  await h.hub.start();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  const bad='diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# Elsewhere\n+# Project!\n';
+  const id=await finish(h,kind==='rejected'?bad:'');
+  await h.hub.publish.idle();
+  expect(comments()).toHaveLength(1);
+  const posted={...comments()[0]!};
+  if(kind==='rejected')expect(posted.body).toContain('No pull request');
+  // As a hub stopped after the comment's POST would have left it.
+  h.db.run('UPDATE task SET comment_url=NULL,published_at=NULL,publish_error=NULL,stale_at=1 WHERE id=?',[id]);
+  await h.stop();
+  h2=await startHub({fake:gh,db:h.db});
+  const before=gh.calls.length;
+  await h2.hub.start();
+  await h2.hub.publish.idle();
+  const asked=gh.calls.slice(before).filter(c=>/^\S+ \/repos\/octo\/project\/(pulls|git\/|issues\/(6\/(comments|labels)|comments\/))/.test(c));
+  expect(asked.filter(c=>!c.startsWith('GET '))).toEqual([]);
+  expect(comments()).toEqual([posted]);
+  expect(gh.pulls).toHaveLength(0);
+  expect(h2.hub.coord.task(id)).toMatchObject({comment_url:posted.html_url,published_at:expect.any(Number),pull_url:null,
+   publish_error:kind==='rejected'?expect.stringMatching(/^Skipped \(stale\)/):null});
+  const settled=gh.calls.length;
+  await h2.hub.publish.pending();
+  await h2.hub.publish.idle();
+  expect(gh.calls.length).toBe(settled);
+ }finally{if(h2)await h2.stop();else await h.stop()}
 });

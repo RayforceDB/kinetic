@@ -41,7 +41,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   comment, or found by its branch after a lost answer) is skipped at a retry
   or restart when its work is stale, superseded, closed or otherwise no
   longer wanted, instead of getting a first comment; `task_republish` still
-  publishes it.
+  publishes it. A comment a hub posted but was stopped before recording is
+  found by its marker at the next retry or restart, also for such work, and
+  recorded as delivered instead of being skipped or posted twice; the issue's
+  labels come off once. A failed lookup is retried, not taken for a skip.
+- Publishing an issue's pull request no longer removes the issue's
+  `kinetic:ROLE` (or `kinetic`) label while a newer task of that role on the
+  issue is live: the label asked for that task, and removing it cancelled it.
 - `task_republish` asked while the task is being published waits for that
   publication and starts from what it left: a patch it rejected stays
   rejected (and is tried once more) instead of being reported as published
