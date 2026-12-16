@@ -40,6 +40,28 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   agents' running counts.
 - `kinetic status` no longer stops with an error when an enabled agent is out
   of quota.
+- An agent that runs out of quota again after its first rest ended rests
+  again: before, the node kept the old, ended block, went on offering that
+  agent and the hub handed the task straight back, attempt after attempt,
+  each ending on the same limit. A usage limit that gives no reset time, or
+  one already past, rests that agent 30 minutes (before: no reset time meant
+  until `kinetic resume`, a past one not at all); a later reset reported
+  meanwhile extends it. Only that agent rests: the node's other agents keep
+  its capacity. A block until `kinetic resume` left by an older node becomes
+  30 minutes from the node's start, so `ready`'s `agents_detail[].until` from
+  these nodes is always a time (0, until resumed, comes only from older nodes).
+- A reset time an agent reports is checked before the node rests on it: a
+  fraction of a millisecond rounds up (before, an OpenCode `retry-after` like
+  `1.5` was kept as a fraction, which the hub's `ready` check refuses, so the
+  node's whole `ready` was rejected); one that is no finite time (`1e999`, a
+  runaway number of digits, `NaN`) counts as none and rests 30 minutes
+  (before: blocked for good); and none rests longer than 7 days, after which
+  the agent tries again and rests on what it reports then. At start the node
+  brings blocks older versions stored into the same bounds; before that,
+  `kinetic status` and `status --json` show an endless one as the last time a
+  date can hold (before, it stopped them with `Invalid Date`). A numeric
+  OpenCode `x-ratelimit-reset` header is read as seconds from now, or as an
+  epoch when that large (before, `3600` was taken for the year 3600).
 
 ## 1.0.6
 

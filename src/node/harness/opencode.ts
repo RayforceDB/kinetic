@@ -19,14 +19,23 @@ import {addModel,ask} from './ask';
 // JavaScript modules, not checked here), so the agent is told to read .kinetic/inbox.md between steps.
 const n=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&v>0?v:0;
 const xdg=(home:string)=>({XDG_CONFIG_HOME:join(home,'config'),XDG_DATA_HOME:join(home,'data'),XDG_STATE_HOME:join(home,'state'),XDG_CACHE_HOME:join(home,'cache')});
-/** When a 429's headers say to come back, as epoch ms; 0 when they do not. */
+/**
+ * When a 429's headers say to come back, as whole epoch ms; 0 when they do not, or say no finite time.
+ * A number is seconds from now (retry-after-ms: ms), or an epoch (seconds, or ms from 1e12) when it is
+ * that large, as some x-ratelimit-reset headers send; Date.parse would take "3600" for the year 3600.
+ */
 function retryAt(headers:unknown,now:Date):number{
  if(!headers||typeof headers!=='object')return 0;
- const h=Object.fromEntries(Object.entries(headers as Record<string,unknown>).map(([k,v])=>[k.toLowerCase(),String(v)]));
- if(h['retry-after-ms']&&Number(h['retry-after-ms'])>0)return now.getTime()+Number(h['retry-after-ms']);
- const ra=h['retry-after'];
- if(ra){if(/^\d+(\.\d+)?$/.test(ra))return now.getTime()+Number(ra)*1000;const t=Date.parse(ra);if(t>0)return t}
- for(const k of Object.keys(h))if(/ratelimit.*reset/.test(k)){const v=h[k]!;const t=Date.parse(v);if(t>0)return t;if(/^\d+(\.\d+)?$/.test(v))return now.getTime()+Number(v)*1000}
+ const h=Object.fromEntries(Object.entries(headers as Record<string,unknown>).map(([k,v])=>[k.toLowerCase(),String(v).trim()]));
+ const t0=now.getTime(),num=(v:string)=>/^\d+(\.\d+)?$/.test(v)?Number(v):NaN;
+ const at=(ms:number)=>Number.isFinite(ms)&&ms>0?Math.ceil(ms):0;
+ const secs=(v:string)=>{const x=num(v);return x>=1e12?at(x):x>=1e9?at(x*1000):at(x*1000)&&t0+at(x*1000)};
+ const read=(v:string|undefined)=>!v?0:/^[\d.]+$/.test(v)?secs(v):Math.max(0,Date.parse(v)||0);
+ const ms=at(num(h['retry-after-ms']??''));
+ if(ms)return t0+ms;
+ const ra=read(h['retry-after']);
+ if(ra)return ra;
+ for(const k of Object.keys(h))if(/ratelimit.*reset/.test(k)){const v=read(h[k]);if(v)return v}
  return 0;
 }
 

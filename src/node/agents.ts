@@ -2,12 +2,13 @@ import type {Database} from 'bun:sqlite';
 import {AGENT_NAMES,HARNESSES,isAgentName,type AgentName} from './harness';
 
 // Which agent CLIs the contributor enabled, a model they chose for one, and an agent that ran out
-// of quota (until a time, or until kinetic resume). One out of quota leaves the others working;
+// of quota (until a time; 0, until kinetic resume, is left from older nodes). One out of quota leaves the others working;
 // the node offers no capacity only when none of the enabled ones can run.
 const TABLE=`CREATE TABLE IF NOT EXISTS node_agents(name TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,quota_until INTEGER,model TEXT)`;
 // off: the contributor turned it off themselves, so a later sign-in does not turn it back on.
 export type AgentChoice={name:AgentName,enabled:boolean,quotaUntil:number|null,model:string|null,off:boolean};
-// quotaUntil: null when not blocked; 0 means blocked until the contributor resumes.
+// quotaUntil: null when not blocked; 0 means blocked until the contributor resumes (older nodes wrote it
+// for a limit without a reset time; quotaBlock gives one a bounded rest instead).
 
 function table(db:Database){
  db.run(TABLE);
@@ -22,9 +23,9 @@ function table(db:Database){
 }
 export function readAgents(db:Database):AgentChoice[]{
  table(db);
- const rows=new Map((db.query('SELECT name,enabled,quota_until,model,off FROM node_agents').all() as {name:string,enabled:number,quota_until:number|null,model:string|null,off:number}[])
+ const rows=new Map((db.query('SELECT name,enabled,quota_until,model,off FROM node_agents').all() as {name:string,enabled:number,quota_until:unknown,model:string|null,off:number}[])
   .filter(r=>isAgentName(r.name)).map(r=>[r.name as AgentName,r]));
- return AGENT_NAMES.map(name=>{const r=rows.get(name);return {name,enabled:!!r?.enabled,quotaUntil:r?.quota_until??null,model:r?.model??null,off:!!r?.off}});
+ return AGENT_NAMES.map(name=>{const r=rows.get(name);return {name,enabled:!!r?.enabled,quotaUntil:storedQuota(r?.quota_until),model:r?.model??null,off:!!r?.off}});
 }
 export const agentChoice=(db:Database,name:AgentName)=>readAgents(db).find(a=>a.name===name)!;
 export function setAgent(db:Database,name:AgentName,change:Partial<Omit<AgentChoice,'name'>>):AgentChoice{
@@ -41,6 +42,53 @@ export function setAgent(db:Database,name:AgentName,change:Partial<Omit<AgentCho
 /** Lifts every quota block: the contributor knows best when their plans have room again. */
 export function clearQuotas(db:Database){table(db);db.run('UPDATE node_agents SET quota_until=NULL')}
 export const blocked=(a:AgentChoice,now:Date)=>a.quotaUntil!==null&&(a.quotaUntil===0||a.quotaUntil>now.getTime());
+/** How long an agent rests after a usage limit that gives no usable reset time (none, one already past, or a malformed one). */
+export const QUOTA_FALLBACK=30*60_000;
+/** The longest an agent rests on one usage limit: a reset reported further ahead (a weekly limit is the longest seen) rests this long, then it tries again. */
+export const QUOTA_MAX=7*86_400_000;
+/**
+ * The reset an agent reported, as a whole epoch ms no further than QUOTA_MAX ahead; 0 when it gave
+ * none to use: none, already past, or not a finite number (NaN, 1e999 from JSON, a runaway duration).
+ */
+export function usableReset(until:number,now:Date):number{
+ const t=now.getTime();
+ if(typeof until!=='number'||!Number.isFinite(until)||until<=t)return 0;
+ return Math.min(Math.ceil(until),t+QUOTA_MAX);
+}
+/**
+ * The block after a usage limit (epoch ms, a safe integer), or null to keep the one there. `until`
+ * is the reset the agent reported (0: none), taken through usableReset. A block that has ended counts
+ * as none, so a later limit blocks again; one in force only moves to a later reported reset; a block
+ * until kinetic resume stays.
+ */
+export function quotaBlock(a:AgentChoice,until:number,now:Date):number|null{
+ const reset=usableReset(until,now),at=reset||now.getTime()+QUOTA_FALLBACK;
+ if(!blocked(a,now))return at;
+ return a.quotaUntil!==0&&reset>a.quotaUntil!?reset:null;
+}
+// A stored block as the node uses it: a whole, non-negative number of ms (0: until kinetic resume), or null.
+// Anything else in the column (text, NaN, a negative) is no block; a fraction rounds up; infinity is cut to the
+// last time a Date can hold (a safe integer) here, and to QUOTA_MAX from the start by boundQuotas, so ready's
+// agents_detail[].until stays valid and status (--json's ISO until, the text's local time) can show it.
+const LAST_TIME=8_640_000_000_000_000;
+function storedQuota(v:unknown):number|null{
+ if(typeof v!=='number'||!(v>=0))return null;
+ return Math.min(Math.ceil(v),LAST_TIME);
+}
+/**
+ * At start: a block until kinetic resume, which older nodes wrote for a limit without a reset time,
+ * rests QUOTA_FALLBACK from now instead; one further ahead than QUOTA_MAX (older nodes kept any reset
+ * they were told) rests QUOTA_MAX; a fraction rounds up and a value that is no time is dropped.
+ */
+export function boundQuotas(db:Database,now:Date){
+ table(db);
+ const t=now.getTime();
+ const rows=db.query('SELECT name,quota_until AS q FROM node_agents WHERE quota_until IS NOT NULL').all() as {name:string,q:unknown}[];
+ for(const {name,q} of rows){
+  const v=storedQuota(q),fixed=v===null?null:v===0?t+QUOTA_FALLBACK:typeof q==='number'&&q>t+QUOTA_MAX?t+QUOTA_MAX:v;
+  if(fixed!==q)db.run('UPDATE node_agents SET quota_until=? WHERE name=?',[fixed,name]);
+ }
+}
 /** The enabled agents that may take work now, in the contributor's order. */
 export const usable=(db:Database,now=new Date())=>readAgents(db).filter(a=>a.enabled&&!blocked(a,now)).map(a=>a.name);
 export const parseAgentNames=(words:string[]):AgentName[]=>{
