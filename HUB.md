@@ -282,8 +282,11 @@ starts the updater, which:
    `SHA256SUMS`;
 2. pulls the new image while the old hub keeps serving (right after a release
    the image may still be building: the updater tries again later);
-3. backs up the database to `data/backups/before-VERSION-TIME.db` (the five
-   newest are kept);
+3. backs up the database to `data/backups/before-VERSION-TIME.db`. It first
+   checks there is room for that copy and the one a schema migration makes
+   (twice the database plus 1 GiB), and does not update otherwise. After a
+   successful update it keeps the two newest of these backups and the three
+   newest migration backups (`hub-vN-TIME.db`);
 4. replaces the compose file, the `kinetic-hub` command and its units, pins
    the version in `.env` and recreates the container. The hub is away for a
    few seconds: nodes reconnect by themselves, and at start the hub

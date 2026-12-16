@@ -165,6 +165,13 @@ update() {
 
     status updating "$current" "$latest" "Updating from $current to $latest"
     backup=
+    # The backup, and the copy a schema migration makes at start, each take the database's size.
+    need=$(( $(du -k "$dir/data/hub.db" 2>/dev/null | cut -f1 || echo 0) * 2 + 1048576 ))
+    free=$(df -Pk "$dir/data" | awk 'NR == 2 { print $4 }')
+    if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
+        status failed "$current" "$latest" "Not enough disk space to update: $((free / 1024)) MiB free in $dir/data, $((need / 1024)) MiB needed for the database backups"
+        return 1
+    fi
     if [ "$(health)" = healthy ]; then
         name="before-$latest-$(date -u +%Y%m%dT%H%M%SZ).db"
         if compose exec -T hub kinetic-hub backup "/var/lib/kinetic-hub/backups/$name" >/dev/null; then
@@ -184,8 +191,9 @@ update() {
         env_set KINETIC_HUB_SKIP ''
         status idle "$latest" '' "Updated from $current to $latest"
         docker image rm "ghcr.io/rayforcedb/kinetic-hub:$current" >/dev/null 2>&1 || true
-        # Keep the five newest pre-update backups.
-        ls -1t "$dir"/data/backups/before-*.db 2>/dev/null | tail -n +6 | while read -r old; do rm -f "$old"; done
+        # Keep the two newest backups taken before an update and the three newest a migration took.
+        ls -1t "$dir"/data/backups/before-*.db 2>/dev/null | tail -n +3 | while read -r old; do rm -f "$old"; done
+        ls -1t "$dir"/data/backups/hub-v*.db 2>/dev/null | tail -n +4 | while read -r old; do rm -f "$old"; done
         return 0
     fi
 
