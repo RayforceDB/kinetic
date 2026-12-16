@@ -115,7 +115,7 @@ export function startNode(o:NodeOptions){
    name:hostname().slice(0,64),version,limit:Math.min(st.agents,32),paused:st.paused||stopped,
    ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:upd.reason()?{reason:upd.reason()!}:{},
    update:upd.ready(),
-   ...tools?{tools}:{},...machine?{machine}:{},
+   ...tools?{tools}:{},...machine?{machine}:{},drafts:true,
    agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
     ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),
     // The model chosen for it ('default': the CLI decides). Hubs before 1.1 take at most 64 characters: a longer name is left out, not cut.

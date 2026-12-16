@@ -103,6 +103,35 @@ test('a continuation applies the previous patch, writes its journal and says to 
  expect(h.of('task.done')[0].patch).toContain('+edited by fake claude\n+edited by fake claude');
 });
 
+test('a review of a draft revision sees it committed on the ref; its own patch is only what it changes',async()=>{
+ const first=harness('edit');await first.run.end;
+ const draft=first.of('task.done')[0].patch;
+ const h=harness('edit',assignment({role:{name:'review',prompt:'You review.'},draft:{revision:2,patch:draft}}));
+ expect((await h.run.end).outcome).toBe('done');
+ const [call]=h.calls();
+ expect(call.readme).toBe('# demo\nedited by fake claude\n');   // the revision, applied before the agent started
+ expect(call.prompt).toContain('This task reviews revision 2 of Kinetic\'s draft');
+ expect(call.prompt).toContain('VERDICT: approve');
+ expect(call.prompt).not.toContain('Another agent');
+ // The fake agent edits again: the patch is its edit alone, on top of the committed revision.
+ const done=h.of('task.done')[0].patch;
+ expect(done.match(/^\+edited by fake claude$/gm)).toHaveLength(1);
+ expect(done).toContain(' edited by fake claude\n+edited by fake claude');
+ expect(done).not.toContain('new file mode');
+});
+
+test('a writer continuing a draft is told so: its result is the next revision',async()=>{
+ const first=harness('edit');await first.run.end;
+ const patch=first.of('task.done')[0].patch;
+ const h=harness('edit',assignment({patch,draft:{revision:1}}));
+ expect((await h.run.end).outcome).toBe('done');
+ const [call]=h.calls();
+ expect(call.readme).toBe('# demo\nedited by fake claude\n');
+ expect(call.prompt).toContain('continues Kinetic\'s draft for this issue from revision 1');
+ expect(call.prompt).not.toContain('Another agent');
+ expect(h.of('task.done')[0].patch).toContain('+edited by fake claude\n+edited by fake claude');
+});
+
 test('a patch that does not apply fails the attempt clearly',async()=>{
  const bad='diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# something else\n+# changed\n';
  const h=harness('edit',assignment({patch:bad}));
