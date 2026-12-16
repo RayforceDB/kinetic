@@ -176,7 +176,7 @@ check_config && standard '' && absent "$managed" || fail 'installation changed'
 mkdir -p /var/backups/
 backup=$(mktemp -d /var/backups/kinetic-hub.XXXXXXXX)
 echo "Offline backup: $backup"
-for file in "$db" "$db-wal" "$db-shm" "$config"; do
+for file in "$db" "$db-wal" "$db-shm"; do
   if absent "$file" && [[ $file == "$db-"* ]]; then continue; fi
   service cat -- "$file" >"$backup/${file##*/}"
   service cmp -s "$file" - <"$backup/${file##*/}"
