@@ -2,14 +2,21 @@ name: Release
 on:
   push:
     tags: ['v*.*.*']
+  # Publish the images of a release already made (when only the images failed): the release's tag.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag whose images to publish, such as v1.2.3
+        required: true
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 jobs:
   release:
     name: Build and publish
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -71,6 +78,7 @@ jobs:
   images:
     name: Publish ${{ matrix.image }}
     needs: release
+    if: always() && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 150  # the node image under QEMU for arm64: a full toolchain takes a while
     permissions:
@@ -91,20 +99,25 @@ jobs:
             description: Kinetic node, which runs a contributor's coding agents on open source tasks
     env:
       IMAGE: ghcr.io/rayforcedb/${{ matrix.image }}
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ env.TAG }}
           persist-credentials: false
       - name: Version
         id: version
         run: |
-          version=${GITHUB_REF_NAME#v}
+          version=${TAG#v}
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "minor=${version%.*}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
+          image: mirror.gcr.io/tonistiigi/binfmt:latest   # Docker Hub refuses the runners' pulls
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -124,13 +137,13 @@ jobs:
       - name: Smoke test the hub image
         if: matrix.image == 'kinetic-hub'
         run: |
-          docker run --rm kinetic-hub:smoke --version | grep -qx "${GITHUB_REF_NAME#v}"
+          docker run --rm kinetic-hub:smoke --version | grep -qx "${TAG#v}"
           docker run --rm -e KINETIC_HUB_CONFIG= -e KINETIC_HUB_ORIGIN=https://hub.example.org \
             -e KINETIC_HUB_OPERATOR_VERIFIER="$(printf '%064d' 0)" kinetic-hub:smoke check --offline
       - name: Smoke test the node image
         if: matrix.image == 'kinetic-node'
         run: |
-          docker run --rm --init kinetic-node:smoke version | grep -qx "${GITHUB_REF_NAME#v}"
+          docker run --rm --init kinetic-node:smoke version | grep -qx "${TAG#v}"
           docker run --rm --init kinetic-node:smoke status
           docker run --rm --entrypoint claude kinetic-node:smoke --version
           docker run --rm --init --entrypoint sh kinetic-node:smoke -c 'python3 --version && uv --version && gcc --version && clang --version && make --version && cmake --version && node --version && npm --version && go version && cargo --version && zig version && javac -version && mise --version && sudo -n true'
@@ -175,6 +188,6 @@ jobs:
           docker rmi "$NAME:smoke"
           docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
           case "$NAME" in
-            kinetic-hub) docker run --rm "$IMAGE@$DIGEST" --version | grep -qx "${GITHUB_REF_NAME#v}" ;;
-            kinetic-node) docker run --rm --init "$IMAGE@$DIGEST" version | grep -qx "${GITHUB_REF_NAME#v}" ;;
+            kinetic-hub) docker run --rm "$IMAGE@$DIGEST" --version | grep -qx "${TAG#v}" ;;
+            kinetic-node) docker run --rm --init "$IMAGE@$DIGEST" version | grep -qx "${TAG#v}" ;;
           esac
