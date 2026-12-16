@@ -1,4 +1,5 @@
 import type {Database} from 'bun:sqlite';
+import {builtinRefusal,catalogRole} from './catalog';
 import {readFileSync} from 'node:fs';
 import {coordinator,Refused} from './coordinator';
 import {EFFORTS,isEffort,isTier,TIERS,type Effort,type Tier} from '../shared/bus';
@@ -42,7 +43,8 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
    if(project==='true')return usage('role ... --project=OWNER/NAME');
    const scope=project?` of ${project}`:'';
    if(sub==='list'&&!name){
-    for(const role of coord.roles())io.out(`${role.name}${role.project?`@${role.project}`:''}\tv${role.version}\t${when(role.updated_at)}${role.model||role.effort?`\t${[role.model&&`model ${role.model}`,role.effort&&`effort ${role.effort}`].filter(Boolean).join(' ')}`:''}\t${role.prompt.split('\n')[0]!.slice(0,80)}`);
+    // built in: a hub-wide role of the catalog (catalog.ts).
+    for(const role of coord.roles())io.out(`${role.name}${role.project?`@${role.project}`:''}\tv${role.version}${!role.project&&catalogRole(role.name)?.prompt===role.prompt?'\tbuilt in':''}\t${when(role.updated_at)}${role.model||role.effort?`\t${[role.model&&`model ${role.model}`,role.effort&&`effort ${role.effort}`].filter(Boolean).join(' ')}`:''}\t${role.prompt.split('\n')[0]!.slice(0,80)}`);
     return 0;
    }
    if(sub==='show'&&name){const role=coord.roleIn(name,project??'');if(!role){io.err(`No role ${name}${scope}.`);return 1}io.out(role.prompt);return 0}
@@ -58,12 +60,16 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
     }
     let prompt:string;
     try{prompt=readFileSync(file,'utf8')}catch(e){io.err(`Cannot read ${file}: ${(e as NodeJS.ErrnoException).code??(e as Error).message}`);return 1}
+    const builtin=builtinRefusal(db,name,project,prompt);
+    if(builtin){io.err(builtin);return 1}
     const r=await change('role_define',{name,prompt,...project?{project}:{},...run},()=>({version:coord.defineRole(name,prompt,undefined,project,undefined,run)}));
     if(!r)return 1;
     io.err(`Role ${name}${scope} is now version ${r.version}.`);
     return 0;
    }
    if(sub==='rm'&&name){
+    const builtin=builtinRefusal(db,name,project);
+    if(builtin){io.err(builtin);return 1}
     const r=await change('role_remove',{name,...project?{project}:{}},()=>{if(!coord.removeRole(name,undefined,project))throw Error(`No role ${name}${scope}.`);return {removed:name}});
     if(!r)return 1;
     io.err(`Removed role ${name}${scope}. Labels kinetic:${name} no longer open tasks${project?` in ${project}, unless the hub has a role ${name}`:''}.`);

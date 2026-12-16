@@ -244,15 +244,16 @@ test('a brain-scoped token has every operator tool; events say which token acted
   expect(await h.tool(brain,'mute',{who:'spammer'})).toEqual({muted:'spammer'});
   expect(await h.tool(brain,'unmute',{who:'spammer'})).toEqual({unmuted:'spammer'});
   expect(await h.tool(brain,'token_revoke',{name:'helper'})).toEqual({revoked:'helper'});
-  await h.tool(brain,'role_define',{name:'triage',prompt:'Sort it.'});
+  // A lead's role is a proposal to the operators (catalog.test.ts); an operator's is defined at once.
+  expect(await h.tool(brain,'role_define',{name:'triage',prompt:'Sort it.'})).toMatchObject({proposed:true,room:'#operators'});
   const by={token:'morsel',scope:'lead'};
   expect(events(h,'token.created').filter(e=>e.subject==='helper')).toEqual([{subject:'helper',scope:'lead',by}]);
   expect(events(h,'token.revoked').at(-1)).toEqual({subject:'helper',by});
   expect(events(h,'mute.added').at(-1)).toEqual({subject:'spammer',by});
-  expect(events(h,'role.defined').at(-1)).toMatchObject({subject:'triage',version:1,by});
+  expect(events(h,'role.defined').filter(e=>e.subject==='triage')).toEqual([]);
   // An operator token is labelled as one.
   await h.tool(op,'role_define',{name:'triage',prompt:'Sort it well.'});
-  expect(events(h,'role.defined').at(-1)).toMatchObject({version:2,by:{token:'op',scope:'operator'}});
+  expect(events(h,'role.defined').at(-1)).toMatchObject({version:1,by:{token:'op',scope:'operator'}});
  }finally{await h.stop()}
 });
 

@@ -1,4 +1,6 @@
 import {unavailableUpdates,type UpdateControl} from './update-control';
+import {builtinRefusal} from './catalog';
+import type {Proposals} from './proposals';
 import {nodeRequests} from './node-requests';
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
 import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
@@ -29,7 +31,7 @@ export type Peer={
  session?:{id:string,csrf:string,login:string,account:number},
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
 };
-export type BusOptions={pingMs?:number,log?:(line:Record<string,unknown>)=>void,
+export type BusOptions={pingMs?:number,proposals?:Proposals,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
  access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,
@@ -288,11 +290,20 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(method==='role.remove'){
     const r=check['role.remove'](params);
     if(!r)throw new Refused('invalid','role.remove takes {name, project?}');
+    const builtin=builtinRefusal(db,r.name,r.project);
+    if(builtin)throw new Refused('invalid',builtin);
     if(!coord.removeRole(r.name,by,r.project))throw new Refused('invalid',`No role ${r.name}${r.project?` in ${r.project}`:''}`);
     return {removed:r.name,...r.project?{project:r.project}:{}};
    }
    const r=check['role.define'](params);
    if(!r)throw new Refused('invalid','role.define takes {name, prompt, base?, project?}: a name of lowercase letters, digits and dashes, starting with a letter, at most 32, a prompt of at most 32 KiB, a project OWNER/NAME for a role of one project, and requires, what its tasks need on a node; model (fast, standard or strong) and effort (low, medium, high, xhigh or max), what its tasks run with at least (null clears)');
+   // A lead token proposes; the operators decide (proposals.ts).
+   if(p.kind==='token'&&by.scope==='lead'){
+    if(!options.proposals)throw new Refused('invalid','Not available');
+    return options.proposals.propose(person(p)!,{name:r.name,prompt:r.prompt,project:r.project??null,...r.requires!==undefined?{requires:r.requires}:{},...r.model!==undefined?{model:r.model}:{},...r.effort!==undefined?{effort:r.effort}:{}});
+   }
+   const builtin=builtinRefusal(db,r.name,r.project,r.prompt);
+   if(builtin)throw new Refused('invalid',builtin);
    const current=coord.roleIn(r.name,r.project??'')?.version??0;
    const what=r.project?`${r.name} in ${r.project}`:r.name;
    if(r.base!==undefined&&r.base!==current)

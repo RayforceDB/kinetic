@@ -3,7 +3,7 @@ import {itemOf,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,type Message,t
 import type {Access,Who} from './access';
 import {redact,type Store} from './store';
 import {defaultRole} from './github-events';
-import {defaultRoles} from './schema';
+import {catalog,catalogRole,kindOf} from './catalog';
 import {outcome} from './item-events';
 import {mainModel} from '../shared/bus';
 import type {Rules} from './rules';
@@ -282,7 +282,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
     const mine=used.filter(u=>u.role===r.name&&(r.project?u.repo===r.project.toLowerCase():!own.has(`${r.name} ${u.repo}`)));
     // model, effort: the tier and effort its tasks run with at least (null: none set).
     return {name:r.name,project:r.project||null,prompt:r.prompt,version:r.version,updated_at:r.updated_at,model:r.model??null,effort:r.effort??null,label:`kinetic:${r.name}`,
-     builtin:r.name in defaultRoles&&!r.project,default_for:r.project?[]:(['pr','issue'] as const).filter(k=>defaultRole[k]===r.name),
+     builtin:!r.project&&catalogRole(r.name)?.prompt===r.prompt,kind:kindOf(r.name),default_for:r.project?[]:(['pr','issue'] as const).filter(k=>defaultRole[k]===r.name),
      tasks:{total:mine.reduce((n,u)=>n+u.total,0),live:mine.reduce((n,u)=>n+u.live,0)}};
    });
    const projects=db.query<{repo:string},[]>('SELECT full_name AS repo FROM projects WHERE active=1 ORDER BY lower(full_name)').all().map(p=>p.repo);
@@ -290,7 +290,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const rules=more.rules?.list()??[];
    const operator=access.operator(who);
    const r=operator?more.capacity?.report():undefined;
-   return {roles,defaults:defaultRole,builtin:Object.keys(defaultRoles),projects,can_edit:operator,rules,
+   return {roles,defaults:defaultRole,builtin:catalog.map(c=>c.name),projects,can_edit:operator,rules,
     ...r?{reserve:{free:r.free,running:r.running,open:r.queue.open,deficit:r.deficit.total,replenish:r.replenish,by_project:r.deficit.by_project}}:{}};
   },
   // A role's versions, newest first, from its role.defined and role.removed events (of one project's role, or the hub-wide one).

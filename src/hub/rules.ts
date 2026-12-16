@@ -1,14 +1,15 @@
 import {isRepo,isRequires,isRoleName,limits,REQUIREMENTS} from '../shared/bus';
 import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
+import {kindOf} from './catalog';
 import type {Emit,Store} from './store';
 import {latestRevision,liveDraft,draftOfPull,draftById,revisionCount,type Draft,type Revision} from './drafts';
 
-// Only an explicitly named writer can satisfy a rule with its own correction.
-// PR prompts ask writers for verdicts too; neither a verdict nor its absence
-// identifies the role. Unknown and compound names require a fresh pass.
-const writers=new Set(['fix','revise','writer','docs','refactor','perf']);
-export const isWriter=(role:string)=>writers.has(role)||(/^writer-[a-z0-9]/ .test(role)&&!/-(review|audit)(-|$)/.test(role));
+// Only a writer can satisfy a rule with its own correction. Whether a role writes is its kind in
+// the catalog (catalog.ts), and for roles outside it the names that meant a writer before (revise,
+// writer-*). PR prompts ask writers for verdicts too; neither a verdict nor its absence identifies
+// the role. Unknown and compound names require a fresh pass.
+export const isWriter=(role:string)=>kindOf(role)==='writes';
 export const isReview=(role:string)=>!isWriter(role);
 
 // A pending receipt reserves the head across a synchronize/publication race,

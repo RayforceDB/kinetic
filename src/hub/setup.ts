@@ -6,7 +6,8 @@ import {dirname,join} from 'node:path';
 import {appJwt,rsaKey,API,API_VERSION} from './github-app';
 import {envName,formatEnvFile,label,resolve,type Raw,type Setting} from './config';
 import {checkOrigin} from './origin';
-import {schemaVersion,userVersion} from './schema';
+import {columns,schemaVersion,userVersion} from './schema';
+import {extraRoles} from './catalog';
 
 // `kinetic-hub init` writes a hub's env file; `kinetic-hub check` validates
 // one before the hub starts on it.
@@ -169,6 +170,12 @@ export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,o
    const v=userVersion(db);
    if(v>schemaVersion)fail(`Database schema version ${v} is newer than this hub supports (${schemaVersion}); upgrade kinetic-hub.`);
    else ok(`database ${config.db}, schema version ${v}${v<schemaVersion?`; the hub upgrades it to ${schemaVersion} at start and keeps a backup`:''}`);
+   // Hub-wide roles outside the catalog (catalog.ts): candidates to remove once their tasks ended.
+   if(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='role'").get()&&columns(db,'role').has('project')){
+    const extra=extraRoles(db);
+    for(const r of extra)warn(`role ${r.name} is not in Kinetic's catalog${r.superseded_by?`: superseded by ${r.superseded_by}`:''}. Roles are lasting ways of working; what one task needs goes in its instructions. Remove it once its tasks ended (kinetic-hub role rm ${r.name}).`);
+    if(!extra.length)ok('hub-wide roles: the catalog\'s');
+   }
   }catch(e){fail(`Cannot write the database ${config.db} (${(e as Error).message}). Run check as the hub's user.`)}
   finally{db?.close()}
  }

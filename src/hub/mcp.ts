@@ -20,6 +20,8 @@ import type {MetricsApi} from './metrics';
 import type {Drafts,GateRefusal} from './drafts';
 import {isWriter} from './rules';
 import {expectedPaths,overlapsWith} from './quality';
+import {builtinRefusal} from './catalog';
+import type {Proposals} from './proposals';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator and lead tokens steer the hub,
@@ -48,7 +50,7 @@ class ToolError extends Error{}
 
 export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
  publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>},
- prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts};
+ prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
 class Already{constructor(readonly value:Record<string,unknown>){}}
@@ -137,11 +139,17 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'contributors_list':{description:'Contributors with what they did, credits and usage.',inputSchema:obj({}),run:()=>restJson('/api/v1/contributors?limit=100')},
   'usage_summary':{description:'Tokens and cost summed by task, contributor, project or role.',inputSchema:obj({by:{type:'string',enum:['task','contributor','project','role']}},['by']),run:a=>usageBy(a.by)},
   'waiting_list':{description:'Approval requests waiting on a person: what the agent asked, on which task.',inputSchema:obj({}),run:()=>rooms.waiting()},
-  'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. With project (OWNER/NAME), the role is that project\'s only, and wins over a hub-wide role of the same name there; its label kinetic:NAME is created in that repository only.',
+  'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. A role is a lasting way of working, never one task: the hub ships a catalog (triage, design, fix, docs, review, verify, benchmark; guide), and what one task needs goes in its instructions (item_give instructions, task_instruct), which complement the role. The catalog\'s roles are built in hub-wide (their prompt is the catalog\'s; requires, model and effort may be set with it); a project role of the same name overrides one for that project. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the role is defined when one approves; why says what lasting need it serves. With project (OWNER/NAME), the role is that project\'s only, and wins over a hub-wide role of the same name there; its label kinetic:NAME is created in that repository only.',
    inputSchema:obj({name:S,prompt:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide role'},requires:{...requiresSchema,description:'What its tasks need on a node by default (a task\'s own requires wins); omit to keep, [] to clear. '+requiresSchema.description},
-    model:{type:['string','null'],enum:[...TIERS,null],description:modelSchema.description+' Omit to keep, null to clear.'},effort:{type:['string','null'],enum:[...EFFORTS,null],description:effortSchema.description+' Omit to keep, null to clear.'}},['name','prompt']),
+    model:{type:['string','null'],enum:[...TIERS,null],description:modelSchema.description+' Omit to keep, null to clear.'},effort:{type:['string','null'],enum:[...EFFORTS,null],description:effortSchema.description+' Omit to keep, null to clear.'},why:{type:'string',maxLength:whyLimit,description:'From the lead: the lasting need the role serves, for the operators who decide'}},['name','prompt']),
    run:(a,c)=>{
     const project=a.project===undefined||a.project===null||a.project===''?null:repoArg(a.project);
+    if(c.kind==='brain'&&c.scope==='lead'){
+     if(!options.proposals)throw new ToolError('Not available');
+     return options.proposals.propose(speaker(c),{name:String(a.name),prompt:String(a.prompt),project,...a.requires!==undefined?{requires:requiresArg(a.requires)}:{},...runArgs(a),...typeof a.why==='string'?{why:a.why}:{}});
+    }
+    const builtin=builtinRefusal(db,String(a.name),project,String(a.prompt));
+    if(builtin)throw new ToolError(builtin);
     const version=coord.defineRole(String(a.name),String(a.prompt),by(c),project,a.requires===undefined?undefined:requiresArg(a.requires),runArgs(a));
     const r=coord.roleIn(String(a.name),project??'');
     return {name:a.name,version,...r?.project?{project:r.project}:{},...r?.requires?{requires:parseRequires(r.requires)}:{},...r?.model?{model:r.model}:{},...r?.effort?{effort:r.effort}:{}};
@@ -149,6 +157,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'role_remove':{description:'Remove a role (with project, that project\'s role). Refused while it has live tasks.',inputSchema:obj({name:S,project:S},['name']),
    run:(a,c)=>{
     const project=a.project?repoArg(a.project):null;
+    const builtin=builtinRefusal(db,String(a.name),project);
+    if(builtin)throw new ToolError(builtin);
     if(!coord.removeRole(String(a.name),by(c),project))throw new ToolError(`No role ${a.name}${project?` in ${project}`:''}`);
     return {removed:a.name,...project?{project}:{}};
    }},

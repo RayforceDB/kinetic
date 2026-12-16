@@ -199,7 +199,10 @@ test('roles: anyone reads them with their prompts; only operators define or remo
   const list=await anon.request('roles.list',{});
   expect(list.can_edit).toBe(false);
   expect(list.defaults).toEqual({pr:'review',issue:'fix'});
-  expect(list.roles.map((r:any)=>[r.name,r.label,r.builtin,r.default_for])).toEqual([['fix','kinetic:fix',true,['issue']],['review','kinetic:review',true,['pr']]]);
+  expect(list.roles.map((r:any)=>[r.name,r.label,r.builtin,r.default_for])).toEqual([['fix','kinetic:fix',false,['issue']],['review','kinetic:review',false,['pr']]]);
+  // Built in: the catalog's roles where its prompts are in force (the hub's start installs them; this hub did not).
+  expect(list.builtin).toEqual(['triage','design','fix','docs','review','verify','benchmark']);
+  expect(list.roles.map((r:any)=>r.kind)).toEqual(['writes','reads']);
   // The world's task used fix and is still live.
   expect(list.roles[0]).toMatchObject({version:1,tasks:{total:1,live:1}});
   expect(list.roles[0].prompt).toContain('fixing a GitHub issue');

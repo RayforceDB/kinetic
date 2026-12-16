@@ -9,6 +9,8 @@ import {api} from './api';
 import {githubApp as makeApp,type GitHubApp} from './github-app';
 import {checkOrigin} from './origin';
 import {migrate} from './schema';
+import {installCatalog} from './catalog';
+import {proposals} from './proposals';
 import {boardFiles,boardIndex,isBoardRoute} from './board-files';
 import {access as makeAccess} from './access';
 import {board as makeBoard} from './board';
@@ -66,6 +68,8 @@ export type Options={
  prStatus?:{delayMs?:number},
  // Writer rounds a draft gets past its first revision before a person decides (drafts.ts; KINETIC_HUB_DRAFT_ROUNDS).
  drafts?:{rounds?:number},
+ // Install Kinetic's role catalog hub-wide on start (catalog.ts); false leaves the roles as they are.
+ catalog?:boolean,
 };
 
 // Requests per client address per minute.
@@ -96,6 +100,11 @@ export function createHub(options:Options){
  const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal});
  const store=makeStore(options.db,now,log);
  const coord=coordinator(store,origin);
+ // The role catalog this release ships: missing or changed roles get a new version (catalog.ts).
+ if(options.catalog!==false){
+  const installed=installCatalog(options.db,coord.defineRole);
+  if(installed.length)log({level:'info',job:'roles',catalog:installed});
+ }
  const operators=new Set([...options.operators??[]].map(o=>o.toLowerCase()));
  const acl=makeAccess(options.db,app,operators,{now,log});
  const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl);
@@ -122,14 +131,16 @@ export function createHub(options:Options){
  const updates=options.updates&&'dir' in options.updates
   ?hostUpdater({dir:options.updates.dir,current:pkg.version,latest:()=>release.latest(),now})
   :options.updates;
- const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure});
+ // The lead's role_define asks the operators (proposals.ts).
+ const roleProposals=proposals(store,coord,rooms,acl);
+ const bus=makeBus(store,coord,rooms,{proposals:roleProposals,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure});
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline);
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);

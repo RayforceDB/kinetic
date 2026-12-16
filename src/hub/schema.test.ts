@@ -48,9 +48,9 @@ test('a database written by a hub before versioning is adopted with its data',()
  expect(userVersion(db)).toBe(schemaVersion);
  expect(db.query('SELECT * FROM device_pair_keys').all()).toEqual([{public_key:'k',name:'laptop',approved_at:1,github_id:7,github_login:'octo'}]);
  expect(db.query('SELECT full_name FROM projects').all()).toEqual([{full_name:'o/r'}]);
- // Version 3 adds the lobby, a room per project and the default roles.
+ // Version 3 adds the lobby, a room per project and the default roles; the hub's start the catalog.
  expect(db.query('SELECT name,public FROM room ORDER BY name').all()).toEqual([{name:'#lobby',public:1},{name:'#o/r',public:1}]);
- expect(db.query('SELECT name FROM role ORDER BY name').all()).toEqual([{name:'fix'},{name:'review'}]);
+ expect(db.query('SELECT name FROM role ORDER BY name').all().map((r:any)=>r.name)).toEqual(['benchmark','design','docs','fix','review','triage','verify']);
 });
 
 test('columns added after a table first shipped are added on adoption',()=>{

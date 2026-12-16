@@ -36,7 +36,8 @@ export type Reader={kind:'anonymous'}|Speaker;
 export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof LEAD_WIRE,task?:number,options?:string[]};
 // A running attempt a message goes to: the task, the attempt and the node that runs it.
 export type Recipient={task:number,attempt:number,node:string};
-export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:string[]};
+// proposal: what a question proposes, for the hub to apply once answered (proposals.ts); the hub's own, never a client's.
+export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:string[],proposal?:Record<string,unknown>};
 export class RoomError extends Error{constructor(readonly code:'not-found'|'denied'|'muted'|'busy'|'invalid',message:string){super(message)}}
 
 export const textLimit=16*1024;
@@ -431,7 +432,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const speaker=from(who);
   const route=recipients({room:name,from:speaker,kind,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...tag!==undefined?{task:tag}:{}},who,replied);
   const data={from:speaker,kind,text,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...opts.decision?{decision:opts.decision}:{},...route.lead?{for:LEAD_WIRE}:{},
-   ...tag!==undefined?{task:tag}:{},...opts.options?{options:opts.options}:{}};
+   ...tag!==undefined?{task:tag}:{},...opts.options?{options:opts.options}:{},...opts.proposal&&kind==='question'?{proposal:opts.proposal}:{}};
   const e=store.write(emit=>{
    const e=emit('room.message',name,data,room(name)!.public===1);
    // @brain reaches the lead in 1.2; the hub says once per room and speaker that it is @lead now.
@@ -545,11 +546,11 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
 
  // A question put to a person (room.ask, the ask and room_ask tools): who is a login, operators or
  // maintainers; options, what to pick from. The asker waits on it as on an approval where a task does.
- function ask(who:Speaker,name:string,to:string,text:string,o:{options?:string[],task?:number}={}):Message{
+ function ask(who:Speaker,name:string,to:string,text:string,o:{options?:string[],task?:number,proposal?:Record<string,unknown>}={}):Message{
   const address=to.replace(/^@/,'');
   if(!isAddress(address))throw new RoomError('invalid','Ask a person: who is a login, operators or maintainers');
   if(o.task!==undefined&&resolve(name)!==roomOfTask(db,o.task))throw new RoomError('invalid',`Task ${o.task} talks in ${roomOfTask(db,o.task)}: ask there`);
-  return post(who,name,text,{kind:'question',mentions:[address],...o.options?{options:o.options}:{},...o.task!==undefined?{task:o.task}:{}});
+  return post(who,name,text,{kind:'question',mentions:[address],...o.options?{options:o.options}:{},...o.task!==undefined?{task:o.task}:{},...o.proposal?{proposal:o.proposal}:{}});
  }
 
  return {canRead,post,read,list,answer,room,waiting,message,recipients,live,route,ask,resolve,settle,
