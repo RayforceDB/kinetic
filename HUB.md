@@ -437,9 +437,10 @@ secret set:
     <ID+login@users.noreply.github.com>` trailer for every contributor, so
     GitHub credits each of them.
   - the final text is posted as a comment on the pull request or issue,
-    headed "Kinetic ROLE · contributed by @a, @b", with the new pull
-    request's link. @mentions and #references in agent output are
-    neutralized.
+    headed "Kinetic ROLE · contributed by a, b", each name a link to that
+    person's profile rather than an @mention, so contributors are not
+    notified of every result. It carries the new pull request's link.
+    @mentions and #references in agent output are neutralized.
   - the hub reads only what the patch touches: the task's commit
     (`git/commits`), the directories along each patched path one at a time
     (never the whole tree, which on a large repository is more than one

@@ -30,14 +30,17 @@ export const marker=(id:number)=>`<!-- kinetic:task:${id} -->`;
 export const branchName=(id:number)=>`kinetic/task-${id}`;
 // Model output cannot mention people, link issues or close comments early.
 export const neutral=(text:string)=>text.replace(/@(?=[A-Za-z0-9-])/g,'@​').replace(/#(?=\d)/g,'#​').replace(/<!--|-->/g,'');
-const credit=(people:{login:string}[])=>people.length?people.map(p=>'@'+p.login).join(', '):'Kinetic contributors';
+// A profile link, not an @mention: a mention would notify and subscribe the contributor on every
+// result their agent shares. GitHub's own credit is the Co-authored-by trailer.
+const profile=(login:string)=>`[${login}](https://github.com/${login})`;
+const credit=(people:{login:string}[])=>people.length?people.map(p=>profile(p.login)).join(', '):'Kinetic contributors';
 export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 
 export function commentBody(t:Task,people:{login:string}[],pull:string|null){
  let text=(t.output??'').trim()||'(The agent finished without a message.)';
  if(text.length>maxQuoted)text=text.slice(0,maxQuoted)+'\n\n… (truncated)';
- const who=people.length===1?`@${people[0]!.login}'s coding agent`:people.length?`the coding agents of ${credit(people)}, each continuing where the last one stopped`:'volunteer coding agents';
+ const who=people.length===1?`${profile(people[0]!.login)}'s coding agent`:people.length?`the coding agents of ${credit(people)}, each continuing where the last one stopped`:'volunteer coding agents';
  return [
   `### Kinetic ${t.role} · contributed by ${credit(people)}`,
   '',

@@ -132,7 +132,10 @@ test('a finished task is published: a pull request with co-author trailers, then
   expect(gh.fileAt('octo/project',`kinetic/task-${issue.id}`,'src/a.ts')).toBe('export const a=2;\nexport const b=3;\n');
   expect(gh.fileAt('octo/project',`kinetic/task-${issue.id}`,'NEW.md')).toBe('hello\n');
   const [comment]=gh.comments.get('octo/project#6')!;
-  expect(comment!.body).toStartWith('### Kinetic fix · contributed by @alice, @bob');
+  // Credit links each contributor's profile without an @mention, so GitHub does not notify them for every result.
+  expect(comment!.body).toStartWith('### Kinetic fix · contributed by [alice](https://github.com/alice), [bob](https://github.com/bob)');
+  expect(pr.body).toContain('[alice](https://github.com/alice), [bob](https://github.com/bob)');
+  for(const body of [comment!.body,pr.body])expect(body).not.toMatch(/@(alice|bob)\b/);
   expect(comment!.body).toContain('Fixed: @​someone see #​12.');
   expect(comment!.body).toContain(`Proposed change: ${pr.html_url}`);
   expect(comment!.body).toContain(`<!-- kinetic:task:${issue.id} -->`);
