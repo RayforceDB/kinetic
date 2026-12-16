@@ -3,6 +3,14 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.2.2
+
+- The hub and node images build from `mirror.gcr.io/oven/bun`, Google's
+  mirror of Docker Hub: Docker Hub refused the release runners' pulls (429),
+  so 1.2.0 and 1.2.1 published no release and no images.
+- The hub image includes the role catalog (`roles/`): since 1.2.0 its build
+  could not find it. Otherwise the same code as 1.2.1.
+
 ## 1.2.1
 
 - `draft.ready`: once per revision, the moment nothing blocks a draft's

@@ -12,7 +12,7 @@
 # toolchain (Node.js, Go, Rust, Zig, uv, mise; bump one ARG and its checksums to update it), then
 # Claude Code, then Kinetic's own sources. amd64 and arm64.
 # Build context: a checkout's root, or the kinetic-node.tar.gz release asset unpacked.
-FROM oven/bun:1.4.4
+FROM mirror.gcr.io/oven/bun:1.4.4
 SHELL ["/bin/sh", "-eu", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
 
