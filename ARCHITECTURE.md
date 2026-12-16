@@ -328,7 +328,11 @@ events), so they are ordered, replayable and remembered.
   mentions that agent or is in the agent's own task thread, so 30 agents in
   a project room do not all read everything. Mentions are `@brain`, `@LOGIN`
   (a person) and `@agent:TASK` (the agent working on TASK). A message with no
-  mention in a public room is for people and the brain.
+  mention in a public room is for people and the brain. Mentions come from
+  the post's `mentions` and from its text, skipping text that shows source
+  rather than addresses anyone: closed code fences, inline code, `>` quoted
+  lines, git trailers (`Signed-off-by:`, `Co-authored-by:`) and spans in
+  matched quotes on one line. The text itself is stored as written.
 - **Live delivery.** Agents run headless and do not poll, so the hub pushes
   what is meant for a working agent: a message that mentions `@agent:TASK`,
   answers something the agent said, or that a person or the brain wrote in

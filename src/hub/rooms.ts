@@ -31,8 +31,20 @@ const perMinute=20,perRoomMinute=120;
 export const taskRoom=(task:number)=>`#task/${task}`;
 export const projectRoom=(repo:string)=>`#${repo}`;
 export const taskOf=(room:string)=>{const m=/^#task\/(\d+)$/.exec(room);return m?Number(m[1]):null};
-// Mentions written in the text count as well as those given.
-export const mentionsIn=(text:string)=>[...text.matchAll(/(?<![\w@/])@(brain|agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/g)].map(m=>m[1]!).filter(isMention);
+// Mentions written in the text count as well as those given. Text that shows source rather than
+// addresses anyone is skipped: closed ``` or ~~~ fences, `inline code`, > quoted lines, git trailers
+// (Signed-off-by: …, Co-authored-by: …) and spans in matched quotes on one line ("…", “…”, '…' when
+// the quotes stand apart from words, so don't/it's pair nothing). An unmatched quote skips nothing.
+// Only the mentions are worked out from this; the message keeps its text.
+const literal=[
+ /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm,
+ /(`+)[^`\n]+?\1(?!`)/g,
+ /^[ \t]*>[^\n]*$/gm,
+ /^[ \t]*[A-Za-z]+(?:-[A-Za-z]+)*-by:[^\n]*$/gim,
+ /"[^"\n]*"|“[^“”\n]*”|(?<!\w)'[^'\n]*'(?!\w)/g,
+];
+export const mentionsIn=(text:string)=>[...literal.reduce((t,re)=>t.replace(re,' '),text)
+ .matchAll(/(?<![\w@/])@(brain|agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/g)].map(m=>m[1]!).filter(isMention);
 
 export function createRoom(emit:Emit,store:Store,name:string,isPublic:boolean,task?:number){
  const r=store.db.run('INSERT INTO room (name,public,task,created_at) VALUES (?,?,?,?) ON CONFLICT DO NOTHING',[name,isPublic?1:0,task??null,store.now()]);

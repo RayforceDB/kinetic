@@ -185,6 +185,41 @@ test('the composer asks who a message would reach, and boards hear whether the b
  }finally{await h.stop()}
 });
 
+test('quoted source, code and trailers in a message address nobody; real mentions, recipients and replies still route (#47)',async()=>{
+ const {h,node,id,assign,people}=await world();
+ try{
+  const maint=await h.board(people.maint),boss=await h.board(people.boss);
+  const post=(b:typeof maint,room:string,text:string,extra:Record<string,unknown>={})=>b.request('room.post',{room,text,...extra});
+  // A quoted POSIX directive, inline and fenced code and a trailer: no mentions, the text kept as written,
+  // and the message, addressed to no person, goes to the brain.
+  const source='Put "# @requires posix" first, call `@agent:'+id+'`, like\n```\n@brain @boss\n```\nCo-authored-by: @octocat';
+  const quoted=await post(maint,'#lobby',source);
+  expect(quoted).toMatchObject({text:source,mentions:[],for:'brain'});
+  expect(await maint.request('room.route',{room:'#lobby',text:source})).toMatchObject({agents:[],brain:true,mentions:[]});
+  // Mixed with direct mentions: those still count, once each, and route to the agent and the brain.
+  const mixed=await post(maint,`#${repo}`,`@agent:${id} keep "# @requires posix" and \`@skip\`; @brain @agent:${id} ok?`);
+  expect(mixed).toMatchObject({mentions:[`agent:${id}`,'brain'],for:'brain'});
+  expect(await node.next('room.message')).toMatchObject({seq:mixed.seq});
+  // A direct mention of a person still addresses them, not the brain.
+  expect(await post(maint,'#lobby','@boss is "# @requires posix" right?')).toMatchObject({mentions:['boss']});
+  // Explicit recipients are kept whatever the text quotes, before those in the text, at most 16.
+  const many=Array.from({length:20},(_,i)=>`p${i}`);
+  expect(await post(maint,'#lobby','see `@x` and @p0',{mentions:['boss','p0']})).toMatchObject({mentions:['boss','p0']});
+  expect((await post(maint,'#lobby',many.map(x=>'@'+x).join(' '),{mentions:['boss']})).mentions).toEqual(['boss',...many.slice(0,15)]);
+  expect(await post(maint,'#lobby','"@agent:'+id+'"',{mentions:[`agent:${id}`]})).toMatchObject({mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({text:'"@agent:'+id+'"'});
+  // A reply to the agent reaches it even when all it holds is a quoted directive.
+  const said=await h.tool(assign.mcp.token,'room_post',{room:'#lobby',text:'Which directive skips it?',kind:'question'});
+  const ans=await post(boss,'#lobby','"# @requires posix"',{reply_to:said.seq});
+  expect(ans).toMatchObject({mentions:[]});
+  expect(await node.next('room.message')).toMatchObject({seq:ans.seq,reply_to:said.seq});
+  // An agent quoting @brain in code does not wake it.
+  expect((await h.tool(assign.mcp.token,'room_post',{room:'#lobby',text:'I will grep for `@brain`'})).for).toBeUndefined();
+  await Bun.sleep(50);
+  expect(node.seen('room.message')).toEqual([]);
+ }finally{await h.stop()}
+});
+
 test('read cursors: a first look reads everything, others\' messages count as unread, cursors only move forward',async()=>{
  const {h,people}=await world();
  try{
