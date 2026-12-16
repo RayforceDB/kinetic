@@ -10,10 +10,15 @@ import {fakeGitHub} from './testing';
 
 const repo='octo/project',original=`https://github.com/${repo}/pull/10`,child=`https://github.com/${repo}/pull/11`;
 const patch='diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n';
-function fixture(){
+function fixture(afterCommit?:(gh:ReturnType<typeof fakeGitHub>)=>void){
  const db=new Database(':memory:');migrate(db);
  const gh=fakeGitHub(),head=gh.addRepo(9,{id:100,full_name:repo,files:{a:'old\n'}});
- const app=githubApp({appId:1,privateKey:gh.key,fetch:gh.fetch});
+ const fetch=(async(input:string,init:RequestInit={})=>{
+  const r=await gh.fetch(input,init);
+  if(init.method==='POST'&&input.endsWith('/git/commits'))afterCommit?.(gh);
+  return r;
+ }) as typeof globalThis.fetch;
+ const app=githubApp({appId:1,privateKey:gh.key,fetch});
  const user={login:'kinetic[bot]',id:99};
  gh.refs.set(`${repo} ${branchName(1)}`,head);
  const items=gh.items.get(repo)!;
@@ -175,5 +180,53 @@ for(const receipt of ['legacy pull','pending correction','new correction','exist
   const fresh=receipt.startsWith('new');
   expect(db.query('SELECT patch,compacted FROM task WHERE id=2').get()).toEqual({patch:fresh?'':replacement,compacted:fresh?1:0});
   expect(s.since(0,1,{types:['task.journal']})[0]!.data.entries).toEqual(fresh?[]:['replacement']);
+ }finally{db.close()}
+});
+
+for(const same of [false,true])test(`pending correction after restart belongs to ${same?'this':'an earlier'} attempt`,async()=>{
+ const {db,gh,items,restart,writes,receipts}=fixture();
+ try{
+  items.pop();
+  const p=restart(),s=store(db),now=Date.now(),replacement=patch.replace('+new','+replacement');
+  db.run('UPDATE task SET attempts=1 WHERE id=2');
+  const redo=()=>{
+   p.coord.reopen(2);
+   s.write(emit=>{
+    db.run("UPDATE task SET state='done',attempts=2,patch=?,ended_at=? WHERE id=2",[replacement,now]);
+    emit('task.done','2',{attempt:2});
+   });
+  };
+  if(same)redo();
+  gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/`,status:502,times:1};
+  await p.republish(2);
+  const saved=p.coord.task(2)!;
+  expect(saved.correction).toBe('pending');
+  if(!same)redo();
+  const before=writes().length;
+  await restart().republish(2,{force:true});
+  expect(writes().slice(before)).toEqual(same?[`PATCH /repos/${repo}/git/refs/heads/${branchName(1)}`]:[]);
+  expect(gh.refs.get(`${repo} ${branchName(1)}`)).toBe(same?saved.correction_sha!:saved.ref);
+  expect(receipts()).toHaveLength(same?1:0);
+  prune(db,now+JOURNAL_DAYS*DAY);
+  expect(p.coord.task(2)!.patch).toBe(same?'':replacement);
+ }finally{db.close()}
+});
+
+for(const race of ['closed','push','head','branch','repository'])test(`correction rechecks PR after preparing commit: ${race}`,async()=>{
+ const {db,items,restart,writes,receipts}=fixture(gh=>{
+  const item=gh.items.get(repo)![0]!;
+  if(race==='closed')item.state='closed';
+  if(race==='push')gh.push(repo,branchName(1),{b:'other\n'});
+  if(race==='head')item.pr!.head='b'.repeat(40);
+  if(race==='branch')item.pr!.headRef='feature';
+  if(race==='repository')gh.installations.get(9)![0]!.id=101;
+ });
+ try{
+  items.pop();
+  const p=restart();
+  await p.publish(2,'first');
+  expect(writes().filter(c=>c.startsWith('PATCH '))).toEqual([]);
+  expect(p.coord.task(2)).toMatchObject({correction:'skipped',correction_sha:expect.any(String),patch,corrected_at:null});
+  expect(receipts()).toEqual([]);
  }finally{db.close()}
 });

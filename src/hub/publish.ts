@@ -177,47 +177,74 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // never create a commit or retry a ref update for a non-writer.
   const blocked=!isWriter(t.role)?new Skipped('not-writer',`Role ${t.role} is not a writer; Kinetic does not push its patches to pull requests.`):null;
   if(blocked&&!t.correction_sha)throw blocked;
-  const got=await call(inst,'GET',`/repos/${repo}/pulls/${t.number}`,undefined,[200,404]);
-  const pr=got.status===200?record(got.body):null;
-  if(!pr)throw new Skipped('not-kinetic',`${repo}#${t.number} is not a pull request GitHub knows.`);
-  const head=record(pr.head),base=record(pr.base),branch=typeof head?.ref==='string'?head.ref:'';
-  const sameRepo=record(head?.repo)?.id!==undefined&&record(head?.repo)?.id===record(base?.repo)?.id
-   &&String(record(head?.repo)?.full_name??repo).toLowerCase()===repo.toLowerCase();
-  const origin=sameRepo?coord.tasksForPull(repo,t.number).find(o=>o.id!==t.id&&branchName(o.id)===branch):undefined;
-  if(!origin)throw new Skipped('not-kinetic',`${repo}#${t.number} is not a pull request Kinetic opened from this repository, so Kinetic does not push to it.`);
-  if(t.target!==null&&t.target!==branch)throw new Skipped('not-kinetic',`The task was given for branch ${t.target}, and ${repo}#${t.number} is on ${branch} now.`);
+  // A task-scoped SHA may belong to a previous result. Without evidence
+  // tying it to this attempt we can recover a receipt, but not move a ref.
   const made=t.correction_sha??null;
-  const itemClosed=()=>new Skipped('item-closed',`${repo}#${t.number} is ${pr.merged===true?'merged':'closed'}.`);
-  const closed=pr.state!=='open'||pr.merged===true;
-  // After close the branch may be deleted or reused. Only the PR's frozen
-  // head can prove a lost update; never follow the live branch or write it.
-  let now:string;
-  if(closed){
-   if(!made||typeof head?.sha!=='string'||!/^[0-9a-f]{40}$/.test(head.sha))throw itemClosed();
-   now=head.sha;
-  }else{
-   const at=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);
-   const live=at.status===200?record(record(at.body)?.object)?.sha:null;
-   if(typeof live!=='string')throw new Skipped('moved',`Branch ${branch} of ${repo}#${t.number} is gone.`);
-   now=live;
-  }
-  // A commit an earlier try made: at the head, or under commits pushed on top since.
-  if(made&&now===made)return made;
-  if(made&&now!==t.ref){
-   const cmp=await call(inst,'GET',`/repos/${repo}/compare/${made}...${now}`,undefined,[200,404]);
-   const status=record(cmp.body)?.status;
-   if(cmp.status===200&&(status==='ahead'||status==='identical'))return made;
-  }
-  if(closed)throw itemClosed();
-  if(blocked)throw blocked;
-  if(now!==t.ref)throw new Skipped('moved',`Branch ${branch} of ${repo}#${t.number} is at ${now.slice(0,12)}, not at ${t.ref.slice(0,12)} the task was done for; Kinetic does not overwrite work pushed since.`);
+  if(made&&redone(t.id)&&!prepared(t,made))people='observe-only';
+  const check=async(made:string|null)=>{
+   const got=await call(inst,'GET',`/repos/${repo}/pulls/${t.number}`,undefined,[200,404]);
+   const pr=got.status===200?record(got.body):null;
+   if(!pr)throw new Skipped('not-kinetic',`${repo}#${t.number} is not a pull request GitHub knows.`);
+   const head=record(pr.head),base=record(pr.base),branch=typeof head?.ref==='string'?head.ref:'';
+   const project=db.query<{repo_id:number},[string,number]>('SELECT repo_id FROM projects WHERE lower(full_name)=lower(?) AND installation_id=? AND active=1').get(repo,inst);
+   const sameRepo=project&&[head,base].every(side=>{
+    const r=record(side?.repo);
+    return r?.id===project.repo_id&&String(r?.full_name??'').toLowerCase()===repo.toLowerCase();
+   });
+   const origin=sameRepo?coord.tasksForPull(repo,t.number).find(o=>o.id!==t.id&&branchName(o.id)===branch):undefined;
+   if(!origin)throw new Skipped('not-kinetic',`${repo}#${t.number} is not a pull request Kinetic opened from this repository, so Kinetic does not push to it.`);
+   if(t.target!==null&&t.target!==branch)throw new Skipped('not-kinetic',`The task was given for branch ${t.target}, and ${repo}#${t.number} is on ${branch} now.`);
+   const itemClosed=()=>new Skipped('item-closed',`${repo}#${t.number} is ${pr.merged===true?'merged':'closed'}.`);
+   const closed=pr.state!=='open'||pr.merged===true;
+   // After close the branch may be deleted or reused. Only the PR's frozen
+   // head can prove a lost update; never follow the live branch or write it.
+   let now:string;
+   if(closed){
+    if(!made||typeof head?.sha!=='string'||!/^[0-9a-f]{40}$/.test(head.sha))throw itemClosed();
+    now=head.sha;
+   }else{
+    const at=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);
+    const live=at.status===200?record(record(at.body)?.object)?.sha:null;
+    if(typeof live!=='string')throw new Skipped('moved',`Branch ${branch} of ${repo}#${t.number} is gone.`);
+    now=live;
+   }
+   // A commit an earlier try made: at the head, or under commits pushed on top since.
+   if(made&&now===made)return {branch,landed:true};
+   if(made&&now!==t.ref){
+    const cmp=await call(inst,'GET',`/repos/${repo}/compare/${made}...${now}`,undefined,[200,404]);
+    const status=record(cmp.body)?.status;
+    if(cmp.status===200&&(status==='ahead'||status==='identical'))return {branch,landed:true};
+   }
+   if(closed)throw itemClosed();
+   if(blocked)throw blocked;
+   if(now!==t.ref)throw new Skipped('moved',`Branch ${branch} of ${repo}#${t.number} is at ${now.slice(0,12)}, not at ${t.ref.slice(0,12)} the task was done for; Kinetic does not overwrite work pushed since.`);
+   if(head?.sha!==t.ref)throw new Skipped('moved',`Pull request ${repo}#${t.number} no longer reports the task head.`);
+   return {branch,landed:false};
+  };
+  const current=()=>{
+   const task=coord.task(t.id);
+   if(task?.state!=='done'||task.attempts!==t.attempts)throw new Skipped('superseded','Task reopened during correction.');
+  };
+  const {branch,landed}=await check(made);
+  if(made&&landed)return made;
   if(people==='observe-only')throw new Skipped('stale','The saved correction is not on the branch.');
   let sha=made;
   if(!sha){
    const {tree}=await commitAt(inst,repo,t.ref);
-   sha=await commit(t,inst,people,reader(inst,repo),t.ref,tree);
-   store.write(()=>db.run("UPDATE task SET correction_sha=?,correction='pending' WHERE id=?",[sha,t.id]));
+   const created=await commit(t,inst,people,reader(inst,repo),t.ref,tree);
+   current();
+   store.write(emit=>{
+    db.run("UPDATE task SET correction_sha=?,correction='pending' WHERE id=?",[created,t.id]);
+    emit('task.correction_prepared',String(t.id),{sha:created,attempt:t.attempts},false);
+   });
+   sha=created;
+   // Preparing objects can take time. A non-forced update alone would
+   // still accept a rewind, or move a branch after its PR was closed.
+   const latest=await check(sha);
+   if(latest.branch!==branch)throw new Skipped('moved','Pull request branch changed during correction.');
+   if(latest.landed)return sha;
   }
+  current();
   const moved=await call(inst,'PATCH',`/repos/${repo}/git/refs/heads/${branch}`,{sha,force:false},[200,201,409,422]);
   if(moved.status===200||moved.status===201)return sha;
   // Refused (not a fast-forward): somebody pushed meanwhile. Unless that was this very commit, nothing is written.
@@ -339,7 +366,12 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   });
   log({level:'info',job:'publish',task:t.id,skipped:s.reason,detail:s.message.slice(0,300)});
  };
- function saveCorrection(t:Task,sha:string,fresh=false){
+ const prepared=(t:Task,sha:string)=>!!db.query(`SELECT 1 FROM event p
+  WHERE p.subject=? AND p.type='task.correction_prepared'
+  AND json_extract(p.data,'$.attempt')=? AND json_extract(p.data,'$.sha')=?
+  AND NOT EXISTS (SELECT 1 FROM event r WHERE r.subject=p.subject AND r.type='task.reopened' AND r.seq>p.seq)`)
+  .get(String(t.id),t.attempts,sha);
+ function saveCorrection(t:Task,sha:string){
   const id=t.id;
   const url=`https://github.com/${t.repo}/pull/${t.number}`;
   const done={pushed:true as const,sha,url:`${url}/commits/${sha}`};
@@ -347,7 +379,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const saved=db.run("UPDATE task SET correction_sha=?,correction='pushed',corrected_at=?,publish_error=NULL WHERE id=? AND corrected_at IS NULL",[sha,store.now(),id]);
    if(!saved.changes)return;
    // The correction's receipt: the commit on the pull request. The pull request stays the result of the task that opened it.
-   emit('task.published',String(id),{url:done.url,kind:'correction',pull:url,sha,...writeAttempt(t,fresh)},true);
+   emit('task.published',String(id),{url:done.url,kind:'correction',pull:url,sha,...writeAttempt(t,prepared(t,sha))},true);
   });
   return done;
  }
@@ -411,13 +443,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(t.kind==='pr'){
     if(!t.corrected_at&&!pull&&t.patch.trim()){
      try{
-      const {sha,fresh}=await serial(`${t.repo.toLowerCase()}#${t.number}`,async()=>{
+      const sha=await serial(`${t.repo.toLowerCase()}#${t.number}`,async()=>{
        const current=coord.task(id);
        // Never substitute a later reopened result while waiting for the branch.
        if(!current||current.state!=='done'||current.attempts!==t.attempts)throw new Skipped('superseded','Task reopened before correction.');
-       return {sha:await correct(current,inst,people),fresh:!current.correction_sha};
+       return correct(current,inst,people);
       });
-      const done=saveCorrection(t,sha,fresh);
+      const done=saveCorrection(t,sha);
       detail=`Pushed to this pull request as ${sha.slice(0,12)}: ${done.url}`;
      }catch(e){
       if(!(e instanceof Skipped||e instanceof PatchError))throw e;
