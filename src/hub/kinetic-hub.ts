@@ -8,6 +8,7 @@ import {backup} from './backup';
 import {hasTables,migrate,schemaVersion,userVersion} from './schema';
 import {check,DEFAULT_CONFIG,init} from './setup';
 import {admin} from './admin';
+import {updateChild} from './update-child';
 
 // The kinetic-hub binary: serve, set up, check and back up a hub, and manage
 // its roles, tokens, mutes and approvals.
@@ -165,11 +166,12 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
   try{mkdirSync(dirname(target),{recursive:true,mode:0o700});backup(db,target);log({level:'info',backup:target,schema:from})}
   catch(e){db.close();say(`Not upgrading the database: the backup before the upgrade failed (${(e as Error).message}).`);return 1}
  }
+ const child=updateChild();
  let handle:ReturnType<typeof createHub>;
  try{
   migrate(db);
   const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};
-  handle=createHub({db,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
+  handle=createHub({db,updates:child?.updates,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
    ...config.releaseCheck?{releases:{}}:{}});
  }catch(e){
   db.close();
@@ -177,16 +179,38 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
   say(m.startsWith('GitHub App private key')?`${label(raw,'github-app-key')}: ${m}.`:m);
   return 2;
  }
+ let active=!child,stopping=false;
  const server=Bun.serve({hostname:config.hostname,port:config.port,tls,development:false,maxRequestBodySize:bodyLimit,idleTimeout:120,
-  fetch:(req,self)=>handle(req,self.requestIP(req)?.address??null,self),
+  fetch:(req,self)=>active?handle(req,self.requestIP(req)?.address??null,self):new Response(null,{status:503}),
   websocket:handle.websocket,
   error:()=>new Response(null,{status:500})});
  // On stderr, apart from the request log.
  say(JSON.stringify({level:'info',version:pkg.version,schema:userVersion(db),listening:server.url.href,origin:config.origin,
   github:!!config.github,webSignIn:!!config.github?.clientSecret,operators:config.operators.size,githubApp:config.githubApp?.appId??null,webhooks:!!config.webhookSecret}));
- void handle.start();
- const stop=async()=>{await handle.stop();await server.stop(true);db.close();process.exit(0)};
- process.once('SIGINT',stop);process.once('SIGTERM',stop);
+ if(!child){
+  void handle.start();
+  const stop=async()=>{await handle.stop();await server.stop(true);db.close();process.exit(0)};
+  process.once('SIGINT',stop);process.once('SIGTERM',stop);
+  return 0;
+ }
+ const stop=async(code:number)=>{
+  if(stopping)return;
+  stopping=true;
+  try{
+   active=false;
+   // bus.stop closes sockets, but a queued pump can still run while publish finishes.
+   handle.coord.pump=()=>[];
+   await Promise.all([handle.stop(),server.stop(true)]);
+   db.close();
+  }catch(e){say(`Shutdown failed: ${e}`);process.exit(1)}
+  process.exit(code);
+ };
+ process.once('SIGINT',()=>stop(0));process.once('SIGTERM',()=>stop(0));
+ child.ready(db,()=>{
+  if(active||stopping)return;
+  active=true;
+  void handle.start();
+ },stop);
  return 0;
 }
 
