@@ -276,7 +276,7 @@ test('a task left at its old head by a restart is stale when it finishes, and it
   expect(events(h,'task.stale')).toEqual([{subject:'1',repo,number:20,ref:head1,head:head2}]);
   const report=()=>events(h,'room.message').find(e=>e.report===Number(a.task));
   await until(()=>!!report());
-  expect(report().subject).toBe('#task/1');
+  expect(report().subject).toBe(`#${repo}/20`);
   expect(report().text).toContain('Fine at the old head.');
   expect(gh.comments.get(`${repo}#20`)??[]).toEqual([]);
   expect(report().text).toContain(`**Stale:** this was written for \`${head1.slice(0,12)}\``);
@@ -340,7 +340,7 @@ test('a restart after a missed push to a labelled pull request marks its finishe
   expect(status.stale).toContainEqual({role:'review',task:'1',ref:f1});
   expect(status.roles.find(x=>x.role==='review')).toMatchObject({task:'3',current:true,verdict:null});
   expect(h.hub.coord.task(1)!.verdict).toBe('approve');
-  expect(events(h,'room.message').filter(e=>e.report===1)).toEqual([expect.objectContaining({subject:'#task/1',text:expect.stringContaining('Fine at F1.')})]);
+  expect(events(h,'room.message').filter(e=>e.report===1)).toEqual([expect.objectContaining({subject:`#${repo}/21`,task:1,text:expect.stringContaining('Fine at F1.')})]);
   await until(()=>events(h,'task.publish_skipped').length===1);
   expect(events(h,'task.publish_skipped').map(e=>[e.subject,e.reason])).toEqual([['1','stale']]);
   expect(events(h,'task.published')).toEqual([]);

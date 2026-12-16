@@ -232,7 +232,7 @@ test('a populated user_version 18 database (as 1.1 left it) upgrades: user_versi
  db.run("UPDATE task SET correction='pushed',correction_sha='def',corrected_at=20 WHERE id=?",[corrected]);
  expect(migrate(db)).toEqual({from:18,to:schemaVersion});
  expect(userVersion(db)).toBe(schemaVersion);
- expect(schemaVersion).toBe(21);
+ expect(schemaVersion).toBe(22);
  expect(db.query('SELECT pin,replaced_by,replaced_at,forgotten_at FROM node ORDER BY pin').all()).toEqual([
   {pin:'gone',replaced_by:null,replaced_at:null,forgotten_at:7},{pin:'new',replaced_by:null,replaced_at:null,forgotten_at:null},{pin:'old',replaced_by:'new',replaced_at:5,forgotten_at:null}]);
  const changed=(id:number)=>db.query<{changed:number,verdict:string|null},[number]>('SELECT changed,verdict FROM task WHERE id=?').get(id);
@@ -256,4 +256,16 @@ test('a populated user_version 14 database (as 1.0.6 left it) upgrades: node col
  expect(db.query('SELECT changed,verdict FROM task ORDER BY id').all()).toEqual([{changed:1,verdict:null},{changed:0,verdict:'approve'}]);
  const fresh=new Database(':memory:');migrate(fresh);
  expect(shape(fresh)).toEqual(shape(db));
+});
+
+test('user_version 22: rooms keep whether they settled, people what they took off "Needs you", tasks their item; applied twice, nothing changes',()=>{
+ const db=new Database(':memory:');
+ for(let v=0;v<21;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ db.run("INSERT INTO room (name,public,task,created_at) VALUES ('#task/1',0,1,5)");
+ expect(migrate(db)).toEqual({from:21,to:schemaVersion});
+ expect(db.query("SELECT name,settled_at FROM room WHERE name='#task/1'").all()).toEqual([{name:'#task/1',settled_at:null}]);
+ db.run('INSERT INTO need_dismissed (account,seq,at) VALUES (1,2,3)');
+ migrations[21]!(db);
+ expect(db.query('SELECT * FROM need_dismissed').all()).toEqual([{account:1,seq:2,at:3}]);
+ expect(db.query("SELECT name FROM sqlite_schema WHERE type='index' AND name='task_item'").get()).toEqual({name:'task_item'});
 });

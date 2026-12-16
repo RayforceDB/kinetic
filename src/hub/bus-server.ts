@@ -14,7 +14,7 @@ import type {Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
-import {mentionsIn,taskOf} from './rooms';
+import {itemOf,mentionsIn,taskOf} from './rooms';
 import {nodes as nodeViews} from './nodes';
 
 // The bus (ARCHITECTURE.md, Bus): JSON-RPC 2.0 over one WebSocket per client.
@@ -236,7 +236,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const tasks=new Set<number>();
   const t=taskOf(room);if(t!==null)tasks.add(t);
   for(const m of [...mentions??[],...mentionsIn(text)]){const x=/^agent:(\d{1,15})$/.exec(m);if(x)tasks.add(Number(x[1]))}
-  return Promise.all([...tasks].slice(0,16).map(id=>access.prepareTask(who(p),id))).then(()=>{});
+  const item=itemOf(room);
+  return Promise.all([...[...tasks].slice(0,16).map(id=>access.prepareTask(who(p),id)),...item?[access.prepare(who(p),[item.repo])]:[]]).then(()=>{});
  }
  // A person's read cursor of a room moves forward only; their other boards hear it.
  function seen(p:Peer,room:string,seq:number){
@@ -343,7 +344,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(method==='room.read'){
     const r=check['room.read'](params);
     if(!r)throw new Refused('invalid','room.read takes {room, since?, last?}');
-    const task=taskOf(r.room);
+    const task=taskOf(r.room),item=itemOf(r.room);
     // People also get how far they read the room and what became of messages meant for agents.
     const read=()=>{
      const messages=rooms.read(speaker??{kind:'anonymous'},r.room,r.since,200,r.last);
@@ -351,7 +352,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
      const seen=p.kind==='person'?db.query<{seq:number},[number,string]>('SELECT seq FROM room_read WHERE account=? AND room=?').get(p.account??-1,r.room)?.seq??null:null;
      return {messages,deliveries:deliveries(r.room,messages),...p.kind==='person'?{seen}:{},brain:{online:brainOnline()}};
     };
-    return task!==null&&options.access&&speaker?.kind==='person'?options.access.prepareTask(who(p),task).then(read):read();
+    if(options.access&&speaker?.kind==='person'&&(task!==null||item))return (item?options.access.prepare(who(p),[item.repo]):options.access.prepareTask(who(p),task!)).then(read);
+    return read();
    }
    if(method==='room.route'){
     const r=check['room.route'](params);
@@ -415,6 +417,41 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    const ws=nodes.get(r.pin);
    for(const a of released)if(ws)send(ws,notify('task.cancel',{task:String(a.task),attempt:a.attempt,reason:'handoff: released by an operator'}));
    return {pin:r.pin,released};
+  }
+  // Asking a person (rooms.ts, ask): people on the board and the lead. The lead may name a task that
+  // waits on the answer.
+  if(method==='room.ask'){
+   const r=check['room.ask'](params);
+   if(!r)throw new Refused('invalid','room.ask takes {room, who, text, options?, task?}: who is a login, operators or maintainers; options 1 to 8 choices');
+   const speaker=person(p);
+   if(!speaker||p.kind==='node')throw new Refused('denied','Sign in with GitHub, or use a token, to ask');
+   if(r.task!==undefined&&p.kind!=='token')throw new Refused('denied','Only the lead makes a task wait on a question');
+   const ask=()=>{
+    const task=r.task!==undefined?Number(r.task):undefined;
+    const q=rooms.ask(speaker,r.room,r.who,r.text,{...r.options?{options:r.options}:{},...task!==undefined?{task}:{}});
+    if(task!==undefined){const t=coord.task(task);if(t&&(t.state==='assigned'||t.state==='waiting'))coord.waiting(task,t.attempts,q.seq)}
+    if(p.kind==='person'&&p.account!=null)seen(p,q.room,q.seq);
+    return q;
+   };
+   return speaker.kind==='person'?prepareFor(p,r.room,r.text).then(ask):ask();
+  }
+  // "Needs you" (board.ts, needs): what waits on this person, and taking an entry off it.
+  if(method==='needs.list'||method==='needs.dismiss'){
+   if(!options.board)throw new Refused('not-found','Unknown method');
+   if(method==='needs.list'){
+    if(!check['needs.list'](params))throw new Refused('invalid','needs.list takes no arguments');
+    const w=who(p);
+    return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({needs:options.board!.needs(w)}));
+   }
+   const r=check['needs.dismiss'](params);
+   if(!r)throw new Refused('invalid','needs.dismiss takes {seq}');
+   if(p.kind!=='person'||p.account==null)throw new Refused('denied','Sign in with GitHub to keep your list');
+   const w=who(p);
+   if(!options.board.needs(w).some(n=>n.request===r.seq))throw new Refused('invalid','That is not on your list');
+   options.board.dismiss(p.account,r.seq);
+   rooms.settle.update(rooms.message(r.seq)?.room??'');
+   for(const ws of sockets)if(ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics)send(ws,notify('needs.dismissed',{seq:r.seq}));
+   return {seq:r.seq,dismissed:true};
   }
   if(method==='room.seen'){
    const r=check['room.seen'](params);

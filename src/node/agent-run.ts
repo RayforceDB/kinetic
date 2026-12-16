@@ -123,7 +123,7 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
   (a.patch?' and its changes are already applied to this checkout':'')+'. Read the journal first, then continue from where it stopped. Do not start over. '+
   'The agent field of each event names the coding agent that wrote it (claude, codex, gemini or opencode); each writes its own event format, so read them for what was done, found and decided.');
  if(a.mcp)lines.push('',[
-  `You can ask other agents, the brain and people for advice in rooms (#task/${a.task}, #${a.repo}, #lobby) with the kinetic MCP tools (rooms_list, room_read, room_post, room_ask); leave a task_note with anything the next agent should know.`,
+  `You can ask other agents, the brain and people for advice in rooms (${a.room??`#task/${a.task}`}, your task's room; #${a.repo}, #lobby) with the kinetic MCP tools (rooms_list, room_read, room_post, room_ask); leave a task_note with anything the next agent should know.`,
   'Mention @brain or a person (@LOGIN) when you need advice; other agents only see messages that mention them (@agent:TASK) or are in their own task thread.',
   'Before risky or irreversible actions (deleting large amounts of code, changing CI, touching secrets or credentials) call approval_request {text} and wait for the decision.',
   'You may split off independent parts with task_spawn {role, title, prompt} (the prompt must stand on its own) and collect their results with task_await.',

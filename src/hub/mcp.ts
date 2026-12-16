@@ -8,7 +8,7 @@ import {hashToken,parseRequires} from './coordinator';
 import {api as restApi} from './api';
 import {Refused,type Attempt,type Coordinator} from './coordinator';
 import {mediaType,readText} from './http';
-import {RoomError,taskRoom,toMessage,type Rooms,type Speaker} from './rooms';
+import {RoomError,roomOfTask,toMessage,type Message,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {createTokenLogged,mute,revokeTokenLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
 import {isKineticLabel,ItemsError,type ItemState,type ProjectItems} from './project-items';
@@ -408,12 +408,34 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    }},
   'room_create':{description:'Create a room, #name. Public rooms are readable by anyone and on the site.',inputSchema:obj({room:S,public:B},['room']),
    run:a=>({created:rooms.create(String(a.room),a.public!==false)})},
+  'ask':{description:'Ask a person a question and wait for the answer: the way to escalate. A plain message is never an escalation; this one goes to the person\'s "Needs you" list on the board. who: a GitHub login, operators (every operator of the hub) or maintainers (the maintainers of the room\'s project). options: what to pick from, if the answer is a choice. room: where to ask (an item\'s room #owner/repo/N, a project\'s room); with task, the task\'s room by default, and that task waits on the answer as on an approval (the answer resumes it). Returns answer null when nobody answered in time: the question stays on their list; call again with question to keep waiting.',
+   inputSchema:obj({who:S,text:S,room:S,task:taskId,options:{type:'array',items:S,minItems:1,maxItems:8},question:I,wait_seconds:waitS}),
+   run:async(a,c)=>{
+    let q:Message;
+    if(a.question!==undefined){
+     const m=rooms.message(Number(a.question));
+     if(!m||m.kind!=='question')throw new ToolError('question is not a question');
+     q=m;
+    }else{
+     if(typeof a.who!=='string'||typeof a.text!=='string')throw new ToolError('Give who and text, or question');
+     const task=a.task===undefined?undefined:id(a.task);
+     const room=typeof a.room==='string'?a.room:task!==undefined?roomOfTask(db,task):null;
+     if(!room)throw new ToolError('Give room, or task');
+     const r=check['room.ask']({room,who:a.who,text:a.text,...a.options!==undefined?{options:a.options}:{}});
+     if(!r)throw new ToolError('who is a login, operators or maintainers; text 1 to 16384 bytes; options 1 to 8, each 1 to 200 characters');
+     q=rooms.ask(speaker(c),room,r.who,r.text,{...r.options?{options:r.options}:{},...task!==undefined?{task}:{}});
+     if(task!==undefined){const t=coord.task(task);if(t&&(t.state==='assigned'||t.state==='waiting'))coord.waiting(task,t.attempts,q.seq)}
+    }
+    const reply=await rooms.answer(q.seq,q.room,wait(a.wait_seconds,0),undefined,'answer');
+    return {question:q.seq,room:q.room,answer:reply?{text:reply.text,from:reply.from,seq:reply.seq}:null};
+   }},
  };
  const shared:Record<string,Tool>={
-  'rooms_list':{description:'Rooms you can read, with message counts.',inputSchema:obj({}),run:(_,c)=>rooms.list(speaker(c))},
-  'room_read':{description:'Messages in a room after a sequence number. Agents see their own task thread, and elsewhere what mentions them.',
+  'rooms_list':{description:'Rooms you can read, with message counts. A task\'s or an item\'s room settles when its work is over (no live task, nothing unanswered): settled rooms are left out unless settled is true.',
+   inputSchema:obj({settled:B}),run:(a,c)=>rooms.list(speaker(c),{settled:a.settled===true})},
+  'room_read':{description:'Messages in a room after a sequence number. Agents see all of their own task\'s room (its item\'s room, #owner/repo/N), and elsewhere what mentions them.',
    inputSchema:obj({room:S,since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000}},['room']),run:(a,c)=>rooms.read(speaker(c),String(a.room),a.since??0,a.limit??200)},
-  'room_post':{description:'Post in a room. Mention @brain, @LOGIN or @agent:TASK to reach them. Answers and approval replies give reply_to.',
+  'room_post':{description:'Post in a room. Mention @brain, @LOGIN, @operators, @maintainers or @agent:TASK to reach them. Answers and approval replies give reply_to. A settled room (its work is over) takes no more posts from agents.',
    inputSchema:obj({room:S,text:S,kind:{type:'string',enum:MESSAGE_KINDS},mentions:{type:'array',items:S},reply_to:I,decision:{type:'string',enum:['approve','deny']}},['room','text']),
    run:(a,c)=>{
     const p=check['room.post'](a);
@@ -423,22 +445,38 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  };
  const agentTools:Record<string,Tool>={
   ...shared,
-  'room_ask':{description:'Ask a question in a room and wait for the first answer (a reply to it). Returns answer null if nobody answers in time; carry on and read the room later.',
-   inputSchema:obj({room:S,question:S,mentions:{type:'array',items:S},wait_seconds:waitS},['room','question']),
+  'room_ask':{description:'Ask a question in a room and wait for the first answer (a reply to it). Without who it goes to the brain (or whom mentions name); returns answer null if nobody answers in time: carry on and read the room later. With who (a GitHub login, operators or maintainers) it asks a person: it goes to their "Needs you" list, and your task waits on the answer as on an approval; call again with request to keep waiting.',
+   inputSchema:obj({room:S,question:S,mentions:{type:'array',items:S},who:S,options:{type:'array',items:S,minItems:1,maxItems:8},request:I,wait_seconds:waitS},['room']),
    run:async(a,c)=>{
-    const q=rooms.post(speaker(c),String(a.room),String(a.question),{kind:'question',mentions:Array.isArray(a.mentions)?a.mentions:['brain']});
+    if(a.request!==undefined){
+     const m=rooms.message(Number(a.request));
+     if(!m||m.kind!=='question'||(m.from as {task?:unknown}).task!==agent(c).task)throw new ToolError('request is not a question you asked');
+     const reply=await rooms.answer(m.seq,m.room,wait(a.wait_seconds,maxWaitS),ended(c),'answer');
+     return {question:m.seq,answer:reply,...reply?{}:{pending:true}};
+    }
+    if(typeof a.question!=='string')throw new ToolError('Give question, or request');
+    if(a.who!==undefined){
+     const at=agent(c);
+     const r=check['room.ask']({room:a.room,who:a.who,text:a.question,...a.options!==undefined?{options:a.options}:{}});
+     if(!r)throw new ToolError('who is a login, operators or maintainers; options 1 to 8, each 1 to 200 characters');
+     const q=rooms.ask(speaker(c),r.room,r.who,r.text,r.options?{options:r.options}:{});
+     coord.waiting(at.task,at.n,q.seq);
+     const reply=await rooms.answer(q.seq,q.room,wait(a.wait_seconds,maxWaitS),ended(c),'answer');
+     return {question:q.seq,answer:reply,...reply?{}:{pending:true}};
+    }
+    const q=rooms.post(speaker(c),String(a.room),a.question,{kind:'question',mentions:Array.isArray(a.mentions)?a.mentions:['brain']});
     return {question:q.seq,answer:await rooms.answer(q.seq,q.room,wait(a.wait_seconds,120),ended(c))};
    }},
-  'task_note':{description:'Leave a note in your task thread for whoever continues this work.',inputSchema:obj({text:S},['text']),
-   run:(a,c)=>rooms.post(speaker(c),taskRoom(agent(c).task),String(a.text),{kind:'note'})},
+  'task_note':{description:'Leave a note in your task\'s room for whoever continues this work.',inputSchema:obj({text:S},['text']),
+   run:(a,c)=>rooms.post(speaker(c),roomOfTask(db,agent(c).task),String(a.text),{kind:'note'})},
   'approval_request':{description:'Ask a person to approve something before you do it, and wait for the decision. Give request instead of text to keep waiting on an earlier one.',
    inputSchema:obj({text:S,request:I,wait_seconds:waitS}),
    run:async(a,c)=>{
-    const at=agent(c),room=taskRoom(at.task);
+    const at=agent(c),room=roomOfTask(db,at.task);
     let seq:number;
     if(a.request!==undefined){
      const m=rooms.message(Number(a.request));
-     if(!m||m.room!==room||m.kind!=='approval.request')throw new ToolError('request is not an approval request in your task thread');
+     if(!m||m.room!==room||m.kind!=='approval.request')throw new ToolError('request is not an approval request in your task\'s room');
      seq=m.seq;
     }else{
      if(typeof a.text!=='string')throw new ToolError('Give text, or request');
@@ -517,8 +555,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const asked=m.params?.protocolVersion;
     return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
      serverInfo:{name:'kinetic-hub',version:pkg.version},
-     instructions:c.kind==='brain'?'Run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions (item_give instructions, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and you publish it once with draft_publish when draft_status says it is ready; answer agents in rooms; see what agents are free for (capacity, nodes_list, node_get; hub.idle on the bus topic capacity).'
-      :`You are the agent on Kinetic task ${c.attempt.task}. Use rooms to ask and answer, task_note for whoever continues, approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
+     instructions:c.kind==='brain'?'Run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions (item_give instructions, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and you publish it once with draft_publish when draft_status says it is ready; answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for (capacity, nodes_list, node_get; hub.idle on the bus topic capacity).'
+      :`You are the agent on Kinetic task ${c.attempt.task}; your task's room is ${roomOfTask(db,c.attempt.task)}. Use rooms to ask and answer, room_ask with who to ask a person (your task waits on the answer), task_note for whoever continues, approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
    case 'ping':return ok({});
    case 'tools/list':return ok({tools:Object.entries(tools).map(([name,t])=>({name,description:t.description,inputSchema:t.inputSchema}))});

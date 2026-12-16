@@ -1,4 +1,5 @@
-import {createRoom,taskRoom,textLimit} from './rooms';
+import {createRoom,ensureRoom,itemOf,itemRoom,textLimit} from './rooms';
+import {taskRoomsSql} from './room-names';
 import {GitHubError,type GitHubApp} from './github-app';
 import {clip,redoneSQL,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,patchContained,PatchError} from './patch';
@@ -64,7 +65,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  };
  // The room event is its own durable receipt. published_at would expose the
  // output on the public board; a report is independent of any GitHub write.
- const reportedSQL=`EXISTS (SELECT 1 FROM event WHERE subject='#task/'||task.id AND type='room.message' AND json_extract(data,'$.report')=task.id
+ const reportedSQL=`EXISTS (SELECT 1 FROM event WHERE subject IN ${taskRoomsSql('task')} AND type='room.message' AND json_extract(data,'$.report')=task.id
   AND (json_extract(data,'$.attempt')=task.attempts OR (json_extract(data,'$.attempt') IS NULL AND NOT ${redoneSQL})))`;
  // Errors and GitHub receipts survive reopen. Only a republish requested since
  // the last reopen authorizes retries for this result, including after restart.
@@ -76,8 +77,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  function report(t:Task,detail=''){
   store.write(emit=>{
    if(reported(t))return;
-   const room=taskRoom(t.id);
-   createRoom(emit,store,room,false,t.id);
+   const room=ensureRoom(emit,store,t);
    const stale=t.stale_at!==null?`**Stale:** this was written for \`${t.ref.slice(0,12)}\`.\n\n`:'';
    const output=t.output||'(The agent finished without a message.)';
    const footer=detail?'\n\n'+detail:'';
@@ -90,7 +90,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     text=stale+clip(output,budget-Buffer.byteLength(tail))+notice+tail;
    }
    // Like coordinator.hubNote: never route mentions from model output.
-   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[],report:t.id,attempt:t.attempts},false);
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[],report:t.id,attempt:t.attempts,...itemOf(room)?{task:t.id}:{}},false);
   });
  }
  const pullMissing=(t:Task)=>!t.pull_url&&!t.corrected_at&&!!t.patch.trim();
@@ -597,9 +597,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
       if(!reported(t))report(t,notice);
       else if(!db.query(`SELECT 1 FROM event WHERE subject=? AND type='task.patch_rejected'
        AND json_extract(data,'$.attempt')=? AND json_extract(data,'$.error')=?`).get(String(id),t.attempts,error)){
-       const room=taskRoom(id);
-       createRoom(emit,store,room,false,id);
-       emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:notice,mentions:[]},false);
+       const room=ensureRoom(emit,store,t);
+       emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:notice,mentions:[],...itemOf(room)?{task:id}:{}},false);
       }
       db.run('UPDATE task SET publish_error=? WHERE id=?',[reason,id]);
       emit('task.patch_rejected',String(id),{error,step:'pull_request',attempt:t.attempts},false);
@@ -684,9 +683,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(!st.ready)throw new Refused('invalid',`The draft of ${d.repo}#${number} is not ready at revision ${st.revision}: ${st.blockers.map(b=>b.detail).join('; ')}`);
   const last=latestRevision(db,d.id)!;
   const say=(text:string)=>store.write(emit=>{
-   const room=taskRoom(last.task);
-   createRoom(emit,store,room,false,last.task);
-   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[]},false);
+   const t=coord.task(last.task);
+   const room=t?ensureRoom(emit,store,t):itemRoom(d.repo,d.number);
+   if(!t)createRoom(emit,store,room,false);
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[],...itemOf(room)?{task:last.task}:{}},false);
   });
   if(d.state==='open'){
    store.write(emit=>{

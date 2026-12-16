@@ -1,4 +1,5 @@
 import {test,expect} from 'bun:test';
+import {roomOfTask} from './room-names';
 import {fakeGitHub,shipDraft,startHub,type StartedHub} from './testing';
 import {roleFor,sign} from './github-events';
 
@@ -377,7 +378,7 @@ test('a finished task is published: a pull request with co-author trailers, then
   expect(pr.body).toContain('[alice](https://github.com/alice), [bob](https://github.com/bob)');
   expect(pr.body).not.toMatch(/@(alice|bob)\b/);
   expect(events(h,"room.message").find(e=>e.report===issue.id)).toMatchObject({mentions:[],text:expect.stringMatching(/^Fixed: @someone see #12.\n\n\*\*Draft revision 1\*\* of octo\/project#6./)});
-  expect(events(h,"room.message").filter(e=>e.subject===`#task/${issue.id}`).at(-1)).toMatchObject({mentions:[],text:`Draft revision 1 published as ${pr.html_url}. Why: ready`});
+  expect(events(h,"room.message").filter(e=>(e.subject===roomOfTask(h.db,issue.id)&&(e.task===undefined||e.task===issue.id))).at(-1)).toMatchObject({mentions:[],text:`Draft revision 1 published as ${pr.html_url}. Why: ready`});
   expect(events(h,"task.published").map(e=>e.kind)).toEqual(["pull_request"]);
   // The issue's request is met: its kinetic label comes off (issue 6 had kinetic:fix); the pull request keeps its own.
   expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual([]);
@@ -423,12 +424,13 @@ test('reviews and inapplicable patches leave private notes',async()=>{
    [review.task,'Looks right.',null],
    [fix.task,'Tried.\n\n**Draft revision 1** of octo/project#6. It stays inside Kinetic: reviews run on it here, and the lead publishes it as a pull request (draft_publish) once the roles the project requires approved it.',reason],
   ] as const){
-   const room=`#task/${id}`;
-   expect(reports.find(e=>e.report===Number(id))).toMatchObject({subject:room,kind:'note',attempt:1,text,mentions:[]});
-   expect(h.db.query('SELECT public,task FROM room WHERE name=?').get(room)).toEqual({public:0,task:Number(id)});
+   const room=roomOfTask(h.db,Number(id));
+   expect(reports.find(e=>e.report===Number(id))).toMatchObject({subject:room,task:Number(id),kind:'note',attempt:1,text,mentions:[]});
+   // The issue's room: no task of its own.
+   expect(h.db.query('SELECT public,task FROM room WHERE name=?').get(room)).toEqual({public:0,task:null});
    expect(h.hub.coord.task(Number(id))).toMatchObject({state:'done',pull_url:null,comment_url:null,published_at:null,publish_error});
   }
-  expect(events(h,'room.message').filter(e=>e.subject===`#task/${fix.task}`).at(-1)).toMatchObject({text:`**No pull request:** ${reason}`});
+  expect(events(h,'room.message').filter(e=>(e.subject===roomOfTask(h.db,Number(fix.task))&&(e.task===undefined||e.task===Number(fix.task)))).at(-1)).toMatchObject({text:`**No pull request:** ${reason}`});
   expect(h.db.query("SELECT seq FROM event WHERE public=1 AND type IN ('room.message','task.patch_rejected')").all()).toEqual([]);
   // No pull request opened, so the issue keeps its label.
   expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual(['kinetic:fix']);

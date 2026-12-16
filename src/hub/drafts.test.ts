@@ -1,4 +1,6 @@
 import {test,expect} from 'bun:test';
+import {activeReason} from './settle';
+import {roomOfTask} from './room-names';
 import {Database} from 'bun:sqlite';
 import {createToken} from './tokens';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
@@ -76,7 +78,7 @@ test('an issue\'s result is a draft revision: reviewed inside Kinetic on drafts-
   expect(given).toMatchObject({role:'fix',why:{pending:true}});
   const writer=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='fix')!;
   expect(writer).toMatchObject({draft_rev:1,patch:rev1,why:'Review found the bound check missing.'});
-  expect(events(h,'room.message').some(e=>e.subject===`#task/${writer.id}`&&e.text==='Why this task: Review found the bound check missing.')).toBe(true);
+  expect(events(h,'room.message').some(e=>(e.subject===roomOfTask(h.db,writer.id)&&(e.task===undefined||e.task===writer.id))&&e.text==='Why this task: Review found the bound check missing.')).toBe(true);
   const wa=await older.next('task.assign');
   expect(wa).toMatchObject({task:String(writer.id),patch:rev1,draft:{revision:1}});
   expect(wa.draft.patch).toBeUndefined();
@@ -195,11 +197,16 @@ test('writer rounds: past the budget the lead is refused and the maintainers and
   const asked=events(h,'draft.asked');
   expect(asked).toHaveLength(1);
   const question=events(h,'room.message').find(e=>e.kind==='question')!;
-  expect(question).toMatchObject({mentions:['operators'],from:{kind:'brain',name:'hub'}});
+  expect(question).toMatchObject({mentions:['operators','maintainers'],from:{kind:'brain',name:'hub'}});
   expect(question.text).toStartWith('@operators and the maintainers of octo/project: the draft for octo/project#6 has used its 1 writer round');
   expect(labelled()).toBe(before);
   // An operator answers in the room: one more round.
   const board=await h.board(h.signIn('boss',5));
+  // The question is in the issue's room and on the operators' "Needs you"; the unpublished draft keeps the room active.
+  expect(asked[0]!.room).toBe('#octo/project/6');
+  expect((await board.request('needs.list')).needs).toEqual([expect.objectContaining({kind:'question',request:question.seq,room:'#octo/project/6',to:'operators'})]);
+  expect(activeReason(h.db,'#octo/project/6')).toBe('draft');
+  expect(h.db.query("SELECT settled_at FROM room WHERE name='#octo/project/6'").get()).toEqual({settled_at:null});
   await board.request('room.post',{room:asked[0]!.room,text:'Go on, one more.',kind:'answer',reply_to:question.seq});
   await Bun.sleep(20);
   expect(events(h,'draft.granted')).toEqual([expect.objectContaining({granted:1,by:{login:'boss'}})]);
@@ -239,7 +246,7 @@ test('migration 21 moves pull_request.kinetic rules to draft.revised and adds th
  db.run("INSERT INTO rule (name,project,spec,version,updated_at) VALUES ('gate','',?,2,1),('people','',?,1,1)",[
   JSON.stringify({on:['pull_request.kinetic','pull_request.synchronize'],roles:[{role:'review'}],when:{}}),JSON.stringify({on:['pull_request.opened'],roles:[{role:'review'}],when:{}})]);
  migrations[20]!(db);db.run('PRAGMA user_version=21');
- expect(userVersion(db)).toBe(schemaVersion);
+ expect(userVersion(db)).toBe(21);
  expect(db.query('SELECT name,spec,version FROM rule ORDER BY name').all().map((r:any)=>[r.name,JSON.parse(r.spec).on,r.version])).toEqual([
   ['gate',['draft.revised','pull_request.synchronize'],3],['people',['pull_request.opened'],1]]);
  expect(db.query("SELECT json_extract(data,'$.on') AS on_ FROM event WHERE type='rule.defined'").all()).toEqual([{on_:'["draft.revised","pull_request.synchronize"]'}]);
@@ -278,7 +285,7 @@ test('a review whose draft revision and own work exceed a bus frame starts afres
   expect(b.seen('task.assign')).toEqual([]);
   expect(h.hub.coord.task(v.id)).toMatchObject({state:'abandoned'});
   expect(events(h,'task.abandoned')).toEqual([expect.objectContaining({subject:String(v.id),reason:'too-large'})]);
-  expect(events(h,'room.message').filter(e=>e.subject===`#task/${v.id}`).at(-1)!.text).toContain('more than one bus frame');
+  expect(events(h,'room.message').filter(e=>(e.subject===roomOfTask(h.db,v.id)&&(e.task===undefined||e.task===v.id))).at(-1)!.text).toContain('more than one bus frame');
  }finally{await h.stop()}
 });
 

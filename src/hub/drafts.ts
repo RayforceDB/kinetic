@@ -1,6 +1,6 @@
 import type {Database} from 'bun:sqlite';
 import {isWriter} from './rules';
-import {createRoom,taskOf,taskRoom} from './rooms';
+import {createRoom,itemRoom,taskOf} from './rooms';
 import type {Emit,Store} from './store';
 import type {Access} from './access';
 
@@ -45,11 +45,9 @@ export function patchFiles(patch:string):string[]{
  for(const m of patch.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)){out.add(m[1]!);out.add(m[2]!)}
  return [...out];
 }
-// Where the draft talks to people: the room of the task that wrote its latest revision. One helper,
-// so the room can move (one room per item) without touching its callers.
-export function draftRoom(db:Database,d:Draft):string|null{
- const last=latestRevision(db,d.id);
- return last?taskRoom(last.task):null;
+// Where the draft talks to people: its issue's room (rooms.ts), where its writers and reviewers talk.
+export function draftRoom(_db:Database,d:Draft):string|null{
+ return itemRoom(d.repo,d.number);
 }
 const note=(emit:Emit,room:string,text:string,o:{kind?:'note'|'question',mentions?:string[]}={})=>
  emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:o.kind??'note',text,mentions:o.mentions??[]},false);
@@ -184,7 +182,7 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
    const text=[`@operators and the maintainers of ${now.repo}: the draft for ${now.repo}#${now.number} has used its ${rounds+now.granted} writer round${rounds+now.granted===1?'':'s'} `+
     `(revision ${last.n}${now.pull_url?`, published as ${now.pull_url}`:''}), so the hub gives no more writer tasks on it. ${why}`,'',
     'Answer this question (reply to it) to grant one more round, or give the item to agents yourself; read the draft with draft_status.'].join('\n');
-   const e=note(emit,room,text,{kind:'question',mentions:['operators']});
+   const e=note(emit,room,text,{kind:'question',mentions:['operators','maintainers']});
    db.run('UPDATE draft SET question=?,updated_at=? WHERE id=?',[e.seq,store.now(),now.id]);
    emit('draft.asked',`${now.repo}#${now.number}`,{repo:now.repo,number:now.number,draft:now.id,question:e.seq,room},false);
    return e.seq;
@@ -245,9 +243,8 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
   if(e.type==='room.message'&&typeof e.data?.reply_to==='number'&&e.data.from?.kind==='person'&&['answer','message'].includes(e.data.kind??'message')){
    const d=db.query<Draft,[number]>("SELECT * FROM draft WHERE question=? AND state<>'closed'").get(e.data.reply_to);
    if(!d)return;
-   const task=taskOf(e.subject);
    const who={kind:'person' as const,login:String(e.data.from.login??''),account:typeof e.data.from.account==='number'?e.data.from.account:null};
-   if(task!==null&&o.access&&!o.access.approves(who,task))return;
+   if(o.access&&!o.access.maintains(who,d.repo))return;
    grant(d,{login:who.login});
   }
   else if(e.type==='item.closed'){

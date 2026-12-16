@@ -1,15 +1,23 @@
-import {FOR_BRAIN,isMention,isRoom,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
+import {FOR_BRAIN,isAddress,isMention,isRoom,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
 import type {Access} from './access';
+import {itemOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
+import {addressesPerson,settling} from './settle';
+export {itemOf,itemRoom,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
 
 // Chat rooms (ARCHITECTURE.md, Rooms). A message is a room.message event; its
-// seq is its id. #lobby and one room per project are public; #task/ID is the
-// task's thread, readable by operators, the brain, the maintainers of the task's
-// repository and the contributors whose agents worked on the task (access.ts);
-// rooms the owner or brain create may be either. Maintainers, operators and the
-// brain decide approval requests.
-// Mentions route messages: outside its own thread an agent sees only what
-// mentions @agent:TASK or answers something it said.
+// seq is its id. #lobby and one room per project are public. An issue or pull
+// request has one room, #owner/repo/N, for all the work on it: each task's
+// reports, notes and agents' messages there carry the task (task on the message).
+// A subtask, and a task that had one before 1.2.0, keeps its own thread, #task/ID
+// (room-names.ts). Both are readable by operators, the brain, the maintainers of
+// the repository and the contributors whose agents worked on the item or task
+// (access.ts); rooms the owner or brain create may be either. Maintainers,
+// operators and the brain decide approval requests. A task's or an item's room
+// settles when its work is over (settle.ts): agents may no longer post there.
+// Mentions route messages: outside its own room an agent sees only what
+// mentions @agent:TASK or answers something it said. @operators and @maintainers
+// address people by what they do (unread counts, "Needs you"; board.ts).
 // Someone always answers (recipients below): a message reaches the agents working
 // now that it is meant for (the bus pushes it to their nodes), and one a person wrote
 // that reaches no working agent and names no other person is for the brain: its
@@ -20,17 +28,16 @@ export type Speaker=
  |{kind:'person',login:string,account:number|null,key:string}
  |{kind:'brain',name:string,key:string};
 export type Reader={kind:'anonymous'}|Speaker;
-export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof FOR_BRAIN};
+// task: the task a message in an item's room belongs to (the board threads them). options: what a
+// question offers to pick from.
+export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof FOR_BRAIN,task?:number,options?:string[]};
 // A running attempt a message goes to: the task, the attempt and the node that runs it.
 export type Recipient={task:number,attempt:number,node:string};
-export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny'};
+export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:string[]};
 export class RoomError extends Error{constructor(readonly code:'not-found'|'denied'|'muted'|'busy'|'invalid',message:string){super(message)}}
 
 export const textLimit=16*1024;
 const perMinute=20,perRoomMinute=120;
-export const taskRoom=(task:number)=>`#task/${task}`;
-export const projectRoom=(repo:string)=>`#${repo}`;
-export const taskOf=(room:string)=>{const m=/^#task\/(\d+)$/.exec(room);return m?Number(m[1]):null};
 // Mentions written in the text count as well as those given. Text that shows source rather than
 // addresses anyone is skipped: code blocks, `inline code` (a run of backticks closed by the next run
 // of the same length on the line), > quoted lines, git trailers (Signed-off-by: …, Co-authored-by: …)
@@ -261,14 +268,33 @@ export function createRoom(emit:Emit,store:Store,name:string,isPublic:boolean,ta
  if(r.changes)emit('room.created',name,{public:isPublic},isPublic);
  return r.changes>0;
 }
+// Makes a task's room if it is not there yet (in a write): its item's, or its own thread.
+export function ensureRoom(emit:Emit,store:Store,t:TaskRef){
+ const name=roomFor(store.db,t);
+ createRoom(emit,store,name,false,name===taskRoom(t.id)?t.id:undefined);
+ return name;
+}
 export const toMessage=(e:HubEvent):Message=>({seq:e.seq,ts:e.ts,room:e.subject,from:e.data.from,kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
- ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{},...e.data.for===FOR_BRAIN?{for:FOR_BRAIN}:{}});
+ ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{},...e.data.for===FOR_BRAIN?{for:FOR_BRAIN}:{},
+ ...typeof e.data.task==='number'?{task:e.data.task}:{},...Array.isArray(e.data.options)?{options:e.data.options}:{}});
+// The task a message is about: its tag, the agent that wrote it, or its thread's task.
+export const taskOfMessage=(m:Pick<Message,'room'|'from'|'task'>):number|null=>m.task??(m.from.kind==='agent'&&typeof m.from.task==='number'?m.from.task:taskOf(m.room));
 
-export function rooms(store:Store,onApproval?:(task:number,request:number,decision:'approve'|'deny')=>void,access?:Access){
+export function rooms(store:Store,onApproval?:(task:number,request:number,decision:string)=>void,access?:Access){
  const {db}=store;
+ const settle=settling(store);
  const recent=new Map<string,number[]>();
  const deliverers=new Set<(m:Message,to:Recipient[])=>void>();
- const room=(name:string)=>db.query<{name:string,public:number,task:number|null},[string]>('SELECT name,public,task FROM room WHERE name=?').get(name);
+ const room=(name:string)=>db.query<{name:string,public:number,task:number|null,settled_at:number|null},[string]>('SELECT name,public,task,settled_at FROM room WHERE name=?').get(name);
+ // #task/ID of a task that talks in its item's room (an older node names its room so) is that room.
+ const resolve=(name:string)=>{const t=taskOf(name);return t!==null&&!room(name)&&db.query('SELECT 1 FROM task WHERE id=?').get(t)?roomOfTask(db,t):name};
+ const workedItem=(item:{repo:string,number:number},account:number|null)=>account!==null&&!!db.query('SELECT 1 FROM attempt a JOIN task t ON t.id=a.task WHERE lower(t.repo)=? AND t.number=? AND a.account=?').get(item.repo,item.number,account);
+ // The item an agent's task is on.
+ const itemOfTask=(task:number)=>{const t=db.query<{repo:string,number:number},[number]>('SELECT repo,number FROM task WHERE id=?').get(task);return t?{repo:t.repo.toLowerCase(),number:t.number}:null};
+ const sameItem=(a:{repo:string,number:number}|null,b:{repo:string,number:number}|null)=>!!a&&!!b&&a.repo===b.repo&&a.number===b.number;
+ // The live tasks that talk in an item's room (not subtasks, not tasks with their own thread).
+ const itemTasks=(item:{repo:string,number:number})=>db.query<{id:number},[string,number]>(`SELECT t.id FROM task t WHERE lower(t.repo)=? AND t.number=? AND t.parent IS NULL
+  AND t.state IN ('open','assigned','waiting') AND NOT EXISTS (SELECT 1 FROM room r WHERE r.name='#task/'||t.id) ORDER BY t.id`).all(item.repo,item.number).map(r=>r.id);
  const worked=(task:number,account:number|null)=>account!==null&&!!db.query('SELECT 1 FROM attempt WHERE task=? AND account=?').get(task,account);
  const message=(seq:number)=>{const e=store.since(seq-1,1)[0];return e&&e.seq===seq&&e.type==='room.message'?toMessage(e):null};
  // The attempt running a task now, if one is.
@@ -283,7 +309,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  //   those). A person's message reaches it only if that person may read the task's thread.
  // - The brain gets what mentions it (@brain or a token's name), and what a person writes that reaches
  //   no working agent and is not addressed to another person (a mention, or an answer to a person).
- function recipients(m:Pick<Message,'room'|'from'|'kind'|'mentions'|'reply_to'>,sender?:Speaker,replied?:Message|null):{agents:Recipient[],brain:boolean}{
+ function recipients(m:Pick<Message,'room'|'from'|'kind'|'mentions'|'reply_to'|'task'>,sender?:Speaker,replied?:Message|null):{agents:Recipient[],brain:boolean}{
   const from=m.from as {kind?:string,task?:number};
   const self=from.kind==='agent'?from.task:undefined;
   const r=replied!==undefined?replied:m.reply_to!==undefined?message(m.reply_to):null;
@@ -299,8 +325,14 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    for(const x of m.mentions){const t=/^agent:(\d{1,15})$/.exec(x);if(t)add(Number(t[1]))}
    const rf=r?.from as {kind?:string,task?:unknown}|undefined;
    if(rf?.kind==='agent'&&typeof rf.task==='number')add(rf.task);
-   const own=taskOf(m.room);
-   if(own!==null&&m.kind!=='note'&&(from.kind==='person'||from.kind==='brain'))add(own);
+   const own=taskOf(m.room),item=itemOf(m.room),speaks=m.kind!=='note'&&(from.kind==='person'||from.kind==='brain');
+   if(own!==null&&speaks)add(own);
+   // In an item's room a person or the lead speaks to the task the message is about (an answer to
+   // something about it), else to every task working there now.
+   if(item&&speaks){
+    if(typeof m.task==='number')add(m.task);
+    else if(!r)for(const t of itemTasks(item))add(t);
+   }
   }
   const agents=[...out.values()];
   if(from.kind==='brain')return {agents,brain:false};
@@ -317,6 +349,12 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(!r)return false;
   if(r.public)return true;
   if(who.kind==='brain'||access?.operator(who))return true;
+  const item=itemOf(name);
+  if(item){
+   if(who.kind==='agent')return sameItem(itemOfTask(who.task),item);
+   if(who.kind==='person')return access?access.seesItem(who,item.repo,item.number):workedItem(item,who.account);
+   return false;
+  }
   const task=r.task??taskOf(name);
   if(task===null)return false;
   if(who.kind==='agent')return who.task===task;
@@ -324,8 +362,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return false;
  }
  // Whether a message reaches this reader: agents outside their thread only see what is meant for them.
- function routed(who:Reader,m:Message,own:Set<number>):boolean{
-  if(who.kind!=='agent'||taskOf(m.room)===who.task)return true;
+ function routed(who:Reader,m:Message,own:Set<number>,home=false):boolean{
+  if(who.kind!=='agent'||home||taskOf(m.room)===who.task)return true;
   return m.mentions.includes(`agent:${who.task}`)||(m.reply_to!==undefined&&own.has(m.reply_to))||(m.from.kind==='agent'&&m.from.task===who.task);
  }
  const ownSeqs=(who:Reader,name:string)=>new Set(who.kind!=='agent'?[]:db.query<{seq:number},[string,number]>(
@@ -347,30 +385,52 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(!isRoom(name))throw new RoomError('invalid','Invalid room name');
   if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>textLimit)throw new RoomError('invalid',`Messages are 1 to ${textLimit} bytes`);
   if(!MESSAGE_KINDS.includes(kind))throw new RoomError('invalid','Unknown message kind');
-  if(opts.mentions!==undefined&&(!Array.isArray(opts.mentions)||opts.mentions.length>16||!opts.mentions.every(isMention)))throw new RoomError('invalid','Mentions are brain, LOGIN or agent:TASK, at most 16');
+  if(opts.mentions!==undefined&&(!Array.isArray(opts.mentions)||opts.mentions.length>16||!opts.mentions.every(isMention)))throw new RoomError('invalid','Mentions are brain, LOGIN, operators, maintainers or agent:TASK, at most 16');
+  if(opts.options!==undefined&&(kind!=='question'||!Array.isArray(opts.options)||!opts.options.length||opts.options.length>8||!opts.options.every(o=>typeof o==='string'&&!!o.trim()&&o.length<=200)))
+   throw new RoomError('invalid','Options are for questions: 1 to 8, each 1 to 200 characters');
+  // Written to #task/ID of a task that talks in its item's room: about that task, there.
+  const alias=taskOf(name);
+  name=resolve(name);
+  if(alias!==null&&taskOf(name)===null&&opts.task===undefined)opts={...opts,task:alias};
   if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
   if(muted(who))throw new RoomError('muted','Muted by the hub owner');
   const replied=opts.reply_to!==undefined?message(opts.reply_to):null;
   if(opts.reply_to!==undefined&&(!replied||replied.room!==name))throw new RoomError('invalid','reply_to is not a message in this room');
   if((kind==='answer'||kind==='approval.reply')&&!replied)throw new RoomError('invalid',`An ${kind} needs reply_to`);
+  const mentions=[...new Set([...opts.mentions??[],...mentionsIn(text)])].slice(0,16);
+  // A settled room is history: agents no longer post there, and the lead only to ask or answer a
+  // person (which wakes it). A person's message wakes it too.
+  if(room(name)!.settled_at!==null){
+   if(who.kind==='agent')throw new RoomError('denied',`${name} has settled: the work there is over. Post in your own task's room (${roomOfTask(db,who.task)}), or in the project's room.`);
+   if(who.kind==='brain'&&kind!=='answer'&&kind!=='approval.reply'&&!addressesPerson(db,mentions))
+    throw new RoomError('denied',`${name} has settled: the work there is over. Mention a person (@LOGIN, @operators, @maintainers) or ask one to wake it.`);
+  }
   if(kind==='approval.reply'){
-   const task=taskOf(name);
+   const task=replied?taskOfMessage(replied):taskOf(name);
    if(who.kind!=='brain'&&!(who.kind==='person'&&task!==null&&access?.approves(who,task)))throw new RoomError('denied','Only maintainers of the project, operators and the brain decide approvals');
    if(replied!.kind!=='approval.request')throw new RoomError('invalid','reply_to is not an approval request');
    if(opts.decision!=='approve'&&opts.decision!=='deny')throw new RoomError('invalid','An approval reply has decision approve or deny');
    if(db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND json_extract(data,'$.kind')='approval.reply' AND json_extract(data,'$.reply_to')=?").get(name,replied!.seq))
     throw new RoomError('invalid','That request is already decided');
   }else if(opts.decision!==undefined)throw new RoomError('invalid','Only approval replies have a decision');
-  if(kind==='approval.request'&&(who.kind!=='agent'||taskOf(name)!==who.task))throw new RoomError('denied','Agents ask for approval in their own task thread');
+  if(kind==='approval.request'&&(who.kind!=='agent'||roomOfTask(db,who.task)!==name))throw new RoomError('denied','Agents ask for approval in their own task\'s room');
+  // In an item's room every message is about a task where one is known: an agent's own, one given,
+  // or the one of the message it answers.
+  let tag:number|undefined;
+  if(itemOf(name)){
+   if(who.kind==='agent')tag=who.task;
+   else if(opts.task!==undefined)tag=opts.task;
+   else if(replied){const t=taskOfMessage(replied);if(t!==null)tag=t}
+  }
   const t=store.now();
   if(limited(who.key,perMinute,t))throw new RoomError('busy',`At most ${perMinute} messages a minute`);
   if(limited('room '+name,perRoomMinute,t))throw new RoomError('busy','This room is busy; try again in a minute');
   recent.get(who.key)!.push(t);recent.get('room '+name)!.push(t);
   if(recent.size>10000)for(const [k,v] of recent)if(!v.some(x=>t-x<60_000))recent.delete(k);
-  const mentions=[...new Set([...opts.mentions??[],...mentionsIn(text)])].slice(0,16);
   const speaker=from(who);
-  const route=recipients({room:name,from:speaker,kind,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{}},who,replied);
-  const data={from:speaker,kind,text,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...opts.decision?{decision:opts.decision}:{},...route.brain?{for:FOR_BRAIN}:{}};
+  const route=recipients({room:name,from:speaker,kind,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...tag!==undefined?{task:tag}:{}},who,replied);
+  const data={from:speaker,kind,text,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...opts.decision?{decision:opts.decision}:{},...route.brain?{for:FOR_BRAIN}:{},
+   ...tag!==undefined?{task:tag}:{},...opts.options?{options:opts.options}:{}};
   const e=store.write(emit=>emit('room.message',name,data,room(name)!.public===1));
   const m=toMessage(e);
   if(route.agents.length)for(const f of deliverers)try{f(m,route.agents)}catch{}
@@ -380,18 +440,24 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  // Who a message would reach if this speaker posted it now (the board's composer); nothing is posted.
  function route(who:Speaker,name:string,text='',opts:Post={}){
   if(!isRoom(name))throw new RoomError('invalid','Invalid room name');
+  const alias=taskOf(name);
+  name=resolve(name);
   if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
   const replied=opts.reply_to!==undefined?message(opts.reply_to):null;
   const kind=opts.kind??(replied&&replied.kind==='question'?'answer':'message');
   const mentions=[...new Set([...opts.mentions??[],...mentionsIn(text)])].slice(0,16);
-  const r=recipients({room:name,from:from(who),kind,mentions,...replied?{reply_to:replied.seq}:{}},who,replied);
-  return {agents:r.agents.map(a=>a.task),brain:r.brain,mentions};
+  const tag=!itemOf(name)?undefined:alias!==null&&taskOf(name)===null?alias:replied?taskOfMessage(replied)??undefined:undefined;
+  const r=recipients({room:name,from:from(who),kind,mentions,...replied?{reply_to:replied.seq}:{},...tag!==undefined?{task:tag}:{}},who,replied);
+  return {agents:r.agents.map(a=>a.task),brain:r.brain,mentions,settled:room(name)!.settled_at!==null};
  }
 
  // newest: only the newest that many messages (people's reads; agents read in order).
  function read(who:Reader,name:string,since=0,limit=200,newest?:number):Message[]{
   if(!isRoom(name))throw new RoomError('invalid','Invalid room name');
+  name=resolve(name);
   if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
+  // An agent reads all of its own task's item room.
+  const item=itemOf(name),home=who.kind==='agent'&&!!item&&sameItem(itemOfTask(who.task),item);
   if(newest!==undefined&&who.kind!=='agent'){
    const cut=db.query<{seq:number},[string,number,number]>("SELECT seq FROM event WHERE subject=? AND type='room.message' AND seq>? ORDER BY seq DESC LIMIT 1 OFFSET ?").get(name,since,newest-1);
    if(cut)since=cut.seq-1;
@@ -401,20 +467,27 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   let last=since;
   for(;;){
    const batch=store.since(last,1000,{types:['room.message'],subject:name});
-   for(const e of batch){const m=toMessage(e);if(routed(who,m,own))out.push(m);if(out.length>=Math.min(Math.max(limit,1),1000))return out}
+   for(const e of batch){const m=toMessage(e);if(routed(who,m,own,home))out.push(m);if(out.length>=Math.min(Math.max(limit,1),1000))return out}
    if(batch.length<1000)return out;
    last=batch.at(-1)!.seq;
   }
  }
 
- function list(who:Reader){
-  const all=db.query<{name:string,public:number,task:number|null,messages:number,last:number|null},[]>(`SELECT r.name,r.public,r.task,
+ // Rooms this reader may read; settled ones only when asked (settled: true adds them).
+ function list(who:Reader,opts:{settled?:boolean}={}){
+  const all=db.query<{name:string,public:number,task:number|null,settled_at:number|null,messages:number,last:number|null},[]>(`SELECT r.name,r.public,r.task,r.settled_at,
    (SELECT COUNT(*) FROM event e WHERE e.subject=r.name AND e.type='room.message') AS messages,
    (SELECT max(seq) FROM event e WHERE e.subject=r.name AND e.type='room.message') AS last
    FROM room r ORDER BY r.name`).all();
-  return all.filter(r=>r.public||who.kind==='brain'||access?.operator(who)||(who.kind==='agent'&&r.task===who.task)
-   ||(who.kind==='person'&&r.task!==null&&(access?access.seesTask(who,r.task):worked(r.task,who.account))))
-   .map(r=>({room:r.name,public:r.public===1,messages:r.messages,last:r.last}));
+  const mine=who.kind==='agent'?itemOfTask(who.task):null;
+  const sees=(r:{name:string,public:number,task:number|null})=>{
+   if(r.public||who.kind==='brain'||access?.operator(who))return true;
+   const item=itemOf(r.name);
+   if(item)return who.kind==='agent'?sameItem(mine,item):who.kind==='person'&&(access?access.seesItem(who,item.repo,item.number):workedItem(item,who.account));
+   return (who.kind==='agent'&&r.task===who.task)||(who.kind==='person'&&r.task!==null&&(access?access.seesTask(who,r.task):worked(r.task,who.account)));
+  };
+  return all.filter(r=>(opts.settled||r.settled_at===null)&&sees(r))
+   .map(r=>({room:r.name,public:r.public===1,messages:r.messages,last:r.last,settled:r.settled_at!==null}));
  }
 
  // Resolves with the first reply to `question`, or null after `waitMs` or when `stop` fires.
@@ -439,26 +512,43 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  // Approval requests nobody has answered yet, on tasks that are still live: the "waiting on you" list.
  function waiting(){
   return db.query<{seq:number,ts:number,room:string,data:string,task:number,repo:string,number:number,role:string,state:string},[]>(`
-   SELECT e.seq,e.ts,e.subject AS room,e.data,t.id AS task,t.repo,t.number,t.role,t.state FROM event e JOIN room r ON r.name=e.subject JOIN task t ON t.id=r.task
-   WHERE e.type='room.message' AND json_extract(e.data,'$.kind')='approval.request' AND t.state IN ('open','assigned','waiting')
+   SELECT e.seq,e.ts,e.subject AS room,e.data,t.id AS task,t.repo,t.number,t.role,t.state FROM event e JOIN room r ON r.name=e.subject
+    JOIN task t ON t.id=coalesce(r.task,json_extract(e.data,'$.task'),json_extract(e.data,'$.from.task'))
+   WHERE e.type='room.message' AND json_extract(e.data,'$.kind')='approval.request' AND t.state IN ('open','assigned','waiting') AND r.public=0
     AND NOT EXISTS (SELECT 1 FROM event x WHERE x.subject=e.subject AND x.type='room.message' AND x.seq>e.seq
      AND json_extract(x.data,'$.kind')='approval.reply' AND json_extract(x.data,'$.reply_to')=e.seq)
    ORDER BY e.seq`).all().map(r=>{const d=JSON.parse(r.data);return {request:r.seq,ts:r.ts,room:r.room,task:r.task,repo:r.repo,number:r.number,role:r.role,state:r.state,from:d.from,text:d.text}});
  }
 
+ // A decision resumes the task that asked; so does an answer to a question a task waits on (ask).
  if(onApproval)store.listen(e=>{
-  if(e.type!=='room.message'||e.data.kind!=='approval.reply')return;
-  const task=taskOf(e.subject);
-  if(task!==null)onApproval(task,e.data.reply_to,e.data.decision);
+  if(e.type!=='room.message'||e.data.reply_to===undefined)return;
+  if(e.data.kind==='approval.reply'){
+   const task=typeof e.data.task==='number'?e.data.task:taskOf(e.subject);
+   if(task!==null)onApproval(task,e.data.reply_to,e.data.decision);
+  }else if(e.data.kind==='answer'){
+   const w=db.query<{id:number},[number]>(`SELECT t.id FROM event w JOIN task t ON t.id=CAST(w.subject AS INTEGER) WHERE w.type='task.waiting'
+    AND json_extract(w.data,'$.request')=? AND t.state='waiting' ORDER BY w.seq DESC LIMIT 1`).get(e.data.reply_to);
+   if(w)onApproval(w.id,e.data.reply_to,'answered');
+  }
  });
 
- return {canRead,post,read,list,answer,room,waiting,message,recipients,live,route,
+ // A question put to a person (room.ask, the ask and room_ask tools): who is a login, operators or
+ // maintainers; options, what to pick from. The asker waits on it as on an approval where a task does.
+ function ask(who:Speaker,name:string,to:string,text:string,o:{options?:string[],task?:number}={}):Message{
+  const address=to.replace(/^@/,'');
+  if(!isAddress(address))throw new RoomError('invalid','Ask a person: who is a login, operators or maintainers');
+  if(o.task!==undefined&&resolve(name)!==roomOfTask(db,o.task))throw new RoomError('invalid',`Task ${o.task} talks in ${roomOfTask(db,o.task)}: ask there`);
+  return post(who,name,text,{kind:'question',mentions:[address],...o.options?{options:o.options}:{},...o.task!==undefined?{task:o.task}:{}});
+ }
+
+ return {canRead,post,read,list,answer,room,waiting,message,recipients,live,route,ask,resolve,settle,
   /** Hears every message posted with the running attempts it goes to (the bus pushes it to their nodes). */
   onDeliver(f:(m:Message,to:Recipient[])=>void){deliverers.add(f);return ()=>{deliverers.delete(f)}},
   /** Pushes a message already in the log to running attempts (the coordinator's instructions to a working agent). */
   deliver(m:Message,to:Recipient[]){if(to.length)for(const f of deliverers)try{f(m,to)}catch{}},
   create:(name:string,isPublic:boolean)=>{
-   if(!isRoom(name)||/^#task\//.test(name))throw new RoomError('invalid','Room names look like #name; #task/ID rooms are made with their task');
+   if(!isRoom(name)||reservedRoom(name))throw new RoomError('invalid','Room names look like #name; #task/ID and #owner/repo/N rooms are made with their task');
    return store.write(emit=>createRoom(emit,store,name,isPublic));
   },
  };

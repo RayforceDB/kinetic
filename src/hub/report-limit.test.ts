@@ -4,7 +4,7 @@ import {migrate} from './schema';
 import {store} from './store';
 import {coordinator} from './coordinator';
 import {publisher} from './publish';
-import {taskRoom,textLimit} from './rooms';
+import {roomOfTask,textLimit} from './rooms';
 
 const header='**Stale:** this was written for `abcdef123456`.\n\n';
 for(const size of ['huge','exact','header overflow'])test(`private task report respects the UTF-8 room limit: ${size}`,async()=>{
@@ -16,7 +16,7 @@ for(const size of ['huge','exact','header overflow'])test(`private task report r
  await pub.publish(1);
  await pub.publish(1);
  await pub.pending();
- const notes=s.since(0,100,{types:['room.message'],subject:taskRoom(1)});
+ const notes=s.since(0,100,{types:['room.message'],subject:roomOfTask(db,1)});
  expect(notes).toHaveLength(1);
  expect(notes[0]).toMatchObject({public:false,data:{kind:'note',mentions:[],report:1,attempt:2}});
  const text=notes[0]!.data.text as string;

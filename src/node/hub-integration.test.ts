@@ -64,7 +64,10 @@ maybe('a message in the task thread reaches the running agent through its hook; 
   await t.until(()=>t.events('task.done').some(e=>e.subject===id));
   expect((t.h.db.query('SELECT output FROM task WHERE id=?').get(Number(id)) as any).output).toContain('Please also cover the empty input.');
   await t.until(()=>t.events('room.delivered').filter(e=>e.seq===m.seq).length===2);
-  expect(t.events('room.delivered').map(e=>[e.subject,e.task,e.state])).toEqual([[`#task/${id}`,Number(id),'delivered'],[`#task/${id}`,Number(id),'read']]);
+  // Posted to #task/ID (as an older node names its room), it lands in the task's room: its issue's.
+  const room=t.h.hub.rooms.resolve(`#task/${id}`);
+  expect(room).toMatch(/^#octo\/demo\/\d+$/);
+  expect(t.events('room.delivered').map(e=>[e.subject,e.task,e.state])).toEqual([[room,Number(id),'delivered'],[room,Number(id),'read']]);
  }finally{await t.close()}
 },30000);
 

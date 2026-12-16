@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {startHub,type StartedHub} from './testing';
 import {admin} from './admin';
-import {migrate,migrations} from './schema';
+import {migrate,migrations,schemaVersion} from './schema';
 
 // #84: a role's model tier and effort. The hub gives a task only to a node with a ready agent that
 // runs them (within its contributor's caps), carries them in task.assign on every attempt, and keeps

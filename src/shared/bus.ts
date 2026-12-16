@@ -148,15 +148,27 @@ export type TaskAssign = {
   // starts, so the task's own patch is only what it changes itself. Sent only to nodes that say drafts
   // in ready; older nodes ignore the field.
   draft?: { revision: number; patch?: string };
+  // The room the task's agent talks in: its item's room (#OWNER/REPO/N), or #task/ID for a subtask
+  // and for tasks that had their own thread before 1.2.0. Older hubs leave it out: #task/ID.
+  room?: string;
 };
 export type TaskCancel = { task: string; attempt: number; reason: string };
 export type Subscribe = { topics: string[]; since?: number };
 export type Event = { seq: number; ts: number; type: string; subject: string; data: unknown };
 export type MessageKind = 'message' | 'question' | 'answer' | 'note' | 'approval.request' | 'approval.reply';
 export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'answer', 'note', 'approval.request', 'approval.reply'];
-// @brain, @LOGIN (a person), @agent:TASK (the agent working on TASK).
+// @brain, @LOGIN (a person), @agent:TASK (the agent working on TASK), and two addresses that mean
+// people by what they do: @operators (every operator of the hub) and @maintainers (the maintainers
+// of the room's project). Those two are not logins.
+export const OPERATORS = 'operators', MAINTAINERS = 'maintainers';
 export const isMention = (v: unknown): v is string => typeof v === 'string' && /^(brain|[A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
 export type RoomPost = { room: string; text: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; decision?: 'approve' | 'deny' };
+// Asking a person (ARCHITECTURE.md, Rooms): a question addressed to who (a login, operators or
+// maintainers), with options to pick from if given. task: the live task that waits on the answer
+// (the lead asking on a task's behalf); it waits as on an approval and the answer resumes it.
+export type RoomAsk = { room: string; who: string; text: string; options?: string[]; task?: string };
+// "Needs you": what waits on the signed-in person; dismiss takes one entry (by its message seq) off their list.
+export type NeedsDismiss = { seq: number };
 // models (optional): the models the agent actually ran on in this attempt so far, each with the tokens
 // (input and output) it used, as the CLI reports them; the model the contributor chose when the CLI
 // does not say. Cumulative, like the totals.
@@ -194,6 +206,8 @@ export type PrRef = { repo: string; number: number };
 export type MetricsQuery = { repo?: string; since?: number };
 export type ProjectGive = { repo: string; number: number; role?: string };
 export type ProjectWithdraw = { repo: string; number: number };
+// Who a question may be put to: a person's login, operators or maintainers (not the lead or an agent).
+export const isAddress = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(v) && v.toLowerCase() !== 'brain';
 export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[A-Za-z0-9._/-]{1,140}$/.test(v);
 // Live delivery (ARCHITECTURE.md, Rooms). Hub to node: a room message for a running agent, one that
 // mentions @agent:TASK, answers something the agent said, or was written in its task thread by a
@@ -220,7 +234,8 @@ export type NodeToHub = {
   'project.prs': ProjectPrs; 'pr.status': PrRef; metrics: MetricsQuery;
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
-  'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute;
+  'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute; 'room.ask': RoomAsk;
+  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss;
   'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
 };
 export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event; 'room.message': RoomDelivery; 'hub.latest': HubLatest; 'node.update': NodeUpdate };
@@ -320,6 +335,11 @@ export const check = {
   'role.remove': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,
   'room.delivered': (p: unknown): RoomDelivered | null => isObj(p) && task(p) && pos(p.seq) && (p.state === 'delivered' || p.state === 'read') ? p as RoomDelivered : null,
   'room.seen': (p: unknown): RoomSeen | null => isObj(p) && isRoom(p.room) && pos(p.seq) ? p as RoomSeen : null,
+  'room.ask': (p: unknown): RoomAsk | null => isObj(p) && isRoom(p.room) && typeof p.who === 'string' && isAddress(p.who.replace(/^@/, '')) && str(p.text, 16 * 1024)
+    && (p.options === undefined || (Array.isArray(p.options) && p.options.length >= 1 && p.options.length <= 8 && p.options.every(o => str(o, 200))))
+    && (p.task === undefined || (typeof p.task === 'string' && /^\d{1,15}$/.test(p.task))) ? p as RoomAsk : null,
+  'needs.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
+  'needs.dismiss': (p: unknown): NeedsDismiss | null => isObj(p) && pos(p.seq) ? p as NeedsDismiss : null,
   'room.route': (p: unknown): RoomRoute | null => isObj(p) && isRoom(p.room) && (p.text === undefined || text(p.text, 16 * 1024)) && (p.reply_to === undefined || pos(p.reply_to))
     && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention))) ? p as RoomRoute : null,
   'role.define': (p: unknown): RoleDefine | null => isObj(p) && isRoleName(p.name) && typeof p.prompt === 'string' && text(p.prompt, limits.prompt)

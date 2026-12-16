@@ -1,0 +1,184 @@
+import {test,expect} from 'bun:test';
+import {codes} from '../shared/bus';
+import {fakeGitHub,startHub,type StartedHub} from './testing';
+import {RoomError} from './rooms';
+
+// Rooms and attention (HUB.md, Rooms and approvals; design/room-first.md F): one room per item,
+// rooms that settle when their work is over, unread counts and "Needs you" that hold only what
+// addresses a person, and questions a task waits on.
+
+const repo='octo/project',room='#octo/project/9';
+async function world(agents=1){
+ const fake=fakeGitHub();
+ fake.addRepo(7,{id:100,full_name:repo});
+ fake.permissions.set(`${repo} maint`,'maintain');
+ const h=await startHub({fake,operators:['Boss']});
+ h.db.run('INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (100,?,7,1,0)',[repo]);
+ h.hub.coord.addProject(repo);
+ const n=h.pairNode({login:'worker',id:501});
+ const node=await h.connect(n);
+ await node.request('ready',{agents,projects:'all'});
+ const id=h.hub.coord.open({repo,kind:'issue',number:9,ref:'a'.repeat(40),base:'main',role:'fix',title:'Fix the parser',authorId:42}).id;
+ const assign=await node.next('task.assign');
+ const people={maint:h.signIn('maint',601),boss:h.signIn('boss',602)};
+ const events=(type:string)=>h.db.query<{seq:number,subject:string,data:string},[string]>('SELECT seq,subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
+ return {h,node,id,assign,people,events};
+}
+async function until(fn:()=>boolean){for(let i=0;i<200&&!fn();i++)await Bun.sleep(10);expect(fn()).toBe(true)}
+const settledOf=(h:StartedHub,name:string)=>h.db.query<{settled_at:number|null},[string]>('SELECT settled_at FROM room WHERE name=?').get(name)?.settled_at??null;
+
+test('an issue\'s tasks talk in its one room, each message tagged with its task; a subtask keeps its own thread; #task/ID still reaches the room',async()=>{
+ const {h,node,id,assign,people,events}=await world();
+ try{
+  expect(assign.room).toBe(room);
+  expect(h.db.query("SELECT name FROM room WHERE name LIKE '#task/%'").all()).toEqual([]);
+  // The agent's note and a person's message written to #task/ID (as an older node or link names it).
+  await h.tool(assign.mcp.token,'task_note',{text:'Started with the tokenizer.'});
+  const maint=await h.board(people.maint);
+  const m=await maint.request('room.post',{room:`#task/${id}`,text:'Please also cover the empty input.'});
+  expect(m).toMatchObject({room,task:id});
+  expect(await node.next('room.message')).toMatchObject({task:String(id),room,text:'Please also cover the empty input.'});
+  // A review on the same issue talks there too, tagged with its own task.
+  const review=h.hub.coord.open({repo,kind:'issue',number:9,ref:'a'.repeat(40),base:'main',role:'review',title:'Review the parser',authorId:42}).id;
+  expect(h.hub.rooms.resolve(`#task/${review}`)).toBe(room);
+  const messages=(await maint.request('room.read',{room})).messages;
+  expect(messages.map((x:any)=>[x.task,x.text])).toEqual([[id,'Started with the tokenizer.'],[id,'Please also cover the empty input.']]);
+  // The agent reads all of its item's room.
+  expect((await h.tool(assign.mcp.token,'room_read',{room})).map((x:any)=>x.text)).toEqual(['Started with the tokenizer.','Please also cover the empty input.']);
+  // A subtask: its own thread; the parent's room hears of it.
+  const child=Number((await h.tool(assign.mcp.token,'task_spawn',{role:'review',title:'Check the tokenizer',prompt:'Look at it.'})).task);
+  expect(h.db.query('SELECT name,task FROM room WHERE name=?').get(`#task/${child}`)).toEqual({name:`#task/${child}`,task:child});
+  expect(events('room.message').at(-1)).toMatchObject({subject:room,task:id,text:`Spawned subtask #task/${child} (review): Check the tokenizer`});
+  // A task that had its own thread before keeps it.
+  h.db.run('INSERT INTO room (name,public,task,created_at) VALUES (?,0,?,0)',[`#task/${review}`,review]);
+  expect(h.hub.rooms.resolve(`#task/${review}`)).toBe(`#task/${review}`);
+  // Nobody makes a room that looks like an item's.
+  await expect(h.tool(h.token(),'room_create',{room:'#octo/project/12'})).rejects.toThrow('made with their task');
+  // The task's thread on the board: its messages in the room.
+  const t=await maint.request('task.get',{task:String(id)});
+  expect(t.room).toBe(room);
+  expect(t.thread.map((x:any)=>x.text)).toEqual(['Started with the tokenizer.','Please also cover the empty input.',`Spawned subtask #task/${child} (review): Check the tokenizer`]);
+ }finally{await h.stop()}
+});
+
+test('a room settles when its work is over: out of the list, closed to agents; a person, a message to a person or a reopened item wakes it',async()=>{
+ const {h,node,id,assign,people,events}=await world();
+ try{
+  const lead=h.token('brain');
+  expect(settledOf(h,room)).toBeNull();
+  await node.request('task.done',{task:String(id),attempt:assign.attempt,output:'Fixed.',patch:''});
+  await until(()=>settledOf(h,room)!==null);
+  expect(events('room.settled').map(e=>e.subject)).toEqual([room]);
+  expect((await h.tool(lead,'rooms_list')).map((r:any)=>r.room)).not.toContain(room);
+  expect((await h.tool(lead,'rooms_list',{settled:true})).find((r:any)=>r.room===room)).toMatchObject({settled:true});
+  // Its agent's speaker no longer posts there.
+  const agent={kind:'agent' as const,login:'worker',account:501,task:id,attempt:1,key:'a'};
+  expect(()=>h.hub.rooms.post(agent,room,'one more thing')).toThrow(RoomError);
+  // The lead only to address a person, which wakes it; the person's answer keeps it awake until the lead answers.
+  await expect(h.tool(lead,'room_post',{room,text:'Status: all done.'})).rejects.toThrow('has settled');
+  await h.tool(lead,'room_post',{room,text:'@maint is the fix enough for the release?'});
+  expect(settledOf(h,room)).toBeNull();
+  expect(events('room.active').at(-1)).toMatchObject({subject:room,reason:'woken'});
+  const maint=await h.board(people.maint);
+  await maint.request('room.post',{room,text:'Yes, ship it.'});
+  expect(settledOf(h,room)).toBeNull();
+  await h.tool(lead,'room_post',{room,text:'Thanks.',kind:'answer',reply_to:(await maint.request('room.read',{room})).messages.at(-1).seq});
+  expect(settledOf(h,room)).not.toBeNull();
+  // The item reopening wakes it; a task opened there answers that.
+  h.hub.store.write(emit=>emit('item.opened',`${repo}#9`,{repo,number:9,kind:'issue',action:'reopened'}));
+  expect(events('room.active').at(-1)).toMatchObject({subject:room,reason:'reopened'});
+  const again=h.hub.coord.open({repo,kind:'issue',number:9,ref:'b'.repeat(40),base:'main',role:'fix',title:'Fix the parser',authorId:42}).id;
+  expect(settledOf(h,room)).toBeNull();
+  h.hub.coord.cancel(again,'not needed');
+  expect(settledOf(h,room)).not.toBeNull();
+  // A restart works every room out again, from what is in the log.
+  h.db.run('UPDATE room SET settled_at=NULL WHERE name=?',[room]);
+  expect(h.hub.rooms.settle.sweep()).toEqual({settled:1,active:0});
+  expect(h.hub.rooms.settle.sweep()).toEqual({settled:0,active:0});
+ }finally{await h.stop()}
+});
+
+test('unread counts only what addresses the viewer; a settled room comes with its flag and no messages',async()=>{
+ const {h,node,id,assign,people}=await world();
+ try{
+  const maint=await h.board(people.maint),boss=await h.board(people.boss);
+  const info=async(b=maint)=>(await b.request('snapshot')).board.rooms.find((r:any)=>r.room===room);
+  expect(await info()).toMatchObject({unread:0,new:false,settled:false,item:{repo,number:9,kind:'issue',title:'Fix the parser'}});
+  expect(await info(boss)).toMatchObject({unread:0,new:false});
+  await h.tool(assign.mcp.token,'room_post',{room,text:'Halfway there.'});
+  expect(await info()).toMatchObject({unread:0,new:true});
+  await h.tool(assign.mcp.token,'room_post',{room,text:'@maintainers which branch should this go to?'});
+  expect(await info()).toMatchObject({unread:1,new:true});
+  expect(await info(boss)).toMatchObject({unread:0,new:true});
+  await node.request('task.done',{task:String(id),attempt:assign.attempt,output:'Fixed.',patch:''});
+  // A message to a person keeps its room awake while nobody else has spoken since.
+  await Bun.sleep(50);
+  expect(settledOf(h,room)).toBeNull();
+  expect(await info()).toMatchObject({settled:false});
+  await maint.request('room.post',{room,text:'main',kind:'answer',reply_to:(await maint.request('room.read',{room})).messages.find((m:any)=>m.text.startsWith('@maintainers')).seq});
+  await h.tool(h.token('brain'),'room_post',{room,text:'Noted.',kind:'answer',reply_to:(await maint.request('room.read',{room})).messages.at(-1).seq});
+  await until(()=>settledOf(h,room)!==null);
+  expect(await info()).toMatchObject({settled:true,recent:[]});
+ }finally{await h.stop()}
+});
+
+test('Needs you: approvals, questions and mentions for this person until answered, decided or dismissed; operators get what addresses them',async()=>{
+ const {h,id,assign,people,events}=await world();
+ try{
+  const maint=await h.board(people.maint),boss=await h.board(people.boss),lead=h.token('brain');
+  const needs=async(b=maint)=>(await b.request('needs.list')).needs.map((n:any)=>[n.kind,n.text,n.to??null]);
+  expect(await needs()).toEqual([]);
+  // The lead asks the maintainer on the task's behalf: the task waits on the answer.
+  const asked=await h.tool(lead,'ask',{who:'maint',task:String(id),text:'Keep the old API?',options:['Keep it','Drop it']});
+  expect(asked).toMatchObject({room,answer:null});
+  expect(h.hub.coord.task(id)!.state).toBe('waiting');
+  expect((await maint.request('needs.list')).needs).toEqual([expect.objectContaining({kind:'question',room,task:id,repo,number:9,text:'Keep the old API?',options:['Keep it','Drop it'],to:'you'})]);
+  expect(await needs(boss)).toEqual([]);
+  // A message for the operators reaches each operator's list, not the maintainer's.
+  await h.tool(lead,'room_post',{room:'#lobby',text:'@operators the disk is almost full'});
+  expect(await needs(boss)).toEqual([['mention','@operators the disk is almost full','operators']]);
+  expect(await needs()).toEqual([['question','Keep the old API?','you']]);
+  // Answering resumes the task and takes the question off the list.
+  await maint.request('room.post',{room,kind:'answer',reply_to:asked.question,text:'Keep it'});
+  await until(()=>h.hub.coord.task(id)!.state==='assigned');
+  expect(events('task.resumed').at(-1)).toMatchObject({subject:String(id),request:asked.question,decision:'answered'});
+  expect(await needs()).toEqual([]);
+  // An approval the agent asks for: for the maintainers and the operators.
+  const approval=h.tool(assign.mcp.token,'approval_request',{text:'May I delete the legacy parser?',wait_seconds:10});
+  await until(()=>h.hub.coord.task(id)!.state==='waiting');
+  expect(await needs()).toEqual([['approval','May I delete the legacy parser?',null]]);
+  expect((await needs(boss))[0]).toEqual(['approval','May I delete the legacy parser?',null]);
+  // Dismissed, an entry leaves that person's list only; what is not on the list is not dismissed.
+  const seq=(await boss.request('needs.list')).needs.find((n:any)=>n.kind==='mention').request;
+  expect(await boss.request('needs.dismiss',{seq})).toEqual({seq,dismissed:true});
+  await expect(maint.request('needs.dismiss',{seq})).rejects.toMatchObject({code:codes.params});
+  expect((await needs(boss)).map((n:any)=>n[0])).toEqual(['approval']);
+  await maint.request('room.post',{room,kind:'approval.reply',reply_to:(await maint.request('needs.list')).needs[0].request,decision:'approve',text:'Go ahead.'});
+  expect(await approval).toMatchObject({decision:'approve'});
+  expect(await needs()).toEqual([]);
+  // A mention is taken care of once they write in its room.
+  await h.tool(assign.mcp.token,'room_post',{room,text:'@maint done, have a look'});
+  expect(await needs()).toEqual([['mention','@maint done, have a look','you']]);
+  expect((await maint.request('snapshot')).board.waiting.map((n:any)=>n.kind)).toEqual(['mention']);
+  await maint.request('room.post',{room,text:'Looks good.'});
+  expect(await needs()).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('an agent asks a person with room_ask who: its task waits, the answer resumes it and comes back to the agent',async()=>{
+ const {h,id,assign,people}=await world();
+ try{
+  const maint=await h.board(people.maint);
+  const asking=h.tool(assign.mcp.token,'room_ask',{room,question:'Which branch?',who:'@maintainers',options:['main','dev'],wait_seconds:10});
+  await until(()=>h.hub.coord.task(id)!.state==='waiting');
+  const [q]=(await maint.request('needs.list')).needs;
+  expect(q).toMatchObject({kind:'question',to:'maintainers',options:['main','dev'],task:id});
+  await maint.request('room.post',{room,kind:'answer',reply_to:q.request,text:'dev'});
+  expect(await asking).toMatchObject({question:q.request,answer:{text:'dev',from:{kind:'person',login:'maint'}}});
+  await until(()=>h.hub.coord.task(id)!.state==='assigned');
+  // room.ask on the bus: people ask too; only the lead makes a task wait.
+  expect(await maint.request('room.ask',{room:'#lobby',who:'boss',text:'Can I get operator rights?'})).toMatchObject({kind:'question',mentions:['boss']});
+  await expect(maint.request('room.ask',{room,who:'boss',text:'x',task:String(id)})).rejects.toMatchObject({code:codes.denied});
+  await expect(maint.request('room.ask',{room,who:'brain',text:'x'})).rejects.toMatchObject({code:codes.params});
+ }finally{await h.stop()}
+});

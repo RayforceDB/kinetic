@@ -1,3 +1,4 @@
+import {taskRoomsSql} from './room-names';
 import type {Database} from 'bun:sqlite';
 import {redoneSQL} from './coordinator';
 import type {Store} from './store';
@@ -46,7 +47,7 @@ export function prune(db:Database,now=Date.now()):Pruned{
    parent IS NOT NULL OR (published_at IS NOT NULL AND NOT ${redoneSQL}) OR ${draftDone} OR (
     publish_error IS NULL AND (trim(patch,char(9,10,11,12,13,32))='' OR
      CASE WHEN ${redoneSQL} THEN ${currentWrite} ELSE pull_url IS NOT NULL OR corrected_at IS NOT NULL END)
-    AND EXISTS (SELECT 1 FROM event WHERE subject='#task/'||task.id AND type='room.message' AND json_extract(data,'$.report')=task.id
+    AND EXISTS (SELECT 1 FROM event WHERE subject IN ${taskRoomsSql('task')} AND type='room.message' AND json_extract(data,'$.report')=task.id
      AND (json_extract(data,'$.attempt')=task.attempts OR (json_extract(data,'$.attempt') IS NULL AND NOT ${redoneSQL})))
    ))))`).all(now-JOURNAL_DAYS*DAY);
  for(const {id} of due)db.transaction(()=>{

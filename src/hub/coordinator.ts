@@ -1,6 +1,6 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {effortRank,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
-import {createRoom,projectRoom,taskRoom} from './rooms';
+import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
 import {publishedWriter,revise,reviewsDraft,revisionAt,startFrom} from './drafts';
 import {REQUIREMENTS as REQ} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
@@ -206,7 +206,7 @@ export function coordinator(store:Store,origin?:string){
    emit('task.released',String(id),{attempt:a.n,reason:'failed',detail:reason},true);
    db.run("UPDATE task SET state='abandoned',failures=?,ended_at=? WHERE id=?",[t.failures+1,store.now(),id]);
    emit('task.abandoned',String(id),{failures:t.failures+1,reason:'too-large'},true);
-   hubNote(emit,taskRoom(id),reason+'.');
+   hubNote(emit,roomOfTask(db,id),reason+'.',id);
   });
   return null;
  }
@@ -219,12 +219,13 @@ export function coordinator(store:Store,origin?:string){
   capacity=c;
   emit('hub.capacity','hub',c,true);
  }
- const hubNote=(emit:Emit,room:string,text:string)=>emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[]},false);
+ // A note from the hub in a task's room; in an item's room it carries the task it is about.
+ const hubNote=(emit:Emit,room:string,text:string,task?:number)=>emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[],...task!==undefined&&itemOf(room)?{task}:{}},false);
  // Why a task exists (task.why): the lead's reason (item_give), or a rule's trigger. Shown in its room.
  function explainIn(emit:Emit,id:number,why:string,by?:By){
   db.run('UPDATE task SET why=? WHERE id=?',[why,id]);
   emit('task.why',String(id),{why,...by?{by}:{}},false);
-  hubNote(emit,taskRoom(id),`Why this task: ${why}`);
+  hubNote(emit,roomOfTask(db,id),`Why this task: ${why}`,id);
  }
 
  const requiresArg=(v:unknown)=>{if(!isRequires(v))throw new Refused('invalid',`requires is a list of at most 8 of ${Object.keys(REQ).join(', ')}, or pkg:NAME (a Debian package)`);return v};
@@ -315,7 +316,7 @@ export function coordinator(store:Store,origin?:string){
     if(from)db.run('UPDATE task SET draft=?,draft_rev=?,patch=? WHERE id=?',[from.draft,from.rev,from.writer?from.patch:'',id]);
     emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,...from?{draft:from.draft,revision:from.rev}:{}},true);
     if(old)emit('task.superseded',String(old.id),{by:String(id)},true);
-    createRoom(emit,store,taskRoom(id),false,id);
+    ensureRoom(emit,store,{id,repo:o.repo,number:o.number,parent:null});
     // Why it was given (item_give from the lead), kept until the webhook opened it.
     const why=db.query<{why:string},[string,number,string]>('SELECT why FROM pending_why WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role)?.why;
     if(why){db.run('DELETE FROM pending_why WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);explainIn(emit,id,why)}
@@ -447,7 +448,8 @@ export function coordinator(store:Store,origin?:string){
      const body=!next?'The coordinator withdrew its instructions for this task: follow your role\'s prompt and the task.'
       :opts.append&&t.instructions?`The coordinator added to its instructions for this task:\n\n${add}`
       :`${t.instructions?'The coordinator replaced its instructions for this task. They are now':'Instructions for this task from the coordinator'}:\n\n${next}`;
-     message=emit('room.message',taskRoom(id),{from:opts.by&&'login' in opts.by?{kind:'person',login:opts.by.login}:{kind:'brain',name:who},kind:'note',text:body,mentions:[]},false);
+     const room=roomOfTask(db,id);
+     message=emit('room.message',room,{from:opts.by&&'login' in opts.by?{kind:'person',login:opts.by.login}:{kind:'brain',name:who},kind:'note',text:body,mentions:[],...itemOf(room)?{task:id}:{}},false);
     }
     emit('task.instructed',String(id),{instructions:next,length:Buffer.byteLength(next),append:!!opts.append&&!!t.instructions,...opts.append&&t.instructions?{added:add}:{},
      ...running?{attempt:running.n,message:message!.seq}:{},...opts.by?{by:opts.by}:{}});
@@ -604,10 +606,15 @@ export function coordinator(store:Store,origin?:string){
   },
 
   // Everything an agent needs to continue a task: the journal of every earlier
-  // attempt and the task thread, in log order, and the latest workspace patch.
+  // attempt and the task's messages, in log order, and the latest workspace patch. Its messages: its
+  // own thread, and in its item's room those about it and those addressed to nobody in particular
+  // since it opened.
   context(id:number):JournalEntry[]{
-   const rows=db.query<{seq:number,type:string,data:string},[string,string]>(`SELECT seq,type,data FROM event WHERE
-    (subject=? AND type='task.journal') OR (subject=? AND type='room.message') ORDER BY seq`).all(String(id),taskRoom(id));
+   const t=task(id);
+   const item=t&&roomOfTask(db,id)!==taskRoom(id)?itemRoom(t.repo,t.number):'',since=t?.created_at??0;
+   const rows=db.query<{seq:number,type:string,data:string},[string,string,string,number,number]>(`SELECT seq,type,data FROM event WHERE
+    (subject=?1 AND type='task.journal') OR (subject=?2 AND type='room.message')
+    OR (subject=?3 AND type='room.message' AND (json_extract(data,'$.task')=?4 OR (json_extract(data,'$.task') IS NULL AND ts>=?5))) ORDER BY seq`).all(String(id),taskRoom(id),item,id,since);
    const out:JournalEntry[]=[];
    for(const r of rows){
     const d=JSON.parse(r.data);
@@ -622,7 +629,7 @@ export function coordinator(store:Store,origin?:string){
    // A subtask's prompt is its role's, then what the agent that spawned it asked for.
    const prompt=t.prompt?clip(`${r.prompt}\n\n${t.prompt}`,limits.prompt):r.prompt;
    // The model tier and effort it runs with at least, as they are now: a change reaches the next attempt.
-   const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt,...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
+   const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt,...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},room:roomOfTask(db,id),repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
     ...t.base?{base:t.base}:{},title:t.title,...t.body?{body:t.body}:{},...t.instructions?{instructions:t.instructions}:{},journal,patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
    // A task on a draft: a writer starts from the revision in its patch; a review gets the revision to apply.
    if(t.parent===null&&t.draft!=null&&t.draft_rev!=null&&t.draft_rev>0){
@@ -700,7 +707,7 @@ export function coordinator(store:Store,origin?:string){
      emit('task.stale',String(t.id),{repo:t.repo,number:t.number,ref:t.ref,head},true);
     }
     // The parent's thread hears the result, so it survives the parent's agent too.
-    if(t.parent!==null)hubNote(emit,taskRoom(t.parent),`Subtask ${taskRoom(t.id)} is done:\n\n${p.output.slice(0,8000)}`);
+    if(t.parent!==null)hubNote(emit,roomOfTask(db,t.parent),`Subtask ${taskRoom(t.id)} is done:\n\n${p.output.slice(0,8000)}`,t.parent);
     return {duplicate:false};
    });
   },
@@ -758,7 +765,7 @@ export function coordinator(store:Store,origin?:string){
     emit('task.opened',String(id),{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,...t.base?{base:t.base}:{},role:p.role,title:p.title,parent:String(t.id),...p.requires?.length?{requires:p.requires}:{},...p.model?{model:p.model}:{},...p.effort?{effort:p.effort}:{}},true);
     emit('task.spawned',String(id),{parent:String(t.id),role:p.role,title:p.title,by:{login:a.login,task:String(t.id)}},true);
     createRoom(emit,store,taskRoom(id),false,id);
-    hubNote(emit,taskRoom(t.id),`Spawned subtask ${taskRoom(id)} (${p.role}): ${p.title}`);
+    hubNote(emit,roomOfTask(db,t.id),`Spawned subtask ${taskRoom(id)} (${p.role}): ${p.title}`,t.id);
     return {id};
    });
   },
@@ -782,8 +789,8 @@ export function coordinator(store:Store,origin?:string){
    }
    store.write(emit=>{
     const t=task(a.task)!;
-    const room=taskRoom(t.id);
-    emit('room.message',room,{from:{kind:'agent',...a.login?{login:a.login}:{},task:t.id},kind:'note',text:p.note||'(handed on without a note)',mentions:[]},false);
+    const room=roomOfTask(db,t.id);
+    emit('room.message',room,{from:{kind:'agent',...a.login?{login:a.login}:{},task:t.id},kind:'note',text:p.note||'(handed on without a note)',mentions:[],...itemOf(room)?{task:t.id}:{}},false);
     end(emit,t,a,'handoff',p.note||null);
     emit('task.handoff',String(t.id),{attempt:a.n,from:a.login,to:target?p.to:'queue',...p.to!=='queue'&&!target?{asked:p.to}:{},note:p.note},true);
    });

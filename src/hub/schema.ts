@@ -691,6 +691,21 @@ export const migrations:((db:Database)=>void)[]=[
     JSON.stringify({...r.project?{project:r.project}:{},...spec,version:r.version+1,by:{migration:21}}),0]);
   }
  },
+ // Version 22: rooms and attention (1.2.0, design/room-first.md F). room.settled_at: when a task's or an item's
+ // room settled (null while it is active; settle.ts keeps it, from the events that change it, and
+ // works it out for every room when the hub starts). need_dismissed: the "Needs you" entries a person
+ // took off their list (by the message's seq). task_item: a task's item, to find the tasks of a room.
+ // Idempotent, so it can move to another number when packages land in another order.
+ db=>{
+  if(!columns(db,'room').has('settled_at'))db.run('ALTER TABLE room ADD COLUMN settled_at INTEGER');
+  db.exec(`CREATE TABLE IF NOT EXISTS need_dismissed (
+ account INTEGER NOT NULL,
+ seq INTEGER NOT NULL,
+ at INTEGER NOT NULL,
+ PRIMARY KEY (account, seq)
+) STRICT;
+CREATE INDEX IF NOT EXISTS task_item ON task (lower(repo), number);`);
+ },
 ];
 export const draftDdl=`
 CREATE TABLE IF NOT EXISTS draft (

@@ -99,6 +99,9 @@ export function createHub(options:Options){
  const operators=new Set([...options.operators??[]].map(o=>o.toLowerCase()));
  const acl=makeAccess(options.db,app,operators,{now,log});
  const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl);
+ // Which task and item rooms are active, worked out again as the hub starts (settle.ts).
+ const swept=rooms.settle.sweep();
+ if(swept.settled||swept.active)log({level:'info',job:'rooms',...swept});
  // No node is connected yet: whatever they held goes back, and housekeeping runs once.
  coord.restart();
  const stopRetention=retention(store,log);

@@ -1,7 +1,7 @@
 import type {Database} from 'bun:sqlite';
 import type {GitHubApp} from './github-app';
 
-// Who may see the private side of a task (its #task/ID thread, its journal and
+// Who may see the private side of a task (its item's room or its #task/ID thread, its journal and
 // checkpoints) and who may decide its approval requests (HUB.md, Permissions).
 //
 // - The brain and operator tokens see and decide everything.
@@ -29,6 +29,7 @@ export function access(db:Database,app:GitHubApp|null,operators:ReadonlySet<stri
  const key=(login:string,repo:string)=>`${login.toLowerCase()}\n${repo.toLowerCase()}`;
  const repoOf=(task:number)=>db.query<{repo:string},[number]>('SELECT repo FROM task WHERE id=?').get(task)?.repo??null;
  const worked=(task:number,account:number|null)=>account!==null&&!!db.query('SELECT 1 FROM attempt WHERE task=? AND account=?').get(task,account);
+ const workedItem=(repo:string,number:number,account:number|null)=>account!==null&&!!db.query('SELECT 1 FROM attempt a JOIN task t ON t.id=a.task WHERE lower(t.repo)=lower(?) AND t.number=? AND a.account=?').get(repo,number,account);
  const operator=(who:Who)=>who.kind==='brain'||(who.kind==='person'&&operators.has(who.login.toLowerCase()));
 
  // What GitHub said last, while it is fresh; false when unknown.
@@ -74,6 +75,15 @@ export function access(db:Database,app:GitHubApp|null,operators:ReadonlySet<stri
    const repo=repoOf(task);
    return !!repo&&known(who.login,repo);
   },
+  // An item's room (#owner/repo/N): what seesTask is for a task, for every task on the item. An agent
+  // sees the room of its own task's item.
+  seesItem(who:Who,repo:string,number:number):boolean{
+   if(operator(who))return true;
+   if(who.kind==='agent'){const t=db.query<{repo:string,number:number},[number]>('SELECT repo,number FROM task WHERE id=?').get(who.task);return !!t&&t.repo.toLowerCase()===repo.toLowerCase()&&t.number===number}
+   if(who.kind!=='person')return false;
+   if(workedItem(repo,number,who.account))return true;
+   return known(who.login,repo);
+  },
   approves(who:Who,task:number):boolean{
    if(operator(who))return true;
    if(who.kind!=='person')return false;
@@ -81,6 +91,8 @@ export function access(db:Database,app:GitHubApp|null,operators:ReadonlySet<stri
    return !!repo&&known(who.login,repo);
   },
   maintains:(who:Who,repo:string)=>operator(who)||(who.kind==='person'&&known(who.login,repo)),
+  // Whether GitHub says this person maintains repo, operator or not: who @maintainers addresses.
+  isMaintainer:(who:Who,repo:string)=>who.kind==='person'&&known(who.login,repo),
   // Asks GitHub about the repositories given (or every active project) for this person.
   async prepare(who:Who,repos?:string[]){
    if(who.kind!=='person'||operator(who))return;

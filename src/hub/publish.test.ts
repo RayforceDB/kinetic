@@ -1,4 +1,5 @@
 import {test,expect} from 'bun:test';
+import {roomOfTask} from './room-names';
 import {createToken} from './tokens';
 import {fakeGitHub,fixtureBytes,gitBlobId,newBinaryDiff,shipDraft,startHub,type StartedHub} from './testing';
 import {isDocPath,isTestPath,neutralTitle,references,scopeOf,scopeSaid} from './scope';
@@ -12,7 +13,7 @@ const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string}
 // The latest report of a task in its private room (publish.ts, report).
 const reportOf=(h:StartedHub,id:number)=>String(events(h,'room.message').filter(e=>e.report===id).at(-1)?.text??'');
 // Everything said in a task's room.
-const roomOf=(h:StartedHub,id:number)=>events(h,'room.message').filter(e=>e.subject===`#task/${id}`).map(e=>String(e.text)).join('\n');
+const roomOf=(h:StartedHub,id:number)=>events(h,'room.message').filter(e=>(e.subject===roomOfTask(h.db,id)&&(e.task===undefined||e.task===id))).map(e=>String(e.text)).join('\n');
 const big='line\n'.repeat(1_200_000);   // 6 MB of text: its blob, base64, is over the API's usual 4 MiB limit
 
 function world(files:Record<string,string>={'src/deep/a.ts':'export const a=1;\n','README.md':'# Project\n'}){
@@ -283,7 +284,7 @@ test('a patch with a corrupt binary is refused whole; task_republish later opens
   expect(h.hub.coord.task(id)).toMatchObject({pull_url:null,published_at:null});
   const error=h.hub.coord.task(id)!.publish_error!;
   expect(error).toStartWith('Patch rejected: ');
-  const notes=()=>events(h,'room.message').filter(e=>e.subject==='#task/'+id);
+  const notes=()=>events(h,'room.message').filter(e=>e.subject===roomOfTask(h.db,id));
   // The report (with the agent's output) came with the revision; the rejection follows it.
   expect(notes().some(e=>e.text.includes('Fixed.'))).toBe(true);
   expect(notes().some(e=>e.text.includes(error))).toBe(true);
@@ -328,7 +329,7 @@ test('issue report stays private through startup recovery and explicit retry, wi
   const a=await c.next('task.assign'),id=Number(a.task),output='Private @brain @alice #12';
   await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch:''});
   await h.hub.publish.idle();
-  const notes=()=>h.hub.store.since(0,100,{types:['room.message'],subject:`#task/${id}`});
+  const notes=()=>h.hub.store.since(0,100,{types:['room.message'],subject:roomOfTask(h.db,id)});
   expect(notes()).toEqual([expect.objectContaining({public:false,data:expect.objectContaining({kind:'note',mentions:[],text:output})})]);
   await h.hub.publish.pending();
   await h.hub.publish.republish(id,{force:true});
@@ -356,7 +357,7 @@ for(const legacy of [false,true])test(`reopened review reports each attempt priv
   };
   const id=await finish('First review');
   if(legacy){
-   h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[`#task/${id}`]);
+   h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[roomOfTask(h.db,id)]);
    h.db.run("UPDATE task SET published_at=ended_at,comment_url='saved' WHERE id=?",[id]);
   }
   h.hub.coord.reopen(id);
@@ -541,7 +542,7 @@ test('partial work on a branch an earlier attempt left with a closing commit is 
   expect(gh.comments.get('octo/project#6')??[]).toEqual([]);
 
   // Existing pull request (its link and report lost): found again, not opened twice, and still reported.
-  h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[`#task/${id}`]);
+  h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[roomOfTask(h.db,id)]);
   h.db.run('UPDATE task SET published_at=NULL,pull_url=NULL,comment_url=NULL WHERE id=?',[id]);
   expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:pull.html_url});
   expect(gh.pulls).toHaveLength(1);
@@ -704,7 +705,7 @@ test('a GitHub error while checking an earlier attempt\'s commit does not lose t
  try{
   await h.hub.start();
   const {id,branch,pull}=await publishWith(h,gh,readme);
-  h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[`#task/${id}`]);
+  h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[roomOfTask(h.db,id)]);
   h.db.run('UPDATE task SET published_at=NULL,pull_url=NULL,comment_url=NULL WHERE id=?',[id]);
   gh.limits.fail={call:`GET /repos/octo/project/git/ref/heads/${branch}`,status:502,times:1};
   const token=createToken(h.db,'brain');

@@ -23,7 +23,8 @@ async function world(){
  const events=(type:string)=>h.db.query<{seq:number,subject:string,data:string},[string]>('SELECT seq,subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
  return {h,node,id,assign,people,events};
 }
-const thread=(id:number)=>`#task/${id}`;
+// Every task here is on issue 9: its room is the issue's.
+const thread=(_id:number)=>`#${repo}/9`;
 
 test('a message for a running agent is pushed to its node, which reports it delivered and read, once each',async()=>{
  const {h,node,id,assign,people,events}=await world();
@@ -169,7 +170,7 @@ test('the composer asks who a message would reach, and boards hear whether the b
  try{
   const maint=await h.board(people.maint);
   await maint.request('subscribe',{topics:['rooms']});
-  expect(await maint.request('room.route',{room:thread(id),text:'hi'})).toEqual({agents:[id],brain:false,mentions:[],brain_online:false});
+  expect(await maint.request('room.route',{room:thread(id),text:'hi'})).toEqual({agents:[id],brain:false,mentions:[],settled:false,brain_online:false});
   expect(await maint.request('room.route',{room:'#lobby',text:'anyone?'})).toMatchObject({agents:[],brain:true,brain_online:false});
   expect(await maint.request('room.route',{room:'#lobby',text:'@boss look'})).toMatchObject({agents:[],brain:false,mentions:['boss']});
   expect(await maint.request('room.route',{room:'#lobby',text:`@agent:${id} look`})).toMatchObject({agents:[id],brain:false});
@@ -288,24 +289,32 @@ test('a fence at column zero straight after a list item addresses nobody; mentio
  }finally{await h.stop()}
 });
 
-test('read cursors: a first look reads everything, others\' messages count as unread, cursors only move forward',async()=>{
+test('read cursors: a first look reads everything; unread counts what addresses you, other news is only new; cursors only move forward',async()=>{
  const {h,people}=await world();
  try{
   const maint=await h.board(people.maint),boss=await h.board(people.boss);
   await boss.request('room.post',{room:'#lobby',text:'before maint ever looked'});
-  const unread=async(room:string)=>((await maint.request('snapshot')).board.rooms.find((r:any)=>r.room===room));
-  expect(await unread('#lobby')).toMatchObject({unread:0});
+  const unread=async(room:string,b=maint)=>((await b.request('snapshot')).board.rooms.find((r:any)=>r.room===room));
+  expect(await unread('#lobby')).toMatchObject({unread:0,new:false});
+  // Messages that address nobody in particular are new, and count nothing.
   const a=await boss.request('room.post',{room:'#lobby',text:'one'});
   await boss.request('room.post',{room:'#lobby',text:'two'});
   await maint.request('room.post',{room:`#${repo}`,text:'my own message'});
-  expect(await unread('#lobby')).toMatchObject({unread:2});
-  expect((await unread(`#${repo}`)).unread).toBe(0);
+  expect(await unread('#lobby')).toMatchObject({unread:0,new:true});
+  expect(await unread(`#${repo}`)).toMatchObject({unread:0,new:false});
+  // A mention of them counts; @maintainers counts for the project's maintainers, @operators for operators.
+  // (What they write they have read: their own post moves their cursor.)
+  await maint.request('room.post',{room:`#${repo}`,text:'@operators the runner is down'});
+  expect(await unread(`#${repo}`,boss)).toMatchObject({unread:1,new:true});
+  await boss.request('room.post',{room:'#lobby',text:'@maint can you look?'});
+  await boss.request('room.post',{room:`#${repo}`,text:'@maintainers a release this week?'});
+  expect(await unread('#lobby')).toMatchObject({unread:1,new:true});
+  expect(await unread(`#${repo}`)).toMatchObject({unread:1,new:true});
   // A second board of the same person hears the cursor move.
   const again=await h.board(people.maint);
   await again.request('subscribe',{topics:['rooms']});
   expect(await maint.request('room.seen',{room:'#lobby',seq:a.seq})).toEqual({room:'#lobby',seq:a.seq});
   expect(await again.next('room.seen')).toEqual({room:'#lobby',seq:a.seq});
-  expect(await unread('#lobby')).toMatchObject({unread:1,seen:a.seq});
   expect((await maint.request('room.seen',{room:'#lobby',seq:1})).seq).toBe(a.seq);
   expect((await maint.request('room.read',{room:'#lobby',last:10})).seen).toBe(a.seq);
   // Anonymous boards keep theirs in the browser.

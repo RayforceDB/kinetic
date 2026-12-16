@@ -1,5 +1,5 @@
 import {redoneSQL} from './coordinator';
-import {taskRoom,taskOf,toMessage,type Message,type Reader,type Rooms} from './rooms';
+import {itemOf,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
 import {redact,type Store} from './store';
 import {defaultRole} from './github-events';
@@ -17,6 +17,13 @@ import type {Capacity} from './capacity';
 // viewer who may not see them.
 
 const recentMs=7*24*3600_000;
+// How far back "Needs you" looks for questions and mentions (approvals wait as long as their task).
+const needsMs=30*24*3600_000;
+// An entry of "Needs you": an approval the person may decide, a question put to them, a message that
+// mentions them (@login, @operators for an operator, @maintainers for a maintainer of the room's
+// project). to: how it addresses them. request: the message's seq.
+export type Need={kind:'approval'|'question'|'mention',request:number,ts:number,room:string,task:number|null,repo?:string,number?:number,role?:string,
+ from:Record<string,unknown>,text:string,options?:string[],to?:'you'|'operators'|'maintainers'};
 const worked="(a.outcome='done' OR a.entries>0 OR a.checkpoint>=0)";
 const cardSql=`SELECT t.id,t.parent,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.created_at,t.ended_at,t.comment_url,t.pull_url,
  t.merged_at,t.closed_at,t.review_state,t.checks,t.stale_at,
@@ -79,11 +86,35 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   if(who.kind!=='person')return {kind:who.kind,operator:who.kind==='brain',maintains:[] as string[]};
   return {kind:'person',login:who.login,operator:access.operator(who),maintains:projects.map(p=>p.repo).filter(r=>access.maintains(who,r))};
  }
- // Rooms the viewer may read, newest activity first, with their last messages.
- // A signed-in person also gets how far they read each room (seen, a seq) and how many messages
- // others wrote there since (unread, at most 99). Their first look starts with everything read.
- function roomList(who:Who,recent=3,max=60){
-  const visible=rooms.list(who as Reader).sort((a,b)=>(b.last??0)-(a.last??0));
+ // The repository a room belongs to: an item's, a task thread's task's, or a project's.
+ function repoOf(room:string):string|null{
+  const item=itemOf(room);if(item)return item.repo;
+  const t=taskOf(room);if(t!==null)return db.query<{repo:string},[number]>('SELECT repo FROM task WHERE id=?').get(t)?.repo??null;
+  const m=/^#([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})$/.exec(room);return m?m[1]!:null;
+ }
+ // What a task's or an item's room is about: the item (its repository as the task has it) and its title.
+ function aboutOf(room:string):{repo:string,number:number,kind:string,title:string}|null{
+  const item=itemOf(room),t=taskOf(room);
+  const r=item?db.query<{repo:string,number:number,kind:string,title:string},[string,number]>('SELECT repo,number,kind,title FROM task WHERE lower(repo)=? AND number=? AND parent IS NULL ORDER BY id DESC LIMIT 1').get(item.repo,item.number)
+   :t!==null?db.query<{repo:string,number:number,kind:string,title:string},[number]>('SELECT repo,number,kind,title FROM task WHERE id=?').get(t):null;
+  return r??(item?{repo:item.repo,number:item.number,kind:'issue',title:''}:null);
+ }
+ // How a message addresses the viewer: who they are, what they decide, as SQL parameters.
+ function addressing(who:Who,room:string){
+  const login=who.kind==='person'?who.login:'',repo=repoOf(room);
+  const operator=access.operator(who),maintains=!!repo&&access.isMaintainer(who,repo);
+  return {login,decides:operator||maintains?1:0,operators:operator?'operators':'',maintainers:maintains?'maintainers':''};
+ }
+ // Rooms the viewer may read, newest activity first, with their last messages; settled ones (their
+ // work is over) marked so, without them. A signed-in person also gets how far they read each room
+ // (seen, a seq), how many messages since address them (unread, at most 99: a mention of their login,
+ // of @operators for an operator or @maintainers for a maintainer, an approval request they decide)
+ // and whether others wrote anything else since (new). Their first look starts with everything read.
+ // Of the settled rooms only the settledMax most recently active come.
+ function roomList(who:Who,recent=3,max=60,settledMax=200){
+  // Settled rooms: the most recently active ones only (a hub keeps thousands).
+  let settled=0;
+  const visible=rooms.list(who as Reader,{settled:true}).sort((a,b)=>(b.last??0)-(a.last??0)).filter(r=>!r.settled||settled++<settledMax);
   const account=who.kind==='person'&&who.account!==null?who.account:null;
   let cursors=new Map<string,number>();
   if(account!==null){
@@ -93,27 +124,71 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
     db.transaction(()=>{for(const r of visible){const seq=r.last??0;db.run('INSERT OR IGNORE INTO room_read (account,room,seq,at) VALUES (?,?,?,?)',[account,r.room,seq,t]);cursors.set(r.room,seq)}})();
    }
   }
+  const others=`NOT (coalesce(json_extract(data,'$.from.kind'),'')='person' AND lower(coalesce(json_extract(data,'$.from.login'),''))=lower(?3))`;
+  const unread=(room:string,since:number)=>{
+   const a=addressing(who,room);
+   return db.query<{n:number},[string,number,string,number,string,string]>(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM event e WHERE subject=?1 AND type='room.message' AND seq>?2 AND ${others}
+    AND ((json_extract(data,'$.kind')='approval.request' AND ?4) OR EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value) IN (lower(?3),?5,?6))) LIMIT 99)`)
+    .get(room,since,a.login,a.decides,a.operators,a.maintainers)!.n;
+  };
+  const fresh=(room:string,since:number,login:string)=>!!db.query(`SELECT 1 FROM event WHERE subject=?1 AND type='room.message' AND seq>?2 AND ${others} LIMIT 1`).get(room,since,login);
   const login=who.kind==='person'?who.login:'';
-  const unread=(room:string,since:number)=>db.query<{n:number},[string,number,string]>(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>?
-   AND lower(coalesce(json_extract(data,'$.from.login'),''))<>lower(?) LIMIT 99)`).get(room,since,login)!.n;
-  return visible.map((r,i)=>{
-   const task=taskOf(r.room);
-   const last=i<max&&r.last?store.since(r.last-1,1)[0]:undefined;
-   const messages=i<max&&r.messages?rooms.read(who as Reader,r.room,0,recent,recent).map(m=>({...m,text:clipText(m.text,600)})):[];
-   const read=account!==null?{seen:cursors.get(r.room)??0,unread:r.last&&r.last>(cursors.get(r.room)??0)?unread(r.room,cursors.get(r.room)??0):0}:{};
-   return {room:r.room,public:r.public,task,messages:r.messages,last:r.last,last_ts:last?.ts??null,recent:messages,...read};
+  let shown=0;
+  return visible.map(r=>{
+   const task=taskOf(r.room),about=aboutOf(r.room);
+   const full=!r.settled&&shown++<max;
+   const last=full&&r.last?store.since(r.last-1,1)[0]:undefined;
+   const lastTs=last?.ts??(r.last?db.query<{ts:number},[number]>('SELECT ts FROM event WHERE seq=?').get(r.last)?.ts??null:null);
+   const messages=full&&r.messages?rooms.read(who as Reader,r.room,0,recent,recent).map(m=>({...m,text:clipText(m.text,600)})):[];
+   const seen=cursors.get(r.room)??0,ahead=!!r.last&&r.last>seen;
+   const read=account!==null?{seen,unread:ahead?unread(r.room,seen):0,new:ahead&&fresh(r.room,seen,login)}:{};
+   return {room:r.room,public:r.public,task,item:about,settled:r.settled,messages:r.messages,last:r.last,last_ts:lastTs,recent:messages,...read};
   });
  }
- // What waits on this viewer: approvals they may decide, and questions that mention them unanswered.
- function waiting(who:Who){
-  const approvals=who.kind==='anonymous'?[]:rooms.waiting().filter(w=>who.kind==='brain'||access.approves(who,w.task)).map(w=>({kind:'approval',...w}));
+ // What waits on this viewer ("Needs you"): approvals they may decide, questions put to them and
+ // messages that mention them, each until it is answered, decided or dismissed (needs.dismiss); a
+ // mention also once they wrote in its room after it. Operators get the same: what addresses them,
+ // not every room. Questions and mentions of the last 30 days.
+ function needs(who:Who):Need[]{
+  const account=who.kind==='person'?who.account:null;
+  const dismissed=new Set(account!==null?db.query<{seq:number},[number]>('SELECT seq FROM need_dismissed WHERE account=?').all(account).map(r=>r.seq):[]);
+  const approvals:Need[]=who.kind==='anonymous'?[]:rooms.waiting().filter(w=>!dismissed.has(w.request)&&(who.kind==='brain'||access.approves(who,w.task)))
+   .map(w=>({kind:'approval',request:w.request,ts:w.ts,room:w.room,task:w.task,repo:w.repo,number:w.number,role:w.role,from:w.from,text:w.text}));
   if(who.kind!=='person')return approvals;
-  const questions=db.query<{seq:number,ts:number,subject:string,data:string},[string,number]>(`SELECT seq,ts,subject,data FROM event e
-   WHERE type='room.message' AND json_extract(data,'$.kind')='question' AND ts>?2 AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value)=lower(?1))
+  const operator=access.operator(who);
+  const rows=db.query<{seq:number,ts:number,subject:string,data:string},[string,number]>(`SELECT seq,ts,subject,data FROM event e
+   WHERE type='room.message' AND ts>?2 AND json_extract(data,'$.kind') IN ('message','question','note')
+    AND NOT (coalesce(json_extract(data,'$.from.kind'),'')='person' AND lower(coalesce(json_extract(data,'$.from.login'),''))=lower(?1))
+    AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value) IN (lower(?1),'operators','maintainers'))
     AND NOT EXISTS (SELECT 1 FROM event x WHERE x.subject=e.subject AND x.type='room.message' AND x.seq>e.seq AND json_extract(x.data,'$.reply_to')=e.seq)
-   ORDER BY seq DESC LIMIT 50`).all(who.login,now()-recentMs)
-   .filter(r=>rooms.canRead(who as Reader,r.subject)).map(r=>{const d=JSON.parse(r.data);return {kind:'question',request:r.seq,ts:r.ts,room:r.subject,task:taskOf(r.subject),from:d.from,text:d.text}});
-  return [...approvals,...questions];
+   ORDER BY seq DESC LIMIT 500`).all(who.login,now()-needsMs);
+  const out:Need[]=[];
+  for(const r of rows){
+   if(dismissed.has(r.seq))continue;
+   const d=JSON.parse(r.data),mentions=(d.mentions??[]).map((m:string)=>m.toLowerCase());
+   const repo=repoOf(r.subject);
+   const to=mentions.includes(who.login.toLowerCase())?'you':operator&&mentions.includes('operators')?'operators':repo&&mentions.includes('maintainers')&&access.isMaintainer(who,repo)?'maintainers':null;
+   if(!to||!rooms.canRead(who as Reader,r.subject))continue;
+   const m=toMessage({seq:r.seq,ts:r.ts,type:'room.message',subject:r.subject,data:d,public:false});
+   const kind=m.kind==='question'?'question':'mention';
+   // A mention is taken care of once they wrote in the room after it.
+   if(kind==='mention'&&db.query(`SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.from.kind')='person'
+    AND lower(json_extract(data,'$.from.login'))=lower(?) LIMIT 1`).get(r.subject,r.seq,who.login))continue;
+   const about=aboutOf(r.subject);
+   out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options}:{},to});
+   if(out.length>=100)break;
+  }
+  return [...approvals,...out];
+ }
+ // A task's messages: its own thread, and in its item's room those about it and those about no task
+ // in particular while it was live.
+ function threadOf(id:number){
+  const own=taskRoom(id),room=rooms.room(own)?own:roomOfTask(db,id);
+  const t=db.query<{created_at:number,ended_at:number|null},[number]>('SELECT created_at,ended_at FROM task WHERE id=?').get(id);
+  const rows=db.query<{seq:number,ts:number,type:string,subject:string,data:string,public:number},[string,string,number,number,number]>(`SELECT * FROM event WHERE type='room.message'
+   AND (subject=?1 OR (subject=?2 AND (json_extract(data,'$.task')=?3 OR (json_extract(data,'$.task') IS NULL AND ts>=?4 AND ts<=?5)))) ORDER BY seq DESC LIMIT 500`)
+   .all(own,room,id,t?.created_at??0,t?.ended_at??Number.MAX_SAFE_INTEGER).reverse();
+  return {room,messages:rows.map(r=>toMessage({seq:r.seq,ts:r.ts,type:r.type,subject:r.subject,data:JSON.parse(r.data),public:r.public===1}))};
  }
 
  return {
@@ -128,7 +203,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const usage=db.query<{input_tokens:number,output_tokens:number,cost_usd:number},[number,number]>(`SELECT coalesce(sum(input_tokens),0) AS input_tokens,
     coalesce(sum(output_tokens),0) AS output_tokens,round(coalesce(sum(cost_usd),0),6) AS cost_usd FROM attempt WHERE assigned_at>=? OR ended_at>=? OR ended_at IS NULL`).get(day,day)!;
    return {viewer:viewer(who,projects),agents,today:{since:day,done:today.done,...usage},work:work.map(c=>({...c,column:column(c.state)})),
-    projects,rooms:roomList(who),waiting:waiting(who)};
+    projects,rooms:roomList(who),waiting:needs(who)};
   },
 
   // One task: its card, attempts, public history and subtasks for anyone; its thread,
@@ -149,8 +224,9 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const timeline=store.since(0,2000,{types:sees?timelineTypes:timelineTypes.filter(t=>!privateTimeline(t)),subject:String(id)}).map(e=>sees?e:redact(e)).map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:e.data}));
    const parent=c.parent!==null?cards('WHERE t.id=?',Number(c.parent))[0]??null:null;
    const subtasks=cards('WHERE t.parent=? ORDER BY t.id',id).map(s=>({...s,column:column(s.state)}));
-   const room=taskRoom(id);
-   const thread=sees&&rooms.room(room)?rooms.read(who as Reader,room,0,500,500):null;
+   const own=sees?threadOf(id):null;
+   const room=own?.room??roomOfTask(db,id);
+   const thread=own&&rooms.room(room)?own.messages:null;
    let journal:unknown[]|null=null,checkpoints:unknown[]|null=null;
    if(sees){
     const rows=db.query<{seq:number,ts:number,data:string},[string]>("SELECT seq,ts,data FROM event WHERE subject=? AND type='task.journal' ORDER BY seq DESC LIMIT 400").all(String(id)).reverse();
@@ -172,7 +248,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
      output:sees||t.published_at!==null?(t.output?clipText(t.output,64*1024):null):null},
     // What the coordinator asked of this task past its role, for those who see its thread; null for everyone else.
     instructions:sees?t.instructions??'':null,
-    parent,subtasks,attempts,timeline,access:{thread:sees,journal:sees,approve:approves},thread,journal,checkpoints,waiting:pending,...actions?{actions}:{}};
+    parent,subtasks,attempts,timeline,access:{thread:sees,journal:sees,approve:approves},room,thread,journal,checkpoints,waiting:pending,...actions?{actions}:{}};
   },
 
   // Recent messages by one person or their agents, in rooms the viewer may read.
@@ -190,7 +266,9 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    }
    return out;
   },
-  waiting,
+  needs,
+  // Takes an entry off a person's "Needs you" (bus-server.ts checks it is on it).
+  dismiss(account:number,seq:number){db.run('INSERT OR IGNORE INTO need_dismissed (account,seq,at) VALUES (?,?,?)',[account,seq,now()])},
 
   // Roles as anyone may see them (prompts are not secret): how many tasks used each, how many are
   // live, and the label that asks for it. A project's role (project set) serves that project only and

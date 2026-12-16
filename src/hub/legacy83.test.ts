@@ -112,7 +112,7 @@ test('a reopened writer reports its new patch without automatically pushing it',
   await p.pending();
   await p.publish(2,'first');
   expect(writes()).toEqual([]);
-  expect(db.query("SELECT json_extract(data,'$.text') AS text FROM event WHERE type='room.message' AND subject='#task/2'").all()).toEqual([{text:'New output'}]);
+  expect(db.query("SELECT json_extract(data,'$.text') AS text FROM event WHERE type='room.message' AND json_extract(data,'$.task')=2").all()).toEqual([{text:'New output'}]);
  }finally{db.close()}
 });
 
@@ -146,7 +146,7 @@ for(const when of ['timer','restart','reopened again'] as const)test(`failed exp
   await restart().pending();await p.republish(2);
   expect(receipts()).toHaveLength(1);
   expect(writes().filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
-  expect(db.query("SELECT seq FROM event WHERE type='room.message' AND subject='#task/2'").all()).toHaveLength(1);
+  expect(db.query("SELECT seq FROM event WHERE type='room.message' AND json_extract(data,'$.task')=2").all()).toHaveLength(1);
  }finally{db.close()}
 });
 
