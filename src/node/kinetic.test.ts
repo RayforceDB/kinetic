@@ -1,15 +1,16 @@
 import {test,expect,afterAll} from 'bun:test';
 import {Database} from 'bun:sqlite';
-import {mkdtempSync,rmSync,existsSync,writeFileSync,statSync,mkdirSync} from 'node:fs';
+import {mkdtempSync,rmSync,existsSync,writeFileSync,statSync,mkdirSync,renameSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {generateKeyPairSync} from 'node:crypto';
 import {serve} from './control';
 import {want,writeSettings,recordStart,resume} from './settings';
 import {setAgent} from './agents';
-import {setHours,setDaily} from './limits';
+import {setHours,setDaily,parseHours,insideHours} from './limits';
 import {toView} from './dashboard';
 import {render} from './terminal-view';
+import {HARNESSES} from './harness';
 import pkg from '../../package.json';
 
 const root=mkdtempSync(join(tmpdir(),'kinetic-cli-'));
@@ -20,6 +21,11 @@ function cli(home:string,args:string[],env:Record<string,string>={}){
  return {code:r.exitCode,out:r.stdout.toString(),err:r.stderr.toString()};
 }
 const home=(n:string)=>{const h=join(root,n);mkdirSync(h);return h};
+// The CLI as a child that does not block this process, so a control socket served here can answer it.
+const cliAsync=(h:string,args:string[],env:Record<string,string>={})=>new Promise<{code:number,out:string,err:string}>(res=>{
+ const p=Bun.spawn([process.execPath,entry,...args],{env:{...process.env,HOME:h,KINETIC_HUB:'',KINETIC_SOCKET:join(h,'node.sock'),KINETIC_NETWORK:'',...env},stdout:'pipe',stderr:'pipe',stdin:'ignore'});
+ Promise.all([new Response(p.stdout).text(),new Response(p.stderr).text(),p.exited]).then(([out,err,code])=>res({code,out,err}));
+});
 
 test('commands parse strictly and print help and the version',()=>{
  const h=home('a');
@@ -49,6 +55,17 @@ test('settings commands write the database, and a running node is told',async()=
  expect(status.out).toContain('not taking work: not enabled');
  expect(status.out).toContain('Node: not running');
  expect(cli(h,['status','--check']).code).toBe(78);
+ const json=cli(h,['status','--json']);
+ expect(json.code).toBe(0);
+ expect(JSON.parse(json.out)).toEqual({paired:false,login:null,hub:expect.any(String),key:true,enabled:false,paused:true,reason:'not enabled',
+  agents:{limit:3,enabled:['claude'],usable:['claude'],list:[{name:'claude',label:HARNESSES.claude.label,model:null,quota:null}]},
+  capacity:{limit:3,offered:0,running:0,free:0,wake:null},contribution:{today:0,week:0,total:0},projects:['octo/demo'],
+  network:{mode:'default',chosen:'default',pending:false},updates:'auto',hours:null,inside_hours:true,daily:{cap:null,today:0,reached:false},
+  usage:{today:{input_tokens:0,output_tokens:0},total:{input_tokens:0,output_tokens:0}},node:{running:false}});
+ expect(json.out.trim().split('\n')).toHaveLength(1); // one line, nothing else on stdout
+ expect(json.err).toBe('');
+ for(const args of [['--json','--check'],['--check','--json']]){const r=cli(h,['status',...args]);expect(r.code).toBe(78);expect(JSON.parse(r.out).paired).toBe(false)}
+ for(const bad of [['--json','--json'],['--yaml'],['--json','x']])expect(cli(h,['status',...bad]).code).toBe(2);
  expect(statSync(join(h,'.kinetic')).mode&0o777).toBe(0o700);
  expect(cli(h,['resume']).out).toContain('Resumed');
  const db=new Database(join(h,'.kinetic','node.db'));
@@ -69,6 +86,16 @@ test('setup without a terminal says what is left; reset forgets the key',()=>{
  db.close();
  expect(cli(h,['status','--check']).code).toBe(0);
  expect(cli(h,['status']).out).toContain('Paired as @octocat');
+ const paired=cli(h,['status','--json','--check']);
+ expect(paired.code).toBe(0);
+ expect(JSON.parse(paired.out)).toMatchObject({paired:true,login:'octocat',hub:'https://hub.rayforcedb.com',key:true,projects:'all',node:{running:false}});
+ // The key gone: still paired, key false, and --check fails with the reason on stderr only.
+ renameSync(join(dir,'node.key'),join(dir,'node.key.away'));
+ const nokey=cli(h,['status','--json','--check']);
+ expect(nokey.code).toBe(78);
+ expect(JSON.parse(nokey.out)).toMatchObject({paired:true,login:'octocat',key:false});
+ expect(nokey.err).toContain('The pairing key is missing');
+ renameSync(join(dir,'node.key.away'),join(dir,'node.key'));
  expect(cli(h,['reset']).code).toBe(2);
  expect(cli(h,['reset','--yes']).out).toContain('Reset');
  expect(existsSync(join(dir,'node.key'))).toBe(false);
@@ -136,3 +163,240 @@ test('the dashboard shows tasks with their state, handoffs, subtasks under paren
  const screen=render(w,160,30).replace(/\x1b\[[0-9;]*m/g,'');
  for(const s of ['· today 37.0k in · 149 out','Out of quota','codex','gemini','○ Off'])expect(screen).toContain(s);
 });
+
+test('status --json mirrors the running node: capacity, quotas, limits, network, updates and each task',async()=>{
+ const h=home('json-running'),dir=join(h,'.kinetic');
+ // Settings through the CLI itself, as a contributor would set them.
+ for(const args of [['limits','agents','2'],['limits','daily','5'],['resume']])expect(cli(h,args).code).toBe(0);
+ const db=new Database(join(dir,'node.db'));
+ const until=Date.UTC(2099,0,2,3,4,5);
+ setAgent(db,'claude',{quotaUntil:until});setAgent(db,'codex',{enabled:true,model:'gpt-x'});
+ db.close();
+ writeFileSync(join(dir,'network'),'host\n');writeFileSync(join(dir,'update'),'off\n');
+ const started=Date.UTC(2026,11,15,12,0,0),usage={input_tokens:12,output_tokens:3};
+ const snapshot={connection:{kind:'online',text:'online'},running:[
+   {task:'t1',attempt:2,repo:'octo/demo',kind:'pull',number:17,role:'fix',title:'Fix it',started,continued:true,agent:'codex',phase:'running',events:9,waiting:true,usage,checkpoints:0,models:{}},
+   {task:'t2',attempt:1,parent:'t1',repo:'octo/demo',kind:'issue',number:16,role:'review',title:'Look',started,continued:false,agent:'codex',phase:'preparing',events:0,waiting:false,usage:{input_tokens:0,output_tokens:0},checkpoints:3,models:{},handoff:'agent:t9'}],
+  want:{agents:2,projects:'all',usable:['codex'],wake:until},contribution:{today:1,week:2,total:7},
+  outbox:4,update:{current:'9.9.9',latest:'9.9.10',mode:'off',updater:false,state:'idle'}};
+ const server=serve(join(h,'node.sock'),{changed:()=>{},state:()=>snapshot});
+ try{
+  const r=await cliAsync(h,['status','--json']);
+  expect(r.code).toBe(0);
+  const j=JSON.parse(r.out);
+  expect(j).toMatchObject({enabled:true,paused:false,reason:null,
+   agents:{limit:2,enabled:['claude','codex'],usable:['codex'],list:[
+    {name:'claude',label:HARNESSES.claude.label,model:null,quota:{until:'2099-01-02T03:04:05.000Z'}},
+    {name:'codex',label:HARNESSES.codex.label,model:'gpt-x',quota:null}]},
+   network:{mode:'host',chosen:'host',pending:false},updates:'off',daily:{cap:5,today:0,reached:false},
+   node:{running:true,version:'9.9.9',online:true,connection:'online',tasks:2,outbox:4,update:snapshot.update,
+    runs:[{task:'t1',attempt:2,parent:null,repo:'octo/demo',kind:'pull',number:17,role:'fix',title:'Fix it',agent:'codex',phase:'running',waiting:true,events:9,
+      started:'2026-12-15T12:00:00.000Z',continued:true,usage,checkpoints:0,handoff:null},
+     {task:'t2',attempt:1,parent:'t1',kind:'issue',number:16,role:'review',phase:'preparing',waiting:false,continued:false,checkpoints:3,handoff:'agent:t9'}]}});
+  // Capacity and contribution as the running node reports them, not recomputed here.
+  expect(j.capacity).toEqual({limit:2,offered:2,running:2,free:0,wake:'2099-01-02T03:04:05.000Z'});
+  expect(j.contribution).toEqual({today:1,week:2,total:7});
+  // The environment's network choice wins for this start, as in the text; the file is for the next.
+  expect(JSON.parse((await cliAsync(h,['status','--json'],{KINETIC_NETWORK:'default'})).out).network).toEqual({mode:'default',chosen:'host',pending:true});
+  // The text status reads the same sources.
+  const text=await cliAsync(h,['status']);
+  expect(text.out).toContain('Node: running · Kinetic 9.9.9 · online · 2 tasks running · 4 to send');
+  expect(text.out).toContain('octo/demo#17 fix · codex · waiting for approval · 9 events');
+  expect(text.out).toContain('codex     '+HARNESSES.codex.label+' · gpt-x');
+  expect(text.out).toContain('claude    '+HARNESSES.claude.label+' · out of quota until '); // an agent out of quota used to stop the text
+  // Every agent out of quota: the reason says so and nothing is usable.
+  const db2=new Database(join(dir,'node.db'));setAgent(db2,'codex',{quotaUntil:0});db2.close();
+  const all=JSON.parse((await cliAsync(h,['status','--json'])).out);
+  expect(all.reason).toBe('every agent is out of quota');
+  expect(all.agents.usable).toEqual([]);
+  expect(all.agents.list[1].quota).toEqual({until:null}); // until kinetic resume
+  // The node's own offer stands while it runs, even when the local view would offer nothing.
+  expect(all.capacity).toMatchObject({offered:2,running:2,free:0});
+ }finally{server.stop()}
+ // A socket file nobody answers on: not running, not an error.
+ rmSync(join(h,'node.sock'),{force:true});writeFileSync(join(h,'node.sock'),'');
+ const stale=JSON.parse((await cliAsync(h,['status','--json'])).out);
+ expect(stale.node).toEqual({running:false});
+ // No node: the capacity a node would offer now, computed here (every agent out of quota: none).
+ // The daily cap brings the next look at midnight.
+ expect(stale.capacity).toEqual({limit:2,offered:0,running:0,free:0,wake:expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\.000Z$/)});
+ expect(Date.parse(stale.capacity.wake)).toBeGreaterThan(Date.now());
+ expect(stale.contribution).toEqual({today:0,week:0,total:0});
+},30000);
+
+// The status --json contract for scripts: every key a script may rely on, with its type. Keys may be
+// added (they are allowed here), never removed or retyped. A spec value is a type name ('string',
+// 'number', 'boolean', 'null', 'array', or alternatives such as 'string|null') or a nested spec.
+type Spec={[k:string]:string|Spec};
+function contract(v:unknown,spec:Spec,at='status'):string[]{
+ const typeOf=(x:unknown)=>x===null?'null':Array.isArray(x)?'array':typeof x;
+ if(typeOf(v)!=='object')return [`${at}: ${typeOf(v)}, not an object`];
+ const o=v as Record<string,unknown>,bad:string[]=[];
+ for(const [k,t] of Object.entries(spec)){
+  if(!(k in o)){bad.push(`${at}.${k}: missing`);continue}
+  if(typeof t==='string'){if(!t.split('|').includes(typeOf(o[k])))bad.push(`${at}.${k}: ${typeOf(o[k])}, not ${t}`)}
+  else bad.push(...contract(o[k],t,`${at}.${k}`));
+ }
+ return bad;
+}
+const TOKENS={input_tokens:'number',output_tokens:'number'};
+const STATUS:Spec={paired:'boolean',login:'string|null',hub:'string',key:'boolean',enabled:'boolean',paused:'boolean',reason:'string|null',
+ agents:{limit:'number',enabled:'array',usable:'array',list:'array'},
+ capacity:{limit:'number',offered:'number',running:'number',free:'number',wake:'string|null'},
+ contribution:{today:'number',week:'number',total:'number'},projects:'string|array',
+ network:{mode:'string',chosen:'string',pending:'boolean'},updates:'string',hours:'string|null',inside_hours:'boolean',
+ daily:{cap:'number|null',today:'number',reached:'boolean'},usage:{today:TOKENS,total:TOKENS},node:{running:'boolean'}};
+const AGENT:Spec={name:'string',label:'string',model:'string|null',quota:'object|null'};
+const NODE:Spec={running:'boolean',version:'string',online:'boolean',connection:'string',tasks:'number',outbox:'number',update:'object|null',runs:'array'};
+const RUN:Spec={task:'string',attempt:'number',parent:'string|null',repo:'string',kind:'string',number:'number',role:'string',title:'string',
+ agent:'string',phase:'string',waiting:'boolean',events:'number',started:'string',continued:'boolean',usage:TOKENS,checkpoints:'number',handoff:'string|null'};
+const ISO=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+
+test('the contract checker finds a missing or retyped key and allows added ones',()=>{
+ expect(contract({a:1,b:{c:'x'},extra:true},{a:'number',b:{c:'string|null'}})).toEqual([]);
+ expect(contract({b:{c:2}},{a:'number',b:{c:'string|null'}})).toEqual(['status.a: missing','status.b.c: number, not string|null']);
+ expect(contract({a:null},{a:{c:'string'}})).toEqual(['status.a: null, not an object']);
+});
+
+// A paired computer, offline: the device row and key a finished setup leaves (no hub, no account).
+function pair(h:string,login='octocat'){
+ const dir=join(h,'.kinetic');mkdirSync(dir,{recursive:true,mode:0o700});
+ const db=new Database(join(dir,'node.db'));
+ const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+ db.run('CREATE TABLE IF NOT EXISTS device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL,login TEXT,hub TEXT)');
+ db.run("INSERT INTO device VALUES(1,'a',?,1,?,'https://hub.example.test')",[publicKey.export({format:'der',type:'spki'}).toString('base64'),login]);
+ writeFileSync(join(dir,'node.key'),privateKey.export({format:'pem',type:'pkcs8'}).toString(),{mode:0o600});
+ db.close();
+ return dir;
+}
+// Active hours that exclude, or include, the current UTC time for at least an hour (the CLI runs with TZ=UTC).
+const clock=(h:number)=>String((h+24)%24).padStart(2,'0')+':00';
+// Each test reads one of these once and reuses that exact string for both `limits hours` and its assertion,
+// so an hour rollover between the two reads cannot make them disagree.
+const hoursOutside=(h:number)=>`${clock(h+2)}-${clock(h+3)}`;
+const hoursInside=(h:number)=>`${clock(h+3)}-${clock(h+2)}`;
+const hoursOutsideNow=()=>hoursOutside(new Date().getUTCHours());
+const hoursInsideNow=()=>hoursInside(new Date().getUTCHours());
+
+test('active-hours fixtures keep the current and next hour on their side, across midnight',()=>{
+ // insideHours reads local wall-clock time, as the CLI does under TZ=UTC; build the probes in local time.
+ const within=(range:string,m:number)=>insideHours(parseHours(range),new Date(2026,0,1,Math.floor(m/60),m%60));
+ for(const h of [0,1,21,22,23]){
+  // The hour read, its last minute, and the whole next hour: the margin a slow test may run into.
+  for(const m of [h*60,h*60+59,((h+1)%24)*60,((h+1)%24)*60+59]){
+   expect(within(hoursInside(h),m)).toBe(true);
+   expect(within(hoursOutside(h),m)).toBe(false);
+  }
+ }
+ expect(hoursInside(22)).toBe('01:00-00:00');expect(hoursOutside(22)).toBe('00:00-01:00');
+ expect(hoursInside(23)).toBe('02:00-01:00');expect(hoursOutside(23)).toBe('01:00-02:00');
+});
+
+test('status --json contract: paired, with a running node snapshot (no update view), outside nondefault hours',async()=>{
+ const h=home('json-contract-running'),dir=pair(h,'hubot'),env={TZ:'UTC'};
+ const hours=hoursOutsideNow();
+ for(const args of [['limits','agents','4'],['limits','daily','9'],['limits','hours',hours],['projects','add','octo/one','octo/two'],['resume']])
+  expect(cli(h,args,env).code).toBe(0);
+ const db=new Database(join(dir,'node.db'));
+ const until=Date.UTC(2098,5,7,8,9,10);
+ setAgent(db,'claude',{quotaUntil:until,model:'opus-x'});setAgent(db,'gemini',{enabled:true,quotaUntil:0});setAgent(db,'codex',{enabled:true});
+ db.close();
+ const started=Date.UTC(2026,11,15,9,30,0);
+ // No `update` in the snapshot (a node without the updater view): version falls back to this CLI's, update to null.
+ const snapshot={connection:{kind:'offline',text:'reconnecting in 5s'},running:[
+   {task:'t7',attempt:1,repo:'octo/one',kind:'issue',number:5,role:'implement',title:'Do it',started,continued:false,agent:'codex',phase:'running',events:4,waiting:false,
+    usage:{input_tokens:100,output_tokens:20},checkpoints:1,models:{}}],
+  want:{agents:0,projects:['octo/one','octo/two'],usable:['codex'],reason:'hours',wake:until},contribution:{today:0,week:3,total:11},outbox:0};
+ const server=serve(join(h,'node.sock'),{changed:()=>{},state:()=>snapshot});
+ let r;
+ try{r=await cliAsync(h,['status','--json','--check'],env)}finally{server.stop()}
+ expect(r.code).toBe(0);expect(r.err).toBe('');
+ expect(r.out.endsWith('\n')).toBe(true);expect(r.out.trim().split('\n')).toHaveLength(1);
+ const j=JSON.parse(r.out);
+ // Every documented key, with its type; then the values this fixture sets.
+ expect(contract(j,STATUS)).toEqual([]);
+ expect(contract(j.node,NODE,'status.node')).toEqual([]);
+ for(const a of j.agents.list)expect(contract(a,AGENT,'status.agents.list[]')).toEqual([]);
+ for(const run of j.node.runs)expect(contract(run,RUN,'status.node.runs[]')).toEqual([]);
+ expect(j).toMatchObject({paired:true,login:'hubot',key:true,enabled:true,paused:false,reason:'outside active hours',
+  hours,inside_hours:false,daily:{cap:9,today:0,reached:false},projects:['octo/one','octo/two'],updates:'auto'});
+ expect(j.agents).toEqual({limit:4,enabled:['claude','codex','gemini'],usable:['codex'],list:[
+  {name:'claude',label:HARNESSES.claude.label,model:'opus-x',quota:{until:'2098-06-07T08:09:10.000Z'}},
+  {name:'codex',label:HARNESSES.codex.label,model:null,quota:null},
+  {name:'gemini',label:HARNESSES.gemini.label,model:null,quota:{until:null}}]});
+ expect(j.capacity).toEqual({limit:4,offered:0,running:1,free:0,wake:'2098-06-07T08:09:10.000Z'});
+ expect(j.contribution).toEqual({today:0,week:3,total:11});
+ expect(j.node).toEqual({running:true,version:pkg.version,online:false,connection:'reconnecting in 5s',tasks:1,outbox:0,update:null,
+  runs:[{task:'t7',attempt:1,parent:null,repo:'octo/one',kind:'issue',number:5,role:'implement',title:'Do it',agent:'codex',phase:'running',
+   waiting:false,events:4,started:'2026-12-15T09:30:00.000Z',continued:false,usage:{input_tokens:100,output_tokens:20},checkpoints:1,handoff:null}]});
+ expect(j.node.runs[0].started).toMatch(ISO);
+ // Inside the hours instead: no reason from them, and the field follows.
+ const insideHours=hoursInsideNow();
+ expect(cli(h,['limits','hours',insideHours],env).code).toBe(0);
+ const inside=JSON.parse(cli(h,['status','--json'],env).out);
+ expect(contract(inside,STATUS)).toEqual([]);
+ expect(inside).toMatchObject({inside_hours:true,hours:insideHours,reason:null,node:{running:false}});
+},30000);
+
+test('status --json contract: paired, a node that answers without a snapshot, and no node',async()=>{
+ const h=home('json-contract-nosnap'),env={TZ:'UTC'};pair(h);
+ // A node whose watch answer carries no state: running, but nothing more is known.
+ const server=serve(join(h,'node.sock'),{changed:()=>{},state:()=>null});
+ let r;
+ try{r=await cliAsync(h,['status','--json','--check'],env)}finally{server.stop()}
+ expect(r.code).toBe(0);expect(r.err).toBe('');
+ const j=JSON.parse(r.out);
+ expect(contract(j,STATUS)).toEqual([]);
+ expect(j.node).toEqual({running:true}); // no version, runs or update made up
+ expect(j).toMatchObject({paired:true,login:'octocat',key:true,hours:null,inside_hours:true,daily:{cap:null,today:0,reached:false},updates:'auto'});
+ // Without a snapshot the capacity and contribution are this computer's own: nothing running.
+ expect(j.capacity).toMatchObject({running:0});
+ expect(j.contribution).toEqual({today:0,week:0,total:0});
+ // No node at all: the same contract, node.running false.
+ const none=JSON.parse(cli(h,['status','--json'],env).out);
+ expect(contract(none,STATUS)).toEqual([]);
+ expect(none.node).toEqual({running:false});
+ expect(none.paired).toBe(true);
+},30000);
+
+// capacity reads the node's own offer (its ready) and the slots its runs hold, not its want and run list:
+// a stopping run the hub no longer counts lowers the offer, a run replaced by a newer attempt holds no
+// slot, and a node that stops, drains for an update or has no agent installed offers nothing. An older
+// node sends no offer: its want and its agents' running counts (or, older, its run list) stand.
+test('status --json capacity: the node\'s offer and held slots, and snapshots from older nodes',async()=>{
+ const h=home('json-offer'),env={TZ:'UTC'};pair(h);
+ for(const args of [['limits','agents','2'],['resume']])expect(cli(h,args,env).code).toBe(0);
+ const started=Date.UTC(2026,11,15,9,0,0),usage={input_tokens:0,output_tokens:0};
+ const run=(task:string,attempt:number,phase:string)=>({task,attempt,repo:'octo/demo',kind:'issue',number:1,role:'fix',title:task,started,continued:false,
+  agent:'claude',phase,events:0,waiting:false,usage,checkpoints:0,models:{}});
+ const agents=(running:number)=>[{name:'claude',label:HARNESSES.claude.label,enabled:true,quotaUntil:null,model:null,running,usage:{today:usage,total:usage}}];
+ const base={connection:{kind:'online',text:'online'},want:{agents:2,projects:'all',usable:['claude']},contribution:{today:0,week:0,total:0},outbox:0};
+ let snapshot:unknown;
+ const server=serve(join(h,'node.sock'),{changed:()=>{},state:()=>snapshot});
+ const capacity=async(s:unknown)=>{snapshot=s;const r=await cliAsync(h,['status','--json'],env);expect(r.err).toBe('');return JSON.parse(r.out).capacity};
+ try{
+  // A cancelled run that hangs: offered 1 (not the want's 2), both slots held, none free.
+  expect(await capacity({...base,running:[run('a',1,'running'),run('b',1,'stopping')],agents:agents(2),offer:{agents:1,held:2}}))
+   .toEqual({limit:2,offered:1,running:2,free:0,wake:null});
+  // A replaced attempt: three runs listed, two slots held.
+  expect(await capacity({...base,running:[run('t1',1,'stopping'),run('t1',2,'running'),run('t3',1,'running')],agents:agents(2),offer:{agents:2,held:2}}))
+   .toEqual({limit:2,offered:2,running:2,free:0,wake:null});
+  // Stopping, draining for an update, no agent installed: want allows 2, the node offers none, so none is free.
+  for(const running of [[],[run('a',1,'stopping')]])
+   expect(await capacity({...base,running,agents:agents(running.length),offer:{agents:0,held:running.length}}))
+    .toEqual({limit:2,offered:0,running:running.length,free:0,wake:null});
+  // One free slot: offered 2, one held.
+  expect(await capacity({...base,running:[run('a',1,'running')],agents:agents(1),offer:{agents:2,held:1}}))
+   .toEqual({limit:2,offered:2,running:1,free:1,wake:null});
+  // An older node (no offer): its want, and the slots from its agents' running counts, not its run list.
+  expect(await capacity({...base,running:[run('t1',1,'stopping'),run('t1',2,'running')],agents:agents(1)}))
+   .toEqual({limit:2,offered:2,running:1,free:1,wake:null});
+  // Older still (no agents either): the run list.
+  expect(await capacity({...base,running:[run('a',1,'running')]})).toEqual({limit:2,offered:2,running:1,free:1,wake:null});
+  // The text is as before: the tasks the node lists.
+  snapshot={...base,running:[run('t1',1,'stopping'),run('t1',2,'running'),run('t3',1,'running')],agents:agents(2),offer:{agents:2,held:2}};
+  const text=await cliAsync(h,['status'],env);
+  expect(text.out).toContain('Node: running · Kinetic '+pkg.version+' · online · 3 tasks running');
+  expect(text.out).not.toContain('offer');
+ }finally{server.stop()}
+},30000);
