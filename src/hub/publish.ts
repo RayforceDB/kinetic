@@ -61,7 +61,8 @@ export function commentBody(t:Task,people:{login:string}[],pull:string|null,reje
 
 export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
  options:{delays?:number[]}={}){
- const {db}=store,running=new Map<number,Promise<void>>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
+ // The publication in flight for each task, with how it was asked for: task_republish joins one it asked for itself.
+ const {db}=store,running=new Map<number,{p:Promise<void>,mode:Mode,force:boolean}>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
  const delays=options.delays??retryDelays;
  let stopped=false;
  // One retry per failure, scheduled when it fails: nothing polls.
@@ -294,8 +295,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
 
  const publish=(id:number,mode:Mode='first',force=false)=>{
-  let p=running.get(id);
-  if(!p){p=run(id,mode,force).finally(()=>running.delete(id));running.set(id,p)}
+  const r=running.get(id);
+  if(r)return r.p;
+  const p=run(id,mode,force).finally(()=>running.delete(id));
+  running.set(id,{p,mode,force});
   return p;
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject))});
@@ -307,31 +310,48 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // Refused, with the reason, for a task that is not a finished top-level one, or (unless force) whose
   // pull request moved past the head it was done for.
   async republish(id:number,o:{force?:boolean}={}){
-   const t=coord.task(id);
-   if(!t)throw new Refused('not-found',`No task ${id}`);
-   if(t.parent!==null)throw new Refused('invalid',`Task ${id} is a subtask: its result went to task ${t.parent}, not to GitHub`);
-   if(t.state!=='done')throw new Refused('invalid',`Task ${id} is ${t.state}${t.state==='superseded'?': a newer task for a newer head replaced it':''}; only a finished task is published`);
-   if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
-   if(t.stale_at!==null&&o.force!==true){
-    const head=db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number)?.head;
-    throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is (marked stale)`);
+   const force=o.force===true;
+   const check=()=>{
+    const t=coord.task(id);
+    if(!t)throw new Refused('not-found',`No task ${id}`);
+    if(t.parent!==null)throw new Refused('invalid',`Task ${id} is a subtask: its result went to task ${t.parent}, not to GitHub`);
+    if(t.state!=='done')throw new Refused('invalid',`Task ${id} is ${t.state}${t.state==='superseded'?': a newer task for a newer head replaced it':''}; only a finished task is published`);
+    if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+    if(t.stale_at!==null&&!force){
+     const head=db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number)?.head;
+     throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is (marked stale)`);
+    }
+    return t;
+   };
+   check();
+   // A publication in flight (the first one, a retry, another task_republish) is waited for: what it
+   // leaves (published, rejected, failed, skipped) is what this starts from. Another task_republish
+   // asked with at least this force is joined instead of being run twice.
+   let joined:Promise<void>|null=null;
+   for(let r=running.get(id);r;r=running.get(id)){
+    if(r.mode==='explicit'&&(r.force||!force)){joined=r.p;break}
+    await r.p;
    }
-   await running.get(id);
-   clearTimeout(retries.get(id));retries.delete(id);
+   // Read again after the wait, and from here to publish() without a pause: nothing else starts meanwhile.
+   const t=check();
    // A published task that still owes its pull request (a rejected patch) is tried again, its comment kept.
    const owed=pullOwed(t),was=t.published_at!==null&&!owed;
-   if(!was)store.write(emit=>{
-    // An owed pull request keeps its error until it is opened: it is what lets the task be tried again.
-    db.run(`UPDATE task SET publish_tries=0${owed?'':',publish_error=NULL'} WHERE id=?`,[id]);
-    emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
-   });
-   await publish(id,'explicit',o.force===true);
+   if(!joined){
+    clearTimeout(retries.get(id));retries.delete(id);
+    if(!was)store.write(emit=>{
+     // An owed pull request keeps its error until it is opened: it is what lets the task be tried again.
+     db.run(`UPDATE task SET publish_tries=0${owed?'':',publish_error=NULL'} WHERE id=?`,[id]);
+     emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
+    });
+    joined=publish(id,'explicit',force);
+   }
+   await joined;
    const n=coord.task(id)!;
    return {task:String(id),published:n.published_at!==null,...n.publish_error?.startsWith(rejectedPrefix)?{rejected:n.publish_error.slice(rejectedPrefix.length)}:{},already:was,pull_url:n.pull_url,comment_url:n.comment_url,...n.publish_error?{error:n.publish_error}:{},
     ...n.publish_error?.startsWith('Skipped (')?{skipped:/^Skipped \(([^)]+)\)/.exec(n.publish_error)![1]}:{},
     ...retries.has(id)?{retrying:true}:{},...n.stale_at!==null?{stale:true}:{}};
   },
-  idle:()=>Promise.all([...running.values()]),
+  idle:()=>Promise.all([...running.values()].map(r=>r.p)),
   stop(){stopped=true;for(const t of retries.values())clearTimeout(t);retries.clear()},
  };
 }

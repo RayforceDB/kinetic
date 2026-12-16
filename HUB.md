@@ -460,6 +460,9 @@ secret set:
     written. It is not tried again by itself, nor at the next start;
     `task_republish` tries the pull request again (the comment is kept, not
     posted twice) and answers `rejected: REASON` if it fails again.
+    `task_republish` asked during a publication in flight (the first one, a
+    retry) waits for it and starts from what it left; simultaneous
+    `task_republish` calls share one try, unless the later one adds `force`.
   - a retry, and the resumption at start, publish only what is still wanted.
     They skip a task whose result is `stale` (its pull request moved to a
     newer head), `superseded` (newer work for the same role on the item is
