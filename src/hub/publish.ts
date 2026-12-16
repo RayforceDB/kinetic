@@ -16,6 +16,7 @@ import type {Store} from './store';
 // Kinetic pull request it was done for, or, on any other pull request, kept on
 // the hub and not pushed (correct). Reports stay in the private task room.
 
+export const rejectedPrefix='Patch rejected: ';
 export const maxTries=5;
 // A failed publication is tried again once per failure, after these waits: 1 min, 5 min, 30 min, 2 h.
 export const retryDelays=[60_000,300_000,1_800_000,7_200_000];
@@ -42,7 +43,7 @@ const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array
 
 export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
  options:{delays?:number[]}={}){
- const {db}=store,running=new Map<number,Promise<void>>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
+ const {db}=store,running=new Map<number,{p:Promise<void>,mode:Mode,force:boolean,attempt:number|undefined}>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
  const delays=options.delays??retryDelays;
  let stopped=false;
  // One retry per failure, scheduled when it fails: nothing polls.
@@ -448,6 +449,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    });
    return;
   }
+  // A deterministic rejection waits for an explicit retry, even after restart.
+  if(mode!=='explicit'&&t.kind==='issue'&&t.publish_error?.startsWith(rejectedPrefix))return;
   if(t.publish_tries>=maxTries)return;
   // Only a resumed or explicitly retried task can predate corrections.
   const legacy=mode!=='first'&&t.kind==='pr'&&pullMissing(t)&&!t.correction&&!t.correction_sha;
@@ -544,7 +547,24 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     }catch(e){
      if(e instanceof Skipped)return skip(t,e);
      if(!(e instanceof PatchError))throw e;
-     log({level:'warn',job:'publish',task:id,patch:e.message});
+     if(!currentResult(t))return;
+     const error=e.message.slice(0,300-rejectedPrefix.length),reason=rejectedPrefix+error;
+     const notice='**No pull request:** '+reason;
+     store.write(emit=>{
+      // A transient failure or reopen may have delivered the output already.
+      // In that case add only the rejection, once per attempt.
+      if(!reported(t))report(t,notice);
+      else if(!db.query(`SELECT 1 FROM event WHERE subject=? AND type='task.patch_rejected'
+       AND json_extract(data,'$.attempt')=? AND json_extract(data,'$.error')=?`).get(String(id),t.attempts,error)){
+       const room=taskRoom(id);
+       createRoom(emit,store,room,false,id);
+       emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:notice,mentions:[]},false);
+      }
+      db.run('UPDATE task SET publish_error=? WHERE id=?',[reason,id]);
+      emit('task.patch_rejected',String(id),{error,step:'pull_request',attempt:t.attempts},false);
+     });
+     log({level:'warn',job:'publish',task:id,patch:error});
+     return;
     }
    }
    // An issue's label asked for this work; with a pull request opened the request is met, so the
@@ -561,10 +581,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
 
  const publish=(id:number,mode:Mode='auto',force=false)=>{
-  let p=running.get(id);
+  const r=running.get(id);
   // A previous attempt can still be waiting on GitHub when the new result arrives.
-  if(p&&mode==='first'&&redone(id))return run(id,mode,force);
-  if(!p){p=run(id,mode,force).finally(()=>running.delete(id));running.set(id,p)}
+  if(r&&mode==='first'&&redone(id))return run(id,mode,force);
+  if(r)return r.p;
+  const attempt=coord.task(id)?.attempts;
+  const p=run(id,mode,force).finally(()=>running.delete(id));
+  running.set(id,{p,mode,force,attempt});
   return p;
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
@@ -581,31 +604,46 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // pull request moved past the head it was done for.
   async republish(id:number,o:{force?:boolean}={}){
    const requested=coord.task(id)?.attempts;
-   await running.get(id);
-   const t=coord.task(id);
-   if(!t)throw new Refused('not-found',`No task ${id}`);
-   if(t.attempts!==requested)throw new Refused('invalid',`Task ${id} changed while waiting for publication`);
-   if(t.parent!==null)throw new Refused('invalid',`Task ${id} is a subtask: its result went to task ${t.parent}, not to GitHub`);
-   if(t.state!=='done')throw new Refused('invalid',`Task ${id} is ${t.state}${t.state==='superseded'?': a newer task for a newer head replaced it':''}; only a finished task is published`);
-   if(!app&&t.patch.trim())throw new Refused('invalid','This hub does not act as a GitHub App');
-   if(t.stale_at!==null&&o.force!==true){
-    const head=db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number)?.head;
-    throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is under the usual correction checks`);
+   const force=o.force===true;
+   const check=()=>{
+    const t=coord.task(id);
+    if(!t)throw new Refused('not-found',`No task ${id}`);
+    if(t.attempts!==requested)throw new Refused('invalid',`Task ${id} changed while waiting for publication`);
+    if(t.parent!==null)throw new Refused('invalid',`Task ${id} is a subtask: its result went to task ${t.parent}, not to GitHub`);
+    if(t.state!=='done')throw new Refused('invalid',`Task ${id} is ${t.state}${t.state==='superseded'?': a newer task for a newer head replaced it':''}; only a finished task is published`);
+    if(!app&&t.patch.trim())throw new Refused('invalid','This hub does not act as a GitHub App');
+    if(t.stale_at!==null&&!force){
+     const head=db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number)?.head;
+     throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is under the usual correction checks`);
+    }
+    return t;
+   };
+   let t=check(),joined:Promise<void>|undefined;
+   // Recheck after each wait: another waiter may have started a try. A
+   // stronger request must not inherit a non-forced already-applied skip.
+   for(let r=running.get(id);r;r=running.get(id)){
+    if(r.mode==='explicit'&&r.attempt===requested&&(r.force||!force)){joined=r.p;break}
+    await r.p;
+    t=check();
    }
-   clearTimeout(retries.get(id));retries.delete(id);
-   const was=reported(t)&&!t.publish_error&&!priorCorrection(t);
-   if(!was||pullMissing(t))store.write(emit=>{
-    db.run('UPDATE task SET publish_tries=0 WHERE id=?',[id]);
-    emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
-   });
-   await publish(id,'explicit',o.force===true);
+   const was=reported(t)&&!t.publish_error&&!priorCorrection(t)&&!(t.kind==='issue'&&pullMissing(t));
+   if(!joined){
+    clearTimeout(retries.get(id));retries.delete(id);
+    if(!was||pullMissing(t))store.write(emit=>{
+     db.run('UPDATE task SET publish_tries=0 WHERE id=?',[id]);
+     emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
+    });
+    joined=publish(id,'explicit',force);
+   }
+   await joined;
    if(!currentResult(t))throw new Refused('invalid',`Task ${id} changed during publication`);
    const n=coord.task(id)!;
    return {task:String(id),published:reported(n)&&!n.publish_error,already:was,pull_url:n.pull_url,comment_url:n.comment_url,...n.publish_error?{error:n.publish_error}:{},
+    ...n.publish_error?.startsWith(rejectedPrefix)?{rejected:n.publish_error.slice(rejectedPrefix.length)}:{},
     ...n.publish_error?.startsWith('Skipped (')?{skipped:/^Skipped \(([^)]+)\)/.exec(n.publish_error)![1]}:{},
     ...retries.has(id)?{retrying:true}:{},...n.stale_at!==null?{stale:true}:{}};
   },
-  idle:()=>Promise.all([...running.values()]),
+  idle:()=>Promise.all([...running.values()].map(r=>r.p)),
   stop(){stopped=true;for(const t of retries.values())clearTimeout(t);retries.clear()},
  };
 }

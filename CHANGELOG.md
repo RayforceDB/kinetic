@@ -24,6 +24,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   volume's files to `data/` (owned by 65532) before using the new one.
 - The managed systemd hub that ran source from green main (supervisor,
   `install.sh --hub` migration) is replaced by the above and removed.
+- An issue task whose patch cannot become a pull request (#44) is no longer
+  reported as delivered: the private task room gets a "No pull request" note
+  with the reason, the task keeps `publish_error: Patch rejected: REASON`, a
+  private `task.patch_rejected` event is written, and nothing retries it by
+  itself, also after a restart. `task_republish` tries again and answers
+  `published: false` with `rejected`; concurrent republish calls for the same
+  attempt share one try.
 
 - Partial work on an issue no longer closes it (#33). A pull request whose
   patch touches only documentation, only tests, or whose final message has

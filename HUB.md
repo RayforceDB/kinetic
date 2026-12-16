@@ -690,7 +690,12 @@ secret set:
     that same id. A patch that cannot be applied (a binary delta, a changed,
     deleted or corrupt binary file, one over the limits, a hunk that does not
     match) is refused as a whole before anything of it is written, with a
-    warning. Once the patch can be applied, `task_republish` can retry it.
+    warning. For an issue the private report explains the rejection, the hub
+    records a private `task.patch_rejected` and `publish_error` starts with
+    `Patch rejected: `. Only `task_republish` retries this (`published: false`,
+    `rejected` and `error` if still rejected). Concurrent requests share an
+    explicit try for the same attempt, except that a forced request waits for
+    a non-forced one and then rechecks what remains to publish.
   - a retry, and the resumption at start, publish only what is still wanted.
     They skip a task whose result is `stale` (its pull request moved to a
     newer head), `superseded` (newer work for the same role on the item is

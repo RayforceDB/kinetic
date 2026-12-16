@@ -158,7 +158,15 @@ test('a patch the target branch already has is not proposed again, unless forced
   expect(gh.pulls).toHaveLength(0);
   expect(gh.comments.get('octo/project#6')??[]).toHaveLength(0);
   const token=createToken(h.db,'brain');
-  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:false,skipped:'already-applied'});
+  const gate=gh.hold('GET /repos/octo/project/pulls?head=');
+  const plain=h.hub.publish.republish(id);
+  await gate.reached;
+  const same=h.hub.publish.republish(id),forced=h.hub.publish.republish(id,{force:true});
+  expect(events(h,'task.republish')).toHaveLength(1);
+  gate.release();
+  for(const r of await Promise.all([plain,same]))expect(r).toMatchObject({published:false,skipped:'already-applied'});
+  expect(await forced).toMatchObject({published:true,pull_url:expect.stringContaining('/pull/')});
+  expect(events(h,'task.republish')).toHaveLength(2);
   expect(await h.tool(token,'task_republish',{task:String(id),force:true})).toMatchObject({published:true,pull_url:expect.stringContaining('/pull/')});
   expect(gh.pulls).toHaveLength(1);
  }finally{await h.stop()}
@@ -269,13 +277,21 @@ test('a patch with a corrupt binary is refused whole; task_republish later opens
   expect(gh.pulls).toHaveLength(0);
   expect(gh.comments.size).toBe(0);
   expect(h.hub.coord.task(id)).toMatchObject({pull_url:null,published_at:null});
+  const error=h.hub.coord.task(id)!.publish_error!;
+  expect(error).toStartWith('Patch rejected: ');
+  const notes=()=>events(h,'room.message').filter(e=>e.subject==='#task/'+id);
+  expect(notes().some(e=>e.text.includes(error)&&e.text.includes('Fixed.'))).toBe(true);
+  expect(events(h,'task.patch_rejected')).toHaveLength(1);
   // A retry or a restart does not take it up again by itself.
   await h.hub.publish.pending();
   await h.hub.publish.publish(id,'auto');
   expect(writes(gh)).toEqual([]);
   const token=createToken(h.db,'brain');
   // Still refused when asked: no pull request, no duplicate note.
-  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:true,pull_url:null});
+  expect(events(h,'task.patch_rejected')).toHaveLength(1);
+  const count=notes().length;
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:false,already:false,pull_url:null,error,rejected:error.slice('Patch rejected: '.length)});
+  expect(notes()).toHaveLength(count);
   expect(writes(gh)).toEqual([]);
   expect(gh.comments.size).toBe(0);
   // The patch can be applied now (as when a hub that refused it is upgraded); the first try at the pull
@@ -711,5 +727,31 @@ test('a GitHub error while checking an earlier attempt\'s commit does not lose t
   expect(gh.pulls).toHaveLength(1);
   expect(reportOf(h,id)).toContain(`Proposed change: ${pull!.html_url}`);
   expect(reportOf(h,id)).not.toContain('**Note:**');
+ }finally{await h.stop()}
+});
+
+test('a force waiter cannot publish a replacement attempt; joined callers also revalidate',async()=>{
+ const {gh}=world(),h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const id=await finish(h,readme.replace('-# Project','-# Missing'));
+  await h.hub.publish.idle();
+  expect(h.hub.coord.task(id)!.publish_error).toStartWith('Patch rejected: Hunk does not apply');
+  const gate=gh.hold('GET /repos/octo/project/pulls?head=');
+  const plain=h.hub.publish.republish(id);
+  await gate.reached;
+  const joined=h.hub.publish.republish(id),forced=h.hub.publish.republish(id,{force:true});
+  h.db.run('UPDATE task SET attempts=attempts+1,patch=?,publish_error=NULL WHERE id=?',[readme,id]);
+  gate.release();
+  const results=await Promise.allSettled([plain,joined,forced]);
+  for(const r of results){
+   expect(r.status).toBe('rejected');
+   if(r.status==='rejected')expect(r.reason.message).toContain('changed');
+  }
+  expect(h.hub.coord.task(id)!.publish_error).toBeNull();
+  expect(events(h,'task.republish')).toHaveLength(1);
+  expect(events(h,'task.patch_rejected')).toHaveLength(1);
+  expect(gh.pulls).toHaveLength(0);
+  expect(gh.comments.size).toBe(0);
  }finally{await h.stop()}
 });
