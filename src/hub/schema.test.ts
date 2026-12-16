@@ -122,11 +122,14 @@ test('version 7 keeps every role as a hub-wide one and adds the brain\'s tables'
  expect(db.query("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name IN ('item','pending_priority')").get()).toEqual({n:2});
 });
 
-test('version 11 gives tasks their instructions and keeps those asked for before a task opens',()=>{
+test('user_version 10 gives tasks their instructions and keeps those asked for before a task opens',()=>{
+ // user_version 10 is migrations[9]: start just before it, so migrate() runs it.
  const db=new Database(':memory:');
- for(let v=0;v<10;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ for(let v=0;v<9;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ expect(db.query("SELECT 1 FROM pragma_table_info('task') WHERE name='instructions'").get()).toBeNull();
+ expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='pending_instructions'").get()).toBeNull();
  db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at) VALUES ('o/r','pr',1,'abc','review','t','open',1)");
- expect(migrate(db)).toEqual({from:10,to:schemaVersion});
+ expect(migrate(db)).toEqual({from:9,to:schemaVersion});
  expect(db.query('SELECT instructions FROM task').get()).toEqual({instructions:null});
  db.run("INSERT INTO pending_instructions (repo,number,role,instructions,created_at) VALUES ('o/r',1,'fix','Base dev.',2)");
  expect(db.query('SELECT instructions FROM pending_instructions').all()).toEqual([{instructions:'Base dev.'}]);

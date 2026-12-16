@@ -5,6 +5,12 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- Schema versions here are the database's `PRAGMA user_version` (the number
+  of migrations applied). The notes of earlier releases counted one ahead:
+  1.0.6 writes version 14 (its notes say 15), 1.0.4 and 1.0.5 write 13 (1.0.4's
+  notes say 14), 1.0.3 writes 12 (its notes say 13) and 1.0.2 writes 11 (its
+  notes say 12); 1.0.0 and 1.0.1 write 10. The comments in `schema.ts` now
+  give each migration its real number.
 - A reinstalled node no longer leaves its old self on the board as a second,
   offline node beside the new one. Nodes report which machine they run on
   (`ready`'s `machine`: SHA-256 of the owner's login and the host's name,
@@ -36,12 +42,6 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   count as none, and a report too long for the hub keeps its last line, so its
   `VERDICT` is no longer cut off.
   Schema version 16.
-- Schema versions here are the database's `PRAGMA user_version` (the number
-  of migrations applied). The notes of earlier releases counted one ahead:
-  1.0.6 writes version 14 (its notes say 15), 1.0.4 and 1.0.5 write 13 (1.0.4's
-  notes say 14), 1.0.3 writes 12 (its notes say 13) and 1.0.2 writes 11 (its
-  notes say 12); 1.0.0 and 1.0.1 write 10. The comments in `schema.ts` now
-  give each migration its real number.
 
 ## 1.0.6
 
