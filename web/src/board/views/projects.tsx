@@ -2,7 +2,7 @@ import * as L from "lucide-react";
 import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { useHub } from "../hub";
+import { call, useHub } from "../hub";
 import { cost, tokens } from "../format";
 import { projectPath, roomPath, taskPath } from "../route";
 import type { Usage } from "../types";
@@ -26,8 +26,27 @@ function useTotals() {
   return items;
 }
 
+/** Projects on and off (HUB.md): an operator's switch; everyone else sees whether it is paused. */
+export function ProjectSwitch({ repo }: { repo: string }) {
+  const { paused, viewer } = useHub();
+  const [busy, setBusy] = useState(false);
+  const off = paused.has(repo.toLowerCase());
+  if (!viewer.operator) return off ? <span className="badge" title="An operator paused it: Kinetic takes in no work here until it is on again">Paused</span> : null;
+  const flip = async () => {
+    if (!off && !confirm(`Pause ${repo}? Kinetic takes in no new work there and its queued tasks wait; live tasks finish.`)) return;
+    setBusy(true);
+    try { await call("project.set", { repo, active: off }); } catch (e) { alert((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <button type="button" role="switch" aria-checked={!off} className={`switch${off ? "" : " on"}`} disabled={busy} onClick={flip}
+      title={off ? "Paused: turn it on to take in its labelled items" : "On: Kinetic works on it; pause to stop new work"}>
+      <span className="switch-knob" aria-hidden="true" /> {off ? "Paused" : "On"}
+    </button>
+  );
+}
+
 export function Projects() {
-  const { projects, work, ready } = useHub();
+  const { projects, work, ready, paused, viewer } = useHub();
   const totals = useTotals();
   const cards = [...work.values()];
   return (
@@ -36,6 +55,8 @@ export function Projects() {
         <div>
           <p className="label accent">Projects</p>
           <h1>Projects on this hub</h1>
+          {viewer.operator && projects.length > 0 && <p className="lede">Every repository the GitHub App is installed on. Turn on the ones Kinetic works on now; a paused one takes in no work until it is on again.</p>}
+          {!viewer.operator && paused.size > 0 && <p className="lede">{paused.size} of them paused by the hub's operators.</p>}
         </div>
       </div>
       {ready && projects.length === 0 ? (
@@ -50,8 +71,8 @@ export function Projects() {
             const t = totals?.find((x) => x.repo.toLowerCase() === p.toLowerCase());
             const working = [...new Set(mine.filter((c) => c.live?.login).map((c) => c.live!.login!))];
             return (
-              <li key={p} className="pcard">
-                <h2><Link to={projectPath(p)}>{p}</Link></h2>
+              <li key={p} className={`pcard${paused.has(p.toLowerCase()) ? " paused" : ""}`}>
+                <div className="pcard-head"><h2><Link to={projectPath(p)}>{p}</Link></h2><ProjectSwitch repo={p} /></div>
                 <dl className="mini">
                   <div><dt>To do</dt><dd>{n("todo")}</dd></div>
                   <div><dt>In progress</dt><dd>{n("doing")}</dd></div>
@@ -99,7 +120,8 @@ export function Project({ repo }: { repo: string }) {
       <div className="page-head">
         <div>
           <p className="label accent">Project</p>
-          <h1 className="repo-title">{repo}</h1>
+          <h1 className="repo-title">{repo} {known && <ProjectSwitch repo={known} />}</h1>
+          {known && s.paused.has(known.toLowerCase()) && <p className="lede">Paused: Kinetic takes in no new work here and its queued tasks wait; live tasks finish.</p>}
           <p className="head-links">
             <a href={`https://github.com/${repo}`} rel="noopener noreferrer">On GitHub <ExternalLink aria-hidden="true" /></a>
             <Link to={roomPath(`#${repo}`)}>Project room</Link>

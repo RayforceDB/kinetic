@@ -93,7 +93,7 @@ export type Snapshot = {
     agents: { agents: number; nodes: number };
     today: { since: number; done: number } & Usage;
     work: Card[];
-    projects: { repo: string }[];
+    projects: { repo: string; paused?: boolean }[];
     rooms: RoomInfo[];
     waiting: Waiting[];
   };

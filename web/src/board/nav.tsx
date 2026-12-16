@@ -94,7 +94,9 @@ function SideProjects({ route }: { route: Route }) {
   const [q, setQ] = useState("");
   if (!s.projects.length) return null;
   const cards = [...s.work.values()];
-  const list = s.projects.filter((p) => !q || p.toLowerCase().includes(q.toLowerCase()));
+  // Projects Kinetic works on first; the paused ones after them.
+  const off = (p: string) => s.paused.has(p.toLowerCase());
+  const list = s.projects.filter((p) => !q || p.toLowerCase().includes(q.toLowerCase())).sort((a, b) => Number(off(a)) - Number(off(b)));
   return (
     <div className="side-group side-extra">
       <button type="button" className="side-label side-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -119,9 +121,10 @@ function SideProjects({ route }: { route: Route }) {
               const [owner, name] = p.split("/");
               return (
                 <li key={p}>
-                  <Link to={projectPath(p)} className={route.view === "project" && route.repo.toLowerCase() === p.toLowerCase() ? "on" : undefined} label={`${p}: ${doing} in progress, ${todo} to do`}>
+                  <Link to={projectPath(p)} className={route.view === "project" && route.repo.toLowerCase() === p.toLowerCase() ? "on" : undefined} label={`${p}${off(p) ? " (paused)" : ""}: ${doing} in progress, ${todo} to do`}>
                     <Avatar login={owner!} size={18} />
-                    <span className="side-text ellipsis"><span className="muted">{owner}/</span>{name}</span>
+                    <span className={`side-text ellipsis${off(p) ? " muted" : ""}`}><span className="muted">{owner}/</span>{name}</span>
+                    {off(p) && waiting + doing + todo === 0 && <span className="mini-count" title="Paused by an operator">paused</span>}
                     {waiting > 0 ? <span className="mini-count hot" title="Waiting on a person">{waiting}</span>
                       : doing > 0 ? <span className="mini-count live" title="In progress"><span className="dot live" />{doing}</span>
                       : todo > 0 ? <span className="mini-count" title="To do">{todo}</span> : null}

@@ -17,6 +17,8 @@ export type State = {
   today: { since: number; done: number; input_tokens: number; output_tokens: number; cost_usd: number };
   work: Map<number, Card>;
   projects: string[];
+  /** Projects an operator paused (lowercase): Kinetic takes in no work there until it is on again. */
+  paused: Set<string>;
   rooms: Map<string, RoomInfo>;
   /** "Needs you": what waits on this viewer (approvals, questions, mentions). */
   waiting: Waiting[];
@@ -35,6 +37,7 @@ const empty = (): State => ({
   today: { since: 0, done: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 },
   work: new Map(),
   projects: [],
+  paused: new Set(),
   rooms: new Map(),
   waiting: [],
   pulse: new Map(),
@@ -208,6 +211,14 @@ function apply(e: HubEvent) {
     case "project.removed":
       changed.projects = state.projects.filter((p) => p !== e.subject);
       break;
+    case "project.paused":
+    case "project.resumed": {
+      const paused = new Set(state.paused);
+      if (e.type === "project.paused") paused.add(e.subject.toLowerCase());
+      else paused.delete(e.subject.toLowerCase());
+      changed.paused = paused;
+      break;
+    }
     case "room.created":
       if (!state.rooms.has(e.subject)) {
         const rooms = new Map(state.rooms);
@@ -332,6 +343,7 @@ function load(s: Snapshot) {
     today: b.today,
     work: new Map(b.work.map((c) => [c.id, c])),
     projects: b.projects.map((p) => p.repo),
+    paused: new Set(b.projects.filter((p) => p.paused).map((p) => p.repo.toLowerCase())),
     rooms: new Map(rooms.map((r) => [r.room, r])),
     waiting: b.waiting,
   });
