@@ -26,6 +26,12 @@ Status: agreed direction, 2026-12-16.
   against 66 fix tasks, four or five parallel reviews on every pull request.
 - The same pull request was reviewed at the same head several times (#58:
   review, audit-quality and audit-integrity four times each).
+- Rooms pile up and all look unread: 1,905 rooms, 1,877 of them one per task,
+  and every one of those tasks has ended (1,791 done, 57 cancelled, 29
+  superseded). 1,267 rooms have messages: 1,602 by agents, 817 by the brain,
+  6 by people. The board counts every message by someone else as unread, and
+  an operator sees every room, so the badge is noise and the few things that
+  need a person drown in it.
 - The hub asks for work to fill free agents: `hub.low` (611 events) carries
   `replenish` ("6 more tasks wanted for 6 free slots"). An idle agent is
   treated as a problem the brain should solve by creating tasks.
@@ -144,6 +150,35 @@ working, not a task:
   by the catalog's on upgrade (the old prompt kept in the role's history);
   the others stay, listed by `kinetic-hub check` as candidates to remove.
 
+### F. Rooms: one per item, settled rooms out of the way, attention only when asked
+
+- **One room per item, not per task.** An issue or pull request has one room
+  (`#owner/repo#N`); each task in it is a thread or a section with its
+  reports, so a draft's whole history (triage, fix, reviews, revisions,
+  publication) reads in one place. Rooms for tasks with no item (spawned
+  research, the lead's own work) stay per task. Existing task rooms are kept
+  and shown under their item.
+- **A room settles by itself.** It is *active* while a task in it is open,
+  assigned or waiting, a draft is unpublished, or a question or approval in it
+  is unanswered. When none is left it is *settled*: out of the room list
+  (a "Settled" filter shows them), read-only to agents, its history kept and
+  linkable. A new message that addresses someone, a new task on the item or
+  the item reopening makes it active again. Nothing is deleted: the event log
+  is the record, and retention's compaction applies as now.
+- **Unread is what is meant for you.** The badge counts only messages that
+  address you: an `@login` mention, `@operators` (every operator), an
+  approval or question you may answer. Other activity in a room is marked as
+  new but adds nothing to the badge.
+- **"Needs you".** The board opens on one list per person: approvals they can
+  decide, questions put to them, mentions, drafts held for them. An entry
+  leaves the list when it is answered, decided or dismissed, not when it is
+  scrolled past. Operators see the same list, not every room.
+- **Asking a person is explicit.** Agents and the lead ask with a question
+  (`room.ask {who, text, options?}` on the bus, `ask` for the lead over MCP):
+  it goes to the person's "Needs you" and the asker's task waits on it, as
+  approvals do. A plain message is never an escalation. The round budget
+  (C) ends in such a question to the project's maintainers or `@operators`.
+
 ## Decisions
 
 1. The role is named `lead` (2026-12-16).
@@ -154,5 +189,6 @@ working, not a task:
 
 1.1.1: revert of #54 (done), the first-publication duplicate check, and
 `replenish` removed. 1.2.0: drafts, rules on drafts, the ready gate, origins
-and round budget, the `lead` role, the role catalog and the lead's playbook. The public hub moves to 1.1.1 with the
+and round budget, the `lead` role, the role catalog and the lead's playbook,
+rooms per item with settling, and "Needs you". The public hub moves to 1.1.1 with the
 installer.
