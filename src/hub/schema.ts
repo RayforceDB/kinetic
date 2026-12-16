@@ -659,6 +659,15 @@ export const migrations:((db:Database)=>void)[]=[
    OR (compacted=1 AND correction='pushed' AND ended_at<=corrected_at
     AND NOT EXISTS (SELECT 1 FROM attempt a WHERE a.task=task.id AND a.outcome='done' AND a.ended_at>task.corrected_at)))`);
  },
+ // Version 20 (#84): the model tier and effort a role's tasks run with at least (role.model, role.effort:
+ // shared/bus.ts TIERS and EFFORTS, null for none); a subtask's own, asked for by task_spawn to raise
+ // its role's (task.model, task.effort); and what an attempt ran with, as its node reports it
+ // (attempt.tier, attempt.effort, attempt.effort_unsupported: an effort asked for that its CLI has no
+ // option for). Existing roles and tasks keep none, so they run as before.
+ db=>{
+  for(const [t,column] of [['role','model'],['role','effort'],['task','model'],['task','effort'],['attempt','tier'],['attempt','effort'],['attempt','effort_unsupported']] as const)
+   if(!columns(db,t).has(column))db.run(`ALTER TABLE ${t} ADD COLUMN ${column} TEXT`);
+ },
 ];
 export const prStateDdl=`
 CREATE TABLE IF NOT EXISTS pr_state (

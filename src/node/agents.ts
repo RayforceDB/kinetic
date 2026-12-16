@@ -1,5 +1,7 @@
 import type {Database} from 'bun:sqlite';
-import {AGENT_NAMES,HARNESSES,isAgentName,isEffort,type AgentName,type Effort} from './harness';
+import {AGENT_NAMES,HARNESSES,isAgentName,type AgentName} from './harness';
+import {isEffort,isTier,type Effort,type Tier} from '../shared/bus';
+import {capConflict} from './run-plan';
 
 // Which agent CLIs the contributor enabled, a model and an effort they chose for one, and an agent that ran out
 // of quota (until a time; 0, until kinetic resume, is left from older nodes). One out of quota leaves the others working;
@@ -7,7 +9,9 @@ import {AGENT_NAMES,HARNESSES,isAgentName,isEffort,type AgentName,type Effort} f
 const TABLE=`CREATE TABLE IF NOT EXISTS node_agents(name TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,quota_until INTEGER,model TEXT)`;
 // off: the contributor turned it off themselves, so a later sign-in does not turn it back on.
 // model, effort: what the contributor chose for its runs; null leaves it to the CLI's own default (no option passed).
-export type AgentChoice={name:AgentName,enabled:boolean,quotaUntil:number|null,model:string|null,effort:Effort|null,off:boolean};
+// maxTier, maxEffort: the contributor's ceilings for it (kinetic agents cap): it runs no task above that
+// model tier or effort, a role's or its own (run-plan.ts); null, none.
+export type AgentChoice={name:AgentName,enabled:boolean,quotaUntil:number|null,model:string|null,effort:Effort|null,off:boolean,maxTier:Tier|null,maxEffort:Effort|null};
 // quotaUntil: null when not blocked; 0 means blocked until the contributor resumes (older nodes wrote it
 // for a limit without a reset time; quotaBlock gives one a bounded rest instead).
 
@@ -17,6 +21,9 @@ function table(db:Database){
  if(!db.query("SELECT 1 FROM pragma_table_info('node_agents') WHERE name='off'").get())db.run('ALTER TABLE node_agents ADD COLUMN off INTEGER NOT NULL DEFAULT 0');
  // So did effort (#81). A value this node does not know (written by a newer one) reads as unset.
  if(!db.query("SELECT 1 FROM pragma_table_info('node_agents') WHERE name='effort'").get())db.run('ALTER TABLE node_agents ADD COLUMN effort TEXT');
+ // So did the ceilings (#84): none on databases from before.
+ if(!db.query("SELECT 1 FROM pragma_table_info('node_agents') WHERE name='max_tier'").get())db.run('ALTER TABLE node_agents ADD COLUMN max_tier TEXT');
+ if(!db.query("SELECT 1 FROM pragma_table_info('node_agents') WHERE name='max_effort'").get())db.run('ALTER TABLE node_agents ADD COLUMN max_effort TEXT');
  // Before there was a choice, the node ran Claude Code, and a quota block was the node's.
  if(!db.query('SELECT 1 FROM node_agents LIMIT 1').get()){
   const legacy=db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='node_settings'").get()
@@ -26,9 +33,11 @@ function table(db:Database){
 }
 export function readAgents(db:Database):AgentChoice[]{
  table(db);
- const rows=new Map((db.query('SELECT name,enabled,quota_until,model,effort,off FROM node_agents').all() as {name:string,enabled:number,quota_until:unknown,model:string|null,effort:unknown,off:number}[])
+ const rows=new Map((db.query('SELECT name,enabled,quota_until,model,effort,off,max_tier,max_effort FROM node_agents').all() as {name:string,enabled:number,quota_until:unknown,model:string|null,effort:unknown,off:number,max_tier:unknown,max_effort:unknown}[])
   .filter(r=>isAgentName(r.name)).map(r=>[r.name as AgentName,r]));
- return AGENT_NAMES.map(name=>{const r=rows.get(name);return {name,enabled:!!r?.enabled,quotaUntil:storedQuota(r?.quota_until),model:r?.model??null,effort:isEffort(r?.effort)?r.effort:null,off:!!r?.off}});
+ return AGENT_NAMES.map(name=>{const r=rows.get(name);return {name,enabled:!!r?.enabled,quotaUntil:storedQuota(r?.quota_until),model:r?.model??null,effort:isEffort(r?.effort)?r.effort:null,off:!!r?.off,
+  // A ceiling the node does not know (written by a newer one) is the lowest there is, never none.
+  maxTier:r?.max_tier==null?null:isTier(r.max_tier)?r.max_tier:'fast',maxEffort:r?.max_effort==null?null:isEffort(r.max_effort)?r.max_effort:'low'}});
 }
 export const agentChoice=(db:Database,name:AgentName)=>readAgents(db).find(a=>a.name===name)!;
 export function setAgent(db:Database,name:AgentName,change:Partial<Omit<AgentChoice,'name'>>):AgentChoice{
@@ -39,7 +48,9 @@ export function setAgent(db:Database,name:AgentName,change:Partial<Omit<AgentCho
   const a={...agentChoice(db,name),...change};
   // Turning it on clears a turn-off; turning it off is only a turn-off when the caller says so.
   if(change.enabled===true&&change.off===undefined)a.off=false;
-  db.run('INSERT OR REPLACE INTO node_agents(name,enabled,quota_until,model,effort,off) VALUES(?,?,?,?,?,?)',[name,+a.enabled,a.quotaUntil,a.model,a.effort,+a.off]);
+  // A default above a ceiling, or a ceiling the agent's CLI cannot keep to, is refused (run-plan.ts).
+  if(['model','effort','maxTier','maxEffort'].some(k=>k in change)){const why=capConflict(a);if(why)throw Error(why)}
+  db.run('INSERT OR REPLACE INTO node_agents(name,enabled,quota_until,model,effort,off,max_tier,max_effort) VALUES(?,?,?,?,?,?,?,?)',[name,+a.enabled,a.quotaUntil,a.model,a.effort,+a.off,a.maxTier,a.maxEffort]);
  }).immediate();
  return agentChoice(db,name);
 }

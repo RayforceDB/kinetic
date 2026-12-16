@@ -123,9 +123,15 @@ export const claude:Harness={
  // claude --help: "--effort <level>  Effort level for the current session (low, medium, high, xhigh, max)" (checked
  // against 2.1.345). Its own config's effortLevel is not read in -p mode (#81), so the option is the way.
  efforts:['low','medium','high','xhigh','max'],
+ // Unset, -p runs at medium (output_config.effort in its requests, 2.1.345; #81).
+ defaultEffort:'medium',
  configuredModel(home){
   // The model in Kinetic's own Claude Code config (~/.kinetic/claude/settings.json), which -p mode follows. Not
   // ~/.claude/settings.json on the contributor's computer: that one does not reach the container.
   try{const m=JSON.parse(readFileSync(join(home,'settings.json'),'utf8'))?.model;return typeof m==='string'&&m?m:null}catch{return null}
  },
+ // A role's tiers as Claude Code's aliases for the latest model of each family (#84); a model the
+ // contributor named is of the family its name says (fable is above opus).
+ tiers:{fast:'haiku',standard:'sonnet',strong:'opus'},
+ tierOf:model=>/haiku/i.test(model)?'fast':/sonnet/i.test(model)?'standard':/opus|fable/i.test(model)?'strong':null,
 };

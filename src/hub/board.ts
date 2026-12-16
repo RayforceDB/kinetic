@@ -21,7 +21,7 @@ const recentMs=7*24*3600_000;
 const worked="(a.outcome='done' OR a.entries>0 OR a.checkpoint>=0)";
 const cardSql=`SELECT t.id,t.parent,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.created_at,t.ended_at,t.comment_url,t.pull_url,
  t.merged_at,t.closed_at,t.review_state,t.checks,t.stale_at,
- (SELECT json_object('login',a.login,'agent',a.agent,'models',json(a.models),'since',a.assigned_at,'attempt',a.n,'input_tokens',a.input_tokens,'output_tokens',a.output_tokens,'cost_usd',a.cost_usd) FROM attempt a WHERE a.task=t.id AND a.outcome IS NULL) AS live,
+ (SELECT json_object('login',a.login,'agent',a.agent,'models',json(a.models),'tier',a.tier,'effort',a.effort,'effort_unsupported',a.effort_unsupported,'since',a.assigned_at,'attempt',a.n,'input_tokens',a.input_tokens,'output_tokens',a.output_tokens,'cost_usd',a.cost_usd) FROM attempt a WHERE a.task=t.id AND a.outcome IS NULL) AS live,
  (SELECT json_group_array(login) FROM (SELECT a.login,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.login IS NOT NULL AND ${worked} GROUP BY a.account ORDER BY first)) AS contributors,
  (SELECT json_group_array(agent) FROM (SELECT a.agent,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.agent IS NOT NULL GROUP BY a.agent ORDER BY first)) AS agents,
  (SELECT COUNT(*) FROM attempt a WHERE a.task=t.id AND a.outcome IN ('yield','lost','failed','handoff')) AS handoffs,
@@ -143,7 +143,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const sees=access.seesTask(who,id),approves=access.approves(who,id);
    const t=db.query<{body:string|null,ref:string,base:string|null,output:string|null,published_at:number|null,prompt:string|null,budget_tokens:number|null,instructions:string|null},[number]>(
     `SELECT body,ref,base,output,CASE WHEN NOT ${redoneSQL} THEN published_at END AS published_at,prompt,budget_tokens,instructions FROM task WHERE id=?`).get(id)!;
-   const attempts=db.query<Record<string,unknown>,[number]>(`SELECT n,login,agent,models,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd
+   const attempts=db.query<Record<string,unknown>,[number]>(`SELECT n,login,agent,models,tier,effort,effort_unsupported,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd
     FROM attempt WHERE task=? ORDER BY n`).all(id)
     // Why an agent failed may quote its workspace: only for those who see the task.
     // models: what its agent ran on, by tokens; model: the one that did most of it.
@@ -199,13 +199,14 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   // live, and the label that asks for it. A project's role (project set) serves that project only and
   // wins over the hub-wide role of the same name there. Operators may change them (HUB.md, Roles on the board).
   roles(who:Who){
-   const rows=db.query<{name:string,project:string,prompt:string,version:number,updated_at:number},[]>('SELECT name,project,prompt,version,updated_at FROM role ORDER BY name,project').all();
+   const rows=db.query<{name:string,project:string,prompt:string,version:number,updated_at:number,model:string|null,effort:string|null},[]>('SELECT name,project,prompt,version,updated_at,model,effort FROM role ORDER BY name,project').all();
    const own=new Set(rows.filter(r=>r.project).map(r=>`${r.name} ${r.project.toLowerCase()}`));
    const used=db.query<{role:string,repo:string,total:number,live:number},[]>(`SELECT role,lower(repo) AS repo,COUNT(*) AS total,
     SUM(state IN ('open','assigned','waiting')) AS live FROM task GROUP BY role,lower(repo)`).all();
    const roles=rows.map(r=>{
     const mine=used.filter(u=>u.role===r.name&&(r.project?u.repo===r.project.toLowerCase():!own.has(`${r.name} ${u.repo}`)));
-    return {name:r.name,project:r.project||null,prompt:r.prompt,version:r.version,updated_at:r.updated_at,label:`kinetic:${r.name}`,
+    // model, effort: the tier and effort its tasks run with at least (null: none set).
+    return {name:r.name,project:r.project||null,prompt:r.prompt,version:r.version,updated_at:r.updated_at,model:r.model??null,effort:r.effort??null,label:`kinetic:${r.name}`,
      builtin:r.name in defaultRoles&&!r.project,default_for:r.project?[]:(['pr','issue'] as const).filter(k=>defaultRole[k]===r.name),
      tasks:{total:mine.reduce((n,u)=>n+u.total,0),live:mine.reduce((n,u)=>n+u.live,0)}};
    });

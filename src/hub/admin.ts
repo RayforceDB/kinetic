@@ -1,6 +1,7 @@
 import type {Database} from 'bun:sqlite';
 import {readFileSync} from 'node:fs';
 import {coordinator,Refused} from './coordinator';
+import {EFFORTS,isEffort,isTier,TIERS,type Effort,type Tier} from '../shared/bus';
 import {rules as makeRules,type Rule} from './rules';
 import {RoomError,rooms} from './rooms';
 import {store} from './store';
@@ -41,16 +42,23 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
    if(project==='true')return usage('role ... --project=OWNER/NAME');
    const scope=project?` of ${project}`:'';
    if(sub==='list'&&!name){
-    for(const role of coord.roles())io.out(`${role.name}${role.project?`@${role.project}`:''}\tv${role.version}\t${when(role.updated_at)}\t${role.prompt.split('\n')[0]!.slice(0,80)}`);
+    for(const role of coord.roles())io.out(`${role.name}${role.project?`@${role.project}`:''}\tv${role.version}\t${when(role.updated_at)}${role.model||role.effort?`\t${[role.model&&`model ${role.model}`,role.effort&&`effort ${role.effort}`].filter(Boolean).join(' ')}`:''}\t${role.prompt.split('\n')[0]!.slice(0,80)}`);
     return 0;
    }
    if(sub==='show'&&name){const role=coord.roleIn(name,project??'');if(!role){io.err(`No role ${name}${scope}.`);return 1}io.out(role.prompt);return 0}
    if(sub==='set'&&name){
     const file=flags.get('prompt-file');
-    if(!file||file==='true')return usage('role set NAME --prompt-file=FILE');
+    if(!file||file==='true')return usage('role set NAME --prompt-file=FILE [--model=fast|standard|strong|none] [--effort=low|medium|high|xhigh|max|none]');
+    // --model and --effort: what its tasks run with at least; none clears one, omitted keeps it.
+    const run:{model?:Tier|null,effort?:Effort|null}={};
+    for(const [flag,ok,list] of [['model',isTier,TIERS],['effort',isEffort,EFFORTS]] as const){
+     const v=flags.get(flag);if(v===undefined)continue;
+     if(v!=='none'&&!ok(v)){io.err(`--${flag} is one of ${list.join(', ')}, or none to clear it`);return 2}
+     (run as Record<string,string|null>)[flag]=v==='none'?null:v;
+    }
     let prompt:string;
     try{prompt=readFileSync(file,'utf8')}catch(e){io.err(`Cannot read ${file}: ${(e as NodeJS.ErrnoException).code??(e as Error).message}`);return 1}
-    const r=await change('role_define',{name,prompt,...project?{project}:{}},()=>({version:coord.defineRole(name,prompt,undefined,project)}));
+    const r=await change('role_define',{name,prompt,...project?{project}:{},...run},()=>({version:coord.defineRole(name,prompt,undefined,project,undefined,run)}));
     if(!r)return 1;
     io.err(`Role ${name}${scope} is now version ${r.version}.`);
     return 0;
@@ -61,7 +69,7 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
     io.err(`Removed role ${name}${scope}. Labels kinetic:${name} no longer open tasks${project?` in ${project}, unless the hub has a role ${name}`:''}.`);
     return 0;
    }
-   return usage('role list | role show NAME [--project=OWNER/NAME] | role set NAME --prompt-file=FILE [--project=OWNER/NAME] | role rm NAME [--project=OWNER/NAME]');
+   return usage('role list | role show NAME [--project=OWNER/NAME] | role set NAME --prompt-file=FILE [--model=TIER|none] [--effort=LEVEL|none] [--project=OWNER/NAME] | role rm NAME [--project=OWNER/NAME]');
   }
   if(command==='rule'){
    const [sub,name]=args;

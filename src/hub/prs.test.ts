@@ -552,7 +552,7 @@ for(const from of [14,15,17,18])test(`pr_status on a hub upgraded from a populat
  gh.items.get(repo)!.push({number:12,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}});
  const h=await startHub({db,fake:gh,prStatus:{delayMs:0}});
  try{
-  expect(userVersion(db)).toBe(19);
+  expect(userVersion(db)).toBe(20);
   expect(db.query("SELECT login,agents,seen_at,detail,replaced_by,replaced_at,forgotten_at FROM node WHERE pin='gone'").get()).toEqual(
    {login:'alice',agents:2,seen_at:5,detail:'{"name":"old box"}',replaced_by:from>=15?'newer':null,replaced_at:from>=15?6:null,forgotten_at:null});
   expect([review,auditA,legacy,fix,polish].map(id=>h.hub.coord.task(id)!.changed)).toEqual([0,0,0,1,0]);

@@ -61,7 +61,32 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   config, not your computer's (Claude Code may then pick Haiku). The model in
   `~/.kinetic/claude/settings.json` now counts as Claude Code's configured
   model when its output does not name one.
-
+- A role sets the model tier and effort its tasks run with (#84):
+  `kinetic-hub role set review --prompt-file=review.md --model strong
+  --effort high`, `role_define {model, effort}` (`null` or `none` clears;
+  omitted keeps). Tiers are `fast`, `standard`, `strong` (Claude Code:
+  `haiku`, `sonnet`, `opus`); efforts `low` to `max`, passed to the CLI's own
+  option (Claude Code `--effort`, Codex `model_reasoning_effort`). Both are
+  floors: the hub sends such a task only to a node with a ready agent that
+  runs them within its contributor's caps (`ready.agents_detail[].tiers`,
+  `effort`); nodes that do not report tiers (older ones) and agent CLIs with
+  no known model for a tier get none, so nothing silently runs below the
+  role's setting. The contributor's chosen model and effort run when they meet
+  the floor, otherwise exactly the role's. Every attempt, a resumed one too,
+  gets the role's setting as it is then; `task_spawn {model, effort}` may raise a
+  subtask's, never lower them (a cheaper run is a cheaper role). What an attempt ran with (`tier`, `effort`, or
+  `effort_unsupported` for a CLI without an effort option, never reported as
+  applied) is in `task.usage`, the journal's `kinetic.start`, the task's page,
+  the Nodes view and people pages; `capacity` lists open tasks by what they
+  need (`queue.run_needs`). Roles without either run as before. Hub schema
+  version 20 adds the columns in place.
+- Contributors cap each agent: `kinetic agents cap NAME TIER|any
+  [EFFORT|any]` (for example `kinetic agents cap claude standard medium`).
+  A cap holds for every task: a task whose role needs more goes to another
+  node, and a task without a role setting runs at the tier cap when no model is
+  chosen (its effort: the CLI's usual `medium`, or the effort cap if lower). A chosen model above the cap, or of a tier Kinetic cannot tell, is
+  refused with a reason. `kinetic status` and `status --json`
+  (`agents.list[].max_tier`, `max_effort`) show the caps.
 - Review reports stay in Kinetic task rooms instead of generating GitHub
   comments on each check.
 - A correction on one of Kinetic's pull requests no longer opens another

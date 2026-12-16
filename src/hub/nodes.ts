@@ -52,7 +52,7 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>,latest:()
  }
  function card(r:Row){
   const now=store.now(),detail=JSON.parse(r.detail||'{}') as Record<string,unknown>;
-  const running=db.query<Record<string,unknown>,[string]>(`SELECT a.task,a.n AS attempt,a.agent,a.models,a.assigned_at AS since,t.repo,t.number,t.kind,t.title,t.role,t.state,
+  const running=db.query<Record<string,unknown>,[string]>(`SELECT a.task,a.n AS attempt,a.agent,a.models,a.tier,a.effort,a.effort_unsupported,a.assigned_at AS since,t.repo,t.number,t.kind,t.title,t.role,t.state,
    a.input_tokens,a.output_tokens,a.cost_usd FROM attempt a JOIN task t ON t.id=a.task WHERE a.node=? AND a.outcome IS NULL ORDER BY a.assigned_at`).all(r.pin).map(a=>({...a,...modelsField(a.models)}));
   // Each agent CLI as the node reports it (model: the one its owner chose, 'default' when the CLI
   // decides), with last_model: what its latest attempt here actually ran on.
@@ -90,7 +90,7 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>,latest:()
   get(who:Who,pin:string){
    const r=rows('WHERE n.pin=?',pin)[0];
    if(!r||!may(who,r))return null;
-   const attempts=db.query<Record<string,unknown>,[string]>(`SELECT a.task,a.n AS attempt,a.agent,a.models,a.assigned_at,a.ended_at,a.outcome,a.reason,a.input_tokens,a.output_tokens,a.cost_usd,
+   const attempts=db.query<Record<string,unknown>,[string]>(`SELECT a.task,a.n AS attempt,a.agent,a.models,a.tier,a.effort,a.effort_unsupported,a.assigned_at,a.ended_at,a.outcome,a.reason,a.input_tokens,a.output_tokens,a.cost_usd,
     t.repo,t.number,t.kind,t.title,t.role FROM attempt a JOIN task t ON t.id=a.task WHERE a.node=? ORDER BY a.assigned_at DESC LIMIT 100`).all(pin)
     // Why an attempt failed may quote the workspace: only for those who see the task.
     .map(a=>({...a,...modelsField(a.models),reason:a.outcome==='failed'&&!access.seesTask(who,Number(a.task))?null:a.reason}));

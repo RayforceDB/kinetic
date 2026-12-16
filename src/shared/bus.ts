@@ -21,7 +21,22 @@ export type Message = Request | Notification | Response;
 export const codes = Object.freeze({ parse: -32700, invalid: -32600, method: -32601, params: -32602, internal: -32603, unauthorized: 4001, denied: 4003, stale: 4009, busy: 4029 });
 
 export type Kind = 'pr' | 'issue';
-export type Role = { name: string; prompt: string };
+// What a task's role asks its run for (#84). model: a tier, not a model name, since one role runs on any
+// CLI; each harness maps it to its own model (Claude Code: haiku, sonnet, opus). effort: how hard the
+// agent thinks, lowest first, passed to the CLI's own option where it has one. Both are floors: the hub
+// gives the task only to a node with an agent that will run at least that (AgentDetail tiers, effort),
+// and the node runs at least that, never above what its contributor capped. Older hubs send neither.
+export const TIERS = ['fast', 'standard', 'strong'] as const;
+export type Tier = typeof TIERS[number];
+export const isTier = (v: unknown): v is Tier => typeof v === 'string' && (TIERS as readonly string[]).includes(v);
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = typeof EFFORTS[number];
+export const isEffort = (v: unknown): v is Effort => typeof v === 'string' && (EFFORTS as readonly string[]).includes(v);
+// Lowest first: rank(a) <= rank(b) when a is at most b.
+export const tierRank = (t: Tier) => TIERS.indexOf(t);
+export const effortRank = (e: Effort) => EFFORTS.indexOf(e);
+export type RunNeeds = { model?: Tier; effort?: Effort };
+export type Role = { name: string; prompt: string } & RunNeeds;
 export type JournalEntry = Record<string, unknown>; // one stream-json event from the agent
 
 // latest (optional): the newest Kinetic release the hub knows of; a node older than it updates
@@ -47,8 +62,25 @@ export type Auth = { device: string; signature: string } | { token: string } | {
 // than limit now (paused, outside active hours, daily cap, out of quota, ...); agents_detail, each
 // coding-agent CLI with its state (until: when out of quota, epoch ms, 0 for until resumed), how
 // many tasks it runs now, and the model the contributor chose for it ('default': the CLI decides).
+// tiers: the model tiers it runs a role's task on, lowest first, within its contributor's cap; nodes
+// that do not know of tiers do not say, and get no task whose role sets model or effort. effort: the highest effort it
+// runs with (its contributor's cap, else its CLI's highest); absent beside tiers, its CLI has no effort
+// option, so a role's effort is not applied there (and the run reports it unsupported).
 export type AgentState = 'ready' | 'quota' | 'disabled' | 'missing' | 'signed-out';
-export type AgentDetail = { name: string; state: AgentState; until?: number; running?: number; model?: string };
+export type AgentDetail = { name: string; state: AgentState; until?: number; running?: number; model?: string; tiers?: Tier[]; effort?: Effort };
+// Whether an agent a node reported runs a task that needs this: a role without model or effort needs
+// nothing; otherwise the agent must say its tiers (a node that knows of them), offer the tier, and run
+// the effort unless its CLI has no effort option.
+// (Takes what a hub kept of an older ready too: anything else in tiers or effort meets nothing.)
+export type Offer = { state?: unknown; tiers?: unknown; effort?: unknown };
+// A value this hub does not know (a newer node's tier or effort) is kept out of the match, never trusted.
+export const meets = (a: Offer, need: RunNeeds | null | undefined): boolean =>
+  !need || (!need.model && !need.effort) || (Array.isArray(a.tiers)
+    && (!need.model || a.tiers.includes(need.model))
+    && (!need.effort || a.effort === undefined || (isEffort(a.effort) && effortRank(need.effort) <= effortRank(a.effort))));
+// Whether a node's ready agents_detail has a ready agent that meets it.
+export const runsNeeds = (agents: readonly Offer[] | null | undefined, need: RunNeeds | null | undefined): boolean =>
+  !need || (!need.model && !need.effort) || (agents ?? []).some(a => a.state === 'ready' && meets(a, need));
 // tools: the build toolchains its agents can run, by command, with the version each reports
 // (python3, gcc, make, cargo, go, node, ...; see TOOLS), and the Debian packages its agents added
 // (kinetic-install), as pkg:NAME. A task that requires one goes only to a node that has it
@@ -126,12 +158,18 @@ export type RoomPost = { room: string; text: string; kind?: MessageKind; mention
 // models (optional): the models the agent actually ran on in this attempt so far, each with the tokens
 // (input and output) it used, as the CLI reports them; the model the contributor chose when the CLI
 // does not say. Cumulative, like the totals.
-export type TaskUsage = { task: string; attempt: number; input_tokens: number; output_tokens: number; cost_usd?: number; agent?: string; models?: Models };
+// tier, effort, effort_unsupported (optional, from nodes that know of tiers): what the node ran the attempt with: tier,
+// the tier of the model it ran (absent: not known, such as the CLI's own default); effort, the effort level passed to the CLI;
+// effort_unsupported, an effort the role or contributor asked for that the CLI has no option for, so it
+// was not applied. Never both effort and effort_unsupported.
+export type TaskUsage = { task: string; attempt: number; input_tokens: number; output_tokens: number; cost_usd?: number; agent?: string; models?: Models; tier?: Tier; effort?: Effort; effort_unsupported?: Effort };
 export type Models = Record<string, number>;
 // Agents dividing and passing work (MCP tools on an attempt token; see ARCHITECTURE.md).
 export const spawnLimits = Object.freeze({ depth: 3, children: 8 });
 // requires (optional): what the subtask needs on its node (REQUIREMENTS); omitted, its role's.
-export type TaskSpawn = { role: string; title: string; prompt: string; budget_tokens?: number; requires?: string[] };
+// model, effort (optional): more than its role asks for, for this subtask (never less: a cheaper run is a
+// cheaper role); omitted, its role's.
+export type TaskSpawn = { role: string; title: string; prompt: string; budget_tokens?: number; requires?: string[]; model?: Tier; effort?: Effort };
 export type TaskHandoff = { to: 'queue' | `agent:${string}`; note: string };
 // last: only the newest N messages (after since, when given).
 export type RoomRead = { room: string; since?: number; last?: number };
@@ -142,8 +180,10 @@ export type MessagesBy = { login: string; limit?: number };
 // editor started from (0 for a new role): a change made meanwhile is refused as stale.
 // project: the repository a role belongs to (OWNER/NAME); omitted, the hub-wide role.
 // requires: what its tasks need on a node by default (REQUIREMENTS); omitted, kept as it was.
+// model, effort: the tier and effort its tasks run with at least (Tier, Effort); omitted, kept as they
+// were; null clears one.
 export type RoleName = { name: string; project?: string };
-export type RoleDefine = { name: string; prompt: string; base?: number; project?: string; requires?: string[] };
+export type RoleDefine = { name: string; prompt: string; base?: number; project?: string; requires?: string[]; model?: Tier | null; effort?: Effort | null };
 // A project's open issues and pull requests; maintainers and operators give one to agents (adds the label) or withdraw it.
 export type ProjectItemsQuery = { repo: string };
 // The board: the pull requests Kinetic has a part in (all, or one project's), one pull request's status, and metrics.
@@ -206,7 +246,10 @@ const isUpdate = (v: unknown): v is UpdateState => isObj(v) && (v.mode === 'auto
   && UPDATE_STATES.includes(v.state as string) && (v.to === undefined || isVersion(v.to));
 const AGENT_STATES: readonly string[] = ['ready', 'quota', 'disabled', 'missing', 'signed-out'];
 const isAgentDetail = (v: unknown): v is AgentDetail => isObj(v) && isAgent(v.name) && AGENT_STATES.includes(v.state as string)
-  && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 120));
+  && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 120))
+  // tiers, effort: names this hub may not know yet (a newer node's) pass, so its ready is not refused; meets ignores them.
+  && (v.tiers === undefined || (Array.isArray(v.tiers) && v.tiers.length <= 8 && v.tiers.every(t => str(t, 32))))
+  && (v.effort === undefined || str(v.effort, 32));
 
 export function parseMessage(raw: string | Buffer): Message | null {
   if (Buffer.byteLength(raw) > limits.frame) return null;
@@ -250,12 +293,16 @@ export const check = {
     && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention)))
     && (p.kind === 'approval.reply' ? (p.decision === 'approve' || p.decision === 'deny') && pos(p.reply_to) : p.decision === undefined) ? p as RoomPost : null,
   'task.spawn': (p: unknown): TaskSpawn | null => isObj(p) && isRoleName(p.role) && str(p.title, 200) && str(p.prompt, limits.prompt)
-    && (p.budget_tokens === undefined || pos(p.budget_tokens)) && (p.requires === undefined || isRequires(p.requires)) ? p as TaskSpawn : null,
+    && (p.budget_tokens === undefined || pos(p.budget_tokens)) && (p.requires === undefined || isRequires(p.requires))
+    && (p.model === undefined || isTier(p.model)) && (p.effort === undefined || isEffort(p.effort)) ? p as TaskSpawn : null,
   'task.handoff': (p: unknown): TaskHandoff | null => isObj(p) && (p.to === 'queue' || (typeof p.to === 'string' && /^agent:[A-Za-z0-9._-]{1,128}$/.test(p.to)))
     && text(p.note, 4096) ? p as TaskHandoff : null,
   'task.usage': (p: unknown): TaskUsage | null => isObj(p) && task(p) && nat(p.input_tokens) && nat(p.output_tokens)
     && (p.cost_usd === undefined || (typeof p.cost_usd === 'number' && Number.isFinite(p.cost_usd) && p.cost_usd >= 0)) && agent(p)
-    && (p.models === undefined || isModels(p.models)) ? p as TaskUsage : null,
+    // tier, effort, effort_unsupported: a newer node's names pass (its tokens still count); the hub keeps only those it knows.
+    && (p.models === undefined || isModels(p.models)) && (p.tier === undefined || str(p.tier, 32))
+    && (p.effort === undefined || str(p.effort, 32)) && (p.effort_unsupported === undefined || str(p.effort_unsupported, 32))
+    && !(p.effort !== undefined && p.effort_unsupported !== undefined) ? p as TaskUsage : null,
   'room.read': (p: unknown): RoomRead | null => isObj(p) && isRoom(p.room) && (p.since === undefined || nat(p.since))
     && (p.last === undefined || (pos(p.last) && (p.last as number) <= 1000)) ? p as RoomRead : null,
   'task.get': (p: unknown): TaskGet | null => isObj(p) && typeof p.task === 'string' && /^\d{1,15}$/.test(p.task) ? p as TaskGet : null,
@@ -274,7 +321,8 @@ export const check = {
   'room.route': (p: unknown): RoomRoute | null => isObj(p) && isRoom(p.room) && (p.text === undefined || text(p.text, 16 * 1024)) && (p.reply_to === undefined || pos(p.reply_to))
     && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention))) ? p as RoomRoute : null,
   'role.define': (p: unknown): RoleDefine | null => isObj(p) && isRoleName(p.name) && typeof p.prompt === 'string' && text(p.prompt, limits.prompt)
-    && (p.base === undefined || nat(p.base)) && (p.project === undefined || isRepo(p.project)) && (p.requires === undefined || isRequires(p.requires)) ? p as RoleDefine : null,
+    && (p.base === undefined || nat(p.base)) && (p.project === undefined || isRepo(p.project)) && (p.requires === undefined || isRequires(p.requires))
+    && (p.model === undefined || p.model === null || isTier(p.model)) && (p.effort === undefined || p.effort === null || isEffort(p.effort)) ? p as RoleDefine : null,
 };
 
 // Validators a node applies to what its hub sends.
@@ -288,7 +336,9 @@ export const checkFromHub = {
   'hub.latest': (p: unknown): HubLatest | null => isObj(p) && isVersion(p.latest) ? { latest: p.latest } : null,
   'node.update': (p: unknown): NodeUpdate | null => isObj(p) && isVersion(p.latest) && (p.by === undefined || str(p.by, 64))
     ? { latest: p.latest, ...typeof p.by === 'string' ? { by: p.by } : {} } : null,
+  // A role's model or effort the node does not know (a newer hub) is refused, never run without it.
   'task.assign': (p: unknown): TaskAssign | null => isObj(p) && task(p) && isObj(p.role) && isRoleName(p.role.name) && text(p.role.prompt, limits.prompt)
+    && (p.role.model === undefined || isTier(p.role.model)) && (p.role.effort === undefined || isEffort(p.role.effort))
     && isRepo(p.repo) && (p.kind === 'pr' || p.kind === 'issue') && pos(p.number) && str(p.ref, 256) && (p.base === undefined || str(p.base, 256))
     && text(p.title, 1024) && (p.body === undefined || text(p.body, 64 * 1024)) && Array.isArray(p.journal) && p.journal.every(isObj)
     && text(p.patch, limits.patch)

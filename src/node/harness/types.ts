@@ -1,4 +1,4 @@
-import type {JournalEntry} from '../../shared/bus';
+import type {Effort,JournalEntry,Tier} from '../../shared/bus';
 
 // A harness is one coding-agent CLI the node can run: how to start it headless with every
 // permission granted (the container is the boundary), where it keeps its login, how the hub's MCP
@@ -10,9 +10,8 @@ export const isAgentName=(v:unknown):v is AgentName=>typeof v==='string'&&(AGENT
 // Effort: how hard the agent thinks, lowest first. The contributor's choice per agent (kinetic agents
 // effort NAME LEVEL); unset, the CLI uses its own default and gets no option for it. A CLI takes
 // only the levels in its harness's efforts; one without efforts has no such option and runs as it would.
-export const EFFORTS=['low','medium','high','xhigh','max'] as const;
-export type Effort=typeof EFFORTS[number];
-export const isEffort=(v:unknown):v is Effort=>typeof v==='string'&&(EFFORTS as readonly string[]).includes(v);
+// The levels are the bus's (shared/bus.ts), the same a role's effort takes (#84).
+export {EFFORTS,isEffort,type Effort} from '../../shared/bus';
 export type Usage={input_tokens:number,output_tokens:number,cost_usd?:number};
 /** What the runner needs to know from one event, whatever the CLI's format. */
 export type Signal=
@@ -69,6 +68,15 @@ export type Harness={
   * option, and then launch ignores LaunchInput.effort (the node reports it unsupported, never applied).
   */
  efforts?:readonly Effort[],
+ /** The effort the CLI runs at when given none (one of efforts): what an effort cap leaves a task without a setting at. */
+ defaultEffort?:Effort,
+ /**
+  * A role's model tiers (shared/bus.ts TIERS) as this CLI's models, for a task whose role names one;
+  * absent, or a tier missing, when there is no model the tier surely is: such an agent takes no task
+  * that needs it. tierOf is the tier of a model the contributor named, null when it is not known.
+  */
+ tiers?:Partial<Record<Tier,string>>,
+ tierOf?(model:string):Tier|null,
  /** The model the CLI uses when Kinetic names none, when its own config says (else null: the CLI decides). */
  configuredModel?(home:string):string|null,
 };

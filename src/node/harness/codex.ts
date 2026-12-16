@@ -108,6 +108,8 @@ export const codex:Harness={
  // Reasoning effort: the model_reasoning_effort config key, as `-c` (codex exec --help documents that override). Codex
  // 0.178 knows minimal, low, medium, high, xhigh, max and ultra; a model that does not offer the level refuses the run.
  efforts:['low','medium','high','xhigh','max'],
+ // model_reasoning_effort unset: medium.
+ defaultEffort:'medium',
  configuredModel(home){
   // Its top-level model, before the first [table].
   try{return /^\s*model\s*=\s*"([^"]{1,120})"/m.exec(readFileSync(join(home,'config.toml'),'utf8').split(/^\s*\[/m)[0]!)?.[1]??null}catch{return null}

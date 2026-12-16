@@ -1,5 +1,5 @@
 import {createHash,randomBytes} from 'node:crypto';
-import {isRepo,isRequires,isRoleName,limits,mainModel,PROTOCOL,unmet,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
+import {effortRank,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,projectRoom,taskRoom} from './rooms';
 import {REQUIREMENTS as REQ} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
@@ -20,6 +20,8 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  comment_url:string|null,pull_url:string|null,published_at:number|null,publish_tries:number,publish_error:string|null,created_at:number,ended_at:number|null,compacted:number,
  parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,instructions:string|null,
  merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null,verdict?:Verdict|null,changed?:number,
+ // A subtask's own model tier and effort (task_spawn), raising its role's; null on others.
+ model?:string|null,effort?:string|null,
  correction_sha?:string|null,correction?:'pending'|'pushed'|'skipped'|null,corrected_at?:number|null,scope?:string|null};
 export type Verdict='approve'|'changes'|'comment';
 // A result's verdict: its last nonblank line when it reads exactly VERDICT: approve, changes or comment
@@ -36,7 +38,9 @@ export function verdictOf(output:string|null|undefined):Verdict|null{
  return asksChanges.test(text)?'changes':null;
 }
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
- outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null,models?:string|null};
+ outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null,models?:string|null,
+ // What its node ran it with (task.usage): the model's tier, the effort applied, or one asked for its CLI has no option for.
+ tier?:string|null,effort?:string|null,effort_unsupported?:string|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null};
 export class Refused extends Error{constructor(readonly code:'denied'|'stale'|'invalid'|'not-found',message:string){super(message)}}
 
@@ -59,11 +63,16 @@ function instructionsText(v:unknown):string{
  return text;
 }
 // Whether a node may take a task: it chose the task's project (or all), its owner did not ask for the
-// work, and it has the toolchains the task requires (its own, or its role's: coordinator.needs).
-export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|null},t:{repo:string,author_id:number|null,needs?:readonly string[]|null})=>
- (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0;
+// work, it has the toolchains the task requires (its own, or its role's: coordinator.needs), and one of
+// its ready agents runs the model tier and effort the task needs (its own, or its role's: coordinator.runNeeds).
+export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|null,ready_agents?:readonly Offer[]|null},t:{repo:string,author_id:number|null,needs?:readonly string[]|null,run?:RunNeeds|null})=>
+ (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run);
 // The toolchains a node reported in ready (detail.tools), or null when it did not say.
 export const toolsOf=(detail:string|null|undefined):Tools|null=>{try{const d=JSON.parse(detail||'{}');return d&&typeof d.tools==='object'&&d.tools&&!Array.isArray(d.tools)?d.tools as Tools:null}catch{return null}};
+// The agents a node reported in ready (detail.agents_detail), or null when it did not say.
+export const agentsOf=(detail:string|null|undefined):AgentDetail[]|null=>{try{const d=JSON.parse(detail||'{}');return d&&Array.isArray(d.agents_detail)?d.agents_detail as AgentDetail[]:null}catch{return null}};
+// A model tier and effort as the hub keeps them (role, task columns): only known values count.
+const runOf=(r:{model?:string|null,effort?:string|null}|null|undefined):RunNeeds=>({...isTier(r?.model)?{model:r!.model as Tier}:{},...isEffort(r?.effort)?{effort:r!.effort as Effort}:{}});
 // requires as the hub keeps it: a JSON list, null for none.
 const requiresJson=(v:readonly string[]|null|undefined)=>v&&v.length?JSON.stringify([...v]):null;
 export const parseRequires=(v:string|null|undefined):string[]|null=>{if(!v)return null;try{const r=JSON.parse(v);return isRequires(r)?r:null}catch{return null}};
@@ -78,8 +87,8 @@ export function coordinator(store:Store,origin?:string,lead:Lead=defaultLead()){
  const attempt=(id:number,n:number)=>db.query<Attempt,[number,number]>('SELECT * FROM attempt WHERE task=? AND n=?').get(id,n);
  // A role as a task in repo gets it: the project's own role of that name wins over the hub-wide one.
  // Without repo, only the hub-wide role.
- type RoleRow={name:string,project:string|null,prompt:string,version:number,updated_at:number,requires:string|null};
- const roleCols="name,nullif(project,'') AS project,prompt,version,updated_at,requires";
+ type RoleRow={name:string,project:string|null,prompt:string,version:number,updated_at:number,requires:string|null,model:string|null,effort:string|null};
+ const roleCols="name,nullif(project,'') AS project,prompt,version,updated_at,requires,model,effort";
  const role=(name:string,repo?:string|null)=>db.query<RoleRow,[string,string]>(
   `SELECT ${roleCols} FROM role WHERE name=? AND (project='' OR lower(project)=lower(?)) ORDER BY project='' LIMIT 1`).get(name,repo??'');
  // Exactly the role of that scope ('' or null: hub-wide), without falling back.
@@ -127,13 +136,19 @@ export function coordinator(store:Store,origin?:string,lead:Lead=defaultLead()){
   // Kept to 16 models, the most used.
   return Object.fromEntries(Object.entries(out).sort((x,y)=>y[1]-x[1]).slice(0,16));
  }
- function usageIn(emit:Emit,t:Task,a:Attempt,u:{input_tokens:number,output_tokens:number,cost_usd?:number,models?:Record<string,number>}){
+ function usageIn(emit:Emit,t:Task,a:Attempt,u:{input_tokens:number,output_tokens:number,cost_usd?:number,models?:Record<string,number>,tier?:Tier,effort?:Effort,effort_unsupported?:Effort}){
   const input=Math.max(a.input_tokens,u.input_tokens),output=Math.max(a.output_tokens,u.output_tokens),cost=Math.max(a.cost_usd,u.cost_usd??0);
   const models=modelsOf(a,u.models),json=models?JSON.stringify(models):null;
-  if(input===a.input_tokens&&output===a.output_tokens&&cost===a.cost_usd&&json===(a.models??null))return {changed:false};
-  db.run('UPDATE attempt SET input_tokens=?,output_tokens=?,cost_usd=?,models=? WHERE task=? AND n=?',[input,output,cost,json,t.id,a.n]);
-  a.models=json;
-  emit('task.usage',String(t.id),{attempt:a.n,input_tokens:input,output_tokens:output,cost_usd:cost,...a.agent?{agent:a.agent}:{},...models?{models,model:mainModel(models)}:{}},true);
+  // What it ran with: the node says it once it knows; the latest word stands (an effort applied and one
+  // unsupported never both).
+  // Only values this hub knows are kept (a newer node may name others; check lets them through so its usage counts).
+  const ut=isTier(u.tier)?u.tier:undefined,ue=isEffort(u.effort)?u.effort:undefined,uu=isEffort(u.effort_unsupported)?u.effort_unsupported:undefined;
+  const tier=ut??a.tier??null,applied=ue??(uu?null:a.effort??null),unsupported=uu??(ue?null:a.effort_unsupported??null);
+  if(input===a.input_tokens&&output===a.output_tokens&&cost===a.cost_usd&&json===(a.models??null)&&tier===(a.tier??null)&&applied===(a.effort??null)&&unsupported===(a.effort_unsupported??null))return {changed:false};
+  db.run('UPDATE attempt SET input_tokens=?,output_tokens=?,cost_usd=?,models=?,tier=?,effort=?,effort_unsupported=? WHERE task=? AND n=?',[input,output,cost,json,tier,applied,unsupported,t.id,a.n]);
+  a.models=json;a.tier=tier;a.effort=applied;a.effort_unsupported=unsupported;
+  emit('task.usage',String(t.id),{attempt:a.n,input_tokens:input,output_tokens:output,cost_usd:cost,...a.agent?{agent:a.agent}:{},...models?{models,model:mainModel(models)}:{},
+   ...tier?{tier}:{},...applied?{effort:applied}:{},...unsupported?{effort_unsupported:unsupported}:{}},true);
   // A subtree over its budget stops: its live tasks are cancelled.
   for(const b of overBudget(t.id)){
    const node=task(b)!;
@@ -189,13 +204,24 @@ export function coordinator(store:Store,origin?:string,lead:Lead=defaultLead()){
   task,attempt,role,roleIn,contributors,
   // What a task needs on a node: its own requires, else its role's, else nothing.
   needs(t:{requires:string|null,role:string,repo:string}):string[]{return parseRequires(t.requires)??parseRequires(role(t.role,t.repo)?.requires)??[]},
+  // The model tier and effort a task runs with at least: its role's, raised by its own (a subtask's) where
+  // that asks for more. A subtask never weakens its role: a cheaper run is a cheaper role.
+  runNeeds(t:{model?:string|null,effort?:string|null,role:string,repo:string},r=role(t.role,t.repo)):RunNeeds{
+   const own=runOf(t),its=runOf(r);
+   const model=own.model&&its.model?(tierRank(own.model)>=tierRank(its.model)?own.model:its.model):own.model??its.model;
+   const effort=own.effort&&its.effort?(effortRank(own.effort)>=effortRank(its.effort)?own.effort:its.effort):own.effort??its.effort;
+   return {...model?{model}:{},...effort?{effort}:{}};
+  },
   // Every role, hub-wide first, then each project's; or those a project's tasks may use.
   roles:(repo?:string)=>db.query<RoleRow,[string|null]>(`SELECT ${roleCols} FROM role WHERE ?1 IS NULL OR project='' OR lower(project)=lower(?1) ORDER BY name,project`).all(repo??null),
   // by: who changed it (a person on the board, or a token), kept in the event for the role's history.
   // project: the repository the role belongs to; omitted, the role is the hub's.
   // requires: what its tasks need on a node by default; undefined keeps what it had, [] clears it.
-  defineRole(name:string,prompt:string,by?:{login:string}|{token:string,scope:string},project?:string|null,requires?:string[]){
+  // run: the model tier and effort its tasks run with at least; a field undefined keeps it, null clears it.
+  defineRole(name:string,prompt:string,by?:{login:string}|{token:string,scope:string},project?:string|null,requires?:string[],run:{model?:Tier|null,effort?:Effort|null}={}){
    if(requires!==undefined)requiresArg(requires);
+   if(run.model!=null&&!isTier(run.model))throw new Refused('invalid','model is a tier: fast, standard or strong');
+   if(run.effort!=null&&!isEffort(run.effort))throw new Refused('invalid','effort is low, medium, high, xhigh or max');
    if(!isRoleName(name))throw new Refused('invalid','Role names are lowercase letters, digits and dashes, starting with a letter, at most 32');
    if(!prompt.trim()||Buffer.byteLength(prompt)>limits.prompt)throw new Refused('invalid',`A prompt is 1 to ${limits.prompt} bytes`);
    let scope='';
@@ -208,8 +234,9 @@ export function coordinator(store:Store,origin?:string,lead:Lead=defaultLead()){
    return store.write(emit=>{
     const had=roleIn(name,scope),version=(had?.version??0)+1;
     const req=requires!==undefined?requiresJson(requires):had?.requires??null;
-    db.run('INSERT INTO role (name,project,prompt,version,updated_at,requires) VALUES (?,?,?,?,?,?) ON CONFLICT (name,project) DO UPDATE SET prompt=excluded.prompt,version=excluded.version,updated_at=excluded.updated_at,requires=excluded.requires',[name,scope,prompt,version,store.now(),req]);
-    emit('role.defined',name,{prompt,version,...scope?{project:scope}:{},...req?{requires:JSON.parse(req)}:{},...by?{by}:{}});
+    const model=run.model!==undefined?run.model:had?.model??null,effort=run.effort!==undefined?run.effort:had?.effort??null;
+    db.run('INSERT INTO role (name,project,prompt,version,updated_at,requires,model,effort) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (name,project) DO UPDATE SET prompt=excluded.prompt,version=excluded.version,updated_at=excluded.updated_at,requires=excluded.requires,model=excluded.model,effort=excluded.effort',[name,scope,prompt,version,store.now(),req,model,effort]);
+    emit('role.defined',name,{prompt,version,...scope?{project:scope}:{},...req?{requires:JSON.parse(req)}:{},...model?{model}:{},...effort?{effort}:{},...by?{by}:{}});
     return version;
    });
   },
@@ -505,14 +532,14 @@ export function coordinator(store:Store,origin?:string,lead:Lead=defaultLead()){
    const out:{pin:string,assign:TaskAssign}[]=[];
    const nodes=db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,running:number,detail:string},[]>(`
     SELECT n.*,(SELECT COUNT(*) FROM attempt a WHERE a.node=n.pin AND a.outcome IS NULL) AS running FROM node n WHERE n.online=1 AND n.agents>0 AND n.hold=0`).all()
-    .map(n=>({...n,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail)}));
+    .map(n=>({...n,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail)}));
    if(!nodes.some(n=>n.running<n.agents))return out;
    const open=db.query<Task,[]>("SELECT * FROM task WHERE state='open' ORDER BY priority DESC,id").all();
    for(const t of open){
     const r=role(t.role,t.repo);
     if(!r)continue;
-    const needs=parseRequires(t.requires)??parseRequires(r.requires)??[];
-    const eligible=nodes.filter(n=>takes(n,{...t,needs}));
+    const needs=parseRequires(t.requires)??parseRequires(r.requires)??[],run=api.runNeeds(t,r);
+    const eligible=nodes.filter(n=>takes(n,{...t,needs,run}));
     if(!eligible.length)continue;
     // An account whose attempt failed or was handed back waits while someone else is eligible.
     const tried=new Set(db.query<{who:string},[number]>("SELECT DISTINCT coalesce('a'||account,'n'||node) AS who FROM attempt WHERE task=? AND outcome IN ('failed','yield','handoff')").all(t.id).map(r=>r.who));
@@ -563,7 +590,8 @@ export function coordinator(store:Store,origin?:string,lead:Lead=defaultLead()){
     prompt=Buffer.byteLength(`${prompt}\n\n${brief}`)<=limits.prompt?`${prompt}\n\n${brief}`
      :`${clip(prompt,limits.prompt-Buffer.byteLength(brief)-Buffer.byteLength(cut)-3)}\n${cut}\n\n${brief}`;
    }
-   const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt},lead:wireLead(lead,[prompt,t.instructions??undefined]),...t.parent!==null?{parent:String(t.parent)}:{},repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
+   // The model tier and effort it runs with at least, as they are now: a change reaches the next attempt.
+   const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt,...api.runNeeds(t,r)},lead:wireLead(lead,[prompt,t.instructions??undefined]),...t.parent!==null?{parent:String(t.parent)}:{},repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
     ...t.base?{base:t.base}:{},title:t.title,...t.body?{body:t.body}:{},...t.instructions?{instructions:t.instructions}:{},journal,patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
    // One frame carries it: drop the oldest journal entries when it would not fit.
    const frame=()=>Buffer.byteLength(JSON.stringify({jsonrpc:'2.0',method:'task.assign',params:assign}));
@@ -670,9 +698,15 @@ export function coordinator(store:Store,origin?:string,lead:Lead=defaultLead()){
     if(overBudget(t.id).length||[...function*(){for(let x:Task|null=t;x;x=x.parent!==null?task(x.parent):null)if(x.budget_tokens!==null&&tokens(x.id)>=x.budget_tokens)yield x}()].length)
      throw new Refused('invalid','The token budget is spent');
     if(p.requires!==undefined)requiresArg(p.requires);
-    const {id}=db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,base,target,role,title,body,author_id,state,created_at,parent,depth,prompt,budget_tokens,requires)
-     VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?) RETURNING id`).get(t.repo,t.kind,t.number,t.ref,t.base,t.target,p.role,p.title,t.body,t.author_id,store.now(),t.id,t.depth+1,p.prompt,p.budget_tokens??null,requiresJson(p.requires))!;
-    emit('task.opened',String(id),{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,...t.base?{base:t.base}:{},role:p.role,title:p.title,parent:String(t.id),...p.requires?.length?{requires:p.requires}:{}},true);
+    if(p.model!==undefined&&!isTier(p.model))throw new Refused('invalid','model is a tier: fast, standard or strong');
+    if(p.effort!==undefined&&!isEffort(p.effort))throw new Refused('invalid','effort is low, medium, high, xhigh or max');
+    // More than the role asks for, not less: a cheap search under an expensive review uses a cheaper role.
+    const floor=runOf(role(p.role,t.repo));
+    if(p.model&&floor.model&&tierRank(p.model)<tierRank(floor.model))throw new Refused('invalid',`Role ${p.role} runs on model ${floor.model} at least: a subtask may ask for more, not less (spawn it with a cheaper role)`);
+    if(p.effort&&floor.effort&&effortRank(p.effort)<effortRank(floor.effort))throw new Refused('invalid',`Role ${p.role} runs at effort ${floor.effort} at least: a subtask may ask for more, not less (spawn it with a cheaper role)`);
+    const {id}=db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,base,target,role,title,body,author_id,state,created_at,parent,depth,prompt,budget_tokens,requires,model,effort)
+     VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?) RETURNING id`).get(t.repo,t.kind,t.number,t.ref,t.base,t.target,p.role,p.title,t.body,t.author_id,store.now(),t.id,t.depth+1,p.prompt,p.budget_tokens??null,requiresJson(p.requires),p.model??null,p.effort??null)!;
+    emit('task.opened',String(id),{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,...t.base?{base:t.base}:{},role:p.role,title:p.title,parent:String(t.id),...p.requires?.length?{requires:p.requires}:{},...p.model?{model:p.model}:{},...p.effort?{effort:p.effort}:{}},true);
     emit('task.spawned',String(id),{parent:String(t.id),role:p.role,title:p.title,by:{login:a.login,task:String(t.id)}},true);
     createRoom(emit,store,taskRoom(id),false,id);
     hubNote(emit,taskRoom(t.id),`Spawned subtask ${taskRoom(id)} (${p.role}): ${p.title}`);
@@ -695,7 +729,7 @@ export function coordinator(store:Store,origin?:string,lead:Lead=defaultLead()){
     const n=run&&nodeRow(run.node);
     const busy=n?db.query<{n:number},[string]>('SELECT COUNT(*) AS n FROM attempt WHERE node=? AND outcome IS NULL').get(n.pin)!.n:0;
     const chosen:'all'|string[]=n?JSON.parse(n.projects):[];
-    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&takes({chosen,account:n.account,tools:toolsOf(n.detail)},{...t0,needs:api.needs(t0)}))target=n;
+    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&takes({chosen,account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail)},{...t0,needs:api.needs(t0),run:api.runNeeds(t0)}))target=n;
    }
    store.write(emit=>{
     const t=task(a.task)!;
