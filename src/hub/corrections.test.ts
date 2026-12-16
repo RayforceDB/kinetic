@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
 import {createToken} from './tokens';
-import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
+import {fakeGitHub,shipDraft,startHub,type BusClient,type StartedHub} from './testing';
 import {linkedIssues} from './prs';
 
 // A pull request task's patch is a correction: one commit appended to the branch of the Kinetic pull
@@ -21,7 +21,9 @@ type Hook=(input:string,init:RequestInit,real:typeof fetch)=>Promise<Response>|n
 const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>/^(POST|PATCH|DELETE) \/repos\/octo\/project\/(git\/|pulls$)/.test(c));
 const commitsMade=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>c==='POST /repos/octo/project/git/commits').length;
 
-// A project whose issue #6 Kinetic fixed with pull request #1000 on its kinetic/task-N branch. hook sees every
+// A project whose issue #6 Kinetic fixed with pull request #1000 on its kinetic/task-N branch, as hubs did
+// before drafts: the draft it was published from is closed, so the pull request is an ordinary Kinetic one
+// (a draft's own pull request gets its later revisions with draft_publish, drafts.test.ts). hook sees every
 // GitHub call first (null: GitHub answers as usual).
 async function kineticPull(o:{db?:Database,hook?:{fn:Hook|null}}={}){
  const gh=fakeGitHub();
@@ -35,7 +37,8 @@ async function kineticPull(o:{db?:Database,hook?:{fn:Hook|null}}={}){
  await c.request('ready',{agents:1,projects:'all'});
  const a=await c.next('task.assign');
  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed.',patch:fixA});
- await h.hub.publish.idle();
+ await shipDraft(h,Number(a.task));
+ h.db.run("UPDATE draft SET state='closed'");
  const origin=Number(a.task),branch=`kinetic/task-${origin}`,head=gh.refs.get(`${repo} ${branch}`)!;
  expect(gh.pulls).toEqual([expect.objectContaining({number:1000,head:branch,base:'main'})]);
  // GitHub's view of that pull request, as webhooks and the API show it.

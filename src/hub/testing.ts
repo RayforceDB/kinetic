@@ -451,3 +451,14 @@ export const gitBlobId=(data:Uint8Array)=>createHash('sha1').update(`blob ${data
 export function newBinaryDiff(path:string,data:Uint8Array,o:{mode?:string,id?:string}={}){
  return `diff --git a/${path} b/${path}\nnew file mode ${o.mode??'100644'}\nindex ${'0'.repeat(40)}..${o.id??gitBlobId(data)}\nGIT binary patch\n${gitLiteral(data)}${gitLiteral(new Uint8Array(0))}`;
 }
+
+// What became of an issue task's finished result before drafts (1.2.0): its pull request. Now the result
+// is a revision of the issue's draft, and this publishes the draft as draft_publish does.
+export async function shipDraft(h:StartedHub,id:number,why='ready'){
+ await h.hub.publish.idle();
+ const t=h.hub.coord.task(id)!;
+ if(t.kind!=='issue'||!h.hub.drafts.live(t.repo,t.number))return null;
+ const r=await h.hub.publish.publishDraft(t.repo,t.number,why,{token:'test'});
+ await h.hub.publish.idle();
+ return r;
+}

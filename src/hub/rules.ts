@@ -2,6 +2,7 @@ import {isRepo,isRequires,isRoleName,limits,REQUIREMENTS} from '../shared/bus';
 import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
+import {latestRevision,liveDraft,draftOfPull,patchFiles,draftById,revisionCount,type Draft,type Revision} from './drafts';
 
 // Only an explicitly named writer can satisfy a rule with its own correction.
 // PR prompts ask writers for verdicts too; neither a verdict nor its absence
@@ -31,17 +32,21 @@ export function writerAtHead(t:WriterReceipt,head:string|null){
 // rule.defined | rule.removed   subject the rule's name, data {project?, on, roles, when, version, by?}
 // rule.fired                    subject the rule's name, data {rule, project?, on, repo, number, kind, head, url, opened, skipped}
 
-export const TRIGGERS=['pull_request.opened','pull_request.kinetic','pull_request.synchronize','pull_request.labeled:LABEL','issue.labeled:LABEL','task.done:ROLE'];
+// draft.revised: an issue's draft got a revision (drafts.ts), so its reviews run on it inside Kinetic.
+// pull_request.kinetic is kept for Kinetic's pull requests from before drafts; a draft's pull request
+// fires no pull request triggers (its reviews ran on the draft).
+export const TRIGGERS=['draft.revised','pull_request.opened','pull_request.kinetic','pull_request.synchronize','pull_request.labeled:LABEL','issue.labeled:LABEL','task.done:ROLE'];
 export type RuleRole={role:string,requires?:string[],instructions?:string,priority?:number};
 export type RuleWhen={draft?:boolean,bots?:boolean,labels?:string[],not_labels?:string[],paths?:string[],base?:string[]};
 export type RuleSpec={on:string[],roles:RuleRole[],when:RuleWhen};
 export type Rule=RuleSpec&{name:string,project:string|null,version:number,updated_at:number};
 // What a trigger knows about the item it fired for.
+// files: the paths a draft revision changes, for when.paths (an issue with a draft); a pull request's are read from GitHub.
 export type RuleItem={repo:string,kind:'pr'|'issue',number:number,head:string|null,base:string|null,draft:boolean,bot:boolean,labels:string[],url:string|null,
- opening:Omit<Opening,'role'>};
+ opening:Omit<Opening,'role'>,files?:string[]};
 
 const isTrigger=(v:unknown):v is string=>typeof v==='string'&&v.length<=120&&
- (/^pull_request\.(opened|kinetic|synchronize)$/.test(v)||/^(issue|pull_request)\.labeled:[^\s].{0,99}$/.test(v)||/^task\.done:[a-z][a-z0-9-]{0,31}$/.test(v));
+ (v==='draft.revised'||/^pull_request\.(opened|kinetic|synchronize)$/.test(v)||/^(issue|pull_request)\.labeled:[^\s].{0,99}$/.test(v)||/^task\.done:[a-z][a-z0-9-]{0,31}$/.test(v));
 const strings=(v:unknown,what:string,max=20)=>{
  if(v===undefined)return undefined;
  if(!Array.isArray(v)||v.length>max||!v.every(x=>typeof x==='string'&&x.trim()&&x.length<=200))throw new Refused('invalid',`${what} is a list of at most ${max} names`);
@@ -91,8 +96,11 @@ export function glob(pattern:string){
 }
 const anyGlob=(patterns:string[],values:string[])=>{const res=patterns.map(glob);return values.some(v=>res.some(r=>r.test(v)))};
 
-export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{}){
+export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
+ // Writer rounds a draft has (drafts.ts): a rule opens no writer on a draft that used them.
+ draftRounds:number=3){
  const {db}=store;
+ const roundsSpent=(d:Draft)=>Math.max(0,revisionCount(db,d.id)-1)>=draftRounds+d.granted;
  type Row={name:string,project:string,spec:string,version:number,updated_at:number};
  const fromRow=(r:Row):Rule=>{const s=JSON.parse(r.spec) as RuleSpec;return {name:r.name,project:r.project||null,on:s.on,roles:s.roles,when:s.when??{},version:r.version,updated_at:r.updated_at}};
  const one=(name:string,project:string)=>db.query<Row,[string,string]>('SELECT * FROM rule WHERE name=? AND lower(project)=lower(?)').get(name,project);
@@ -125,7 +133,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   return out;
  }
  // Whether a rule's filters let this item through; files are fetched only when a rule asks for paths.
- async function passes(w:RuleWhen,i:Omit<RuleItem,"opening">,files:()=>Promise<string[]|null>){
+ async function passes(w:RuleWhen,i:Omit<RuleItem,'opening'>,files:()=>Promise<string[]|null>){
   if(i.kind==='pr'&&i.draft&&w.draft!==true)return false;
   if(w.bots===false&&i.bot)return false;
   const labels=new Set(i.labels.map(l=>l.toLowerCase()));
@@ -133,13 +141,20 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   if(w.not_labels&&w.not_labels.some(l=>labels.has(l.toLowerCase())))return false;
   if(w.base&&!(i.base&&anyGlob(w.base,[i.base])))return false;
   if(w.paths){
-   if(i.kind!=='pr')return false;
-   const f=await files();
+   if(i.kind!=='pr'&&!i.files)return false;
+   const f=i.files??await files();
    if(!f||!anyGlob(w.paths,f))return false;
   }
   return true;
  }
 
+ // A task a rule opened gets the rule's priority, requires and instructions, and why: the rule and its trigger.
+ function configure(t:{id:number,created:boolean},r:RuleRole,rule:Rule,trigger:string,revision:number|null){
+  if(r.priority!==undefined)coord.prioritize(t.id,r.priority);
+  if(r.requires)coord.require(t.id,r.requires,{token:`rule ${rule.name}`,scope:'brain'});
+  if(r.instructions)coord.instruct(t.id,r.instructions,{by:{token:`rule ${rule.name}`,scope:'brain'}});
+  if(t.created)coord.explain(t.id,`rule ${rule.name}${rule.project?` of ${rule.project}`:''} on ${trigger}${revision!==null?` (revision ${revision})`:''}`,{token:`rule ${rule.name}`,scope:'brain'});
+ }
  // Opens a rule's roles on an item, each once per head. Returns the rule.fired data, or null when it did nothing worth telling.
  function open(emit:Emit,rule:Rule,trigger:string,i:RuleItem){
   const head=i.kind==='pr'?i.head??i.opening.ref:'';
@@ -149,6 +164,21 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    // A head the pull request has moved past (a late webhook, a slow read): the newer head's work stands.
    const now=i.kind==='pr'?coord.currentHead(i.repo,i.number):null;
    if(now&&now!==head){skipped.push({role:r.role,reason:'older-head'});continue}
+   // An issue with a draft: once per revision, the one it is at now (drafts.ts). A writer would
+   // continue the draft: never past its rounds.
+   const d=i.kind==='issue'?liveDraft(db,i.repo,i.number):null,rev=d?latestRevision(db,d.id):null;
+   if(d&&rev){
+    if(isWriter(r.role)&&roundsSpent(d)){skipped.push({role:r.role,reason:'rounds'});continue}
+    const at=db.query<{id:number},[number,number,string]>("SELECT id FROM task WHERE draft=? AND draft_rev=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(d.id,rev.n,r.role);
+    if(at){skipped.push({role:r.role,reason:'exists',task:String(at.id)});continue}
+    const key2=`draft:${d.id}:${rev.n}`;
+    if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND head=?').get(i.repo,i.number,r.role,key2)){skipped.push({role:r.role,reason:'exists'});continue}
+    const t=coord.open({...i.opening,role:r.role});
+    db.run('INSERT OR IGNORE INTO rule_task (repo,number,role,head,task,rule,created_at) VALUES (lower(?),?,?,?,?,?,?)',[i.repo,i.number,r.role,key2,t.id,key(rule),store.now()]);
+    configure(t,r,rule,trigger,rev.n);
+    opened.push(String(t.id));
+    continue;
+   }
    // Never the same work twice: a task for this item, role and head (for an issue, any live or finished one) is enough.
    // A writer's correction is its own work, but never a review of the resulting head.
    const had=i.kind==='pr'
@@ -159,13 +189,12 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND head=?').get(i.repo,i.number,r.role,head)){skipped.push({role:r.role,reason:'exists'});continue}
    const t=coord.open({...i.opening,role:r.role});
    db.run('INSERT OR IGNORE INTO rule_task (repo,number,role,head,task,rule,created_at) VALUES (lower(?),?,?,?,?,?,?)',[i.repo,i.number,r.role,head,t.id,key(rule),store.now()]);
-   if(r.priority!==undefined)coord.prioritize(t.id,r.priority);
-   if(r.requires)coord.require(t.id,r.requires,{token:`rule ${rule.name}`,scope:'brain'});
-   if(r.instructions)coord.instruct(t.id,r.instructions,{by:{token:`rule ${rule.name}`,scope:'brain'}});
+   configure(t,r,rule,trigger,null);
    opened.push(String(t.id));
   }
   if(!opened.length&&!skipped.some(s=>s.reason!=='exists'))return null;
-  const data={rule:rule.name,...rule.project?{project:rule.project}:{},on:trigger,repo:i.repo,number:i.number,kind:i.kind,head:i.kind==='pr'?head:null,url:i.url,opened,skipped};
+  const rev=i.kind==='issue'?(()=>{const d=liveDraft(db,i.repo,i.number);return d?latestRevision(db,d.id)?.n??null:null})():null;
+  const data={rule:rule.name,...rule.project?{project:rule.project}:{},on:trigger,repo:i.repo,number:i.number,kind:i.kind,head:i.kind==='pr'?head:null,...rev!==null?{revision:rev}:{},url:i.url,opened,skipped};
   emit('rule.fired',rule.name,data,false);
   return data;
  }
@@ -207,13 +236,16 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   // The roles the project's rules want done at a pull request's head before it merges: those of every
   // rule that fires on a pull request's heads (pull_request.kinetic for Kinetic's own, opened and
   // synchronize for any; and the chains task.done:ROLE behind them) and whose filters it passes.
+  // A draft's pull request wants nothing here: its reviews ran on the draft before it was published
+  // (draft_status). An issue with a draft: the roles of the rules on draft.revised, at its current revision.
   async required(i:Omit<RuleItem,'opening'>&{kinetic:boolean}):Promise<{role:string,rule:string}[]>{
-   if(i.kind!=='pr')return [];
+   if(i.kind!=='pr'&&!i.files)return [];
+   if(i.kind==='pr'&&draftOfPull(db,i.repo,i.number))return [];
    const rs=applying(i.repo);
    let files:Promise<string[]|null>|null=null;
-   const filesOnce=()=>files??=changedFiles(i.repo,i.number);
+   const filesOnce=()=>files??=(i.files?Promise.resolve(i.files):changedFiles(i.repo,i.number));
    const out=new Map<string,string>();
-   const direct=['pull_request.opened','pull_request.synchronize',...i.kinetic?['pull_request.kinetic']:[]];
+   const direct=i.kind==='issue'?['draft.revised']:['pull_request.opened','pull_request.synchronize',...i.kinetic?['pull_request.kinetic']:[]];
    const fired=new Set<string>();
    for(const r of rs)if(r.on.some(t=>direct.includes(t))&&await passes(r.when,i,filesOnce)){fired.add(r.name);for(const x of r.roles)if(!out.has(x.role))out.set(x.role,r.name)}
    // Chains: a rule on task.done:ROLE runs once ROLE is wanted.
@@ -231,10 +263,12 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   // Something happened to an item: every rule of its repository listening for one of the triggers opens its roles.
   // still: asked after each await (the changed files), right before a rule opens; false opens nothing more.
   async fire(triggers:string[],i:RuleItem,still?:()=>boolean){
+   // A draft's pull request: its reviews run on the draft (draft.revised), not on GitHub's heads.
+   if(i.kind==='pr'&&draftOfPull(db,i.repo,i.number))triggers=triggers.filter(t=>!t.startsWith('pull_request.')||t.startsWith('pull_request.labeled:'));
    const matching=applying(i.repo).map(r=>({r,on:r.on.find(t=>triggers.includes(t))})).filter((x):x is {r:Rule,on:string}=>!!x.on);
    if(!matching.length)return [];
    let files:Promise<string[]|null>|null=null;
-   const filesOnce=()=>files??=changedFiles(i.repo,i.number);
+   const filesOnce=()=>files??=(i.files?Promise.resolve(i.files):changedFiles(i.repo,i.number));
    const out:NonNullable<ReturnType<typeof open>>[]=[];
    for(const {r,on} of matching){
     if(!await passes(r.when,i,filesOnce))continue;
@@ -277,14 +311,32 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     if(!item?.head||writerAtHead(t,item.head)!=='pushed')return [];
     ref=item.head;
    }
+   const d=t.kind==='issue'?liveDraft(db,t.repo,t.number):null,rev=d?latestRevision(db,d.id):null;
    return api.fire([trigger],{repo:t.repo,kind:t.kind,number:t.number,head:t.kind==='pr'?ref:null,base:t.base,draft:item?.draft===1,bot:!!item?.author?.endsWith('[bot]'),
-    labels:item?JSON.parse(item.labels):[],url:item?.url??null,
+    labels:item?JSON.parse(item.labels):[],url:item?.url??null,...rev?{files:patchFiles(rev.patch)}:{},
     opening:{repo:t.repo,kind:t.kind,number:t.number,ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}});
+  },
+  // What an issue's draft is: the item rules see for draft.revised and draft_status.
+  draftItem(d:Draft,rev:Revision):Omit<RuleItem,'opening'>&{opening:Omit<Opening,'role'>|null}{
+   const item=db.query<{labels:string,url:string,author:string|null,title:string},[string,number]>('SELECT labels,url,author,title FROM item WHERE lower(repo)=lower(?) AND number=?').get(d.repo,d.number);
+   const t=coord.task(rev.task);
+   return {repo:d.repo,kind:'issue',number:d.number,head:null,base:d.base,draft:false,bot:!!item?.author?.endsWith('[bot]'),labels:item?JSON.parse(item.labels):[],
+    url:item?.url??`https://github.com/${d.repo}/issues/${d.number}`,files:patchFiles(rev.patch),
+    opening:t?{repo:d.repo,kind:'issue',number:d.number,ref:d.base_ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}:null};
   },
  };
  function runChain(t:Task){
   void api.chain(t).catch(err=>log({level:'error',job:'rules',task:t.id,error:String((err as Error)?.message??err).slice(0,300)}));
  }
+ // A draft's new revision: the rules on draft.revised open their roles on it.
+ store.listen(e=>{
+  if(e.type!=='draft.revised')return;
+  const d=draftById(db,e.data.draft),rev=d&&latestRevision(db,d.id);
+  if(!d||!rev||rev.n!==e.data.revision||!api.wants(d.repo,['draft.revised']))return;
+  const i=api.draftItem(d,rev);
+  if(!i.opening)return;
+  void api.fire(['draft.revised'],{...i,opening:i.opening}).catch(err=>log({level:'error',job:'rules',draft:d.id,error:String((err as Error)?.message??err).slice(0,300)}));
+ });
  // A skipped correction leaves the original head eligible; a pushed one needs synchronize.
  store.listen(e=>{
   if(e.type!=='task.done'&&!(e.type==='task.published'&&e.data.kind==='correction')&&

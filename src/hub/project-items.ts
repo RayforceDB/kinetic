@@ -147,7 +147,8 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
   // Adds `kinetic` (role omitted) or `kinetic:ROLE`; the webhook opens the task. When the label is
   // already there and no task of that role is live, it is taken off and put back, so the webhook asks
   // for the work again. before(): run once the item is known to be open, before the label is added.
-  async give(repo:string,number:number,role?:string,before?:()=>void){
+  // before: called with the item's kind once it is known and before any label changes; it may throw to stop.
+  async give(repo:string,number:number,role?:string,before?:(kind:'pr'|'issue',role:string)=>void){
    const p=project(repo);
    need();
    if(role!==undefined&&(!isRoleName(role)||!roleExists(role,p.full_name)))throw new ItemsError('invalid',`No role ${role} for ${p.full_name}`);
@@ -160,7 +161,7 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    const label=role===undefined?LABEL:`kinetic:${role}`;
    const labels:string[]=(i.labels??[]).map((l:any)=>typeof l==='string'?l:l?.name);
    const task=live(p.full_name,number,name);
-   before?.();
+   before?.(kind,name);
    if(task===null&&labels.includes(label)){
     // Kinetic labels are letters, digits, dashes and one colon: safe in a path as they are.
     const r=await call(p.installation_id,'DELETE',`/repos/${p.full_name}/issues/${number}/labels/${label}`);

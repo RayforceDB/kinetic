@@ -1,12 +1,12 @@
 import {test,expect} from 'bun:test';
 import {verdictOf} from './coordinator';
 import {createToken} from './tokens';
-import {fakeGitHub,startHub,type StartedHub} from './testing';
+import {fakeGitHub,shipDraft,startHub,type StartedHub} from './testing';
 import {changedFiles,dependsOn,linkedIssues} from './prs';
 import {prune,DAY,JOURNAL_DAYS} from './retention';
 import {spread} from './metrics';
 import {Database} from 'bun:sqlite';
-import {migrations,userVersion} from './schema';
+import {migrations,schemaVersion,userVersion} from './schema';
 
 // A pull request's way to a merge (prs.ts) and the metrics of merged work (metrics.ts).
 
@@ -413,7 +413,7 @@ test('metrics: merged fixes, lead times between stages, queue wait, rework and w
   now+=60_000;
   await c.request('task.usage',{task:a.task,attempt:a.attempt,input_tokens:900,output_tokens:100,cost_usd:0.5});
   await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed.',patch:'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n'});
-  await h.hub.publish.idle();
+  await shipDraft(h,Number(a.task));
   const t=h.hub.coord.task(Number(a.task))!;
   expect(t.pull_url).toContain('/pull/1000');
   // Reviewed on the pull request 100 s later, merged 200 s after that.
@@ -515,8 +515,8 @@ test("pr_status links a Kinetic fix's issue, not one its partial work leaves ope
   for(let i=0;i<2;i++){
    const a=await c.next('task.assign');
    await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch:patches[h.hub.coord.task(Number(a.task))!.number]!});
+   await shipDraft(h,Number(a.task));
   }
-  await h.hub.publish.idle();
   const linked:Record<number,number[]>={};
   for(const p of gh.pulls){
    gh.items.get(repo)!.push({number:p.number,title:p.title,body:p.body,labels:[],user,pr:{head:gh.refs.get(`${repo} ${p.head}`)!,headRef:p.head}});
@@ -552,7 +552,7 @@ for(const from of [14,15,17,18])test(`pr_status on a hub upgraded from a populat
  gh.items.get(repo)!.push({number:12,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}});
  const h=await startHub({db,fake:gh,prStatus:{delayMs:0}});
  try{
-  expect(userVersion(db)).toBe(20);
+  expect(userVersion(db)).toBe(schemaVersion);
   expect(db.query("SELECT login,agents,seen_at,detail,replaced_by,replaced_at,forgotten_at FROM node WHERE pin='gone'").get()).toEqual(
    {login:'alice',agents:2,seen_at:5,detail:'{"name":"old box"}',replaced_by:from>=15?'newer':null,replaced_at:from>=15?6:null,forgotten_at:null});
   expect([review,auditA,legacy,fix,polish].map(id=>h.hub.coord.task(id)!.changed)).toEqual([0,0,0,1,0]);

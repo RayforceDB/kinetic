@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
-import {fakeGitHub,fixtureBytes,gitBlobId,newBinaryDiff,startHub,type StartedHub} from './testing';
+import {fakeGitHub,fixtureBytes,gitBlobId,newBinaryDiff,shipDraft,startHub,type StartedHub} from './testing';
 import {isDocPath,isTestPath,neutralTitle,references,scopeOf,scopeSaid} from './scope';
 import {linkedIssues} from './prs';
 import {DAY,prune} from './retention';
@@ -11,6 +11,8 @@ const user={id:42,login:'maintainer'};
 const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 // The latest report of a task in its private room (publish.ts, report).
 const reportOf=(h:StartedHub,id:number)=>String(events(h,'room.message').filter(e=>e.report===id).at(-1)?.text??'');
+// Everything said in a task's room.
+const roomOf=(h:StartedHub,id:number)=>events(h,'room.message').filter(e=>e.subject===`#task/${id}`).map(e=>String(e.text)).join('\n');
 const big='line\n'.repeat(1_200_000);   // 6 MB of text: its blob, base64, is over the API's usual 4 MiB limit
 
 function world(files:Record<string,string>={'src/deep/a.ts':'export const a=1;\n','README.md':'# Project\n'}){
@@ -19,12 +21,14 @@ function world(files:Record<string,string>={'src/deep/a.ts':'export const a=1;\n
  gh.items.get('octo/project')!.push({number:6,title:'Crash on empty input',labels:['kinetic:fix'],user});
  return {gh,head};
 }
-// A node takes the fix task and finishes it with this patch.
+// A node takes the fix task and finishes it with this patch, a revision of the issue's draft, and the
+// lead publishes the draft (draft_publish).
 async function finish(h:StartedHub,patch:string){
  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
  await c.request('ready',{agents:1,projects:'all'});
  const a=await c.next('task.assign');
  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed.',patch});
+ await shipDraft(h,Number(a.task));
  return Number(a.task);
 }
 
@@ -153,7 +157,7 @@ test('a patch the target branch already has is not proposed again, unless forced
   gh.push('octo/project','main',{'README.md':'Intro\n# Project!\n'});
   await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed.',patch:readme});
   const id=Number(a.task);
-  await h.hub.publish.idle();
+  await shipDraft(h,id);
   expect(events(h,'task.publish_skipped')).toEqual([{subject:String(id),reason:'already-applied',detail:expect.stringContaining('already has every change')}]);
   expect(gh.pulls).toHaveLength(0);
   expect(gh.comments.get('octo/project#6')??[]).toHaveLength(0);
@@ -280,7 +284,9 @@ test('a patch with a corrupt binary is refused whole; task_republish later opens
   const error=h.hub.coord.task(id)!.publish_error!;
   expect(error).toStartWith('Patch rejected: ');
   const notes=()=>events(h,'room.message').filter(e=>e.subject==='#task/'+id);
-  expect(notes().some(e=>e.text.includes(error)&&e.text.includes('Fixed.'))).toBe(true);
+  // The report (with the agent's output) came with the revision; the rejection follows it.
+  expect(notes().some(e=>e.text.includes('Fixed.'))).toBe(true);
+  expect(notes().some(e=>e.text.includes(error))).toBe(true);
   expect(events(h,'task.patch_rejected')).toHaveLength(1);
   // A retry or a restart does not take it up again by itself.
   await h.hub.publish.pending();
@@ -442,7 +448,7 @@ async function publishWith(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,patch:s
  await c.request('ready',{agents:1,projects:'all'});
  const a=await c.next('task.assign');
  await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});
- await h.hub.publish.idle();
+ await shipDraft(h,Number(a.task));
  const id=Number(a.task),branch=`kinetic/task-${id}`;
  const commit=gh.commits.get(gh.refs.get(`octo/project ${branch}`)??'');
  return {id,branch,pull:gh.pulls.find(p=>p.head===branch),commit};
@@ -470,7 +476,8 @@ for(const [name,patch,output,head] of [
   expect(pull!.body).toContain(`<!-- kinetic:task:${id} -->`);
   expect(pull!.head).toBe(`kinetic/task-${id}`);
   expect(gh.comments.get('octo/project#6')??[]).toEqual([]);
-  expect(reportOf(h,id)).toContain(`Proposed change: ${pull!.html_url}`);
+  // The report came with the draft revision; its publication is said in the room.
+  expect(roomOf(h,id)).toContain(`Draft revision 1 published as ${pull!.html_url}`);
   expect(reportOf(h,id)).not.toContain('**Note:**');
  }finally{await h.stop()}
 });
@@ -490,7 +497,7 @@ test('a fix still closes the issue, also docs-only work the agent calls a fix',a
  }
 });
 
-test('a retry of partial work keeps its branch and neutral references; partial work does not count as fixed elsewhere',async()=>{
+test('a retry of partial work keeps its branch and neutral references',async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
  try{
@@ -504,18 +511,7 @@ test('a retry of partial work keeps its branch and neutral references; partial w
   expect(gh.pulls[0]!.title).toBe('Docs for #6: Crash on empty input');
   expect(gh.refs.get(`octo/project ${branch}`)).toBe(sha);
   expect(reportOf(h,id)).not.toContain('**Note:**');
-  // A newer fix of the same issue, resumed at start, is not skipped because of the partial pull request.
-  const other=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix2',title:'again'});
-  h.db.run("UPDATE task SET state='done',patch=?,output='Fixed.',ended_at=?,publish_tries=1 WHERE id=?",[source,h.hub.store.now(),other.id]);
-  await h.hub.publish.pending();
-  expect(events(h,'task.publish_skipped')).toEqual([]);
-  expect(h.hub.coord.task(other.id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/')});
-  expect(gh.pulls.at(-1)!.title).toBe('Fix #6: again');
-  // Now a fix is open: further work on the issue is skipped as fixed elsewhere.
-  const third=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix3',title:'once more'});
-  h.db.run("UPDATE task SET state='done',patch=?,output='Fixed.',ended_at=?,publish_tries=1 WHERE id=?",[source,h.hub.store.now(),third.id]);
-  await h.hub.publish.pending();
-  expect(events(h,'task.publish_skipped')).toEqual([{subject:String(third.id),reason:'fixed-elsewhere',detail:expect.stringContaining(`Task ${other.id}`)}]);
+  // Further work on the issue continues its draft (drafts.test.ts): no second pull request.
  }finally{await h.stop()}
 });
 
@@ -586,7 +582,7 @@ test('tests with binary fixtures by two contributors: neutral references, exact 
   const theirs=await b.next('task.assign');
   expect(theirs.task).toBe(mine.task);
   await b.request('task.done',{task:theirs.task,attempt:theirs.attempt,output:'Added a regression with golden outputs; the writer is not fixed.',patch:mixed});
-  await h.hub.publish.idle();
+  await shipDraft(h,Number(theirs.task));
   const id=Number(theirs.task),branch=`kinetic/task-${id}`;
   expect(gh.pulls).toHaveLength(1);
   const pull=gh.pulls[0]!;
@@ -603,7 +599,7 @@ test('tests with binary fixtures by two contributors: neutral references, exact 
    expect(at).toMatchObject({sha:gitBlobId(bytes),mode:'100644'});
   }
   expect(gh.comments.get('octo/project#6')??[]).toEqual([]);
-  expect(reportOf(h,id)).toContain(`Proposed change: ${pull.html_url}`);
+  expect(roomOf(h,id)).toContain(`Draft revision 1 published as ${pull.html_url}`);
   expect(reportOf(h,id)).not.toContain('**Note:**');
   // The request is met for now: the label comes off; the issue stays open for a fix.
   expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual([]);
@@ -686,7 +682,7 @@ test('an issue titled with a closing keyword: partial work closes nothing, a fix
  }
 });
 
-test('partial work stays partial after its patch is compacted: a later fix is not skipped, pr_status does not link the issue',async()=>{
+test('partial work stays partial after its patch is compacted: pr_status does not link the issue',async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh,prStatus:{delayMs:0}});
  try{
@@ -699,17 +695,6 @@ test('partial work stays partial after its patch is compacted: a later fix is no
   gh.items.get('octo/project')!.push({number:pull!.number,title:pull!.title,body:pull!.body,labels:[],user,pr:{head:gh.refs.get(`octo/project ${pull!.head}`)!,headRef:pull!.head}});
   const token=createToken(h.db,'brain');
   expect((await h.tool(token,'pr_status',{repo:'octo/project',number:pull!.number})).linked_issues).toEqual([]);
-  const other=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix2',title:'again'});
-  h.db.run("UPDATE task SET state='done',patch=?,output='Fixed.',ended_at=?,publish_tries=1 WHERE id=?",[source,h.hub.store.now(),other.id]);
-  await h.hub.publish.pending();
-  expect(events(h,'task.publish_skipped')).toEqual([]);
-  expect(h.hub.coord.task(other.id)).toMatchObject({scope:'fix',pull_url:expect.stringContaining('/pull/')});
-  // A pull request opened before task.scope existed said "Fixes #N": it still counts as a fix.
-  h.db.run('UPDATE task SET scope=NULL WHERE id=?',[other.id]);
-  const third=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix3',title:'once more'});
-  h.db.run("UPDATE task SET state='done',patch=?,output='Fixed.',ended_at=?,publish_tries=1 WHERE id=?",[source,h.hub.store.now(),third.id]);
-  await h.hub.publish.pending();
-  expect(events(h,'task.publish_skipped')).toEqual([{subject:String(third.id),reason:'fixed-elsewhere',detail:expect.stringContaining(`Task ${other.id}`)}]);
  }finally{await h.stop()}
 });
 
@@ -756,26 +741,33 @@ test('a force waiter cannot publish a replacement attempt; joined callers also r
  }finally{await h.stop()}
 });
 
-test('a writer given on an issue whose Kinetic pull request is open opens no second pull request',async()=>{
+test('a writer given on an issue whose draft is published continues the draft: no second pull request, its revision is a commit on the same branch',async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh});
  try{
   await h.hub.start();
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
-  await c.request('ready',{agents:1,projects:'all'});
+  await c.request('ready',{agents:1,projects:'all',drafts:true});
   const a=await c.next('task.assign');
   await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed.',patch:source});
-  await h.hub.publish.idle();
+  await shipDraft(h,Number(a.task));
   expect(gh.pulls).toHaveLength(1);
-  // The lead gives the issue more work while that pull request is open: its result stays in Kinetic.
+  const pull=gh.pulls[0]!;
+  gh.items.get('octo/project')!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user,pr:{head:gh.refs.get(`octo/project ${pull.head}`)!,headRef:pull.head}});
+  // The lead gives the issue more work while that pull request is open: the writer starts from the draft.
   const again=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix',title:'Crash on empty input'});
   const b=await c.next('task.assign');
   expect(Number(b.task)).toBe(again.id);
-  await c.request('task.done',{task:b.task,attempt:b.attempt,output:'Fixed again.',patch:source});
+  expect(b).toMatchObject({patch:source,draft:{revision:1}});
+  await c.request('task.done',{task:b.task,attempt:b.attempt,output:'Fixed again.',patch:source+readme});
   await h.hub.publish.idle();
   expect(gh.pulls).toHaveLength(1);
-  expect(events(h,'task.publish_skipped')).toEqual([{subject:String(again.id),reason:'fixed-elsewhere',
-   detail:expect.stringContaining(`Task ${a.task}'s pull request`)}]);
-  expect(h.hub.coord.task(again.id)).toMatchObject({pull_url:null,publish_error:expect.stringContaining('given on the pull request (#1000)')});
+  expect(events(h,'task.publish_skipped')).toEqual([]);
+  expect(h.hub.coord.task(again.id)).toMatchObject({pull_url:null,publish_error:null});
+  expect(reportOf(h,again.id)).toContain('Draft revision 2');
+  const r=await shipDraft(h,again.id);
+  expect(r).toMatchObject({published:true,kind:'commit',revision:2,pull_url:gh.pulls[0]!.html_url});
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.fileAt('octo/project',gh.pulls[0]!.head,'README.md')).toBe('# Project!\n');
  }finally{await h.stop()}
 });

@@ -39,6 +39,7 @@ over the --config env file):
   --github-client-secret=SECRET | --github-client-secret-file=FILE  sign in to the board
   --operators=LOGIN,...         GitHub logins that see and decide everything
   --operator-verifier=HEX | --operator-verifier-file=FILE
+  --draft-rounds=N              writer rounds a draft gets after its first revision (default 3)
 Without a verifier option, serve reads the verifier on stdin. See HUB.md.`;
 
 const say=(line:string)=>console.error(line);
@@ -171,7 +172,7 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
   migrate(db);
   const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};
   handle=createHub({db,updates:config.updaterDir?{dir:config.updaterDir}:undefined,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
-   ...config.releaseCheck?{releases:{}}:{}});
+   drafts:{rounds:config.draftRounds},...config.releaseCheck?{releases:{}}:{}});
  }catch(e){
   db.close();
   const m=(e as Error).message;

@@ -1,6 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {effortRank,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,projectRoom,taskRoom} from './rooms';
+import {revise,reviewsDraft,revisionAt,startFrom} from './drafts';
 import {REQUIREMENTS as REQ} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
 
@@ -21,7 +22,9 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null,verdict?:Verdict|null,changed?:number,
  // A subtask's own model tier and effort (task_spawn), raising its role's; null on others.
  model?:string|null,effort?:string|null,
- correction_sha?:string|null,correction?:'pending'|'pushed'|'skipped'|null,corrected_at?:number|null,scope?:string|null};
+ correction_sha?:string|null,correction?:'pending'|'pushed'|'skipped'|null,corrected_at?:number|null,scope?:string|null,
+ // An issue task's draft (drafts.ts) and the revision it starts from (a writer) or reviews; why it was given.
+ draft?:number|null,draft_rev?:number|null,why?:string|null};
 export type Verdict='approve'|'changes'|'comment';
 // A result's verdict: its last nonblank line when it reads exactly VERDICT: approve, changes or comment
 // (Markdown emphasis or a code span around it is fine, and so are a full stop or a parenthesis after the
@@ -62,10 +65,14 @@ function instructionsText(v:unknown):string{
  return text;
 }
 // Whether a node may take a task: it chose the task's project (or all), its owner did not ask for the
-// work, it has the toolchains the task requires (its own, or its role's: coordinator.needs), and one of
-// its ready agents runs the model tier and effort the task needs (its own, or its role's: coordinator.runNeeds).
-export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|null,ready_agents?:readonly Offer[]|null},t:{repo:string,author_id:number|null,needs?:readonly string[]|null,run?:RunNeeds|null})=>
- (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run);
+// work, it has the toolchains the task requires (its own, or its role's: coordinator.needs), one of
+// its ready agents runs the model tier and effort the task needs (its own, or its role's: coordinator.runNeeds),
+// and, for a task that reviews a draft revision, it applies drafts (ready drafts: older nodes would take
+// the revision's changes for the reviewer's own).
+export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|null,ready_agents?:readonly Offer[]|null,drafts?:boolean},t:{repo:string,author_id:number|null,needs?:readonly string[]|null,run?:RunNeeds|null,reviews?:boolean})=>
+ (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run)&&(!t.reviews||n.drafts===true);
+// Whether a node said in ready that it applies drafts (detail.drafts).
+export const draftsOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.drafts===true}catch{return false}};
 // The toolchains a node reported in ready (detail.tools), or null when it did not say.
 export const toolsOf=(detail:string|null|undefined):Tools|null=>{try{const d=JSON.parse(detail||'{}');return d&&typeof d.tools==='object'&&d.tools&&!Array.isArray(d.tools)?d.tools as Tools:null}catch{return null}};
 // The agents a node reported in ready (detail.agents_detail), or null when it did not say.
@@ -197,6 +204,12 @@ export function coordinator(store:Store,origin?:string){
   emit('hub.capacity','hub',c,true);
  }
  const hubNote=(emit:Emit,room:string,text:string)=>emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[]},false);
+ // Why a task exists (task.why): the lead's reason (item_give), or a rule's trigger. Shown in its room.
+ function explainIn(emit:Emit,id:number,why:string,by?:By){
+  db.run('UPDATE task SET why=? WHERE id=?',[why,id]);
+  emit('task.why',String(id),{why,...by?{by}:{}},false);
+  hubNote(emit,taskRoom(id),`Why this task: ${why}`);
+ }
 
  const requiresArg=(v:unknown)=>{if(!isRequires(v))throw new Refused('invalid',`requires is a list of at most 8 of ${Object.keys(REQ).join(', ')}, or pkg:NAME (a Debian package)`);return v};
  const api={
@@ -263,8 +276,12 @@ export function coordinator(store:Store,origin?:string){
   open(o:Opening):{id:number,created:boolean}{
    if(!isRepo(o.repo)||!Number.isSafeInteger(o.number)||o.number<1||!o.ref||o.ref.length>256||(o.base!=null&&o.base.length>256))throw new Refused('invalid','Invalid task');
    return store.write(emit=>{
+    // An issue with a draft (drafts.ts): a writer continues it from its latest revision, on its base
+    // commit; any other role reviews that revision, so a live one for an older revision is superseded.
+    const from=startFrom(db,o);
+    if(from)o={...o,ref:from.ref};
     const old=db.query<Task,[string,number,string]>(`SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ${live} AND parent IS NULL`).get(o.repo,o.number,o.role);
-    if(old&&old.ref===o.ref)return {id:old.id,created:false};
+    if(old&&old.ref===o.ref&&(!from||from.writer||(old.draft===from.draft&&old.draft_rev===from.rev)))return {id:old.id,created:false};
     // Heads only move forward (item-events.ts, keep): an opening for a head the pull request has moved
     // past never supersedes the live work, and opens nothing.
     const head=o.kind==='pr'?currentHead(o.repo,o.number):null;
@@ -276,9 +293,13 @@ export function coordinator(store:Store,origin?:string){
     const title=clip(o.title,1024)||`${o.repo}#${o.number}`,body=o.body==null?null:clip(o.body,60*1024);
     const {id}=db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,base,target,role,title,body,author_id,state,created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,'open',?) RETURNING id`).get(o.repo,o.kind,o.number,o.ref,o.base??null,o.target??null,o.role,title,body,o.authorId??null,store.now())!;
-    emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title},true);
+    if(from)db.run('UPDATE task SET draft=?,draft_rev=?,patch=? WHERE id=?',[from.draft,from.rev,from.writer?from.patch:'',id]);
+    emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,...from?{draft:from.draft,revision:from.rev}:{}},true);
     if(old)emit('task.superseded',String(old.id),{by:String(id)},true);
     createRoom(emit,store,taskRoom(id),false,id);
+    // Why it was given (item_give from the lead), kept until the webhook opened it.
+    const why=db.query<{why:string},[string,number,string]>('SELECT why FROM pending_why WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role)?.why;
+    if(why){db.run('DELETE FROM pending_why WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);explainIn(emit,id,why)}
     // A priority the brain asked for when it gave the item (item_give), or the one the superseded task had.
     const pending=db.query<{priority:number},[string,number,string]>('SELECT priority FROM pending_priority WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role);
     const priority=pending?.priority??(old&&old.priority!==0?old.priority:null);
@@ -375,6 +396,17 @@ export function coordinator(store:Store,origin?:string){
     [repo,number,roleName,next,store.now()]);
   },
   dropPendingInstructions:(repo:string,number:number,roleName?:string)=>db.run('DELETE FROM pending_instructions WHERE repo=lower(?) AND number=? AND (?3 IS NULL OR role=?3)',[repo,number,roleName??null]).changes,
+  // Why the task the item's next webhook opens with this role is given (item_give's why); replaces an earlier one.
+  pendWhy:(repo:string,number:number,roleName:string,why:string)=>db.run('INSERT INTO pending_why (repo,number,role,why,created_at) VALUES (lower(?),?,?,?,?) ON CONFLICT (repo,number,role) DO UPDATE SET why=excluded.why,created_at=excluded.created_at',
+   [repo,number,roleName,why,store.now()]),
+  dropPendingWhy:(repo:string,number:number,roleName?:string)=>db.run('DELETE FROM pending_why WHERE repo=lower(?) AND number=? AND (?3 IS NULL OR role=?3)',[repo,number,roleName??null]).changes,
+  // Why a task exists, set or replaced (a lead's item_give on a live task, a rule's trigger).
+  explain(id:number,why:string,by?:By){
+   return store.write(emit=>{
+    if(!task(id))throw new Refused('not-found','No such task');
+    explainIn(emit,id,why,by);
+   });
+  },
   // What the coordinator asks of one live task past its role: private, given to every attempt with
   // task.assign. append adds to what is there; otherwise it is replaced (blank clears it). When an
   // attempt is running, the change also goes into the task thread as a note from whoever gave it,
@@ -525,14 +557,14 @@ export function coordinator(store:Store,origin?:string){
    const out:{pin:string,assign:TaskAssign}[]=[];
    const nodes=db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,running:number,detail:string},[]>(`
     SELECT n.*,(SELECT COUNT(*) FROM attempt a WHERE a.node=n.pin AND a.outcome IS NULL) AS running FROM node n WHERE n.online=1 AND n.agents>0 AND n.hold=0`).all()
-    .map(n=>({...n,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail)}));
+    .map(n=>({...n,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)}));
    if(!nodes.some(n=>n.running<n.agents))return out;
    const open=db.query<Task,[]>("SELECT * FROM task WHERE state='open' ORDER BY priority DESC,id").all();
    for(const t of open){
     const r=role(t.role,t.repo);
     if(!r)continue;
     const needs=parseRequires(t.requires)??parseRequires(r.requires)??[],run=api.runNeeds(t,r);
-    const eligible=nodes.filter(n=>takes(n,{...t,needs,run}));
+    const eligible=nodes.filter(n=>takes(n,{...t,needs,run,reviews:reviewsDraft(t)}));
     if(!eligible.length)continue;
     // An account whose attempt failed or was handed back waits while someone else is eligible.
     const tried=new Set(db.query<{who:string},[number]>("SELECT DISTINCT coalesce('a'||account,'n'||node) AS who FROM attempt WHERE task=? AND outcome IN ('failed','yield','handoff')").all(t.id).map(r=>r.who));
@@ -573,6 +605,11 @@ export function coordinator(store:Store,origin?:string){
    // The model tier and effort it runs with at least, as they are now: a change reaches the next attempt.
    const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt,...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
     ...t.base?{base:t.base}:{},title:t.title,...t.body?{body:t.body}:{},...t.instructions?{instructions:t.instructions}:{},journal,patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
+   // A task on a draft: a writer starts from the revision in its patch; a review gets the revision to apply.
+   if(t.parent===null&&t.draft!=null&&t.draft_rev!=null&&t.draft_rev>0){
+    const rev=reviewsDraft(t)?revisionAt(db,t.draft,t.draft_rev):null;
+    assign.draft={revision:t.draft_rev,...rev?{patch:rev.patch}:{}};
+   }
    // One frame carries it: drop the oldest journal entries when it would not fit.
    const frame=()=>Buffer.byteLength(JSON.stringify({jsonrpc:'2.0',method:'task.assign',params:assign}));
    if(frame()>limits.frame-1024){
@@ -624,6 +661,17 @@ export function coordinator(store:Store,origin?:string){
     // changed outlives the patch, which retention.ts compacts away (prs.ts reads it).
     db.run("UPDATE task SET state='done',output=?,patch=?,ended_at=?,verdict=?,changed=? WHERE id=?",[p.output,p.patch,store.now(),verdict,p.patch.trim()?1:0,t.id]);
     emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{}},true);
+    // An issue's result becomes its draft's next revision (drafts.ts), in this same write, so whatever
+    // hears task.done sees the revision.
+    revise(emit,db,store.now(),{...t,patch:p.patch});
+    // A review of a revision the draft has moved past is stale, as work for an older head is.
+    if(reviewsDraft(t)&&t.stale_at===null){
+     const n=db.query<{n:number},[number]>('SELECT max(n) AS n FROM draft_revision WHERE draft=?').get(t.draft!)?.n??null;
+     if(n!==null&&n>t.draft_rev!){
+      db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);
+      emit('task.stale',String(t.id),{repo:t.repo,number:t.number,ref:t.ref,draft:t.draft,revision:t.draft_rev,now:n},true);
+     }
+    }
     // Work on a pull request that moved to a new head meanwhile is stale (rules.ts, headMoved).
     const head=t.kind==='pr'&&t.parent===null?db.query<{head:string|null},[string,number]>("SELECT head FROM item WHERE lower(repo)=lower(?) AND number=? AND kind='pr'").get(t.repo,t.number)?.head:null;
     if(head&&head!==t.ref){
@@ -709,7 +757,7 @@ export function coordinator(store:Store,origin?:string){
     const n=run&&nodeRow(run.node);
     const busy=n?db.query<{n:number},[string]>('SELECT COUNT(*) AS n FROM attempt WHERE node=? AND outcome IS NULL').get(n.pin)!.n:0;
     const chosen:'all'|string[]=n?JSON.parse(n.projects):[];
-    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&takes({chosen,account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail)},{...t0,needs:api.needs(t0),run:api.runNeeds(t0)}))target=n;
+    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&takes({chosen,account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)},{...t0,needs:api.needs(t0),run:api.runNeeds(t0),reviews:reviewsDraft(t0)}))target=n;
    }
    store.write(emit=>{
     const t=task(a.task)!;

@@ -668,7 +668,67 @@ export const migrations:((db:Database)=>void)[]=[
   for(const [t,column] of [['role','model'],['role','effort'],['task','model'],['task','effort'],['attempt','tier'],['attempt','effort'],['attempt','effort_unsupported']] as const)
    if(!columns(db,t).has(column))db.run(`ALTER TABLE ${t} ADD COLUMN ${column} TEXT`);
  },
+ // Version 21 (1.2.0, drafts.ts): work on an issue is iterated inside Kinetic as a draft before GitHub
+ // sees it. draft: one line of work per issue (at most one not closed), its base commit, whether and
+ // where it was published, the rounds people granted past the budget and the open question about it;
+ // draft_revision: each writer result that became a revision, with its whole patch against the base.
+ // A task on an issue keeps the draft it works on (task.draft) and the revision it starts from or
+ // reviews (task.draft_rev); task.why is why it was given (a lead's item_give, a rule's trigger), and
+ // pending_why keeps an item_give's why until the webhook opens the task. Rules on
+ // pull_request.kinetic now fire on draft.revised: reviews run on the draft, not on GitHub.
+ db=>{
+  db.exec(draftDdl);
+  for(const [column,type] of [['draft','INTEGER'],['draft_rev','INTEGER'],['why','TEXT']])
+   if(!columns(db,'task').has(column))db.run(`ALTER TABLE task ADD COLUMN ${column} ${type}`);
+  const now=Date.now();
+  for(const r of db.query<{name:string,project:string,spec:string,version:number},[]>("SELECT name,project,spec,version FROM rule WHERE spec LIKE '%pull_request.kinetic%'").all()){
+   const spec=JSON.parse(r.spec);
+   if(!Array.isArray(spec.on)||!spec.on.includes('pull_request.kinetic'))continue;
+   spec.on=[...new Set(spec.on.map((t:string)=>t==='pull_request.kinetic'?'draft.revised':t))];
+   db.run('UPDATE rule SET spec=?,version=?,updated_at=? WHERE name=? AND project=?',[JSON.stringify(spec),r.version+1,now,r.name,r.project]);
+   db.run('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,?)',[now,'rule.defined',r.name,
+    JSON.stringify({...r.project?{project:r.project}:{},...spec,version:r.version+1,by:{migration:21}}),0]);
+  }
+ },
 ];
+export const draftDdl=`
+CREATE TABLE IF NOT EXISTS draft (
+ id INTEGER PRIMARY KEY,
+ repo TEXT NOT NULL,
+ number INTEGER NOT NULL,
+ base_ref TEXT NOT NULL,
+ base TEXT,
+ state TEXT NOT NULL CHECK (state IN ('open','published','closed')),
+ pull_task INTEGER,
+ pull_url TEXT,
+ pushed_sha TEXT,
+ pending_sha TEXT,
+ pending_rev INTEGER,
+ published_rev INTEGER,
+ granted INTEGER NOT NULL DEFAULT 0,
+ question INTEGER,
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS draft_live ON draft (lower(repo), number) WHERE state<>'closed';
+CREATE TABLE IF NOT EXISTS draft_revision (
+ draft INTEGER NOT NULL,
+ n INTEGER NOT NULL,
+ task INTEGER NOT NULL,
+ attempt INTEGER NOT NULL,
+ patch TEXT NOT NULL,
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY (draft, n)
+) STRICT;
+CREATE TABLE IF NOT EXISTS pending_why (
+ repo TEXT NOT NULL,
+ number INTEGER NOT NULL,
+ role TEXT NOT NULL,
+ why TEXT NOT NULL,
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY (repo, number, role)
+) STRICT;
+`;
 export const prStateDdl=`
 CREATE TABLE IF NOT EXISTS pr_state (
  repo TEXT NOT NULL,

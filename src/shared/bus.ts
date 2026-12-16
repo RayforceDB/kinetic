@@ -87,7 +87,9 @@ export const runsNeeds = (agents: readonly Offer[] | null | undefined, need: Run
 // machine: which computer it runs on, the same across restarts, updates and reinstalls (a new key):
 // SHA-256 hex of its owner's login and its host's name (machineId), never the name itself. A hub
 // takes a node that reports the machine of an offline node of the same owner as its replacement.
-export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string };
+// drafts: the node reviews Kinetic's drafts (TaskAssign draft.patch, 1.2.0); a node that does not say is
+// given no task that reviews a draft, since it would take the draft's changes for its own.
+export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string; drafts?: boolean };
 export const isMachine = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 export type Tools = Record<string, string>;
 // The commands a node looks for and reports in ready's tools.
@@ -139,6 +141,13 @@ export type TaskAssign = {
   // What the coordinator (the brain or an operator) asks of this one task, past its role's prompt:
   // scope, branch, head, what to avoid, when it is done. Private: never posted on GitHub.
   instructions?: string;
+  // Kinetic's draft for the issue (1.2.0): work on an issue is iterated inside Kinetic before GitHub sees
+  // it. revision: the draft revision the task starts from (a writer: its changes are in patch, as a
+  // previous agent's are, and the task's result becomes the next revision) or reviews. patch, only
+  // for a task that reviews the revision: the node applies it on ref and commits it before the agent
+  // starts, so the task's own patch is only what it changes itself. Sent only to nodes that say drafts
+  // in ready; older nodes ignore the field.
+  draft?: { revision: number; patch?: string };
 };
 export type TaskCancel = { task: string; attempt: number; reason: string };
 export type Subscribe = { topics: string[]; since?: number };
@@ -267,7 +276,7 @@ export const check = {
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 120))
     && (p.agents_detail === undefined || (Array.isArray(p.agents_detail) && p.agents_detail.length <= 8 && p.agents_detail.every(isAgentDetail)))
     && (p.tools === undefined || isTools(p.tools)) && (p.update === undefined || isUpdate(p.update))
-    && (p.machine === undefined || isMachine(p.machine)) ? p as Ready : null,
+    && (p.machine === undefined || isMachine(p.machine)) && (p.drafts === undefined || typeof p.drafts === 'boolean') ? p as Ready : null,
   'nodes.list': (p: unknown): NodesList | null => p === undefined || p === null ? {} : isObj(p) && (p.replaced === undefined || typeof p.replaced === 'boolean') ? p as NodesList : null,
   'node.forget': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.get': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
@@ -337,6 +346,7 @@ export const checkFromHub = {
     && text(p.patch, limits.patch)
     && (p.parent === undefined || str(p.parent, 128))
     && (p.instructions === undefined || text(p.instructions, limits.instructions))
+    && (p.draft === undefined || (isObj(p.draft) && pos(p.draft.revision) && (p.draft.patch === undefined || text(p.draft.patch, limits.patch))))
     && (p.mcp === undefined || (isObj(p.mcp) && typeof p.mcp.url === 'string' && /^https?:\/\//.test(p.mcp.url) && str(p.mcp.token, 256))) ? p as TaskAssign : null,
   'task.cancel': (p: unknown): TaskCancel | null => isObj(p) && task(p) && text(p.reason, 1024) ? p as TaskCancel : null,
   'room.message': (p: unknown): RoomDelivery | null => isObj(p) && task(p) && pos(p.seq) && isRoom(p.room) && isObj(p.from)

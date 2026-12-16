@@ -182,8 +182,7 @@ test('migration 20 adds the columns in place; roles and tasks from before keep n
  const db=new Database(':memory:');
  for(let v=0;v<19;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
  db.run("INSERT INTO role (name,project,prompt,version,updated_at) VALUES ('old','','Old.',1,0) ON CONFLICT DO NOTHING");
- expect(migrate(db)).toEqual({from:19,to:20});
- expect(migrations.length).toBe(20);
+ expect(migrate(db)).toEqual({from:19,to:migrations.length});
  const cols=(t:string)=>db.query<{name:string},[]>(`SELECT name FROM pragma_table_info('${t}')`).all().map(c=>c.name);
  expect(cols('role')).toEqual(expect.arrayContaining(['model','effort']));
  expect(cols('task')).toEqual(expect.arrayContaining(['model','effort']));

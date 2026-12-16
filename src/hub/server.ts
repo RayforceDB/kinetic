@@ -26,6 +26,7 @@ import {projectItems} from './project-items';
 import {prStatus} from './prs';
 import {metrics as makeMetrics} from './metrics';
 import {retention} from './retention';
+import {drafts as makeDrafts,defaultRounds} from './drafts';
 import {GITHUB_LATEST,releases as makeReleases} from './releases';
 // Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
@@ -63,6 +64,8 @@ export type Options={
  publish?:{delays?:number[]},
  // How long after a change a pull request's status is computed again for pr.status (prs.ts).
  prStatus?:{delayMs?:number},
+ // Writer rounds a draft gets past its first revision before a person decides (drafts.ts; KINETIC_HUB_DRAFT_ROUNDS).
+ drafts?:{rounds?:number},
 };
 
 // Requests per client address per minute.
@@ -102,7 +105,10 @@ export function createHub(options:Options){
  const web=webAuth(options.db,{origin,clientId:options.github?.clientId,clientSecret:options.github?.clientSecret,fetch:options.github?.fetch,now,log,
   admit:user=>admits(user,{minAgeDays:options.github?.policy?.minAgeDays},now()),operator:login=>operators.has(login.toLowerCase()),
   onLogout:id=>bus.dropSession(id)});
- const pipeline=makeRules(store,coord,app,log);
+ const rounds=options.drafts?.rounds??defaultRounds;
+ const pipeline=makeRules(store,coord,app,log,rounds);
+ const draftsApi=makeDrafts(store,{rounds,access:acl,contributors:coord.contributors,
+  required:(d,last)=>pipeline.required({...pipeline.draftItem(d,last),kinetic:false}).then(r=>r.map(x=>x.role))});
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
  const capacity=makeCapacity(store,coord,()=>release.latest());
@@ -114,13 +120,13 @@ export function createHub(options:Options){
   ?hostUpdater({dir:options.updates.dir,current:pkg.version,latest:()=>release.latest(),now})
   :options.updates;
  const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure});
- const publish=publisher(store,coord,app,log,options.publish);
+ const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline);
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -181,7 +187,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,metrics:measure,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,
+  store,coord,rooms,bus,publish,prs,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();

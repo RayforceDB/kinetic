@@ -1,0 +1,270 @@
+import type {Database} from 'bun:sqlite';
+import {isWriter} from './rules';
+import {createRoom,taskOf,taskRoom} from './rooms';
+import type {Emit,Store} from './store';
+import type {Access} from './access';
+
+// Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
+// writer's result on an issue is not published when it finishes: it becomes the next revision of the
+// issue's draft, one line of work per issue. Reviews run on a revision inside Kinetic (rules on
+// draft.revised); the lead publishes the draft (draft_publish, publish.ts) once every role the
+// project's rules require approved its current revision, as one pull request, and later revisions as
+// one commit each on its branch. Writer rounds are bounded (KINETIC_HUB_DRAFT_ROUNDS); past them a
+// person decides. Nothing here waits or polls: revisions are recorded with task.done, the rest
+// answers events.
+//
+// draft.revised   subject OWNER/REPO#N, data {repo, number, draft, revision, task, base_ref}
+// draft.kept      subject the task id, data {repo, number, draft?, reason}: a result that is not a revision
+// draft.published subject OWNER/REPO#N, data {repo, number, draft, revision, url, kind: pull_request|commit, sha?, why?, by?}
+// draft.granted   subject OWNER/REPO#N, data {repo, number, draft, granted, by}
+// draft.asked     subject OWNER/REPO#N, data {repo, number, draft, question, room}
+// draft.closed    subject OWNER/REPO#N, data {repo, number, draft, why}
+
+export type Draft={id:number,repo:string,number:number,base_ref:string,base:string|null,state:'open'|'published'|'closed',
+ pull_task:number|null,pull_url:string|null,pushed_sha:string|null,pending_sha:string|null,pending_rev:number|null,published_rev:number|null,
+ granted:number,question:number|null,created_at:number,updated_at:number};
+export type Revision={draft:number,n:number,task:number,attempt:number,patch:string,created_at:number};
+export const defaultRounds=3;
+const live="state IN ('open','assigned','waiting')";
+
+// The draft of an issue that is not closed, or null.
+export const liveDraft=(db:Database,repo:string,number:number)=>db.query<Draft,[string,number]>("SELECT * FROM draft WHERE lower(repo)=lower(?) AND number=? AND state<>'closed'").get(repo,number)??null;
+export const draftById=(db:Database,id:number)=>db.query<Draft,[number]>('SELECT * FROM draft WHERE id=?').get(id)??null;
+export const latestRevision=(db:Database,draft:number)=>db.query<Revision,[number]>('SELECT * FROM draft_revision WHERE draft=? ORDER BY n DESC LIMIT 1').get(draft)??null;
+export const revisionAt=(db:Database,draft:number,n:number)=>db.query<Revision,[number,number]>('SELECT * FROM draft_revision WHERE draft=? AND n=?').get(draft,n)??null;
+export const revisionCount=(db:Database,draft:number)=>db.query<{n:number},[number]>('SELECT COUNT(*) AS n FROM draft_revision WHERE draft=?').get(draft)!.n;
+// The draft a pull request publishes (its pull_url), not closed, or null.
+export const draftOfPull=(db:Database,repo:string,number:number)=>db.query<Draft,[string]>("SELECT * FROM draft WHERE state<>'closed' AND lower(pull_url)=lower(?)")
+ .get(`https://github.com/${repo}/pull/${number}`)??null;
+// A task that reviews a draft revision: it needs a node that applies the revision first (ready drafts).
+export const reviewsDraft=(t:{kind:string,draft?:number|null,draft_rev?:number|null,role:string,parent:number|null})=>
+ t.kind==='issue'&&t.draft!=null&&t.draft_rev!=null&&!isWriter(t.role);
+// The files a patch changes (both sides of a rename or a deletion), for rules' when.paths.
+export function patchFiles(patch:string):string[]{
+ const out=new Set<string>();
+ for(const m of patch.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)){out.add(m[1]!);out.add(m[2]!)}
+ return [...out];
+}
+// Where the draft talks to people: the room of the task that wrote its latest revision. One helper,
+// so the room can move (one room per item) without touching its callers.
+export function draftRoom(db:Database,d:Draft):string|null{
+ const last=latestRevision(db,d.id);
+ return last?taskRoom(last.task):null;
+}
+const note=(emit:Emit,room:string,text:string,o:{kind?:'note'|'question',mentions?:string[]}={})=>
+ emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:o.kind??'note',text,mentions:o.mentions??[]},false);
+
+// Where a new task on an issue starts (coordinator.open): a writer continues the draft from its
+// latest revision (its patch, on the draft's base commit); any other role reviews that revision.
+export function startFrom(db:Database,o:{repo:string,kind:string,number:number,role:string}){
+ if(o.kind!=='issue')return null;
+ const d=liveDraft(db,o.repo,o.number);
+ const last=d&&latestRevision(db,d.id);
+ if(!d||!last)return null;
+ return {draft:d.id,rev:last.n,ref:d.base_ref,writer:isWriter(o.role),patch:last.patch};
+}
+
+// A top-level task on an issue finished with a patch (coordinator.done, in the same write): its patch
+// becomes the next revision of the issue's draft, or the first of a new draft. Only a result that
+// continues the latest revision does: a writer that started from it. Anything else is kept on its task
+// and said why (draft.kept): a role that reviews revisions, a writer that started from an older
+// revision or before the draft, or no change to the latest revision.
+export function revise(emit:Emit,db:Database,now:number,t:{id:number,repo:string,kind:string,number:number,ref:string,base:string|null,target:string|null,
+ role:string,parent:number|null,patch:string,attempts:number,draft?:number|null,draft_rev?:number|null}):{draft:number,revision:number}|null{
+ if(t.parent!==null||t.kind!=='issue'||!t.patch.trim())return null;
+ const subject=`${t.repo}#${t.number}`;
+ const kept=(reason:string,draft?:number)=>{emit('draft.kept',String(t.id),{repo:t.repo,number:t.number,...draft?{draft}:{},reason},false);return null};
+ let d=liveDraft(db,t.repo,t.number);
+ if(d){
+  const last=latestRevision(db,d.id);
+  if(t.draft!==d.id)return kept(`It did not start from the draft of ${subject}, which another task began meanwhile: the result is kept on this task, not made a revision.`,d.id);
+  if(!isWriter(t.role))return kept(`Role ${t.role} reviews draft revisions: its changes are kept on this task, not made a revision. Give a writer (fix) to change the draft.`,d.id);
+  if(last&&t.draft_rev!==last.n)return kept(`It started from revision ${t.draft_rev}, and the draft is at revision ${last.n} now: the result is kept on this task, not made a revision.`,d.id);
+  if(last&&last.patch===t.patch)return kept(`It changed nothing past revision ${last.n}.`,d.id);
+ }else{
+  if(t.draft!=null)return kept(`The draft it started from is closed: the result is kept on this task.`);
+  const id=db.query<{id:number},[string,number,string,string|null,number,number]>(`INSERT INTO draft (repo,number,base_ref,base,state,created_at,updated_at)
+   VALUES (?,?,?,?,'open',?,?) RETURNING id`).get(t.repo,t.number,t.ref,t.target??t.base,now,now)!.id;
+  db.run('UPDATE task SET draft=?,draft_rev=0 WHERE id=?',[id,t.id]);
+  d=draftById(db,id)!;
+ }
+ const n=(latestRevision(db,d.id)?.n??0)+1;
+ db.run('INSERT INTO draft_revision (draft,n,task,attempt,patch,created_at) VALUES (?,?,?,?,?,?)',[d.id,n,t.id,t.attempts,t.patch,now]);
+ db.run('UPDATE draft SET updated_at=? WHERE id=?',[now,d.id]);
+ emit('draft.revised',subject,{repo:t.repo,number:t.number,draft:d.id,revision:n,task:t.id,base_ref:d.base_ref},false);
+ // What was said about an older revision is stale now, as results for an older head of a pull request are.
+ for(const r of db.query<{id:number,role:string,draft_rev:number},[number,number,number]>(`SELECT id,role,draft_rev FROM task WHERE draft=? AND draft_rev<? AND kind='issue' AND parent IS NULL
+  AND state='done' AND stale_at IS NULL AND id<>?`).all(d.id,n,t.id).filter(r=>!isWriter(r.role))){
+  db.run('UPDATE task SET stale_at=? WHERE id=?',[now,r.id]);
+  emit('task.stale',String(r.id),{repo:t.repo,number:t.number,ref:d.base_ref,draft:d.id,revision:r.draft_rev,now:n},true);
+ }
+ return {draft:d.id,revision:n};
+}
+
+export type DraftBlocker={kind:'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed',detail:string};
+export type DraftStatus={repo:string,number:number,draft:number,state:Draft['state'],base_ref:string,base:string|null,pull_url:string|null,published_rev:number|null,
+ revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number}[],
+ required_roles:string[],verdicts:{role:string,task:string,state:string,verdict:string|null,by:string|null,current:boolean}[],
+ running:{role:string,task:string,state:string,revision:number|null}[],blockers:DraftBlocker[],ready:boolean,
+ rounds:{budget:number,granted:number,used:number,left:number,question:number|null}};
+type Required=(d:Draft,last:Revision)=>Promise<string[]>;
+
+export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Required,contributors?:(task:number)=>{login:string}[]}={}){
+ const {db}=store;
+ const rounds=o.rounds??defaultRounds;
+ const by=(task:number)=>db.query<{login:string|null},[number]>('SELECT login FROM attempt WHERE task=? ORDER BY n DESC LIMIT 1').get(task)?.login??null;
+ const used=(d:Draft)=>Math.max(0,revisionCount(db,d.id)-1);
+ // Writer rounds: revisions after the first, at most the budget plus what people granted.
+ const spent=(d:Draft)=>used(d)>=rounds+d.granted;
+
+ // The draft of an issue: its revisions, the verdicts of the roles the rules require at its current
+ // revision, what runs, what blocks its publication, and its rounds. null when the issue has none.
+ async function status(repo:string,number:number):Promise<DraftStatus|null>{
+  const d=liveDraft(db,repo,number)??db.query<Draft,[string,number]>('SELECT * FROM draft WHERE lower(repo)=lower(?) AND number=? ORDER BY id DESC LIMIT 1').get(repo,number);
+  if(!d)return null;
+  const last=latestRevision(db,d.id)!;
+  const revisions=db.query<Revision,[number]>('SELECT * FROM draft_revision WHERE draft=? ORDER BY n').all(d.id)
+   .map(r=>({n:r.n,task:String(r.task),by:(o.contributors?.(r.task)??[]).map(c=>c.login),files:patchFiles(r.patch).slice(0,100),created_at:r.created_at}));
+  const tasks=db.query<{id:number,role:string,state:string,verdict:string|null,draft_rev:number|null,stale_at:number|null},[number]>(
+   "SELECT id,role,state,verdict,draft_rev,stale_at FROM task WHERE draft=? AND kind='issue' AND parent IS NULL ORDER BY id").all(d.id);
+  const required=o.required?await o.required(d,last):[];
+  const verdicts:DraftStatus['verdicts']=[];
+  const blockers:DraftBlocker[]=[];
+  if(d.state==='closed')blockers.push({kind:'closed',detail:'the draft is closed'});
+  if(d.published_rev!==null&&d.published_rev>=last.n)blockers.push({kind:'published',detail:`revision ${last.n} is on ${d.pull_url} already`});
+  const running=tasks.filter(t=>['open','assigned','waiting'].includes(t.state)).map(t=>({role:t.role,task:String(t.id),state:t.state==='open'?'queued':t.state==='assigned'?'running':'waiting',revision:t.draft_rev}));
+  const writing=running.filter(r=>isWriter(r.role));
+  if(writing.length)blockers.push({kind:'running',detail:`${writing.map(w=>`${w.role} (task ${w.task})`).join(', ')} is writing the next revision`});
+  const reading=running.filter(r=>!isWriter(r.role)&&r.revision===last.n);
+  if(reading.length)blockers.push({kind:'running',detail:`${reading.map(w=>`${w.role} (task ${w.task}) ${w.state}`).join(', ')} at revision ${last.n}`});
+  const against:string[]=[],unclear:string[]=[],unread:string[]=[],missing:string[]=[];
+  for(const role of [...new Set([...tasks.filter(t=>!isWriter(t.role)).map(t=>t.role),...required])]){
+   const mine=tasks.filter(t=>t.role===role);
+   const atRev=mine.filter(t=>t.draft_rev===last.n&&t.state==='done'&&t.stale_at===null).at(-1);
+   const shown=atRev??mine.filter(t=>t.state==='done').at(-1);
+   if(shown)verdicts.push({role,task:String(shown.id),state:shown.state,verdict:shown.verdict,by:by(shown.id),current:!!atRev});
+   if(!required.includes(role))continue;
+   if(!atRev){if(!reading.some(r=>r.role===role))missing.push(role);continue}
+   const name=`${role} (task ${atRev.id})`;
+   if(atRev.verdict==='changes')against.push(name);
+   else if(atRev.verdict==='comment')unclear.push(name);
+   else if(atRev.verdict!=='approve')unread.push(name);
+  }
+  if(against.length)blockers.push({kind:'verdict-changes',detail:`${against.join(', ')} asked for changes at revision ${last.n}`});
+  if(unclear.length)blockers.push({kind:'verdict-unclear',detail:`${unclear.join(', ')} could not tell at revision ${last.n} (VERDICT: comment)`});
+  if(unread.length)blockers.push({kind:'verdict-missing',detail:`${unread.join(', ')} finished at revision ${last.n} without a VERDICT line`});
+  if(missing.length)blockers.push({kind:'missing-role',detail:`the project's rules want ${missing.join(', ')} at revision ${last.n}, not done yet`});
+  const u=used(d);
+  return {repo:d.repo,number:d.number,draft:d.id,state:d.state,base_ref:d.base_ref,base:d.base,pull_url:d.pull_url,published_rev:d.published_rev,
+   revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
+   rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question}};
+ }
+
+ // Asks the project's maintainers and the operators to decide on another writer round, once per
+ // spent budget: a question in the draft's room, which a person's answer grants.
+ function ask(d:Draft,why:string){
+  return store.write(emit=>{
+   const now=draftById(db,d.id)!;
+   if(now.question!==null)return now.question;
+   const room=draftRoom(db,now);
+   if(!room)return null;
+   createRoom(emit,store,room,false,taskOf(room)??undefined);
+   const last=latestRevision(db,now.id)!;
+   const text=[`@operators and the maintainers of ${now.repo}: the draft for ${now.repo}#${now.number} has used its ${rounds+now.granted} writer round${rounds+now.granted===1?'':'s'} `+
+    `(revision ${last.n}${now.pull_url?`, published as ${now.pull_url}`:''}), so the hub gives no more writer tasks on it. ${why}`,'',
+    'Answer this question (reply to it) to grant one more round, or give the item to agents yourself; read the draft with draft_status.'].join('\n');
+   const e=note(emit,room,text,{kind:'question',mentions:['operators']});
+   db.run('UPDATE draft SET question=?,updated_at=? WHERE id=?',[e.seq,store.now(),now.id]);
+   emit('draft.asked',`${now.repo}#${now.number}`,{repo:now.repo,number:now.number,draft:now.id,question:e.seq,room},false);
+   return e.seq;
+  });
+ }
+ function grant(d:Draft,who:Record<string,unknown>){
+  return store.write(emit=>{
+   const now=draftById(db,d.id)!;
+   db.run('UPDATE draft SET granted=granted+1,question=NULL,updated_at=? WHERE id=?',[store.now(),now.id]);
+   emit('draft.granted',`${now.repo}#${now.number}`,{repo:now.repo,number:now.number,draft:now.id,granted:now.granted+1,by:who},false);
+   const room=draftRoom(db,now);
+   if(room)note(emit,room,`One more writer round for the draft of ${now.repo}#${now.number}, granted by ${String(who.login??who.token??'a person')}.`);
+  });
+ }
+
+ // What an item_give for (item, role) does about the draft, before any label is added: null goes on;
+ // already, a read role whose result at the current revision (or head) stands, opens nothing; refuse
+ // says why nothing may open. lead: the caller is a lead token (the round budget and already apply to
+ // it); operator: an operator token, whose writer past the budget grants one more round.
+ function gate(repo:string,number:number,kind:'pr'|'issue',role:string,who:{lead:boolean,operator:boolean,name:string}):
+  {already:{task:string,verdict:string|null,revision?:number,head?:string}}|{refuse:string}|null{
+  const writer=isWriter(role);
+  if(kind==='pr'){
+   const d=draftOfPull(db,repo,number);
+   if(d&&writer)return {refuse:`${repo}#${number} publishes the draft of ${d.repo}#${d.number}: give writers on the issue (#${d.number}), where the draft continues, and publish its next revision with draft_publish`};
+   if(!who.lead||writer)return null;
+   const head=db.query<{head:string|null},[string,number]>("SELECT head FROM item WHERE lower(repo)=lower(?) AND number=? AND kind='pr'").get(repo,number)?.head;
+   if(!head)return null;
+   const t=db.query<{id:number,verdict:string|null},[string,number,string,string]>(`SELECT id,verdict FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND role=?
+    AND ref=? AND parent IS NULL AND state='done' AND stale_at IS NULL ORDER BY id DESC LIMIT 1`).get(repo,number,role,head);
+   return t?{already:{task:String(t.id),verdict:t.verdict,head}}:null;
+  }
+  const d=liveDraft(db,repo,number);
+  if(writer){
+   const other=db.query<{id:number,role:string},[string,number,string]>(`SELECT id,role FROM task WHERE lower(repo)=lower(?) AND number=? AND parent IS NULL AND ${live} AND role<>?`)
+    .all(repo,number,role).find(t=>isWriter(t.role));
+   if(other)return {refuse:`${repo}#${number} has a live writer, ${other.role} (task ${other.id}): one line of work per item. Give it instructions (task_instruct) instead.`};
+   if(!d||!spent(d))return null;
+   if(db.query(`SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND ${live}`).get(repo,number,role))return null;
+   if(who.operator){grant(d,{token:who.name});return null}
+   if(!who.lead)return null;
+   const q=ask(d,`The lead asked for another ${role}.`);
+   return {refuse:`The draft of ${repo}#${number} has used its writer rounds (${used(d)} after the first revision; the budget is ${rounds+d.granted}). `+
+    `The hub asked the project's maintainers and the operators${q?` (question ${q} in ${draftRoom(db,d)})`:''}; an answer grants one more round. Publish what is approved (draft_status, draft_publish) or wait for them.`};
+  }
+  if(!who.lead||!d)return null;
+  const last=latestRevision(db,d.id)!;
+  const t=db.query<{id:number,verdict:string|null},[number,number,string]>(`SELECT id,verdict FROM task WHERE draft=? AND draft_rev=? AND role=? AND kind='issue' AND parent IS NULL
+   AND state='done' AND stale_at IS NULL ORDER BY id DESC LIMIT 1`).get(d.id,last.n,role);
+  return t?{already:{task:String(t.id),verdict:t.verdict,revision:last.n}}:null;
+ }
+
+ // A person's answer to the question about rounds grants one more, when that person may decide (a
+ // maintainer of the project or an operator, as for approvals). An issue closed, or the pull request
+ // that published the draft closed or merged, closes the draft. The draft's pull request opened (its
+ // task's publication, also on a retry) publishes the draft.
+ store.listen(e=>{
+  if(e.type==='room.message'&&typeof e.data?.reply_to==='number'&&e.data.from?.kind==='person'&&['answer','message'].includes(e.data.kind??'message')){
+   const d=db.query<Draft,[number]>("SELECT * FROM draft WHERE question=? AND state<>'closed'").get(e.data.reply_to);
+   if(!d)return;
+   const task=taskOf(e.subject);
+   const who={kind:'person' as const,login:String(e.data.from.login??''),account:typeof e.data.from.account==='number'?e.data.from.account:null};
+   if(task!==null&&o.access&&!o.access.approves(who,task))return;
+   grant(d,{login:who.login});
+  }
+  else if(e.type==='item.closed'){
+   const repo=e.data?.repo,number=e.data?.number;
+   if(typeof repo!=='string'||!Number.isSafeInteger(number))return;
+   const d=e.data.kind==='pr'?draftOfPull(db,repo,number):liveDraft(db,repo,number);
+   if(!d)return;
+   store.write(emit=>{
+    db.run("UPDATE draft SET state='closed',updated_at=? WHERE id=?",[store.now(),d.id]);
+    emit('draft.closed',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,why:e.data.kind==='pr'?(e.data.merged?'merged':'pull request closed'):'issue closed'},false);
+   });
+  }
+ });
+
+ return {
+  status,gate,ask,grant,spent,rounds,
+  live:(repo:string,number:number)=>liveDraft(db,repo,number),
+  ofPull:(repo:string,number:number)=>draftOfPull(db,repo,number),
+  // The draft whose first publication is this task's pull request (draft_publish chose it).
+  publishing:(t:{id:number})=>db.query<Draft,[number]>("SELECT * FROM draft WHERE pull_task=? AND state<>'closed'").get(t.id)??null,
+  // What became of a finished issue task's patch, for its report.
+  noteFor(t:{id:number,attempts:number,repo:string,number:number}):string{
+   const r=db.query<Revision&{state:string,pull_url:string|null},[number,number]>('SELECT r.*,d.state,d.pull_url FROM draft_revision r JOIN draft d ON d.id=r.draft WHERE r.task=? AND r.attempt=?').get(t.id,t.attempts);
+   if(r)return `**Draft revision ${r.n}** of ${t.repo}#${t.number}. It stays inside Kinetic: reviews run on it here, and the lead publishes it `+
+    (r.state==='published'&&r.pull_url?`to ${r.pull_url} as one commit (draft_publish) once the roles the project requires approved it.`:'as a pull request (draft_publish) once the roles the project requires approved it.');
+   const k=db.query<{data:string},[string]>("SELECT data FROM event WHERE subject=? AND type='draft.kept' ORDER BY seq DESC LIMIT 1").get(String(t.id));
+   return k?`**Not a draft revision:** ${JSON.parse(k.data).reason}`:'**Not published:** an issue\'s result goes to GitHub only as a draft the lead publishes (draft_publish).';
+  },
+ };
+}
+export type Drafts=ReturnType<typeof drafts>;

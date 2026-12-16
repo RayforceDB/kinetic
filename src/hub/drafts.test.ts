@@ -1,0 +1,254 @@
+import {test,expect} from 'bun:test';
+import {Database} from 'bun:sqlite';
+import {createToken} from './tokens';
+import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
+import {migrations,schemaVersion,userVersion} from './schema';
+import {patchFiles} from './drafts';
+
+// Drafts (HUB.md, Drafts): an issue's work is iterated inside Kinetic, reviewed on each revision, and goes
+// to GitHub once, when the lead publishes it; then each later revision as one commit on its branch.
+
+const repo='octo/project',user={id:42,login:'maintainer'};
+const events=(h:StartedHub,type:string)=>h.db.query<{seq:number,subject:string,data:string},[string]>('SELECT seq,subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
+const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
+const rev1=diff('src/a.ts','export const a=1;','export const a=2;');
+const rev2=rev1+diff('README.md','# Project','# Project!');
+
+async function world(o:{rounds?:number,rules?:boolean}={}){
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
+ gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:['kinetic:fix'],user});
+ const h=await startHub({fake:gh,operators:['boss'],...o.rounds!==undefined?{drafts:{rounds:o.rounds}}:{}});
+ if(o.rules!==false)h.hub.rules.define('gate',{on:'draft.revised',roles:[{role:'review'}]});
+ await h.hub.start();
+ const lead=createToken(h.db,'morsel',Date.now(),'brain');
+ return {gh,h,lead};
+}
+const node=async(h:StartedHub,login:string,id:number,drafts:boolean)=>{
+ const c=await h.connect(h.pairNode({login,id}));
+ await c.request('ready',{agents:1,projects:'all',...drafts?{drafts:true}:{}});
+ return c;
+};
+async function finish(h:StartedHub,c:BusClient,output:string,patch:string){
+ const a=await c.next('task.assign');
+ await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});
+ await h.hub.publish.idle();
+ await Bun.sleep(20);
+ return a;
+}
+// The lead gives the issue a role, and GitHub's webhook for the label opens it.
+async function give(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,token:string,role:string,why='Review found the bound check missing.'){
+ const r=await h.tool(token,'item_give',{repo,number:6,role,why});
+ if(r.label)await h.webhook('issues',gh.payload('labeled',repo,6,{label:{name:r.label}}));
+ return r;
+}
+
+test('an issue\'s result is a draft revision: reviewed inside Kinetic on drafts-capable nodes, revised, then published once as one pull request',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  const older=await node(h,'alice',7,false);
+  // The fix: revision 1, no pull request, no write to GitHub.
+  const fix=await finish(h,older,'Fixed the bound.',rev1);
+  expect(gh.pulls).toEqual([]);
+  expect(gh.calls.filter(c=>/^(POST|PATCH) \/repos\/octo\/project\/(git|pulls)/.test(c))).toEqual([]);
+  expect(events(h,'draft.revised')).toEqual([expect.objectContaining({subject:`${repo}#6`,repo,number:6,revision:1,task:Number(fix.task)})]);
+  expect(events(h,'room.message').find(e=>e.report===Number(fix.task))!.text).toContain('**Draft revision 1** of octo/project#6');
+  // The rule on draft.revised opens a review at revision 1, which a node without drafts never gets.
+  const review=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='review')!;
+  expect(review).toMatchObject({kind:'issue',draft:expect.any(Number),draft_rev:1,why:'rule gate on draft.revised (revision 1)'});
+  await expect(older.next('task.assign',200)).rejects.toThrow('No task.assign');
+  const newer=await node(h,'bob',8,true);
+  const ra=await newer.next('task.assign');
+  expect(ra).toMatchObject({task:String(review.id),kind:'issue',patch:'',draft:{revision:1,patch:rev1}});
+  await newer.request('task.done',{task:ra.task,attempt:ra.attempt,output:'The empty case still overflows.\nVERDICT: changes',patch:''});
+  await h.hub.publish.idle();
+  let status=await h.tool(lead,'draft_status',{repo,number:6});
+  expect(status).toMatchObject({revision:1,state:'open',required_roles:['review'],ready:false,
+   verdicts:[{role:'review',task:String(review.id),verdict:'changes',current:true,by:'bob'}],rounds:{budget:3,granted:0,used:0,left:3}});
+  expect(status.blockers.map((b:any)=>b.kind)).toEqual(['verdict-changes']);
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Looks done.'})).rejects.toThrow('not ready at revision 1');
+  // The lead must say why; a second reviewer at the same revision is already there.
+  await expect(h.tool(lead,'item_give',{repo,number:6,role:'fix'})).rejects.toThrow('why is required');
+  expect(await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Again.'})).toEqual({repo,number:6,role:'review',already:{task:String(review.id),verdict:'changes',revision:1}});
+  // The writer continues the draft from revision 1: its result is revision 2, the old review is stale.
+  const given=await give(h,gh,lead,'fix');
+  expect(given).toMatchObject({role:'fix',why:{pending:true}});
+  const writer=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='fix')!;
+  expect(writer).toMatchObject({draft_rev:1,patch:rev1,why:'Review found the bound check missing.'});
+  expect(events(h,'room.message').some(e=>e.subject===`#task/${writer.id}`&&e.text==='Why this task: Review found the bound check missing.')).toBe(true);
+  const wa=await older.next('task.assign');
+  expect(wa).toMatchObject({task:String(writer.id),patch:rev1,draft:{revision:1}});
+  expect(wa.draft.patch).toBeUndefined();
+  await older.request('task.done',{task:wa.task,attempt:wa.attempt,output:'Covered the empty case.',patch:rev2});
+  await h.hub.publish.idle();await Bun.sleep(20);
+  expect(h.hub.coord.task(review.id)!.stale_at).not.toBeNull();
+  expect(gh.pulls).toEqual([]);
+  const review2=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='review')!;
+  expect(review2).toMatchObject({draft_rev:2});
+  const rb=await newer.next('task.assign');
+  expect(rb).toMatchObject({task:String(review2.id),draft:{revision:2,patch:rev2}});
+  await newer.request('task.done',{task:rb.task,attempt:rb.attempt,output:'Sound.\nVERDICT: approve',patch:''});
+  await h.hub.publish.idle();
+  status=await h.tool(lead,'draft_status',{repo,number:6});
+  expect(status).toMatchObject({revision:2,ready:true,blockers:[],rounds:{used:1,left:2}});
+  expect(status.revisions.map((r:any)=>[r.n,r.files])).toEqual([[1,['src/a.ts']],[2,['src/a.ts','README.md']]]);
+  // Published: one pull request from the writer of revision 2, crediting both writers' contributors, listing the verdict.
+  const out=await h.tool(lead,'draft_publish',{repo,number:6,why:'Review approved revision 2.'});
+  expect(out).toMatchObject({published:true,kind:'pull_request',revision:2,task:String(writer.id)});
+  expect(gh.pulls).toHaveLength(1);
+  const pull=gh.pulls[0]!;
+  expect(pull).toMatchObject({head:`kinetic/task-${writer.id}`,title:'Fix #6: Crash on empty input'});
+  expect(pull.body).toContain('Reviewed inside Kinetic at draft revision 2: review approve ([bob](https://github.com/bob)\'s agent).');
+  expect(gh.fileAt(repo,pull.head,'README.md')).toBe('# Project!\n');
+  expect(gh.fileAt(repo,pull.head,'src/a.ts')).toBe('export const a=2;\n');
+  expect(await h.tool(lead,'draft_status',{repo,number:6})).toMatchObject({state:'published',published_rev:2,pull_url:pull.html_url,ready:false});
+  expect(events(h,'draft.publishing')).toEqual([expect.objectContaining({revision:2,why:'Review approved revision 2.',by:{token:'morsel',scope:'brain'}})]);
+  // Its pull request fires no pull request rules: its review ran on the draft.
+  h.hub.rules.define('people',{on:'pull_request.opened',roles:[{role:'review'}]});
+  gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:gh.refs.get(`${repo} ${pull.head}`)!,headRef:pull.head}});
+  await h.webhook('pull_request',gh.payload('opened',repo,pull.number));
+  expect(h.hub.coord.liveTasks(repo,pull.number)).toEqual([]);
+  // A writer on that pull request is refused: the draft continues on the issue.
+  await expect(h.tool(lead,'item_give',{repo,number:pull.number,role:'fix',why:'More.'})).rejects.toThrow('give writers on the issue (#6)');
+ }finally{await h.stop()}
+});
+
+test('a published draft\'s next revision is one commit on its branch, never over work pushed since, and never twice',async()=>{
+ const {gh,h,lead}=await world({rules:false});
+ try{
+  const c=await node(h,'alice',7,true);
+  await finish(h,c,'Fixed.',rev1);
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Small fix, no rules.'})).toMatchObject({published:true,revision:1});
+  const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`;
+  gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:gh.refs.get(key)!,headRef:pull.head}});
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Again.'})).rejects.toThrow('is on https://github.com/octo/project/pull/1000 already');
+  await give(h,gh,lead,'fix');
+  await finish(h,c,'Docs too.',rev2);
+  const before=gh.refs.get(key)!;
+  const out=await h.tool(lead,'draft_publish',{repo,number:6,why:'Docs reviewed.'});
+  expect(out).toMatchObject({published:true,kind:'commit',revision:2,pull_url:pull.html_url});
+  expect(gh.pulls).toHaveLength(1);
+  const sha=gh.refs.get(key)!;
+  expect(gh.commits.get(sha)).toMatchObject({parents:[before]});
+  expect(gh.commits.get(sha)!.message).toStartWith('Fix #6: Crash on empty input (revision 2)');
+  expect(gh.fileAt(repo,pull.head,'README.md')).toBe('# Project!\n');
+  // A revision that drops a change drops it on the branch too: the tree is the base with the whole revision.
+  await give(h,gh,lead,'fix');
+  await finish(h,c,'Only the docs after all.',diff('README.md','# Project','# Project!'));
+  // Someone pushes to the branch meanwhile: nothing is overwritten.
+  const theirs=gh.push(repo,pull.head,{'NOTES.md':'mine\n'});
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Revert a.'})).rejects.toThrow('someone pushed meanwhile');
+  expect(gh.refs.get(key)).toBe(theirs);
+  // Back where Kinetic left it: the revision goes on.
+  gh.refs.set(key,sha);
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Revert a.'})).toMatchObject({kind:'commit',revision:3});
+  expect(gh.fileAt(repo,pull.head,'src/a.ts')).toBe('export const a=1;\n');
+  expect(events(h,'draft.published').map(e=>[e.kind,e.revision])).toEqual([['pull_request',1],['commit',2],['commit',3]]);
+  // The pull request merged: the draft is closed, and a new writer starts afresh.
+  gh.items.get(repo)!.find(i=>i.number===pull.number)!.pr!.merged=true;
+  gh.items.get(repo)!.find(i=>i.number===pull.number)!.state='closed';
+  await h.webhook('pull_request',gh.payload('closed',repo,pull.number));
+  expect(events(h,'draft.closed')).toEqual([expect.objectContaining({why:'merged'})]);
+  expect(h.hub.drafts.live(repo,6)).toBeNull();
+ }finally{await h.stop()}
+});
+
+test('a lost answer to the push is found on the branch: no second commit',async()=>{
+ const {gh,h,lead}=await world({rules:false});
+ try{
+  const c=await node(h,'alice',7,true);
+  await finish(h,c,'Fixed.',rev1);
+  await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'});
+  const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`;
+  gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:gh.refs.get(key)!,headRef:pull.head}});
+  await give(h,gh,lead,'fix');
+  await finish(h,c,'More.',rev2);
+  gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/${pull.head}`,status:502,times:1};
+  // GitHub moved the branch but the answer was lost (the fake fails before moving it: move it as GitHub would).
+  const commits=()=>gh.calls.filter(x=>x===`POST /repos/${repo}/git/commits`).length;
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow();
+  const made=h.db.query<{pending_sha:string},[]>('SELECT pending_sha FROM draft').get()!.pending_sha;
+  expect(made).toMatch(/^[0-9a-f]{40}$/);
+  gh.refs.set(key,made);
+  const n=commits();
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({kind:'commit',revision:2,sha:made});
+  expect(commits()).toBe(n);
+ }finally{await h.stop()}
+});
+
+test('writer rounds: past the budget the lead is refused and the maintainers and operators are asked once; an answer or an operator grants one more',async()=>{
+ const {gh,h,lead}=await world({rounds:1,rules:false});
+ try{
+  const c=await node(h,'alice',7,true);
+  const first=await finish(h,c,'Fixed.',rev1);
+  await give(h,gh,lead,'fix');
+  await finish(h,c,'Again.',rev2);
+  expect(await h.tool(lead,'draft_status',{repo,number:6})).toMatchObject({rounds:{budget:1,used:1,left:0,question:null}});
+  // One writer at a time: another writer role is refused while one is live.
+  h.hub.coord.defineRole('docs','Write docs.');
+  // Spent: refused, and one question in the draft's room, to @operators.
+  const labelled=()=>gh.calls.filter(x=>x.startsWith(`POST /repos/${repo}/issues/6/labels`)||x.startsWith(`DELETE /repos/${repo}/issues/6/labels`)).length,before=labelled();
+  const refused=h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'Once more.'});
+  await expect(refused).rejects.toThrow('has used its writer rounds');
+  await expect(h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'Once more.'})).rejects.toThrow('has used its writer rounds');
+  const asked=events(h,'draft.asked');
+  expect(asked).toHaveLength(1);
+  const question=events(h,'room.message').find(e=>e.kind==='question')!;
+  expect(question).toMatchObject({mentions:['operators'],from:{kind:'brain',name:'hub'}});
+  expect(question.text).toStartWith('@operators and the maintainers of octo/project: the draft for octo/project#6 has used its 1 writer round');
+  expect(labelled()).toBe(before);
+  // An operator answers in the room: one more round.
+  const board=await h.board(h.signIn('boss',5));
+  await board.request('room.post',{room:asked[0]!.room,text:'Go on, one more.',kind:'answer',reply_to:question.seq});
+  await Bun.sleep(20);
+  expect(events(h,'draft.granted')).toEqual([expect.objectContaining({granted:1,by:{login:'boss'}})]);
+  expect((await give(h,gh,lead,'fix')).role).toBe('fix');
+  const live=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='fix')!;
+  await expect(h.tool(lead,'item_give',{repo,number:6,role:'docs',why:'Docs.'})).rejects.toThrow(`has a live writer, fix (task ${live.id})`);
+  await finish(h,c,'Third.',rev2+diff('NOTES.md','x','y'));
+  // An operator's token past the budget grants a round itself.
+  const op=createToken(h.db,'ops');
+  expect((await give(h,gh,op,'fix')).role).toBe('fix');
+  expect(events(h,'draft.granted').at(-1)).toMatchObject({granted:2,by:{token:'ops'}});
+  expect(Number(first.task)).toBeGreaterThan(0);
+ }finally{await h.stop()}
+});
+
+test('a result that does not continue the latest revision is kept on its task, not made a revision',async()=>{
+ const {h}=await world({rules:false});
+ try{
+  const c=await node(h,'alice',7,true);
+  await finish(h,c,'Fixed.',rev1);
+  // A review given by a person on the issue leaves changes: they are its own, not the draft's.
+  const r=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'review',title:'Crash on empty input'});
+  const a=await c.next('task.assign');
+  expect(a).toMatchObject({task:String(r.id),draft:{revision:1,patch:rev1}});
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Tweaked.',patch:rev2});
+  await h.hub.publish.idle();
+  expect(events(h,'draft.revised')).toHaveLength(1);
+  expect(events(h,'draft.kept')).toEqual([expect.objectContaining({subject:a.task,reason:expect.stringContaining('Role review reviews draft revisions')})]);
+  expect(events(h,'room.message').find(e=>e.report===r.id)!.text).toContain('**Not a draft revision:**');
+  await expect(h.hub.publish.republish(r.id)).rejects.toThrow('publish the draft with draft_publish');
+ }finally{await h.stop()}
+});
+
+test('migration 21 moves pull_request.kinetic rules to draft.revised and adds the draft tables',()=>{
+ const db=new Database(':memory:');
+ for(let v=0;v<20;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ db.run("INSERT INTO rule (name,project,spec,version,updated_at) VALUES ('gate','',?,2,1),('people','',?,1,1)",[
+  JSON.stringify({on:['pull_request.kinetic','pull_request.synchronize'],roles:[{role:'review'}],when:{}}),JSON.stringify({on:['pull_request.opened'],roles:[{role:'review'}],when:{}})]);
+ migrations[20]!(db);db.run('PRAGMA user_version=21');
+ expect(userVersion(db)).toBe(schemaVersion);
+ expect(db.query('SELECT name,spec,version FROM rule ORDER BY name').all().map((r:any)=>[r.name,JSON.parse(r.spec).on,r.version])).toEqual([
+  ['gate',['draft.revised','pull_request.synchronize'],3],['people',['pull_request.opened'],1]]);
+ expect(db.query("SELECT json_extract(data,'$.on') AS on_ FROM event WHERE type='rule.defined'").all()).toEqual([{on_:'["draft.revised","pull_request.synchronize"]'}]);
+ for(const c of ['draft','draft_rev','why'])expect(db.query("SELECT 1 FROM pragma_table_info('task') WHERE name=?").get(c)).not.toBeNull();
+ // Again changes nothing.
+ migrations[20]!(db);
+ expect(db.query("SELECT version FROM rule WHERE name='gate'").get()).toEqual({version:3});
+});
+
+test('the files a patch changes, for when.paths',()=>{
+ expect(patchFiles(rev2)).toEqual(['src/a.ts','README.md']);
+ expect(patchFiles('diff --git a/old.ts b/new.ts\nsimilarity index 90%\n')).toEqual(['old.ts','new.ts']);
+});

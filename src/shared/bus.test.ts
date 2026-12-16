@@ -25,6 +25,13 @@ test('assignments are validated by the node', () => {
   expect(checkFromHub['task.assign'](a)).not.toBeNull();
   expect(checkFromHub['task.assign']({ ...a, role: { name: 'Bad Name', prompt: '' } })).toBeNull();
   expect(checkFromHub['task.assign']({ ...a, kind: 'commit' })).toBeNull();
+  // A draft (1.2.0): the revision, and for a review its patch.
+  expect(checkFromHub['task.assign']({ ...a, draft: { revision: 2, patch: 'diff --git a/x b/x\n' } })).not.toBeNull();
+  expect(checkFromHub['task.assign']({ ...a, draft: { revision: 1 } })).not.toBeNull();
+  expect(checkFromHub['task.assign']({ ...a, draft: { revision: 0 } })).toBeNull();
+  expect(checkFromHub['task.assign']({ ...a, draft: { revision: 1, patch: 7 } })).toBeNull();
+  expect(check.ready({ agents: 1, projects: 'all', drafts: true })).not.toBeNull();
+  expect(check.ready({ agents: 1, projects: 'all', drafts: 'yes' })).toBeNull();
   expect(authMessage('n1')).toBe('kinetic.bus.v1\nn1');
 });
 

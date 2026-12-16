@@ -1,4 +1,5 @@
-import {takes,toolsOf,type Coordinator,type Task} from './coordinator';
+import {draftsOf,takes,toolsOf,type Coordinator,type Task} from './coordinator';
+import {reviewsDraft} from './drafts';
 import {provides,runsNeeds,unmet} from '../shared/bus';
 import type {HubEvent,Store} from './store';
 import {lastModelsOf} from './nodes';
@@ -24,13 +25,13 @@ export type CapacityReport=ReturnType<ReturnType<typeof capacity>['report']>;
 const quiet=new Set(['task.journal','task.checkpoint','task.usage','task.instructed']);
 const relevant=(e:HubEvent)=>!quiet.has(e.type)&&/^(task|node|role|project)\./.test(e.type);
 
-type Online={pin:string,name:string|null,account:number|null,free:number,hold:number,chosen:'all'|string[],tools:ReturnType<typeof toolsOf>};
+type Online={pin:string,name:string|null,account:number|null,free:number,hold:number,chosen:'all'|string[],tools:ReturnType<typeof toolsOf>,drafts?:boolean};
 // Free slots against open tasks (those with a role): the most slots the open tasks can fill, each task
 // one slot of a node that may take it (a matching, so ten free slots and ten tasks only one two-slot node
 // may take leave a deficit of eight), and for each free node why the rest is not its to take.
 export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>,projects:string[]){
  const free=online.filter(n=>n.free>0);
- const eligible=free.map(n=>open.map((t,i)=>takes(n,{...t,needs:needs.get(t.id)})?i:-1).filter(i=>i>=0));
+ const eligible=free.map(n=>open.map((t,i)=>takes(n,{...t,needs:needs.get(t.id),reviews:reviewsDraft(t)})?i:-1).filter(i=>i>=0));
  const slots:number[]=[];free.forEach((n,i)=>{for(let k=0;k<n.free;k++)slots.push(i)});
  const owner=new Array<number>(open.length).fill(-1);
  const assign=(slot:number,seen:Set<number>):boolean=>{
@@ -91,7 +92,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     const detail=JSON.parse(n.detail||'{}') as Record<string,unknown>;
     const free=n.hold?0:Math.max(0,n.agents-n.running);
     const version=typeof detail.version==='string'?detail.version:null,update=detail.update as {state?:unknown}|undefined;
-    return {...n,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),
+    return {...n,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),drafts:draftsOf(n.detail),
      version,outdated:newer(latest(),version),updating:update?.state==='draining'||update?.state==='updating',
      agents_detail:(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[],last:lastModelsOf(db,n.pin)};
    });
@@ -105,7 +106,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   const needs=new Map<number,string[]>(open.map(t=>[t.id,coord.needs(t)]));
   // And the model tier and effort each runs with at least (its own or its role's): only a node with a ready agent that runs them takes it.
   const runs=new Map(open.map(t=>[t.id,coord.runNeeds(t)]));
-  const takeable=open.filter(t=>hasRole(t)&&free.some(n=>takes({...n,ready_agents:n.agents_detail},{...t,needs:needs.get(t.id),run:runs.get(t.id)})));
+  const takeable=open.filter(t=>hasRole(t)&&free.some(n=>takes({...n,ready_agents:n.agents_detail},{...t,needs:needs.get(t.id),run:runs.get(t.id),reviews:reviewsDraft(t)})));
   // Each requirement open tasks have: how many need it, how many of those a free node could take now,
   // and how many nodes online (not held) and free have it. A note says when none free has it.
   const reqs=new Map<string,{requires:string,open:number,takeable:number,nodes:number,free_nodes:number}>();

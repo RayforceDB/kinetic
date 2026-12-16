@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {fakeGitHub,startHub} from './testing';
+import {fakeGitHub,shipDraft,startHub} from './testing';
 
 const repo='octo/project',user={id:42,login:'maintainer'};
 const patch=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
@@ -25,6 +25,8 @@ test(`lost PATCH recovery: ${role} correction ${position}`,async()=>{
    const a=await c.next('task.assign');
    await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch});
    await h.hub.publish.idle();
+   // The issue's draft is published, then closed: a Kinetic pull request as hubs made them before drafts.
+   if(await shipDraft(h,Number(a.task)))h.db.run("UPDATE draft SET state='closed'");
    return Number(a.task);
   }
   const branch=`kinetic/task-${await finish(patch('a.ts','one','two'))}`,key=`${repo} ${branch}`;

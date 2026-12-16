@@ -7,6 +7,7 @@ import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import {roleFor} from './github-events';
 import type {Store} from './store';
+import {latestRevision,liveDraft,type Draft,type Drafts} from './drafts';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
 // non-empty final patch becomes a branch and a pull request opened by the App,
@@ -15,6 +16,10 @@ import type {Store} from './store';
 // correction, one commit appended (fast-forward only) to the branch of the
 // Kinetic pull request it was done for, or, on any other pull request, kept on
 // the hub and not pushed (correct). Reports stay in the private task room.
+// With drafts (drafts.ts), an issue's result is not published when it finishes: it is a revision of the
+// issue's draft, and goes to GitHub when the lead publishes the draft (publishDraft, draft_publish):
+// the first time as the pull request of the task that wrote the revision, later revisions as one
+// commit each on that pull request's branch.
 
 export const rejectedPrefix='Patch rejected: ';
 export const maxTries=5;
@@ -42,7 +47,8 @@ export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.log
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 
 export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
- options:{delays?:number[]}={}){
+ options:{delays?:number[],drafts?:Drafts}={}){
+ const drafts=options.drafts??null;
  const {db}=store,running=new Map<number,{p:Promise<void>,mode:Mode,force:boolean,attempt:number|undefined}>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
  const delays=options.delays??retryDelays;
  let stopped=false;
@@ -288,9 +294,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  const writeAttempt=(t:Task,fresh:boolean)=>fresh&&redone(t.id)?{attempt:t.attempts}:{};
  // An issue task's scope is saved in the same write as its link: the patch it was read from is compacted
  // after 30 days (retention.ts), and a link saved without it would read as a fix.
- function savePull(t:Task,url:string,fresh=false,scope?:Scope){
+ function savePull(t:Task,url:string,fresh=false,scope?:Scope,sha?:string|null){
   store.write(emit=>{
    db.run('UPDATE task SET pull_url=?,scope=?,publish_error=NULL WHERE id=?',[url,t.kind==='issue'&&scope?scopeKey(scope):null,t.id]);
+   // The draft this pull request publishes (draft_publish chose the task): published at the revision the task wrote.
+   const d=drafts?.publishing(t);
+   if(d){
+    const rev=db.query<{n:number},[number,number]>('SELECT n FROM draft_revision WHERE draft=? AND task=? ORDER BY n DESC LIMIT 1').get(d.id,t.id)?.n??null;
+    db.run("UPDATE draft SET state='published',pull_url=?,published_rev=?,pushed_sha=coalesce(?,pushed_sha),updated_at=? WHERE id=?",[url,rev,sha??null,store.now(),d.id]);
+    emit('draft.published',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:rev,url,kind:'pull_request',...sha?{sha}:{}},false);
+   }
    emit('task.published',String(t.id),{url,kind:'pull_request',...writeAttempt(t,fresh)},true);
   });
  }
@@ -313,16 +326,18 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }
  }
 
- async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean,scope:Scope):Promise<{url:string,fresh:boolean,residual:boolean}>{
+ async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean,scope:Scope,extra:string[]=[]):Promise<{url:string,fresh:boolean,residual:boolean,sha:string|null}>{
   const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!,refs=references(t,scope);
   const existing=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=1`);
   const found=Array.isArray(existing.body)?record(existing.body[0]):null;
-  if(typeof found?.html_url==='string')return {url:found.html_url,fresh:false,residual:scope.partial&&await closes(t,inst,found)};
+  const sha40=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v)?v:null;
+  if(typeof found?.html_url==='string')return {url:found.html_url,fresh:false,residual:scope.partial&&await closes(t,inst,found),sha:sha40(record(found.head)?.sha)};
   let target=t.target??t.base;
   if(!target)target=record((await call(inst,'GET',`/repos/${repo}`)).body)?.default_branch;
   if(typeof target!=='string')throw Error('No branch to open the pull request against');
   const ref=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);
   const residual=ref.status===200&&scope.partial&&await closes(t,inst,null,ref);
+  let sha=ref.status===200?sha40(record(record(ref.body)?.object)?.sha):null;
   if(ref.status===404){
    const files=reader(inst,repo);
    const {sha:parent,tree:baseTree}=await commitAt(inst,repo,t.ref);
@@ -343,14 +358,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    }
    const made=await commit(t,inst,people,files,parent,baseTree,refs.subject);
    await call(inst,'POST',`/repos/${repo}/git/refs`,{ref:`refs/heads/${branch}`,sha:made});
+   sha=made;
   }
   const title=refs.title.slice(0,250);
   const body=[refs.body,'',`Proposed by the coding agents of ${credit(people)} through Kinetic (task ${t.id}, role ${t.role}). Review it like any contribution.`,'',
    ...residual?['Its commit, made by an earlier attempt, still has a closing keyword for the issue: reword it when merging (squash), or the issue will close.','']:[],
+   ...extra.length?[...extra,'']:[],
    marker(t.id)].join('\n');
   const pull=record((await call(inst,'POST',`/repos/${repo}/pulls`,{title,head:branch,base:target,body})).body);
   if(typeof pull?.html_url!=='string')throw Error('Invalid pull request response');
-  return {url:pull.html_url,fresh:ref.status===404,residual};
+  return {url:pull.html_url,fresh:ref.status===404,residual,sha};
  }
 
  async function unlabel(t:Task,inst:number){
@@ -459,6 +476,15 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    });
    return;
   }
+  // An issue's result is a draft revision (drafts.ts): it stays inside Kinetic until the lead publishes
+  // the draft, which makes its task the draft's pull request (publishing).
+  if(drafts&&t.kind==='issue'&&!t.pull_url&&!drafts.publishing(t)){
+   store.write(()=>{
+    report(t,drafts.noteFor(t));
+    if(t.publish_error)db.run('UPDATE task SET publish_error=NULL,publish_tries=0 WHERE id=?',[id]);
+   });
+   return;
+  }
   // A deterministic rejection waits for an explicit retry, even after restart.
   if(mode!=='explicit'&&t.kind==='issue'&&t.publish_error?.startsWith(rejectedPrefix))return;
   if(t.publish_tries>=maxTries)return;
@@ -551,9 +577,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     const dup=force?null:fixedByKinetic(t);
     if(dup)return skip(t,dup);
     try{
-     const scope=scopeOf(t),opened=await openPull(t,inst,people,force,scope);
+     const d=drafts?.publishing(t);
+     const scope=scopeOf(t),opened=await openPull(t,inst,people,force,scope,d?await draftLines(d):[]);
      pull=opened.url;
-     savePull(t,pull,opened.fresh,scope);
+     savePull(t,pull,opened.fresh,scope,opened.sha);
      if(opened.residual){
       detail='**Note:** this is partial work, but its pull request (opened by an earlier attempt) or its branch\'s commit still has a closing keyword for the issue. Reword it before merging, or the issue will close.';
       log({level:'warn',job:'publish',task:id,residual:'partial work, but its pull request or commit from an earlier attempt still closes the issue'});
@@ -594,6 +621,97 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }catch(e){fail(String((e as Error)?.message??e))}
  }
 
+ // The pull request's account of the draft: the verdicts of the roles that ran on the revision it publishes.
+ async function draftLines(d:Draft):Promise<string[]>{
+  const st=await drafts!.status(d.repo,d.number);
+  const current=st?.verdicts.filter(v=>v.current)??[];
+  if(!st||!current.length)return [];
+  return [`Reviewed inside Kinetic at draft revision ${st.revision}: ${current.map(v=>`${v.role} ${v.verdict??'no verdict'}${v.by?` (${profile(v.by)}'s agent)`:''}`).join(', ')}.`];
+ }
+ // A later revision of a published draft: one commit on its pull request's branch whose tree is the draft's
+ // base with the revision's whole patch (so a change dropped since an earlier revision is dropped there too),
+ // on top of the head Kinetic last wrote. The branch moves only forward and only from that head: work pushed
+ // meanwhile is never overwritten. The commit is kept on the draft (pending_sha) before the branch moves, so a
+ // retry after a lost answer finds it on the branch instead of writing a second one.
+ async function pushRevision(d:Draft,n:number,inst:number):Promise<{sha:string,url:string}>{
+  const rev=db.query<{task:number,patch:string},[number,number]>('SELECT task,patch FROM draft_revision WHERE draft=? AND n=?').get(d.id,n)!;
+  const t=coord.task(rev.task)!,repo=d.repo,branch=branchName(d.pull_task!),number=Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1]);
+  if(!Number.isSafeInteger(number))throw new Refused('invalid','The draft has no pull request');
+  const got=await call(inst,'GET',`/repos/${repo}/pulls/${number}`,undefined,[200,404]);
+  const pr=got.status===200?record(got.body):null;
+  if(!pr||pr.state!=='open'||pr.merged===true)throw new Refused('invalid',`${d.pull_url} is ${pr?.merged===true?'merged':pr?'closed':'gone'}`);
+  if(record(pr.head)?.ref!==branch)throw new Refused('invalid',`${d.pull_url} is not on ${branch}`);
+  const at=async()=>{const r=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);const v=record(record(r.body)?.object)?.sha;return typeof v==='string'?v:null};
+  const now=await at();
+  if(!now)throw new Refused('invalid',`Branch ${branch} of ${d.pull_url} is gone`);
+  const landed=(sha:string)=>store.write(emit=>{
+   db.run('UPDATE draft SET pushed_sha=?,pending_sha=NULL,pending_rev=NULL,published_rev=max(coalesce(published_rev,0),?),updated_at=? WHERE id=?',[sha,n,store.now(),d.id]);
+   const url=`${d.pull_url}/commits/${sha}`;
+   emit('draft.published',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:n,url,kind:'commit',sha},false);
+   return {sha,url};
+  });
+  // An earlier try of this revision whose answer was lost.
+  if(d.pending_sha&&d.pending_rev===n){
+   if(now===d.pending_sha)return landed(now);
+   const cmp=await call(inst,'GET',`/repos/${repo}/compare/${d.pending_sha}...${now}`,undefined,[200,404]);
+   if(cmp.status===200&&['ahead','identical'].includes(String(record(cmp.body)?.status)))return landed(d.pending_sha);
+  }
+  if(d.pushed_sha&&now!==d.pushed_sha)throw new Refused('stale',`Branch ${branch} of ${d.pull_url} is at ${now.slice(0,12)}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: someone pushed meanwhile, and Kinetic does not overwrite it`);
+  const {tree}=await commitAt(inst,repo,d.base_ref);
+  const made=await commit({...t,patch:rev.patch},inst,coord.contributors(rev.task),reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`);
+  store.write(()=>db.run('UPDATE draft SET pending_sha=?,pending_rev=?,updated_at=? WHERE id=?',[made,n,store.now(),d.id]));
+  const moved=await call(inst,'PATCH',`/repos/${repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422]);
+  if(moved.status===200||moved.status===201||await at()===made)return landed(made);
+  throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while revision ${n} was written; Kinetic does not overwrite work pushed since`);
+ }
+ // draft_publish: the lead (or an operator) publishes an issue's draft once it is ready (drafts.status):
+ // its first publication opens the pull request of the task that wrote the current revision, with the
+ // usual publication of that task (retries, credit, scope); a published draft's newer revision goes to
+ // its branch as one commit. why is kept with the publication and said in the draft's room.
+ async function publishDraft(repo:string,number:number,why:string,by:Record<string,unknown>){
+  if(!drafts)throw new Refused('invalid','Drafts are not available');
+  const st=await drafts.status(repo,number);
+  const d=liveDraft(db,repo,number);
+  if(!st||!d)throw new Refused('not-found',`${repo}#${number} has no draft`);
+  if(!st.ready)throw new Refused('invalid',`The draft of ${d.repo}#${number} is not ready at revision ${st.revision}: ${st.blockers.map(b=>b.detail).join('; ')}`);
+  const last=latestRevision(db,d.id)!;
+  const say=(text:string)=>store.write(emit=>{
+   const room=taskRoom(last.task);
+   createRoom(emit,store,room,false,last.task);
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[]},false);
+  });
+  if(d.state==='open'){
+   store.write(emit=>{
+    db.run('UPDATE draft SET pull_task=?,updated_at=? WHERE id=?',[last.task,store.now(),d.id]);
+    emit('draft.publishing',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:last.n,task:last.task,why,by},false);
+   });
+   // The task's own publication, from the start: its tries reset, as task_republish does.
+   const id=last.task;
+   clearTimeout(retries.get(id));retries.delete(id);
+   store.write(()=>db.run('UPDATE task SET publish_tries=0 WHERE id=?',[id]));
+   for(let r=running.get(id);r;r=running.get(id))await r.p;
+   await publish(id,'explicit');
+   const n=coord.task(id)!;
+   if(!n.pull_url)return {repo:d.repo,number,revision:last.n,published:false,task:String(id),...n.publish_error?{error:n.publish_error}:{},...retries.has(id)?{retrying:true}:{}};
+   say(`Draft revision ${last.n} published as ${n.pull_url}. Why: ${why}`);
+   return {repo:d.repo,number,revision:last.n,published:true,kind:'pull_request',pull_url:n.pull_url,task:String(last.task)};
+  }
+  if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+  const inst=installation(d.repo);
+  if(inst===null)throw new Refused('invalid','The project is not registered');
+  const done=await serial(`${d.repo.toLowerCase()}#${number}`,async()=>{
+   const now=liveDraft(db,repo,number);
+   if(!now||now.id!==d.id||now.state!=='published')throw new Refused('invalid','The draft changed during publication');
+   if((now.published_rev??0)>=last.n)return null;
+   try{return await pushRevision(now,last.n,inst)}
+   catch(e){if(e instanceof GitHubError||e instanceof PatchError)throw new Refused('invalid',`Revision ${last.n} was not pushed: ${e.message}`);throw e}
+  });
+  if(!done)return {repo:d.repo,number,revision:last.n,published:true,already:true,pull_url:d.pull_url};
+  store.write(emit=>emit('draft.publishing',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:last.n,task:last.task,why,by,sha:done.sha},false));
+  say(`Draft revision ${last.n} pushed to ${d.pull_url} as ${done.sha.slice(0,12)}: ${done.url}. Why: ${why}`);
+  return {repo:d.repo,number,revision:last.n,published:true,kind:'commit',pull_url:d.pull_url,sha:done.sha,url:done.url};
+ }
+
  const publish=(id:number,mode:Mode='auto',force=false)=>{
   const r=running.get(id);
   // A previous attempt can still be waiting on GitHub when the new result arrives.
@@ -605,8 +723,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return p;
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
- return {
-  publish,
+ const api={
+  publish,publishDraft,
   // Resume unfinished publications and look for missing legacy receipts even after a comment.
   pending:()=>Promise.all(db.query<{id:number},[number,number]>(`SELECT id FROM task WHERE state='done' AND parent IS NULL AND
    CASE WHEN publish_tries<? AND ${explicitRetrySQL} THEN 1
@@ -625,6 +743,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     if(t.attempts!==requested)throw new Refused('invalid',`Task ${id} changed while waiting for publication`);
     if(t.parent!==null)throw new Refused('invalid',`Task ${id} is a subtask: its result went to task ${t.parent}, not to GitHub`);
     if(t.state!=='done')throw new Refused('invalid',`Task ${id} is ${t.state}${t.state==='superseded'?': a newer task for a newer head replaced it':''}; only a finished task is published`);
+    // An issue's result goes to GitHub as its draft, when the lead publishes it.
+    if(drafts&&t.kind==='issue'&&!t.pull_url&&t.patch.trim()&&!drafts.publishing(t))throw new Refused('invalid',`Task ${id} worked on the draft of ${t.repo}#${t.number}: publish the draft with draft_publish`);
     if(!app&&t.patch.trim())throw new Refused('invalid','This hub does not act as a GitHub App');
     if(t.stale_at!==null&&!force){
      const head=db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number)?.head;
@@ -660,4 +780,5 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   idle:()=>Promise.all([...running.values()].map(r=>r.p)),
   stop(){stopped=true;for(const t of retries.values())clearTimeout(t);retries.clear()},
  };
+ return api;
 }

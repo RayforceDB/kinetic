@@ -212,7 +212,7 @@ test('user_version 19 keeps whether a finished result changed files, also once i
  expect(db.query('SELECT changed FROM task ORDER BY id').all().map((r:any)=>r.changed)).toEqual(want);
 });
 
-test('a populated user_version 18 database (as main left it) upgrades to 20: user_version, node columns, task.scope, task.changed and the model and effort columns',()=>{
+test('a populated user_version 18 database (as 1.1 left it) upgrades: user_version, node columns, task.scope, task.changed and the model and effort columns',()=>{
  const db=new Database(':memory:');
  for(let v=0;v<18;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
  expect(userVersion(db)).toBe(18);
@@ -231,8 +231,8 @@ test('a populated user_version 18 database (as main left it) upgrades to 20: use
  const corrected=task('done','',{compacted:1,ended:10});
  db.run("UPDATE task SET correction='pushed',correction_sha='def',corrected_at=20 WHERE id=?",[corrected]);
  expect(migrate(db)).toEqual({from:18,to:schemaVersion});
- expect(userVersion(db)).toBe(20);
- expect(schemaVersion).toBe(20);
+ expect(userVersion(db)).toBe(schemaVersion);
+ expect(schemaVersion).toBe(21);
  expect(db.query('SELECT pin,replaced_by,replaced_at,forgotten_at FROM node ORDER BY pin').all()).toEqual([
   {pin:'gone',replaced_by:null,replaced_at:null,forgotten_at:7},{pin:'new',replaced_by:null,replaced_at:null,forgotten_at:null},{pin:'old',replaced_by:'new',replaced_at:5,forgotten_at:null}]);
  const changed=(id:number)=>db.query<{changed:number,verdict:string|null},[number]>('SELECT changed,verdict FROM task WHERE id=?').get(id);
@@ -241,17 +241,17 @@ test('a populated user_version 18 database (as main left it) upgrades to 20: use
  expect([done,review,shipped,reopened].map(changed)).toEqual([{changed:1,verdict:null},{changed:0,verdict:'approve'},{changed:1,verdict:null},{changed:0,verdict:null}]);
  // A fresh database ends at the same version and shape.
  const fresh=new Database(':memory:');
- expect(migrate(fresh)).toEqual({from:0,to:20});
- expect(userVersion(fresh)).toBe(20);
+ expect(migrate(fresh)).toEqual({from:0,to:schemaVersion});
+ expect(userVersion(fresh)).toBe(schemaVersion);
  expect(shape(fresh)).toEqual(shape(db));
 });
 
-test('a populated user_version 14 database (as 1.0.6 left it) upgrades to 20: node columns added, task.changed filled in',()=>{
+test('a populated user_version 14 database (as 1.0.6 left it) upgrades: node columns added, task.changed filled in',()=>{
  const db=new Database(':memory:');
  for(let v=0;v<14;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
  db.run("INSERT INTO node (pin,login,agents,seen_at) VALUES ('n','alice',2,5)");
  db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,patch,verdict) VALUES ('o/r','pr',1,'abc','fix','t','done',1,'diff --git a/a b/a\n',NULL),('o/r','pr',1,'abc','review','t','done',1,'','approve')");
- expect(migrate(db)).toEqual({from:14,to:20});
+ expect(migrate(db)).toEqual({from:14,to:schemaVersion});
  expect(db.query('SELECT pin,login,agents,seen_at,replaced_by,replaced_at,forgotten_at FROM node').all()).toEqual([{pin:'n',login:'alice',agents:2,seen_at:5,replaced_by:null,replaced_at:null,forgotten_at:null}]);
  expect(db.query('SELECT changed,verdict FROM task ORDER BY id').all()).toEqual([{changed:1,verdict:null},{changed:0,verdict:'approve'}]);
  const fresh=new Database(':memory:');migrate(fresh);
