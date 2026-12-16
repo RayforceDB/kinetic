@@ -6,6 +6,7 @@ import { ago, cost, span, tokens } from "../format";
 import { nodePath, personPath, projectPath, taskPath } from "../route";
 import { AgentMark, Avatar, Empty, Link, Section, useTick, RoleTag } from "../ui";
 import { groupNodes } from "../node-groups";
+import { HubUpdate } from "./hub-update";
 
 // The computers that run agents for this hub. Operators see every node and may hold one (it takes
 // no new work) or hand back what it runs; a signed-in contributor sees their own; signed out, only
@@ -198,6 +199,7 @@ export function Nodes() {
           {signedIn && data ? <div className={outdated ? "upd-stat" : undefined}><dt><L.ArrowUpCircle aria-hidden="true" /> Can update</dt><dd>{outdated}<span className="sub">{list.find((n) => n.latest)?.latest ? `to ${list.find((n) => n.latest)!.latest}` : "nodes"}</span></dd></div> : null}
         </dl>
       </div>
+      {signedIn && s.viewer.operator && (s.status === "live" ? <HubUpdate /> : <p className="quiet">Hub update status will refresh when the board reconnects.</p>)}
       {!signedIn ? (
         <Empty pic="hand" title={`${s.agents.nodes} node${s.agents.nodes === 1 ? "" : "s"} online, ${s.agents.agents} agent${s.agents.agents === 1 ? "" : "s"} ready.`}>
           <p>Who runs which node is shown only to its owner and the hub's operators. {s.session.signIn ? <><a href={signInUrl()}>Sign in with GitHub</a> to see yours.</> : null}</p>
