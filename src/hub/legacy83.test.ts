@@ -1,0 +1,100 @@
+import {test,expect} from 'bun:test';
+import {Database} from 'bun:sqlite';
+import {migrate} from './schema';
+import {store} from './store';
+import {coordinator} from './coordinator';
+import {githubApp} from './github-app';
+import {branchName,marker,publisher} from './publish';
+import {fakeGitHub} from './testing';
+
+const repo='octo/project',original=`https://github.com/${repo}/pull/10`,child=`https://github.com/${repo}/pull/11`;
+const patch='diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n';
+function fixture(){
+ const db=new Database(':memory:');migrate(db);
+ const gh=fakeGitHub(),head=gh.addRepo(9,{id:100,full_name:repo,files:{a:'old\n'}});
+ const app=githubApp({appId:1,privateKey:gh.key,fetch:gh.fetch});
+ const user={login:'kinetic[bot]',id:99};
+ gh.refs.set(`${repo} ${branchName(1)}`,head);
+ const items=gh.items.get(repo)!;
+ items.push({number:10,title:'Original',labels:[],user,pr:{head,headRef:branchName(1)}});
+ const follow={number:11,title:'Follow-up to #10',labels:[],user,body:`Follows up on #10.\n\n${marker(2)}`,
+  pr:{head,headRef:branchName(2),base:branchName(1)}};
+ items.push(follow);
+ db.run('INSERT INTO projects(repo_id,full_name,installation_id,active,synced_at) VALUES(100,?,9,1,0)',[repo]);
+ db.run(`INSERT INTO task(id,repo,kind,number,ref,target,role,title,state,patch,pull_url,published_at,created_at,ended_at) VALUES
+  (1,?,'issue',6,?,'main','fix','Original','done','',?,1,1,1),
+  (2,?,'pr',10,?,?,'fix','Correction','done',?,NULL,NULL,1,?)`,[repo,head,original,repo,head,branchName(1),patch,Date.now()]);
+ db.run("INSERT INTO attempt(task,n,node,account,login,assigned_at,outcome) VALUES(2,1,'n',7,'alice',1,'done')");
+ const restart=()=>{const s=store(db),coord=coordinator(s);return {...publisher(s,coord,app,()=>{},{delays:[]}),coord}};
+ const receipts=()=>db.query<{data:string},[]>("SELECT data FROM event WHERE subject='2' AND type='task.published' ORDER BY seq").all().map(e=>JSON.parse(e.data));
+ const writes=()=>gh.calls.filter(c=>/^(POST|PATCH|DELETE) .*\/(git\/|pulls$)/.test(c));
+ return {db,gh,items,follow,restart,receipts,writes};
+}
+
+for(const posted of [false,true])test(`legacy child: recover pull receipt with comment ${posted?'already published':'outstanding'}`,async()=>{
+ const {db,gh,items,follow,restart,receipts,writes}=fixture();
+ try{
+  if(posted){
+   items[1]={...follow,state:'closed'};
+   db.run("UPDATE task SET comment_url='saved',published_at=42 WHERE id=2");
+  }
+  const p=restart();await p.pending();
+  expect(p.coord.task(2)).toMatchObject({pull_url:child,correction:null,correction_sha:null,corrected_at:null,publish_error:null});
+  expect(p.coord.tasksForPull(repo,10).map(t=>t.id)).toEqual([1]);
+  expect(p.coord.tasksForPull(repo,11).map(t=>t.id)).toEqual([2]);
+  if(posted)expect(p.coord.task(2)).toMatchObject({comment_url:'saved',published_at:42});
+  else{
+   const body=gh.comments.get(`${repo}#10`)![0]!.body;
+   expect(body).toContain('@alice');expect(body).toContain(`Proposed change: ${child}`);
+  }
+  const again=restart();await again.pending();await again.republish(2,{force:true});
+  expect(receipts()).toEqual([{kind:'pull_request',url:child},...posted?[]:[{kind:'comment',url:p.coord.task(2)!.comment_url}]]);
+  expect(gh.calls.filter(c=>c.startsWith('POST ')&&c.endsWith('/comments'))).toHaveLength(posted?0:1);
+  expect(writes()).toEqual([]);
+ }finally{db.close()}
+});
+
+test('ambiguous, unmarked and transient child results fail closed; retry after lost comment response reuses both receipts',async()=>{
+ const {db,gh,items,follow,restart,receipts,writes}=fixture();
+ try{
+  items.push({...follow,number:12});
+  const p=restart();await p.pending();
+  expect(p.coord.task(2)).toMatchObject({pull_url:null,published_at:null,publish_tries:1});
+  items.pop();items[1]={...follow,body:marker(22)};
+  await p.republish(2,{force:true});
+  expect(p.coord.task(2)!.publish_error).toBeTruthy();
+  items[1]=follow;
+  gh.limits.fail={call:`GET /repos/${repo}/pulls?`,status:502,times:1};
+  await p.pending();expect(p.coord.task(2)!.publish_error).toContain('502');
+  expect(receipts()).toEqual([]);
+  gh.limits.fail={call:`GET /repos/${repo}/issues/10/comments`,status:502,times:1};
+  await p.pending();expect(receipts()).toEqual([{kind:'pull_request',url:child}]);
+  gh.comments.set(`${repo}#10`,[{id:1,html_url:'existing',body:marker(2)}]);
+  await restart().pending();
+  expect(receipts()).toEqual([{kind:'pull_request',url:child},{kind:'comment',url:'existing'}]);
+  expect(writes()).toEqual([]);
+ }finally{db.close()}
+});
+
+test('empty lookup still allows one attributed correction, never a new child',async()=>{
+ const {db,gh,items,restart,writes}=fixture();
+ try{
+  items.pop();const p=restart();await p.pending();await restart().pending();
+  expect(p.coord.task(2)!.correction).toBe('pushed');
+  expect(gh.commits.get(p.coord.task(2)!.correction_sha!)!.message).toContain('Co-authored-by: alice');
+  expect(writes().filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
+  expect(gh.pulls).toEqual([]);
+ }finally{db.close()}
+});
+
+test('startup with a saved comment is receipt-only, even after a lookup failure',async()=>{
+ const {db,gh,items,restart,writes,receipts}=fixture();
+ try{
+  db.run("UPDATE task SET comment_url='saved',published_at=42 WHERE id=2");
+  gh.limits.fail={call:`GET /repos/${repo}/pulls?`,status:502,times:1};
+  await restart().pending();
+  items.pop();const p=restart();await p.pending();
+  expect(p.coord.task(2)).toMatchObject({published_at:42,comment_url:'saved',pull_url:null,publish_error:null});
+  expect(writes()).toEqual([]);expect(receipts()).toEqual([]);
+ }finally{db.close()}
+});

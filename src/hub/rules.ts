@@ -3,6 +3,10 @@ import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
 
+// Verdicts belong only to the head examined. Review/audit roles need a fresh
+// pass even when their output omitted the verdict line (including older tasks).
+export const isReview=(t:Pick<Task,'role'|'verdict'>)=>t.verdict!=null||/(^|-)(review|audit)(-|$)/.test(t.role);
+
 // Pipeline rules (HUB.md, Rules): the follow-ups a project always wants, opened by the hub itself
 // instead of one assignment at a time. A rule says on which triggers, for which items (when), which
 // roles get a task: when a pull request Kinetic opened gets a head, review it and audit it four ways
@@ -135,9 +139,10 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const now=i.kind==='pr'?coord.currentHead(i.repo,i.number):null;
    if(now&&now!==head){skipped.push({role:r.role,reason:'older-head'});continue}
    // Never the same work twice: a task for this item, role and head (for an issue, any live or finished one) is enough.
-   // A head a task of the role made itself (its correction, publish.ts) is that role's work done.
+   // A writer's correction is its own work, but never a review of the resulting head.
    const had=i.kind==='pr'
-    ?db.query<{id:number},[string,number,string,string]>("SELECT id FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND role=?3 AND (ref=?4 OR correction_sha=?4) AND parent IS NULL ORDER BY id DESC LIMIT 1").get(i.repo,i.number,r.role,head)
+    ?db.query<Pick<Task,'id'|'role'|'ref'|'verdict'>,[string,number,string,string]>("SELECT id,role,ref,verdict FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND role=?3 AND (ref=?4 OR correction_sha=?4) AND parent IS NULL ORDER BY id DESC").all(i.repo,i.number,r.role,head)
+      .find(t=>t.ref===head||!isReview(t))
     :db.query<{id:number},[string,number,string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(i.repo,i.number,r.role);
    if(had){skipped.push({role:r.role,reason:'exists',task:String(had.id)});continue}
    if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND head=?').get(i.repo,i.number,r.role,head)){skipped.push({role:r.role,reason:'exists'});continue}
@@ -226,14 +231,15 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    }
    return out;
   },
-  // A pull request moved to a new head: what was done for an older one is stale, except the correction
+  // A pull request moved to a new head: what was done for an older one is stale, except a writer's correction
   // that moved it there (its own commit is the new head, publish.ts).
   headMoved(repo:string,number:number,head:string){
    return store.write(emit=>{
     // Only the head the pull request is at now makes others stale, never an older one told late.
     const now=coord.currentHead(repo,number);
     if(now&&now!==head)return 0;
-    const rows=db.query<{id:number,ref:string},[string,number,string]>("SELECT id,ref FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL AND state='done' AND ref<>?3 AND stale_at IS NULL AND (correction_sha IS NULL OR correction_sha<>?3)").all(repo,number,head);
+    const rows=db.query<Pick<Task,'id'|'role'|'ref'|'verdict'|'correction_sha'>,[string,number,string]>("SELECT id,role,ref,verdict,correction_sha FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL AND state='done' AND ref<>?3 AND stale_at IS NULL").all(repo,number,head)
+     .filter(t=>t.correction_sha!==head||isReview(t));
     for(const t of rows){
      db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);
      emit('task.stale',String(t.id),{repo,number,ref:t.ref,head},true);

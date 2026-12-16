@@ -211,6 +211,31 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   throw new Skipped('moved',`Branch ${branch} of ${repo}#${t.number} moved to ${String(again??'nowhere').slice(0,12)} while the correction was written; Kinetic does not overwrite work pushed since. (${url})`);
  }
 
+ // The old publisher could have opened a follow-up and died before saving its URL.
+ // Look for the PR, not the ref (deleted after closing, or created without a PR).
+ // Only an empty list licenses a correction. Two results already mean ambiguity.
+ async function legacyPull(t:Task,inst:number):Promise<string|null>{
+  const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!;
+  const {body}=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=2`,undefined,[200]);
+  if(Array.isArray(body)&&body.length===0)return null;
+  const pr=Array.isArray(body)&&body.length===1?record(body[0]):null;
+  const target=t.target??t.base;
+  const sameRepo=(r:unknown)=>String(record(r)?.full_name??'').toLowerCase()===repo.toLowerCase();
+  if(!pr||!Number.isSafeInteger(pr.number)||pr.number<=0||pr.number===t.number||
+   typeof pr.html_url!=='string'||pr.html_url.toLowerCase()!==`https://github.com/${repo.toLowerCase()}/pull/${pr.number}`||
+   pr.head?.ref!==branch||!sameRepo(pr.head.repo)||!sameRepo(pr.base?.repo)||
+   (target&&pr.base.ref!==target)||typeof pr.body!=='string'||!pr.body.includes(marker(t.id))||
+   coord.tasksForPull(repo,pr.number).length)throw Error(`Cannot uniquely verify legacy pull request for ${repo}:${branch}`);
+  return pr.html_url;
+ }
+
+ function savePull(t:Task,url:string){
+  store.write(emit=>{
+   db.run('UPDATE task SET pull_url=?,publish_error=NULL WHERE id=?',[url,t.id]);
+   emit('task.published',String(t.id),{url,kind:'pull_request'},true);
+  });
+ }
+
  async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean):Promise<string>{
   const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!;
   const existing=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=1`);
@@ -314,7 +339,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(!t||t.parent!==null||t.state!=='done'||t.publish_tries>=maxTries)return;
   // A published task is done with, except when its comment is out but its patch has no pull request yet:
   // task_republish opens it, and a retry after that failed tries again.
-  if(t.published_at!==null&&!(pullMissing(t)&&(mode==='explicit'||mode==='auto'&&t.publish_error!==null)))return;
+  // Only a resumed or explicitly retried task can predate corrections. For an
+  // already published comment, startup recovers a receipt only, never pushes.
+  const legacy=mode!=='first'&&t.kind==='pr'&&pullMissing(t)&&!t.correction&&!t.correction_sha;
+  const receiptOnly=legacy&&mode==='auto'&&t.published_at!==null;
+  if(!receiptOnly&&t.published_at!==null&&!(pullMissing(t)&&(mode==='explicit'||mode==='auto'&&t.publish_error!==null)))return;
   const fail=(error:string)=>{
    const tries=t.publish_tries+1,retry_at=later(id,tries);
    store.write(emit=>{
@@ -328,11 +357,17 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(inst===null)return fail('The project is not registered');
   const people=coord.contributors(id);
   try{
-   if(mode==='auto'&&!t.pull_url&&!t.comment_url){
+   let pull=t.pull_url,fix:Correction|null=null;
+   if(legacy){
+    pull=await legacyPull(t,inst);
+    if(pull)savePull(t,pull);
+    else if(receiptOnly&&t.publish_error)store.write(()=>db.run('UPDATE task SET publish_error=NULL WHERE id=?',[id]));
+    if(receiptOnly||(pull&&t.comment_url&&t.published_at!==null))return;
+   }
+   if(mode==='auto'&&!pull&&!t.comment_url){
     const s=await stale(t,inst);
     if(s)return skip(t,s);
    }
-   let pull=t.pull_url,fix:Correction|null=null;
    // A pull request's patch: a correction of that pull request, never another pull request (a task that
    // opened one before corrections existed keeps it).
    if(t.kind==='pr'){
@@ -362,7 +397,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    else if(!pull&&t.patch.trim()){
     try{
      pull=await openPull(t,inst,people,force);
-     store.write(emit=>{db.run('UPDATE task SET pull_url=? WHERE id=?',[pull,id]);emit('task.published',String(id),{url:pull,kind:'pull_request'},true)});
+     savePull(t,pull);
     }catch(e){
      // An issue's fix the default branch already has is not published at all; a pull request's
      // result still leaves its comment, as does a patch that cannot become a commit.
@@ -386,16 +421,18 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }catch(e){fail(String((e as Error)?.message??e))}
  }
 
- const publish=(id:number,mode:Mode='first',force=false)=>{
+ const publish=(id:number,mode:Mode='auto',force=false)=>{
   let p=running.get(id);
   if(!p){p=run(id,mode,force).finally(()=>running.delete(id));running.set(id,p)}
   return p;
  };
- store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject))});
+ store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  return {
   publish,
-  // At start: everything finished but not yet published, unless it is no longer wanted (stale).
-  pending:()=>Promise.all(db.query<{id:number},[number]>("SELECT id FROM task WHERE state='done' AND parent IS NULL AND published_at IS NULL AND publish_tries<? ORDER BY id").all(maxTries).map(r=>publish(r.id,'auto'))),
+  // Resume unfinished publications and look for missing legacy receipts even after a comment.
+  pending:()=>Promise.all(db.query<{id:number},[number]>(`SELECT id FROM task WHERE state='done' AND parent IS NULL AND publish_tries<?
+   AND (published_at IS NULL OR (kind='pr' AND pull_url IS NULL AND correction IS NULL AND correction_sha IS NULL
+    AND corrected_at IS NULL AND trim(patch)<>'')) ORDER BY id`).all(maxTries).map(r=>publish(r.id,'auto'))),
   // Publishes a finished task again from the start (task_republish): its tries and error are reset.
   // Refused, with the reason, for a task that is not a finished top-level one, or (unless force) whose
   // pull request moved past the head it was done for.

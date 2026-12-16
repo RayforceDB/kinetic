@@ -1,12 +1,12 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {isRepo,isRoleName} from '../shared/bus';
-import {Refused,type Coordinator,type Opening} from './coordinator';
+import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {readText} from './http';
 import {applyRepos,dropInstallation,listProjects,syncProjects} from './registry';
 import {ITEM_EVENTS,itemEvents} from './item-events';
 import type {Store} from './store';
-import type {Rules,RuleItem} from './rules';
+import {isReview,type Rules,type RuleItem} from './rules';
 
 // Where tasks come from: the GitHub App's webhooks, verified with the webhook
 // secret, and one reconciliation pass at start-up. A label `kinetic` opens a
@@ -228,15 +228,16 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    if(o)await rules.fire(['pull_request.kinetic','pull_request.opened'],ruleItem('pr',pr,o));
   })().catch(err=>log({level:'error',job:'rules',repo,number,error:String((err as Error)?.message??err).slice(0,300)}));
  });
- // Whether a label that stays on an item still asks for a role's work (a push, reopening, the
- // reconciliation at start): done for an issue at all; for a pull request at this head, or at a head the
- // role's own correction made, or ever by a task of the role that wrote a patch there. A writer is asked
- // again only explicitly (the label added again, item_give, a rule), so a persistent label never replays
- // corrections, its own or a skipped one's, push after push. A role that writes nothing (a review) runs
- // again at each new head. (A task that opened its own pull request before corrections existed is a writer too.)
- const finished=(repo:string,number:number,role:string,ref:string|null)=>!!db.query(
-  `SELECT 1 FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND role=?3 AND parent IS NULL AND state='done'${ref?" AND (ref=?4 OR correction_sha=?4 OR patch<>'' OR correction IS NOT NULL OR pull_url IS NOT NULL)":''} LIMIT 1`)
-  .get(...(ref?[repo,number,role,ref]:[repo,number,role]) as [string,number,string]);
+ // A persistent label requests a review once per head. A stray patch (even a
+ // published correction) cannot turn a reviewer into a one-shot writer. Keep
+ // the no-replay guard for writers, including skipped and legacy writes.
+ const finished=(repo:string,number:number,role:string,ref:string|null)=>{
+  const done="FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND role=?3 AND parent IS NULL AND state='done'";
+  if(!ref)return !!db.query(`SELECT 1 ${done} LIMIT 1`).get(repo,number,role);
+  return db.query<Pick<Task,'ref'|'role'|'verdict'>,[string,number,string,string]>(
+   `SELECT ref,role,verdict ${done} AND (ref=?4 OR correction_sha=?4 OR patch<>'' OR correction IS NOT NULL OR pull_url IS NOT NULL)`)
+   .all(repo,number,role,ref).some(t=>t.ref===ref||!isReview(t));
+ };
  // Opens tasks for a project's labelled open items, and cancels live tasks whose label or item is gone.
  async function reconcileProject(repo:string){
   if(!app)return {opened:0,cancelled:0};
