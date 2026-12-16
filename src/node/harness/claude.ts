@@ -76,13 +76,13 @@ const kinetic=(name:string)=>name.startsWith('mcp__kinetic__')?name.slice(14):un
 export const claude:Harness={
  name:'claude',label:'Claude Code',bin:'claude',limit:'Claude usage limit',delivery:'hook',
  env:home=>({CLAUDE_CONFIG_DIR:home,DISABLE_AUTOUPDATER:'1'}),
- launch({bin,kinetic:dir,mcp,hook,model}){
+ launch({bin,kinetic:dir,mcp,hook,model,effort}){
   const file=mcp?join(dir,'mcp.json'):null;
   if(file)writeFileSync(file,JSON.stringify({mcpServers:{kinetic:{type:'http',url:mcp!.url,headers:{Authorization:`Bearer ${mcp!.token}`}}}},null,1),{mode:0o600});
   const settings=hook?['--settings',JSON.stringify({hooks:{
    PostToolUse:[{matcher:'*',hooks:[{type:'command',command:hookCommand(hook,'PostToolUse')}]}],
    Stop:[{hooks:[{type:'command',command:hookCommand(hook,'Stop')}]}]}})]:[];
-  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[],...model?['--model',model]:[],...settings],env:{}};
+  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[],...model?['--model',model]:[],...effort&&claude.efforts!.includes(effort)?['--effort',effort]:[],...settings],env:{}};
  },
  parser(now){
   const usage=usageTracker(),models=modelTracker();
@@ -120,4 +120,9 @@ export const claude:Harness={
  login:{argv:bin=>[bin,'auth','login'],help:['Claude prints a link: open it in your browser, approve, and paste the code back here.','It uses your Claude subscription (Pro or Max) or an Anthropic Console account.']},
  // Claude Code's own aliases (claude --help: "an alias for the latest model"); a full name like claude-opus-5-5 works too.
  models:{list:['fable','opus','sonnet','haiku']},
+ efforts:['low','medium','high','xhigh','max'],
+ // A role's tiers as Claude Code's aliases for the latest model of each family (#84); a model the
+ // contributor named is of the family its name says (fable is above opus).
+ tiers:{fast:'haiku',standard:'sonnet',strong:'opus'},
+ tierOf:model=>/haiku/i.test(model)?'fast':/sonnet/i.test(model)?'standard':/opus|fable/i.test(model)?'strong':null,
 };

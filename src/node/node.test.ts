@@ -58,7 +58,7 @@ test('the node proves its key, says what it is ready for, runs an assignment and
  expect(typeof ready.params.name).toBe('string');expect(typeof ready.params.version).toBe('string');
  expect(ready.params).toMatchObject({agents:2,projects:'all',limit:2,paused:false});
  // What the hub's Nodes view shows: each agent CLI and its state.
- expect(ready.params.agents_detail.find((a:any)=>a.name==='claude')).toEqual({name:'claude',state:'ready',running:0,model:'default'});
+ expect(ready.params.agents_detail.find((a:any)=>a.name==='claude')).toEqual({name:'claude',state:'ready',running:0,model:'default',tiers:['fast','standard','strong'],effort:'max'});
  const answer=await t.bus.call('task.assign',assignment({mcp:{url:'https://hub.example/mcp',token:'tok'}}));
  expect(answer.result).toEqual({accepted:true});
  const done=await t.bus.waitFor(g=>g.method==='task.done');
@@ -626,3 +626,90 @@ test('the snapshot offers what ready offers: none while stopping, draining for a
   expect(n.snapshot().offer).toEqual({agents:0,held:0});
  }finally{await n.stop(1000);bus.stop()}
 },30_000);
+
+// #84: a role's model tier and effort, the contributor's caps, and what the run reports.
+const started=(t:ReturnType<typeof node>)=>t.bus.got.filter(g=>g.method==='task.journal').flatMap(g=>g.params.entries).find((e:any)=>e.type==='kinetic.start');
+test('a role\'s tier and effort run on the CLI\'s own model and option, and the journal and usage say so',async()=>{
+ const t=node();
+ await t.bus.waitFor(g=>g.method==='ready');
+ const answer=await t.bus.call('task.assign',assignment({role:{name:'review',prompt:'Review it.',model:'strong',effort:'high'}}));
+ expect(answer.result).toEqual({accepted:true});
+ const done=await t.bus.waitFor(g=>g.method==='task.done');
+ const argv=t.calls()[0].argv as string[];
+ expect(argv.slice(argv.indexOf('--model'),argv.indexOf('--model')+2)).toEqual(['--model','opus']);
+ expect(argv.slice(argv.indexOf('--effort'),argv.indexOf('--effort')+2)).toEqual(['--effort','high']);
+ expect(started(t)).toMatchObject({agent:'claude',model:'opus',effort:'high',tier:'strong'});
+ expect(done.params.usage).toMatchObject({tier:'strong',effort:'high'});
+ expect(done.params.usage.effort_unsupported).toBeUndefined();
+ expect(t.bus.got.filter(g=>g.method==='task.usage').every(g=>check['task.usage'](g.params)&&g.params.tier==='strong'&&g.params.effort==='high')).toBe(true);
+ await idle(t.n);await t.close();
+});
+
+test('without a role setting or a cap the command line is as before; a cap holds for every task',async()=>{
+ const t=node();
+ await t.bus.waitFor(g=>g.method==='ready');
+ await t.bus.call('task.assign',assignment());
+ await t.bus.waitFor(g=>g.method==='task.done');await idle(t.n);
+ const plain=t.calls()[0].argv as string[];
+ expect(plain).not.toContain('--model');expect(plain).not.toContain('--effort');
+ expect(started(t)).toEqual({type:'kinetic.start',agent:'claude'});
+ // A cap with no default: an unconstrained task runs at the cap, never at a CLI default that may be above it.
+ setAgent(t.db,'claude',{maxTier:'standard',maxEffort:'medium'});t.n.refresh();
+ await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents_detail.find((a:any)=>a.name==='claude').effort==='medium');
+ expect(t.bus.got.filter(g=>g.method==='ready').at(-1)!.params.agents_detail.find((a:any)=>a.name==='claude')).toMatchObject({tiers:['fast','standard'],effort:'medium'});
+ await t.bus.call('task.assign',assignment({task:'t2'}));
+ await t.bus.waitFor(g=>g.method==='task.done'&&g.params.task==='t2');await idle(t.n);
+ expect(t.calls()[1].argv).toEqual(expect.arrayContaining(['--model','sonnet','--effort','medium']));
+ await t.close();
+});
+
+test('a task above the contributor\'s cap is handed back, never run below the role\'s setting',async()=>{
+ const t=node();
+ setAgent(t.db,'claude',{maxTier:'standard'});
+ await t.bus.waitFor(g=>g.method==='ready');
+ const answer=await t.bus.call('task.assign',assignment({role:{name:'review',prompt:'Review it.',model:'strong'}}));
+ expect(answer.error?.code).toBe(codes.busy);
+ expect(answer.error?.message).toContain('capped at standard');
+ const y=await t.bus.waitFor(g=>g.method==='task.yield');
+ expect(y.params).toMatchObject({task:'t1',reason:'limit'});
+ expect(t.calls()).toHaveLength(0);
+ expect(recent(t.db).find(a=>a.kind==='handed-off')?.text).toContain('not taken');
+ // An effort above the effort cap is refused the same way; one within it runs.
+ setAgent(t.db,'claude',{maxTier:null,maxEffort:'medium'});t.n.refresh();
+ expect((await t.bus.call('task.assign',assignment({task:'t2',role:{name:'fix',prompt:'Fix.',effort:'high'}}))).error?.code).toBe(codes.busy);
+ expect((await t.bus.call('task.assign',assignment({task:'t3',role:{name:'fix',prompt:'Fix.',effort:'low'}}))).result).toEqual({accepted:true});
+ await t.bus.waitFor(g=>g.method==='task.done'&&g.params.task==='t3');await idle(t.n);
+ expect(t.calls()[0].argv).toEqual(expect.arrayContaining(['--effort','low']));
+ await t.close();
+});
+
+test('the contributor\'s default model runs when it meets the role\'s tier, else the role\'s',async()=>{
+ const t=node();
+ setAgent(t.db,'claude',{model:'claude-opus-5-5'});
+ await t.bus.waitFor(g=>g.method==='ready');
+ await t.bus.call('task.assign',assignment({role:{name:'triage',prompt:'Triage.',model:'standard'}}));
+ await t.bus.waitFor(g=>g.method==='task.done');await idle(t.n);
+ expect(t.calls()[0].argv).toEqual(expect.arrayContaining(['--model','claude-opus-5-5']));
+ expect(started(t)).toMatchObject({model:'claude-opus-5-5',tier:'strong'});
+ setAgent(t.db,'claude',{model:'haiku'});
+ await t.bus.call('task.assign',assignment({task:'t2',role:{name:'review',prompt:'Review.',model:'strong'}}));
+ await t.bus.waitFor(g=>g.method==='task.done'&&g.params.task==='t2');await idle(t.n);
+ expect(t.calls()[1].argv).toEqual(expect.arrayContaining(['--model','opus']));
+ await t.close();
+});
+
+test('a CLI without an effort option runs a role\'s effort as it would and says it was not applied; one without tiers takes no tiered task',async()=>{
+ const t=node('edit',{agents:['gemini']});
+ const ready=await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents>0);
+ expect(ready.params.agents_detail.find((a:any)=>a.name==='gemini')).toMatchObject({tiers:[]});
+ expect(ready.params.agents_detail.find((a:any)=>a.name==='gemini').effort).toBeUndefined();
+ expect((await t.bus.call('task.assign',assignment({role:{name:'fix',prompt:'Fix.',model:'fast'}}))).error?.code).toBe(codes.busy);
+ expect((await t.bus.call('task.assign',assignment({task:'t2',role:{name:'fix',prompt:'Fix.',effort:'high'}}))).result).toEqual({accepted:true});
+ const done=await t.bus.waitFor(g=>g.method==='task.done'&&g.params.task==='t2');await idle(t.n);
+ expect(t.calls()[0].argv.join(' ')).not.toContain('high');
+ expect(started(t)).toMatchObject({agent:'gemini',effort_unsupported:'high'});
+ expect(started(t).effort).toBeUndefined();
+ expect(done.params.usage).toMatchObject({effort_unsupported:'high'});
+ expect(done.params.usage.effort).toBeUndefined();
+ await t.close();
+});

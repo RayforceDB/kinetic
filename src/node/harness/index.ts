@@ -6,11 +6,13 @@ import {codex} from './codex';
 import {gemini} from './gemini';
 import {opencode} from './opencode';
 import {makeCache,toolchainEnv} from '../toolchain';
-import {AGENT_NAMES,type AgentName,type AuthState,type Harness} from './types';
+import {AGENT_NAMES,type AgentName,type AuthState,type Effort,type Harness} from './types';
 export * from './types';
 
 export const HARNESSES:Record<AgentName,Harness>={claude,codex,gemini,opencode};
 export const harness=(name:AgentName)=>HARNESSES[name];
+/** The effort a run of this agent gets on its command line: the one asked for when its CLI takes it, else null (unset, or no such option). */
+export const appliedEffort=(name:AgentName,effort:Effort|null|undefined):Effort|null=>effort&&HARNESSES[name].efforts?.includes(effort)?effort:null;
 /** ~/.kinetic, or KINETIC_STATE in the environment. */
 export const stateDir=(env:Record<string,string|undefined>=process.env)=>env.KINETIC_STATE||join(env.HOME||homedir(),'.kinetic');
 /** Where an agent keeps its config and login: ~/.kinetic/NAME. */

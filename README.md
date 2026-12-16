@@ -126,6 +126,29 @@ in the CLI's own config. The dashboard shows it on each running task, the
 hub on the task's page, the Nodes view and the people pages, and the brain
 sees chosen and actual models in `capacity` to give hard work to strong ones.
 
+**Roles choose how hard to think; you cap it.** A role on the hub may ask for
+a model tier (`fast`, `standard`, `strong`) and an effort (`low` to `max`)
+for its tasks: a review of C code wants the strongest model at high effort, a
+triage does not. For such a task your node runs Claude Code on the role's tier
+(`haiku`, `sonnet`, `opus`) and effort, or on your own chosen model and effort
+when they are at least that. You pay the quota, so you may cap each agent:
+
+```sh
+kinetic agents cap claude standard medium   # never above sonnet, never above effort medium
+kinetic agents cap claude any               # lifts the tier cap, keeps the effort cap
+kinetic agents cap claude any any           # no caps
+```
+
+A cap holds for every task, with or without a role setting (a task without
+one runs at the cap when you chose no model). A task whose role needs more
+than your cap goes to another node: your node says what it will run, and the
+hub only sends it what fits. A chosen model above the tier cap, or one whose
+tier Kinetic cannot tell, is refused with a reason (choose `default` or a
+lower model, or raise the cap). Agent CLIs whose model names say nothing
+reliable about tier (Codex, Gemini CLI, OpenCode) take no task whose role
+names a tier; Gemini CLI and OpenCode have no effort option, so a role's effort
+is not applied there and the hub is told so.
+
 A sign-in that works (in the setup, the dashboard or `kinetic agents login
 NAME`) turns that agent on, unless you turned it off yourself. The screens use
 your terminal's colours at the depth it supports (24-bit with
@@ -141,7 +164,7 @@ your terminal's colours at the depth it supports (24-bit with
 | `kinetic pause` / `resume` | Take no new work and hand running tasks back / take work again |
 | `kinetic limits` | Show limits; `limits agents N`, `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
 | `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
-| `kinetic agents` | Your agents: signed in, version, quota, usage; `agents enable`/`disable NAME...`, `agents login NAME`, `agents model NAME MODEL` (or `default`), `agents update` |
+| `kinetic agents` | Your agents: signed in, version, quota, usage; `agents enable`/`disable NAME...`, `agents login NAME`, `agents model NAME MODEL` (or `default`), `agents cap NAME TIER\|any [EFFORT\|any]`, `agents update` |
 | `kinetic update` | Install the latest release and restart the node on it; running tasks finish first (`--now` hands them back at once). `kinetic update 1.2.3` installs that release; `update auto` / `update off` turn automatic updates on or off |
 | `kinetic version` | Print the version, and whether a newer one is out |
 | `kinetic network` | Show the container's network; `network host` lets agents reach this computer's localhost services too (from the next start), `network default` goes back |

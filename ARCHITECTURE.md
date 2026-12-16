@@ -70,7 +70,7 @@ Event types (the `data` field is JSON):
 | `room.created` | room | `{public}` |
 | `room.message` | room | `{from:{kind:'agent'\|'person'\|'brain', login?, task?}, kind, text, mentions:[...], reply_to?}` |
 | `task.waiting` / `task.resumed` | task id | `{attempt, request}`: an agent waits for a person's approval, then gets it |
-| `task.usage` | task id | `{attempt, input_tokens, output_tokens, cost_usd?, agent?, models?, model?}` (model: the one with the most tokens) |
+| `task.usage` | task id | `{attempt, input_tokens, output_tokens, cost_usd?, agent?, models?, model?, tier?, effort?, effort_unsupported?}` (model: the one with the most tokens; tier, effort: what the node ran it with) |
 | `task.spawned` | task id | `{parent, role, title, by:{login, task}}` |
 | `task.handoff` | task id | `{attempt, from, to:'queue'\|'agent:TASK', note}` |
 | `item.opened` / `item.updated` / `item.closed` | `OWNER/REPO#N` | `{repo, number, kind, title, author, labels, state, merged?, draft?, url, action, by, ...}` (private): any issue or pull request of a project, labelled or not |
@@ -101,13 +101,13 @@ send requests and notifications. Types and validators are in
 
 | method | params | meaning |
 | --- | --- | --- |
-| `ready` | `{agents, projects:'all'\|[repo...], tools?}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. A run the hub no longer counts (cancelled, or lost in a reconnect) that is still stopping lowers `agents` by one until it ended, so the hub's count of open attempts and the node's live runs agree. An assignment the node cannot take is answered with an error and handed straight back (`task.yield`, reason `limit`). `tools {COMMAND: VERSION}`: the toolchains its agents can run (python3, gcc, make, cargo, go, node, javac, ...; Debian packages agents added as `pkg:NAME`; at most 64), looked for at start and after every task. `update {mode, updater, state, to?}`: how the node updates (mode `auto`\|`off`; `updater`: the host's updater is attached; state `current`\|`available`\|`draining`\|`updating`). |
+| `ready` | `{agents, projects:'all'\|[repo...], tools?}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. A run the hub no longer counts (cancelled, or lost in a reconnect) that is still stopping lowers `agents` by one until it ended, so the hub's count of open attempts and the node's live runs agree. An assignment the node cannot take is answered with an error and handed straight back (`task.yield`, reason `limit`). `tools {COMMAND: VERSION}`: the toolchains its agents can run (python3, gcc, make, cargo, go, node, javac, ...; Debian packages agents added as `pkg:NAME`; at most 64), looked for at start and after every task. `update {mode, updater, state, to?}`: how the node updates (mode `auto`\|`off`; `updater`: the host's updater is attached; state `current`\|`available`\|`draining`\|`updating`). `agents_detail [{name, state, ..., tiers?, effort?}]`: each agent CLI; `tiers`, the model tiers it runs a role's task on within its contributor's cap (absent from older nodes, which get no task whose role sets a model or effort), `effort`, the highest effort it runs (absent beside `tiers`: its CLI has no effort option). |
 | `task.journal` | `{task, attempt, n, entries, agent?}` | The agent's events as they happen: messages, tool calls and results, from the agent CLI's JSON stream, each tagged with `agent` (the CLI that wrote it). `n` is the per-attempt sequence, so delivery is idempotent. |
 | `task.checkpoint` | `{task, attempt, n, patch}` | A snapshot of the workspace: `git diff` against the task's base ref, after every agent turn that changed files. |
 | `task.done` | `{task, attempt, output, patch, agent?}` | The final text and the final workspace patch. |
 | `task.yield` | `{task, attempt, reason}` | The contributor paused, a limit was reached, or the agent hit its quota. The work goes back immediately with its journal. |
 | `task.fail` | `{task, attempt, reason}` | The agent or the node failed. |
-| `task.usage` | `{task, attempt, input_tokens, output_tokens, cost_usd?, agent?, models?}` | Tokens and cost so far for this attempt, cumulative, as the agent reports them (cost only when the CLI reports one). `models`: each model the agent ran on with its tokens, `{name: tokens}` (at most 16), from the CLI's output, else the model chosen for the agent or its CLI's config. Sent with every journal batch that changes them and with `task.done`. |
+| `task.usage` | `{task, attempt, input_tokens, output_tokens, cost_usd?, agent?, models?, tier?, effort?, effort_unsupported?}` | Tokens and cost so far for this attempt, cumulative, as the agent reports them (cost only when the CLI reports one). `models`: each model the agent ran on with its tokens, `{name: tokens}` (at most 16), from the CLI's output, else the model chosen for the agent or its CLI's config. `tier`: the tier of the model it ran, when known; `effort`: the effort passed to the CLI; `effort_unsupported`: one asked for that the CLI has no option for (never both). Sent with every journal batch that changes them and with `task.done`. |
 
 The node writes everything to a local outbox before sending it. After a
 reconnect it resends whatever the hub has not acknowledged, so a dropped
@@ -117,7 +117,7 @@ connection loses nothing the node produced.
 
 | method | params | meaning |
 | --- | --- | --- |
-| `task.assign` | `{task, attempt, role:{name,prompt}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. |
+| `task.assign` | `{task, attempt, role:{name,prompt,model?,effort?}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. `role.model` (`fast`\|`standard`\|`strong`) and `role.effort` (`low`..`max`): the tier and effort the task runs with at least (HUB.md, Roles); a node refuses a value it does not know rather than run without it. |
 | `task.cancel` | `{task, attempt, reason}` | Stop, for example because the PR got a new head. |
 | `hub.latest` | `{latest}` | The hub learned of a newer release while the node was connected. |
 | `node.update` | `{latest, by?}` | An operator asks the node to update. It drains first, and goes ahead only when its owner left updates automatic. |
@@ -201,6 +201,15 @@ socket that misses two pings is closed. A closed socket is the event
   task (project, author, requirements); the pump and `capacity` both use it,
   so what capacity calls takeable is what the pump hands out. A node that
   reports no `tools` takes no task that requires any.
+- **What a task runs with.** A role (or a spawned subtask) may set a model
+  tier and an effort its tasks need at least (`RunNeeds`, `TIERS`, `EFFORTS`
+  in `src/shared/bus.ts`). `takes()` also checks them against the agents a
+  node reported (`meets()`), so a node that does not report tiers, or whose
+  contributor capped below them, never gets such a task. On the node,
+  `run-plan.ts` decides what one agent runs (the contributor's default when
+  it meets the floor, else the role's, never above the contributor's cap) and
+  the harness maps the tier to its CLI's model and passes the effort to its
+  option.
 - **Fairness.** Nobody gets a task on their own PR or issue. An account whose
   attempt failed does not get the same task again while someone else is
   eligible. Each task is open to the first eligible free agent; the brain may

@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { parseMessage, check, checkFromHub, request, notify, authMessage, limits, mainModel, isRequires, provides, unmet, PROTOCOL } from './bus';
+import { parseMessage, check, checkFromHub, request, notify, authMessage, limits, mainModel, isRequires, provides, unmet, meets, runsNeeds, PROTOCOL } from './bus';
 
 test('messages are JSON-RPC 2.0 and bounded', () => {
   expect(parseMessage(JSON.stringify(request(1, 'ready', { agents: 1, projects: 'all' })))).toMatchObject({ method: 'ready' });
@@ -181,4 +181,51 @@ test('ready may say how the node updates', () => {
     { mode: 'auto', updater: true, state: 'available', to: 'next' }, 'auto']) expect(ready(bad)).toBeNull();
   expect(check['node.update']({ pin: 'a'.repeat(64) })).not.toBeNull();
   expect(check['node.update']({ pin: 'node' })).toBeNull();
+});
+
+// #84: a role's model tier and effort.
+test('a role\'s model tier and effort are validated wherever they travel', () => {
+  const role = { name: 'review', prompt: 'p' };
+  expect(check['role.define']({ ...role, model: 'strong', effort: 'high' })).not.toBeNull();
+  expect(check['role.define']({ ...role, model: null, effort: null })).not.toBeNull();
+  for (const bad of [{ model: 'opus' }, { model: 'STRONG' }, { effort: 'ultra' }, { effort: 3 }]) expect(check['role.define']({ ...role, ...bad })).toBeNull();
+  const assign = { task: 't', attempt: 1, repo: 'a/b', kind: 'pr', number: 1, ref: 'abc', title: 'x', journal: [], patch: '' };
+  expect(checkFromHub['task.assign']({ ...assign, role: { ...role, model: 'fast', effort: 'max' } })).not.toBeNull();
+  // One the node does not know (a newer hub's) is refused, never run without it.
+  expect(checkFromHub['task.assign']({ ...assign, role: { ...role, model: 'huge' } })).toBeNull();
+  expect(checkFromHub['task.assign']({ ...assign, role: { ...role, effort: 'ultra' } })).toBeNull();
+  const spawn = { role: 'search', title: 't', prompt: 'p' };
+  expect(check['task.spawn']({ ...spawn, model: 'fast', effort: 'low' })).not.toBeNull();
+  expect(check['task.spawn']({ ...spawn, model: null })).toBeNull();
+  const usage = { task: 't', attempt: 1, input_tokens: 1, output_tokens: 1 };
+  expect(check['task.usage']({ ...usage, tier: 'strong', effort: 'high' })).not.toBeNull();
+  expect(check['task.usage']({ ...usage, effort_unsupported: 'high' })).not.toBeNull();
+  expect(check['task.usage']({ ...usage, effort: 'high', effort_unsupported: 'high' })).toBeNull();
+  expect(check['task.usage']({ ...usage, tier: 'opus' })).toBeNull();
+  const ready = (d: Record<string, unknown>) => check.ready({ agents: 1, projects: 'all', agents_detail: [{ name: 'claude', state: 'ready', ...d }] });
+  expect(ready({ tiers: ['fast', 'standard', 'strong'], effort: 'max' })).not.toBeNull();
+  expect(ready({ tiers: [] })).not.toBeNull();
+  for (const bad of [{ tiers: ['opus'] }, { tiers: ['fast', 'fast'] }, { tiers: 'fast' }, { effort: 'ultra' }]) expect(ready(bad)).toBeNull();
+});
+
+test('an agent meets a role\'s tier and effort only when it says it runs them', () => {
+  const all = { tiers: ['fast', 'standard', 'strong'], effort: 'max' };
+  expect(meets({}, {})).toBe(true); // a role without either needs nothing, also of older nodes
+  expect(meets({}, undefined)).toBe(true);
+  expect(meets({}, { model: 'fast' })).toBe(false); // an older node does not say: no tiered task
+  expect(meets({}, { effort: 'low' })).toBe(false);
+  expect(meets(all, { model: 'strong', effort: 'max' })).toBe(true);
+  expect(meets({ tiers: ['fast', 'standard'], effort: 'medium' }, { model: 'strong' })).toBe(false);
+  expect(meets({ tiers: ['fast', 'standard'], effort: 'medium' }, { effort: 'high' })).toBe(false);
+  expect(meets({ tiers: ['fast', 'standard'], effort: 'medium' }, { model: 'standard', effort: 'medium' })).toBe(true);
+  // No effort beside tiers: its CLI has no effort option; the role's effort is not applied, and the run says so.
+  expect(meets({ tiers: [] }, { effort: 'max' })).toBe(true);
+  expect(meets({ tiers: [] }, { model: 'fast' })).toBe(false);
+  // What a hub kept that is not valid meets nothing.
+  expect(meets({ tiers: ['huge'] }, { effort: 'low' })).toBe(false);
+  expect(meets({ tiers: ['fast'], effort: 'ultra' }, { effort: 'low' })).toBe(false);
+  expect(runsNeeds([{ state: 'quota', ...all }, { state: 'ready', tiers: ['fast'] }], { model: 'strong' })).toBe(false);
+  expect(runsNeeds([{ state: 'quota', ...all }, { state: 'ready', ...all }], { model: 'strong' })).toBe(true);
+  expect(runsNeeds(null, { model: 'fast' })).toBe(false);
+  expect(runsNeeds(null, {})).toBe(true);
 });

@@ -283,12 +283,12 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     return {removed:r.name,...r.project?{project:r.project}:{}};
    }
    const r=check['role.define'](params);
-   if(!r)throw new Refused('invalid','role.define takes {name, prompt, base?, project?}: a name of lowercase letters, digits and dashes, starting with a letter, at most 32, a prompt of at most 32 KiB, a project OWNER/NAME for a role of one project, and requires, what its tasks need on a node');
+   if(!r)throw new Refused('invalid','role.define takes {name, prompt, base?, project?}: a name of lowercase letters, digits and dashes, starting with a letter, at most 32, a prompt of at most 32 KiB, a project OWNER/NAME for a role of one project, and requires, what its tasks need on a node; model (fast, standard or strong) and effort (low, medium, high, xhigh or max), what its tasks run with at least (null clears)');
    const current=coord.roleIn(r.name,r.project??'')?.version??0;
    const what=r.project?`${r.name} in ${r.project}`:r.name;
    if(r.base!==undefined&&r.base!==current)
     throw new Refused('stale',!r.base?`A role named ${what} already exists`:current?`${what} changed meanwhile: it is at version ${current} now`:`${what} was removed meanwhile`);
-   const version=coord.defineRole(r.name,r.prompt,by,r.project,r.requires);
+   const version=coord.defineRole(r.name,r.prompt,by,r.project,r.requires,{...r.model!==undefined?{model:r.model}:{},...r.effort!==undefined?{effort:r.effort}:{}});
    const made=coord.roleIn(r.name,r.project??'');
    return {name:r.name,version,...made?.project?{project:made.project}:{}};
   }

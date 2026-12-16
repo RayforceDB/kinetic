@@ -26,7 +26,7 @@ const TOOL:Record<string,string>={command_execution:'shell',file_change:'edit',w
 export const codex:Harness={
  name:'codex',label:'Codex',bin:'codex',package:'@openai/codex',limit:'Codex usage limit',delivery:'hook',
  env:home=>({CODEX_HOME:home}),
- launch({bin,home,mcp,model,hook}){
+ launch({bin,home,mcp,model,effort,hook}){
   let profile:string[]=[];
   if(hook){
    mkdirSync(home,{recursive:true,mode:0o700});
@@ -42,7 +42,7 @@ export const codex:Harness={
    renameSync(tmp,file);
    profile=['-p','kinetic'];
   }
-  return {argv:[bin,'exec','--json','--color','never','--dangerously-bypass-approvals-and-sandbox','--skip-git-repo-check','--ephemeral',...hook?['--dangerously-bypass-hook-trust']:[],...profile,...model?['-m',model]:[],'-'],
+  return {argv:[bin,'exec','--json','--color','never','--dangerously-bypass-approvals-and-sandbox','--skip-git-repo-check','--ephemeral',...hook?['--dangerously-bypass-hook-trust']:[],...profile,...model?['-m',model]:[],...effort&&codex.efforts!.includes(effort)?['-c',`model_reasoning_effort=${toml(effort)}`]:[],'-'],
    env:(mcp?{[MCP_TOKEN_ENV]:mcp.token}:{}) as Record<string,string>};
  },
  parser(now){
@@ -105,6 +105,7 @@ export const codex:Harness={
      .sort((a:any,b:any)=>(a.priority??99)-(b.priority??99)).map((m:any)=>m.slug as string).slice(0,12);
    }catch{return []}
   }},
+ efforts:['low','medium','high','xhigh','max'],
  configuredModel(home){
   // Its top-level model, before the first [table].
   try{return /^\s*model\s*=\s*"([^"]{1,120})"/m.exec(readFileSync(join(home,'config.toml'),'utf8').split(/^\s*\[/m)[0]!)?.[1]??null}catch{return null}

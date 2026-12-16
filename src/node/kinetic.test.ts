@@ -59,7 +59,7 @@ test('settings commands write the database, and a running node is told',async()=
  const json=cli(h,['status','--json']);
  expect(json.code).toBe(0);
  expect(JSON.parse(json.out)).toEqual({paired:false,login:null,hub:expect.any(String),key:true,enabled:false,paused:true,reason:'not enabled',
-  agents:{limit:3,enabled:['claude'],usable:['claude'],list:[{name:'claude',label:HARNESSES.claude.label,model:null,quota:null}]},
+  agents:{limit:3,enabled:['claude'],usable:['claude'],list:[{name:'claude',label:HARNESSES.claude.label,model:null,max_tier:null,max_effort:null,quota:null}]},
   capacity:{limit:3,offered:0,running:0,free:0,wake:null},contribution:{today:0,week:0,total:0},projects:['octo/demo'],
   network:{mode:'default',chosen:'default',pending:false},updates:'auto',hours:null,inside_hours:true,daily:{cap:null,today:0,reached:false},
   usage:{today:{input_tokens:0,output_tokens:0},total:{input_tokens:0,output_tokens:0}},node:{running:false}});
@@ -415,9 +415,9 @@ test('status --json contract: paired, with a running node snapshot (no update vi
  expect(j).toMatchObject({paired:true,login:'hubot',key:true,enabled:true,paused:false,reason:'outside active hours',
   hours,inside_hours:false,daily:{cap:9,today:0,reached:false},projects:['octo/one','octo/two'],updates:'auto'});
  expect(j.agents).toEqual({limit:4,enabled:['claude','codex','gemini'],usable:['codex'],list:[
-  {name:'claude',label:HARNESSES.claude.label,model:'opus-x',quota:{until:'2098-06-07T08:09:10.000Z'}},
-  {name:'codex',label:HARNESSES.codex.label,model:null,quota:null},
-  {name:'gemini',label:HARNESSES.gemini.label,model:null,quota:{until:null}}]});
+  {name:'claude',label:HARNESSES.claude.label,model:'opus-x',max_tier:null,max_effort:null,quota:{until:'2098-06-07T08:09:10.000Z'}},
+  {name:'codex',label:HARNESSES.codex.label,model:null,max_tier:null,max_effort:null,quota:null},
+  {name:'gemini',label:HARNESSES.gemini.label,model:null,max_tier:null,max_effort:null,quota:{until:null}}]});
  expect(j.capacity).toEqual({limit:4,offered:0,running:1,free:0,wake:'2098-06-07T08:09:10.000Z'});
  expect(j.contribution).toEqual({today:0,week:3,total:11});
  expect(j.node).toEqual({running:true,version:pkg.version,online:false,connection:'reconnecting in 5s',tasks:1,outbox:0,update:null,
@@ -494,3 +494,24 @@ test('status --json capacity: the node\'s offer and held slots, and snapshots fr
   expect(text.out).not.toContain('offer');
  }finally{server.stop()}
 },30000);
+
+test('kinetic agents cap sets an agent\'s ceilings, refuses one that conflicts with its model, and status shows them',()=>{
+ const h=home('cap');
+ expect(cli(h,['agents','model','claude','opus']).code).toBe(0);
+ const above=cli(h,['agents','cap','claude','standard']);
+ expect(above.code).toBe(2);
+ expect(above.err).toContain('opus is strong, above the standard cap');
+ expect(cli(h,['agents','model','claude','default']).code).toBe(0);
+ const ok=cli(h,['agents','cap','claude','standard','medium']);
+ expect(ok.code).toBe(0);
+ expect(ok.out).toContain('models up to standard and effort up to medium');
+ // The model may not go above it now; any lifts a ceiling, an omitted effort keeps it.
+ expect(cli(h,['agents','model','claude','opus']).err).toContain('above the standard cap');
+ expect(cli(h,['agents','cap','claude','any']).out).toContain('any model tier and effort up to medium');
+ for(const bad of [['agents','cap','claude','opus'],['agents','cap','claude','fast','ultra'],['agents','cap','nope','fast'],['agents','cap','claude'],['agents','cap','gemini','any','low']])expect(cli(h,bad).code).toBe(2);
+ const db=new Database(join(h,'.kinetic','node.db'));
+ expect(agentChoice(db,'claude')).toMatchObject({model:null,maxTier:null,maxEffort:'medium'});
+ db.close();
+ expect(JSON.parse(cli(h,['status','--json']).out).agents.list[0]).toMatchObject({name:'claude',max_tier:null,max_effort:'medium'});
+ expect(cli(h,['status']).out).toContain('capped at effort medium');
+});

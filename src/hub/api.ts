@@ -79,7 +79,7 @@ export function api(db:Database){
   if(!who)return fail(404,'not-found');
   const recent=db.query<Record<string,unknown>,[number]>(`
    SELECT t.repo,t.number,t.role,substr(t.ref,1,64) AS head,${outcomeSql('a')} AS outcome,a.assigned_at,a.ended_at AS settled_at,
-    a.checkpoint+1 AS steps,a.reason,t.id AS task,t.kind,a.outcome AS ended,a.agent,coalesce(a.models,'{}') AS models,
+    a.checkpoint+1 AS steps,a.reason,t.id AS task,t.kind,a.outcome AS ended,a.agent,coalesce(a.models,'{}') AS models,a.tier,a.effort,a.effort_unsupported,
     json_object('input_tokens',a.input_tokens,'output_tokens',a.output_tokens,'cost_usd',a.cost_usd) AS usage
    FROM attempt a JOIN task t ON t.id=a.task WHERE a.account=? ORDER BY a.assigned_at DESC LIMIT 50`).all(who.id).map(withUsage);
   const totals=db.query<Record<string,unknown>,[number]>(`SELECT

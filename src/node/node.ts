@@ -18,6 +18,7 @@ import {projectScope,type Scope} from './project-scope';
 import {formatHours,limitState} from './limits';
 import {serve} from './control';
 import {agentChoice,blocked,boundQuotas,QUOTA_MAX,quotaBlock,usableReset,readAgents,setAgent} from './agents';
+import {offers,plan,type Plan} from './run-plan';
 import {agentBin,harness,stateDir,type AgentName} from './harness';
 import {detectTools} from './toolchain';
 import {network,type NetworkMode} from './network';
@@ -117,7 +118,9 @@ export function startNode(o:NodeOptions){
    agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
     ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),
     // The model chosen for it ('default': the CLI decides). Hubs before 1.1 take at most 64 characters: a longer name is left out, not cut.
-    ...!x.model?{model:'default'}:x.model.length<=64?{model:x.model}:{}}))};
+    ...!x.model?{model:'default'}:x.model.length<=64?{model:x.model}:{},
+    // The model tiers and highest effort it runs a role's task with, within the contributor's caps (run-plan.ts).
+    ...offers(x)}))};
  };
  const version=o.version??pkg.version;
  // Updates (update.ts): the host's updater replaces this node when it is idle and older than the hub's latest release.
@@ -160,8 +163,19 @@ export function startNode(o:NodeOptions){
   const refuse=(message:string)=>{bus.refresh();box.put('task.yield',{task:a.task,attempt:a.attempt,reason:'limit'});changed();return {ok:false,code:codes.busy,message} as const};
   if(stopped||held().length>=w.agents)return refuse(w.reason?`not taking work: ${REASON[w.reason]}`:'no free agent');
   if(!upd.accepting())return refuse(`not taking work: ${upd.reason()}`);
-  const agent=choose(w.usable);
+  // A role's model tier and effort (#84): only an agent that runs them within its caps takes the task;
+  // none here, it goes back rather than running below them.
+  const choices=readAgents(db);
+  const plans=new Map<AgentName,Plan>(w.usable.map(n=>[n,plan(choices.find(c=>c.name===n)!,a.role)]));
+  const fits=w.usable.filter(n=>plans.get(n)!.ok);
+  if(!fits.length&&w.usable.some(n=>bin(n))){
+   const why=[...plans.values()].find(p=>!p.ok) as {why:string}|undefined;
+   record(db,'handed-off',`${label(a)} · not taken: ${why?.why??'no agent runs its model and effort'}`);
+   return refuse(`no agent runs ${a.role.name}'s model and effort: ${why?.why??''}`);
+  }
+  const agent=choose(fits);
   if(!agent)return refuse('no enabled agent is installed');
+  const run0=plans.get(agent) as Extract<Plan,{ok:true}>;
   picked.set(agent,++picks);
   const continued=a.journal.length>0||a.patch.length>0;
   const sub=a.parent?` · subtask of ${a.parent}`:'';
@@ -171,7 +185,7 @@ export function startNode(o:NodeOptions){
    // Submission already marks this run as finishing. Send the reduced offer before
    // task.done can trigger another assignment; run.end restores it after sealing.
    submitDone:(done,signal)=>{bus.refresh();return bus.submitDone(done,signal)},
-   work:o.work,agent,bin:bin(agent)!,model:agentChoice(db,agent).model,state,gitBase:o.gitBase,keep:o.keep,env:o.env,now,tools:tools??undefined,
+   work:o.work,agent,bin:bin(agent)!,model:run0.model,effort:run0.effort,...run0.tier?{tier:run0.tier}:{},state,gitBase:o.gitBase,keep:o.keep,env:o.env,now,tools:tools??undefined,
    send:(method,params)=>box.put(method,params),progress:changed,
    room:(tool,room)=>record(db,'room',`${label(a)} · ${tool}${room?' '+room:''}`),
    // The hub must hear "no capacity" before the yield, or it hands the task straight back.

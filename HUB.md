@@ -233,7 +233,7 @@ same options.
 | `kinetic-hub check [--offline]` | Validate settings, key, TLS files and database; unless `--offline`, confirm the GitHub App and Device Flow with GitHub. Exits 1 on any `FAIL` |
 | `kinetic-hub backup FILE` | Write a consistent copy of the live database |
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
-| `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
+| `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE [--model=TIER\|none] [--effort=LEVEL\|none]`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
 | `kinetic-hub token create NAME [--brain]`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus. A `--brain` token (for a coordinating agent such as a teneral, see [The brain](#the-brain)) has every operator tool; it can resume only its own node holds |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
@@ -603,9 +603,10 @@ taken while nobody else has the task. Failures count toward abandoning the
 task (3); yields, losses and handoffs do not.
 
 **Subtasks and handoffs** (MCP tools on the agent's attempt token).
-`task_spawn {role, title, prompt, budget_tokens?}` opens a subtask of the
+`task_spawn {role, title, prompt, budget_tokens?, requires?, model?, effort?}` opens a subtask of the
 caller's task: same repository and item, its own thread, the role's prompt
-followed by the given prompt, and a note in the parent's thread. Subtasks nest
+followed by the given prompt, and a note in the parent's thread; `model` and
+`effort` replace its role's for that subtask. Subtasks nest
 at most 3 deep, a task spawns at most 8, and a subtask's tokens count against
 every budget above it: a subtree over its `budget_tokens` refuses spawns and
 its live tasks are cancelled. `task_await {task, wait?}` returns the
@@ -651,6 +652,53 @@ kinetic-hub role rm triage
 
 or the MCP tool `role_define`. Each change bumps the role's version
 (`role.defined`); an assignment carries the prompt current at that moment.
+
+**Model and effort.** A role may also say how much thinking its tasks need:
+a model tier (`fast`, `standard` or `strong`) and an effort (`low`, `medium`,
+`high`, `xhigh` or `max`):
+
+```sh
+kinetic-hub role set review --prompt-file=review.md --model strong --effort high
+kinetic-hub role set triage --prompt-file=triage.md --model fast --effort low
+kinetic-hub role set triage --prompt-file=triage.md --effort none   # clears the effort, keeps the model
+```
+
+or `role_define {name, prompt, model?, effort?}` (left out, a redefinition
+keeps them; `null` clears one). The tier is not a model name, since a role
+runs on any agent CLI: each node maps it to its CLI's model (Claude Code:
+`haiku`, `sonnet`, `opus`). The effort goes to the CLI's own option (Claude
+Code `--effort`, Codex `model_reasoning_effort`). Both are **floors**:
+
+- The hub gives the task only to a node with a ready agent that runs at least
+  that tier and effort within its contributor's caps (`ready.agents_detail
+  [].tiers` and `effort`; contributors cap them with `kinetic agents cap`,
+  README.md), like `requires`. A node that
+  does not report tiers (one from before this) gets no task whose role sets
+  either, so nothing silently runs below the role's setting. A role without
+  them goes to any node, as before.
+- The node runs the contributor's own default model or effort for the agent
+  when it is known to meet the floor (an Opus default stays Opus for every
+  role), otherwise exactly the role's tier and effort, never above the
+  contributor's cap. If the agent it would pick cannot, the node hands the
+  task straight back (`task.yield`, reason `limit`).
+- An agent CLI with no model Kinetic knows for a tier (Codex, Gemini CLI and
+  OpenCode today: their model names say nothing reliable about tier) takes no
+  task whose role names a tier. One with no effort option (Gemini CLI,
+  OpenCode) takes a task whose role sets only an effort, runs as it would, and
+  the attempt says the effort was not applied (`effort_unsupported`), never
+  that it was.
+
+Every `task.assign` carries the role's setting as it is at that moment
+(`role: {name, prompt, model?, effort?}`), so a resumed attempt gets the
+current one; a running attempt is not moved. `task_spawn {model?, effort?}`
+gives a subtask its own in place of its role's, less (a cheap search under an
+expensive review) or more. What an attempt ran with comes back in `task.usage`
+and the journal's `kinetic.start` entry: `tier` (of the model it ran, when
+known), `effort` (applied) or `effort_unsupported` (asked for, no such option).
+The hub keeps them on the attempt (`task.usage` events, the task's page and
+`task_get`, the Nodes view, people pages), so the board and the ledger show
+whether a role's setting was honoured. `capacity` lists open tasks by what
+they need (`queue.run_needs`) and notes when no free node runs it.
 A role with live tasks cannot be removed. Labels name roles:
 `kinetic:triage` opens a task with `triage`.
 
@@ -942,7 +990,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `tasks_list {state?, repo?, limit?, before?}`, `task_get {id, journal?}` | Tasks, with attempts, subtasks, usage, latest patch, journal and thread |
 | `events_since {since?, limit?, types?}` | The event log |
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
-| `role_define {name, prompt, project?, requires?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
+| `role_define {name, prompt, project?, requires?, model?, effort?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
 | `token_create {name, scope?}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
 | `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The brain) |
 | `item_give {repo, number, role, priority?, requires?, instructions?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents, withdraw it, comment on it, through the App |
@@ -1045,7 +1093,7 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | `item_review {repo, number, event, body?}` | Reviews a pull request as the App: `event` is `APPROVE`, `REQUEST_CHANGES` or `COMMENT`; `body` (signed, mentions neutralised) is required unless approving. GitHub refuses an approval of the App's own pull requests (`Can not approve your own pull request`), and the error says so; Kinetic's pull requests are reviewed by people or another App. Returns `{id, state, url}` |
 | `item_labels {repo, number, add?, remove?}` | Adds and removes any labels (names up to 50 characters, no commas; matched without case). GitHub creates a label added that the repository lacks. Adding only adds; removing sets the item's whole label list. A `kinetic` label added or removed opens or cancels work as `item_give` and `item_withdraw` do, without their checks. Returns `{labels, added, removed}` |
 | `item_update_branch {repo, number}` | Brings a pull request up to date with its base (`PUT pulls/N/update-branch`, a merge of the base into the head, which must not have moved). Conflicts are GitHub's to report: an agent must resolve them |
-| `role_define {name, prompt, project?, requires?}` | A hub-wide role, or with `project` one project's (see Project roles); `requires`, what its tasks need on a node by default |
+| `role_define {name, prompt, project?, requires?, model?, effort?}` | A hub-wide role, or with `project` one project's (see Project roles); `requires`, what its tasks need on a node by default; `model` and `effort`, the tier and effort its tasks run with at least (see Roles, Model and effort; `null` clears one) |
 | `rule_define`, `rule_list`, `rule_remove` | Pipeline rules: follow-ups the hub opens by itself (see Rules) |
 
 **Capacity.** The brain gives work for the agents there are: `capacity {}`
@@ -1053,14 +1101,15 @@ says what they can take now. Free counts as the hub hands out work: an online
 node that no operator holds, with fewer attempts running than the agents it
 offers. A task is takeable when a free node chose its project (or all), its
 owner did not ask for the work, it has what the task requires (the task's
-`requires`, else its role's), and its role exists.
+`requires`, else its role's), one of its ready agents runs the model tier and
+effort the task needs (see Roles, Model and effort), and its role exists.
 
 | Field | |
 | --- | --- |
 | `nodes_online`, `nodes_held`, `nodes_free` | Nodes connected, held by an operator, with a free agent |
 | `agents_total`, `running`, `free` | Agents the online nodes offer now (past pauses, hours and caps), attempts running, agents free |
 | `waiting_for_person` | Tasks whose agent waits on an approval (they keep their agent) |
-| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it") |
+| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it"); `run_needs [{needs, open, takeable, nodes, free_nodes}]` likewise for the model tier and effort open tasks need (`needs`: "model strong, effort high"), with a note when no free node runs it |
 | `by_agent {NAME: {enabled_on, ready_on, quota_on, running, free, quota_until?}}` | Each coding-agent CLI as the nodes report it: nodes it is enabled and ready on, nodes out of its quota and the earliest end of one (epoch ms, 0: until resumed), tasks it runs, and the free agents of the nodes it is ready on (a node's free slots count for every CLI ready there) |
 | `projects [{repo, nodes, free, open, takeable}]` | Each project (registered, with open tasks, or chosen by a node): unheld online nodes that chose it, their free agents, its open and takeable tasks |
 | `nodes [{pin, name, login, version, outdated, updating, agents, running, free, hold, projects, agents_ready, tools, provides}]` | Each online node, briefly, with its kinetic version (outdated: older than `latest`; updating: draining for an update), its toolchains (`null`: it did not say) and the requirements they meet |

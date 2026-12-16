@@ -2,7 +2,7 @@ import type {RequestNode} from './node-requests';
 import {cleanupResult,validPlan} from '../shared/cleanup';
 import {isResources} from '../shared/resources';
 import pkg from '../../package.json';
-import {check,isRequires,limits,MESSAGE_KINDS,REQUIREMENTS,type TaskAssign} from '../shared/bus';
+import {check,EFFORTS,isEffort,isRequires,isTier,limits,MESSAGE_KINDS,REQUIREMENTS,TIERS,type Effort,type TaskAssign,type Tier} from '../shared/bus';
 import {hashToken,parseRequires} from './coordinator';
 import {api as restApi} from './api';
 import {Refused,type Attempt,type Coordinator} from './coordinator';
@@ -35,6 +35,9 @@ const S={type:'string'},I={type:'integer'},B={type:'boolean'};
 const taskId={type:'string',description:'Task id, as in events and task.assign'};
 const requiresSchema={type:'array',items:{type:'string'},maxItems:8,description:'What the task needs on a node: python, cc, cxx, make, cmake, ninja, meson, gdb, valgrind, rust, go, node, npm, bun, java, zig, uv, sqlite, mise, or pkg:NAME (a Debian package an agent added there). Only a node with all of them gets it.'};
 const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to wait at most'};
+// A role's (or a subtask's) model tier and effort: what its tasks run with at least (shared/bus.ts TIERS, EFFORTS).
+const modelSchema={type:'string',enum:[...TIERS],description:'The model tier its tasks run with at least: fast, standard or strong; each agent CLI maps it to its own model (Claude Code: haiku, sonnet, opus). Only a node with an agent that runs it, within its contributor\'s cap, gets the task.'};
+const effortSchema={type:'string',enum:[...EFFORTS],description:'The effort its tasks run with at least: low, medium, high, xhigh or max, passed to the agent CLI\'s own option (an agent CLI without one runs it as it would, and the attempt says so). Only a node with an agent whose cap allows it gets the task.'};
 class ToolError extends Error{}
 
 export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
@@ -67,6 +70,12 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const github=async<T>(f:()=>Promise<T>)=>{try{return await f()}catch(e){if(e instanceof ItemsError)throw new ToolError(e.message);throw e}};
  const audit=(type:string,subject:string,data:Record<string,unknown>,c:Caller)=>store.write(emit=>{emit(type,subject,{...data,by:by(c)})});
  const requiresArg=(v:unknown)=>{if(!isRequires(v))throw new ToolError(`requires is a list of at most 8 of ${Object.keys(REQUIREMENTS).join(', ')}, or pkg:NAME`);return v};
+ // role_define's model and effort: undefined keeps, null clears.
+ const runArgs=(a:Record<string,unknown>)=>{
+  if(a.model!==undefined&&a.model!==null&&!isTier(a.model))throw new ToolError(`model is one of ${TIERS.join(', ')}, or null to clear it`);
+  if(a.effort!==undefined&&a.effort!==null&&!isEffort(a.effort))throw new ToolError(`effort is one of ${EFFORTS.join(', ')}, or null to clear it`);
+  return {...a.model!==undefined?{model:a.model as Tier|null}:{},...a.effort!==undefined?{effort:a.effort as Effort|null}:{}};
+ };
  const instructionsArg=(v:unknown,blank=false)=>{
   if(typeof v!=='string'||(!blank&&!v.trim())||Buffer.byteLength(v.trim())>limits.instructions)throw new ToolError(`instructions are ${blank?'':'1 to '}${limits.instructions} bytes of text`);
   return v;
@@ -82,7 +91,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   if(!t)throw new ToolError('No such task');
   const attempts=db.query<Record<string,unknown>,[number]>('SELECT n,node,login,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd FROM attempt WHERE task=? ORDER BY n').all(n);
   const children=db.query<{id:number,role:string,title:string,state:string},[number]>('SELECT id,role,title,state FROM task WHERE parent=? ORDER BY id').all(n);
-  return {...t,requires:parseRequires(t.requires),needs:coord.needs(t),patch:t.patch.length>200_000?t.patch.slice(0,200_000)+'\n… (truncated)':t.patch,attempts,children,contributors:coord.contributors(n).map(c=>c.login),
+  return {...t,requires:parseRequires(t.requires),needs:coord.needs(t),run:coord.runNeeds(t),patch:t.patch.length>200_000?t.patch.slice(0,200_000)+'\n… (truncated)':t.patch,attempts,children,contributors:coord.contributors(n).map(c=>c.login),
    ...withJournal?{journal:coord.context(n)}:{}};
  }
 
@@ -102,12 +111,13 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'usage_summary':{description:'Tokens and cost summed by task, contributor, project or role.',inputSchema:obj({by:{type:'string',enum:['task','contributor','project','role']}},['by']),run:a=>usageBy(a.by)},
   'waiting_list':{description:'Approval requests waiting on a person: what the agent asked, on which task.',inputSchema:obj({}),run:()=>rooms.waiting()},
   'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. With project (OWNER/NAME), the role is that project\'s only, and wins over a hub-wide role of the same name there; its label kinetic:NAME is created in that repository only.',
-   inputSchema:obj({name:S,prompt:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide role'},requires:{...requiresSchema,description:'What its tasks need on a node by default (a task\'s own requires wins); omit to keep, [] to clear. '+requiresSchema.description}},['name','prompt']),
+   inputSchema:obj({name:S,prompt:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide role'},requires:{...requiresSchema,description:'What its tasks need on a node by default (a task\'s own requires wins); omit to keep, [] to clear. '+requiresSchema.description},
+    model:{type:['string','null'],enum:[...TIERS,null],description:modelSchema.description+' Omit to keep, null to clear.'},effort:{type:['string','null'],enum:[...EFFORTS,null],description:effortSchema.description+' Omit to keep, null to clear.'}},['name','prompt']),
    run:(a,c)=>{
     const project=a.project===undefined||a.project===null||a.project===''?null:repoArg(a.project);
-    const version=coord.defineRole(String(a.name),String(a.prompt),by(c),project,a.requires===undefined?undefined:requiresArg(a.requires));
+    const version=coord.defineRole(String(a.name),String(a.prompt),by(c),project,a.requires===undefined?undefined:requiresArg(a.requires),runArgs(a));
     const r=coord.roleIn(String(a.name),project??'');
-    return {name:a.name,version,...r?.project?{project:r.project}:{},...r?.requires?{requires:parseRequires(r.requires)}:{}};
+    return {name:a.name,version,...r?.project?{project:r.project}:{},...r?.requires?{requires:parseRequires(r.requires)}:{},...r?.model?{model:r.model}:{},...r?.effort?{effort:r.effort}:{}};
    }},
   'role_remove':{description:'Remove a role (with project, that project\'s role). Refused while it has live tasks.',inputSchema:obj({name:S,project:S},['name']),
    run:(a,c)=>{
@@ -377,11 +387,11 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const reply=await rooms.answer(seq,room,wait(a.wait_seconds,maxWaitS),ended(c),'approval.reply');
     return reply?{request:seq,decision:reply.decision,text:reply.text,from:reply.from}:{request:seq,decision:null,pending:true};
    }},
-  'task_spawn':{description:'Split off a subtask with a role and a prompt. It is queued for the first free agent (on a node with what requires names, else what its role needs); collect its result with task_await.',
-   inputSchema:obj({role:S,title:S,prompt:S,budget_tokens:{...I,minimum:1},requires:requiresSchema},['role','title','prompt']),
+  'task_spawn':{description:'Split off a subtask with a role and a prompt. It is queued for the first free agent (on a node with what requires names, else what its role needs); collect its result with task_await. model and effort replace its role\'s for this subtask (less for a cheap search under an expensive review, say).',
+   inputSchema:obj({role:S,title:S,prompt:S,budget_tokens:{...I,minimum:1},requires:requiresSchema,model:modelSchema,effort:effortSchema},['role','title','prompt']),
    run:(a,c)=>{
     const p=check['task.spawn'](a);
-    if(!p)throw new ToolError('task.spawn takes role, title (up to 200), prompt and optionally budget_tokens and requires (python, cc, make, rust, go, node, java, ...)');
+    if(!p)throw new ToolError('task.spawn takes role, title (up to 200), prompt and optionally budget_tokens, requires (python, cc, make, rust, go, node, java, ...), model (fast, standard, strong) and effort (low, medium, high, xhigh, max)');
     return {task:String(coord.spawn(agent(c),p).id)};
    }},
   'task_await':{description:'The result of a subtask you spawned: returns when it is done (or ends otherwise), or at once with its state when wait is false.',
