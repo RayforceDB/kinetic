@@ -27,6 +27,7 @@ import type {ProjectSwitch} from './projects';
 import type {Findings,FindingState} from './findings';
 import type {RecState,Retro} from './retro';
 import {RETRO} from './catalog';
+import type {PullRounds} from './pull-rounds';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator and lead tokens steer the hub,
@@ -55,7 +56,7 @@ class ToolError extends Error{}
 
 export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
  publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>},
- prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro};
+ prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,pullRounds?:PullRounds};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
 class Already{constructor(readonly value:Record<string,unknown>){}}
@@ -172,7 +173,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!coord.removeRole(String(a.name),by(c),project))throw new ToolError(`No role ${a.name}${project?` in ${project}`:''}`);
     return {removed:a.name,...project?{project}:{}};
    }},
-  'rule_define':{description:'Create or replace a pipeline rule: routine follow-ups the hub opens by itself instead of one assignment at a time. When a trigger in on happens to an item that passes when, the hub opens one task per listed role on the item at its current head, with that role\'s requires, instructions and priority; the same (item, role, head) is never opened twice (for an issue: once per role, or with a draft once per revision). Triggers: draft.revised (an issue\'s draft got a revision: its reviews run on it inside Kinetic, and the roles of these rules are the ones draft_publish waits for), pull_request.opened (opened, reopened or marked ready), pull_request.kinetic (a pull request Kinetic opened before drafts: on opening and every new head; a draft\'s pull request fires no pull request trigger), pull_request.synchronize (any pull request\'s new head), pull_request.labeled:LABEL, issue.labeled:LABEL, task.done:ROLE (a chain: a task of ROLE finished, so open the next roles on the same item at the same head). A new head supersedes live tasks of the old one and marks finished ones stale. Each firing is a rule.fired event. With project (OWNER/NAME) the rule is that project\'s, and wins over a hub-wide rule of the same name there.',
+  'rule_define':{description:'Create or replace a pipeline rule: routine follow-ups the hub opens by itself instead of one assignment at a time. When a trigger in on happens to an item that passes when, the hub opens one task per listed role on the item at its current head, with that role\'s requires, instructions and priority; the same (item, role, head) is never opened twice (for an issue: once per role, or with a draft once per revision). Triggers: draft.revised (an issue\'s draft got a revision: its reviews run on it inside Kinetic, and the roles of these rules are the ones draft_publish waits for), pull_request.opened (opened, reopened or marked ready), pull_request.kinetic (a pull request Kinetic opened before drafts: on opening and every new head; a draft\'s pull request fires no pull request trigger), pull_request.synchronize (any pull request\'s new head), pull_request.reviewed (a person reviewed a draft\'s pull request asking for changes or commenting: its roles open on the draft\'s issue, a writer getting the waiting review threads as findings; see draft_round), checks.failed (the checks of a draft\'s pull request failed at Kinetic\'s head, once per head: a writer gets the failed jobs), pull_request.labeled:LABEL, issue.labeled:LABEL, task.done:ROLE (a chain: a task of ROLE finished, so open the next roles on the same item at the same head). A new head supersedes live tasks of the old one and marks finished ones stale. Each firing is a rule.fired event. With project (OWNER/NAME) the rule is that project\'s, and wins over a hub-wide rule of the same name there.',
    inputSchema:obj({name:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide rule'},
     on:{anyOf:[S,{type:'array',items:S,maxItems:8}],description:`One trigger or a list: ${TRIGGERS.join(', ')}`},
     roles:{type:'array',minItems:1,maxItems:16,items:{type:'object',properties:{role:S,requires:requiresSchema,instructions:{type:'string',description:'Private, for the agent: what this task needs past its role'},priority:I},required:['role'],additionalProperties:false}},
@@ -211,12 +212,20 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:(a,c)=>{if(!unmute(store,String(a.who),by(c)))throw new ToolError(`${a.who} is not muted`);return {unmuted:a.who}}},
   'projects_list':{description:'Every project on this hub (each repository the GitHub App is installed on) with whether Kinetic works on it: active, or paused by an operator, and its live and queued tasks. A paused project takes in no work: its labels and rules open nothing, item_give is refused, its queued tasks wait and nodes are not offered it; live tasks finish.',
    inputSchema:obj({}),run:()=>{if(!options.projects)throw new ToolError('Not available');return {projects:options.projects.list()}}},
-  'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (labels and rules open nothing, no labels are created, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its labelled open items are taken in and its labels created, as at start-up. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the project is switched when one approves; why says why.',
-   inputSchema:obj({repo:S,active:B,why:{type:'string',maxLength:whyLimit,description:'From the lead: why the project should be on or off, for the operators who decide'}},['repo','active']),
+  'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (labels and rules open nothing, no labels are created, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its labelled open items are taken in and its labels created, as at start-up. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the project is switched when one approves; why says why. watch_ci (operators only; off by default): watch the default branch\'s checks, so a commit there whose checks fail is a question to the project\'s maintainers and the operators (once per commit; nothing opens by itself).',
+   inputSchema:obj({repo:S,active:B,watch_ci:B,why:{type:'string',maxLength:whyLimit,description:'From the lead: why the project should be on or off, for the operators who decide'}},['repo']),
    run:(a,c)=>{
     const repo=repoArg(a.repo);
-    if(typeof a.active!=='boolean')throw new ToolError('active is true (on) or false (off)');
+    if(a.active===undefined&&a.watch_ci===undefined)throw new ToolError('Give active, watch_ci or both');
+    if(a.active!==undefined&&typeof a.active!=='boolean')throw new ToolError('active is true (on) or false (off)');
+    if(a.watch_ci!==undefined&&typeof a.watch_ci!=='boolean')throw new ToolError('watch_ci is true or false');
     if(!options.projects)throw new ToolError('Not available');
+    if(a.watch_ci!==undefined){
+     if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators watch a project\'s default branch (watch_ci)');
+     const w=options.projects.watchCi(repo,a.watch_ci,by(c));
+     if(a.active===undefined)return w;
+     return {...options.projects.set(repo,a.active,by(c)),watch_ci:w.watch_ci,watch_ci_changed:w.changed};
+    }
     if(c.kind==='brain'&&c.scope==='lead'){
      if(!options.proposals)throw new ToolError('Not available');
      return options.proposals.proposeProject(speaker(c),{repo,active:a.active,...typeof a.why==='string'&&a.why.trim()?{why:a.why.trim()}:{}});
@@ -412,6 +421,21 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!options.publish?.publishDraft||!options.drafts)throw new ToolError('Not available');
     const r=await options.publish.publishDraft(repo,number,a.why.trim(),by(c)??{});
     audit('action.draft_publish',`${repo}#${number}`,{repo,number,why:a.why.trim(),revision:r.revision,published:r.published,...r.pull_url?{pull_url:r.pull_url}:{}},c);
+    return r;
+   }},
+  'draft_round':{description:'Give a fix round on a draft\'s pull request from GitHub: from review, the review threads that wait on Kinetic (unresolved, last word a person\'s; or only those named in threads, by thread id, comment id or URL) and the bodies of people\'s reviews at its head; from checks, the checks that failed at its head (the last lines of each failed Actions job\'s log where the App has actions: read, else each check\'s summary). The round is a writer (role, default fix) on the draft\'s issue whose instructions carry those findings, labelled T1, R1, C1 and quoted as data; its revision is published with draft_publish as usual. After that the hub replies in each thread it was given with what was done and the commit, resolving those addressed, and never in others; a checks round is then verified or fix-failed by the checks at the new head (draft_status ci). Rules can give the same rounds by themselves (triggers pull_request.reviewed and checks.failed). Refused while the draft has no pull request, a writer is live on the issue, its writer rounds are spent (a person grants more), the project is paused, or nothing waits. number is the issue or its pull request. why says what the round answers.',
+   inputSchema:obj({repo:S,number:I,from:{type:'string',enum:['review','checks']},threads:{type:'array',items:S,maxItems:30,description:'Only these review threads (GraphQL id, comment id, or a comment URL)'},
+    role:S,why:{type:'string',maxLength:whyLimit}},['repo','number','from','why']),
+   run:async(a,c)=>{
+    const repo=repoArg(a.repo),number=numberArg(a.number);
+    if(a.from!=='review'&&a.from!=='checks')throw new ToolError('from is review or checks');
+    if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: what the round answers`);
+    if(a.threads!==undefined&&(!Array.isArray(a.threads)||a.threads.length>30||!a.threads.every((t:unknown)=>typeof t==='string'&&t.trim()&&t.length<=300)))throw new ToolError('threads is a list of at most 30 thread ids, comment ids or URLs');
+    if(a.threads!==undefined&&a.from!=='review')throw new ToolError('threads go with from review');
+    if(a.role!==undefined&&typeof a.role!=='string')throw new ToolError('role is a role name');
+    if(!options.pullRounds||c.kind!=='brain')throw new ToolError('Not available');
+    const r=await options.pullRounds.give(repo,number,a.from,{why:a.why.trim(),threads:a.threads,role:a.role,who:{lead:c.scope==='lead',operator:c.scope==='operator',name:c.name},by:by(c)!});
+    audit('action.draft_round',`${r.repo}#${r.number}`,{repo:r.repo,number:r.number,from:a.from,task:r.task,round:r.round,findings:r.findings,why:a.why.trim()},c);
     return r;
    }},
   'findings_list':{description:'Problems agents noticed outside their task and reported on FINDING lines (severity, path and line, title, evidence), kept per project, deduplicated by path and title, with how many tasks reported each and which. state: open (default: not yet filed or dismissed), filed (with the issue\'s URL), dismissed (with why), merged (into another) or all. A finding is never work by itself: file the ones worth an issue (finding_file), dismiss the rest (finding_dismiss), merge two that are the same (finding_merge). An issue filed this way is unlabelled, like any other: give it to agents only when a person asks or it is real backlog.',

@@ -1,5 +1,5 @@
 import {Refused} from './coordinator';
-import {projectStates,setPaused} from './registry';
+import {projectStates,setPaused,setWatchCi} from './registry';
 import type {Store} from './store';
 
 // Projects on and off (HUB.md, Projects on and off): the GitHub App may reach many repositories while
@@ -11,7 +11,8 @@ import type {Store} from './store';
 // labels, as at start-up (github-events.ts, reconcileProject), and the queue moves again.
 
 export type By={login:string}|{token:string,scope:string}|{cli:true};
-export type ProjectView={repo:string,active:boolean,open:number,live:number};
+// watch_ci: whether the hub watches the default branch's checks (pull-rounds.ts), off unless an operator turns it on.
+export type ProjectView={repo:string,active:boolean,watch_ci:boolean,open:number,live:number};
 
 export function projectSwitch(store:Store,o:{reconcile?:(repo:string)=>Promise<unknown>,log?:(line:Record<string,unknown>)=>void}={}){
  const {db}=store,log=o.log??(()=>{});
@@ -20,7 +21,7 @@ export function projectSwitch(store:Store,o:{reconcile?:(repo:string)=>Promise<u
   list():ProjectView[]{
    const counts=new Map(db.query<{repo:string,open:number,live:number},[]>(`SELECT lower(repo) AS repo,SUM(state='open') AS open,COUNT(*) AS live
     FROM task WHERE parent IS NULL AND state IN ('open','assigned','waiting') GROUP BY lower(repo)`).all().map(r=>[r.repo,r]));
-   return projectStates(db).map(p=>({repo:p.repo,active:p.active,open:counts.get(p.repo.toLowerCase())?.open??0,live:counts.get(p.repo.toLowerCase())?.live??0}));
+   return projectStates(db).map(p=>({repo:p.repo,active:p.active,watch_ci:p.watchCi,open:counts.get(p.repo.toLowerCase())?.open??0,live:counts.get(p.repo.toLowerCase())?.live??0}));
   },
   // Turns a project on or off. Unchanged when it already is; refused for a repository that is not a project here.
   set(repo:string,active:boolean,by?:By):{repo:string,active:boolean,changed:boolean}{
@@ -34,6 +35,16 @@ export function projectSwitch(store:Store,o:{reconcile?:(repo:string)=>Promise<u
     void o.reconcile(done.repo).then(r=>log({level:'info',job:'reconcile',repo:done.repo,resumed:true,...r as Record<string,unknown>}))
      .catch(e=>log({level:'error',job:'reconcile',repo:done.repo,error:String((e as Error)?.message??e).slice(0,300)}));
    return {repo:done.repo,active,changed:done.changed};
+  },
+  // Watching the default branch's checks on or off: a failing commit there becomes a question to the
+  // project's maintainers and the operators (pull-rounds.ts). Only operators set it.
+  watchCi(repo:string,on:boolean,by?:By):{repo:string,watch_ci:boolean,changed:boolean}{
+   return store.write(emit=>{
+    const r=setWatchCi(db,repo,on);
+    if(!r)throw new Refused('not-found',`${repo} is not a project on this hub (the GitHub App is not installed on it)`);
+    if(r.changed)emit('project.watch_ci',r.repo,{watch_ci:on,...by?{by}:{}},false);
+    return {repo:r.repo,watch_ci:on,changed:r.changed};
+   });
   },
  };
  return api;

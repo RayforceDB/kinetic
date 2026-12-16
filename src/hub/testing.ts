@@ -145,6 +145,7 @@ export function busClient(address:string,headers?:Record<string,string>):BusClie
 export type FakeRepo={id:number,full_name:string,private?:boolean,default_branch?:string,files?:Record<string,string>,head?:string,allow?:{merge?:boolean,squash?:boolean,rebase?:boolean},required?:string[]};
 export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string,updatedAt?:string},state?:'open'|'closed'};
 export type FakeFile={filename:string,status:string,additions:number,deletions:number};
+export type FakeThread={id:string,isResolved:boolean,isOutdated:boolean,path:string|null,line:number|null,comments:{databaseId:number,body:string,url:string,author:{login:string,__typename:string}|null}[]};
 export type FakeGitHub=ReturnType<typeof fakeGitHub>;
 let rsaPem:string|null=null;
 
@@ -174,8 +175,11 @@ export function fakeGitHub(){
   return {reached,release};
  }
  // A pull request's changed files and reviews ('owner/repo#N'); check runs and commit statuses per commit sha.
- const files=new Map<string,FakeFile[]>(),reviews=new Map<string,{id:number,user:{login:string},state:string,body:string,submitted_at:string}[]>();
- const checkRuns=new Map<string,{name:string,status:string,conclusion:string|null}[]>(),statuses=new Map<string,{context:string,state:string}[]>();
+ const files=new Map<string,FakeFile[]>(),reviews=new Map<string,{id:number,user:{login:string,type?:string},state:string,body:string,submitted_at:string,commit_id?:string,html_url?:string}[]>();
+ const checkRuns=new Map<string,{name:string,status:string,conclusion:string|null,id?:number,app?:{slug:string},output?:{title?:string,summary?:string,text?:string}}[]>(),statuses=new Map<string,{context:string,state:string,description?:string}[]>();
+ // A pull request's review threads ('owner/repo#N'), as GraphQL gives them; replies posted through REST land in them.
+ // An Actions job's log by job id (served through a redirect, as GitHub does); actions.denied: the App lacks actions: read.
+ const threads=new Map<string,FakeThread[]>(),jobLogs=new Map<number,string>(),actions={denied:false};
  // An issue's timeline events ('owner/repo#N'); GraphQL's reviewDecision and mergeStateStatus of a pull request ('owner/repo#N').
  const timelines=new Map<string,unknown[]>(),graphql=new Map<string,{reviewDecision?:string|null,mergeStateStatus?:string|null}>();
  // Collaborator permissions: 'owner/repo login' (lowercase) -> admin, maintain, write, triage or read.
@@ -214,6 +218,17 @@ export function fakeGitHub(){
    const id=Number(String((init.headers as Record<string,string>).Authorization).replace('token ghs_',''));
    const all=installations.get(id)??[];
    return json({total_count:all.length,repositories:page(all.map(r=>({id:r.id,full_name:r.full_name,private:!!r.private})),url)});
+  }
+  if(url.host==='logs.test'){const m=/^\/jobs\/(\d+)$/.exec(path),t=m&&jobLogs.get(Number(m[1]));return t!==undefined&&t!==null?new Response(t,{headers:{'content-type':'text/plain'}}):new Response('gone',{status:404})}
+  if(path==='/graphql'&&method==='POST'&&String(body?.query).includes('resolveReviewThread')){
+   const t=[...threads.values()].flat().find(t=>t.id===body.variables?.thread);
+   if(!t)return json({errors:[{message:'Could not resolve to a node'}]});
+   t.isResolved=true;
+   return json({data:{resolveReviewThread:{thread:{id:t.id,isResolved:true}}}});
+  }
+  if(path==='/graphql'&&method==='POST'&&String(body?.query).includes('reviewThreads')){
+   const v=body?.variables??{},all=threads.get(`${v.owner}/${v.name}#${v.number}`)??[];
+   return json({data:{repository:{pullRequest:{reviewThreads:{nodes:all.map(t=>({...t,comments:{nodes:t.comments}}))}}}}});
   }
   if(path==='/graphql'&&method==='POST'){
    const v=body?.variables??{},pr=graphql.get(`${v.owner}/${v.name}#${v.number}`);
@@ -306,6 +321,19 @@ export function fakeGitHub(){
     html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,comments:(comments.get(`${name}#${i.number}`)??[]).length,created_at:'2026-11-30T00:00:00Z',updated_at:'2026-12-01T00:00:00Z'});
    if(m[2]&&!m[3]&&method==='POST'){for(const l of body.labels)if(!i.labels.includes(l))i.labels.push(l);return json(named())}
    if(m[3]&&method==='DELETE'){const l=decodeURIComponent(m[3]);if(!i.labels.includes(l))return json({message:'Label does not exist'},404);i.labels=i.labels.filter(x=>x!==l);return json(named())}
+  }
+  if((m=/^\/pulls\/(\d+)\/comments\/(\d+)\/replies$/.exec(rest))&&method==='POST'){
+   const t=(threads.get(`${name}#${m[1]}`)??[]).find(t=>t.comments[0]?.databaseId===Number(m![2]));
+   if(!t)return json({message:'Not Found'},404);
+   const id=9000+[...threads.values()].flat().reduce((n,t)=>n+t.comments.length,0);
+   const c={databaseId:id,body:String(body.body),url:`https://github.com/${name}/pull/${m[1]}#discussion_r${id}`,author:{login:'kinetic[bot]',__typename:'Bot'}};
+   t.comments.push(c);
+   return json({id,body:c.body,html_url:c.url,in_reply_to_id:Number(m[2])},201);
+  }
+  if((m=/^\/actions\/jobs\/(\d+)\/logs$/.exec(rest))&&method==='GET'){
+   if(actions.denied)return json({message:'Resource not accessible by integration'},403);
+   if(!jobLogs.has(Number(m[1])))return json({message:'Not Found'},404);
+   return new Response(null,{status:302,headers:{location:`https://logs.test/jobs/${m[1]}`}});
   }
   if((m=/^\/pulls\/(\d+)\/(files|reviews)$/.exec(rest))){
    const all=(m[2]==='files'?files:reviews).get(`${name}#${m[1]}`)??[];
@@ -401,7 +429,7 @@ export function fakeGitHub(){
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:1,
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
  }
- return {key,fetch:fetcher,calls,limits,hold,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,timelines,graphql,
+ return {key,fetch:fetcher,calls,limits,hold,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,timelines,graphql,threads,jobLogs,actions,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
   push(repoName:string,branch:string,changed:Record<string,string|null>){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));

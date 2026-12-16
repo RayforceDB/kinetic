@@ -23,9 +23,12 @@ import {overlapsWith,triageOf} from './quality';
 
 export type Draft={id:number,repo:string,number:number,base_ref:string,base:string|null,state:'open'|'published'|'closed',
  pull_task:number|null,pull_url:string|null,pushed_sha:string|null,pending_sha:string|null,pending_rev:number|null,published_rev:number|null,
- granted:number,question:number|null,created_at:number,updated_at:number};
+ granted:number,question:number|null,created_at:number,updated_at:number,
+ // Where the checks of its pull request stand (pull-rounds.ts): JSON {head, state, ...}, null before any failed.
+ ci?:string|null};
 export type Revision={draft:number,n:number,task:number,attempt:number,patch:string,files:string,compacted:number,created_at:number};
 export const defaultRounds=3;
+export const parseCi=(v:string|null|undefined):Record<string,unknown>|null=>{try{return v?JSON.parse(v):null}catch{return null}};
 const live="state IN ('open','assigned','waiting')";
 
 // The draft of an issue that is not closed, or null.
@@ -121,7 +124,10 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
  running:{role:string,task:string,state:string,revision:number|null}[],blockers:DraftBlocker[],ready:boolean,
  rounds:{budget:number,granted:number,used:number,left:number,question:number|null},
  // Other live work in the project whose paths touch this draft's (quality.ts): the lead merges or orders them.
- overlaps:ReturnType<typeof overlapsWith>};
+ overlaps:ReturnType<typeof overlapsWith>,
+ // Its pull request's checks (pull-rounds.ts), and the rounds given from GitHub: people's review threads, failed checks.
+ ci:Record<string,unknown>|null,
+ github_rounds:{round:number,kind:string,task:string,state:string,head:string,revision:number|null,sha:string|null,findings:number}[]};
 type Required=(d:Draft,last:Revision)=>Promise<string[]>;
 
 export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Required,contributors?:(task:number)=>{login:string}[]}={}){
@@ -129,6 +135,9 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
  const rounds=o.rounds??defaultRounds;
  const by=(task:number)=>db.query<{login:string|null},[number]>('SELECT login FROM attempt WHERE task=? ORDER BY n DESC LIMIT 1').get(task)?.login??null;
  const used=(d:Draft)=>Math.max(0,revisionCount(db,d.id)-1);
+ const githubRounds=(draft:number)=>db.query<{id:number,kind:string,task:number,state:string,head:string,revision:number|null,sha:string|null,findings:string},[number]>(
+  'SELECT id,kind,task,state,head,revision,sha,findings FROM draft_round WHERE draft=? ORDER BY id').all(draft)
+  .map(r=>({round:r.id,kind:r.kind,task:String(r.task),state:r.state,head:r.head,revision:r.revision,sha:r.sha,findings:(JSON.parse(r.findings).items??[]).length}));
  // Writer rounds: revisions after the first, at most the budget plus what people granted.
  const spent=(d:Draft)=>used(d)>=rounds+d.granted;
 
@@ -173,7 +182,8 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
   return {repo:d.repo,number:d.number,draft:d.id,state:d.state,base_ref:d.base_ref,base:d.base,pull_url:d.pull_url,published_rev:d.published_rev,
    revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
    rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question},
-   overlaps:d.state==='closed'?[]:overlapsWith(db,d.repo,d.number,JSON.parse(last.files) as string[])};
+   overlaps:d.state==='closed'?[]:overlapsWith(db,d.repo,d.number,JSON.parse(last.files) as string[]),
+   ci:parseCi(d.ci),github_rounds:githubRounds(d.id)};
  }
 
  // Asks the project's maintainers and the operators to decide on another writer round, once per

@@ -12,6 +12,7 @@ import {migrate} from './schema';
 import {installCatalog} from './catalog';
 import {proposals} from './proposals';
 import {projectSwitch} from './projects';
+import {pullRounds} from './pull-rounds';
 import type {ProjectsDefault} from './registry';
 import {boardFiles,boardIndex,isBoardRoute} from './board-files';
 import {access as makeAccess} from './access';
@@ -148,12 +149,14 @@ export function createHub(options:Options){
  const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
  const bus=makeBus(store,coord,rooms,{proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros});
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
+ // Reviews and checks on a draft's pull request come back as fix rounds (pull-rounds.ts).
+ const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,log});
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active');
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -214,7 +217,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,projects:switcher,findings:found,retro:retros,
+  store,coord,rooms,bus,publish,prs,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();

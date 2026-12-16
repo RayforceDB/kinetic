@@ -37,7 +37,10 @@ export function writerAtHead(t:WriterReceipt,head:string|null){
 // draft.revised: an issue's draft got a revision (drafts.ts), so its reviews run on it inside Kinetic.
 // pull_request.kinetic is kept for Kinetic's pull requests from before drafts; a draft's pull request
 // fires no pull request triggers (its reviews ran on the draft).
-export const TRIGGERS=['draft.revised','pull_request.opened','pull_request.kinetic','pull_request.synchronize','pull_request.labeled:LABEL','issue.labeled:LABEL','task.done:ROLE'];
+// pull_request.reviewed and checks.failed: people reviewed a draft's pull request, or its checks failed at
+// Kinetic's head (pull-rounds.ts); their roles open on the draft's issue, once per revision, carrying the
+// review threads or the failed jobs as findings.
+export const TRIGGERS=['draft.revised','pull_request.opened','pull_request.kinetic','pull_request.synchronize','pull_request.reviewed','checks.failed','pull_request.labeled:LABEL','issue.labeled:LABEL','task.done:ROLE'];
 export type RuleRole={role:string,requires?:string[],instructions?:string,priority?:number};
 export type RuleWhen={draft?:boolean,bots?:boolean,labels?:string[],not_labels?:string[],paths?:string[],base?:string[]};
 export type RuleSpec={on:string[],roles:RuleRole[],when:RuleWhen};
@@ -48,7 +51,7 @@ export type RuleItem={repo:string,kind:'pr'|'issue',number:number,head:string|nu
  opening:Omit<Opening,'role'>,files?:string[]};
 
 const isTrigger=(v:unknown):v is string=>typeof v==='string'&&v.length<=120&&
- (v==='draft.revised'||/^pull_request\.(opened|kinetic|synchronize)$/.test(v)||/^(issue|pull_request)\.labeled:[^\s].{0,99}$/.test(v)||/^task\.done:[a-z][a-z0-9-]{0,31}$/.test(v));
+ (v==='draft.revised'||v==='pull_request.reviewed'||v==='checks.failed'||/^pull_request\.(opened|kinetic|synchronize)$/.test(v)||/^(issue|pull_request)\.labeled:[^\s].{0,99}$/.test(v)||/^task\.done:[a-z][a-z0-9-]{0,31}$/.test(v));
 const strings=(v:unknown,what:string,max=20)=>{
  if(v===undefined)return undefined;
  if(!Array.isArray(v)||v.length>max||!v.every(x=>typeof x==='string'&&x.trim()&&x.length<=200))throw new Refused('invalid',`${what} is a list of at most ${max} names`);

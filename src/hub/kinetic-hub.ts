@@ -21,7 +21,7 @@ const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
        kinetic-hub rule list | rule show NAME | rule set NAME --file=RULE.json | rule rm NAME  (each with --project=OWNER/NAME for a project's rule)
        kinetic-hub token create NAME [--lead] | token list | token revoke NAME
        kinetic-hub mute [LOGIN|TOKEN] | unmute LOGIN|TOKEN
-       kinetic-hub project list | project on OWNER/NAME | project off OWNER/NAME
+       kinetic-hub project list | project on OWNER/NAME | project off OWNER/NAME | project ci OWNER/NAME on|off
        kinetic-hub waiting | approve SEQ [TEXT] | deny SEQ [TEXT]
        kinetic-hub version
 Every command takes --config=FILE or --db=PATH to find the hub.

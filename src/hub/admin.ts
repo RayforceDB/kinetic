@@ -117,7 +117,7 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
    if(sub==='list'&&!repo){
     const list=switcher.list();
     if(!list.length){io.err('No projects yet: install the Kinetic GitHub App on a repository.');return 0}
-    for(const p of list)io.out(`${p.repo}\t${p.active?'on':'paused'}${p.live?`\t${p.live} live${p.open?`, ${p.open} queued`:''}`:''}`);
+    for(const p of list)io.out(`${p.repo}\t${p.active?'on':'paused'}${p.watch_ci?'\twatching ci':''}${p.live?`\t${p.live} live${p.open?`, ${p.open} queued`:''}`:''}`);
     return 0;
    }
    if((sub==='on'||sub==='off')&&repo&&args.length===2){
@@ -131,7 +131,18 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
      :`${name} is paused: Kinetic takes in no new work there and its queued tasks wait; live tasks finish.`);
     return 0;
    }
-   return usage('project list | project on OWNER/NAME | project off OWNER/NAME');
+   // Watching the default branch's checks (pull-rounds.ts): a red commit there asks the maintainers and operators.
+   if(sub==='ci'&&repo&&args.length===3&&(args[2]==='on'||args[2]==='off')){
+    if(!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo))return usage('project ci OWNER/NAME on|off');
+    const on=args[2]==='on';
+    const r=await change('project_set',{repo,watch_ci:on},()=>switcher.watchCi(repo,on,{cli:true}));
+    if(!r)return 1;
+    const name=String(r.repo??repo);
+    if(!r.changed)io.err(`${name} ${on?'already has':'has no'} its default branch's checks watched.`);
+    else io.err(on?`${name}: a commit of its default branch whose checks fail is now a question to its maintainers and the operators.`:`${name}: its default branch's checks are no longer watched.`);
+    return 0;
+   }
+   return usage('project list | project on OWNER/NAME | project off OWNER/NAME | project ci OWNER/NAME on|off');
   }
   if(command==='token'){
    const [sub,name]=args;

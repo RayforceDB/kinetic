@@ -713,6 +713,17 @@ CREATE INDEX IF NOT EXISTS task_item ON task (lower(repo), number);`);
  },
  // Version 24: findings and retrospectives (1.3.0, HUB.md, Findings; Retrospective). Idempotent, like 22.
  db=>db.exec(learnDdl),
+ // Version 25: rounds from GitHub (1.3.0, pull-rounds.ts; HUB.md, Reviews and checks on a draft's pull
+ // request). draft_round: a fix round given people's review threads or a red pipeline's failed jobs as
+ // its findings, the revision it made and what the hub replied; draft.ci: where the draft's pull request's
+ // checks stand ({head, state: failing|fixing|verified|fix-failed, ...}); projects.watch_ci: the operators'
+ // switch for watching the default branch's checks (off). Idempotent, like 22, so it can move to another
+ // number when packages land in another order.
+ db=>{
+  db.exec(draftRoundDdl);
+  if(!columns(db,'draft').has('ci'))db.run('ALTER TABLE draft ADD COLUMN ci TEXT');
+  if(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='projects'").get()&&!columns(db,'projects').has('watch_ci'))db.run('ALTER TABLE projects ADD COLUMN watch_ci INTEGER NOT NULL DEFAULT 0');
+ },
 ];
 // finding: a problem agents reported outside their task (FINDING lines), one per (project, key: its path and
 // normalized title); merged_into points at the finding a person merged it into. finding_report: which tasks
@@ -767,6 +778,24 @@ CREATE TABLE IF NOT EXISTS recommendation_report (
  at INTEGER NOT NULL,
  PRIMARY KEY (recommendation, task)
 ) STRICT;
+`;
+export const draftRoundDdl=`
+CREATE TABLE IF NOT EXISTS draft_round (
+ id INTEGER PRIMARY KEY,
+ draft INTEGER NOT NULL,
+ task INTEGER NOT NULL UNIQUE,
+ kind TEXT NOT NULL CHECK (kind IN ('review','checks')),
+ pull INTEGER NOT NULL,
+ head TEXT NOT NULL,
+ findings TEXT NOT NULL,
+ state TEXT NOT NULL CHECK (state IN ('open','made','pushed','dropped')),
+ revision INTEGER,
+ sha TEXT,
+ result TEXT,
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS draft_round_draft ON draft_round (draft, state);
 `;
 export const draftDdl=`
 CREATE TABLE IF NOT EXISTS draft (

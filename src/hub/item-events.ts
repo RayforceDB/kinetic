@@ -2,6 +2,7 @@ import {isRepo} from '../shared/bus';
 import type {Coordinator,Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
+import {watchesCi} from './registry';
 
 // Every issue and pull request of a project, labelled or not, as the lead
 // sees it (HUB.md, The lead). The App's webhooks become private events on the
@@ -11,6 +12,9 @@ import type {Emit,Store} from './store';
 //
 // item.opened | item.updated | item.closed | item.commented | item.reviewed | item.checks
 //   subject OWNER/REPO#NUMBER, data {repo, number, kind, title, author, labels, state, merged?, draft?, url, action, by, ...}
+// item.branch_checks
+//   subject OWNER/REPO@BRANCH, data {repo, branch, sha, check, runs, checks, failing}: the default branch's checks, only
+//   in a project whose operators watch them (projects.watch_ci; pull-rounds.ts asks people about a red one)
 // result.merged | result.closed | result.reviewed | result.checks
 //   subject the task id, data {task, repo, number, url, role, item, ...}
 
@@ -26,7 +30,7 @@ export function excerpt(text:unknown,max=excerptMax){
  return s.length>max?{excerpt:s.slice(0,max),truncated:true,length:s.length}:{excerpt:s,truncated:false,length:s.length};
 }
 // Conclusions that fail a check, and those that pass it.
-const failing=new Set(['failure','timed_out','cancelled','action_required','error','startup_failure','stale']);
+export const failing=new Set(['failure','timed_out','cancelled','action_required','error','startup_failure','stale']);
 export type Checks={sha:string,runs:Record<string,string>};
 export function checksState(c:Checks|null){
  if(!c||!Object.keys(c.runs).length)return null;
@@ -146,6 +150,22 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    url=typeof p.target_url==='string'&&/^https:\/\//.test(p.target_url)?p.target_url.slice(0,500):null;
   }
   if(!/^[0-9a-f]{40}$/.test(sha))return 'ignored';
+  // A commit of the default branch, in a project whose operators asked the hub to watch it (pull-rounds.ts).
+  const main=typeof record(p.repository)?.default_branch==='string'?String(p.repository.default_branch):null;
+  const onMain=!!main&&(name==='check_suite'?p.check_suite.head_branch===main:Array.isArray(p.branches)&&p.branches.some((b:any)=>b?.name===main&&record(b.commit)?.sha===sha));
+  if(onMain&&watchesCi(db,repo)){
+   const check={name:run,conclusion,sha,...url?{url}:{},source:name};
+   return store.write(emit=>{
+    const key=`${repo}@${main}`;
+    const before=db.query<{data:string},[string]>("SELECT data FROM event WHERE type='item.branch_checks' AND subject=? ORDER BY seq DESC LIMIT 1").get(key);
+    let runs:Record<string,string>={};
+    try{const b=before?JSON.parse(before.data):null;if(b?.sha===sha&&b.runs&&typeof b.runs==='object')runs=b.runs}catch{}
+    runs[run]=conclusion;
+    const state=checksState({sha,runs})!;
+    emit('item.branch_checks',key,{repo,branch:main,sha,check,runs,checks:state.state,failing:state.failing});
+    return `branch checks ${main}`;
+   });
+  }
   const numbers=await pullsAt(repo,sha,name==='check_suite'?(Array.isArray(p.check_suite.pull_requests)?p.check_suite.pull_requests:[]):[]);
   if(!numbers.length)return 'ignored';
   const merge=(old:string|null):Checks=>{
@@ -206,7 +226,8 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
      if(action!=='submitted'||!i||!r||!posInt(i.number))return 'ignored';
      const s=summary(repo,'pr',i);
      keep(s,typeof i.head?.sha==='string'?i.head.sha:null,updatedAt(i));
-     const review={id:r.id,author:login(r.user),state:String(r.state??'').toLowerCase().slice(0,40),...excerpt(r.body),url:typeof r.html_url==='string'?r.html_url:s.url};
+     const review={id:r.id,author:login(r.user),state:String(r.state??'').toLowerCase().slice(0,40),...excerpt(r.body),url:typeof r.html_url==='string'?r.html_url:s.url,
+      ...typeof r.commit_id==='string'?{commit:r.commit_id}:{},...record(r.user)?.type==='Bot'||String(login(r.user)??'').endsWith('[bot]')?{bot:true}:{}};
      emit('item.reviewed',subject(s),{...s,action,by:login(p.sender),review});
      for(const t of coord.tasksForPull(repo,s.number)){
       // A plain comment does not change where a review stands.
