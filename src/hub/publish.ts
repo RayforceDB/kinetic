@@ -38,6 +38,8 @@ const owes=(t:Task)=>t.published_at!==null&&(!t.pull_url&&!!t.patch.trim()||!!t.
 // rejected patch would be rejected again, a skipped one was not wanted, and one without an error was
 // published before rejections were recorded: those wait for task_republish.
 const retriable=(t:Task)=>owes(t)&&t.publish_error!==null&&!t.publish_error.startsWith(rejectedPrefix)&&!t.publish_error.startsWith('Skipped (');
+// publish_error of a published task whose pull request was just opened, until its comment says so.
+export const pendingCorrection='Pull request opened; its comment is not yet corrected';
 export const marker=(id:number)=>`<!-- kinetic:task:${id} -->`;
 export const branchName=(id:number)=>`kinetic/task-${id}`;
 // Model output cannot mention people, link issues or close comments early.
@@ -137,11 +139,17 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return {sha,tree};
  }
 
- async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean):Promise<string>{
-  const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!;
-  const existing=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=1`);
+ // The task's pull request if one was opened already (found by its branch), open or not.
+ async function findPull(t:Task,inst:number):Promise<string|null>{
+  const existing=await call(inst,'GET',`/repos/${t.repo}/pulls?head=${t.repo.split('/')[0]!}:${branchName(t.id)}&state=all&per_page=1`);
   const found=Array.isArray(existing.body)?record(existing.body[0]):null;
-  if(typeof found?.html_url==='string')return found.html_url;
+  return typeof found?.html_url==='string'?found.html_url:null;
+ }
+ // looked: findPull already found none during this try.
+ async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean,looked=false):Promise<string>{
+  const repo=t.repo,branch=branchName(t.id);
+  const found=looked?null:await findPull(t,inst);
+  if(found)return found;
   let target=t.target??t.base;
   if(!target)target=record((await call(inst,'GET',`/repos/${repo}`)).body)?.default_branch;
   if(typeof target!=='string')throw Error('No branch to open the pull request against');
@@ -285,15 +293,28 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(inst===null)return fail('The project is not registered');
   const people=coord.contributors(id);
   try{
-   if(mode==='auto'&&!t.pull_url&&!t.comment_url){
-    const s=await stale(t,inst);
-    if(s)return skip(t,s);
+   let pull=t.pull_url,rejected:string|null=null,looked=false;
+   // By itself, a try publishes nothing new for work nobody wants any more (stale), also when its comment
+   // is already out and only its pull request is owed. A pull request that is already open for the task
+   // (a crash, or an answer lost, after GitHub opened it) is not new: it is taken up, and its comment corrected.
+   if(mode==='auto'&&!pull){
+    if(t.patch.trim()){pull=await findPull(t,inst);looked=true}
+    if(!pull){
+     const s=await stale(t,inst);
+     if(s)return skip(t,s);
+    }
    }
-   let pull=t.pull_url,rejected:string|null=null;
+   const recordPull=(url:string)=>store.write(emit=>{
+    // A comment that is out still has to be corrected: until it is, the error says so, and is retriable (a
+    // restart before the correction makes it, not the rejection the comment still reports, or no error).
+    db.run('UPDATE task SET pull_url=?,publish_error=? WHERE id=?',[url,t.comment_url!==null?pendingCorrection:t.publish_error,id]);
+    emit('task.published',String(id),{url,kind:'pull_request'},true);
+   });
+   if(pull&&!t.pull_url)recordPull(pull);
    if(!pull&&t.patch.trim()){
     try{
-     pull=await openPull(t,inst,people,force);
-     store.write(emit=>{db.run('UPDATE task SET pull_url=? WHERE id=?',[pull,id]);emit('task.published',String(id),{url:pull,kind:'pull_request'},true)});
+     pull=await openPull(t,inst,people,force,looked);
+     recordPull(pull);
     }catch(e){
      // An issue's fix the default branch already has is not published at all; a pull request's
      // result still leaves its comment, as does a patch that cannot become a commit.

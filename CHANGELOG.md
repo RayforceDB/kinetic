@@ -29,6 +29,14 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   it is rejected again. Once the pull request is opened, the comment is
   edited to link it instead of saying there is none; an edit that fails is
   retried, also at the next start.
+  A hub stopped (crashed, killed) after the pull request was recorded but
+  before the comment was edited corrects the comment once at its next start
+  (`publish_error` reads `Pull request opened; its comment is not yet
+  corrected` until then) instead of leaving it saying there is no pull
+  request. A retry or a restart of a task whose comment is out and whose
+  pull request failed no longer opens one for stale, superseded or otherwise
+  unwanted work; a pull request GitHub had already opened for it is taken up
+  and linked from the comment.
 - `task_republish` asked while the task is being published waits for that
   publication and starts from what it left: a patch it rejected stays
   rejected (and is tried once more) instead of being reported as published

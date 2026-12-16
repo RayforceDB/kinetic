@@ -484,6 +484,17 @@ secret set:
     has an open or merged pull request that fixes it: another of Kinetic's,
     or anyone's whose description says "Fixes #N", from the issue's timeline
     on GitHub) or `too-old` (finished more than 24 hours ago).
+    This also holds for a task whose comment is already out and that owes
+    only its pull request (a try at it failed): a retry or a restart opens
+    no new pull request for work no longer wanted. A pull request GitHub had
+    already opened for the task (found by its branch, as when its answer was
+    lost) is taken up instead, and the comment corrected to link it.
+  - once the pull request of a task whose comment is out is recorded, its
+    `publish_error` says `Pull request opened; its comment is not yet
+    corrected` until the comment is edited: a hub that stops in between (a
+    crash, a kill) corrects the comment, once, at its next start, also when
+    the task was a rejected patch that `task_republish` took up. That edit
+    is retried like any failure, up to the usual tries.
   - before opening a pull request, the hub reads the target branch: when it
     has moved past the task's commit and already has every hunk of the patch
     (each hunk's new lines in one piece, wherever they moved, and none of the

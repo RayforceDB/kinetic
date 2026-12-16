@@ -607,3 +607,118 @@ test('a rejected patch whose retry is skipped (the target has it) is not retried
   expect(comments()[0]!.body).toContain(`Proposed change: ${gh.pulls[0]!.html_url}`);
  }finally{if(h2)await h2.stop();else await h.stop()}
 });
+
+// The hub dies (SIGKILL) during task_republish of a rejected patch: after GitHub opened the pull request and
+// the hub recorded it, before the comment that still says "No pull request" is corrected. The dead hub is
+// left held at that point (never stopped); a new one starts on the same database.
+for(const how of ['corrected','cap'] as const)test(`a hub killed after recording the pull request of a rejected patch, before correcting its comment: the restart ${how==='corrected'?'corrects the comment once':'retries a failing correction only up to its tries'}`,async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ let h2:StartedHub|null=null,release=()=>{},republished:Promise<unknown>=Promise.resolve();
+ try{
+  await h.hub.start();
+  const id=await finish(h,unmatched);
+  await h.hub.publish.idle();
+  const comments=()=>gh.comments.get('octo/project#6')??[],patches=()=>gh.calls.filter(c=>c.startsWith('PATCH '));
+  expect(h.hub.coord.task(id)!.publish_error).toBe('Patch rejected: '+rejection);
+  h.db.run('UPDATE task SET patch=? WHERE id=?',[readme,id]);
+  const held=gh.hold('GET /repos/octo/project/issues/6/comments');
+  republished=h.tool(createToken(h.db,'brain'),'task_republish',{task:String(id)}).catch(e=>e);
+  release=held.release;
+  await held.reached;
+  // What the killed hub leaves: the pull request recorded; the comment still says there is none.
+  expect(gh.pulls).toHaveLength(1);
+  expect(h.hub.coord.task(id)).toMatchObject({pull_url:gh.pulls[0]!.html_url,comment_url:expect.any(String),publish_tries:0});
+  expect(h.hub.coord.task(id)!.publish_error).not.toStartWith('Patch rejected: ');
+  expect(comments()[0]!.body).toContain('No pull request');
+  if(how==='cap')gh.limits.fail={call:'PATCH /repos/octo/project/issues/comments/',status:502,times:99};
+  h2=await startHub({fake:gh,db:h.db,publish:{delays:[20,20,20,20]}});
+  await h2.hub.start();
+  await h2.hub.publish.pending();
+  if(how==='corrected'){
+   await h2.hub.publish.idle();
+   expect(h2.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:gh.pulls[0]!.html_url,published_at:expect.any(Number)});
+   expect(comments()).toHaveLength(1);
+   expect(comments()[0]!.body).toContain(`Proposed change: ${gh.pulls[0]!.html_url}`);
+   expect(comments()[0]!.body).not.toContain('No pull request');
+   expect(patches()).toHaveLength(1);
+   // Nothing more by itself: no second pull request, comment or edit.
+   await h2.hub.publish.pending();
+   await h2.hub.publish.publish(id,'auto');
+   expect(patches()).toHaveLength(1);
+  }else{
+   // Each failure retried once, then it waits for task_republish: no retry storm.
+   for(let i=0;i<100&&h2.hub.coord.task(id)!.publish_tries<5;i++)await Bun.sleep(10);
+   await Bun.sleep(100);
+   await h2.hub.publish.idle();
+   expect(h2.hub.coord.task(id)).toMatchObject({publish_tries:5,publish_error:expect.stringContaining('502')});
+   expect(patches()).toHaveLength(5);
+   await h2.hub.publish.pending();
+   expect(patches()).toHaveLength(5);
+   gh.limits.fail=undefined;
+   expect(await h2.tool(createToken(h2.db,'brain2'),'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:gh.pulls[0]!.html_url});
+   expect(h2.hub.coord.task(id)!.publish_error).toBeNull();
+   expect(comments()[0]!.body).toContain(`Proposed change: ${gh.pulls[0]!.html_url}`);
+  }
+  expect(gh.pulls).toHaveLength(1);
+  expect(comments()).toHaveLength(1);
+  const edits=patches().length;
+  // The killed hub's try, let go, finds the comment already corrected: no further edit.
+  release();await republished;
+  expect(patches()).toHaveLength(edits);
+  expect(gh.pulls).toHaveLength(1);
+  expect(comments()).toHaveLength(1);
+ }finally{release();await republished;if(h2)await h2.stop();await h.stop()}
+});
+
+// A published task owes only its pull request (its comment is out); the try at it failed (502). By itself
+// (a retry, the resumption at start) it opens no pull request for work nobody wants any more, but takes up a
+// pull request GitHub had opened already, and opens one for work still at its head.
+for(const [how,when] of [['stale','restart'],['stale','retry'],['superseded','restart'],['unchanged','restart'],['unchanged','retry'],['opened-anyway','restart']] as const)
+test(`a comment-only task whose pull request failed (502), ${how}, on a ${when}`,async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,...when==='retry'?{publish:{delays:[40,40,40,40]}}:{}});
+ let h2:StartedHub|null=null;
+ try{
+  await h.hub.start();
+  const id=await finish(h,unmatched);
+  await h.hub.publish.idle();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  h.db.run('UPDATE task SET patch=? WHERE id=?',[readme,id]);
+  gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
+  expect(await h.tool(createToken(h.db,'brain'),'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:null,error:expect.stringContaining('502')});
+  expect(h.hub.coord.task(id)).toMatchObject({comment_url:expect.any(String),pull_url:null,publish_tries:1});
+  if(how==='stale')h.db.run('UPDATE task SET stale_at=1 WHERE id=?',[id]);
+  if(how==='superseded'){
+   const other=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix',title:'again'});
+   h.db.run("UPDATE task SET role=(SELECT role FROM task WHERE id=?) WHERE id=?",[id,other.id]);
+  }
+  // GitHub opened it, but its answer was lost.
+  if(how==='opened-anyway'){h.db.run('UPDATE task SET stale_at=1 WHERE id=?',[id]);gh.pulls.push({repo:'octo/project',number:1000,title:'t',head:`kinetic/task-${id}`,base:'main',body:'',html_url:'https://github.com/octo/project/pull/1000'})}
+  let hub=h;
+  if(when==='restart'){
+   await h.stop();
+   h2=await startHub({fake:gh,db:h.db});
+   await h2.hub.start();
+   await h2.hub.publish.pending();
+   hub=h2;
+  }else for(let i=0;i<50&&hub.hub.coord.task(id)!.publish_tries===1&&hub.hub.coord.task(id)!.publish_error?.includes('502');i++)await Bun.sleep(10);
+  await hub.hub.publish.idle();
+  if(how==='stale'||how==='superseded'){
+   expect(gh.pulls).toHaveLength(0);
+   expect(hub.hub.coord.task(id)).toMatchObject({pull_url:null,publish_tries:5,publish_error:expect.stringMatching(new RegExp(`^Skipped \\(${how}\\)`))});
+   expect(events(hub,'task.publish_skipped').at(-1)).toMatchObject({subject:String(id),reason:how});
+   // And it stays so.
+   await hub.hub.publish.pending();
+   await hub.hub.publish.publish(id,'auto');
+   expect(gh.pulls).toHaveLength(0);
+   expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toEqual([]);
+  }else{
+   expect(gh.pulls).toHaveLength(1);
+   expect(hub.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:gh.pulls[0]!.html_url});
+   expect(comments()[0]!.body).toContain(`Proposed change: ${gh.pulls[0]!.html_url}`);
+   expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
+  }
+  expect(comments()).toHaveLength(1);
+ }finally{if(h2)await h2.stop();else await h.stop()}
+});
