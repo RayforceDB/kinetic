@@ -514,9 +514,13 @@ secret set:
   7. the item is a draft pull request: cancelled with `draft`;
   8. otherwise the task is kept.
 
-  A webhook about the same item during the read takes precedence, even if
-  it only restores a label at the same head and keeps an existing assignment.
-  A webhook already handled before the read does not mask a later removal.
+  A webhook about the same item during the read that can open or end work
+  (opened, reopened, closed, labeled, unlabeled, synchronize,
+  ready_for_review, converted_to_draft) takes precedence, even if it only
+  restores a label at the same head and keeps an existing assignment. Other
+  webhooks (an edit, an assignment, a review request) neither hide the item's
+  labelled work nor postpone a genuine removal to the next start-up. A webhook
+  already handled before the read does not mask a later removal.
 
   Start-up and webhooks handle these cases differently. At run time, a
   `closed` webhook cancels every live task of the item with `closed`, rule

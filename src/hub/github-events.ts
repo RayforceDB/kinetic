@@ -327,9 +327,14 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const before=db.query<{id:number},[string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND parent IS NULL AND state IN ('open','assigned','waiting')").all(project.fullName).map(t=>t.id);
   // A same-head label webhook may reuse the very same assigned task. Check
   // event order, not task identity or wall time. Earlier deliveries do not
-  // protect work against a later, genuine removal with no webhook.
+  // protect work against a later, genuine removal with no webhook. Only a
+  // webhook that can itself open or end work overtakes the scan: an edit, an
+  // assignment or a review request does not, so it neither hides labelled work
+  // nor postpones a genuine removal to the next start-up (a head it moves is
+  // caught by the head checks below).
   const changedSince=db.query(`SELECT 1 FROM event WHERE seq>? AND subject=? COLLATE NOCASE
-   AND type IN ('item.opened','item.updated','item.closed') LIMIT 1`);
+   AND (type IN ('item.opened','item.closed') OR (type='item.updated' AND json_extract(data,'$.action')
+    IN ('labeled','unlabeled','synchronize','ready_for_review','converted_to_draft'))) LIMIT 1`);
   const watch=(number:number,since=store.head())=>()=>!!changedSince.get(since,project.fullName+'#'+number);
   const all=(await list(inst,`/repos/${project.fullName}/labels`)).map(l=>l?.name).filter((n:unknown):n is string=>typeof n==='string');
   await ensureLabels(inst,project.fullName,all);

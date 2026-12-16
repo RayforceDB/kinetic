@@ -200,6 +200,38 @@ for(const when of ['during','before','unlabeled'] as const)test(`absent label GE
  }finally{await h.stop()}
 });
 
+// A webhook that opens and ends nothing (an edit) during the scan does not hide the item's labelled
+// work, nor postpone a genuine removal, until the next start-up.
+test('an unrelated webhook during the scan neither hides labelled work nor keeps unlabelled work',async()=>{
+ const {gh}=world(),repo='octo/project';
+ const fetch=gh.fetch;
+ let during:(()=>Promise<void>)|null=null;
+ gh.fetch=(async(input:string,init:RequestInit={})=>{
+  // The pull request is read after every listing: the edit arrives then.
+  if(during&&new URL(String(input)).pathname===`/repos/${repo}/pulls/5`){const f=during;during=null;await f()}
+  return fetch(input,init);
+ }) as typeof gh.fetch;
+ const h=await startHub({fake:gh});
+ const state=(n:number,role:string)=>tasks(h).filter(t=>t.number===n&&t.role===role).map(t=>t.state);
+ try{
+  await h.hub.start();
+  expect(state(7,'fix')).toEqual([]);
+  // While the hub was down #7 was labelled; during the scan someone edits its title.
+  gh.items.get(repo)![2]!.labels.push('kinetic:fix');
+  const edit=()=>h.webhook('issues',gh.payload('edited',repo,7,{changes:{title:{from:'Old'}}})).then(()=>{});
+  during=edit;
+  expect(await h.hub.github.reconcileProject(repo)).toMatchObject({cancelled:0});
+  expect(during).toBeNull();
+  expect(state(7,'fix')).toEqual(['open']);
+  // The label is really taken off while the hub is down, and an edit arrives during the scan: cancelled now.
+  gh.items.get(repo)![2]!.labels=['bug'];
+  during=edit;
+  expect(await h.hub.github.reconcileProject(repo)).toMatchObject({cancelled:1});
+  expect(state(7,'fix')).toEqual(['cancelled']);
+  expect(events(h,'task.cancelled').map(e=>e.reason)).toEqual(['no longer labelled']);
+ }finally{await h.stop()}
+});
+
 test('start-up supersedes a labelled pull request\'s task at an old head and cancels one for a deleted item',async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh});
