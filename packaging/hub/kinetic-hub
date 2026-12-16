@@ -158,7 +158,14 @@ update() {
     gzip -dc "$work/kinetic-hub-docker.tar.gz" | tar -xf - -C "$work/bundle"
     [ -f "$work/bundle/docker-compose.yml" ] || fail "release $latest has no docker-compose.yml"
     # Pull while the old hub keeps serving. Right after a release its image may still be building.
-    if ! (cd "$dir" && KINETIC_HUB_VERSION=$latest docker compose -f "$work/bundle/docker-compose.yml" pull --quiet hub); then
+    # The new compose file is read with this install's directory and .env (domain, port, profiles).
+    if ! pulled=$(cd "$dir" && KINETIC_HUB_VERSION=$latest docker compose --project-directory "$dir" \
+            -f "$work/bundle/docker-compose.yml" pull --quiet hub 2>&1); then
+        # Right after a release its image may still be building; anything else is said as it is.
+        if docker manifest inspect "ghcr.io/rayforcedb/kinetic-hub:$latest" >/dev/null 2>&1; then
+            status failed "$current" "$latest" "Could not pull the image for $latest: $(printf '%s' "$pulled" | tail -n 3 | cut -c1-300)"
+            return 1
+        fi
         status idle "$current" "$latest" "The image for $latest is not published yet; trying again later"
         [ "$mode" = auto ] && return 0 || fail "the image for $latest is not published yet; try again in a while"
     fi

@@ -47,7 +47,12 @@ cat > "$stubs/docker" <<STUB
 #!/bin/sh
 printf '%s\n' "\$*" >> "$fx/docker.log"
 version() { sed -n 's/^KINETIC_HUB_VERSION=//p' .env | tail -n 1; }
-[ "\$1 \$2" != 'compose -f' ] || { a=\$1; shift 3; set -- "\$a" "\$@"; }
+# A compose file from elsewhere is read with this install's .env only through --project-directory.
+if [ "\$1 \$2" = 'compose -f' ]; then echo 'required variable KINETIC_HUB_DOMAIN is missing a value' >&2; exit 1; fi
+if [ "\$1 \$2" = 'compose --project-directory' ]; then
+    [ -f "\$3/.env" ] || { echo "no .env in \$3" >&2; exit 1; }
+    a=\$1; shift 5; set -- "\$a" "\$@"
+fi
 case "\$1 \$2" in
     'compose pull') [ ! -e "$fx/pull-fail" ] ;;
     'compose ps') [ -s "$fx/running" ] && echo cid; true ;;
@@ -57,6 +62,7 @@ case "\$1 \$2" in
     'compose exec') shift 2; [ "\$1" = -T ] && shift; [ "\$1 \$2 \$3" = 'hub kinetic-hub backup' ] || exit 1
         cp data/hub.db "data/backups/\${4##*/}" ;;
     'compose logs') echo 'hub | error: it broke' ;;
+    'manifest inspect') v=\${3##*:}; [ ! -e "$fx/pull-fail" ] || [ -e "$fx/published" ] ;;
     'inspect -f') v=\$(cat "$fx/running"); if grep -qx "\$v" "$fx/bad" 2>/dev/null; then echo unhealthy; else echo healthy; fi ;;
     'image rm') ;;
     *) echo "unexpected docker \$*" >&2; exit 1 ;;
@@ -120,7 +126,11 @@ release 1.2.0; latest 1.2.0; : > "$fx/pull-fail"
 run update --service > "$fx/out"
 env_is KINETIC_HUB_VERSION 1.1.1
 contains 'not published yet' "$st"
-rm "$fx/pull-fail"
+# Published, yet the pull fails: said as it is, not as "not published".
+: > "$fx/published"
+if run update > "$fx/out" 2>&1; then echo 'a failed pull of a published image must fail' >&2; exit 1; fi
+contains 'Could not pull the image for 1.2.0' "$st"
+rm "$fx/pull-fail" "$fx/published"
 
 # Automatic updates off: the timer does nothing, but a request from the board updates, to any version.
 run update off > "$fx/out"

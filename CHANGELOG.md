@@ -3,7 +3,20 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## 1.3.0
+## 1.3.1
+
+- The hub's updater could not update: it read the new release's compose
+  file without the install's `.env`, so every pull failed, and it said the
+  image was not published yet. It now reads it with the install's directory,
+  and a pull that fails for another reason says why.
+- `kinetic-hub status` works without sudo (the install's `.env` holds no
+  secrets and is readable by all).
+
+Upgrading a hub installed with 1.1 to 1.3.0: its updater has the bug, so
+update once by running the installer again (it keeps the configuration and
+the database): `curl -fsSL https://kinetic.rayforcedb.com/install.sh | sudo sh -s -- --hub`.
+Updates after that are automatic again.
+
 
 Choosing which projects Kinetic works on, and finishing the loop outside it
 (design/1.3.0-plan.md).
