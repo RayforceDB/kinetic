@@ -36,10 +36,11 @@ export type Outcome = { state: "open" | "merged" | "closed"; merged_at: number |
 export type Activity = {
   seq: number; ts: number; type: string; number: number; kind: "pr" | "issue"; title: string; action: string | null; by: string | null; url: string | null;
   label?: string; merged?: boolean; review?: string; check?: string; conclusion?: string; checks?: string; task?: number; item?: number; text?: string;
-  /** action.* events: by is the token that acted, scope says whether it is the brain's or an operator's. */
-  scope?: "brain" | "operator"; method?: string; event?: string; role?: string; added?: string[]; removed?: string[]; forced?: boolean;
+  /** action.* events: by is the token that acted, scope says whether it is the lead's or an operator's ("brain": the lead's, before 1.2.0). */
+  scope?: "lead" | "brain" | "operator"; method?: string; event?: string; role?: string; added?: string[]; removed?: string[]; forced?: boolean;
 };
-export type From = { kind: "agent" | "person" | "brain"; login?: string; task?: number; name?: string };
+/** kind "brain" is the lead (or an operator's token, or the hub itself: name "hub") on the wire in 1.2; "lead" is accepted too. */
+export type From = { kind: "agent" | "person" | "lead" | "brain"; login?: string; task?: number; name?: string };
 export type MessageKind = "message" | "question" | "answer" | "note" | "approval.request" | "approval.reply";
 export type Message = {
   seq: number;
@@ -51,8 +52,8 @@ export type Message = {
   mentions: string[];
   reply_to?: number;
   decision?: "approve" | "deny";
-  /** "brain": the coordinator is the one to answer it (nobody working got it). */
-  for?: "brain";
+  /** The lead is the one to answer it (nobody working got it); "brain" on the wire in 1.2. */
+  for?: "brain" | "lead";
   /** In an item's room: the task the message is about (the board threads them). */
   task?: number;
   /** A question's choices to pick from. */
@@ -67,7 +68,7 @@ export type RoomInfo = { room: string; public: boolean; task: number | null; ite
 /** What became of a message meant for a running agent: in its inbox (delivered), shown to it (read). */
 export type Delivery = { seq: number; task: number; attempt: number; state: "delivered" | "read" };
 /** Who a message would reach (room.route). settled: the room's work is over (a message wakes it). */
-export type Route = { agents: number[]; brain: boolean; mentions: string[]; brain_online: boolean; settled?: boolean };
+export type Route = { agents: number[]; lead: boolean; mentions: string[]; lead_online: boolean; settled?: boolean };
 /** An entry of "Needs you": an approval the viewer decides, a question put to them, a message that mentions them. */
 export type Waiting = {
   kind: "approval" | "question" | "mention";
@@ -83,10 +84,10 @@ export type Waiting = {
   /** How it addresses the viewer: by login, as an operator, as a maintainer of the room's project. */
   to?: "you" | "operators" | "maintainers";
 };
-export type Viewer = { kind: "anonymous" | "person" | "brain" | "agent"; login?: string; operator: boolean; maintains: string[] };
+export type Viewer = { kind: "anonymous" | "person" | "lead" | "agent"; login?: string; operator: boolean; maintains: string[] };
 export type Snapshot = {
   seq: number;
-  brain?: { online: boolean };
+  lead?: { online: boolean };
   board: {
     viewer: Viewer;
     agents: { agents: number; nodes: number };
@@ -141,7 +142,10 @@ export type Role = {
   version: number;
   updated_at: number;
   label: string;
+  /** A hub-wide role of Kinetic's catalog, its prompt the catalog's: the hub keeps it up to date. */
   builtin: boolean;
+  /** writes: its tasks change the code (one writer per item, its result a draft revision); reads: they report. */
+  kind?: "reads" | "writes";
   default_for: ("pr" | "issue")[];
   tasks: { total: number; live: number };
 };

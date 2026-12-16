@@ -21,8 +21,8 @@ export type State = {
   /** "Needs you": what waits on this viewer (approvals, questions, mentions). */
   waiting: Waiting[];
   pulse: Map<string, number>; // room -> when its latest message arrived live
-  /** Whether the brain (the coordinator) is connected and listening to rooms. */
-  brain: boolean;
+  /** Whether the lead (the coordinating agent) is connected and listening to rooms. */
+  lead: boolean;
   error: string | null;
 };
 
@@ -38,7 +38,7 @@ const empty = (): State => ({
   rooms: new Map(),
   waiting: [],
   pulse: new Map(),
-  brain: false,
+  lead: false,
   error: null,
 });
 
@@ -264,7 +264,7 @@ function apply(e: HubEvent) {
 /** A room.message event as a message. */
 export function toMessage(e: HubEvent): Message {
   return { seq: e.seq, ts: e.ts, room: e.subject, from: e.data.from, kind: e.data.kind ?? "message", text: e.data.text, mentions: e.data.mentions ?? [],
-    ...(e.data.reply_to !== undefined ? { reply_to: e.data.reply_to } : {}), ...(e.data.decision ? { decision: e.data.decision } : {}), ...(e.data.for === "brain" ? { for: "brain" as const } : {}),
+    ...(e.data.reply_to !== undefined ? { reply_to: e.data.reply_to } : {}), ...(e.data.decision ? { decision: e.data.decision } : {}), ...(e.data.for === "brain" || e.data.for === "lead" ? { for: "lead" as const } : {}),
     ...(typeof e.data.task === "number" ? { task: e.data.task } : {}), ...(Array.isArray(e.data.options) ? { options: e.data.options } : {}) };
 }
 
@@ -326,7 +326,7 @@ function load(s: Snapshot) {
   }
   set({
     ready: true,
-    brain: !!s.brain?.online,
+    lead: !!s.lead?.online,
     viewer: b.viewer,
     agents: b.agents,
     today: b.today,
@@ -364,8 +364,8 @@ async function open() {
       for (const l of listeners) l({ seq: 0, ts: Date.now(), type: "project.items", subject: String(m.params?.repo ?? ""), data: {} });
       return;
     }
-    // Whether the brain listens; how far this person read a room (on another of their boards).
-    if (m.method === "presence") return set({ brain: !!m.params?.brain });
+    // Whether the lead listens; how far this person read a room (on another of their boards).
+    if (m.method === "presence") return set({ lead: !!(m.params?.lead ?? m.params?.brain) });
     if (m.method === "room.seen") {
       const r = state.rooms.get(m.params?.room);
       if (r && m.params.seq >= (r.seen ?? 0)) setRoom(r.room, { seen: m.params.seq, unread: 0, new: false });

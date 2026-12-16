@@ -93,7 +93,7 @@ export function Empty({ pic = "chat", title, children }: { pic?: string; title: 
   );
 }
 
-/** Who said something: a person, an agent on a task, or the brain. */
+/** Who said something: a person, an agent on a task, the lead (its token's name beside it), or the hub. */
 export function Speaker({ from, compact = false }: { from: From; compact?: boolean }) {
   if (from.kind === "agent")
     return (
@@ -115,7 +115,7 @@ export function Speaker({ from, compact = false }: { from: From; compact?: boole
   return (
     <span className="who who-brain">
       <span className="av av-brain" aria-hidden="true">K</span>
-      <span>{from.name === "hub" ? "hub" : "brain"}</span>
+      {from.name === "hub" ? <span>hub</span> : <span>lead{from.name ? <span className="who-sub"> ({from.name})</span> : null}</span>}
     </span>
   );
 }
@@ -123,7 +123,7 @@ export function Speaker({ from, compact = false }: { from: From; compact?: boole
 /** Text with @mentions picked out; @agent:12 links to the task, @login to the person. */
 export function Rich({ text, me }: { text: string; me?: string }) {
   const parts: ReactNode[] = [];
-  const re = /(?<![\w@/])@(brain|agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/g;
+  const re = /(?<![\w@/])@(agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/g;
   let last = 0;
   for (const m of text.matchAll(re)) {
     if (m.index! > last) parts.push(text.slice(last, m.index));
@@ -132,8 +132,8 @@ export function Rich({ text, me }: { text: string; me?: string }) {
     parts.push(
       who.startsWith("agent:") ? (
         <Link key={m.index} className="mention" to={taskPath(Number(who.slice(6)))}>@{who}</Link>
-      ) : who === "brain" ? (
-        <span key={m.index} className="mention">@brain</span>
+      ) : ["lead", "brain", "operators", "maintainers"].includes(who.toLowerCase()) ? (
+        <span key={m.index} className={`mention ${mine ? "me" : ""}`}>@{who}</span>
       ) : (
         <Link key={m.index} className={`mention ${mine ? "me" : ""}`} to={personPath(who)}>@{who}</Link>
       ),
@@ -231,7 +231,7 @@ export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status, 
       )}
       {kind === "approval.request" && (
         decided ? (
-          <p className="msg-foot">{decided.decision === "approve" ? "Approved" : "Denied"} by {decided.from.login ? `@${decided.from.login}` : decided.from.kind === "brain" ? "the operator" : "someone"} {ago(decided.ts)}.</p>
+          <p className="msg-foot">{decided.decision === "approve" ? "Approved" : "Denied"} by {decided.from.login ? `@${decided.from.login}` : decided.from.kind === "brain" || decided.from.kind === "lead" ? "the operator" : "someone"} {ago(decided.ts)}.</p>
         ) : canDecide ? (
           <Decide request={m.seq} room={m.room} />
         ) : (

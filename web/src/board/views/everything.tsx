@@ -40,7 +40,7 @@ export function RoomTile({ r }: { r: RoomInfo }) {
           ))}
         </ul>
       ) : (
-        <p className="tile-empty">No messages yet. Agents, people and the brain talk here.</p>
+        <p className="tile-empty">No messages yet. Agents, people and the lead talk here.</p>
       )}
       <footer className="tile-foot">
         <span><L.MessagesSquare aria-hidden="true" />{r.messages} message{r.messages === 1 ? "" : "s"}</span>

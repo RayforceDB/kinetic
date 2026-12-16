@@ -82,7 +82,8 @@ function RoleTags({ r }: { r: Role }) {
     <>
       <Scope project={r.project} />
       {r.default_for.map((k) => <span key={k} className="tag hand">default for {KIND[k]}</span>)}
-      {r.builtin && <span className="tag">built in</span>}
+      {r.kind && <span className="tag" title={r.kind === "writes" ? "Its tasks change the code: one writer per item, its result the draft's next revision" : "Its tasks report: a review, a triage, a measurement"}>{r.kind}</span>}
+      {r.builtin && <span className="tag" title="Kinetic's catalog: the hub installs it and keeps its prompt up to date with each release. Override it for one project with a project role of the same name.">built in</span>}
     </>
   );
 }
@@ -368,7 +369,7 @@ function DeleteRole({ role, onCancel }: { role: Role; onCancel: () => void }) {
             {role.default_for.map((k) => (
               <li key={k}><strong>The plain <code>kinetic</code> label on {KIND[k]} opens nothing</strong> until a role named {role.name} exists again.</li>
             ))}
-            {role.builtin && <li>{role.name} is built in; the hub does not bring it back on its own. Its history stays, and you can restore it from there.</li>}
+            {role.builtin && <li>{role.name} is built in: the hub refuses to remove it and installs it again at every start. Define a project role of the same name to change it for one project.</li>}
             <li>Finished tasks keep it in their record.</li>
           </ul>
           <label className="field">

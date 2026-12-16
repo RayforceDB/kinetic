@@ -92,7 +92,7 @@ function Give({ repo, item, roles, onDone }: { repo: string; item: ProjectItem; 
 }
 
 const list = (xs?: string[]) => (xs ?? []).join(", ");
-/** One line of what happened on the project's items, as the brain hears it (item.* and result.* events), and what tokens did (action.* events). */
+/** One line of what happened on the project's items, as the lead hears it (item.* and result.* events), and what tokens did (action.* events). */
 export function activityText(a: Activity): { icon: L.LucideIcon; text: string } {
   const what = a.kind === "pr" ? "pull request" : "issue";
   switch (a.type) {
@@ -129,7 +129,7 @@ export function ActivityList({ activity, empty = "Nothing yet: events arrive as 
           <li key={a.seq} className={`act ${a.type.startsWith("result.") ? "act-result" : a.type.startsWith("action.") ? "act-action" : ""}`}>
             <I aria-hidden="true" className="act-icon" />
             <span className="act-body">
-              <span className="mono">#{a.number}</span> {a.by ? a.type.startsWith("action.") ? <strong title={a.scope === "brain" ? "The brain's token" : "An operator's token"}>{a.by}{a.scope === "brain" ? " (brain)" : ""}</strong> : <strong>@{a.by}</strong> : null} {text}
+              <span className="mono">#{a.number}</span> {a.by ? a.type.startsWith("action.") ? <strong title={a.scope === "lead" || a.scope === "brain" ? "The lead's token" : "An operator's token"}>{a.by}{a.scope === "lead" || a.scope === "brain" ? " (lead)" : ""}</strong> : <strong>@{a.by}</strong> : null} {text}
               {a.task ? <> · <Link to={taskPath(a.task)} label={`Task ${a.task}`}>task {a.task}</Link></> : null}
               {a.title && !a.type.startsWith("result.") ? <span className="muted"> · {a.title}</span> : null}
               {a.text ? <span className="act-text">{a.text}</span> : null}
@@ -225,7 +225,7 @@ export function ProjectItemsSection({ repo }: { repo: string }) {
       )}
       {data?.activity && (
         <div className="activity-wrap">
-          <h3 className="label"><L.Activity aria-hidden="true" /> Recent activity <span className="muted small">operators only: every issue and pull request, as the brain sees it</span></h3>
+          <h3 className="label"><L.Activity aria-hidden="true" /> Recent activity <span className="muted small">operators only: every issue and pull request, as the lead sees it</span></h3>
           <ActivityList activity={data.activity} />
         </div>
       )}

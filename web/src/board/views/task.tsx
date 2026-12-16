@@ -159,7 +159,7 @@ export function TaskView({ id }: { id: number }) {
 
         {d.actions && d.actions.length > 0 && (
           <Section title={`Done through the App · ${d.actions.length}`} id="t-actions" icon={L.Bot}>
-            <p className="quiet small">What the brain and operators did on GitHub to this task's item and its pull request. Only operators see this.</p>
+            <p className="quiet small">What the lead and operators did on GitHub to this task's item and its pull request. Only operators see this.</p>
             <ActivityList activity={d.actions} />
           </Section>
         )}
