@@ -1,4 +1,5 @@
 import type {Database} from 'bun:sqlite';
+import {redoneSQL} from './coordinator';
 import type {Store} from './store';
 
 // Housekeeping, run at start-up and after the events that end a task, never on
@@ -18,11 +19,22 @@ export function prune(db:Database,now=Date.now()):Pruned{
  const githubPairRequests=has('github_pair_requests')?db.run('DELETE FROM github_pair_requests WHERE expires_at<=?',[now]).changes:0;
  // A private report can also accompany a failure or skip. Keep the task
  // retryable until any nonempty patch has a pull or correction receipt.
+ // Reopening a completed task keeps its GitHub fields. For a replacement
+ // patch require a write recorded after this completion, not the old fields
+ // alone. Sequence numbers distinguish events even on the same clock tick.
+ const currentWrite=`EXISTS (SELECT 1 FROM event p WHERE p.subject=CAST(task.id AS TEXT) AND p.type='task.published'
+  AND coalesce(json_extract(p.data,'$.attempt'),task.attempts)=task.attempts
+  AND p.seq>(SELECT max(d.seq) FROM event d WHERE d.subject=p.subject AND d.type='task.done'
+   AND json_extract(d.data,'$.attempt')=task.attempts)
+  AND ((json_extract(p.data,'$.kind')='pull_request' AND task.pull_url IS NOT NULL)
+    OR (json_extract(p.data,'$.kind')='correction' AND task.corrected_at IS NOT NULL)))`;
  const due=db.query<{id:number},[number]>(`SELECT id FROM task WHERE compacted=0 AND ended_at IS NOT NULL AND ended_at<=?
   AND (state IN ('abandoned','cancelled','superseded') OR (state='done' AND (
-   published_at IS NOT NULL OR parent IS NOT NULL OR (
-    publish_error IS NULL AND (pull_url IS NOT NULL OR corrected_at IS NOT NULL OR trim(patch,char(9,10,11,12,13,32))='')
-    AND EXISTS (SELECT 1 FROM event WHERE subject='#task/'||task.id AND type='room.message' AND json_extract(data,'$.report')=task.id)
+   parent IS NOT NULL OR (published_at IS NOT NULL AND NOT ${redoneSQL}) OR (
+    publish_error IS NULL AND (trim(patch,char(9,10,11,12,13,32))='' OR
+     CASE WHEN ${redoneSQL} THEN ${currentWrite} ELSE pull_url IS NOT NULL OR corrected_at IS NOT NULL END)
+    AND EXISTS (SELECT 1 FROM event WHERE subject='#task/'||task.id AND type='room.message' AND json_extract(data,'$.report')=task.id
+     AND (json_extract(data,'$.attempt')=task.attempts OR (json_extract(data,'$.attempt') IS NULL AND NOT ${redoneSQL})))
    ))))`).all(now-JOURNAL_DAYS*DAY);
  for(const {id} of due)db.transaction(()=>{
   db.run(`UPDATE event SET data=json_object('attempt',json_extract(data,'$.attempt'),'n',json_extract(data,'$.n'),

@@ -1,6 +1,6 @@
 import type {Coordinator,Task} from './coordinator';
 import {ItemsError,type ProjectItems} from './project-items';
-import {isReview,type Rules} from './rules';
+import {writerAtHead,type Rules} from './rules';
 import type {Emit,HubEvent,Store} from './store';
 
 // One pull request's way to a merge, at its current head (HUB.md, Pull request status): which of
@@ -83,7 +83,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const ownBranch=typeof pr.head?.ref==='string'&&/^kinetic\/task-\d+$/.test(pr.head.ref);
   const kinetic=!!origin||ownBranch;
   const tasks=db.query<Task,[string,number]>("SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL ORDER BY id").all(repo,number);
-  const credited=(t:Task)=>t.state==='done'&&!!head&&t.correction_sha===head&&t.correction==='pushed'&&!isReview(t.role)&&t.stale_at===null;
+  const credited=(t:Task)=>writerAtHead(t,head)==='pushed';
   const roles:RoleResult[]=[],stale:PrStatus['stale']=[];
   for(const role of [...new Set(tasks.map(t=>t.role))]){
    const mine=tasks.filter(t=>t.role===role);

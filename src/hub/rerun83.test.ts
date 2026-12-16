@@ -126,3 +126,30 @@ test(`${role}: correction cannot satisfy a fresh rule pass`,async()=>{
   expect((await h.hub.prs.get(repo,5,true)).missing_roles).toEqual([role]);
  }finally{await h.stop()}
 });
+
+for(const receipt of ['pending','pushed','skipped','stale',null])
+test(`writer rule: matching SHA with ${receipt} receipt`,async()=>{
+ const {h,finish,sync,heads}=await setup('fix',false);
+ try{
+  h.hub.rules.define('gate',{on:'pull_request.synchronize',roles:[{role:'fix'}]});
+  const id=finish(a,'patch',receipt==='stale'?'pushed':receipt,b,'approve');
+  if(receipt==='stale')h.db.run('UPDATE task SET stale_at=1 WHERE id=?',[id]);
+  await sync(b);await sync(b);
+  const reserved=receipt==='pending'||receipt==='pushed';
+  expect(heads()).toEqual(reserved?[a]:[a,b]);
+  expect(h.hub.coord.task(id)!.stale_at===null).toBe(reserved);
+  const status=()=>h.hub.prs.get(repo,5,true);
+  const before=await status();
+  expect(before.missing_roles).toEqual(receipt==='pushed'?[]:['fix']);
+  expect(before.roles[0]!.writer_credit_at).toBe(receipt==='pushed'?b:undefined);
+  if(receipt==='pending'){
+   h.db.run("UPDATE task SET correction='pushed' WHERE id=?",[id]);
+   await sync(b);
+   expect(heads()).toEqual([a]);
+   expect((await status()).missing_roles).toEqual([]);
+  }else if(!reserved){
+   finish(b,'');
+   expect((await status()).missing_roles).toEqual([]);
+  }
+ }finally{await h.stop()}
+});

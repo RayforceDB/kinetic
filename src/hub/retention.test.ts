@@ -60,3 +60,44 @@ test('reported patches survive failed, skipped and missing writes until a PR or 
   db.close();
  }
 });
+
+function replacement(patch:string,kind='pull_request'){
+ const {db,s,report}=finished(patch);
+ db.run('UPDATE task SET attempts=2,published_at=1');
+ report(); // legacy, unnumbered
+ s.write(emit=>{
+  emit('room.message','#task/1',{report:1,attempt:1},false);
+  emit('task.published','1',{kind});
+  emit('task.reopened','1',{from:'done'});
+  emit('task.done','1',{attempt:2});
+ });
+ return {db,s,currentReport:()=>s.write(emit=>emit('room.message','#task/1',{report:1,attempt:2},false))};
+}
+
+test('a reopened empty result requires its own report, unlike an ordinary published result',()=>{
+ const {db,currentReport}=replacement('');
+ expect(prune(db,due).compacted).toBe(0);
+ db.run("UPDATE task SET published_at=NULL");
+ expect(prune(db,due).compacted).toBe(0);
+ currentReport();
+ expect(prune(db,due).compacted).toBe(1);
+ db.close();
+ const ordinary=finished('diff');
+ ordinary.db.run('UPDATE task SET published_at=1');
+ expect(prune(ordinary.db,due).compacted).toBe(1);
+ ordinary.db.close();
+});
+
+for(const kind of ['pull_request','correction'])test(`an old ${kind} does not cover a reported replacement patch`,()=>{
+ const {db,s,currentReport}=replacement('replacement',kind);
+ db.run(kind==='correction'?"UPDATE task SET kind='pr',corrected_at=1":"UPDATE task SET pull_url='saved'");
+ currentReport();
+ expect(prune(db,due).compacted).toBe(0);
+ db.run('UPDATE task SET published_at=NULL');
+ expect(prune(db,due).compacted).toBe(0);
+ expect(db.query('SELECT patch,compacted FROM task').get()).toEqual({patch:'replacement',compacted:0});
+ expect(s.since(0,1,{types:['task.journal']})[0]!.data.entries).toEqual(['private']);
+ s.write(emit=>emit('task.published','1',{kind}));
+ expect(prune(db,due).compacted).toBe(1);
+ db.close();
+});
