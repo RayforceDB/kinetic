@@ -1,6 +1,6 @@
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync,copyFileSync,existsSync,appendFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {isModel,limits,type JournalEntry,type RoomDelivery,type TaskAssign,type Tools,type YieldReason} from '../shared/bus';
+import {isModel,limits,type JournalEntry,type RoomDelivery,type TaskAssign,type TaskDone,type Tools,type YieldReason} from '../shared/bus';
 import type {Method} from './outbox';
 import {agentEnv,agentHome,harness,stateDir,type AgentName,type Signal} from './harness';
 import {inbox as makeInbox,INBOX_ENV,writeHook,type Inbox} from './harness/inbox';
@@ -27,6 +27,9 @@ export type RunEnd={outcome:'done'|'yielded'|'failed'|'cancelled'|'handed-off',r
 export type Stop=YieldReason|'cancel'|'handoff';
 export type RunOptions={
  work:string,send:Send,
+ // Replaces send for managed task.done only. True means affirmative hub ACK.
+ submitDone?:(params:TaskDone,signal:AbortSignal)=>Promise<boolean>,
+ beginScratch?:()=>{temp:string,complete:()=>void}|undefined,
  agent?:AgentName, // which CLI runs the task (default claude)
  bin:string, // its command
  model?:string|null, // a model the contributor chose for it
@@ -263,6 +266,12 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   for(const x of parser.see(e))signal(x);
   usageNow();tell();
  }
+ let scratch:{temp:string,complete:()=>void}|undefined,group=0;
+ let submission:AbortController|undefined;
+ function groupGone(){
+  if(group<=0)return false;
+  try{process.kill(-group,0);return false}catch(e){return (e as NodeJS.ErrnoException).code==='ESRCH'}
+ }
  async function agent(){
   const home=agentHome(name,state);
   const launch=h.launch({bin:o.bin,dir,kinetic:join(dir,KINETIC_DIR),home,mcp:a.mcp,model:o.model,...h.delivery==='hook'?{hook:writeHook(join(state,'hooks'))}:{}});
@@ -271,8 +280,10 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   // KINETIC_INBOX: where the inbox hook finds this run's messages.
   // Say at once which agent runs this, so the hub and the board show it before the first event.
   journal([{type:'kinetic.start',agent:name,...o.model?{model:o.model}:{}}]);
-  const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,PWD:dir,[INBOX_ENV]:join(dir,KINETIC_DIR,'inbox')},stdin:new Blob([buildPrompt(a,h.delivery,o.tools)]),stdout:'pipe',stderr:'pipe',detached:true});
-  cli=proc;p.phase='running';tell();
+  if(!o.keep)scratch=o.beginScratch?.();
+  const tmp=scratch?{TMPDIR:scratch.temp,TMP:scratch.temp,TEMP:scratch.temp}:{};
+  const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,...tmp,PWD:dir,[INBOX_ENV]:join(dir,KINETIC_DIR,'inbox')},stdin:new Blob([buildPrompt(a,h.delivery,o.tools)]),stdout:'pipe',stderr:'pipe',detached:true});
+  group=proc.pid;cli=proc;p.phase='running';tell();
   const errReader=(proc.stderr as ReadableStream<Uint8Array>).getReader(),outReader=(proc.stdout as ReadableStream<Uint8Array>).getReader();
   // Once the CLI exited, a process it left behind must not keep its output open forever.
   let late:ReturnType<typeof setTimeout>|undefined;
@@ -328,10 +339,17 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    if(!f||f.error||code!==0)return await finish('failed',f?.text?`${name}: ${f.text}`:`${name} exited with ${code}${stderr.trim()?`: ${stderr.trim().split('\n').slice(-3).join(' ')}`:''}`);
    await chain;
    let patch:string;
-   try{patch=await diff()}catch(e){return await finish('failed',(e as Error).message)}
+   try{patch=await diff()}catch(e){if(stopping)return await stopped();return await finish('failed',(e as Error).message)}
+   if(stopping)return await stopped();
    const done={...id,output:clip(f.text,limits.output),patch,usage:usage(),agent:name};
    if(bytes(JSON.stringify(done))>FRAME)return await finish('failed','the final changes are too large to send to the hub');
-   o.send('task.done',done);
+   // Local success still queues exactly one terminal report. Never infer ACK
+   // from send returning, or let a surviving helper disappear during the wait.
+   if(scratch&&o.submitDone&&groupGone()){
+    submission=new AbortController();
+    const accepted=await o.submitDone(done,submission.signal);
+    if(accepted===true&&!stopping&&groupGone())scratch.complete();
+   }else o.send('task.done',done);
    return {outcome:'done',reason:''};
   }finally{
    clearTimeout(killer);clearTimeout(abandonTimer);
@@ -359,6 +377,8 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    if(why==='handoff'&&to&&!p.handoff)p.handoff=to;
    if(stopping)return;
    stopping=why;p.phase='stopping';tell();
+   // Already committed to task.done: revoke sealing, never send a competing yield.
+   if(submission){submission.abort();return}
    // Whatever happens below, the run ends within abandonMs: the hub hears of it as it would, and
    // the node frees the slot. A process that still holds on was sent SIGKILL long before.
    abandonTimer=setTimeout(()=>{

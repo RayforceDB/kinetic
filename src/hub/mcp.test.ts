@@ -22,7 +22,7 @@ test('MCP needs a bearer token; operators get the steering tools, agents only th
   const init=await h.mcp(op,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'test',version:'1'}});
   expect(init.result).toMatchObject({protocolVersion:'2025-06-18',serverInfo:{name:'kinetic-hub'},capabilities:{tools:{},resources:{}}});
   const names=(await h.mcp(op,'tools/list')).result.tools.map((t:any)=>t.name).sort();
-  expect(names).toEqual(['capacity','contributors_list','events_since','item_close','item_comment','item_get','item_give','item_labels','item_merge','item_reopen','item_review','item_update_branch','item_withdraw','metrics','mute','node_get','nodes_list','pr_status','project_items','prs_status','role_define','role_remove','room_create','room_post','room_read','rooms_list','rule_define','rule_list','rule_remove','task_cancel','task_get','task_instruct','task_prioritize','task_reopen','task_republish','tasks_list','token_create','token_revoke','unmute','usage_summary','waiting_list']);
+  expect(names).toEqual(['capacity','contributors_list','events_since','item_close','item_comment','item_get','item_give','item_labels','item_merge','item_reopen','item_review','item_update_branch','item_withdraw','metrics','mute','node_cleanup','node_get','node_hold','node_resources','nodes_list','pr_status','project_items','prs_status','role_define','role_remove','room_create','room_post','room_read','rooms_list','rule_define','rule_list','rule_remove','task_cancel','task_get','task_instruct','task_prioritize','task_reopen','task_republish','tasks_list','token_create','token_revoke','unmute','usage_summary','waiting_list']);
   for(const n of names)expect(n).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
   open(h);
   const {assign}=await working(h,'alice',7);
@@ -238,6 +238,7 @@ test('a brain-scoped token has every operator tool; events say which token acted
   const names=async(t:string)=>(await h.mcp(t,'tools/list')).result.tools.map((t:{name:string})=>t.name).sort();
   expect(await names(brain)).toEqual(await names(op));
   for(const n of ['token_create','token_revoke','mute','unmute','project_items','item_get','item_give','item_withdraw','item_comment','item_merge','item_close','item_reopen','item_review','item_labels','item_update_branch'])expect(await names(brain)).toContain(n);
+  for(const args of [{name:'implicit'},{name:'explicit',scope:'operator'}])await expect(h.tool(brain,'token_create',args)).rejects.toThrow('Operator scope required');
   expect(await h.tool(brain,'token_create',{name:'helper',scope:'brain'})).toMatchObject({name:'helper',scope:'brain',token:expect.stringMatching(/^kht_/)});
   expect(await h.tool(brain,'mute',{who:'spammer'})).toEqual({muted:'spammer'});
   expect(await h.tool(brain,'unmute',{who:'spammer'})).toEqual({unmuted:'spammer'});
@@ -251,5 +252,65 @@ test('a brain-scoped token has every operator tool; events say which token acted
   // An operator token is labelled as one.
   await h.tool(op,'role_define',{name:'triage',prompt:'Sort it well.'});
   expect(events(h,'role.defined').at(-1)).toMatchObject({version:2,by:{token:'op',scope:'operator'}});
+ }finally{await h.stop()}
+});
+
+test('node_hold leaves running work alone and resumes queued work immediately',async()=>{
+ const h=await startHub();
+ try{
+  const brain=createToken(h.db,'pilot',Date.now(),'brain');
+  open(h);
+  const {n:{pin},c,assign}=await working(h,'alice',7,2);
+  const pause={pin,hold:true},resume={pin,hold:false};
+  await expect(h.tool(assign.mcp.token,'node_hold',pause)).rejects.toThrow('Unknown tool');
+  for(const args of [{pin},{pin,hold:'false'},{pin:'bad',hold:true}])
+   await expect(h.tool(brain,'node_hold',args)).rejects.toThrow('node_hold takes');
+  await expect(h.tool(brain,'node_hold',{pin:'0'.repeat(64),hold:true})).rejects.toThrow('No such node');
+  expect(await h.tool(brain,'node_hold',pause)).toEqual(pause);
+  const next=open(h,{number:2});
+  const view=await h.tool(brain,'node_get',{pin});
+  expect(view.node.hold).toBe(true);
+  expect(view.node.running.map((a:any)=>String(a.task))).toEqual([assign.task]);
+  expect(h.hub.coord.task(next)!.state).toBe('open');
+  expect(await h.tool(brain,'node_hold',resume)).toEqual(resume);
+  expect((await c.next('task.assign')).task).toBe(String(next));
+  expect(events(h,'node.released')).toEqual([]);
+  expect(events(h,'node.held')).toEqual([true,false].map(hold=>({subject:pin,hold,by:{token:'pilot',scope:'brain'}})));
+ }finally{await h.stop()}
+});
+
+test('a brain cannot claim another hold or undo a board reassertion via MCP or bus',async()=>{
+ const h=await startHub({operators:['boss']});
+ try{
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const boss=await h.board(h.signIn('boss',8)),op=h.token('admin');
+  const a=createToken(h.db,'a',Date.now(),'brain'),b=createToken(h.db,'b',Date.now(),'brain');
+  const bus=await h.connect(a),pause={pin:n.pin,hold:true},resume={pin:n.pin,hold:false};
+  await bus.request('node.hold',pause);
+  await h.tool(b,'node_hold',pause);
+  await expect(h.tool(b,'node_hold',resume)).rejects.toThrow('own hold');
+  await boss.request('node.hold',pause);
+  await h.tool(a,'node_hold',pause);
+  await expect(h.tool(a,'node_hold',resume)).rejects.toThrow('own hold');
+  await expect(bus.request('node.hold',resume)).rejects.toThrow('own hold');
+  expect((await h.tool(op,'node_get',{pin:n.pin})).node.hold).toBe(true);
+  await h.tool(op,'node_hold',resume);
+  expect(events(h,'node.held').map(e=>e.by)).toEqual([{token:'a',scope:'brain'},{login:'boss'},{token:'admin',scope:'operator'}]);
+  await h.tool(op,'node_hold',pause);
+  await bus.request('node.hold',pause);
+  await expect(h.tool(a,'node_hold',resume)).rejects.toThrow('own hold');
+ }finally{await h.stop()}
+});
+
+test('a replacement token with the same name does not inherit a hold',async()=>{
+ const h=await startHub();
+ try{
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const brain=()=>createToken(h.db,'pilot',Date.now(),'brain');
+  await h.tool(brain(),'node_hold',{pin:n.pin,hold:true});
+  await h.tool(h.token('admin'),'token_revoke',{name:'pilot'});
+  await expect(h.tool(brain(),'node_hold',{pin:n.pin,hold:false})).rejects.toThrow('own hold');
  }finally{await h.stop()}
 });

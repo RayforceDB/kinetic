@@ -234,7 +234,7 @@ same options.
 | `kinetic-hub backup FILE` | Write a consistent copy of the live database |
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
-| `kinetic-hub token create NAME [--brain]`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus. A `--brain` token (for a coordinating agent such as a teneral, see [The brain](#the-brain)) has every operator tool; the scope only labels who acted in the events |
+| `kinetic-hub token create NAME [--brain]`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus. A `--brain` token (for a coordinating agent such as a teneral, see [The brain](#the-brain)) has every operator tool; it can resume only its own node holds |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
 | `kinetic-hub version` | Print the version |
@@ -924,7 +924,7 @@ says a project's issue or pull request changed, the hub sends the boards a
 Operators and the brain use tokens. `kinetic-hub token create NAME` prints a
 token once (`kht_...`); the hub stores only its SHA-256. `token list` and
 `token revoke NAME` manage them. `--brain` marks a token as the brain's: both
-kinds have every tool below, and the scope only labels who acted (events
+kinds have every tool below, but a brain can resume only its own node holds. The scope labels who acted (events
 written by a token's change carry `by {token, scope}`).
 
 `/mcp` is a Model Context Protocol server (Streamable HTTP, plain JSON
@@ -951,9 +951,35 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `task_instruct {task, instructions?, append?, requires?}` | What one live task needs past its role's reusable prompt (see Task instructions), and on a node (see What a task requires) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 | `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The brain) |
+| `node_cleanup {pin, preview?}` | Omit preview for count and estimated logical bytes. Pass the exact one-use preview ID within 60 seconds to apply. Never retry an uncertain result. On Linux the node owner must opt in with `KINETIC_ALLOW_CLEANUP=1` before running tasks. Only managed temp directories sealed on successful completion are eligible, never arbitrary paths or pre-upgrade files in /tmp. |
+| `node_hold {pin, hold}` | `true` stops new assignments without handing back running tasks; `false` resumes scheduling. Only the same brain token or an operator can lift a brain hold. Repeating `true` as an operator protects the hold from brains. |
+| `node_resources {pin}` | Private live sample from one connected node, or `available:false` with a reason (including disconnected, unsupported, busy or timeout). No history. |
 | `pr_status {repo, number}`, `prs_status {repo?, state?}` | One pull request's way to a merge at its current head, or every pull request Kinetic has a part in (see Pull request status) |
 | `metrics {repo?, since?, until?}` | Merged fixes, lead times between stages, queue wait, rework, waste and cost per merged change (see Metrics) |
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
+
+**Manual temp removal (Linux).** Each `node_cleanup` preview scans one batch
+in local insertion order: at most 256 records and 4,096 filesystem entries
+(including roots and rejected trees). Count and bytes cover only fully
+validated trees in that batch. Apply rechecks the batch before claiming any
+records. A tree that doesn't fit is tried from the start in the next batch;
+a tree too large even on its own is skipped, never partly authorized.
+
+If `more` is true, request another preview after handling this one, even if
+count is zero. Each preview advances the scan and replaces the previous ID;
+it does not change files or completion records. `more: false` ends a pass,
+not a guarantee that nothing remains. The next pass starts at the beginning,
+as does a node restart (which also invalidates outstanding previews). Use a
+fresh preview for any skipped or stale batch. Never retry an uncertain apply.
+
+**Automatic temp removal (Linux, off by default).** Set both `KINETIC_ALLOW_CLEANUP=1`
+and `KINETIC_AUTO_CLEANUP=1` in the node process environment before starting work.
+The first flag alone enables managed agent temp and manual cleanup; the second
+alone has no effect. After a successful run with its agent process group gone,
+the node immediately rechecks and attempts to remove only that run's sealed
+temp directory. It never sweeps older tasks or consumes a manual preview.
+Failed, stopped, active, unknown, unsafe or changed trees are skipped. Removal
+is best effort: leftovers can remain and there is no automatic retry.
 
 Resources: `kinetic://events?since=SEQ`, `kinetic://tasks`,
 `kinetic://tasks/{id}`, `kinetic://roles`, `kinetic://contributors`,
@@ -1041,6 +1067,15 @@ owner did not ask for the work, it has what the task requires (the task's
 | `latest`, `nodes_outdated` | The newest Kinetic release the hub knows, and how many nodes online are older ([Node updates](#node-updates)) |
 | `idle` | Agents are free and nothing open is theirs to take |
 | `deficit`, `replenish` | Free slots no open task can fill, why, and what would fill them (see Deficit) |
+
+`node_resources {pin}` asks the authenticated node once (one outstanding per node,
+64 hub-wide, five seconds). `timestamp` is node epoch ms. `disk.workspace` and
+`disk.tmp` give `free_bytes` usable by the process and `total_bytes`; they may
+share a filesystem. `memory` gives `available_bytes` and `total_bytes` from
+Linux MemAvailable and MemTotal (`scope:proc_meminfo`) or OS free and total
+memory (`scope:os_free`). `cpu.loadavg` gives system load over 1, 5 and 15
+minutes, not percentages. These are system readings as visible to the node,
+not container quotas. No paths or samples go to events or the board.
 
 `nodes_list {}` and `node_get {pin}` give the nodes as the board's Nodes view
 shows them to operators: owner, name, version, online, hold, agents and

@@ -1,16 +1,17 @@
 import {sign,type KeyObject} from 'node:crypto';
-import {authMessage,checkFromHub,codes,fail,limits,parseMessage,reply,request,type NodeUpdate,type Ready,type RoomDelivery,type TaskAssign,type TaskCancel} from '../shared/bus';
+import {authMessage,checkFromHub,codes,fail,limits,parseMessage,reply,request,type NodeUpdate,type Ready,type RoomDelivery,type TaskAssign,type TaskCancel,type TaskDone} from '../shared/bus';
 import type {Item,Outbox} from './outbox';
 
 // The node's one connection to its hub: a WebSocket to /bus/v1 carrying JSON-RPC 2.0. The hub
 // says hello with a nonce, the node proves its paired key, then says what it is ready for. From
 // there it is events both ways: the hub assigns and cancels, the node streams what its agents do
 // from the outbox. A closed socket is reconnected with backoff, and whatever the hub had not
-// acknowledged is sent again. There is no other timer.
+// acknowledged is sent again. Scratch eligibility, unlike delivery, never survives a disconnect.
 export type BusState={kind:'connecting'|'online'|'offline'|'unpaired'|'denied',text:string};
 export type Accept={ok:true}|{ok:false,code:number,message:string};
 export type BusOptions={
  url:string,publicKey:string,key:KeyObject,outbox:Outbox,
+ requests?:Record<string,{valid:(params:unknown)=>boolean,run:(params:unknown)=>Promise<unknown>}>,
  ready:()=>Ready,assign:(a:TaskAssign)=>Accept,cancel:(c:TaskCancel)=>void,
  // A room message for one of this node's running agents (live delivery).
  message?:(d:RoomDelivery)=>void,
@@ -24,10 +25,29 @@ export type BusOptions={
 const FINAL=new Set<number>([codes.stale,codes.denied,codes.params,codes.invalid,codes.method]);
 
 export function busClient(o:BusOptions){
+ let servicing=false;
  const WS=o.WebSocket??WebSocket,random=o.random??Math.random,base=o.base??1000,cap=o.cap??60000,log=o.log??(()=>{});
  let ws:WebSocket|null=null,authed=false,stopped=false,failures=0,timer:ReturnType<typeof setTimeout>|undefined,seq=0,lastReady='';
  let state:BusState={kind:'connecting',text:'Connecting'};
  const inflight=new Set<number>(),waiting=new Map<string,(m:{result?:unknown,error?:{code:number,message:string}})=>void>();
+ // Only a live submission can authorize sealing. Neither deleting an outbox row
+ // nor accepting its replay on another connection is evidence for this run.
+ const receipts=new Map<number,(ok:boolean)=>void>();
+ function interrupt(){for(const finish of receipts.values())finish(false)}
+ function submitDone(params:TaskDone,signal:AbortSignal):Promise<boolean>{
+  const {id}=o.outbox.put('task.done',params);
+  // put synchronously notifies push; WebSocket replies arrive on a later turn.
+  if(signal.aborted||!authed||!inflight.has(id))return Promise.resolve(false);
+  return new Promise(resolve=>{
+   const abort=()=>finish(false);
+   const timeout=setTimeout(abort,5000);
+   function finish(ok:boolean){
+    clearTimeout(timeout);signal.removeEventListener('abort',abort);
+    receipts.delete(id);resolve(ok);
+   }
+   receipts.set(id,finish);signal.addEventListener('abort',abort,{once:true});
+  });
+ }
  const drainers=new Set<()=>void>();
  const set=(s:BusState)=>{if(s.kind===state.kind&&s.text===state.text)return;state=s;o.onState?.(s)};
  const send=(m:unknown)=>{const t=JSON.stringify(m);if(Buffer.byteLength(t)>limits.frame)return false;ws?.send(t);return true};
@@ -37,7 +57,10 @@ export function busClient(o:BusOptions){
  function push(item:Item){
   if(!authed||!ws||inflight.has(item.id))return;
   inflight.add(item.id);
-  if(!send(request(`o${item.id}`,item.method,item.params))){log(`dropped ${item.method} for ${item.params.task}: larger than a bus frame`);inflight.delete(item.id);o.outbox.ack(item.id);settle()}
+  let sent:boolean;
+  try{sent=send(request(`o${item.id}`,item.method,item.params))}
+  catch{inflight.delete(item.id);return} // retain for reconnect; no live receipt
+  if(!sent){log(`dropped ${item.method} for ${item.params.task}: larger than a bus frame`);inflight.delete(item.id);o.outbox.ack(item.id);settle()}
  }
  const settle=()=>{if(!o.outbox.size())for(const f of [...drainers])f()};
  const off=o.outbox.listen(push);
@@ -52,7 +75,12 @@ export function busClient(o:BusOptions){
   if(!('method' in m)){
    const id=String(m.id);
    if(id.startsWith('o')){
-    const n=Number(id.slice(1));inflight.delete(n);
+    const n=Number(id.slice(1));
+    if(!authed||m.id!==`o${n}`||!inflight.delete(n))return;
+    const result=m.result;
+    const accepted=!('error' in m)&&typeof result==='object'&&result!==null&&!Array.isArray(result)
+     &&'ok' in result&&Object.hasOwn(result,'ok')&&result.ok===true;
+    receipts.get(n)?.(accepted);
     if(!m.error||FINAL.has(m.error.code)){if(m.error)log(`hub refused outbox ${n}: ${m.error.message}`);o.outbox.ack(n);settle()}
     return;
    }
@@ -76,6 +104,23 @@ export function busClient(o:BusOptions){
    return;
   }
   if(!authed){if(id!==undefined)answer(fail(id,codes.unauthorized,'not authenticated'));return}
+  // Live requests are never queued or replayed. A slow read must not answer on a new socket.
+  if(o.requests&&Object.hasOwn(o.requests,m.method)){
+   if(id===undefined)return;
+   const handler=o.requests[m.method];
+   if(!handler.valid(m.params)){answer(fail(id,codes.params,'invalid parameters'));return}
+   if(servicing){answer(fail(id,codes.busy,'busy'));return}
+   const socket=ws;
+   servicing=true;
+   void (async()=>{
+    try{
+     const result=await handler.run(m.params);
+     if(ws===socket)answer(reply(id,result));
+    }catch{if(ws===socket)answer(fail(id,codes.internal,'request failed'))}
+    finally{servicing=false}
+   })();
+   return;
+  }
   if(m.method==='task.assign'){
    const a=checkFromHub['task.assign'](m.params);
    if(!a){answer(fail(id??0,codes.params,'invalid task.assign'));return}
@@ -109,9 +154,9 @@ export function busClient(o:BusOptions){
   timer=undefined;
   let socket:WebSocket;
   try{socket=new WS(o.url)}catch(e){log(`cannot connect: ${(e as Error).message}`);return retry()}
-  ws=socket;authed=false;inflight.clear();lastReady='';
+  interrupt();ws=socket;authed=false;inflight.clear();lastReady='';
   socket.onmessage=e=>{if(ws===socket)onMessage(typeof e.data==='string'?e.data:Buffer.from(e.data as ArrayBuffer).toString())};
-  socket.onclose=()=>{if(ws!==socket)return;ws=null;authed=false;inflight.clear();waiting.clear();if(state.kind==='online')set({kind:'offline',text:'Offline · reconnecting'});retry()};
+  socket.onclose=()=>{if(ws!==socket)return;ws=null;authed=false;interrupt();inflight.clear();waiting.clear();if(state.kind==='online')set({kind:'offline',text:'Offline · reconnecting'});retry()};
   socket.onerror=()=>{};
  }
  // Full jitter, never sooner than half a second.
@@ -122,7 +167,7 @@ export function busClient(o:BusOptions){
   timer=setTimeout(connect,wait);
  }
  return {
-  start:connect,
+  start:connect,submitDone,
   state:()=>state,
   online:()=>authed,
   /** Sends `ready` again if what the node is ready for changed. Call it on every local change. */
@@ -133,7 +178,7 @@ export function busClient(o:BusOptions){
    return new Promise<boolean>(r=>{let t:ReturnType<typeof setTimeout>;const f=()=>{clearTimeout(t);drainers.delete(f);r(true)};t=setTimeout(()=>{drainers.delete(f);r(false)},ms);drainers.add(f)});
   },
   /** Closes for good. Whatever is left in the outbox goes out on the next start. */
-  stop(){stopped=true;off();clearTimeout(timer);const s=ws;ws=null;authed=false;try{s?.close(1000,'node stopping')}catch{}},
+  stop(){stopped=true;interrupt();off();clearTimeout(timer);const s=ws;ws=null;authed=false;try{s?.close(1000,'node stopping')}catch{}},
  };
 }
 export type BusClient=ReturnType<typeof busClient>;
