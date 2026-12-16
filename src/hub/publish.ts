@@ -40,6 +40,8 @@ const owes=(t:Task)=>t.published_at!==null&&(!t.pull_url&&!!t.patch.trim()||!!t.
 const retriable=(t:Task)=>owes(t)&&t.publish_error!==null&&!t.publish_error.startsWith(rejectedPrefix)&&!t.publish_error.startsWith('Skipped (');
 // publish_error of a published task whose pull request was just opened, until its comment says so.
 export const pendingCorrection='Pull request opened; its comment is not yet corrected';
+// The most pages of 100 comments read when looking for a task's comment by its marker (findComment).
+export const commentPages=100;
 export const marker=(id:number)=>`<!-- kinetic:task:${id} -->`;
 export const branchName=(id:number)=>`kinetic/task-${id}`;
 // Model output cannot mention people, link issues or close comments early.
@@ -195,17 +197,21 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return pull.html_url;
  }
 
- // The task's comment, found by its marker.
+ // The task's comment, found by its marker. GitHub lists an item's comments oldest first, 100 a page; every
+ // page is read up to the first that is not full (an empty one after an exact multiple of 100), so null means
+ // GitHub has no such comment. A search that cannot finish (a page that is not a list, more than
+ // commentPages pages) is never taken for absence: it throws, the try fails and is retried, and no second
+ // comment is posted nor a stale task skipped on it.
  async function findComment(t:Task,inst:number):Promise<Record<string,any>|null>{
   const path=`/repos/${t.repo}/issues/${t.number}/comments`;
-  for(let page=1;page<=10;page++){
+  for(let page=1;page<=commentPages;page++){
    const list=(await call(inst,'GET',`${path}?per_page=100&page=${page}`)).body;
-   if(!Array.isArray(list))break;
+   if(!Array.isArray(list))throw Error(`Invalid comments response for ${t.repo}#${t.number}, page ${page}`);
    const found=list.find(c=>typeof c?.body==='string'&&c.body.includes(marker(t.id)));
    if(found)return record(found);
-   if(list.length<100)break;
+   if(list.length<100)return null;
   }
-  return null;
+  throw Error(`Could not finish looking for task ${t.id}'s comment: ${t.repo}#${t.number} has more than ${commentPages*100} comments`);
  }
 
  async function comment(t:Task,inst:number,people:{login:string}[],pull:string|null,rejected:string|null):Promise<string>{

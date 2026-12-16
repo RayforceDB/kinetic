@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,fixtureBytes,gitBlobId,newBinaryDiff,startHub,type StartedHub} from './testing';
-import {marker} from './publish';
+import {commentPages,marker} from './publish';
 
 // Publishing on a large repository, retries after a failure, and task_republish.
 
@@ -945,5 +945,130 @@ test(`a ${kind} comment posted by a hub stopped before recording it, stale: the 
   await h2.hub.publish.pending();
   await h2.hub.publish.idle();
   expect(gh.calls.length).toBe(settled);
+ }finally{if(h2)await h2.stop();else await h.stop()}
+});
+
+// A comment a hub posted and was stopped before recording, on an issue with many comments: GitHub lists them
+// 100 a page, oldest first. The restart reads every page up to the first that is not full and finds the
+// comment wherever it is (page 11 and beyond); it posts a first comment, or skips stale work, only once every
+// page was read and none has the marker. A lookup it cannot finish (a page that fails or is not a list, more
+// pages than it reads) is a failure, retried: never a second comment, never a skip that loses the comment.
+// before: other comments ahead of the task's; posted: whether the stopped hub's comment reached GitHub.
+const filler=(n:number)=>Array.from({length:n},(_,i)=>({id:1_000_000+i,body:`comment ${i}`,html_url:`https://github.com/octo/project/issues/6#issuecomment-${1_000_000+i}`}));
+for(const how of ['current','stale'] as const)
+for(const [name,before,posted] of [['on page 11',1000,true],['last on page 10',999,true],['first on page 2',100,true],
+ ['absent after exactly 10 full pages',1000,false],['absent after 3 comments',3,false]] as const)
+test(`a restart after a hub stopped ${posted?'after':'before'} posting the comment, ${how}, the marker ${name}: ${posted?'recorded, never posted again':how==='stale'?'skipped':'posted once'}`,async()=>{
+ const {gh}=world();
+ gh.comments.set('octo/project#6',filler(before));
+ const h=await startHub({fake:gh});
+ let h2:StartedHub|null=null;
+ try{
+  await h.hub.start();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  const id=await finish(h,'');
+  await h.hub.publish.idle();
+  expect(comments()).toHaveLength(before+1);
+  const mine={...comments().at(-1)!};
+  expect(mine.body).toContain(marker(id));
+  // As a hub stopped after the comment's POST (posted), or before it, would have left it.
+  if(!posted)gh.comments.set('octo/project#6',filler(before));
+  h.db.run(`UPDATE task SET comment_url=NULL,published_at=NULL,publish_error=NULL${how==='stale'?',stale_at=1':''} WHERE id=?`,[id]);
+  await h.stop();
+  h2=await startHub({fake:gh,db:h.db});
+  const asked=(from:number)=>gh.calls.slice(from).filter(c=>/^\S+ \/repos\/octo\/project\/(pulls|git\/|issues\/(6\/comments|comments\/))/.test(c));
+  let from=gh.calls.length;
+  await h2.hub.start();
+  await h2.hub.publish.idle();
+  // Pages up to the one with the marker, or up to the first that is not full.
+  const pages=Math.floor(before/100)+1;
+  const reads=Array.from({length:pages},(_,i)=>`GET /repos/octo/project/issues/6/comments?per_page=100&page=${i+1}`);
+  const t=h2.hub.coord.task(id)!;
+  if(posted){
+   expect(asked(from)).toEqual(reads);
+   expect(comments()).toHaveLength(before+1);
+   expect(comments().at(-1)).toEqual(mine);
+   expect(t).toMatchObject({comment_url:mine.html_url,published_at:expect.any(Number),publish_error:null});
+   expect(events(h2,'task.publish_skipped')).toEqual([]);
+  }else if(how==='stale'){
+   expect(asked(from)).toEqual(reads);
+   expect(comments()).toHaveLength(before);
+   expect(t).toMatchObject({comment_url:null,published_at:null,publish_tries:5,publish_error:expect.stringMatching(/^Skipped \(stale\)/)});
+  }else{
+   expect(asked(from)).toEqual([...reads,'POST /repos/octo/project/issues/6/comments']);
+   expect(comments()).toHaveLength(before+1);
+   expect(t).toMatchObject({comment_url:comments().at(-1)!.html_url,published_at:expect.any(Number),publish_error:null});
+  }
+  // A second resumption, and a retry asked by itself, ask GitHub nothing more.
+  from=gh.calls.length;
+  await h2.hub.publish.pending();
+  await h2.hub.publish.publish(id,'auto');
+  await h2.hub.publish.idle();
+  expect(asked(from)).toEqual([]);
+  expect(comments()).toHaveLength(posted||how==='current'?before+1:before);
+ }finally{if(h2)await h2.stop();else await h.stop()}
+});
+
+// The lookup cannot finish: page 11 fails (502) or is not a list, or every page it reads is full (more than
+// commentPages*100 comments). The restart neither posts nor skips: the try fails, publish_error says why, and
+// the task keeps no delivery it does not know of. Once page 11 reads, the next resumption records the comment.
+for(const how of ['current','stale'] as const)
+for(const broken of ['502','not a list','too many pages'] as const)
+test(`a restart whose comment lookup cannot finish (${broken}), ${how}: failed and retried, never posted twice nor skipped`,async()=>{
+ const {gh}=world();
+ const many=broken==='too many pages'?commentPages*100:1000;
+ gh.comments.set('octo/project#6',filler(many));
+ const h=await startHub({fake:gh});
+ let h2:StartedHub|null=null;
+ try{
+  await h.hub.start();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  const id=await finish(h,'');
+  await h.hub.publish.idle();
+  if(broken==='too many pages'){
+   // The first try cannot finish its lookup either: it posts nothing. The comment is put after every other one,
+   // as a hub that posted it before those would have left it on a page the lookup never reaches.
+   expect(comments()).toHaveLength(many);
+   expect(h.hub.coord.task(id)).toMatchObject({comment_url:null,published_at:null,publish_error:expect.stringContaining('Could not finish looking')});
+   gh.comments.get('octo/project#6')!.push({id:999,body:`Fixed.\n${marker(id)}`,html_url:'https://github.com/octo/project/issues/6#issuecomment-999'});
+  }
+  const mine={...comments().at(-1)!};
+  expect(mine.body).toContain(marker(id));
+  expect(comments()).toHaveLength(many+1);
+  const tried=h.hub.coord.task(id)!.publish_tries;
+  h.db.run(`UPDATE task SET comment_url=NULL,published_at=NULL,publish_error=NULL${how==='stale'?',stale_at=1':''} WHERE id=?`,[id]);
+  await h.stop();
+  h2=await startHub({fake:gh,db:h.db});
+  const asked=(from:number)=>gh.calls.slice(from).filter(c=>/^\S+ \/repos\/octo\/project\/(pulls|git\/|issues\/(6\/comments|comments\/))/.test(c));
+  const page=`GET /repos/octo/project/issues/6/comments?per_page=100&page=${many/100+1}`;
+  if(broken==='502')gh.limits.fail={call:page,status:502,times:1};
+  if(broken==='not a list')gh.limits.fail={call:page,status:200,times:1};
+  for(let round=0;round<(broken==='too many pages'?2:1);round++){
+   const from=gh.calls.length;
+   if(round===0)await h2.hub.start();else await h2.hub.publish.pending();
+   await h2.hub.publish.idle();
+   const reads=asked(from);
+   expect(reads.filter(c=>!c.startsWith('GET '))).toEqual([]);
+   expect(reads).toHaveLength(broken==='too many pages'?commentPages:many/100+1);
+   expect(comments()).toHaveLength(many+1);
+   expect(comments().at(-1)).toEqual(mine);
+   expect(h2.hub.coord.task(id)).toMatchObject({comment_url:null,published_at:null,publish_tries:tried+round+1,
+    publish_error:broken==='502'?expect.stringContaining('502'):broken==='not a list'?expect.stringContaining('Invalid comments response for octo/project#6, page 11')
+     :`Could not finish looking for task ${id}'s comment: octo/project#6 has more than ${commentPages*100} comments`});
+   expect(events(h2,'task.publish_skipped')).toEqual([]);
+  }
+  if(broken==='too many pages')return;
+  // The next resumption reads every page and records the comment the stopped hub posted.
+  let from=gh.calls.length;
+  await h2.hub.publish.pending();
+  await h2.hub.publish.idle();
+  expect(asked(from).filter(c=>!c.startsWith('GET '))).toEqual([]);
+  expect(comments()).toHaveLength(many+1);
+  expect(h2.hub.coord.task(id)).toMatchObject({comment_url:mine.html_url,published_at:expect.any(Number),publish_error:null});
+  expect(events(h2,'task.publish_skipped')).toEqual([]);
+  from=gh.calls.length;
+  await h2.hub.publish.pending();
+  await h2.hub.publish.idle();
+  expect(asked(from)).toEqual([]);
  }finally{if(h2)await h2.stop();else await h.stop()}
 });

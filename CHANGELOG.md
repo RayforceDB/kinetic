@@ -45,6 +45,12 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   found by its marker at the next retry or restart, also for such work, and
   recorded as delivered instead of being skipped or posted twice; the issue's
   labels come off once. A failed lookup is retried, not taken for a skip.
+  The lookup reads all of the item's comments, 100 a page, up to the first
+  page that is not full: a comment on the 11th page or later (an item with
+  over 1,000 comments) is found instead of being posted a second time, or
+  its stale task skipped. A lookup that cannot finish (a page that fails or
+  is not a list, more than 10,000 comments) is a failure, retried, and never
+  taken for a comment that is not there.
 - Publishing an issue's pull request no longer removes the issue's
   `kinetic:ROLE` (or `kinetic`) label while a newer task of that role on the
   issue is live: the label asked for that task, and removing it cancelled it.

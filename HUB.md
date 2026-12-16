@@ -500,6 +500,12 @@ secret set:
     comment corrected to link it, or, with none, the comment is recorded as
     it was posted (a rejected patch's pull request is then skipped). A
     lookup that fails is a failure, retried like any other, not a skip.
+    The lookup (also before any first comment, and before a comment is
+    corrected) reads the item's comments 100 a page up to the first page
+    that is not full; only then is the comment taken to be absent. A page
+    that fails or is not a list, or more than 100 pages (10,000 comments),
+    leaves the lookup unfinished: the try fails and is retried, nothing is
+    posted, skipped or edited on it.
   - once an issue's pull request is opened, the issue's `kinetic:ROLE` label
     (and `kinetic`, for the issues' default role) comes off. It stays while
     a newer task of the same role on the issue is open, assigned or waiting:
