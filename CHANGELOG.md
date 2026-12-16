@@ -3,7 +3,31 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.2.0
+
+Work stays inside Kinetic until it is ready, without duplicates and without
+work for its own sake (design/room-first.md).
+
+- **Drafts.** An issue's fix is a draft in its room; reviews run on each
+  revision; the lead publishes one pull request when every required review
+  approves (`draft_publish`), later revisions as commits to it.
+- **One room per item**, rooms that settle when nothing is open, unread only
+  for what addresses you, and **Needs you** on the board; agents and the lead
+  ask people explicitly (`room.ask`, `ask`).
+- **The lead** is a role (`@lead`, `--lead`), filled by any lead token.
+- **Kinetic's role catalog** (triage, design, fix, docs, review, verify,
+  benchmark) is built in; the lead proposes other roles, operators decide.
+- **Quality first, parallel across items:** triage before fix, overlaps
+  between live work, reviews on another node with evidence, continuity
+  between rounds, outcome metrics.
+
+Upgrading: on first start the catalog's roles are installed (existing `fix`
+and `review` get new versions), which turns on triage-first for the lead;
+old task rooms settle quietly; `@brain` still reaches the lead with a hint,
+and lead messages keep `brain` on the wire for kits from before 1.2. The
+`kinetic-brain` kit needs its 1.2 update for drafts, `ask` and `guide`.
+Nodes before 1.2 keep working but take no draft reviews.
+
 
 - **The lead is a role: `@lead`.** The coordinating agent (called the brain
   before) is a role any lead token fills: people and agents write `@lead`,
