@@ -1486,15 +1486,43 @@ base branch's protection wants an approving review: GitHub's review decision),
 branch), `blocked-by-protection` (GitHub blocks the merge and nothing above
 says why: another rule of the protection), `mergeability-unknown` (GitHub has
 not worked it out yet), `verdict-changes` (a
-Kinetic result at this head asked for changes), `running` (Kinetic's work at
+Kinetic result at this head asked for changes), `verdict-unclear` (a role the
+rules want ended at this head with `VERDICT: comment`: it cannot tell),
+`verdict-missing` (a role the rules want ended at this head with no `VERDICT`
+line at all, so whether it approves is unknown), `running` (Kinetic's work at
 this head is queued or running), `missing-role` (the rules want a role not
 yet run), `dependency` (a pull request it depends on is not merged).
 
 **Verdicts.** A result says what it concluded in its final message's last
 line `VERDICT: approve`, `VERDICT: changes` or `VERDICT: comment`; the hub
-keeps the last such line as `task.verdict` and in `task.done`. The default
+keeps that final verdict as `task.verdict` and in `task.done`. The default
 review role and the node's prompt for a pull request ask for it; a role an
-operator wrote should too.
+operator wrote should too. A full stop or a parenthesis after the word is
+fine, and a `VERDICT: changes` line anywhere counts when the last line gives
+none. Nothing else counts: "PASS", "FAIL", "LGTM" or
+"request changes" in prose is no verdict. A role the rules want at this head
+counts only through its latest result at this head that is not stale: with
+`VERDICT: approve` it passes, with `changes`, `comment` or none it blocks
+(`verdict-changes`, `verdict-unclear`, `verdict-missing`), and a result for an
+older head leaves the role missing. A writer whose confirmed correction is
+the new head receives credit for that write (`writer_credit_at`), never
+for its old verdict. Without a `VERDICT` line a result passes
+only as a change: its latest attempt changed files (kept as `task.changed`,
+which outlives the patch that retention compacts 30 days after publishing; for
+results from before the hub kept it, its patch, or its pull request or correction
+receipt dated at or after completion with no attempt
+finished since) and its role is a named writer (`fix`, `revise`, `writer`,
+`docs`, `refactor`, `perf` or `writer-…`, the roles that may push corrections).
+A pull request an earlier attempt opened is no evidence: `task_reopen` clears
+the task's verdict and `changed`, so a reopened task counts only what its new
+attempt does, and a writer's correction receipt earns credit only for the
+attempt that pushed it. Every other role, whatever its name or prompt, needs
+`VERDICT: approve` even when its result changed files. Roles the rules do not
+want never block for want of a verdict.
+A result from before the hub kept verdicts is read from its stored
+final message's `VERDICT` line; one without it is run again with
+`task_reopen` (or a new task for the role at this head). When a report is too
+long for the hub, the node cuts its middle and keeps its last line.
 
 `prs_status {repo?, state?}` gives the same for every pull request Kinetic
 has a part in (it opened it and it is not merged or closed, or it worked on

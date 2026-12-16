@@ -84,7 +84,13 @@ export function batches(entries:JournalEntry[]):JournalEntry[][]{
  return out;
 }
 const bytes=(s:string)=>Buffer.byteLength(s,'utf8');
-function clip(s:string,max:number){if(bytes(s)<=max)return s;let t=Buffer.from(s,'utf8').subarray(0,max-64).toString('utf8');return t.replace(/�$/,'')+'\n…[cut to fit]'}
+// At most max bytes: the start, and the last line when it is short, since a review's VERDICT line is there (buildPrompt).
+export function clip(s:string,max:number){
+ if(bytes(s)<=max)return s;
+ const last=s.trimEnd().split('\n').at(-1)!.trim(),tail=last&&bytes(last)<=512?'\n'+last:'';
+ const t=Buffer.from(s,'utf8').subarray(0,max-64-bytes(tail)).toString('utf8');
+ return t.replace(/\uFFFD$/,'')+'\n…[cut to fit]'+tail;
+}
 
 /** What the agent is told about building and testing here: what the node has, and where what it adds must go to last. */
 export function toolchainNote(tools?:Tools):string{
@@ -126,7 +132,8 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
   "are collected by the hub. Issue patches may open a pull request; eligible writer patches on pull requests update the existing branch. Leave no changes for read-only work. End with a final message for the task room.");
  // The hub reads the verdict of a review or audit to show where the pull request stands (task.verdict).
  if(a.kind==='pr')lines.push('','If you review or audit the pull request rather than change it, make the last line of your final message exactly VERDICT: approve (it can be merged as it is), '+
-  'VERDICT: changes (it needs changes first) or VERDICT: comment (you cannot tell).');
+  'VERDICT: changes (it needs changes first) or VERDICT: comment (you cannot tell). '+
+  'The hub reads only that line: a verdict in any other form (PASS, FAIL, LGTM, request changes) counts as none, and a review or audit the project requires counts as passing only with VERDICT: approve.');
  // The hub proposes partial work on an issue without closing the issue (hub/scope.ts, scopeOf).
  if(a.kind==='issue')lines.push('','If your change does only part of what the issue asks, add a line to your final message that is exactly SCOPE: partial: the pull request then refers to the issue without closing it. '+
   'A change to documentation or tests only is taken as partial; if it is the whole fix (the issue is about the docs or the tests), add a line SCOPE: fix.');

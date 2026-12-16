@@ -141,6 +141,30 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   date can hold (before, it stopped them with `Invalid Date`). A numeric
   OpenCode `x-ratelimit-reset` header is read as seconds from now, or as an
   epoch when that large (before, `3600` was taken for the year 3600).
+- `pr_status` no longer counts a review or audit the project's rules want as
+  passing without an explicit verdict: its latest result at the head must end
+  with `VERDICT: approve`. `VERDICT: comment` blocks as `verdict-unclear`, no
+  verdict line (a "FAIL" or "request changes" in prose) as `verdict-missing`.
+  Without a verdict only a change passes: a result that changed files, of a
+  named writer role (`fix`, `revise`, `writer`, `docs`, `refactor`, `perf`,
+  `writer-…`, the same list that may push corrections), so a review, audit or
+  any other role that also edited files still needs its approval. A verdict
+  may end in a full stop or a parenthesis (the prompt's own "VERDICT: approve
+  (it can be merged as it is)"), and a `VERDICT: changes` line anywhere counts
+  when the last line gives no verdict. A writer's pushed correction earns
+  credit at the new head only for the attempt that pushed it, not after the
+  task is reopened and finished again. Whether a result changed files is
+  kept as `task.changed` (filled in for earlier results from their patch, or
+  from their pull request or correction receipt when no attempt finished after
+  publishing), so a change stays one after its patch is compacted.
+  `task_reopen` clears a task's verdict and `changed`, so a reopened task that
+  changes nothing does not pass on the pull request or approval of an earlier
+  attempt. Roles the rules do not want are unaffected. Results from before the
+  hub kept verdicts are read from their stored message; run them again with
+  `task_reopen` if they have none. The node's prompt says other verdict forms
+  count as none, and a report too long for the hub keeps its last line, so its
+  `VERDICT` is no longer cut off.
+  Schema version 19.
 
 - Start-up reconciliation no longer cancels a task as `no longer labelled`
   when a pipeline rule opened it (a rule's task has no label), when it was

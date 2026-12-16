@@ -14,7 +14,9 @@ async function setup(role:string,label=true){
  await h.hub.start();
  const finish=(ref:string,patch:string,correction:string|null=null,sha:string|null=null,verdict:string|null=null)=>{
   const {id}=h.hub.coord.open({repo,kind:'pr',number:5,role,ref,title:'Feature'});
-  h.db.run("UPDATE task SET state='done',patch=?,correction=?,correction_sha=?,verdict=? WHERE id=?",[patch,correction,sha,verdict,id]);
+  // A pushed receipt lands after the result it publishes (publish.ts), as a real one does.
+  h.db.run("UPDATE task SET state='done',patch=?,correction=?,correction_sha=?,verdict=?,ended_at=1,corrected_at=CASE WHEN ?='pushed' THEN 2 END WHERE id=?",
+   [patch,correction,sha,verdict,correction,id]);
   return id;
  };
  const sync=async(head:string)=>{
@@ -91,11 +93,12 @@ test('a custom role giving a verdict cannot approve its own correction',async()=
  }finally{await h.stop()}
 });
 
-for(const role of ['refactor','perf'])for(const verdict of ['comment','approve'])
+for(const role of ['refactor','perf'])for(const verdict of ['comment','approve','changes'])
 test(`${role}: ${verdict} does not replay a correction or become a current verdict`,async()=>{
  const {h,finish,sync,heads,reassign}=await setup(role);
  try{
   const id=finish(a,'patch','pushed',b,verdict);
+  h.db.run("UPDATE task SET changed=1,patch='',compacted=1 WHERE id=?",[id]);
   await sync(b); // persistent label alone
   expect(heads()).toEqual([a]);
   h.hub.rules.define('gate',{on:'pull_request.synchronize',roles:[{role}]});
@@ -104,6 +107,8 @@ test(`${role}: ${verdict} does not replay a correction or become a current verdi
   expect(h.hub.coord.task(id)!.stale_at).toBeNull();
   const status=await h.hub.prs.get(repo,5,true);
   expect(status.missing_roles).toEqual([]);
+  expect(status.required_roles).toContain(role);
+  expect(status.blockers.filter(x=>x.kind.startsWith('verdict-'))).toEqual([]);
   expect(status.roles[0]).toMatchObject({writer_credit_at:b,ref:a,current:false,stale:true});
   await reassign();
   expect(heads()).toEqual([a,b]);
@@ -143,7 +148,7 @@ test(`writer rule: matching SHA with ${receipt} receipt`,async()=>{
   expect(before.missing_roles).toEqual(receipt==='pushed'?[]:['fix']);
   expect(before.roles[0]!.writer_credit_at).toBe(receipt==='pushed'?b:undefined);
   if(receipt==='pending'){
-   h.db.run("UPDATE task SET correction='pushed' WHERE id=?",[id]);
+   h.db.run("UPDATE task SET correction='pushed',corrected_at=2 WHERE id=?",[id]);
    await sync(b);
    expect(heads()).toEqual([a]);
    expect((await status()).missing_roles).toEqual([]);
@@ -151,5 +156,22 @@ test(`writer rule: matching SHA with ${receipt} receipt`,async()=>{
    finish(b,'');
    expect((await status()).missing_roles).toEqual([]);
   }
+ }finally{await h.stop()}
+});
+
+for(const outcome of ['VERDICT: changes','no verdict'])
+test(`a reopened writer whose new attempt ends with ${outcome} loses its earlier push's credit`,async()=>{
+ const {h,finish,heads,pr}=await setup('fix',false);
+ try{
+  h.hub.rules.define('gate',{on:'pull_request.synchronize',roles:[{role:'fix'}]});
+  const id=finish(a,'patch','pushed',b);
+  // Reopened and finished again before synchronize arrives: attempt 1's receipt is kept, but it is not this result's.
+  h.db.run("UPDATE task SET ended_at=3,verdict=?,patch='',changed=0 WHERE id=?",[outcome==='no verdict'?null:'changes',id]);
+  pr.head=b;
+  const s=await h.hub.prs.get(repo,5,true);
+  expect(heads()).toEqual([a]);
+  expect(s.roles[0]!.writer_credit_at).toBeUndefined();
+  expect(s.missing_roles).toEqual(['fix']);
+  expect(s.ready_to_merge).toBe(false);
  }finally{await h.stop()}
 });

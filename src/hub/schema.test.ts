@@ -122,9 +122,12 @@ test('version 7 keeps every role as a hub-wide one and adds the brain\'s tables'
  expect(db.query("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name IN ('item','pending_priority')").get()).toEqual({n:2});
 });
 
-test('version 10 gives tasks their instructions and keeps those asked for before a task opens',()=>{
+test('user_version 10 gives tasks their instructions and keeps those asked for before a task opens',()=>{
+ // user_version 10 is migrations[9]: start just before it, so migrate() runs it.
  const db=new Database(':memory:');
  for(let v=0;v<9;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ expect(db.query("SELECT 1 FROM pragma_table_info('task') WHERE name='instructions'").get()).toBeNull();
+ expect(db.query("SELECT 1 FROM sqlite_schema WHERE name='pending_instructions'").get()).toBeNull();
  db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at) VALUES ('o/r','pr',1,'abc','review','t','open',1)");
  expect(migrate(db)).toEqual({from:9,to:schemaVersion});
  expect(db.query('SELECT instructions FROM task').get()).toEqual({instructions:null});
@@ -178,4 +181,79 @@ test('version 18 gives tasks their scope; a pull request opened before it is a f
  migrations[from]!(db);
  db.run("UPDATE task SET scope='docs'");
  expect(db.query('SELECT scope FROM task').get()).toEqual({scope:'docs'});
+});
+
+test('user_version 19 keeps whether a finished result changed files, also once its patch was compacted',()=>{
+ // user_version 19 is migrations[18], after task.scope.
+ const db=new Database(':memory:'),last=18;
+ expect(migrations.length).toBeGreaterThan(last);
+ for(let v=0;v<last;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ const pull='https://github.com/o/r/pull/9';
+ const add=(state:string,patch:string,o:{pull?:string,compacted?:number,ended?:number,published?:number,attempts?:number[]}={})=>{
+  const id=Number(db.run(`INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,patch,pull_url,compacted,ended_at,published_at)
+   VALUES ('o/r','pr',1,'abc','followup','t',?,1,?,?,?,?,?)`,[state,patch,o.pull??null,o.compacted??0,o.ended??null,o.published??null]).lastInsertRowid);
+  (o.attempts??[]).forEach((at,i)=>db.run("INSERT INTO attempt (task,n,node,assigned_at,ended_at,outcome) VALUES (?,?,'n',?,?,'done')",[id,i+1,at-1,at]));
+ };
+ add('done','diff --git a/a b/a\n');                          // a patch still kept
+ add('done','',{pull,compacted:1,ended:10,published:20,attempts:[10]}); // compacted, published as a pull request
+ add('done','');                                              // a review: no patch, no pull request
+ add('done',' \n');                                           // whitespace is no change
+ add('superseded','diff --git a/a b/a\n');                    // never finished: not a result
+ add('done','',{pull,compacted:1,ended:30,published:20,attempts:[10,30]}); // reopened after publishing, redone with nothing
+ add('done','',{pull,compacted:1,ended:10,published:20,attempts:[10,30]}); // an attempt done after publishing: not this publication's result
+ add('done','',{pull,compacted:0,ended:10,published:20,attempts:[10]});   // empty patch never compacted: nothing was published from it
+ add('done','',{pull,compacted:1,ended:10,attempts:[10]});    // a pull request but no publication time: no evidence
+ add('done','diff --git a/a b/a\n',{pull,compacted:1,ended:30,published:20,attempts:[10,30]}); // reopened and redone with a patch
+ const want=[1,1,0,0,0,0,0,0,0,1];
+ expect(migrate(db)).toEqual({from:last,to:schemaVersion});
+ expect(db.query('SELECT changed FROM task ORDER BY id').all().map((r:any)=>r.changed)).toEqual(want);
+ // Run again (another process migrated meanwhile), nothing changes.
+ migrations[last]!(db);
+ expect(db.query('SELECT changed FROM task ORDER BY id').all().map((r:any)=>r.changed)).toEqual(want);
+});
+
+test('a populated user_version 18 database (as main left it) upgrades to 19: user_version, node columns, task.scope and task.changed',()=>{
+ const db=new Database(':memory:');
+ for(let v=0;v<18;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ expect(userVersion(db)).toBe(18);
+ expect(db.query("SELECT 1 FROM pragma_table_info('task') WHERE name='changed'").get()).toBeNull();
+ // Main's data: a node replaced by a reinstall and a forgotten one.
+ db.run("INSERT INTO node (pin,login,seen_at,replaced_by,replaced_at,forgotten_at) VALUES ('old','alice',1,'new',5,NULL),('gone','bob',1,NULL,NULL,7),('new','alice',6,NULL,NULL,NULL)");
+ db.run("UPDATE node SET hold_brain='brain1' WHERE pin='new'");
+ const task=(state:string,patch:string,o:{verdict?:string,pull?:string,compacted?:number,ended?:number,published?:number}={})=>Number(db.run(
+  `INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,patch,verdict,pull_url,compacted,ended_at,published_at)
+   VALUES ('o/r','pr',1,'abc','r','t',?,1,?,?,?,?,?,?)`,[state,patch,o.verdict??null,o.pull??null,o.compacted??0,o.ended??null,o.published??null]).lastInsertRowid);
+ const done=task('done','diff --git a/a b/a\n');                                       // finished with a patch
+ const review=task('done','',{verdict:'approve',compacted:1,ended:10});               // a compacted approval, no change
+ const shipped=task('done','',{pull:'https://github.com/o/r/pull/9',compacted:1,ended:10,published:20}); // compacted, published
+ const reopened=task('open','diff --git a/a b/a\n',{pull:'https://github.com/o/r/pull/9',published:20}); // reopened, not done
+ db.run("INSERT INTO attempt (task,n,node,assigned_at,ended_at,outcome) VALUES (?,1,'old',9,10,'done')",[shipped]);
+ const corrected=task('done','',{compacted:1,ended:10});
+ db.run("UPDATE task SET correction='pushed',correction_sha='def',corrected_at=20 WHERE id=?",[corrected]);
+ expect(migrate(db)).toEqual({from:18,to:schemaVersion});
+ expect(userVersion(db)).toBe(19);
+ expect(schemaVersion).toBe(19);
+ expect(db.query('SELECT pin,replaced_by,replaced_at,forgotten_at FROM node ORDER BY pin').all()).toEqual([
+  {pin:'gone',replaced_by:null,replaced_at:null,forgotten_at:7},{pin:'new',replaced_by:null,replaced_at:null,forgotten_at:null},{pin:'old',replaced_by:'new',replaced_at:5,forgotten_at:null}]);
+ const changed=(id:number)=>db.query<{changed:number,verdict:string|null},[number]>('SELECT changed,verdict FROM task WHERE id=?').get(id);
+ expect(db.query("SELECT hold_brain FROM node WHERE pin='new'").get()).toEqual({hold_brain:'brain1'});
+ expect(db.query('SELECT correction,correction_sha,corrected_at,changed FROM task WHERE id=?').get(corrected)).toEqual({correction:'pushed',correction_sha:'def',corrected_at:20,changed:1});
+ expect([done,review,shipped,reopened].map(changed)).toEqual([{changed:1,verdict:null},{changed:0,verdict:'approve'},{changed:1,verdict:null},{changed:0,verdict:null}]);
+ // A fresh database ends at the same version and shape.
+ const fresh=new Database(':memory:');
+ expect(migrate(fresh)).toEqual({from:0,to:19});
+ expect(userVersion(fresh)).toBe(19);
+ expect(shape(fresh)).toEqual(shape(db));
+});
+
+test('a populated user_version 14 database (as 1.0.6 left it) upgrades to 19: node columns added, task.changed filled in',()=>{
+ const db=new Database(':memory:');
+ for(let v=0;v<14;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ db.run("INSERT INTO node (pin,login,agents,seen_at) VALUES ('n','alice',2,5)");
+ db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,patch,verdict) VALUES ('o/r','pr',1,'abc','fix','t','done',1,'diff --git a/a b/a\n',NULL),('o/r','pr',1,'abc','review','t','done',1,'','approve')");
+ expect(migrate(db)).toEqual({from:14,to:19});
+ expect(db.query('SELECT pin,login,agents,seen_at,replaced_by,replaced_at,forgotten_at FROM node').all()).toEqual([{pin:'n',login:'alice',agents:2,seen_at:5,replaced_by:null,replaced_at:null,forgotten_at:null}]);
+ expect(db.query('SELECT changed,verdict FROM task ORDER BY id').all()).toEqual([{changed:1,verdict:null},{changed:0,verdict:'approve'}]);
+ const fresh=new Database(':memory:');migrate(fresh);
+ expect(shape(fresh)).toEqual(shape(db));
 });

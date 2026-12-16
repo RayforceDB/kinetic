@@ -18,15 +18,21 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  author_id:number|null,state:TaskState,priority:number,failures:number,attempts:number,patch:string,output:string|null,
  comment_url:string|null,pull_url:string|null,published_at:number|null,publish_tries:number,publish_error:string|null,created_at:number,ended_at:number|null,compacted:number,
  parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,instructions:string|null,
- merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null,verdict?:Verdict|null,
+ merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null,verdict?:Verdict|null,changed?:number,
  correction_sha?:string|null,correction?:'pending'|'pushed'|'skipped'|null,corrected_at?:number|null,scope?:string|null};
 export type Verdict='approve'|'changes'|'comment';
-// A result's verdict: the last line of its final message that reads VERDICT: approve, changes or comment
-// (Markdown emphasis or a code span around it is fine); null when it gives none.
+// A result's verdict: its last nonblank line when it reads exactly VERDICT: approve, changes or comment
+// (Markdown emphasis or a code span around it is fine, and so are a full stop or a parenthesis after the
+// word, as in the prompt's own "VERDICT: approve (it can be merged as it is)"). A verdict quoted earlier in
+// a report is not its verdict, except that a line asking for changes anywhere counts when the last line
+// gives none (a signature after it, say): that fails closed. null when it gives none.
+const lastVerdict=/^[*_`]*verdict[*_`]*[ \t]*:[*_`]*[ \t]*[*_`]*(approve|changes|comment)[*_`]*[ \t]*(?:[.!]|\([^()]*\))?[ \t]*[*_`]*$/i;
+const asksChanges=/^[\s>*_`-]*verdict[*_`]*[ \t]*:[*_`]*[ \t]*[*_`]*changes\b/im;
 export function verdictOf(output:string|null|undefined):Verdict|null{
- let v:Verdict|null=null;
- for(const m of (output??'').matchAll(/^[\s>*_`-]*verdict[*_`]*\s*:\s*[*_`]*(approve|changes|comment)\b/gim))v=m[1]!.toLowerCase() as Verdict;
- return v;
+ const text=output?.trimEnd()??'';
+ const last=lastVerdict.exec(text.slice(text.lastIndexOf('\n')+1).trim());
+ if(last)return last[1]!.toLowerCase() as Verdict;
+ return asksChanges.test(text)?'changes':null;
 }
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
  outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null,models?:string|null};
@@ -297,7 +303,8 @@ export function coordinator(store:Store,origin?:string){
     if(['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is already ${t.state}`);
     if(t.parent===null&&db.query(`SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ${live} AND parent IS NULL`).get(t.repo,t.number,t.role))
      throw new Refused('invalid',`${t.repo}#${t.number} already has a live ${t.role} task`);
-    db.run("UPDATE task SET state='open',failures=0,ended_at=NULL WHERE id=?",[id]);
+    // The earlier result's verdict and changed are not the next one's (prs.ts); task.done sets them again.
+    db.run("UPDATE task SET state='open',failures=0,ended_at=NULL,verdict=NULL,changed=0 WHERE id=?",[id]);
     emit('task.reopened',String(id),{from:t.state},true);
    });
   },
@@ -586,7 +593,8 @@ export function coordinator(store:Store,origin?:string){
     if(a.outcome!==null&&!(late&&t.state==='open'&&t.attempts===a.n))throw new Refused('stale','The attempt has ended');
     db.run("UPDATE attempt SET outcome='done',reason=NULL,ended_at=? WHERE task=? AND n=?",[store.now(),t.id,a.n]);
     const verdict=verdictOf(p.output);
-    db.run("UPDATE task SET state='done',output=?,patch=?,ended_at=?,verdict=? WHERE id=?",[p.output,p.patch,store.now(),verdict,t.id]);
+    // changed outlives the patch, which retention.ts compacts away (prs.ts reads it).
+    db.run("UPDATE task SET state='done',output=?,patch=?,ended_at=?,verdict=?,changed=? WHERE id=?",[p.output,p.patch,store.now(),verdict,p.patch.trim()?1:0,t.id]);
     emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{}},true);
     // Work on a pull request that moved to a new head meanwhile is stale (rules.ts, headMoved).
     const head=t.kind==='pr'&&t.parent===null?db.query<{head:string|null},[string,number]>("SELECT head FROM item WHERE lower(repo)=lower(?) AND number=? AND kind='pr'").get(t.repo,t.number)?.head:null;
