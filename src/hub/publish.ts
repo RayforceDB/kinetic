@@ -294,10 +294,15 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const people=coord.contributors(id);
   try{
    let pull=t.pull_url,rejected:string|null=null,looked=false;
-   // By itself, a try publishes nothing new for work nobody wants any more (stale), also when its comment
-   // is already out and only its pull request is owed. A pull request that is already open for the task
-   // (a crash, or an answer lost, after GitHub opened it) is not new: it is taken up, and its comment corrected.
-   if(mode==='auto'&&!pull){
+   // By itself, a try publishes nothing new for work nobody wants any more (stale). With no comment out
+   // yet, that holds whatever GitHub already has: a pull request opened for the task (recorded, or found
+   // by its branch after a crash or a lost answer) is no reason to post a first comment on stale, superseded
+   // or closed work. A task whose comment is out and that owes only its pull request opens none for such
+   // work either, but a pull request already open for it is not new: it is taken up, and its comment corrected.
+   if(mode==='auto'&&t.comment_url===null){
+    const s=await stale(t,inst);
+    if(s)return skip(t,s);
+   }else if(mode==='auto'&&!pull){
     if(t.patch.trim()){pull=await findPull(t,inst);looked=true}
     if(!pull){
      const s=await stale(t,inst);

@@ -1,6 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,fixtureBytes,gitBlobId,newBinaryDiff,startHub,type StartedHub} from './testing';
+import {marker} from './publish';
 
 // Publishing on a large repository, retries after a failure, and task_republish.
 
@@ -721,4 +722,81 @@ test(`a comment-only task whose pull request failed (502), ${how}, on a ${when}`
   }
   expect(comments()).toHaveLength(1);
  }finally{if(h2)await h2.stop();else await h.stop()}
+});
+
+// No comment is out yet, but GitHub already has the task's pull request: its answer to the hub was lost (found
+// by its branch), or the hub recorded it and was killed before posting the comment (held there, never stopped).
+// Meanwhile the work went stale or its issue closed. The resumption at start posts no first comment for it:
+// it is skipped at once, with no request to GitHub, and a second resumption asks nothing either. Work still
+// wanted takes the pull request up and gets its one comment linking it.
+for(const [how,lost] of [['stale','found'],['item-closed','found'],['unchanged','found'],['stale','recorded'],['item-closed','recorded'],['unchanged','recorded']] as const)
+test(`a pull request ${lost==='found'?'opened by GitHub with its answer lost':'recorded by a hub killed before its comment'}, ${how}: the restart ${how==='unchanged'?'comments once':'posts no first comment'}`,async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ let h2:StartedHub|null=null,release=()=>{};
+ try{
+  await h.hub.start();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  let id:number;
+  if(lost==='found'){
+   gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
+   id=await finish(h,readme);
+   await h.hub.publish.idle();
+   gh.pulls.push({repo:'octo/project',number:1000,title:'t',head:`kinetic/task-${id}`,base:'main',body:marker(id),html_url:'https://github.com/octo/project/pull/1000'});
+   expect(h.hub.coord.task(id)).toMatchObject({pull_url:null,comment_url:null,published_at:null,publish_tries:1,publish_error:expect.stringContaining('502')});
+  }else{
+   const held=gh.hold('GET /repos/octo/project/issues/6/comments');
+   release=held.release;
+   id=await finish(h,readme);
+   await held.reached;
+   expect(gh.pulls).toHaveLength(1);
+   expect(h.hub.coord.task(id)).toMatchObject({pull_url:gh.pulls[0]!.html_url,comment_url:null,published_at:null,publish_error:null});
+  }
+  if(how==='stale')h.db.run('UPDATE task SET stale_at=1 WHERE id=?',[id]);
+  if(how==='item-closed'){
+   gh.items.get('octo/project')![0]!.state='closed';
+   h.db.run("INSERT INTO item (repo,number,kind,title,labels,state,url,updated_at) VALUES ('octo/project',6,'issue','x','[]','closed','u',1) ON CONFLICT DO UPDATE SET state='closed'");
+  }
+  if(lost==='found')await h.stop();
+  // What publication asks of GitHub (not the reconciliation at start): the task's pull request, branch, commit, comment and labels.
+  const publishing=(from:number)=>gh.calls.slice(from).filter(c=>/^\S+ \/repos\/octo\/project\/(pulls|git\/|issues\/6\/(comments|labels|timeline))/.test(c));
+  h2=await startHub({fake:gh,db:h.db});
+  const before=gh.calls.length,since=()=>publishing(before);
+  // The first resumption, at start.
+  await h2.hub.start();
+  await h2.hub.publish.idle();
+  const url=gh.pulls[0]!.html_url;
+  expect(gh.pulls).toHaveLength(1);
+  if(how==='unchanged'){
+   expect(h2.hub.coord.task(id)).toMatchObject({pull_url:url,comment_url:expect.any(String),published_at:expect.any(Number),publish_error:null});
+   expect(comments()).toHaveLength(1);
+   expect(comments()[0]!.body).toContain(`Proposed change: ${url}`);
+   const asked=since();
+   expect(asked.filter(c=>c.startsWith('GET /repos/octo/project/pulls?'))).toHaveLength(lost==='found'?1:0);
+   expect(asked.filter(c=>c.startsWith('POST /repos/octo/project/pulls'))).toHaveLength(0);
+   expect(asked.filter(c=>c.startsWith('POST /repos/octo/project/git/'))).toHaveLength(0);
+   expect(asked.filter(c=>c.startsWith('POST /repos/octo/project/issues/6/comments'))).toHaveLength(1);
+   expect(asked.filter(c=>c.startsWith('PATCH '))).toHaveLength(0);
+  }else{
+   expect(since()).toEqual([]);
+   expect(comments()).toHaveLength(0);
+   expect(h2.hub.coord.task(id)).toMatchObject({comment_url:null,published_at:null,publish_tries:5,pull_url:lost==='found'?null:url,publish_error:expect.stringMatching(new RegExp(`^Skipped \\(${how}\\)`))});
+   expect(events(h2,'task.publish_skipped').at(-1)).toMatchObject({subject:String(id),reason:how});
+  }
+  // A second resumption, and a retry asked by itself, ask GitHub nothing more.
+  const settled=gh.calls.length;
+  await h2.hub.publish.pending();
+  await h2.hub.publish.publish(id,'auto');
+  await h2.hub.publish.idle();
+  expect(publishing(settled)).toEqual([]);
+  expect(comments()).toHaveLength(how==='unchanged'?1:0);
+  expect(gh.pulls).toHaveLength(1);
+  // task_republish still publishes work no longer wanted when asked: the comment links the pull request.
+  if(how==='item-closed'){
+   expect(await h2.tool(createToken(h2.db,'brain'),'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:url});
+   expect(comments()).toHaveLength(1);
+   expect(comments()[0]!.body).toContain(`Proposed change: ${url}`);
+   expect(gh.pulls).toHaveLength(1);
+  }
+ }finally{if(h2)await h2.stop();if(lost==='recorded'){release();await h.hub.publish.idle().catch(()=>{});await h.stop()}else if(!h2)await h.stop()}
 });

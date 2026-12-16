@@ -36,7 +36,12 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   request. A retry or a restart of a task whose comment is out and whose
   pull request failed no longer opens one for stale, superseded or otherwise
   unwanted work; a pull request GitHub had already opened for it is taken up
-  and linked from the comment.
+  and linked from the comment. A task with no comment out yet whose pull
+  request GitHub had already opened (recorded by a hub killed before the
+  comment, or found by its branch after a lost answer) is skipped at a retry
+  or restart when its work is stale, superseded, closed or otherwise no
+  longer wanted, instead of getting a first comment; `task_republish` still
+  publishes it.
 - `task_republish` asked while the task is being published waits for that
   publication and starts from what it left: a patch it rejected stays
   rejected (and is tried once more) instead of being reported as published

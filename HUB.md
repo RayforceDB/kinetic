@@ -488,7 +488,11 @@ secret set:
     only its pull request (a try at it failed): a retry or a restart opens
     no new pull request for work no longer wanted. A pull request GitHub had
     already opened for the task (found by its branch, as when its answer was
-    lost) is taken up instead, and the comment corrected to link it.
+    lost) is taken up instead, and the comment corrected to link it. A task
+    whose comment is not out yet gets no first comment for such work, even
+    when its pull request is already open on GitHub (recorded by a hub that
+    stopped before the comment, or found by its branch): it is skipped, and
+    only `task_republish` publishes its comment.
   - once the pull request of a task whose comment is out is recorded, its
     `publish_error` says `Pull request opened; its comment is not yet
     corrected` until the comment is edited: a hub that stops in between (a
