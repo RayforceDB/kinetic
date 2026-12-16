@@ -42,10 +42,32 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   never given by the lead and survives its item's close; `metrics` shows its
   cost apart (`outcomes.retro`).
 
+- **Reviews and checks on a draft's pull request come back as fix
+  rounds.** A person's review asking for changes on a draft's pull request
+  (rule trigger `pull_request.reviewed`), or its checks failing at the head
+  Kinetic pushed (`checks.failed`, once per head), opens a fix round on the
+  draft; the lead can give the same with MCP `draft_round {repo, number,
+  from: review | checks, threads?, why}`. The round's instructions carry the
+  review threads still waiting on Kinetic and the reviews at the head, or
+  the failed jobs with their logs' last lines, all quoted as data. Once its
+  revision is on the pull request, the hub replies in each thread the round
+  was given (what was done or why not, naming the commit) and resolves the
+  addressed ones; it never replies elsewhere. `draft_status` shows `ci`
+  (failing, fixing, verified, fix-failed) and `github_rounds`; a fix whose
+  checks fail again, or that changes nothing, is a question to the
+  maintainers and operators, never another automatic round.
+- Operators may watch a project's default branch (`project_set {watch_ci}`,
+  `kinetic-hub project ci OWNER/NAME on|off`; off by default): a commit
+  whose checks fail there is one question to its maintainers and the
+  operators.
+
 Upgrading: every existing project stays on (schema version 23 adds the
-switch); schema version 24 adds findings and recommendations. The hub
-installs the `retro` role and new versions of six catalog roles (the
-`FINDING:` line). `/api/v1/projects` and the board's snapshot say `paused` per
+switch); schema version 24 adds findings and recommendations, 25 rounds
+from GitHub and `watch_ci`. The hub installs the `retro` role and new
+versions of six catalog roles (the `FINDING:` line). To give rounds the
+failed jobs' logs, add **Actions: read** to the GitHub App's permissions and
+accept it on each installation; without it rounds get the checks' summaries
+and say so. `/api/v1/projects` and the board's snapshot say `paused` per
 project; nodes' project pickers leave paused projects out.
 
 ## 1.2.2

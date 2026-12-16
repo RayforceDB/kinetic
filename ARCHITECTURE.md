@@ -174,7 +174,9 @@ socket that misses two pings is closed. A closed socket is the event
   repository first registered starts as `KINETIC_HUB_PROJECTS_DEFAULT` says.
 - **Where tasks come from.** GitHub App webhooks for `pull_request`, `issues`
   and `installation*`, verified with the webhook secret. (`issue_comment`,
-  `pull_request_review`, `check_suite` and `status` only inform the lead.) A label `kinetic`
+  `pull_request_review`, `check_suite` and `status` inform the lead; on a
+  draft's pull request, reviews and checks also give rounds from GitHub, see
+  below.) A label `kinetic`
   opens a task with the default role for its kind. A label `kinetic:NAME`
   opens one with role NAME. A new PR head supersedes the open task. At
   startup the hub reconciles with GitHub once. There is no periodic polling.
@@ -197,6 +199,32 @@ socket that misses two pings is closed. A closed socket is the event
   `why`, kept as `task.why`. A writer opened on a draft's pull request
   (`Coordinator.open`, `publishedWriter`) opens on its issue instead. Drafts
   do not rebase; retention compacts revisions no longer needed.
+- **Rounds from GitHub** (`pull-rounds.ts`, HUB.md Reviews and checks on a
+  draft's pull request). After a draft is published, a person's review on
+  its pull request (`item.reviewed`, not a bot's, changes requested or
+  commented) fires the rule trigger `pull_request.reviewed`, and checks
+  failing at Kinetic's head (`item.checks`, once per head) fire
+  `checks.failed`; their roles open on the draft's issue through
+  `rules.fire` with the draft as the item (so once per revision, never past
+  the rounds), and the lead gives the same with `draft_round`. A writer
+  opened so gets the findings appended to its instructions: the review
+  threads waiting on Kinetic (GraphQL `reviewThreads`: unresolved, last
+  comment a person's, none a live round has) and people's review bodies at
+  the head, or the failed check runs and statuses with each Actions job's
+  log tail (`installationLog`, which follows GitHub's redirect without the
+  token; a 403 means the App lacks `actions: read`, and the round gets the
+  checks' summaries). Each is labelled (T1, R1, C1) and quoted between
+  nonce-marked lines as data. `draft_round` keeps the round (open, made
+  with the revision its task wrote, pushed, dropped). On `draft.published`
+  (a commit) carrying a round's revision, the hub replies in each thread it
+  was given (REST replies, naming the commit; `ADDRESSED`/`DECLINED` lines
+  of the agent's report say what) and resolves the addressed ones
+  (`resolveReviewThread`). `draft.ci` follows the checks: failing, fixing,
+  then verified (every check finished green at the fix's head) or
+  fix-failed (red there, or the round made no revision), which is a
+  question in the draft's room. A project with `projects.watch_ci` (operators
+  only) records its default branch's checks (`item.branch_checks`) and asks
+  its maintainers and the operators once per red commit; nothing opens.
 - **Independence and evidence** (`quality.ts`, HUB.md Independence and
   evidence). The hub reads `PATHS:` and `ACCEPT:` lines in a triage's final
   message and `RAN:`/`CHECKED:` lines in a review's. Live work per project

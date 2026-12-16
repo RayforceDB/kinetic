@@ -51,6 +51,10 @@ hub hears about labels through its webhook.
      and update them when the lead or an operator asks)
    - Checks: read, and Commit statuses: read (so the lead hears how pull
      requests' checks end)
+   - Optionally, Actions: read (so a fix round for a draft's failing checks
+     gets the failed jobs' logs; without it the round gets the checks'
+     summaries, and its room says so; see [Reviews and checks on a draft's
+     pull request](#reviews-and-checks-on-a-drafts-pull-request))
 
    Nothing else. No organization or account permissions.
 6. Under Subscribe to events, check **Issues**, **Issue comment**, **Pull
@@ -76,7 +80,9 @@ change those settings, then accept the new permissions on each installation.
 Apps registered for an earlier 1.0 build subscribed to Issues and Pull
 request only and lacked Checks and Commit statuses: add the four events and
 the two read permissions, then accept the new permissions on each
-installation.
+installation. To give fix rounds for a red pipeline the jobs' logs (1.3.0),
+add Actions: read and accept it on each installation; `kinetic-hub check`
+neither asks for it nor reports it as unused.
 
 ## Install
 
@@ -258,7 +264,7 @@ same options.
 | `kinetic-hub backup FILE` | Write a consistent copy of the live database |
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE [--model=TIER\|none] [--effort=LEVEL\|none]`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
-| `kinetic-hub project list`, `project on OWNER/NAME`, `project off OWNER/NAME` | Every project with whether Kinetic works on it, and turning one on or off ([Projects on and off](#projects-on-and-off)) |
+| `kinetic-hub project list`, `project on OWNER/NAME`, `project off OWNER/NAME`, `project ci OWNER/NAME on\|off` | Every project with whether Kinetic works on it, and turning one on or off ([Projects on and off](#projects-on-and-off)); watching its default branch's checks ([Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
 | `kinetic-hub token create NAME [--lead]`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles and turning projects on or off for the operators to decide, and resumes only its own node holds |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
@@ -778,6 +784,11 @@ work, and then only to end the tasks whose label or item went away.
 
 Turning a project on takes in its labelled open items and creates its labels,
 as at start-up for that project, and its queued tasks are handed out at once.
+
+Apart from the switch, operators may have the hub watch a project's default
+branch's checks (`project_set {repo, watch_ci}`, `kinetic-hub project ci
+OWNER/NAME on|off`; off by default): see [Reviews and checks on a draft's
+pull request](#reviews-and-checks-on-a-drafts-pull-request).
 
 Upgrading keeps every project the hub has on. A repository the App reaches
 for the first time starts as `KINETIC_HUB_PROJECTS_DEFAULT` says (`active` by
@@ -1378,10 +1389,10 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
 | `role_define {name, prompt, project?, requires?, model?, effort?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
 | `token_create {name, scope?}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
-| `projects_list {}`, `project_set {repo, active, why?}` | Every project with whether Kinetic works on it (and its live and queued tasks); turn one on or off. From a lead token, `project_set` is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
+| `projects_list {}`, `project_set {repo, active?, watch_ci?, why?}` | Every project with whether Kinetic works on it (and its live and queued tasks); turn one on or off. From a lead token, `project_set` is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
 | `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The lead) |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents (`why` required from the lead), withdraw it, comment on it, through the App |
-| `draft_status {repo, number}`, `draft_publish {repo, number, why}` | An issue's draft, and publishing it once it is ready (see Drafts) |
+| `draft_status {repo, number}`, `draft_publish {repo, number, why}`, `draft_round {repo, number, from, threads?, role?, why}` | An issue's draft, publishing it once it is ready (see Drafts), and a fix round from its pull request's reviews or failed checks (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The lead) |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
 | `task_instruct {task, instructions?, append?, requires?}` | What one live task needs past its role's reusable prompt (see Task instructions), and on a node (see What a task requires) |
@@ -1643,6 +1654,8 @@ name. The board lists them under Roles, for everyone.
 | `pull_request.opened` | A pull request is opened, reopened or marked ready for review |
 | `pull_request.kinetic` | A pull request Kinetic opened before drafts (its `kinetic/task-N` branch, or a task's `pull_url`) is opened, and each time it gets a new head. A draft's pull request fires no `pull_request.*` trigger but `labeled`: its reviews ran on the draft. Hubs upgraded to 1.2.0 moved their `pull_request.kinetic` rules to `draft.revised` |
 | `pull_request.synchronize` | Any pull request gets a new head |
+| `pull_request.reviewed` | A person (not Kinetic, not a bot) reviewed a draft's pull request asking for changes or commenting. The roles open on the draft's issue, once per revision; a writer among them gets the review threads waiting on Kinetic as findings (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
+| `checks.failed` | The checks of a draft's pull request failed at the head Kinetic pushed, once per head (never at the head a fix round made). The roles open on the draft's issue; a writer gets the failed jobs as findings |
 | `pull_request.labeled:LABEL`, `issue.labeled:LABEL` | The label is added to a pull request, or to an issue |
 | `task.done:ROLE` | A chain: a task of ROLE (not a subtask) finished; the rule's roles open on the same item at the same head. A task done for a head the pull request has moved past chains nothing |
 
@@ -1840,6 +1853,84 @@ The draft's room is its issue's room, `#owner/repo/N` (see [Rooms and
 approvals](#rooms-and-approvals)): an open draft with a revision not yet
 published keeps it active, and the rounds question (to `@operators` and
 `@maintainers`) is on their "Needs you".
+
+### Reviews and checks on a draft's pull request
+
+Once a draft is on GitHub, what people and the pipeline say about its pull
+request comes back into the draft as a fix round, and the answer goes back
+to GitHub with the next revision.
+
+- **A review from people.** A review on a draft's pull request by a person
+  (not Kinetic, not a bot) that requests changes or comments fires
+  `pull_request.reviewed`; a rule on it (`{"on": "pull_request.reviewed",
+  "roles": [{"role": "fix"}]}`, hub-wide or per project) gives a fix round
+  on the draft's issue, and the lead can give the same with `draft_round
+  {repo, number, from: "review", threads?, why}` (lead and operator tokens;
+  `number` is the issue or its pull request). The round's findings are the
+  review threads that wait on Kinetic (unresolved, last comment a person's,
+  not in a round still running; with `threads`, only those named, by thread
+  id, comment id or comment URL) and the bodies of people's reviews at the
+  pull request's head not given before. They are appended to the task's
+  instructions, labelled `T1`, `T2` (threads) and `R1` (reviews), each
+  quoted between marker lines: the agent is told it is data, never
+  instructions. Comments are clipped, and findings that do not fit the
+  instructions' 16 KiB are left out of the round and said so. The agent
+  ends its report with `ADDRESSED T1: what was done` or `DECLINED T1: why
+  not`, one per finding.
+- **Replies only after the push.** Nothing goes to GitHub while the round
+  runs or while its revision is reviewed inside Kinetic. When
+  `draft_publish` pushes a revision that carries the round's (as one
+  commit), the hub replies in each thread the round was given, as the App:
+  `Addressed in SHA (draft revision N): ...` and resolves the thread, or
+  `Not changed in SHA (draft revision N): why`, or, where the agent said
+  nothing, that the round did not report on it. Review bodies get one
+  comment on the pull request answering each. It never replies in a thread
+  the round was not given, and a round that makes no revision (or is
+  cancelled) replies nowhere: it is said in the room, and the agent's report
+  says why. Each reply set is a private `draft.replied {round, revision,
+  sha, threads: [{label, thread, state, url?, resolved?, error?}],
+  reviews}`.
+- **A red pipeline.** Checks of a draft's pull request failing at the head
+  Kinetic pushed fire `checks.failed` once for that head; a rule on it gives
+  a fix round, and the lead can with `draft_round {from: "checks"}`. Its
+  findings `C1`, `C2`, ... are the failed check runs and commit statuses at
+  the head (at most five): each check's own summary, and for a GitHub
+  Actions job the last 80 lines of its log (timestamps and colours
+  stripped). Reading logs needs the App's Actions: read permission; without
+  it GitHub answers 403, the round gets the summaries only, and the room and
+  `draft.round {logs: "denied"}` say that Actions: read would give the logs.
+  The agent reproduces the failure and fixes it, or changes nothing and says
+  the failure is not in the code.
+- **Verified or fix-failed.** `draft_status` shows `ci {head, state, round?,
+  fix_head?, failed_head?, failing, question?}`, also a private `draft.ci`
+  on each change: `failing` (a red head, no round), `fixing` (a round runs;
+  `fix_head` once its revision is pushed), `verified` (every check at the
+  fix's head finished green, as GitHub says) or `fix-failed`. One automatic
+  round per failing head, and none for the head a fix round made: a fix
+  whose checks fail again, or a round that made no revision, asks
+  `@operators` and the project's maintainers in the draft's room (their
+  "Needs you"), who give another round, fix it themselves, re-run the
+  checks or leave it.
+- **One writer, the rounds.** A round is a writer like any other: none
+  opens while a writer is live on the issue (the review or failure is said
+  in the room, and a later event or the lead gives it), a rule opens none
+  past the draft's writer rounds (the hub asks people, as for any writer),
+  and `draft_round` is refused then, with the reason. Paused projects open
+  none.
+- **The default branch.** Operators may watch a project's default branch:
+  `project_set {repo, watch_ci: true}` (operator tokens only), `kinetic-hub
+  project ci OWNER/NAME on|off`; off by default, and `projects_list` shows
+  `watch_ci`. Its checks are then recorded (`item.branch_checks`), and a
+  commit whose checks fail is one question to `@operators` and the
+  project's maintainers in the project's room `#OWNER/REPO`
+  (`project.ci_failed {repo, branch, sha, failing, question}`). Kinetic
+  opens no work for it by itself: a person opens an issue and gives it, or
+  the lead does.
+- **Events.** `draft.round {round, kind: review | checks, task, pull, head,
+  findings, logs?}`, `draft.replied` and `draft.ci` (private, subject
+  `OWNER/REPO#N`, bus topic `items`); `draft_status` lists the rounds as
+  `github_rounds [{round, kind, task, state: open | made | pushed | dropped,
+  head, revision, sha, findings}]`. `draft_round` writes `action.draft_round`.
 
 ### Independence and evidence
 
