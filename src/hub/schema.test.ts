@@ -42,7 +42,7 @@ test('a database written by a hub before versioning is adopted with its data',()
  const db=new Database(':memory:');
  legacy(db);
  db.run("INSERT INTO device_pair_keys (public_key,name,approved_at,github_id,github_login) VALUES ('k','laptop',1,7,'octo')");
- db.run("INSERT INTO projects VALUES (1,'o/r',2,1,3)");
+ db.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (1,'o/r',2,1,3)");
  const handle=createHub({db,origin:'https://kinetic.example.test',verifier:'0'.repeat(64),log:()=>{}});
  expect(handle).toBeFunction();
  expect(userVersion(db)).toBe(schemaVersion);
@@ -232,7 +232,7 @@ test('a populated user_version 18 database (as 1.1 left it) upgrades: user_versi
  db.run("UPDATE task SET correction='pushed',correction_sha='def',corrected_at=20 WHERE id=?",[corrected]);
  expect(migrate(db)).toEqual({from:18,to:schemaVersion});
  expect(userVersion(db)).toBe(schemaVersion);
- expect(schemaVersion).toBe(22);
+ expect(schemaVersion).toBe(23);
  expect(db.query('SELECT pin,replaced_by,replaced_at,forgotten_at FROM node ORDER BY pin').all()).toEqual([
   {pin:'gone',replaced_by:null,replaced_at:null,forgotten_at:7},{pin:'new',replaced_by:null,replaced_at:null,forgotten_at:null},{pin:'old',replaced_by:'new',replaced_at:5,forgotten_at:null}]);
  const changed=(id:number)=>db.query<{changed:number,verdict:string|null},[number]>('SELECT changed,verdict FROM task WHERE id=?').get(id);
@@ -268,4 +268,16 @@ test('user_version 22: rooms keep whether they settled, people what they took of
  migrations[21]!(db);
  expect(db.query('SELECT * FROM need_dismissed').all()).toEqual([{account:1,seq:2,at:3}]);
  expect(db.query("SELECT name FROM sqlite_schema WHERE type='index' AND name='task_item'").get()).toEqual({name:'task_item'});
+});
+
+test('user_version 23: every project a hub had stays active (projects on and off); applied twice, nothing changes',()=>{
+ const db=new Database(':memory:');
+ for(let v=0;v<22;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ db.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (1,'o/kept',2,1,3),(2,'o/gone',2,0,3)");
+ expect(migrate(db)).toEqual({from:22,to:schemaVersion});
+ expect(db.query('SELECT full_name,active,paused FROM projects ORDER BY repo_id').all()).toEqual([{full_name:'o/kept',active:1,paused:0},{full_name:'o/gone',active:0,paused:0}]);
+ migrations[22]!(db);
+ expect(db.query('SELECT COUNT(*) AS n FROM projects WHERE paused=0').get()).toEqual({n:2});
+ const fresh=new Database(':memory:');migrate(fresh);
+ expect(shape(fresh)).toEqual(shape(db));
 });

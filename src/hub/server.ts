@@ -11,6 +11,8 @@ import {checkOrigin} from './origin';
 import {migrate} from './schema';
 import {installCatalog} from './catalog';
 import {proposals} from './proposals';
+import {projectSwitch} from './projects';
+import type {ProjectsDefault} from './registry';
 import {boardFiles,boardIndex,isBoardRoute} from './board-files';
 import {access as makeAccess} from './access';
 import {board as makeBoard} from './board';
@@ -70,6 +72,8 @@ export type Options={
  drafts?:{rounds?:number},
  // Install Kinetic's role catalog hub-wide on start (catalog.ts); false leaves the roles as they are.
  catalog?:boolean,
+ // Whether a repository the GitHub App newly reaches starts active or paused (KINETIC_HUB_PROJECTS_DEFAULT; registry.ts).
+ projects?:{default?:ProjectsDefault},
 };
 
 // Requests per client address per minute.
@@ -131,16 +135,18 @@ export function createHub(options:Options){
  const updates=options.updates&&'dir' in options.updates
   ?hostUpdater({dir:options.updates.dir,current:pkg.version,latest:()=>release.latest(),now})
   :options.updates;
- // The lead's role_define asks the operators (proposals.ts).
- const roleProposals=proposals(store,coord,rooms,acl);
- const bus=makeBus(store,coord,rooms,{proposals:roleProposals,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure});
+ // Projects on and off: turning one on takes in its labelled items, as at start-up (projects.ts).
+ const switcher=projectSwitch(store,{reconcile:repo=>github.reconcileProject(repo),log});
+ // The lead's role_define and project_set ask the operators (proposals.ts).
+ const roleProposals=proposals(store,coord,rooms,acl,switcher);
+ const bus=makeBus(store,coord,rooms,{proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure});
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
- const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline);
+ const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active');
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -201,7 +207,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,
+  store,coord,rooms,bus,publish,prs,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,projects:switcher,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();

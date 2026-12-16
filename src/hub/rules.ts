@@ -1,3 +1,4 @@
+import {isPaused} from './registry';
 import {isRepo,isRequires,isRoleName,limits,REQUIREMENTS} from '../shared/bus';
 import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
@@ -264,6 +265,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   // Something happened to an item: every rule of its repository listening for one of the triggers opens its roles.
   // still: asked after each await (the changed files), right before a rule opens; false opens nothing more.
   async fire(triggers:string[],i:RuleItem,still?:()=>boolean){
+   // A paused project takes in no work, from rules either (HUB.md, Projects on and off).
+   if(isPaused(db,i.repo))return [];
    // A draft's pull request: its reviews run on the draft (draft.revised), not on GitHub's heads.
    if(i.kind==='pr'&&draftOfPull(db,i.repo,i.number))triggers=triggers.filter(t=>!t.startsWith('pull_request.')||t.startsWith('pull_request.labeled:'));
    const matching=applying(i.repo).map(r=>({r,on:r.on.find(t=>triggers.includes(t))})).filter((x):x is {r:Rule,on:string}=>!!x.on);

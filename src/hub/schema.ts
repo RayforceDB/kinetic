@@ -706,6 +706,11 @@ export const migrations:((db:Database)=>void)[]=[
 ) STRICT;
 CREATE INDEX IF NOT EXISTS task_item ON task (lower(repo), number);`);
  },
+ // Version 23: projects on and off (1.3.0, HUB.md, Projects on and off). projects.paused: the operators'
+ // switch; every project a hub had before stays active. Idempotent, like 22.
+ db=>{
+  if(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='projects'").get()&&!columns(db,'projects').has('paused'))db.run('ALTER TABLE projects ADD COLUMN paused INTEGER NOT NULL DEFAULT 0');
+ },
 ];
 export const draftDdl=`
 CREATE TABLE IF NOT EXISTS draft (

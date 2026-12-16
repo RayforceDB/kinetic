@@ -11,10 +11,10 @@ test('backs up a live WAL database to a complete private copy',()=>{
  try{
   const db=new Database(join(dir,'hub.db'),{create:true});
   db.run('PRAGMA journal_mode=WAL');migrate(db);
-  db.run("INSERT INTO projects VALUES (1,'o/r',2,1,3)");
+  db.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (1,'o/r',2,1,3)");
   // A second connection is mid-transaction; the backup sees committed data only.
   const writer=new Database(join(dir,'hub.db'));
-  writer.run('BEGIN');writer.run("INSERT INTO projects VALUES (2,'o/s',2,1,3)");
+  writer.run('BEGIN');writer.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (2,'o/s',2,1,3)");
   const target=join(dir,'copy.db');
   expect(backup(db,target)).toEqual({bytes:statSync(target).size,version:schemaVersion});
   writer.run('ROLLBACK');writer.close();

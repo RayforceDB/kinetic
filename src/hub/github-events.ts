@@ -3,7 +3,7 @@ import {isRepo,isRoleName} from '../shared/bus';
 import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {readText} from './http';
-import {applyRepos,dropInstallation,listProjects,syncProjects} from './registry';
+import {applyRepos,dropInstallation,isPaused,listProjects,syncProjects,type ProjectsDefault} from './registry';
 import {ITEM_EVENTS,itemEvents} from './item-events';
 import type {Store} from './store';
 import {isReview,type Rules,type RuleItem} from './rules';
@@ -15,7 +15,9 @@ import {publishedWriter} from './drafts';
 // an issue); `kinetic:NAME` opens one with role NAME. A new head supersedes a
 // pull request's live tasks; unlabelling or closing cancels them. Nothing polls.
 // Every issue, pull request, comment, review and check of a project is also
-// recorded for the lead, labelled or not (item-events.ts).
+// recorded for the lead, labelled or not (item-events.ts). A paused project
+// (registry.ts) records its webhooks the same but opens nothing and gets no
+// labels; closing or unlabelling still cancels its live work.
 
 export const LABEL='kinetic';
 export const defaultRole={pr:'review',issue:'fix'} as const;
@@ -41,8 +43,12 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  // an issue or pull request changed on GitHub (the board's project lists); listed: whether the list itself changed
  onItem:(repo:string,listed:boolean)=>void=()=>{},
  // pipeline rules (rules.ts): what to open when something happens to an item
- rules:Rules|null=null){
+ rules:Rules|null=null,
+ // Whether a repository the App newly reaches starts active or paused (KINETIC_HUB_PROJECTS_DEFAULT).
+ projectsDefault:ProjectsDefault='active'){
  const {db}=store;
+ const startPaused=projectsDefault==='paused';
+ const paused=(repo:string)=>isPaused(db,repo);
  const items=itemEvents(store,coord,app,log);
  const reply=(status:number,value:unknown={})=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
  const labelsOf=(item:Record<string,any>)=>Array.isArray(item.labels)?item.labels.map((l:any)=>typeof l==='string'?l:l?.name):[];
@@ -59,13 +65,14 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   if(!repo||!posInt(repo.id)||!isRepo(repo.full_name))return false;
   if(active(repo.id))return true;
   if(!inst||!posInt(inst.id)||repo.private!==false||repo.archived===true)return false;
-  const diff=applyRepos(db,inst.id,[{id:repo.id,full_name:repo.full_name,private:false}],true,store.now());
+  const diff=applyRepos(db,inst.id,[{id:repo.id,full_name:repo.full_name,private:false}],true,store.now(),startPaused);
   for(const r of diff.added)coord.addProject(r);
   return true;
  }
 
  function openFor(o:Omit<Opening,'role'>,names:string[]){
   const opened:number[]=[];
+  if(names.length&&paused(o.repo)){log({level:'info',job:'intake',repo:o.repo,number:o.number,skipped:'paused'});return opened}
   for(const role of names){
    if(!coord.role(role,o.repo)){log({level:'warn',job:'intake',repo:o.repo,number:o.number,missingRole:role});continue}
    try{opened.push(coord.open({...o,role}).id)}
@@ -98,14 +105,14 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    const inst=record(p.installation);
    if(!inst||!posInt(inst.id))return 'ignored';
    if(action==='deleted'||action==='suspend'){for(const r of dropInstallation(db,inst.id))coord.removeProject(r);return 'removed'}
-   if(action==='created'&&Array.isArray(p.repositories)){changed(applyRepos(db,inst.id,p.repositories,true,store.now()));return 'added'}
-   if(app){const s=await syncProjects(db,app,store.now());changed(s);return 'synced'}
+   if(action==='created'&&Array.isArray(p.repositories)){changed(applyRepos(db,inst.id,p.repositories,true,store.now(),startPaused));return 'added'}
+   if(app){const s=await syncProjects(db,app,store.now(),startPaused);changed(s);return 'synced'}
    return 'ignored';
   }
   if(name==='installation_repositories'){
    const inst=record(p.installation);
    if(!inst||!posInt(inst.id))return 'ignored';
-   const added=applyRepos(db,inst.id,Array.isArray(p.repositories_added)?p.repositories_added:[],true,store.now());
+   const added=applyRepos(db,inst.id,Array.isArray(p.repositories_added)?p.repositories_added:[],true,store.now(),startPaused);
    const removed=applyRepos(db,inst.id,Array.isArray(p.repositories_removed)?p.repositories_removed:[],false,store.now());
    changed({added:added.added,removed:[...added.removed,...removed.removed]});
    return 'updated';
@@ -126,6 +133,11 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    return `cancelled ${coord.cancelItem(repo,item.number,'unlabeled',role)+(onIssue?coord.cancelItem(onIssue.repo,onIssue.number,'unlabeled',role):0)}`;
   }
   if(!['labeled','opened','reopened','ready_for_review','synchronize'].includes(action))return 'ignored';
+  // Paused: recorded above, nothing opens. A new head still makes results at older heads stale.
+  if(paused(repo)){
+   if(kind==='pr'&&action==='synchronize'&&typeof item.head?.sha==='string')rules?.headMoved(repo,item.number,item.head.sha);
+   return `${noted}; paused`;
+  }
   // A webhook GitHub sent before a newer head arrived (delivered late): its head is not the pull
   // request's any more. A push it reports was already handled; anything else it asks for is done at
   // the head the hub knows.
@@ -200,7 +212,8 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  // and every role of this project. The hub creates the missing ones, so a project needs nothing but the installation.
  const wanted=(repo:string)=>['kinetic',...new Set(coord.roles(repo).map(r=>`kinetic:${r.name}`))];
  async function ensureLabels(inst:number,repo:string,have:string[],only?:string[]){
-  if(!app)return 0;
+  // A paused project gets its labels when it is turned on (reconcileProject).
+  if(!app||paused(repo))return 0;
   const lower=new Set(have.map(n=>n.toLowerCase()));let made=0;
   for(const name of only??wanted(repo)){
    if(lower.has(name.toLowerCase()))continue;
@@ -327,6 +340,9 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   if(!app)return {opened:0,cancelled:0};
   const project=listProjects(db).find(p=>p.fullName.toLowerCase()===repo.toLowerCase());
   if(!project)return {opened:0,cancelled:0};
+  // Paused: nothing is taken in and no label made (openFor, ensureLabels); the scan only ends live
+  // work whose label or item went away, so without live work GitHub is not asked at all.
+  if(paused(project.fullName)&&!db.query("SELECT 1 FROM task WHERE lower(repo)=lower(?) AND parent IS NULL AND state IN ('open','assigned','waiting')").get(project.fullName))return {opened:0,cancelled:0};
   const inst=project.installationId;
   // The live tasks as the scan starts: only these can be found stale by it. A task a webhook opens
   // while the scan runs (a label added meanwhile) knows more than the listings below.
@@ -448,7 +464,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   // Once at start-up: the registry, then every project's labelled items.
   async reconcile(){
    if(!app)return null;
-   const sync=await syncProjects(db,app,store.now());
+   const sync=await syncProjects(db,app,store.now(),startPaused);
    changed({added:[],removed:sync.removed});
    for(const r of sync.added)coord.addProject(r);
    let opened=0,cancelled=0,failed=0;

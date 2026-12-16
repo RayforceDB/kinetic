@@ -5,6 +5,7 @@ import type {HubEvent,Store} from './store';
 import {lastModelsOf} from './nodes';
 import {newer} from '../shared/version';
 import {overlaps} from './quality';
+import {pausedRepos} from './registry';
 
 // What the agents online can take now (HUB.md, The lead: capacity): how many are free, on which
 // nodes, for which projects, and whether the queue holds anything they could take. The lead reads it
@@ -101,7 +102,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
  }
  function report(){
   const online=nodes(),free=online.filter(n=>n.free>0);
-  const open=db.query<Task,[]>("SELECT * FROM task WHERE state='open' ORDER BY priority DESC,id").all();
+  // A paused project's queued tasks are not for anyone until it is on again (coordinator.pump).
+  const paused=pausedRepos(db);
+  const open=db.query<Task,[]>("SELECT * FROM task WHERE state='open' ORDER BY priority DESC,id").all().filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
   const roles=new Map<string,boolean>();
   const hasRole=(t:Task)=>{const k=t.role+'\n'+t.repo.toLowerCase();if(!roles.has(k))roles.set(k,!!coord.role(t.role,t.repo));return roles.get(k)!};
   // Takeable: a free node may take it now (the pump hands it out at once, so after it this is 0 unless agents are short).
@@ -152,9 +155,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
 
   // Projects: those registered, those with open tasks, and those nodes chose; named as registered.
   const names=new Map<string,string>();
-  for(const p of db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1 ORDER BY full_name').all())names.set(p.full_name.toLowerCase(),p.full_name);
+  for(const p of db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1 ORDER BY full_name').all())if(!paused.has(p.full_name.toLowerCase()))names.set(p.full_name.toLowerCase(),p.full_name);
   for(const t of open)if(!names.has(t.repo.toLowerCase()))names.set(t.repo.toLowerCase(),t.repo);
-  for(const n of online)if(n.chosen!=='all')for(const r of n.chosen)if(!names.has(r))names.set(r,r);
+  for(const n of online)if(n.chosen!=='all')for(const r of n.chosen)if(!names.has(r)&&!paused.has(r))names.set(r,r);
   const projects=[...names].map(([key,repo])=>{
    const choosing=online.filter(n=>!n.hold&&(n.chosen==='all'||n.chosen.includes(key)));
    const mine=open.filter(t=>t.repo.toLowerCase()===key);
@@ -199,6 +202,8 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    queue:{open:open.length,takeable:takeable.length,by_project:count(open,t=>t.repo),by_role:count(open,t=>t.role),requirements,run_needs,notes},
    by_agent,
    projects,
+   // Projects an operator paused: no work is taken in or handed out there (their queued tasks wait).
+   paused:db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1 AND paused=1 ORDER BY lower(full_name)').all().map(p=>p.full_name),
    nodes:online.map(n=>({pin:n.pin,name:n.name,login:n.login,version:n.version,outdated:n.outdated,updating:n.updating,agents:n.agents,running:n.running,free:n.free,hold:n.hold===1,projects:n.chosen,
     agents_ready:n.agents_detail.filter(d=>d?.state==='ready').map(d=>d.name),
     // The toolchains it reported (null: it did not say, so it takes no task that requires any) and the requirements they meet.

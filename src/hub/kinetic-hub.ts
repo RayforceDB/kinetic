@@ -21,6 +21,7 @@ const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
        kinetic-hub rule list | rule show NAME | rule set NAME --file=RULE.json | rule rm NAME  (each with --project=OWNER/NAME for a project's rule)
        kinetic-hub token create NAME [--lead] | token list | token revoke NAME
        kinetic-hub mute [LOGIN|TOKEN] | unmute LOGIN|TOKEN
+       kinetic-hub project list | project on OWNER/NAME | project off OWNER/NAME
        kinetic-hub waiting | approve SEQ [TEXT] | deny SEQ [TEXT]
        kinetic-hub version
 Every command takes --config=FILE or --db=PATH to find the hub.
@@ -40,6 +41,7 @@ over the --config env file):
   --operators=LOGIN,...         GitHub logins that see and decide everything
   --operator-verifier=HEX | --operator-verifier-file=FILE
   --draft-rounds=N              writer rounds a draft gets after its first revision (default 3)
+  --projects-default=active|paused  whether a repository the GitHub App newly reaches is worked on at once (default active)
 Without a verifier option, serve reads the verifier on stdin. See HUB.md.`;
 
 const say=(line:string)=>console.error(line);
@@ -65,7 +67,7 @@ export async function main(argv:string[]):Promise<number>{
  const args=command==='serve'&&argv[0]!=='serve'?argv:argv.slice(1);
  if(command==='version'||command==='--version'){console.log(pkg.version);return 0}
  if(command==='help'||command==='--help'||command==='-h'){console.log(usage);return 0}
- const adminCommands=['role','rule','token','mute','unmute','waiting','approve','deny'];
+ const adminCommands=['role','rule','token','mute','unmute','waiting','approve','deny','project'];
  // --prompt-file FILE as well as --prompt-file=FILE (and --model, --effort).
  const spaced=['--prompt-file','--file','--model','--effort'];
  const joined=args.flatMap((a,i)=>spaced.includes(a)&&args[i+1]!==undefined?[`${a}=${args[i+1]}`]:spaced.includes(args[i-1]!)?[]:[a]);
@@ -172,7 +174,7 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
   migrate(db);
   const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};
   handle=createHub({db,updates:config.updaterDir?{dir:config.updaterDir}:undefined,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
-   drafts:{rounds:config.draftRounds},...config.releaseCheck?{releases:{}}:{}});
+   drafts:{rounds:config.draftRounds},projects:{default:config.projectsDefault},...config.releaseCheck?{releases:{}}:{}});
  }catch(e){
   db.close();
   const m=(e as Error).message;

@@ -213,6 +213,8 @@ export type PrRef = { repo: string; number: number };
 export type MetricsQuery = { repo?: string; since?: number };
 export type ProjectGive = { repo: string; number: number; role?: string };
 export type ProjectWithdraw = { repo: string; number: number };
+// An operator turns a project on or off (HUB.md, Projects on and off).
+export type ProjectSet = { repo: string; active: boolean };
 // Who a question may be put to: a person's login, operators or maintainers (not the lead or an agent).
 export const isAddress = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(v) && !isLeadAddress(v);
 export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[A-Za-z0-9._/-]{1,140}$/.test(v);
@@ -243,7 +245,7 @@ export type NodeToHub = {
   'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail;
   'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
   'task.get': TaskGet; 'messages.by': MessagesBy;
-  'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw;
+  'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw; 'project.set': ProjectSet;
   'project.prs': ProjectPrs; 'pr.status': PrRef; metrics: MetricsQuery;
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
@@ -344,6 +346,7 @@ export const check = {
   'pr.status': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as PrRef : null,
   metrics: (p: unknown): MetricsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.since === undefined || nat(p.since)) ? p as MetricsQuery : null,
   'project.withdraw': (p: unknown): ProjectWithdraw | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as ProjectWithdraw : null,
+  'project.set': (p: unknown): ProjectSet | null => isObj(p) && isRepo(p.repo) && typeof p.active === 'boolean' && Object.keys(p).length === 2 ? p as ProjectSet : null,
   'role.history': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,
   'role.remove': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,
   'room.delivered': (p: unknown): RoomDelivered | null => isObj(p) && task(p) && pos(p.seq) && (p.state === 'delivered' || p.state === 'read') ? p as RoomDelivered : null,

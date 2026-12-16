@@ -11,7 +11,7 @@ const SECRET_OUTPUT='secret output',SECRET_PATCH='diff --git a/secret b/secret\n
 async function world(){
  let t=1_000_000;
  const h=await startHub({now:()=>t});
- h.db.run("INSERT INTO projects VALUES (1,'octo/project',9,1,0),(2,'octo/archived',9,0,0)");
+ h.db.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (1,'octo/project',9,1,0),(2,'octo/archived',9,0,0)");
  const open=(number:number)=>h.hub.coord.open({repo:'octo/project',kind:'pr',number,ref:String(number).repeat(40),role:'review',title:`PR ${number}`,authorId:42}).id;
  const t1=open(1),t2=open(2),t3=open(3);
  const alice=h.pairNode({login:'alice',id:2002}),bob=h.pairNode({login:'bob',id:3003});
@@ -35,7 +35,7 @@ test('stats, projects, work and contributors keep the shapes the site parses, wi
    usage:{input_tokens:1000,output_tokens:200,cost_usd:0.25}});
   expect(parseStats(stats).work.done).toBe(1);
   const projects=(await get('/api/v1/projects')).body;
-  expect(projects.items).toEqual([{repo:'octo/project',open:0,done:1,assigned:2,usage:{input_tokens:1000,output_tokens:200,cost_usd:0.25}}]);
+  expect(projects.items).toEqual([{repo:'octo/project',paused:false,open:0,done:1,assigned:2,usage:{input_tokens:1000,output_tokens:200,cost_usd:0.25}}]);
   expect(parseProjects(projects)).toHaveLength(1);
   const work=(await get('/api/v1/work')).body;
   expect(parseWork(work).items.map(w=>[w.number,w.state,w.contributor])).toEqual([[1,'done','alice'],[2,'assigned',null],[3,'assigned',null]]);

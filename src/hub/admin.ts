@@ -4,11 +4,12 @@ import {readFileSync} from 'node:fs';
 import {coordinator,Refused} from './coordinator';
 import {EFFORTS,isEffort,isTier,TIERS,type Effort,type Tier} from '../shared/bus';
 import {rules as makeRules,type Rule} from './rules';
+import {projectSwitch} from './projects';
 import {RoomError,rooms} from './rooms';
 import {store} from './store';
 import {createToken,createTokenLogged,listTokens,mute,revokeToken,revokeTokenLogged,unmute} from './tokens';
 
-// Operator commands on a hub's database: roles, tokens, mutes and the
+// Operator commands on a hub's database: roles, rules, projects on and off, tokens, mutes and the
 // "waiting on you" list. Changes go through the running hub's MCP endpoint when
 // it answers, with a one-off token, so their events stream live and a waiting
 // agent hears a decision at once. Only when no hub is running are they written
@@ -110,6 +111,28 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
    }
    return usage('rule list | rule show NAME [--project=OWNER/NAME] | rule set NAME --file=RULE.json [--project=OWNER/NAME] | rule rm NAME [--project=OWNER/NAME]');
   }
+  if(command==='project'){
+   const [sub,repo]=args;
+   const switcher=projectSwitch(s);
+   if(sub==='list'&&!repo){
+    const list=switcher.list();
+    if(!list.length){io.err('No projects yet: install the Kinetic GitHub App on a repository.');return 0}
+    for(const p of list)io.out(`${p.repo}\t${p.active?'on':'paused'}${p.live?`\t${p.live} live${p.open?`, ${p.open} queued`:''}`:''}`);
+    return 0;
+   }
+   if((sub==='on'||sub==='off')&&repo&&args.length===2){
+    if(!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo))return usage(`project ${sub} OWNER/NAME`);
+    const active=sub==='on';
+    const r=await change('project_set',{repo,active},()=>switcher.set(repo,active,{cli:true}));
+    if(!r)return 1;
+    const name=String(r.repo??repo);
+    if(!r.changed)io.err(`${name} is already ${active?'on':'paused'}.`);
+    else io.err(active?`${name} is on: its labelled open items are taken in${reach?'':' when the hub next starts'}, and its queued tasks are handed out.`
+     :`${name} is paused: Kinetic takes in no new work there and its queued tasks wait; live tasks finish.`);
+    return 0;
+   }
+   return usage('project list | project on OWNER/NAME | project off OWNER/NAME');
+  }
   if(command==='token'){
    const [sub,name]=args;
    if(sub==='create'&&name){
@@ -182,5 +205,5 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
   if(e instanceof Refused||e instanceof RoomError||e instanceof Error){io.err(e.message);return 1}
   throw e;
  }
- return usage('role|rule|token|mute|unmute|waiting|approve|deny ...');
+ return usage('role|rule|project|token|mute|unmute|waiting|approve|deny ...');
 }

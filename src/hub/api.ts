@@ -114,12 +114,12 @@ export function api(db:Database){
  function projects(){
   if(!hasTable(db,'projects'))return ok({items:[]});
   return ok({items:db.query<Record<string,unknown>,[]>(`
-   SELECT p.full_name AS repo,
+   SELECT p.full_name AS repo,p.paused,
     (SELECT COUNT(*) FROM task t WHERE lower(t.repo)=lower(p.full_name) AND t.state='open') AS open,
     (SELECT COUNT(*) FROM task t WHERE lower(t.repo)=lower(p.full_name) AND t.state='done') AS done,
     (SELECT COUNT(*) FROM task t WHERE lower(t.repo)=lower(p.full_name) AND t.state IN ('assigned','waiting')) AS assigned,
     ${usageSql('u.task IN (SELECT id FROM task t WHERE lower(t.repo)=lower(p.full_name))')} AS usage
-   FROM projects p WHERE p.active=1 ORDER BY lower(p.full_name)`).all().map(withUsage)});
+   FROM projects p WHERE p.active=1 ORDER BY lower(p.full_name)`).all().map(r=>({...withUsage(r),paused:r.paused===1}))});
  }
 
  function rooms(){

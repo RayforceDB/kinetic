@@ -5,6 +5,7 @@ import {Refused,type Coordinator} from './coordinator';
 import {createRoom,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {tokenScope} from './tokens';
+import type {ProjectSwitch} from './projects';
 
 // The lead proposes roles; operators decide (HUB.md, Roles; design/room-first.md E). A role is a
 // lasting way of working, so a lead token's role_define (MCP, or role.define on the bus) defines
@@ -13,16 +14,38 @@ import {tokenScope} from './tokens';
 // first answer by an operator (signed in, or with an operator token) decides it, and approve
 // defines the role as the operator's change. Operators' own role_define and the board act at once.
 
+// The lead proposes turning a project on or off the same way (HUB.md, Projects on and off): approve
+// switches it as the operator's change.
+
 export const PROPOSALS_ROOM='#operators';
 export type RoleProposal={name:string,prompt:string,project?:string|null,requires?:string[],model?:Tier|null,effort?:Effort|null,why?:string};
-const decidedType='role.proposal.decided';
+export type ProjectProposal={kind:'project',repo:string,active:boolean,why?:string};
+const decidedType='role.proposal.decided',projectDecided='project.proposal.decided';
 
-export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Access){
+export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Access,switcher?:ProjectSwitch){
  const {db}=store;
  // The same proposal still open: the question that asks it.
- const open=(p:RoleProposal)=>db.query<{seq:number},[string,string]>(`SELECT e.seq FROM event e WHERE e.subject=? AND e.type='room.message'
+ const open=(p:RoleProposal|ProjectProposal)=>db.query<{seq:number},[string,string]>(`SELECT e.seq FROM event e WHERE e.subject=? AND e.type='room.message'
   AND json_extract(e.data,'$.kind')='question' AND json_extract(e.data,'$.proposal') IS NOT NULL AND json_extract(e.data,'$.proposal')=?
-  AND NOT EXISTS (SELECT 1 FROM event d WHERE d.type='${decidedType}' AND d.subject=CAST(e.seq AS TEXT)) ORDER BY e.seq DESC LIMIT 1`).get(PROPOSALS_ROOM,JSON.stringify(p))?.seq??null;
+  AND NOT EXISTS (SELECT 1 FROM event d WHERE d.type IN ('${decidedType}','${projectDecided}') AND d.subject=CAST(e.seq AS TEXT)) ORDER BY e.seq DESC LIMIT 1`).get(PROPOSALS_ROOM,JSON.stringify(p))?.seq??null;
+
+ // The lead asks the operators to turn a project on or off. Nothing changes until one approves.
+ function proposeProject(who:Speaker,p:{repo:string,active:boolean,why?:string}):{proposed:true,request:number,room:string,already?:true}|{repo:string,active:boolean,changed:false}{
+  if(!switcher)throw new Refused('invalid','Not available');
+  const now=switcher.list().find(x=>x.repo.toLowerCase()===p.repo.toLowerCase());
+  if(!now)throw new Refused('not-found',`${p.repo} is not a project on this hub (the GitHub App is not installed on it)`);
+  if(now.active===p.active)return {repo:now.repo,active:now.active,changed:false};
+  const proposal:ProjectProposal={kind:'project',repo:now.repo,active:p.active,...p.why?{why:p.why.slice(0,500)}:{}};
+  const had=open(proposal);
+  if(had!==null)return {proposed:true,request:had,room:PROPOSALS_ROOM,already:true};
+  store.write(emit=>createRoom(emit,store,PROPOSALS_ROOM,false));
+  const text=[`The lead (${who.kind==='lead'?who.name:'a token'}) proposes turning ${now.repo} ${p.active?'on: Kinetic takes in its labelled items and works on it':'off: Kinetic takes in no new work there, and its queued tasks wait; live tasks finish'}.`,
+   p.why?`Why: ${p.why.slice(0,500)}`:'',
+   now.live?`It has ${now.live} live task${now.live===1?'':'s'}${now.open?`, ${now.open} of them queued`:''}.`:'',
+   '',`Answer approve to turn it ${p.active?'on':'off'}, or deny.`].filter((l,i,a)=>l!==''||a[i-1]!=='').join('\n');
+  const q=rooms.ask(who,PROPOSALS_ROOM,'operators',text,{options:['approve','deny'],proposal});
+  return {proposed:true,request:q.seq,room:PROPOSALS_ROOM};
+ }
 
  function propose(who:Speaker,p:RoleProposal):{proposed:true,request:number,room:string,already?:true}{
   if(!isRoleName(p.name))throw new Refused('invalid','Role names are lowercase letters, digits and dashes, starting with a letter, at most 32');
@@ -59,10 +82,26 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   if(!operator(from))return;
   const q=rooms.message(e.data.reply_to);
   if(!q||q.kind!=='question')return;
-  const proposal=store.since(q.seq-1,1)[0]?.data?.proposal as RoleProposal|undefined;
-  if(!proposal||db.query(`SELECT 1 FROM event WHERE type='${decidedType}' AND subject=?`).get(String(q.seq)))return;
+  const asked=store.since(q.seq-1,1)[0]?.data?.proposal as RoleProposal|ProjectProposal|undefined;
+  if(!asked||db.query(`SELECT 1 FROM event WHERE type IN ('${decidedType}','${projectDecided}') AND subject=?`).get(String(q.seq)))return;
   const approve=/^\s*approve\b/i.test(String(e.data.text??''));
   const by=from.kind==='person'?{login:String(from.login)}:{token:String(from.name),scope:'operator'};
+  if((asked as ProjectProposal).kind==='project'){
+   const proposal=asked as ProjectProposal;
+   let outcome:string;
+   if(!approve)outcome='denied';
+   else if(!switcher)outcome='refused: not available';
+   else try{switcher.set(proposal.repo,proposal.active,by);outcome=proposal.active?'on':'off'}
+   catch(err){outcome=`refused: ${(err as Error).message}`.slice(0,500)}
+   store.write(emit=>{
+    emit(projectDecided,String(q.seq),{repo:proposal.repo,active:proposal.active,outcome,by},false);
+    const text=outcome==='denied'?`${proposal.repo} stays ${proposal.active?'off':'on'}: denied.`
+     :outcome.startsWith('refused')?`${proposal.repo} could not be turned ${proposal.active?'on':'off'} (${outcome}).`:`${proposal.repo} is ${outcome} now, as approved.`;
+    emit('room.message',PROPOSALS_ROOM,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',text,mentions:[]},false);
+   });
+   return;
+  }
+  const proposal=asked as RoleProposal;
   let outcome:string,version:number|undefined;
   if(approve){
    try{
@@ -81,6 +120,6 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   });
  }
  store.listen(e=>{try{decide(e)}catch{}});
- return {propose};
+ return {propose,proposeProject};
 }
 export type Proposals=ReturnType<typeof proposals>;

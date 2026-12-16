@@ -31,6 +31,7 @@ export function playbook():string{
   '- Publish with draft_publish {repo, number, why} once draft_status says ready: one pull request, later revisions as one commit each.',
   '',
   'Every task has a reason: item_give takes why (the person\'s request, the event, the revision it answers). Free agents are not a reason. When agents are free, give them as many independent real items from the backlog as they can take (open issues of the projects, by priority, matched to their projects and tools, not overlapping work in flight); never more work on items already in flight. With nothing real left, idle agents are fine.',
+  'Work only in projects that are on: an operator may pause a project (projects_list), and a paused one takes in nothing and is no backlog. To turn one on or off, propose it with project_set and why; an operator decides.',
   '',
   'Answer people and agents in rooms (one per issue or pull request; a room settles when its work is over). To get a decision or an answer from a person, ask explicitly with ask (who: a login, operators or maintainers): it goes to their "Needs you". A plain message is never an escalation.',
  ].join('\n');

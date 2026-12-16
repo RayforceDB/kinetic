@@ -7,7 +7,8 @@ import {clean,fit,type Seg} from './screen';
 import type {Styles} from './theme';
 import type {Key} from './keys';
 
-export type ProjectItem={repo:string,open?:number,done?:number};
+// paused: an operator of the hub turned the project off; it is not offered, and a node that chose it sees it paused.
+export type ProjectItem={repo:string,open?:number,done?:number,paused?:boolean};
 export type Picker={
  all:boolean,chosen:string[],items:ProjectItem[],filter:string,focus:number,
  // 'loading' until the hub answered; the error says why the list is missing (names can still be typed).
@@ -19,10 +20,10 @@ export const failed=(p:Picker,why:string):Picker=>({...p,status:'error',error:wh
 
 const has=(list:string[],r:string)=>list.some(x=>x.toLowerCase()===r.toLowerCase());
 export type Row={kind:'all'}|{kind:'repo',repo:string,item?:ProjectItem}|{kind:'add',repo:string};
-/** The rows shown: "every project", then the hub's projects and any chosen ones it does not list, filtered; and an "add" row for a new name. */
+/** The rows shown: "every project", then the hub's projects (a paused one only when chosen) and any chosen ones it does not list, filtered; and an "add" row for a new name. */
 export function rows(p:Picker):Row[]{
  const f=p.filter.trim().toLowerCase();
- const repos=[...p.items.map(i=>({repo:i.repo,item:i as ProjectItem|undefined}))];
+ const repos=[...p.items.filter(i=>!i.paused||has(p.chosen,i.repo)).map(i=>({repo:i.repo,item:i as ProjectItem|undefined}))];
  for(const r of p.chosen)if(!repos.some(x=>x.repo.toLowerCase()===r.toLowerCase()))repos.push({repo:r,item:undefined});
  repos.sort((a,b)=>a.repo.toLowerCase().localeCompare(b.repo.toLowerCase()));
  const out:Row[]=[{kind:'all'}];
@@ -81,7 +82,7 @@ export function pickerLines(p:Picker,w:number,h:number,S:Styles):Seg[][]{
 
  const status:Seg[]=p.status==='loading'?[[S.muted,'loading the hub\'s projects…']]
   :p.status==='error'?[[S.bad,`could not load the list (${clean(p.error)}) · type owner/name to add one`]]
-  :[[S.muted,`${p.items.length} on the hub`],...(p.all?[]:[[S.faint,' · '],[S.accent,`${p.chosen.length} chosen`]] as Seg[])];
+  :[[S.muted,`${p.items.filter(i=>!i.paused).length} on the hub`],...(p.all?[]:[[S.faint,' · '],[S.accent,`${p.chosen.length} chosen`]] as Seg[])];
  const filter:Seg[]=[[S.muted,'Filter '],[S.accent,'› '],p.filter?[S.strong,clean(p.filter)]:[S.faint,'type to filter, or owner/name to add'],[S.accent,'▏']];
  out.push(fit(filter,w));
  out.push(fit(status,w));
@@ -99,7 +100,7 @@ export function pickerLines(p:Picker,w:number,h:number,S:Styles):Seg[][]{
   else{
    const on=!p.all&&has(p.chosen,r.repo);
    const counts=r.item?[r.item.open?`${r.item.open} open`:'',r.item.done?`${r.item.done} done`:''].filter(Boolean).join(' · '):'not on the hub';
-   segs=[[on?S.accent:S.faint,on?'■ ':'□ '],[p.all?S.muted:on?S.strong:S.text,clean(r.repo)],...(counts?[[S.faint,`  ${counts}`] as Seg]:[])];
+   segs=[[on?S.accent:S.faint,on?'■ ':'□ '],[p.all?S.muted:on?S.strong:S.text,clean(r.repo)],...(r.item?.paused?[[S.bad,'  paused on the hub'] as Seg]:[]),...(counts?[[S.faint,`  ${counts}`] as Seg]:[])];
   }
   out.push(fit([mark,...segs],w));
  });

@@ -197,7 +197,8 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    if(who.kind==='person')await Promise.race([access.prepare(who),new Promise(r=>setTimeout(r,2500))]);
    const day=dayStart();
    const work=cards(`WHERE t.state IN ('open','assigned','waiting') OR t.ended_at>? ORDER BY t.id DESC LIMIT 1000`,now()-recentMs);
-   const projects=db.query<{repo:string},[]>('SELECT full_name AS repo FROM projects WHERE active=1 ORDER BY lower(full_name)').all();
+   // paused: an operator turned the project off (HUB.md, Projects on and off).
+   const projects=db.query<{repo:string,paused:number},[]>('SELECT full_name AS repo,paused FROM projects WHERE active=1 ORDER BY lower(full_name)').all().map(p=>({repo:p.repo,paused:p.paused===1}));
    const agents=db.query<{agents:number,nodes:number},[]>('SELECT coalesce(sum(agents),0) AS agents,COUNT(*) AS nodes FROM node WHERE online=1').get()!;
    const today=db.query<{done:number},[number]>("SELECT COUNT(*) AS done FROM task WHERE state='done' AND ended_at>=?").get(day)!;
    const usage=db.query<{input_tokens:number,output_tokens:number,cost_usd:number},[number,number]>(`SELECT coalesce(sum(input_tokens),0) AS input_tokens,

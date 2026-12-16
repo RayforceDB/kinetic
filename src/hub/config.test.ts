@@ -54,8 +54,11 @@ test('GitHub, TLS, proxy and verifier settings resolve',()=>{
   '--github-app-id=123','--github-app-key=/k.pem','--tls-cert=/c','--tls-key=/k','--listen=[::1]:8443'],{KINETIC_HUB_OPERATOR_VERIFIER_FILE:'/v'},{'/v':verifier+'\n'});
  expect(errors).toEqual([]);
  expect(config).toEqual({db:'/x',origin:'https://x.test',hostname:'::1',port:8443,tls:{cert:'/c',key:'/k'},trustProxy:true,
-  github:{clientId:'Iv23liEXAMPLE',minAgeDays:30,allow:new Set(['alice','bob'])},operators:new Set(),githubApp:{appId:123,keyPath:'/k.pem'},verifier,verifierFile:'/v',releaseCheck:true,draftRounds:3});
+  github:{clientId:'Iv23liEXAMPLE',minAgeDays:30,allow:new Set(['alice','bob'])},operators:new Set(),githubApp:{appId:123,keyPath:'/k.pem'},verifier,verifierFile:'/v',releaseCheck:true,draftRounds:3,projectsDefault:'active'});
  expect(load(['--db=/x','--origin=https://x.test','--release-check=false']).config?.releaseCheck).toBe(false);
+ // Projects a newly installed App reaches: active (as before 1.3.0) or paused until an operator turns them on.
+ expect(load(['--db=/x','--origin=https://x.test'],{KINETIC_HUB_PROJECTS_DEFAULT:'paused'}).config?.projectsDefault).toBe('paused');
+ expect(load(['--db=/x','--origin=https://x.test','--projects-default=off']).errors[0]).toContain('--projects-default must be active or paused');
  expect(load(['--db=/x','--origin=https://x.test','--release-check=maybe']).errors[0]).toContain('must be true or false');
  expect(load(['--db=/x','--origin=https://x.test','--operator-verifier=short']).errors[0]).toContain('64 lowercase hex');
  expect(load(['--db=/x','--origin=https://x.test','--github-allow=a']).errors[0]).toContain('need --github-client-id');

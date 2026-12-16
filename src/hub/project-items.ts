@@ -3,6 +3,8 @@ import {isRepo,isRoleName} from '../shared/bus';
 import type {GitHubApp} from './github-app';
 import {defaultRole,LABEL} from './github-events';
 import {checksState,excerpt} from './item-events';
+import {isPaused} from './registry';
+import {pausedText} from './coordinator';
 
 // A project's open issues and pull requests as the board shows them (HUB.md,
 // Giving work to agents from the board): read from GitHub with the App's
@@ -141,7 +143,8 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
     }
    }
    const {out:tasks,results}=tasksOf(p.full_name);
-   return {repo:p.full_name,fetched_at:c.at,truncated:c.truncated,items:c.items.map(i=>({...i,tasks:(tasks.get(i.number)??[]).slice(0,5),
+   // paused: an operator paused the project; nothing given there opens until it is on again.
+   return {repo:p.full_name,paused:isPaused(db,p.full_name),fetched_at:c.at,truncated:c.truncated,items:c.items.map(i=>({...i,tasks:(tasks.get(i.number)??[]).slice(0,5),
     ...i.kind==='pr'&&results.has(i.number)?{result_of:results.get(i.number)}:{}}))};
   },
   // Adds `kinetic` (role omitted) or `kinetic:ROLE`; the webhook opens the task. When the label is
@@ -151,6 +154,7 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
   async give(repo:string,number:number,role?:string,before?:(kind:'pr'|'issue',role:string)=>void){
    const p=project(repo);
    need();
+   if(isPaused(db,p.full_name))throw new ItemsError('invalid',pausedText(p.full_name));
    if(role!==undefined&&(!isRoleName(role)||!roleExists(role,p.full_name)))throw new ItemsError('invalid',`No role ${role} for ${p.full_name}`);
    const item=await call(p.installation_id,'GET',`/repos/${p.full_name}/issues/${number}`);
    if(item.status!==200)throw new ItemsError('not-found',`No item #${number} in ${p.full_name}`);

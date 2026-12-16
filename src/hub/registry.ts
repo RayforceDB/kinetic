@@ -7,6 +7,13 @@ import type {GitHubApp} from './github-app';
 // ID, so a rename updates the name in place. Repositories the app can no
 // longer reach are kept but marked inactive. Only public, unarchived
 // repositories are active.
+//
+// Operators choose which projects Kinetic works on (HUB.md, Projects on and
+// off): paused is the operators' switch, apart from active (whether the App
+// reaches the repository). A paused project takes in no work and gets no
+// labels; its live tasks finish. A repository first registered is paused when
+// the hub's default says so (KINETIC_HUB_PROJECTS_DEFAULT); GitHub never
+// changes the switch afterwards.
 
 export type Project={repoId:number,fullName:string,installationId:number};
 export type SyncSummary={installations:number,repositories:number,active:number,deactivated:number};
@@ -25,6 +32,32 @@ export function initProjects(db:Database){
   ) STRICT;
   CREATE INDEX IF NOT EXISTS projects_active ON projects (active, full_name);
  `);
+ // paused came in 1.3.0 (schema version 23), added the same way here, so both make the same table.
+ if(!db.query<{name:string},[]>('PRAGMA table_info(projects)').all().some(c=>c.name==='paused'))db.run('ALTER TABLE projects ADD COLUMN paused INTEGER NOT NULL DEFAULT 0');
+}
+export type ProjectsDefault='active'|'paused';
+const hasProjects=(db:Database)=>!!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projects'").get();
+// The registered projects an operator paused, lowercase. Empty before the registry exists.
+export function pausedRepos(db:Database):Set<string>{
+ if(!hasProjects(db))return new Set();
+ return new Set(db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1 AND paused=1').all().map(r=>r.full_name.toLowerCase()));
+}
+export const isPaused=(db:Database,repo:string)=>hasProjects(db)&&!!db.query('SELECT 1 FROM projects WHERE lower(full_name)=lower(?) AND active=1 AND paused=1').get(repo);
+// Every registered project with the operators' switch, by name.
+export type ProjectState={repo:string,active:boolean,installationId:number};
+export function projectStates(db:Database):ProjectState[]{
+ initProjects(db);
+ return db.query<{repo:string,paused:number,installationId:number},[]>('SELECT full_name AS repo,paused,installation_id AS installationId FROM projects WHERE active=1 ORDER BY lower(full_name),repo_id').all()
+  .map(r=>({repo:r.repo,active:r.paused===0,installationId:r.installationId}));
+}
+// Sets the switch of a registered project: its name as registered and whether it changed; null when it is not one.
+export function setPaused(db:Database,repo:string,paused:boolean):{repo:string,changed:boolean}|null{
+ initProjects(db);
+ const p=db.query<{repo_id:number,full_name:string,paused:number},[string]>('SELECT repo_id,full_name,paused FROM projects WHERE lower(full_name)=lower(?) AND active=1 ORDER BY repo_id LIMIT 1').get(repo);
+ if(!p)return null;
+ if((p.paused===1)===paused)return {repo:p.full_name,changed:false};
+ db.run('UPDATE projects SET paused=? WHERE repo_id=?',[paused?1:0,p.repo_id]);
+ return {repo:p.full_name,changed:true};
 }
 
 const id=(v:unknown):v is number=>Number.isSafeInteger(v)&&(v as number)>0;
@@ -72,13 +105,14 @@ async function reachable(app:GitHubApp):Promise<{installations:number,repos:Seen
 
 // Reads everything first, so a failed listing changes nothing rather than
 // deactivating the repositories it did not reach.
-export async function syncProjects(db:Database,app:GitHubApp,now=Date.now()):Promise<SyncSummary&{added:string[],removed:string[]}>{
+// paused: whether a repository registered for the first time starts paused (the hub's default).
+export async function syncProjects(db:Database,app:GitHubApp,now=Date.now(),paused=false):Promise<SyncSummary&{added:string[],removed:string[]}>{
  initProjects(db);
  const {installations,repos}=await reachable(app);
  const active=()=>new Set(db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1').all().map(r=>r.full_name));
  const before=active();
  const summary=db.transaction(()=>{
-  const upsert=db.prepare(`INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (?,?,?,?,?)
+  const upsert=db.prepare(`INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at,paused) VALUES (?,?,?,?,?,${paused?1:0})
    ON CONFLICT (repo_id) DO UPDATE SET full_name=excluded.full_name,installation_id=excluded.installation_id,
    active=excluded.active,synced_at=excluded.synced_at`);
   const seen=new Set<number>();
@@ -101,16 +135,16 @@ export async function syncProjects(db:Database,app:GitHubApp,now=Date.now()):Pro
 }
 
 // Applies what an installation webhook says about repositories; returns the ones whose activity changed.
-export function applyRepos(db:Database,installationId:number,repos:{id:number,full_name:string,private?:boolean}[],present:boolean,now=Date.now()){
+export function applyRepos(db:Database,installationId:number,repos:{id:number,full_name:string,private?:boolean}[],present:boolean,now=Date.now(),paused=false){
  initProjects(db);
  const added:string[]=[],removed:string[]=[];
  for(const r of repos){
   if(!id(r.id)||!repoName.test(r.full_name))continue;
   const was=db.query<{active:number},[number]>('SELECT active FROM projects WHERE repo_id=?').get(r.id)?.active===1;
   const active=present&&r.private===false;
-  db.run(`INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (?,?,?,?,?)
+  db.run(`INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at,paused) VALUES (?,?,?,?,?,?)
    ON CONFLICT (repo_id) DO UPDATE SET full_name=excluded.full_name,installation_id=excluded.installation_id,active=excluded.active,synced_at=excluded.synced_at`,
-   [r.id,r.full_name,installationId,active?1:0,now]);
+   [r.id,r.full_name,installationId,active?1:0,now,paused?1:0]);
   if(active&&!was)added.push(r.full_name);
   if(!active&&was)removed.push(r.full_name);
  }

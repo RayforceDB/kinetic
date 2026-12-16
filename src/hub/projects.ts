@@ -1,0 +1,41 @@
+import {Refused} from './coordinator';
+import {projectStates,setPaused} from './registry';
+import type {Store} from './store';
+
+// Projects on and off (HUB.md, Projects on and off): the GitHub App may reach many repositories while
+// the operators want Kinetic to work on a few. Every registered project is active or paused; only
+// operators switch it (the board's Projects view, MCP project_set, kinetic-hub project on|off), and
+// the lead's project_set is a proposal they decide (proposals.ts). Paused: webhooks are recorded but
+// open nothing, no labels are made, item_give is refused, queued tasks are not handed out and nodes
+// are not offered it; live tasks finish. Turning it on takes in its labelled open items and makes its
+// labels, as at start-up (github-events.ts, reconcileProject), and the queue moves again.
+
+export type By={login:string}|{token:string,scope:string}|{cli:true};
+export type ProjectView={repo:string,active:boolean,open:number,live:number};
+
+export function projectSwitch(store:Store,o:{reconcile?:(repo:string)=>Promise<unknown>,log?:(line:Record<string,unknown>)=>void}={}){
+ const {db}=store,log=o.log??(()=>{});
+ const api={
+  // Every registered project with its switch and its tasks: open (queued) and live (open, assigned or waiting).
+  list():ProjectView[]{
+   const counts=new Map(db.query<{repo:string,open:number,live:number},[]>(`SELECT lower(repo) AS repo,SUM(state='open') AS open,COUNT(*) AS live
+    FROM task WHERE parent IS NULL AND state IN ('open','assigned','waiting') GROUP BY lower(repo)`).all().map(r=>[r.repo,r]));
+   return projectStates(db).map(p=>({repo:p.repo,active:p.active,open:counts.get(p.repo.toLowerCase())?.open??0,live:counts.get(p.repo.toLowerCase())?.live??0}));
+  },
+  // Turns a project on or off. Unchanged when it already is; refused for a repository that is not a project here.
+  set(repo:string,active:boolean,by?:By):{repo:string,active:boolean,changed:boolean}{
+   const done=store.write(emit=>{
+    const r=setPaused(db,repo,!active);
+    if(!r)throw new Refused('not-found',`${repo} is not a project on this hub (the GitHub App is not installed on it)`);
+    if(r.changed)emit(active?'project.resumed':'project.paused',r.repo,{...by?{by}:{}},true);
+    return r;
+   });
+   if(done.changed&&active&&o.reconcile)
+    void o.reconcile(done.repo).then(r=>log({level:'info',job:'reconcile',repo:done.repo,resumed:true,...r as Record<string,unknown>}))
+     .catch(e=>log({level:'error',job:'reconcile',repo:done.repo,error:String((e as Error)?.message??e).slice(0,300)}));
+   return {repo:done.repo,active,changed:done.changed};
+  },
+ };
+ return api;
+}
+export type ProjectSwitch=ReturnType<typeof projectSwitch>;

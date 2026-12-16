@@ -3,6 +3,7 @@ import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,m
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
 import {latestRevision,publishedWriter,revise,reviewsDraft,revisionAt,startFrom} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
+import {isPaused,pausedRepos} from './registry';
 import {REQUIREMENTS as REQ} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
 
@@ -45,6 +46,8 @@ export type Attempt={task:number,n:number,node:string,account:number|null,login:
  // What its node ran it with (task.usage): the model's tier, the effort applied, or one asked for its CLI has no option for.
  tier?:string|null,effort?:string|null,effort_unsupported?:string|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null};
+// Why a paused project refuses new work.
+export const pausedText=(repo:string)=>`${repo} is paused on this hub: Kinetic takes in no new work there until an operator turns it on`;
 export class Refused extends Error{constructor(readonly code:'denied'|'stale'|'invalid'|'not-found',message:string){super(message)}}
 
 export const hashToken=(token:string)=>createHash('sha256').update(token).digest('hex');
@@ -311,6 +314,8 @@ export function coordinator(store:Store,origin?:string){
   // pull request's live task at another head is superseded by the new one.
   open(o:Opening):{id:number,created:boolean}{
    if(!isRepo(o.repo)||!Number.isSafeInteger(o.number)||o.number<1||!o.ref||o.ref.length>256||(o.base!=null&&o.base.length>256))throw new Refused('invalid','Invalid task');
+   // A paused project takes in no new work (HUB.md, Projects on and off); intake checks first, this is the last word.
+   if(isPaused(db,o.repo))throw new Refused('invalid',pausedText(o.repo));
    return store.write(emit=>{
     // A writer on a draft's pull request continues the draft on its issue (drafts.ts).
     const onIssue=publishedWriter(db,o);
@@ -600,7 +605,9 @@ export function coordinator(store:Store,origin?:string){
     SELECT n.*,(SELECT COUNT(*) FROM attempt a WHERE a.node=n.pin AND a.outcome IS NULL) AS running FROM node n WHERE n.online=1 AND n.agents>0 AND n.hold=0`).all()
     .map(n=>({...n,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)}));
    if(!nodes.some(n=>n.running<n.agents))return out;
-   const open=db.query<Task,[]>("SELECT * FROM task WHERE state='open' ORDER BY priority DESC,id").all();
+   // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
+   const paused=pausedRepos(db);
+   const open=db.query<Task,[]>("SELECT * FROM task WHERE state='open' ORDER BY priority DESC,id").all().filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
    for(const t of open){
     const r=role(t.role,t.repo);
     if(!r)continue;

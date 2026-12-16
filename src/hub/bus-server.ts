@@ -1,6 +1,7 @@
 import {unavailableUpdates,type UpdateControl} from './update-control';
 import {builtinRefusal} from './catalog';
 import type {Proposals} from './proposals';
+import type {ProjectSwitch} from './projects';
 import {nodeRequests} from './node-requests';
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
 import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
@@ -31,7 +32,7 @@ export type Peer={
  session?:{id:string,csrf:string,login:string,account:number},
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
 };
-export type BusOptions={pingMs?:number,proposals?:Proposals,log?:(line:Record<string,unknown>)=>void,
+export type BusOptions={pingMs?:number,proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
  access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,
@@ -52,7 +53,7 @@ const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
 // Events after which an assignment may have become possible.
-const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined']);
+const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed']);
 
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
@@ -350,6 +351,18 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     itemsChanged(r.repo);
     return done;
    }).catch(mapped);
+  }
+  // Projects on and off: operators switch (signed in on the board, or an operator token); the lead's token proposes.
+  if(method==='project.set'){
+   const r=check['project.set'](params);
+   if(!r||!options.projects)throw new Refused('invalid','project.set takes {repo, active}');
+   if(!(p.kind==='token'||(p.kind==='person'&&options.access?.operator(who(p)))))
+    throw new Refused('denied',p.kind==='anonymous'?'Sign in as an operator to turn projects on or off':'Only the hub\'s operators turn projects on or off');
+   if(p.kind==='token'&&tokenScope(db,p.name!)==='lead'){
+    if(!options.proposals)throw new Refused('invalid','Not available');
+    return options.proposals.proposeProject(person(p)!,{repo:r.repo,active:r.active});
+   }
+   return options.projects.set(r.repo,r.active,p.kind==='person'?{login:p.login!}:{token:p.name!,scope:tokenScope(db,p.name!)});
   }
   if(method==='room.post'||method==='room.read'||method==='room.route'){
    const speaker=person(p);

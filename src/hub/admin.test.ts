@@ -31,7 +31,7 @@ test('roles, tokens and mutes from the command line',()=>{
   expect(run(['role','rm','triage',db]).code).toBe(1);
   // A project's role: refused for a repository that is not a project, kept apart from the hub-wide one.
   expect(run(['role','set','triage',`--prompt-file=${join(dir,'triage.md')}`,'--project=octo/project',db])).toMatchObject({code:1,err:expect.stringContaining('not a project')});
-  const p=new Database(join(dir,'hub.db'));p.run("INSERT INTO projects VALUES (1,'octo/project',2,1,3)");p.close();
+  const p=new Database(join(dir,'hub.db'));p.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (1,'octo/project',2,1,3)");p.close();
   expect(run(['role','set','triage',`--prompt-file=${join(dir,'triage.md')}`,'--project=octo/project',db]).err).toBe('Role triage of octo/project is now version 1.\n');
   expect(run(['role','list',db]).out).toContain('triage@octo/project\tv1\t');
   expect(run(['role','show','triage',db]).code).toBe(1);

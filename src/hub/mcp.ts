@@ -23,6 +23,7 @@ import {expectedPaths,overlapsWith} from './quality';
 import {builtinRefusal} from './catalog';
 import {catalogLines,playbook} from './playbook';
 import type {Proposals} from './proposals';
+import type {ProjectSwitch} from './projects';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator and lead tokens steer the hub,
@@ -51,7 +52,7 @@ class ToolError extends Error{}
 
 export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
  publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>},
- prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals};
+ prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
 class Already{constructor(readonly value:Record<string,unknown>){}}
@@ -202,11 +203,27 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:(a,c)=>{try{return {muted:mute(store,String(a.who),by(c))}}catch(e){throw new ToolError((e as Error).message)}}},
   'unmute':{description:'Lift a mute.',inputSchema:obj({who:S},['who']),
    run:(a,c)=>{if(!unmute(store,String(a.who),by(c)))throw new ToolError(`${a.who} is not muted`);return {unmuted:a.who}}},
-  'project_items':{description:'A project\'s issues and pull requests as GitHub has them (open by default, newest activity first), labelled or not, with their labels and Kinetic\'s tasks for each. Filter by state (open, closed, all), kind (pr, issue) and labelled (whether a kinetic label asks agents for it).',
+  'projects_list':{description:'Every project on this hub (each repository the GitHub App is installed on) with whether Kinetic works on it: active, or paused by an operator, and its live and queued tasks. A paused project takes in no work: its labels and rules open nothing, item_give is refused, its queued tasks wait and nodes are not offered it; live tasks finish.',
+   inputSchema:obj({}),run:()=>{if(!options.projects)throw new ToolError('Not available');return {projects:options.projects.list()}}},
+  'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (labels and rules open nothing, no labels are created, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its labelled open items are taken in and its labels created, as at start-up. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the project is switched when one approves; why says why.',
+   inputSchema:obj({repo:S,active:B,why:{type:'string',maxLength:whyLimit,description:'From the lead: why the project should be on or off, for the operators who decide'}},['repo','active']),
+   run:(a,c)=>{
+    const repo=repoArg(a.repo);
+    if(typeof a.active!=='boolean')throw new ToolError('active is true (on) or false (off)');
+    if(!options.projects)throw new ToolError('Not available');
+    if(c.kind==='brain'&&c.scope==='lead'){
+     if(!options.proposals)throw new ToolError('Not available');
+     return options.proposals.proposeProject(speaker(c),{repo,active:a.active,...typeof a.why==='string'&&a.why.trim()?{why:a.why.trim()}:{}});
+    }
+    return options.projects.set(repo,a.active,by(c));
+   }},
+  'project_items':{description:'A project\'s issues and pull requests as GitHub has them (open by default, newest activity first), labelled or not, with their labels and Kinetic\'s tasks for each. Filter by state (open, closed, all), kind (pr, issue) and labelled (whether a kinetic label asks agents for it). A project an operator paused answers paused: true with no items: it is not part of the backlog until it is on again (projects_list, project_set).',
    inputSchema:obj({repo:S,state:{type:'string',enum:['open','closed','all']},kind:{type:'string',enum:['pr','issue']},labelled:B},['repo']),
    run:async a=>{
     const state:ItemState=a.state==='closed'||a.state==='all'?a.state:'open';
     const list=await github(()=>items().list(repoArg(a.repo),state));
+    // Not the lead's backlog while paused: nothing given there opens.
+    if(list.paused)return {...list,state,items:[],note:`${list.repo} is paused: Kinetic takes in no work there, so it has no backlog. An operator turns it on (project_set); the lead may propose it.`};
     const out=list.items.filter(i=>(a.kind===undefined||i.kind===a.kind)&&(a.labelled===undefined||i.labels.some(isKineticLabel)===a.labelled));
     return {...list,state,items:out};
    }},

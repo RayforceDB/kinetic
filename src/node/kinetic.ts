@@ -190,8 +190,8 @@ try{
 async function hubProjects(origin:string):Promise<ProjectItem[]>{
  const r=await fetch(`${origin}/api/v1/projects`,{signal:AbortSignal.timeout(10000),redirect:'error'}).catch(()=>{throw Error('cannot reach the hub')});
  if(!r.ok)throw Error(`the hub answered ${r.status}`);
- const body=await r.json() as {items?:{repo?:unknown,open?:unknown,done?:unknown}[]};
- return (body.items??[]).filter(i=>typeof i.repo==='string').slice(0,5000).map(i=>({repo:i.repo as string,open:Number(i.open)||0,done:Number(i.done)||0}));
+ const body=await r.json() as {items?:{repo?:unknown,open?:unknown,done?:unknown,paused?:unknown}[]};
+ return (body.items??[]).filter(i=>typeof i.repo==='string').slice(0,5000).map(i=>({repo:i.repo as string,open:Number(i.open)||0,done:Number(i.done)||0,...i.paused===true?{paused:true}:{}}));
 }
 // An agent's sign-in on this terminal, with what to expect first.
 async function loginHere(name:AgentName){
