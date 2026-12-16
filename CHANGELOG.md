@@ -24,6 +24,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   last message, and a strip shows one topic alone. Posting inside a topic
   tags the message with its task (`room.post {task}`, the lead's `room_post
   {task}`), so the task's agent gets it.
+- Node: `kinetic`, `kinetic status` and the dashboard no longer say "not
+  running" while a new container installs the packages agents added (a
+  minute or more): they say it is starting and what it does, and the
+  dashboard waits and opens once the node is up. A container Docker keeps
+  restarting is reported as such, with the restart count and the node's last
+  stop.
+- Node: it says why it stops (a signal, an error, the instance lock held by
+  another node, not set up) in its log and in `~/.kinetic/exits.log`, which
+  outlives the container; `kinetic status` shows the last stop.
+- The updater no longer gives up after five minutes of a container that does
+  not run (after a reboot, or while Docker restarts it): it keeps waiting,
+  once a minute, until the container is gone.
 
 ## 1.3.2
 

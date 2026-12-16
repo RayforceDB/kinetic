@@ -568,3 +568,40 @@ test('kinetic agents cap sets an agent\'s ceilings, refuses one that conflicts w
  expect(JSON.parse(cli(h,['status','--json']).out).agents.list[0]).toMatchObject({name:'claude',max_tier:null,max_effort:'medium'});
  expect(cli(h,['status']).out).toContain('capped at effort medium');
 });
+
+test('while the node starts (installing packages), status says so instead of not running; a stale file is not a start',async()=>{
+ const {markStarting,readStarting,describeStarting,clearStarting,startingPath}=await import('./starting');
+ const h=home('starting'),socket=join(h,'node.sock'),path=startingPath(socket);
+ markStarting({phase:'installing 3 packages agents added before',packages:3,since:Date.now()-90_000},path);
+ expect(readStarting(path)).toMatchObject({pid:process.pid,packages:3});
+ expect(describeStarting(readStarting(path)!)).toMatch(/^Kinetic is starting: installing 3 packages agents added before \(since \d\d:\d\d:\d\d, 2 min\)$/);
+ const out=(await cliAsync(h,['status'])).out;
+ expect(out).toContain('Node: starting · installing 3 packages agents added before');
+ expect(out).not.toContain('not running');
+ const json=JSON.parse((await cliAsync(h,['status','--json'])).out);
+ expect(json.node).toMatchObject({running:false,starting:{phase:'installing 3 packages agents added before',packages:3}});
+ // Written by a process that is gone: stale.
+ const gone=Bun.spawnSync(['true']).pid;
+ writeFileSync(path,JSON.stringify({pid:gone,since:Date.now(),phase:'starting the node'}));
+ expect(readStarting(path)).toBeNull();
+ expect((await cliAsync(h,['status'])).out).toContain('Node: not running');
+ clearStarting(path);
+});
+
+test('kinetic run says why it stops and keeps it in ~/.kinetic/exits.log; status shows the last stop',async()=>{
+ const h=home('exits');
+ const p=Bun.spawn([process.execPath,entry,'run'],{env:{...process.env,HOME:h,KINETIC_HUB:'',KINETIC_SOCKET:join(h,'node.sock')},stdout:'pipe',stderr:'pipe',stdin:'ignore'});
+ const reader=p.stdout.getReader();let out='';
+ while(!out.includes('Not set up yet')){const r=await reader.read();if(r.done)break;out+=new TextDecoder().decode(r.value)}
+ p.kill('SIGTERM');
+ expect(await p.exited).toBe(0);
+ for(;;){const r=await reader.read();if(r.done)break;out+=new TextDecoder().decode(r.value)}
+ expect(out).toContain('Exited with code 0: SIGTERM received');
+ const log=require('node:fs').readFileSync(join(h,'.kinetic','exits.log'),'utf8');
+ expect(log).toMatch(/Kinetic .* · Exited with code 0: SIGTERM received\n$/);
+ expect(cli(h,['status']).out).toContain('Last stop: ');
+ const {recordExit,lastExit}=await import('./starting');
+ for(let i=0;i<300;i++)recordExit(join(h,'.kinetic'),`stop ${i} `+'x'.repeat(100));
+ expect(require('node:fs').readFileSync(join(h,'.kinetic','exits.log'),'utf8').trimEnd().split('\n').length).toBeLessThan(300);
+ expect(lastExit(join(h,'.kinetic'))).toContain('stop 299');
+});

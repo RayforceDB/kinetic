@@ -109,6 +109,14 @@ fi
 
 status_of() { "$engine" container inspect --format '{{.State.Status}}' "$name" 2>/dev/null || true; }
 alive() { case "$(status_of)" in running|restarting) return 0 ;; *) return 1 ;; esac; }
+# A container Docker keeps restarting: how often, and why the node stopped last (the node keeps that
+# in ~/.kinetic/exits.log, which outlives the container and its log).
+restarting_note() {
+    count=$("$engine" container inspect --format '{{.RestartCount}}' "$name" 2>/dev/null || true)
+    say "Kinetic's container is restarting${count:+ (Docker restarted it $count times)}: the node stops soon after it starts." >&2
+    if [ -s "$state/exits.log" ]; then say "Its last stop: $(tail -n 1 "$state/exits.log")" >&2; fi
+    say 'kinetic logs shows what it says; kinetic down, then kinetic up, starts it afresh.' >&2
+}
 
 # The image. By default the one published for this release, ghcr.io/rayforcedb/kinetic-node:VERSION,
 # tagged locally as kinetic-node:VERSION once it is ready. The tag is pinned to this version, not to
@@ -366,7 +374,10 @@ restart_on_this() {
     ensure_updater
     say "$(stamp) Updated to Kinetic $version. kinetic shows the dashboard."
 }
-# The updater's loop. It exits when the container is gone (kinetic down) or stays stopped.
+# The updater's loop. It exits only when the container is gone (kinetic down). While the container
+# exists but does not run (after a reboot, while Docker restarts it, or stopped), it keeps waiting,
+# less often as time goes on: Docker's restart policy or kinetic up brings the node back, and the
+# updater is there for it.
 updater() {
     export KINETIC_UPDATER_RUNNING=1
     [ -n "$engine" ] || fail 'No docker or podman for the updater.'
@@ -379,9 +390,16 @@ updater() {
         [ -n "$st" ] || { say "$(stamp) The Kinetic container is gone (kinetic down): the updater stops."; exit 0; }
         if [ "$st" != running ]; then
             stopped=$((stopped + 1))
-            [ "$stopped" -lt 60 ] || { say "$(stamp) The Kinetic container stays stopped: the updater stops; kinetic up starts both."; exit 0; }
-            sleep 5; continue
+            # Five minutes at 5 s, then once a minute; said once, with why the node stopped last.
+            if [ "$stopped" -eq 60 ]; then
+                count=$("$engine" container inspect --format '{{.RestartCount}}' "$name" 2>/dev/null || true)
+                say "$(stamp) The Kinetic container has not run for 5 minutes ($st${count:+, restarted $count times}); the updater keeps waiting for it."
+                [ ! -s "$state/exits.log" ] || say "$(stamp) The node's last stop: $(tail -n 1 "$state/exits.log")"
+            fi
+            if [ "$stopped" -lt 60 ]; then sleep 5; else sleep 60; fi
+            continue
         fi
+        [ "$stopped" -lt 60 ] || say "$(stamp) The Kinetic container runs again."
         stopped=0 code=0
         "$engine" exec "$name" kinetic await-update >/dev/null 2>&1 || code=$?
         case $code in
@@ -506,6 +524,7 @@ case "$command" in
     ''|start|setup)
         need_engine
         if alive && [ "$command" != setup ]; then
+            [ "$(status_of)" != restarting ] || { restarting_note; exit 1; }
             [ -t 0 ] && [ -t 1 ] || fail 'Kinetic is running in the background. Its dashboard needs a terminal; kinetic status works anywhere.'
             dashboard
         fi
@@ -556,10 +575,15 @@ case "$command" in
     dashboard)
         need_engine
         alive || fail 'Kinetic is not running in the background. kinetic up starts it, or kinetic runs it here.'
+        [ "$(status_of)" != restarting ] || { restarting_note; exit 1; }
         dashboard ;;
     status|pause|resume|projects|limits|agents|reset)
         need_engine
-        if alive; then
+        if [ "$(status_of)" = restarting ]; then
+            [ "$command" != reset ] || fail 'Kinetic is running: kinetic down first, then kinetic reset --yes.'
+            [ "$command" != status ] || restarting_note
+            prepare; oneoff "$image" "$command" "$@"
+        elif alive; then
             [ "$command" != reset ] || fail 'Kinetic is running: kinetic down first, then kinetic reset --yes.'
             inside "$command" "$@"
         else
