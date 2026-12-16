@@ -22,9 +22,10 @@ function tasksOf(db:Database,name:string):{id:number,repo:string,state:string}[]
 }
 // Whether a message's mentions address a person: a login, @operators or @maintainers (not the lead,
 // a lead token's name or an agent).
-export function addressesPerson(db:Database,mentions:unknown):boolean{
+const leadNames=(db:Database)=>new Set(['brain',...db.query<{name:string},[]>('SELECT lower(name) AS name FROM token WHERE revoked_at IS NULL').all().map(r=>r.name)]);
+export function addressesPerson(db:Database,mentions:unknown,leads?:Set<string>):boolean{
  if(!Array.isArray(mentions)||!mentions.length)return false;
- const leads=new Set(['brain',...db.query<{name:string},[]>('SELECT lower(name) AS name FROM token WHERE revoked_at IS NULL').all().map(r=>r.name)]);
+ leads??=leadNames(db);
  return mentions.some(m=>typeof m==='string'&&!m.startsWith('agent:')&&!leads.has(m.toLowerCase()));
 }
 
@@ -32,6 +33,8 @@ export function addressesPerson(db:Database,mentions:unknown):boolean{
 // here keeps rooms active everywhere, as long as the events that change it also reach settling().
 export function activeReason(db:Database,name:string):string|null{
  if(!settles(name))return 'open';
+ let leads:Set<string>|undefined;
+ const addresses=(mentions:unknown)=>Array.isArray(mentions)&&mentions.length>0&&addressesPerson(db,mentions,leads??=leadNames(db));
  const tasks=tasksOf(db,name);
  // A task in it is open, assigned or waiting.
  if(tasks.some(t=>['open','assigned','waiting'].includes(t.state)))return 'task';
@@ -50,7 +53,7 @@ export function activeReason(db:Database,name:string):string|null{
  for(const r of open){
   const d=JSON.parse(r.data);
   if(d.kind==='approval.request'){if(liveTask(d.task??d.from?.task??taskOf(name)))return 'approval';continue}
-  if((d.from?.kind==='agent'&&liveTask(d.from.task))||liveTask(d.task)||addressesPerson(db,d.mentions))return 'question';
+  if((d.from?.kind==='agent'&&liveTask(d.from.task))||liveTask(d.task)||addresses(d.mentions))return 'question';
  }
  // Someone spoke to it since its work ended, and nobody else has answered yet: the newest message
  // that addresses someone (a person's message or question, which the lead answers, or anyone's that
@@ -64,7 +67,7 @@ export function activeReason(db:Database,name:string):string|null{
  for(const r of recent){
   const d=JSON.parse(r.data),f=d.from??{};
   const who=f.kind==='agent'?`a${f.task}`:f.kind==='person'?`p${String(f.login).toLowerCase()}`:`b${f.name}`;
-  const wakes=(f.kind==='person'&&['message','question'].includes(d.kind??'message'))||(d.kind!=='answer'&&d.kind!=='approval.reply'&&addressesPerson(db,d.mentions));
+  const wakes=(f.kind==='person'&&['message','question'].includes(d.kind??'message'))||(d.kind!=='answer'&&d.kind!=='approval.reply'&&addresses(d.mentions));
   if(wakes){
    if(r.seq>started&&![...later].some(x=>x!==who))return 'woken';
    break;
