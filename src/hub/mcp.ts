@@ -323,7 +323,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!ref||Object.keys(a).length!==1)throw new ToolError('Give only a node pin');
     const {pin}=ref;
     if(!options.requestNode)return {pin,available:false,reason:'disconnected'};
-    const r=await options.requestNode(pin,'node.resources',{});
+    const r=await options.requestNode(pin,'node.resources',{},{managed_temp:true});
     if(!r.ok)return {pin,available:false,reason:r.reason};
     if(!isResources(r.result))return {pin,available:false,reason:'invalid reply'};
     return {pin,available:true,...r.result};

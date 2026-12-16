@@ -27,7 +27,7 @@ async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>}={}
  const events=(type:string):any[]=>h.db.query('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map((e:any)=>({subject:e.subject,...JSON.parse(e.data)}));
  const until=async(f:()=>boolean,ms=15000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(25)}};
  const open=()=>String(h.hub.coord.open({repo:'octo/demo',kind:'issue',number:3,ref:'main',role:'fix',title:'Fix the readme',authorId:1}).id);
- return {h,db,node,pin:n.pin,events,until,open,async close(){await node.stop(3000);await h.stop();rmSync(root,{recursive:true,force:true})}};
+ return {h,db,node,root,pin:n.pin,events,until,open,async close(){await node.stop(3000);await h.stop();rmSync(root,{recursive:true,force:true})}};
 }
 
 maybe('a hub assigns a task to the node, which runs it and reports it done with its patch and usage',async()=>{
@@ -106,7 +106,15 @@ maybe('node_resources samples the authenticated node before its workspace exists
  try{
   await t.until(()=>t.node.bus.online());
   const pin=t.pin,op=t.h.token(),before=Date.now();
+  const root=join(t.root,'task-temp-v1');
+  mkdirSync(root,{mode:0o700});mkdirSync(join(root,'active'));
   const sample=await t.h.tool(op,'node_resources',{pin});
+  if(process.platform==='linux'&&['x64','arm64'].includes(process.arch))
+   expect(sample.managed_temp).toEqual({directories:1,unrecorded:1,truncated:false});
+  // The same node must still answer a legacy request with exactly the original keys.
+  const legacy=await t.h.hub.bus.requestNode(pin,'node.resources',{});
+  expect(legacy.ok).toBe(true);
+  expect(Object.keys(legacy.result).sort()).toEqual(['cpu','disk','memory','timestamp']);
   expect(sample).toMatchObject({available:true,pin});
   const plan=await t.h.tool(op,'node_cleanup',{pin});
   expect(plan).toMatchObject({available:true,count:0,estimatedBytes:0});

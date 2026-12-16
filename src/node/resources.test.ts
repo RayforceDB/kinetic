@@ -24,7 +24,7 @@ afterEach(()=>{
 });
 linux('only immediate directories count; records distinguish sealed from active',async()=>{
  const completed=scratch.begin()!,active=scratch.begin()!;
- completed.complete();mkdirSync(join(active.temp,'nested'));
+ await completed.complete();mkdirSync(join(active.temp,'nested'));
  symlinkSync(state,join(root,'link'));writeFileSync(join(root,'file'),'');
  const r=await sample();
  expect(r.managed_temp).toEqual({directories:2,unrecorded:1,truncated:false});

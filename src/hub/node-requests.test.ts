@@ -39,6 +39,23 @@ test('ignore forged and stale replies, handle legacy nodes and release silent re
  expect(await third).toEqual({ok:false,reason:'disconnected'});
 },10000);
 
+test('new hub negotiates outside params and accepts a legacy node reply',async()=>{
+ const h=await startHub();
+ try{
+  const device=h.pairNode(),node=await h.connect(device),pin=device.pin;
+  const disk={free_bytes:2,total_bytes:3};
+  const sample={timestamp:Date.now(),disk:{workspace:disk,tmp:disk},memory:{scope:'os_free',available_bytes:1,total_bytes:3},cpu:{scope:'system',loadavg:[1,2,3]}};
+  node.ws.addEventListener('message',e=>{
+   const m=JSON.parse(String(e.data));
+   if(m.method!=='node.resources')return;
+   expect(m.params).toEqual({});
+   expect(m.managed_temp).toBe(true);
+   node.ws.send(JSON.stringify(reply(m.id,sample)));
+  });
+  expect(await h.tool(h.token(),'node_resources',{pin})).toEqual({pin,available:true,...sample});
+ }finally{await h.stop()}
+});
+
 test('resource replies cannot smuggle paths or malformed values to MCP',()=>{
  const disk={free_bytes:2,total_bytes:3};
  const sample={timestamp:Date.now(),disk:{workspace:disk,tmp:disk},memory:{scope:'os_free',available_bytes:1,total_bytes:3},cpu:{scope:'system',loadavg:[1,2,3]}};

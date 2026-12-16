@@ -114,7 +114,13 @@ export function busClient(o:BusOptions){
    servicing=true;
    void (async()=>{
     try{
-     const result=await handler.run(m.params);
+     let result=await handler.run(m.params);
+     // Legacy hubs reject even one extra key. Never infer support from a prior request.
+     if(m.method==='node.resources'&&(!('managed_temp' in m)||m.managed_temp!==true)
+      &&result&&typeof result==='object'&&'managed_temp' in result){
+      const {managed_temp,...legacy}=result;
+      result=legacy;
+     }
      if(ws===socket)answer(reply(id,result));
     }catch{if(ws===socket)answer(fail(id,codes.internal,'request failed'))}
     finally{servicing=false}

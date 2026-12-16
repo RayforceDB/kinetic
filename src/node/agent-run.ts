@@ -370,6 +370,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  }
  return {
   dir,end,agent:name,
+  finishing:()=>submission!==undefined,
   progress:()=>({...p}),
   stop,deliver,
  };

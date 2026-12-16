@@ -31,7 +31,7 @@ export type RunView={task:string,attempt:number,parent?:string,repo:string,kind:
 // Each agent CLI: whether it is enabled, out of quota (until), how many tasks it runs and what it used.
 export type AgentView={name:AgentName,label:string,enabled:boolean,quotaUntil:number|null,model:string|null,running:number,usage:UsageTotals};
 // offer: what the node offers the hub now (its ready's agents: 0 while it stops, drains for an update or has
-// no enabled agent installed; fewer while stopping runs the hub no longer counts linger) and held, the slots
+// no enabled agent installed; fewer while stopping or finishing runs linger) and held, the slots
 // runs hold (a run replaced by a newer attempt of its task holds none). Older nodes send neither.
 export type Snapshot={hub:string,login?:string,connection:BusState,want:Want,offer?:{agents:number,held:number},reason?:string,settings:Settings,running:RunView[],outbox:number,
  activity:Activity[],scope:Scope,limits:{hours:string|null,inside:boolean,today:number,cap:number|null},contribution:Contribution,usage:UsageTotals,agents:AgentView[],
@@ -96,9 +96,9 @@ export function startNode(o:NodeOptions){
  // hangs must not let the node take more than its limit), but not one replaced by a newer attempt of
  // its task, whose slot that attempt took over. Runs end at most a minute after a stop (agent-run).
  const held=()=>[...runs.values()].filter(r=>!r.replaced);
- // Stopping runs the hub may no longer count (it cancelled them, or lost them in a reconnect): the
- // node offers that many fewer agents until they end, so the hub's count and the node's agree.
- const lingering=()=>held().filter(r=>r.run.progress().phase==='stopping').length;
+ // The hub can release a cancelled run or a submitted result before the run ends locally.
+ // Reserve its slot once, even if a stop interrupts the ACK wait or scratch sealing.
+ const lingering=()=>held().filter(r=>r.run.finishing()||r.run.progress().phase==='stopping').length;
  const running=(name:AgentName)=>held().filter(r=>r.agent===name).length;
  const label=(a:TaskAssign)=>`${a.repo}#${a.number} ${a.role.name}`;
  // Stopping, the node is ready for nothing, and says so before it hands its work back.
@@ -167,7 +167,11 @@ export function startNode(o:NodeOptions){
   const sub=a.parent?` · subtask of ${a.parent}`:'';
   recordStart(db,{...a,continued,agent},now());
   record(db,continued?'resumed':'started',`${label(a)} · ${agent} · ${continued?`continuing another agent's work (${a.journal.length} events${a.patch?', changes applied':''})`:a.title.slice(0,80)}${sub}`);
-  const run=runAgent(a,{beginScratch:scratch.begin,submitDone:bus.submitDone,work:o.work,agent,bin:bin(agent)!,model:agentChoice(db,agent).model,state,gitBase:o.gitBase,keep:o.keep,env:o.env,now,tools:tools??undefined,
+  const run=runAgent(a,{beginScratch:scratch.begin,
+   // Submission already marks this run as finishing. Send the reduced offer before
+   // task.done can trigger another assignment; run.end restores it after sealing.
+   submitDone:(done,signal)=>{bus.refresh();return bus.submitDone(done,signal)},
+   work:o.work,agent,bin:bin(agent)!,model:agentChoice(db,agent).model,state,gitBase:o.gitBase,keep:o.keep,env:o.env,now,tools:tools??undefined,
    send:(method,params)=>box.put(method,params),progress:changed,
    room:(tool,room)=>record(db,'room',`${label(a)} · ${tool}${room?' '+room:''}`),
    // The hub must hear "no capacity" before the yield, or it hands the task straight back.
