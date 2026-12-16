@@ -536,16 +536,19 @@ test('the dashboard chooses each agent\'s model: the node says it to the hub, th
  await press('m');
  expect(d.models?.options).toEqual(['opus','sonnet']);
  expect(render(d.view(),120,40).replace(/\x1b\[[0-9;]*m/g,'')).toContain('Other…');
- await press('\x1b[B\x1b[B\r');
+ expect(render(d.view(),120,40).replace(/\x1b\[[0-9;]*m/g,'')).toContain('Effort ‹ Default ›');
+ // →→: medium effort beside it.
+ await press('\x1b[C\x1b[C\x1b[B\x1b[B\r');
  expect(d.models).toBeNull();
- expect(d.message).toBe('Claude Code runs on sonnet from its next task');
+ expect(d.message).toBe('Claude Code runs on sonnet at medium effort from its next task · running tasks keep theirs');
+ expect(agentChoice(db,'claude')).toMatchObject({model:'sonnet',effort:'medium'});
  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents_detail.find((a:any)=>a.name==='claude').model==='sonnet');
  await until(()=>last.agents.find((a:any)=>a.name==='claude').model==='sonnet');
- expect(render(d.view(),160,40).replace(/\x1b\[[0-9;]*m/g,'')).toMatch(/Claude Code\s+sonnet/);
+ expect(render(d.view(),160,40).replace(/\x1b\[[0-9;]*m/g,'')).toMatch(/Claude Code\s+sonnet · medium/);
  // The next task runs on it, and its line shows the model the CLI said it ran on.
  await t.bus.call('task.assign',assignment());
  await until(()=>last.running.length===1&&Object.keys(last.running[0].models).length>0);
- expect(t.calls()[0].argv).toEqual(expect.arrayContaining(['--model','sonnet']));
+ expect(t.calls()[0].argv).toEqual(expect.arrayContaining(['--model','sonnet','--effort','medium']));
  const screen=render(d.view(),160,40).replace(/\x1b\[[0-9;]*m/g,'');
  expect(screen).toContain('claude-fable-5 · ');
  const usage=await t.bus.waitFor(g=>g.method==='task.usage'&&!!g.params.models);
@@ -555,7 +558,12 @@ test('the dashboard chooses each agent\'s model: the node says it to the hub, th
  expect(agentChoice(db,'claude').model).toBe('claude-opus-5-5[1m]');
  await press('m\x1b[H\r');
  expect(agentChoice(db,'claude').model).toBeNull();
+ expect(agentChoice(db,'claude').effort).toBe('medium'); // the effort stays as it was
  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents_detail.find((a:any)=>a.name==='claude').model==='default');
+ // ←: back to the CLI's own effort, once the dashboard has the node's new state.
+ await until(()=>last.agents.find((a:any)=>a.name==='claude').model===null);
+ await press('m\x1b[D\x1b[D\x1b[D\r');
+ expect(agentChoice(db,'claude')).toMatchObject({model:null,effort:null});
  stop!();db.close();
  await t.close();
 });

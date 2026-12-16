@@ -4,15 +4,15 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {check} from '../shared/bus';
 import {fixtureRepo,fakeClaude,assignment,hangingGit} from './fixtures';
-import {runAgent,buildPrompt,quotaReset,batches,fitEntry,usageTracker} from './agent-run';
+import {runAgent,buildPrompt,quotaReset,batches,fitEntry,usageTracker,type RunOptions} from './agent-run';
 
 const root=mkdtempSync(join(tmpdir(),'kinetic-run-'));
 afterAll(()=>rmSync(root,{recursive:true,force:true}));
 const {gitBase,head}=fixtureRepo(root);
 const claude=fakeClaude(root);
-function harness(mode:string,a=assignment()){
+function harness(mode:string,a=assignment(),o:Partial<RunOptions>={}){
  const log=mkdtempSync(join(root,'log-')),sent:{method:string,params:any}[]=[];
- const run=runAgent(a,{work:join(root,'work'),bin:claude,state:join(root,'state'),gitBase,env:{FAKE_MODE:mode,FAKE_LOG:log},send:(method,params)=>{sent.push({method,params})}});
+ const run=runAgent(a,{work:join(root,'work'),bin:claude,state:join(root,'state'),gitBase,env:{FAKE_MODE:mode,FAKE_LOG:log},send:(method,params)=>{sent.push({method,params})},...o});
  const calls=()=>readdirSync(log).filter(f=>f.startsWith('call-')).map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
  return {run,sent,calls,log,of:(m:string)=>sent.filter(s=>s.method===m).map(s=>s.params)};
 }
@@ -53,6 +53,25 @@ test('a run streams the journal, checkpoints new and changed files, reports usag
  expect(call.journal).toBe('');
  // The workspace is gone afterwards.
  expect(existsSync(call.cwd)).toBe(false);
+});
+
+test('without a chosen model or effort the command line is as before; a chosen effort goes on it and in the journal',async()=>{
+ const plain=harness('edit');
+ expect((await plain.run.end).outcome).toBe('done');
+ const start=(h:ReturnType<typeof harness>)=>h.of('task.journal').flatMap(j=>j.entries).find((e:any)=>e.type==='kinetic.start');
+ expect(plain.calls()[0].argv).not.toContain('--effort');
+ expect(plain.calls()[0].argv).not.toContain('--model');
+ expect(start(plain)).toEqual({type:'kinetic.start',agent:'claude'});
+ const chosen=harness('edit',assignment(),{model:'opus',effort:'high'});
+ expect((await chosen.run.end).outcome).toBe('done');
+ const argv=chosen.calls()[0].argv as string[];
+ expect(argv.slice(argv.indexOf('--model'),argv.indexOf('--model')+4)).toEqual(['--model','opus','--effort','high']);
+ expect(start(chosen)).toEqual({type:'kinetic.start',agent:'claude',model:'opus',effort:'high'});
+ // A level this CLI does not take (a newer node's, say) is not passed, and the journal says it was not applied.
+ const odd=harness('edit',assignment(),{effort:'ultra' as never});
+ expect((await odd.run.end).outcome).toBe('done');
+ expect(odd.calls()[0].argv).not.toContain('--effort');
+ expect(start(odd)).toEqual({type:'kinetic.start',agent:'claude',effort_unsupported:'ultra'});
 });
 
 test('a pull request is checked out at its head, fetched from refs/pull/N/head',async()=>{

@@ -1,4 +1,4 @@
-import {writeFileSync} from 'node:fs';
+import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {JournalEntry} from '../../shared/bus';
 import {isQuota,quotaReset} from './quota';
@@ -76,13 +76,13 @@ const kinetic=(name:string)=>name.startsWith('mcp__kinetic__')?name.slice(14):un
 export const claude:Harness={
  name:'claude',label:'Claude Code',bin:'claude',limit:'Claude usage limit',delivery:'hook',
  env:home=>({CLAUDE_CONFIG_DIR:home,DISABLE_AUTOUPDATER:'1'}),
- launch({bin,kinetic:dir,mcp,hook,model}){
+ launch({bin,kinetic:dir,mcp,hook,model,effort}){
   const file=mcp?join(dir,'mcp.json'):null;
   if(file)writeFileSync(file,JSON.stringify({mcpServers:{kinetic:{type:'http',url:mcp!.url,headers:{Authorization:`Bearer ${mcp!.token}`}}}},null,1),{mode:0o600});
   const settings=hook?['--settings',JSON.stringify({hooks:{
    PostToolUse:[{matcher:'*',hooks:[{type:'command',command:hookCommand(hook,'PostToolUse')}]}],
    Stop:[{hooks:[{type:'command',command:hookCommand(hook,'Stop')}]}]}})]:[];
-  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[],...model?['--model',model]:[],...settings],env:{}};
+  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[],...model?['--model',model]:[],...effort&&claude.efforts!.includes(effort)?['--effort',effort]:[],...settings],env:{}};
  },
  parser(now){
   const usage=usageTracker(),models=modelTracker();
@@ -120,4 +120,12 @@ export const claude:Harness={
  login:{argv:bin=>[bin,'auth','login'],help:['Claude prints a link: open it in your browser, approve, and paste the code back here.','It uses your Claude subscription (Pro or Max) or an Anthropic Console account.']},
  // Claude Code's own aliases (claude --help: "an alias for the latest model"); a full name like claude-opus-5-5 works too.
  models:{list:['fable','opus','sonnet','haiku']},
+ // claude --help: "--effort <level>  Effort level for the current session (low, medium, high, xhigh, max)" (checked
+ // against 2.1.345). Its own config's effortLevel is not read in -p mode (#81), so the option is the way.
+ efforts:['low','medium','high','xhigh','max'],
+ configuredModel(home){
+  // The model in Kinetic's own Claude Code config (~/.kinetic/claude/settings.json), which -p mode follows. Not
+  // ~/.claude/settings.json on the contributor's computer: that one does not reach the container.
+  try{const m=JSON.parse(readFileSync(join(home,'settings.json'),'utf8'))?.model;return typeof m==='string'&&m?m:null}catch{return null}
+ },
 };

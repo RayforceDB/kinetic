@@ -5,9 +5,9 @@ import {formatHours,parseDaily,parseHours,readLimits,setDaily,setHours} from './
 import {agentChoice,readAgents,setAgent,signedIn} from './agents';
 import {describeScope} from './project-scope';
 import {picker,pickerKey,loaded,failed,applyPicker,type Picker,type ProjectItem} from './picker';
-import {AGENT_NAMES,HARNESSES,type AgentName,type AuthState} from './harness';
+import {AGENT_NAMES,HARNESSES,type AgentName,type AuthState,type Effort} from './harness';
 import {letter,type Key} from './keys';
-import {modelPicker,modelKey,modelsAsked,type ModelPicker} from './model-picker';
+import {describeChoice,modelPicker,modelKey,modelsAsked,type ModelPicker} from './model-picker';
 import {mainModel} from '../shared/bus';
 import type {Term} from './term';
 import type {Snapshot} from './node';
@@ -25,8 +25,8 @@ export type Control={
  pause():Promise<Result>,
  atOnce(delta:number):Promise<Result>,
  setAgent(name:AgentName,on:boolean):Promise<Result>,
- /** The model for an agent's next tasks; null: the CLI decides. */
- model(name:AgentName,model:string|null):Promise<Result>,
+ /** The model and effort for an agent's next tasks; null: the CLI decides. Effort left out stays as it is. */
+ model(name:AgentName,model:string|null,effort?:Effort|null):Promise<Result>,
  /** After a sign-in that worked: on, unless turned off on purpose. */
  signedIn(name:AgentName):Promise<Result>,
  projects(p:Picker):Promise<Result>,
@@ -70,9 +70,10 @@ export function dbControl(db:Database,apply:(note:string)=>Promise<boolean>|bool
    if(on&&!readSettings(db).enabled)writeSettings(db,{enabled:true});
    return done(on?`On: ${label(name)}`:`Off: ${label(name)} · its running tasks go back to the hub with their work`);
   },
-  async model(name,model){
-   setAgent(db,name,{model});
-   return done(`${label(name)} runs on ${model??'the model it chooses itself'} from its next task`);
+  async model(name,model,effort){
+   setAgent(db,name,effort===undefined?{model}:{model,effort});
+   const e=effort===undefined?agentChoice(db,name).effort:effort;
+   return done(`${label(name)} runs on ${model??'the model it chooses itself'}${e?` at ${e} effort`:''} from its next task · running tasks keep theirs`);
   },
   async signedIn(name){
    const was=agentChoice(db,name).enabled,on=signedIn(db,name);
@@ -128,7 +129,7 @@ export function toView(s:Snapshot|null,o:ViewOptions):View{
  // One row per agent CLI, on or off: whether it is on and signed in, its state, the tasks it holds of the shared limit, and what it used today.
  const day=(u:{input_tokens:number,output_tokens:number,cost_usd?:number})=>u.input_tokens||u.output_tokens?`today ${tokens(u.input_tokens)} in · ${tokens(u.output_tokens)} out${u.cost_usd?` · $${u.cost_usd.toFixed(2)}`:''}`:'';
  const agents:Agent[]=(s.agents??[]).map(a=>({name:a.name,label:a.label,on:a.enabled,auth:o.auth?.[a.name]??'checking',...o.busy?.[a.name]?{busy:o.busy[a.name]}:{},
-  model:a.model??'default',state:a.quotaUntil!==null?'Out of quota':!a.enabled?'Off':state,limit:s.settings.agents,held:a.running,...day(a.usage.today)?{usage:day(a.usage.today)}:{}}));
+  model:describeChoice(a.model,a.effort),state:a.quotaUntil!==null?'Out of quota':!a.enabled?'Off':state,limit:s.settings.agents,held:a.running,...day(a.usage.today)?{usage:day(a.usage.today)}:{}}));
  const host=s.hub.replace(/^https?:\/\//,'');
  const status=s.settings.paused?'Paused · P resumes':s.reason?`Not taking work: ${s.reason}`
   :s.connection.kind!=='online'?`Not connected yet · takes work once the hub answers`:`Taking work · up to ${s.settings.agents} at once`;
@@ -189,7 +190,7 @@ export class Dash{
   if(this.models){
    const r=modelKey(this.models,k);this.models=r.p;
    if(r.action==='cancel'){this.models=null;this.say('Model unchanged')}
-   else if(r.action==='done'){const name=r.p.agent;this.models=null;this.run(this.o.control!.model(name,r.model??null))}
+   else if(r.action==='done'){const name=r.p.agent;this.models=null;this.run(this.o.control!.model(name,r.model??null,r.p.efforts.length?r.effort??null:undefined))}
    this.onChange();return;
   }
   const l=letter(k);
@@ -226,7 +227,7 @@ export class Dash{
  /** M on an agent: choose its model. The suggestions show at once; the CLI's own list replaces them when it answers. */
  private openModels(name:AgentName){
   const a=this.agents().find(x=>x.name===name),ops=this.o.ops,ask=!!ops?.models&&this.auth[name]!=='missing';
-  this.models=modelPicker(name,a?.model??null,ask);this.message='';
+  this.models=modelPicker(name,a?.model??null,ask,a?.effort??null);this.message='';
   if(ask)this.track(ops!.models!(name).catch(()=>[] as string[]).then(list=>{if(this.models?.agent===name)this.models=modelsAsked(this.models,list);this.onChange()}));
  }
  private promptKey(k:Key){

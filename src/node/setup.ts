@@ -8,7 +8,7 @@ import {projectScope} from './project-scope';
 import {readSettings,writeSettings,MAX_AGENTS} from './settings';
 import {login as pairedLogin,paired,Refused} from './pair';
 import {readAgents,setAgent} from './agents';
-import {AGENT_NAMES,HARNESSES,type AgentName,type AuthState} from './harness';
+import {AGENT_NAMES,HARNESSES,type AgentName,type AuthState,type Effort} from './harness';
 import {answer,remaining,type Step,type Outcome} from './first-run';
 import {picker,pickerKey,loaded,failed,applyPicker,type Picker,type ProjectItem} from './picker';
 import {letter,type Key} from './keys';
@@ -35,8 +35,8 @@ export type SetupIO={
  /** The models the agent's CLI lists (harness models.ask), or [] when it cannot say. */
  models?:(agent:AgentName)=>Promise<string[]>,
 };
-// model: the one chosen for it, null when the CLI decides.
-export type Card={name:AgentName,auth:AuthState|'checking',on:boolean,userOff?:boolean,busy:''|'installing'|'signing in'|'checking',version?:string|null,note?:string,model:string|null};
+// model, effort: the ones chosen for it, null when the CLI decides.
+export type Card={name:AgentName,auth:AuthState|'checking',on:boolean,userOff?:boolean,busy:''|'installing'|'signing in'|'checking',version?:string|null,note?:string,model:string|null,effort?:Effort|null};
 export type Toast={text:string,tone:'ok'|'bad'|'info'};
 export type SetupState={
  screen:'welcome'|StepId|'finished',
@@ -87,7 +87,7 @@ export class Setup{
   this.state={
    screen:'welcome',done,hub:o.hub,
    github:paired(db)?{phase:'ok',login:pairedLogin(db)}:{phase:'idle'},
-   agents:{cards:AGENT_NAMES.map(name=>({name,auth:'checking',on:agents.find(a=>a.name===name)!.enabled&&done.includes('agents'),busy:'checking',model:agents.find(a=>a.name===name)!.model})),focus:0,atOnce:s.agents},
+   agents:{cards:AGENT_NAMES.map(name=>({name,auth:'checking',on:agents.find(a=>a.name===name)!.enabled&&done.includes('agents'),busy:'checking',model:agents.find(a=>a.name===name)!.model,effort:agents.find(a=>a.name===name)!.effort})),focus:0,atOnce:s.agents},
    projects:picker(projectScope(db)),
    limits:{hours:lim.hours?formatHours(lim.hours):'',daily:lim.daily?String(lim.daily):'',focus:0},
    start:{background:s.background,...o.network?{network:o.network.mode}:{}},
@@ -259,7 +259,7 @@ export class Setup{
  /** M on a card: choose its model. The suggestions show at once; the CLI's own list replaces them when it answers. */
  openModels(name:AgentName){
   const c=this.card(name),ask=!!this.io.models&&c.auth!=='missing';
-  this.set(s=>{s.models=modelPicker(name,c.model,ask);s.toast=undefined});
+  this.set(s=>{s.models=modelPicker(name,c.model,ask,c.effort??null);s.toast=undefined});
   if(ask)this.track(this.io.models!(name).catch(()=>[] as string[]).then(list=>{if(this.state.models?.agent===name)this.set(s=>s.models=modelsAsked(s.models!,list))}));
  }
  private modelsKey(k:Key){
@@ -267,10 +267,10 @@ export class Setup{
   const r=modelKey(this.state.models!,k);
   if(r.action==='cancel'){this.set(s=>s.models=undefined);return}
   if(r.action==='done'){
-   const p=r.p,model=r.model??null;
-   try{setAgent(this.db,p.agent,{model})}catch(e){this.set(s=>s.models={...p,error:String((e as Error)?.message??e)});return}
-   this.set(s=>{s.models=undefined;this.card(p.agent).model=model});
-   this.toast(`${HARNESSES[p.agent].label} runs on ${model??'the model it chooses itself'} · from its next task`,'ok');
+   const p=r.p,model=r.model??null,effort=p.efforts.length?r.effort??null:null;
+   try{setAgent(this.db,p.agent,p.efforts.length?{model,effort}:{model})}catch(e){this.set(s=>s.models={...p,error:String((e as Error)?.message??e)});return}
+   this.set(s=>{s.models=undefined;const c=this.card(p.agent);c.model=model;if(p.efforts.length)c.effort=effort});
+   this.toast(`${HARNESSES[p.agent].label} runs on ${model??'the model it chooses itself'}${effort?` at ${effort} effort`:''} · from its next task`,'ok');
    return;
   }
   this.set(s=>s.models=r.p);

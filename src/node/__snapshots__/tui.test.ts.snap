@@ -104,8 +104,8 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
   ↑ ↓    move between your agents and the tasks they run
   Space  turn the selected agent on or off; turning on installs it and signs it in when needed
   S      sign the selected agent in (again): its own sign-in runs here, then the dashboard comes back
-  M      choose the selected agent's model: Default (the CLI decides), one its CLI lists, or any name it accepts; from
-         its next task
+  M      choose the selected agent's model and effort: Default (the CLI decides), one its CLI lists, or any name it
+         accepts; ←→ its effort, when its CLI has one; from its next task, running tasks keep theirs
   + -    let more or fewer agents run at once; work beyond the limit is handed back
   P      pause or resume; running tasks are handed back with their journal and changes
   J      choose projects: every project on the hub, or the ones you tick

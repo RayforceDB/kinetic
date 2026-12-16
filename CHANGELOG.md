@@ -5,6 +5,21 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- A contributor can choose each agent's effort, beside its model (#81):
+  `kinetic agents effort NAME LEVEL|default`, or `←` `→` in the `M` model
+  picker of the setup and the dashboard. Claude Code gets `--effort LEVEL`
+  and Codex `-c model_reasoning_effort="LEVEL"` (`low`, `medium`, `high`,
+  `xhigh`, `max`); Gemini CLI and OpenCode have no such option, so a level is
+  refused for them instead of stored as if it applied. With none chosen the
+  command line is unchanged. The run's `kinetic.start` journal entry carries
+  the `effort` it ran with, or `effort_unsupported`; `kinetic status` shows
+  it and `kinetic status --json` adds `effort` and `efforts` to each agent.
+  A model or effort change now says that running tasks keep theirs until they
+  finish, and the docs say that Default is the CLI's own choice in Kinetic's
+  config, not your computer's (Claude Code may then pick Haiku). The model in
+  `~/.kinetic/claude/settings.json` now counts as Claude Code's configured
+  model when its output does not name one.
+
 - Review reports stay in Kinetic task rooms instead of generating GitHub
   comments on each check.
 - A correction on one of Kinetic's pull requests no longer opens another

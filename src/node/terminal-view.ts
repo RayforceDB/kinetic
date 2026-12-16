@@ -446,7 +446,7 @@ const HELP: [string, string][] = [
   ['↑ ↓', 'move between your agents and the tasks they run'],
   ['Space', 'turn the selected agent on or off; turning on installs it and signs it in when needed'],
   ['S', 'sign the selected agent in (again): its own sign-in runs here, then the dashboard comes back'],
-  ['M', 'choose the selected agent\'s model: Default (the CLI decides), one its CLI lists, or any name it accepts; from its next task'],
+  ['M', 'choose the selected agent\'s model and effort: Default (the CLI decides), one its CLI lists, or any name it accepts; ←→ its effort, when its CLI has one; from its next task, running tasks keep theirs'],
   ['+ -', 'let more or fewer agents run at once; work beyond the limit is handed back'],
   ['P', 'pause or resume; running tasks are handed back with their journal and changes'],
   ['J', 'choose projects: every project on the hub, or the ones you tick'],
@@ -660,7 +660,7 @@ export function render(view: View, width: number, height: number, opts: RenderOp
   if (hasFooter) {
     const footer = helpOpen ? modeFooter([['?', 'close'], ['Esc', 'close'], ['Q', 'quit']], w)
       : pick ? modeFooter([['type', 'filter'], ['↑↓', 'move'], ['Space', 'tick'], ['Enter', 'save'], ['Esc', 'cancel']], w)
-      : models ? modeFooter(models.typing ? [['type', 'a model name'], ['Enter', 'use it'], ['Esc', 'back']] : [['↑↓', 'move'], ['Enter', 'use it'], ['Esc', 'cancel']], w)
+      : models ? modeFooter(models.typing ? [['type', 'a model name'], ['Enter', 'use it'], ['Esc', 'back']] : [['↑↓', 'move'], ['←→', 'effort'], ['Enter', 'use it'], ['Esc', 'cancel']], w)
       : prompt ? modeFooter([['Enter', 'save'], ['Esc', 'cancel']], w)
       : shortcuts(context, w, enabled, { scope: scope !== undefined, help: view?.help !== undefined, rich, update: !!update && (enabled?.has('U') ?? false) });
     out.push(emit(footer, S.bar));
