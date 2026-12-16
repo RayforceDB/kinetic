@@ -355,7 +355,7 @@ CREATE TABLE IF NOT EXISTS mute (
 const dropped=['panel_clock','node_refusal_reason','node_refusal','node_failure','node_release','node_dispatch','panel_poll','device_nonce',
  'work_step','work_attempt','work_publication','work','intake_skips','intake_queued'];
 
-// The default review role as hubs before version 15 had it: replaced by the one asking for a verdict line.
+// The default review role as hubs before version 14 had it: replaced by the one asking for a verdict line.
 const reviewV1=`You are reviewing a pull request for its maintainers. Read the change and the code around it, build and run the tests if the project has them, and check what the change claims to do.
 
 Post one clear, actionable review as your final answer, in Markdown:
