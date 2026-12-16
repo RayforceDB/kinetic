@@ -32,19 +32,113 @@ export const taskRoom=(task:number)=>`#task/${task}`;
 export const projectRoom=(repo:string)=>`#${repo}`;
 export const taskOf=(room:string)=>{const m=/^#task\/(\d+)$/.exec(room);return m?Number(m[1]):null};
 // Mentions written in the text count as well as those given. Text that shows source rather than
-// addresses anyone is skipped: closed ``` or ~~~ fences, `inline code`, > quoted lines, git trailers
-// (Signed-off-by: …, Co-authored-by: …) and spans in matched quotes on one line ("…", “…”, '…' when
-// the quotes stand apart from words, so don't/it's pair nothing). An unmatched quote skips nothing.
-// Only the mentions are worked out from this; the message keeps its text.
-const literal=[
- /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm,
- /(`+)[^`\n]+?\1(?!`)/g,
- /^[ \t]*>[^\n]*$/gm,
- /^[ \t]*[A-Za-z]+(?:-[A-Za-z]+)*-by:[^\n]*$/gim,
- /"[^"\n]*"|“[^“”\n]*”|(?<!\w)'[^'\n]*'(?!\w)/g,
-];
-export const mentionsIn=(text:string)=>[...literal.reduce((t,re)=>t.replace(re,' '),text)
- .matchAll(/(?<![\w@/])@(brain|agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/g)].map(m=>m[1]!).filter(isMention);
+// addresses anyone is skipped: closed ``` or ~~~ fences (closed by a line of at least as many of the
+// same character; a ``` line with a backtick after it is not a fence), `inline code` (a run of
+// backticks closed by the next run of the same length on the line), > quoted lines, git trailers
+// (Signed-off-by: …, Co-authored-by: …) and spans in matched quotes on one line ("…", '…', “…”, ‘…’:
+// an opening quote follows no word character and precedes no space, a closing one follows no space
+// and precedes no word character, so don't/it's/users' pair nothing). Unmatched delimiters skip
+// nothing. A few passes over the lines and one over each line's characters, so the work grows linearly
+// with the text (room.route and prepareFor see up to a whole frame). Only the mentions are worked out
+// from this; the message keeps its text.
+const isWord=(c:number)=>c>=48&&c<=57||c>=65&&c<=90||c>=97&&c<=122||c===95;
+const isSpace=(c:number)=>c===32||c===9||c===13||c===10||c===12||c===11||c===0xa0;
+const quotes=[[0x22,0x22],[0x27,0x27],[0x201c,0x201d],[0x2018,0x2019]] as const;
+// A fence line as one number: its length times 4, plus 2 for ~ (else `), plus 1 when nothing but
+// spaces follows, so it may close a fence; 0 when the line is no fence.
+const fenceAt=(text:string,a:number,b:number)=>{
+ let i=a;while(i<b&&(text.charCodeAt(i)===32||text.charCodeAt(i)===9))i++;
+ const ch=text.charCodeAt(i);if(i>=b||ch!==96&&ch!==126)return 0;
+ let j=i;while(j<b&&text.charCodeAt(j)===ch)j++;
+ if(j-i<3)return 0;
+ let rest=j;while(rest<b&&isSpace(text.charCodeAt(rest)))rest++;
+ if(ch===96){const t=text.indexOf('`',j);if(t>=0&&t<b)return 0}
+ return (j-i)*4+(ch===126?2:0)+(rest===b?1:0);
+};
+const quoteLine=/[ \t]*>/y,trailerLine=/[ \t]*[A-Za-z]+(?:-[A-Za-z]+)*-by:/iy;
+const startsLine=(re:RegExp,text:string,a:number)=>{re.lastIndex=a;return re.test(text)};
+// Which characters show source (non-zero), to be read as spaces. Each character is looked at a
+// bounded number of times; the extra memory is a byte per character, a few numbers per closing
+// fence line and one per character of the longest line.
+function source(text:string){
+ const n=text.length,mask=new Uint8Array(n);
+ const ends=(a:number)=>{const j=text.indexOf('\n',a);return j<0?n:j};
+ // Closing fence lines of each character (0 `, 1 ~), in order, with the longest at or after each.
+ const count=[0,0];
+ for(let a=0;a<=n;a=ends(a)+1){const f=fenceAt(text,a,ends(a));if(f&1)count[f>>1&1]!++}
+ const line=count.map(c=>new Int32Array(c)),max=count.map(c=>new Int32Array(c)),at=[0,0];
+ for(let a=0,k=0;a<=n;a=ends(a)+1,k++){const f=fenceAt(text,a,ends(a)),c=f>>1&1;if(f&1){line[c]![at[c]!]=k;max[c]![at[c]!++]=f>>2}}
+ for(const m of max)for(let i=m.length-2;i>=0;i--)m[i]=Math.max(m[i]!,m[i+1]!);
+ at[0]=at[1]=0;
+ let fence=0,work=new Int32Array(64);
+ for(let a=0,k=0;a<=n;a=ends(a)+1,k++){
+  const b=ends(a),f=fenceAt(text,a,b);
+  for(const c of [0,1])while(at[c]!<line[c]!.length&&line[c]![at[c]!]!<=k)at[c]!++;
+  if(fence){mask.fill(1,a,b);if(f&1&&(f&2)===(fence&2)&&f>>2>=fence>>2)fence=0;continue}
+  if(f&&(max[f>>1&1]![at[f>>1&1]!]??0)>=f>>2){fence=f;mask.fill(1,a,b);continue}
+  if(startsLine(quoteLine,text,a)||startsLine(trailerLine,text,a)){mask.fill(1,a,b);continue}
+  code(text,a,b,mask);
+  if(work.length<b-a+2)work=new Int32Array(Math.max(b-a+2,work.length*2));
+  quoted(text,a,b,mask,work);
+ }
+ return mask;
+}
+// Code spans: a run of backticks closes at the next run of the same length on the line; the runs in
+// between are part of the code, so every run is read once.
+function code(text:string,a:number,b:number,mask:Uint8Array){
+ const last=new Map<number,number>();
+ for(let i=a;i<b;){if(text.charCodeAt(i)!==96){i++;continue}let j=i;while(j<b&&text.charCodeAt(j)===96)j++;last.set(j-i,i);i=j}
+ for(let i=a;i<b;){
+  if(text.charCodeAt(i)!==96){i++;continue}
+  let j=i;while(j<b&&text.charCodeAt(j)===96)j++;
+  const len=j-i;
+  if(last.get(len)!>i){
+   for(let x=j;;){
+    while(text.charCodeAt(x)!==96)x++;
+    let y=x;while(y<b&&text.charCodeAt(y)===96)y++;
+    if(y-x===len){mask.fill(1,i,y);j=y;break}
+    x=y;
+   }
+  }
+  i=j;
+ }
+}
+// Quoted spans, outside code: a closing quote pairs with the latest opening one of its kind. Spans
+// close innermost first, so an outer one replaces those it holds and each character is marked once.
+// The pending openers and the spans share the first b-a+2 numbers of work: the stack grows up from
+// the start and the spans, two numbers each, down from there, and together they hold at most one
+// number per character of the line.
+function quoted(text:string,a:number,b:number,mask:Uint8Array,work:Int32Array){
+ const c=(i:number)=>i<a||i>=b||mask[i]!&1?32:text.charCodeAt(i);
+ const end=b-a+2;
+ for(const [open,close] of quotes){
+  let top=0,low=end;
+  for(let i=a;i<b;i++){
+   const q=c(i);
+   if(q!==open&&q!==close)continue;
+   if(q===close&&top&&!isSpace(c(i-1))&&!isWord(c(i+1))){
+    const from=work[--top]!;
+    while(low<end&&work[low]!>=from)low+=2;
+    work[--low]=i;work[--low]=from;continue;
+   }
+   if(q===open&&!isWord(c(i-1))&&!isSpace(c(i+1)))work[top++]=i;
+  }
+  for(let k=end-2;k>=low;k-=2)for(let x=work[k]!;x<=work[k+1]!;x++)mask[x]!|=2;
+ }
+}
+const mention=/@(brain|agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/y;
+export const mentionsIn=(text:string)=>{
+ const mask=source(text),found:string[]=[];
+ for(let i=text.indexOf('@');i>=0;i=text.indexOf('@',i+1)){
+  if(mask[i]||i>0&&!mask[i-1]&&/[\w@/]/.test(text[i-1]!))continue;
+  // A mention is at most 40 characters; what follows it is read as a space when it shows source.
+  let j=i+1;while(j<text.length&&j<i+42&&!mask[j])j++;
+  mention.lastIndex=0;
+  const m=mention.exec(text.slice(i,j)+(j<text.length&&!mask[j]?text[j]:' '));
+  if(m&&isMention(m[1]!))found.push(m[1]!);
+ }
+ return found;
+};
 
 export function createRoom(emit:Emit,store:Store,name:string,isPublic:boolean,task?:number){
  const r=store.db.run('INSERT INTO room (name,public,task,created_at) VALUES (?,?,?,?) ON CONFLICT DO NOTHING',[name,isPublic?1:0,task??null,store.now()]);

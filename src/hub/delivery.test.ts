@@ -200,6 +200,11 @@ test('quoted source, code and trailers in a message address nobody; real mention
   const mixed=await post(maint,`#${repo}`,`@agent:${id} keep "# @requires posix" and \`@skip\`; @brain @agent:${id} ok?`);
   expect(mixed).toMatchObject({mentions:[`agent:${id}`,'brain'],for:'brain'});
   expect(await node.next('room.message')).toMatchObject({seq:mixed.seq});
+  // Mixed markdown and loose apostrophes or delimiters do not hide a direct mention of the agent.
+  const loose="```js``` and isn't 'it' plain? `` ` `` @agent:"+id+'\n```';
+  expect(await maint.request('room.route',{room:'#lobby',text:loose})).toMatchObject({agents:[id],mentions:[`agent:${id}`]});
+  expect(await post(maint,'#lobby',loose)).toMatchObject({text:loose,mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({text:loose});
   // A direct mention of a person still addresses them, not the brain.
   expect(await post(maint,'#lobby','@boss is "# @requires posix" right?')).toMatchObject({mentions:['boss']});
   // Explicit recipients are kept whatever the text quotes, before those in the text, at most 16.

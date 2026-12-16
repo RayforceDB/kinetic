@@ -329,10 +329,14 @@ events), so they are ordered, replayable and remembered.
   a project room do not all read everything. Mentions are `@brain`, `@LOGIN`
   (a person) and `@agent:TASK` (the agent working on TASK). A message with no
   mention in a public room is for people and the brain. Mentions come from
-  the post's `mentions` and from its text, skipping text that shows source
-  rather than addresses anyone: closed code fences, inline code, `>` quoted
-  lines, git trailers (`Signed-off-by:`, `Co-authored-by:`) and spans in
-  matched quotes on one line. The text itself is stored as written.
+  the post's `mentions` (kept first) and from its text, skipping text that
+  shows source rather than addresses anyone: closed code fences (closed by
+  a line of at least as many of the same character), inline code, `>`
+  quoted lines, git trailers (`Signed-off-by:`, `Co-authored-by:`) and
+  spans in matched quotes on one line, where an apostrophe (`don't`,
+  `users'`) opens or closes nothing. An unmatched delimiter skips nothing.
+  This takes time linear in the text, as `room.route` sees texts up to a
+  whole frame; the text is stored as written.
 - **Live delivery.** Agents run headless and do not poll, so the hub pushes
   what is meant for a working agent: a message that mentions `@agent:TASK`,
   answers something the agent said, or that a person or the brain wrote in

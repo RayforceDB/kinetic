@@ -38,3 +38,38 @@ test('an unmatched quote, backtick or fence hides no genuine address',()=>{
  expect(mentionsIn('```\nnever closed\n@boss')).toEqual(['boss']);
  expect(mentionsIn('first "line\n@boss" second')).toEqual(['boss']);
 });
+
+test('mixed markdown: a ``` line with more backticks is inline code, fences close with as many or more, CRLF lines',()=>{
+ expect(mentionsIn('```x``` then @boss\nmore\n```\ncode\n```')).toEqual(['boss']);
+ expect(mentionsIn('```\n@x\n````\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('````\n@x\n```\n@y\n````\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('```\n@x\n~~~\n@y\n```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('```js\r\n@x\r\n```\r\n@boss\r\n')).toEqual(['boss']);
+ expect(mentionsIn('> quoted @x\r\n@boss "@y"\r\nAcked-by: @z\r\n')).toEqual(['boss']);
+ expect(mentionsIn('``a ` @x`` @boss ` stray')).toEqual(['boss']);
+ expect(mentionsIn('`` `@x` `` and ``` ``@y`` ``` then @boss')).toEqual(['boss']);
+ expect(mentionsIn('```\n@x\n```\n```\nunclosed @boss')).toEqual(['boss']);
+ expect(mentionsIn('"code `x"` @boss "y`"')).toEqual(['boss']);
+});
+
+test('apostrophes and loose quotes leave deliberate mentions alone',()=>{
+ expect(mentionsIn("'cause @boss is here, isn't 'it'")).toEqual(['boss']);
+ expect(mentionsIn("it's @boss's call, not the users' 'x'")).toEqual(['boss']);
+ expect(mentionsIn('say " @boss " now')).toEqual(['boss']);
+ expect(mentionsIn('5" and 6" screens, @boss')).toEqual(['boss']);
+ expect(mentionsIn('‘quoted @x’ and don’t forget @boss')).toEqual(['boss']);
+ expect(mentionsIn('"outer \'inner @x\' still @y" @boss')).toEqual(['boss']);
+ expect(mentionsIn('“a “b @x” c @y” @boss')).toEqual(['boss']);
+ expect(mentionsIn('“open “inner @x” then @boss')).toEqual(['boss']);
+});
+
+// Every delimiter run is read a bounded number of times: these frame-sized inputs took minutes to
+// hours when unclosed fences and backtick runs were retried from each position (review of #49).
+test('adversarial delimiters at frame size are scanned once and still find the mention after them',()=>{
+ const size=1<<20,fill=(unit:string)=>unit.repeat(Math.ceil(size/unit.length));
+ for(const unit of ['````x\n','~~~~x\n','`','`a','``a`','```\n','"a',"'a ",'“','“a”','> \n','a-','\t'])
+  expect(mentionsIn(fill(unit)+'\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('`'.repeat(size)+'a @x'+'`'.repeat(size)+' @boss')).toEqual(['boss']);
+ expect(mentionsIn('```\n'+'@x\n'.repeat(size/4)+'```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn(Array.from({length:2000},(_,i)=>'`'.repeat(i+1)).join('a')+' @boss')).toEqual(['boss']);
+});
