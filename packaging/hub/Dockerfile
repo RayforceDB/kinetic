@@ -3,11 +3,12 @@
 # Configuration lives in /etc/kinetic-hub/hub.env (mount it, see HUB.md);
 # the database in the /var/lib/kinetic-hub volume.
 
-FROM oven/bun:1.4.4 AS build
+FROM mirror.gcr.io/oven/bun:1.4.4 AS build
 WORKDIR /src
 COPY package.json tsconfig.json ./
 COPY src ./src
 COPY board ./board
+COPY roles ./roles
 RUN bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
       --outfile=/out/kinetic-hub src/hub/kinetic-hub.ts \
  && /out/kinetic-hub --version \

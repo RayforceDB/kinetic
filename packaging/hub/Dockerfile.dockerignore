@@ -3,4 +3,5 @@
 !tsconfig.json
 !src/
 !board/
+!roles/
 src/**/*.test.ts
