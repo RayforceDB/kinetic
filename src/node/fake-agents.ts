@@ -4,6 +4,7 @@
 // codex-cli 0.177, gemini-cli 0.73 and opencode 1.19). The agent is argv[2]:
 //   bun fake-agents.ts codex|gemini|opencode ARGS...
 // FAKE_MODE (or FAKE_MODE_<AGENT> for one agent): edit (default) · slow (edits, then waits to be stopped) · quota · quota-bare (OpenCode: no reset time) · fail · approval · handoff
+// FAKE_RETRY_AFTER: the retry-after header OpenCode's quota sends (default 3600).
 import {appendFileSync,existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 const [agent='codex',...argv]=process.argv.slice(2);
@@ -79,7 +80,7 @@ if(mode==='fail'){process.stderr.write('something broke\n');process.exit(1)}
 if(mode==='quota'||mode==='quota-bare'){ // quota-bare: no retry-after, so no reset time
  step('1');
  out({type:'error',timestamp:now(),sessionID:session,error:{name:'APIError',data:{message:'Rate limit exceeded: you have used your quota for this period.',statusCode:429,isRetryable:false,
-  responseHeaders:{...mode==='quota'?{'retry-after':'3600'}:{},'content-type':'application/json'}}}});
+  responseHeaders:{...mode==='quota'?{'retry-after':process.env.FAKE_RETRY_AFTER??'3600'}:{},'content-type':'application/json'}}}});
  process.exit(0); // opencode exits 0 after an error
 }
 step('1');

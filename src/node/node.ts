@@ -14,7 +14,7 @@ import {hostName,machineOf} from './machine';
 import {projectScope,type Scope} from './project-scope';
 import {formatHours,limitState} from './limits';
 import {serve} from './control';
-import {agentChoice,blocked,boundQuotas,quotaBlock,readAgents,setAgent} from './agents';
+import {agentChoice,blocked,boundQuotas,QUOTA_MAX,quotaBlock,usableReset,readAgents,setAgent} from './agents';
 import {agentBin,harness,stateDir,type AgentName} from './harness';
 import {detectTools} from './toolchain';
 import {network,type NetworkMode} from './network';
@@ -175,11 +175,12 @@ export function startNode(o:NodeOptions){
  // the workspace goes as a last checkpoint, and the outbox keeps flushing.
  // One agent out of quota takes no work until its reset; the others keep working.
  function blockAgent(name:AgentName,until:number){
-  // Without a reset time ahead, it rests QUOTA_FALLBACK; a block that has ended is no block.
-  const at=quotaBlock(agentChoice(db,name),until,now());
+  // Without a usable reset time ahead, it rests QUOTA_FALLBACK; at most QUOTA_MAX; a block that has ended is no block.
+  const t=now(),at=quotaBlock(agentChoice(db,name),until,t);
   if(at===null)return;
   setAgent(db,name,{quotaUntil:at});
-  record(db,'settings',`${harness(name).limit} · ${name} takes work again at ${new Date(at).toLocaleString()}${until>now().getTime()?'':' (no reset time reported)'}`);
+  const reset=usableReset(until,t);
+  record(db,'settings',`${harness(name).limit} · ${name} takes work again at ${new Date(at).toLocaleString()}${!reset?' (no reset time reported)':reset<until?` (the reported reset is more than ${QUOTA_MAX/86_400_000} days ahead)`:''}`);
  }
  function cancel(c:TaskCancel){
   const r=runs.get(`${c.task}#${c.attempt}`);if(!r)return;

@@ -12,7 +12,7 @@ import {busClient} from './bus-client';
 import {outbox} from './outbox';
 import {device} from './pair';
 import {writeSettings,pause,recordStart,recordEnd} from './settings';
-import {agentChoice,setAgent,QUOTA_FALLBACK} from './agents';
+import {agentChoice,setAgent,QUOTA_FALLBACK,QUOTA_MAX} from './agents';
 import {changeScope} from './project-scope';
 import {notify,watch} from './control';
 import {recent} from './activity';
@@ -248,8 +248,10 @@ test('every end closes the attempt in the node\'s ledger, and a new process clos
  }finally{await n.stop(1000);bus.stop()}
 });
 
+// The fake's reset (1900000000000) is an hour ahead of this clock: a valid reset is kept as it is.
+const beforeReset=()=>new Date(1900000000000-3600e3);
 test('a quota message yields the attempt and stops taking work until the reset',async()=>{
- const t=node('quota');
+ const t=node('quota',{now:beforeReset});
  await t.bus.waitFor(g=>g.method==='ready');
  await t.bus.call('task.assign',assignment());
  expect((await t.bus.waitFor(g=>g.method==='task.yield')).params.reason).toBe('quota');
@@ -301,7 +303,7 @@ test('with several agents, tasks go to the least busy one, and the dashboard sho
 });
 
 test('one agent out of quota hands back its task; the others keep the capacity and take the next',async()=>{
- const t=node('edit',{agents:['claude','codex'],env:{FAKE_MODE_CLAUDE:'quota'}});
+ const t=node('edit',{agents:['claude','codex'],env:{FAKE_MODE_CLAUDE:'quota'},now:beforeReset});
  await t.bus.waitFor(g=>g.method==='ready');
  await t.bus.call('task.assign',assignment());
  expect((await t.bus.waitFor(g=>g.method==='task.yield')).params.reason).toBe('quota');
@@ -338,7 +340,10 @@ test('a usage limit after an ended block blocks that agent again: the hub hears 
  const t=node('quota',{agents:['claude'],now:()=>clock});
  await t.bus.waitFor(g=>g.method==='ready');
  await quotaRound(t,{attempt:1,patch:PATCH});
- expect(agentChoice(t.db,'claude').quotaUntil).toBe(1900000000000);
+ // The reported reset (1900000000000) is years ahead of this clock: it rests QUOTA_MAX, then tries again.
+ expect(agentChoice(t.db,'claude').quotaUntil).toBe(clock.getTime()+QUOTA_MAX);
+ expect(detail(lastReady(t.bus),'claude')).toMatchObject({state:'quota',until:clock.getTime()+QUOTA_MAX});
+ expect(recent(t.db).filter(a=>a.kind==='settings').map(a=>a.text).join('\n')).toContain('more than 7 days ahead');
  // The reset passes: the agent takes work again.
  clock=new Date(1900000000000+60_000);
  const back=next(t.bus,g=>g.method==='ready'&&g.params.agents===2);t.n.refresh();
@@ -391,6 +396,30 @@ test('a usage limit without a reset time rests that agent a bounded while, acros
   await lifted;
  }finally{await n.stop(1000);bus.stop()}
 });
+test('a provider\'s fractional, overflowing or far retry-after blocks only that agent, for whole ms, and every ready stays valid',async()=>{
+ const cases:[string,(ms:number)=>number][]=[['1.0005',ms=>ms+1001],['9'.repeat(400),ms=>ms+QUOTA_FALLBACK],['99999999',ms=>ms+QUOTA_MAX],['120',ms=>ms+120e3]];
+ for(const [header,want] of cases){
+  const clock=new Date(2026,11,16,10,0);
+  const t=node('edit',{agents:['opencode'],env:{FAKE_MODE_OPENCODE:'quota',FAKE_RETRY_AFTER:header},now:()=>clock});
+  try{
+   await t.bus.waitFor(g=>g.method==='ready');
+   const r=await quotaRound(t,{attempt:1});
+   expect(r.got[r.y]!.params.reason).toBe('quota');
+   const until=want(clock.getTime());
+   expect(agentChoice(t.db,'opencode').quotaUntil).toBe(until);
+   expect((t.db.query("SELECT typeof(quota_until) AS k FROM node_agents WHERE name='opencode'").get() as {k:string}).k).toBe('integer');
+   // Provider separation: codex, turned on now, is not blocked and gives the node capacity again.
+   setAgent(t.db,'codex',{enabled:true});
+   expect(agentChoice(t.db,'codex').quotaUntil).toBeNull();
+   const ready=next(t.bus,g=>g.method==='ready'&&detail(g,'codex').state==='ready');t.n.refresh();
+   const g=await ready;
+   expect([detail(g,'codex').state,detail(g,'opencode')]).toEqual(['ready',expect.objectContaining({state:'quota',until})]);
+   expect(g.params.agents).toBeGreaterThan(0);
+   // The hub's own check accepts every ready the node sent.
+   expect(t.bus.got.filter(x=>x.method==='ready').every(x=>check.ready(x.params)!==null)).toBe(true);
+  }finally{await t.close()}
+ }
+},20000);
 test('a block until kinetic resume, left by an older node, rests QUOTA_FALLBACK from the start instead',async()=>{
  const clock=new Date(2026,11,16,10,0),s=paired(),bus=fakeBus({devices:[s.publicKey]});
  setAgent(s.db,'claude',{enabled:true,quotaUntil:0});
