@@ -1365,29 +1365,31 @@ The topic also carries the public `hub.capacity`.
 
 ### Deficit
 
-`hub.idle` says agents sit with nothing; the brain wants to hear it before
-they do, and why. `capacity` gives `deficit`: the free slots no open task can
-fill. It matches free slots to the open tasks they may take, each task one
+Free agents with nothing to do are fine: work comes from people and from
+what changes in the projects, never from free capacity. What matters is open
+work that waits while agents are free, because they lack what it requires or
+did not choose its project. `capacity` gives `deficit`: the free slots no
+open task can fill. It matches free slots to the open tasks they may take, each task one
 slot of a node that may take it, so ten free slots and ten tasks that only
 one node with two slots may take (the others lack `cc`) leave a deficit of
 eight, not zero. Right after the hub hands out work the deficit is usually
-every free slot; what matters is why, and what would fill them.
+every free slot; what matters is why.
 
 | Field | |
 | --- | --- |
 | `deficit {total, free, filled}` | Free slots without work, free slots, slots the open tasks can fill |
 | `deficit.by_node [{pin, name, free, takeable, reasons}]` | Each node with a free slot: open tasks it may take, and why it may not take the rest. `reasons {no_tasks_for_projects [repo], missing_tools {REQUIREMENT: tasks}, project_not_chosen, author_excluded}`: projects it chose with no open task (`["all"]` for a node that takes every project when nothing is open), the requirements it lacks with the number of tasks of its projects that need each, tasks in projects it did not choose, and items its owner asked for |
 | `deficit.by_project [{repo, free_slots_choosing_it, open, takeable_tasks, missing, tools}]` | Each project a free node chose: its free slots (a node choosing all counts for each), open tasks, those a free node may take, `missing` (free slots it could fill with more tasks) and `tools`, what every free node choosing it has (tasks there may require those and still find a slot) |
-| `replenish [text]` | What would fill them, one line each: "RayforceDB/rayforce: 6 more tasks wanted for 6 free slots on nodes with cc, make", "ihrfv: 3 open tasks in its projects need rust, which it lacks", "laptop: all 4 open tasks are in projects it did not choose" |
+| `replenish [text]` | What keeps open work from free agents, one line each: "ihrfv: 3 open tasks in its projects need rust, which it lacks", "laptop: all 4 open tasks are in projects it did not choose" |
 
 On the topic `capacity` the hub writes `hub.low` (private, subject `hub`)
-when the deficit becomes more than none, when it grows, and when a slot
-frees while it lasts: a task finished and nothing waits for that agent.
-`hub.idle` is said once per idle spell; `hub.low` follows each agent that
-frees with the numbers as they are then. Like `hub.idle` it is checked after
+while open work waits for free agents that cannot take it (`replenish` has
+lines): when that starts, when the deficit grows, and when a slot frees
+while it lasts. Free agents with nothing open get no `hub.low`; `hub.idle`
+says they are idle, once per idle spell. Like `hub.idle` it is checked after
 the hub has handed out what it can, and at most one comes every 30 seconds
-(the last change is told when the time is up). A deficit that shrinks (work
-arrived) says nothing; growing again from there is told.
+(the last change is told when the time is up). A deficit that shrinks says
+nothing; growing again from there is told.
 
 | Event | Data |
 | --- | --- |
@@ -1395,6 +1397,7 @@ arrived) says nothing; growing again from there is told.
 
 The board shows the reserve to operators beside the roles: free slots, how
 many have no work, and the `replenish` lines.
+No line asks for more tasks.
 
 ### Rules
 

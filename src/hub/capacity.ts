@@ -68,8 +68,8 @@ export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>
  const plural=(n:number,one:string,many=one+'s')=>`${n} ${n===1?one:many}`;
  const replenish:string[]=[];
  if(total>0){
-  for(const p of by_project)if(p.missing>0)
-   replenish.push(`${p.repo}: ${plural(Math.min(p.missing,total),'more task')} wanted for ${plural(p.free_slots_choosing_it,'free slot')}${p.tools.length?` on nodes with ${p.tools.join(', ')}`:''}`);
+  // Only what keeps open work from free agents. Free agents with nothing to do are not a reason to make
+  // work: no line asks for more tasks.
   for(const n of by_node){
    const who=n.name??n.pin;
    for(const [tool,count] of Object.entries(n.reasons.missing_tools).sort((a,b)=>b[1]-a[1]))
@@ -187,7 +187,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     tools:n.tools,provides:provides(n.tools).concat(Object.keys(n.tools??{}).filter(k=>k.startsWith('pkg:'))),
     // Each ready agent's model: chosen by the owner ('default': the CLI decides), and what it last ran on here.
     models:Object.fromEntries(n.agents_detail.filter(d=>d?.state==='ready').map(d=>[d.name,{configured:typeof d.model==='string'&&d.model?d.model:'default',actual:n.last.get(d.name)??null}]))})),
-   // Free slots no open task can fill, and why (HUB.md, Deficit); replenish says what would fill them.
+   // Free slots no open task can fill, and why (HUB.md, Deficit); replenish says what keeps open work from them.
    deficit:short.deficit,
    replenish:short.replenish,
    idle:false,
@@ -246,7 +246,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
      store.write(emit=>emit(idle?'hub.idle':'hub.busy','hub',idle?idleData(r):{free:r.free,running:r.running,queue_open:r.queue.open,takeable:r.queue.takeable},false));
     }
    }
-   const d=r.deficit.total;
+   // hub.low is about open work that free agents cannot take (a requirement they lack, a project they did
+   // not choose). Free agents with nothing open are idle, not short of work: hub.idle says so once.
+   const d=r.replenish.length?r.deficit.total:0;
    if(d===0){low=null;return}
    const reason=!low?'deficit':d>low.deficit?'grew':r.free>low.free?'slot-freed':null;
    if(!reason){low={deficit:Math.min(low!.deficit,d),free:Math.min(low!.free,r.free)};return}

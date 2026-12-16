@@ -755,3 +755,27 @@ test('a force waiter cannot publish a replacement attempt; joined callers also r
   expect(gh.comments.size).toBe(0);
  }finally{await h.stop()}
 });
+
+test('a writer given on an issue whose Kinetic pull request is open opens no second pull request',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed.',patch:source});
+  await h.hub.publish.idle();
+  expect(gh.pulls).toHaveLength(1);
+  // The lead gives the issue more work while that pull request is open: its result stays in Kinetic.
+  const again=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix',title:'Crash on empty input'});
+  const b=await c.next('task.assign');
+  expect(Number(b.task)).toBe(again.id);
+  await c.request('task.done',{task:b.task,attempt:b.attempt,output:'Fixed again.',patch:source});
+  await h.hub.publish.idle();
+  expect(gh.pulls).toHaveLength(1);
+  expect(events(h,'task.publish_skipped')).toEqual([{subject:String(again.id),reason:'fixed-elsewhere',
+   detail:expect.stringContaining(`Task ${a.task}'s pull request`)}]);
+  expect(h.hub.coord.task(again.id)).toMatchObject({pull_url:null,publish_error:expect.stringContaining('given on the pull request (#1000)')});
+ }finally{await h.stop()}
+});

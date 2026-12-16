@@ -9,6 +9,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   longer names one particular agent (`KINETIC_HUB_LEAD_NAME`, default
   Morsel) as the lead, and `@brain` reaches the brain again. The brain is a
   role that any brain token fills; a renamed role address follows.
+- One issue, one Kinetic pull request: a writer's result on an issue that
+  already has an open (or merged) Kinetic pull request for it no longer
+  opens a second one, also on its first publication (before, only retries
+  and restarts checked). The result stays in its task room
+  (`task.publish_skipped {reason: fixed-elsewhere}`), saying that further
+  work goes on the pull request, which takes it as a commit on its branch.
+  `task_republish {force: true}` overrides.
+- Free agents no longer ask for work. `replenish` (in `capacity`, `hub.low`
+  and on the board) dropped its "N more tasks wanted" lines and keeps only
+  what keeps open work from free agents (a missing requirement, a project
+  not chosen); `hub.low` comes only while such work waits. Idle agents are
+  fine: work answers a person or a change in a project.
 
 ## 1.1.0
 

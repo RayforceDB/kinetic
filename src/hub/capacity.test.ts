@@ -205,7 +205,7 @@ test('the deficit matches free slots to tasks they may take: ten free, ten tasks
  expect(d.deficit.by_project).toEqual([
   {repo:'octo/b',free_slots_choosing_it:6,open:0,takeable_tasks:0,missing:6,tools:[]},
   {repo:'octo/a',free_slots_choosing_it:10,open:10,takeable_tasks:10,missing:0,tools:[]}]);
- expect(d.replenish).toEqual(['octo/b: 6 more tasks wanted for 6 free slots','a: 10 open tasks in its projects need cc, which it lacks','a: 10 open tasks in its projects need make, which it lacks',
+ expect(d.replenish).toEqual(['a: 10 open tasks in its projects need cc, which it lacks','a: 10 open tasks in its projects need make, which it lacks',
   'b: 10 open tasks in its projects need cc, which it lacks','b: 10 open tasks in its projects need make, which it lacks']);
  // Who may take what: a project not chosen, a node's own owner's item.
  const mine=deficitOf([node('own',1,{clang:'1',make:'1'},['octo/a'],42),node('other',1,{clang:'1',make:'1'},['octo/b'])],[{id:1,repo:'octo/a',author_id:42,role:'fix'} as any],new Map([[1,[]]]),['octo/a','octo/b']);
@@ -218,7 +218,7 @@ test('the deficit matches free slots to tasks they may take: ten free, ten tasks
  expect(full).toMatchObject({deficit:{total:0,filled:2},replenish:[]});
 });
 
-test('hub.low when free slots run short of work, again when a slot frees or the deficit grows, spaced',async()=>{
+test('hub.low only while open work waits for what free agents lack; free agents with nothing open are not told to make work',async()=>{
  const h=await startHub({idle:{delayMs:10,quietMs:0,lowMs:300}});
  try{
   project(h,1,'octo/a');
@@ -235,22 +235,26 @@ test('hub.low when free slots run short of work, again when a slot frees or the 
   await until(()=>events(h,'hub.low').length===1);
   const low=events(h,'hub.low')[0];
   expect(low).toMatchObject({deficit:3,reason:'deficit',free:3,running:2,open:1,takeable:0,
-   by_node:[{name:'ihrfv',free:3,takeable:0,reasons:{missing_tools:{cc:1,make:1}}}],replenish:['octo/a: 3 more tasks wanted for 3 free slots on nodes with python','ihrfv: 1 open task in its projects needs cc, which it lacks','ihrfv: 1 open task in its projects needs make, which it lacks']});
+   by_node:[{name:'ihrfv',free:3,takeable:0,reasons:{missing_tools:{cc:1,make:1}}}],replenish:['ihrfv: 1 open task in its projects needs cc, which it lacks','ihrfv: 1 open task in its projects needs make, which it lacks']});
   expect((await h.tool(op,'capacity')).deficit).toMatchObject({total:3,free:3,filled:0});
   // A task finishes and the big node takes the last one: the deficit is the same, nothing is told.
   await b.request('task.done',{task:String(t1),attempt:1,output:'ok',patch:''});
   await b.next('task.assign');
   await Bun.sleep(100);
   expect(events(h,'hub.low')).toHaveLength(1);
-  // The next finish frees a slot with nothing for it: told again, once the spacing allows.
+  // The big node takes the last task: nothing open waits, so free slots are idle, not short of work.
   await b.request('task.done',{task:String(t2),attempt:1,output:'ok',patch:''});
+  await Bun.sleep(400);
+  expect(events(h,'hub.low')).toHaveLength(1);
+  expect(h.hub.capacity.report().replenish).toEqual([]);
+  // Work arrives that no free node can take (rust): told, with why.
+  h.hub.coord.pendRequires('octo/a',20,'fix',['rust']);open(h,'octo/a',20);
   await until(()=>events(h,'hub.low').length===2,2000);
-  expect(events(h,'hub.low')[1]).toMatchObject({deficit:4,reason:'grew',free:4});
-  expect(events(h,'hub.low')[1].replenish[0]).toBe('octo/a: 4 more tasks wanted for 4 free slots');
-  // Work arrives that the small node can take: the deficit falls, and nothing more is told.
+  expect(events(h,'hub.low')[1]).toMatchObject({reason:'deficit',open:1,takeable:0});
+  expect(events(h,'hub.low')[1].replenish).toContain('ihrfv: 1 open task in its projects needs rust, which it lacks');
+  // Work the small node can take: nothing more is told.
   for(let i=10;i<14;i++){h.hub.coord.pendRequires('octo/a',i,'fix',['python']);open(h,'octo/a',i)}
   await Bun.sleep(150);
-  expect(h.hub.capacity.report().deficit.total).toBe(1);
   expect(events(h,'hub.low')).toHaveLength(2);
  }finally{await h.stop()}
 });

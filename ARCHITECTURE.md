@@ -61,7 +61,7 @@ Event types (the `data` field is JSON):
 | `node.lost` | node pin | `{}` (private) |
 | `hub.capacity` | `hub` | `{agents, nodes}`: agents the online nodes offer, when it changes |
 | `hub.idle` / `hub.busy` | `hub` | Agents are free and nothing open is theirs to take, or that stopped (private, topic `capacity`; HUB.md, The brain) |
-| `hub.low` | `hub` | `{deficit, reason, free, by_node, by_project, replenish, ...}`: free slots no open task can fill, when that starts, grows or a slot frees (private, topic `capacity`; HUB.md, Deficit) |
+| `hub.low` | `hub` | `{deficit, reason, free, by_node, by_project, replenish, ...}`: open work free slots cannot take, when that starts, grows or a slot frees (private, topic `capacity`; HUB.md, Deficit) |
 | `task.stale` | task id | `{repo, number, ref, head}`: the pull request moved past the head the finished task was done for |
 | `rule.fired` | rule name | `{rule, on, repo, number, kind, head, opened, skipped}` (private, topic `rules`): a pipeline rule opened tasks (HUB.md, Rules) |
 | `pr.status` | `OWNER/REPO#N` | `{repo, number, url, head, kinetic, task?, ready_to_merge, blockers, was, added, removed}` (private, topic `items`): a pull request Kinetic works on changed its readiness, blockers or head (HUB.md, Pull request status) |
@@ -194,9 +194,9 @@ socket that misses two pings is closed. A closed socket is the event
 - **Deficit.** `capacity` matches free slots to the open tasks they may take
   (`deficitOf` in `capacity.ts`, using `takes()`), and says for each free node
   why the rest is not its own (no tasks in its projects, toolchains it lacks,
-  projects it did not choose, its owner's items) and what would fill it.
-  `hub.low` tells the brain when that starts, grows or a slot frees, so it
-  replenishes before agents sit idle.
+  projects it did not choose, its owner's items). `hub.low` tells the brain
+  only while open work waits on what free agents lack; free agents with
+  nothing open are idle, never a reason to make work.
 - **What a task requires.** A task may require toolchains on its node
   (`requires`: `python`, `cc`, `make`, `rust`, ... or `pkg:NAME`; the
   vocabulary is `REQUIREMENTS` in `src/shared/bus.ts`), its own (from

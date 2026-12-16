@@ -363,6 +363,17 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // for an older head, a newer task on the item replaced it, the item is closed, the issue already has a
  // pull request that fixes it (open or merged), or it finished too long ago. Only task_republish
  // publishes such a task.
+ // Another of Kinetic's pull requests (open or merged) that fixes this issue: one issue, one pull request.
+ // Partial work (task.scope, written when its pull request was opened) does not fix the issue; null is a
+ // pull request from before scopes, a fix.
+ function fixedByKinetic(t:Task):Skipped|null{
+  const other=db.query<{id:number,pull_url:string,merged_at:number|null},[string,number,number]>(`SELECT id,pull_url,merged_at FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='issue'
+   AND parent IS NULL AND id<>? AND pull_url IS NOT NULL AND closed_at IS NULL AND (scope IS NULL OR scope='fix') ORDER BY merged_at IS NULL,id DESC LIMIT 1`).get(t.repo,t.number,t.id);
+  if(!other)return null;
+  const n=/\/pull\/(\d+)$/.exec(other.pull_url)?.[1];
+  return new Skipped('fixed-elsewhere',`Task ${other.id}'s pull request ${other.pull_url} (${other.merged_at?'merged':'open'}) already fixes ${t.repo}#${t.number}`
+   +(other.merged_at?'':`; further work on it is given on the pull request${n?` (#${n})`:''}, which takes it as a commit on its branch`));
+ }
  async function stale(t:Task,inst:number):Promise<Skipped|null>{
   if(t.stale_at!==null)return new Skipped('stale',`Done for ${t.ref.slice(0,12)}; ${t.repo}#${t.number} has moved to a newer head since`);
   const newer=db.query<{id:number,state:string},[string,number,string,number]>(`SELECT id,state FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND id>?
@@ -374,9 +385,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(t.kind!=='issue'||!t.patch.trim())return null;
   // Partial work (task.scope, written when its pull request was opened) does not fix the issue: a fix is
   // still wanted after it. Kept when the patch is compacted; null is a pull request from before it, a fix.
-  const other=db.query<{id:number,pull_url:string,merged_at:number|null},[string,number,number]>(`SELECT id,pull_url,merged_at FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='issue'
-   AND parent IS NULL AND id<>? AND pull_url IS NOT NULL AND closed_at IS NULL AND (scope IS NULL OR scope='fix') ORDER BY merged_at IS NULL,id DESC LIMIT 1`).get(t.repo,t.number,t.id);
-  if(other)return new Skipped('fixed-elsewhere',`Task ${other.id}'s pull request ${other.pull_url} (${other.merged_at?'merged':'open'}) already fixes ${t.repo}#${t.number}`);
+  const other=fixedByKinetic(t);
+  if(other)return other;
   // A pull request by anyone that says it fixes the issue: GitHub's timeline names those that mention it.
   try{
    const r=await app!.installationCall(inst,'GET',`/repos/${t.repo}/issues/${t.number}/timeline?per_page=100`);
@@ -536,6 +546,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     }
    }
    else if(!pull&&t.patch.trim()){
+    // Never a second pull request for an issue Kinetic already has one for (a writer given on the issue
+    // while its pull request is open); task_republish with force overrides.
+    const dup=force?null:fixedByKinetic(t);
+    if(dup)return skip(t,dup);
     try{
      const scope=scopeOf(t),opened=await openPull(t,inst,people,force,scope);
      pull=opened.url;
