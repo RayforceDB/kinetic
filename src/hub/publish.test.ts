@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,fixtureBytes,gitBlobId,newBinaryDiff,startHub,type StartedHub} from './testing';
-import {commentPages,marker} from './publish';
+import {commentPages,marker,maxTries} from './publish';
 
 // Publishing on a large repository, retries after a failure, and task_republish.
 
@@ -951,12 +951,13 @@ test(`a ${kind} comment posted by a hub stopped before recording it, stale: the 
 // A comment a hub posted and was stopped before recording, on an issue with many comments: GitHub lists them
 // 100 a page, oldest first. The restart reads every page up to the first that is not full and finds the
 // comment wherever it is (page 11 and beyond); it posts a first comment, or skips stale work, only once every
-// page was read and none has the marker. A lookup it cannot finish (a page that fails or is not a list, more
-// pages than it reads) is a failure, retried: never a second comment, never a skip that loses the comment.
+// page was read and none has the marker. A lookup it cannot finish (a page that fails or is not a list, the
+// scan limit) is a failure, retried: never a second comment, never a skip that loses the comment.
 // before: other comments ahead of the task's; posted: whether the stopped hub's comment reached GitHub.
 const filler=(n:number)=>Array.from({length:n},(_,i)=>({id:1_000_000+i,body:`comment ${i}`,html_url:`https://github.com/octo/project/issues/6#issuecomment-${1_000_000+i}`}));
 for(const how of ['current','stale'] as const)
 for(const [name,before,posted] of [['on page 11',1000,true],['last on page 10',999,true],['first on page 2',100,true],
+ ['the 10,000th, last on the last page read',9999,true],['absent after 9,999 comments',9999,false],
  ['absent after exactly 10 full pages',1000,false],['absent after 3 comments',3,false]] as const)
 test(`a restart after a hub stopped ${posted?'after':'before'} posting the comment, ${how}, the marker ${name}: ${posted?'recorded, never posted again':how==='stale'?'skipped':'posted once'}`,async()=>{
  const {gh}=world();
@@ -1009,8 +1010,8 @@ test(`a restart after a hub stopped ${posted?'after':'before'} posting the comme
  }finally{if(h2)await h2.stop();else await h.stop()}
 });
 
-// The lookup cannot finish: page 11 fails (502) or is not a list, or every page it reads is full (more than
-// commentPages*100 comments). The restart neither posts nor skips: the try fails, publish_error says why, and
+// The lookup cannot finish: page 11 fails (502) or is not a list, or it reaches the scan limit (every one of the
+// commentPages pages it reads is full). The restart neither posts nor skips: the try fails, publish_error says why, and
 // the task keeps no delivery it does not know of. Once page 11 reads, the next resumption records the comment.
 for(const how of ['current','stale'] as const)
 for(const broken of ['502','not a list','too many pages'] as const)
@@ -1029,7 +1030,7 @@ test(`a restart whose comment lookup cannot finish (${broken}), ${how}: failed a
    // The first try cannot finish its lookup either: it posts nothing. The comment is put after every other one,
    // as a hub that posted it before those would have left it on a page the lookup never reaches.
    expect(comments()).toHaveLength(many);
-   expect(h.hub.coord.task(id)).toMatchObject({comment_url:null,published_at:null,publish_error:expect.stringContaining('Could not finish looking')});
+   expect(h.hub.coord.task(id)).toMatchObject({comment_url:null,published_at:null,publish_error:expect.stringContaining('scan limit reached')});
    gh.comments.get('octo/project#6')!.push({id:999,body:`Fixed.\n${marker(id)}`,html_url:'https://github.com/octo/project/issues/6#issuecomment-999'});
   }
   const mine={...comments().at(-1)!};
@@ -1054,7 +1055,7 @@ test(`a restart whose comment lookup cannot finish (${broken}), ${how}: failed a
    expect(comments().at(-1)).toEqual(mine);
    expect(h2.hub.coord.task(id)).toMatchObject({comment_url:null,published_at:null,publish_tries:tried+round+1,
     publish_error:broken==='502'?expect.stringContaining('502'):broken==='not a list'?expect.stringContaining('Invalid comments response for octo/project#6, page 11')
-     :`Could not finish looking for task ${id}'s comment: octo/project#6 has more than ${commentPages*100} comments`});
+     :`Comment lookup scan limit reached for task ${id} on octo/project#6: 100 full pages (10000 comments) read without its marker`});
    expect(events(h2,'task.publish_skipped')).toEqual([]);
   }
   if(broken==='too many pages')return;
@@ -1071,4 +1072,78 @@ test(`a restart whose comment lookup cannot finish (${broken}), ${how}: failed a
   await h2.hub.publish.idle();
   expect(asked(from)).toEqual([]);
  }finally{if(h2)await h2.stop();else await h.stop()}
+});
+
+// The scan limit: commentPages full pages (10,000 comments) read without the task's marker. Whether the item
+// has exactly 10,000 comments or more is not known, and a marker at the 10,001st is not reached: either way
+// the lookup fails with the scan limit, never "absent". Its retries come by themselves until the tries run out,
+// each reading the same pages and posting nothing; task_republish tries again, from the state the task was
+// left in, and fails the same way while the limit holds. Once the item has fewer comments, the next asked try
+// records the comment that is out (marker at 10,000) or posts the first one, once.
+for(const how of ['current','stale'] as const)
+for(const [name,many,mine] of [['10,000 comments, none with the marker',10000,false],['the marker at 10,001, beyond the limit',10000,true]] as const)
+test(`a comment lookup that reaches the scan limit (${name}), ${how}: fails with the scan limit, retried until the tries run out, never posted twice nor skipped`,async()=>{
+ const {gh}=world();
+ expect(commentPages).toBe(100);
+ gh.comments.set('octo/project#6',filler(many));
+ const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
+ try{
+  await h.hub.start();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  const asked=(from:number)=>gh.calls.slice(from).filter(c=>/^\S+ \/repos\/octo\/project\/(pulls|git\/|issues\/(6\/comments|comments\/))/.test(c));
+  const reads=Array.from({length:100},(_,i)=>`GET /repos/octo/project/issues/6/comments?per_page=100&page=${i+1}`);
+  // The first try reaches the limit and posts nothing. With mine, the task's comment is then put beyond the
+  // limit, as a hub that posted it before the 10,000 others and was stopped before recording it would leave it.
+  let from=gh.calls.length;
+  const id=await finish(h,'');
+  await h.hub.publish.idle();
+  const limit=`Comment lookup scan limit reached for task ${id} on octo/project#6: 100 full pages (10000 comments) read without its marker`;
+  expect(asked(from)).toEqual(reads);
+  expect(comments()).toHaveLength(many);
+  if(mine)comments().push({id:999,body:`Fixed.\n${marker(id)}`,html_url:'https://github.com/octo/project/issues/6#issuecomment-999'});
+  const total=comments().length;
+  if(how==='stale')h.db.run('UPDATE task SET stale_at=1 WHERE id=?',[id]);
+  // Retries by themselves until the tries run out: each reads the 100 pages and fails with the scan limit.
+  for(let i=0;i<200&&h.hub.coord.task(id)!.publish_tries<maxTries;i++)await Bun.sleep(10);
+  await h.hub.publish.idle();
+  expect(asked(from)).toEqual(Array.from({length:maxTries},()=>reads).flat());
+  expect(comments()).toHaveLength(total);
+  expect(h.hub.coord.task(id)).toMatchObject({comment_url:null,published_at:null,publish_tries:maxTries,publish_error:limit});
+  const failed=events(h,'task.publish_failed');
+  expect(failed.map(e=>e.error)).toEqual(Array.from({length:maxTries},()=>limit));
+  expect(failed.at(-1)).not.toHaveProperty('retry_at');
+  expect(events(h,'task.publish_skipped')).toEqual([]);
+  // Out of tries: nothing more by itself, at a resumption either.
+  from=gh.calls.length;
+  await Bun.sleep(100);
+  await h.hub.publish.pending();
+  await h.hub.publish.idle();
+  expect(asked(from)).toEqual([]);
+  // task_republish (forced for stale work) tries again; the limit still holds: the same failure, nothing posted.
+  const token=createToken(h.db,'brain');
+  const again=how==='stale'?{task:String(id),force:true}:{task:String(id)};
+  from=gh.calls.length;
+  expect(await h.tool(token,'task_republish',again)).toMatchObject({published:false,comment_url:null,pull_url:null,error:limit,retrying:true});
+  expect(asked(from)).toEqual(reads);
+  expect(comments()).toHaveLength(total);
+  expect(h.hub.coord.task(id)).toMatchObject({comment_url:null,published_at:null,publish_tries:1,publish_error:limit});
+  expect(events(h,'task.republish')).toEqual([{subject:String(id),tries:maxTries,error:limit}]);
+  // With one comment fewer, the next asked try reads every page: the comment that is out (now the 10,000th) is
+  // recorded, never posted again; with none, the first is posted, once.
+  comments().splice(0,1);
+  from=gh.calls.length;
+  const done=await h.tool(token,'task_republish',again);
+  expect(done).toMatchObject({published:true,already:false,pull_url:null});
+  expect(done).not.toHaveProperty('error');
+  expect(asked(from)).toEqual(mine?reads:[...reads,'POST /repos/octo/project/issues/6/comments']);
+  expect(comments()).toHaveLength(mine?total-1:total);
+  const last=comments().at(-1)!;
+  expect(last.body).toContain(marker(id));
+  expect(h.hub.coord.task(id)).toMatchObject({comment_url:last.html_url,published_at:expect.any(Number),publish_error:null});
+  expect(events(h,'task.publish_skipped')).toEqual([]);
+  from=gh.calls.length;
+  await h.hub.publish.pending();
+  await h.hub.publish.idle();
+  expect(asked(from)).toEqual([]);
+ }finally{await h.stop()}
 });

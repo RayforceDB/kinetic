@@ -49,8 +49,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   page that is not full: a comment on the 11th page or later (an item with
   over 1,000 comments) is found instead of being posted a second time, or
   its stale task skipped. A lookup that cannot finish (a page that fails or
-  is not a list, more than 10,000 comments) is a failure, retried, and never
-  taken for a comment that is not there.
+  is not a list, or the scan limit: 100 full pages, 10,000 comments, read
+  without the marker) is a failure, retried, and never taken for a comment
+  that is not there. At the limit the error says `Comment lookup scan limit
+  reached`: the item may have exactly 10,000 comments, or more.
 - Publishing an issue's pull request no longer removes the issue's
   `kinetic:ROLE` (or `kinetic`) label while a newer task of that role on the
   issue is live: the label asked for that task, and removing it cancelled it.

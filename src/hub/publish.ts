@@ -199,9 +199,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
 
  // The task's comment, found by its marker. GitHub lists an item's comments oldest first, 100 a page; every
  // page is read up to the first that is not full (an empty one after an exact multiple of 100), so null means
- // GitHub has no such comment. A search that cannot finish (a page that is not a list, more than
- // commentPages pages) is never taken for absence: it throws, the try fails and is retried, and no second
- // comment is posted nor a stale task skipped on it.
+ // GitHub has no such comment. A search that cannot finish (a page that is not a list, or the scan limit:
+ // commentPages full pages read without the marker) is never taken for absence: it throws, the try fails and
+ // is retried, and no second comment is posted nor a stale task skipped on it.
  async function findComment(t:Task,inst:number):Promise<Record<string,any>|null>{
   const path=`/repos/${t.repo}/issues/${t.number}/comments`;
   for(let page=1;page<=commentPages;page++){
@@ -211,7 +211,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(found)return record(found);
    if(list.length<100)return null;
   }
-  throw Error(`Could not finish looking for task ${t.id}'s comment: ${t.repo}#${t.number} has more than ${commentPages*100} comments`);
+  // Every page read was full: the item may have exactly commentPages*100 comments or more, which is not known.
+  throw Error(`Comment lookup scan limit reached for task ${t.id} on ${t.repo}#${t.number}: ${commentPages} full pages (${commentPages*100} comments) read without its marker`);
  }
 
  async function comment(t:Task,inst:number,people:{login:string}[],pull:string|null,rejected:string|null):Promise<string>{
