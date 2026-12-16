@@ -18,6 +18,8 @@ import type {Nodes} from './nodes';
 import type {PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
 import type {Drafts} from './drafts';
+import {isWriter} from './rules';
+import {expectedPaths,overlapsWith} from './quality';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator and brain tokens steer the hub,
@@ -48,6 +50,8 @@ export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>vo
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
 class Already{constructor(readonly value:Record<string,unknown>){}}
+// What kind of refusal an item_give met (drafts.ts gate), for the audit trail and metrics.
+const refusalKind=(text:string)=>/live writer|publishes the draft of/.test(text)?'duplicate':/no triage result/.test(text)?'triage':/writer rounds/.test(text)?'rounds':'other';
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
  const {db}=store,rest=restApi(db);
@@ -193,11 +197,16 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    }},
   'item_get':{description:'One issue or pull request whole: title, body, labels, author, the newest comments (oldest first); for a pull request its head and base, size, changed files, reviews, checks and mergeability; and Kinetic\'s tasks for it.',
    inputSchema:obj({repo:S,number:I},['repo','number']),run:a=>github(()=>items().get(repoArg(a.repo),numberArg(a.number)))},
-  'item_give':{description:'Give an item to agents with a role: adds the label kinetic:ROLE through the App, and the webhook opens the task (if it is already labelled and nothing is live, the label is put back to ask again). why (required from the lead, up to 500 characters) is what the work answers: a person\'s request, an event, a draft revision; it is kept on the task and shown in its room. Free agents are not a reason. On an issue, a writer (fix) continues the issue\'s draft: its result is the draft\'s next revision, reviewed inside Kinetic and published with draft_publish, never a pull request by itself; one writer at a time per item, and a draft gets a few writer rounds (draft_status) before a person must grant more. A read role (review, verify, ...) runs on the draft\'s current revision (on a pull request, its head) once: given again by the lead where its result stands, nothing opens and the answer is already {task, verdict}. priority applies to the task as soon as it opens, and so does requires (only nodes with those toolchains take it; omitted, the role\'s apply). instructions (private, up to 16 KiB) are what this one task needs past the role\'s reusable prompt: scope, what to avoid, what the last review found, when it is done; the agent gets them right after the role\'s prompt, and a live task gets them at once. note is PUBLIC: posted on the item as a short comment, signed as Kinetic\'s coordinator, saying why.',
-   inputSchema:obj({repo:S,number:I,role:S,why:{type:'string',maxLength:whyLimit,description:'Why this work is given: the request, event or draft revision it answers (required from the lead)'},priority:I,requires:requiresSchema,instructions:{type:'string',description:'Private, for the agent: what this task needs past its role (scope, what to avoid, findings to address, acceptance)'},note:{type:'string',description:'Public comment on the item'}},['repo','number','role']),
+  'item_give':{description:'Give an item to agents with a role: adds the label kinetic:ROLE through the App, and the webhook opens the task (if it is already labelled and nothing is live, the label is put back to ask again). why (required from the lead, up to 500 characters) is what the work answers: a person\'s request, an event, a draft revision; it is kept on the task and shown in its room. Free agents are not a reason. On an issue, a writer (fix) continues the issue\'s draft: its result is the draft\'s next revision, reviewed inside Kinetic and published with draft_publish, never a pull request by itself; one writer at a time per item, and a draft gets a few writer rounds (draft_status) before a person must grant more. Triage first: the lead\'s first writer on an issue with no draft needs a finished triage (role triage: scope, PATHS and ACCEPT lines) and is refused otherwise, unless trivial is true (a typo, a one-line change everyone agrees on) with why saying so. When the writer\'s expected paths (its draft\'s files, else its triage\'s PATHS) touch other live work in the project, the answer lists them in overlaps: merge or order the items; the hub does not block. A read role (review, verify, ...) runs on the draft\'s current revision (on a pull request, its head) once: given again by the lead where its result stands, nothing opens and the answer is already {task, verdict}. priority applies to the task as soon as it opens, and so does requires (only nodes with those toolchains take it; omitted, the role\'s apply). instructions (private, up to 16 KiB) are what this one task needs past the role\'s reusable prompt: scope, what to avoid, what the last review found, when it is done; the agent gets them right after the role\'s prompt, and a live task gets them at once. note is PUBLIC: posted on the item as a short comment, signed as Kinetic\'s coordinator, saying why.',
+   inputSchema:obj({repo:S,number:I,role:S,why:{type:'string',maxLength:whyLimit,description:'Why this work is given: the request, event or draft revision it answers (required from the lead)'},priority:I,requires:requiresSchema,instructions:{type:'string',description:'Private, for the agent: what this task needs past its role (scope, what to avoid, findings to address, acceptance)'},note:{type:'string',description:'Public comment on the item'},
+    trivial:{...B,description:'A writer on an issue without triage: the lead says the issue is trivial, and why says why'}},['repo','number','role']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number),role=String(a.role??'');
-    const why=whyArg(a.why,c);
+    if(a.trivial!==undefined&&typeof a.trivial!=='boolean')throw new ToolError('trivial is true or false');
+    const trivial=a.trivial===true;
+    let why=whyArg(a.why,c);
+    if(trivial&&why===undefined)throw new ToolError('trivial needs why: say why the issue needs no triage');
+    if(trivial&&why!==undefined)why=`Trivial, no triage: ${why}`;
     if(a.priority!==undefined&&(!Number.isSafeInteger(a.priority)||Math.abs(a.priority)>1_000_000))throw new ToolError('priority is a whole number');
     if(a.note!==undefined&&(typeof a.note!=='string'||!a.note.trim()||a.note.length>4096))throw new ToolError('note is 1 to 4096 characters');
     const text=a.instructions===undefined?undefined:instructionsArg(a.instructions);
@@ -206,11 +215,12 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     let requires:{task:string}|{pending:true}|undefined;
     let instructions:{task:string,delivered:boolean}|{pending:true}|undefined;
     let whyAt:{task:string}|{pending:true}|undefined;
+    let refused:string|undefined;
     const given=await github(()=>items().give(repo,number,role,(kind,name)=>{
      // The draft's word first (drafts.ts): one writer per item, its rounds, one result per revision.
      if(options.drafts&&c.kind==='brain'){
-      const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='brain',operator:c.scope==='operator',name:c.name});
-      if(g&&'refuse' in g)throw new ToolError(g.refuse);
+      const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='brain',operator:c.scope==='operator',name:c.name,trivial});
+      if(g&&'refuse' in g){refused=g.refuse;throw new ToolError(g.refuse)}
       if(g&&'already' in g)throw new Already(g.already);
      }
      const t=coord.liveTasks(repo,number).find(t=>t.role===role);
@@ -232,6 +242,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      }
     })).catch(e=>{
      if(e instanceof Already)return {already:e.value};
+     // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
+     if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused:refusalKind(refused),...why?{why}:{}},c);
      if(whyAt&&'pending' in whyAt)coord.dropPendingWhy(repo,number,role);
      if(priority&&'pending' in priority)coord.dropPendingPriority(repo,number,role);
      if(instructions&&'pending' in instructions)coord.dropPendingInstructions(repo,number,role);
@@ -243,10 +255,15 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      return {repo,number,role,already:given.already};
     }
     const note=a.note!==undefined?await github(()=>items().comment(given.repo,number,String(a.note))):null;
-    audit('action.item_give',`${given.repo}#${number}`,{repo:given.repo,number,role,label:given.label,...why?{why}:{},...a.priority!==undefined?{priority:a.priority}:{},
+    // Independence (quality.ts): a writer whose expected paths touch other live work in the project.
+    const expected=given.kind==='issue'&&isWriter(given.role)?expectedPaths(db,given.repo,number):null;
+    const touching=expected?overlapsWith(db,given.repo,number,expected.paths):[];
+    const overlaps=touching.length?{paths:expected!.paths.slice(0,50),source:expected!.source,with:touching,
+     note:`${given.role} on ${given.repo}#${number} is expected to touch paths that live work on ${touching.map(w=>`#${w.number}`).join(', ')} touches too. The hub does not block it: merge the items, or order them (withdraw this writer until the other is merged).`}:undefined;
+    audit('action.item_give',`${given.repo}#${number}`,{repo:given.repo,number,role,label:given.label,...why?{why}:{},...trivial?{trivial}:{},...overlaps?{overlaps:touching.map(w=>w.number)}:{},...a.priority!==undefined?{priority:a.priority}:{},
      ...text!==undefined?{instructions:Buffer.byteLength(text.trim())}:{},...needs!==undefined?{requires:needs}:{},...note?{comment:note.url}:{}},c);
     return {...given,...given.task!==undefined?{task:String(given.task)}:{},...whyAt?{why:{value:why,...whyAt}}:{},...priority?{priority:{value:a.priority,...priority}}:{},
-     ...instructions?{instructions}:{},...requires?{requires:{value:needs,...requires}}:{},...note?{comment_url:note.url}:{}};
+     ...instructions?{instructions}:{},...requires?{requires:{value:needs,...requires}}:{},...note?{comment_url:note.url}:{},...overlaps?{overlaps}:{}};
    }},
   'item_withdraw':{description:'Withdraw an item from agents: removes its kinetic labels (or only the one for role) through the App, and the webhook cancels the live tasks.',
    inputSchema:obj({repo:S,number:I,role:S},['repo','number']),
@@ -342,7 +359,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    inputSchema:obj({repo:S,number:I},['repo','number']),run:a=>github(()=>prs().get(repoArg(a.repo),numberArg(a.number)))},
   'prs_status':{description:'pr_status for every pull request Kinetic has a part in (it opened it, or works or worked on it lately), in one project or all: ready ones first. state open (default) or all (also merged and closed ones Kinetic opened).',
    inputSchema:obj({repo:S,state:{type:'string',enum:['open','all']}}),run:a=>github(()=>prs().list(a.repo===undefined?null:repoArg(a.repo),a.state==='all'?'all':'open'))},
-  'draft_status':{description:'An issue\'s draft: work on an issue is iterated inside Kinetic before GitHub sees it. Its revisions (each a writer\'s result, with who wrote it and the files it changes), the current revision, the roles the project\'s rules require on it (rules on draft.revised) with their verdicts there, what runs, the blockers to publishing it, ready, whether and where it is published, and its writer rounds (budget, granted, used, left; past them the hub gives no writer and asks the maintainers and operators). Read it before draft_publish and before giving another writer.',
+  'draft_status':{description:'An issue\'s draft: work on an issue is iterated inside Kinetic before GitHub sees it. Its revisions (each a writer\'s result, with who wrote it and the files it changes), the current revision, the roles the project\'s rules require on it (rules on draft.revised) with their verdicts there, what runs, the blockers to publishing it, ready, whether and where it is published, its writer rounds (budget, granted, used, left; past them the hub gives no writer and asks the maintainers and operators), and overlaps: other live drafts or writers in the project whose paths touch its latest revision\'s files (merge or order them). Read it before draft_publish and before giving another writer.',
    inputSchema:obj({repo:S,number:I},['repo','number']),run:async a=>{
     const s=await draftsArg().status(repoArg(a.repo),numberArg(a.number));
     if(!s)throw new ToolError(`${a.repo}#${a.number} has no draft`);
@@ -365,7 +382,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:a=>{coord.prioritize(id(a.id),a.priority);return {ok:true}}},
   'task_cancel':{description:'Cancel a live task; its agent is told to stop.',inputSchema:obj({id:taskId,reason:S},['id']),run:a=>{coord.cancel(id(a.id),String(a.reason??'cancelled by an operator'));return {ok:true}}},
   'task_reopen':{description:'Reopen an ended task, keeping its journal and patch; its verdict and whether it changed files are cleared until the new attempt finishes.',inputSchema:obj({id:taskId},['id']),run:a=>{coord.reopen(id(a.id));return {ok:true}}},
-  'capacity':{description:'What the agents online can take now: nodes online and held, agents offered, running and free, tasks waiting on a person, the queue (open, takeable by a free agent now, by project and role), each coding-agent CLI (nodes it is enabled and ready on, free slots there, the earliest end of a quota, the models chosen for it and the ones it last actually ran on), each project (nodes choosing it, their free agents, its open and takeable tasks), each node (with its kinetic version and whether it is outdated or updating), the latest release and how many nodes online are older, idle: agents are free and nothing open is theirs to take, deficit: free slots no open task can fill (a matching of slots to tasks they may take) with why per free node (projects without tasks, missing toolchains, projects not chosen, own items) and per project, and replenish: what keeps open work from free agents (a missing requirement, a project not chosen). Free agents with nothing open are not a reason to give work: work answers a person or a change in a project.',
+  'capacity':{description:'What the agents online can take now: nodes online and held, agents offered, running and free, tasks waiting on a person, the queue (open, takeable by a free agent now, by project and role), each coding-agent CLI (nodes it is enabled and ready on, free slots there, the earliest end of a quota, the models chosen for it and the ones it last actually ran on), each project (nodes choosing it, their free agents, its open and takeable tasks), each node (with its kinetic version and whether it is outdated or updating), the latest release and how many nodes online are older, idle: agents are free and nothing open is theirs to take, deficit: free slots no open task can fill (a matching of slots to tasks they may take) with why per free node (projects without tasks, missing toolchains, projects not chosen, own items) and per project, replenish: what keeps open work from free agents (a missing requirement, a project not chosen), and overlaps: pairs of live drafts or writers in one project whose paths touch (a draft\'s latest files, else its triage\'s PATHS), to merge or order. Free agents with nothing open are not a reason to give work: work answers a person or a change in a project.',
    inputSchema:obj({}),run:()=>{if(!options.capacity)throw new ToolError('Not available');return options.capacity.report()}},
   'nodes_list':{description:'Every node, as the board\'s Nodes view shows it: owner, name, version, online, hold, agents offered and its limit, paused and why, chosen projects, each coding-agent CLI with its state, the model chosen for it and the one it last ran on, the tasks running (with their models), usage today and in total, the last week\'s outcomes, and updates: latest (the newest release), update_available, update (mode auto|off, updater attached, state current|available|draining|updating) and updated (from, at). Nodes replaced by a reinstall on the same machine (replaced_by: the node that took their place) or forgotten are left out unless replaced is true.',
    inputSchema:obj({replaced:B}),run:a=>{if(!options.nodes)throw new ToolError('Not available');return {nodes:options.nodes.list({kind:'brain'},{replaced:a.replaced===true})!.nodes}}},

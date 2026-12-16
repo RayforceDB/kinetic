@@ -3,6 +3,7 @@ import {isWriter} from './rules';
 import {createRoom,itemRoom,taskOf} from './rooms';
 import type {Emit,Store} from './store';
 import type {Access} from './access';
+import {overlapsWith,triageOf} from './quality';
 
 // Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
 // writer's result on an issue is not published when it finishes: it becomes the next revision of the
@@ -115,7 +116,9 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
  revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number,compacted?:boolean}[],
  required_roles:string[],verdicts:{role:string,task:string,state:string,verdict:string|null,by:string|null,current:boolean}[],
  running:{role:string,task:string,state:string,revision:number|null}[],blockers:DraftBlocker[],ready:boolean,
- rounds:{budget:number,granted:number,used:number,left:number,question:number|null}};
+ rounds:{budget:number,granted:number,used:number,left:number,question:number|null},
+ // Other live work in the project whose paths touch this draft's (quality.ts): the lead merges or orders them.
+ overlaps:ReturnType<typeof overlapsWith>};
 type Required=(d:Draft,last:Revision)=>Promise<string[]>;
 
 export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Required,contributors?:(task:number)=>{login:string}[]}={}){
@@ -166,7 +169,8 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
   const u=used(d);
   return {repo:d.repo,number:d.number,draft:d.id,state:d.state,base_ref:d.base_ref,base:d.base,pull_url:d.pull_url,published_rev:d.published_rev,
    revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
-   rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question}};
+   rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question},
+   overlaps:d.state==='closed'?[]:overlapsWith(db,d.repo,d.number,JSON.parse(last.files) as string[])};
  }
 
  // Asks the project's maintainers and the operators to decide on another writer round, once per
@@ -200,9 +204,10 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
 
  // What an item_give for (item, role) does about the draft, before any label is added: null goes on;
  // already, a read role whose result at the current revision (or head) stands, opens nothing; refuse
- // says why nothing may open. lead: the caller is a lead token (the round budget and already apply to
- // it); operator: an operator token, whose writer past the budget grants one more round.
- function gate(repo:string,number:number,kind:'pr'|'issue',role:string,who:{lead:boolean,operator:boolean,name:string}):
+ // says why nothing may open. lead: the caller is a lead token (the round budget, already and triage
+ // first apply to it); operator: an operator token, whose writer past the budget grants one more round.
+ // trivial: the lead says the issue needs no triage before a writer (item_give trivial, with its why).
+ function gate(repo:string,number:number,kind:'pr'|'issue',role:string,who:{lead:boolean,operator:boolean,name:string,trivial?:boolean}):
   {already:{task:string,verdict:string|null,revision?:number,head?:string}}|{refuse:string}|null{
   const writer=isWriter(role);
   if(kind==='pr'){
@@ -220,8 +225,17 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
    const other=db.query<{id:number,role:string},[string,number,string]>(`SELECT id,role FROM task WHERE lower(repo)=lower(?) AND number=? AND parent IS NULL AND ${live} AND role<>?`)
     .all(repo,number,role).find(t=>isWriter(t.role));
    if(other)return {refuse:`${repo}#${number} has a live writer, ${other.role} (task ${other.id}): one line of work per item. Give it instructions (task_instruct) instead.`};
-   if(!d||!spent(d))return null;
-   if(db.query(`SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND ${live}`).get(repo,number,role))return null;
+   // Triage first (design G): done is agreed before code. A lead's first writer on an issue without a
+   // draft needs a finished triage, unless the lead says the issue is trivial. Only where the project
+   // has a triage role (hub-wide or its own): without one there is nothing to give first.
+   const again=!!db.query(`SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND ${live}`).get(repo,number,role);
+   const triages=()=>!!db.query("SELECT 1 FROM role WHERE name='triage' AND (project='' OR lower(project)=lower(?))").get(repo);
+   if(who.lead&&kind==='issue'&&!d&&!again&&!who.trivial&&triages()&&!triageOf(db,repo,number)){
+    const running=db.query<{id:number},[string,number]>(`SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role='triage' AND parent IS NULL AND ${live}`).get(repo,number);
+    return {refuse:`${repo}#${number} has no triage result yet${running?`: triage (task ${running.id}) is running; give ${role} once it finished`:`: give it to triage first (item_give role triage), which agrees the scope, the paths and the acceptance criteria before code`}. `+
+     `If the issue is trivial (a typo, a one-line change everyone agrees on), give ${role} with trivial: true and say why.`};
+   }
+   if(!d||!spent(d)||again)return null;
    if(who.operator){grant(d,{token:who.name});return null}
    if(!who.lead)return null;
    const q=ask(d,`The lead asked for another ${role}.`);

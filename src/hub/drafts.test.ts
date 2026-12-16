@@ -90,7 +90,7 @@ test('an issue\'s result is a draft revision: reviewed inside Kinetic on drafts-
   expect(review2).toMatchObject({draft_rev:2});
   const rb=await newer.next('task.assign');
   expect(rb).toMatchObject({task:String(review2.id),draft:{revision:2,patch:rev2}});
-  await newer.request('task.done',{task:rb.task,attempt:rb.attempt,output:'Sound.\nVERDICT: approve',patch:''});
+  await newer.request('task.done',{task:rb.task,attempt:rb.attempt,output:'Sound.\nRAN: bun test, 12 pass\nVERDICT: approve',patch:''});
   await h.hub.publish.idle();
   status=await h.tool(lead,'draft_status',{repo,number:6});
   expect(status).toMatchObject({revision:2,ready:true,blockers:[],rounds:{used:1,left:2}});
@@ -275,7 +275,7 @@ test('a review whose draft revision and own work exceed a bus frame starts afres
   const a=await b.next('task.assign');
   expect(a).toMatchObject({task:String(r.id),patch:''});
   expect(a.draft.patch).toHaveLength(1_500_000);
-  await b.request('task.done',{task:a.task,attempt:a.attempt,output:'Fine.\nVERDICT: approve',patch:''});
+  await b.request('task.done',{task:a.task,attempt:a.attempt,output:'Fine.\nCHECKED: the new bound against the issue\nVERDICT: approve',patch:''});
   // A revision that alone is more than a frame can never be sent: the task ends, said in its room.
   h.db.run('UPDATE draft_revision SET patch=?',['"'.repeat(2_100_000)]);
   const v=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'verify',title:'Crash on empty input'});

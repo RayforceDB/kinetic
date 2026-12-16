@@ -141,6 +141,9 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  if(a.kind==='pr'||a.draft?.patch!==undefined)lines.push('',`If you review or audit the ${a.kind==='pr'?'pull request':'draft revision'} rather than change it, make the last line of your final message exactly VERDICT: approve (it can be merged as it is), `+
   'VERDICT: changes (it needs changes first) or VERDICT: comment (you cannot tell). '+
   'The hub reads only that line: a verdict in any other form (PASS, FAIL, LGTM, request changes) counts as none, and a review or audit the project requires counts as passing only with VERDICT: approve.');
+ // The hub counts an approval of a draft revision only with evidence (hub/quality.ts, evidenceSaid).
+ if(a.draft?.patch!==undefined)lines.push('','Before the VERDICT line, say what you ran and checked, one line each: RAN: followed by a command you ran and its outcome (RAN: bun test src/a.test.ts, 42 pass), '+
+  'CHECKED: followed by what you read or verified and against what (CHECKED: the acceptance criteria against the new tests). VERDICT: approve without at least one RAN: or CHECKED: line counts as VERDICT: comment.');
  // The hub proposes partial work on an issue without closing the issue (hub/scope.ts, scopeOf).
  if(a.kind==='issue')lines.push('','If your change does only part of what the issue asks, add a line to your final message that is exactly SCOPE: partial: the pull request then refers to the issue without closing it. '+
   'A change to documentation or tests only is taken as partial; if it is the whole fix (the issue is about the docs or the tests), add a line SCOPE: fix.');

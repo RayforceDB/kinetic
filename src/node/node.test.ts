@@ -302,6 +302,21 @@ test('a handoff released by the hub ends the run as handed off',async()=>{
  await t.close();
 });
 
+test('a writer that continues a draft runs on the agent the hub asks for (prefer_agent) when it is ready here, else as usual',async()=>{
+ const t=node('slow',{agents:['codex','gemini']});
+ await t.bus.waitFor(g=>g.method==='ready');
+ // Without the hint the least busy agent that started longest ago goes first; both are idle, so the
+ // hint decides each time.
+ await t.bus.call('task.assign',{...assignment(),prefer_agent:'gemini'});
+ await t.bus.waitFor(()=>t.calls().length===1);
+ expect(t.calls()[0]!.agent).toBe('gemini');
+ // An agent not enabled here is no reason to refuse: the node chooses.
+ await t.bus.call('task.assign',{...assignment({task:'t2',number:4}),prefer_agent:'opencode'});
+ await t.bus.waitFor(()=>t.calls().length===2);
+ expect(t.calls()[1]!.agent).toBe('codex');
+ await t.close();
+});
+
 test('an unknown key is told apart from being offline',async()=>{
  const s=paired(),bus=fakeBus({devices:[]});
  const states:string[]=[];

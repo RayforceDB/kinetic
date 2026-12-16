@@ -1,7 +1,8 @@
 import {createHash,randomBytes} from 'node:crypto';
-import {effortRank,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
+import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
-import {publishedWriter,revise,reviewsDraft,revisionAt,startFrom} from './drafts';
+import {latestRevision,publishedWriter,revise,reviewsDraft,revisionAt,startFrom} from './drafts';
+import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {REQUIREMENTS as REQ} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
 
@@ -221,6 +222,17 @@ export function coordinator(store:Store,origin?:string){
  }
  // A note from the hub in a task's room; in an item's room it carries the task it is about.
  const hubNote=(emit:Emit,room:string,text:string,task?:number)=>emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[],...task!==undefined&&itemOf(room)?{task}:{}},false);
+ // The attempt that wrote a draft revision: its node and agent CLI, or null.
+ const writerOf=(draft:number,n:number)=>{
+  const r=revisionAt(db,draft,n);
+  return r?db.query<{node:string,agent:string|null},[number,number]>('SELECT node,agent FROM attempt WHERE task=? AND n=?').get(r.task,r.attempt)??null:null;
+ };
+ // A writer that continues a draft from its latest revision: who wrote that revision (continuity).
+ const continues=(t:Task)=>{
+  if(t.parent!==null||t.kind!=='issue'||t.draft==null||!t.draft_rev||reviewsDraft(t))return null;
+  const last=latestRevision(db,t.draft);
+  return last&&last.n===t.draft_rev?writerOf(t.draft,last.n):null;
+ };
  // Why a task exists (task.why): the lead's reason (item_give), or a rule's trigger. Shown in its room.
  function explainIn(emit:Emit,id:number,why:string,by?:By){
   db.run('UPDATE task SET why=? WHERE id=?',[why,id]);
@@ -590,12 +602,21 @@ export function coordinator(store:Store,origin?:string){
     // An account whose attempt failed or was handed back waits while someone else is eligible.
     const tried=new Set(db.query<{who:string},[number]>("SELECT DISTINCT coalesce('a'||account,'n'||node) AS who FROM attempt WHERE task=? AND outcome IN ('failed','yield','handoff')").all(t.id).map(r=>r.who));
     const who=(n:typeof nodes[number])=>n.account!==null?'a'+n.account:'n'+n.pin;
-    const fresh=eligible.filter(n=>!tried.has(who(n)));
-    const pool=(fresh.length?fresh:eligible).filter(n=>n.running<n.agents);
+    // Review independence (HUB.md, Independence and evidence): a review of a draft revision is not run on
+    // the node that wrote the revision while any other eligible node is online, even a busy one (the
+    // review waits for it); only when no other node online may take it does the writer's node review.
+    const wrote=reviewsDraft(t)?writerOf(t.draft!,t.draft_rev!):null;
+    const others=wrote?eligible.filter(n=>n.pin!==wrote.node):eligible;
+    const candidates=others.length?others:eligible;
+    const fresh=candidates.filter(n=>!tried.has(who(n)));
+    const pool=(fresh.length?fresh:candidates).filter(n=>n.running<n.agents);
     if(!pool.length)continue;
-    // The least busy node first, then the one waiting longest.
+    // The least busy node first, then the one waiting longest; continuity first for a writer that
+    // continues a draft: the node that wrote the latest revision, when it is free (its agent CLI is
+    // asked for in the assignment: prefer_agent).
     pool.sort((a,b)=>a.running/a.agents-b.running/b.agents||a.seen_at-b.seen_at);
-    const n=pool[0]!;
+    const last=continues(t);
+    const n=(last&&pool.find(n=>n.pin===last.node))??pool[0]!;
     const assign=assignTo(t.id,n);
     if(!assign)continue;
     n.running++;n.seen_at=store.now();
@@ -635,6 +656,17 @@ export function coordinator(store:Store,origin?:string){
    if(t.parent===null&&t.draft!=null&&t.draft_rev!=null&&t.draft_rev>0){
     const rev=reviewsDraft(t)?revisionAt(db,t.draft,t.draft_rev):null;
     assign.draft={revision:t.draft_rev,...rev?{patch:rev.patch}:{}};
+   }
+   // Continuity: the agent CLI that wrote the revision a writer continues, which its node prefers.
+   const last=continues(t);
+   if(last?.agent&&isAgent(last.agent))assign.prefer_agent=last.agent;
+   // Done is agreed before code: the issue's triage's acceptance criteria, for its writers and reviews.
+   if(t.parent===null&&t.kind==='issue'&&t.role!=='triage'){
+    const tr=triageOf(db,t.repo,t.number),accept=acceptanceSaid(tr?.output);
+    if(tr&&accept.length){
+     const text=`## Acceptance criteria (from triage, task ${tr.id})\n\n${accept.map(c=>`- ${c}`).join('\n')}\n\nA writer works to these; a review checks the change against each and says which hold.`;
+     assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
+    }
    }
    // One frame carries it: a review of a draft starts afresh without what an earlier attempt changed (a
    // review leaves no changes), then the oldest journal entries go. Still too large, assignTo ends the task.
@@ -685,10 +717,14 @@ export function coordinator(store:Store,origin?:string){
     const late=a.outcome==='lost'||a.outcome==='yield';
     if(a.outcome!==null&&!(late&&t.state==='open'&&t.attempts===a.n))throw new Refused('stale','The attempt has ended');
     db.run("UPDATE attempt SET outcome='done',reason=NULL,ended_at=? WHERE task=? AND n=?",[store.now(),t.id,a.n]);
-    const verdict=verdictOf(p.output);
+    let verdict=verdictOf(p.output);
+    // An approval of a draft revision says what it ran or checked (RAN:, CHECKED:), or it counts as comment.
+    const unproven=verdict==='approve'&&reviewsDraft(t)&&!evidenceSaid(p.output);
+    if(unproven)verdict='comment';
     // changed outlives the patch, which retention.ts compacts away (prs.ts reads it).
     db.run("UPDATE task SET state='done',output=?,patch=?,ended_at=?,verdict=?,changed=? WHERE id=?",[p.output,p.patch,store.now(),verdict,p.patch.trim()?1:0,t.id]);
-    emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{}},true);
+    emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{},...unproven?{unproven:true}:{}},true);
+    if(unproven)hubNote(emit,roomOfTask(db,t.id),'VERDICT: approve without a line saying what was run or checked (RAN: or CHECKED:) counts as comment: the approval is not counted.',t.id);
     // An issue's result becomes its draft's next revision (drafts.ts), in this same write, so whatever
     // hears task.done sees the revision.
     revise(emit,db,store.now(),{...t,patch:p.patch});

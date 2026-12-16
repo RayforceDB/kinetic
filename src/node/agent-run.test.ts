@@ -250,6 +250,14 @@ test('an issue\'s agent is told about SCOPE: partial and SCOPE: fix; a pull requ
  expect(pr).toContain('VERDICT: approve');
 });
 
+test('a review of a draft revision is asked for RAN and CHECKED lines before its verdict; a writer is not',()=>{
+ const review=buildPrompt({...assignment(),draft:{revision:2,patch:'diff --git a/x b/x\n'}}),writer=buildPrompt({...assignment(),draft:{revision:2}});
+ expect(review).toContain('RAN: followed by a command you ran');
+ expect(review).toContain('without at least one RAN: or CHECKED: line counts as VERDICT: comment');
+ expect(writer).not.toContain('RAN:');
+ expect(buildPrompt({...assignment(),kind:'pr',number:9})).not.toContain('RAN:');
+});
+
 test('a room message the hub pushes reaches the running agent through its hook, and the hub hears delivered then read',async()=>{
  const h=harness('inbox');
  await new Promise<void>(r=>{const t=setInterval(()=>{if(h.run.progress().phase==='running'&&h.of('task.journal').length){clearInterval(t);r()}},20)});

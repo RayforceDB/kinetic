@@ -151,6 +151,9 @@ export type TaskAssign = {
   // The room the task's agent talks in: its item's room (#OWNER/REPO/N), or #task/ID for a subtask
   // and for tasks that had their own thread before 1.2.0. Older hubs leave it out: #task/ID.
   room?: string;
+  // The coding-agent CLI that wrote the draft revision a writer continues (1.2.0): the node runs the task
+  // with it when it is ready there, else chooses as usual. Older nodes ignore the field.
+  prefer_agent?: string;
 };
 export type TaskCancel = { task: string; attempt: number; reason: string };
 export type Subscribe = { topics: string[]; since?: number };
@@ -367,6 +370,7 @@ export const checkFromHub = {
     && (p.parent === undefined || str(p.parent, 128))
     && (p.instructions === undefined || text(p.instructions, limits.instructions))
     && (p.draft === undefined || (isObj(p.draft) && pos(p.draft.revision) && (p.draft.patch === undefined || text(p.draft.patch, limits.patch))))
+    && (p.prefer_agent === undefined || isAgent(p.prefer_agent))
     && (p.mcp === undefined || (isObj(p.mcp) && typeof p.mcp.url === 'string' && /^https?:\/\//.test(p.mcp.url) && str(p.mcp.token, 256))) ? p as TaskAssign : null,
   'task.cancel': (p: unknown): TaskCancel | null => isObj(p) && task(p) && text(p.reason, 1024) ? p as TaskCancel : null,
   'room.message': (p: unknown): RoomDelivery | null => isObj(p) && task(p) && pos(p.seq) && isRoom(p.room) && isObj(p.from)

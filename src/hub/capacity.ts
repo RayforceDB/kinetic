@@ -4,6 +4,7 @@ import {provides,runsNeeds,unmet} from '../shared/bus';
 import type {HubEvent,Store} from './store';
 import {lastModelsOf} from './nodes';
 import {newer} from '../shared/version';
+import {overlaps} from './quality';
 
 // What the agents online can take now (HUB.md, The brain: capacity): how many are free, on which
 // nodes, for which projects, and whether the queue holds anything they could take. The brain reads it
@@ -191,6 +192,8 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    // Free slots no open task can fill, and why (HUB.md, Deficit); replenish says what keeps open work from them.
    deficit:short.deficit,
    replenish:short.replenish,
+   // Live drafts and writers of one project whose paths touch (quality.ts), at most 20: the lead merges or orders them.
+   overlaps:overlaps(db,null,20),
    idle:false,
   };
   r.idle=r.free>0&&takeable.length===0;

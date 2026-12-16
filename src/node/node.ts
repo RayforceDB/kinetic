@@ -175,7 +175,8 @@ export function startNode(o:NodeOptions){
    record(db,'handed-off',`${label(a)} · not taken: ${why?.why??'no agent runs its model and effort'}`);
    return refuse(`no agent runs ${a.role.name}'s model and effort: ${why?.why??''}`);
   }
-  const agent=choose(fits);
+  // Continuity: the agent that wrote the draft revision this task continues, when it fits here.
+  const agent=a.prefer_agent&&fits.includes(a.prefer_agent as AgentName)&&bin(a.prefer_agent as AgentName)?a.prefer_agent as AgentName:choose(fits);
   if(!agent)return refuse('no enabled agent is installed');
   const run0=plans.get(agent) as Extract<Plan,{ok:true}>;
   picked.set(agent,++picks);
