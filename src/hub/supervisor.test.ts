@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test';
-import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync,existsSync} from 'node:fs';
+import {renameSync,symlinkSync,mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -9,7 +9,7 @@ const old='a'.repeat(40),next='b'.repeat(40);
 // long deadlines inside the isolated test runner.
 const runner=`
 import {supervise} from ${JSON.stringify(join(import.meta.dir,'supervisor.ts'))};
-import {appendFileSync,existsSync,mkdirSync,copyFileSync,rmSync} from 'node:fs';
+import {readFileSync,appendFileSync,existsSync,mkdirSync,copyFileSync,rmSync} from 'node:fs';
 const timeout=setTimeout,interval=setInterval;
 globalThis.setTimeout=(fn,ms)=>timeout(fn,ms===60000?550:ms===300000?900:ms===30000?150:ms===5000?200:ms);
 globalThis.setInterval=(fn,ms)=>interval(fn,ms===900000?100:ms);
@@ -20,9 +20,11 @@ await supervise('.', '${old}', 'hub.db', ['auto','quarantine'].includes(process.
   appendFileSync('events','aborted\\n');return null;
  }
  await Bun.sleep(50);
- if(id!=='${old}')return null;
+ const retention=process.env.MODE==='retention';
+ if(!retention&&id!=='${old}')return null;
+ const target=retention?readFileSync('target','utf8'):'${next}';
  if(skip){appendFileSync("events","skip "+skip+"\\n");return skip} // Exercise the guard even if stage returns the SHA.
- const dest=root+'/releases/${next}';
+ const dest=root+'/releases/'+target;
  if(existsSync(dest))throw Error('already staged');
  mkdirSync(dest+'/src/hub',{recursive:true});
  copyFileSync('fixture.ts',dest+'/src/hub/kinetic-hub.ts');
@@ -30,7 +32,7 @@ await supervise('.', '${old}', 'hub.db', ['auto','quarantine'].includes(process.
   rmSync('pause');appendFileSync('events','published\\n');
   await new Promise(resolve=>signal.addEventListener('abort',resolve));
  }
- return '${next}';
+ return target;
 });`;
 const fixture=`
 import {Database} from 'bun:sqlite';
@@ -43,7 +45,7 @@ const db=new Database(Bun.argv[3].slice(5));
 db.exec('PRAGMA journal_mode=WAL;CREATE TABLE IF NOT EXISTS notes(note TEXT)');
 const write=value=>db.run('INSERT INTO notes VALUES (?)',[value]);
 const mode=process.env.MODE;
-const candidate=id==='${next}';
+const candidate=id==='${next}'&&mode!=='retention';
 process.once('disconnect',()=>process.exit(1));
 process.once('SIGTERM',()=>{log('stop');db.close();process.exit(0)});
 let stale;
@@ -109,11 +111,18 @@ async function run(mode:string,body:(f:{wait:(event:string)=>Promise<void>,resta
  const dir=join(root,'releases',old,'src/hub');
  mkdirSync(dir,{recursive:true});
  writeFileSync(join(dir,'kinetic-hub.ts'),fixture);
+ symlinkSync('releases/'+old,join(root,'bootstrap'));
  writeFileSync(join(root,'fixture.ts'),fixture);
  writeFileSync(join(root,'runner.ts'),runner);
  writeFileSync(join(root,'events'),'');
  writeFileSync(join(root,'request'),'');
+ if(mode==='retention')writeFileSync(join(root,'target'),next);
  if(mode==='receipt')writeFileSync(join(root,'ready'),old+'\n'); // Same-SHA crash residue.
+ if(mode==='legacy-pin'){
+  mkdirSync(join(root,'releases',next)); // Untracked and incomplete.
+  writeFileSync(join(root,'supervisor.json'),JSON.stringify({active:old,db:join(root,'hub.db'),pending:next,rollback:false}));
+  rmSync(join(root,'request'));
+ }
  if(mode==='snapshot')mkdirSync(join(root,'.rollback.db'));
  if(mode==='quarantine')writeFileSync(join(root,'supervisor.json'),JSON.stringify({active:old,db:join(root,'hub.db'),pending:null,rollback:false}));
  if(mode==='window')writeFileSync(join(root,'pause'),'');
@@ -241,4 +250,60 @@ linux('late acceptance and exit after confirm timeout restart current without pr
  run('late-exit',async({wait,events})=>{
   await wait('active '+old+' failed drained');
   expect(events()).not.toContain('migrated');
+ }));
+
+linux('committed stages rotate across restarts; preserve non-initial bootstrap, previous pin and unmanaged trees',()=>
+ run('retention',async({root,wait,restart})=>{
+  const release=(id:string)=>join(root,'releases',id);
+  const boot=join(root,'bootstrap'),journal=()=>JSON.parse(readFileSync(join(root,'supervisor.json'),'utf8'));
+  async function promote(id:string){
+   writeFileSync(join(root,'target'),id);writeFileSync(join(root,'request'),'');
+   writeFileSync(join(root,'events'),'');await restart();
+   for(let i=0;i<300;i++){
+    if(readFileSync(join(root,'events'),'utf8').includes('active '+id+' idle'))return;
+    await Bun.sleep(10);
+   }
+   throw Error('Promotion failed: '+id);
+  }
+  await wait('active '+next+' idle drained');
+  expect(journal().owned.map((r:{id:string})=>r.id)).toEqual([next]);
+  const c='c'.repeat(40),d='d'.repeat(40),e='e'.repeat(40),history='f'.repeat(40);
+  rmSync(boot);symlinkSync('releases/'+next,boot);
+  mkdirSync(release(history));
+  const supervisor=join(root,'supervisors',c);
+  mkdirSync(supervisor,{recursive:true});writeFileSync(join(supervisor,'keep'),'safe');
+  await promote(c);await promote(d);
+  expect(journal()).toMatchObject({active:d,lastGood:c});
+  expect(existsSync(release(next))).toBe(true);
+  symlinkSync(supervisor,join(release(c),'nested'));
+  // Restart with e pending and next no longer the bootstrap. Even an
+  // otherwise eligible tree must remain until promotion commits.
+  writeFileSync(join(root,'busy'),'');writeFileSync(join(root,'target'),e);
+  writeFileSync(join(root,'request'),'');await restart();await wait('phase pending '+e);
+  rmSync(boot);symlinkSync('supervisors/'+c,boot);
+  writeFileSync(join(root,'events'),'');await restart();await wait('phase pending '+e);
+  expect(journal()).toMatchObject({active:d,lastGood:c,pending:e});
+  for(const id of [next,c,d,e])expect(existsSync(release(id))).toBe(true);
+  rmSync(boot);symlinkSync('releases/'+next,boot);
+  rmSync(join(root,'busy'));await wait('active '+e+' idle drained,drained,drained,drained');
+  for(let i=0;i<100&&journal().owned.length>3;i++)await Bun.sleep(10);
+  expect(existsSync(release(c))).toBe(false);
+  expect(journal()).toMatchObject({active:e,lastGood:d});
+  expect(journal().owned.map((r:{id:string})=>r.id)).toEqual([next,d,e]);
+  for(const id of [old,next,d,e,history])expect(existsSync(release(id))).toBe(true);
+  expect(readFileSync(join(supervisor,'keep'),'utf8')).toBe('safe');
+
+  // A bootstrap refresh unpins next, but a link in its place isn't ours.
+  rmSync(boot);symlinkSync('supervisors/'+c,boot);
+  renameSync(release(next),join(root,'saved'));symlinkSync(supervisor,release(next));
+  writeFileSync(join(root,'events'),'');await restart();
+  await wait('active '+e+' idle drained,drained,drained,drained');
+  expect(readFileSync(join(release(next),'keep'),'utf8')).toBe('safe');
+ }));
+
+linux('discarding an incomplete legacy pending pin never claims or removes its directory',()=>
+ run('legacy-pin',async({root,wait})=>{
+  await wait('active '+old+' failed empty');
+  expect(existsSync(join(root,'releases',next))).toBe(true);
+  expect(JSON.parse(readFileSync(join(root,'supervisor.json'),'utf8'))).toMatchObject({pending:null,failed:next,owned:[]});
  }));

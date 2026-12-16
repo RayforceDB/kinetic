@@ -4,8 +4,10 @@ set -euo pipefail
 [[ $EUID != 0 && $(uname) == Linux ]] || exit 1
 umask 077
 shopt -s dotglob
+runtime=$(type -P bun)
+runtime=$(realpath -s -- "$runtime")
 cd "$(dirname "$0")/.."
-export PATH=/usr/local/bin:/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
+export PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
 root=$(mktemp -d /tmp/kinetic-test.XXXXXXXX)
 trap 'rm -rf -- "$root"' EXIT
 unit=kinetic-hub.service
@@ -17,6 +19,9 @@ db=$state/hub.db
 m=$state/managed
 origin=$root/origin
 mkdir -p "$origin" "$state" "${config%/*}" "${fragment%/*}" "$root"/{var/tmp,run,usr/local/bin}
+# Keep PATH Bun available even under the installer's clean environment.
+bun=$root/usr/local/bin/bun
+ln -s -- "$runtime" "$bun"
 cp packaging/hub/$unit "$fragment"
 for line in User=kinetic-hub Group=kinetic-hub EnvironmentFile=/etc/kinetic-hub/hub.env \
  'ExecStart=/usr/local/bin/kinetic-hub serve' StateDirectory=kinetic-hub StateDirectoryMode=0700 UMask=0077; do
@@ -24,7 +29,7 @@ for line in User=kinetic-hub Group=kinetic-hub EnvironmentFile=/etc/kinetic-hub/
 done
 ln -s /bin/false "$root/usr/local/bin/kinetic-hub"
 echo active > "$root/status"
-bun --no-install --no-env-file -e '
+"$bun" --no-install --no-env-file -e '
   import {init} from "./src/hub/setup";
   import {migrate} from "./src/hub/schema";
   import {Database} from "bun:sqlite";
@@ -38,7 +43,7 @@ original=$(sha256sum "$config")
 [[ $(stat -c %a "$config") == 600 ]]
 cat > "$root/control" <<'CONTROL'
 sql() {
-  /usr/local/bin/bun --no-install --no-env-file -e '
+  "$bun" --no-install --no-env-file -e '
     const db=new (require("bun:sqlite").Database)(process.argv[1]);
     const rows=db.query(process.argv[2]).values(); if(rows.length)console.log(rows.flat().join()); db.close()' "$db" "$1"
 }
@@ -80,10 +85,12 @@ systemctl() {
 }
 CONTROL
 source "$root/control"
-# Keep bootstrap untouched. Redirect host paths, identity checks and service manager
-# only in a private synthetic Git release. No runuser, ownership changes or sudo.
+# Redirect host paths, identity checks and service manager only in a private
+# synthetic Git release. Run the real bootstrap with just its Bun path changed.
 cp -R packaging src board "$origin/"
 script=$origin/packaging/hub/migrate.sh
+bun_path="s|/usr/local/bin/bun|$bun|g"
+sed -i -e "$bun_path" "$script" "$origin/packaging/hub/bootstrap.sh"
 sed -i -e "s|/etc/|$root/etc/|g;s|/var/|$root/var/|g;s|/run/|$root/run/|g;s|/usr/local/bin/kinetic-hub|$root/usr/local/bin/kinetic-hub|g" \
   -e 's/\$EUID == 0/$EUID != 0/;s/id -u "$user"/id -u/;s/$(id -gn "$user")/"$user"/' \
   -e 's/exec runuser -u "$user" --/exec/;s/^chown -R "$user:$user"/test -O/' \
@@ -95,7 +102,7 @@ git -C "$origin" add .
 git -C "$origin" -c user.name=Fixture -c user.email=test@example.invalid commit -qm fixture
 pin=$(git -C "$origin" rev-parse HEAD)
 # Use the actual piped installer and clean clone; stub only privilege, temp path and remote checks.
-sed -e 's/"$(id -u)" = 0/"$(id -u)" != 0/;s/GIT_ALLOW_PROTOCOL=https/GIT_ALLOW_PROTOCOL=file/' \
+sed -e "$bun_path" -e 's/"$(id -u)" = 0/"$(id -u)" != 0/;s/GIT_ALLOW_PROTOCOL=https/GIT_ALLOW_PROTOCOL=file/' \
   -e "s|/var/tmp/|$root/var/tmp/|;s|https://github.com/RayforceDB/kinetic.git|file://$origin|" \
   -e "/^    checked_main() {/,/^    }/c\\    checked_main() { echo $pin:1:1; }" \
   -e '/^case "$(uname -s)" in/,$d' install.sh > "$root/install"
@@ -148,6 +155,13 @@ for case in after late success; do
   if [[ $case == success ]]; then
     run success "Managed hub ready ($pin)" "$start" 0
     run repeat "Already managed ($pin)" '' 0
+    cp -p "$drop" "$root/original-drop"
+    echo Environment=KINETIC_MANAGED_AUTO=false >> "$drop"
+    run disabled "Already managed ($pin)" '' 0
+    grep -Fxq Environment=KINETIC_MANAGED_AUTO=false "$drop"
+    echo Environment=OTHER=true >> "$drop"
+    run custom "custom unit or drop-in"
+    mv "$root/original-drop" "$drop"
   else
     events=$start
     if [[ $case == late ]]; then events+=$'\nstop managed'; fi
@@ -159,7 +173,7 @@ for case in after late success; do
   cmp "$drop" - <<UNIT
 [Service]
 ExecStart=
-ExecStart=/usr/bin/flock --nonblock --no-fork $m/instance.lock /usr/local/bin/bun --no-env-file --no-install $m/bootstrap/src/hub/managed.ts $m
+ExecStart=/usr/bin/flock --nonblock --no-fork $m/instance.lock $bun --no-env-file --no-install $m/bootstrap/src/hub/managed.ts $m
 KillMode=control-group
 UNIT
   # Reset only the disposable fixture for the next independent failure point.

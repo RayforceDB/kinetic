@@ -1,6 +1,6 @@
 import {Database} from 'bun:sqlite';
-import {chmodSync,closeSync,copyFileSync,existsSync,fsyncSync,mkdirSync,openSync,readFileSync,
- renameSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,closeSync,copyFileSync,existsSync,fsyncSync,lstatSync,mkdirSync,openSync,readFileSync,
+ readlinkSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {backup} from './backup';
 import {managedActivated,managedReady,type UpdateStatus} from './update-control';
@@ -8,7 +8,8 @@ import {quarantined,stageMain} from './update-source';
 
 // One atomic record: changing the pin and disarming rollback must never be
 // separate operations. Only this unit owns the releases and the database.
-type State={active:string,db:string,pending:string|null,rollback:boolean,failed:string|null};
+type Owned={id:string,key:string};
+type State={owned:Owned[],lastGood:string|null,active:string,db:string,pending:string|null,rollback:boolean,failed:string|null};
 function sha(s:unknown):s is string{
  return typeof s==='string'&&/^[a-f0-9]{40}$/.test(s)&&s!=='0'.repeat(40);
 }
@@ -32,8 +33,23 @@ function store(root:string,initial:string,db:string){
  }
  const releases=join(root,'releases'),incoming=join(root,'.incoming');
  const release=(id:string)=>join(releases,id);
- function save(active:string,pending:string|null=null,rollback=false,failed:string|null=null):State{
-  const state={active,db,pending,rollback,failed};
+ // Record the staged directory before rename in the same journal as pending.
+ // A SHA alone (including a legacy pin) never establishes ownership.
+ function identity(path:string){
+  const d=lstatSync(path,{bigint:true,throwIfNoEntry:false});
+  if(!d)return null;
+  if(!d.isDirectory())throw Error('Expected release directory');
+  return `${d.dev}:${d.ino}:${d.birthtimeNs}`;
+ }
+ function stage(s:State,id:string){
+  const src=join(incoming,'releases');
+  if(!identity(releases)||identity(release(id))||!identity(incoming)||!identity(src))throw Error('Invalid staging directories');
+  const key=identity(join(src,id));
+  if(!key)throw Error('Missing staged directory');
+  const owned=s.owned.filter(r=>r.id!==id).concat({id,key});
+  return save({...s,pending:id,failed:null,owned});
+ }
+ function save(state:State):State{
   writeFileSync(file+'.tmp',JSON.stringify(state),{mode:0o600});
   publish(file+'.tmp',file);
   return state;
@@ -42,25 +58,51 @@ function store(root:string,initial:string,db:string){
   let raw:string;
   try{raw=readFileSync(file,'utf8')}catch(e){
    if((e as NodeJS.ErrnoException).code!=='ENOENT'||!sha(initial))throw e;
-   return save(initial);
+   return save({active:initial,db,pending:null,rollback:false,failed:null,lastGood:null,owned:[]});
   }
   const s:State=JSON.parse(raw);
   if(s.failed===undefined)s.failed=null; // Pre-quarantine journal.
+  if(s.owned===undefined&&s.lastGood===undefined){s.owned=[];s.lastGood=null}
+  if(!Array.isArray(s.owned)||!s.owned.every(r=>sha(r?.id)&&typeof r.key==='string'&&/^\d+:\d+:\d+$/.test(r.key))||
+   new Set(s.owned.map(r=>r.id)).size!==s.owned.length||s.lastGood!==null&&!sha(s.lastGood))throw Error('Invalid release journal');
   if(s.failed!==null&&(!sha(s.failed)||s.failed===s.active||s.pending!==null)||
    !sha(s.active)||s.db!==db||typeof s.rollback!=='boolean'||s.pending===s.active||
    !(sha(s.pending)||s.pending===null&&!s.rollback))throw Error('Invalid hub supervisor state or database path');
   return s;
  }
- function prepare(active:string,target:string){
+ // Only direct, documented bootstrap links are unambiguous. Never resolve
+ // through a link or enumerate releases (or anything under supervisors).
+ function clean(s:State,discard=false):State{
+  if(s.pending||s.rollback||!s.owned.length)return s;
+  try{
+   const link=readlinkSync(join(root,'bootstrap'));
+   const [base,target]=link.split('/');
+   if(!sha(initial)||!sha(target)||link!==`${base}/${target}`||!['releases','supervisors'].includes(base)||
+    !identity(releases)||!identity(join(root,base))||!identity(join(root,link)))throw Error('Unsafe release layout');
+   const keep=[initial,base==='releases'?target:null,s.active,s.lastGood];
+   const owned=s.owned.filter(({id,key})=>{
+    if(keep.includes(id)||discard&&id!==s.failed||db.startsWith(release(id)+'/'))return true;
+    try{
+     const actual=identity(release(id));
+     if(actual===key)rmSync(release(id),{recursive:true});
+     else if(actual)console.error(`Leaving replaced release ${id}`);
+     return false;
+    }catch{console.error(`Could not clean release ${id}`);return true}
+   });
+   if(owned.length!==s.owned.length){sync(releases);return save({...s,owned})}
+  }catch{console.error('Managed release cleanup incomplete')}
+  return s;
+ }
+ function prepare(s:State){
   rmSync(snapshot,{force:true});
   const live=new Database(db,{readwrite:true,create:false});
   try{backup(live,snapshot)}finally{live.close()}
   sync(snapshot);sync(root);
-  return save(active,target,true);
+  return save({...s,rollback:true});
  }
  function discard(s:State){
-  rmSync(release(s.pending!),{recursive:true,force:true});sync(releases);
-  return save(s.active,null,false,s.pending);
+  // Only the cancelled candidate, never historical pruning during recovery.
+  return clean(save({...s,pending:null,rollback:false,failed:s.pending}),true);
  }
  function recover(s:State){
   // Retain the immutable snapshot until even an interrupted restore can be
@@ -71,15 +113,19 @@ function store(root:string,initial:string,db:string){
   publish(tmp,db);
   return discard(s);
  }
- function install(id:string){
-  const src=join(incoming,'releases',id);
-  if(existsSync(src)){
-   if(existsSync(release(id)))throw Error('Release already exists');
+ function install(s:State){
+  const id=s.pending!,src=join(incoming,'releases',id);
+  if(!identity(releases))throw Error('Missing releases');
+  const staged=identity(incoming)&&identity(dirname(src))&&identity(src);
+  const key=s.owned.find(r=>r.id===id)?.key;
+  if(staged){
+   if(identity(release(id))||key&&key!==staged)throw Error('Invalid staged release');
    renameSync(src,release(id));sync(releases);sync(dirname(src));
   }
-  if(!existsSync(join(release(id),'src/hub/kinetic-hub.ts')))throw Error('Missing staged release');
+  const installed=identity(release(id));
+  if(!installed||key&&key!==installed||!existsSync(join(release(id),'src/hub/kinetic-hub.ts')))throw Error('Missing staged release');
  }
- return {save,load,prepare,recover,discard,release,incoming,install,clearReady,
+ return {save,stage,clean,load,prepare,recover,discard,release,incoming,install,clearReady,
   commit:(id:string)=>receipt(activated,id),confirm:(id:string)=>receipt(ready,id)};
 }
 
@@ -98,7 +144,7 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
   failure='Recovered interrupted update';
  }
  if(state.pending){
-  try{disk.install(state.pending)}catch{
+  try{disk.install(state)}catch{
    state=disk.discard(state);
    failure='Could not install staged release';
   }
@@ -196,9 +242,9 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
     if(cancel.signal.aborted)return;
     if(id===quarantined||skip!==null&&id===skip)return report('failed',blocked);
     if(!id||id===running)return report('idle','Up to date');
-    if(!sha(id)||existsSync(disk.release(id)))throw Error('Invalid release');
-    state=disk.save(running,id);
-    try{disk.install(id)}catch(e){state=disk.discard(state);throw e}
+    if(!sha(id))throw Error('Invalid release');
+    state=disk.stage(state,id);
+    try{disk.install(state)}catch(e){state=disk.discard(state);throw e}
     drain();
    }
    function check(manual:boolean){
@@ -222,10 +268,11 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
      if(!shutdown.signal.aborted)child.kill('SIGKILL');
     }else{
      // Once committed, even send failure or immediate exit must NOT restore.
-     if(state.rollback)state=disk.save(running);
+     if(state.rollback)state=disk.save({...state,lastGood:state.active,active:running,pending:null,rollback:false});
      disk.commit(running);
      active=true;
      child.send('activate');
+     if(!state.failed)state=disk.clean(state);
      if(state.pending)drain();
      if(automatic)auto=setInterval(()=>check(false),15*60_000);
     }
@@ -244,7 +291,7 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
     state=disk.recover(state);
     failure='Update did not become ready; rolled back';
    }else if(attempt?.phase==='accepted'&&state.pending&&!drainTimedOut&&code===75){
-    try{state=disk.prepare(running,state.pending)}catch{
+    try{state=disk.prepare(state)}catch{
      // No candidate ran. Clear any intent before restarting the old hub.
      state=disk.discard(state);
      failure='Could not prepare rollback snapshot';

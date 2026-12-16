@@ -8,6 +8,11 @@ export KINETIC_CONTAINER=kinetic-fixture-node
 
 packaging_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root="$packaging_dir/.."
+# Exercise the stock Linux hub installer before PATH is changed to fixture stand-ins.
+if [ "$(uname -s)" = Linux ] && [ "$(id -u)" != 0 ]; then
+  bun "$packaging_dir/hub-entry-test.mjs"
+  bash "$packaging_dir/hub-migration-test.sh"
+fi
 fixture_dir=$(mktemp -d)
 trap 'rm -rf "$fixture_dir"' 0
 trap 'exit 1' HUP INT TERM

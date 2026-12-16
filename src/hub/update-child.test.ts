@@ -1,16 +1,28 @@
 import {expect,test} from 'bun:test';
+import {generateKeyPairSync} from 'node:crypto';
 import {Database} from 'bun:sqlite';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createToken} from './tokens';
 
 const initial={running:'1.0.6',automatic:true,phase:'idle',target:null,detail:'Ready',at:10};
 const linux=test.skipIf(process.platform!=='linux');
-function launch(){
+function launch(delayReconcile=false){
  const dir=mkdtempSync(join(tmpdir(),'kinetic-child-')),path=join(dir,'hub.db');
  const messages:unknown[]=[];
- const child=Bun.spawn([process.execPath,join(import.meta.dir,'kinetic-hub.ts'),'serve','--release-check=false',
+ const args:string[]=[],runtime:string[]=[];
+ if(delayReconcile){
+  const key=join(dir,'app.pem'),preload=join(dir,'delay.js');
+  writeFileSync(key,generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs1'}));
+  writeFileSync(preload,`globalThis.fetch=(url,{signal})=>new Promise((_,reject)=>{
+   process.send(new URL(url).pathname);
+   signal.addEventListener('abort',()=>reject(signal.reason));
+  })`);
+  runtime.push('--preload',preload);
+  args.push('--github-app-id=1',`--github-app-key=${key}`);
+ }
+ const child=Bun.spawn([process.execPath,...runtime,join(import.meta.dir,'kinetic-hub.ts'),'serve','--release-check=false',...args,
   '--listen=127.0.0.1:0','--origin=https://hub.example.org',`--db=${path}`,`--operator-verifier=${'ab'.repeat(32)}`],{
   env:{KINETIC_MANAGED_STATUS:JSON.stringify(initial)},stdin:'ignore',stdout:'ignore',stderr:'pipe',ipc:m=>messages.push(m)});
  async function next(){
@@ -76,5 +88,21 @@ linux('parent disconnect stops the listener even before activation',async()=>{
   expect(await next()).toBe('ready:2');
   child.disconnect();
   expect(await child.exited).toBe(1);
+ }finally{await cleanup()}
+});
+
+linux('activation acknowledges local serving while GitHub reconciliation is blocked',async()=>{
+ const {child,next,cleanup}=launch(true);
+ try{
+  expect(await next()).toBe('ready:2');
+  const {value}=await child.stderr.getReader().read();
+  const url=JSON.parse(new TextDecoder().decode(value).split('\n')[0]!).listening;
+  expect((await fetch(new URL('/healthz',url))).status).toBe(503);
+  child.send('activate');
+  expect(await next()).toBe('/app/installations');
+  expect(await next()).toBe('activated');
+  expect((await fetch(new URL('/healthz',url))).status).toBe(200);
+  child.kill('SIGTERM');
+  expect(await child.exited).toBe(0);
  }finally{await cleanup()}
 });

@@ -211,7 +211,12 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
  child.ready(db,async()=>{
   if(active||stopping)return false;
   active=true;
-  await handle.start();
+  // Admission is open. Reconcile and publish in order, off the installer ack path.
+  void handle.start().catch(e=>{
+   if(stopping)return;
+   say(`Startup sync failed: ${e}`);
+   return stop(1);
+  });
   return !stopping;
  },stop);
  return 0;

@@ -305,9 +305,29 @@ Keep `managed/initial`, `managed/bootstrap` and the initial release in
 `/var/lib/kinetic-hub`. Monitor space for releases, staging, migration
 backups and both a rollback snapshot and temporary restore copy of the DB.
 To disable automatic checks, set `Environment=KINETIC_MANAGED_AUTO=false`
-in the service drop-in and restart after reloading systemd. Operators can
+as the last line of managed.conf and restart after reloading systemd. Operators can
 still request an update from Nodes or via the brain’s `hub_update` MCP
 tool; `hub_update_status` reports progress.
+
+#### Managed release retention
+
+With a supervisor containing this change, only checkouts it stages itself
+(scheduled or operator-requested) are recorded for cleanup in
+`managed/supervisor.json`. After commitment, with no pending update or
+rollback, it keeps the active pin and one previous committed pin
+(`lastGood`, not a guarantee of database compatibility). The initial release
+and the actual `bootstrap` release are protected even when different.
+Recovery keeps the prior pins; cancelling a candidate only cleans up that
+candidate. Everything under `managed/supervisors` is outside retention.
+
+This is a best-effort checkout count, **not a disk quota**. Allow room for
+another checkout during staging. Older untracked releases, manually added
+copies, backups and supervisor copies are not collected. Cleanup checks
+directory identity and skips ambiguous bootstrap layouts, links in place
+of release directories and replaced trees. Errors can leave extra copies;
+monitor free space and the service journal. Keep the tree private to the
+unit, without nested mounts, databases or concurrent edits. Existing
+installations need a supervisor refresh, not just a child update.
 
 #### Refresh the pinned supervisor
 

@@ -77,7 +77,7 @@ if ! absent "$drop"; then
   # Re-running the installer is not an update request. Managed updates may
   # already have moved the serving pin past the original bootstrap revision.
   standard "$drop" && [[ -O $drop && ! -L $drop && -f $drop && ! -L $managed ]] &&
-    cat_drop | cmp -s "$drop" - || fail 'custom unit or drop-in'
+    { cat_drop | cmp -s "$drop" - || { cat_drop; echo Environment=KINETIC_MANAGED_AUTO=false; } | cmp -s "$drop" -; } || fail 'custom unit or drop-in'
   [[ -f $managed/ready && ! -L $managed/ready ]] || fail "missing managed readiness receipt"
   current=$(service head -c 41 "$managed/ready") || fail 'managed installation not ready'
   [[ $current =~ ^[0-9a-f]{40}$ ]] && receipt activated "$current" && receipt ready "$current" && active || fail 'inspect existing managed installation'

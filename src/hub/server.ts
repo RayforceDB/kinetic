@@ -183,7 +183,7 @@ export function createHub(options:Options){
    void release.check();
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}
    catch(e){log({level:'error',job:'reconcile',error:String((e as Error)?.message??e).slice(0,500)})}
-   await publish.pending();
+   if(!shutdown.signal.aborted)await publish.pending();
   },
   async stop(){
    bus.stop();idleWatch.stop();stopRetention();release.stop();publish.stop();prs.stop();shutdown.abort();
