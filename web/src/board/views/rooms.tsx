@@ -327,7 +327,7 @@ function Fate({ m, deliveries, answer, leadOnline }: { m: Message; deliveries: D
     steps.push({ on: true, label: `delivered to ${tasks.map((t) => `@agent:${t}`).join(", ")}` });
     steps.push({ on: read.length > 0, label: read.length ? "read" : "not read yet" });
   } else if (m.for) steps.push({ on: leadOnline, label: leadOnline ? "for the lead" : "for the lead, which is not connected" });
-  if (answer) steps.push({ on: true, label: `answered by ${answer.from.kind === "agent" ? `@agent:${answer.from.task}` : answer.from.kind === "person" ? `@${answer.from.login}` : "the lead"}` });
+  if (answer) steps.push({ on: true, label: `answered by ${answer.from.kind === "agent" ? `@agent:${answer.from.task}` : answer.from.kind === "person" ? `@${answer.from.login}` : answer.from.scope === "operator" ? "an operator" : "the lead"}` });
   else if (tasks.length || m.for) steps.push({ on: false, label: "no answer yet" });
   if (steps.length === 1) return null;
   const done = answer ? L.MessageSquareReply : read.length ? L.CheckCheck : tasks.length ? L.Check : L.Send;

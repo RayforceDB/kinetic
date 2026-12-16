@@ -3,6 +3,7 @@ import type {Emit,HubEvent,Store} from './store';
 import type {Access} from './access';
 import {itemOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
 import {addressesPerson,settling} from './settle';
+import {tokenSender,type TokenScope} from './tokens';
 export {itemOf,itemRoom,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
 
 // Chat rooms (ARCHITECTURE.md, Rooms). A message is a room.message event; its
@@ -25,11 +26,16 @@ export {itemOf,itemRoom,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRo
 // before 1.2.0: the hub suggests @lead where it is used). The lead is a role, filled by any
 // lead token: a token's name is shown beside what it says and is never an address.
 // On the wire the lead speaks as from.kind LEAD_WIRE ('brain' in 1.2, for 1.1 nodes and kits).
+// A token's message also records which kind of token posted it (from.scope: 'lead' or 'operator'; the
+// CLI posts as an operator) and, for a lead token with one, its GitHub login as it was then
+// (from.github; tokens.ts), so the board shows the lead's avatar on what it said. Neither is an
+// address: routing goes by from.kind as before. Hub notes ({kind LEAD_WIRE, name 'hub'}) have neither.
 
 export type Speaker=
  |{kind:'agent',login:string|null,account:number|null,task:number,attempt:number,key:string}
  |{kind:'person',login:string,account:number|null,key:string}
- |{kind:'lead',name:string,key:string};
+ // scope: who a token speaks as when no token of that name records it (the CLI: operator).
+ |{kind:'lead',name:string,key:string,scope?:TokenScope};
 export type Reader={kind:'anonymous'}|Speaker;
 // task: the task a message in an item's room belongs to (the board threads them). options: what a
 // question offers to pick from.
@@ -375,7 +381,13 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return names.some(n=>db.query('SELECT 1 FROM mute WHERE lower(who)=lower(?)').get(n));
  };
  const from=(who:Speaker):Record<string,unknown>=>who.kind==='agent'?{kind:'agent',...who.login?{login:who.login}:{},task:who.task}
-  :who.kind==='person'?{kind:'person',login:who.login}:{kind:LEAD_WIRE,name:who.name};
+  :who.kind==='person'?{kind:'person',login:who.login}:{kind:LEAD_WIRE,name:who.name,...sender(who)};
+ // A token's scope and its GitHub login now (a lead's only), read when it posts: a change applies to later messages.
+ function sender(who:{name:string,key:string,scope?:TokenScope}):{scope?:TokenScope,github?:string}{
+  const t=who.key.startsWith('t:')?tokenSender(db,who.name):null;
+  const scope=t?.scope??who.scope;
+  return {...scope?{scope}:{},...t?.github?{github:t.github}:{}};
+ }
  function limited(key:string,max:number,t:number){
   const times=(recent.get(key)??[]).filter(x=>t-x<60_000);
   recent.set(key,times);

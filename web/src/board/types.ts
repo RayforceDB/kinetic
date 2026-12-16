@@ -39,8 +39,9 @@ export type Activity = {
   /** action.* events: by is the token that acted, scope says whether it is the lead's or an operator's ("brain": the lead's, before 1.2.0). */
   scope?: "lead" | "brain" | "operator"; method?: string; event?: string; role?: string; added?: string[]; removed?: string[]; forced?: boolean;
 };
-/** kind "brain" is the lead (or an operator's token, or the hub itself: name "hub") on the wire in 1.2; "lead" is accepted too. */
-export type From = { kind: "agent" | "person" | "lead" | "brain"; login?: string; task?: number; name?: string };
+/** kind "brain" is the lead (or an operator's token, or the hub itself: name "hub") on the wire in 1.2; "lead" is accepted too.
+ *  A token's newer messages say which it was (scope) and, for a lead token with one, its GitHub login when it posted (github). */
+export type From = { kind: "agent" | "person" | "lead" | "brain"; login?: string; task?: number; name?: string; scope?: "lead" | "operator"; github?: string };
 export type MessageKind = "message" | "question" | "answer" | "note" | "approval.request" | "approval.reply";
 export type Message = {
   seq: number;

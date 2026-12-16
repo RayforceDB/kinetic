@@ -7,7 +7,7 @@ import {rules as makeRules,type Rule} from './rules';
 import {projectSwitch} from './projects';
 import {RoomError,rooms} from './rooms';
 import {store} from './store';
-import {createToken,createTokenLogged,listTokens,mute,revokeToken,revokeTokenLogged,unmute} from './tokens';
+import {createToken,createTokenLogged,listTokens,mute,revokeToken,revokeTokenLogged,setTokenGithubLogged,unmute} from './tokens';
 
 // Operator commands on a hub's database: roles, rules, projects on and off, tokens, mutes and the
 // "waiting on you" list. Changes go through the running hub's MCP endpoint when
@@ -149,20 +149,35 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
    if(sub==='create'&&name){
     // --lead makes a lead token (--brain, its name before 1.2.0, too).
     const scope=flags.has('lead')||flags.has('brain')?'lead' as const:'operator' as const;
-    const r=await change('token_create',{name,scope},()=>({token:createTokenLogged(s,name,scope)}));
+    // --github LOGIN: the lead's GitHub login, only for the avatar the board shows beside what it says.
+    const github=flags.get('github');
+    if(github==='true')return usage('token create NAME --lead --github LOGIN');
+    if(github!==undefined&&scope!=='lead'){io.err('Only a lead token has a GitHub login: add --lead.');return 1}
+    const r=await change('token_create',{name,scope,...github!==undefined?{github}:{}},()=>({token:createTokenLogged(s,name,scope,undefined,github)}));
     if(!r)return 1;
     const token=r.token as string;
     io.err(`Token ${name} created. It is shown only now; give it to the MCP client or bus client as a bearer token:`);
     io.out(token);
     return 0;
    }
-   if(sub==='list'&&!name){for(const t of listTokens(db))io.out(`${t.name}\t${t.scope}\tcreated ${when(t.created_at)}`);return 0}
+   if(sub==='list'&&!name){for(const t of listTokens(db))io.out(`${t.name}\t${t.scope}\tcreated ${when(t.created_at)}${t.github?`\tgithub ${t.github}`:''}`);return 0}
+   if(sub==='github'&&name){
+    // Sets or clears an existing lead token's GitHub login; the token itself stays as it is.
+    const login=args[2],clear=flags.has('clear');
+    if(clear===(login!==undefined)||args.length>3)return usage('token github NAME LOGIN | token github NAME --clear');
+    const github=clear?null:login!;
+    const r=await change('token_github',{name,github},()=>({name,github,changed:setTokenGithubLogged(s,name,github)}));
+    if(!r)return 1;
+    io.err(r.changed===false?`${name} ${github?`already has GitHub login ${github}`:'has no GitHub login'}.`
+     :github?`${name} now shows ${github}'s GitHub avatar on the messages it posts from now on.`:`${name} has no GitHub login now: its messages from now on show the K mark.`);
+    return 0;
+   }
    if(sub==='revoke'&&name){
     const r=await change('token_revoke',{name},()=>{if(!revokeTokenLogged(s,name))throw Error(`No token ${name}.`);return {revoked:name}});
     if(!r)return 1;
     io.err(`Revoked ${name}.`);return 0;
    }
-   return usage('token create NAME [--lead] | token list | token revoke NAME');
+   return usage('token create NAME [--lead [--github LOGIN]] | token github NAME LOGIN|--clear | token list | token revoke NAME');
   }
   if(command==='mute'||command==='unmute'){
    const [who]=args;
@@ -208,7 +223,7 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
      }
     }finally{revokeToken(db,name)}
    }
-   r.post({kind:'lead',name:'operator',key:'cli'},request.room,text,{kind:'approval.reply',reply_to:request.seq,decision});
+   r.post({kind:'lead',name:'operator',key:'cli',scope:'operator'},request.room,text,{kind:'approval.reply',reply_to:request.seq,decision});
    io.err(`${command==='approve'?'Approved':'Denied'} ${seq}. The hub was not reachable: a running agent hears it when the hub next starts.`);
    return 0;
   }

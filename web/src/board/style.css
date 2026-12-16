@@ -188,6 +188,8 @@ img.av[width="28"] { width: 28px; height: 28px; }
 img.av[width="64"] { width: 64px; height: 64px; }
 .av-x, .av-brain { display: inline-grid; place-items: center; font: 700 0.625rem var(--mono); color: var(--ink2); }
 .av-brain { background: var(--accent); color: #000; border-color: var(--accent); font-family: var(--display); }
+/* The lead's GitHub avatar, ringed like its K mark. */
+.av-lead { border-color: var(--accent); }
 .who { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-weight: 600; font-size: 0.8125rem; }
 .who a { text-decoration: none; }
 .who a:hover { text-decoration: underline; }

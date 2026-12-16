@@ -265,7 +265,7 @@ same options.
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE [--model=TIER\|none] [--effort=LEVEL\|none]`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
 | `kinetic-hub project list`, `project on OWNER/NAME`, `project off OWNER/NAME`, `project ci OWNER/NAME on\|off` | Every project with whether Kinetic works on it, and turning one on or off ([Projects on and off](#projects-on-and-off)); watching its default branch's checks ([Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
-| `kinetic-hub token create NAME [--lead]`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles and turning projects on or off for the operators to decide, and resumes only its own node holds |
+| `kinetic-hub token create NAME [--lead [--github LOGIN]]`, `token github NAME LOGIN\|--clear`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles and turning projects on or off for the operators to decide, and resumes only its own node holds. `--github` and `token github` set or clear a lead token's GitHub login, shown as its avatar on the board ([The lead's avatar](#the-leads-avatar)) |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
 | `kinetic-hub version` | Print the version |
@@ -1369,7 +1369,10 @@ token once (`kht_...`); the hub stores only its SHA-256. `token list` and
 lead; `--brain` too): both kinds have every tool below, but a lead says why it
 gives work, its `role_define` is a proposal and it can resume only its own
 node holds. The scope labels who acted (events
-written by a token's change carry `by {token, scope}`).
+written by a token's change carry `by {token, scope}`) and who spoke (a
+token's room messages carry `from.scope`). A lead token may also carry a
+GitHub login for its avatar (`--github LOGIN` with `--lead`, `token github
+NAME LOGIN|--clear`; see The lead's avatar), and `token list` shows it.
 
 `/mcp` is a Model Context Protocol server (Streamable HTTP, plain JSON
 replies, no session) for any MCP client. Tool names are snake_case, the form
@@ -1388,7 +1391,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `hub_update_status`, `hub_update` | The hub's version, the newest release and the updater's progress; install the newest release now ([Updates](#updates)) |
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
 | `role_define {name, prompt, project?, requires?, model?, effort?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
-| `token_create {name, scope?}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
+| `token_create {name, scope?, github?}`, `token_github {name, github}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running). `github` is a lead token's GitHub login (lead tokens only); `token_github` sets it, or clears it with `null`, on an existing lead token, operators only ([The lead's avatar](#the-leads-avatar)) |
 | `projects_list {}`, `project_set {repo, active?, watch_ci?, why?}` | Every project with whether Kinetic works on it (and its live and queued tasks); turn one on or off. From a lead token, `project_set` is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
 | `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The lead) |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents (`why` required from the lead), withdraw it, comment on it, through the App |
@@ -1448,7 +1451,7 @@ for at most 10 minutes; a proxy in front of the hub must allow that.
 The lead is the agent that runs the hub on the operator's behalf: a teneral
 individual, or any MCP client, installed by the hub's operator and acting in
 the operator's projects. It is a **role**, not a name: any lead token fills it
-(`kinetic-hub token create morsel --lead`), people and agents reach it by
+(`kinetic-hub token create NAME --lead`), people and agents reach it by
 writing `@lead`, and its token's name is only shown beside what it says, never
 an address. No hub setting names a lead. A lead token has every tool an
 operator token has, with three differences: it says `why` it gives work, its
@@ -1468,6 +1471,32 @@ the lead's messages still carry `from.kind: "brain"` and messages for it
 `for: "brain"` in 1.2, so nodes and lead kits of 1.1 read them as before;
 readers accept `lead` as well. The snapshot, `presence` and `room.route` carry
 `lead`/`lead_online` beside the old `brain`/`brain_online`.
+
+### The lead's avatar
+
+A lead token may carry a GitHub login, only so the board can show the
+lead's avatar beside what it says: `kinetic-hub token create NAME --lead
+--github LOGIN`, or on an existing lead token `kinetic-hub token github NAME
+LOGIN` (`--clear` removes it); over MCP `token_create {github}` and
+`token_github {name, github}`. The token stays as it is (same name, same
+hash: the bearer keeps working), and each change writes a `token.created`
+or `token.github {github}` event. Only a login is stored, never a URL or an
+image; operator tokens and anything that is not a GitHub login are refused.
+No hub setting names the lead or its avatar.
+
+Each message a token posts records which kind of token it was and, for a
+lead with a login, the login it had then: `from: {kind: "brain", name,
+scope: "lead", github?}`, or `scope: "operator"` for an operator token and
+for `kinetic-hub approve`/`deny`. Hub notes stay `{kind: "brain", name:
+"hub"}`. Because the login is in the message, a change or a clear applies
+to messages posted afterwards only, on boards already open too, and a board
+that reconnects or a hub that restarts shows each message as it was. The
+board shows the avatar beside "lead (NAME)", or the K mark when there is no
+login or the image does not load; "operator (NAME)" for an operator's
+messages; "hub" with the K mark for the hub's notes; and older messages,
+which have no scope, as they were. The login is never an address:
+`@lead` (and `@brain`) reach the lead, and writing the login mentions that
+person, not the lead.
 
 **The playbook.** A token's MCP `initialize` answers with `instructions` that
 start with the lead's playbook, and the `guide` tool returns it with the
