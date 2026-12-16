@@ -101,7 +101,7 @@ test('start-up reconciles once: registry, labelled items, and tasks whose label 
  }finally{await h.stop()}
 });
 
-test('a finished task is published: a pull request with co-author trailers, then a crediting comment, once',async()=>{
+test('a finished task is published: a pull request with co-author trailers, then a private note, once',async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh});
  try{
@@ -131,28 +131,26 @@ test('a finished task is published: a pull request with co-author trailers, then
   expect(commit.message).toContain('Co-authored-by: alice <7+alice@users.noreply.github.com>\nCo-authored-by: bob <8+bob@users.noreply.github.com>');
   expect(gh.fileAt('octo/project',`kinetic/task-${issue.id}`,'src/a.ts')).toBe('export const a=2;\nexport const b=3;\n');
   expect(gh.fileAt('octo/project',`kinetic/task-${issue.id}`,'NEW.md')).toBe('hello\n');
-  const [comment]=gh.comments.get('octo/project#6')!;
-  expect(comment!.body).toStartWith('### Kinetic fix · contributed by @alice, @bob');
-  expect(comment!.body).toContain('Fixed: @​someone see #​12.');
-  expect(comment!.body).toContain(`Proposed change: ${pr.html_url}`);
-  expect(comment!.body).toContain(`<!-- kinetic:task:${issue.id} -->`);
-  expect(events(h,'task.published').map(e=>e.kind)).toEqual(['pull_request','comment']);
+  expect(pr.body).toContain('[alice](https://github.com/alice), [bob](https://github.com/bob)');
+  expect(pr.body).not.toMatch(/@(alice|bob)\b/);
+  expect(events(h,"room.message").find(e=>e.report===issue.id)).toMatchObject({mentions:[],text:`Fixed: @someone see #12.\n\nProposed change: ${pr.html_url}`});
+  expect(events(h,"task.published").map(e=>e.kind)).toEqual(["pull_request"]);
   // The issue's request is met: its kinetic label comes off (issue 6 had kinetic:fix); the pull request keeps its own.
   expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual([]);
   expect(gh.items.get('octo/project')!.find(i=>i.number===5)!.labels).toEqual(['kinetic']);
-  expect(h.hub.coord.task(issue.id)).toMatchObject({pull_url:pr.html_url,comment_url:comment!.html_url});
+  expect(h.hub.coord.task(issue.id)).toMatchObject({pull_url:pr.html_url,comment_url:null,published_at:null});
   // Publishing again changes nothing; a lost database row is recovered from the marker and branch.
   h.db.run('UPDATE task SET published_at=NULL,comment_url=NULL,pull_url=NULL WHERE id=?',[issue.id]);
-  await h.hub.publish.publish(issue.id);
+  await h.hub.publish.republish(issue.id);
   expect(gh.pulls).toHaveLength(1);
-  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+  expect(gh.comments.size).toBe(0);
   // The public API shows it with both contributors.
   const work=await (await fetch(h.url+'/api/v1/work')).json() as any;
   expect(work.items.find((w:any)=>w.id===issue.id)).toMatchObject({state:'done',contributors:['alice','bob'],pull_url:pr.html_url});
  }finally{await h.stop()}
 });
 
-test('a review with no patch is a comment only; a patch that does not apply still comments',async()=>{
+test('reviews and inapplicable patches leave private notes',async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh});
  try{
@@ -165,8 +163,8 @@ test('a review with no patch is a comment only; a patch that does not apply stil
   await c.request('task.done',{task:fix.task,attempt:1,output:'Tried.',patch:'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-not what is there\n+x\n'});
   await h.hub.publish.idle();
   expect(gh.pulls).toEqual([]);
-  expect(gh.comments.get('octo/project#5')![0]!.body).toContain('Looks right.');
-  expect(gh.comments.get('octo/project#6')![0]!.body).toContain('Tried.');
+  expect(gh.comments.size).toBe(0);
+  for(const [id,text] of [[review.task,"Looks right."],[fix.task,"Tried."]])expect(events(h,"room.message").find(e=>e.report===Number(id))).toMatchObject({text,mentions:[]});
   // No pull request opened, so the issue keeps its label.
   expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual(['kinetic:fix']);
  }finally{await h.stop()}

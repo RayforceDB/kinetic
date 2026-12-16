@@ -5,6 +5,31 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- Review reports stay in Kinetic task rooms instead of generating GitHub
+  comments on each check.
+- A correction on one of Kinetic's pull requests no longer opens another
+  pull request against it (stacks such as a follow-up to a follow-up, #80).
+  A pull request task's patch is appended as one commit, credited to every
+  contributor, to the branch of the Kinetic pull request it was done for,
+  only when that pull request is from the same repository, on the
+  `kinetic/task-N` branch whose task recorded this very pull request, open,
+  and still at the head the task was given; the branch only moves forward,
+  never forced. Anything else (a person's or a fork's pull request, a
+  lookalike branch, a closed one, a branch that moved) leaves the patch
+  and the reason it was not pushed on the hub
+  (`task.publish_skipped {step: correction}`). The commit is kept on the task
+  before the branch moves, so a lost answer, a crash or a restart never
+  writes a second one, also when commits were pushed on top meanwhile; two
+  of Kinetic's writers on one pull request take turns. The receipt
+  (`task.published {kind: correction, url, pull, sha}`, `correction`,
+  `correction_sha`, `corrected_at`) is the correction's own: the pull request
+  stays the result of the task that opened it. The new head makes earlier
+  verdicts stale (not the correction's own) and reruns the review once; a
+  label that stays on the pull request no longer replays a role that wrote a
+  patch there on each push or restart (add the label again, `item_give` or
+  a rule to ask for another correction). Pull request tasks finished before
+  the upgrade are published the same way, and branches an older hub left for
+  them are left alone. Issue patches still open pull requests. Schema version 16.
 - Quoted source in a room message no longer addresses anyone (#47): a
   `"# @requires posix"` directive, code (fenced or inline), `>` quoted
   lines and git trailers such as `Co-authored-by: @octocat` add no mention,
@@ -35,7 +60,52 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   forget an offline node ("Forget this node", `node.forget {pin}`). Older
   nodes, which do not say their machine: once their owner has a node online,
   their offline nodes not seen for an hour fold under "N earlier nodes".
-  Schema version 16.
+  Schema version 15.
+- `kinetic status --json` prints the status as one JSON object on one line for
+  scripts and monitoring (#16): pairing, hub and key, enabled/paused and why no
+  work is taken, the enabled agents with their model and quota (`until` in
+  ISO 8601 UTC, `null` until `kinetic resume`) and which can take work, the
+  capacity (limit, offered, running, free and the next `wake`, as the running
+  node computes it), finished-task contribution, the projects, network, update
+  mode, active hours, daily cap and usage, and, when the node runs, its
+  version, connection, outbox, update state and each running task (repo,
+  number, role, agent, phase, waiting, events, checkpoints, handoff, usage).
+  Fields are only ever added. With `--check` it also sets the exit code (78:
+  not set up).
+  The wrapper passes it through from the running or a one-off container.
+  On macOS, when the wrapper starts Docker Desktop or OrbStack first, its
+  progress goes to standard error, so standard output is only the JSON.
+  `capacity.offered` is what the running node offers the hub (0 while it
+  stops, drains for an update or has no enabled agent installed; one less for
+  each cancelled task that is still stopping), `capacity.running` the agent
+  slots its tasks hold (a task replaced by a newer attempt holds none, though
+  `node.runs` still lists it), and `capacity.free` never more than offered. An
+  older node sends neither: status then uses what that node may run and its
+  agents' running counts.
+- `kinetic status` no longer stops with an error when an enabled agent is out
+  of quota.
+- An agent that runs out of quota again after its first rest ended rests
+  again: before, the node kept the old, ended block, went on offering that
+  agent and the hub handed the task straight back, attempt after attempt,
+  each ending on the same limit. A usage limit that gives no reset time, or
+  one already past, rests that agent 30 minutes (before: no reset time meant
+  until `kinetic resume`, a past one not at all); a later reset reported
+  meanwhile extends it. Only that agent rests: the node's other agents keep
+  its capacity. A block until `kinetic resume` left by an older node becomes
+  30 minutes from the node's start, so `ready`'s `agents_detail[].until` from
+  these nodes is always a time (0, until resumed, comes only from older nodes).
+- A reset time an agent reports is checked before the node rests on it: a
+  fraction of a millisecond rounds up (before, an OpenCode `retry-after` like
+  `1.5` was kept as a fraction, which the hub's `ready` check refuses, so the
+  node's whole `ready` was rejected); one that is no finite time (`1e999`, a
+  runaway number of digits, `NaN`) counts as none and rests 30 minutes
+  (before: blocked for good); and none rests longer than 7 days, after which
+  the agent tries again and rests on what it reports then. At start the node
+  brings blocks older versions stored into the same bounds; before that,
+  `kinetic status` and `status --json` show an endless one as the last time a
+  date can hold (before, it stopped them with `Invalid Date`). A numeric
+  OpenCode `x-ratelimit-reset` header is read as seconds from now, or as an
+  epoch when that large (before, `3600` was taken for the year 3600).
 
 ## 1.0.6
 
@@ -114,7 +184,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   and thrown-away work, tokens and cost per merged change. The board shows
   them on a project's page to its maintainers and operators, and on
   Everything to operators.
-- Database schema version 15 (`item.head_at`, `task.verdict`, `pr_state`;
+- Database schema version 14 (`item.head_at`, `task.verdict`, `pr_state`;
   the default review role gets the verdict line unless it was changed); the
   hub migrates on start.
 
@@ -148,7 +218,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   frees while it lasts, at most every 30 seconds, so the brain refills the
   queue before agents sit idle; `hub.idle` stays. Operators see the reserve
   on the board beside the roles.
-- Database schema version 14 (`rule`, `rule_task`, `task.stale_at`); the hub
+- Database schema version 13 (`rule`, `rule_task`, `task.stale_at`); the hub
   migrates on start.
 - Nodes update themselves. The hub tells every node the newest release (its
   own version, or a newer one on GitHub, asked at start and every 6 hours and
@@ -220,7 +290,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   hub assigns such a task only to a node that has them, through the same
   eligibility check `capacity` uses; `capacity` and `hub.idle` say when open
   tasks need what no free node has ("2 open tasks need python; no free node
-  has it"). `task.required` events record each change. Schema version 13.
+  has it"). `task.required` events record each change. Schema version 12.
 
 ## 1.0.2
 
@@ -244,7 +314,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   model or the one in the CLI's config. `task.usage` gains `models`
   (`{model: tokens}`), `ready`'s `agents_detail[].model` is the chosen one
   (`default` when the CLI decides). The hub keeps them per attempt (schema
-  version 12) and shows them on the board's task page, node cards (each
+  version 11) and shows them on the board's task page, node cards (each
   agent's chosen and last actual model), running tasks and people pages; in
   `/api/v1/work` and `/api/v1/contributors` (`models`); and in `capacity`
   (`by_agent[].models`, `nodes[].models`) and `nodes_list` for the brain.

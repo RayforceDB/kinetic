@@ -1,3 +1,4 @@
+import {redoneSQL} from './coordinator';
 import {taskRoom,taskOf,toMessage,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
 import {redact,type Store} from './store';
@@ -138,7 +139,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    if(!c)return null;
    const sees=access.seesTask(who,id),approves=access.approves(who,id);
    const t=db.query<{body:string|null,ref:string,base:string|null,output:string|null,published_at:number|null,prompt:string|null,budget_tokens:number|null,instructions:string|null},[number]>(
-    'SELECT body,ref,base,output,published_at,prompt,budget_tokens,instructions FROM task WHERE id=?').get(id)!;
+    `SELECT body,ref,base,output,CASE WHEN NOT ${redoneSQL} THEN published_at END AS published_at,prompt,budget_tokens,instructions FROM task WHERE id=?`).get(id)!;
    const attempts=db.query<Record<string,unknown>,[number]>(`SELECT n,login,agent,models,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd
     FROM attempt WHERE task=? ORDER BY n`).all(id)
     // Why an agent failed may quote its workspace: only for those who see the task.

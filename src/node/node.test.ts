@@ -12,7 +12,7 @@ import {busClient} from './bus-client';
 import {outbox} from './outbox';
 import {device} from './pair';
 import {writeSettings,pause,recordStart,recordEnd} from './settings';
-import {agentChoice,setAgent} from './agents';
+import {agentChoice,setAgent,QUOTA_FALLBACK,QUOTA_MAX} from './agents';
 import {changeScope} from './project-scope';
 import {notify,watch} from './control';
 import {recent} from './activity';
@@ -25,21 +25,24 @@ afterAll(()=>rmSync(root,{recursive:true,force:true}));
 const {gitBase}=fixtureRepo(root);
 const bins=fakeAgents(root);
 let count=0;
-function paired(){
- const dir=join(root,`state-${++count}`);mkdirSync(dir);
+// home: the node's state in HOME/.kinetic, where the kinetic CLI (status --json) reads it.
+function paired(home=false){
+ const dir=home?join(root,`home-${++count}`,'.kinetic'):join(root,`state-${++count}`);mkdirSync(dir,{recursive:true});
  const db=new Database(join(dir,'node.db'),{create:true});
+ // As kinetic opens it, so the CLI can read it beside the running node.
+ if(home)db.run('PRAGMA journal_mode=WAL');
  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
  const pub=publicKey.export({format:'der',type:'spki'}).toString('base64');
  device(db);db.run('INSERT INTO device(id,account,publicKey,approved,login,hub) VALUES(1,?,?,1,?,?)',['a',pub,'octocat','http://localhost']);
  writeSettings(db,{enabled:true,agents:2});
  return {dir,db,key:privateKey,publicKey:pub};
 }
-function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string},agents?:('claude'|'codex'|'gemini'|'opencode')[],env?:Record<string,string>,tools?:()=>Promise<Record<string,string>>}={}){
- const s=paired(),bus=fakeBus({devices:[s.publicKey],ack:over.ack});
+function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string},agents?:('claude'|'codex'|'gemini'|'opencode')[],env?:Record<string,string>,tools?:()=>Promise<Record<string,string>>,home?:boolean,now?:()=>Date}={}){
+ const s=paired(over.home),bus=fakeBus({devices:[s.publicKey],ack:over.ack});
  if(over.agents)for(const a of ['claude','codex','gemini','opencode'] as const)setAgent(s.db,a,{enabled:over.agents.includes(a)});
  const log=mkdtempSync(join(root,'calls-')),socket=join(s.dir,'node.sock');
  const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins,state:s.dir,work:join(s.dir,'work'),gitBase,socket,env:{FAKE_MODE:mode,FAKE_LOG:log,...over.env},
-  tools:over.tools??(async()=>({python3:'3.13.5',make:'4.4.1'}))});
+  tools:over.tools??(async()=>({python3:'3.13.5',make:'4.4.1'})),...over.now?{now:over.now}:{}});
  const calls=()=>readdirSync(log).sort().map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
  return {...s,bus,n,socket,calls,async close(){await n.stop(3000);bus.stop()}};
 }
@@ -167,11 +170,18 @@ function limited(t:ReturnType<typeof node>){
  const off=t.n.subscribe(f);f();
  return {most:()=>most,off};
 }
+// kinetic status (--json) as a contributor runs it beside this node: its database and control socket.
+async function status(t:ReturnType<typeof node>,json=true){
+ const p=Bun.spawn([process.execPath,join(import.meta.dir,'kinetic.ts'),'status',...json?['--json']:[]],{env:{...process.env,HOME:join(t.dir,'..'),KINETIC_HUB:'',KINETIC_SOCKET:t.socket,KINETIC_NETWORK:''},stdout:'pipe',stderr:'pipe',stdin:'ignore'});
+ const [out,err,code]=await Promise.all([new Response(p.stdout).text(),new Response(p.stderr).text(),p.exited]);
+ expect({code,err}).toEqual({code:0,err:''});
+ return json?JSON.parse(out):out;
+}
 const hanging=()=>({PATH:`${hangingGit(root)}:${process.env.PATH}`,FAKE_GIT_IGNORE_TERM:'1'});
 const offered=(t:ReturnType<typeof node>,n:number)=>t.bus.waitFor(g=>g===t.bus.got.filter(x=>x.method==='ready').at(-1)&&g.params.agents===n);
 
 test('a cancelled run that hangs keeps its slot until it ended: the node offers less, refuses more and hands the refused work back',async()=>{
- const t=node('slow',{env:hanging()});
+ const t=node('slow',{env:hanging(),home:true});
  try{
   const watch=limited(t);
   await t.bus.waitFor(g=>g.method==='ready');
@@ -187,8 +197,19 @@ test('a cancelled run that hangs keeps its slot until it ended: the node offers 
   expect(refused.error.message).toBe('no free agent');
   expect((await t.bus.waitFor(g=>g.method==='task.yield'&&g.params.task==='c')).params).toEqual({task:'c',attempt:1,reason:'limit'});
   expect(t.n.snapshot().running.map(r=>[r.task,r.phase])).toEqual([['a','running'],['b','stopping']]);
+  // The snapshot (kinetic status --json) says what ready said: 1 offered, not the 2 want allows; both slots held.
+  expect(t.n.snapshot().offer).toEqual({agents:1,held:2});
+  expect(t.n.snapshot().want.agents).toBe(2);
+  expect(t.bus.got.filter(g=>g.method==='ready').at(-1)!.params.agents).toBe(t.n.snapshot().offer!.agents);
+  // kinetic status --json reports that offer (it said 2, the want, before), and the text is unchanged.
+  const j=await status(t);
+  expect(j.capacity).toEqual({limit:2,offered:1,running:2,free:0,wake:null});
+  expect(j.node.runs.map((r:any)=>[r.task,r.phase])).toEqual([['a','running'],['b','stopping']]);
+  expect(await status(t,false)).toContain('· 2 tasks running');
   // b ends once SIGKILL follows (5 s): the slot is free again.
   await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===2&&t.n.snapshot().running.length===1,10_000);
+  expect(t.n.snapshot().offer).toEqual({agents:2,held:1});
+  expect((await status(t)).capacity).toEqual({limit:2,offered:2,running:1,free:1,wake:null});
   expect((await t.bus.call('task.assign',assignment({task:'c',attempt:2}))).result).toEqual({accepted:true});
   expect(watch.most()).toBeLessThanOrEqual(2);
   expect(recent(t.db).some(a=>a.kind==='cancelled'&&a.text.includes('cancelled by the hub'))).toBe(true);
@@ -197,7 +218,7 @@ test('a cancelled run that hangs keeps its slot until it ended: the node offers 
 },20_000);
 
 test('after a hub restart the same task comes back as a new attempt: it replaces the old run, never runs beside it, and the node stays within its limit',async()=>{
- const t=node('slow',{env:hanging()});
+ const t=node('slow',{env:hanging(),home:true});
  try{
   const watch=limited(t);
   await t.bus.waitFor(g=>g.method==='ready');
@@ -223,6 +244,13 @@ test('after a hub restart the same task comes back as a new attempt: it replaces
   expect(t4.error.message).toBe('no free agent');
   await t.bus.waitFor(g=>g.method==='task.yield'&&g.params.task==='t4');
   expect(t.n.snapshot().agents.find(a=>a.name==='claude')!.running).toBe(2);
+  // Three runs in the list (t1#1 still stops, replaced), two slots held: the snapshot counts the slots.
+  expect(t.n.snapshot().running.map(r=>`${r.task}#${r.attempt}`).sort()).toEqual(['t1#1','t1#2','t3#1']);
+  expect(t.n.snapshot().offer).toEqual({agents:2,held:2});
+  // kinetic status --json: 2 running (the slots), not 3 (the run list, which node.runs still shows in full).
+  const j=await status(t);
+  expect(j.capacity).toEqual({limit:2,offered:2,running:2,free:0,wake:null});
+  expect(j.node.tasks).toBe(3);expect(j.node.runs).toHaveLength(3);
   expect(watch.most()).toBeLessThanOrEqual(2);
   // The same task again while attempt 2 runs (its cancel was lost): attempt 2's agent stops.
   expect((await t.bus.call('task.assign',assignment({task:'t1',attempt:3}))).result).toEqual({accepted:true});
@@ -248,8 +276,10 @@ test('every end closes the attempt in the node\'s ledger, and a new process clos
  }finally{await n.stop(1000);bus.stop()}
 });
 
+// The fake's reset (1900000000000) is an hour ahead of this clock: a valid reset is kept as it is.
+const beforeReset=()=>new Date(1900000000000-3600e3);
 test('a quota message yields the attempt and stops taking work until the reset',async()=>{
- const t=node('quota');
+ const t=node('quota',{now:beforeReset});
  await t.bus.waitFor(g=>g.method==='ready');
  await t.bus.call('task.assign',assignment());
  expect((await t.bus.waitFor(g=>g.method==='task.yield')).params.reason).toBe('quota');
@@ -301,7 +331,7 @@ test('with several agents, tasks go to the least busy one, and the dashboard sho
 });
 
 test('one agent out of quota hands back its task; the others keep the capacity and take the next',async()=>{
- const t=node('edit',{agents:['claude','codex'],env:{FAKE_MODE_CLAUDE:'quota'}});
+ const t=node('edit',{agents:['claude','codex'],env:{FAKE_MODE_CLAUDE:'quota'},now:beforeReset});
  await t.bus.waitFor(g=>g.method==='ready');
  await t.bus.call('task.assign',assignment());
  expect((await t.bus.waitFor(g=>g.method==='task.yield')).params.reason).toBe('quota');
@@ -315,6 +345,119 @@ test('one agent out of quota hands back its task; the others keep the capacity a
  expect(done.params).toMatchObject({task:'t2',agent:'codex',output:'Done: README updated and a note added.'});
  expect(t.calls().map(c=>c.agent??'claude')).toEqual(['claude','codex']);
  await t.close();
+});
+
+// Issue #46: after a block had ended, a second usage limit left the agent ready, so the node kept
+// offering it and the hub handed the task straight back, again and again.
+const PATCH='diff --git a/notes/kept.txt b/notes/kept.txt\nnew file mode 100644\n--- /dev/null\n+++ b/notes/kept.txt\n@@ -0,0 +1 @@\n+kept\n';
+type Bus=ReturnType<typeof fakeBus>;
+// The first message from now on that matches.
+const next=(bus:Bus,pred:(g:Got)=>boolean)=>{const from=bus.got.length;return bus.waitFor(g=>bus.got.indexOf(g)>=from&&pred(g))};
+const detail=(g:Got,name:string)=>g.params.agents_detail.find((a:any)=>a.name===name);
+const lastReady=(bus:Bus)=>bus.got.findLast(g=>g.method==='ready')!;
+const quotaRound=async(t:ReturnType<typeof node>,a:Parameters<typeof assignment>[0])=>{
+ const from=t.bus.got.length;
+ await t.bus.call('task.assign',assignment(a));
+ await t.bus.waitFor(g=>g.method==='task.yield'&&g.params.task===(a!.task??'t1')&&g.params.attempt===(a!.attempt??1));
+ await idle(t.n);
+ const got=t.bus.got.slice(from),y=got.findIndex(g=>g.method==='task.yield');
+ return {got,y,noRoom:got.findIndex(g=>g.method==='ready'&&g.params.agents===0)};
+};
+test('a usage limit after an ended block blocks that agent again: the hub hears no capacity before the yield, the work goes back with it',async()=>{
+ let clock=new Date(2026,11,16,10,0);
+ const t=node('quota',{agents:['claude'],now:()=>clock});
+ await t.bus.waitFor(g=>g.method==='ready');
+ await quotaRound(t,{attempt:1,patch:PATCH});
+ // The reported reset (1900000000000) is years ahead of this clock: it rests QUOTA_MAX, then tries again.
+ expect(agentChoice(t.db,'claude').quotaUntil).toBe(clock.getTime()+QUOTA_MAX);
+ expect(detail(lastReady(t.bus),'claude')).toMatchObject({state:'quota',until:clock.getTime()+QUOTA_MAX});
+ expect(recent(t.db).filter(a=>a.kind==='settings').map(a=>a.text).join('\n')).toContain('more than 7 days ahead');
+ // The reset passes: the agent takes work again.
+ clock=new Date(1900000000000+60_000);
+ const back=next(t.bus,g=>g.method==='ready'&&g.params.agents===2);t.n.refresh();
+ expect(detail(await back,'claude')).toMatchObject({state:'ready'});
+ // It hits the limit again; the reset it reports (the same, now past) is no reset: it rests QUOTA_FALLBACK.
+ const r=await quotaRound(t,{attempt:2,patch:PATCH});
+ expect(r.got[r.y]!.params.reason).toBe('quota');
+ expect(r.noRoom).toBeGreaterThan(-1);
+ expect(r.noRoom).toBeLessThan(r.y);
+ // The work of the attempt goes back before the yield.
+ expect(r.got.slice(0,r.y).some(g=>g.method==='task.checkpoint'&&g.params.attempt===2&&g.params.patch.includes('+kept'))).toBe(true);
+ const until=clock.getTime()+QUOTA_FALLBACK;
+ expect(agentChoice(t.db,'claude').quotaUntil).toBe(until);
+ expect(lastReady(t.bus).params.agents).toBe(0);
+ expect(detail(lastReady(t.bus),'claude')).toMatchObject({state:'quota',until});
+ expect(recent(t.db).filter(a=>a.kind==='settings').map(a=>a.text).join('\n')).toContain('no reset time reported');
+ // An assignment meanwhile is refused and goes straight back.
+ expect((await t.bus.call('task.assign',assignment({attempt:3}))).error?.code).toBe(codes.busy);
+ // After the fallback it takes work again.
+ clock=new Date(until+1);
+ const again=next(t.bus,g=>g.method==='ready'&&g.params.agents===2);t.n.refresh();
+ expect(detail(await again,'claude')).toMatchObject({state:'ready'});
+ await t.close();
+});
+test('a usage limit without a reset time rests that agent a bounded while, across a restart; the other agent keeps the capacity',async()=>{
+ let clock=new Date(2026,11,16,10,0);
+ const t=node('edit',{agents:['opencode'],env:{FAKE_MODE_OPENCODE:'quota-bare'},now:()=>clock});
+ await t.bus.waitFor(g=>g.method==='ready');
+ const r=await quotaRound(t,{attempt:1});
+ expect(r.got[r.y]!.params.reason).toBe('quota');
+ const until=clock.getTime()+QUOTA_FALLBACK;
+ expect(agentChoice(t.db,'opencode').quotaUntil).toBe(until);
+ // Only that provider rests: with another one on, the node offers capacity again, and the next task goes to codex.
+ setAgent(t.db,'codex',{enabled:true});
+ const ready=next(t.bus,g=>g.method==='ready'&&g.params.agents===2);t.n.refresh();
+ const g=await ready;
+ expect([detail(g,'codex').state,detail(g,'opencode')]).toEqual(['ready',expect.objectContaining({state:'quota',until})]);
+ await t.bus.call('task.assign',assignment({task:'t2',number:4}));
+ expect((await t.bus.waitFor(g=>g.method==='task.done')).params).toMatchObject({task:'t2',agent:'codex'});
+ await idle(t.n);
+ await t.close();
+ // A restart keeps the block until it ends.
+ clock=new Date(clock.getTime()+60_000);
+ const bus=fakeBus({devices:[t.publicKey]});
+ const n=startNode({db:t.db,origin:bus.origin,publicKey:t.publicKey,key:t.key,bins,state:t.dir,work:join(t.dir,'work'),gitBase,tools:async()=>({}),now:()=>clock});
+ try{
+  expect(detail(await bus.waitFor(g=>g.method==='ready'),'opencode')).toMatchObject({state:'quota',until});
+  clock=new Date(until+1);
+  const lifted=next(bus,g=>g.method==='ready'&&detail(g,'opencode').state==='ready');n.refresh();
+  await lifted;
+ }finally{await n.stop(1000);bus.stop()}
+});
+test('a provider\'s fractional, overflowing or far retry-after blocks only that agent, for whole ms, and every ready stays valid',async()=>{
+ const cases:[string,(ms:number)=>number][]=[['1.0005',ms=>ms+1001],['9'.repeat(400),ms=>ms+QUOTA_FALLBACK],['99999999',ms=>ms+QUOTA_MAX],['120',ms=>ms+120e3]];
+ for(const [header,want] of cases){
+  const clock=new Date(2026,11,16,10,0);
+  const t=node('edit',{agents:['opencode'],env:{FAKE_MODE_OPENCODE:'quota',FAKE_RETRY_AFTER:header},now:()=>clock});
+  try{
+   await t.bus.waitFor(g=>g.method==='ready');
+   const r=await quotaRound(t,{attempt:1});
+   expect(r.got[r.y]!.params.reason).toBe('quota');
+   const until=want(clock.getTime());
+   expect(agentChoice(t.db,'opencode').quotaUntil).toBe(until);
+   expect((t.db.query("SELECT typeof(quota_until) AS k FROM node_agents WHERE name='opencode'").get() as {k:string}).k).toBe('integer');
+   // Provider separation: codex, turned on now, is not blocked and gives the node capacity again.
+   setAgent(t.db,'codex',{enabled:true});
+   expect(agentChoice(t.db,'codex').quotaUntil).toBeNull();
+   const ready=next(t.bus,g=>g.method==='ready'&&detail(g,'codex').state==='ready');t.n.refresh();
+   const g=await ready;
+   expect([detail(g,'codex').state,detail(g,'opencode')]).toEqual(['ready',expect.objectContaining({state:'quota',until})]);
+   expect(g.params.agents).toBeGreaterThan(0);
+   // The hub's own check accepts every ready the node sent.
+   expect(t.bus.got.filter(x=>x.method==='ready').every(x=>check.ready(x.params)!==null)).toBe(true);
+  }finally{await t.close()}
+ }
+},20000);
+test('a block until kinetic resume, left by an older node, rests QUOTA_FALLBACK from the start instead',async()=>{
+ const clock=new Date(2026,11,16,10,0),s=paired(),bus=fakeBus({devices:[s.publicKey]});
+ setAgent(s.db,'claude',{enabled:true,quotaUntil:0});
+ const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins,state:s.dir,work:join(s.dir,'work'),gitBase,tools:async()=>({}),now:()=>clock});
+ try{
+  expect(agentChoice(s.db,'claude').quotaUntil).toBe(clock.getTime()+QUOTA_FALLBACK);
+  const g=await bus.waitFor(g=>g.method==='ready');
+  expect(g.params.agents).toBe(0);
+  expect(detail(g,'claude')).toMatchObject({state:'quota',until:clock.getTime()+QUOTA_FALLBACK});
+ }finally{await n.stop(1000);bus.stop()}
 });
 
 test('the dashboard of a background node: its keys reach the node through the control socket, and the node applies each at once',async()=>{
@@ -444,3 +587,42 @@ test('the node tells the hub its toolchains, and again when a task changed them'
   expect(t.bus.got.filter(g=>g.method==='ready').length).toBe(n);
  }finally{await t.close()}
 });
+
+// What the snapshot offers is what ready offers, also where want alone says more: while the node stops,
+// while it drains for an update, and when no enabled agent is installed.
+test('the snapshot offers what ready offers: none while stopping, draining for an update, or with no agent installed',async()=>{
+ const lastReady=(t:ReturnType<typeof node>)=>t.bus.got.filter(g=>g.method==='ready').at(-1)!.params;
+ // Draining for an update: want still allows 2, the node offers none.
+ const u=node('slow');
+ try{
+  await u.bus.waitFor(g=>g.method==='ready');
+  expect(u.n.snapshot().offer).toEqual({agents:2,held:0});
+  u.n.updates.attach(()=>{});
+  expect(u.n.updates.request('asked by the owner').ok).toBe(true);
+  await u.bus.waitFor(g=>g.method==='ready'&&g.params.agents===0);
+  expect(u.n.snapshot().want.agents).toBe(2);
+  expect(u.n.snapshot().offer).toEqual({agents:0,held:0});
+  expect(lastReady(u).agents).toBe(0);
+ }finally{await u.close()}
+ // Stopping: the run it hands back still holds its slot, and nothing is offered.
+ const t=node('slow');
+ try{
+  await t.bus.waitFor(g=>g.method==='ready');
+  await t.bus.call('task.assign',assignment());
+  await t.bus.waitFor(g=>g.method==='task.checkpoint');
+  expect(t.n.snapshot().offer).toEqual({agents:2,held:1});
+  const stopping=t.n.stop(3000);
+  expect(t.n.snapshot().want.agents).toBe(2);
+  expect(t.n.snapshot().offer).toEqual({agents:0,held:1});
+  await stopping;
+ }finally{t.bus.stop()}
+ // Enabled agents, none installed: want allows 2, ready and the snapshot offer 0.
+ const s=paired(),bus=fakeBus({devices:[s.publicKey]});
+ const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins:{claude:'',codex:'',gemini:'',opencode:''},state:s.dir,work:join(s.dir,'work'),gitBase,tools:async()=>({})});
+ try{
+  const r=await bus.waitFor(g=>g.method==='ready');
+  expect(r.params.agents).toBe(0);
+  expect(n.snapshot().want.agents).toBe(2);
+  expect(n.snapshot().offer).toEqual({agents:0,held:0});
+ }finally{await n.stop(1000);bus.stop()}
+},30_000);

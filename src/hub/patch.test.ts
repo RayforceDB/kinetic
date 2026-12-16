@@ -1,5 +1,6 @@
 import {test,expect} from 'bun:test';
-import {applyPatch,patchContained,PatchError} from './patch';
+import {applyPatch,blobId,maxBinaryBytes,maxBinaryTotal,patchContained,PatchError} from './patch';
+import {fixtureBytes,gitBlobId,gitLiteral,newBinaryDiff} from './testing';
 
 const files:Record<string,string>={'a.txt':'one\ntwo\nthree\nfour\nfive\n','old.txt':'gone\n','name.txt':'same\n','tail.txt':'no newline'};
 const read=async(p:string)=>p in files?{content:files[p]!,mode:'100644'}:null;
@@ -40,4 +41,58 @@ test('patchContained: every hunk already on the branch, wherever it moved',async
  expect(await patchContained(patch,at({f:'a\nc\na\nb\n'}))).toBe(false);   // the old side is still there too
  expect(await patchContained(patch,at({f:'a\nc\n',g:'x\n'}))).toBe(false); // g is not deleted
  expect(await patchContained(patch,at({}))).toBe(false);
+});
+
+// Binary literals (git diff --binary): disposable fixtures, two 3248-byte new files beside a C file.
+const one=fixtureBytes(3248,1),two=fixtureBytes(3248,2);
+const cFile='diff --git a/test/t.c b/test/t.c\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/test/t.c\n@@ -0,0 +1,2 @@\n+#include "t.h"\n+int main(void){return 0;}\n';
+const mixed=newBinaryDiff('test/golden/one.bin',one)+newBinaryDiff('test/golden/two.bin',two)+cFile;
+
+test('applies new binary literals beside text, with their exact bytes',async()=>{
+ const changes=await applyPatch(mixed,read);
+ expect(changes.map(c=>({...c,content:c.encoding?null:c.content}))).toEqual([
+  {path:'test/golden/one.bin',from:null,mode:'100644',content:null,encoding:'base64'},
+  {path:'test/golden/two.bin',from:null,mode:'100644',content:null,encoding:'base64'},
+  {path:'test/t.c',from:null,mode:'100644',content:'#include "t.h"\nint main(void){return 0;}\n'},
+ ]);
+ expect(Buffer.from(changes[0]!.content!,'base64').equals(one)).toBe(true);
+ expect(Buffer.from(changes[1]!.content!,'base64').equals(two)).toBe(true);
+ expect(blobId(Buffer.from(changes[0]!.content!,'base64'))).toBe(gitBlobId(one));
+ // An executable binary keeps its mode; a patch that ends without the final newline still reads.
+ expect((await applyPatch(newBinaryDiff('run.bin',one,{mode:'100755'}).replace(/\n+$/,''),read))[0]).toMatchObject({mode:'100755',encoding:'base64'});
+});
+
+test('refuses binary changes it cannot verify or bound, whole',async()=>{
+ const bad=async(patch:string)=>{try{await applyPatch(patch,read);return null}catch(e){expect(e).toBeInstanceOf(PatchError);return (e as Error).message}};
+ const good=newBinaryDiff('g.bin',one),lit=gitLiteral(one);
+ // Corrupt input: a wrong blob id, a flipped data character, a wrong length letter, a wrong size, no reverse literal.
+ expect(await bad(newBinaryDiff('g.bin',one,{id:gitBlobId(two)})+cFile)).toContain('does not match its blob id');
+ const dataLine=lit.split('\n')[1]!;
+ expect(await bad(good.replace(dataLine,dataLine.slice(0,10)+(dataLine[10]==='0'?'1':'0')+dataLine.slice(11)))).toMatch(/Corrupt|blob id/);
+ expect(await bad(good.replace(dataLine,'y'+dataLine.slice(1)))).toContain('Corrupt');
+ expect(await bad(good.replace('literal 3248','literal 3247'))).toContain('Corrupt');
+ expect(await bad(good.replace(/literal 0\n[^\n]*\n\n$/,''))).toContain('Corrupt');
+ expect(await bad(good.replace(dataLine,dataLine.replace(/.$/,'"')))).toContain('Corrupt');
+ // Formats it does not take: an abbreviated blob id, a delta, a changed or deleted binary, a symlink, git's summary line.
+ expect(await bad(good.replace(gitBlobId(one),gitBlobId(one).slice(0,7)))).toContain('full blob id');
+ expect(await bad(good.replace('literal 3248','delta 3248'))).toContain('deltas');
+ expect(await bad(`diff --git a/a.txt b/a.txt\nindex ${'1'.repeat(40)}..${gitBlobId(one)} 100644\nGIT binary patch\n${lit}${gitLiteral(Buffer.from(files['a.txt']!))}`)).toContain('new regular files');
+ expect(await bad(`diff --git a/a.txt b/a.txt\ndeleted file mode 100644\nindex ${'1'.repeat(40)}..${'0'.repeat(40)}\nGIT binary patch\n${gitLiteral(new Uint8Array(0))}${lit}`)).toContain('new regular files');
+ expect(await bad(newBinaryDiff('l.bin',one,{mode:'120000'}))).toContain('new regular files');
+ expect(await bad('diff --git a/x.bin b/x.bin\nindex 1111111..2222222 100644\nBinary files a/x.bin and b/x.bin differ\n')).toContain('--binary');
+ // Limits: one file over the bound (refused by its declared size, before inflating), and a patch over the total.
+ const huge=fixtureBytes(maxBinaryBytes+1,3);
+ expect(await bad(newBinaryDiff('h.bin',huge))).toContain(`over ${maxBinaryBytes} bytes`);
+ const quarter=Array.from({length:5},(_,i)=>newBinaryDiff(`q${i}.bin`,fixtureBytes(maxBinaryBytes,10+i))).join('');
+ expect(await bad(quarter)).toContain(`over ${maxBinaryTotal} bytes`);
+ // A literal that inflates past its declared size is refused, not buffered.
+ expect(await bad(good.replace('literal 3248','literal 100'))).toContain('Corrupt');
+});
+
+test('patchContained: a binary file is there only with the same bytes',async()=>{
+ const text=Buffer.from('plain text, valid UTF-8\n');
+ const patch=newBinaryDiff('t.bin',text);
+ expect(await patchContained(patch,async p=>p==='t.bin'?{content:text.toString()}:null)).toBe(true);
+ expect(await patchContained(patch,async p=>p==='t.bin'?{content:'other\n'}:null)).toBe(false);
+ expect(await patchContained(patch,async()=>null)).toBe(false);
 });

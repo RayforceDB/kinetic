@@ -41,7 +41,7 @@ hub hears about labels through its webhook.
    - Metadata: read
    - Contents: read and write (to push a branch with an agent's change,
      merge pull requests and delete Kinetic's merged branches)
-   - Issues: read and write (to comment the result on an issue, add or
+   - Issues: read and write (to post explicit comments, add or
      remove labels when work is given from the board or by the brain, and
      close or reopen issues)
    - Pull requests: read and write (to comment on pull requests, open
@@ -234,7 +234,7 @@ same options.
 | `kinetic-hub backup FILE` | Write a consistent copy of the live database |
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
-| `kinetic-hub token create NAME [--brain]`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus. A `--brain` token (for a coordinating agent such as a teneral, see [The brain](#the-brain)) has every operator tool; the scope only labels who acted in the events |
+| `kinetic-hub token create NAME [--brain]`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus. A `--brain` token (for a coordinating agent such as a teneral, see [The brain](#the-brain)) has every operator tool; it can resume only its own node holds |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
 | `kinetic-hub version` | Print the version |
@@ -421,7 +421,19 @@ secret set:
     default role for its kind (`review` for a pull request, `fix` for an
     issue); `kinetic:NAME` opens one with role NAME, if the hub has that role.
     A new push to a pull request (`synchronize`) supersedes its live tasks and
-    tells their agents to stop; new tasks open at the new head. Removing the
+    tells their agents to stop. A persistent label requests a fresh pass at
+    each new head, except after a writer has produced a patch on that pull
+    request (even if publication was skipped). Re-add the label or use
+    `item_give` to explicitly request another pass. A rule can request the
+    writer at a later head, but not replay it on its own correction.
+
+    The writer roles are `fix`, `revise`, `writer`, `docs`, `refactor` and
+    `perf`. Use `writer-` for custom writers, followed by a letter or digit.
+    A `review` or `audit` segment always denotes a check. Reserve writer names
+    for writers, never review gates. Other roles require a fresh pass;
+    their patches stay on the hub. A verdict cannot change a role's class:
+    a pushed correction counts as the writer's work at that SHA, but its
+    verdict belongs only to the original head. Removing the
     label, or closing the item, cancels its tasks. Draft pull requests wait
     until they are ready for review.
 - **Start-up reconciliation**, once: the registry is synced with GitHub, every
@@ -429,32 +441,62 @@ secret set:
   tasks whose label or item is gone are cancelled. Finished tasks not yet
   published are published. There are no periodic loops.
 - **Publishing**, the moment a task is done (`task.done`):
-  - a non-empty final patch becomes a branch `kinetic/task-ID`, created by the
-    app from the task's commit with the patch applied, and a pull request
-    "Fix #N: title" (for an issue, into the default branch; for a pull
-    request, into its head branch when it is in the same repository,
-    otherwise its base). The commit has a `Co-authored-by: login
-    <ID+login@users.noreply.github.com>` trailer for every contributor, so
-    GitHub credits each of them.
-  - the final text is posted as a comment on the pull request or issue,
-    headed "Kinetic ROLE · contributed by @a, @b", with the new pull
-    request's link. @mentions and #references in agent output are
-    neutralized.
+  - an issue's non-empty final patch becomes a branch `kinetic/task-ID`,
+    created by the app from the task's commit with the patch applied, and a
+    pull request "Fix #N: title" into the default branch. The commit has a
+    `Co-authored-by: login <ID+login@users.noreply.github.com>` trailer for
+    every contributor, so GitHub credits each of them.
+  - a pull request's task never opens another pull request (no stack of
+    follow-ups on follow-ups): its patch is a **correction**, one commit
+    (credited the same way) appended to the branch of that pull request, so
+    the change stays in one place for review. Only when all of these hold:
+    the pull request is from the same repository, its head branch is
+    `kinetic/task-N` and task N's recorded publication (`pull_url`) is this
+    very pull request; it is open; the task was given for that branch; and
+    the branch is still at the head the task was done for. The branch moves
+    only forward (a ref update without `force`), so work pushed meanwhile
+    is never overwritten. Otherwise nothing is written to the repository:
+    the hub records the reason, the patch stays
+    with the task (`task_get`), and the skip is a private
+    `task.publish_skipped {reason: not-writer | not-kinetic | moved | item-closed | patch | superseded | prior-correction,
+    step: correction, sha?}`. The commit is kept on the task
+    (`correction_sha`, `correction: pending`) before the branch moves, so a
+    retry after a lost answer, a crash or a restart reuses it: found on the
+    branch, or under commits pushed on top of it since (the branch is never
+    moved back), it is recorded as pushed; never a second commit.
+    Corrections of one pull request run one at a time. The receipt is the
+    correction's own (`correction: pushed`, `corrected_at`, and a public
+    `task.published {kind: correction, url, pull, sha}`): the pull request
+    remains the result of the task that opened it (`pull_url`, `result.*`).
+    GitHub's `synchronize` for the new head then makes earlier results
+    stale. A writer need not repeat its own correction, but a review or
+    audit must run again even when it supplied the patch. When resuming
+    older work, the hub checks for an unrecorded follow-up pull request
+    and restores its link instead of applying the same patch twice.
+  - Reports on both issues and pull requests stay in the task room.
+    Read the report there or in the task's output. No automatic GitHub
+    comment is needed for a review verdict or a correction receipt.
   - the hub reads only what the patch touches: the task's commit
     (`git/commits`), the directories along each patched path one at a time
     (never the whole tree, which on a large repository is more than one
     GitHub response holds) and those files, each up to 32 MiB.
-  - both steps are idempotent: the branch is named after the task and the
-    comment carries a hidden marker, so a crash never posts twice. A failure
+  - The branch name identifies the task. The hub records the room note
+    separately from GitHub publication so a retry can recover a missing
+    pull request or correction without repeating the report. A failure
     is recorded on the task (`publish_tries`, `publish_error`), written as a
     private `task.publish_failed {error, tries, retry_at?}`, and tried again
     once per failure after 1 minute, 5 minutes, 30 minutes and 2 hours (and
     at the next start), 5 tries in all. `task_republish {task, force?}` (MCP)
     resets the tries and starts over (a private `task.republish`); it refuses,
     with the reason, a subtask, a task that is not done (superseded,
-    cancelled, ...) or, unless `force`, a stale one. A patch that cannot be
-    applied (binary files, a hunk that does not match) is skipped with a
-    warning; the comment is still posted.
+    cancelled, ...) or, unless `force`, a stale one. Binary files are
+    supported as new regular files given in full by `git diff --binary`
+    (a `literal`, at most 1 MiB each and 4 MiB per patch), whose bytes must
+    match the blob id on their `index` line; GitHub must store them under
+    that same id. A patch that cannot be applied (a binary delta, a changed,
+    deleted or corrupt binary file, one over the limits, a hunk that does not
+    match) is refused as a whole before anything of it is written, with a
+    warning. Once the patch can be applied, `task_republish` can retry it.
   - a retry, and the resumption at start, publish only what is still wanted.
     They skip a task whose result is `stale` (its pull request moved to a
     newer head), `superseded` (newer work for the same role on the item is
@@ -462,17 +504,24 @@ secret set:
     has an open or merged pull request that fixes it: another of Kinetic's,
     or anyone's whose description says "Fixes #N", from the issue's timeline
     on GitHub) or `too-old` (finished more than 24 hours ago).
-  - before opening a pull request, the hub reads the target branch: when it
+  - before opening an issue's pull request, the hub reads the target branch: when it
     has moved past the task's commit and already has every hunk of the patch
     (each hunk's new lines in one piece, wherever they moved, and none of the
     lines it removes; deleted files gone), the change landed another way and
-    is not proposed again (`already-applied`). An issue's task is then not
-    published at all; a pull request's task still posts its comment.
+    is not proposed again (`already-applied`): the task is not published at
+    all.
   - a skipped task is written as a private `task.publish_skipped {reason,
     detail, step?}`, its `publish_error` says `Skipped (REASON): ...`, and it
     is not tried again by itself. `task_republish` publishes it (it answers
     `skipped: REASON` if it is skipped again); `force` publishes a stale
-    result and a patch the target branch seems to have already.
+    result and a patch the target branch seems to have already. A published
+    pull request task whose correction was not pushed is tried again by
+    `task_republish` under the same checks (`force` skips none of them),
+    without posting a GitHub comment.
+    A successful private report (`published: true`) is not proof of a push.
+    Check the correction receipt and the private skip event. A reopened writer
+    with an earlier correction returns `skipped: prior-correction` for its
+    replacement patch. Assign a new writer at the current head instead.
   - subtasks are not published: their results return to the task that
     spawned them, and their contributors are credited on its result.
 
@@ -875,7 +924,7 @@ says a project's issue or pull request changed, the hub sends the boards a
 Operators and the brain use tokens. `kinetic-hub token create NAME` prints a
 token once (`kht_...`); the hub stores only its SHA-256. `token list` and
 `token revoke NAME` manage them. `--brain` marks a token as the brain's: both
-kinds have every tool below, and the scope only labels who acted (events
+kinds have every tool below, but a brain can resume only its own node holds. The scope labels who acted (events
 written by a token's change carry `by {token, scope}`).
 
 `/mcp` is a Model Context Protocol server (Streamable HTTP, plain JSON
@@ -902,9 +951,35 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `task_instruct {task, instructions?, append?, requires?}` | What one live task needs past its role's reusable prompt (see Task instructions), and on a node (see What a task requires) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 | `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The brain) |
+| `node_cleanup {pin, preview?}` | Omit preview for count and estimated logical bytes. Pass the exact one-use preview ID within 60 seconds to apply. Never retry an uncertain result. On Linux the node owner must opt in with `KINETIC_ALLOW_CLEANUP=1` before running tasks. Only managed temp directories sealed on successful completion are eligible, never arbitrary paths or pre-upgrade files in /tmp. |
+| `node_hold {pin, hold}` | `true` stops new assignments without handing back running tasks; `false` resumes scheduling. Only the same brain token or an operator can lift a brain hold. Repeating `true` as an operator protects the hold from brains. |
+| `node_resources {pin}` | Private live sample from one connected node, or `available:false` with a reason (including disconnected, unsupported, busy or timeout). No history. |
 | `pr_status {repo, number}`, `prs_status {repo?, state?}` | One pull request's way to a merge at its current head, or every pull request Kinetic has a part in (see Pull request status) |
 | `metrics {repo?, since?, until?}` | Merged fixes, lead times between stages, queue wait, rework, waste and cost per merged change (see Metrics) |
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
+
+**Manual temp removal (Linux).** Each `node_cleanup` preview scans one batch
+in local insertion order: at most 256 records and 4,096 filesystem entries
+(including roots and rejected trees). Count and bytes cover only fully
+validated trees in that batch. Apply rechecks the batch before claiming any
+records. A tree that doesn't fit is tried from the start in the next batch;
+a tree too large even on its own is skipped, never partly authorized.
+
+If `more` is true, request another preview after handling this one, even if
+count is zero. Each preview advances the scan and replaces the previous ID;
+it does not change files or completion records. `more: false` ends a pass,
+not a guarantee that nothing remains. The next pass starts at the beginning,
+as does a node restart (which also invalidates outstanding previews). Use a
+fresh preview for any skipped or stale batch. Never retry an uncertain apply.
+
+**Automatic temp removal (Linux, off by default).** Set both `KINETIC_ALLOW_CLEANUP=1`
+and `KINETIC_AUTO_CLEANUP=1` in the node process environment before starting work.
+The first flag alone enables managed agent temp and manual cleanup; the second
+alone has no effect. After a successful run with its agent process group gone,
+the node immediately rechecks and attempts to remove only that run's sealed
+temp directory. It never sweeps older tasks or consumes a manual preview.
+Failed, stopped, active, unknown, unsafe or changed trees are skipped. Removal
+is best effort: leftovers can remain and there is no automatic retry.
 
 Resources: `kinetic://events?since=SEQ`, `kinetic://tasks`,
 `kinetic://tasks/{id}`, `kinetic://roles`, `kinetic://contributors`,
@@ -992,6 +1067,27 @@ owner did not ask for the work, it has what the task requires (the task's
 | `latest`, `nodes_outdated` | The newest Kinetic release the hub knows, and how many nodes online are older ([Node updates](#node-updates)) |
 | `idle` | Agents are free and nothing open is theirs to take |
 | `deficit`, `replenish` | Free slots no open task can fill, why, and what would fill them (see Deficit) |
+
+`node_resources {pin}` asks the authenticated node once (one outstanding per node,
+64 hub-wide, five seconds). `timestamp` is node epoch ms. `disk.workspace` and
+`disk.tmp` give `free_bytes` usable by the process and `total_bytes`; they may
+share a filesystem. `memory` gives `available_bytes` and `total_bytes` from
+Linux MemAvailable and MemTotal (`scope:proc_meminfo`) or OS free and total
+memory (`scope:os_free`). `cpu.loadavg` gives system load over 1, 5 and 15
+minutes, not percentages. These are system readings as visible to the node,
+not container quotas. No paths or samples go to events or the board.
+
+With `KINETIC_ALLOW_CLEANUP=1`, managed agent temp lives under node state,
+not the usual system temp directory (`/tmp`). Failed or cancelled runs can
+leave unsealed directories there indefinitely, even with automatic cleanup.
+They can fill the state filesystem while `disk.tmp` still shows free space.
+
+When readable, `managed_temp` counts immediate `directories` in the managed
+temp root and the `unrecorded` subset without a completion record, **including
+active runs**. `truncated: true` means only the first 256 entries were sampled.
+An absent field means unknown (including older nodes), not zero. This live
+count reports no paths or sizes and never inspects contents. It does not
+establish cleanup eligibility: `node_cleanup` still requires a matching seal.
 
 `nodes_list {}` and `node_get {pin}` give the nodes as the board's Nodes view
 shows them to operators: owner, name, version, online, hold, agents and
