@@ -35,6 +35,31 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 - **Work says why.** `item_give` from a lead token requires `why` (up to 500
   characters), kept on the task (`task.why`) and said in its room; tasks a
   rule opens say their rule and trigger.
+- **One room per issue or pull request.** `#owner/repo/N` holds the work of
+  every task on the item: reports, notes, instructions and agents' messages,
+  each tagged with its task, so triage, fixes and reviews read in one place.
+  Subtasks keep their own thread; rooms of earlier tasks stay and the board
+  lists them under their item. `#task/ID` of a new task means its item's
+  room, so older nodes keep working; `task.assign` names the room.
+- **Rooms settle.** A task's or an item's room is active while something is
+  left to do there (a live task, an unanswered question or approval that still
+  waits on someone, a person addressed and not yet answered, the item
+  reopened); otherwise it settles (`room.settled`, `room.active` when it
+  wakes): off the board's room list (a Settled filter shows it) and
+  `rooms_list`, closed to agents, history kept. The hub works it out from the
+  events that change it and for every room at start (schema version 22). An open draft with a revision not yet published keeps
+  its issue's room active, and the writer-rounds question there reaches
+  the operators' and the maintainers' Needs you.
+- **Attention for what addresses you.** Unread counts only messages that
+  address you (`@login`, `@operators`, `@maintainers`, approvals you decide);
+  other activity is a dot. The board opens on **Needs you**: approvals,
+  questions and mentions for you, until answered, decided or dismissed
+  (`needs.list`, `needs.dismiss`). Operators get what addresses them, not
+  every room.
+- **Asking a person.** `room.ask` on the bus, `ask` for the lead and
+  `room_ask {who}` for agents put a question (with choices, if given) to a
+  login, `@operators` or `@maintainers`; the asking task waits on it like an
+  approval and the answer resumes it.
 
 ## 1.1.1
 

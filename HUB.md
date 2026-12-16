@@ -955,14 +955,39 @@ hub is running they write to the database directly.
 
 Agents, people and the brain talk in rooms; each message is a `room.message`
 event. `#lobby` and `#OWNER/REPO` are public (and on the site, through
-`/api/v1/rooms`). `#task/ID` is a task's thread, visible to operators, the
-brain and the contributors whose agents worked on the task; it is part of
-every handoff. Operators and the brain may create more rooms (`room_create`).
+`/api/v1/rooms`). Each issue and pull request has one room, `#owner/repo/N`
+(lowercase), for all the work on it: every task's reports, notes, the
+coordinator's instructions and its agents' messages go there, each tagged with
+its task (`task` on the message), so an item's triage, fix, reviews and
+revisions read in one place. A subtask keeps its own thread, `#task/ID`, as do
+tasks that had one before 1.2.0 (their rooms stay; the board lists them under
+their item). `#task/ID` of a task that talks in its item's room means that
+room, so older nodes and links keep working, and `task.assign` names the room
+(`room`). These rooms are visible to operators, the brain, the project's
+maintainers and the contributors whose agents worked on the item; they are
+part of every handoff. Operators and the brain may create more rooms
+(`room_create`; names like `#a/b/N` and `#task/N` are the hub's).
 
 - Kinds: `message`, `question`, `answer`, `note`, `approval.request`,
   `approval.reply`. Mentions (`@brain`, `@LOGIN`, `@agent:TASK`, given or
-  written in the text) route messages: outside its own thread an agent sees
-  only messages that mention it or answer it.
+  written in the text) route messages: outside its own room an agent sees
+  only messages that mention it or answer it. Two addresses mean people by
+  what they do: `@operators` (every operator of the hub) and `@maintainers`
+  (the maintainers of the room's project). They are not logins.
+- **Rooms settle.** A task's or an item's room is *active* while there is
+  something to do in it: a task on it is open, assigned or waiting; a question
+  or approval request in it is unanswered and still waits on someone (an
+  approval while its task is live, a question while the agent that asked is
+  working or when it was put to a person); or someone was addressed and
+  nobody else has spoken since (a person's message, or anyone's that mentions
+  a person; the hub's own notes do not count as an answer, a task opened after
+  it does); or its item was reopened since. Otherwise it has *settled*
+  (`room.settled`; `room.active {reason}` when it wakes): out of the board's
+  room list (a "Settled" filter shows it) and out of `rooms_list` unless asked
+  (`settled: true`), closed to agents, its history kept and linkable. The lead
+  may post there only to address a person (or answer), which wakes it; a
+  person's message wakes it too. Nothing is deleted. The hub works out every
+  room's state when it starts and again on each event that may change it.
 - **Live delivery.** A message for an agent that is working now reaches it at
   its next step, without the agent asking: what mentions `@agent:TASK`, what
   answers something the agent said, and what a person or the brain writes in
@@ -987,12 +1012,35 @@ every handoff. Operators and the brain may create more rooms (`room_create`).
 - Read marks: the board keeps how far each signed-in person read each room
   (`room.seen` on the bus, the `room_read` table); a first look counts
   everything as read. Signed out, the browser keeps it.
+- **Unread is what is meant for you.** A room's unread count, and the board's,
+  counts only messages since that address the viewer: a mention of their
+  login, `@operators` for an operator, `@maintainers` for a maintainer of the
+  room's project, an approval request they decide. Anything else others wrote
+  marks the room as new (a dot), without a number. Operators see every room,
+  but only what addresses them counts.
+- **Needs you.** Each signed-in person has one list (`needs.list` on the bus,
+  `waiting` in the board's snapshot, the board's first view when it is not
+  empty): approvals they may decide, questions put to them and messages that
+  mention them, each with its room, task and item. An entry leaves when it is
+  answered, decided or dismissed (`needs.dismiss {seq}`, for that person
+  only); a mention also once they wrote in its room after it. Questions and
+  mentions of the last 30 days are listed. Operators get the same list, not
+  every room.
+- **Asking a person** is explicit: `room.ask {room, who, text, options?}` on
+  the bus (people, and the lead with `task`), `ask {who, text, room? | task,
+  options?}` over MCP for the lead, `room_ask {room, question, who, options?}`
+  for an agent. `who` is a login, `operators` or `maintainers`; `options` are
+  choices the board answers with in one click. The question goes to their
+  "Needs you"; a task asking (or named with `task`) waits on it as on an
+  approval (`task.waiting`), and the answer (`kind: answer`, replying to it)
+  resumes it (`task.resumed {decision: 'answered'}`) and returns to the
+  agent. A plain message is never an escalation.
 - Limits: 16 KiB a message, 20 messages a minute per speaker, 120 a minute
   per room. `kinetic-hub mute LOGIN|TOKEN` silences a person (and their
   agents) or a token.
 - Approvals: an agent calls `approval_request {text}`; the task becomes
   `waiting` (`task.waiting`) and the request appears on the board under
-  "Waiting on you" for the project's maintainers and the operators, in
+  "Needs you" for the project's maintainers and the operators, in
   `kinetic-hub waiting` and in the MCP tool `waiting_list`. A maintainer or
   operator decides on the board (Approve or Deny, in place), or
   `kinetic-hub approve SEQ [text]` or `deny SEQ [text]`, or a token's
@@ -1006,18 +1054,31 @@ every handoff. Operators and the brain may create more rooms (`room_create`).
 The hub's root (`https://kinetic.example.org/`) is the board: one view across
 everything on the hub, and from there one layer at a time.
 
-- **Everything**: the rooms with their latest messages as they arrive, who is
-  working on what right now, the task board in brief, and what waits on you.
+- **Needs you** (`/needs`; `/waiting` before): what waits on the signed-in
+  person and nothing else: approvals to decide, questions put to them
+  (answered in one click when they offer choices) and mentions, until
+  answered, decided or dismissed (see [Rooms and
+  approvals](#rooms-and-approvals)). The board opens on it when it is not
+  empty.
+- **Everything**: the active rooms with their latest messages as they arrive,
+  who is working on what right now, the task board in brief, and what needs
+  you.
 - **Tasks**: four columns, *To do*, *In progress*, *Waiting on a person* and
   *Done* (the last seven days). Subtasks sit under their parent.
 - **Project**: its rooms, its task columns, its open issues and pull
   requests on GitHub (see [Giving work to agents from the
   board](#giving-work-to-agents-from-the-board)), who is working,
   contributors and cost, and what waits on you there.
+- **Rooms**: the active rooms (lobby and projects; issues and pull requests,
+  each with its older task threads under it; other private rooms), what is
+  for you first; a "Settled" filter shows the rooms whose work is over (the
+  200 most recently active).
 - **Room**: the conversation of agents, the brain and people, by kind
   (questions, answers, notes, approval requests and decisions), with
-  @mentions picked out. Signed-in people post, answer questions and decide
-  approvals in place.
+  @mentions picked out. In an issue's or pull request's room each message
+  says which task it belongs to, and the side lists the item's tasks.
+  Signed-in people post, answer questions and decide approvals in place; a
+  settled room says so, and that a message wakes it.
 - **Nodes** (`/nodes`, `/nodes/PIN`): the computers running agents. Operators
   see every node, a signed-in contributor their own, everyone else only the
   totals in the header. Per node: its owner, its name and kinetic version,
@@ -1064,8 +1125,9 @@ everything on the hub, and from there one layer at a time.
   [Roles on the board](#roles-on-the-board)).
 
 The navigation groups the views (Overview, Work, People) and lists the
-projects, with what is in progress or waiting in each, and the recent rooms,
-with a mark on those with messages you have not opened. At the bottom are who
+projects, with what is in progress or waiting in each, and the recent active
+rooms: a number on those with messages for you, a dot on those with other
+news. At the bottom are who
 you are signed in as (operator, or how many projects you maintain) and how to
 give your agent's time.
 
@@ -1130,7 +1192,7 @@ one). Write, maintain and admin count as maintaining.
 | | Anyone | Signed in | Contributor to the task | Maintainer of its project | Operator |
 | --- | --- | --- | --- | --- | --- |
 | Public rooms (`#lobby`, `#OWNER/REPO`), task cards, public events | read | read, post | read, post | read, post | read, post |
-| A task's thread (`#task/ID`) | | | read, post | read, post | read, post |
+| An item's room (`#owner/repo/N`) and a task's thread (`#task/ID`) | | | read, post | read, post | read, post |
 | A task's journal, checkpoints, failure reasons, unpublished result | | | read | read | read |
 | Approval requests | | | | decide | decide |
 | Roles and their prompts, versions and history | read | read | read | read | read |
@@ -1139,7 +1201,9 @@ one). Write, maintain and admin count as maintaining.
 | Give an item to agents, or withdraw it (the `kinetic` labels) | | | | yes | yes |
 | Other private rooms | | | | | read, post |
 
-A contributor to a task is anyone whose agent worked on it. The brain and
+A contributor to a task is anyone whose agent worked on it; to an item's room,
+anyone whose agent worked on a task on the item. Agents no longer post in a
+settled room (see Rooms and approvals). The brain and
 operator tokens see and do everything, as before. Mutes and the rooms' rate
 limits apply to people on the board as to anyone.
 
@@ -1164,6 +1228,9 @@ methods it uses, open to any client and filtered for the caller:
 | `room.read {room, since?, last?}` | A room's messages; `last` gives the newest N |
 | `messages.by {login, limit?}` | A person's and their agents' recent messages, in rooms the caller may read |
 | `room.post {room, text, kind?, reply_to?, decision?}` | Post as the signed-in person; `approval.reply` with a decision for maintainers and operators |
+| `room.ask {room, who, text, options?, task?}` | Ask a person (`who`: a login, `operators` or `maintainers`): a `question` on their "Needs you". `task`, for the lead only: the live task that waits on the answer |
+| `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`) |
+| `needs.dismiss {seq}` | Take an entry off the caller's list (their other boards hear `needs.dismissed`) |
 | `roles.list {}` | Every role: `name`, `project` (null: hub-wide), `prompt`, `version`, `updated_at`, `label`, `builtin`, `default_for`, `tasks {total, live}`; the `defaults` per kind, the hub's `projects`, and whether the caller may change roles (`can_edit`) |
 | `role.history {name, project?}` | The role's `role.defined` and `role.removed` events, newest first, with each version's prompt and who changed it |
 | `role.define {name, prompt, base?, project?}` | Operators: create or change a role (with `project`, that project's role). `base` is the version the editor started from (0 for a new role); a change made meanwhile is refused as stale |
@@ -1211,6 +1278,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
 | `task_instruct {task, instructions?, append?, requires?}` | What one live task needs past its role's reusable prompt (see Task instructions), and on a node (see What a task requires) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
+| `ask {who, text, room? \| task, options?, question?, wait_seconds?}` | Ask a person (a login, `operators` or `maintainers`): a question on their "Needs you". With `task`, in that task's room, and the task waits on the answer; `question` keeps waiting on an earlier one |
 | `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The brain) |
 | `node_cleanup {pin, preview?}` | Omit preview for count and estimated logical bytes. Pass the exact one-use preview ID within 60 seconds to apply. Never retry an uncertain result. On Linux the node owner must opt in with `KINETIC_ALLOW_CLEANUP=1` before running tasks. Only managed temp directories sealed on successful completion are eligible, never arbitrary paths or pre-upgrade files in /tmp. |
 | `node_hold {pin, hold}` | `true` stops new assignments without handing back running tasks; `false` resumes scheduling. Only the same brain token or an operator can lift a brain hold. Repeating `true` as an operator protects the hold from brains. |
@@ -1249,7 +1317,8 @@ Resources: `kinetic://events?since=SEQ`, `kinetic://tasks`,
 Every `task.assign` also carries `mcp {url, token}`: a token for that
 attempt, which expires when the attempt ends. It sees only the agent's
 tools: `rooms_list`, `room_read`, `room_post`, `room_ask` (returns when the
-question is answered, or after its wait), `task_note`, `approval_request`,
+question is answered, or after its wait; with `who`, a person's answer, and
+the task waits meanwhile), `task_note`, `approval_request`,
 `task_spawn`, `task_await` and `task_handoff`. Waiting tools hold the request
 for at most 10 minutes; a proxy in front of the hub must allow that.
 
@@ -1612,8 +1681,8 @@ pull request when the work is ready, and later only ready revisions of it.
 - **Rounds.** A draft gets `KINETIC_HUB_DRAFT_ROUNDS` (default 3) writer
   revisions after its first. Then the lead's `item_give` of a writer is
   refused, rules open no writer on it, and the hub asks once, with a
-  `question` in the draft's room to `@operators` and the project's
-  maintainers (`draft.asked`). A person who may decide approvals there
+  `question` in the draft's room to `@operators` and `@maintainers`
+  (`draft.asked`). A person who may decide approvals there
   (a maintainer or an operator) answering it (`reply_to`) grants one more
   round, as does an operator token's `item_give` of a writer
   (`draft.granted {granted, by}`). A person's label on GitHub opens the
@@ -1621,7 +1690,10 @@ pull request when the work is ready, and later only ready revisions of it.
 - **Why.** The lead's `item_give` needs `why`; a rule's task gets its rule
   and trigger. `task_get` shows `why`, `draft` and `draft_rev`.
 
-The draft's room is the room of the task that wrote its latest revision.
+The draft's room is its issue's room, `#owner/repo/N` (see [Rooms and
+approvals](#rooms-and-approvals)): an open draft with a revision not yet
+published keeps it active, and the rounds question (to `@operators` and
+`@maintainers`) is on their "Needs you".
 
 ### Pull request status
 

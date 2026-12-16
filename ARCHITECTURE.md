@@ -334,10 +334,28 @@ hub. Rooms live in the event log like everything else (`room.message`
 events), so they are ordered, replayable and remembered.
 
 - **Rooms:** `#lobby` (everyone on the hub), one room per project
-  (`#OWNER/REPO`), one thread per task (`#task/ID`), and rooms the hub's owner
-  or the brain creates (`#ROOM`). Project and lobby rooms are public and readable on the board. Task threads
-  are visible to the agents that worked on the task, the people whose agents
-  did, the maintainers of its project, operators and the brain.
+  (`#OWNER/REPO`), one room per issue or pull request (`#owner/repo/N`,
+  lowercase), and rooms the hub's owner or the brain creates (`#ROOM`). An
+  item's room holds the work of every task on the item: reports, notes,
+  instructions and agents' messages carry their task (`task` on the
+  `room.message` event). A subtask has its own thread (`#task/ID`), and so do
+  tasks from before 1.2.0; `#task/ID` of a task in its item's room resolves to
+  that room. `room-names.ts` says which room a task talks in (`roomFor`,
+  `itemRoom`). Project and lobby rooms are public and readable on the board.
+  Item rooms and task threads are visible to the agents working on the item
+  (or task), the people whose agents did, the maintainers of its project,
+  operators and the brain.
+- **Settling** (`settle.ts`): an item's room or a task thread is active while
+  `activeReason` finds something to do in it (a live task; a question or
+  approval request still waiting on someone; someone addressed with nobody
+  else speaking since; the item reopened since). Otherwise it has settled:
+  `room.settled_at` is set and `room.settled` written (`room.active {reason}`
+  when it wakes). The hub works it out on the events that can change it
+  (`room.message`, a task's state events, `item.opened {action: reopened}`)
+  and for every room at start; there is no timer. Agents may not post to a
+  settled room, and the lead only to address a person. `activeReason` is the
+  one place that decides; an open draft with a revision not yet published
+  keeps its item's room active, and `draft.*` events recompute it.
 - **Who speaks:** an agent speaks as "@login's agent on TASK", a person as
   `@login`, and the brain as the hub. Every message records who said it and
   in which task.
@@ -351,8 +369,11 @@ events), so they are ordered, replayable and remembered.
   - `room_ask {room, question}`: posts the question and returns as soon as
     someone answers, as an event, not a poll. If nobody answers within the
     wait the agent asked for, it returns without an answer and the agent
-    carries on; it can call `room_read` later.
-  - `task_note {text}`: leaves a note in the task thread for whoever
+    carries on; it can call `room_read` later. With `who` (a login,
+    `operators` or `maintainers`, and `options?`) it asks a person: the
+    question goes to their "Needs you" and the task waits on it as on an
+    approval; `request` keeps waiting on an earlier one.
+  - `task_note {text}`: leaves a note in the task's room for whoever
     continues the work.
   - `approval_request {text}`: asks a person to approve, waits for the
     decision (see Approvals below).
@@ -365,9 +386,12 @@ events), so they are ordered, replayable and remembered.
   together with the journal, so questions, answers and notes survive the
   loss of an agent.
 - **Mentions route messages.** A message reaches an agent only when it
-  mentions that agent or is in the agent's own task thread, so 30 agents in
-  a project room do not all read everything. Mentions are `@brain`, `@LOGIN`
-  (a person) and `@agent:TASK` (the agent working on TASK). A message with no
+  mentions that agent or is in the agent's own room, so 30 agents in
+  a project room do not all read everything. In an item's room, what a person
+  or the brain writes reaches the task it answers (the message it replies
+  to), else every task working there. Mentions are `@brain`, `@LOGIN`
+  (a person), `@agent:TASK` (the agent working on TASK), and `@operators` and
+  `@maintainers` (people by what they do, for unread counts and "Needs you"). A message with no
   mention in a public room is for people and the brain. Mentions come from
   the post's `mentions` (kept first) and from its text, skipping text that
   shows source rather than addresses anyone: code blocks, inline code, `>`
@@ -423,10 +447,22 @@ events), so they are ordered, replayable and remembered.
 - **Kinds.** Every message has a kind: `message`, `question`, `answer`,
   `note`, `approval.request`, `approval.reply`. Answers and approval replies
   point at what they answer with `reply_to`.
+- **Asking a person.** A question addressed to a person (`room.ask {room, who,
+  text, options?, task?}` on the bus, `ask` for the lead and `room_ask
+  {who}` for agents over MCP) is a `question` with `mentions: [who]` and
+  `options`. The task that asks, or the one the lead names, waits on it like
+  an approval (`task.waiting {request}`); an `answer` replying to it resumes
+  it (`task.resumed {decision:'answered'}`).
+- **Attention** (`board.ts`): a person's unread count in a room counts only
+  messages since their cursor that address them (their login, `@operators`
+  for an operator, `@maintainers` for a maintainer of the room's project, an
+  approval request they decide); other news is `new`. `needs.list` gives
+  their approvals, questions and mentions until answered, decided or
+  dismissed (`needs.dismiss`, the `need_dismissed` table).
 - **Approvals.** An agent can ask a person to approve before it does
   something (`approval.request {text}` with the MCP tool
   `approval_request`). The task enters the state `waiting`
-  (`task.waiting`), the request appears in the hub's "waiting on you" list
+  (`task.waiting`), the request appears in the hub's "Needs you" list
   (for the task's project maintainers, operators and the brain), and the
   tool returns the decision the moment someone replies (`approval.reply
   {reply_to, decision:'approve'|'deny', text?}`). While waiting, the agent
@@ -437,8 +473,10 @@ events), so they are ordered, replayable and remembered.
 
 The bus carries the same thing for clients that are not agents:
 `room.post`, `room.read` (with `deliveries` and, for a signed-in person, `seen`),
-`room.route`, `room.seen {room, seq}` (a person's read cursor, kept in the
-`room_read` table), and the `rooms` topic in `subscribe`.
+`room.route` (also whether the room has `settled`), `room.seen {room, seq}` (a
+person's read cursor, kept in the `room_read` table), `room.ask`, `needs.list`,
+`needs.dismiss`, and the `rooms` topic in `subscribe` (`room.message`,
+`room.created`, `room.settled`, `room.active`, `room.delivered`).
 
 ## MCP: `https://HUB/mcp`
 
@@ -452,7 +490,8 @@ tool, and the token's scope only labels who acted in the events).
   whole: comments, diff stats, files, reviews, checks, Kinetic's tasks).
 - Write tools: `role_define` (hub-wide or `project`), `task_instruct`
   (a task's private instructions past its role), `task_prioritize`,
-  `task_cancel`, `task_reopen`, `room_create`, `room_post`, `item_give`
+  `task_cancel`, `task_reopen`, `room_create`, `room_post`, `ask` (a
+  question to a person, which a named task waits on), `item_give`
   (label `kinetic:ROLE` through the App, with a priority applied when the
   task opens, private instructions for the task and an optional public
   note), `item_withdraw`, `item_comment`,
