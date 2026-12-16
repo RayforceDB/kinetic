@@ -103,7 +103,8 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
    const initialStatus=failure?status('failed',failure):status('idle','Ready',null);
    failure='';
    const cancel=new AbortController();
-   let active=false,draining=false;
+   let active=false,draining=false,drainTimedOut=false;
+   let watchdog:ReturnType<typeof setTimeout>|undefined;
    let checking:Promise<void>|undefined;
    let retry:ReturnType<typeof setTimeout>|undefined,auto:ReturnType<typeof setInterval>|undefined;
    const ready=Promise.withResolvers<boolean>();
@@ -111,14 +112,23 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
     if(cancel.signal.aborted)return;
     if(!active){if(m==='ready')ready.resolve(true);return}
     if(m==='request')check(true);
-    if(m==='busy'&&draining){
+    // Neither a drain request nor silence proves idle. Only the child can
+    // confirm admission is closed and no attempts remain.
+    if(!draining||watchdog)return;
+    if(m==='drain-accepted'){
+     watchdog=setTimeout(()=>{
+      if(cancel.signal.aborted)return;
+      drainTimedOut=true;
+      child.kill('SIGKILL');
+     },30_000);
+    }else if(m==='busy'){
      draining=false;
      report('pending','Waiting for active work to finish');
      retry=setTimeout(drain,5000);
     }
    }
    function launch(){
-    return Bun.spawn([process.execPath,join(disk.release(running),'src/hub/kinetic-hub.ts'),'serve',`--db=${db}`],{
+    return Bun.spawn([process.execPath,'--no-install','--no-env-file',join(disk.release(running),'src/hub/kinetic-hub.ts'),'serve',`--db=${db}`],{
      env:{...process.env,KINETIC_MANAGED_STATUS:JSON.stringify(initialStatus)},
      stdin:'ignore',stdout:'inherit',stderr:'inherit',ipc:message,
     });
@@ -167,7 +177,7 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
     kill=setTimeout(()=>child.kill('SIGKILL'),10_000);
    }
    shutdown.signal.addEventListener('abort',terminate);
-   const timeout=setTimeout(()=>ready.resolve(false),30_000);
+   const timeout=setTimeout(()=>ready.resolve(false),5*60_000);
    let code:number;
    try{
     const booted=await Promise.race([ready.promise,child.exited.then(()=>false)]);
@@ -186,7 +196,7 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
    }finally{
     active=false;cancel.abort();
     shutdown.signal.removeEventListener('abort',terminate);
-    clearTimeout(timeout);clearTimeout(kill);clearTimeout(retry);clearInterval(auto);
+    clearTimeout(timeout);clearTimeout(kill);clearTimeout(watchdog);clearTimeout(retry);clearInterval(auto);
     if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
     await child.exited;
     await checking;
@@ -195,7 +205,13 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
    if(state.rollback){
     state=disk.recover(state);
     failure='Update did not become ready; rolled back';
-   }else if(draining&&code===75&&state.pending){
+   }else if(draining&&state.pending&&(drainTimedOut||!watchdog||code!==75)){
+    // Reaped, but not a clean handoff. No candidate ran: retain the live DB
+    // and clear the pending pin before relaunch so we don't drain in a loop.
+    state=disk.discard(state);
+    failure=drainTimedOut?'Idle hub shutdown timed out; update cancelled, restarted current release':
+     'Hub drain failed; update cancelled, restarted current release';
+   }else if(draining&&state.pending){
     try{state=disk.prepare(running,state.pending)}catch{
      // No candidate ran. Clear any intent before restarting the old hub.
      state=disk.discard(state);

@@ -193,13 +193,15 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
   return 0;
  }
- const stop=async(code:number)=>{
+ const stop=async(code:number,afterGate?:()=>void)=>{
   if(stopping)return;
   stopping=true;
   try{
    active=false;
    // bus.stop closes sockets, but a queued pump can still run while publish finishes.
    handle.coord.pump=()=>[];
+   // Only acknowledge idle after closing admission, before shutdown can hang.
+   afterGate?.();
    await Promise.all([handle.stop(),server.stop(true)]);
    db.close();
   }catch(e){say(`Shutdown failed: ${e}`);process.exit(1)}

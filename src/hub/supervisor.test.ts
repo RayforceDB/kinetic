@@ -11,7 +11,7 @@ const runner=`
 import {supervise} from ${JSON.stringify(join(import.meta.dir,'supervisor.ts'))};
 import {appendFileSync,existsSync,mkdirSync,copyFileSync,rmSync} from 'node:fs';
 const timeout=setTimeout,interval=setInterval;
-globalThis.setTimeout=(fn,ms)=>timeout(fn,ms===30000?900:ms===5000?200:ms);
+globalThis.setTimeout=(fn,ms)=>timeout(fn,ms===300000?900:ms===30000?150:ms===5000?200:ms);
 globalThis.setInterval=(fn,ms)=>interval(fn,ms===900000?100:ms);
 await supervise('.', '${old}', 'hub.db', ['auto','quarantine'].includes(process.env.MODE),async(root,id,signal,skip)=>{
  appendFileSync('events','stage '+id+'\\n');
@@ -38,6 +38,7 @@ import {appendFileSync,existsSync,rmSync} from 'node:fs';
 const log=s=>appendFileSync('events',s+'\\n');
 const status=JSON.parse(process.env.KINETIC_MANAGED_STATUS),id=status.running;
 if(Bun.argv[2]!=='serve'||Bun.argv[3]!=='--db='+process.cwd()+'/hub.db'||process.env.KINETIC_HUB_CONFIG!=='example'||!import.meta.path.includes(id))throw Error('bad launch');
+if(!process.execArgv.includes('--no-install')||!process.execArgv.includes('--no-env-file'))throw Error('missing child flags');
 const db=new Database(Bun.argv[3].slice(5));
 db.exec('PRAGMA journal_mode=WAL;CREATE TABLE IF NOT EXISTS notes(note TEXT)');
 const write=value=>db.run('INSERT INTO notes VALUES (?)',[value]);
@@ -48,19 +49,27 @@ process.once('SIGTERM',()=>{log('stop');db.close();process.exit(0)});
 process.on('message',m=>{
  if(m==='activate'){
   if(status.phase==='failed')log('failed target '+status.target);
+  if(status.phase==='failed')log('failure '+status.detail);
   log('active '+id+' '+status.phase+' '+(db.query('SELECT note FROM notes').all().map(row=>row.note).join(',')||'empty'));
   if(candidate){write('accepted');log('wrote');return}
   if(mode!=='auto'&&existsSync('request')){
    rmSync('request');process.send('request');process.send('request');
   }
  }else if(m==='drain'){
+  if(mode==='slow-busy'&&existsSync('busy')){
+   rmSync('busy');Bun.sleepSync(350);log('still busy');process.send('busy');return;
+  }
   if(existsSync('busy')){log('busy');process.send('busy');return}
-  write('drained');db.close();process.exit(75);
+  if(mode!=='unconfirmed')process.send('drain-accepted');
+  write('drained');
+  if(mode==='shutdown-hang'){log('stuck');return}
+  db.close();process.exit(75);
  }else if(m.status)log('phase '+m.status.phase+' '+m.status.target);
 });
 if(candidate){
  write('migration');log('migrated');
  if(mode==='quarantine'&&!existsSync('retry'))process.exit(2);
+ if(mode==='slow-migration')Bun.sleepSync(350);
  if(mode==='fail')process.exit(2);
 }
 if(!candidate||!['hang','interrupt'].includes(mode))process.send('ready');`;
@@ -78,7 +87,7 @@ async function run(mode:string,body:(f:{wait:(event:string)=>Promise<void>,resta
  if(mode==='snapshot')mkdirSync(join(root,'.rollback.db'));
  if(mode==='quarantine')writeFileSync(join(root,'supervisor.json'),JSON.stringify({active:old,db:join(root,'hub.db'),pending:null,rollback:false}));
  if(mode==='window')writeFileSync(join(root,'pause'),'');
- if(mode==='busy'||mode==='resume')writeFileSync(join(root,'busy'),'');
+ if(mode==='busy'||mode==='slow-busy'||mode==='resume')writeFileSync(join(root,'busy'),'');
  const events=()=>readFileSync(join(root,'events'),'utf8').trim().split('\n');
  const launch=()=>Bun.spawn([process.execPath,'runner.ts'],{cwd:root,env:{MODE:mode,KINETIC_HUB_CONFIG:'example'},stderr:'inherit'});
  let child=launch();
@@ -144,4 +153,22 @@ linux('failed SHA survives ticks and restart until explicit successful retry',()
   await restart();
   await wait('wrote');
   expect(JSON.parse(readFileSync(join(root,'supervisor.json'),'utf8')).failed).toBeNull();
+ }));
+
+linux('slow busy response outlives shutdown watchdog without interrupting work',()=>run('slow-busy',async({wait,events})=>{
+ await wait('still busy');await wait('phase pending '+next);await wait('wrote');
+ expect(events().filter(e=>e.startsWith('active '+old))).toHaveLength(1);
+}));
+linux('large migration gets the longer readiness deadline',()=>run('slow-migration',async({wait})=>{await wait('wrote')}));
+for(const mode of ['shutdown-hang','unconfirmed'])linux(`drain failure: ${mode} keeps live DB and clears intent before restart`,()=>
+ run(mode,async({wait,events,root,restart})=>{
+  if(mode==='shutdown-hang')await wait('stuck');
+  await wait('active '+old+' failed drained');
+  expect(events()).toContain('failure '+(mode==='shutdown-hang'?'Idle hub shutdown timed out':'Hub drain failed')+
+   '; update cancelled, restarted current release');
+  expect(JSON.parse(readFileSync(join(root,'supervisor.json'),'utf8'))).toMatchObject({active:old,pending:null,rollback:false});
+  expect(existsSync(join(root,'releases',next))).toBe(false);
+  writeFileSync(join(root,"events"),"");await restart();await wait('active '+old+' failed drained');
+  expect(events()).not.toContain('migrated');
+  expect(events().filter(e=>e.startsWith('phase restarting'))).toHaveLength(0);
  }));

@@ -21,7 +21,7 @@ export function updateChild(){
  if(!isStatus(parsed))throw Error('Invalid KINETIC_MANAGED_STATUS');
  let status=parsed;
  const updates:UpdateControl={status:()=>status,request(){process.send!('request');return status}};
- return {updates,ready(db:Database,activate:()=>void,stop:(code:number)=>void){
+ return {updates,ready(db:Database,activate:()=>void,stop:(code:number,afterGate?:()=>void)=>void){
   process.once('disconnect',()=>stop(1));
   if(!process.connected)return stop(1);
   process.on('message',message=>{
@@ -29,7 +29,7 @@ export function updateChild(){
    else if(message==='drain'){
     // Do not yield between checking for work and blocking assignments.
     if(busy(db))process.send!('busy');
-    else stop(75);
+    else stop(75,()=>process.send!('drain-accepted'));
    }else if(message&&typeof message==='object'&&'status' in message&&isStatus(message.status))status=message.status;
   });
   busy(db); // Exercise both tables before the parent commits to this child.

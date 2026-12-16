@@ -52,6 +52,7 @@ linux('IPC gates all requests until activation, forwards updates and drains only
   }
   db.run("UPDATE attempt SET outcome='done'");
   child.send('drain');
+  expect(await next()).toBe('drain-accepted');
   expect(await child.exited).toBe(75);
  }finally{await cleanup()}
 });
