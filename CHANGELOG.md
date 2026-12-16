@@ -18,7 +18,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   fence indented four spaces hide what the fence holds, and a line
   indented four spaces or a tab after a blank line is indented code;
   straight after text such a line, like a list item's own paragraph, is
-  text and still mentions. Mentions are worked out in time linear in the
+  text and still mentions. A fence, `>` quote, heading or thematic break
+  less indented than a list item ends it, so a fence at column zero
+  straight after `- step` hides what it holds, and a column-zero line
+  does not close a fence opened inside an item. Mentions are worked out in time linear in the
   text (at most 16 KiB), so long runs of backticks, quotes, unclosed fences
   or nested list items cannot keep the hub busy.
 - A reinstalled node no longer leaves its old self on the board as a second,

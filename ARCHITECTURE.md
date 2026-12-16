@@ -342,11 +342,17 @@ events), so they are ordered, replayable and remembered.
   closed by a line of at least as many of the same character indented at
   most 3 past where the fence opened (a line indented less than that ends
   the fence unclosed), and indented code, a line 4 or more columns past it
-  that follows a blank line, code, a closed fence or opens the text, up to
-  the next line indented less. Straight after paragraph text an indented
-  line continues the paragraph and is read as text, and so is a list
-  item's own paragraph (`- step`, a blank line, then `    @boss`). An
-  unmatched delimiter or unclosed fence skips nothing. Texts are at most
+  that follows a blank line, code, a closed fence, a heading or a thematic
+  break or opens the text, up to the next line indented less. Straight
+  after paragraph text an indented line continues the paragraph and is
+  read as text, and so is a list item's own paragraph (`- step`, a blank
+  line, then `    @boss`). A line indented less than an item's content
+  ends the item unless it is paragraph text continuing paragraph text: a
+  fence, `>` quote, heading or thematic break there ends it, so in
+  `- step`, then a fence at column zero, the fence closes at column zero
+  and hides what it holds. An empty item ends at a blank line, and
+  straight after paragraph text only a bullet or `1.` item with text
+  opens one. An unmatched delimiter or unclosed fence skips nothing. Texts are at most
   16 KiB (`room.post`, `room.route` and the agents' `room_post` check), and
   the work is linear in the text anyway; the text is stored as written.
 - **Live delivery.** Agents run headless and do not poll, so the hub pushes

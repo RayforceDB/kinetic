@@ -128,6 +128,72 @@ test('paragraphs, list item paragraphs and unclosed or dedented fences still add
  expect(mentionsIn('-not a list\n\n  ```\n  @x\n  ```\n@boss')).toEqual(['boss']);
 });
 
+// Review 1318 of #66: only paragraph text continues a list item lazily. A fence, a > quote, a
+// heading or a thematic break indented less than the item's content ends the item there, so a
+// column-zero fence straight after a list closes at column zero; and a fence inside an item is not
+// closed by a line that has already left the item.
+test('a fence straight after a list item, at a lower indentation, ends the item and is code',()=>{
+ expect(mentionsIn('- step\n```\n@x\n```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- step\r\n~~~sh\r\n@x\r\n~~~\r\n@boss\r\n')).toEqual(['boss']);
+ expect(mentionsIn('1. step\n2) next\n```\n@x\n```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n  - b\n```\n@x\n```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n  - b\n  ```\n  @x\n  ```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n\t- b\n```\n@x\n```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- ```\n==\n\n    @x\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- step\n````\n@x\n```\n````\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- step\n  ```\n  @x\n  ```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- step\n    ```\n    @x\n    ```\n@boss')).toEqual(['boss']);
+ // Quoted code and code spans after the list stay hidden; mentions after the fence still count.
+ expect(mentionsIn('- step\n> ```\n> @x\n> ```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- step\n```\n@x\n```\nsee `@y` and "@z", @boss and @brain')).toEqual(['boss','brain']);
+ // The fence ended the item: what follows it is no longer read against the item's content.
+ expect(mentionsIn('- step\n```\n@x\n```\n    @y\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- step\n```\n@x\n```\n\n    @y\n@boss')).toEqual(['boss']);
+});
+
+test('a list item also ends at a quote, heading or thematic break, after which indented code is code',()=>{
+ expect(mentionsIn('- a\n> q @x\n\n    @y\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n# Run\n\n    @y\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n***\n\n    @y\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n---\n    @y\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('# Run\n    @y\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('Run\n===\n\t@y\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- # Run\n      @y\n@boss')).toEqual(['boss']);
+});
+
+test('items that cannot interrupt a paragraph, and empty items, end or open nothing to indent under',()=>{
+ // Straight after paragraph text, an ordered item not at 1 or an empty one is text, not an item.
+ expect(mentionsIn('Steps:\n2. run\n\n    @y\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n  2. b\n\n      @y\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('Steps:\n-\n\t@y\n@boss')).toEqual(['boss']);
+ // An empty item ends at a blank line, and its marker line is not text a lower line continues.
+ expect(mentionsIn('1.\n\n\t@y\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('-\r\n\r\n    @y\r\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('-\n##x\n==\n    @y\n@boss')).toEqual(['boss']);
+});
+
+test('lazy paragraph lines, items left open and fences that left their item still address',()=>{
+ // Lazy continuation keeps the item open: indented text after it belongs to the item's paragraph.
+ expect(mentionsIn('- a\nlazy\n\n    @boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n#tag @boss\n\n    @brain')).toEqual(['boss','brain']);
+ expect(mentionsIn('- a\n--\n    @boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n* * *\n\n  @boss')).toEqual(['boss']);
+ // A bullet or 1. may interrupt paragraph text and opens an item whose paragraph goes on indented.
+ expect(mentionsIn('Steps:\n1. run\n\n    @boss')).toEqual(['boss']);
+ expect(mentionsIn('Steps:\n- run\n\n    @boss')).toEqual(['boss']);
+ // After a > quote, - opens an item (no setext underline continues a quote lazily).
+ expect(mentionsIn('> q\n-\n\t@boss')).toEqual(['boss']);
+ expect(mentionsIn('> q\n    ```\n-\n\t@boss')).toEqual(['boss']);
+ // An empty item still takes the lines indented to its content.
+ expect(mentionsIn('-\n    @boss')).toEqual(['boss']);
+ // An unclosed fence in an item hides nothing, and the item ends where a line leaves it.
+ expect(mentionsIn('- step\n```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n\t- b\n   ```\n@boss\n')).toEqual(['boss']);
+ // A fence opened in an item is not closed by a column-zero line; that line opens its own fence.
+ expect(mentionsIn('- a\n  ```\n  @boss\n```\n@x\n  ```')).toEqual(['boss']);
+ expect(mentionsIn('- a\n  ```\n  @boss\n```\n@brain')).toEqual(['boss','brain']);
+});
+
 // Parser stress test, not a supported message size (messages are at most 16 KiB): every delimiter
 // run is read a bounded number of times, so 1 MiB inputs that took minutes to hours when unclosed
 // fences and backtick runs were retried from each position (review of #49) finish at once.
@@ -135,7 +201,7 @@ test('parser stress: 1 MiB of adversarial delimiters is scanned once and still f
  const size=1<<20,fill=(unit:string)=>unit.repeat(Math.ceil(size/unit.length));
  for(const unit of ['````x\n','~~~~x\n','`','`a','``a`','```\n','"a',"'a ",'“','“a”','> \n','a-','\t'])
   expect(mentionsIn(fill(unit)+'\n@boss')).toEqual(['boss']);
- for(const unit of [`'"“‘`,'`x`"','    ```\n','“a ‘b” ','- ```x\n','- ```x\n  ~~~x\n','- ```x\n\n\n','1. - * + ','\t@x\n\n'])
+ for(const unit of [`'"“‘`,'`x`"','    ```\n','“a ‘b” ','- ```x\n','- ```x\n  ~~~x\n','- ```x\n\n\n','1. - * + ','\t@x\n\n','- a\n```x\n','- a\n  ```x\n```x\n','# a\n    @x\n','- a\n> b\n---\n'])
   expect(mentionsIn(fill(unit)+'\n@boss')).toEqual(['boss']);
  // 32k unmatched backticks on one line, about twice the 16 KiB a message may have.
  expect(mentionsIn('`'.repeat(1<<15)+' @boss')).toEqual(['boss']);
@@ -146,5 +212,8 @@ test('parser stress: 1 MiB of adversarial delimiters is scanned once and still f
   let text='';for(let i=0;i<depth;i++)text+='\t'.repeat(i)+'- ```x\n';
   expect(mentionsIn(text+('\t'.repeat(depth)+'a\n').repeat(Math.floor(size/(depth+2)))+'\n@boss')).toEqual(['boss']);
  }
+ // Items nested ever deeper on one line, then lazy lines and lines that end those items (review 1318).
+ for(const unit of ['x\n','x\n```\n','# x\n','> x\n','-\n\n'])
+  expect(mentionsIn('1. '.repeat(size/6)+'a\n'+fill(unit).slice(0,size/2)+'\n\n@boss')).toEqual(['boss']);
  expect(mentionsIn(Array.from({length:2000},(_,i)=>'`'.repeat(i+1)).join('a')+' @boss')).toEqual(['boss']);
 });

@@ -257,6 +257,37 @@ test('code in a list item or indented after a blank line addresses nobody; list 
  }finally{await h.stop()}
 });
 
+test('a fence at column zero straight after a list item addresses nobody; mentions after it and explicit recipients still route (review 1318)',async()=>{
+ const {h,node,id,people}=await world();
+ try{
+  const maint=await h.board(people.maint);
+  const post=(text:string,extra:Record<string,unknown>={})=>maint.request('room.post',{room:'#lobby',text,...extra});
+  // The fence ends the list item, so its closer at column zero closes it: no one is addressed.
+  for(const fenced of ['- step\n```\n@agent:'+id+' @boss\n```\n','1. step\r\n  - nested\r\n~~~sh\r\n@agent:'+id+'\r\n~~~\r\n','- step\n> ```\n> @agent:'+id+'\n> ```\n']){
+   expect(await maint.request('room.route',{room:'#lobby',text:fenced})).toMatchObject({agents:[],brain:true,mentions:[]});
+   expect(await post(fenced)).toMatchObject({text:fenced,mentions:[],for:'brain'});
+  }
+  // A deliberate mention after the closed fence reaches the agent, and only it.
+  const after='- step\n```\n@boss\n```\n@agent:'+id+' please run it';
+  expect(await maint.request('room.route',{room:'#lobby',text:after})).toMatchObject({agents:[id],mentions:[`agent:${id}`]});
+  const m=await post(after);
+  expect(m).toMatchObject({mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({seq:m.seq});
+  // Explicit recipients reach the agent whatever the fence holds.
+  const explicit=await post('- step\n```\n@boss\n```\n',{mentions:[`agent:${id}`]});
+  expect(explicit).toMatchObject({mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({seq:explicit.seq});
+  // A fence that a column-zero line left unclosed in its item hides nothing: the agent is addressed.
+  const open='- a\n  ```\n  @agent:'+id+'\n```\n';
+  expect(await maint.request('room.route',{room:'#lobby',text:open})).toMatchObject({agents:[id],mentions:[`agent:${id}`]});
+  const o=await post(open);
+  expect(o).toMatchObject({mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({seq:o.seq});
+  await Bun.sleep(50);
+  expect(node.seen('room.message')).toEqual([]);
+ }finally{await h.stop()}
+});
+
 test('read cursors: a first look reads everything, others\' messages count as unread, cursors only move forward',async()=>{
  const {h,people}=await world();
  try{

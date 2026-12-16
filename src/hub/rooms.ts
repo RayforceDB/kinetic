@@ -38,16 +38,21 @@ export const taskOf=(room:string)=>{const m=/^#task\/(\d+)$/.exec(room);return m
 // character and precedes no space, a closing one follows no space and precedes no word character,
 // so don't/it's/users' pair nothing; inline code next to a quote counts as text, not as space).
 // Code blocks follow Markdown's blocks, measured in columns (a tab to the next multiple of 4) from
-// the content of the list item a line belongs to (- * + or 1. 1) items; a line after a blank one
-// that is indented less than an item's content ends that item, a line straight after paragraph text
-// continues it):
+// the content of the list item a line belongs to (- * + or 1. 1) items; a line indented less than an
+// item's content ends that item, except paragraph text straight after paragraph text, which
+// continues it lazily: a fence, a > quote, a # heading or a thematic break ends the item there too.
+// An empty item ends at a blank line, and straight after paragraph text in the same item only a
+// bullet or 1. item with text after it opens one. After a heading, a thematic break or a setext
+// underline the paragraph has ended, as after a blank line):
 // - a ``` or ~~~ fence indented at most 3 columns past that content (a ``` line with a backtick after
 //   it is not a fence), closed by a line of at least as many of the same character and nothing else,
 //   indented at most 3 columns past the content the fence opened in; a line indented less than that
-//   content first ends the fence unclosed. Text indented further than 3 is not a fence;
+//   content first ends the fence unclosed (so a column-zero ``` does not close a fence opened in a
+//   list item, it opens its own). Text indented further than 3 is not a fence;
 // - indented code: a line indented 4 columns or more past that content that does not continue a
-//   paragraph (it follows a blank line, code or a closed fence, or opens the text), up to the next
-//   line indented less that is not blank. Straight after paragraph text such a line is text.
+//   paragraph (it follows a blank line, code, a closed fence, a heading or a thematic break, or
+//   opens the text), up to the next line indented less that is not blank. Straight after paragraph
+//   text such a line is text.
 // Quoted spans nest but never cross: a closing quote closes the latest open one of its kind and
 // whatever opened after it, so in '…"…' the " is quoted and pairs with nothing later. Unmatched
 // delimiters (and unclosed fences) skip nothing. Texts are at most 16 KiB (room.post, room.route and
@@ -76,6 +81,23 @@ const markerAt=(text:string,i:number,b:number)=>{
  if(ch===45||ch===42||ch===43)j++;
  else{while(j<b&&j-i<9&&text.charCodeAt(j)>=48&&text.charCodeAt(j)<=57)j++;if(j===i||j>=b||text.charCodeAt(j)!==46&&text.charCodeAt(j)!==41)return -1;j++}
  return j>=b||text.charCodeAt(j)===32||text.charCodeAt(j)===9||text.charCodeAt(j)===13?j:-1;
+};
+// A thematic break at i (three or more of one of - * _ and nothing else but spaces and tabs).
+const breakAt=(text:string,i:number,b:number)=>{
+ const ch=text.charCodeAt(i);if(i>=b||ch!==45&&ch!==42&&ch!==95)return false;
+ let runs=0;for(let j=i;j<b;j++){const d=text.charCodeAt(j);if(d===ch)runs++;else if(!isSpace(d))return false}
+ return runs>=3;
+};
+// A # heading at i (one to six #, then a space, a tab or the line's end).
+const headingAt=(text:string,i:number,b:number)=>{
+ let j=i;while(j<b&&j-i<7&&text.charCodeAt(j)===35)j++;
+ return j>i&&j-i<=6&&(j>=b||isSpace(text.charCodeAt(j)));
+};
+// A setext heading's underline at i (= or - repeated, then only spaces and tabs).
+const underlineAt=(text:string,i:number,b:number)=>{
+ const ch=text.charCodeAt(i);if(i>=b||ch!==61&&ch!==45)return false;
+ let j=i;while(j<b&&text.charCodeAt(j)===ch)j++;while(j<b&&isSpace(text.charCodeAt(j)))j++;
+ return j===b;
 };
 const quoteLine=/[ \t]*>/y,trailerLine=/[ \t]*[A-Za-z]+(?:-[A-Za-z]+)*-by:/iy;
 const startsLine=(re:RegExp,text:string,a:number)=>{re.lastIndex=a;return re.test(text)};
@@ -113,9 +135,9 @@ function source(text:string){
   const passed:number[]=[];
   let t=next[k+1]!;
   for(;t<lines;t=next[t+1]!){
+   if(col[t]!<base)break;
    const c=close[t]!;
    if(c&&(c&2)===(f&2)&&col[t]!<=base+3){if(c>>2>=f>>2)return t;passed.push(t,c>>2)}
-   if(col[t]!<base)break;
   }
   const ls=new Int32Array(passed.length/2),longest=new Int32Array(passed.length/2);
   for(let i=0;i<ls.length;i++){ls[i]=passed[2*i]!;longest[i]=passed[2*i+1]!}
@@ -123,28 +145,51 @@ function source(text:string){
   missed.set(key,{end:t,lines:ls,longest,at:0});
   return -1;
  };
- // Content columns of the open list items, innermost last; para: the last line was paragraph text.
+ // Content columns of the open list items, innermost last; para: the last line was paragraph text
+ // (or a fence opener that found no closer, whose lines are read as text); lazy: it was paragraph
+ // text that the next line may continue lazily, below the content of the items it is in; quote: that
+ // text is in a > quote, which a line without > continues only as text, so a line that may not
+ // interrupt a paragraph (a setext underline, an empty item, an ordered one not at 1) opens it.
+ // bare: the line opened an item and nothing else, which a blank line straight after ends.
  const items:number[]=[];
- let para=false,work=new Int32Array(64);
+ let para=false,lazy=false,quote=false,bare=false,work=new Int32Array(64);
  for(let k=0;k<lines;k++){
   const a=start[k]!,b=start[k+1]!-1,c=col[k]!;
-  if(c<0){para=false;continue}
-  if(!para)while(items.length&&items[items.length-1]!>c)items.pop();
-  let base=items.at(-1)??0;
-  if(!para&&c>=base+4){mask.fill(1,a,b);continue}
-  // List markers open items (and close deeper ones), each with the content after it.
+  if(c<0){if(bare)items.pop();para=lazy=quote=bare=false;continue}
   let [p,pc]=indent(a,b,0);
-  for(let m;pc-base<=3&&(m=markerAt(text,p,b))>=0;){
-   while(items.length&&items[items.length-1]!>pc)items.pop();
+  // Only paragraph text continues lazily: straight after it, a line indented less than an item's
+  // content still ends that item when it opens a fence, a > quote, a # heading or a thematic break
+  // (indented at most 3 past the content of the item it then belongs to). keep: the items whose
+  // content the line reaches (contents grow inward, so a binary search).
+  let keep=0;for(let hi=items.length;keep<hi;){const mid=(keep+hi)>>1;if(items[mid]!<=c)keep=mid+1;else hi=mid}
+  const outer=c-(keep?items[keep-1]!:0)<=3,heading=outer&&(breakAt(text,p,b)||headingAt(text,p,b));
+  if(!lazy||heading||outer&&(fenceAt(text,p,b)||text.charCodeAt(p)===62))items.length=keep;
+  let base=items.at(-1)??0;
+  // A heading or thematic break, or a setext underline straight after paragraph text in the same
+  // item, is no paragraph: it opens no list item and the line after it may be indented code.
+  const rule:boolean=heading||lazy&&!quote&&keep===items.length&&c-base<=3&&underlineAt(text,p,b);
+  bare=false;
+  if(!para&&c>=base+4){mask.fill(1,a,b);lazy=quote=false;continue}
+  // List markers open items (and close deeper ones), each with the content after it; a thematic
+  // break (* * *, - - -) opens none.
+  const p0=p;
+  // Straight after paragraph text in the same item, only a bullet or 1. with text after it is one.
+  for(let m;!rule&&pc-base<=3&&(m=markerAt(text,p,b))>=0;){
    const mc=pc+m-p,[q,qc]=indent(m,b,mc);
-   const content=q>=b||qc-mc>4?mc+1:qc;
+   let r=q;while(r<b&&isSpace(text.charCodeAt(r)))r++;
+   const empty=r>=b;
+   if(p===p0&&lazy&&!quote&&keep===items.length&&(empty||m-p>1&&Number(text.slice(p,m-1))!==1))break;
+   while(items.length&&items[items.length-1]!>pc)items.pop();
+   const content=empty||qc-mc>4?mc+1:qc;
    items.push(content);base=content;
-   if(q>=b||qc-mc>4)break;
+   bare=empty;
+   if(empty||qc-mc>4)break;
    p=q;pc=qc;
   }
   const f=pc-base<=3?fenceAt(text,p,b):0,t=f?closer(k,base,f):-1;
-  if(t>=0){mask.fill(1,a,start[t+1]!-1);k=t;para=false;continue}
-  para=true;
+  if(t>=0){mask.fill(1,a,start[t+1]!-1);k=t;para=lazy=quote=false;continue}
+  para=!(bare||rule||p>p0&&(breakAt(text,p,b)||headingAt(text,p,b)));lazy=para&&!f;
+  quote=text.charCodeAt(p)===62||quote&&lazy&&p===p0;
   if(startsLine(quoteLine,text,a)||startsLine(trailerLine,text,a)){mask.fill(1,a,b);continue}
   code(text,a,b,mask);
   if(work.length<3*(b-a)+1)work=new Int32Array(Math.max(3*(b-a)+1,work.length*2));
