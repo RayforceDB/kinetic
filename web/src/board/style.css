@@ -907,3 +907,19 @@ body { background: var(--bg); color: var(--ink); }
 .prroles li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tag.ok { color: var(--ok); border-color: var(--ok); }
 .stats.metrics { margin-bottom: 10px; }
+
+/* The hub's agent lead (an authenticated lead token): its picture with a small gold crown, and a label that
+   stays readable at any width. */
+.lead-av { position: relative; display: inline-grid; flex: none; }
+.lead-av .av { width: 24px; height: 24px; }
+.lead-av[data-size="18"] .av { width: 18px; height: 18px; }
+.lead-crown { position: absolute; top: -7px; right: -6px; width: 13px; height: 13px; color: #f5c518; fill: #f5c518; stroke: #7a5a00; stroke-width: 1.5;
+  filter: drop-shadow(0 0 1px rgba(0,0,0,0.6)); pointer-events: none; }
+.lead-av[data-size="18"] .lead-crown { width: 11px; height: 11px; top: -6px; right: -5px; }
+.lead-crown-inline { color: #f5c518; }
+.who-lead { flex-wrap: wrap; row-gap: 2px; }
+.who-lead .who-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* Its own colours: .who-brain > span:last-child would make the label gold on gold. */
+.who .lead-badge, .who-brain > span.lead-badge:last-child { flex: none; white-space: nowrap; font: 600 0.625rem/1 var(--mono); text-transform: uppercase; letter-spacing: 0.04em;
+  color: #2b1f00; background: #f5c518; border-radius: 3px; padding: 2px 4px; }
+.mention-lead { color: #b8860b; font-weight: 600; }

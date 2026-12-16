@@ -1,6 +1,7 @@
 import {FOR_BRAIN,isMention,isRoom,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
 import type {Access} from './access';
+import {lead as defaultLead,mentionsLead,type HubScope,type Lead} from '../shared/lead';
 
 // Chat rooms (ARCHITECTURE.md, Rooms). A message is a room.message event; its
 // seq is its id. #lobby and one room per project are public; #task/ID is the
@@ -13,12 +14,17 @@ import type {Access} from './access';
 // Someone always answers (recipients below): a message reaches the agents working
 // now that it is meant for (the bus pushes it to their nodes), and one a person wrote
 // that reaches no working agent and names no other person is for the brain: its
-// event carries for:'brain'. So does anything that mentions @brain or a brain token's name.
+// event carries for:'brain'. So does anything that mentions the lead by its name, @NAME in any case
+// (shared/lead.ts: Morsel unless the hub owner chose another). for:'brain' and a speaker of kind 'brain'
+// are the protocol's words for the lead, not addresses: @brain, @coordinator, a token's name or a name the
+// lead had before address a person of that login, if any, never the lead.
 
+// A speaker of kind 'brain' carries its scope, from what the hub authenticated (shared/lead.ts, senderOrigin):
+// the token's scope, or the hub's own notes and rules. Only scope 'brain' is the lead; never its name.
 export type Speaker=
  |{kind:'agent',login:string|null,account:number|null,task:number,attempt:number,key:string}
  |{kind:'person',login:string,account:number|null,key:string}
- |{kind:'brain',name:string,key:string};
+ |{kind:'brain',name:string,scope:HubScope,key:string};
 export type Reader={kind:'anonymous'}|Speaker;
 export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof FOR_BRAIN};
 // A running attempt a message goes to: the task, the attempt and the node that runs it.
@@ -264,7 +270,7 @@ export function createRoom(emit:Emit,store:Store,name:string,isPublic:boolean,ta
 export const toMessage=(e:HubEvent):Message=>({seq:e.seq,ts:e.ts,room:e.subject,from:e.data.from,kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
  ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{},...e.data.for===FOR_BRAIN?{for:FOR_BRAIN}:{}});
 
-export function rooms(store:Store,onApproval?:(task:number,request:number,decision:'approve'|'deny')=>void,access?:Access){
+export function rooms(store:Store,onApproval?:(task:number,request:number,decision:'approve'|'deny')=>void,access?:Access,lead:Lead=defaultLead()){
  const {db}=store;
  const recent=new Map<string,number[]>();
  const deliverers=new Set<(m:Message,to:Recipient[])=>void>();
@@ -273,16 +279,14 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  const message=(seq:number)=>{const e=store.since(seq-1,1)[0];return e&&e.seq===seq&&e.type==='room.message'?toMessage(e):null};
  // The attempt running a task now, if one is.
  const live=(task:number):Recipient|null=>db.query<Recipient,[number]>('SELECT task,n AS attempt,node FROM attempt WHERE task=? AND outcome IS NULL').get(task)??null;
- // Names that mean the brain in a mention: brain, and the name of every token (the brain connects with one).
- const brainNames=()=>new Set(['brain',...db.query<{name:string},[]>('SELECT lower(name) AS name FROM token WHERE revoked_at IS NULL').all().map(r=>r.name)]);
 
  // Who a message is for. agents: the running attempts it goes to now (the bus pushes it to their
  // nodes); brain: whether the brain is the one to answer it (its event has for:'brain').
  // - An agent gets what mentions @agent:TASK, what answers something it said, and what a person or
  //   the brain writes in its own task thread (not notes or approval replies: the approval tool has
  //   those). A person's message reaches it only if that person may read the task's thread.
- // - The brain gets what mentions it (@brain or a token's name), and what a person writes that reaches
- //   no working agent and is not addressed to another person (a mention, or an answer to a person).
+ // - The brain (the lead) gets what mentions the lead's name, and what a person writes that reaches no
+ //   working agent and is not addressed to another person (a mention, or an answer to a person).
  function recipients(m:Pick<Message,'room'|'from'|'kind'|'mentions'|'reply_to'>,sender?:Speaker,replied?:Message|null):{agents:Recipient[],brain:boolean}{
   const from=m.from as {kind?:string,task?:number};
   const self=from.kind==='agent'?from.task:undefined;
@@ -304,8 +308,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   }
   const agents=[...out.values()];
   if(from.kind==='brain')return {agents,brain:false};
-  const names=brainNames();
-  if(m.mentions.some(x=>names.has(x.toLowerCase())))return {agents,brain:true};
+  if(m.mentions.some(x=>mentionsLead(x,lead)))return {agents,brain:true};
   if(from.kind!=='person'||agents.length||!['message','question','answer'].includes(m.kind))return {agents,brain:false};
   if(m.mentions.some(x=>!x.startsWith('agent:')))return {agents,brain:false};
   if(r&&(r.from as {kind?:string}).kind==='person')return {agents,brain:false};
@@ -335,7 +338,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return names.some(n=>db.query('SELECT 1 FROM mute WHERE lower(who)=lower(?)').get(n));
  };
  const from=(who:Speaker):Record<string,unknown>=>who.kind==='agent'?{kind:'agent',...who.login?{login:who.login}:{},task:who.task}
-  :who.kind==='person'?{kind:'person',login:who.login}:{kind:'brain',name:who.name};
+  :who.kind==='person'?{kind:'person',login:who.login}:{kind:'brain',name:who.name,scope:who.scope};
  function limited(key:string,max:number,t:number){
   const times=(recent.get(key)??[]).filter(x=>t-x<60_000);
   recent.set(key,times);
@@ -347,7 +350,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(!isRoom(name))throw new RoomError('invalid','Invalid room name');
   if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>textLimit)throw new RoomError('invalid',`Messages are 1 to ${textLimit} bytes`);
   if(!MESSAGE_KINDS.includes(kind))throw new RoomError('invalid','Unknown message kind');
-  if(opts.mentions!==undefined&&(!Array.isArray(opts.mentions)||opts.mentions.length>16||!opts.mentions.every(isMention)))throw new RoomError('invalid','Mentions are brain, LOGIN or agent:TASK, at most 16');
+  if(opts.mentions!==undefined&&(!Array.isArray(opts.mentions)||opts.mentions.length>16||!opts.mentions.every(isMention)))throw new RoomError('invalid',`Mentions are ${lead.name}, LOGIN or agent:TASK, at most 16`);
   if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
   if(muted(who))throw new RoomError('muted','Muted by the hub owner');
   const replied=opts.reply_to!==undefined?message(opts.reply_to):null;
@@ -452,7 +455,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(task!==null)onApproval(task,e.data.reply_to,e.data.decision);
  });
 
- return {canRead,post,read,list,answer,room,waiting,message,recipients,live,route,
+ return {lead,canRead,post,read,list,answer,room,waiting,message,recipients,live,route,
   /** Hears every message posted with the running attempts it goes to (the bus pushes it to their nodes). */
   onDeliver(f:(m:Message,to:Recipient[])=>void){deliverers.add(f);return ()=>{deliverers.delete(f)}},
   /** Pushes a message already in the log to running attempts (the coordinator's instructions to a working agent). */

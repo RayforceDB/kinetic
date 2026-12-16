@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { Card, Column, HubEvent, Message, RoomInfo, Session, Snapshot, Viewer, Waiting } from "./types";
+import type { Card, Column, HubEvent, Lead, Message, RoomInfo, Session, Snapshot, Viewer, Waiting } from "./types";
 
 // The board's one connection to its hub: the bus on this origin. The first
 // paint comes from `snapshot`; after that every change arrives as an event, so
@@ -20,8 +20,10 @@ export type State = {
   rooms: Map<string, RoomInfo>;
   waiting: Waiting[];
   pulse: Map<string, number>; // room -> when its latest message arrived live
-  /** Whether the brain (the coordinator) is connected and listening to rooms. */
+  /** Whether the lead (its brain) is connected and listening to rooms. */
   brain: boolean;
+  /** The hub's agent lead, from the snapshot. */
+  lead: Lead;
   error: string | null;
 };
 
@@ -38,6 +40,7 @@ const empty = (): State => ({
   waiting: [],
   pulse: new Map(),
   brain: false,
+  lead: { name: "", title: "Kinetic agent lead" },
   error: null,
 });
 
@@ -173,6 +176,10 @@ function apply(e: HubEvent) {
         changed.today = { ...t, input_tokens: t.input_tokens + d.input_tokens, output_tokens: t.output_tokens + d.output_tokens, cost_usd: t.cost_usd + d.cost_usd };
       }
       break;
+    case "hub.lead":
+      // The hub restarted under another name or picture: a board that resumed shows it.
+      changed.lead = { name: e.data.name, title: e.data.title, ...(e.data.avatar ? { avatar: e.data.avatar } : {}) };
+      break;
     case "hub.capacity":
       changed.agents = { agents: e.data.agents, nodes: e.data.nodes };
       break;
@@ -276,6 +283,7 @@ function load(s: Snapshot) {
   set({
     ready: true,
     brain: !!s.brain?.online,
+    ...(b.lead ? { lead: b.lead } : {}),
     viewer: b.viewer,
     agents: b.agents,
     today: b.today,

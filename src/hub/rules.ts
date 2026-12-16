@@ -160,8 +160,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const t=coord.open({...i.opening,role:r.role});
    db.run('INSERT OR IGNORE INTO rule_task (repo,number,role,head,task,rule,created_at) VALUES (lower(?),?,?,?,?,?,?)',[i.repo,i.number,r.role,head,t.id,key(rule),store.now()]);
    if(r.priority!==undefined)coord.prioritize(t.id,r.priority);
-   if(r.requires)coord.require(t.id,r.requires,{token:`rule ${rule.name}`,scope:'brain'});
-   if(r.instructions)coord.instruct(t.id,r.instructions,{by:{token:`rule ${rule.name}`,scope:'brain'}});
+   if(r.requires)coord.require(t.id,r.requires,{token:`rule ${rule.name}`,scope:'rule'});
+   if(r.instructions)coord.instruct(t.id,r.instructions,{by:{token:`rule ${rule.name}`,scope:'rule'}});
    opened.push(String(t.id));
   }
   if(!opened.length&&!skipped.some(s=>s.reason!=='exists'))return null;

@@ -36,7 +36,7 @@ test('tokens authenticate operators; anonymous clients see only public events an
   expect(await anon.request('subscribe',{topics:['public'],since:0})).toMatchObject({more:false});
   const replayed=anon.seen('event');
   expect(replayed.length).toBeGreaterThan(0);
-  expect(replayed.every((e:any)=>['room.created'].includes(e.type))).toBe(true);   // role.defined and hub.migrated are private
+  expect(replayed.every((e:any)=>['room.created','hub.lead'].includes(e.type))).toBe(true);   // role.defined and hub.migrated are private; the lead's name is public
   const op=await h.connect(h.token('brain'));
   expect(await op.request('subscribe',{topics:['all'],since:0})).toMatchObject({more:false});
   expect(op.seen('event').some((e:any)=>e.type==='role.defined')).toBe(true);

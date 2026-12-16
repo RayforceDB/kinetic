@@ -2,7 +2,7 @@ import {Database} from 'bun:sqlite';
 import {mkdirSync,readFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import pkg from '../../package.json';
-import {bodyLimit,createHub,type Options} from './server';
+import {bodyLimit,createHub,readAvatar,type Options} from './server';
 import {gather,label,parseFlags,resolve,type Raw} from './config';
 import {backup} from './backup';
 import {hasTables,migrate,schemaVersion,userVersion} from './schema';
@@ -39,6 +39,9 @@ over the --config env file):
   --github-client-secret=SECRET | --github-client-secret-file=FILE  sign in to the board
   --operators=LOGIN,...         GitHub logins that see and decide everything
   --operator-verifier=HEX | --operator-verifier-file=FILE
+  --lead-name=NAME              the agent lead agents report to and reach as @NAME (default Morsel)
+  --lead-avatar=FILE|URL        its picture on the board: a PNG, JPEG, GIF or WebP file (at most
+                                1 MiB) or an https://avatars.githubusercontent.com/ URL
 Without a verifier option, serve reads the verifier on stdin. See HUB.md.`;
 
 const say=(line:string)=>console.error(line);
@@ -151,6 +154,9 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
   try{githubApp={appId:config.githubApp.appId,privateKey:readFileSync(config.githubApp.keyPath,'utf8')}}
   catch(e){say(`Cannot read ${label(raw,'github-app-key')} ${config.githubApp.keyPath}: ${(e as NodeJS.ErrnoException).code??(e as Error).message}`);return 2}
  }
+ let leadAvatar:Options['leadAvatar'];
+ if(config.leadAvatar)try{leadAvatar='url' in config.leadAvatar?config.leadAvatar:readAvatar(config.leadAvatar.file)}
+ catch(e){say(`Cannot use ${label(raw,'lead-avatar')}: ${(e as Error).message}`);return 2}
  let tls:{cert:string,key:string}|undefined;
  try{tls=config.tls&&{cert:readFileSync(config.tls.cert,'utf8'),key:readFileSync(config.tls.key,'utf8')}}
  catch(e){say(`Cannot read the TLS certificate or key: ${(e as NodeJS.ErrnoException).code??(e as Error).message}`);return 2}
@@ -169,7 +175,7 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
  try{
   migrate(db);
   const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};
-  handle=createHub({db,updates:config.updaterDir?{dir:config.updaterDir}:undefined,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
+  handle=createHub({db,updates:config.updaterDir?{dir:config.updaterDir}:undefined,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,lead:config.leadName,...leadAvatar?{leadAvatar}:{},
    ...config.releaseCheck?{releases:{}}:{}});
  }catch(e){
   db.close();

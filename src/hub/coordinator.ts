@@ -3,6 +3,7 @@ import {isRepo,isRequires,isRoleName,limits,mainModel,PROTOCOL,unmet,type Tools,
 import {createRoom,projectRoom,taskRoom} from './rooms';
 import {REQUIREMENTS as REQ} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
+import {lead as defaultLead,leadBrief,wireLead,type HubScope,type Lead} from '../shared/lead';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
 // the event log. Every change is a store.write, so its events commit with it.
@@ -69,7 +70,7 @@ export const parseRequires=(v:string|null|undefined):string[]|null=>{if(!v)retur
 // A task and every subtask under it.
 const subtree=(id:string)=>`WITH RECURSIVE sub(id) AS (SELECT ${id} UNION ALL SELECT t.id FROM task t JOIN sub ON t.parent=sub.id) SELECT id FROM sub`;
 
-export function coordinator(store:Store,origin?:string){
+export function coordinator(store:Store,origin?:string,lead:Lead=defaultLead()){
  const {db}=store;
  const task=(id:number)=>db.query<Task,[number]>('SELECT * FROM task WHERE id=?').get(id);
  // The head GitHub last said a pull request is at (item-events.ts), or null.
@@ -181,7 +182,7 @@ export function coordinator(store:Store,origin?:string){
   capacity=c;
   emit('hub.capacity','hub',c,true);
  }
- const hubNote=(emit:Emit,room:string,text:string)=>emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[]},false);
+ const hubNote=(emit:Emit,room:string,text:string)=>emit('room.message',room,{from:{kind:'brain',name:'hub',scope:'hub'},kind:'note',text,mentions:[]},false);
 
  const requiresArg=(v:unknown)=>{if(!isRequires(v))throw new Refused('invalid',`requires is a list of at most 8 of ${Object.keys(REQ).join(', ')}, or pkg:NAME (a Debian package)`);return v};
  const api={
@@ -365,11 +366,17 @@ export function coordinator(store:Store,origin?:string){
     const running=db.query<{n:number,node:string},[number]>('SELECT n,node FROM attempt WHERE task=? AND outcome IS NULL').get(id);
     let message:HubEvent|null=null;
     if(running){
-     const who=opts.by&&'token' in opts.by?opts.by.token:opts.by&&'login' in opts.by?opts.by.login:'hub';
-     const body=!next?'The coordinator withdrew its instructions for this task: follow your role\'s prompt and the task.'
-      :opts.append&&t.instructions?`The coordinator added to its instructions for this task:\n\n${add}`
-      :`${t.instructions?'The coordinator replaced its instructions for this task. They are now':'Instructions for this task from the coordinator'}:\n\n${next}`;
-     message=emit('room.message',taskRoom(id),{from:opts.by&&'login' in opts.by?{kind:'person',login:opts.by.login}:{kind:'brain',name:who},kind:'note',text:body,mentions:[]},false);
+     // Who changed them, from what the hub authenticated (shared/lead.ts, senderOrigin), never a token's name:
+     // a person (an operator on the board), the lead (a token of scope brain), an operator's token, a rule, or the hub.
+     const tok=opts.by&&'token' in opts.by?opts.by:null;
+     const scope:HubScope=!tok?'hub':tok.scope==='brain'||tok.scope==='rule'?tok.scope:'operator';
+     const who=tok?tok.token:'hub';
+     const name=opts.by&&'login' in opts.by?`@${opts.by.login}`:scope==='brain'?`${lead.name}, the ${lead.title},`
+      :scope==='operator'?`A hub operator (token ${who}),`:scope==='rule'?`The hub (${who})`:'The hub';
+     const body=!next?`${name} withdrew the instructions for this task: follow your role's prompt and the task. You still report to ${lead.name}.`
+      :opts.append&&t.instructions?`${name} added to the instructions for this task:\n\n${add}`
+      :`${name} ${t.instructions?'replaced the instructions for this task. They are now':'gave instructions for this task'}:\n\n${next}`;
+     message=emit('room.message',taskRoom(id),{from:opts.by&&'login' in opts.by?{kind:'person',login:opts.by.login}:{kind:'brain',name:who,scope},kind:'note',text:body,mentions:[]},false);
     }
     emit('task.instructed',String(id),{instructions:next,length:Buffer.byteLength(next),append:!!opts.append&&!!t.instructions,...opts.append&&t.instructions?{added:add}:{},
      ...running?{attempt:running.n,message:message!.seq}:{},...opts.by?{by:opts.by}:{}});
@@ -542,8 +549,21 @@ export function coordinator(store:Store,origin?:string){
    const t=task(id)!,r=role(t.role,t.repo)!;
    let journal=api.context(id);
    // A subtask's prompt is its role's, then what the agent that spawned it asked for.
-   const prompt=t.prompt?clip(`${r.prompt}\n\n${t.prompt}`,limits.prompt):r.prompt;
-   const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt},...t.parent!==null?{parent:String(t.parent)}:{},repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
+   let prompt=t.prompt?clip(`${r.prompt}\n\n${t.prompt}`,limits.prompt):r.prompt;
+   // Who the agent reports to. A node that does not say it reads lead (it predates it) ignores task.assign's
+   // lead, so the reporting line goes at the end of the role's prompt for it. That node still adds its own
+   // older text after the role (instructions "from the coordinator", "Mention @brain"), so the brief always
+   // says what brain and coordinator mean now, whatever the role's prompt says. When the role's prompt is
+   // too long for both, its end is cut, and the agent is told so.
+   const node=db.query<{detail:string|null},[number,number]>('SELECT n.detail FROM attempt a JOIN node n ON n.pin=a.node WHERE a.task=? AND a.n=?').get(id,n);
+   const reads=(()=>{try{return JSON.parse(node?.detail??'{}')?.lead===true}catch{return false}})();
+   if(!reads){
+    const brief=`## Who you report to\n\n${leadBrief(lead,!!origin,[prompt,t.instructions??undefined,'brain coordinator'])}`;
+    const cut=`[The role's prompt was cut here to fit who you report to.]`;
+    prompt=Buffer.byteLength(`${prompt}\n\n${brief}`)<=limits.prompt?`${prompt}\n\n${brief}`
+     :`${clip(prompt,limits.prompt-Buffer.byteLength(brief)-Buffer.byteLength(cut)-3)}\n${cut}\n\n${brief}`;
+   }
+   const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt},lead:wireLead(lead,[prompt,t.instructions??undefined]),...t.parent!==null?{parent:String(t.parent)}:{},repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
     ...t.base?{base:t.base}:{},title:t.title,...t.body?{body:t.body}:{},...t.instructions?{instructions:t.instructions}:{},journal,patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
    // One frame carries it: drop the oldest journal entries when it would not fit.
    const frame=()=>Buffer.byteLength(JSON.stringify({jsonrpc:'2.0',method:'task.assign',params:assign}));

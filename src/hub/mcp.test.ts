@@ -94,7 +94,7 @@ test('rooms: public rooms for everyone, task threads for the task, mentions rout
   const asking=h.tool(ta.assign.mcp.token,'room_ask',{room:'#lobby',question:'Is Friday fixed?',wait_seconds:5});
   await Bun.sleep(30);
   const q=(await h.tool(op,'room_read',{room:'#lobby'})).at(-1);
-  expect(q).toMatchObject({kind:'question',mentions:['brain']});
+  expect(q).toMatchObject({kind:'question',mentions:['Morsel'],for:'brain'});
   await h.tool(op,'room_post',{room:'#lobby',text:'Yes.',kind:'answer',reply_to:q.seq});
   expect(await asking).toMatchObject({question:q.seq,answer:{text:'Yes.',kind:'answer'}});
   // Muted logins and rate limits.
@@ -151,7 +151,7 @@ test('agents spawn subtasks, the queue runs them, and task.await returns the res
   const parent=await working(h,'alice',7);
   const helper=h.pairNode({login:'bob',id:8}),hc=await h.connect(helper);
   const {task:child}=await h.tool(parent.assign.mcp.token,'task_spawn',{role:'review',title:'Check the tokenizer change',prompt:'Focus on unicode.'});
-  await hc.request('ready',{agents:1,projects:'all'});
+  await hc.request('ready',{agents:1,projects:'all',lead:true});
   const sub=await hc.next('task.assign');
   expect(sub).toMatchObject({task:child,parent:String(id),role:{name:'review'},repo:'octo/project',number:1});
   expect(sub.role.prompt.endsWith('\n\nFocus on unicode.')).toBe(true);

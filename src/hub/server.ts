@@ -30,6 +30,8 @@ import {GITHUB_LATEST,releases as makeReleases} from './releases';
 // Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
 import {BUS_PATH,type TaskAssign} from '../shared/bus';
+import {createHash} from 'node:crypto';
+import {AVATAR_PATH,DEFAULT_LEAD_NAME,lead as makeLead,readAvatar,retiredIn,type Lead} from '../shared/lead';
 export {checkOrigin};
 
 // The public hub behind one listener: pairing, the bus, GitHub webhooks, MCP,
@@ -63,10 +65,42 @@ export type Options={
  publish?:{delays?:number[]},
  // How long after a change a pull request's status is computed again for pr.status (prs.ts).
  prStatus?:{delayMs?:number},
+ // The agent lead's name (shared/lead.ts; default Morsel): what agents report to and reach as @NAME.
+ lead?:string,
+ // Its picture on the board: an image the hub serves at /lead-avatar (readAvatar), or a GitHub avatar URL.
+ leadAvatar?:{bytes:Uint8Array,type:string}|{url:string},
 };
 
+export {readAvatar};
+
+// The hub's lead: its name now, with the names it had before (hub.lead events, the audit of every change).
+// A change is written once, at the first start under the new name.
+// avatar: the board's URL of its picture; a file's carries a hash of the image, so a new one is loaded at once.
+export function hubLead(store:ReturnType<typeof makeStore>,name=DEFAULT_LEAD_NAME,log?:(line:Record<string,unknown>)=>void,avatar?:Options['leadAvatar']):Lead{
+ const rows=store.db.query<{name:string,avatar:string|null},[]>("SELECT json_extract(data,'$.name') AS name,json_extract(data,'$.avatar') AS avatar FROM event WHERE type='hub.lead' ORDER BY seq").all();
+ const names=rows.map(r=>String(r.name)),last=names.at(-1),lastAvatar=rows.at(-1)?.avatar??null;
+ const url=!avatar?null:'url' in avatar?avatar.url:`${AVATAR_PATH}?v=${createHash('sha256').update(avatar.bytes).digest('hex').slice(0,16)}`;
+ // Every former name: the hub's own notes and briefs explain them all; a node is sent at most FORMER_MAX (wireLead).
+ const l={...makeLead(name,names,Infinity),...url?{avatar:url}:{}};
+ if(last!==l.name||lastAvatar!==url){
+  // Never the file's path: only the URL the board loads. Public, so a board that resumes
+  // across the restart replays it and shows the new name and picture.
+  store.write(emit=>{emit('hub.lead','hub',{name:l.name,title:l.title,...url?{avatar:url}:{},...last!==undefined&&last!==l.name?{was:last}:{}},true)});
+  if(last!==undefined)log?.({level:'info',lead:l.name,was:last,note:`The agent lead is ${l.name} now; @${last} no longer reaches it`});
+ }
+ // Roles and live instructions that still name the lead the old way: agents are told what they mean,
+ // but whoever wrote them should say @NAME.
+ const old=[...store.db.query<{what:string,text:string},[]>(`SELECT 'role '||name||CASE WHEN project<>'' THEN ' ('||project||')' ELSE '' END AS what,prompt AS text FROM role
+  UNION ALL SELECT 'instructions of task '||id,instructions FROM task WHERE instructions IS NOT NULL AND state IN ('open','assigned','waiting')
+  UNION ALL SELECT 'pending instructions for '||repo||'#'||number||' ('||role||')',instructions FROM pending_instructions`).all()]
+  .map(r=>({what:r.what,names:retiredIn([r.text],l)})).filter(r=>r.names.length);
+ if(old.length)log?.({level:'warn',lead:l.name,note:`${old.length} role prompt(s) or instructions name the lead by a retired name; agents are told it means ${l.name}, but say @${l.name} there`,
+  retired:old.slice(0,50).map(r=>`${r.what}: ${r.names.join(', ')}`)});
+ return l;
+}
+
 // Requests per client address per minute.
-const limits:Record<string,number>={'/api':240,'/pair/request':5,'/pair/status':60,'/pair':60,[BUS_PATH]:60,'/github/webhook':3000,'/mcp':1200,
+const limits:Record<string,number>={[AVATAR_PATH]:600,'/api':240,'/pair/request':5,'/pair/status':60,'/pair':60,[BUS_PATH]:60,'/github/webhook':3000,'/mcp':1200,
  '/auth/github':20,'/auth/github/callback':20,'/auth/session':240,'/auth/logout':20,board:600,other:60};
 export const bodyLimit=6*1024*1024;
 // The board's policy: its own script, style and images, GitHub avatars, and the bus on this origin.
@@ -92,10 +126,12 @@ export function createHub(options:Options){
  const shutdown=new AbortController();
  const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal});
  const store=makeStore(options.db,now,log);
- const coord=coordinator(store,origin);
+ const lead=hubLead(store,options.lead,log,options.leadAvatar);
+ const avatar=options.leadAvatar&&'bytes' in options.leadAvatar?options.leadAvatar:null;
+ const coord=coordinator(store,origin,lead);
  const operators=new Set([...options.operators??[]].map(o=>o.toLowerCase()));
  const acl=makeAccess(options.db,app,operators,{now,log});
- const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl);
+ const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl,lead);
  // No node is connected yet: whatever they held goes back, and housekeeping runs once.
  coord.restart();
  const stopRetention=retention(store,log);
@@ -107,7 +143,7 @@ export function createHub(options:Options){
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
  const capacity=makeCapacity(store,coord,()=>release.latest());
   const items=projectItems(options.db,app,{now,log});
- const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
+ const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity,lead});
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,log});
  const measure=makeMetrics(options.db,now);
  const updates=options.updates&&'dir' in options.updates
@@ -120,7 +156,7 @@ export function createHub(options:Options){
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,lead,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -131,6 +167,13 @@ export function createHub(options:Options){
 
  async function route(req:Request,path:string,address:string,server?:Server<Peer>):Promise<Response|undefined>{
   if(path==='/healthz')return req.method==='GET'?Response.json({ok:true},{headers:{'cache-control':'no-store'}}):plain(405);
+  // The lead's picture, when the hub owner gave a file: an image only, never run as a page.
+  if(path===AVATAR_PATH){
+   if(!avatar)return plain(404);
+   if(req.method!=='GET'&&req.method!=='HEAD')return plain(405);
+   return new Response(req.method==='HEAD'?null:avatar.bytes,{headers:{'content-type':avatar.type,'content-length':String(avatar.bytes.length),'x-content-type-options':'nosniff',
+    'content-security-policy':"default-src 'none'; sandbox",'cross-origin-resource-policy':'same-origin','cache-control':'public, max-age=86400'}});
+  }
   if(path.startsWith('/api/'))return rest(req)!;
   if(path===BUS_PATH){
    if(!server)return plain(426,{upgrade:'websocket'});
@@ -181,7 +224,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,metrics:measure,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,
+  lead,store,coord,rooms,bus,publish,prs,metrics:measure,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();

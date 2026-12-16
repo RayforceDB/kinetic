@@ -120,6 +120,7 @@ export function activityText(a: Activity): { icon: L.LucideIcon; text: string } 
 }
 
 export function ActivityList({ activity, empty = "Nothing yet: events arrive as GitHub sends them." }: { activity: Activity[]; empty?: string }) {
+  const { lead } = useHub();
   if (!activity.length) return <p className="column-empty">{empty}</p>;
   return (
     <ul className="activity">
@@ -129,7 +130,7 @@ export function ActivityList({ activity, empty = "Nothing yet: events arrive as 
           <li key={a.seq} className={`act ${a.type.startsWith("result.") ? "act-result" : a.type.startsWith("action.") ? "act-action" : ""}`}>
             <I aria-hidden="true" className="act-icon" />
             <span className="act-body">
-              <span className="mono">#{a.number}</span> {a.by ? a.type.startsWith("action.") ? <strong title={a.scope === "brain" ? "The brain's token" : "An operator's token"}>{a.by}{a.scope === "brain" ? " (brain)" : ""}</strong> : <strong>@{a.by}</strong> : null} {text}
+              <span className="mono">#{a.number}</span> {a.by ? a.type.startsWith("action.") ? <strong title={a.scope === "brain" ? `A token of ${lead.name || "the lead"}, the ${lead.title}` : "An operator's token"}>{a.by}{a.scope === "brain" ? ` (${lead.name || "lead"})` : ""}</strong> : <strong>@{a.by}</strong> : null} {text}
               {a.task ? <> · <Link to={taskPath(a.task)} label={`Task ${a.task}`}>task {a.task}</Link></> : null}
               {a.title && !a.type.startsWith("result.") ? <span className="muted"> · {a.title}</span> : null}
               {a.text ? <span className="act-text">{a.text}</span> : null}

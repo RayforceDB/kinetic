@@ -238,6 +238,8 @@ silently.
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
 | `KINETIC_HUB_RELEASE_CHECK` | `true` | Ask GitHub for the newest Kinetic release (at start, then every 6 hours), which [nodes update to](#node-updates); the hub's own version is announced only once GitHub has published it. `false`: the hub's own version is the newest it announces |
+| `KINETIC_HUB_LEAD_NAME` | `Morsel` | The [agent lead](#the-agent-lead)'s name: who every agent reports to, and the only handle (`@NAME`, any case) that reaches the lead in rooms. Letters, digits and single dashes, at most 39; not `brain` or `coordinator` |
+| `KINETIC_HUB_LEAD_AVATAR` | | The lead's picture on the board: a PNG, JPEG, GIF or WebP file (at most 1 MiB; the hub serves it at `/lead-avatar`), or an `https://avatars.githubusercontent.com/` URL. Without it the board shows the name's initials |
 
 Without either verifier setting, `kinetic-hub serve` reads the verifier on
 stdin, as hubs before 1.0 did:
@@ -255,7 +257,7 @@ same options.
 | `kinetic-hub backup FILE` | Write a consistent copy of the live database |
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
-| `kinetic-hub token create NAME [--brain]`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus. A `--brain` token (for a coordinating agent such as a teneral, see [The brain](#the-brain)) has every operator tool; it can resume only its own node holds |
+| `kinetic-hub token create NAME [--brain]`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus. A `--brain` token (for a coordinating agent such as a teneral, see [The brain](#the-brain)) has every operator tool; it can resume only its own node holds. The scope labels who acted in the events, and only a `--brain` token speaks as the agent lead in rooms |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
 | `kinetic-hub version` | Print the version |
@@ -900,9 +902,10 @@ brain and the contributors whose agents worked on the task; it is part of
 every handoff. Operators and the brain may create more rooms (`room_create`).
 
 - Kinds: `message`, `question`, `answer`, `note`, `approval.request`,
-  `approval.reply`. Mentions (`@brain`, `@LOGIN`, `@agent:TASK`, given or
-  written in the text) route messages: outside its own thread an agent sees
-  only messages that mention it or answer it.
+  `approval.reply`. Mentions (`@NAME` for the [agent lead](#the-agent-lead),
+  `@LOGIN`, `@agent:TASK`, given or written in the text) route messages:
+  outside its own thread an agent sees only messages that mention it or
+  answer it.
 - **Live delivery.** A message for an agent that is working now reaches it at
   its next step, without the agent asking: what mentions `@agent:TASK`, what
   answers something the agent said, and what a person or the brain writes in
@@ -919,11 +922,11 @@ every handoff. Operators and the brain may create more rooms (`room_create`).
   talks into an agent only if they may read that task's thread.
 - **Someone always answers.** A message a person writes that reaches no
   working agent and names no other person is for the brain: its event has
-  `for: 'brain'`. So does every message that mentions `@brain` or the name of a
-  token (the brain's, such as `@MorrowTeneral`), whoever writes it, except the
-  brain itself. "done?" in the thread of a finished task, or a question in
-  `#lobby`, is therefore the brain's to answer. The board says before sending
-  who will get a message, and when no brain is connected.
+  `for: 'brain'`. So does every message that mentions the lead by its name
+  (`@Morsel`, any case), whoever writes it, except the brain itself; `@brain`
+  and token names do not. "done?" in the thread of a finished task, or a
+  question in `#lobby`, is therefore the lead's to answer. The board says
+  before sending who will get a message, and when the lead is not connected.
 - Read marks: the board keeps how far each signed-in person read each room
   (`room.seen` on the bus, the `room_read` table); a first look counts
   everything as read. Signed out, the browser keeps it.
@@ -1124,7 +1127,9 @@ Operators and the brain use tokens. `kinetic-hub token create NAME` prints a
 token once (`kht_...`); the hub stores only its SHA-256. `token list` and
 `token revoke NAME` manage them. `--brain` marks a token as the brain's: both
 kinds have every tool below, but a brain can resume only its own node holds. The scope labels who acted (events
-written by a token's change carry `by {token, scope}`).
+written by a token's change carry `by {token, scope}`) and who spoke: a room message
+of a token carries `from {kind: 'brain', name, scope}`, and only scope
+`brain` is shown as the [agent lead](#the-agent-lead), whatever the token is called.
 
 `/mcp` is a Model Context Protocol server (Streamable HTTP, plain JSON
 replies, no session) for any MCP client. Tool names are snake_case, the form
@@ -1191,6 +1196,90 @@ tools: `rooms_list`, `room_read`, `room_post`, `room_ask` (returns when the
 question is answered, or after its wait), `task_note`, `approval_request`,
 `task_spawn`, `task_await` and `task_handoff`. Waiting tools hold the request
 for at most 10 minutes; a proxy in front of the hub must allow that.
+
+## The agent lead
+
+Agents see one reporting line from assignment to room reply: they report to
+the hub's **agent lead**, by name (Morsel unless the hub owner chose
+another), the *Kinetic agent lead*, who assigns their work, sets its
+priorities and accepts their results. The lead is the brain (below) as
+agents and people meet it. The hub is the only place its name and picture
+are set; no node, role prompt or board needs a change for them.
+
+```sh
+# A profile: the lead's name and picture, from flags or the environment.
+KINETIC_HUB_LEAD_NAME=Morsel KINETIC_HUB_LEAD_AVATAR=/etc/kinetic-hub/morsel.png \
+  kinetic-hub serve --config=/etc/kinetic-hub/hub.env
+# The lead connects with a brain token (--brain; its name does not matter). Only a token of scope
+# brain speaks as the lead: an operator's token is shown to agents and on the board as an operator.
+kinetic-hub token create morsel-brain --brain --config=/etc/kinetic-hub/hub.env
+claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
+  --header "Authorization: Bearer kht_..."
+# Another profile: restart with another name and picture (Docker: set them in hub.env).
+KINETIC_HUB_LEAD_NAME=Juniper KINETIC_HUB_LEAD_AVATAR=/etc/kinetic-hub/juniper.webp \
+  kinetic-hub serve --config=/etc/kinetic-hub/hub.env
+```
+
+- **What agents are told.** Every `task.assign` carries `lead {name, title,
+  former?}`. The node puts "## Who you report to" after the role's prompt
+  and the task's instructions, for a fresh agent and for one that continues
+  another's work alike: it reports to the lead, who assigns its work, sets
+  priorities and accepts results; blockers, findings and results go to the
+  lead (`@NAME` in a room, and its final message). Room messages in its inbox
+  (hook and file delivery alike) name their sender as the hub authenticated
+  it, from its kind and the `scope` the hub writes on every sender of kind
+  `brain`, never from a token's name: "Morsel, the Kinetic agent lead" for a
+  token of scope `brain` only (even one named `hub` or `operator`); "a hub
+  operator (token NAME), not Morsel" for an operator's token, whatever it is
+  called (even `Morsel`), and the command line; "the Kinetic hub" for its
+  own notes (`scope: 'hub'`) and rules (`scope: 'rule'`); "@login's agent on
+  task N (@agent:N)" for an agent, never its owner as a person; "@login (a
+  person)" for people, and "@morsel (a person, not Morsel the Kinetic agent
+  lead)" for a person whose login is the lead's name. A message written
+  before hubs set a scope is "the hub or a hub token (NAME): not known to be
+  Morsel", never the lead. A message's text never makes it the lead's.
+  Instruction changes pushed to a working agent say who made them, the same
+  way (the lead, an operator's token, `@login`, a rule or the hub).
+- **Routing.** Only `@NAME`, in any case, given or written in the text,
+  reaches the lead: its event has `for: 'brain'` (the protocol's word for
+  the lead, unchanged, as are speakers of kind `brain`, tokens, history and
+  operators' rights). `@brain`, `@coordinator`, a token's name and a name the
+  lead had before are no address of it: they name a person of that login,
+  so a person's message with only such a mention is not the lead's.
+  A person's message that reaches no working agent and mentions no one
+  still goes to the lead. `room_ask` without mentions and `approval_request`
+  mention the lead. A person whose login is the lead's name cannot be
+  reached by `@NAME` on this hub (it is the lead's), and the board does not
+  list the lead's questions as theirs.
+- **The board** shows the lead's messages (those of a token of scope
+  `brain`, only; an operator's token, the hub's notes, rules and older
+  messages without a scope are shown as the hub's side, never the lead) with its picture, a small gold crown and an "Agent lead" label,
+  online or not; with no picture, or one that does not load, its initials.
+  A new picture gets a new URL (`/lead-avatar?v=HASH`), so boards load it
+  after the restart; the file's path is never shown.
+- **Changing the name.** Restart with another `KINETIC_HUB_LEAD_NAME`. The
+  hub writes a public `hub.lead {name, title, avatar?, was?}` event at the
+  first start under a new name or picture, its audit of the change. From
+  then on only the new handle routes; the old one reaches nobody as the lead,
+  and agents are sent the former names (`lead.former`) so that a role prompt
+  or instructions still using one, or "brain" or "coordinator", is explained
+  ("it means Morsel: not an address"). The hub keeps every former name; an
+  assignment carries at most 32 (what a node accepts): first those the
+  task's role prompt and instructions use, then the latest, so any number
+  of renames leaves nodes taking work. At start the hub logs a warning
+  listing role prompts and live or pending instructions that still use a
+  retired name: change them to `@NAME` (`role_define`, `task_instruct`).
+- **Rollout.** Nodes from this release say `ready {lead: true}`; to a node
+  that does not (it predates the lead), the hub appends the same "Who you
+  report to" paragraph to the role's prompt, saying that `@brain` no longer
+  reaches the lead, until it updates (nodes update by themselves when the
+  hub announces the release). Such a node still adds its older words after
+  the role's prompt (instructions "from the coordinator", "Mention
+  @brain"), which that paragraph explains; when the role's prompt is too
+  long for both, its end is cut and the agent is told so. If the lead
+  connected with an operator's token, give it a `--brain` token: only that
+  scope speaks as the lead. The lead's own role prompts and notes that say
+  "@brain" or "the coordinator" should say `@NAME` instead.
 
 ## The brain
 
@@ -1440,9 +1529,10 @@ to the live task. `task_instruct {task, instructions, append?}` replaces
 them on a live task (blank clears them) or, with `append`, adds to them. A
 pull request's task superseded by a new push passes them on. Every
 `task.assign` carries `instructions`, and the node puts them right after the
-role's prompt under "Instructions for this task from the coordinator". When
-an agent is working, the change also goes into the task's thread as a note
-from the token that made it and is pushed to that agent, like a room
+role's prompt under "Instructions for this task" (from the lead or an
+operator), followed by "Who you report to". When an agent is working, the
+change also goes into the task's thread as a note from the token (or person)
+that made it, saying who that is, and is pushed to that agent, like a room
 message. Each change writes a private `task.instructed` event (`instructions`,
 `length`, `append`, `added?`, `attempt?`, `message?`, `by`); the board shows
 the instructions, and when they changed, on the task's page to those who see
@@ -1583,6 +1673,7 @@ operators, and hub-wide on Everything to the operators (bus method `metrics
 | `GET/POST /pair` | operator | Without GitHub sign-in: enter a device's code, review its name and key fingerprint, approve |
 | `POST /pair/request`, `/pair/status` | nodes | Request a pairing code and poll for approval |
 | `GET /healthz` | monitoring | Liveness |
+| `GET /lead-avatar` | anyone | The [agent lead](#the-agent-lead)'s picture, when `KINETIC_HUB_LEAD_AVATAR` is a file (404 otherwise) |
 
 Bus errors are JSON-RPC errors: `-32602` invalid params, `-32601` unknown
 method, `4001` unauthorized (the socket closes), `4003` denied (not yours, or
