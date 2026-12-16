@@ -230,6 +230,33 @@ test('quoted source, code and trailers in a message address nobody; real mention
  }finally{await h.stop()}
 });
 
+test('code in a list item or indented after a blank line addresses nobody; list paragraphs and explicit recipients still route (#47)',async()=>{
+ const {h,node,id,people}=await world();
+ try{
+  const maint=await h.board(people.maint);
+  const post=(text:string,extra:Record<string,unknown>={})=>maint.request('room.post',{room:'#lobby',text,...extra});
+  // A fence in a list item, indented to its content after a blank line, and indented code: no one.
+  const fenced='- step\r\n\r\n    ```\r\n    @agent:'+id+' @boss\r\n    ```\r\n';
+  expect(await maint.request('room.route',{room:'#lobby',text:fenced})).toMatchObject({agents:[],brain:true,mentions:[]});
+  expect(await post(fenced)).toMatchObject({text:fenced,mentions:[],for:'brain'});
+  const indented='Run:\n\n\t@agent:'+id+' --now\n';
+  expect(await post(indented)).toMatchObject({text:indented,mentions:[],for:'brain'});
+  // Explicit recipients still reach the agent whatever the code holds.
+  const explicit=await post(fenced,{mentions:[`agent:${id}`]});
+  expect(explicit).toMatchObject({mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({seq:explicit.seq});
+  // A list item's own paragraph after a blank line, and text continuing a paragraph, address the agent.
+  for(const text of [`- step\n\n    @agent:${id} please look`,`Steps:\n    @agent:${id} please look`]){
+   expect(await maint.request('room.route',{room:'#lobby',text})).toMatchObject({agents:[id],mentions:[`agent:${id}`]});
+   const m=await post(text);
+   expect(m).toMatchObject({mentions:[`agent:${id}`]});
+   expect(await node.next('room.message')).toMatchObject({seq:m.seq});
+  }
+  await Bun.sleep(50);
+  expect(node.seen('room.message')).toEqual([]);
+ }finally{await h.stop()}
+});
+
 test('read cursors: a first look reads everything, others\' messages count as unread, cursors only move forward',async()=>{
  const {h,people}=await world();
  try{

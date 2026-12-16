@@ -93,6 +93,41 @@ test('a fence line indented four spaces or a tab is text, not a fence',()=>{
  expect(mentionsIn('    ```\n@boss')).toEqual(['boss']);
 });
 
+// Review of #57: a fence's indentation counts from the content of the list item it sits in, and a
+// line indented 4 or more after a blank line is indented code; straight after text it is text.
+test('a fence in a list item, indented to its content after a blank line, is code',()=>{
+ expect(mentionsIn('- step\n\n    ```\n    @x\n    ```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- step\n\n    ~~~sh\n    @x\n    ~~~\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- step\r\n\r\n    ```\r\n    @x\r\n    ```\r\n@boss\r\n')).toEqual(['boss']);
+ expect(mentionsIn('- step\n\n\t```\n\t@x\n\t```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('1. step\n\n    ```\n    @x\n    ```\n2) next\n\n   ~~~\n   @y\n   ~~~\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n  - b\n\n      ```\n      @x\n      ```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- ```\n  @x\n  ```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('* a\n  - b\nlazy @boss\n\n    ```\n    @x\n    ```')).toEqual(['boss']);
+});
+
+test('indented code after a blank line, the start or a fence is code; anywhere else it is text',()=>{
+ expect(mentionsIn('Run:\n\n    @x --flag\n    @y\n\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('Run:\n\n\t@x\r\n\r\n\t@y\r\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('    @x\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('```\na\n```\n    @x\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('- a\n\n          @x\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('Run:\n\n    "@x" `@y`\n@boss "@z"')).toEqual(['boss']);
+});
+
+test('paragraphs, list item paragraphs and unclosed or dedented fences still address',()=>{
+ expect(mentionsIn('Steps:\n    @boss please look')).toEqual(['boss']);
+ expect(mentionsIn('Run:\n\n    @x\n@boss\n    @brain too')).toEqual(['boss','brain']);
+ expect(mentionsIn('- step\n\n    @boss please look')).toEqual(['boss']);
+ expect(mentionsIn('- step\n  @boss please look')).toEqual(['boss']);
+ expect(mentionsIn('1. step\n\n    @boss please look')).toEqual(['boss']);
+ expect(mentionsIn('- step\n\n    ```\n    @boss')).toEqual(['boss']);
+ expect(mentionsIn('- step\n\n    ```\n    @x\n\n@boss')).toEqual(['x','boss']);
+ expect(mentionsIn('- step\n\n  ```\n  @x\n      ```\n  @y\n  ```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('12345678901. no list\n\n    @x\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('-not a list\n\n  ```\n  @x\n  ```\n@boss')).toEqual(['boss']);
+});
+
 // Parser stress test, not a supported message size (messages are at most 16 KiB): every delimiter
 // run is read a bounded number of times, so 1 MiB inputs that took minutes to hours when unclosed
 // fences and backtick runs were retried from each position (review of #49) finish at once.
@@ -100,11 +135,16 @@ test('parser stress: 1 MiB of adversarial delimiters is scanned once and still f
  const size=1<<20,fill=(unit:string)=>unit.repeat(Math.ceil(size/unit.length));
  for(const unit of ['````x\n','~~~~x\n','`','`a','``a`','```\n','"a',"'a ",'“','“a”','> \n','a-','\t'])
   expect(mentionsIn(fill(unit)+'\n@boss')).toEqual(['boss']);
- for(const unit of [`'"“‘`,'`x`"','    ```\n','“a ‘b” '])
+ for(const unit of [`'"“‘`,'`x`"','    ```\n','“a ‘b” ','- ```x\n','- ```x\n  ~~~x\n','- ```x\n\n\n','1. - * + ','\t@x\n\n'])
   expect(mentionsIn(fill(unit)+'\n@boss')).toEqual(['boss']);
  // 32k unmatched backticks on one line, about twice the 16 KiB a message may have.
  expect(mentionsIn('`'.repeat(1<<15)+' @boss')).toEqual(['boss']);
  expect(mentionsIn('`'.repeat(size)+'a @x'+'`'.repeat(size)+' @boss')).toEqual(['boss']);
  expect(mentionsIn('```\n'+'@x\n'.repeat(size/4)+'```\n@boss')).toEqual(['boss']);
+ // Fences left open in list items nested ever deeper, then lines indented past all of them.
+ for(const depth of [100,1000]){
+  let text='';for(let i=0;i<depth;i++)text+='\t'.repeat(i)+'- ```x\n';
+  expect(mentionsIn(text+('\t'.repeat(depth)+'a\n').repeat(Math.floor(size/(depth+2)))+'\n@boss')).toEqual(['boss']);
+ }
  expect(mentionsIn(Array.from({length:2000},(_,i)=>'`'.repeat(i+1)).join('a')+' @boss')).toEqual(['boss']);
 });

@@ -32,29 +32,36 @@ export const taskRoom=(task:number)=>`#task/${task}`;
 export const projectRoom=(repo:string)=>`#${repo}`;
 export const taskOf=(room:string)=>{const m=/^#task\/(\d+)$/.exec(room);return m?Number(m[1]):null};
 // Mentions written in the text count as well as those given. Text that shows source rather than
-// addresses anyone is skipped: closed ``` or ~~~ fences (indented at most 3 spaces, as in Markdown,
-// and closed by such a line of at least as many of the same character; a ``` line with a backtick
-// after it is not a fence, and text indented further is read as text, since in a list it is),
-// `inline code` (a run of backticks closed by the next run of the same length on the line), > quoted
-// lines, git trailers (Signed-off-by: …, Co-authored-by: …) and spans in matched quotes on one line
-// ("…", '…', “…”, ‘…’: an opening quote follows no word character and precedes no space, a closing
-// one follows no space and precedes no word character, so don't/it's/users' pair nothing; inline
-// code next to a quote counts as text, not as space). Quoted
-// spans nest but never cross: a closing quote closes the latest open one of its kind and whatever
-// opened after it, so in '…"…' the " is quoted and pairs with nothing later. Unmatched delimiters skip
-// nothing. Texts are at most 16 KiB (room.post, room.route and rooms.post check), and the work stays
-// linear in the text anyway: a few passes over the lines and one over each line's characters. Only
-// the mentions are worked out from this; the message keeps its text.
+// addresses anyone is skipped: code blocks, `inline code` (a run of backticks closed by the next run
+// of the same length on the line), > quoted lines, git trailers (Signed-off-by: …, Co-authored-by: …)
+// and spans in matched quotes on one line ("…", '…', “…”, ‘…’: an opening quote follows no word
+// character and precedes no space, a closing one follows no space and precedes no word character,
+// so don't/it's/users' pair nothing; inline code next to a quote counts as text, not as space).
+// Code blocks follow Markdown's blocks, measured in columns (a tab to the next multiple of 4) from
+// the content of the list item a line belongs to (- * + or 1. 1) items; a line after a blank one
+// that is indented less than an item's content ends that item, a line straight after paragraph text
+// continues it):
+// - a ``` or ~~~ fence indented at most 3 columns past that content (a ``` line with a backtick after
+//   it is not a fence), closed by a line of at least as many of the same character and nothing else,
+//   indented at most 3 columns past the content the fence opened in; a line indented less than that
+//   content first ends the fence unclosed. Text indented further than 3 is not a fence;
+// - indented code: a line indented 4 columns or more past that content that does not continue a
+//   paragraph (it follows a blank line, code or a closed fence, or opens the text), up to the next
+//   line indented less that is not blank. Straight after paragraph text such a line is text.
+// Quoted spans nest but never cross: a closing quote closes the latest open one of its kind and
+// whatever opened after it, so in '…"…' the " is quoted and pairs with nothing later. Unmatched
+// delimiters (and unclosed fences) skip nothing. Texts are at most 16 KiB (room.post, room.route and
+// rooms.post check), and the work stays linear in the text anyway: a few passes over the lines and
+// one over each line's characters. Only the mentions are worked out from this; the message keeps
+// its text.
 const isWord=(c:number)=>c>=48&&c<=57||c>=65&&c<=90||c>=97&&c<=122||c===95;
 const isSpace=(c:number)=>c===32||c===9||c===13||c===10||c===12||c===11||c===0xa0;
 // Each quote character's kind (0 ", 1 ', 2 “”, 3 ‘’; -1 for none) and each kind's opening and closing one.
 const quoteKind=(c:number)=>c===0x22?0:c===0x27?1:c===0x201c||c===0x201d?2:c===0x2018||c===0x2019?3:-1;
 const opens=[0x22,0x27,0x201c,0x2018],closes=[0x22,0x27,0x201d,0x2019];
-// A fence line as one number: its length times 4, plus 2 for ~ (else `), plus 1 when nothing but
-// spaces follows, so it may close a fence; 0 when the line is no fence (four spaces or a tab before
-// it make it indented text, not a fence).
-const fenceAt=(text:string,a:number,b:number)=>{
- let i=a;while(i<b&&i-a<3&&text.charCodeAt(i)===32)i++;
+// A fence run starting at i as one number: its length times 4, plus 2 for ~ (else `), plus 1 when
+// nothing but spaces follows, so it may close a fence; 0 when no fence starts there.
+const fenceAt=(text:string,i:number,b:number)=>{
  const ch=text.charCodeAt(i);if(i>=b||ch!==96&&ch!==126)return 0;
  let j=i;while(j<b&&text.charCodeAt(j)===ch)j++;
  if(j-i<3)return 0;
@@ -62,27 +69,82 @@ const fenceAt=(text:string,a:number,b:number)=>{
  if(ch===96){const t=text.indexOf('`',j);if(t>=0&&t<b)return 0}
  return (j-i)*4+(ch===126?2:0)+(rest===b?1:0);
 };
+// A list item's marker at i (- * + or up to 9 digits and . or ), then a space, a tab or the line's
+// end): the index just past it, or -1.
+const markerAt=(text:string,i:number,b:number)=>{
+ let j=i;const ch=text.charCodeAt(i);
+ if(ch===45||ch===42||ch===43)j++;
+ else{while(j<b&&j-i<9&&text.charCodeAt(j)>=48&&text.charCodeAt(j)<=57)j++;if(j===i||j>=b||text.charCodeAt(j)!==46&&text.charCodeAt(j)!==41)return -1;j++}
+ return j>=b||text.charCodeAt(j)===32||text.charCodeAt(j)===9||text.charCodeAt(j)===13?j:-1;
+};
 const quoteLine=/[ \t]*>/y,trailerLine=/[ \t]*[A-Za-z]+(?:-[A-Za-z]+)*-by:/iy;
 const startsLine=(re:RegExp,text:string,a:number)=>{re.lastIndex=a;return re.test(text)};
-// Which characters show source (non-zero), to be read as spaces. Each character is looked at a
-// bounded number of times; the extra memory is a byte per character, a few numbers per closing
-// fence line and three per character of the longest line.
+// A fence that found no closer, kept per content column and character so that later openers inside
+// its reach are answered without reading those lines again: up to line end nothing closes a fence
+// opened there, and lines/longest list the closing lines it passed (all shorter than its own run)
+// with the longest at or after each.
+type Missed={end:number,lines:Int32Array,longest:Int32Array,at:number};
+// Which characters show source (non-zero), to be read as spaces. Each line is read a bounded number
+// of times, apart from fences that find no closer: those read on to where the list item they opened
+// in ends, which only lines indented at least that far keep going, and openers within reach of one
+// that missed with the same column and character are answered from it, so the lines read stay within
+// the text's indentation columns plus its lines. The extra memory is a byte per character, a few
+// numbers per line and three per character of the longest line.
 function source(text:string){
  const n=text.length,mask=new Uint8Array(n);
  const ends=(a:number)=>{const j=text.indexOf('\n',a);return j<0?n:j};
- // Closing fence lines of each character (0 `, 1 ~), in order, with the longest at or after each.
- const count=[0,0];
- for(let a=0;a<=n;a=ends(a)+1){const f=fenceAt(text,a,ends(a));if(f&1)count[f>>1&1]!++}
- const line=count.map(c=>new Int32Array(c)),max=count.map(c=>new Int32Array(c)),at=[0,0];
- for(let a=0,k=0;a<=n;a=ends(a)+1,k++){const f=fenceAt(text,a,ends(a)),c=f>>1&1;if(f&1){line[c]![at[c]!]=k;max[c]![at[c]!++]=f>>2}}
- for(const m of max)for(let i=m.length-2;i>=0;i--)m[i]=Math.max(m[i]!,m[i+1]!);
- at[0]=at[1]=0;
- let fence=0,work=new Int32Array(64);
+ let lines=0;for(let a=0;a<=n;a=ends(a)+1)lines++;
+ // Per line: where it starts, its indentation in columns (-1 when blank), the next line that is not
+ // blank, and as a closing fence line its run (as fenceAt, 0 when it cannot close).
+ const start=new Int32Array(lines+1),col=new Int32Array(lines),next=new Int32Array(lines+1),close=new Int32Array(lines);
+ const indent=(i:number,b:number,c:number)=>{for(;i<b;i++){const ch=text.charCodeAt(i);if(ch===32)c++;else if(ch===9)c+=4-c%4;else break}return [i,c] as const};
  for(let a=0,k=0;a<=n;a=ends(a)+1,k++){
-  const b=ends(a),f=fenceAt(text,a,b);
-  for(const c of [0,1])while(at[c]!<line[c]!.length&&line[c]![at[c]!]!<=k)at[c]!++;
-  if(fence){mask.fill(1,a,b);if(f&1&&(f&2)===(fence&2)&&f>>2>=fence>>2)fence=0;continue}
-  if(f&&(max[f>>1&1]![at[f>>1&1]!]??0)>=f>>2){fence=f;mask.fill(1,a,b);continue}
+  const b=ends(a),[i,c]=indent(a,b,0);start[k]=a;
+  let r=i;while(r<b&&isSpace(text.charCodeAt(r)))r++;
+  col[k]=r===b?-1:c;const f=fenceAt(text,i,b);close[k]=f&1?f:0;
+ }
+ start[lines]=n+1;next[lines]=lines;
+ for(let k=lines-1;k>=0;k--)next[k]=col[k]<0?next[k+1]!:k;
+ const missed=new Map<number,Missed>();
+ // The line that closes a fence of run f opened on line k in content column base, or -1.
+ const closer=(k:number,base:number,f:number)=>{
+  const key=base*2+(f>>1&1),m=missed.get(key);
+  if(m&&k<m.end){while(m.at<m.lines.length&&m.lines[m.at]!<=k)m.at++;if(m.at>=m.lines.length||m.longest[m.at]!<f>>2)return -1}
+  const passed:number[]=[];
+  let t=next[k+1]!;
+  for(;t<lines;t=next[t+1]!){
+   const c=close[t]!;
+   if(c&&(c&2)===(f&2)&&col[t]!<=base+3){if(c>>2>=f>>2)return t;passed.push(t,c>>2)}
+   if(col[t]!<base)break;
+  }
+  const ls=new Int32Array(passed.length/2),longest=new Int32Array(passed.length/2);
+  for(let i=0;i<ls.length;i++){ls[i]=passed[2*i]!;longest[i]=passed[2*i+1]!}
+  for(let i=ls.length-2;i>=0;i--)longest[i]=Math.max(longest[i]!,longest[i+1]!);
+  missed.set(key,{end:t,lines:ls,longest,at:0});
+  return -1;
+ };
+ // Content columns of the open list items, innermost last; para: the last line was paragraph text.
+ const items:number[]=[];
+ let para=false,work=new Int32Array(64);
+ for(let k=0;k<lines;k++){
+  const a=start[k]!,b=start[k+1]!-1,c=col[k]!;
+  if(c<0){para=false;continue}
+  if(!para)while(items.length&&items[items.length-1]!>c)items.pop();
+  let base=items.at(-1)??0;
+  if(!para&&c>=base+4){mask.fill(1,a,b);continue}
+  // List markers open items (and close deeper ones), each with the content after it.
+  let [p,pc]=indent(a,b,0);
+  for(let m;pc-base<=3&&(m=markerAt(text,p,b))>=0;){
+   while(items.length&&items[items.length-1]!>pc)items.pop();
+   const mc=pc+m-p,[q,qc]=indent(m,b,mc);
+   const content=q>=b||qc-mc>4?mc+1:qc;
+   items.push(content);base=content;
+   if(q>=b||qc-mc>4)break;
+   p=q;pc=qc;
+  }
+  const f=pc-base<=3?fenceAt(text,p,b):0,t=f?closer(k,base,f):-1;
+  if(t>=0){mask.fill(1,a,start[t+1]!-1);k=t;para=false;continue}
+  para=true;
   if(startsLine(quoteLine,text,a)||startsLine(trailerLine,text,a)){mask.fill(1,a,b);continue}
   code(text,a,b,mask);
   if(work.length<3*(b-a)+1)work=new Int32Array(Math.max(3*(b-a)+1,work.length*2));
