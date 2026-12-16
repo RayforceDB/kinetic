@@ -237,6 +237,7 @@ silently.
 | `KINETIC_HUB_GITHUB_WEBHOOK_SECRET` | | The app's webhook secret (16 to 256 characters). Without it `/github/webhook` answers 503 and no labelled work arrives |
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
+| `KINETIC_HUB_PROJECTS_DEFAULT` | `active` | Whether a repository the GitHub App newly reaches is worked on at once (`active`) or waits until an operator turns it on (`paused`); see [Projects on and off](#projects-on-and-off). Projects the hub already has keep their state |
 | `KINETIC_HUB_DRAFT_ROUNDS` | `3` | Writer rounds an issue's draft gets after its first revision before a person must grant more (see [Drafts](#drafts)) |
 | `KINETIC_HUB_RELEASE_CHECK` | `true` | Ask GitHub for the newest Kinetic release (at start, then every 6 hours), which [nodes update to](#node-updates); the hub's own version is announced only once GitHub has published it. `false`: the hub's own version is the newest it announces |
 
@@ -256,7 +257,8 @@ same options.
 | `kinetic-hub backup FILE` | Write a consistent copy of the live database |
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE [--model=TIER\|none] [--effort=LEVEL\|none]`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
-| `kinetic-hub token create NAME [--lead]`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles for the operators to decide and resumes only its own node holds |
+| `kinetic-hub project list`, `project on OWNER/NAME`, `project off OWNER/NAME` | Every project with whether Kinetic works on it, and turning one on or off ([Projects on and off](#projects-on-and-off)) |
+| `kinetic-hub token create NAME [--lead]`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles and turning projects on or off for the operators to decide, and resumes only its own node holds |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
 | `kinetic-hub version` | Print the version |
@@ -737,6 +739,50 @@ secret set:
 
 Installation tokens live only in memory and are never logged.
 
+### Projects on and off
+
+The App may be installed on many repositories (every repository of an
+organization, say) while Kinetic should work on a few of them now and others
+later. Every registered project is **on** (active) or **paused**, and only the
+operators switch it, without touching GitHub: on the board (Projects, a switch
+on each project, and on the project's page), with the MCP tool
+`project_set {repo, active}`, or `kinetic-hub project on|off OWNER/NAME`
+(`kinetic-hub project list` shows them all). A lead token's `project_set` is a
+proposal: it asks the operators in `#operators` (their "Needs you"), and the
+first operator who answers `approve` switches it, as with roles (see Roles).
+Each change is an event, `project.paused` or `project.resumed` (public, with
+who did it).
+
+A paused project:
+
+- takes in no work: its webhooks are recorded as item events (`item.*`) as
+  ever, but neither its labels nor its rules open a task, and nothing else
+  does (`coordinator.open` refuses it);
+- gets no labels: the hub creates none there, not even for a new role;
+- refuses `item_give` (MCP, and Give on the board) with the reason;
+- is no backlog: `project_items` answers `paused: true` with no items, and
+  `capacity` lists it under `paused`, apart from the projects agents may
+  work on;
+- is not offered to nodes: its queued tasks are handed to nobody, so a node
+  that chose every project skips it, and a node that chose it by name gets
+  nothing from it; the node's project picker leaves it out, or marks it
+  paused when it was chosen.
+
+Its live tasks finish: assigned and waiting tasks run to the end and are
+published, and their subtasks are handed out as usual. A queued task, or one
+handed back while the project is paused, waits until it is on again, or until
+an operator cancels it. Closing an item or removing its label still cancels
+its work. At start-up a paused project is not scanned unless it has live
+work, and then only to end the tasks whose label or item went away.
+
+Turning a project on takes in its labelled open items and creates its labels,
+as at start-up for that project, and its queued tasks are handed out at once.
+
+Upgrading keeps every project the hub has on. A repository the App reaches
+for the first time starts as `KINETIC_HUB_PROJECTS_DEFAULT` says (`active` by
+default); GitHub never changes the switch afterwards, so uninstalling and
+reinstalling the App keeps it.
+
 ## Tasks, the bus and handoffs
 
 The hub is driven by events. Everything that changes is an event in one
@@ -1112,6 +1158,9 @@ everything on the hub, and from there one layer at a time.
   you.
 - **Tasks**: four columns, *To do*, *In progress*, *Waiting on a person* and
   *Done* (the last seven days). Subtasks sit under their parent.
+- **Projects**: every project with its tasks and cost; operators turn each
+  on or off with its switch (see [Projects on and off](#projects-on-and-off)),
+  and everyone sees which are paused.
 - **Project**: its rooms, its task columns, its open issues and pull
   requests on GitHub (see [Giving work to agents from the
   board](#giving-work-to-agents-from-the-board)), who is working,
@@ -1284,6 +1333,7 @@ methods it uses, open to any client and filtered for the caller:
 | `role.remove {name, project?}` | Operators: delete a role; refused while it has live tasks |
 | `project.items {repo}` | A project's open issues and pull requests from GitHub, with their labels and Kinetic tasks, and whether the caller may give work (`can_give`); for operators also `activity`, the project's newest `item.*` and `result.*` events |
 | `project.give {repo, number, role?}` | Maintainers and operators: add `kinetic`, or `kinetic:ROLE`, to the item through the App |
+| `project.set {repo, active}` | Operators (and operator tokens): turn a project on or off; a lead token's is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
 | `project.withdraw {repo, number}` | Maintainers and operators: remove the item's `kinetic` labels |
 
 Boards also subscribe to `roles`: `role.defined` and `role.removed` reach
@@ -1320,6 +1370,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
 | `role_define {name, prompt, project?, requires?, model?, effort?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
 | `token_create {name, scope?}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
+| `projects_list {}`, `project_set {repo, active, why?}` | Every project with whether Kinetic works on it (and its live and queued tasks); turn one on or off. From a lead token, `project_set` is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
 | `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The lead) |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents (`why` required from the lead), withdraw it, comment on it, through the App |
 | `draft_status {repo, number}`, `draft_publish {repo, number, why}` | An issue's draft, and publishing it once it is ready (see Drafts) |
@@ -1441,7 +1492,7 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 
 | Tool | |
 | --- | --- |
-| `project_items {repo, state?, kind?, labelled?}` | The project's items from GitHub (open by default, or `closed`, `all`), newest activity first, with labels, the Kinetic tasks for each and, for Kinetic's own pull requests, `result_of`. `labelled` keeps those with (true) or without (false) a `kinetic` label. Open items are kept for a minute, as on the board |
+| `project_items {repo, state?, kind?, labelled?}` | The project's items from GitHub (open by default, or `closed`, `all`), newest activity first, with labels, the Kinetic tasks for each and, for Kinetic's own pull requests, `result_of`. `labelled` keeps those with (true) or without (false) a `kinetic` label. Open items are kept for a minute, as on the board. A paused project answers `paused: true` with no items and a `note`: it is no backlog until an operator turns it on |
 | `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` and `pending_instructions` |
 | `item_give {repo, number, role, why?, priority?, note?}` | Adds `kinetic:ROLE` through the App; the webhook opens the task. A lead token says `why` (up to 500 characters: the request, event or draft revision the work answers); it is kept on the task (`task.why`) and said in its room. On an item with a draft, see Drafts: one writer at a time, its rounds, and a read role whose result at the current revision (on a pull request, its head) stands answers `already {task, verdict}` to the lead and opens nothing. If the label is already there and no task of that role is live, it is taken off and put back, so the work is asked for again. `priority` is applied to the task the moment it opens (kept meanwhile per item and role), or at once when one is live; so are `requires` (see What a task requires) and `instructions`, private (see Task instructions). `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
 | `item_withdraw {repo, number, role?}` | Removes the item's `kinetic` labels (or the one asking for `role`, including plain `kinetic` when `role` is the default for its kind); the webhook cancels the live tasks |

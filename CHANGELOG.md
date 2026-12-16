@@ -3,6 +3,24 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **Projects on and off.** The GitHub App may be installed on many
+  repositories; operators choose the ones Kinetic works on, and switch
+  others on later, without touching GitHub: a switch per project on the
+  board's Projects view, MCP `project_set` (the lead's is a proposal the
+  operators decide) and `projects_list`, `kinetic-hub project list|on|off`.
+  A paused project takes in no work (labels and rules open nothing,
+  `item_give` is refused, no labels are created), is no backlog for the lead
+  and is not offered to nodes; its live tasks finish and its queued ones
+  wait. Turning it on takes in its labelled open items and creates its
+  labels. `KINETIC_HUB_PROJECTS_DEFAULT=paused` makes repositories the App
+  newly reaches wait for an operator.
+
+Upgrading: every existing project stays on (schema version 23 adds the
+switch). `/api/v1/projects` and the board's snapshot say `paused` per
+project; nodes' project pickers leave paused projects out.
+
 ## 1.2.1
 
 - `draft.ready`: once per revision, the moment nothing blocks a draft's

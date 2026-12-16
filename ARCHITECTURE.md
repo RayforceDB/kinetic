@@ -68,6 +68,8 @@ Event types (the `data` field is JSON):
 | `rule.defined` / `rule.removed` | rule name | `{project?, on, roles, when, version}` (private, topic `rules`) |
 | `role.defined` | role name | `{prompt, version}` |
 | `project.added` / `project.removed` | repo | `{}` |
+| `project.paused` / `project.resumed` | repo | `{by}`: an operator turned the project off or on (HUB.md, Projects on and off) |
+| `project.proposal.decided` | question seq | `{repo, active, outcome, by}` (private): an operator decided the lead's `project_set` proposal |
 | `room.created` | room | `{public}` |
 | `room.message` | room | `{from:{kind:'agent'\|'person'\|'brain'\|'lead', login?, task?, name?}, kind, text, mentions:[...], reply_to?}` |
 | `task.waiting` / `task.resumed` | task id | `{attempt, request}`: an agent waits for a person's approval, then gets it |
@@ -158,6 +160,18 @@ socket that misses two pings is closed. A closed socket is the event
   proposes them. A role may belong to one project (`--project`, `role_define {project}`): it serves
   that project's tasks only and wins there over a hub-wide role of the same
   name.
+- A **project** is a repository the GitHub App is installed on (`registry.ts`,
+  `projects`), **on or paused** (`projects.paused`, the operators' switch,
+  apart from `active`, whether the App reaches it). Only operators switch it
+  (`projects.ts`: the board's `project.set`, MCP `project_set`,
+  `kinetic-hub project on|off`); the lead's `project_set` is a proposal
+  (`proposals.ts`). Paused, the project takes in nothing: intake
+  (`github-events.ts` labels, `rules.fire`) and `coordinator.open` refuse
+  it, no labels are created, `item_give` is refused, `project_items` answers
+  `paused`, and `coordinator.pump` and `capacity` skip its queued top-level
+  tasks; live tasks and their subtasks finish. Turning it on runs that
+  project's start-up reconciliation (`reconcileProject`) and the pump. A
+  repository first registered starts as `KINETIC_HUB_PROJECTS_DEFAULT` says.
 - **Where tasks come from.** GitHub App webhooks for `pull_request`, `issues`
   and `installation*`, verified with the webhook secret. (`issue_comment`,
   `pull_request_review`, `check_suite` and `status` only inform the lead.) A label `kinetic`
@@ -512,8 +526,8 @@ person's read cursor, kept in the `room_read` table), `room.ask`, `needs.list`,
 
 Streamable HTTP MCP, bearer token (operator or lead; both have every
 tool. The scope labels who acted in the events, and a lead token says why it
-gives work, has its `role_define` turned into a proposal for the operators
-(`proposals.ts`) and resumes only its own node holds). `initialize` answers a
+gives work, has its `role_define` and `project_set` turned into proposals for
+the operators (`proposals.ts`) and resumes only its own node holds). `initialize` answers a
 token with the lead's playbook in `instructions` (`playbook.ts`), and the
 `guide` tool returns it with the role catalog.
 - Resources: the event log (`kinetic://events?since=`), tasks, roles,
@@ -522,6 +536,8 @@ token with the lead's playbook in `instructions` (`playbook.ts`), and the
   `contributors_list`, `rooms_list`, `room_read`, `project_items` (a
   project's issues and pull requests, labelled or not), `item_get` (one item
   whole: comments, diff stats, files, reviews, checks, Kinetic's tasks).
+- Projects: `projects_list` (every project, on or paused, with its live and
+  queued tasks), `project_set` (turn one on or off).
 - Write tools: `role_define` (hub-wide or `project`), `task_instruct`
   (a task's private instructions past its role), `task_prioritize`,
   `task_cancel`, `task_reopen`, `room_create`, `room_post`, `ask` (a
