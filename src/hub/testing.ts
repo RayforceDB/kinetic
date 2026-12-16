@@ -161,6 +161,15 @@ export function fakeGitHub(){
  // recursiveTreeBytes: a recursive tree read answers this many bytes (a repository too large for one response).
  // fail: the next `times` calls whose "METHOD /path?query" starts with `call` answer `status`.
  const limits:{recursiveTreeBytes?:number,fail?:{call:string,status:number,times:number}}={};
+ // A barrier: the next call whose "METHOD /path?query" starts with `call` waits until released; `reached`
+ // resolves when it arrives. One call per hold: a later one passes unless held again.
+ const holds:{call:string,arrive:()=>void,wait:Promise<void>}[]=[];
+ function hold(call:string){
+  let arrive!:()=>void,release!:()=>void;
+  const reached=new Promise<void>(r=>{arrive=r}),wait=new Promise<void>(r=>{release=r});
+  holds.push({call,arrive,wait});
+  return {reached,release};
+ }
  // A pull request's changed files and reviews ('owner/repo#N'); check runs and commit statuses per commit sha.
  const files=new Map<string,FakeFile[]>(),reviews=new Map<string,{id:number,user:{login:string},state:string,body:string,submitted_at:string}[]>();
  const checkRuns=new Map<string,{name:string,status:string,conclusion:string|null}[]>(),statuses=new Map<string,{context:string,state:string}[]>();
@@ -186,6 +195,8 @@ export function fakeGitHub(){
   const url=new URL(String(input)),method=init.method??'GET',path=url.pathname;
   const body=init.body?JSON.parse(String(init.body)):undefined;
   calls.push(`${method} ${path}${url.search}`);
+  const held=holds.findIndex(h=>`${method} ${path}${url.search}`.startsWith(h.call));
+  if(held>=0){const h=holds.splice(held,1)[0]!;h.arrive();await h.wait}
   if(limits.fail&&limits.fail.times>0&&`${method} ${path}${url.search}`.startsWith(limits.fail.call)){limits.fail.times--;return json({message:'Server Error'},limits.fail.status)}
   let m:RegExpExecArray|null;
   if((m=/^\/app\/installations\/(\d+)\/access_tokens$/.exec(path)))return json({token:'ghs_'+m[1],expires_at:new Date(Date.now()+3600_000).toISOString()},201);
@@ -354,7 +365,7 @@ export function fakeGitHub(){
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:1,
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
  }
- return {key,fetch:fetcher,calls,limits,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,timelines,graphql,
+ return {key,fetch:fetcher,calls,limits,hold,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,timelines,graphql,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
   push(repoName:string,branch:string,changed:Record<string,string|null>){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));

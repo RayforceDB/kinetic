@@ -205,23 +205,27 @@ test('work a slash-named target already has is not proposed again; a target that
  }finally{await h.stop()}
 });
 
+// A README change that applies, and a change to src/deep/a.ts whose hunk does not match it: rejected
+// whether or not binary literals are supported.
+const mixed=readme+'diff --git a/src/deep/a.ts b/src/deep/a.ts\n--- a/src/deep/a.ts\n+++ b/src/deep/a.ts\n@@ -1 +1 @@\n-export const a=0;\n+export const a=2;\n';
+const rejection='Hunk does not apply at line 1';
+
 test('a rejected patch is reported apart from its comment, survives a restart, and is retried only when asked, without a second comment',async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
  let h2:StartedHub|null=null;
  try{
   await h.hub.start();
-  // A text change and a binary one: none of it can become a commit.
-  const mixed=readme+'diff --git a/fixture.bin b/fixture.bin\nnew file mode 100644\nindex 0000000..1234567\nGIT binary patch\nliteral 3\nKcmZ>F&ABl\n\nliteral 0\nHcmV?d00001\n\n';
+  // A change that applies and one that does not: none of it can become a commit.
   const id=await finish(h,mixed);
   await h.hub.publish.idle();
   const comments=()=>gh.comments.get('octo/project#6')??[];
   expect(gh.pulls).toHaveLength(0);
   expect(comments()).toHaveLength(1);
-  expect(comments()[0]!.body).toContain('**No pull request:** the patch with this result could not be published (Binary changes are not supported)');
+  expect(comments()[0]!.body).toContain('**No pull request:** the patch with this result could not be published (Hunk does not apply at line 1)');
   expect(h.hub.coord.task(id)).toMatchObject({published_at:expect.any(Number),pull_url:null,comment_url:expect.any(String),publish_tries:0,
-   publish_error:'Patch rejected: Binary changes are not supported'});
-  expect(events(h,'task.patch_rejected')).toEqual([{subject:String(id),error:'Binary changes are not supported',step:'pull_request',comment:expect.any(String)}]);
+   publish_error:'Patch rejected: Hunk does not apply at line 1'});
+  expect(events(h,'task.patch_rejected')).toEqual([{subject:String(id),error:'Hunk does not apply at line 1',step:'pull_request',comment:expect.any(String)}]);
   expect(events(h,'task.publish_failed')).toEqual([]);
   expect(events(h,'task.published').map(e=>e.kind)).toEqual(['comment']);
   // Nothing tries it again by itself: not a retry, not the resumption at start, not a retry of a published task.
@@ -236,12 +240,12 @@ test('a rejected patch is reported apart from its comment, survives a restart, a
   await h2.hub.publish.idle();
   expect(gh.pulls).toHaveLength(0);
   expect(comments()).toHaveLength(1);
-  expect(h2.hub.coord.task(id)!.publish_error).toBe('Patch rejected: Binary changes are not supported');
+  expect(h2.hub.coord.task(id)!.publish_error).toBe('Patch rejected: Hunk does not apply at line 1');
 
   // task_republish tries the pull request again: rejected again, still one comment.
   const token=createToken(h2.db,'brain');
   expect(await h2.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:false,pull_url:null,
-   rejected:'Binary changes are not supported',error:'Patch rejected: Binary changes are not supported'});
+   rejected:'Hunk does not apply at line 1',error:'Patch rejected: Hunk does not apply at line 1'});
   expect(events(h2,'task.patch_rejected')).toHaveLength(2);
   expect(comments()).toHaveLength(1);
   // A transient failure on a later explicit try is retried by itself; the pull request is opened, the comment kept.
@@ -272,4 +276,86 @@ test('a comment-only result and an empty patch report no rejection',async()=>{
   expect(events(h,'task.patch_rejected')).toEqual([]);
   expect(gh.comments.get('octo/project#6')![0]!.body).not.toContain('No pull request');
  }finally{await h.stop()}
+});
+
+test('task_republish during a publication in flight starts from what it left: a rejection is kept, simultaneous requests share one try',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
+ let h2:StartedHub|null=null;
+ try{
+  await h.hub.start();
+  const token=createToken(h.db,'brain');
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  const tries=()=>gh.calls.filter(c=>c.startsWith('GET /repos/octo/project/pulls?head=')).length;
+  // The automatic first publication is held inside its pull request attempt while task_republish is asked.
+  let gate=gh.hold('GET /repos/octo/project/pulls?head=');
+  const id=await finish(h,mixed);
+  await gate.reached;
+  // Called directly, it is waiting by the time it returns its promise.
+  const manual=h.hub.publish.republish(id);
+  // It waits: nothing was reset or started under the publication in flight.
+  expect(events(h,'task.republish')).toEqual([]);
+  expect(tries()).toBe(1);
+  gate.release();
+  // It saw the rejection the first publication left, kept it and tried the pull request once more.
+  expect(await manual).toMatchObject({published:true,already:false,pull_url:null,rejected:rejection,error:'Patch rejected: '+rejection});
+  expect(h.hub.coord.task(id)).toMatchObject({publish_error:'Patch rejected: '+rejection,pull_url:null,comment_url:expect.any(String),publish_tries:0});
+  expect(events(h,'task.republish')).toEqual([{subject:String(id),tries:0,error:'Patch rejected: '+rejection}]);
+  expect(events(h,'task.patch_rejected')).toHaveLength(2);
+  expect(tries()).toBe(2);
+  expect(comments()).toHaveLength(1);
+  expect(events(h,'task.published').map(e=>e.kind)).toEqual(['comment']);
+
+  // Two task_republish at once: the second joins the try the first started.
+  gate=gh.hold('GET /repos/octo/project/pulls?head=');
+  const first=h.tool(token,'task_republish',{task:String(id)});
+  await gate.reached;
+  const second=h.hub.publish.republish(id);
+  gate.release();
+  for(const r of await Promise.all([first,second]))expect(r).toMatchObject({published:true,already:false,pull_url:null,rejected:rejection,error:'Patch rejected: '+rejection});
+  expect(tries()).toBe(3);
+  expect(events(h,'task.republish')).toHaveLength(2);
+  expect(events(h,'task.patch_rejected')).toHaveLength(3);
+  // A forced request does not join one without force: it waits for it, then tries by itself.
+  gate=gh.hold('GET /repos/octo/project/pulls?head=');
+  const plain=h.tool(token,'task_republish',{task:String(id)});
+  await gate.reached;
+  const forced=h.hub.publish.republish(id,{force:true});
+  expect(tries()).toBe(4);
+  gate.release();
+  for(const r of await Promise.all([plain,forced]))expect(r).toMatchObject({rejected:rejection,error:'Patch rejected: '+rejection});
+  expect(tries()).toBe(5);
+  expect(events(h,'task.patch_rejected')).toHaveLength(5);
+  expect(comments()).toHaveLength(1);
+
+  // A restart does not try it again by itself.
+  await Bun.sleep(100);
+  await h.stop();
+  h2=await startHub({fake:gh,db:h.db,publish:{delays:[30,30,30,30]}});
+  await h2.hub.start();
+  await h2.hub.publish.pending();
+  await h2.hub.publish.idle();
+  expect(tries()).toBe(5);
+  expect(h2.hub.coord.task(id)!.publish_error).toBe('Patch rejected: '+rejection);
+
+  // Once the patch applies, the pull request is opened under a simultaneous request; the comment is kept.
+  h2.db.run('UPDATE task SET patch=? WHERE id=?',[readme,id]);
+  const token2=token;
+  gate=gh.hold('GET /repos/octo/project/pulls?head=');
+  const a=h2.tool(token2,'task_republish',{task:String(id)});
+  await gate.reached;
+  const b=h2.hub.publish.republish(id);
+  gate.release();
+  for(const r of await Promise.all([a,b])){
+   expect(r).toMatchObject({published:true,already:false,pull_url:expect.stringContaining('/pull/')});
+   expect(r).not.toHaveProperty('rejected');
+   expect(r).not.toHaveProperty('error');
+  }
+  expect(h2.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/')});
+  expect(gh.pulls).toHaveLength(1);
+  expect(comments()).toHaveLength(1);
+  expect(events(h2,'task.published').map(e=>e.kind)).toEqual(['comment','pull_request']);
+  expect(await h2.tool(token2,'task_republish',{task:String(id)})).toMatchObject({published:true,already:true});
+  expect(gh.pulls).toHaveLength(1);
+ }finally{if(h2)await h2.stop();else await h.stop()}
 });

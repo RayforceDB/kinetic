@@ -25,6 +25,11 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   by itself (nor at start); `task_republish` tries the pull request again
   without posting the comment twice and answers `rejected: REASON` when it is
   rejected again.
+- `task_republish` asked while the task is being published waits for that
+  publication and starts from what it left: a patch it rejected stays
+  rejected (and is tried once more) instead of being reported as published
+  with no error. Simultaneous `task_republish` calls share one try, unless the
+  later one adds `force`.
 
 ## 1.0.6
 
