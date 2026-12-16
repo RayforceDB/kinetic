@@ -23,7 +23,7 @@ export const autoMaxAgeMs=24*3600_000;
 // Why a publication was skipped rather than tried (task.publish_skipped).
 // A correction is skipped as not-writer (role cannot push), not-kinetic (not a pull request Kinetic opened from this repository, as
 // its publication recorded), moved (its branch is not at the head the task was given) or item-closed.
-export type SkipReason='stale'|'superseded'|'item-closed'|'fixed-elsewhere'|'too-old'|'already-applied'|'not-kinetic'|'moved'|'not-writer';
+export type SkipReason='prior-correction'|'stale'|'superseded'|'item-closed'|'fixed-elsewhere'|'too-old'|'already-applied'|'not-kinetic'|'moved'|'not-writer';
 export class Skipped extends Error{constructor(readonly reason:SkipReason,detail:string){super(detail)}}
 // first: the moment the task is done; auto: a retry after a failure, or the resumption at start;
 // explicit: task_republish (force: also publish a patch the target branch seems to have already).
@@ -222,8 +222,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    return {branch,landed:false};
   };
   const current=()=>{
-   const task=coord.task(t.id);
-   if(task?.state!=='done'||task.attempts!==t.attempts)throw new Skipped('superseded','Task reopened during correction.');
+   if(!currentResult(t))throw new Skipped('superseded','Task reopened during correction.');
   };
   const {branch,landed}=await check(made);
   if(made&&landed)return made;
@@ -357,12 +356,18 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }catch(e){log({level:'warn',job:'publish',task:t.id,timeline:String((e as Error)?.message??e).slice(0,200)})}
   return null;
  }
+ const currentResult=(t:Task)=>{
+  const now=coord.task(t.id);
+  return now?.state==='done'&&now.attempts===t.attempts;
+ };
  // A skipped task is not tried again by itself (its tries are used up); task_republish starts it over.
  const skip=(t:Task,s:Skipped)=>{
+  if(!currentResult(t))return;
   store.write(emit=>{
    report(t);
    db.run('UPDATE task SET publish_tries=?,publish_error=? WHERE id=?',[maxTries,`Skipped (${s.reason}): ${s.message}`.slice(0,300),t.id]);
-   emit('task.publish_skipped',String(t.id),{reason:s.reason,detail:s.message.slice(0,300)},false);
+   emit('task.publish_skipped',String(t.id),{reason:s.reason,detail:s.message.slice(0,300),
+    ...s.reason==='prior-correction'?{step:'correction',sha:t.correction_sha,attempt:t.attempts}:{}},false);
   });
   log({level:'info',job:'publish',task:t.id,skipped:s.reason,detail:s.message.slice(0,300)});
  };
@@ -371,12 +376,20 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   AND json_extract(p.data,'$.attempt')=? AND json_extract(p.data,'$.sha')=?
   AND NOT EXISTS (SELECT 1 FROM event r WHERE r.subject=p.subject AND r.type='task.reopened' AND r.seq>p.seq)`)
   .get(String(t.id),t.attempts,sha);
+ // A report for the replacement result is not a receipt for its patch.
+ const priorCorrection=(t:Task)=>t.kind==='pr'&&isWriter(t.role)&&!t.pull_url&&t.patch.trim()&&
+  t.correction_sha&&redone(t.id)&&!prepared(t,t.correction_sha)?t.correction_sha:null;
+ const skipPrior=(t:Task,sha:string,landed:boolean)=>skip(t,new Skipped('prior-correction',
+  `Correction ${sha.slice(0,12)} belongs to an earlier attempt and ${landed?'was pushed':'was not confirmed on the branch'}. `+
+  `The new patch was not pushed. It is kept on task ${t.id}. Start a new writer task at the current PR head to push a new correction.`));
  function saveCorrection(t:Task,sha:string){
   const id=t.id;
   const url=`https://github.com/${t.repo}/pull/${t.number}`;
   const done={pushed:true as const,sha,url:`${url}/commits/${sha}`};
   store.write(emit=>{
-   const saved=db.run("UPDATE task SET correction_sha=?,correction='pushed',corrected_at=?,publish_error=NULL WHERE id=? AND corrected_at IS NULL",[sha,store.now(),id]);
+   const saved=db.run(`UPDATE task SET correction_sha=?,correction='pushed',corrected_at=?,
+    publish_error=CASE WHEN state='done' AND attempts=? THEN NULL ELSE publish_error END
+    WHERE id=? AND corrected_at IS NULL`,[sha,store.now(),t.attempts,id]);
    if(!saved.changes)return;
    // The correction's receipt: the commit on the pull request. The pull request stays the result of the task that opened it.
    emit('task.published',String(id),{url:done.url,kind:'correction',pull:url,sha,...writeAttempt(t,prepared(t,sha))},true);
@@ -402,8 +415,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // Only a resumed or explicitly retried task can predate corrections.
   const legacy=mode!=='first'&&t.kind==='pr'&&pullMissing(t)&&!t.correction&&!t.correction_sha;
   const receiptOnly=legacy&&mode==='auto'&&!retry&&t.published_at!==null;
-  if(!receiptOnly&&reported(t)&&!t.publish_error&&!(mode==='explicit'&&pullMissing(t)))return;
+  const prior=priorCorrection(t);
+  if(prior&&t.corrected_at!=null)return skipPrior(t,prior,true);
+  if(!prior&&!receiptOnly&&reported(t)&&!t.publish_error&&!(mode==='explicit'&&pullMissing(t)))return;
   const fail=(error:string)=>{
+   if(!currentResult(t))return;
    const tries=t.publish_tries+1,retry_at=later(id,tries);
    store.write(emit=>{
     report(t);
@@ -417,6 +433,21 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(inst===null)return fail('The project is not registered');
   const people=coord.contributors(id);
   try{
+   if(prior){
+    // Recover a lost response for the old commit, never retry its ref update
+    // or attribute that commit to the replacement (even with force).
+    try{
+     const sha=await serial(`${t.repo.toLowerCase()}#${t.number}`,()=>correct(t,inst,'observe-only'));
+     store.write(()=>{
+      saveCorrection(t,sha);
+      skipPrior(t,prior,true);
+     });
+    }catch(e){
+     if(!(e instanceof Skipped))throw e;
+     return skipPrior(t,prior,false);
+    }
+    return;
+   }
    let pull=t.pull_url,detail='';
    if(legacy){
     pull=await legacyPull(t,inst);
@@ -453,6 +484,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
       detail=`Pushed to this pull request as ${sha.slice(0,12)}: ${done.url}`;
      }catch(e){
       if(!(e instanceof Skipped||e instanceof PatchError))throw e;
+      if(!currentResult(t))return;
       const kept=coord.task(id)?.correction_sha??null;
       detail=`The change was not pushed: ${e.message} Its patch is kept with Kinetic task ${id}${kept?` (commit ${kept.slice(0,12)}, on no branch)`:''}.`;
       store.write(emit=>{
@@ -478,6 +510,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    // label comes off (merging closes the issue: the pull request says "Fixes #N"). A pull request
    // keeps its label, so a new push gets a fresh review.
    if(t.kind==='issue'&&pull)await unlabel(t,inst);
+   if(!currentResult(t))return;
    store.write(()=>{
     report(t,pull?`Proposed change: ${pull}`:detail);
     db.run('UPDATE task SET publish_error=NULL WHERE id=?',[id]);
@@ -518,12 +551,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is under the usual correction checks`);
    }
    clearTimeout(retries.get(id));retries.delete(id);
-   const was=reported(t)&&!t.publish_error;
+   const was=reported(t)&&!t.publish_error&&!priorCorrection(t);
    if(!was||pullMissing(t))store.write(emit=>{
     db.run('UPDATE task SET publish_tries=0 WHERE id=?',[id]);
     emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
    });
    await publish(id,'explicit',o.force===true);
+   if(!currentResult(t))throw new Refused('invalid',`Task ${id} changed during publication`);
    const n=coord.task(id)!;
    return {task:String(id),published:reported(n)&&!n.publish_error,already:was,pull_url:n.pull_url,comment_url:n.comment_url,...n.publish_error?{error:n.publish_error}:{},
     ...n.publish_error?.startsWith('Skipped (')?{skipped:/^Skipped \(([^)]+)\)/.exec(n.publish_error)![1]}:{},

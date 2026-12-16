@@ -458,7 +458,7 @@ secret set:
     is never overwritten. Otherwise nothing is written to the repository:
     the hub records the reason, the patch stays
     with the task (`task_get`), and the skip is a private
-    `task.publish_skipped {reason: not-writer | not-kinetic | moved | item-closed,
+    `task.publish_skipped {reason: not-writer | not-kinetic | moved | item-closed | patch | superseded | prior-correction,
     step: correction, sha?}`. The commit is kept on the task
     (`correction_sha`, `correction: pending`) before the branch moves, so a
     retry after a lost answer, a crash or a restart reuses it: found on the
@@ -518,6 +518,10 @@ secret set:
     pull request task whose correction was not pushed is tried again by
     `task_republish` under the same checks (`force` skips none of them),
     without posting a GitHub comment.
+    A successful private report (`published: true`) is not proof of a push.
+    Check the correction receipt and the private skip event. A reopened writer
+    with an earlier correction returns `skipped: prior-correction` for its
+    replacement patch. Assign a new writer at the current head instead.
   - subtasks are not published: their results return to the task that
     spawned them, and their contributors are credited on its result.
 

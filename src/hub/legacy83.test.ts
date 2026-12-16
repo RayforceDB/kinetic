@@ -175,7 +175,8 @@ for(const receipt of ['legacy pull','pending correction','new correction','exist
   await p.publish(2,'first');
   await p.republish(2);
   expect(receipts()).toHaveLength(1);
-  expect(p.coord.task(2)!.publish_error).toBeNull();
+  if(receipt==='pending correction')expect(p.coord.task(2)!.publish_error).toContain('prior-correction');
+  else expect(p.coord.task(2)!.publish_error).toBeNull();
   prune(db,now+JOURNAL_DAYS*DAY);
   const fresh=receipt.startsWith('new');
   expect(db.query('SELECT patch,compacted FROM task WHERE id=2').get()).toEqual({patch:fresh?'':replacement,compacted:fresh?1:0});
@@ -229,4 +230,20 @@ for(const race of ['closed','push','head','branch','repository'])test(`correctio
   expect(p.coord.task(2)).toMatchObject({correction:'skipped',correction_sha:expect.any(String),patch,corrected_at:null});
   expect(receipts()).toEqual([]);
  }finally{db.close()}
+});
+
+for(const failure of ['superseded','transport'])test(`a late ${failure} failure cannot report, skip or schedule a retry for the replacement`,async()=>{
+ const {db,items,restart,writes}=fixture(()=>{
+  p.coord.reopen(2);
+  db.run("UPDATE task SET state='done',attempts=2,patch='replacement' WHERE id=2");
+  if(failure==='transport')throw Error('response lost');
+ });
+ const p=restart([1000]);
+ try{
+  items.pop();
+  await p.publish(2,'first');
+  expect(p.coord.task(2)).toMatchObject({patch:'replacement',publish_error:null,publish_tries:0,correction:null,correction_sha:null});
+  expect(db.query("SELECT type FROM event WHERE type IN ('room.message','task.publish_skipped','task.publish_failed')").all()).toEqual([]);
+  expect(writes().filter(c=>c.startsWith('PATCH '))).toEqual([]);
+ }finally{p.stop();db.close()}
 });

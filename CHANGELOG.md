@@ -165,7 +165,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   and thrown-away work, tokens and cost per merged change. The board shows
   them on a project's page to its maintainers and operators, and on
   Everything to operators.
-- Database schema version 15 (`item.head_at`, `task.verdict`, `pr_state`;
+- Database schema version 14 (`item.head_at`, `task.verdict`, `pr_state`;
   the default review role gets the verdict line unless it was changed); the
   hub migrates on start.
 
@@ -199,7 +199,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   frees while it lasts, at most every 30 seconds, so the brain refills the
   queue before agents sit idle; `hub.idle` stays. Operators see the reserve
   on the board beside the roles.
-- Database schema version 14 (`rule`, `rule_task`, `task.stale_at`); the hub
+- Database schema version 13 (`rule`, `rule_task`, `task.stale_at`); the hub
   migrates on start.
 - Nodes update themselves. The hub tells every node the newest release (its
   own version, or a newer one on GitHub, asked at start and every 6 hours and
@@ -271,7 +271,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   hub assigns such a task only to a node that has them, through the same
   eligibility check `capacity` uses; `capacity` and `hub.idle` say when open
   tasks need what no free node has ("2 open tasks need python; no free node
-  has it"). `task.required` events record each change. Schema version 13.
+  has it"). `task.required` events record each change. Schema version 12.
 
 ## 1.0.2
 
@@ -295,7 +295,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   model or the one in the CLI's config. `task.usage` gains `models`
   (`{model: tokens}`), `ready`'s `agents_detail[].model` is the chosen one
   (`default` when the CLI decides). The hub keeps them per attempt (schema
-  version 12) and shows them on the board's task page, node cards (each
+  version 11) and shows them on the board's task page, node cards (each
   agent's chosen and last actual model), running tasks and people pages; in
   `/api/v1/work` and `/api/v1/contributors` (`models`); and in `capacity`
   (`by_agent[].models`, `nodes[].models`) and `nodes_list` for the brain.

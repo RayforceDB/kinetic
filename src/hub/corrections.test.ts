@@ -314,3 +314,44 @@ test(`PR correction permission: ${role}`,async()=>{
   }
  }finally{await h.stop()}
 });
+
+for(const prior of ['pushed','lost response','unlanded'])test(`reopened writer cannot republish over a prior correction: ${prior}`,async()=>{
+ const {gh,h,c,hook,branch}=await kineticPull();
+ try{
+  await label(h,gh,'kinetic:fix');
+  // Lose the answer either before or after GitHub moves the branch. Disable
+  // the short test retry timer so only the explicit request can reconcile it.
+  h.hub.publish.stop();
+  if(prior!=='pushed')hook.fn=(input,init,real)=>init.method!=='PATCH'?null:(async()=>{
+   if(prior==='lost response')await real(input,init);
+   return Response.json({}, {status:502});
+  })();
+  const id=await finishNext(c,'First',readme);
+  await h.hub.publish.idle();hook.fn=null;
+  const first=h.hub.coord.task(id)!,sha=first.correction_sha!;
+  expect(first.correction).toBe(prior==='pushed'?'pushed':'pending');
+  const before=gh.calls.length;
+  h.hub.coord.reopen(id);
+  expect(await finishNext(c,'Replacement',notes)).toBe(id);
+  await h.hub.publish.idle();
+  expect(gh.calls.slice(before)).toEqual([]);
+  const token=createToken(h.db,'brain');
+  for(const force of [false,true]){
+   const result=await h.tool(token,'task_republish',{task:String(id),force});
+   expect(result.error).toContain("new writer task");
+   expect(result).toMatchObject({published:false,already:false,skipped:'prior-correction',error:expect.stringContaining('new patch was not pushed')});
+   await h.hub.publish.pending();
+  }
+  const landed=prior!=='unlanded';
+  expect(h.hub.coord.task(id)).toMatchObject({patch:notes,correction_sha:sha,correction:landed?'pushed':'pending',
+   corrected_at:landed?first.corrected_at??expect.any(Number):null});
+  expect(events(h,'task.publish_skipped').filter(e=>e.subject===String(id))).toEqual(Array(2).fill(expect.objectContaining({
+   step:'correction',attempt:2,sha,reason:'prior-correction',detail:expect.stringContaining(landed?'was pushed':'not confirmed')})));
+  const receipts=events(h,'task.published').filter(e=>e.subject===String(id));
+  expect(receipts).toHaveLength(landed?1:0);
+  if(landed){expect(receipts[0].sha).toBe(sha);expect(receipts[0].attempt).toBeUndefined()}
+  expect(events(h,'room.message').filter(e=>e.report===id&&e.attempt===2).map(e=>e.text)).toEqual(['Replacement']);
+  expect(gh.calls.slice(before).filter(c=>!c.startsWith('GET '))).toEqual([]);
+  expect(gh.fileAt(repo,branch,'NOTES.md')).toBe('notes\n');
+ }finally{await h.stop()}
+});
