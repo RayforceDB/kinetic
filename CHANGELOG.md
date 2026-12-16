@@ -5,6 +5,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- `kinetic-hub status` works without sudo: the install's `.env` (domain,
+  version, port; no secrets) is readable by all; an older install says to
+  use sudo instead of reporting the hub stopped.
+
 - **Projects on and off.** The GitHub App may be installed on many
   repositories; operators choose the ones Kinetic works on, and switch
   others on later, without touching GitHub: a switch per project on the

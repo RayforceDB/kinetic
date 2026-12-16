@@ -102,7 +102,7 @@ if [ "${1:-}" = --hub ]; then
         printf 'KINETIC_HUB_DOMAIN=%s\nKINETIC_HUB_VERSION=%s\nKINETIC_HUB_PORT=%s\nCOMPOSE_PROFILES=%s\nKINETIC_HUB_AUTO_UPDATE=%s\n' \
             "$domain" "$version" "$port" "$profiles" "${auto:-true}"
     } > "$env_file.new"
-    chmod 600 "$env_file.new"
+    chmod 644 "$env_file.new"  # no secrets: kinetic-hub status reads it without sudo
     mv -f "$env_file.new" "$env_file"
     cp "$stage/bundle/docker-compose.yml" "$stage/bundle/Caddyfile" "$hub_dir/"
     for unit in kinetic-hub-update.service kinetic-hub-update.timer kinetic-hub-update.path; do
