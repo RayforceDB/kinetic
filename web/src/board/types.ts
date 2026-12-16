@@ -190,9 +190,18 @@ export type MergedPr = { repo: string; number: number; url: string; task: string
 type MetricsBody = {
   merged_to_default: { count: number; prs: MergedPr[] }; merged_intermediate: { count: number; prs: MergedPr[] }; issues_closed_by_merge: number;
   lead_times: { issue_to_assigned: Spread; assigned_to_pr: Spread; pr_to_reviewed: Spread; reviewed_to_merged: Spread; issue_to_merged: Spread };
-  queue_wait: Spread; tasks: { opened: number; done: number };
-  rework: { revise_tasks: number; per_merged: number | null };
-  wasted: { stale: number; superseded: number; cancelled: number; abandoned: number };
+  /** What became of the work: merged drafts and discarded work. */
+  outcomes: {
+    drafts_merged: number; merged_as_published: { count: number; share: number | null }; drafts_closed_unmerged: number;
+    per_merged_fix: { tasks: number | null; tokens: number | null; rounds: number | null };
+    discarded: { superseded: number; stale: number; kept_off_draft: number; closed_unmerged: number; tasks: number; share: number | null; duplicate_refusals: number };
+  };
+  /** How much ran: counters, not a measure of the work. */
+  activity: {
+    queue_wait: Spread; tasks: { opened: number; done: number };
+    rework: { revise_tasks: number; per_merged: number | null };
+    wasted: { stale: number; superseded: number; cancelled: number; abandoned: number };
+  };
   tokens: { total: number; per_merged: number | null }; cost_usd: { total: number; per_merged: number | null };
 };
 /** Merged work and the time between stages (metrics). */

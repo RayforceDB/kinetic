@@ -434,7 +434,7 @@ test('metrics: merged fixes, lead times between stages, queue wait, rework and w
    merged_intermediate:{count:0,prs:[]},issues_closed_by_merge:1,
    lead_times:{issue_to_assigned:{count:1,median_ms:30_000},assigned_to_pr:{count:1,median_ms:60_000},pr_to_reviewed:{count:1,median_ms:100_000},
     reviewed_to_merged:{count:1,median_ms:200_000},issue_to_merged:{count:1,median_ms:390_000}},
-   queue_wait:{count:2,median_ms:10_000},wasted:{cancelled:1,stale:0},tokens:{total:1000,per_merged:1000},cost_usd:{total:0.5,per_merged:0.5}});
+   activity:{queue_wait:{count:2,median_ms:10_000},wasted:{cancelled:1,stale:0}},outcomes:{drafts_merged:1,merged_as_published:{count:1,share:1},drafts_closed_unmerged:0,per_merged_fix:{tasks:3,tokens:1000,rounds:0},discarded:{tasks:0,share:0}},tokens:{total:1000,per_merged:1000},cost_usd:{total:0.5,per_merged:0.5}});
   expect(r.created).toBe(true);
   const hub=await h.tool(token,'metrics',{});
   expect(hub.projects).toEqual([expect.objectContaining({repo,merged_to_default:expect.objectContaining({count:1})})]);

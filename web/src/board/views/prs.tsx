@@ -127,7 +127,7 @@ export function MetricsPanel({ repo }: { repo?: string }) {
     callWhenLive<Metrics>("metrics", { ...repo ? { repo } : {}, since: Date.now() - days * 86400_000 }).then(setM, () => setM(null));
   }, [repo, days, allowed]);
   if (!allowed || !m) return null;
-  const w = m.wasted;
+  const w = m.activity.wasted, o = m.outcomes, pct = (x: number | null) => x === null ? "-" : `${Math.round(x * 100)}%`;
   return (
     <Section title={`Metrics · last ${days} days`} id={repo ? "p-metrics" : "h-metrics"} icon={L.Gauge}
       action={<select className="small" aria-label="Window" value={days} onChange={(e) => setDays(Number(e.target.value))}>{[1, 7, 30, 90].map((d) => <option key={d} value={d}>{d} day{d === 1 ? "" : "s"}</option>)}</select>}>
@@ -135,10 +135,16 @@ export function MetricsPanel({ repo }: { repo?: string }) {
         <div><dt>Fixes merged</dt><dd>{m.merged_to_default.count}<span className="sub">into the default branch, {m.issues_closed_by_merge} issue{m.issues_closed_by_merge === 1 ? "" : "s"} closed</span></dd></div>
         <div><dt>Merged into other branches</dt><dd>{m.merged_intermediate.count}<span className="sub">steps of stacks, not counted as fixes</span></dd></div>
         <div><dt>Cost per merged</dt><dd>{m.cost_usd.per_merged === null ? "-" : cost(m.cost_usd.per_merged)}<span className="sub">{m.tokens.per_merged === null ? "" : `${tokens(m.tokens.per_merged)} tokens`}</span></dd></div>
-        <div><dt>Queue wait</dt><dd>{dur(m.queue_wait.median_ms)}<span className="sub">p90 {dur(m.queue_wait.p90_ms)}</span></dd></div>
-        <div><dt>Rework</dt><dd>{m.rework.revise_tasks}<span className="sub">{m.rework.per_merged === null ? "revisions" : `${m.rework.per_merged} per merged`}</span></dd></div>
+        <div><dt>Drafts merged</dt><dd>{o.drafts_merged}<span className="sub">{pct(o.merged_as_published.share)} as published, {o.drafts_closed_unmerged} closed unmerged</span></dd></div>
+        <div><dt>Per merged fix</dt><dd>{o.per_merged_fix.tasks ?? "-"}<span className="sub">{o.per_merged_fix.tasks === null ? "tasks" : `tasks, ${o.per_merged_fix.rounds} rounds, ${tokens(o.per_merged_fix.tokens ?? 0)} tokens`}</span></dd></div>
+        <div><dt>Discarded</dt><dd>{pct(o.discarded.share)}<span className="sub">{o.discarded.superseded} superseded, {o.discarded.stale} stale, {o.discarded.kept_off_draft} kept off a draft, {o.discarded.closed_unmerged} closed unmerged; {o.discarded.duplicate_refusals} duplicates refused</span></dd></div>
+      </dl>
+      <p className="muted small">Activity: what ran, not a measure of the work</p>
+      <dl className="stats metrics">
+        <div><dt>Queue wait</dt><dd>{dur(m.activity.queue_wait.median_ms)}<span className="sub">p90 {dur(m.activity.queue_wait.p90_ms)}</span></dd></div>
+        <div><dt>Rework</dt><dd>{m.activity.rework.revise_tasks}<span className="sub">{m.activity.rework.per_merged === null ? "revisions" : `${m.activity.rework.per_merged} per merged`}</span></dd></div>
         <div><dt>Thrown away</dt><dd>{w.stale + w.superseded + w.cancelled + w.abandoned}<span className="sub">{w.stale} stale, {w.superseded} superseded, {w.cancelled} cancelled, {w.abandoned} abandoned</span></dd></div>
-        <div><dt>Spent</dt><dd>{cost(m.cost_usd.total)}<span className="sub">{tokens(m.tokens.total)} tokens, {m.tasks.done}/{m.tasks.opened} tasks done</span></dd></div>
+        <div><dt>Spent</dt><dd>{cost(m.cost_usd.total)}<span className="sub">{tokens(m.tokens.total)} tokens, {m.activity.tasks.done}/{m.activity.tasks.opened} tasks done</span></dd></div>
       </dl>
       <dl className="stats metrics">{STAGES.map(([k, label]) => <Stage key={k} label={label} s={m.lead_times[k]} />)}</dl>
       {m.merged_to_default.prs.length + m.merged_intermediate.prs.length > 0 && (

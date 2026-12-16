@@ -5,17 +5,26 @@ import type {Database} from 'bun:sqlite';
 // another branch: a step of a stack, not yet a fix), the issues those merges closed, the time between the stages of each (issue opened,
 // first agent on it, pull request opened, reviews done, merged), how long tasks wait in the queue,
 // how much work was redone or thrown away, and tokens and cost per merged change. All from the hub's
-// own records: tasks, attempts and the event log. Read by the brain (metrics) and the board.
+// own records: tasks, attempts and the event log. Read by the lead (metrics) and the board. Outcomes
+// (merged drafts, discarded work) measure the work; activity (tasks, queue wait, rework) only counts it.
 
 export type Spread={count:number,median_ms:number|null,p90_ms:number|null};
 export type MergedPr={repo:string,number:number,url:string,task:string,role:string,item:number,base:string|null,merged_at:number,lead_ms:number|null};
+// Outcomes (design/room-first.md G): what became of the work, judged by merged drafts. A draft merged as
+// published had no revision after its pull request opened; per merged fix, the tasks, tokens and writer
+// rounds (revisions after the first) of its issue and pull request; discarded, the window's tasks whose
+// work went nowhere (superseded, stale, kept off a draft, on a draft closed unmerged) and their share of
+// the tasks opened, apart from the duplicates the hub refused before they opened anything.
+export type Outcomes={drafts_merged:number,merged_as_published:{count:number,share:number|null},drafts_closed_unmerged:number,
+ per_merged_fix:{tasks:number|null,tokens:number|null,rounds:number|null},
+ discarded:{superseded:number,stale:number,kept_off_draft:number,closed_unmerged:number,tasks:number,share:number|null,duplicate_refusals:number}};
+// Activity: how much ran. Counters, not a measure of the work: judge it by outcomes and merged fixes.
+export type Activity={queue_wait:Spread,tasks:{opened:number,done:number},rework:{revise_tasks:number,per_merged:number|null},
+ wasted:{stale:number,superseded:number,cancelled:number,abandoned:number}};
 export type Metrics={since:number,until:number,repo:string|null,
  merged_to_default:{count:number,prs:MergedPr[]},merged_intermediate:{count:number,prs:MergedPr[]},issues_closed_by_merge:number,
  lead_times:{issue_to_assigned:Spread,assigned_to_pr:Spread,pr_to_reviewed:Spread,reviewed_to_merged:Spread,issue_to_merged:Spread},
- queue_wait:Spread,
- tasks:{opened:number,done:number},
- rework:{revise_tasks:number,per_merged:number|null},
- wasted:{stale:number,superseded:number,cancelled:number,abandoned:number},
+ outcomes:Outcomes,activity:Activity,
  tokens:{total:number,per_merged:number|null},cost_usd:{total:number,per_merged:number|null}};
 
 export function spread(values:number[]):Spread{
@@ -34,6 +43,45 @@ export function metrics(db:Database,now:()=>number=Date.now){
   FROM attempt a JOIN task t ON t.id=a.task WHERE lower(t.repo)=lower(?) AND t.number IN (${numbers.map(()=>'?').join(',')})`).get(repo,...numbers)!;
  // When the hub first heard of an item (item.opened), or null when it never did.
  const openedAt=(repo:string,number:number)=>db.query<{ts:number},[string]>("SELECT min(ts) AS ts FROM event WHERE type='item.opened' AND subject=?").get(`${repo}#${number}`)?.ts??null;
+
+ // Closed drafts and whether their pull request merged: draft.closed said merged, or the task that
+ // opened the pull request was merged (the issue's close may close the draft before the merge arrives).
+ const mergedSQL=`(EXISTS (SELECT 1 FROM event e WHERE e.type='draft.closed' AND json_extract(e.data,'$.draft')=d.id AND json_extract(e.data,'$.why')='merged')
+  OR (SELECT merged_at FROM task WHERE id=d.pull_task) IS NOT NULL)`;
+ // Drafts that ended in the window (merged: when their pull request merged; else when they closed), in one project or all.
+ const closedDrafts=(repo:string|null,since:number,until:number)=>db.query<{draft:number,repo:string,number:number,pull_url:string|null,merged:number,at:number|null},[string|null,number,number]>(`
+  SELECT * FROM (SELECT d.id AS draft,d.repo,d.number,d.pull_url,${mergedSQL} AS merged,
+   coalesce((SELECT merged_at FROM task WHERE id=d.pull_task),(SELECT min(ts) FROM event WHERE type='draft.closed' AND json_extract(data,'$.draft')=d.id)) AS at
+   FROM draft d WHERE d.state='closed' AND (?1 IS NULL OR lower(d.repo)=lower(?1))) WHERE at>=?2 AND at<=?3 ORDER BY at`).all(repo,since,until);
+ function outcomes(repo:string|null,since:number,until:number,opened:number):Outcomes{
+  const closed=closedDrafts(repo,since,until);
+  const merged=closed.filter(d=>d.merged),unmerged=closed.filter(d=>!d.merged);
+  let asPublished=0,tasks=0,tokens=0,rounds=0;
+  for(const d of merged){
+   const r=db.query<{n:number,last:number|null},[number]>('SELECT COUNT(*) AS n,max(n) AS last FROM draft_revision WHERE draft=?').get(d.draft)!;
+   const first=db.query<{rev:number|null},[number]>(`SELECT min(json_extract(data,'$.revision')) AS rev FROM event WHERE type='draft.published'
+    AND json_extract(data,'$.draft')=? AND json_extract(data,'$.kind')='pull_request'`).get(d.draft)?.rev??null;
+   if(first!==null&&r.last===first)asPublished++;
+   const numbers=[d.number,...d.pull_url?[pullNumber(d.pull_url)]:[]];
+   tasks+=db.query<{n:number},any[]>(`SELECT COUNT(*) AS n FROM task WHERE lower(repo)=lower(?) AND number IN (${numbers.map(()=>'?').join(',')})`).get(d.repo,...numbers)!.n;
+   tokens+=usage(d.repo,numbers).tokens;
+   rounds+=Math.max(0,r.n-1);
+  }
+  // The window's tasks whose work went nowhere, each once.
+  const scope='(?1 IS NULL OR lower(t.repo)=lower(?1)) AND t.created_at>=?2 AND t.created_at<=?3';
+  const ids=(sql:string)=>new Set(db.query<{id:number},[string|null,number,number]>(sql).all(repo,since,until).map(r=>r.id));
+  const superseded=ids(`SELECT t.id FROM task t WHERE ${scope} AND t.state='superseded'`);
+  const stale=ids(`SELECT t.id FROM task t WHERE ${scope} AND t.stale_at IS NOT NULL`);
+  const kept=ids(`SELECT t.id FROM task t WHERE ${scope} AND EXISTS (SELECT 1 FROM event e WHERE e.type='draft.kept' AND e.subject=CAST(t.id AS TEXT))`);
+  const lost=ids(`SELECT t.id FROM task t JOIN draft d ON d.id=t.draft WHERE ${scope} AND d.state='closed' AND NOT ${mergedSQL}`);
+  const all=new Set([...superseded,...stale,...kept,...lost]);
+  const duplicates=db.query<{n:number},[string|null,number,number]>(`SELECT COUNT(*) AS n FROM event WHERE type='action.item_give' AND ts>=?2 AND ts<=?3
+   AND (?1 IS NULL OR lower(json_extract(data,'$.repo'))=lower(?1)) AND (json_extract(data,'$.already') IS NOT NULL OR json_extract(data,'$.refused')='duplicate')`).get(repo,since,until)!.n;
+  const m=merged.length;
+  return {drafts_merged:m,merged_as_published:{count:asPublished,share:m?round(asPublished/m,3):null},drafts_closed_unmerged:unmerged.length,
+   per_merged_fix:{tasks:m?round(tasks/m,2):null,tokens:m?Math.round(tokens/m):null,rounds:m?round(rounds/m,2):null},
+   discarded:{superseded:superseded.size,stale:stale.size,kept_off_draft:kept.size,closed_unmerged:lost.size,tasks:all.size,share:opened?round(all.size/opened,3):null,duplicate_refusals:duplicates}};
+ }
 
  function one(repo:string|null,since:number,until:number):Omit<Metrics,'since'|'until'|'repo'>{
   type T={id:number,repo:string,kind:string,number:number,role:string,pull_url:string,merged_at:number,created_at:number,published_at:number|null,base:string|null,target:string|null};
@@ -93,10 +141,11 @@ export function metrics(db:Database,now:()=>number=Date.now){
    issues_closed_by_merge:closed.size,
    lead_times:{issue_to_assigned:spread(lead.issue_to_assigned),assigned_to_pr:spread(lead.assigned_to_pr),pr_to_reviewed:spread(lead.pr_to_reviewed),
     reviewed_to_merged:spread(lead.reviewed_to_merged),issue_to_merged:spread(lead.issue_to_merged)},
-   queue_wait:spread(waits),tasks:{opened:c.opened!,done:c.done!},
-   // Revising: a finished change to a pull request (a patch on a pull request's task), each one a round of rework.
-   rework:{revise_tasks:c.revise!,per_merged:n?round(c.revise!/n,2):null},
-   wasted:{stale:c.stale!,superseded:c.superseded!,cancelled:c.cancelled!,abandoned:c.abandoned!},
+   outcomes:outcomes(repo,since,until,c.opened!),
+   activity:{queue_wait:spread(waits),tasks:{opened:c.opened!,done:c.done!},
+    // Revising: a finished change to a pull request (a patch on a pull request's task), each one a round of rework.
+    rework:{revise_tasks:c.revise!,per_merged:n?round(c.revise!/n,2):null},
+    wasted:{stale:c.stale!,superseded:c.superseded!,cancelled:c.cancelled!,abandoned:c.abandoned!}},
    // Per change merged into the default branch: what those changes' items cost; the total is everything in the window.
    tokens:{total:spent.tokens,per_merged:n?Math.round(tokens/n):null},cost_usd:{total:round(spent.cost),per_merged:n?round(cost/n):null}};
  }
