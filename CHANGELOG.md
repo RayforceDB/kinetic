@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.1.0
 
 - **Hub installer and updates.** `install.sh --hub` installs a hub from
   scratch on a Linux server: Docker (installed if missing, after asking),

@@ -354,27 +354,27 @@ reports its tokens and cost. See [ARCHITECTURE.md](ARCHITECTURE.md) and the
 
 ## Run a hub
 
-A hub is one `kinetic-hub` binary (Linux x64 and arm64, on each release) and
-one SQLite file. With Docker:
+A hub is one `kinetic-hub` process and one SQLite file. On a Linux server
+(x64 or arm64) with systemd, one command installs it with Docker, TLS by
+Caddy (or behind your own proxy) and automatic updates:
 
 ```sh
-mkdir kinetic-hub && cd kinetic-hub
-base=https://raw.githubusercontent.com/RayforceDB/kinetic/main/packaging/hub   # or /vX.Y.Z/ for a release
-curl -fsSL -O "$base/docker-compose.yml" -O "$base/Caddyfile"
-echo KINETIC_HUB_DOMAIN=kinetic.example.org > .env
-sudo install -d -o 65532 -g 65532 -m 700 config     # the hub's uid in the image
-sudo install -o 65532 -g 65532 -m 600 ~/Downloads/your-app.*.private-key.pem config/github-app.pem
-docker compose pull && docker compose run --rm hub init && docker compose up -d
+curl -fsSL https://kinetic.rayforcedb.com/install.sh | sudo sh -s -- --hub
 ```
 
-The image is `ghcr.io/rayforcedb/kinetic-hub` (linux/amd64 and arm64, with
-signed build provenance); `KINETIC_HUB_VERSION=X.Y.Z` in `.env` pins a release.
+It asks the hub's domain and the GitHub App's key and IDs. Afterwards the
+`kinetic-hub` command manages it: `status`, `logs`, `update`,
+`update auto|off`, and the hub's own commands. The hub installs each new
+release of its major version by itself and goes back to the previous one if
+the new one does not start; operators can also ask for an update from the
+board or the brain's `hub_update` tool. The image is
+`ghcr.io/rayforcedb/kinetic-hub` (linux/amd64 and arm64, with signed build
+provenance); a release binary under systemd works too.
 
 `kinetic-hub init` asks for your origin and GitHub App IDs, generates the
 operator password and the webhook secret, and writes the config; `kinetic-hub
 check` validates it. Point the app's webhook at
-`https://kinetic.example.org/github/webhook`. Caddy provides TLS. A systemd
-unit is included too. Schema upgrades are automatic, and `kinetic-hub backup`
+`https://kinetic.example.org/github/webhook`. Schema upgrades are automatic, and `kinetic-hub backup`
 copies the live database. `kinetic-hub role set NAME --prompt-file=FILE`
 defines roles, and `kinetic-hub token create NAME` makes a token for an MCP
 client such as Claude Code.
@@ -386,8 +386,8 @@ approve; maintainers of a project see its task threads and journals, and the
 logins in `KINETIC_HUB_OPERATORS` see everything.
 
 [HUB.md](HUB.md) is the step-by-step guide: registering the GitHub App,
-Docker and systemd setups, configuration, the board and its permissions,
-roles, rooms, tokens and MCP, the bus, upgrades, backups and monitoring.
+the installer and systemd setups, configuration, the board and its permissions,
+roles, rooms, tokens and MCP, the bus, updates, backups and monitoring.
 
 ## Develop
 
