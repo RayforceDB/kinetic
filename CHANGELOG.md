@@ -60,6 +60,32 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   `room_ask {who}` for agents put a question (with choices, if given) to a
   login, `@operators` or `@maintainers`; the asking task waits on it like an
   approval and the answer resumes it.
+- **Triage first.** Where a project has a `triage` role, the lead's first
+  writer on an issue with no draft and no finished triage is refused,
+  saying to give `triage` first; `trivial: true` with `why` lets a trivial
+  issue through. Operator tokens, people's labels and rules are unaffected.
+  A triage's `ACCEPT:` lines reach the issue's later writers and reviews in
+  their instructions. HUB.md, Independence and evidence.
+- **Overlaps between parallel work.** A triage's `PATHS:` line and each
+  draft revision's files say what live work touches; `draft_status`,
+  `capacity` and the lead's `item_give` of a writer list `overlaps` within
+  a project. The hub does not block: the lead merges or orders the items.
+- **Reviews on another node, with evidence.** A review of a draft revision
+  is not given to the node that wrote the revision while another node that
+  may take it is online; `VERDICT: approve` on a draft review without a
+  `RAN:` or `CHECKED:` line counts as `comment`, and 1.2.0 nodes ask
+  reviews of drafts for those lines.
+- **Continuity.** The next writer round on a draft goes first to the node
+  that wrote its latest revision when it is free, and `task.assign`
+  `prefer_agent` asks the node for the same agent CLI.
+- **Outcome metrics.** `metrics` and the board give `outcomes`: drafts
+  merged, merged as published, closed unmerged, tasks, tokens and rounds per
+  merged fix, and discarded work with its share (superseded, stale, kept
+  off a draft, closed unmerged, duplicates refused). `queue_wait`, `tasks`,
+  `rework` and `wasted` move under `activity`.
+- **Roles.** `roles/triage.md` asks for `PATHS:` and `ACCEPT:` lines and
+  `roles/review.md` for `RAN:`/`CHECKED:` evidence and checks against the
+  acceptance criteria (content only until the role catalog is installed).
 
 ## 1.1.1
 

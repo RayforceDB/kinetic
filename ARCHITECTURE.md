@@ -118,7 +118,7 @@ connection loses nothing the node produced.
 
 | method | params | meaning |
 | --- | --- | --- |
-| `task.assign` | `{task, attempt, role:{name,prompt,model?,effort?}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. `role.model` (`fast`\|`standard`\|`strong`) and `role.effort` (`low`..`max`): the tier and effort the task runs with at least (HUB.md, Roles); a node refuses a value it does not know rather than run without it. `draft {revision, patch?}` (1.2.0): the issue's Kinetic draft. A writer continues it from `revision` (its changes are in `patch`, as a previous agent's are, and the result is the next revision); a review gets the revision's `patch`, which the node applies on `ref` and commits before the agent starts, so the task's own patch is only its changes. |
+| `task.assign` | `{task, attempt, role:{name,prompt,model?,effort?}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. `role.model` (`fast`\|`standard`\|`strong`) and `role.effort` (`low`..`max`): the tier and effort the task runs with at least (HUB.md, Roles); a node refuses a value it does not know rather than run without it. `draft {revision, patch?}` (1.2.0): the issue's Kinetic draft. A writer continues it from `revision` (its changes are in `patch`, as a previous agent's are, and the result is the next revision); a review gets the revision's `patch`, which the node applies on `ref` and commits before the agent starts, so the task's own patch is only its changes. `prefer_agent` (1.2.0): the agent CLI that wrote the draft revision a writer continues; the node runs the task with it when it is enabled and ready there, else chooses as usual. |
 | `task.cancel` | `{task, attempt, reason}` | Stop, for example because the PR got a new head. |
 | `hub.latest` | `{latest}` | The hub learned of a newer release while the node was connected. |
 | `node.update` | `{latest, by?}` | An operator asks the node to update. It drains first, and goes ahead only when its owner left updates automatic. |
@@ -176,6 +176,21 @@ socket that misses two pings is closed. A closed socket is the event
   `why`, kept as `task.why`. A writer opened on a draft's pull request
   (`Coordinator.open`, `publishedWriter`) opens on its issue instead. Drafts
   do not rebase; retention compacts revisions no longer needed.
+- **Independence and evidence** (`quality.ts`, HUB.md Independence and
+  evidence). The hub reads `PATHS:` and `ACCEPT:` lines in a triage's final
+  message and `RAN:`/`CHECKED:` lines in a review's. Live work per project
+  (`liveWork`: drafts by their latest revision's files, else the triage's
+  paths; writers without a draft by the triage's paths) gives `overlaps`
+  for `draft_status`, `capacity` and the lead's `item_give`; nothing is
+  blocked. `drafts.gate` refuses the lead's first writer on an untriaged
+  issue unless `trivial` (where a `triage` role exists). In `pump()`, a
+  review of a draft revision skips the node that wrote it while another
+  eligible node is online (it waits for an event, never a timer), and a
+  writer continuing a draft prefers the node of the latest revision's
+  attempt; `assignment()` adds `prefer_agent` and the triage's acceptance
+  criteria. `done()` counts an unevidenced `approve` on a draft review as
+  `comment`. `metrics` separates outcomes (merged drafts, discarded work)
+  from activity counters.
 - **Pipeline rules** (`rules.ts`) open routine follow-ups without anyone
   assigning them: on a trigger (`draft.revised`, `pull_request.opened`, `.kinetic`,
   `.synchronize`, `issue.labeled:LABEL`, `task.done:ROLE`, ...) for an item

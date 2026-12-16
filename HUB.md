@@ -1398,6 +1398,7 @@ effort the task needs (see Roles, Model and effort), and its role exists.
 | `latest`, `nodes_outdated` | The newest Kinetic release the hub knows, and how many nodes online are older ([Node updates](#node-updates)) |
 | `idle` | Agents are free and nothing open is theirs to take |
 | `deficit`, `replenish` | Free slots no open task can fill, why, and what would fill them (see Deficit) |
+| `overlaps [{repo, items, paths}]` | Pairs of live drafts or writers in one project whose paths touch, at most 20 (see Independence and evidence): merge or order them |
 
 `node_resources {pin}` asks the authenticated node once (one outstanding per node,
 64 hub-wide, five seconds). `timestamp` is node epoch ms. `disk.workspace` and
@@ -1695,6 +1696,58 @@ approvals](#rooms-and-approvals)): an open draft with a revision not yet
 published keeps it active, and the rounds question (to `@operators` and
 `@maintainers`) is on their "Needs you".
 
+### Independence and evidence
+
+Depth on one item is bounded (one writer, one result per role and revision,
+rounds); breadth is not: any number of independent items run at once. These
+keep the parallel work independent and the reviews honest. The hub reads a
+few lines in final messages, one per line, plain or in Markdown
+(`src/hub/quality.ts`):
+
+| Line | Written by | Read as |
+| --- | --- | --- |
+| `PATHS: src/a.ts, src/b/` | triage | The paths the fix is expected to touch, comma or space separated; a trailing `/` is a directory. `PATHS: none`: no change |
+| `ACCEPT: ...` | triage | One acceptance criterion per line (at most 20) |
+| `RAN: ...`, `CHECKED: ...` | a review | What it ran and with what outcome; what it read or verified against what |
+
+- **Triage first.** Where the project has a `triage` role (hub-wide or its
+  own), the lead's `item_give` of a writer on an issue with no draft and no
+  finished triage (a top-level `triage` task on it that is done) is refused,
+  saying to give `triage` first (or that one is running). `trivial: true`
+  with `why` lets it through, the task's `why` then saying `Trivial, no
+  triage: ...`. Operator tokens, people's labels and rules are not held to
+  it. The latest triage's `ACCEPT` lines go to every later top-level task on
+  the issue (writers and reviews) in its instructions, under "Acceptance
+  criteria (from triage, task N)".
+- **Overlaps.** Live work on a project's issues touches paths: a draft not
+  closed, its latest revision's files (kept with the revision); before a
+  revision, and for an issue a writer works on without a draft, its latest
+  triage's `PATHS`. Two paths touch when they are the same or one is a
+  directory holding the other. `draft_status` lists `overlaps` (other live
+  work whose paths touch the draft's latest files: `{number, draft,
+  revision, writer, source, paths}`), `capacity` lists `overlaps` (pairs in
+  one project, `{repo, items, paths}`, at most 20), and the lead's
+  `item_give` of a writer on an issue answers `overlaps {paths, source,
+  with, note}` when the writer's expected paths touch other live work. The
+  hub does not block: the lead merges the items or orders them.
+- **Reviews on another node.** A task that reviews a draft revision is not
+  assigned to the node whose attempt wrote that revision while any other
+  node online may take it, even a busy one: the review waits for it rather
+  than for a timer. Only when no other node online may take it does the
+  writer's node review it.
+- **Evidence.** A review of a draft revision ending `VERDICT: approve`
+  counts as `VERDICT: comment` unless its final message has a `RAN:` or
+  `CHECKED:` line with something after it: `task.verdict` is `comment`,
+  `task.done` says `unproven: true`, and a hub note in the task's room says
+  why. Nodes from 1.2.0 ask reviews of drafts for these lines (only they
+  review drafts). Reviews of pull requests are unchanged.
+- **Continuity.** A writer that continues a draft from its latest revision
+  goes first to the node whose attempt wrote that revision when it is free
+  (otherwise as usual, least busy first), and its `task.assign` carries
+  `prefer_agent`, the coding-agent CLI that wrote it: the node runs the task
+  with it when that agent is enabled and ready there, else chooses as usual.
+  Older nodes ignore the field.
+
 ### Pull request status
 
 `pr_status {repo, number}` gives one pull request's way to a merge, at its
@@ -1788,12 +1841,20 @@ each project:
 | `merged_intermediate {count, prs}` | Those merged into another branch (a step of a stack, a follow-up into a pull request's branch): not counted as fixes, nor in lead times or cost per merged change. A stacked pull request whose base moved to the default branch before its merge is a fix |
 | `issues_closed_by_merge` | Distinct issues whose fix was merged into the default branch (and that GitHub closed) |
 | `lead_times` | For each fix, median and p90 (`{count, median_ms, p90_ms}`) of: `issue_to_assigned` (the hub first heard of the item, to the first agent on it), `assigned_to_pr`, `pr_to_reviewed` (the last of Kinetic's tasks on the pull request before the merge), `reviewed_to_merged`, `issue_to_merged` |
-| `queue_wait` | From a task opening to its first agent, for the window's tasks |
-| `tasks {opened, done}`, `rework {revise_tasks, per_merged}` | Finished changes to pull requests (a patch on a pull request's task) are rounds of rework |
-| `wasted {stale, superseded, cancelled, abandoned}` | Work thrown away |
+| `outcomes.drafts_merged`, `merged_as_published {count, share}` | Drafts whose pull request merged in the window, and those with no revision after their pull request opened |
+| `outcomes.drafts_closed_unmerged` | Drafts closed in the window without a merge |
+| `outcomes.per_merged_fix {tasks, tokens, rounds}` | Per merged draft: the tasks on its issue and pull request, their tokens, and its writer rounds (revisions after the first) |
+| `outcomes.discarded {superseded, stale, kept_off_draft, closed_unmerged, tasks, share, duplicate_refusals}` | The window's tasks whose work went nowhere: superseded, stale, kept off a draft (`draft.kept`), on a draft closed unmerged; `tasks` counts each once and `share` is of the tasks opened. `duplicate_refusals`: the lead's `item_give` answered `already` or refused for a live writer |
+| `activity.queue_wait` | From a task opening to its first agent, for the window's tasks |
+| `activity.tasks {opened, done}`, `activity.rework {revise_tasks, per_merged}` | Finished changes to pull requests (a patch on a pull request's task) are rounds of rework |
+| `activity.wasted {stale, superseded, cancelled, abandoned}` | Tasks that ended that way |
 | `tokens`, `cost_usd` | `{total, per_merged}`: everything in the window, and what the merged changes' items cost each |
 
-Judge the work by merged fixes and lead times, not by how many reviews ran.
+Judge the work by outcomes, merged fixes and lead times. `activity` counts
+what ran; it is not a measure of the work (1.2.0 moved `queue_wait`,
+`tasks`, `rework` and `wasted` under it). A draft counts as merged when
+`draft.closed` said so or the task that opened its pull request was merged
+(the issue's close may close the draft first).
 The board shows them on a project's page to its maintainers and the
 operators, and hub-wide on Everything to the operators (bus method `metrics
 {repo?, since?}`).
