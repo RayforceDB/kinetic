@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {checkOrigin} from './origin';
+import {DEFAULT_LEAD_NAME,isAvatarUrl,isLeadName,RETIRED} from '../shared/lead';
 
 // Hub settings come from flags, the environment and an env file, in that
 // order of precedence. Every flag --some-name has the variable
@@ -11,7 +12,7 @@ import {checkOrigin} from './origin';
 export const settings=['config','db','origin','listen','tls-cert','tls-key','trust-proxy',
  'github-client-id','github-min-age-days','github-allow','github-app-id','github-app-key','github-webhook-secret',
  'github-client-secret','github-client-secret-file','operators',
- 'operator-verifier','operator-verifier-file','release-check'] as const;
+ 'operator-verifier','operator-verifier-file','release-check','lead-name','lead-avatar'] as const;
 export type Setting=(typeof settings)[number];
 export const envName=(s:string)=>'KINETIC_HUB_'+s.toUpperCase().replace(/-/g,'_');
 const bySetting=new Map(settings.map(s=>[envName(s),s]));
@@ -110,6 +111,8 @@ export type HubConfig={
  verifier?:string,                        // absent: the caller may read it on stdin
  verifierFile?:string,
  releaseCheck:boolean,                    // ask GitHub for the newest Kinetic release, which nodes update to
+ leadName:string,                         // the agent lead's name: what agents report to and write @NAME to reach (shared/lead.ts)
+ leadAvatar?:{file:string}|{url:string},  // the lead's picture on the board: a local image file the hub serves, or a GitHub avatar URL
 };
 
 const truthy=new Set(['1','true','yes','on']),falsy=new Set(['','0','false','no','off']);
@@ -175,8 +178,18 @@ export function resolve(raw:Raw,read:(path:string)=>string=p=>readFileSync(p,'ut
   errors.push(`The operator verifier must be 64 lowercase hex characters, the SHA-256 of the operator password (${label(raw,verifierFile?'operator-verifier-file':'operator-verifier')}).`);
  const releaseCheck=(get('release-check')??'true').toLowerCase();
  if(!truthy.has(releaseCheck)&&!falsy.has(releaseCheck))errors.push(`${label(raw,'release-check')} must be true or false.`);
+ const leadName=get('lead-name')||DEFAULT_LEAD_NAME;
+ if(!isLeadName(leadName))errors.push(`${label(raw,'lead-name')} must look like a GitHub login (letters, digits and single dashes, at most 39) and not be ${RETIRED.join(' or ')} (got ${leadName}).`);
+ let leadAvatar:HubConfig['leadAvatar'];
+ if(has('lead-avatar')){
+  const v=get('lead-avatar')!.trim();
+  if(/^[a-z][a-z0-9+.-]*:/i.test(v)){
+   if(isAvatarUrl(v))leadAvatar={url:v};
+   else errors.push(`${label(raw,'lead-avatar')} is a PNG, JPEG, GIF or WebP file on this machine, or an https://avatars.githubusercontent.com/ URL (the board loads no other site).`);
+  }else leadAvatar={file:v};
+ }
  if(errors.length)return {config:null,errors};
- return {errors,config:{db,origin,hostname:listen![1]!.replace(/^\[|\]$/g,''),port:Number(listen![2]),
+ return {errors,config:{leadName,...leadAvatar?{leadAvatar}:{},db,origin,hostname:listen![1]!.replace(/^\[|\]$/g,''),port:Number(listen![2]),
   tls:has('tls-cert')?{cert:get('tls-cert')!,key:get('tls-key')!}:undefined,
   trustProxy:truthy.has(proxy),github,operators,githubApp,webhookSecret,verifier,verifierFile,releaseCheck:releaseCheck===''||truthy.has(releaseCheck)}};
 }

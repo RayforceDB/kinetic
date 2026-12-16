@@ -159,7 +159,7 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
      }
     }finally{revokeToken(db,name)}
    }
-   r.post({kind:'brain',name:'operator',key:'cli'},request.room,text,{kind:'approval.reply',reply_to:request.seq,decision});
+   r.post({kind:'brain',name:'operator',scope:'operator',key:'cli'},request.room,text,{kind:'approval.reply',reply_to:request.seq,decision});
    io.err(`${command==='approve'?'Approved':'Denied'} ${seq}. The hub was not reachable: a running agent hears it when the hub next starts.`);
    return 0;
   }

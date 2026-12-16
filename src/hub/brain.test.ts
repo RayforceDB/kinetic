@@ -413,7 +413,7 @@ test('project roles: valid in their project only, win over the hub-wide role, la
   await expect(h.tool(op,'item_give',{repo:other,number:1,role:'docs'})).rejects.toThrow(`No role docs for ${other}`);
   // A node gets the project's prompt for a task there.
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
-  await c.request('ready',{agents:1,projects:[repo]});
+  await c.request('ready',{agents:1,projects:[repo],lead:true});
   const assign=await c.next('task.assign');
   expect(assign).toMatchObject({repo,number:5,role:{name:'fix',prompt:'Fix it the octo way.'}});
   // Its agent may split off a subtask with a role of the project.

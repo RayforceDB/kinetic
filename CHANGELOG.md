@@ -40,6 +40,51 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   agents' running counts.
 - `kinetic status` no longer stops with an error when an enabled agent is out
   of quota.
+- Agents see one lead from assignment to room reply: the hub's **agent
+  lead**, Morsel unless the hub owner names it otherwise
+  (`KINETIC_HUB_LEAD_NAME`, `--lead-name`), "the Kinetic agent lead". Every
+  `task.assign` carries `lead {name, title, former?}`, and the node tells a
+  fresh or resumed agent, under "Who you report to", that it reports to the
+  lead, who assigns its work, sets priorities and accepts results, and to
+  report blockers, findings and results to it as `@NAME`. The prompt, the
+  inbox (hook and file delivery), instruction updates, the MCP tools' help
+  and the board name the lead the same way, from the hub alone. Senders are
+  named from who the hub authenticated, never from the text or a token's
+  name: every sender of kind `brain` now carries `scope` (the token's
+  scope, or `hub` for the hub's notes and `rule` for rules), and only scope
+  `brain` is the lead, in agents' inboxes, instruction notes, the MCP help,
+  `room_read` and the board alike. An operator's token is "a hub operator
+  (token NAME)", even one named after the lead; a lead token named `hub` or
+  `operator` is still the lead; an agent is "@login's agent on task N", not
+  its owner; a person whose login is the lead's name is told apart. Messages
+  from before carry no scope and are never shown as the lead. A lead that
+  connected with an operator's token needs a `--brain` token to speak as
+  the lead. Instruction changes say who made them, the same way.
+- Only `@NAME` (any case, given or in the text) reaches the lead
+  (`for:'brain'`); `@brain`, `@coordinator`, token names and names the lead
+  had before no longer do, even as the only mention: they name a person of
+  that login. A person's message that reaches no working agent and mentions
+  no one still goes to the lead; `room_ask` without mentions and
+  `approval_request` mention it. `for:'brain'`, speakers of kind `brain`,
+  tokens, history and operators' rights are unchanged. A rename is audited
+  (`hub.lead {name, title, avatar?, was?}`, once, at the first start under
+  it); agents are told what a retired name in a role prompt or instructions
+  means, and the hub logs a warning listing those still using one.
+- The lead has a picture on the board (`KINETIC_HUB_LEAD_AVATAR`,
+  `--lead-avatar`): a PNG, JPEG, GIF or WebP file of at most 1 MiB the hub
+  serves at `/lead-avatar?v=HASH` (an image only; its path is never shown),
+  or a GitHub avatar URL. The board shows it, with a small gold crown and an
+  "Agent lead" label, on messages from the lead's token only; initials when
+  there is none or it does not load.
+- Nodes say `ready {lead: true}`. To a node from before, the hub appends the
+  same reporting line to the role's prompt (saying `@brain` no longer
+  reaches the lead) until it updates; a role prompt too long for both is
+  cut, and the agent is told so.
+- Any number of renames keeps nodes taking work: the hub keeps every former
+  name, and a `task.assign` carries at most 32 (what a node accepts), first
+  those the task's role prompt and instructions use, then the latest.
+- The board links `@brain` to the person of that login, as the hub routes
+  it, instead of showing it as a special mention.
 
 ## 1.0.6
 

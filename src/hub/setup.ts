@@ -6,6 +6,7 @@ import {dirname,join} from 'node:path';
 import {appJwt,rsaKey,API,API_VERSION} from './github-app';
 import {envName,formatEnvFile,label,resolve,type Raw,type Setting} from './config';
 import {checkOrigin} from './origin';
+import {readAvatar} from '../shared/lead';
 import {schemaVersion,userVersion} from './schema';
 
 // `kinetic-hub init` writes a hub's env file; `kinetic-hub check` validates
@@ -151,6 +152,10 @@ export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,o
  for(const [what,file] of config.tls?[['TLS certificate',config.tls.cert],['TLS key',config.tls.key]]:[]){
   try{readFileSync(file!,'utf8');ok(`${what} ${file}`)}catch(e){fail(`Cannot read ${what} ${file} (${errno(e)}).`)}
  }
+ // The agent lead (shared/lead.ts): its name, and its picture when it is a file.
+ const pic=config.leadAvatar;
+ if(pic&&'file' in pic){try{const a=readAvatar(pic.file);ok(`agent lead ${config.leadName}, picture ${pic.file} (${a.type})`)}catch(e){fail(`Cannot use the lead's picture ${pic.file}: ${(e as Error).message}.`)}}
+ else ok(`agent lead ${config.leadName}${pic?`, picture ${pic.url}`:''}`);
 
  // The database: writable, and a schema this hub can run.
  if(!existsSync(config.db)){
