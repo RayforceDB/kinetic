@@ -17,6 +17,9 @@ export const DEFAULT_DB='/var/lib/kinetic-hub/hub.db';
 // Repository permissions the app needs, and nothing more. Checks and commit statuses are read so the
 // the lead hears how pull requests' checks end.
 export const APP_PERMISSIONS:Record<string,string>={metadata:'read',contents:'write',issues:'write',pull_requests:'write',checks:'read',statuses:'read'};
+// Permissions the app may have for more: actions: read gives a fix round for a red pipeline the failed jobs' logs
+// (pull-rounds.ts); without it the round gets the checks' summaries.
+export const APP_OPTIONAL_PERMISSIONS:Record<string,string>={actions:'read'};
 // Webhook events the app must subscribe to; installation events always arrive. Tasks come from issues
 // and pull_request; the lead sees all of them (item-events.ts).
 export const APP_EVENTS:string[]=ITEM_EVENTS;
@@ -207,7 +210,7 @@ export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,o
      fail(`${label(raw,'github-client-id')} is ${config.github.clientId}, but App ID ${config.githubApp.appId} has client ID ${body.client_id}.`);
     const granted:Record<string,string>=body.permissions??{};
     const wrong=Object.entries(APP_PERMISSIONS).filter(([p,v])=>granted[p]!==v).map(([p,v])=>`${p}: ${v}`);
-    const extra=Object.keys(granted).filter(p=>!(p in APP_PERMISSIONS));
+    const extra=Object.keys(granted).filter(p=>!(p in APP_PERMISSIONS)&&granted[p]!==APP_OPTIONAL_PERMISSIONS[p]);
     if(wrong.length)warn(`The app should have ${wrong.join(', ')} (it has ${JSON.stringify(granted)}).`);
     if(extra.length)warn(`The app has permissions Kinetic does not use: ${extra.join(', ')}. Remove them.`);
     const events:string[]=Array.isArray(body.events)?body.events:[];

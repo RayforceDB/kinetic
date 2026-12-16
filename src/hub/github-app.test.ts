@@ -156,3 +156,18 @@ test('installationCall throws on a redirect, or with redirect: report returns it
  // Nothing went to the redirect's target.
  expect(gh.calls.some(c=>c.url.includes('/repositories/'))).toBe(false);
 });
+
+test('installationLog follows GitHub\'s redirect without the token, keeps the tail, and returns GitHub\'s own refusal',async()=>{
+ const gh=fakeGitHub();
+ const where='https://blob.test/job/5?sig=abc';
+ gh.routes.set('/repos/octo/project/actions/jobs/5/logs',()=>new Response(null,{status:302,headers:{location:where}}));
+ gh.routes.set(where,()=>new Response(new ReadableStream({start(c){for(let i=0;i<50;i++)c.enqueue(new TextEncoder().encode(`line ${i}\n`));c.close()}})));
+ gh.routes.set('/repos/octo/project/actions/jobs/6/logs',()=>Response.json({message:'Resource not accessible by integration'},{status:403}));
+ const app=githubApp({appId:7,privateKey:pem,fetch:gh.fetch,now:gh.now});
+ const got=await app.installationLog!(9,'/repos/octo/project/actions/jobs/5/logs',24);
+ expect(got).toEqual({status:200,text:'line 47\nline 48\nline 49\n',truncated:true});
+ const download=gh.calls.find(c=>c.url===where)!;
+ expect(download.headers.Authorization).toBeUndefined();
+ expect(gh.calls.find(c=>c.url.endsWith('/jobs/5/logs'))!).toMatchObject({redirect:'manual'});
+ expect(await app.installationLog!(9,'/repos/octo/project/actions/jobs/6/logs',24)).toEqual({status:403,text:null});
+});

@@ -10,6 +10,7 @@ export const API_VERSION='2022-11-28';
 const TIMEOUT_MS=15000;
 const REFRESH_MS=5*60*1000;      // Replace a token this long before it expires.
 const JSON_LIMIT=4*1024*1024;
+const LOG_READ=64*1024*1024;   // The most of one log read before giving up on its end.
 
 // Same shape as project-source's reader: a path under /repos/, an Accept type
 // and a byte limit; resolves to the UTF-8 body.
@@ -37,6 +38,10 @@ export type GitHubApp={
  // Location header (null without one), and never followed, so the token goes nowhere else.
  installationCall(installationId:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,maxBytes?:number,
   options?:{redirect?:'report'}):Promise<{status:number,body:unknown,location?:string|null}>,
+ // A log as the installation (an Actions job's, /repos/R/actions/jobs/ID/logs): GitHub answers with a
+ // redirect to a short-lived download URL, which is fetched without the token. Only the last maxBytes
+ // are kept (truncated says so). status is GitHub's own answer: 403 when the App lacks actions: read.
+ installationLog?(installationId:number,path:string,maxBytes:number):Promise<{status:number,text:string|null,truncated?:boolean}>,
 };
 
 export class GitHubError extends Error{
@@ -149,6 +154,33 @@ export function githubApp(options:AppOptions):GitHubApp{
    if(r.status===401&&tokens.get(id)?.token===token)tokens.delete(id);
    if(r.status!==200&&r.status!==201)throw new GitHubError(r.status,path);
    return parse(r.body,path);
+  },
+  async installationLog(id,path,maxBytes){
+   if(!validPath(path))throw Error('Invalid GitHub path');
+   const token=await installationToken(id);
+   const signal=()=>{const t=AbortSignal.timeout(TIMEOUT_MS*4);return options.signal?AbortSignal.any([t,options.signal]):t};
+   const r=await fetcher(API+path,{redirect:'manual',signal:signal(),headers:{Accept:'application/vnd.github+json',Authorization:'token '+token,'User-Agent':'kinetic-hub','X-GitHub-Api-Version':API_VERSION}});
+   if(r.status===401&&tokens.get(id)?.token===token)tokens.delete(id);
+   let from:Response=r;
+   if(r.status>=300&&r.status<400){
+    const location=r.headers.get('location');
+    await r.body?.cancel().catch(()=>{});
+    if(!location||!/^https:\/\//.test(location))return {status:r.status,text:null};
+    // The download URL carries its own signature: the installation token goes nowhere else.
+    from=await fetcher(location,{redirect:'error',signal:signal(),headers:{'User-Agent':'kinetic-hub'}});
+   }
+   if(from.status!==200){await from.body?.cancel().catch(()=>{});return {status:from===r?r.status:from.status,text:null}}
+   // Keep the tail: a job's log may be far larger than what is worth reading. At most LOG_READ is read at all.
+   let parts:Buffer[]=[],held=0,size=0,truncated=false;
+   const trim=()=>{const all=Buffer.concat(parts);parts=[all.subarray(Math.max(0,all.length-maxBytes))];if(all.length>maxBytes)truncated=true;held=parts[0]!.length};
+   if(from.body)for await(const part of from.body){
+    size+=part.length;
+    parts.push(Buffer.from(part));held+=part.length;
+    if(held>2*maxBytes)trim();
+    if(size>LOG_READ){truncated=true;await from.body.cancel().catch(()=>{});break}
+   }
+   trim();
+   return {status:200,text:new TextDecoder('utf-8').decode(parts[0]),...truncated?{truncated}:{}};
   },
   async installationCall(id,method,path,body,maxBytes=JSON_LIMIT,options){
    const token=await installationToken(id);

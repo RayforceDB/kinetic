@@ -101,7 +101,7 @@ test('check names each problem',dir(async d=>{
  expect(await fails({},{status:401,body:{}})).toEqual([expect.stringContaining('GitHub rejected App ID 123')]);
  expect(await fails({},{...goodApp,body:{...goodApp.body,client_id:'Iv23liOTHER'}})).toEqual([expect.stringContaining('has client ID Iv23liOTHER')]);
  expect(await fails({},goodApp,{status:200,body:{error:'device_flow_disabled'}})).toEqual(['FAIL  Device Flow is off. Check "Enable Device Flow" in the app settings.']);
- const checked=(await runCheck(d,{},{...goodApp,body:{...goodApp.body,permissions:{metadata:'read',contents:'read',administration:'write'},events:['push','issues']}})).out;
+ const checked=(await runCheck(d,{},{...goodApp,body:{...goodApp.body,permissions:{metadata:'read',contents:'read',administration:'write',actions:'read'},events:['push','issues']}})).out;
  expect(checked.filter(l=>l.startsWith('warn'))).toEqual([
   expect.stringContaining('No KINETIC_HUB_GITHUB_CLIENT_SECRET'),
   expect.stringContaining('should have contents: write, issues: write, pull_requests: write, checks: read, statuses: read'),
