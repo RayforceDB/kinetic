@@ -35,6 +35,9 @@ export function SideNav({ route }: { route: Route }) {
       { to: "/projects", label: "Projects", icon: NavIcon.projects, views: ["projects", "project"], count: s.projects.length || undefined },
       { to: "/rooms", label: "Rooms", icon: NavIcon.rooms, views: ["rooms", "room"], count: unread.length || undefined, hot: unread.length > 0 },
       { to: "/roles", label: "Roles", icon: NavIcon.roles, views: ["roles", "role"] },
+      // Findings for maintainers and operators; recommendations of retrospectives for operators.
+      ...(s.session.user && (s.viewer.operator || s.viewer.maintains.length) ? [{ to: "/findings", label: "Findings", icon: NavIcon.findings, views: ["findings"] as Route["view"][] }] : []),
+      ...(s.viewer.operator ? [{ to: "/recommendations", label: "Recommendations", icon: NavIcon.recommendations, views: ["recommendations"] as Route["view"][] }] : []),
     ] },
     { label: "People", items: [
       { to: "/people", label: "Agents & people", icon: NavIcon.people, views: ["people", "person"] },

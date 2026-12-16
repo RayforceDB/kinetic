@@ -931,3 +931,12 @@ body { background: var(--bg); color: var(--ink); }
 .item-threads { margin: 0 2px; }
 .task-tag { text-transform: none; letter-spacing: 0.02em; }
 .wait-mention { border-color: var(--line); background: var(--panel); }
+
+/* Findings and recommendations (views/learn.tsx). */
+.findings > li.finding { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.findings > li.finding:last-child { border-bottom: 0; }
+.finding p { margin: 4px 0; }
+.finding .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.finding .actions:empty { display: none; }
+.finding pre.evidence { margin: 6px 0; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; font: 0.75rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow: auto; }
+.filters { display: inline-flex; gap: 8px; }

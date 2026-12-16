@@ -138,6 +138,7 @@ export function MetricsPanel({ repo }: { repo?: string }) {
         <div><dt>Drafts merged</dt><dd>{o.drafts_merged}<span className="sub">{pct(o.merged_as_published.share)} as published, {o.drafts_closed_unmerged} closed unmerged</span></dd></div>
         <div><dt>Per merged fix</dt><dd>{o.per_merged_fix.tasks ?? "-"}<span className="sub">{o.per_merged_fix.tasks === null ? "tasks" : `tasks, ${o.per_merged_fix.rounds} rounds, ${tokens(o.per_merged_fix.tokens ?? 0)} tokens`}</span></dd></div>
         <div><dt>Discarded</dt><dd>{pct(o.discarded.share)}<span className="sub">{o.discarded.superseded} superseded, {o.discarded.stale} stale, {o.discarded.kept_off_draft} kept off a draft, {o.discarded.closed_unmerged} closed unmerged; {o.discarded.duplicate_refusals} duplicates refused</span></dd></div>
+        {o.retro && o.retro.tasks > 0 && <div><dt>Retrospectives</dt><dd>{o.retro.tasks}<span className="sub">{cost(o.retro.cost_usd)}, {tokens(o.retro.tokens)} tokens, apart from the work</span></dd></div>}
       </dl>
       <p className="muted small">Activity: what ran, not a measure of the work</p>
       <dl className="stats metrics">

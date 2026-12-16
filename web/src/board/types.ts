@@ -199,6 +199,8 @@ type MetricsBody = {
     drafts_merged: number; merged_as_published: { count: number; share: number | null }; drafts_closed_unmerged: number;
     per_merged_fix: { tasks: number | null; tokens: number | null; rounds: number | null };
     discarded: { superseded: number; stale: number; kept_off_draft: number; closed_unmerged: number; tasks: number; share: number | null; duplicate_refusals: number };
+    /** Retrospectives of drafts that ended (KINETIC_HUB_RETRO), apart from the work. Older hubs leave it out. */
+    retro?: { tasks: number; tokens: number; cost_usd: number };
   };
   /** How much ran: counters, not a measure of the work. */
   activity: {
@@ -210,3 +212,17 @@ type MetricsBody = {
 };
 /** Merged work and the time between stages (metrics). */
 export type Metrics = MetricsBody & { since: number; until: number; repo: string | null; projects?: (MetricsBody & { repo: string })[] };
+
+/** A problem agents noticed outside their task (FINDING lines; HUB.md, Findings). */
+export type Finding = {
+  id: number; repo: string; path: string | null; line: number | null; severity: "low" | "medium" | "high"; title: string; evidence: string | null;
+  state: "open" | "filed" | "dismissed" | "merged"; merged_into: number | null; issue_url: string | null; why: string | null;
+  decided_by: { login?: string; token?: string } | null; reports: number; first_task: number | null; last_task: number | null; created_at: number; updated_at: number;
+  reported_by: { task: number; number: number; kind: string; role: string; at: number }[];
+};
+/** What retrospectives recommend (RECOMMEND lines; HUB.md, Retrospective), ranked by the items that said it. */
+export type Recommendation = {
+  id: number; repo: string; about: string; text: string; state: "open" | "adopted" | "dismissed" | "merged"; merged_into: number | null; note: string | null;
+  decided_by: { login?: string; token?: string } | null; items: number; last_at: number | null; created_at: number; updated_at: number;
+  said_on: { task: number; number: number; retro_cost: { tasks: number; tokens: number; cost_usd: number } }[];
+};

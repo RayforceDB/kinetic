@@ -15,6 +15,7 @@ import { TaskView } from "./views/task";
 import { People, Person } from "./views/people";
 import { WaitingView } from "./views/waiting";
 import { Roles, RoleView } from "./views/roles";
+import { FindingsView, RecommendationsView } from "./views/learn";
 
 export const SITE = "https://kinetic.rayforcedb.com";
 
@@ -124,7 +125,7 @@ export function App() {
       everything: "", tasks: "Tasks", projects: "Projects", project: (route as { repo?: string }).repo ?? "",
       rooms: "Rooms", room: (route as { room?: string }).room ?? "", task: `Task ${(route as { id?: number }).id}`,
       people: "Agents and people", person: `@${(route as { login?: string }).login}`, waiting: "Needs you", missing: "Not found",
-      roles: "Roles", role: `Role ${(route as { name?: string }).name}`, nodes: "Nodes", node: "Node",
+      roles: "Roles", role: `Role ${(route as { name?: string }).name}`, nodes: "Nodes", node: "Node", findings: "Findings", recommendations: "Recommendations",
     };
     const n = names[route.view];
     document.title = n ? `${n} - Kinetic board` : `Kinetic board - ${location.host}`;
@@ -175,6 +176,8 @@ export function App() {
           {route.view === "waiting" && <WaitingView />}
           {route.view === "roles" && <Roles />}
           {route.view === "role" && <RoleView name={route.name} project={route.project} />}
+          {route.view === "findings" && <FindingsView />}
+          {route.view === "recommendations" && <RecommendationsView />}
           {route.view === "nodes" && <Nodes />}
           {route.view === "node" && <NodeView pin={route.pin} />}
           {route.view === "missing" && (
