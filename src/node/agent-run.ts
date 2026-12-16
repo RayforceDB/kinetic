@@ -25,11 +25,12 @@ const isHandoff=(tool:string)=>/^task[._]handoff$/.test(tool);
 // handed-off: the agent passed the task on (task.handoff); the hub released the attempt, so nothing more is sent for it.
 export type RunEnd={outcome:'done'|'yielded'|'failed'|'cancelled'|'handed-off',reason:string,quota?:{until:number}};
 export type Stop=YieldReason|'cancel'|'handoff';
+type ManagedScratch={temp:string,complete:(signal:AbortSignal)=>Promise<void>};
 export type RunOptions={
  work:string,send:Send,
  // Replaces send for managed task.done only. True means affirmative hub ACK.
  submitDone?:(params:TaskDone,signal:AbortSignal)=>Promise<boolean>,
- beginScratch?:()=>{temp:string,complete:()=>void}|undefined,
+ beginScratch?:()=>ManagedScratch|undefined,
  agent?:AgentName, // which CLI runs the task (default claude)
  bin:string, // its command
  model?:string|null, // a model the contributor chose for it
@@ -266,7 +267,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   for(const x of parser.see(e))signal(x);
   usageNow();tell();
  }
- let scratch:{temp:string,complete:()=>void}|undefined,group=0;
+ let scratch:ManagedScratch|undefined,group=0;
  let submission:AbortController|undefined;
  function groupGone(){
   if(group<=0)return false;
@@ -348,7 +349,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    if(scratch&&o.submitDone&&groupGone()){
     submission=new AbortController();
     const accepted=await o.submitDone(done,submission.signal);
-    if(accepted===true&&!stopping&&groupGone())scratch.complete();
+    if(accepted===true&&!stopping&&groupGone())await scratch.complete(submission.signal);
    }else o.send('task.done',done);
    return {outcome:'done',reason:''};
   }finally{

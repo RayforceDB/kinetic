@@ -62,7 +62,7 @@ echo '{"type":"result","subtype":"success","result":"ok","is_error":false}'
   const queued=Promise.withResolvers<number>();
   t.box.listen(item=>{if(item.method==='task.done')queued.resolve(item.id)});
   const run=runAgent(assignment(),{gitBase,state,bin,work:join(state,'work'),send:t.box.put,submitDone:t.bus.submitDone,
-   beginScratch:()=>({temp:state,complete(){sealed++}})});
+   beginScratch:()=>({temp:state,async complete(){sealed++}})});
   const id=await queued.promise;expect(sealed).toBe(0);
   run.stop('stopped');t.receive(reply(`o${id}`,{ok:true}));await run.end;
   expect(sealed).toBe(0);expect(t.box.pending().some(i=>i.method==='task.yield')).toBe(false);
@@ -75,3 +75,20 @@ test('silence expires only the receipt, not the durable report',async()=>{
   t.receive(reply('o1',{ok:true}));expect(t.box.size()).toBe(0);
  }finally{t.close()}
 },8000);
+test('a confirmed run waits for asynchronous scratch completion',async()=>{
+ const state=mkdtempSync(join(import.meta.dir,'.ack-test-'));
+ try{
+  const {gitBase}=fixtureRepo(state),bin=join(state,'fake');
+  writeFileSync(bin,`#!/bin/sh
+cat >/dev/null
+echo '{"type":"result","subtype":"success","result":"ok","is_error":false}'
+`,{mode:0o700});
+  const events:string[]=[];
+  const run=runAgent(assignment(),{gitBase,state,bin,work:join(state,'work'),send:()=>{},
+   submitDone:async()=>{events.push('ack');return true},
+   beginScratch:()=>({temp:state,async complete(){
+    await new Promise<void>(resolve=>setImmediate(resolve));events.push('sealed');
+   }})});
+  expect((await run.end).outcome).toBe('done');expect(events).toEqual(['ack','sealed']);
+ }finally{rmSync(state,{recursive:true,force:true})}
+});

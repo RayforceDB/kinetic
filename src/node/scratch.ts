@@ -65,10 +65,11 @@ function* root<T>(state:string,create:boolean,fn:(dir:string,mnt:string,key:stri
 // One inventory includes rejected trees. Apply allows one additional inventory
 // and one discard pass, all sharing the same deadline (hub timeout: 5s).
 const ROWS=256,ENTRIES=4096,REQUEST_MS=3500;
+class Deadline extends Error{}
 class EntryLimit extends Error{}
 class Budget{
  constructor(private deadline:number,private left=ENTRIES,private allowed=()=>true){}
- check(){requireSafe(this.left>=0&&performance.now()<this.deadline&&this.allowed())}
+ check(){if(!(performance.now()<this.deadline))throw new Deadline();requireSafe(this.left>=0&&this.allowed())}
  get fresh(){return this.left===ENTRIES}
  charge(){this.check();if(!this.left)throw new EntryLimit();this.left--}
 }
@@ -191,21 +192,36 @@ export function taskScratch(db:Database,nodeState:string){
    }));
    const auto=automatic();
    let completed=false;
-   return {temp:join(state,ROOT,id),complete(){
+   return {temp:join(state,ROOT,id),async complete(signal?:AbortSignal){
     if(completed)return;
     completed=true;
+    let failure='unsafe or unsupported tree';
     try{
-     // Completion remains synchronous; abandon slow seals/auto work early.
-     const deadline=performance.now()+50;
-     const item=sync(root(state,false,function*(dir,mnt,key){
-      const {tree,seal}=yield* snapshot(new Budget(deadline),dir,id,mnt,key),finished=Date.now();
+     // One inventory to seal; removal gets its own deadline for recheck and discard.
+     const allowed=()=>!signal?.aborted&&enabled();
+     const autoAllowed=()=>!signal?.aborted&&automatic();
+     const removeNow=auto&&autoAllowed();
+     const budget=new Budget(performance.now()+REQUEST_MS,ENTRIES,allowed);
+     const item=await sliced(root(state,false,function*(dir,mnt,key){
+      const {tree,seal}=yield* snapshot(budget,dir,id,mnt,key),finished=Date.now();
       requireSafe(key+'/'+tree.key===original);
+      failure='record unavailable';
       requireSafe(db.run('INSERT INTO completed_scratch VALUES(?,?,?)',[id,seal,finished]).changes===1);
       return {id,seal,finished};
      }));
+     failure='';
      // Re-open and revalidate only this completion, never sweep older records.
-     if(auto&&automatic())sync(root(state,false,(dir,mnt,key)=>remove(new Budget(deadline,2*ENTRIES,automatic),dir,mnt,key,item)));
-    }catch{} // best effort; never infer completion or retry a claim
+     if(removeNow&&autoAllowed()){
+      const removal=new Budget(performance.now()+REQUEST_MS,2*ENTRIES,autoAllowed);
+      await sliced(root(state,false,(dir,mnt,key)=>remove(removal,dir,mnt,key,item)));
+     }
+    }catch(error){
+     // One fixed diagnostic, never paths or exception text. Never retry a claim.
+     if(!failure)return; // automatic removal remains best effort
+     const reason=error instanceof Deadline?'time budget':error instanceof EntryLimit?'entry cap':
+      signal?.aborted?'stopped':!enabled()?'disabled':failure;
+     console.warn('scratch seal skipped: '+reason);
+    }
    }};
   }catch{return undefined}
  }

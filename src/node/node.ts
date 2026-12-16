@@ -134,7 +134,7 @@ export function startNode(o:NodeOptions){
    },
   },'node.resources':{
    valid:p=>p!==null&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).length===0,
-   run:()=>resources(o.work),
+   run:()=>resources(o.work,{state,db}),
   }},
   // A room message for a running agent: into its workspace's inbox, where its hook shows it at the next step.
   latest:v=>upd.latest(v),

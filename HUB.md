@@ -1077,6 +1077,18 @@ memory (`scope:os_free`). `cpu.loadavg` gives system load over 1, 5 and 15
 minutes, not percentages. These are system readings as visible to the node,
 not container quotas. No paths or samples go to events or the board.
 
+With `KINETIC_ALLOW_CLEANUP=1`, managed agent temp lives under node state,
+not the usual system temp directory (`/tmp`). Failed or cancelled runs can
+leave unsealed directories there indefinitely, even with automatic cleanup.
+They can fill the state filesystem while `disk.tmp` still shows free space.
+
+When readable, `managed_temp` counts immediate `directories` in the managed
+temp root and the `unrecorded` subset without a completion record, **including
+active runs**. `truncated: true` means only the first 256 entries were sampled.
+An absent field means unknown (including older nodes), not zero. This live
+count reports no paths or sizes and never inspects contents. It does not
+establish cleanup eligibility: `node_cleanup` still requires a matching seal.
+
 `nodes_list {}` and `node_get {pin}` give the nodes as the board's Nodes view
 shows them to operators: owner, name, version, online, hold, agents and
 limit, paused and why, chosen projects, each CLI with its state, its
