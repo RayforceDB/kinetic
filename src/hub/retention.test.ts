@@ -98,6 +98,10 @@ for(const kind of ['pull_request','correction'])test(`an old ${kind} does not co
  expect(db.query('SELECT patch,compacted FROM task').get()).toEqual({patch:'replacement',compacted:0});
  expect(s.since(0,1,{types:['task.journal']})[0]!.data.entries).toEqual(['private']);
  s.write(emit=>emit('task.published','1',{kind}));
+ expect(prune(db,due).compacted).toBe(0);
+ s.write(emit=>emit('task.published','1',{kind,attempt:1}));
+ expect(prune(db,due).compacted).toBe(0);
+ s.write(emit=>emit('task.published','1',{kind,attempt:2}));
  expect(prune(db,due).compacted).toBe(1);
  db.close();
 });

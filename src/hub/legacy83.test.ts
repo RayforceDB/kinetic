@@ -1,6 +1,7 @@
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
 import {migrate} from './schema';
+import {DAY,JOURNAL_DAYS,prune} from './retention';
 import {store} from './store';
 import {coordinator} from './coordinator';
 import {githubApp} from './github-app';
@@ -141,5 +142,38 @@ for(const when of ['timer','restart','reopened again'] as const)test(`failed exp
   expect(receipts()).toHaveLength(1);
   expect(writes().filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
   expect(db.query("SELECT seq FROM event WHERE type='room.message' AND subject='#task/2'").all()).toHaveLength(1);
+ }finally{db.close()}
+});
+
+for(const receipt of ['legacy pull','pending correction','new correction','existing issue pull','existing issue branch','new issue pull'])test(`replacement patch retention after republish: ${receipt}`,async()=>{
+ const {db,gh,items,restart,receipts}=fixture();
+ try{
+  const p=restart(),s=store(db),replacement=patch.replace('+new','+replacement');
+  db.run('UPDATE task SET attempts=1 WHERE id=2');
+  if(receipt.includes('issue'))db.run("UPDATE task SET kind='issue',target='main' WHERE id=2");
+  if(!['legacy pull','existing issue pull'].includes(receipt))items.pop();
+  if(receipt==='existing issue branch')gh.refs.set(`${repo} ${branchName(2)}`,p.coord.task(2)!.ref);
+  if(receipt==='pending correction'){
+   gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/`,status:502,times:1};
+   await p.publish(2,'first');
+   const pending=p.coord.task(2)!;
+   expect(pending.correction).toBe('pending');
+   gh.refs.set(`${repo} ${branchName(1)}`,pending.correction_sha!);
+  }
+  p.coord.reopen(2);
+  const now=Date.now();
+  s.write(emit=>{
+   db.run("UPDATE task SET state='done',attempts=2,patch=?,ended_at=? WHERE id=2",[replacement,now]);
+   emit('task.journal','2',{attempt:2,n:1,entries:['replacement']},false);
+   emit('task.done','2',{attempt:2});
+  });
+  await p.publish(2,'first');
+  await p.republish(2);
+  expect(receipts()).toHaveLength(1);
+  expect(p.coord.task(2)!.publish_error).toBeNull();
+  prune(db,now+JOURNAL_DAYS*DAY);
+  const fresh=receipt.startsWith('new');
+  expect(db.query('SELECT patch,compacted FROM task WHERE id=2').get()).toEqual({patch:fresh?'':replacement,compacted:fresh?1:0});
+  expect(s.since(0,1,{types:['task.journal']})[0]!.data.entries).toEqual(fresh?[]:['replacement']);
  }finally{db.close()}
 });

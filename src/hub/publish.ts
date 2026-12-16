@@ -244,18 +244,21 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return pr.html_url;
  }
 
- function savePull(t:Task,url:string){
+ // A task-scoped PR, branch or saved correction may predate the replacement
+ // patch. Only attest to the attempt when we built the commit from this result.
+ const writeAttempt=(t:Task,fresh:boolean)=>fresh&&redone(t.id)?{attempt:t.attempts}:{};
+ function savePull(t:Task,url:string,fresh=false){
   store.write(emit=>{
    db.run('UPDATE task SET pull_url=?,publish_error=NULL WHERE id=?',[url,t.id]);
-   emit('task.published',String(t.id),{url,kind:'pull_request'},true);
+   emit('task.published',String(t.id),{url,kind:'pull_request',...writeAttempt(t,fresh)},true);
   });
  }
 
- async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean):Promise<string>{
+ async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean):Promise<{url:string,fresh:boolean}>{
   const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!;
   const existing=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=1`);
   const found=Array.isArray(existing.body)?record(existing.body[0]):null;
-  if(typeof found?.html_url==='string')return found.html_url;
+  if(typeof found?.html_url==='string')return {url:found.html_url,fresh:false};
   let target=t.target??t.base;
   if(!target)target=record((await call(inst,'GET',`/repos/${repo}`)).body)?.default_branch;
   if(typeof target!=='string')throw Error('No branch to open the pull request against');
@@ -285,7 +288,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const body=[`${t.kind==='issue'?'Fixes':'Follows up on'} #${t.number}.`,'',`Proposed by the coding agents of ${credit(people)} through Kinetic (task ${t.id}, role ${t.role}). Review it like any contribution.`,'',marker(t.id)].join('\n');
   const pull=record((await call(inst,'POST',`/repos/${repo}/pulls`,{title,head:branch,base:target,body})).body);
   if(typeof pull?.html_url!=='string')throw Error('Invalid pull request response');
-  return pull.html_url;
+  return {url:pull.html_url,fresh:ref.status===404};
  }
 
  async function unlabel(t:Task,inst:number){
@@ -336,7 +339,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   });
   log({level:'info',job:'publish',task:t.id,skipped:s.reason,detail:s.message.slice(0,300)});
  };
- function saveCorrection(t:Task,sha:string){
+ function saveCorrection(t:Task,sha:string,fresh=false){
   const id=t.id;
   const url=`https://github.com/${t.repo}/pull/${t.number}`;
   const done={pushed:true as const,sha,url:`${url}/commits/${sha}`};
@@ -344,7 +347,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const saved=db.run("UPDATE task SET correction_sha=?,correction='pushed',corrected_at=?,publish_error=NULL WHERE id=? AND corrected_at IS NULL",[sha,store.now(),id]);
    if(!saved.changes)return;
    // The correction's receipt: the commit on the pull request. The pull request stays the result of the task that opened it.
-   emit('task.published',String(id),{url:done.url,kind:'correction',pull:url,sha},true);
+   emit('task.published',String(id),{url:done.url,kind:'correction',pull:url,sha,...writeAttempt(t,fresh)},true);
   });
   return done;
  }
@@ -408,13 +411,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(t.kind==='pr'){
     if(!t.corrected_at&&!pull&&t.patch.trim()){
      try{
-      const sha=await serial(`${t.repo.toLowerCase()}#${t.number}`,()=>{
+      const {sha,fresh}=await serial(`${t.repo.toLowerCase()}#${t.number}`,async()=>{
        const current=coord.task(id);
        // Never substitute a later reopened result while waiting for the branch.
        if(!current||current.state!=='done'||current.attempts!==t.attempts)throw new Skipped('superseded','Task reopened before correction.');
-       return correct(current,inst,people);
+       return {sha:await correct(current,inst,people),fresh:!current.correction_sha};
       });
-      const done=saveCorrection(t,sha);
+      const done=saveCorrection(t,sha,fresh);
       detail=`Pushed to this pull request as ${sha.slice(0,12)}: ${done.url}`;
      }catch(e){
       if(!(e instanceof Skipped||e instanceof PatchError))throw e;
@@ -430,8 +433,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    }
    else if(!pull&&t.patch.trim()){
     try{
-     pull=await openPull(t,inst,people,force);
-     savePull(t,pull);
+     const opened=await openPull(t,inst,people,force);
+     pull=opened.url;
+     savePull(t,pull,opened.fresh);
     }catch(e){
      if(e instanceof Skipped)return skip(t,e);
      if(!(e instanceof PatchError))throw e;

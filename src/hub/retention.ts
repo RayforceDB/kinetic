@@ -21,9 +21,10 @@ export function prune(db:Database,now=Date.now()):Pruned{
  // retryable until any nonempty patch has a pull or correction receipt.
  // Reopening a completed task keeps its GitHub fields. For a replacement
  // patch require a write recorded after this completion, not the old fields
- // alone. Sequence numbers distinguish events even on the same clock tick.
+ // alone. A later unnumbered receipt may just recover an earlier write.
+ // Sequence numbers distinguish events even on the same clock tick.
  const currentWrite=`EXISTS (SELECT 1 FROM event p WHERE p.subject=CAST(task.id AS TEXT) AND p.type='task.published'
-  AND coalesce(json_extract(p.data,'$.attempt'),task.attempts)=task.attempts
+  AND json_extract(p.data,'$.attempt')=task.attempts
   AND p.seq>(SELECT max(d.seq) FROM event d WHERE d.subject=p.subject AND d.type='task.done'
    AND json_extract(d.data,'$.attempt')=task.attempts)
   AND ((json_extract(p.data,'$.kind')='pull_request' AND task.pull_url IS NOT NULL)
