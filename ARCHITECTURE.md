@@ -54,7 +54,7 @@ Event types (the `data` field is JSON):
 | `task.publish_failed` | task id | `{error, tries, retry_at?}` (private): publishing failed; one retry is scheduled per failure |
 | `task.republish` | task id | `{tries, error?}` (private): `task_republish` started publishing over |
 | `task.published` | task id | `{url, kind:'comment'\|'pull_request'\|'correction', pull?, sha?}` (correction: a pull request task's commit appended to that Kinetic pull request's branch; url is the commit on it) |
-| `task.publish_skipped` | task id | `{reason, detail, step?, sha?}` (private): publishing skipped what nobody wants or what may not be written (step `correction`: not-kinetic, moved, item-closed) |
+| `task.publish_skipped` | task id | `{reason, detail, step?, sha?}` (private): publishing skipped what nobody wants or what may not be written (step `correction`: not-writer, not-kinetic, moved, item-closed) |
 | `task.abandoned` | task id | `{failures}` |
 | `node.ready` | node pin | `{agents, projects}` (private) |
 | `node.lost` | node pin | `{}` (private) |

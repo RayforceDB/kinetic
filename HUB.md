@@ -41,7 +41,7 @@ hub hears about labels through its webhook.
    - Metadata: read
    - Contents: read and write (to push a branch with an agent's change,
      merge pull requests and delete Kinetic's merged branches)
-   - Issues: read and write (to comment the result on an issue, add or
+   - Issues: read and write (to post explicit comments, add or
      remove labels when work is given from the board or by the brain, and
      close or reopen issues)
    - Pull requests: read and write (to comment on pull requests, open
@@ -517,7 +517,7 @@ secret set:
     result and a patch the target branch seems to have already. A published
     pull request task whose correction was not pushed is tried again by
     `task_republish` under the same checks (`force` skips none of them),
-    without a second comment.
+    without posting a GitHub comment.
   - subtasks are not published: their results return to the task that
     spawned them, and their contributors are credited on its result.
 

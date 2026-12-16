@@ -29,7 +29,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   patch there on each push or restart (add the label again, `item_give` or
   a rule to ask for another correction). Pull request tasks finished before
   the upgrade are published the same way, and branches an older hub left for
-  them are left alone. Issue publication is unchanged. Schema version 17.
+  them are left alone. Issue patches still open pull requests. Schema version 16.
 - A reinstalled node no longer leaves its old self on the board as a second,
   offline node beside the new one. Nodes report which machine they run on
   (`ready`'s `machine`: SHA-256 of the owner's login and the host's name,
@@ -41,7 +41,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   forget an offline node ("Forget this node", `node.forget {pin}`). Older
   nodes, which do not say their machine: once their owner has a node online,
   their offline nodes not seen for an hour fold under "N earlier nodes".
-  Schema version 16.
+  Schema version 15.
 - `kinetic status --json` prints the status as one JSON object on one line for
   scripts and monitoring (#16): pairing, hub and key, enabled/paused and why no
   work is taken, the enabled agents with their model and quota (`until` in

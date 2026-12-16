@@ -534,7 +534,7 @@ export const migrations:((db:Database)=>void)[]=[
  // version 7 both may do everything; the scope only labels who acted in the audit trail.
  db=>{if(!columns(db,'token').has('scope'))db.run("ALTER TABLE token ADD COLUMN scope TEXT NOT NULL DEFAULT 'operator' CHECK (scope IN ('operator','brain'))")},
  db=>brainSchema(db),
- // Version 9: how far each signed-in person has read each room (the board's unread marks), by
+ // Version 8: how far each signed-in person has read each room (the board's unread marks), by
  // GitHub account id: the seq of the last room.message they saw there.
  db=>db.exec(`CREATE TABLE IF NOT EXISTS room_read (
   account INTEGER NOT NULL,
@@ -543,14 +543,14 @@ export const migrations:((db:Database)=>void)[]=[
   at INTEGER NOT NULL,
   PRIMARY KEY (account, room)
  ) STRICT`),
- // Version 10: what a node says about itself for the board's Nodes view (detail: name, version,
+ // Version 9: what a node says about itself for the board's Nodes view (detail: name, version,
  // limit, paused, reason, agents, as JSON), when its socket connected, and an operator's hold (it
  // takes no new work while held).
  db=>{
   for(const [column,type] of [['detail',"TEXT NOT NULL DEFAULT '{}'"],['connected_at','INTEGER'],['hold','INTEGER NOT NULL DEFAULT 0']])
    if(!columns(db,'node').has(column))db.run(`ALTER TABLE node ADD COLUMN ${column} ${type}`);
  },
- // Version 11: what the coordinator asks of one task past its role (task.instructions, private, at
+ // Version 10: what the coordinator asks of one task past its role (task.instructions, private, at
  // most 16 KiB), and instructions item_give asked for before the webhook opened the task, kept per
  // (repo, number, role) like pending_priority.
  db=>{
@@ -564,10 +564,10 @@ export const migrations:((db:Database)=>void)[]=[
    PRIMARY KEY (repo, number, role)
   ) STRICT`);
  },
- // Version 12: the models an attempt's agent ran on, as its node reports them (task.usage models):
+ // Version 11: the models an attempt's agent ran on, as its node reports them (task.usage models):
  // JSON {model: tokens}, null until the node says.
  db=>{if(!columns(db,'attempt').has('models'))db.run('ALTER TABLE attempt ADD COLUMN models TEXT')},
- // Version 13: what a task needs on a node (requires: a JSON list of REQUIREMENTS, null for none
+ // Version 12: what a task needs on a node (requires: a JSON list of REQUIREMENTS, null for none
  // asked), a role's default for its tasks, and requires item_give asked for before the webhook
  // opened the task, kept per (repo, number, role) like pending_priority.
  db=>{
@@ -582,14 +582,14 @@ export const migrations:((db:Database)=>void)[]=[
    PRIMARY KEY (repo, number, role)
   ) STRICT`);
  },
- // Version 14: pipeline rules (rules.ts): what to open when something happens to an item, per project
+ // Version 13: pipeline rules (rules.ts): what to open when something happens to an item, per project
  // or hub-wide; rule_task, every task a rule opened, keyed so the same (item, role, head) never opens
  // twice; and a task's stale_at, when the pull request it was done for moved past its head.
  db=>{
   db.exec(rulesDdl);
   if(!columns(db,'task').has('stale_at'))db.run('ALTER TABLE task ADD COLUMN stale_at INTEGER');
  },
- // Version 15: when a pull request's known head was current on GitHub (item.head_at, its updated_at in
+ // Version 14: when a pull request's known head was current on GitHub (item.head_at, its updated_at in
  // ms), so an older head never replaces a newer one; a finished task's verdict (task.verdict: approve,
  // changes or comment, from its final message's VERDICT line); the last status told for each pull request
  // (pr_state, prs.ts), so pr.status is emitted when it changes; and the default review role asks for the
@@ -605,7 +605,7 @@ export const migrations:((db:Database)=>void)[]=[
    db.run('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,?)',[now,'role.defined','review',JSON.stringify({prompt:defaultRoles.review,version:r.version+1}),0]);
   }
  },
- // Version 16: a node that came back under a new key on the same machine (its owner reinstalled):
+ // Version 15: a node that came back under a new key on the same machine (its owner reinstalled):
  // the old pin's replaced_by is the new one (and when); and a node its owner or an operator forgot
  // (forgotten_at). Both are hidden from the Nodes view; their attempts and credit stay.
  db=>{

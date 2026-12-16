@@ -21,7 +21,7 @@ export const retryDelays=[60_000,300_000,1_800_000,7_200_000];
 // A retry, or the resumption at start, of a task that finished longer ago than this waits for task_republish.
 export const autoMaxAgeMs=24*3600_000;
 // Why a publication was skipped rather than tried (task.publish_skipped).
-// A correction is skipped as not-kinetic (not a pull request Kinetic opened from this repository, as
+// A correction is skipped as not-writer (role cannot push), not-kinetic (not a pull request Kinetic opened from this repository, as
 // its publication recorded), moved (its branch is not at the head the task was given) or item-closed.
 export type SkipReason='stale'|'superseded'|'item-closed'|'fixed-elsewhere'|'too-old'|'already-applied'|'not-kinetic'|'moved'|'not-writer';
 export class Skipped extends Error{constructor(readonly reason:SkipReason,detail:string){super(detail)}}
@@ -515,7 +515,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(!app&&t.patch.trim())throw new Refused('invalid','This hub does not act as a GitHub App');
    if(t.stale_at!==null&&o.force!==true){
     const head=db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number)?.head;
-    throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is (marked stale)`);
+    throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is under the usual correction checks`);
    }
    clearTimeout(retries.get(id));retries.delete(id);
    const was=reported(t)&&!t.publish_error;
