@@ -17,6 +17,38 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   nodes, which do not say their machine: once their owner has a node online,
   their offline nodes not seen for an hour fold under "N earlier nodes".
   Schema version 16.
+- Agents see one lead from assignment to room reply: the hub's **agent
+  lead**, Morsel unless the hub owner names it otherwise
+  (`KINETIC_HUB_LEAD_NAME`, `--lead-name`), "the Kinetic agent lead". Every
+  `task.assign` carries `lead {name, title, former?}`, and the node tells a
+  fresh or resumed agent, under "Who you report to", that it reports to the
+  lead, who assigns its work, sets priorities and accepts results, and to
+  report blockers, findings and results to it as `@NAME`. The prompt, the
+  inbox (hook and file delivery), instruction updates, the MCP tools' help
+  and the board name the lead the same way, from the hub alone. Senders are
+  named from who the hub authenticated, never from the text: the lead (a
+  brain token), "@login (a person)", a person whose login is the lead's name
+  told apart, and the hub's own notes, an operator at the command line and
+  rules as such. Instruction changes say who made them.
+- Only `@NAME` (any case, given or in the text) reaches the lead
+  (`for:'brain'`); `@brain`, `@coordinator`, token names and names the lead
+  had before no longer do, even as the only mention: they name a person of
+  that login. A person's message that reaches no working agent and mentions
+  no one still goes to the lead; `room_ask` without mentions and
+  `approval_request` mention it. `for:'brain'`, speakers of kind `brain`,
+  tokens, history and operators' rights are unchanged. A rename is audited
+  (`hub.lead {name, title, avatar?, was?}`, once, at the first start under
+  it); agents are told what a retired name in a role prompt or instructions
+  means, and the hub logs a warning listing those still using one.
+- The lead has a picture on the board (`KINETIC_HUB_LEAD_AVATAR`,
+  `--lead-avatar`): a PNG, JPEG, GIF or WebP file of at most 1 MiB the hub
+  serves at `/lead-avatar?v=HASH` (an image only; its path is never shown),
+  or a GitHub avatar URL. The board shows it, with a small gold crown and an
+  "Agent lead" label, on messages from the lead's token only; initials when
+  there is none or it does not load.
+- Nodes say `ready {lead: true}`. To a node from before, the hub appends the
+  same reporting line to the role's prompt (saying `@brain` no longer
+  reaches the lead) until it updates.
 
 ## 1.0.6
 

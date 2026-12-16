@@ -71,11 +71,14 @@ export type Waiting = {
   from: From;
   text: string;
 };
+/** The hub's agent lead: who agents report to and reach as @name (the hub owner names it). avatar: its picture, when one was given. */
+export type Lead = { name: string; title: string; avatar?: string };
 export type Viewer = { kind: "anonymous" | "person" | "brain" | "agent"; login?: string; operator: boolean; maintains: string[] };
 export type Snapshot = {
   seq: number;
   brain?: { online: boolean };
   board: {
+    lead?: Lead;
     viewer: Viewer;
     agents: { agents: number; nodes: number };
     today: { since: number; done: number } & Usage;

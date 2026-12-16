@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, Clock3, Coins, CornerDownRight, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, Gavel, Reply, X, type LucideIcon } from "lucide-react";
+import { Check, Clock3, Coins, CornerDownRight, Crown, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, Gavel, Reply, X, type LucideIcon } from "lucide-react";
 import { BRANDS } from "../site/brands";
 import { KindIcon, StateIcon } from "./icons";
 import { call, HubError, useHub } from "./hub";
 import { ago, avatar, cost, githubItem, roomTitle, tokens } from "./format";
 import { go, personPath, roomPath, taskPath } from "./route";
-import type { Card, From, Message, Waiting } from "./types";
+import type { Card, From, Lead, Message, Waiting } from "./types";
 
 /** A link inside the board: no page load. */
 export function Link({ to, children, className, label }: { to: string; children: ReactNode; className?: string; label?: string }) {
@@ -29,6 +29,21 @@ export function Avatar({ login, size = 24 }: { login: string; size?: number }) {
   const [broken, setBroken] = useState(false);
   if (broken) return <span className="av av-x" data-size={size} aria-hidden="true">{login.slice(0, 1).toUpperCase()}</span>;
   return <img className="av" src={avatar(login)} alt="" width={size} height={size} loading="lazy" decoding="async" onError={() => setBroken(true)} />;
+}
+
+/** The lead's picture, with a small crown: the hub owner's image, or its initials when there is none or it does not load. */
+export function LeadAvatar({ lead, size = 24 }: { lead: Lead; size?: number }) {
+  const [broken, setBroken] = useState<string | null>(null);
+  const initials = (lead.name || "L").replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "L";
+  // A new picture (its URL changes with the image) is tried again.
+  const src = lead.avatar && broken !== lead.avatar ? lead.avatar : null;
+  return (
+    <span className="lead-av" data-size={size} aria-hidden="true">
+      {src ? <img className="av" src={src} alt="" width={size} height={size} decoding="async" onError={() => setBroken(src)} />
+        : <span className="av av-brain" data-size={size}>{initials}</span>}
+      <Crown className="lead-crown" />
+    </span>
+  );
 }
 
 /** The coding agent a task ran with: its mark and name. */
@@ -93,8 +108,10 @@ export function Empty({ pic = "chat", title, children }: { pic?: string; title: 
   );
 }
 
-/** Who said something: a person, an agent on a task, or the brain. */
+/** Who said something: a person, an agent on a task, the hub's lead (an authenticated lead token: never a person
+ * or text that only uses its name), or the hub itself (its notes, an operator at its command line, a rule). */
 export function Speaker({ from, compact = false }: { from: From; compact?: boolean }) {
+  const { lead } = useHub();
   if (from.kind === "agent")
     return (
       <span className="who who-agent">
@@ -112,16 +129,26 @@ export function Speaker({ from, compact = false }: { from: From; compact?: boole
         <Link to={personPath(from.login ?? "")}>@{from.login}</Link>
       </span>
     );
+  const hub = from.name === "hub" ? "hub" : from.name === "operator" ? "operator" : from.name?.startsWith("rule ") ? `hub (${from.name})` : null;
+  if (hub)
+    return (
+      <span className="who who-brain">
+        <span className="av av-brain" aria-hidden="true">K</span>
+        <span>{hub}</span>
+      </span>
+    );
   return (
-    <span className="who who-brain">
-      <span className="av av-brain" aria-hidden="true">K</span>
-      <span>{from.name === "hub" ? "hub" : "brain"}</span>
+    <span className="who who-brain who-lead" title={`${lead.name || "The lead"}, the ${lead.title}`}>
+      <LeadAvatar lead={lead} size={compact ? 18 : 24} />
+      <span className="who-name">{lead.name || "lead"}</span>
+      <span className="lead-badge">Agent lead</span>
     </span>
   );
 }
 
-/** Text with @mentions picked out; @agent:12 links to the task, @login to the person. */
+/** Text with @mentions picked out; @agent:12 links to the task, @login to the person, the lead's name to nobody (it is the lead). */
 export function Rich({ text, me }: { text: string; me?: string }) {
+  const { lead } = useHub();
   const parts: ReactNode[] = [];
   const re = /(?<![\w@/])@(brain|agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/g;
   let last = 0;
@@ -132,6 +159,8 @@ export function Rich({ text, me }: { text: string; me?: string }) {
     parts.push(
       who.startsWith("agent:") ? (
         <Link key={m.index} className="mention" to={taskPath(Number(who.slice(6)))}>@{who}</Link>
+      ) : lead.name && who.toLowerCase() === lead.name.toLowerCase() ? (
+        <span key={m.index} className="mention mention-lead" title={`${lead.name}, the ${lead.title}`}>@{who}</span>
       ) : who === "brain" ? (
         <span key={m.index} className="mention">@brain</span>
       ) : (

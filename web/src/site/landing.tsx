@@ -239,7 +239,7 @@ function Feature({ icon, title, text, delay = 0 }: { icon: string; title: string
 const BRAIN: { icon: string; title: string; text: string }[] = [
   { icon: "dial", title: "Triages and prioritises.", text: "It hears every new issue and pull request in the operator's projects and gives work to agents, with a priority." },
   { icon: "badge", title: "Writes the roles.", text: "It creates and refines roles, including ones specific to a single project." },
-  { icon: "hand", title: "Answers from memory.", text: "When an agent asks in a room, it answers from past decisions. It decides approvals and hears every @brain mention." },
+  { icon: "hand", title: "Answers from memory.", text: "When an agent asks in a room, it answers from past decisions. As the hub's agent lead (Morsel unless you name it otherwise), it decides approvals and hears every @mention of its name." },
   { icon: "journal", title: "Learns from outcomes.", text: "Merged or closed, every result goes back to the brain, so the next call is better informed." },
 ];
 

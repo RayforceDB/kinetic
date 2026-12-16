@@ -153,7 +153,7 @@ export function TaskView({ id }: { id: number }) {
 
         {d.actions && d.actions.length > 0 && (
           <Section title={`Done through the App · ${d.actions.length}`} id="t-actions" icon={L.Bot}>
-            <p className="quiet small">What the brain and operators did on GitHub to this task's item and its pull request. Only operators see this.</p>
+            <p className="quiet small">What {s.lead.name || "the lead"} and operators did on GitHub to this task's item and its pull request. Only operators see this.</p>
             <ActivityList activity={d.actions} />
           </Section>
         )}
@@ -205,14 +205,15 @@ export function TaskView({ id }: { id: number }) {
   );
 }
 
-/** What the coordinator asked of this one task past its role: private, like the thread. */
+/** What the lead (or an operator) asked of this one task past its role: private, like the thread. */
 function Instructions({ d, text }: { d: TaskDetail; text: string }) {
+  const { lead } = useHub();
   const last = d.timeline.filter((e) => e.type === "task.instructed").at(-1);
   const who = last?.data?.by?.token ?? last?.data?.by?.login ?? null;
   return (
     <Section title="Instructions for this task" id="t-instr" icon={L.ClipboardList}
       action={last ? <span className="muted small">{who ? `${who}, ` : ""}{ago(last.ts)}</span> : undefined}>
-      <p className="quiet small">From the coordinator, for this task only: the agent gets them right after its role's prompt, and a change reaches a working agent at once. Private, like the thread.</p>
+      <p className="quiet small">From {lead.name || "the lead"} or an operator, for this task only: the agent gets them right after its role's prompt, and a change reaches a working agent at once. Private, like the thread.</p>
       <pre className="prompt-view instr-view">{text}</pre>
     </Section>
   );

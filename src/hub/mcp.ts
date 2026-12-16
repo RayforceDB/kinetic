@@ -7,6 +7,7 @@ import {mediaType,readText} from './http';
 import {RoomError,taskRoom,toMessage,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {createTokenLogged,mute,revokeTokenLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
+import {leadBrief,lead as defaultLead,type Lead} from '../shared/lead';
 import {isKineticLabel,ItemsError,type ItemState,type ProjectItems} from './project-items';
 import type {Capacity} from './capacity';
 import {TRIGGERS,type Rules} from './rules';
@@ -35,10 +36,12 @@ const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to w
 class ToolError extends Error{}
 
 export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,rules?:Rules,
- publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>},prs?:PrStatusApi,metrics?:MetricsApi};
+ publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>},prs?:PrStatusApi,metrics?:MetricsApi,
+ // The agent lead (shared/lead.ts): named in the tools' help, and who room_ask and approval_request reach.
+ lead?:Lead};
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
- const {db}=store,rest=restApi(db);
+ const {db}=store,rest=restApi(db),lead=options.lead??rooms.lead??defaultLead(),L=lead.name;
  const restJson=async(path:string)=>(await rest(new Request(options.origin+path))!.json());
  const id=(v:unknown)=>{const n=typeof v==='number'?v:typeof v==='string'&&/^\d{1,15}$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n))throw new ToolError('Give a task id');return n};
  const speaker=(c:Caller):Speaker=>c.kind==='brain'?{kind:'brain',name:c.name,key:'t:'+c.name}
@@ -306,9 +309,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  };
  const shared:Record<string,Tool>={
   'rooms_list':{description:'Rooms you can read, with message counts.',inputSchema:obj({}),run:(_,c)=>rooms.list(speaker(c))},
-  'room_read':{description:'Messages in a room after a sequence number. Agents see their own task thread, and elsewhere what mentions them.',
+  'room_read':{description:`Messages in a room after a sequence number. Agents see their own task thread, and elsewhere what mentions them. from says who wrote each, as the hub authenticated them: kind brain is ${L}, the ${lead.title} (name hub: the hub's own notes; operator: a hub operator), kind person a person by login, kind agent the agent on a task.`,
    inputSchema:obj({room:S,since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000}},['room']),run:(a,c)=>rooms.read(speaker(c),String(a.room),a.since??0,a.limit??200)},
-  'room_post':{description:'Post in a room. Mention @brain, @LOGIN or @agent:TASK to reach them. Answers and approval replies give reply_to.',
+  'room_post':{description:`Post in a room. Mention @${L} (the ${lead.title}), @LOGIN (a person) or @agent:TASK to reach them; @brain and token names reach no lead. Answers and approval replies give reply_to.`,
    inputSchema:obj({room:S,text:S,kind:{type:'string',enum:MESSAGE_KINDS},mentions:{type:'array',items:S},reply_to:I,decision:{type:'string',enum:['approve','deny']}},['room','text']),
    run:(a,c)=>{
     const p=check['room.post'](a);
@@ -318,10 +321,10 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  };
  const agentTools:Record<string,Tool>={
   ...shared,
-  'room_ask':{description:'Ask a question in a room and wait for the first answer (a reply to it). Returns answer null if nobody answers in time; carry on and read the room later.',
+  'room_ask':{description:`Ask a question in a room and wait for the first answer (a reply to it). Without mentions it asks @${L}, the ${lead.title}. Returns answer null if nobody answers in time; carry on and read the room later.`,
    inputSchema:obj({room:S,question:S,mentions:{type:'array',items:S},wait_seconds:waitS},['room','question']),
    run:async(a,c)=>{
-    const q=rooms.post(speaker(c),String(a.room),String(a.question),{kind:'question',mentions:Array.isArray(a.mentions)?a.mentions:['brain']});
+    const q=rooms.post(speaker(c),String(a.room),String(a.question),{kind:'question',mentions:Array.isArray(a.mentions)?a.mentions:[L]});
     return {question:q.seq,answer:await rooms.answer(q.seq,q.room,wait(a.wait_seconds,120),ended(c))};
    }},
   'task_note':{description:'Leave a note in your task thread for whoever continues this work.',inputSchema:obj({text:S},['text']),
@@ -337,7 +340,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      seq=m.seq;
     }else{
      if(typeof a.text!=='string')throw new ToolError('Give text, or request');
-     seq=rooms.post(speaker(c),room,a.text,{kind:'approval.request',mentions:['brain']}).seq;
+     seq=rooms.post(speaker(c),room,a.text,{kind:'approval.request',mentions:[L]}).seq;
     }
     coord.waiting(at.task,at.n,seq);
     const reply=await rooms.answer(seq,room,wait(a.wait_seconds,maxWaitS),ended(c),'approval.reply');
@@ -412,8 +415,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const asked=m.params?.protocolVersion;
     return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
      serverInfo:{name:'kinetic-hub',version:pkg.version},
-     instructions:c.kind==='brain'?'Run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions (item_give instructions, task_instruct), prioritise, cancel and reopen tasks; answer agents in rooms; see what agents are free for (capacity, nodes_list, node_get; hub.idle on the bus topic capacity).'
-      :`You are the agent on Kinetic task ${c.attempt.task}. Use rooms to ask and answer, task_note for whoever continues, approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
+     instructions:c.kind==='brain'?`You are ${L}, the ${lead.title}: agents report to you and reach you as @${L}. `+'Run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions (item_give instructions, task_instruct), prioritise, cancel and reopen tasks; answer agents in rooms; see what agents are free for (capacity, nodes_list, node_get; hub.idle on the bus topic capacity).'
+      :`You are the agent on Kinetic task ${c.attempt.task}. ${leadBrief(lead,true)} Use rooms to ask and answer, task_note for whoever continues, approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
    case 'ping':return ok({});
    case 'tools/list':return ok({tools:Object.entries(tools).map(([name,t])=>({name,description:t.description,inputSchema:t.inputSchema}))});

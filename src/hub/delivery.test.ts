@@ -62,7 +62,7 @@ test('a message for a running agent is pushed to its node, which reports it deli
  }finally{await h.stop()}
 });
 
-test('the coordinator\'s instructions for a task: in every task.assign, pushed to a working agent when they change, private on the board',async()=>{
+test('the lead\'s instructions for a task: in every task.assign, pushed to a working agent when they change, private on the board',async()=>{
  const {h,node,id,assign,people,events}=await world();
  try{
   expect(assign.instructions).toBeUndefined();
@@ -77,7 +77,7 @@ test('the coordinator\'s instructions for a task: in every task.assign, pushed t
   // append adds to them; the agent hears only what was added.
   const more=await h.tool(brain,'task_instruct',{task:String(id),instructions:'Done when spec/parser passes.',append:true});
   expect(more.delivered).toBe(true);
-  expect((await node.next('room.message')).text).toBe('The coordinator added to its instructions for this task:\n\nDone when spec/parser passes.');
+  expect((await node.next('room.message')).text).toBe('Morsel, the Kinetic agent lead, added to the instructions for this task:\n\nDone when spec/parser passes.');
   expect(h.hub.coord.task(id)!.instructions).toBe('Base dev; only touch src/parser.\n\nDone when spec/parser passes.');
   expect(events('task.instructed').map(e=>[e.subject,e.append,e.attempt,e.by])).toEqual([[String(id),false,1,{token:'morsel',scope:'operator'}],[String(id),true,1,{token:'morsel',scope:'operator'}]]);
   // The next attempt gets them with the task, right after the role.
@@ -103,7 +103,7 @@ test('the coordinator\'s instructions for a task: in every task.assign, pushed t
   await expect(h.tool(brain,'task_instruct',{task:'999',instructions:'x'})).rejects.toThrow('No such task');
   // Blank clears them, and the agent is told.
   expect((await h.tool(brain,'task_instruct',{task:String(id),instructions:''})).length).toBe(0);
-  expect((await node.next('room.message')).text).toContain('withdrew its instructions');
+  expect((await node.next('room.message')).text).toContain('withdrew the instructions for this task: follow your role\'s prompt and the task. You still report to Morsel.');
   expect(h.hub.coord.task(id)!.instructions).toBeNull();
   // An agent's token has no such tool.
   await expect(h.tool(again.mcp.token,'task_instruct',{task:String(id),instructions:'x'})).rejects.toThrow('Unknown tool task_instruct');
@@ -124,7 +124,7 @@ test('someone who may not read the task\'s thread does not talk into its agent',
  }finally{await h.stop()}
 });
 
-test('for:\'brain\': a person\'s message that reaches no working agent and names no other person, and every @brain',async()=>{
+test('for:\'brain\': a person\'s message that reaches no working agent and names no other person, and every @Morsel (the lead)',async()=>{
  const {h,node,id,assign,people}=await world();
  try{
   const maint=await h.board(people.maint),boss=await h.board(people.boss);
@@ -139,18 +139,21 @@ test('for:\'brain\': a person\'s message that reaches no working agent and names
   const toPerson=await post(maint,'#lobby','@boss can you look?');
   expect(toPerson.for).toBeUndefined();
   expect((await post(boss,'#lobby','looking',{reply_to:toPerson.seq})).for).toBeUndefined();
-  // @brain, and a brain token's name, always.
-  expect((await post(maint,'#lobby','@boss and @brain, thoughts?')).for).toBe('brain');
-  expect((await post(maint,thread(id),'@MorrowTeneral ping')).for).toBe('brain');
+  // The lead by its name (Morsel here), in any case, always; @brain and a brain token's name are no
+  // address of it (#54): they name a person, so the message is not the lead's.
+  expect((await post(maint,'#lobby','@boss and @Morsel, thoughts?')).for).toBe('brain');
+  expect((await post(maint,'#lobby','@boss and @brain, thoughts?')).for).toBeUndefined();
+  expect((await post(maint,thread(id),'@MorrowTeneral ping')).for).toBeUndefined();
   // Notes are for the record.
   expect((await post(maint,'#lobby','for the record',{kind:'note'})).for).toBeUndefined();
   // The agent: only when it mentions the brain.
   const agent=assign.mcp.token;
   const said=await h.tool(agent,'room_post',{room:'#lobby',text:'I am on the parser'});
   expect(said.for).toBeUndefined();
-  expect((await h.tool(agent,'room_post',{room:'#lobby',text:'@brain which branch?'})).for).toBe('brain');
+  expect((await h.tool(agent,'room_post',{room:'#lobby',text:'@morsel which branch?'})).for).toBe('brain');
+  expect((await h.tool(agent,'room_post',{room:'#lobby',text:'@brain which branch?'})).for).toBeUndefined();
   // The brain never addresses itself.
-  expect((await h.tool(brain,'room_post',{room:'#lobby',text:'@brain noted'})).for).toBeUndefined();
+  expect((await h.tool(brain,'room_post',{room:'#lobby',text:'@Morsel noted'})).for).toBeUndefined();
   // Once the task is done nobody works on it: its thread, and answers to its agent, go to the brain.
   await node.request('task.done',{task:String(id),attempt:1,output:'fixed',patch:''});
   expect((await post(maint,thread(id),'done?')).for).toBe('brain');

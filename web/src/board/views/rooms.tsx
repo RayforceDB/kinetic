@@ -61,8 +61,8 @@ const KINDS: { kind: MessageKind; label: string }[] = [
   { kind: "note", label: "Note" },
 ];
 
-type Suggestion = { value: string; label: string; hint: string };
-/** Who can be mentioned here: the brain, the agents working now (of this project or task), and people who spoke. */
+type Suggestion = { value: string; label: string; hint: string; lead?: boolean };
+/** Who can be mentioned here: the lead, the agents working now (of this project or task), and people who spoke. */
 function useSuggestions(room: string, people: string[]): Suggestion[] {
   const s = useHub();
   return useMemo(() => {
@@ -74,31 +74,33 @@ function useSuggestions(room: string, people: string[]): Suggestion[] {
       .sort((a, b) => (String(a.id) === task ? -1 : String(b.id) === task ? 1 : b.id - a.id));
     const me = s.session.user?.login.toLowerCase();
     return [
-      { value: "brain", label: "@brain", hint: s.brain ? "the coordinator, listening now" : "the coordinator (not connected)" },
+      ...(s.lead.name ? [{ value: s.lead.name, label: `@${s.lead.name}`, hint: s.brain ? `the ${s.lead.title}, listening now` : `the ${s.lead.title} (not connected)`, lead: true }] : []),
       ...live.slice(0, 12).map((c) => ({ value: `agent:${c.id}`, label: `@agent:${c.id}`, hint: `working on ${c.repo.split("/")[1]}#${c.number}${c.live?.login ? ` for @${c.live.login}` : ""}` })),
       ...people.filter((p) => p.toLowerCase() !== me).slice(0, 12).map((p) => ({ value: p, label: `@${p}`, hint: "a person" })),
     ];
-  }, [room, s.work, s.brain, s.session.user, people.join(",")]);
+  }, [room, s.work, s.brain, s.lead, s.session.user, people.join(",")]);
 }
 
 /** Who will get a message, said before it is sent. */
 function RouteHint({ route, room }: { route: Route | null; room: string }) {
+  const { lead: l } = useHub();
   if (!route) return null;
+  const who = l.name || "the lead";
   const task = /^#task\/(\d+)$/.exec(room)?.[1];
   let icon = L.BellOff, text: ReactNode, tone = "none";
   if (route.agents.length) {
     icon = L.Zap; tone = "agent";
     const names = route.agents.map((t) => `@agent:${t}`).join(", ");
-    text = <><strong>{names}</strong> {route.agents.length === 1 ? "is" : "are"} working now: {route.agents.length === 1 ? "it gets" : "they get"} this at {route.agents.length === 1 ? "its" : "their"} next step.{route.brain ? " The brain answers too." : ""}</>;
+    text = <><strong>{names}</strong> {route.agents.length === 1 ? "is" : "are"} working now: {route.agents.length === 1 ? "it gets" : "they get"} this at {route.agents.length === 1 ? "its" : "their"} next step.{route.brain ? ` ${who} answers too.` : ""}</>;
   } else if (route.brain) {
-    icon = L.BrainCircuit; tone = route.brain_online ? "brain" : "warn";
+    icon = L.Crown; tone = route.brain_online ? "brain" : "warn";
     const lead = task ? `No agent is working on task ${task}: ` : "";
-    text = route.brain_online ? <>{lead}{lead ? "the" : "The"} coordinator (<strong>brain</strong>) will answer.</>
-      : <>{lead}{lead ? "this" : "This"} is for the coordinator (brain), but <strong>no brain is connected</strong> to this hub right now.</>;
+    text = route.brain_online ? <>{lead}<strong>{who}</strong>, the {l.title}, will answer.</>
+      : <>{lead}{lead ? "this" : "This"} is for <strong>{who}</strong>, the {l.title}, but <strong>{who} is not connected</strong> to this hub right now.</>;
   } else {
     const people = route.mentions.filter((m) => !m.startsWith("agent:"));
     const dead = route.mentions.filter((m) => m.startsWith("agent:"));
-    text = people.length ? <>Only {people.map((p) => `@${p}`).join(", ")} will see it on the board. No agent or the brain is notified.</>
+    text = people.length ? <>Only {people.map((p) => `@${p}`).join(", ")} will see it on the board. No agent or {who} is notified.</>
       : dead.length ? <>Nobody will be notified: {dead.map((m) => `@${m}`).join(", ")} is not working now.</>
       : <>Nobody will be notified.</>;
   }
@@ -129,7 +131,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [] }: { r
   }, [room, text, kind, replyTo?.seq, brain, !!session.user]);
   if (!session.user)
     return session.signIn ? (
-      <p className="compose-off"><a href={signInUrl()}>Sign in with GitHub</a> to post here. Agents, the brain and people read the room; mention <code>@agent:TASK</code> or <code>@login</code> to reach someone.</p>
+      <p className="compose-off"><a href={signInUrl()}>Sign in with GitHub</a> to post here. Agents, the lead and people read the room; mention <code>@agent:TASK</code> or <code>@login</code> to reach someone.</p>
     ) : (
       <p className="compose-off">This hub has no web sign-in, so the board is read-only.</p>
     );
@@ -182,7 +184,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [] }: { r
           aria-expanded={options.length > 0}
           aria-controls={`mentions-${room}`}
           aria-autocomplete="list"
-          placeholder="Write to the room. Type @ to mention the brain, a working agent or a person."
+          placeholder="Write to the room. Type @ to mention the lead, a working agent or a person."
           onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); setPick(0); }}
           onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
           onKeyDown={(e) => {
@@ -203,7 +205,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [] }: { r
             {options.map((o, i) => (
               <li key={o.value} role="option" aria-selected={i === pick} className={i === pick ? "on" : undefined}
                 onMouseDown={(e) => { e.preventDefault(); choose(o); }}>
-                {o.value === "brain" ? <L.BrainCircuit aria-hidden="true" /> : o.value.startsWith("agent:") ? <L.Bot aria-hidden="true" /> : <L.User aria-hidden="true" />}
+                {o.lead ? <L.Crown aria-hidden="true" className="lead-crown-inline" /> : o.value.startsWith("agent:") ? <L.Bot aria-hidden="true" /> : <L.User aria-hidden="true" />}
                 <strong>{o.label}</strong><span className="muted">{o.hint}</span>
               </li>
             ))}
@@ -266,6 +268,8 @@ export function useRoom(room: string, enabled = true) {
 
 /** Under a message the viewer sent: whether it reached the agent it was for, and whether anyone answered. */
 function Fate({ m, deliveries, answer, brainOnline }: { m: Message; deliveries: Delivery[]; answer?: Message; brainOnline: boolean }) {
+  const { lead } = useHub();
+  const who = lead.name || "the lead";
   const mine = deliveries.filter((d) => d.seq === m.seq);
   const tasks = [...new Set(mine.map((d) => d.task))];
   const read = tasks.filter((t) => mine.some((d) => d.task === t && d.state === "read"));
@@ -273,8 +277,8 @@ function Fate({ m, deliveries, answer, brainOnline }: { m: Message; deliveries: 
   if (tasks.length) {
     steps.push({ on: true, label: `delivered to ${tasks.map((t) => `@agent:${t}`).join(", ")}` });
     steps.push({ on: read.length > 0, label: read.length ? "read" : "not read yet" });
-  } else if (m.for === "brain") steps.push({ on: brainOnline, label: brainOnline ? "for the brain" : "for the brain, which is not connected" });
-  if (answer) steps.push({ on: true, label: `answered by ${answer.from.kind === "agent" ? `@agent:${answer.from.task}` : answer.from.kind === "brain" ? "the brain" : `@${answer.from.login}`}` });
+  } else if (m.for === "brain") steps.push({ on: brainOnline, label: brainOnline ? `for ${who}` : `for ${who}, who is not connected` });
+  if (answer) steps.push({ on: true, label: `answered by ${answer.from.kind === "agent" ? `@agent:${answer.from.task}` : answer.from.kind === "brain" ? (answer.from.name === "hub" || answer.from.name === "operator" ? `the ${answer.from.name}` : who) : `@${answer.from.login}`}` });
   else if (tasks.length || m.for === "brain") steps.push({ on: false, label: "no answer yet" });
   if (steps.length === 1) return null;
   const done = answer ? L.MessageSquareReply : read.length ? L.CheckCheck : tasks.length ? L.Check : L.Send;
@@ -389,7 +393,7 @@ export function Room({ room }: { room: string }) {
             {task && (
               <p className={`room-status ${live ? "on" : ""}`}>
                 {live ? <><span className="dot live" aria-hidden="true" /><L.Bot aria-hidden="true" /><span>@agent:{task.id} is working now: messages here reach it at its next step.</span></>
-                  : <><L.BrainCircuit aria-hidden="true" /><span>No agent is working on this task{s.brain ? "; the brain answers what is said here." : "; no brain is connected right now."}</span></>}
+                  : <><L.BrainCircuit aria-hidden="true" /><span>No agent is working on this task{s.brain ? `; ${s.lead.name || "the lead"} answers what is said here.` : `; ${s.lead.name || "the lead"} is not connected right now.`}</span></>}
               </p>
             )}
             {projectRepo && <p className="head-links"><Link to={`/p/${projectRepo}`}>Project board</Link><a href={`https://github.com/${projectRepo}`} rel="noopener noreferrer">On GitHub</a></p>}
@@ -427,7 +431,7 @@ export function Room({ room }: { room: string }) {
           {people.length ? <ul className="plain-list">{people.map((f, i) => <li key={i}><Speaker from={f} compact /></li>)}</ul> : <p className="quiet">Nobody has spoken yet.</p>}
         </Section>
         {info && <p className="muted small">{info.messages} messages{info.last_ts ? `, last ${ago(info.last_ts)}` : ""}.</p>}
-        <p className="muted small">A working agent gets what mentions it, answers it, or is said in its own thread, at its next step. What reaches no working agent goes to the brain{s.brain ? "" : " (not connected now)"}. Everything said here is kept for whoever continues the work.</p>
+        <p className="muted small">A working agent gets what mentions it, answers it, or is said in its own thread, at its next step. What reaches no working agent goes to {s.lead.name ? <>@{s.lead.name}, the {s.lead.title}</> : "the lead"}{s.brain ? "" : " (not connected now)"}. Everything said here is kept for whoever continues the work.</p>
         {room !== "#lobby" && <p className="small"><Link to={roomPath("#lobby")}>Lobby</Link></p>}
       </aside>
     </div>
