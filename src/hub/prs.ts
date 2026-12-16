@@ -135,7 +135,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   // What the project's rules want done at this head.
   const required=rules?(await rules.required({repo,kind:'pr',number,head,base:baseRef,draft:pr.draft===true,
    bot:pr.user?.type==='Bot'||String(pr.user?.login??'').endsWith('[bot]'),labels,url,kinetic})).map(x=>x.role):[];
-  const doneAtHead=new Set(tasks.filter(t=>t.state==='done'&&t.ref===head&&t.stale_at===null).map(t=>t.role));
+  // A correction that made the head counts as its role's work at that head.
+  const doneAtHead=new Set(tasks.filter(t=>t.state==='done'&&(t.ref===head||!!head&&t.correction_sha===head&&t.correction==='pushed')&&t.stale_at===null).map(t=>t.role));
   const runningAtHead=new Set(running.filter(x=>x.current).map(x=>x.role));
   const missing=required.filter(r=>!doneAtHead.has(r));
   // What stands between it and a merge.

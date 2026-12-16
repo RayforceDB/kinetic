@@ -421,7 +421,13 @@ secret set:
     default role for its kind (`review` for a pull request, `fix` for an
     issue); `kinetic:NAME` opens one with role NAME, if the hub has that role.
     A new push to a pull request (`synchronize`) supersedes its live tasks and
-    tells their agents to stop; new tasks open at the new head. Removing the
+    tells their agents to stop; new tasks open at the new head, except for a
+    role that writes: a label that stays on a pull request asks again for a
+    role whose finished task there wrote a patch (pushed as a correction or
+    not) only when it is added again (or given with `item_give`, or opened by
+    a rule), and never for the head a role's own correction made, so a
+    correction never replays itself push after push. A role that writes
+    nothing (a review) runs once at each new head. Removing the
     label, or closing the item, cancels its tasks. Draft pull requests wait
     until they are ready for review.
 - **Start-up reconciliation**, once: the registry is synced with GitHub, every
@@ -429,16 +435,41 @@ secret set:
   tasks whose label or item is gone are cancelled. Finished tasks not yet
   published are published. There are no periodic loops.
 - **Publishing**, the moment a task is done (`task.done`):
-  - a non-empty final patch becomes a branch `kinetic/task-ID`, created by the
-    app from the task's commit with the patch applied, and a pull request
-    "Fix #N: title" (for an issue, into the default branch; for a pull
-    request, into its head branch when it is in the same repository,
-    otherwise its base). The commit has a `Co-authored-by: login
-    <ID+login@users.noreply.github.com>` trailer for every contributor, so
-    GitHub credits each of them.
+  - an issue's non-empty final patch becomes a branch `kinetic/task-ID`,
+    created by the app from the task's commit with the patch applied, and a
+    pull request "Fix #N: title" into the default branch. The commit has a
+    `Co-authored-by: login <ID+login@users.noreply.github.com>` trailer for
+    every contributor, so GitHub credits each of them.
+  - a pull request's task never opens another pull request (no stack of
+    follow-ups on follow-ups): its patch is a **correction**, one commit
+    (credited the same way) appended to the branch of that pull request, so
+    the change stays in one place for review. Only when all of these hold:
+    the pull request is from the same repository, its head branch is
+    `kinetic/task-N` and task N's recorded publication (`pull_url`) is this
+    very pull request; it is open; the task was given for that branch; and
+    the branch is still at the head the task was done for. The branch moves
+    only forward (a ref update without `force`), so work pushed meanwhile
+    is never overwritten. Otherwise nothing is written to the repository:
+    the comment says the change was not pushed and why, the patch stays
+    with the task (`task_get`), and the skip is a private
+    `task.publish_skipped {reason: not-kinetic | moved | item-closed,
+    step: correction, sha?}`. The commit is kept on the task
+    (`correction_sha`, `correction: pending`) before the branch moves, so a
+    retry after a lost answer, a crash or a restart reuses it: found on the
+    branch, or under commits pushed on top of it since (the branch is never
+    moved back), it is recorded as pushed; never a second commit.
+    Corrections of one pull request run one at a time. The receipt is the
+    correction's own (`correction: pushed`, `corrected_at`, and a public
+    `task.published {kind: correction, url, pull, sha}`): the pull request
+    remains the result of the task that opened it (`pull_url`, `result.*`).
+    GitHub's `synchronize` for the new head then makes earlier results
+    stale (except the correction's own), and the roles a label or rule asks
+    for run once at it, with GitHub's checks. A pull request task that
+    finished before an upgrade is published the same way; a branch
+    `kinetic/task-ID` an older hub left for it is left untouched.
   - the final text is posted as a comment on the pull request or issue,
     headed "Kinetic ROLE · contributed by @a, @b", with the new pull
-    request's link. @mentions and #references in agent output are
+    request's link, or the correction's commit (or why it was not pushed). @mentions and #references in agent output are
     neutralized.
   - the hub reads only what the patch touches: the task's commit
     (`git/commits`), the directories along each patched path one at a time
@@ -469,17 +500,20 @@ secret set:
     has an open or merged pull request that fixes it: another of Kinetic's,
     or anyone's whose description says "Fixes #N", from the issue's timeline
     on GitHub) or `too-old` (finished more than 24 hours ago).
-  - before opening a pull request, the hub reads the target branch: when it
+  - before opening an issue's pull request, the hub reads the target branch: when it
     has moved past the task's commit and already has every hunk of the patch
     (each hunk's new lines in one piece, wherever they moved, and none of the
     lines it removes; deleted files gone), the change landed another way and
-    is not proposed again (`already-applied`). An issue's task is then not
-    published at all; a pull request's task still posts its comment.
+    is not proposed again (`already-applied`): the task is not published at
+    all.
   - a skipped task is written as a private `task.publish_skipped {reason,
     detail, step?}`, its `publish_error` says `Skipped (REASON): ...`, and it
     is not tried again by itself. `task_republish` publishes it (it answers
     `skipped: REASON` if it is skipped again); `force` publishes a stale
-    result and a patch the target branch seems to have already.
+    result and a patch the target branch seems to have already. A published
+    pull request task whose correction was not pushed is tried again by
+    `task_republish` under the same checks (`force` skips none of them),
+    without a second comment.
   - subtasks are not published: their results return to the task that
     spawned them, and their contributors are credited on its result.
 

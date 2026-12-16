@@ -53,7 +53,8 @@ Event types (the `data` field is JSON):
 | `task.done` | task id | `{attempt, contributors:[login...], verdict?}` (verdict: approve, changes or comment, from the result's last `VERDICT:` line) |
 | `task.publish_failed` | task id | `{error, tries, retry_at?}` (private): publishing failed; one retry is scheduled per failure |
 | `task.republish` | task id | `{tries, error?}` (private): `task_republish` started publishing over |
-| `task.published` | task id | `{url, kind:'comment'\|'pull_request'}` |
+| `task.published` | task id | `{url, kind:'comment'\|'pull_request'\|'correction', pull?, sha?}` (correction: a pull request task's commit appended to that Kinetic pull request's branch; url is the commit on it) |
+| `task.publish_skipped` | task id | `{reason, detail, step?, sha?}` (private): publishing skipped what nobody wants or what may not be written (step `correction`: not-kinetic, moved, item-closed) |
 | `task.abandoned` | task id | `{failures}` |
 | `node.ready` | node pin | `{agents, projects}` (private) |
 | `node.lost` | node pin | `{}` (private) |
@@ -172,7 +173,12 @@ socket that misses two pings is closed. A closed socket is the event
   a push cannot cancel newer work.
 - **Publishing** (`publish.ts`) resolves only the patched paths, a directory
   at a time, and retries a failure once per failure (1 min, 5 min, 30 min,
-  2 h); `task_republish` starts over.
+  2 h); `task_republish` starts over. An issue's patch becomes a pull
+  request; a pull request's patch never does: it is a correction, one
+  fast-forward commit on the branch of the Kinetic pull request it was done
+  for (verified by that pull request's recorded publication, its state and
+  the head the task had), kept on the task before the branch moves so a
+  retry never writes twice, and otherwise not pushed at all.
 - **Pull request status** (`prs.ts`) puts together, per pull request at its
   head, Kinetic's results and verdicts (`task.verdict`), live and stale work,
   the roles the rules require (`rules.required`), GitHub's checks, reviews,

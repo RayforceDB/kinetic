@@ -5,6 +5,29 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- A correction on one of Kinetic's pull requests no longer opens another
+  pull request against it (stacks such as a follow-up to a follow-up, #80).
+  A pull request task's patch is appended as one commit, credited to every
+  contributor, to the branch of the Kinetic pull request it was done for,
+  only when that pull request is from the same repository, on the
+  `kinetic/task-N` branch whose task recorded this very pull request, open,
+  and still at the head the task was given; the branch only moves forward,
+  never forced. Anything else (a person's or a fork's pull request, a
+  lookalike branch, a closed one, a branch that moved) gets the comment
+  saying the change was not pushed and why, its patch kept on the hub
+  (`task.publish_skipped {step: correction}`). The commit is kept on the task
+  before the branch moves, so a lost answer, a crash or a restart never
+  writes a second one, also when commits were pushed on top meanwhile; two
+  of Kinetic's writers on one pull request take turns. The receipt
+  (`task.published {kind: correction, url, pull, sha}`, `correction`,
+  `correction_sha`, `corrected_at`) is the correction's own: the pull request
+  stays the result of the task that opened it. The new head makes earlier
+  verdicts stale (not the correction's own) and reruns the review once; a
+  label that stays on the pull request no longer replays a role that wrote a
+  patch there on each push or restart (add the label again, `item_give` or
+  a rule to ask for another correction). Pull request tasks finished before
+  the upgrade are published the same way, and branches an older hub left for
+  them are left alone. Issue publication is unchanged. Schema version 17.
 - A reinstalled node no longer leaves its old self on the board as a second,
   offline node beside the new one. Nodes report which machine they run on
   (`ready`'s `machine`: SHA-256 of the owner's login and the host's name,

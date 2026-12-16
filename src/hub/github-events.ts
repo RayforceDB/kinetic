@@ -228,9 +228,14 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    if(o)await rules.fire(['pull_request.kinetic','pull_request.opened'],ruleItem('pr',pr,o));
   })().catch(err=>log({level:'error',job:'rules',repo,number,error:String((err as Error)?.message??err).slice(0,300)}));
  });
- // Whether an item's work for a role is done: for a pull request at this head, for an issue at all.
+ // Whether a label that stays on an item still asks for a role's work (a push, reopening, the
+ // reconciliation at start): done for an issue at all; for a pull request at this head, or at a head the
+ // role's own correction made, or ever by a task of the role that wrote a patch there. A writer is asked
+ // again only explicitly (the label added again, item_give, a rule), so a persistent label never replays
+ // corrections, its own or a skipped one's, push after push. A role that writes nothing (a review) runs
+ // again at each new head. (A task that opened its own pull request before corrections existed is a writer too.)
  const finished=(repo:string,number:number,role:string,ref:string|null)=>!!db.query(
-  `SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state='done'${ref?' AND ref=?':''} LIMIT 1`)
+  `SELECT 1 FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND role=?3 AND parent IS NULL AND state='done'${ref?" AND (ref=?4 OR correction_sha=?4 OR patch<>'' OR correction IS NOT NULL OR pull_url IS NOT NULL)":''} LIMIT 1`)
   .get(...(ref?[repo,number,role,ref]:[repo,number,role]) as [string,number,string]);
  // Opens tasks for a project's labelled open items, and cancels live tasks whose label or item is gone.
  async function reconcileProject(repo:string){

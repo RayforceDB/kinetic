@@ -1,0 +1,291 @@
+import {test,expect} from 'bun:test';
+import {Database} from 'bun:sqlite';
+import {createToken} from './tokens';
+import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
+
+// A pull request task's patch is a correction: one commit appended to the branch of the Kinetic pull
+// request it was done for, never another pull request. Verification, retries after a lost answer and
+// restarts, concurrent writers, and what a new head does to earlier results and persistent labels.
+
+const user={id:42,login:'maintainer'},bot={id:99,login:'kinetic[bot]'};
+const repo='octo/project';
+const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
+const fixA=diff('src/a.ts','export const a=1;','export const a=2;');
+const readme=diff('README.md','# Project','# Project!');
+const notes=diff('NOTES.md','notes','more notes');
+type Hook=(input:string,init:RequestInit,real:typeof fetch)=>Promise<Response>|null;
+
+// GitHub calls that write to the repository or open a pull request.
+const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>/^(POST|PATCH|DELETE) \/repos\/octo\/project\/(git\/|pulls$)/.test(c));
+const commitsMade=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>c==='POST /repos/octo/project/git/commits').length;
+
+// A project whose issue #6 Kinetic fixed with pull request #1000 on its kinetic/task-N branch. hook sees every
+// GitHub call first (null: GitHub answers as usual).
+async function kineticPull(o:{db?:Database,hook?:{fn:Hook|null}}={}){
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,files:{'README.md':'# Project\n','src/a.ts':'export const a=1;\n','NOTES.md':'notes\n'}});
+ gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:['kinetic:fix'],user});
+ const hook=o.hook??{fn:null};
+ const fetch=((input:string,init:RequestInit={})=>hook.fn?.(String(input),init,gh.fetch)??gh.fetch(input,init)) as typeof globalThis.fetch;
+ const h=await startHub({fake:{...gh,fetch},publish:{delays:[30,30,30,30]},...o.db?{db:o.db}:{}});
+ await h.hub.start();
+ const c=await h.connect(h.pairNode({login:'alice',id:7}));
+ await c.request('ready',{agents:1,projects:'all'});
+ const a=await c.next('task.assign');
+ await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed.',patch:fixA});
+ await h.hub.publish.idle();
+ const origin=Number(a.task),branch=`kinetic/task-${origin}`,head=gh.refs.get(`${repo} ${branch}`)!;
+ expect(gh.pulls).toEqual([expect.objectContaining({number:1000,head:branch,base:'main'})]);
+ // GitHub's view of that pull request, as webhooks and the API show it.
+ gh.items.get(repo)!.push({number:1000,title:'Fix #6: Crash on empty input',labels:[],user:bot,pr:{head,headRef:branch}});
+ return {gh,h,c,origin,branch,head,hook,fetch};
+}
+const pr=(gh:ReturnType<typeof fakeGitHub>,n=1000)=>gh.items.get(repo)!.find(i=>i.number===n)!;
+// Labels the pull request (as a maintainer would) and has the node finish the task the label opened.
+async function label(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,name:string,n=1000){
+ pr(gh,n).labels.push(name);
+ await h.webhook('pull_request',gh.payload('labeled',repo,n,{label:{name}}));
+}
+async function finishNext(c:BusClient,output:string,patch=''){
+ const a=await c.next('task.assign');
+ await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});
+ return Number(a.task);
+}
+const openTasks=(h:StartedHub,role?:string)=>h.db.query<{id:number,role:string,ref:string},[]>("SELECT id,role,ref FROM task WHERE number=1000 AND state IN ('open','assigned','waiting') ORDER BY id").all().filter(t=>!role||t.role===role);
+
+test('a correction of a Kinetic pull request is one commit on its branch, credited; the new head invalidates old verdicts and reruns the review once, never the writer',async()=>{
+ const {gh,h,c,origin,branch,head}=await kineticPull();
+ try{
+  // A review asks for changes; a fix is asked for on the pull request (the label stays on it).
+  await label(h,gh,'kinetic:review');
+  const review=await finishNext(c,'Needs a README line.\n\nVERDICT: changes');
+  await label(h,gh,'kinetic:fix');
+  expect(h.hub.coord.task(review+1)).toMatchObject({role:'fix',kind:'pr',number:1000,ref:head,target:branch});
+  const fix=await finishNext(c,'Added it.',readme);
+  await h.hub.publish.idle();
+
+  // No other pull request or branch: the branch of #1000 moved forward by one commit, on the head the task had.
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.refs.has(`${repo} kinetic/task-${fix}`)).toBe(false);
+  const now=gh.refs.get(`${repo} ${branch}`)!;
+  expect(gh.commits.get(now)).toMatchObject({parents:[head]});
+  expect(gh.commits.get(now)!.message).toContain(`Kinetic fix task ${fix}`);
+  expect(gh.commits.get(now)!.message).toContain('Co-authored-by: alice <7+alice@users.noreply.github.com>');
+  expect(gh.fileAt(repo,branch,'README.md')).toBe('# Project!\n');
+  expect(gh.fileAt(repo,branch,'src/a.ts')).toBe('export const a=2;\n');
+  expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toEqual([`PATCH /repos/${repo}/git/refs/heads/${branch}`]);
+  // The receipt is the correction's own; the pull request stays the result of the task that opened it.
+  const url=`https://github.com/${repo}/pull/1000`;
+  expect(h.hub.coord.task(fix)).toMatchObject({pull_url:null,correction_sha:now,correction:'pushed',corrected_at:expect.any(Number),publish_error:null});
+  expect(h.hub.coord.task(origin)!.pull_url).toBe(url);
+  expect(h.hub.coord.tasksForPull(repo,1000).map(t=>t.id)).toEqual([origin]);
+  expect(events(h,'task.published').filter(e=>e.subject===String(fix))).toEqual([
+   {subject:String(fix),url:`${url}/commits/${now}`,kind:'correction',pull:url,sha:now},
+   {subject:String(fix),url:expect.stringContaining('/issues/1000#issuecomment-'),kind:'comment'},
+  ]);
+  const said=gh.comments.get(`${repo}#1000`)!.at(-1)!.body;
+  expect(said).toContain(`Pushed to this pull request as ${now.slice(0,12)}: ${url}/commits/${now}`);
+  expect(said).not.toContain('Stale');
+
+  // GitHub tells the push (twice, as a redelivery would): the review's verdict is stale and the review
+  // runs once at the new head; the fix, whose own commit the head is, stays current and is not asked again.
+  for(let i=0;i<2;i++)await h.webhook('pull_request',gh.payload('synchronize',repo,1000));
+  expect(events(h,'task.stale').map(e=>e.subject)).toEqual([String(review)]);
+  expect(h.hub.coord.task(fix)!.stale_at).toBeNull();
+  expect(openTasks(h)).toEqual([{id:expect.any(Number),role:'review',ref:now}]);
+  // A restart's reconciliation (labels still on) asks for nothing more either.
+  await h.hub.github!.reconcile();
+  expect(openTasks(h)).toEqual([{id:expect.any(Number),role:'review',ref:now}]);
+  // Republishing pushes nothing again.
+  const before=writes(gh).length;
+  expect(await h.tool(createToken(h.db,'brain'),'task_republish',{task:String(fix)})).toMatchObject({published:true,already:true,pull_url:null});
+  expect(writes(gh)).toHaveLength(before);
+ }finally{await h.stop()}
+});
+
+test('a push before or during the correction is never overwritten, no pull request is opened, and the patch is kept',async()=>{
+ const hook:{fn:Hook|null}={fn:null};
+ const {gh,h,c,branch,head}=await kineticPull({hook});
+ try{
+  // Before: the branch moved past the head the task was given.
+  await label(h,gh,'kinetic:fix');
+  const a=await c.next('task.assign');
+  const pushed=gh.push(repo,branch,{'NOTES.md':'by hand\n'});
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch:readme});
+  await h.hub.publish.idle();
+  const first=Number(a.task);
+  expect(gh.refs.get(`${repo} ${branch}`)).toBe(pushed);
+  expect(commitsMade(gh)).toBe(1);   // the issue's fix only
+  expect(gh.pulls).toHaveLength(1);
+  expect(h.hub.coord.task(first)).toMatchObject({correction:'skipped',correction_sha:null,corrected_at:null,pull_url:null,patch:readme,published_at:expect.any(Number)});
+  expect(events(h,'task.publish_skipped')).toEqual([{subject:String(first),reason:'moved',step:'correction',detail:expect.stringContaining(`is at ${pushed.slice(0,12)}, not at ${head.slice(0,12)}`)}]);
+  expect(gh.comments.get(`${repo}#1000`)!.at(-1)!.body).toContain(`The change was not pushed: `);
+  expect(gh.comments.get(`${repo}#1000`)!.at(-1)!.body).toContain(`Its patch is kept with Kinetic task ${first}.`);
+
+  // During: somebody pushes between the commit and the branch update; GitHub refuses the update.
+  pr(gh).pr!.head=pushed;
+  await h.webhook('pull_request',gh.payload('labeled',repo,1000,{label:{name:'kinetic:fix'}}));   // asked again explicitly
+  const b=await c.next('task.assign');
+  expect(h.hub.coord.task(Number(b.task))!.ref).toBe(pushed);
+  let racer='';
+  hook.fn=(input,init,real)=>{
+   if(init.method!=='PATCH')return null;
+   racer=gh.push(repo,branch,{'NOTES.md':'raced\n'});
+   return real(input,init);
+  };
+  await c.request('task.done',{task:b.task,attempt:b.attempt,output:'Done.',patch:readme});
+  await h.hub.publish.idle();
+  hook.fn=null;
+  const second=Number(b.task),kept=h.hub.coord.task(second)!.correction_sha!;
+  expect(gh.refs.get(`${repo} ${branch}`)).toBe(racer);
+  expect(gh.fileAt(repo,branch,'NOTES.md')).toBe('raced\n');
+  expect(gh.commits.get(kept)).toMatchObject({parents:[pushed]});
+  expect(h.hub.coord.task(second)).toMatchObject({correction:'skipped',corrected_at:null,pull_url:null});
+  expect(events(h,'task.publish_skipped').at(-1)).toMatchObject({subject:String(second),reason:'moved',step:'correction',sha:kept});
+  expect(gh.comments.get(`${repo}#1000`)!.at(-1)!.body).toContain(`(commit ${kept.slice(0,12)}, on no branch)`);
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.calls.filter(c=>c.startsWith('POST /repos/octo/project/git/refs'))).toHaveLength(1);   // the issue's branch only
+  // Neither writer comes back by itself: the label stays, pushes follow.
+  pr(gh).pr!.head=racer;
+  await h.webhook('pull_request',gh.payload('synchronize',repo,1000));
+  pr(gh).pr!.head=gh.push(repo,branch,{'NOTES.md':'again\n'});
+  await h.webhook('pull_request',gh.payload('synchronize',repo,1000));
+  await h.hub.github!.reconcile();
+  expect(openTasks(h,'fix')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('a lost answer, a crash before the branch moved and a restart never write a second commit; work pushed on top of the correction stays',async()=>{
+ const db=new Database(':memory:');
+ const hook:{fn:Hook|null}={fn:null};
+ const k=await kineticPull({db,hook});
+ const {gh,c,branch}=k;let h=k.h;
+ try{
+  // The branch moves, but the answer is lost; before the retry, somebody pushes on top.
+  await label(h,gh,'kinetic:fix');
+  let lost=0;
+  hook.fn=(input,init,real)=>init.method==='PATCH'&&!lost++?real(input,init).then(()=>Response.json({message:'Bad Gateway'},{status:502})):null;
+  const fix=await finishNext(c,'Done.',readme);
+  await h.hub.publish.idle();
+  hook.fn=null;
+  const made=h.hub.coord.task(fix)!.correction_sha!;
+  expect(h.hub.coord.task(fix)).toMatchObject({correction:'pending',corrected_at:null,publish_tries:1,publish_error:expect.stringContaining('502')});
+  expect(gh.refs.get(`${repo} ${branch}`)).toBe(made);
+  const onTop=gh.push(repo,branch,{'NOTES.md':'on top\n'});
+  for(let i=0;i<100&&h.hub.coord.task(fix)!.correction!=='pushed';i++)await Bun.sleep(10);
+  await h.hub.publish.idle();
+  // Reconciled: the stored commit is the correction, and the branch is not moved back.
+  expect(h.hub.coord.task(fix)).toMatchObject({correction:'pushed',correction_sha:made,corrected_at:expect.any(Number),publish_error:null});
+  expect(gh.refs.get(`${repo} ${branch}`)).toBe(onTop);
+  expect(gh.commits.get(onTop)!.parents).toEqual([made]);
+  expect(commitsMade(gh)).toBe(2);
+  expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
+  expect(gh.comments.get(`${repo}#1000`)).toHaveLength(1);
+
+  // A legacy pull request task (finished before an upgrade, publication pending; the old publisher had
+  // already made its kinetic/task-M branch): it crashes after its commit, before the branch moved.
+  pr(gh).pr!.head=onTop;
+  await h.webhook('pull_request',gh.payload('synchronize',repo,1000));
+  await h.webhook('pull_request',gh.payload('labeled',repo,1000,{label:{name:'kinetic:fix'}}));
+  const a=await c.next('task.assign');
+  const legacy=Number(a.task),legacyRef=gh.push(repo,'main',{'LEGACY.md':'old\n'});
+  gh.refs.set(`${repo} kinetic/task-${legacy}`,legacyRef);
+  gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/${branch}`,status:502,times:1};
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'More.',patch:notes.replace('-notes','-on top')});
+  await h.hub.publish.idle();
+  const kept=h.hub.coord.task(legacy)!.correction_sha!;
+  expect(kept).toMatch(/^[0-9a-f]{40}$/);
+  expect(h.hub.coord.task(legacy)).toMatchObject({correction:'pending',published_at:null,publish_tries:1});
+  expect(commitsMade(gh)).toBe(3);
+  // The hub restarts (an upgrade) on the same database; it resumes, reuses the commit and moves the branch once.
+  await c.close();await h.stop();
+  h=await startHub({fake:gh,publish:{delays:[30,30,30,30]},db});
+  await h.hub.start();
+  await h.hub.publish.idle();
+  expect(h.hub.coord.task(legacy)).toMatchObject({correction:'pushed',correction_sha:kept,published_at:expect.any(Number)});
+  expect(gh.refs.get(`${repo} ${branch}`)).toBe(kept);
+  expect(gh.fileAt(repo,branch,'NOTES.md')).toBe('more notes\n');
+  expect(commitsMade(gh)).toBe(3);
+  // Never a child pull request; the legacy branch is left as it was.
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.refs.get(`${repo} kinetic/task-${legacy}`)).toBe(legacyRef);
+  expect(gh.calls.filter(c=>c.includes(`kinetic/task-${legacy}`))).toEqual([]);
+  // Started again: nothing more.
+  await h.stop();
+  h=await startHub({fake:gh,db});
+  await h.hub.start();
+  await h.hub.publish.idle();
+  expect(commitsMade(gh)).toBe(3);
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.comments.get(`${repo}#1000`)).toHaveLength(2);
+ }finally{await h.stop()}
+});
+
+test('two of Kinetic\'s writers on the same head: the first correction lands, the other is kept, not stacked or forced',async()=>{
+ const {gh,h,c,branch,head}=await kineticPull();
+ try{
+  await h.tool(createToken(h.db,'brain'),'role_define',{name:'docs',prompt:'Fix the docs.'});
+  const c2=await h.connect(h.pairNode({login:'bob',id:8}));
+  await label(h,gh,'kinetic:fix');
+  await label(h,gh,'kinetic:docs');
+  const a=await c.next('task.assign');
+  await c2.request('ready',{agents:1,projects:'all'});
+  const b=await c2.next('task.assign');
+  // Both finish at once; their publications run side by side.
+  await Promise.all([c.request('task.done',{task:a.task,attempt:a.attempt,output:'A.',patch:readme}),c2.request('task.done',{task:b.task,attempt:b.attempt,output:'B.',patch:notes})]);
+  await h.hub.publish.idle();
+  const ts=[h.hub.coord.task(Number(a.task))!,h.hub.coord.task(Number(b.task))!];
+  const won=ts.find(t=>t.correction==='pushed')!,lost=ts.find(t=>t.correction==='skipped')!;
+  expect(won&&lost).toBeTruthy();
+  expect(gh.refs.get(`${repo} ${branch}`)).toBe(won.correction_sha!);
+  expect(gh.commits.get(won.correction_sha!)!.parents).toEqual([head]);
+  expect(lost).toMatchObject({correction_sha:null,pull_url:null});
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
+  await c2.close();
+ }finally{await h.stop()}
+});
+
+test('a pull request that is not verifiably Kinetic\'s, or is closed, gets its comment and no write',async()=>{
+ const hook:{fn:Hook|null}={fn:null};
+ const {gh,h,c,branch,head}=await kineticPull({hook});
+ try{
+  const list=gh.items.get(repo)!;
+  // A person's pull request; a kinetic/task-N branch no publication of Kinetic recorded; a fork's pull
+  // request on Kinetic's branch name; Kinetic's own, closed. (Each labelled for a fix.)
+  const other=gh.push(repo,'main',{'X.md':'x\n'});
+  gh.refs.set(`${repo} feature`,other);gh.refs.set(`${repo} kinetic/task-510`,other);
+  list.push({number:7,title:'By hand',labels:[],user,pr:{head:other,headRef:'feature'}},
+   {number:8,title:'Lookalike',labels:[],user,pr:{head:other,headRef:'kinetic/task-510'}},
+   {number:9,title:'From a fork',labels:[],user,pr:{head,headRef:branch}});
+  hook.fn=(input,init,real)=>{
+   if(!/\/pulls\/9$/.test(new URL(input).pathname)||(init.method??'GET')!=='GET')return null;
+   return real(input,init).then(r=>r.json()).then((p:any)=>Response.json({...p,head:{...p.head,repo:{id:555,full_name:'mallory/project'}}}));
+  };
+  const before=writes(gh).length;
+  const done:number[]=[];
+  for(const n of [7,8,9]){await label(h,gh,'kinetic:fix',n);done.push(await finishNext(c,'Done.',readme))}
+  await h.hub.publish.idle();
+  // Kinetic's own, closed by the time it finishes.
+  await label(h,gh,'kinetic:fix');
+  const a=await c.next('task.assign');
+  pr(gh).state='closed';
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch:readme});
+  done.push(Number(a.task));
+  await h.hub.publish.idle();
+  expect(writes(gh)).toHaveLength(before);
+  expect(gh.pulls).toHaveLength(1);
+  expect(events(h,'task.publish_skipped').map(e=>[Number(e.subject),e.reason,e.step])).toEqual([[done[0],'not-kinetic','correction'],[done[1],'not-kinetic','correction'],[done[2],'not-kinetic','correction'],[done[3],'item-closed','correction']]);
+  for(const [i,n] of [[0,7],[1,8],[2,9],[3,1000]] as const){
+   expect(h.hub.coord.task(done[i]!)).toMatchObject({correction:'skipped',pull_url:null,patch:readme,published_at:expect.any(Number)});
+   expect(gh.comments.get(`${repo}#${n}`)!.at(-1)!.body).toContain('The change was not pushed');
+  }
+  // Asked again, it is still refused: no write, no second comment, never a pull request.
+  const token=createToken(h.db,'brain');
+  for(const id of done)expect(await h.tool(token,'task_republish',{task:String(id),force:true})).toMatchObject({published:true,already:true,pull_url:null});
+  expect(writes(gh)).toHaveLength(before);
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.comments.get(`${repo}#7`)).toHaveLength(1);
+ }finally{await h.stop()}
+});

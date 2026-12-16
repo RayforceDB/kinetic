@@ -612,6 +612,14 @@ export const migrations:((db:Database)=>void)[]=[
   for(const [column,type] of [['replaced_by','TEXT'],['replaced_at','INTEGER'],['forgotten_at','INTEGER']])
    if(!columns(db,'node').has(column))db.run(`ALTER TABLE node ADD COLUMN ${column} ${type}`);
  },
+ // Version 17: a pull request's task publishes its patch as a correction, one commit appended to the
+ // Kinetic branch of that pull request (publish.ts, correct), never as another pull request. The commit
+ // written for it (correction_sha, kept before the branch moves so a retry reuses it), what became of it
+ // (correction: pending, pushed or skipped) and when it reached the branch (corrected_at).
+ db=>{
+  for(const [column,type] of [['correction_sha','TEXT'],['correction','TEXT'],['corrected_at','INTEGER']])
+   if(!columns(db,'task').has(column))db.run(`ALTER TABLE task ADD COLUMN ${column} ${type}`);
+ },
 ];
 export const prStateDdl=`
 CREATE TABLE IF NOT EXISTS pr_state (
