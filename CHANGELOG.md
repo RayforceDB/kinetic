@@ -3,7 +3,28 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.3.0
+
+Choosing which projects Kinetic works on, and finishing the loop outside it
+(design/1.3.0-plan.md).
+
+- **Projects on and off**, without touching GitHub: a switch per project on
+  the board, `project_set`, `kinetic-hub project on|off|list`.
+- **People's reviews** on a draft's pull request become a fix round; after
+  it is published the hub replies in each thread with the commit and
+  resolves the ones it addressed.
+- **A red pipeline** on a draft's pull request gets one fix round with the
+  failed jobs' logs, then `verified` or `fix-failed`, and people decide.
+- **Findings**: problems agents notice outside their task, deduplicated per
+  project, filed as issues only by people.
+- **Retrospectives** (off by default): a `retro` role reads an ended draft
+  and recommends; recommendations rank by how often they recur.
+
+Upgrading: every project stays on. Give the GitHub App **Actions: read**
+(Repository permissions) and accept it on the installations so red-pipeline
+rounds get the job logs; without it they get the checks' summaries. Schema
+version 25.
+
 
 - `kinetic-hub status` works without sudo: the install's `.env` (domain,
   version, port; no secrets) is readable by all; an older install says to
