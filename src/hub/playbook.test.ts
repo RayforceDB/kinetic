@@ -1,0 +1,27 @@
+import {test,expect} from 'bun:test';
+import {createToken} from './tokens';
+import {startHub} from './testing';
+import {catalog} from './catalog';
+
+// The lead's playbook: what a token is told on connecting, and the guide tool.
+
+test('the lead hears its playbook on connecting and from guide: catalog, instructions, drafts, why, backlog, asking',async()=>{
+ const h=await startHub({catalog:true});
+ try{
+  const lead=createToken(h.db,'morsel',Date.now(),'lead');
+  const init=await h.mcp(lead,'initialize',{protocolVersion:'2025-06-18'});
+  const said:string=init.result.instructions;
+  for(const words of ['@lead','triage first','trivial: true','one result per role per revision','RAN/CHECKED','overlaps','draft_publish','why','never more work on items already in flight','idle agents are fine','ask','never replace it','proposal the operators decide'])
+   expect(said.toLowerCase()).toContain(words.toLowerCase());
+  for(const r of catalog)expect(said).toContain(`- ${r.name} (${r.kind}):`);
+  const g=await h.tool(lead,'guide');
+  expect(said.startsWith(g.guide)).toBe(true);
+  expect(g.roles.map((r:any)=>r.name)).toEqual(catalog.map(r=>r.name));
+  const tools=(await h.mcp(lead,'tools/list')).result.tools;
+  const desc=(n:string)=>tools.find((t:any)=>t.name===n).description;
+  expect(desc('item_give')).toContain('never with more work on items in flight');
+  expect(desc('role_define')).toContain('From a lead token this is a proposal');
+  expect(desc('task_instruct')).toContain('never a new role');
+  expect(desc('draft_publish')).toContain('RAN/CHECKED');
+ }finally{await h.stop()}
+});
