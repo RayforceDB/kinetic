@@ -421,13 +421,19 @@ secret set:
     default role for its kind (`review` for a pull request, `fix` for an
     issue); `kinetic:NAME` opens one with role NAME, if the hub has that role.
     A new push to a pull request (`synchronize`) supersedes its live tasks and
-    tells their agents to stop; new tasks open at the new head, except for a
-    role that writes: a label that stays on a pull request asks again for a
-    role whose finished task there wrote a patch (pushed as a correction or
-    not) only when it is added again (or given with `item_give`, or opened by
-    a rule), and never for the head a role's own correction made, so a
-    correction never replays itself push after push. A role that writes
-    nothing (a review) runs once at each new head. Removing the
+    tells their agents to stop. A persistent label requests a fresh pass at
+    each new head, except after a writer has produced a patch on that pull
+    request (even if publication was skipped). Re-add the label or use
+    `item_give` to explicitly request another pass. A rule can request the
+    writer at a later head, but not replay it on its own correction.
+
+    The writer roles are `fix`, `revise`, `writer`, `docs`, `refactor` and
+    `perf`. Use `writer-` for custom writers, followed by a letter or digit.
+    A `review` or `audit` segment always denotes a check. Reserve writer names
+    for writers, never review gates. Other roles require a fresh pass;
+    their patches stay on the hub. A verdict cannot change a role's class:
+    a pushed correction counts as the writer's work at that SHA, but its
+    verdict belongs only to the original head. Removing the
     label, or closing the item, cancels its tasks. Draft pull requests wait
     until they are ready for review.
 - **Start-up reconciliation**, once: the registry is synced with GitHub, every
@@ -450,9 +456,9 @@ secret set:
     the branch is still at the head the task was done for. The branch moves
     only forward (a ref update without `force`), so work pushed meanwhile
     is never overwritten. Otherwise nothing is written to the repository:
-    the comment says the change was not pushed and why, the patch stays
+    the hub records the reason, the patch stays
     with the task (`task_get`), and the skip is a private
-    `task.publish_skipped {reason: not-kinetic | moved | item-closed,
+    `task.publish_skipped {reason: not-writer | not-kinetic | moved | item-closed,
     step: correction, sha?}`. The commit is kept on the task
     (`correction_sha`, `correction: pending`) before the branch moves, so a
     retry after a lost answer, a crash or a restart reuses it: found on the
@@ -467,17 +473,16 @@ secret set:
     audit must run again even when it supplied the patch. When resuming
     older work, the hub checks for an unrecorded follow-up pull request
     and restores its link instead of applying the same patch twice.
-  - the final text is posted as a comment on the pull request or issue,
-    headed "Kinetic ROLE · contributed by a, b", each name a profile link
-    rather than an @mention. It links the new pull request or correction
-    commit, or says why the correction was not pushed. @mentions and
-    #references in agent output are neutralized.
+  - Reports on both issues and pull requests stay in the task room.
+    Read the report there or in the task's output. No automatic GitHub
+    comment is needed for a review verdict or a correction receipt.
   - the hub reads only what the patch touches: the task's commit
     (`git/commits`), the directories along each patched path one at a time
     (never the whole tree, which on a large repository is more than one
     GitHub response holds) and those files, each up to 32 MiB.
-  - both steps are idempotent: the branch is named after the task and the
-    comment carries a hidden marker, so a crash never posts twice. A failure
+  - The branch name identifies the task. The hub records the room note
+    separately from GitHub publication so a retry can recover a missing
+    pull request or correction without repeating the report. A failure
     is recorded on the task (`publish_tries`, `publish_error`), written as a
     private `task.publish_failed {error, tries, retry_at?}`, and tried again
     once per failure after 1 minute, 5 minutes, 30 minutes and 2 hours (and
@@ -491,9 +496,7 @@ secret set:
     that same id. A patch that cannot be applied (a binary delta, a changed,
     deleted or corrupt binary file, one over the limits, a hunk that does not
     match) is refused as a whole before anything of it is written, with a
-    warning; the comment is still posted. `task_republish` on such a task,
-    once its patch can be applied, opens the pull request without posting
-    a second comment.
+    warning. Once the patch can be applied, `task_republish` can retry it.
   - a retry, and the resumption at start, publish only what is still wanted.
     They skip a task whose result is `stale` (its pull request moved to a
     newer head), `superseded` (newer work for the same role on the item is

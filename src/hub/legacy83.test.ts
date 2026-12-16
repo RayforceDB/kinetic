@@ -43,18 +43,15 @@ for(const posted of [false,true])test(`legacy child: recover pull receipt with c
   expect(p.coord.tasksForPull(repo,10).map(t=>t.id)).toEqual([1]);
   expect(p.coord.tasksForPull(repo,11).map(t=>t.id)).toEqual([2]);
   if(posted)expect(p.coord.task(2)).toMatchObject({comment_url:'saved',published_at:42});
-  else{
-   const body=gh.comments.get(`${repo}#10`)![0]!.body;
-   expect(body).toContain('[alice](https://github.com/alice)');expect(body).not.toContain('@alice');expect(body).toContain(`Proposed change: ${child}`);
-  }
+  else expect(p.coord.task(2)).toMatchObject({comment_url:null,published_at:null});
   const again=restart();await again.pending();await again.republish(2,{force:true});
-  expect(receipts()).toEqual([{kind:'pull_request',url:child},...posted?[]:[{kind:'comment',url:p.coord.task(2)!.comment_url}]]);
-  expect(gh.calls.filter(c=>c.startsWith('POST ')&&c.endsWith('/comments'))).toHaveLength(posted?0:1);
+  expect(receipts()).toEqual([{kind:'pull_request',url:child}]);
+  expect(gh.calls.filter(c=>c.startsWith('POST ')&&c.endsWith('/comments'))).toHaveLength(0);
   expect(writes()).toEqual([]);
  }finally{db.close()}
 });
 
-test('ambiguous, unmarked and transient child results fail closed; retry after lost comment response reuses both receipts',async()=>{
+test('ambiguous, unmarked and transient child results fail closed; restart keeps the recovered receipt without checking comments',async()=>{
  const {db,gh,items,follow,restart,receipts,writes}=fixture();
  try{
   items.push({...follow,number:12});
@@ -67,11 +64,11 @@ test('ambiguous, unmarked and transient child results fail closed; retry after l
   gh.limits.fail={call:`GET /repos/${repo}/pulls?`,status:502,times:1};
   await p.pending();expect(p.coord.task(2)!.publish_error).toContain('502');
   expect(receipts()).toEqual([]);
-  gh.limits.fail={call:`GET /repos/${repo}/issues/10/comments`,status:502,times:1};
   await p.pending();expect(receipts()).toEqual([{kind:'pull_request',url:child}]);
   gh.comments.set(`${repo}#10`,[{id:1,html_url:'existing',body:marker(2)}]);
   await restart().pending();
-  expect(receipts()).toEqual([{kind:'pull_request',url:child},{kind:'comment',url:'existing'}]);
+  expect(gh.calls.filter(c=>c.includes("/comments"))).toEqual([]);
+  expect(receipts()).toEqual([{kind:'pull_request',url:child}]);
   expect(writes()).toEqual([]);
  }finally{db.close()}
 });
@@ -96,5 +93,19 @@ test('startup with a saved comment is receipt-only, even after a lookup failure'
   items.pop();const p=restart();await p.pending();
   expect(p.coord.task(2)).toMatchObject({published_at:42,comment_url:'saved',pull_url:null,publish_error:null});
   expect(writes()).toEqual([]);expect(receipts()).toEqual([]);
+ }finally{db.close()}
+});
+
+test('a reopened writer reports its new patch without automatically pushing it',async()=>{
+ const {db,items,restart,writes}=fixture();
+ try{
+  items.pop(); // no existing follow-up pull request
+  const p=restart();
+  p.coord.reopen(2);
+  db.run("UPDATE task SET state='done',attempts=2,output='New output' WHERE id=2");
+  await p.pending();
+  await p.publish(2,'first');
+  expect(writes()).toEqual([]);
+  expect(db.query("SELECT json_extract(data,'$.text') AS text FROM event WHERE type='room.message' AND subject='#task/2'").all()).toEqual([{text:'New output'}]);
  }finally{db.close()}
 });

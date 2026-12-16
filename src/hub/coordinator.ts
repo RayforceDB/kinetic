@@ -9,6 +9,9 @@ import type {Emit,HubEvent,Store} from './store';
 // Nothing here waits or polls: pump() hands open tasks to free agents and is
 // called whenever an event could have made an assignment possible.
 
+// GitHub receipts belong to the task, not to a later result after task_reopen.
+export const redoneSQL=`EXISTS (SELECT 1 FROM event WHERE subject=CAST(task.id AS TEXT)
+ AND type='task.reopened' AND json_extract(data,'$.from')='done')`;
 export const maxFailures=3;
 export type TaskState='open'|'assigned'|'waiting'|'done'|'superseded'|'abandoned'|'cancelled';
 export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:string|null,target:string|null,role:string,title:string,body:string|null,

@@ -22,7 +22,8 @@ async function setup(role:string,label=true){
   expect((await h.webhook('pull_request',gh.payload('synchronize',repo,5))).status).toBe(200);
  };
  const heads=()=>h.db.query('SELECT ref FROM task WHERE number=5 ORDER BY id').all().map(row=>(row as {ref:string}).ref);
- return {h,pr,finish,sync,heads};
+ const reassign=()=>h.webhook('pull_request',gh.payload('labeled',repo,5,{label:{name:`kinetic:${role}`}}));
+ return {h,pr,finish,sync,heads,reassign};
 }
 
 test('a persistent review label survives a stray patch, redelivery and subsequent pushes',async()=>{
@@ -87,5 +88,41 @@ test('a custom role giving a verdict cannot approve its own correction',async()=
   await sync(b);
   expect(heads()).toEqual([a,b]);
   expect((await h.hub.prs.get(repo,5,true)).roles.some(r=>r.current&&r.verdict==='approve')).toBe(false);
+ }finally{await h.stop()}
+});
+
+for(const role of ['refactor','perf'])for(const verdict of ['comment','approve'])
+test(`${role}: ${verdict} does not replay a correction or become a current verdict`,async()=>{
+ const {h,finish,sync,heads,reassign}=await setup(role);
+ try{
+  const id=finish(a,'patch','pushed',b,verdict);
+  await sync(b); // persistent label alone
+  expect(heads()).toEqual([a]);
+  h.hub.rules.define('gate',{on:'pull_request.synchronize',roles:[{role}]});
+  await sync(b);await h.hub.github!.reconcileProject(repo);
+  expect(heads()).toEqual([a]);
+  expect(h.hub.coord.task(id)!.stale_at).toBeNull();
+  const status=await h.hub.prs.get(repo,5,true);
+  expect(status.missing_roles).toEqual([]);
+  expect(status.roles[0]).toMatchObject({writer_credit_at:b,ref:a,current:false,stale:true});
+  await reassign();
+  expect(heads()).toEqual([a,b]);
+  await sync(c);
+  expect(heads()).toEqual([a,b,c]);
+ }finally{await h.stop()}
+});
+
+for(const role of ['quality','verify','benchmark','perf-review','docs-audit','custom-gate'])
+test(`${role}: correction cannot satisfy a fresh rule pass`,async()=>{
+ const {h,finish,sync,heads,pr}=await setup(role,false);
+ try{
+  h.hub.rules.define('gate',{on:'pull_request.synchronize',roles:[{role}]});
+  const id=finish(a,'patch','pushed',b,role==='custom-gate'?null:'approve');
+  pr.head=b;
+  expect((await h.hub.prs.get(repo,5,true)).missing_roles).toEqual([role]);
+  await sync(b);await sync(b);
+  expect(h.hub.coord.task(id)!.stale_at).not.toBeNull();
+  expect(heads()).toEqual([a,b]);
+  expect((await h.hub.prs.get(repo,5,true)).missing_roles).toEqual([role]);
  }finally{await h.stop()}
 });

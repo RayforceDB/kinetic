@@ -210,9 +210,9 @@ socket that misses two pings is closed. A closed socket is the event
   gets both: the patch is applied to a fresh clone, and the journal is in
   the workspace as `.kinetic/journal.jsonl`. The prompt tells the agent to
   continue. Failures count toward abandoning (3); yields and losses do not.
-- **Results.** The final text is posted as a comment on the PR or issue,
-  crediting every contributor whose agent worked on the task. A non-empty
-  final patch becomes a pull request opened by the App, with a
+- **Results.** Review reports stay in the task room. An issue patch can
+  open a pull request. A correction can only advance the original verified
+  Kinetic branch; it never opens a nested pull request. Each commit has a
   `Co-authored-by:` trailer for every contributor (their GitHub noreply
   address), so GitHub credits each of them.
 

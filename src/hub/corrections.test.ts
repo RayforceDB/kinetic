@@ -82,9 +82,10 @@ test('a correction of a Kinetic pull request is one commit on its branch, credit
   expect(h.hub.coord.tasksForPull(repo,1000).map(t=>t.id)).toEqual([origin]);
   expect(events(h,'task.published').filter(e=>e.subject===String(fix))).toEqual([
    {subject:String(fix),url:`${url}/commits/${now}`,kind:'correction',pull:url,sha:now},
-   {subject:String(fix),url:expect.stringContaining('/issues/1000#issuecomment-'),kind:'comment'},
   ]);
-  const said=gh.comments.get(`${repo}#1000`)!.at(-1)!.body;
+  const said=events(h,"room.message").find(e=>e.report===fix).text;
+  expect(said).toContain("Added it.");
+  expect(gh.comments.size).toBe(0);
   expect(said).toContain(`Pushed to this pull request as ${now.slice(0,12)}: ${url}/commits/${now}`);
   expect(said).not.toContain('Stale');
 
@@ -118,10 +119,10 @@ test('a push before or during the correction is never overwritten, no pull reque
   expect(gh.refs.get(`${repo} ${branch}`)).toBe(pushed);
   expect(commitsMade(gh)).toBe(1);   // the issue's fix only
   expect(gh.pulls).toHaveLength(1);
-  expect(h.hub.coord.task(first)).toMatchObject({correction:'skipped',correction_sha:null,corrected_at:null,pull_url:null,patch:readme,published_at:expect.any(Number)});
+  expect(h.hub.coord.task(first)).toMatchObject({correction:'skipped',correction_sha:null,corrected_at:null,pull_url:null,patch:readme,published_at:null});
   expect(events(h,'task.publish_skipped')).toEqual([{subject:String(first),reason:'moved',step:'correction',detail:expect.stringContaining(`is at ${pushed.slice(0,12)}, not at ${head.slice(0,12)}`)}]);
-  expect(gh.comments.get(`${repo}#1000`)!.at(-1)!.body).toContain(`The change was not pushed: `);
-  expect(gh.comments.get(`${repo}#1000`)!.at(-1)!.body).toContain(`Its patch is kept with Kinetic task ${first}.`);
+  expect(events(h,"room.message").find(e=>e.report===first).text).toContain(`The change was not pushed: `);
+  expect(events(h,"room.message").find(e=>e.report===first).text).toContain(`Its patch is kept with Kinetic task ${first}.`);
 
   // During: somebody pushes between the commit and the branch update; GitHub refuses the update.
   pr(gh).pr!.head=pushed;
@@ -143,7 +144,7 @@ test('a push before or during the correction is never overwritten, no pull reque
   expect(gh.commits.get(kept)).toMatchObject({parents:[pushed]});
   expect(h.hub.coord.task(second)).toMatchObject({correction:'skipped',corrected_at:null,pull_url:null});
   expect(events(h,'task.publish_skipped').at(-1)).toMatchObject({subject:String(second),reason:'moved',step:'correction',sha:kept});
-  expect(gh.comments.get(`${repo}#1000`)!.at(-1)!.body).toContain(`(commit ${kept.slice(0,12)}, on no branch)`);
+  expect(events(h,"room.message").find(e=>e.report===second).text).toContain(`(commit ${kept.slice(0,12)}, on no branch)`);
   expect(gh.pulls).toHaveLength(1);
   expect(gh.calls.filter(c=>c.startsWith('POST /repos/octo/project/git/refs'))).toHaveLength(1);   // the issue's branch only
   // Neither writer comes back by itself: the label stays, pushes follow.
@@ -181,7 +182,7 @@ test('a lost answer, a crash before the branch moved and a restart never write a
   expect(gh.commits.get(onTop)!.parents).toEqual([made]);
   expect(commitsMade(gh)).toBe(2);
   expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
-  expect(gh.comments.get(`${repo}#1000`)).toHaveLength(1);
+  expect(gh.comments.size).toBe(0);
 
   // A legacy pull request task (finished before an upgrade, publication pending; the old publisher had
   // already made its kinetic/task-M branch): it crashes after its commit, before the branch moved.
@@ -203,7 +204,7 @@ test('a lost answer, a crash before the branch moved and a restart never write a
   h=await startHub({fake:gh,publish:{delays:[30,30,30,30]},db});
   await h.hub.start();
   await h.hub.publish.idle();
-  expect(h.hub.coord.task(legacy)).toMatchObject({correction:'pushed',correction_sha:kept,published_at:expect.any(Number)});
+  expect(h.hub.coord.task(legacy)).toMatchObject({correction:'pushed',correction_sha:kept,published_at:null});
   expect(gh.refs.get(`${repo} ${branch}`)).toBe(kept);
   expect(gh.fileAt(repo,branch,'NOTES.md')).toBe('more notes\n');
   expect(commitsMade(gh)).toBe(3);
@@ -218,7 +219,9 @@ test('a lost answer, a crash before the branch moved and a restart never write a
   await h.hub.publish.idle();
   expect(commitsMade(gh)).toBe(3);
   expect(gh.pulls).toHaveLength(1);
-  expect(gh.comments.get(`${repo}#1000`)).toHaveLength(2);
+  for(const id of [fix,legacy])expect(events(h,"room.message").filter(e=>e.report===id)).toHaveLength(1);
+  expect(gh.calls.filter(c=>c.includes("/comments"))).toEqual([]);
+  expect(gh.comments.size).toBe(0);
  }finally{await h.stop()}
 });
 
@@ -247,7 +250,7 @@ test('two of Kinetic\'s writers on the same head: the first correction lands, th
  }finally{await h.stop()}
 });
 
-test('a pull request that is not verifiably Kinetic\'s, or is closed, gets its comment and no write',async()=>{
+test('a pull request that is not verifiably Kinetic\'s, or is closed, gets its private report and no write',async()=>{
  const hook:{fn:Hook|null}={fn:null};
  const {gh,h,c,branch,head}=await kineticPull({hook});
  try{
@@ -278,14 +281,36 @@ test('a pull request that is not verifiably Kinetic\'s, or is closed, gets its c
   expect(gh.pulls).toHaveLength(1);
   expect(events(h,'task.publish_skipped').map(e=>[Number(e.subject),e.reason,e.step])).toEqual([[done[0],'not-kinetic','correction'],[done[1],'not-kinetic','correction'],[done[2],'not-kinetic','correction'],[done[3],'item-closed','correction']]);
   for(const [i,n] of [[0,7],[1,8],[2,9],[3,1000]] as const){
-   expect(h.hub.coord.task(done[i]!)).toMatchObject({correction:'skipped',pull_url:null,patch:readme,published_at:expect.any(Number)});
-   expect(gh.comments.get(`${repo}#${n}`)!.at(-1)!.body).toContain('The change was not pushed');
+   expect(h.hub.coord.task(done[i]!)).toMatchObject({correction:'skipped',pull_url:null,patch:readme,published_at:null});
+   expect(events(h,"room.message").find(e=>e.report===done[i]).text).toContain('The change was not pushed');
   }
   // Asked again, it is still refused: no write, no second comment, never a pull request.
   const token=createToken(h.db,'brain');
   for(const id of done)expect(await h.tool(token,'task_republish',{task:String(id),force:true})).toMatchObject({published:true,already:true,pull_url:null});
   expect(writes(gh)).toHaveLength(before);
   expect(gh.pulls).toHaveLength(1);
-  expect(gh.comments.get(`${repo}#7`)).toHaveLength(1);
+  expect(gh.comments.size).toBe(0);
+ }finally{await h.stop()}
+});
+
+for(const role of ['review','quality','quality-fix','writer-audit','writer-quality'])
+test(`PR correction permission: ${role}`,async()=>{
+ const {gh,h,c,branch,head}=await kineticPull();
+ try{
+  if(!h.hub.coord.role(role,repo))h.hub.coord.defineRole(role,'Check it.');
+  const before=writes(gh).length;
+  await label(h,gh,`kinetic:${role}`);
+  const id=await finishNext(c,role==='writer-quality'?'Done.\nVERDICT: comment':'Done.',readme);
+  await h.hub.publish.idle();
+  const t=h.hub.coord.task(id)!;
+  if(role==='writer-quality'){
+   expect(t.correction).toBe('pushed');
+   expect(gh.refs.get(`${repo} ${branch}`)).toBe(t.correction_sha!);
+  }else{
+   expect(t).toMatchObject({patch:readme,correction:'skipped',correction_sha:null,corrected_at:null,published_at:null});
+   expect(events(h,'task.publish_skipped')).toEqual([expect.objectContaining({subject:String(id),reason:'not-writer',step:'correction'})]);
+   expect(writes(gh)).toHaveLength(before);
+   expect(gh.refs.get(`${repo} ${branch}`)).toBe(head);
+  }
  }finally{await h.stop()}
 });

@@ -5,6 +5,8 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- Review reports stay in Kinetic task rooms instead of generating GitHub
+  comments on each check.
 - A correction on one of Kinetic's pull requests no longer opens another
   pull request against it (stacks such as a follow-up to a follow-up, #80).
   A pull request task's patch is appended as one commit, credited to every
@@ -13,8 +15,8 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   `kinetic/task-N` branch whose task recorded this very pull request, open,
   and still at the head the task was given; the branch only moves forward,
   never forced. Anything else (a person's or a fork's pull request, a
-  lookalike branch, a closed one, a branch that moved) gets the comment
-  saying the change was not pushed and why, its patch kept on the hub
+  lookalike branch, a closed one, a branch that moved) leaves the patch
+  and the reason it was not pushed on the hub
   (`task.publish_skipped {step: correction}`). The commit is kept on the task
   before the branch moves, so a lost answer, a crash or a restart never
   writes a second one, also when commits were pushed on top meanwhile; two

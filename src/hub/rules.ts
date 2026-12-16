@@ -3,10 +3,12 @@ import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
 
-// Named reviews and audits always need a fresh pass. A verdict identifies other
-// reviewers too, but the PR prompt also asks writers for one.
-export const isReview=(t:Pick<Task,'role'|'verdict'>)=>/(^|-)(review|audit)(-|$)/.test(t.role)||
- (t.verdict!=null&&!/(^|-)(fix|revise|writer|docs)(-|$)/.test(t.role));
+// Only an explicitly named writer can satisfy a rule with its own correction.
+// PR prompts ask writers for verdicts too; neither a verdict nor its absence
+// identifies the role. Unknown and compound names require a fresh pass.
+const writers=new Set(['fix','revise','writer','docs','refactor','perf']);
+export const isWriter=(role:string)=>writers.has(role)||(/^writer-[a-z0-9]/ .test(role)&&!/-(review|audit)(-|$)/.test(role));
+export const isReview=(role:string)=>!isWriter(role);
 
 // Pipeline rules (HUB.md, Rules): the follow-ups a project always wants, opened by the hub itself
 // instead of one assignment at a time. A rule says on which triggers, for which items (when), which
@@ -142,8 +144,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    // Never the same work twice: a task for this item, role and head (for an issue, any live or finished one) is enough.
    // A writer's correction is its own work, but never a review of the resulting head.
    const had=i.kind==='pr'
-    ?db.query<Pick<Task,'id'|'role'|'ref'|'verdict'>,[string,number,string,string]>("SELECT id,role,ref,verdict FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND role=?3 AND (ref=?4 OR correction_sha=?4) AND parent IS NULL ORDER BY id DESC").all(i.repo,i.number,r.role,head)
-      .find(t=>t.ref===head||!isReview(t))
+    ?db.query<Pick<Task,'id'|'role'|'ref'>,[string,number,string,string]>("SELECT id,role,ref FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND role=?3 AND (ref=?4 OR correction_sha=?4) AND parent IS NULL ORDER BY id DESC").all(i.repo,i.number,r.role,head)
+      .find(t=>t.ref===head||!isReview(t.role))
     :db.query<{id:number},[string,number,string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(i.repo,i.number,r.role);
    if(had){skipped.push({role:r.role,reason:'exists',task:String(had.id)});continue}
    if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND head=?').get(i.repo,i.number,r.role,head)){skipped.push({role:r.role,reason:'exists'});continue}
@@ -239,8 +241,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     // Only the head the pull request is at now makes others stale, never an older one told late.
     const now=coord.currentHead(repo,number);
     if(now&&now!==head)return 0;
-    const rows=db.query<Pick<Task,'id'|'role'|'ref'|'verdict'|'correction_sha'>,[string,number,string]>("SELECT id,role,ref,verdict,correction_sha FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL AND state='done' AND ref<>?3 AND stale_at IS NULL").all(repo,number,head)
-     .filter(t=>t.correction_sha!==head||isReview(t));
+    const rows=db.query<Pick<Task,'id'|'role'|'ref'|'correction_sha'>,[string,number,string]>("SELECT id,role,ref,correction_sha FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL AND state='done' AND ref<>?3 AND stale_at IS NULL").all(repo,number,head)
+     .filter(t=>t.correction_sha!==head||isReview(t.role));
     for(const t of rows){
      db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);
      emit('task.stale',String(t.id),{repo,number,ref:t.ref,head},true);
@@ -262,7 +264,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    if(app&&t.kind==='pr'&&t.patch.trim()&&!t.pull_url&&t.correction!=='skipped'){
     // Never dispatch against the pre-patch head while publication is pending.
     // A reviewer must finish a fresh pass before its own chain can continue.
-    if(t.correction!=='pushed'||!t.correction_sha||item?.head!==t.correction_sha||isReview(t))return [];
+    if(t.correction!=='pushed'||!t.correction_sha||item?.head!==t.correction_sha||isReview(t.role))return [];
     ref=t.correction_sha;
    }
    return api.fire([trigger],{repo:t.repo,kind:t.kind,number:t.number,head:t.kind==='pr'?ref:null,base:t.base,draft:item?.draft===1,bot:!!item?.author?.endsWith('[bot]'),

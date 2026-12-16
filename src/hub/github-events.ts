@@ -234,9 +234,9 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  const finished=(repo:string,number:number,role:string,ref:string|null)=>{
   const done="FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND role=?3 AND parent IS NULL AND state='done'";
   if(!ref)return !!db.query(`SELECT 1 ${done} LIMIT 1`).get(repo,number,role);
-  return db.query<Pick<Task,'ref'|'role'|'verdict'>,[string,number,string,string]>(
-   `SELECT ref,role,verdict ${done} AND (ref=?4 OR correction_sha=?4 OR patch<>'' OR correction IS NOT NULL OR pull_url IS NOT NULL)`)
-   .all(repo,number,role,ref).some(t=>t.ref===ref||!isReview(t));
+  return db.query<Pick<Task,'ref'|'role'>,[string,number,string,string]>(
+   `SELECT ref,role ${done} AND (ref=?4 OR correction_sha=?4 OR patch<>'' OR correction IS NOT NULL OR pull_url IS NOT NULL)`)
+   .all(repo,number,role,ref).some(t=>t.ref===ref||!isReview(t.role));
  };
  // Opens tasks for a project's labelled open items, and cancels live tasks whose label or item is gone.
  async function reconcileProject(repo:string){
