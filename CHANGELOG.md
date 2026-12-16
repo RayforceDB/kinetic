@@ -18,6 +18,49 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   their offline nodes not seen for an hour fold under "N earlier nodes".
   Schema version 16.
 
+- Start-up reconciliation no longer cancels a task as `no longer labelled`
+  when a pipeline rule opened it (a rule's task has no label), when it was
+  opened while the scan ran, or when GitHub's label listing lags. Before, every
+  live task missing from the listings was cancelled as `no longer labelled`.
+  Now such a task's item is read again, and the first of these that applies
+  decides: if the item cannot be read, the task is kept; if it is deleted
+  (404 or 410), the task is cancelled as `gone`; if it is closed, as
+  `closed`; if a rule opened the task, it is kept; if no label asks for its
+  role, it is cancelled as `no longer labelled`; if the item is a draft pull
+  request, as `draft`. `gone` and `draft` are new reasons, and `closed` is new
+  at start-up. Webhooks are unchanged: removing a label still cancels that
+  role's tasks, rule tasks included, as `unlabeled`, and marking a pull
+  request as a draft or deleting an issue still cancels nothing until the
+  next start-up.
+- Start-up reconciliation now catches up on a push to a pull request whose
+  tasks were left at an older head. Before, a pull request pushed to while
+  the hub was down kept its tasks at the old head, and their results were
+  published as current. Now, at start-up, the hub replays `synchronize` at
+  the head GitHub reports for an open pull request when the hub recorded
+  another head for a labelled pull request, or when the pull request has a
+  live task at an older head. A live older-head task triggers the replay even
+  if the `synchronize` webhook did arrive (say, for a role nothing reopened at
+  the new head). The replay records the new head, so results finished on an
+  old head are stale; rules on `pull_request.synchronize` or
+  `pull_request.kinetic` open their roles at the new head, including rules
+  defined after that push, and so do `kinetic` labels for roles not done
+  there yet. Each new task supersedes its role's old task. A role nothing
+  reopens keeps its old task, whose result is marked stale. Not every missed
+  push is replayed: one to an unlabelled pull request with no live task, or to
+  a draft with no live task, is not, and its recorded head stays where it
+  was. Only the current head is replayed, not each push in between. A rule
+  never opens a role at a head where the pull request already has a task for
+  that role, in any state, so a further start-up opens nothing twice by rule;
+  a label skips a role that is live or done at that head. An unchanged or
+  unreadable head changes nothing, and a webhook that arrives during the read
+  wins. The replay records GitHub's answer like any read of the API, so
+  pull request heads still only move forward: an answer whose `updated_at`
+  is no newer than the head the hub recorded replays nothing. A webhook for
+  a newer head also wins over a labelled pull request read
+  at an older head, and over a replay still waiting for the changed files a
+  rule's `paths` needs: neither opens work at the older head afterwards, so
+  the newer head's tasks are not superseded.
+
 ## 1.0.6
 
 - The hub no longer announces a release GitHub has not published: its own

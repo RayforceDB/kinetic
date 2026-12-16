@@ -101,6 +101,74 @@ test('start-up reconciles once: registry, labelled items, and tasks whose label 
  }finally{await h.stop()}
 });
 
+// Issue #21: a task the label listings miss is checked against its item as it is now before it ends.
+test('start-up keeps work labelled while it scans or missed by a lagging listing, and ends what is really gone',async()=>{
+ const {gh}=world();
+ const fetch=gh.fetch;
+ // Switches on GitHub's side: a label added while the scan runs, a listing that lags, an item that cannot be read.
+ let midScan:null|(()=>Promise<void>)=null,lagging:string|null=null,broken:number|null=null;
+ gh.fetch=(async(input:string,init:RequestInit={})=>{
+  const url=new URL(String(input));
+  if(lagging&&url.pathname==='/repos/octo/project/issues'&&url.searchParams.get('labels')===lagging)return Response.json([]);
+  if(broken!==null&&url.pathname===`/repos/octo/project/issues/${broken}`)return Response.json({message:'Server Error'},{status:502});
+  // The first pull request read is after every listing: the label is added and its webhook delivered then.
+  if(midScan&&/^\/repos\/octo\/project\/pulls\/\d+$/.test(url.pathname)){const f=midScan;midScan=null;await f()}
+  return fetch(input,init);
+ }) as typeof gh.fetch;
+ const h=await startHub({fake:gh});
+ const reasons=()=>Object.fromEntries(events(h,'task.cancelled').map(e=>[e.subject,e.reason]));
+ const state=(n:number,role:string)=>tasks(h).filter(t=>t.number===n&&t.role===role).map(t=>t.state);
+ try{
+  await h.hub.start();
+  expect(tasks(h).map(t=>[t.number,t.role,t.state])).toEqual([[5,'review','open'],[6,'fix','open']]);
+  // A label added to #7 after its listing was read, its webhook opening the task while the scan runs.
+  midScan=async()=>{
+   gh.items.get('octo/project')![2]!.labels.push('kinetic:fix');
+   await h.webhook('issues',gh.payload('labeled','octo/project',7,{label:{name:'kinetic:fix'}}));
+  };
+  let r=await h.hub.github.reconcile();
+  expect(midScan).toBeNull();
+  expect(r).toMatchObject({cancelled:0,failed:0});
+  expect(state(7,'fix')).toEqual(['open']);
+  // The listing for kinetic:fix lags behind GitHub: #6 and #7 still carry the label when asked one by one.
+  lagging='kinetic:fix';
+  r=await h.hub.github.reconcile();
+  expect(r).toMatchObject({cancelled:0,failed:0});
+  expect([state(6,'fix'),state(7,'fix')]).toEqual([['open'],['open']]);
+  expect(reasons()).toEqual({});
+  // An item that cannot be read now is left for later, even with its label gone.
+  lagging=null;
+  gh.items.get('octo/project')![2]!.labels=['bug'];
+  broken=7;
+  expect(await h.hub.github.reconcile()).toMatchObject({cancelled:0,failed:0});
+  expect(state(7,'fix')).toEqual(['open']);
+  broken=null;
+  // Controls: a label really taken off, an item closed, a labelled pull request turned draft while the hub was down.
+  expect(await h.hub.github.reconcile()).toMatchObject({cancelled:1});
+  expect(state(7,'fix')).toEqual(['cancelled']);
+  gh.items.get('octo/project')![1]!.state='closed';
+  gh.items.get('octo/project')![0]!.pr!.draft=true;
+  expect(await h.hub.github.reconcile()).toMatchObject({opened:0,cancelled:2});
+  expect([state(5,'review'),state(6,'fix')]).toEqual([['cancelled'],['cancelled']]);
+  const id=(n:number)=>String(tasks(h).find(t=>t.number===n)!.id);
+  expect(reasons()).toEqual({[id(7)]:'no longer labelled',[id(6)]:'closed',[id(5)]:'draft'});
+ }finally{await h.stop()}
+});
+
+test('start-up supersedes a labelled pull request\'s task at an old head and cancels one for a deleted item',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  // While the hub was down #5 got a new head and #6 was deleted.
+  gh.items.get('octo/project')![0]!.pr!.head='c'.repeat(40);
+  gh.items.get('octo/project')!.splice(1,1);
+  expect(await h.hub.github.reconcile()).toMatchObject({opened:1,cancelled:1,failed:0});
+  expect(tasks(h).map(t=>[t.number,t.ref.slice(0,1),t.state])).toEqual([[5,'b','superseded'],[6,expect.any(String),'cancelled'],[5,'c','open']]);
+  expect(events(h,'task.cancelled').map(e=>e.reason)).toEqual(['gone']);
+ }finally{await h.stop()}
+});
+
 test('a finished task is published: a pull request with co-author trailers, then a crediting comment, once',async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh});
