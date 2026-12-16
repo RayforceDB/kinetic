@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {applyPatch,blobId,maxBinaryBytes,maxBinaryTotal,patchContained,PatchError} from './patch';
+import {applyPatch,blobId,maxBinaryBytes,maxBinaryTotal,patchContained,patchPaths,PatchError} from './patch';
 import {fixtureBytes,gitBlobId,gitLiteral,newBinaryDiff} from './testing';
 
 const files:Record<string,string>={'a.txt':'one\ntwo\nthree\nfour\nfive\n','old.txt':'gone\n','name.txt':'same\n','tail.txt':'no newline'};
@@ -95,4 +95,25 @@ test('patchContained: a binary file is there only with the same bytes',async()=>
  expect(await patchContained(patch,async p=>p==='t.bin'?{content:text.toString()}:null)).toBe(true);
  expect(await patchContained(patch,async p=>p==='t.bin'?{content:'other\n'}:null)).toBe(false);
  expect(await patchContained(patch,async()=>null)).toBe(false);
+});
+
+test('patchPaths: the paths a patch names, from its headers, binaries skipped and never decoded',()=>{
+ const text=[
+  'diff --git a/a.txt b/a.txt','index 1111111..2222222 100644','--- a/a.txt','+++ b/a.txt',
+  // Hunk lines that look like headers are counted as content, not read as paths.
+  '@@ -1,2 +1,2 @@','--- a/not-a-path.txt','+++ b/not-a-path.txt',' one',
+  'diff --git a/name.txt b/renamed.txt','similarity index 100%','rename from name.txt','rename to renamed.txt',
+  'diff --git "a/sp ace.md" "b/sp ace.md"','--- "a/sp ace.md"','+++ "b/sp ace.md"','@@ -1 +1 @@','-x','\\ No newline at end of file','+y',
+  'diff --git a/old.txt b/old.txt','deleted file mode 100644','--- a/old.txt','+++ /dev/null','@@ -1 +0,0 @@','-gone',
+ ].join('\n')+'\n';
+ expect(patchPaths(text).sort()).toEqual(['a.txt','name.txt','old.txt','renamed.txt','sp ace.md']);
+ const one=fixtureBytes(3248,1);
+ // A binary the hub would refuse (wrong blob id, over the bound, a delta) still names its path: nothing is decoded.
+ const wrongId=newBinaryDiff('test/golden/one.bin',one,{id:'f'.repeat(40)});
+ const tooBig=`diff --git a/test/big.bin b/test/big.bin\nnew file mode 100644\nindex ${'0'.repeat(40)}..${'1'.repeat(40)}\nGIT binary patch\nliteral ${maxBinaryTotal*2}\nzcmXp\n\nliteral 0\nHcmV?d00001\n\n`;
+ const delta='diff --git a/test/d.bin b/test/d.bin\nindex 1111111..2222222 100644\nGIT binary patch\ndelta 12\nzcmXp\n\ndelta 0\nHcmV?d00001\n\n';
+ expect(patchPaths(newBinaryDiff('test/golden/two.bin',one)+wrongId+tooBig+delta)).toEqual(['test/golden/two.bin','test/golden/one.bin','test/big.bin','test/d.bin']);
+ expect(()=>patchPaths('not a diff')).toThrow(PatchError);
+ expect(()=>patchPaths('diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@\n one\n')).toThrow('Truncated hunk');
+ expect(patchPaths('')).toEqual([]);
 });

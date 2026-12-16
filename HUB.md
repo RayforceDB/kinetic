@@ -436,6 +436,31 @@ secret set:
     otherwise its base). The commit has a `Co-authored-by: login
     <ID+login@users.noreply.github.com>` trailer for every contributor, so
     GitHub credits each of them.
+  - partial work on an issue does not close it: a patch that touches only
+    documentation (`docs/`, `doc/`, Markdown, reStructuredText, AsciiDoc,
+    README, CHANGELOG, ...), only tests (`test/`, `tests/`, `spec/`,
+    `*.test.*`, `*_test.*`, `test_*`, `*Test.java`, ...) or both, or whose
+    final message has a line `SCOPE: partial`, gets "Docs for #N: title",
+    "Tests for #N: title", "Docs and tests for #N: title" or "Part of #N:
+    title" as its commit subject and pull request title, and a description
+    that says it is partial work leaving the issue open, never "Fixes #N".
+    The line may be Markdown (`**SCOPE:** partial`, `- \`Scope: partial\``,
+    `## SCOPE: partial`), and any case. A line `SCOPE: fix`, with nothing
+    after it, makes any patch a fix (an issue about the docs); when lines
+    disagree, partial wins. Only the paths the patch names count, binary
+    files included (a golden fixture under `test/` is a test); a binary's
+    bytes are not read for this, so the answer is the same whether or not
+    the hub can apply it. The paths are a conservative guess: a fix that
+    only changes Markdown or test files (a docs or test-suite issue) is
+    taken as partial and leaves its issue open unless it says `SCOPE: fix`,
+    and nodes older than this change, whose agents are not told about
+    `SCOPE`, get that guess alone: a partial source change from them still
+    says "Fixes #N". Credit, the branch, the marker and the
+    label coming off are the same as for a fix, and partial work does not
+    make a later fix `fixed-elsewhere`. A branch or pull request an earlier
+    attempt left with a closing subject or description is not rewritten:
+    the new pull request's description and the comment say it still closes
+    the issue, and the hub logs a warning.
   - the final text is posted as a comment on the pull request or issue,
     headed "Kinetic ROLE · contributed by @a, @b", with the new pull
     request's link. @mentions and #references in agent output are
@@ -1191,7 +1216,7 @@ current head, read through the App and kept for 15 seconds:
 | `reviews {state, reviews [{author, state, commit_id, current}]}` | Each reviewer's standing review on GitHub; `state` is `changes_requested` if anyone's is, else `approved`, `commented` or `none` |
 | `mergeable`, `mergeable_state` | GitHub's |
 | `review_decision`, `merge_state_status` | GitHub's verdict through GraphQL (`REVIEW_REQUIRED`, `APPROVED`, `CHANGES_REQUESTED`; `CLEAN`, `BLOCKED`, `BEHIND`, ...), when the installation's token can ask it; otherwise null |
-| `linked_issues` | "Fixes #N", "closes #N", "resolves #N", and the issue a Kinetic fix came from |
+| `linked_issues` | "Fixes #N", "closes #N", "resolves #N", and the issue a Kinetic fix came from (not one its partial work leaves open) |
 | `depends_on [{number, why: body\|stacked, state, merged, url}]` | "Depends on #N", "follow-up to #N", "stacked on #N", "based on #N", "blocked by #N", "requires #N"; or stacked: its base branch is another pull request's head branch |
 | `blockers [{kind, detail}]`, `ready_to_merge` | What stands between it and a merge; ready when nothing does and GitHub's merge state is `clean`, `has_hooks` or `unstable` (only checks that are not required fail) |
 
