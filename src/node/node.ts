@@ -14,7 +14,7 @@ import {hostName,machineOf} from './machine';
 import {projectScope,type Scope} from './project-scope';
 import {formatHours,limitState} from './limits';
 import {serve} from './control';
-import {agentChoice,blocked,readAgents,setAgent} from './agents';
+import {agentChoice,blocked,boundQuotas,quotaBlock,readAgents,setAgent} from './agents';
 import {agentBin,harness,stateDir,type AgentName} from './harness';
 import {detectTools} from './toolchain';
 import {network,type NetworkMode} from './network';
@@ -52,6 +52,7 @@ export function startNode(o:NodeOptions){
  const box=outbox(db);
  // This process runs nothing yet: what the attempt log still shows as running ended with the last one.
  closeLeftOpen(db,(o.now??(()=>new Date()))());
+ boundQuotas(db,now());
  // Every run whose agent has not ended, keyed TASK#ATTEMPT. replaced: the hub gave its task a new
  // attempt here, which holds the slot now; the old one is stopping.
  const runs=new Map<string,{a:TaskAssign,run:AgentRun,started:number,continued:boolean,agent:AgentName,replaced?:boolean}>();
@@ -174,9 +175,11 @@ export function startNode(o:NodeOptions){
  // the workspace goes as a last checkpoint, and the outbox keeps flushing.
  // One agent out of quota takes no work until its reset; the others keep working.
  function blockAgent(name:AgentName,until:number){
-  if(agentChoice(db,name).quotaUntil!==null)return;
-  setAgent(db,name,{quotaUntil:until});
-  record(db,'settings',`${harness(name).limit} · ${name} takes ${until?`work again at ${new Date(until).toLocaleString()}`:'no work until kinetic resume'}`);
+  // Without a reset time ahead, it rests QUOTA_FALLBACK; a block that has ended is no block.
+  const at=quotaBlock(agentChoice(db,name),until,now());
+  if(at===null)return;
+  setAgent(db,name,{quotaUntil:at});
+  record(db,'settings',`${harness(name).limit} · ${name} takes work again at ${new Date(at).toLocaleString()}${until>now().getTime()?'':' (no reset time reported)'}`);
  }
  function cancel(c:TaskCancel){
   const r=runs.get(`${c.task}#${c.attempt}`);if(!r)return;

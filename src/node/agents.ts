@@ -2,12 +2,13 @@ import type {Database} from 'bun:sqlite';
 import {AGENT_NAMES,HARNESSES,isAgentName,type AgentName} from './harness';
 
 // Which agent CLIs the contributor enabled, a model they chose for one, and an agent that ran out
-// of quota (until a time, or until kinetic resume). One out of quota leaves the others working;
+// of quota (until a time; 0, until kinetic resume, is left from older nodes). One out of quota leaves the others working;
 // the node offers no capacity only when none of the enabled ones can run.
 const TABLE=`CREATE TABLE IF NOT EXISTS node_agents(name TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,quota_until INTEGER,model TEXT)`;
 // off: the contributor turned it off themselves, so a later sign-in does not turn it back on.
 export type AgentChoice={name:AgentName,enabled:boolean,quotaUntil:number|null,model:string|null,off:boolean};
-// quotaUntil: null when not blocked; 0 means blocked until the contributor resumes.
+// quotaUntil: null when not blocked; 0 means blocked until the contributor resumes (older nodes wrote it
+// for a limit without a reset time; quotaBlock gives one a bounded rest instead).
 
 function table(db:Database){
  db.run(TABLE);
@@ -41,6 +42,20 @@ export function setAgent(db:Database,name:AgentName,change:Partial<Omit<AgentCho
 /** Lifts every quota block: the contributor knows best when their plans have room again. */
 export function clearQuotas(db:Database){table(db);db.run('UPDATE node_agents SET quota_until=NULL')}
 export const blocked=(a:AgentChoice,now:Date)=>a.quotaUntil!==null&&(a.quotaUntil===0||a.quotaUntil>now.getTime());
+/** How long an agent rests after a usage limit that gives no reset time still ahead (none, or one already past). */
+export const QUOTA_FALLBACK=30*60_000;
+/**
+ * The block after a usage limit (epoch ms), or null to keep the one there. `until` is the reset the
+ * agent reported (0: none). A block that has ended counts as none, so a later limit blocks again;
+ * one in force only moves to a later reported reset; a block until kinetic resume stays.
+ */
+export function quotaBlock(a:AgentChoice,until:number,now:Date):number|null{
+ const t=now.getTime(),at=until>t?until:t+QUOTA_FALLBACK;
+ if(!blocked(a,now))return at;
+ return a.quotaUntil!==0&&until>t&&until>a.quotaUntil!?until:null;
+}
+/** At start: a block until kinetic resume, which older nodes wrote for a limit without a reset time, rests QUOTA_FALLBACK from now instead. */
+export function boundQuotas(db:Database,now:Date){table(db);db.run('UPDATE node_agents SET quota_until=? WHERE quota_until=0',[now.getTime()+QUOTA_FALLBACK])}
 /** The enabled agents that may take work now, in the contributor's order. */
 export const usable=(db:Database,now=new Date())=>readAgents(db).filter(a=>a.enabled&&!blocked(a,now)).map(a=>a.name);
 export const parseAgentNames=(words:string[]):AgentName[]=>{

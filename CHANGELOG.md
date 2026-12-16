@@ -17,6 +17,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   nodes, which do not say their machine: once their owner has a node online,
   their offline nodes not seen for an hour fold under "N earlier nodes".
   Schema version 16.
+- An agent that runs out of quota again after its first rest ended rests
+  again: before, the node kept the old, ended block, went on offering that
+  agent and the hub handed the task straight back, attempt after attempt,
+  each ending on the same limit. A usage limit that gives no reset time, or
+  one already past, rests that agent 30 minutes (before: no reset time meant
+  until `kinetic resume`, a past one not at all); a later reset reported
+  meanwhile extends it. Only that agent rests: the node's other agents keep
+  its capacity. A block until `kinetic resume` left by an older node becomes
+  30 minutes from the node's start, so `ready`'s `agents_detail[].until` from
+  these nodes is always a time (0, until resumed, comes only from older nodes).
 
 ## 1.0.6
 

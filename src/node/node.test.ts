@@ -12,7 +12,7 @@ import {busClient} from './bus-client';
 import {outbox} from './outbox';
 import {device} from './pair';
 import {writeSettings,pause,recordStart,recordEnd} from './settings';
-import {agentChoice,setAgent} from './agents';
+import {agentChoice,setAgent,QUOTA_FALLBACK} from './agents';
 import {changeScope} from './project-scope';
 import {notify,watch} from './control';
 import {recent} from './activity';
@@ -34,12 +34,12 @@ function paired(){
  writeSettings(db,{enabled:true,agents:2});
  return {dir,db,key:privateKey,publicKey:pub};
 }
-function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string},agents?:('claude'|'codex'|'gemini'|'opencode')[],env?:Record<string,string>,tools?:()=>Promise<Record<string,string>>}={}){
+function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string},agents?:('claude'|'codex'|'gemini'|'opencode')[],env?:Record<string,string>,tools?:()=>Promise<Record<string,string>>,now?:()=>Date}={}){
  const s=paired(),bus=fakeBus({devices:[s.publicKey],ack:over.ack});
  if(over.agents)for(const a of ['claude','codex','gemini','opencode'] as const)setAgent(s.db,a,{enabled:over.agents.includes(a)});
  const log=mkdtempSync(join(root,'calls-')),socket=join(s.dir,'node.sock');
  const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins,state:s.dir,work:join(s.dir,'work'),gitBase,socket,env:{FAKE_MODE:mode,FAKE_LOG:log,...over.env},
-  tools:over.tools??(async()=>({python3:'3.13.5',make:'4.4.1'}))});
+  tools:over.tools??(async()=>({python3:'3.13.5',make:'4.4.1'})),...over.now?{now:over.now}:{}});
  const calls=()=>readdirSync(log).sort().map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
  return {...s,bus,n,socket,calls,async close(){await n.stop(3000);bus.stop()}};
 }
@@ -315,6 +315,92 @@ test('one agent out of quota hands back its task; the others keep the capacity a
  expect(done.params).toMatchObject({task:'t2',agent:'codex',output:'Done: README updated and a note added.'});
  expect(t.calls().map(c=>c.agent??'claude')).toEqual(['claude','codex']);
  await t.close();
+});
+
+// Issue #46: after a block had ended, a second usage limit left the agent ready, so the node kept
+// offering it and the hub handed the task straight back, again and again.
+const PATCH='diff --git a/notes/kept.txt b/notes/kept.txt\nnew file mode 100644\n--- /dev/null\n+++ b/notes/kept.txt\n@@ -0,0 +1 @@\n+kept\n';
+type Bus=ReturnType<typeof fakeBus>;
+// The first message from now on that matches.
+const next=(bus:Bus,pred:(g:Got)=>boolean)=>{const from=bus.got.length;return bus.waitFor(g=>bus.got.indexOf(g)>=from&&pred(g))};
+const detail=(g:Got,name:string)=>g.params.agents_detail.find((a:any)=>a.name===name);
+const lastReady=(bus:Bus)=>bus.got.findLast(g=>g.method==='ready')!;
+const quotaRound=async(t:ReturnType<typeof node>,a:Parameters<typeof assignment>[0])=>{
+ const from=t.bus.got.length;
+ await t.bus.call('task.assign',assignment(a));
+ await t.bus.waitFor(g=>g.method==='task.yield'&&g.params.task===(a!.task??'t1')&&g.params.attempt===(a!.attempt??1));
+ await idle(t.n);
+ const got=t.bus.got.slice(from),y=got.findIndex(g=>g.method==='task.yield');
+ return {got,y,noRoom:got.findIndex(g=>g.method==='ready'&&g.params.agents===0)};
+};
+test('a usage limit after an ended block blocks that agent again: the hub hears no capacity before the yield, the work goes back with it',async()=>{
+ let clock=new Date(2026,11,16,10,0);
+ const t=node('quota',{agents:['claude'],now:()=>clock});
+ await t.bus.waitFor(g=>g.method==='ready');
+ await quotaRound(t,{attempt:1,patch:PATCH});
+ expect(agentChoice(t.db,'claude').quotaUntil).toBe(1900000000000);
+ // The reset passes: the agent takes work again.
+ clock=new Date(1900000000000+60_000);
+ const back=next(t.bus,g=>g.method==='ready'&&g.params.agents===2);t.n.refresh();
+ expect(detail(await back,'claude')).toMatchObject({state:'ready'});
+ // It hits the limit again; the reset it reports (the same, now past) is no reset: it rests QUOTA_FALLBACK.
+ const r=await quotaRound(t,{attempt:2,patch:PATCH});
+ expect(r.got[r.y]!.params.reason).toBe('quota');
+ expect(r.noRoom).toBeGreaterThan(-1);
+ expect(r.noRoom).toBeLessThan(r.y);
+ // The work of the attempt goes back before the yield.
+ expect(r.got.slice(0,r.y).some(g=>g.method==='task.checkpoint'&&g.params.attempt===2&&g.params.patch.includes('+kept'))).toBe(true);
+ const until=clock.getTime()+QUOTA_FALLBACK;
+ expect(agentChoice(t.db,'claude').quotaUntil).toBe(until);
+ expect(lastReady(t.bus).params.agents).toBe(0);
+ expect(detail(lastReady(t.bus),'claude')).toMatchObject({state:'quota',until});
+ expect(recent(t.db).filter(a=>a.kind==='settings').map(a=>a.text).join('\n')).toContain('no reset time reported');
+ // An assignment meanwhile is refused and goes straight back.
+ expect((await t.bus.call('task.assign',assignment({attempt:3}))).error?.code).toBe(codes.busy);
+ // After the fallback it takes work again.
+ clock=new Date(until+1);
+ const again=next(t.bus,g=>g.method==='ready'&&g.params.agents===2);t.n.refresh();
+ expect(detail(await again,'claude')).toMatchObject({state:'ready'});
+ await t.close();
+});
+test('a usage limit without a reset time rests that agent a bounded while, across a restart; the other agent keeps the capacity',async()=>{
+ let clock=new Date(2026,11,16,10,0);
+ const t=node('edit',{agents:['opencode'],env:{FAKE_MODE_OPENCODE:'quota-bare'},now:()=>clock});
+ await t.bus.waitFor(g=>g.method==='ready');
+ const r=await quotaRound(t,{attempt:1});
+ expect(r.got[r.y]!.params.reason).toBe('quota');
+ const until=clock.getTime()+QUOTA_FALLBACK;
+ expect(agentChoice(t.db,'opencode').quotaUntil).toBe(until);
+ // Only that provider rests: with another one on, the node offers capacity again, and the next task goes to codex.
+ setAgent(t.db,'codex',{enabled:true});
+ const ready=next(t.bus,g=>g.method==='ready'&&g.params.agents===2);t.n.refresh();
+ const g=await ready;
+ expect([detail(g,'codex').state,detail(g,'opencode')]).toEqual(['ready',expect.objectContaining({state:'quota',until})]);
+ await t.bus.call('task.assign',assignment({task:'t2',number:4}));
+ expect((await t.bus.waitFor(g=>g.method==='task.done')).params).toMatchObject({task:'t2',agent:'codex'});
+ await idle(t.n);
+ await t.close();
+ // A restart keeps the block until it ends.
+ clock=new Date(clock.getTime()+60_000);
+ const bus=fakeBus({devices:[t.publicKey]});
+ const n=startNode({db:t.db,origin:bus.origin,publicKey:t.publicKey,key:t.key,bins,state:t.dir,work:join(t.dir,'work'),gitBase,tools:async()=>({}),now:()=>clock});
+ try{
+  expect(detail(await bus.waitFor(g=>g.method==='ready'),'opencode')).toMatchObject({state:'quota',until});
+  clock=new Date(until+1);
+  const lifted=next(bus,g=>g.method==='ready'&&detail(g,'opencode').state==='ready');n.refresh();
+  await lifted;
+ }finally{await n.stop(1000);bus.stop()}
+});
+test('a block until kinetic resume, left by an older node, rests QUOTA_FALLBACK from the start instead',async()=>{
+ const clock=new Date(2026,11,16,10,0),s=paired(),bus=fakeBus({devices:[s.publicKey]});
+ setAgent(s.db,'claude',{enabled:true,quotaUntil:0});
+ const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins,state:s.dir,work:join(s.dir,'work'),gitBase,tools:async()=>({}),now:()=>clock});
+ try{
+  expect(agentChoice(s.db,'claude').quotaUntil).toBe(clock.getTime()+QUOTA_FALLBACK);
+  const g=await bus.waitFor(g=>g.method==='ready');
+  expect(g.params.agents).toBe(0);
+  expect(detail(g,'claude')).toMatchObject({state:'quota',until:clock.getTime()+QUOTA_FALLBACK});
+ }finally{await n.stop(1000);bus.stop()}
 });
 
 test('the dashboard of a background node: its keys reach the node through the control socket, and the node applies each at once',async()=>{

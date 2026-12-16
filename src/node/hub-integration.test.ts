@@ -6,13 +6,14 @@ import {tmpdir} from 'node:os';
 import {startNode} from './node';
 import {device} from './pair';
 import {writeSettings,pause} from './settings';
+import {QUOTA_FALLBACK} from './agents';
 import {fixtureRepo,fakeClaude} from './fixtures';
 
 // The node against the real hub (src/hub/testing.ts). Skipped where that helper is not there yet.
 const helper=join(import.meta.dir,'..','hub','testing.ts');
 const maybe=existsSync(helper)?test:test.skip;
 
-async function setup(mode:string){
+async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>}={}){
  const {startHub}=await import(helper);
  const h=await startHub();
  const root=mkdtempSync(join(tmpdir(),'kinetic-int-'));
@@ -22,7 +23,7 @@ async function setup(mode:string){
  const db=new Database(join(dir,'node.db'),{create:true});
  device(db);db.run('INSERT INTO device(id,account,publicKey,approved,login,hub) VALUES(1,?,?,1,?,?)',['a',n.publicKey,'contributor',h.url]);
  writeSettings(db,{enabled:true,agents:1});
- const node=startNode({db,origin:h.url,publicKey:n.publicKey,key:n.privateKey,bins:{claude:fakeClaude(root)},state:root,work:join(root,'work'),gitBase,env:{FAKE_MODE:mode},tools:async()=>({})});
+ const node=startNode({db,origin:h.url,publicKey:n.publicKey,key:n.privateKey,bins:{claude:fakeClaude(root)},state:root,work:join(root,'work'),gitBase,env:Object.assign(o.env??{},{FAKE_MODE:mode}),tools:async()=>({}),...o.now?{now:o.now}:{}});
  const events=(type:string):any[]=>h.db.query('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map((e:any)=>({subject:e.subject,...JSON.parse(e.data)}));
  const until=async(f:()=>boolean,ms=15000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(25)}};
  const open=()=>String(h.hub.coord.open({repo:'octo/demo',kind:'issue',number:3,ref:'main',role:'fix',title:'Fix the readme',authorId:1}).id);
@@ -64,5 +65,38 @@ maybe('a message in the task thread reaches the running agent through its hook; 
   expect((t.h.db.query('SELECT output FROM task WHERE id=?').get(Number(id)) as any).output).toContain('Please also cover the empty input.');
   await t.until(()=>t.events('room.delivered').filter(e=>e.seq===m.seq).length===2);
   expect(t.events('room.delivered').map(e=>[e.subject,e.task,e.state])).toEqual([[`#task/${id}`,Number(id),'delivered'],[`#task/${id}`,Number(id),'read']]);
+ }finally{await t.close()}
+},30000);
+
+// Issue #46: a second usage limit, after the first block ended, used to leave the agent ready, so the
+// hub handed the task straight back to the same node, attempt after attempt.
+maybe('after a usage limit the hub gives the task back only once the block ended, and the node is not held',async()=>{
+ let clock=new Date(2026,11,16,10);
+ const env:Record<string,string>={};
+ const t=await setup('quota',{now:()=>clock,env});
+ const attempts=(id:string)=>(t.h.db.query('SELECT COUNT(*) AS n FROM attempt WHERE task=?').get(Number(id)) as {n:number}).n;
+ const claude=async()=>(await t.h.tool(t.h.token('brain'),'capacity')).by_agent.claude;
+ try{
+  await t.until(()=>t.node.bus.online());
+  const id=t.open();
+  await t.until(()=>t.events('task.released').filter(e=>e.subject===id).length===1);
+  // The reset (1900000000000) passes; the hub gives the task back, and the agent hits the limit again.
+  clock=new Date(1900000000000+60_000);t.node.refresh();
+  await t.until(()=>t.events('task.released').filter(e=>e.subject===id).length===2);
+  await Bun.sleep(300);
+  expect(attempts(id)).toBe(2);
+  expect(t.h.db.query('SELECT state FROM task WHERE id=?').get(Number(id))).toEqual({state:'open'});
+  // The brain sees what the scheduler does: that CLI is out of quota, with the bounded rest as its end.
+  expect(await claude()).toMatchObject({ready_on:0,quota_on:1,quota_until:clock.getTime()+QUOTA_FALLBACK});
+  // A held node takes nothing, even once the rest ended.
+  const pin=(t.h.db.query('SELECT pin FROM node').get() as {pin:string}).pin;
+  t.h.hub.coord.hold(pin,true,{token:'test'});
+  clock=new Date(clock.getTime()+QUOTA_FALLBACK+1);env.FAKE_MODE='edit';t.node.refresh();
+  await Bun.sleep(300);
+  expect(attempts(id)).toBe(2);
+  // Let go, the node takes it and finishes it.
+  t.h.hub.coord.hold(pin,false,{token:'test'});t.h.hub.bus.pump();
+  await t.until(()=>t.events('task.done').some(e=>e.subject===id));
+  expect(attempts(id)).toBe(3);
  }finally{await t.close()}
 },30000);

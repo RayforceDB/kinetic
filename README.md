@@ -199,7 +199,7 @@ that changed files the node sends the workspace as a patch. Pausing, the end
 of your active hours, a lower limit, an agent's usage limit and `kinetic down`
 hand the task back at once with all of that, and another agent continues
 where yours stopped. After a usage limit that agent takes no work until the
-reset time it reports (or until `kinetic resume`); your other agents carry on. The daily cap never
+reset time it reports, or for 30 minutes when it reports none (or until `kinetic resume`); your other agents carry on. The daily cap never
 interrupts a running task.
 
 Settings for the `kinetic` script: `KINETIC_HUB=https://its.origin` joins

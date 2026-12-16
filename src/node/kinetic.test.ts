@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {generateKeyPairSync} from 'node:crypto';
 import {serve} from './control';
 import {want,writeSettings,recordStart,resume} from './settings';
-import {setAgent} from './agents';
+import {setAgent,agentChoice,quotaBlock,boundQuotas,QUOTA_FALLBACK} from './agents';
 import {setHours,setDaily} from './limits';
 import {toView} from './dashboard';
 import {render} from './terminal-view';
@@ -107,6 +107,28 @@ test('want: paused, hours, daily cap and quota, each with the moment it changes 
  expect(want(db,0,at(16)).reason).toBe('paused');
  resume(db);
  expect(want(db,0,at(16))).toEqual({agents:3,projects:'all',usable:['claude']});
+});
+
+test('quotaBlock: a reset ahead, none or one past (a bounded rest), an ended block, a later reset, a block until resume; boundQuotas',()=>{
+ const db=new Database(':memory:');
+ const t=new Date(2026,11,16,10),ms=t.getTime(),claude=()=>agentChoice(db,'claude');
+ expect(quotaBlock(claude(),ms+3600e3,t)).toBe(ms+3600e3);
+ expect(quotaBlock(claude(),0,t)).toBe(ms+QUOTA_FALLBACK);
+ expect(quotaBlock(claude(),ms-1,t)).toBe(ms+QUOTA_FALLBACK);
+ // A block in force stays, or moves to a later reset only.
+ setAgent(db,'claude',{quotaUntil:ms+QUOTA_FALLBACK});
+ expect(quotaBlock(claude(),0,t)).toBeNull();
+ expect(quotaBlock(claude(),ms+60e3,t)).toBeNull();
+ expect(quotaBlock(claude(),ms+7200e3,t)).toBe(ms+7200e3);
+ // One that has ended is no block: the next limit blocks again (issue #46).
+ setAgent(db,'claude',{quotaUntil:ms-1});
+ expect(quotaBlock(claude(),0,t)).toBe(ms+QUOTA_FALLBACK);
+ expect(quotaBlock(claude(),ms-1,t)).toBe(ms+QUOTA_FALLBACK);
+ // Until kinetic resume stays while the node runs; at start it becomes a bounded rest. Others are left alone.
+ setAgent(db,'claude',{quotaUntil:0});setAgent(db,'codex',{quotaUntil:ms+5});
+ expect(quotaBlock(claude(),ms+3600e3,t)).toBeNull();
+ boundQuotas(db,t);
+ expect([claude().quotaUntil,agentChoice(db,'codex').quotaUntil,agentChoice(db,'gemini').quotaUntil]).toEqual([ms+QUOTA_FALLBACK,ms+5,null]);
 });
 
 test('the dashboard shows tasks with their state, handoffs, subtasks under parents and usage',()=>{
