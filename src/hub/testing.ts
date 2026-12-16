@@ -153,6 +153,7 @@ export function fakeGitHub(){
  const items=new Map<string,FakeItem[]>();
  const labels=new Map<string,string[]>(); // labels created through the API, beside those on items
  const comments=new Map<string,{id:number,body:string,html_url:string}[]>();
+ let commentIds=0;
  const pulls:{repo:string,number:number,title:string,head:string,base:string,body:string,html_url:string}[]=[];
  const refs=new Map<string,string>();     // repo branch -> commit sha
  const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string}>();
@@ -163,6 +164,15 @@ export function fakeGitHub(){
  // recursiveTreeBytes: a recursive tree read answers this many bytes (a repository too large for one response).
  // fail: the next `times` calls whose "METHOD /path?query" starts with `call` answer `status`.
  const limits:{recursiveTreeBytes?:number,fail?:{call:string,status:number,times:number}}={};
+ // A barrier: the next call whose "METHOD /path?query" starts with `call` waits until released; `reached`
+ // resolves when it arrives. One call per hold: a later one passes unless held again.
+ const holds:{call:string,arrive:()=>void,wait:Promise<void>}[]=[];
+ function hold(call:string){
+  let arrive!:()=>void,release!:()=>void;
+  const reached=new Promise<void>(r=>{arrive=r}),wait=new Promise<void>(r=>{release=r});
+  holds.push({call,arrive,wait});
+  return {reached,release};
+ }
  // A pull request's changed files and reviews ('owner/repo#N'); check runs and commit statuses per commit sha.
  const files=new Map<string,FakeFile[]>(),reviews=new Map<string,{id:number,user:{login:string},state:string,body:string,submitted_at:string}[]>();
  const checkRuns=new Map<string,{name:string,status:string,conclusion:string|null}[]>(),statuses=new Map<string,{context:string,state:string}[]>();
@@ -188,6 +198,8 @@ export function fakeGitHub(){
   const url=new URL(String(input)),method=init.method??'GET',path=url.pathname;
   const body=init.body?JSON.parse(String(init.body)):undefined;
   calls.push(`${method} ${path}${url.search}`);
+  const held=holds.findIndex(h=>`${method} ${path}${url.search}`.startsWith(h.call));
+  if(held>=0){const h=holds.splice(held,1)[0]!;h.arrive();await h.wait}
   if(limits.fail&&limits.fail.times>0&&`${method} ${path}${url.search}`.startsWith(limits.fail.call)){limits.fail.times--;return json({message:'Server Error'},limits.fail.status)}
   let m:RegExpExecArray|null;
   if((m=/^\/app\/installations\/(\d+)\/access_tokens$/.exec(path)))return json({token:'ghs_'+m[1],expires_at:new Date(Date.now()+3600_000).toISOString()},201);
@@ -351,8 +363,16 @@ export function fakeGitHub(){
   if((m=/^\/issues\/(\d+)\/timeline$/.exec(rest))&&method==='GET')return json(page(timelines.get(`${name}#${m[1]}`)??[],url));
   if((m=/^\/issues\/(\d+)\/comments$/.exec(rest))){
    const k=`${name}#${m[1]}`,all=comments.get(k)??[];
-   if(method==='POST'){const c={id:all.length+1,body:body.body,html_url:`https://github.com/${name}/issues/${m[1]}#issuecomment-${all.length+1}`,user:{login:'kinetic[bot]'},performed_via_github_app:{id:1}};comments.set(k,[...all,c]);return json(c,201)}
+   // Comment ids are unique across the fake, as on GitHub, so one can be edited by its id alone.
+   if(method==='POST'){const n=++commentIds,c={id:n,body:body.body,html_url:`https://github.com/${name}/issues/${m[1]}#issuecomment-${n}`,user:{login:'kinetic[bot]'},performed_via_github_app:{id:1}};comments.set(k,[...all,c]);return json(c,201)}
    return json(page(all,url));
+  }
+  if((m=/^\/issues\/comments\/(\d+)$/.exec(rest))&&method==='PATCH'){
+   for(const [k,all] of comments)if(k.startsWith(`${name}#`)){
+    const c=all.find(c=>c.id===Number(m![1]));
+    if(c){c.body=body.body;return json(c)}
+   }
+   return json({message:'Not Found'},404);
   }
   return json({message:'Not Found'},404);
  }) as unknown as typeof fetch;
@@ -361,7 +381,7 @@ export function fakeGitHub(){
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:1,
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
  }
- return {key,fetch:fetcher,calls,limits,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,timelines,graphql,
+ return {key,fetch:fetcher,calls,limits,hold,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,timelines,graphql,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
   push(repoName:string,branch:string,changed:Record<string,string|null>){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));

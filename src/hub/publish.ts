@@ -26,6 +26,18 @@ type Mode='first'|'auto'|'explicit';
 // Reading a commit, a directory or a file of the repository: larger than the API's usual limit.
 export const bigBytes=32*1024*1024;
 const maxQuoted=60000;
+// publish_error of a task whose comment went out but whose non-empty patch could not become a commit
+// (binary files, a hunk that does not apply, ...): written with task.patch_rejected, never retried by
+// itself, and published again (the pull request only) by task_republish.
+export const rejectedPrefix='Patch rejected: ';
+// A published task (its comment is out) that still owes something: the pull request of its non-empty
+// patch (rejected, a later try failed, or published before rejections were recorded, with no error), or
+// the correction of its comment once that pull request was opened (publish_error says why it failed).
+const owes=(t:Task)=>t.published_at!==null&&(!t.pull_url&&!!t.patch.trim()||!!t.pull_url&&t.publish_error!==null);
+// What a retry or the resumption at start may take up of a published task: only what a failure left. A
+// rejected patch would be rejected again, a skipped one was not wanted, and one without an error was
+// published before rejections were recorded: those wait for task_republish.
+const retriable=(t:Task)=>owes(t)&&t.publish_error!==null&&!t.publish_error.startsWith(rejectedPrefix)&&!t.publish_error.startsWith('Skipped (');
 export const marker=(id:number)=>`<!-- kinetic:task:${id} -->`;
 export const branchName=(id:number)=>`kinetic/task-${id}`;
 // Model output cannot mention people, link issues or close comments early.
@@ -34,7 +46,8 @@ const credit=(people:{login:string}[])=>people.length?people.map(p=>'@'+p.login)
 export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 
-export function commentBody(t:Task,people:{login:string}[],pull:string|null){
+// rejected: why the task's patch could not be proposed; the comment says so instead of passing for a delivery.
+export function commentBody(t:Task,people:{login:string}[],pull:string|null,rejected:string|null=null){
  let text=(t.output??'').trim()||'(The agent finished without a message.)';
  if(text.length>maxQuoted)text=text.slice(0,maxQuoted)+'\n\n… (truncated)';
  const who=people.length===1?`@${people[0]!.login}'s coding agent`:people.length?`the coding agents of ${credit(people)}, each continuing where the last one stopped`:'volunteer coding agents';
@@ -46,6 +59,7 @@ export function commentBody(t:Task,people:{login:string}[],pull:string|null){
   neutral(text),
   '',
   ...pull?[`Proposed change: ${pull}`,'']:[],
+  ...!pull&&rejected?[`> **No pull request:** the patch with this result could not be published (${neutral(rejected).replace(/\s+/g,' ').slice(0,200)}). None of its files reached GitHub.`,'']:[],
   `<sub>Written by ${who} at \`${t.ref.slice(0,12)}\` and shared through [Kinetic](https://github.com/RayforceDB/kinetic), volunteer agents for open source. This is model output: treat it as advice, not approval.</sub>`,
   marker(t.id),
  ].join('\n');
@@ -53,7 +67,8 @@ export function commentBody(t:Task,people:{login:string}[],pull:string|null){
 
 export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
  options:{delays?:number[]}={}){
- const {db}=store,running=new Map<number,Promise<void>>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
+ // The publication in flight for each task, with how it was asked for: task_republish joins one it asked for itself.
+ const {db}=store,running=new Map<number,{p:Promise<void>,mode:Mode,force:boolean}>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
  const delays=options.delays??retryDelays;
  let stopped=false;
  // One retry per failure, scheduled when it fails: nothing polls.
@@ -66,11 +81,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   retries.set(id,timer);
   return store.now()+wait;
  };
- // A patch that has not become a pull request (it could not be applied when the comment went out).
- const pullMissing=(t:Task)=>!t.pull_url&&!!t.patch.trim();
  const installation=(repo:string)=>db.query<{installation_id:number},[string]>('SELECT installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.installation_id??null;
 
- async function call(inst:number,method:'GET'|'POST'|'DELETE',path:string,body?:unknown,expect:number[]=[200,201],maxBytes?:number){
+ async function call(inst:number,method:'GET'|'POST'|'PATCH'|'DELETE',path:string,body?:unknown,expect:number[]=[200,201],maxBytes?:number){
   const r=await app!.installationCall(inst,method,path,body,maxBytes);
   if(!expect.includes(r.status))throw new GitHubError(r.status,path.split('?')[0]!);
   return r;
@@ -174,17 +187,35 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return pull.html_url;
  }
 
- async function comment(t:Task,inst:number,people:{login:string}[],pull:string|null):Promise<string>{
+ // The task's comment, found by its marker.
+ async function findComment(t:Task,inst:number):Promise<Record<string,any>|null>{
   const path=`/repos/${t.repo}/issues/${t.number}/comments`;
   for(let page=1;page<=10;page++){
    const list=(await call(inst,'GET',`${path}?per_page=100&page=${page}`)).body;
    if(!Array.isArray(list))break;
    const found=list.find(c=>typeof c?.body==='string'&&c.body.includes(marker(t.id)));
-   if(found)return String(found.html_url??'');
+   if(found)return record(found);
    if(list.length<100)break;
   }
-  const posted=record((await call(inst,'POST',path,{body:commentBody(t,people,pull)})).body);
+  return null;
+ }
+
+ async function comment(t:Task,inst:number,people:{login:string}[],pull:string|null,rejected:string|null):Promise<string>{
+  const path=`/repos/${t.repo}/issues/${t.number}/comments`;
+  const found=await findComment(t,inst);
+  if(found)return String(found.html_url??'');
+  const posted=record((await call(inst,'POST',path,{body:commentBody(t,people,pull,rejected)})).body);
   return typeof posted?.html_url==='string'?posted.html_url:'';
+ }
+
+ // A comment that is already out says what its task's latest try left: the pull request once it is opened
+ // (instead of "No pull request"), or why the patch was rejected again (also on a comment written before
+ // rejections were reported). Edited in place, never posted twice; a comment that is gone is left gone.
+ async function correctComment(t:Task,inst:number,people:{login:string}[],pull:string|null,rejected:string|null){
+  const found=await findComment(t,inst),body=commentBody(t,people,pull,rejected);
+  if(!found||found.body===body)return;
+  if(typeof found.id!=='number')throw Error('Invalid comment response');
+  await call(inst,'PATCH',`/repos/${t.repo}/issues/comments/${found.id}`,{body});
  }
 
  async function unlabel(t:Task,inst:number){
@@ -237,10 +268,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  async function run(id:number,mode:Mode,force:boolean){
   const t=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
+  // A published task goes on only for what it still owes (owes): never at the first try, by itself
+  // (a retry, the resumption at start) only after a failure (retriable), else when asked (task_republish).
   if(!t||t.parent!==null||t.state!=='done'||t.publish_tries>=maxTries)return;
-  // A published task is done with, except when its comment is out but its patch has no pull request yet:
-  // task_republish opens it, and a retry after that failed tries again.
-  if(t.published_at!==null&&!(pullMissing(t)&&(mode==='explicit'||mode==='auto'&&t.publish_error!==null)))return;
+  if(t.published_at!==null&&(mode==='first'||!owes(t)||mode==='auto'&&!retriable(t)))return;
   const fail=(error:string)=>{
    const tries=t.publish_tries+1,retry_at=later(id,tries);
    store.write(emit=>{
@@ -258,7 +289,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     const s=await stale(t,inst);
     if(s)return skip(t,s);
    }
-   let pull=t.pull_url;
+   let pull=t.pull_url,rejected:string|null=null;
    if(!pull&&t.patch.trim()){
     try{
      pull=await openPull(t,inst,people,force);
@@ -271,58 +302,89 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
       store.write(emit=>emit('task.publish_skipped',String(id),{reason:e.reason,detail:e.message.slice(0,300),step:'pull_request'},false));
      }
      else if(!(e instanceof PatchError))throw e;
-     else log({level:'warn',job:'publish',task:id,patch:e.message});
+     else{rejected=e.message.slice(0,300-rejectedPrefix.length);log({level:'warn',job:'publish',task:id,patch:rejected})}
     }
    }
-   const url=t.comment_url??await comment(t,inst,people,pull);
+   const url=t.comment_url??await comment(t,inst,people,pull,rejected);
+   // A comment that went out before: brought up to date before the task is said to be published in full
+   // (a failure here is retried, with the pull request already recorded).
+   if(t.comment_url!==null)await correctComment(t,inst,people,pull,rejected);
    // An issue's label asked for this work; with a pull request opened the request is met, so the
    // label comes off (merging closes the issue: the pull request says "Fixes #N"). A pull request
    // keeps its label, so a new push gets a fresh review.
    if(t.kind==='issue'&&pull)await unlabel(t,inst);
    store.write(emit=>{
-    db.run('UPDATE task SET comment_url=?,published_at=?,publish_error=NULL WHERE id=?',[url,store.now(),id]);
+    // The comment is delivered either way; a rejected patch stays on the task as its error, and is not
+    // tried again by itself (not retriable: neither a retry nor the resumption at start picks it up).
+    db.run('UPDATE task SET comment_url=?,published_at=coalesce(published_at,?),publish_error=? WHERE id=?',[url,store.now(),rejected?rejectedPrefix+rejected:null,id]);
+    if(rejected)emit('task.patch_rejected',String(id),{error:rejected,step:'pull_request',comment:url},false);
     if(!t.comment_url)emit('task.published',String(id),{url,kind:'comment'},true);
    });
   }catch(e){fail(String((e as Error)?.message??e))}
  }
 
  const publish=(id:number,mode:Mode='first',force=false)=>{
-  let p=running.get(id);
-  if(!p){p=run(id,mode,force).finally(()=>running.delete(id));running.set(id,p)}
+  const r=running.get(id);
+  if(r)return r.p;
+  const p=run(id,mode,force).finally(()=>running.delete(id));
+  running.set(id,{p,mode,force});
   return p;
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject))});
  return {
   publish,
   // At start: everything finished but not yet published, unless it is no longer wanted (stale).
-  pending:()=>Promise.all(db.query<{id:number},[number]>("SELECT id FROM task WHERE state='done' AND parent IS NULL AND published_at IS NULL AND publish_tries<? ORDER BY id").all(maxTries).map(r=>publish(r.id,'auto'))),
+  // Also a published task whose pull request or comment correction failed after its comment went out
+  // (run() takes up only what is retriable: not a rejected patch, nor one published without an error).
+  pending:()=>Promise.all(db.query<{id:number},[number]>("SELECT id FROM task WHERE state='done' AND parent IS NULL AND (published_at IS NULL OR publish_error IS NOT NULL) AND publish_tries<? ORDER BY id").all(maxTries).map(r=>publish(r.id,'auto'))),
   // Publishes a finished task again from the start (task_republish): its tries and error are reset.
   // Refused, with the reason, for a task that is not a finished top-level one, or (unless force) whose
   // pull request moved past the head it was done for.
   async republish(id:number,o:{force?:boolean}={}){
-   const t=coord.task(id);
-   if(!t)throw new Refused('not-found',`No task ${id}`);
-   if(t.parent!==null)throw new Refused('invalid',`Task ${id} is a subtask: its result went to task ${t.parent}, not to GitHub`);
-   if(t.state!=='done')throw new Refused('invalid',`Task ${id} is ${t.state}${t.state==='superseded'?': a newer task for a newer head replaced it':''}; only a finished task is published`);
-   if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
-   if(t.stale_at!==null&&o.force!==true){
-    const head=db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number)?.head;
-    throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is (marked stale)`);
+   const force=o.force===true;
+   const check=()=>{
+    const t=coord.task(id);
+    if(!t)throw new Refused('not-found',`No task ${id}`);
+    if(t.parent!==null)throw new Refused('invalid',`Task ${id} is a subtask: its result went to task ${t.parent}, not to GitHub`);
+    if(t.state!=='done')throw new Refused('invalid',`Task ${id} is ${t.state}${t.state==='superseded'?': a newer task for a newer head replaced it':''}; only a finished task is published`);
+    if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+    if(t.stale_at!==null&&!force){
+     const head=db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number)?.head;
+     throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is (marked stale)`);
+    }
+    return t;
+   };
+   check();
+   // A publication in flight (the first one, a retry, another task_republish) is waited for: what it
+   // leaves (published, rejected, failed, skipped) is what this starts from. Another task_republish
+   // asked with at least this force is joined instead of being run twice.
+   let joined:Promise<void>|null=null;
+   for(let r=running.get(id);r;r=running.get(id)){
+    if(r.mode==='explicit'&&(r.force||!force)){joined=r.p;break}
+    await r.p;
    }
-   await running.get(id);
-   clearTimeout(retries.get(id));retries.delete(id);
-   const was=t.published_at!==null;
-   if(!was||pullMissing(t))store.write(emit=>{
-    db.run('UPDATE task SET publish_tries=0,publish_error=NULL WHERE id=?',[id]);
-    emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
-   });
-   await publish(id,'explicit',o.force===true);
+   // Read again after the wait, and from here to publish() without a pause: nothing else starts meanwhile.
+   const t=check();
+   // A published task that still owes its pull request (a rejected patch, one published before rejections
+   // were recorded) or its comment's correction is tried again, its comment kept.
+   const owed=owes(t),was=t.published_at!==null&&!owed;
+   if(!joined){
+    clearTimeout(retries.get(id));retries.delete(id);
+    if(!was)store.write(emit=>{
+     // Owed work keeps its error until it is done: a restart during this try finds the task as it was (a
+     // rejected patch still waiting for task_republish, a failure still retried by itself).
+     db.run(`UPDATE task SET publish_tries=0${owed?'':',publish_error=NULL'} WHERE id=?`,[id]);
+     emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
+    });
+    joined=publish(id,'explicit',force);
+   }
+   await joined;
    const n=coord.task(id)!;
-   return {task:String(id),published:n.published_at!==null,already:was,pull_url:n.pull_url,comment_url:n.comment_url,...n.publish_error?{error:n.publish_error}:{},
+   return {task:String(id),published:n.published_at!==null,...n.publish_error?.startsWith(rejectedPrefix)?{rejected:n.publish_error.slice(rejectedPrefix.length)}:{},already:was,pull_url:n.pull_url,comment_url:n.comment_url,...n.publish_error?{error:n.publish_error}:{},
     ...n.publish_error?.startsWith('Skipped (')?{skipped:/^Skipped \(([^)]+)\)/.exec(n.publish_error)![1]}:{},
     ...retries.has(id)?{retrying:true}:{},...n.stale_at!==null?{stale:true}:{}};
   },
-  idle:()=>Promise.all([...running.values()]),
+  idle:()=>Promise.all([...running.values()].map(r=>r.p)),
   stop(){stopped=true;for(const t of retries.values())clearTimeout(t);retries.clear()},
  };
 }

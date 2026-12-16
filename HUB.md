@@ -458,10 +458,25 @@ secret set:
     match the blob id on their `index` line; GitHub must store them under
     that same id. A patch that cannot be applied (a binary delta, a changed,
     deleted or corrupt binary file, one over the limits, a hunk that does not
-    match) is refused as a whole before anything of it is written, with a
-    warning; the comment is still posted. `task_republish` on such a task,
-    once its patch can be applied, opens the pull request without posting
-    a second comment.
+    match) is refused as a whole before anything of it is written. Such a
+    non-empty patch is rejected, not passed off as a delivery: the comment is
+    still posted and says that no pull request was opened and why, the
+    task's `publish_error` says `Patch rejected: REASON`, and a private
+    `task.patch_rejected {error, step, comment}` is written (a result with
+    no patch reports nothing of the kind). It is not tried again by itself,
+    nor at the next start; `task_republish` tries the pull request again
+    (the comment is kept, not posted twice) and answers `rejected: REASON`
+    if it is rejected again. The same holds for a result published before
+    rejections were recorded (its comment out, its patch without a pull
+    request, no error): only `task_republish` takes it up. A comment already
+    out is edited to say what the latest try left: the pull request once it
+    is opened, or the reason of a new rejection; an edit that fails is
+    retried like any failure (and at the next start), the pull request kept.
+    A retry of such a task that is skipped (`already-applied`) is not tried
+    again by itself. `task_republish` asked during a publication in flight
+    (the first one, a retry) waits for it and starts from what it left;
+    simultaneous `task_republish` calls share one try, unless the later one
+    adds `force`.
   - a retry, and the resumption at start, publish only what is still wanted.
     They skip a task whose result is `stale` (its pull request moved to a
     newer head), `superseded` (newer work for the same role on the item is

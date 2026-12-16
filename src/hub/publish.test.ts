@@ -270,7 +270,7 @@ test('a binary patch GitHub would store under another blob id is not published',
  }finally{await h.stop()}
 });
 
-test('a patch with a corrupt binary is refused whole; task_republish later opens its pull request from the comment alone, once',async()=>{
+test('a patch with a corrupt binary is refused whole and reported; task_republish later opens its pull request from the comment alone, once, and corrects the comment',async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
  try{
@@ -282,16 +282,21 @@ test('a patch with a corrupt binary is refused whole; task_republish later opens
   expect(writes(gh)).toEqual([]);
   expect(gh.pulls).toHaveLength(0);
   expect(gh.comments.get('octo/project#6')).toHaveLength(1);
-  expect(h.hub.coord.task(id)).toMatchObject({pull_url:null,published_at:expect.any(Number)});
+  const reason='Binary file test/golden/two.bin does not match its blob id';
+  expect(h.hub.coord.task(id)).toMatchObject({pull_url:null,published_at:expect.any(Number),publish_error:'Patch rejected: '+reason});
+  expect(gh.comments.get('octo/project#6')![0]!.body).toContain(`**No pull request:** the patch with this result could not be published (${reason}). None of its files reached GitHub.`);
+  expect(events(h,'task.patch_rejected')).toEqual([{subject:String(id),error:reason,step:'pull_request',comment:expect.any(String)}]);
   // A retry or a restart does not take it up again by itself.
   await h.hub.publish.pending();
   await h.hub.publish.publish(id,'auto');
   expect(writes(gh)).toEqual([]);
+  expect(events(h,'task.patch_rejected')).toHaveLength(1);
   const token=createToken(h.db,'brain');
-  // Still refused when asked: no pull request, no second comment.
-  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:true,pull_url:null});
+  // Still refused when asked: no pull request, no second comment, the same comment left as it is.
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:false,pull_url:null,rejected:reason});
   expect(writes(gh)).toEqual([]);
   expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+  expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toEqual([]);
   // The patch can be applied now (as when a hub that refused it is upgraded); the first try at the pull
   // request fails, the retry it schedules opens it.
   h.db.run('UPDATE task SET patch=? WHERE id=?',[mixed,id]);
@@ -302,11 +307,303 @@ test('a patch with a corrupt binary is refused whole; task_republish later opens
   expect(h.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:gh.pulls[0]!.html_url});
   expect(gh.bytesAt('octo/project',`kinetic/task-${id}`,'test/golden/two.bin')!.bytes.equals(two)).toBe(true);
   expect(writes(gh)).toHaveLength(6);
+  // The comment no longer says that nothing reached GitHub: it links the pull request, edited once.
+  const body=gh.comments.get('octo/project#6')![0]!.body;
+  expect(body).toContain(`Proposed change: ${gh.pulls[0]!.html_url}`);
+  expect(body).not.toContain('No pull request');
+  expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toEqual([`PATCH /repos/octo/project/issues/comments/${gh.comments.get('octo/project#6')![0]!.id}`]);
   // Again: the same pull request, nothing written, no second comment or pull request.
   expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:gh.pulls[0]!.html_url});
   expect(writes(gh)).toHaveLength(6);
   expect(gh.pulls).toHaveLength(1);
   expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+  expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
   expect(events(h,'task.published').map(e=>e.kind)).toEqual(['comment','pull_request']);
  }finally{await h.stop()}
+});
+
+// A README change that applies, and a change to src/deep/a.ts whose hunk does not match it.
+const unmatched=readme+'diff --git a/src/deep/a.ts b/src/deep/a.ts\n--- a/src/deep/a.ts\n+++ b/src/deep/a.ts\n@@ -1 +1 @@\n-export const a=0;\n+export const a=2;\n';
+const rejection='Hunk does not apply at line 1';
+// A README change beside a new golden fixture given as a binary delta (as git writes for a file it can
+// diff against another): a format the hub never applies, so retrying it by itself would only fail again.
+const delta=readme+newBinaryDiff('test/golden/one.bin',one).replace(/^literal (\d+)$/m,'delta $1');
+const unsupported='Binary deltas are not supported';
+
+test('a rejected patch is reported apart from its comment, survives a restart, and is retried only when asked, without a second comment',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
+ let h2:StartedHub|null=null;
+ try{
+  await h.hub.start();
+  // A text change and a binary one the hub cannot apply: none of it can become a commit.
+  const id=await finish(h,delta);
+  await h.hub.publish.idle();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  expect(gh.pulls).toHaveLength(0);
+  expect(comments()).toHaveLength(1);
+  expect(comments()[0]!.body).toContain(`**No pull request:** the patch with this result could not be published (${unsupported})`);
+  expect(h.hub.coord.task(id)).toMatchObject({published_at:expect.any(Number),pull_url:null,comment_url:expect.any(String),publish_tries:0,
+   publish_error:'Patch rejected: '+unsupported});
+  expect(events(h,'task.patch_rejected')).toEqual([{subject:String(id),error:unsupported,step:'pull_request',comment:expect.any(String)}]);
+  expect(events(h,'task.publish_failed')).toEqual([]);
+  expect(events(h,'task.published').map(e=>e.kind)).toEqual(['comment']);
+  // Nothing tries it again by itself: not a retry, not the resumption at start, not a retry of a published task.
+  await Bun.sleep(100);
+  await h.hub.publish.pending();
+  await h.hub.publish.publish(id,'auto');
+  expect(events(h,'task.patch_rejected')).toHaveLength(1);
+  await h.stop();
+  h2=await startHub({fake:gh,db:h.db,publish:{delays:[30,30,30,30]}});
+  await h2.hub.start();
+  await h2.hub.publish.pending();
+  await h2.hub.publish.idle();
+  expect(gh.pulls).toHaveLength(0);
+  expect(comments()).toHaveLength(1);
+  expect(h2.hub.coord.task(id)!.publish_error).toBe('Patch rejected: '+unsupported);
+
+  // task_republish tries the pull request again: rejected again, still one comment.
+  const token=createToken(h2.db,'brain');
+  expect(await h2.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:false,pull_url:null,
+   rejected:unsupported,error:'Patch rejected: '+unsupported});
+  expect(events(h2,'task.patch_rejected')).toHaveLength(2);
+  expect(comments()).toHaveLength(1);
+  // A transient failure on a later explicit try is retried by itself; the pull request is opened, the comment kept.
+  // (The same change with its fixture as a literal, as a node would send it after the rejection.)
+  h2.db.run('UPDATE task SET patch=? WHERE id=?',[readme+newBinaryDiff('test/golden/one.bin',one),id]);
+  gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
+  expect(await h2.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:false,pull_url:null,retrying:true,error:expect.stringContaining('502')});
+  for(let i=0;i<50&&!h2.hub.coord.task(id)!.pull_url;i++)await Bun.sleep(10);
+  await h2.hub.publish.idle();
+  expect(h2.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/')});
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.bytesAt('octo/project',`kinetic/task-${id}`,'test/golden/one.bin')!.bytes.equals(one)).toBe(true);
+  expect(comments()).toHaveLength(1);
+  expect(events(h2,'task.published').map(e=>e.kind)).toEqual(['comment','pull_request']);
+  // The comment now links the pull request instead of saying none was opened.
+  expect(comments()[0]!.body).toContain(`Proposed change: ${gh.pulls[0]!.html_url}`);
+  expect(comments()[0]!.body).not.toContain('No pull request');
+  // Published in full: asking again changes nothing.
+  expect(await h2.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:true});
+  expect(gh.pulls).toHaveLength(1);
+  expect(comments()).toHaveLength(1);
+ }finally{if(h2)await h2.stop();else await h.stop()}
+});
+
+test('a comment-only result and an empty patch report no rejection',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const id=await finish(h,'');
+  await h.hub.publish.idle();
+  expect(h.hub.coord.task(id)).toMatchObject({published_at:expect.any(Number),publish_error:null,pull_url:null});
+  expect(events(h,'task.patch_rejected')).toEqual([]);
+  expect(gh.comments.get('octo/project#6')![0]!.body).not.toContain('No pull request');
+  // Nothing is owed: no retry, no restart and no comment edit touch it.
+  await h.hub.publish.publish(id,'auto');
+  await h.hub.publish.pending();
+  expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toEqual([]);
+  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+test('task_republish during a publication in flight starts from what it left: a rejection is kept, simultaneous requests share one try',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
+ let h2:StartedHub|null=null;
+ try{
+  await h.hub.start();
+  const token=createToken(h.db,'brain');
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  const tries=()=>gh.calls.filter(c=>c.startsWith('GET /repos/octo/project/pulls?head=')).length;
+  // The automatic first publication is held inside its pull request attempt while task_republish is asked.
+  let gate=gh.hold('GET /repos/octo/project/pulls?head=');
+  const id=await finish(h,unmatched);
+  await gate.reached;
+  // Called directly, it is waiting by the time it returns its promise.
+  const manual=h.hub.publish.republish(id);
+  // It waits: nothing was reset or started under the publication in flight.
+  expect(events(h,'task.republish')).toEqual([]);
+  expect(tries()).toBe(1);
+  gate.release();
+  // It saw the rejection the first publication left, kept it and tried the pull request once more.
+  expect(await manual).toMatchObject({published:true,already:false,pull_url:null,rejected:rejection,error:'Patch rejected: '+rejection});
+  expect(h.hub.coord.task(id)).toMatchObject({publish_error:'Patch rejected: '+rejection,pull_url:null,comment_url:expect.any(String),publish_tries:0});
+  expect(events(h,'task.republish')).toEqual([{subject:String(id),tries:0,error:'Patch rejected: '+rejection}]);
+  expect(events(h,'task.patch_rejected')).toHaveLength(2);
+  expect(tries()).toBe(2);
+  expect(comments()).toHaveLength(1);
+  expect(events(h,'task.published').map(e=>e.kind)).toEqual(['comment']);
+
+  // Two task_republish at once: the second joins the try the first started.
+  gate=gh.hold('GET /repos/octo/project/pulls?head=');
+  const first=h.tool(token,'task_republish',{task:String(id)});
+  await gate.reached;
+  const second=h.hub.publish.republish(id);
+  gate.release();
+  for(const r of await Promise.all([first,second]))expect(r).toMatchObject({published:true,already:false,pull_url:null,rejected:rejection,error:'Patch rejected: '+rejection});
+  expect(tries()).toBe(3);
+  expect(events(h,'task.republish')).toHaveLength(2);
+  expect(events(h,'task.patch_rejected')).toHaveLength(3);
+  // A forced request does not join one without force: it waits for it, then tries by itself.
+  gate=gh.hold('GET /repos/octo/project/pulls?head=');
+  const plain=h.tool(token,'task_republish',{task:String(id)});
+  await gate.reached;
+  const forced=h.hub.publish.republish(id,{force:true});
+  expect(tries()).toBe(4);
+  gate.release();
+  for(const r of await Promise.all([plain,forced]))expect(r).toMatchObject({rejected:rejection,error:'Patch rejected: '+rejection});
+  expect(tries()).toBe(5);
+  expect(events(h,'task.patch_rejected')).toHaveLength(5);
+  expect(comments()).toHaveLength(1);
+
+  // A restart does not try it again by itself.
+  await Bun.sleep(100);
+  await h.stop();
+  h2=await startHub({fake:gh,db:h.db,publish:{delays:[30,30,30,30]}});
+  await h2.hub.start();
+  await h2.hub.publish.pending();
+  await h2.hub.publish.idle();
+  expect(tries()).toBe(5);
+  expect(h2.hub.coord.task(id)!.publish_error).toBe('Patch rejected: '+rejection);
+
+  // Once the patch applies, the pull request is opened under a simultaneous request; the comment is kept.
+  h2.db.run('UPDATE task SET patch=? WHERE id=?',[readme,id]);
+  const token2=token;
+  gate=gh.hold('GET /repos/octo/project/pulls?head=');
+  const a=h2.tool(token2,'task_republish',{task:String(id)});
+  await gate.reached;
+  const b=h2.hub.publish.republish(id);
+  gate.release();
+  for(const r of await Promise.all([a,b])){
+   expect(r).toMatchObject({published:true,already:false,pull_url:expect.stringContaining('/pull/')});
+   expect(r).not.toHaveProperty('rejected');
+   expect(r).not.toHaveProperty('error');
+  }
+  expect(h2.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/')});
+  expect(gh.pulls).toHaveLength(1);
+  expect(comments()).toHaveLength(1);
+  expect(events(h2,'task.published').map(e=>e.kind)).toEqual(['comment','pull_request']);
+  expect(comments()[0]!.body).toContain(`Proposed change: ${gh.pulls[0]!.html_url}`);
+  expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
+  expect(await h2.tool(token2,'task_republish',{task:String(id)})).toMatchObject({published:true,already:true});
+  expect(gh.pulls).toHaveLength(1);
+ }finally{if(h2)await h2.stop();else await h.stop()}
+});
+
+test('a result published before rejections were recorded (no error) is recovered only when asked: its comment gains the reason, then links the pull request',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
+ let h2:StartedHub|null=null;
+ try{
+  await h.hub.start();
+  const id=await finish(h,delta);
+  await h.hub.publish.idle();
+  // As an older hub left it: the comment out without a word about the patch, no pull request, no error.
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  const c=comments()[0]!;
+  c.body=c.body.replace(/> \*\*No pull request:\*\*[^\n]*\n\n/,'');
+  expect(c.body).not.toContain('No pull request');
+  h.db.run('UPDATE task SET publish_error=NULL WHERE id=?',[id]);
+  const patches=()=>gh.calls.filter(c=>c.startsWith('PATCH '));
+  const tries=()=>gh.calls.filter(c=>c.startsWith('GET /repos/octo/project/pulls?head=')).length;
+  // Never replayed by itself: not a retry, not the resumption at start.
+  await h.hub.publish.publish(id,'auto');
+  await h.stop();
+  h2=await startHub({fake:gh,db:h.db,publish:{delays:[30,30,30,30]}});
+  await h2.hub.start();
+  await h2.hub.publish.pending();
+  await Bun.sleep(100);
+  await h2.hub.publish.idle();
+  expect(tries()).toBe(1);
+  expect(patches()).toEqual([]);
+  expect(h2.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:null});
+  // Asked: rejected again, now recorded, and the comment says so (edited, not posted again).
+  const token=createToken(h2.db,'brain');
+  expect(await h2.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:false,pull_url:null,rejected:unsupported});
+  expect(events(h2,'task.republish')).toEqual([{subject:String(id),tries:0}]);
+  expect(h2.hub.coord.task(id)!.publish_error).toBe('Patch rejected: '+unsupported);
+  expect(comments()).toHaveLength(1);
+  expect(comments()[0]!.body).toContain(`**No pull request:** the patch with this result could not be published (${unsupported})`);
+  expect(patches()).toHaveLength(1);
+  // Once it applies, asked again: the pull request is opened and the comment links it.
+  h2.db.run('UPDATE task SET patch=? WHERE id=?',[readme,id]);
+  expect(await h2.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:false,pull_url:expect.stringContaining('/pull/')});
+  expect(h2.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:gh.pulls[0]!.html_url});
+  expect(comments()).toHaveLength(1);
+  expect(comments()[0]!.body).toContain(`Proposed change: ${gh.pulls[0]!.html_url}`);
+  expect(comments()[0]!.body).not.toContain('No pull request');
+  expect(patches()).toHaveLength(2);
+ }finally{if(h2)await h2.stop();else await h.stop()}
+});
+
+for(const how of ['retry','restart'] as const)test(`a comment that could not be corrected after its pull request was opened is corrected by a ${how}`,async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,...how==='retry'?{publish:{delays:[30,30,30,30]}}:{}});
+ let h2:StartedHub|null=null;
+ try{
+  await h.hub.start();
+  const id=await finish(h,unmatched);
+  await h.hub.publish.idle();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  h.db.run('UPDATE task SET patch=? WHERE id=?',[readme,id]);
+  gh.limits.fail={call:'PATCH /repos/octo/project/issues/comments/',status:502,times:1};
+  const token=createToken(h.db,'brain');
+  // The pull request is opened and kept; the comment still says there is none, which is the error left.
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:expect.stringContaining('/pull/'),
+   error:expect.stringContaining('502'),...how==='retry'?{retrying:true}:{}});
+  expect(h.hub.coord.task(id)).toMatchObject({publish_tries:1,pull_url:gh.pulls[0]!.html_url});
+  expect(comments()[0]!.body).toContain('No pull request');
+  let hub=h;
+  if(how==='restart'){
+   // The retry (1 min away) is not reached: the next start takes it up.
+   await h.stop();
+   h2=await startHub({fake:gh,db:h.db});
+   await h2.hub.start();
+   await h2.hub.publish.pending();
+   hub=h2;
+  }
+  for(let i=0;i<50&&hub.hub.coord.task(id)!.publish_error;i++)await Bun.sleep(10);
+  await hub.hub.publish.idle();
+  expect(hub.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:gh.pulls[0]!.html_url});
+  expect(comments()).toHaveLength(1);
+  expect(comments()[0]!.body).toContain(`Proposed change: ${gh.pulls[0]!.html_url}`);
+  expect(comments()[0]!.body).not.toContain('No pull request');
+  expect(gh.pulls).toHaveLength(1);
+  expect(events(hub,'task.published').map(e=>e.kind)).toEqual(['comment','pull_request']);
+ }finally{if(h2)await h2.stop();else await h.stop()}
+});
+
+test('a rejected patch whose retry is skipped (the target has it) is not retried by itself; forced, it is published and its comment corrected',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
+ let h2:StartedHub|null=null;
+ try{
+  await h.hub.start();
+  const id=await finish(h,unmatched);
+  await h.hub.publish.idle();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  h.db.run('UPDATE task SET patch=? WHERE id=?',[readme,id]);
+  gh.push('octo/project','main',{'README.md':'# Project!\n'});
+  const token=createToken(h.db,'brain');
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:false,pull_url:null,skipped:'already-applied'});
+  expect(h.hub.coord.task(id)).toMatchObject({publish_tries:5,publish_error:expect.stringMatching(/^Skipped \(already-applied\)/)});
+  // Neither a retry nor a restart takes it up.
+  await h.hub.publish.publish(id,'auto');
+  await h.stop();
+  h2=await startHub({fake:gh,db:h.db,publish:{delays:[30,30,30,30]}});
+  await h2.hub.start();
+  await h2.hub.publish.pending();
+  await Bun.sleep(100);
+  await h2.hub.publish.idle();
+  expect(gh.pulls).toHaveLength(0);
+  expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toEqual([]);
+  // Forced: the pull request is opened, the comment kept and corrected.
+  expect(await h2.tool(token,'task_republish',{task:String(id),force:true})).toMatchObject({published:true,pull_url:expect.stringContaining('/pull/')});
+  expect(h2.hub.coord.task(id)!.publish_error).toBeNull();
+  expect(gh.pulls).toHaveLength(1);
+  expect(comments()).toHaveLength(1);
+  expect(comments()[0]!.body).toContain(`Proposed change: ${gh.pulls[0]!.html_url}`);
+ }finally{if(h2)await h2.stop();else await h.stop()}
 });
