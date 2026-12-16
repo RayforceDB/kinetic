@@ -172,7 +172,9 @@ socket that misses two pings is closed. A closed socket is the event
   a push cannot cancel newer work.
 - **Publishing** (`publish.ts`) resolves only the patched paths, a directory
   at a time, and retries a failure once per failure (1 min, 5 min, 30 min,
-  2 h); `task_republish` starts over.
+  2 h); `task_republish` starts over. Whether an issue's pull request closes
+  it (`scope.ts`) is read from the patch's paths and the final message's
+  `SCOPE` line, and kept as `task.scope` when the pull request is opened.
 - **Pull request status** (`prs.ts`) puts together, per pull request at its
   head, Kinetic's results and verdicts (`task.verdict`), live and stale work,
   the roles the rules require (`rules.required`), GitHub's checks, reviews,

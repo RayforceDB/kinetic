@@ -116,4 +116,9 @@ test('patchPaths: the paths a patch names, from its headers, binaries skipped an
  expect(()=>patchPaths('not a diff')).toThrow(PatchError);
  expect(()=>patchPaths('diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@\n one\n')).toThrow('Truncated hunk');
  expect(patchPaths('')).toEqual([]);
+ // Git does not quote a path for its spaces: the header is split where both halves name the same path.
+ expect(patchPaths(newBinaryDiff('test/golden files/one.bin',one))).toEqual(['test/golden files/one.bin']);
+ expect(patchPaths('diff --git a/my dir/run.sh b/my dir/run.sh\nold mode 100644\nnew mode 100755\n')).toEqual(['my dir/run.sh']);
+ expect(patchPaths('diff --git a/a b.md b/a b.md\n--- a/a b.md\t\n+++ b/a b.md\t\n@@ -1 +1 @@\n-x\n+y\n')).toEqual(['a b.md']);
+ expect(patchPaths('diff --git a/old name.md b/new name.md\nsimilarity index 100%\nrename from old name.md\nrename to new name.md\n')).toEqual(['old name.md','new name.md']);
 });

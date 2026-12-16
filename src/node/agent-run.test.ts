@@ -166,6 +166,15 @@ test('the coordinator\'s instructions for the task come right after the role\'s 
  expect(buildPrompt({...a,instructions:'  '})).toBe(plain);
 });
 
+test('an issue\'s agent is told about SCOPE: partial and SCOPE: fix; a pull request\'s about VERDICT',()=>{
+ const issue=buildPrompt(assignment()),pr=buildPrompt({...assignment(),kind:'pr',number:9});
+ expect(issue).toContain('exactly SCOPE: partial');
+ expect(issue).toContain('add a line SCOPE: fix');
+ expect(issue).not.toContain('VERDICT:');
+ expect(pr).not.toContain('SCOPE:');
+ expect(pr).toContain('VERDICT: approve');
+});
+
 test('a room message the hub pushes reaches the running agent through its hook, and the hub hears delivered then read',async()=>{
  const h=harness('inbox');
  await new Promise<void>(r=>{const t=setInterval(()=>{if(h.run.progress().phase==='running'&&h.of('task.journal').length){clearInterval(t);r()}},20)});

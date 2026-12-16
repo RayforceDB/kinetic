@@ -127,7 +127,7 @@ export function parsePatch(text:string):FilePatch[]{
  return files;
 }
 // The paths a patch names (old and new), from its headers alone: hunk bodies are counted, not read, and
-// binary literals are skipped, never decoded or checked. For classifying a patch (publish.ts, scopeOf),
+// binary literals are skipped, never decoded or checked. For classifying a patch (scope.ts, scopeOf),
 // so the answer does not depend on whether this hub can apply its binaries, or on their size.
 export function patchPaths(text:string):string[]{
  const lines=text.split('\n'),paths=new Set<string>();
@@ -146,7 +146,11 @@ export function patchPaths(text:string):string[]{
   if(line.startsWith('diff --git ')){
    diff=true;binary=false;
    const m=/^diff --git (\S+|"[^"]+") (\S+|"[^"]+")$/.exec(line);
-   if(m){add(strip(m[1]!,'a/'));add(strip(m[2]!,'b/'))}
+   if(m){add(strip(m[1]!,'a/'));add(strip(m[2]!,'b/'));continue}
+   // Git quotes only unusual bytes, not spaces: "a/my file.bin b/my file.bin" is split where both halves
+   // name the same path. A rename's halves differ; its rename lines name them.
+   const rest=line.slice(11),half=(rest.length-1)/2,a=rest.slice(0,half),b=rest.slice(half+1);
+   if(Number.isInteger(half)&&rest[half]===' '&&a.startsWith('a/')&&b.startsWith('b/')&&a.slice(2)===b.slice(2))add(a.slice(2));
    continue;
   }
   if(!diff)throw new PatchError('Not a git diff');

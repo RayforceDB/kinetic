@@ -437,30 +437,62 @@ secret set:
     <ID+login@users.noreply.github.com>` trailer for every contributor, so
     GitHub credits each of them.
   - partial work on an issue does not close it: a patch that touches only
-    documentation (`docs/`, `doc/`, Markdown, reStructuredText, AsciiDoc,
-    README, CHANGELOG, ...), only tests (`test/`, `tests/`, `spec/`,
-    `*.test.*`, `*_test.*`, `test_*`, `*Test.java`, ...) or both, or whose
-    final message has a line `SCOPE: partial`, gets "Docs for #N: title",
-    "Tests for #N: title", "Docs and tests for #N: title" or "Part of #N:
-    title" as its commit subject and pull request title, and a description
-    that says it is partial work leaving the issue open, never "Fixes #N".
-    The line may be Markdown (`**SCOPE:** partial`, `- \`Scope: partial\``,
+    documentation, only tests or both, or whose final message has a line
+    `SCOPE: partial`, gets "Docs for #N: title", "Tests for #N: title",
+    "Docs and tests for #N: title" or "Part of #N: title" as its commit
+    subject and pull request title, and a description that says it is
+    partial work leaving the issue open, never "Fixes #N". The line may be
+    Markdown (`**SCOPE:** partial`, `- \`Scope: partial\``,
     `## SCOPE: partial`), and any case. A line `SCOPE: fix`, with nothing
     after it, makes any patch a fix (an issue about the docs); when lines
     disagree, partial wins. Only the paths the patch names count, binary
-    files included (a golden fixture under `test/` is a test); a binary's
-    bytes are not read for this, so the answer is the same whether or not
-    the hub can apply it. The paths are a conservative guess: a fix that
-    only changes Markdown or test files (a docs or test-suite issue) is
-    taken as partial and leaves its issue open unless it says `SCOPE: fix`,
-    and nodes older than this change, whose agents are not told about
-    `SCOPE`, get that guess alone: a partial source change from them still
-    says "Fixes #N". Credit, the branch, the marker and the
-    label coming off are the same as for a fix, and partial work does not
-    make a later fix `fixed-elsewhere`. A branch or pull request an earlier
-    attempt left with a closing subject or description is not rewritten:
-    the new pull request's description and the comment say it still closes
-    the issue, and the hub logs a warning.
+    files included (a golden fixture under `test/` is a test), paths with
+    spaces too; a binary's bytes are not read for this, so the answer is the
+    same whether or not the hub can apply it (`scope.ts`).
+    - documentation: Markdown, MDX, reStructuredText and AsciiDoc files;
+      README, CHANGELOG, CHANGES, NEWS, HISTORY, AUTHORS, CONTRIBUTORS and
+      CONTRIBUTING, bare or as a document (`.md`, `.rst`, `.txt`, `.adoc`,
+      `.org`, ...): `src/news.py`, `app/models/authors.rb` or
+      `lib/changes.ts` are code; and what is under `docs/`, `doc/` or
+      `Documentation/` except source code (`doc/doc.go`, `docs/conf.py`).
+      Markdown that agents read as instructions is code, not documentation:
+      `CLAUDE.md`, `AGENTS.md`, `SKILL.md`, `*.prompt.md`, and what is under
+      `prompts/`, `skills/`, `.claude/`, `.cursor/` and the like.
+    - tests: what is under `test/`, `tests/`, `__tests__/`, `testdata/` or
+      `__snapshots__/` in any case (Swift's `Tests/`), and test files by
+      name (`*.test.*`, `*_test.*`, `test_*`, `*.spec.ts`, `*_spec.rb`,
+      `FooTest.java`, `FooTests.swift`, `FooSpec.groovy`, ...). A `spec/`
+      directory is ambiguous: RSpec's tests or an API specification. Its
+      code counts as tests; its data and documents (`spec/openapi.yaml`,
+      `spec/schema.json`, `spec/api.proto`), `openapi*`, `swagger*` and
+      `asyncapi*` files, and names like `api-spec.yaml` count only under a
+      fixtures-like directory (`spec/fixtures/`, `spec/support/`, ...).
+    The paths are a guess. Where a path is ambiguous it is neither
+    documentation nor a test, so the patch stays a fix and closes its issue,
+    as every patch did before this; an agent says otherwise with
+    `SCOPE: partial`. A fix that only changes documentation or test files (a
+    docs or test-suite issue) is taken as partial and leaves its issue open
+    unless it says `SCOPE: fix`. Agents on nodes older than this change are
+    not told about `SCOPE` by their node, but the hub reads the line from
+    any node's final message, so a coordinator's instructions for the task
+    can ask for it; without it, their work gets the path guess alone, and a
+    partial source change from them still says "Fixes #N".
+  - the scope is kept with the pull request's link (`task.scope`: `fix`,
+    `docs`, `tests`, `docs-tests` or `part`; null for pull requests opened
+    before it, which said "Fixes #N"), so it holds after retention empties
+    the patch. Credit, the branch, the marker and the label coming off are
+    the same as for a fix, and partial work does not make a later fix
+    `fixed-elsewhere`. A branch or pull request an earlier attempt left
+    with a closing subject or description is not rewritten: the new pull
+    request's description and the comment say it still closes the issue,
+    and the hub logs a warning (if GitHub fails to show the branch's commit,
+    the hub logs that and keeps the pull request).
+  - only the reference Kinetic writes closes anything: a closing keyword in
+    the title an issue or pull request already has ("Fixes #6 regression",
+    a followed-up pull request's "Fix #5: ...") is broken with a zero-width
+    space in the commit subject and pull request title, so the reference
+    still reads and links but closes nothing when merged (a squash merge
+    uses the title).
   - the final text is posted as a comment on the pull request or issue,
     headed "Kinetic ROLE · contributed by @a, @b", with the new pull
     request's link. @mentions and #references in agent output are
@@ -1216,7 +1248,7 @@ current head, read through the App and kept for 15 seconds:
 | `reviews {state, reviews [{author, state, commit_id, current}]}` | Each reviewer's standing review on GitHub; `state` is `changes_requested` if anyone's is, else `approved`, `commented` or `none` |
 | `mergeable`, `mergeable_state` | GitHub's |
 | `review_decision`, `merge_state_status` | GitHub's verdict through GraphQL (`REVIEW_REQUIRED`, `APPROVED`, `CHANGES_REQUESTED`; `CLEAN`, `BLOCKED`, `BEHIND`, ...), when the installation's token can ask it; otherwise null |
-| `linked_issues` | "Fixes #N", "closes #N", "resolves #N", and the issue a Kinetic fix came from (not one its partial work leaves open) |
+| `linked_issues` | "Fixes #N", "closes #N", "resolves #N", and the issue a Kinetic fix came from (not one its partial work leaves open, `task.scope`) |
 | `depends_on [{number, why: body\|stacked, state, merged, url}]` | "Depends on #N", "follow-up to #N", "stacked on #N", "based on #N", "blocked by #N", "requires #N"; or stacked: its base branch is another pull request's head branch |
 | `blockers [{kind, detail}]`, `ready_to_merge` | What stands between it and a merge; ready when nothing does and GitHub's merge state is `clean`, `has_hooks` or `unstable` (only checks that are not required fail) |
 

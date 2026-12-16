@@ -123,7 +123,7 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  // The hub reads the verdict of a review or audit to show where the pull request stands (task.verdict).
  if(a.kind==='pr')lines.push('','If you review or audit the pull request rather than change it, make the last line of your final message exactly VERDICT: approve (it can be merged as it is), '+
   'VERDICT: changes (it needs changes first) or VERDICT: comment (you cannot tell).');
- // The hub proposes partial work on an issue without closing the issue (hub/publish.ts, scopeOf).
+ // The hub proposes partial work on an issue without closing the issue (hub/scope.ts, scopeOf).
  if(a.kind==='issue')lines.push('','If your change does only part of what the issue asks, add a line to your final message that is exactly SCOPE: partial: the pull request then refers to the issue without closing it. '+
   'A change to documentation or tests only is taken as partial; if it is the whole fix (the issue is about the docs or the tests), add a line SCOPE: fix.');
  return lines.join('\n');

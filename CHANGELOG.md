@@ -22,11 +22,24 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   titled "Docs for #N", "Tests for #N" or "Part of #N" and says it leaves
   the issue open, instead of "Fixes #N". `SCOPE: fix` keeps a docs-only fix
   closing its issue, unless another line says partial. The line may be
-  Markdown (`**SCOPE:** partial`). Binary golden fixtures count by their
-  path, like any test file. Agents on older nodes are not told about
-  `SCOPE`: only the docs-or-tests guess applies to their work. Credit,
-  branch and retries are unchanged; a branch an earlier attempt left with
-  "Fix #N" is reported, not rewritten.
+  Markdown (`**SCOPE:** partial`). Documents are README, NEWS, CHANGELOG and
+  the like bare or as `.md`, `.rst`, `.txt`, ..., Markdown, and what is
+  under `docs/` except source code: `src/news.py` or `lib/changes.ts` are
+  code, as are agent instructions (`CLAUDE.md`, `SKILL.md`, `prompts/`).
+  Tests are under `test/` or `tests/` in any case (Swift's `Tests/`) or
+  named so; under `spec/`, code is tests but an API specification
+  (`spec/openapi.yaml`) is not. An ambiguous path is not called docs or
+  tests, so its patch closes the issue as before. Binary golden fixtures
+  count by their path, like any test file, paths with spaces too. Agents on
+  older nodes are not told about `SCOPE`, but the hub reads the line from
+  any node, so a coordinator's instructions may ask for it; otherwise only
+  the docs-or-tests guess applies to their work. The scope is kept with the
+  pull request (`task.scope`), so it holds after the patch is compacted 30
+  days on. A closing keyword in an issue's or followed-up pull request's own
+  title ("Fixes #6 regression") no longer closes anything from the commit
+  subject or pull request title. Credit, branch and retries are unchanged;
+  a branch an earlier attempt left with "Fix #N" is reported, not
+  rewritten. One more schema migration (`task.scope`).
 
 ## 1.0.6
 

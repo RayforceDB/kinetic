@@ -1,8 +1,9 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,fixtureBytes,gitBlobId,newBinaryDiff,startHub,type StartedHub} from './testing';
-import {references,scopeOf,scopeSaid} from './publish';
+import {isDocPath,isTestPath,neutralTitle,references,scopeOf,scopeSaid} from './scope';
 import {linkedIssues} from './prs';
+import {DAY,prune} from './retention';
 
 // Publishing on a large repository, retries after a failure, and task_republish.
 
@@ -321,7 +322,9 @@ test('the scope of an issue task: docs or tests only, or what its final message 
  const issue=(patch:string,output:string|null=null)=>scopeOf({kind:'issue',patch,output});
  expect(issue(source)).toEqual({partial:false});
  expect(issue(readme)).toEqual({partial:true,what:'Docs'});
- expect(issue(added('docs/reader.c','int x;'))).toEqual({partial:true,what:'Docs'});
+ expect(issue(added('docs/reader.md','x'))).toEqual({partial:true,what:'Docs'});
+ // Source code under docs/ (a Go package named doc, a docs site's code) is not documentation.
+ expect(issue(added('docs/reader.c','int x;'))).toEqual({partial:false});
  for(const p of ['test/empty.c','tests/test_io.py','src/a.test.ts','pkg/io_test.go','src/test/java/IoTest.java','spec/io_spec.rb'])
   expect(issue(added(p,'x'))).toEqual({partial:true,what:'Tests'});
  expect(issue(readme+added('test/empty.c','x'))).toEqual({partial:true,what:'Docs and tests'});
@@ -535,5 +538,141 @@ test('tests with binary fixtures by two contributors: neutral references, exact 
   // The request is met for now: the label comes off; the issue stays open for a fix.
   expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual([]);
   expect(h.hub.coord.task(id)).toMatchObject({pull_url:pull.html_url,comment_url:comment!.html_url,publish_error:null});
+ }finally{await h.stop()}
+});
+
+test('which paths are docs or tests: document names only bare or as documents, Swift Tests/, spec/ tests but not API specs',()=>{
+ // A source file named like a document is code; the document itself is docs.
+ for(const p of ['src/news.py','app/models/authors.rb','lib/changes.ts','src/changes.go','pkg/readme.go','src/history.rs','lib/contributing.js','doc/doc.go','docs/conf.py',
+  'CLAUDE.md','AGENTS.md','.claude/skills/review/SKILL.md','.claude/commands/fix.md','prompts/review.md','src/skills/triage.md','.github/copilot-instructions.md',
+  '.github/prompts/release.prompt.md','review.instructions.md','Makefile','requirements.txt','CMakeLists.txt'])expect([p,isDocPath(p)]).toEqual([p,false]);
+ for(const p of ['NEWS.md','NEWS','README','README.rst','readme.txt','docs/CHANGES.txt','CHANGELOG','CHANGELOG.md','AUTHORS','HISTORY.org','CONTRIBUTING.adoc',
+  '.github/CONTRIBUTING.md','docs/guide.md','doc/figure.png','Documentation/usage.txt','guide.mdx','pkg/notes.markdown'])expect([p,isDocPath(p)]).toEqual([p,true]);
+ // Tests: directories in any case (Swift's Tests/), file names by convention, spec/ code and its fixtures.
+ for(const p of ['Tests/KitTests/ParserTests.swift','Tests/KitTests/Resources/sample.json','Tests/LinuxMain.swift','Sources/Kit/ParserTests.swift','Test/Unit/IoTest.cs',
+  'test/empty.c','tests/test_io.py','src/a.test.ts','pkg/io_test.go','src/test/java/IoTest.java','src/test/groovy/IoSpec.groovy','src/__tests__/io.js',
+  'spec/io_spec.rb','spec/models/user_spec.rb','spec/support/helpers.rb','spec/spec_helper.rb','specs/io.js','src/app.spec.ts','web/io-spec.js',
+  'spec/fixtures/openapi.yaml','spec/fixtures/users.json','spec/models/data/user.yml','tests/openapi.yaml','src/__snapshots__/a.test.ts.snap'])expect([p,isTestPath(p)]).toEqual([p,true]);
+ // An API specification is not a test, under spec/ or named -spec; nor is source that merely says test.
+ for(const p of ['spec/openapi.yaml','api/spec/v1.yaml','specs/schema.json','spec/api.proto','spec/schema.graphql','api-spec.yaml','openapi.spec.yaml',
+  'spec/openapi.ts','spec/swagger.js','spec/README.md','src/testing.ts','src/contest.java','lib/attestation.rb','src/latest.py'])expect([p,isTestPath(p)]).toEqual([p,false]);
+});
+
+test('red/green: a source fix in files named like documents closes its issue; the documents themselves do not',()=>{
+ const issue=(patch:string,output:string|null=null)=>scopeOf({kind:'issue',patch,output});
+ for(const p of ['src/news.py','app/models/authors.rb','lib/changes.ts'])expect([p,issue(diff(p,'a','b'))]).toEqual([p,{partial:false}]);
+ expect(issue(diff('src/news.py','a','b')+diff('NEWS.md','a','b'))).toEqual({partial:false});
+ for(const p of ['NEWS.md','README','README.md','docs/CHANGES.rst'])expect([p,issue(diff(p,'a','b'))]).toEqual([p,{partial:true,what:'Docs'}]);
+ // Swift's tests; an API spec change is a fix unless the agent says partial; a spec's fixture is a test.
+ expect(issue(added('Tests/KitTests/ParserTests.swift','x')+added('Tests/KitTests/Resources/empty.json','{}'))).toEqual({partial:true,what:'Tests'});
+ expect(issue(diff('spec/openapi.yaml','a','b'))).toEqual({partial:false});
+ expect(issue(diff('spec/openapi.yaml','a','b'),'SCOPE: partial')).toEqual({partial:true,what:'Part'});
+ expect(issue(diff('spec/openapi.yaml','a','b')+added('spec/requests/users_spec.rb','x'))).toEqual({partial:false});
+ expect(issue(added('spec/requests/users_spec.rb','x')+added('spec/fixtures/users.json','{}'))).toEqual({partial:true,what:'Tests'});
+ // Agent instructions in Markdown work as code; with a README they are still a fix.
+ expect(issue(diff('.claude/skills/review/SKILL.md','a','b')+diff('README.md','a','b'))).toEqual({partial:false});
+ // Docs and tests together stay partial; genuine docs or tests with SCOPE: fix close the issue.
+ expect(issue(diff('NEWS.md','a','b')+added('Tests/KitTests/NewsTests.swift','x'))).toEqual({partial:true,what:'Docs and tests'});
+ expect(issue(diff('NEWS.md','a','b'),'SCOPE: fix')).toEqual({partial:false});
+ // A path with spaces, which git does not quote, still counts: a binary fixture under tests/.
+ expect(issue(newBinaryDiff('tests/golden files/one.bin',one))).toEqual({partial:true,what:'Tests'});
+ expect(issue(newBinaryDiff('src/golden files/one.bin',one)+cFile)).toEqual({partial:false});
+});
+
+test('a closing keyword inherited from a title is broken, the reference kept; only the generated "Fix #N" closes',()=>{
+ const zw='\u200b',plain=(s:string)=>s.replaceAll(zw,'');
+ for(const title of ['Fixes #6 regression','fix: #7 again','Closes octo/other#8','Resolved https://github.com/octo/project/issues/9 twice','FIXES #6, #7 and #8'])
+  expect([title,plain(neutralTitle(title)),linkedIssues(neutralTitle(title),0)]).toEqual([title,title,[]]);
+ // Words that only look like keywords, and keywords with no reference after them, stay as they are.
+ for(const title of ['Prefix #6 handling','Fix the reader','Bugfix #6','Closed-form solver'])expect(neutralTitle(title)).toBe(title);
+ const t={kind:'issue',number:6,title:'Fixes #6 regression, closes #7'} as any;
+ const fix=references(t,{partial:false});
+ expect(plain(fix.title)).toBe('Fix #6: Fixes #6 regression, closes #7');
+ for(const text of [fix.title,fix.subject,fix.body])expect(linkedIssues(text,0)).toEqual([6]);
+ for(const what of ['Docs','Tests','Docs and tests','Part'] as const){
+  const r=references(t,{partial:true,what});
+  expect(plain(r.title)).toEndWith(': Fixes #6 regression, closes #7');
+  for(const text of [r.title,r.subject,r.body])expect([what,text,linkedIssues(text,0)]).toEqual([what,text,[]]);
+ }
+ // A pull request followed up, even a Kinetic one whose title is "Fix #5: ...": the follow-up closes nothing.
+ const pr=references({kind:'pr',number:12,title:'Fix #5: Crash on empty input'} as any,{partial:false});
+ expect(plain(pr.title)).toBe('Follow-up to #12: Fix #5: Crash on empty input');
+ expect(plain(pr.subject)).toBe('Follow up on #12: Fix #5: Crash on empty input');
+ for(const text of [pr.title,pr.subject,pr.body])expect(linkedIssues(text,0)).toEqual([]);
+});
+
+test('an issue titled with a closing keyword: partial work closes nothing, a fix closes only its issue',async()=>{
+ for(const [patch,output,closes] of [[readme,'Documented.',[]],[source,'Fixed.',[6]]] as const){
+  const {gh}=world();
+  gh.items.get('octo/project')![0]!.title='Fixes #6 regression, closes #7';
+  const h=await startHub({fake:gh});
+  try{
+   await h.hub.start();
+   const {pull,commit}=await publishWith(h,gh,patch,output);
+   expect(pull!.title.replaceAll('\u200b','')).toBe(`${closes.length?'Fix':'Docs for'} #6: Fixes #6 regression, closes #7`);
+   expect(commit!.message.split('\n')[0]).toBe(pull!.title);
+   for(const text of [pull!.title,pull!.body,commit!.message])expect(linkedIssues(text,0)).toEqual([...closes]);
+  }finally{await h.stop()}
+ }
+});
+
+test("a pull request's follow-up does not inherit a closing keyword from its title",async()=>{
+ const {gh,head}=world();
+ gh.items.get('octo/project')!.push({number:12,title:'Fix #5: Crash on empty input',labels:[],user,pr:{head,headRef:'feature'}});
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const o=h.hub.coord.open({repo:'octo/project',kind:'pr',number:12,ref:head,base:'main',role:'revise',title:'Fix #5: Crash on empty input'});
+  h.db.run("UPDATE task SET state='done',patch=?,output='Revised.',ended_at=? WHERE id=?",[source,h.hub.store.now(),o.id]);
+  await h.hub.publish.publish(o.id);
+  const pull=gh.pulls.find(p=>p.head===`kinetic/task-${o.id}`)!;
+  const commit=gh.commits.get(gh.refs.get(`octo/project kinetic/task-${o.id}`)!)!;
+  expect(pull.title.replaceAll('\u200b','')).toBe('Follow-up to #12: Fix #5: Crash on empty input');
+  expect(commit.message.split('\n')[0]!.replaceAll('\u200b','')).toBe('Follow up on #12: Fix #5: Crash on empty input');
+  for(const text of [pull.title,pull.body,commit.message])expect(linkedIssues(text,0)).toEqual([]);
+  expect(h.hub.coord.task(o.id)!.scope).toBeNull();
+ }finally{await h.stop()}
+});
+
+test('partial work stays partial after its patch is compacted: a later fix is not skipped, pr_status does not link the issue',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  const {id,pull}=await publishWith(h,gh,readme);
+  expect(h.hub.coord.task(id)!.scope).toBe('docs');
+  // 31 days on, retention empties the patch the scope was read from.
+  expect(prune(h.db,h.hub.store.now()+31*DAY).compacted).toBeGreaterThan(0);
+  expect(h.hub.coord.task(id)).toMatchObject({patch:'',compacted:1,scope:'docs'});
+  gh.items.get('octo/project')!.push({number:pull!.number,title:pull!.title,body:pull!.body,labels:[],user,pr:{head:gh.refs.get(`octo/project ${pull!.head}`)!,headRef:pull!.head}});
+  const token=createToken(h.db,'brain');
+  expect((await h.tool(token,'pr_status',{repo:'octo/project',number:pull!.number})).linked_issues).toEqual([]);
+  const other=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix2',title:'again'});
+  h.db.run("UPDATE task SET state='done',patch=?,output='Fixed.',ended_at=?,publish_tries=1 WHERE id=?",[source,h.hub.store.now(),other.id]);
+  await h.hub.publish.pending();
+  expect(events(h,'task.publish_skipped')).toEqual([]);
+  expect(h.hub.coord.task(other.id)).toMatchObject({scope:'fix',pull_url:expect.stringContaining('/pull/')});
+  // A pull request opened before task.scope existed said "Fixes #N": it still counts as a fix.
+  h.db.run('UPDATE task SET scope=NULL WHERE id=?',[other.id]);
+  const third=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix3',title:'once more'});
+  h.db.run("UPDATE task SET state='done',patch=?,output='Fixed.',ended_at=?,publish_tries=1 WHERE id=?",[source,h.hub.store.now(),third.id]);
+  await h.hub.publish.pending();
+  expect(events(h,'task.publish_skipped')).toEqual([{subject:String(third.id),reason:'fixed-elsewhere',detail:expect.stringContaining(`Task ${other.id}`)}]);
+ }finally{await h.stop()}
+});
+
+test('a GitHub error while checking an earlier attempt\'s commit does not lose the pull request',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const {id,branch,pull}=await publishWith(h,gh,readme);
+  gh.comments.set('octo/project#6',[]);
+  h.db.run('UPDATE task SET published_at=NULL,pull_url=NULL,comment_url=NULL WHERE id=?',[id]);
+  gh.limits.fail={call:`GET /repos/octo/project/git/ref/heads/${branch}`,status:502,times:1};
+  const token=createToken(h.db,'brain');
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:pull!.html_url});
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
  }finally{await h.stop()}
 });

@@ -1,6 +1,7 @@
 import {GitHubError,type GitHubApp} from './github-app';
 import {Refused,type Coordinator,type Task} from './coordinator';
-import {applyPatch,blobId,patchContained,patchPaths,PatchError} from './patch';
+import {applyPatch,blobId,patchContained,PatchError} from './patch';
+import {references,scopeKey,scopeOf,type Scope} from './scope';
 import {linkedIssues} from './prs';
 import {roleFor} from './github-events';
 import type {Store} from './store';
@@ -33,50 +34,6 @@ export const neutral=(text:string)=>text.replace(/@(?=[A-Za-z0-9-])/g,'@​').re
 const credit=(people:{login:string}[])=>people.length?people.map(p=>'@'+p.login).join(', '):'Kinetic contributors';
 export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
-
-// How much of an issue a task's pull request does (HUB.md, Publishing). Only a fix says "Fixes #N", which
-// closes the issue when it is merged. Partial work, a patch that touches only documentation or only tests,
-// or whose final message has a line SCOPE: partial, names the issue neutrally ("Tests for #N") and leaves
-// it open. A line SCOPE: fix makes any patch a fix (a documentation issue fixed in the docs), unless
-// another line says partial (scopeSaid). A pull request's task is never partial: it follows up on the
-// pull request either way.
-export type Scope={partial:false}|{partial:true,what:'Docs'|'Tests'|'Docs and tests'|'Part'};
-const docPath=/(^|\/)(docs?|documentation)\/|\.(md|markdown|mdx|rst|adoc|asciidoc)$|(^|\/)(readme|changelog|changes|news|authors|contributing)(\.[^/]*)?$/i;
-const testPath=/(^|\/)(tests?|__tests__|spec|specs|testdata)\/|(^|\/)test_[^/]*$|[._-](test|tests|spec)\.[^/.]+$|[a-z0-9]Tests?\.(java|kt|scala|cs|swift|groovy)$/;
-// What a final message says of its scope, plain or in Markdown ("SCOPE: partial", "**SCOPE:** partial",
-// "- `Scope: fix`"), one line each. Conservative where it matters: a line that says partial counts even
-// with words after it, a fix only on a line of its own, and one partial line outweighs any fix line.
-const scopeLine=/^[ \t>#*_`-]*scope[ \t*_`]*:[ \t*_`]*(partial|fix)(.*)$/gim;
-export function scopeSaid(output:string|null):'partial'|'fix'|null{
- let said:'partial'|'fix'|null=null;
- for(const m of (output??'').matchAll(scopeLine)){
-  if(m[1]!.toLowerCase()==='partial')return 'partial';
-  if(/^[ \t*_`.!]*$/.test(m[2]!))said='fix';
- }
- return said;
-}
-export function scopeOf(t:{kind:string,patch:string,output:string|null}):Scope{
- if(t.kind!=='issue')return {partial:false};
- const said=scopeSaid(t.output);
- if(said==='fix')return {partial:false};
- let paths:string[]=[];
- // Paths only (patchPaths): binaries are not decoded, so the scope stays the same whatever this hub can apply.
- try{paths=patchPaths(t.patch)}catch(e){if(!(e instanceof PatchError))throw e}
- const docs=paths.length>0&&paths.every(p=>docPath.test(p)&&!testPath.test(p)),tests=paths.length>0&&paths.every(p=>testPath.test(p));
- const mixed=paths.length>0&&paths.every(p=>docPath.test(p)||testPath.test(p));
- if(docs)return {partial:true,what:'Docs'};
- if(tests)return {partial:true,what:'Tests'};
- if(mixed)return {partial:true,what:'Docs and tests'};
- return said==='partial'?{partial:true,what:'Part'}:{partial:false};
-}
-// The issue reference of a task's pull request title and commit subject, and the first line of its description.
-export function references(t:Task,scope=scopeOf(t)){
- if(t.kind!=='issue')return {title:`Follow-up to #${t.number}: ${t.title}`,subject:`Follow up on #${t.number}: ${t.title}`,body:`Follows up on #${t.number}.`};
- if(!scope.partial)return {title:`Fix #${t.number}: ${t.title}`,subject:`Fix #${t.number}: ${t.title}`,body:`Fixes #${t.number}.`};
- const head=`${scope.what==='Part'?'Part of':`${scope.what} for`} #${t.number}: ${t.title}`;
- const only=scope.what==='Part'?'part of what it asks':scope.what==='Docs'?'documentation only':scope.what==='Tests'?'tests only':'documentation and tests only';
- return {title:head,subject:head,body:`Partial work on #${t.number} (${only}): merging it leaves the issue open.`};
-}
 
 export function commentBody(t:Task,people:{login:string}[],pull:string|null,residual=false){
  let text=(t.output??'').trim()||'(The agent finished without a message.)';
@@ -170,26 +127,33 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
 
  // A partial task's pull request or branch left by an earlier attempt (an older hub) whose title,
- // description or commit still closes the issue: reported (residual), never rewritten.
- async function closes(t:Task,inst:number,pull:Record<string,any>|null,branch:string){
+ // description or commit still closes the issue: reported (residual), never rewritten. A GitHub error
+ // while reading the commit is logged, not fatal: the pull request is there and its link is kept.
+ async function closes(t:Task,inst:number,pull:Record<string,any>|null,ref?:{status:number,body:unknown}){
   const says=(text:unknown)=>typeof text==='string'&&linkedIssues(text,0).includes(t.number);
   if(pull&&(says(pull.title)||says(pull.body)))return true;
-  const ref=await call(inst,'GET',`/repos/${t.repo}/git/ref/heads/${branch}`,undefined,[200,404]);
-  const sha=record(record(ref.body)?.object)?.sha;
-  if(ref.status!==200||typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))return false;
-  return says(record((await call(inst,'GET',`/repos/${t.repo}/git/commits/${sha}`,undefined,[200,404])).body)?.message);
+  try{
+   ref??=await call(inst,'GET',`/repos/${t.repo}/git/ref/heads/${branchName(t.id)}`,undefined,[200,404]);
+   const sha=record(record(ref.body)?.object)?.sha;
+   if(ref.status!==200||typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))return false;
+   return says(record((await call(inst,'GET',`/repos/${t.repo}/git/commits/${sha}`,undefined,[200,404])).body)?.message);
+  }catch(e){
+   if(!(e instanceof GitHubError))throw e;
+   log({level:'warn',job:'publish',task:t.id,residual:`could not read the commit an earlier attempt left: ${e.message}`});
+   return false;
+  }
  }
 
- async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean):Promise<{url:string,residual:boolean}>{
-  const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!,scope=scopeOf(t),refs=references(t,scope);
+ async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean,scope:Scope):Promise<{url:string,residual:boolean}>{
+  const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!,refs=references(t,scope);
   const existing=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=1`);
   const found=Array.isArray(existing.body)?record(existing.body[0]):null;
-  if(typeof found?.html_url==='string')return {url:found.html_url,residual:scope.partial&&await closes(t,inst,found,branch)};
+  if(typeof found?.html_url==='string')return {url:found.html_url,residual:scope.partial&&await closes(t,inst,found)};
   let target=t.target??t.base;
   if(!target)target=record((await call(inst,'GET',`/repos/${repo}`)).body)?.default_branch;
   if(typeof target!=='string')throw Error('No branch to open the pull request against');
   const ref=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);
-  const residual=ref.status===200&&scope.partial&&await closes(t,inst,null,branch);
+  const residual=ref.status===200&&scope.partial&&await closes(t,inst,null,ref);
   if(ref.status===404){
    const files=reader(inst,repo);
    const {sha:parent,tree:baseTree}=await commitAt(inst,repo,t.ref);
@@ -265,9 +229,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(item?.state==='closed')return new Skipped('item-closed',`${t.repo}#${t.number} is ${item.merged?'merged':'closed'}`);
   if(t.ended_at!==null&&store.now()-t.ended_at>autoMaxAgeMs)return new Skipped('too-old',`Finished ${Math.round((store.now()-t.ended_at)/3600_000)} h ago; publish it with task_republish`);
   if(t.kind!=='issue'||!t.patch.trim())return null;
-  // Partial work (scopeOf) does not fix the issue: a fix is still wanted after it.
-  const other=db.query<{id:number,pull_url:string,merged_at:number|null,kind:string,patch:string,output:string|null},[string,number,number]>(`SELECT id,pull_url,merged_at,kind,patch,output FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='issue'
-   AND parent IS NULL AND id<>? AND pull_url IS NOT NULL AND closed_at IS NULL ORDER BY merged_at IS NULL,id DESC`).all(t.repo,t.number,t.id).find(o=>!scopeOf(o).partial);
+  // Partial work (task.scope, written when its pull request was opened) does not fix the issue: a fix is
+  // still wanted after it. Kept when the patch is compacted; null is a pull request from before it, a fix.
+  const other=db.query<{id:number,pull_url:string,merged_at:number|null},[string,number,number]>(`SELECT id,pull_url,merged_at FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='issue'
+   AND parent IS NULL AND id<>? AND pull_url IS NOT NULL AND closed_at IS NULL AND (scope IS NULL OR scope='fix') ORDER BY merged_at IS NULL,id DESC LIMIT 1`).get(t.repo,t.number,t.id);
   if(other)return new Skipped('fixed-elsewhere',`Task ${other.id}'s pull request ${other.pull_url} (${other.merged_at?'merged':'open'}) already fixes ${t.repo}#${t.number}`);
   // A pull request by anyone that says it fixes the issue: GitHub's timeline names those that mention it.
   try{
@@ -321,10 +286,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    let pull=t.pull_url,residual=false;
    if(!pull&&t.patch.trim()){
     try{
-     const opened=await openPull(t,inst,people,force);
+     const scope=scopeOf(t),opened=await openPull(t,inst,people,force,scope);
      pull=opened.url;residual=opened.residual;
      if(residual)log({level:'warn',job:'publish',task:id,residual:'partial work, but its pull request or commit from an earlier attempt still closes the issue'});
-     store.write(emit=>{db.run('UPDATE task SET pull_url=? WHERE id=?',[pull,id]);emit('task.published',String(id),{url:pull,kind:'pull_request'},true)});
+     // The scope is kept with the link: the patch it was read from is compacted after 30 days (retention.ts).
+     store.write(emit=>{db.run('UPDATE task SET pull_url=?,scope=? WHERE id=?',[pull,t.kind==='issue'?scopeKey(scope):null,id]);emit('task.published',String(id),{url:pull,kind:'pull_request'},true)});
     }catch(e){
      // An issue's fix the default branch already has is not published at all; a pull request's
      // result still leaves its comment, as does a patch that cannot become a commit.

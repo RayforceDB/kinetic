@@ -612,6 +612,11 @@ export const migrations:((db:Database)=>void)[]=[
   for(const [column,type] of [['replaced_by','TEXT'],['replaced_at','INTEGER'],['forgotten_at','INTEGER']])
    if(!columns(db,'node').has(column))db.run(`ALTER TABLE node ADD COLUMN ${column} ${type}`);
  },
+ // user_version 16 (the "Version N" labels above count one ahead from "Version 9"): how much of its issue
+ // a task's pull request does (task.scope, scope.ts: fix, docs, tests, docs-tests or part), written when
+ // the pull request is opened, so it outlives the patch it was read from. Null for pull requests opened
+ // before it: those said "Fixes #N".
+ db=>{if(!columns(db,'task').has('scope'))db.run('ALTER TABLE task ADD COLUMN scope TEXT')},
 ];
 export const prStateDdl=`
 CREATE TABLE IF NOT EXISTS pr_state (
