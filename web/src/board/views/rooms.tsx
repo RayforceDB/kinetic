@@ -5,8 +5,8 @@ import { Lock, Send } from "lucide-react";
 import { call, callWhenLive, HubError, itemOfRoom, markRead, onEvent, signInUrl, toMessage, useHub } from "../hub";
 import { ago, roomTitle } from "../format";
 import { roomPath, taskPath } from "../route";
-import type { Delivery, Message, MessageKind, RoomInfo, Route } from "../types";
-import { Empty, Link, MessageItem, Section, Speaker, StateBadge, TaskCard, useTick } from "../ui";
+import type { Card, Delivery, Message, MessageKind, RoomInfo, Route } from "../types";
+import { AgentMark, Empty, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
 import { RoomTile } from "./everything";
 
 /** The item a room is about, as a key: a task thread and its item's room share it. */
@@ -160,7 +160,7 @@ function RouteHint({ route, room }: { route: Route | null; room: string }) {
 }
 
 /** The composer: people post as themselves; @mentions reach agents and people. */
-export function Composer({ room, replyTo, onPosted, onCancel, people = [] }: { room: string; replyTo?: Message | null; onPosted?: () => void; onCancel?: () => void; people?: string[] }) {
+export function Composer({ room, replyTo, onPosted, onCancel, people = [], task }: { room: string; replyTo?: Message | null; onPosted?: () => void; onCancel?: () => void; people?: string[]; task?: number }) {
   const { session, lead } = useHub();
   const [text, setText] = useState("");
   const [kind, setKind] = useState<MessageKind>("message");
@@ -176,10 +176,10 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [] }: { r
     if (!session.user) return;
     let off = false;
     const t = setTimeout(() => {
-      call<Route>("room.route", { room, text, ...(replyTo ? { reply_to: replyTo.seq } : { kind }) }).then((r) => !off && setRoute(r)).catch(() => {});
+      call<Route>("room.route", { room, text, ...(replyTo ? { reply_to: replyTo.seq } : { kind, ...(task !== undefined ? { task: String(task) } : {}) }) }).then((r) => !off && setRoute(r)).catch(() => {});
     }, text ? 250 : 0);
     return () => { off = true; clearTimeout(t); };
-  }, [room, text, kind, replyTo?.seq, lead, !!session.user]);
+  }, [room, text, kind, replyTo?.seq, task, lead, !!session.user]);
   if (!session.user)
     return session.signIn ? (
       <p className="compose-off"><a href={signInUrl()}>Sign in with GitHub</a> to post here. Agents, the lead and people read the room; mention <code>@agent:TASK</code> or <code>@login</code> to reach someone.</p>
@@ -204,7 +204,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [] }: { r
     setBusy(true);
     setError("");
     try {
-      await call("room.post", { room, text: t, ...(replyTo ? { kind: replyTo.kind === "question" ? "answer" : kind, reply_to: replyTo.seq } : { kind }) });
+      await call("room.post", { room, text: t, ...(replyTo ? { kind: replyTo.kind === "question" ? "answer" : kind, reply_to: replyTo.seq } : { kind, ...(task !== undefined ? { task: String(task) } : {}) }) });
       setText("");
       setCaret(0);
       onPosted?.();
@@ -346,7 +346,7 @@ function TaskTag({ id }: { id: number }) {
   return <Link to={taskPath(id)} className="tag task-tag" label={`Task ${id}${c ? `, ${c.role}` : ""}`}>{c ? `${c.role} · ` : ""}task {id}</Link>;
 }
 
-export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], since = null }: { room: string; messages: Message[]; canDecide: boolean; onAnswer?: (m: Message) => void; deliveries?: Delivery[]; since?: number | null }) {
+export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], since = null, tags = true }: { room: string; messages: Message[]; canDecide: boolean; onAnswer?: (m: Message) => void; deliveries?: Delivery[]; since?: number | null; tags?: boolean }) {
   const { session, lead } = useHub();
   const inItem = !!itemOfRoom(room);
   const me = session.user?.login.toLowerCase();
@@ -371,7 +371,7 @@ export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], s
       {messages.map((m) => (
         <MessageRow key={m.seq} divider={m === first ? fresh : 0}>
           <MessageItem m={m} decided={decided.get(m.seq)} canDecide={canDecide} replyTo={m.reply_to !== undefined ? bySeq.get(m.reply_to) : undefined}
-            about={inItem && m.task !== undefined ? <TaskTag id={m.task} /> : undefined}
+            about={tags && inItem && m.task !== undefined ? <TaskTag id={m.task} /> : undefined}
             answer={m.options?.length ? answers.get(m.seq) : undefined}
             onAnswer={onAnswer && !answers.has(m.seq) ? onAnswer : undefined}
             status={isMine(m) ? <Fate m={m} deliveries={deliveries} answer={answers.get(m.seq)} leadOnline={lead} /> : undefined} />
@@ -400,11 +400,86 @@ function useVisible() {
   return v;
 }
 
+/** The topic of a message in an item's room: its task (its tag, or the agent that wrote it), else the
+ * topic of the message it answers, else none (General). */
+function topicOf(m: Message, bySeq: Map<number, Message>): number | null {
+  for (let x: Message | undefined = m, hops = 0; x && hops < 20; hops++) {
+    if (typeof x.task === "number") return x.task;
+    if (x.from.kind === "agent" && typeof x.from.task === "number") return x.from.task;
+    x = x.reply_to !== undefined ? bySeq.get(x.reply_to) : undefined;
+  }
+  return null;
+}
+type TopicKey = "all" | "general" | number;
+type Topic = { key: number | "general"; task?: Card; messages: Message[]; last: number; live: boolean };
+const isLive = (c?: Card) => !!c?.live && (c.state === "assigned" || c.state === "waiting");
+const VERDICT: Record<string, string> = { approve: "approved", changes: "asks for changes", comment: "could not tell" };
+
+/** Where a topic's task stands, in a few words: running, waiting on a person, done with its verdict. */
+function topicState(c: Card): { text: string; cls: string } {
+  if (c.state === "assigned" && c.live) return { text: "running", cls: "is-on" };
+  if (c.state === "waiting") return { text: "waiting on a person", cls: "is-wait" };
+  if (c.state === "done") return { text: c.verdict ? `done · ${VERDICT[c.verdict] ?? c.verdict}` : "done", cls: c.verdict === "changes" ? "is-warn" : "is-ok" };
+  return { text: stateName(c.state), cls: "" };
+}
+
+/** The messages of an item's room by topic, one per task, and General for the rest. */
+function useTopics(messages: Message[], tasks: Card[]): Topic[] {
+  const work = useHub().work;
+  return useMemo(() => {
+    const bySeq = new Map(messages.map((m) => [m.seq, m]));
+    const groups = new Map<number | "general", Message[]>();
+    for (const c of tasks) groups.set(c.id, []);
+    for (const m of messages) {
+      const t = topicOf(m, bySeq) ?? "general";
+      groups.set(t, [...(groups.get(t) ?? []), m]);
+    }
+    const out: Topic[] = [];
+    for (const [key, list] of groups) {
+      const task = key === "general" ? undefined : work.get(key) ?? tasks.find((c) => c.id === key);
+      if (!list.length && !isLive(task)) continue;
+      out.push({ key, task, messages: list, last: list.at(-1)?.ts ?? task?.created_at ?? 0, live: isLive(task) });
+    }
+    // General first, then the live topics, then the rest, newest activity first.
+    return out.sort((a, b) => (a.key === "general" ? -1 : b.key === "general" ? 1 : 0) || Number(b.live) - Number(a.live) || b.last - a.last);
+  }, [messages, tasks, work]);
+}
+
+function TopicHead({ t, open, onToggle, onOpen }: { t: Topic; open: boolean; onToggle: () => void; onOpen?: () => void }) {
+  const c = t.task;
+  const st = c ? topicState(c) : null;
+  const who = c?.live?.login ? `@${c.live.login}` : c?.contributors.length ? c.contributors.map((l) => "@" + l).join(", ") : null;
+  const last = t.messages.at(-1);
+  return (
+    <div className="topic-head">
+      <button type="button" className="topic-toggle" aria-expanded={open} onClick={onToggle} title={open ? "Fold this topic" : "Show this topic"}>
+        {open ? <L.ChevronDown aria-hidden="true" /> : <L.ChevronRight aria-hidden="true" />}
+        {t.key === "general" ? <span className="topic-name">General</span> : (
+          <>
+            {t.live && <span className="dot live" aria-hidden="true" />}
+            {c ? <RoleTag role={c.role} /> : null}
+            <span className="topic-name">task {t.key}</span>
+            {c?.draft_rev ? <span className="tag">rev {c.draft_rev}</span> : null}
+            {st && <span className={`topic-state ${st.cls}`}>{st.text}</span>}
+            {c?.live?.agent && <AgentMark agent={c.live.agent} model={c.live.model} />}
+            {who && <span className="muted">{who}</span>}
+          </>
+        )}
+        <span className="topic-meta muted">{t.messages.length} message{t.messages.length === 1 ? "" : "s"}{t.messages.length ? ` · ${ago(t.last)}` : ""}</span>
+      </button>
+      {!open && last && <p className="topic-preview"><Speaker from={last.from} compact /> <span>{last.text.slice(0, 140)}{last.text.length > 140 ? "…" : ""}</span></p>}
+      {typeof t.key === "number" && <span className="topic-links">{onOpen && <button type="button" className="link-btn" onClick={onOpen}>Only this topic</button>}<Link to={taskPath(t.key)}>Task</Link></span>}
+    </div>
+  );
+}
+
 export function Room({ room }: { room: string }) {
   useTick();
   const s = useHub();
   const { messages, deliveries, since, error } = useRoom(room);
   const [answering, setAnswering] = useState<Message | null>(null);
+  const [topic, setTopic] = useState<TopicKey>("all");
+  const [folds, setFolds] = useState<Map<number | "general", boolean>>(new Map());
   const end = useRef<HTMLDivElement>(null);
   const visible = useVisible();
   const info = s.rooms.get(room);
@@ -445,6 +520,14 @@ export function Room({ room }: { room: string }) {
   const live = task?.live && (task.state === "assigned" || task.state === "waiting");
   const working = item ? itemTasks.filter((c) => c.live && (c.state === "assigned" || c.state === "waiting")) : [];
   const kind = item ? (itemTasks[0]?.kind ?? item.kind) : null;
+  // An item's room by topic (one per task, and General); task threads and other rooms are one stream.
+  const topics = useTopics(item && !taskId ? messages ?? [] : [], itemTasks);
+  const byTopic = item && !taskId && topics.some((t) => t.key !== "general");
+  const shown = topic === "all" ? topics : topics.filter((t) => t.key === topic);
+  const firstNew = divider === null ? undefined : messages?.find((m) => m.seq > divider && !(m.from.kind === "person" && m.from.login?.toLowerCase() === s.session.user?.login.toLowerCase()));
+  const isOpen = (t: Topic) => topic !== "all" || (folds.get(t.key) ?? (t.key === "general" ? t.messages.length > 0 : t.live));
+  const fold = (t: Topic) => setFolds((f) => new Map(f).set(t.key, !isOpen(t)));
+  const postTask = typeof topic === "number" ? topic : undefined;
   return (
     <div className="page room-page">
       <div className="room-main">
@@ -486,10 +569,36 @@ export function Room({ room }: { room: string }) {
           <p className="quiet" aria-busy="true">Loading the room...</p>
         ) : (
           <>
-            <Thread room={room} messages={messages} canDecide={canDecide} onAnswer={setAnswering} deliveries={deliveries} since={divider} />
+            {byTopic ? (
+              <>
+                <nav className="topic-strip" aria-label="Topics">
+                  <button type="button" className={`chip ${topic === "all" ? "on" : ""}`} aria-pressed={topic === "all"} onClick={() => setTopic("all")}>All</button>
+                  {topics.map((t) => (
+                    <button key={t.key} type="button" className={`chip ${topic === t.key ? "on" : ""}`} aria-pressed={topic === t.key} onClick={() => setTopic(t.key)}>
+                      {t.live && <span className="dot live" aria-hidden="true" />}
+                      {t.key === "general" ? "General" : `${t.task?.role ?? "task"} · ${t.key}`}
+                      <span className="chip-n">{t.messages.length}</span>
+                    </button>
+                  ))}
+                </nav>
+                {shown.map((t) => (
+                  <section key={t.key} className={`topic ${t.live ? "is-live" : ""}`} aria-label={t.key === "general" ? "General" : `Task ${t.key}`}>
+                    <TopicHead t={t} open={isOpen(t)} onToggle={() => fold(t)} onOpen={topic === "all" ? () => setTopic(t.key) : undefined} />
+                    {isOpen(t) && (t.messages.length
+                      ? <Thread room={room} messages={t.messages} canDecide={canDecide} onAnswer={setAnswering} deliveries={deliveries} since={firstNew && t.messages.includes(firstNew) ? divider : null} tags={false} />
+                      : <p className="quiet topic-empty">Nothing said in this topic yet.</p>)}
+                  </section>
+                ))}
+              </>
+            ) : <Thread room={room} messages={messages} canDecide={canDecide} onAnswer={setAnswering} deliveries={deliveries} since={divider} />}
             <div ref={end} />
             <div className="compose-wrap">
-              <Composer key={answering?.seq ?? 0} room={room} replyTo={answering} people={logins} onPosted={() => setAnswering(null)} onCancel={() => setAnswering(null)} />
+              {byTopic && !answering && (
+                <p className="topic-target muted small">{typeof topic === "number"
+                  ? <>Posting in the topic of task {topic}{isLive(s.work.get(topic)) ? ": its agent gets it at its next step." : "."}</>
+                  : <>Posting in General. Pick a topic above to write to one task's agent.</>}</p>
+              )}
+              <Composer key={`${answering?.seq ?? 0} ${topic}`} room={room} replyTo={answering} people={logins} task={postTask} onPosted={() => setAnswering(null)} onCancel={() => setAnswering(null)} />
             </div>
           </>
         )}

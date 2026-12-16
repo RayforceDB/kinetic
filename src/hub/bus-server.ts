@@ -430,14 +430,14 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     const r=check['room.route'](params);
     if(!r)throw new Refused('invalid','room.route takes {room, text?, kind?, mentions?, reply_to?}');
     if(!speaker)throw new Refused('denied','Sign in with GitHub, or use a token, to post');
-    const route=()=>{const x=rooms.route(speaker,r.room,r.text??'',{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to}),online=leadOnline();return {...x,lead_online:online,brain:x.lead,brain_online:online}};
+    const route=()=>{const x=rooms.route(speaker,r.room,r.text??'',{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to,...r.task!==undefined?{task:rooms.topic(r.room,Number(r.task))}:{}}),online=leadOnline();return {...x,lead_online:online,brain:x.lead,brain_online:online}};
     return speaker.kind==='person'?prepareFor(p,r.room,r.text??'',r.mentions).then(route):route();
    }
    const r=check['room.post'](params);
-   if(!r)throw new Refused('invalid','room.post takes {room, text, kind?, mentions?, reply_to?, decision?, choice?}: an answer may give choice, the label of an option of the question, with text or without');
+   if(!r)throw new Refused('invalid','room.post takes {room, text, kind?, mentions?, reply_to?, decision?, choice?, task?}: an answer may give choice, the label of an option of the question, with text or without; task, in an item\'s room, the topic (a task on the item) to post into');
    if(!speaker)throw new Refused('denied','Sign in with GitHub, or use a token, to post');
    const post=()=>{
-    const m=rooms.post(speaker,r.room,r.text??'',{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to,decision:r.decision,...r.choice!==undefined?{choice:r.choice}:{}});
+    const m=rooms.post(speaker,r.room,r.text??'',{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to,decision:r.decision,...r.choice!==undefined?{choice:r.choice}:{},...r.task!==undefined&&speaker.kind!=='agent'?{task:rooms.topic(r.room,Number(r.task))}:{}});
     // What a person writes they have read.
     if(p.kind==='person'&&p.account!=null)seen(p,r.room,m.seq);
     return m;

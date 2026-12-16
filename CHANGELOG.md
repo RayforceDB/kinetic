@@ -17,6 +17,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   older nodes that write options out in prose (`(a) … (b) …`, `1. … 2. …`,
   `Option A: …`, with "I recommend (a)"), the hub reads them from the text,
   conservatively, so they get buttons too.
+- Topics in an issue's or pull request's room: the board groups its
+  messages by task (role, draft revision, state and verdict, who runs it,
+  messages, last activity), with General for the rest and replies in the
+  topic of what they answer. Live topics are open, ended ones fold to their
+  last message, and a strip shows one topic alone. Posting inside a topic
+  tags the message with its task (`room.post {task}`, the lead's `room_post
+  {task}`), so the task's agent gets it.
 
 ## 1.3.2
 

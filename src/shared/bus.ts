@@ -173,7 +173,8 @@ export const isLeadAddress = (v: unknown): boolean => typeof v === 'string' && L
 export const isMention = (v: unknown): v is string => typeof v === 'string' && /^([A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
 // choice (1.4): an answer that picks one of the question's options, by its label; text may then be
 // left out (the hub writes the label) or add to it.
-export type RoomPost = { room: string; text: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; decision?: 'approve' | 'deny'; choice?: string };
+// task (1.4): in an item's room, the topic a person or the lead posts into: a task on that item.
+export type RoomPost = { room: string; text: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; decision?: 'approve' | 'deny'; choice?: string; task?: string };
 // Asking a person (ARCHITECTURE.md, Rooms): a question addressed to who (a login, operators or
 // maintainers), with options to pick from if given: {label, detail?, recommended?} (at most one
 // recommended), or labels alone as before 1.4. task: the live task that waits on the answer
@@ -240,7 +241,7 @@ export type RoomDelivered = { task: string; attempt: number; seq: number; state:
 export type RoomSeen = { room: string; seq: number };
 // The board's composer, before sending: who a message like this would reach (the working agents and
 // whether the lead answers). Nothing is posted.
-export type RoomRoute = { room: string; text?: string; kind?: MessageKind; mentions?: string[]; reply_to?: number };
+export type RoomRoute = { room: string; text?: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; task?: string };
 // The lead on the wire (ARCHITECTURE.md, Rooms). A room.message's from.kind for what the lead (or an
 // operator's token, or the hub itself) said, and its for when the lead is the one expected to answer
 // it. 1.2 still writes 'brain', the name before the lead, so that 1.1 nodes and lead kits read it as
@@ -336,6 +337,7 @@ export const check = {
   'task.fail': (p: unknown): TaskFail | null => isObj(p) && task(p) && text(p.reason, 4096) ? p as TaskFail : null,
   'room.post': (p: unknown): RoomPost | null => isObj(p) && isRoom(p.room) && (str(p.text, 16 * 1024) || (str(p.choice, 200) && (p.text === undefined || p.text === ''))) && (p.reply_to === undefined || pos(p.reply_to))
     && (p.choice === undefined || (str(p.choice, 200) && p.kind === 'answer' && pos(p.reply_to)))
+    && (p.task === undefined || (typeof p.task === 'string' && /^\d{1,15}$/.test(p.task)))
     && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention)))
     && (p.kind === 'approval.reply' ? (p.decision === 'approve' || p.decision === 'deny') && pos(p.reply_to) : p.decision === undefined) ? p as RoomPost : null,
   'task.spawn': (p: unknown): TaskSpawn | null => isObj(p) && isRoleName(p.role) && str(p.title, 200) && str(p.prompt, limits.prompt)
@@ -379,6 +381,7 @@ export const check = {
   'recommendation.decide': (p: unknown): RecommendationDecide | null => isObj(p) && pos(p.id) && ['adopted', 'dismissed', 'open', 'merged'].includes(p.state as string)
     && (p.note === undefined || text(p.note, 2000)) && (p.into === undefined || pos(p.into)) && (p.state !== 'merged' || pos(p.into)) ? p as RecommendationDecide : null,
   'room.route': (p: unknown): RoomRoute | null => isObj(p) && isRoom(p.room) && (p.text === undefined || text(p.text, 16 * 1024)) && (p.reply_to === undefined || pos(p.reply_to))
+    && (p.task === undefined || (typeof p.task === 'string' && /^\d{1,15}$/.test(p.task)))
     && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention))) ? p as RoomRoute : null,
   'role.define': (p: unknown): RoleDefine | null => isObj(p) && isRoleName(p.name) && typeof p.prompt === 'string' && text(p.prompt, limits.prompt)
     && (p.base === undefined || nat(p.base)) && (p.project === undefined || isRepo(p.project)) && (p.requires === undefined || isRequires(p.requires))

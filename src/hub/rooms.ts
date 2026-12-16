@@ -488,7 +488,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const replied=opts.reply_to!==undefined?message(opts.reply_to):null;
   const kind=opts.kind??(replied&&replied.kind==='question'?'answer':'message');
   const mentions=[...new Set([...opts.mentions??[],...mentionsIn(text)])].slice(0,16);
-  const tag=!itemOf(name)?undefined:alias!==null&&taskOf(name)===null?alias:replied?taskOfMessage(replied)??undefined:undefined;
+  const tag=!itemOf(name)?undefined:opts.task!==undefined?opts.task:alias!==null&&taskOf(name)===null?alias:replied?taskOfMessage(replied)??undefined:undefined;
   const r=recipients({room:name,from:from(who),kind,mentions,...replied?{reply_to:replied.seq}:{},...tag!==undefined?{task:tag}:{}},who,replied);
   return {agents:r.agents.map(a=>a.task),lead:r.lead,mentions,settled:room(name)!.settled_at!==null};
  }
@@ -584,7 +584,15 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return post(who,name,text,{kind:'question',mentions:[address],...o.options?{options:o.options}:{},...o.task!==undefined?{task:o.task}:{},...o.proposal?{proposal:o.proposal}:{}});
  }
 
- return {canRead,post,read,list,answer,room,waiting,message,recipients,live,route,ask,resolve,settle,
+ // A topic a person or the lead posts into, in an item's room: a task on that item (its agent gets
+ // the message as part of its conversation). Throws when it is not one.
+ function topic(name:string,task:number){
+  const item=itemOf(resolve(name));
+  if(!item||!sameItem(itemOfTask(task),{repo:item.repo.toLowerCase(),number:item.number}))throw new RoomError('invalid',`Task ${task} is not a task on ${name}: post into a topic of the item's own tasks`);
+  return task;
+ }
+
+ return {canRead,post,read,list,answer,room,waiting,message,recipients,live,route,ask,resolve,settle,topic,
   /** Hears every message posted with the running attempts it goes to (the bus pushes it to their nodes). */
   onDeliver(f:(m:Message,to:Recipient[])=>void){deliverers.add(f);return ()=>{deliverers.delete(f)}},
   /** Pushes a message already in the log to running attempts (the coordinator's instructions to a working agent). */

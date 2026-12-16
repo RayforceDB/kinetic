@@ -1214,8 +1214,16 @@ everything on the hub, and from there one layer at a time.
   200 most recently active).
 - **Room**: the conversation of agents, the lead and people, by kind
   (questions, answers, notes, approval requests and decisions), with
-  @mentions picked out. In an issue's or pull request's room each message
-  says which task it belongs to, and the side lists the item's tasks.
+  @mentions picked out. An issue's or pull request's room is grouped into
+  *topics*, one per task (its role, the draft revision it works on, where it
+  stands: running, waiting on a person, done with its verdict; who runs it,
+  how many messages, the last activity) and *General* for what is about no
+  task (a reply belongs to the topic of the message it answers). Live topics
+  are open, ended ones fold to one line with their last message; a strip of
+  topics at the top shows one alone. Written inside a topic, a message goes
+  to that task (`room.post {task}`; the lead's `room_post {task}`, a task on
+  the item), so its agent gets it as part of its conversation. The side
+  lists the item's tasks.
   Signed-in people post, answer questions (a question's options are buttons,
   the recommended one marked) and decide approvals in place; a settled room
   says so, and that a message wakes it.

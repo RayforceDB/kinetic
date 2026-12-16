@@ -26,6 +26,10 @@ export type Card = {
   outcome: Outcome | null;
   /** When the pull request moved past the head this task was done for (pipeline rules); null while current. */
   stale_at?: number | null;
+  /** A finished read's verdict (approve, changes, comment), when it gave one. */
+  verdict?: string | null;
+  /** On an issue with a draft: the revision the task continues or reviews. */
+  draft_rev?: number | null;
   contributors: string[];
   agents: string[];
   handoffs: number;

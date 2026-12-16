@@ -236,3 +236,26 @@ test('choices read from prose: an older node\'s agent writes the options out; th
   expect(none.options).toBeUndefined();
  }finally{await h.stop()}
 });
+
+test('topics: in an item\'s room a person or the lead posts into a task\'s topic; its agent gets it; a task on another item is refused',async()=>{
+ const {h,node,id,assign,people}=await world();
+ try{
+  const maint=await h.board(people.maint);
+  // A message in the topic of the task: tagged, and delivered to its agent.
+  const m=await maint.request('room.post',{room,text:'Use the new tokenizer here.',task:String(id)});
+  expect(m).toMatchObject({room,task:id});
+  expect(await node.next('room.message')).toMatchObject({task:String(id),text:'Use the new tokenizer here.'});
+  expect(await maint.request('room.route',{room,text:'x',task:String(id)})).toMatchObject({agents:[id]});
+  // The lead too, over MCP.
+  const lead=h.token('brain');
+  expect(await h.tool(lead,'room_post',{room,text:'Keep the scope small.',task:String(id)})).toMatchObject({task:id});
+  // A reply belongs to the topic of the message it answers.
+  const agentMsg=await h.tool(assign.mcp.token,'room_post',{room,text:'Which encoding?'});
+  expect(await maint.request('room.post',{room,text:'UTF-8.',reply_to:agentMsg.seq})).toMatchObject({task:id});
+  // A task on another item, or a topic outside an item's room, is refused.
+  const other=h.hub.coord.open({repo,kind:'issue',number:10,ref:'a'.repeat(40),base:'main',role:'fix',title:'Other',authorId:42}).id;
+  await expect(maint.request('room.post',{room,text:'x',task:String(other)})).rejects.toMatchObject({code:codes.params});
+  await expect(maint.request('room.post',{room:'#lobby',text:'x',task:String(id)})).rejects.toMatchObject({code:codes.params});
+  await expect(h.tool(lead,'room_post',{room,text:'x',task:String(other)})).rejects.toThrow('not a task on');
+ }finally{await h.stop()}
+});

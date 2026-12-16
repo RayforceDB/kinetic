@@ -549,11 +549,11 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'room_read':{description:'Messages in a room after a sequence number. Agents see all of their own task\'s room (its item\'s room, #owner/repo/N), and elsewhere what mentions them.',
    inputSchema:obj({room:S,since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000}},['room']),run:(a,c)=>rooms.read(speaker(c),String(a.room),a.since??0,a.limit??200)},
   'room_post':{description:'Post in a room. Mention @lead, @LOGIN, @operators, @maintainers or @agent:TASK to reach them. Answers and approval replies give reply_to; an answer to a question with options may give choice, the label of the option picked (text then adds to it, or may be empty). A settled room (its work is over) takes no more posts from agents. To ask a person to decide between alternatives, use room_ask with who and options, never a list in text.',
-   inputSchema:obj({room:S,text:S,kind:{type:'string',enum:MESSAGE_KINDS},mentions:{type:'array',items:S},reply_to:I,decision:{type:'string',enum:['approve','deny']},choice:S},['room']),
+   inputSchema:obj({room:S,text:S,kind:{type:'string',enum:MESSAGE_KINDS},mentions:{type:'array',items:S},reply_to:I,decision:{type:'string',enum:['approve','deny']},choice:S,task:{type:'string',description:'In an item\'s room (#owner/repo/N), from the lead: the topic to post into, a task on the item; its agent gets the message as part of its conversation. An agent always posts in its own task\'s topic.'}},['room']),
    run:(a,c)=>{
     const p=check['room.post'](a);
     if(!p)throw new ToolError('Invalid message: see the input schema');
-    return rooms.post(speaker(c),p.room,p.text??'',{kind:p.kind,mentions:p.mentions,reply_to:p.reply_to,decision:p.decision,...p.choice!==undefined?{choice:p.choice}:{}});
+    return rooms.post(speaker(c),p.room,p.text??'',{kind:p.kind,mentions:p.mentions,reply_to:p.reply_to,decision:p.decision,...p.choice!==undefined?{choice:p.choice}:{},...p.task!==undefined&&c.kind!=='agent'?{task:rooms.topic(p.room,Number(p.task))}:{}});
    }},
  };
  const agentTools:Record<string,Tool>={

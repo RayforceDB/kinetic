@@ -27,7 +27,7 @@ export type Need={kind:'approval'|'question'|'mention',request:number,ts:number,
  from:Record<string,unknown>,text:string,options?:Choice[],derived?:true,to?:'you'|'operators'|'maintainers'};
 const worked="(a.outcome='done' OR a.entries>0 OR a.checkpoint>=0)";
 const cardSql=`SELECT t.id,t.parent,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.created_at,t.ended_at,t.comment_url,t.pull_url,
- t.merged_at,t.closed_at,t.review_state,t.checks,t.stale_at,
+ t.merged_at,t.closed_at,t.review_state,t.checks,t.stale_at,t.verdict,t.draft_rev,
  (SELECT json_object('login',a.login,'agent',a.agent,'models',json(a.models),'tier',a.tier,'effort',a.effort,'effort_unsupported',a.effort_unsupported,'since',a.assigned_at,'attempt',a.n,'input_tokens',a.input_tokens,'output_tokens',a.output_tokens,'cost_usd',a.cost_usd) FROM attempt a WHERE a.task=t.id AND a.outcome IS NULL) AS live,
  (SELECT json_group_array(login) FROM (SELECT a.login,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.login IS NOT NULL AND ${worked} GROUP BY a.account ORDER BY first)) AS contributors,
  (SELECT json_group_array(agent) FROM (SELECT a.agent,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.agent IS NOT NULL GROUP BY a.agent ORDER BY first)) AS agents,
