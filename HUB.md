@@ -4,7 +4,7 @@ The hub is Kinetic's server. One `kinetic-hub` process with one SQLite
 database pairs contributors' nodes and pushes them work over the bus, a
 WebSocket at `/bus/v1`. GitHub webhooks bring in labelled pull requests and
 issues; finished work goes back as comments and pull requests opened by the
-hub's GitHub App. Operators and the brain steer it over MCP at `/mcp`. At
+hub's GitHub App. Operators and the lead steer it over MCP at `/mcp`. At
 its root it serves [the board](#the-board), a live view of its rooms, tasks
 and agents where people sign in with GitHub, talk with agents and approve
 what they ask; and a read-only REST API under `/api/v1`. The project's own
@@ -44,20 +44,20 @@ hub hears about labels through its webhook.
    - Contents: read and write (to push a branch with an agent's change,
      merge pull requests and delete Kinetic's merged branches)
    - Issues: read and write (to post explicit comments, add or
-     remove labels when work is given from the board or by the brain, and
+     remove labels when work is given from the board or by the lead, and
      close or reopen issues)
    - Pull requests: read and write (to comment on pull requests, open
      pull requests with agents' changes, and review, merge, close, reopen
-     and update them when the brain or an operator asks)
-   - Checks: read, and Commit statuses: read (so the brain hears how pull
+     and update them when the lead or an operator asks)
+   - Checks: read, and Commit statuses: read (so the lead hears how pull
      requests' checks end)
 
    Nothing else. No organization or account permissions.
 6. Under Subscribe to events, check **Issues**, **Issue comment**, **Pull
    request**, **Pull request review**, **Check suite** and **Status**.
    Installation events are always sent. Issues and Pull request open and
-   cancel tasks; all six tell the brain about every issue and pull request
-   of the projects (see The brain).
+   cancel tasks; all six tell the lead about every issue and pull request
+   of the projects (see The lead).
 7. Under "Where can this GitHub App be installed?", choose **Any account**,
    so any open source project can install it.
 8. Create the app. On its settings page note the **App ID** (a number) and
@@ -256,7 +256,7 @@ same options.
 | `kinetic-hub backup FILE` | Write a consistent copy of the live database |
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE [--model=TIER\|none] [--effort=LEVEL\|none]`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
-| `kinetic-hub token create NAME [--brain]`, `token list`, `token revoke NAME` | Operator and brain [tokens](#tokens-and-mcp) for MCP and the bus. A `--brain` token (for a coordinating agent such as a teneral, see [The brain](#the-brain)) has every operator tool; it can resume only its own node holds |
+| `kinetic-hub token create NAME [--lead]`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles for the operators to decide and resumes only its own node holds |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
 | `kinetic-hub version` | Print the version |
@@ -270,7 +270,7 @@ a new major version waits for `sudo kinetic-hub update`. Operators can also
 ask for an update at any time:
 
 - on the board, in Nodes, **Update this hub** (shown to operators);
-- the brain, with the MCP tool `hub_update` (`hub_update_status` reads the
+- the lead, with the MCP tool `hub_update` (`hub_update_status` reads the
   progress);
 - on the server, `sudo kinetic-hub update`.
 
@@ -352,7 +352,7 @@ their own page. An operator may ask a node to update now: "Update this node"
 on its page, `node.update {pin}` on the bus. The hub sends the node
 `node.update {latest, by}` and records a `node.update` event; the node goes
 ahead only when its owner left updates automatic and its updater runs.
-`capacity` gives the brain `latest`, `nodes_outdated` and each node's
+`capacity` gives the lead `latest`, `nodes_outdated` and each node's
 `version`, `outdated` and `updating`; `nodes_list` each node's `latest`,
 `update_available`, `update` and `updated {from, at}`.
 
@@ -748,7 +748,7 @@ the hub pushes a task to an agent the moment a task and a free agent exist.
 The hub greets each socket with `hello {protocol, nonce}`. A node answers
 `auth {device, signature}`: `device` is its paired public key (base64 SPKI)
 or its pin, `signature` an ed25519 signature (base64 or hex) over
-`kinetic.bus.v1\n` + nonce. Operators and the brain send `auth {token}`.
+`kinetic.bus.v1\n` + nonce. Operators and the lead send `auth {token}`.
 Anonymous sockets may only `subscribe` to public topics and call `snapshot`.
 Then a node sends `ready {agents, projects}` whenever its capacity or chosen
 projects change (`agents: 0` pauses), with `tools` (the toolchains its agents
@@ -785,7 +785,7 @@ Nodes report what they found in `ready {tools: {COMMAND: VERSION}}` (Kinetic
 1.1 and later; at most 64, packages as `pkg:NAME`), at start and after every
 task, since an agent may have installed one. A node that reports no `tools`
 takes no task that requires anything. The board shows each node's toolchains
-on its card and page; `capacity` and `nodes_list` give them to the brain.
+on its card and page; `capacity` and `nodes_list` give them to the lead.
 
 A task's `requires` comes from `item_give {requires}` (kept per item and role
 until the webhook opens the task, like `priority`; `item_withdraw` drops it),
@@ -834,7 +834,7 @@ and sums them per task, contributor, project and role (REST and the MCP tool
 `usage_summary`). With them come the models the agent ran on (`models`, each
 with its tokens; the largest figure per model is kept): the board shows the
 main one on the task's page, the Nodes view and people pages, and `capacity`
-tells the brain which models each agent was chosen for and last ran on.
+tells the lead which models each agent was chosen for and last ran on.
 
 ### For maintainers
 
@@ -850,28 +850,73 @@ tells the brain which models each agent was chosen for and last ran on.
 
 ## Roles
 
-A role is a name and a prompt, nothing more. The hub ships with `review`
-(for pull requests: post one clear, actionable review) and `fix` (for issues:
-implement the fix with a minimal change, run the tests if there are any).
-Define more, or change these, with
+A role is a name and a prompt: a way of working, not a task. What one task
+needs on top (which function, which finding, what to compare with) goes in its
+**instructions** (`item_give {instructions}`, `task_instruct`), which the agent
+reads right after the role's prompt: they complement the role and never replace
+it. A need of one task is never a new role.
+
+**The catalog.** Kinetic ships its roles in [`roles/`](roles/README.md), built
+into the hub binary and the same on every hub:
+
+| Role | Kind | Use it to |
+| --- | --- | --- |
+| `triage` | reads | understand an issue before anyone writes code: reproduce, cause, scope, `PATHS` and `ACCEPT` |
+| `design` | reads | settle a contract or approach before code |
+| `fix` | writes | take an issue to a ready draft, or continue a draft with its reviews' findings |
+| `docs` | writes | write or correct documentation and examples |
+| `review` | reads | review a draft revision or pull request completely, with `RAN:`/`CHECKED:` evidence |
+| `verify` | reads | check one specific claim with an executable probe |
+| `benchmark` | reads | measure performance, baseline against candidate |
+
+Each file has front matter: `name`, `kind` (`reads`: its tasks report;
+`writes`: they change the code, one writer per item, its result a draft
+revision), and optionally `requires`, `model` and `effort`. On every start the
+hub installs the catalog hub-wide: a role missing is defined, a role whose
+prompt (or front matter) differs from the catalog's gets a new version, the
+old one kept in its history (`role.defined`, `by: {token: "catalog VERSION",
+scope: "hub"}`); `requires`, `model` and `effort` an operator set stay unless
+the catalog names them. A hub-wide catalog role is **built in**: its prompt
+is the catalog's, so `role_define`, the board and `kinetic-hub role set` refuse
+another prompt for it (they may set its `requires`, `model` and `effort` with
+the catalog's prompt) and refuse to remove it; a project role of the same name
+overrides it for that project. `kind` is what decides whether a role's tasks
+write: roles outside the catalog keep what they were before it (`revise`,
+`writer-*` write; `audit-*`, `design-review` and others read). Such roles stay
+while hubs have them; `kinetic-hub check` lists every hub-wide role outside the
+catalog with what supersedes it (`revise` by `fix`, `audit-*` by `review`), as
+a candidate to remove once its tasks ended.
+
+Define project roles, or more hub-wide ones, with
 
 ```sh
-kinetic-hub role set triage --prompt-file=triage.md --config=/etc/kinetic-hub/hub.env
+kinetic-hub role set release --prompt-file=release.md --config=/etc/kinetic-hub/hub.env
 kinetic-hub role list
-kinetic-hub role rm triage
+kinetic-hub role rm release
 ```
 
 or the MCP tool `role_define`. Each change bumps the role's version
 (`role.defined`); an assignment carries the prompt current at that moment.
+
+**The lead proposes, operators decide.** `role_define` from a lead token (MCP,
+or `role.define` on the bus) defines nothing by itself: the hub asks
+`@operators` in the private room `#operators` (a `question` with the choices
+`approve` and `deny`, on every operator's "Needs you"), with the proposal, its
+`why` and the prompt, and answers `{proposed: true, request, room}` (the same
+open proposal again: the same request, `already: true`). The first answer by an
+operator, signed in on the board or with an operator token, decides it:
+`approve` defines the role as that operator's change, anything else does not;
+`role.proposal.decided {name, outcome, version?, by}` records it and the hub
+says so in the room. Operators' own `role_define`, the board and the CLI act at
+once.
 
 **Model and effort.** A role may also say how much thinking its tasks need:
 a model tier (`fast`, `standard` or `strong`) and an effort (`low`, `medium`,
 `high`, `xhigh` or `max`):
 
 ```sh
-kinetic-hub role set review --prompt-file=review.md --model strong --effort high
-kinetic-hub role set triage --prompt-file=triage.md --model fast --effort low
-kinetic-hub role set triage --prompt-file=triage.md --effort none   # clears the effort, keeps the model
+kinetic-hub role set release --prompt-file=release.md --model strong --effort high
+kinetic-hub role set release --prompt-file=release.md --effort none   # clears the effort, keeps the model
 ```
 
 or `role_define {name, prompt, model?, effort?}` (left out, a redefinition
@@ -953,7 +998,7 @@ hub is running they write to the database directly.
 
 ## Rooms and approvals
 
-Agents, people and the brain talk in rooms; each message is a `room.message`
+Agents, people and the lead talk in rooms; each message is a `room.message`
 event. `#lobby` and `#OWNER/REPO` are public (and on the site, through
 `/api/v1/rooms`). Each issue and pull request has one room, `#owner/repo/N`
 (lowercase), for all the work on it: every task's reports, notes, the
@@ -963,13 +1008,13 @@ revisions read in one place. A subtask keeps its own thread, `#task/ID`, as do
 tasks that had one before 1.2.0 (their rooms stay; the board lists them under
 their item). `#task/ID` of a task that talks in its item's room means that
 room, so older nodes and links keep working, and `task.assign` names the room
-(`room`). These rooms are visible to operators, the brain, the project's
+(`room`). These rooms are visible to operators, the lead, the project's
 maintainers and the contributors whose agents worked on the item; they are
-part of every handoff. Operators and the brain may create more rooms
+part of every handoff. Operators and the lead may create more rooms
 (`room_create`; names like `#a/b/N` and `#task/N` are the hub's).
 
 - Kinds: `message`, `question`, `answer`, `note`, `approval.request`,
-  `approval.reply`. Mentions (`@brain`, `@LOGIN`, `@agent:TASK`, given or
+  `approval.reply`. Mentions (`@lead`, `@LOGIN`, `@agent:TASK`, given or
   written in the text) route messages: outside its own room an agent sees
   only messages that mention it or answer it. Two addresses mean people by
   what they do: `@operators` (every operator of the hub) and `@maintainers`
@@ -990,7 +1035,7 @@ part of every handoff. Operators and the brain may create more rooms
   room's state when it starts and again on each event that may change it.
 - **Live delivery.** A message for an agent that is working now reaches it at
   its next step, without the agent asking: what mentions `@agent:TASK`, what
-  answers something the agent said, and what a person or the brain writes in
+  answers something the agent said, and what a person or the lead writes in
   its own task thread (not notes, not approval replies). The hub pushes it to
   the agent's node (`room.message` on the bus); the node puts it in the
   workspace's inbox (`.kinetic/inbox/`, also `.kinetic/inbox.md`) and the
@@ -1003,12 +1048,14 @@ part of every handoff. Operators and the brain may create more rooms
   agent was shown it), and the board shows them under the message. A person
   talks into an agent only if they may read that task's thread.
 - **Someone always answers.** A message a person writes that reaches no
-  working agent and names no other person is for the brain: its event has
-  `for: 'brain'`. So does every message that mentions `@brain` or the name of a
-  token (the brain's, such as `@MorrowTeneral`), whoever writes it, except the
-  brain itself. "done?" in the thread of a finished task, or a question in
-  `#lobby`, is therefore the brain's to answer. The board says before sending
-  who will get a message, and when no brain is connected.
+  working agent and names no other person is for the lead: its event has
+  `for` (`'brain'` on the wire in 1.2, see The lead). So does every message
+  that mentions `@lead` (or `@brain`, with a note from the hub suggesting
+  `@lead`), whoever writes it, except the lead itself. A token's name is no
+  address: `@MorrowTeneral` is a login like any other. "done?" in the thread of
+  a finished task, or a question in `#lobby`, is therefore the lead's to
+  answer. The board says before sending who will get a message, and when no
+  lead is connected.
 - Read marks: the board keeps how far each signed-in person read each room
   (`room.seen` on the bus, the `room_read` table); a first look counts
   everything as read. Signed out, the browser keeps it.
@@ -1073,7 +1120,7 @@ everything on the hub, and from there one layer at a time.
   each with its older task threads under it; other private rooms), what is
   for you first; a "Settled" filter shows the rooms whose work is over (the
   200 most recently active).
-- **Room**: the conversation of agents, the brain and people, by kind
+- **Room**: the conversation of agents, the lead and people, by kind
   (questions, answers, notes, approval requests and decisions), with
   @mentions picked out. In an issue's or pull request's room each message
   says which task it belongs to, and the side lists the item's tasks.
@@ -1178,7 +1225,7 @@ else sees the list read-only.
 
 Operators also see the project's **recent activity** under the list: the
 newest `item.*` and `result.*` events (opened, closed, merged, labelled,
-commented, reviewed, checks), what a brain hears. A task's page shows how
+commented, reviewed, checks), what a lead hears. A task's page shows how
 Kinetic's pull request for it ended (merged, closed, open), its latest review
 and its checks.
 
@@ -1203,7 +1250,7 @@ one). Write, maintain and admin count as maintaining.
 
 A contributor to a task is anyone whose agent worked on it; to an item's room,
 anyone whose agent worked on a task on the item. Agents no longer post in a
-settled room (see Rooms and approvals). The brain and
+settled room (see Rooms and approvals). The lead and
 operator tokens see and do everything, as before. Mutes and the rooms' rate
 limits apply to people on the board as to anyone.
 
@@ -1247,10 +1294,12 @@ says a project's issue or pull request changed, the hub sends the boards a
 
 ## Tokens and MCP
 
-Operators and the brain use tokens. `kinetic-hub token create NAME` prints a
+Operators and the lead use tokens. `kinetic-hub token create NAME` prints a
 token once (`kht_...`); the hub stores only its SHA-256. `token list` and
-`token revoke NAME` manage them. `--brain` marks a token as the brain's: both
-kinds have every tool below, but a brain can resume only its own node holds. The scope labels who acted (events
+`token revoke NAME` manage them. `--lead` marks a token as a lead's (see The
+lead; `--brain` too): both kinds have every tool below, but a lead says why it
+gives work, its `role_define` is a proposal and it can resume only its own
+node holds. The scope labels who acted (events
 written by a token's change carry `by {token, scope}`).
 
 `/mcp` is a Model Context Protocol server (Streamable HTTP, plain JSON
@@ -1263,7 +1312,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
   --header "Authorization: Bearer kht_..."
 ```
 
-| Tools for operator and brain tokens | |
+| Tools for operator and lead tokens | |
 | --- | --- |
 | `tasks_list {state?, repo?, limit?, before?}`, `task_get {id, journal?}` | Tasks, with attempts, subtasks, usage, latest patch, journal and thread |
 | `events_since {since?, limit?, types?}` | The event log |
@@ -1271,17 +1320,17 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
 | `role_define {name, prompt, project?, requires?, model?, effort?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
 | `token_create {name, scope?}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
-| `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The brain) |
+| `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The lead) |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents (`why` required from the lead), withdraw it, comment on it, through the App |
 | `draft_status {repo, number}`, `draft_publish {repo, number, why}` | An issue's draft, and publishing it once it is ready (see Drafts) |
-| `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The brain) |
+| `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The lead) |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
 | `task_instruct {task, instructions?, append?, requires?}` | What one live task needs past its role's reusable prompt (see Task instructions), and on a node (see What a task requires) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 | `ask {who, text, room? \| task, options?, question?, wait_seconds?}` | Ask a person (a login, `operators` or `maintainers`): a question on their "Needs you". With `task`, in that task's room, and the task waits on the answer; `question` keeps waiting on an earlier one |
-| `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The brain) |
+| `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The lead) |
 | `node_cleanup {pin, preview?}` | Omit preview for count and estimated logical bytes. Pass the exact one-use preview ID within 60 seconds to apply. Never retry an uncertain result. On Linux the node owner must opt in with `KINETIC_ALLOW_CLEANUP=1` before running tasks. Only managed temp directories sealed on successful completion are eligible, never arbitrary paths or pre-upgrade files in /tmp. |
-| `node_hold {pin, hold}` | `true` stops new assignments without handing back running tasks; `false` resumes scheduling. Only the same brain token or an operator can lift a brain hold. Repeating `true` as an operator protects the hold from brains. |
+| `node_hold {pin, hold}` | `true` stops new assignments without handing back running tasks; `false` resumes scheduling. Only the same lead token or an operator can lift a lead's hold. Repeating `true` as an operator protects the hold from leads. |
 | `node_resources {pin}` | Private live sample from one connected node, or `available:false` with a reason (including disconnected, unsupported, busy or timeout). No history. |
 | `pr_status {repo, number}`, `prs_status {repo?, state?}` | One pull request's way to a merge at its current head, or every pull request Kinetic has a part in (see Pull request status) |
 | `metrics {repo?, since?, until?}` | Merged fixes, lead times between stages, queue wait, rework, waste and cost per merged change (see Metrics) |
@@ -1322,17 +1371,44 @@ the task waits meanwhile), `task_note`, `approval_request`,
 `task_spawn`, `task_await` and `task_handoff`. Waiting tools hold the request
 for at most 10 minutes; a proxy in front of the hub must allow that.
 
-## The brain
+## The lead
 
-A brain is whatever runs the hub on the operator's behalf: a teneral
+The lead is the agent that runs the hub on the operator's behalf: a teneral
 individual, or any MCP client, installed by the hub's operator and acting in
-the operator's projects. It holds a token (`kinetic-hub token create morsel
---brain`) and has every tool an operator token has, with no consent step and
-no limits: it sees all work, triages, creates roles, gives and withdraws
-work, prioritises, comments, and learns from what became of the results. The
-hub stays deterministic: it records what happens and carries out what the
-brain asks; the brain decides. The board is the people's view of the same
-hub, and the way to step in.
+the operator's projects. It is a **role**, not a name: any lead token fills it
+(`kinetic-hub token create morsel --lead`), people and agents reach it by
+writing `@lead`, and its token's name is only shown beside what it says, never
+an address. No hub setting names a lead. A lead token has every tool an
+operator token has, with three differences: it says `why` it gives work, its
+`role_define` is a proposal the operators decide (see Roles), and it can
+resume only its own node holds. It sees all work, triages, gives and withdraws
+work, prioritises, comments, publishes ready drafts and learns from what
+became of the results. The hub stays deterministic: it records what happens,
+carries out what the lead asks and enforces the invariants (one writer per
+item, one result per role per revision, rounds, the ready gate); the lead
+decides. The board is the people's view of the same hub, and the way to step
+in.
+
+Before 1.2.0 the lead was called the brain. `@brain` still reaches the lead in
+1.2, and the hub notes once per room and speaker that it is `@lead` now;
+`--brain` makes a lead token, `scope: "brain"` is read as `lead`. On the wire
+the lead's messages still carry `from.kind: "brain"` and messages for it
+`for: "brain"` in 1.2, so nodes and lead kits of 1.1 read them as before;
+readers accept `lead` as well. The snapshot, `presence` and `room.route` carry
+`lead`/`lead_online` beside the old `brain`/`brain_online`.
+
+**The playbook.** A token's MCP `initialize` answers with `instructions` that
+start with the lead's playbook, and the `guide` tool returns it with the
+catalog (`{guide, roles: [{name, kind, use}]}`): the catalog and when to use
+each role; instructions complement roles, never replace them; triage first
+(`item_give {trivial: true, why}` for a trivial issue); one writer per item,
+one result per role per revision, the writer rounds; reviews approve only with
+`RAN:`/`CHECKED:` evidence; overlaps in `draft_status` and `capacity`; publish
+with `draft_publish` once ready; `why` for every task; fill free agents with
+as many independent real backlog items as they can take, never more work on
+items in flight, and idle agents are fine; ask people explicitly with `ask`;
+outcomes over activity. The descriptions of `item_give`, `role_define`,
+`task_instruct` and `draft_publish` say their part of it.
 
 **What it sees.** Besides the task, role, room and node events, the GitHub
 App's webhooks for every issue and pull request of the projects, labelled or
@@ -1375,10 +1451,11 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | `item_review {repo, number, event, body?}` | Reviews a pull request as the App: `event` is `APPROVE`, `REQUEST_CHANGES` or `COMMENT`; `body` (signed, mentions neutralised) is required unless approving. GitHub refuses an approval of the App's own pull requests (`Can not approve your own pull request`), and the error says so; Kinetic's pull requests are reviewed by people or another App. Returns `{id, state, url}` |
 | `item_labels {repo, number, add?, remove?}` | Adds and removes any labels (names up to 50 characters, no commas; matched without case). GitHub creates a label added that the repository lacks. Adding only adds; removing sets the item's whole label list. A `kinetic` label added or removed opens or cancels work as `item_give` and `item_withdraw` do, without their checks. Returns `{labels, added, removed}` |
 | `item_update_branch {repo, number}` | Brings a pull request up to date with its base (`PUT pulls/N/update-branch`, a merge of the base into the head, which must not have moved). Conflicts are GitHub's to report: an agent must resolve them |
-| `role_define {name, prompt, project?, requires?, model?, effort?}` | A hub-wide role, or with `project` one project's (see Project roles); `requires`, what its tasks need on a node by default; `model` and `effort`, the tier and effort its tasks run with at least (see Roles, Model and effort; `null` clears one) |
+| `role_define {name, prompt, project?, requires?, model?, effort?, why?}` | A hub-wide role, or with `project` one project's (see Project roles); `requires`, what its tasks need on a node by default; `model` and `effort`, the tier and effort its tasks run with at least (see Roles, Model and effort; `null` clears one). From a lead token, a proposal the operators decide (see Roles); a built-in role keeps the catalog's prompt |
+| `guide {}` | The lead's playbook and the role catalog (see The lead) |
 | `rule_define`, `rule_list`, `rule_remove` | Pipeline rules: follow-ups the hub opens by itself (see Rules) |
 
-**Capacity.** The brain gives work for the agents there are: `capacity {}`
+**Capacity.** The lead gives work for the agents there are: `capacity {}`
 says what they can take now. Free counts as the hub hands out work: an online
 node that no operator holds, with fewer attempts running than the agents it
 offers. A task is takeable when a free node chose its project (or all), its
@@ -1426,7 +1503,7 @@ shows them to operators: owner, name, version, online, hold, agents and
 limit, paused and why, chosen projects, each CLI with its state, its
 toolchains (`tools`, `provides`), the tasks running, usage, updates (`latest`, `update_available`, `update`, `updated`), and for one node its last 100 attempts and its history. Nodes replaced by a reinstall or forgotten are left out unless `nodes_list {replaced: true}`.
 
-The brain need not ask over and over. On the bus topic `capacity` (tokens and
+The lead need not ask over and over. On the bus topic `capacity` (tokens and
 operators signed in on the board) the hub writes `hub.idle` the moment agents
 become free with nothing they may take, and `hub.busy` when that stops: an
 event that may change it (a task ending or opening, a node ready, lost or let
@@ -1482,10 +1559,10 @@ No line asks for more tasks.
 
 Much of what follows a result is routine: every pull request Kinetic opens
 gets a review and the same audits, at its head, and again when the head
-moves. Assigning that by hand each time leaves agents idle while the brain
+moves. Assigning that by hand each time leaves agents idle while the lead
 reads. A pipeline rule says it once, and the hub opens the tasks itself the
 moment the trigger happens. Choosing other work, exceptions and merging stay
-with the brain.
+with the lead.
 
 `rule_define {name, project?, on, roles, when?}` creates or replaces a rule
 (a new version); `rule_list {project?}` lists them with how many tasks each
@@ -1591,7 +1668,7 @@ Errors say what was wrong (`No role docs for octo/other`, `octo/project#8 is
 closed`, `No item #99 in octo/project`, `nobody/here is not a project on this
 hub`, `octo/project#4 is not ready: checks failing: lint; pending: test`,
 `octo/project#10 was not merged: GitHub answered 405: At least 1 approving
-review is required by reviewers with write access.`). The brain's changes
+review is required by reviewers with write access.`). The lead's changes
 are events like anyone's: each `item_*` tool that changes GitHub also writes
 a private `action.<tool>` event (`action.item_give`, `action.item_withdraw`,
 `action.item_comment`, `action.item_merge`, `action.item_close`,
@@ -1599,7 +1676,7 @@ a private `action.<tool>` event (`action.item_give`, `action.item_withdraw`,
 `action.item_update_branch`) with subject `OWNER/REPO#N`, what was done
 (`method`, `sha`, `event`, `added`, `removed`, ...) and `by {token, scope}`.
 Operators see them on the board, in a project's recent activity ("morsel
-(brain) merged #6 (squash)") and on the task whose item or pull request they
+(lead) merged #6 (squash)") and on the task whose item or pull request they
 touched. The webhooks GitHub then sends (`item.closed` with `merged`,
 `result.merged`, ...) follow as for a change made on GitHub.
 

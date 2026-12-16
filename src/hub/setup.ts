@@ -15,10 +15,10 @@ import {extraRoles} from './catalog';
 export const DEFAULT_CONFIG='/etc/kinetic-hub/hub.env';
 export const DEFAULT_DB='/var/lib/kinetic-hub/hub.db';
 // Repository permissions the app needs, and nothing more. Checks and commit statuses are read so the
-// brain hears how pull requests' checks end.
+// the lead hears how pull requests' checks end.
 export const APP_PERMISSIONS:Record<string,string>={metadata:'read',contents:'write',issues:'write',pull_requests:'write',checks:'read',statuses:'read'};
 // Webhook events the app must subscribe to; installation events always arrive. Tasks come from issues
-// and pull_request; the brain sees all of them (item-events.ts).
+// and pull_request; the lead sees all of them (item-events.ts).
 export const APP_EVENTS:string[]=ITEM_EVENTS;
 
 export type Ask=(question:string,fallback?:string)=>Promise<string|null>;   // null at end of input

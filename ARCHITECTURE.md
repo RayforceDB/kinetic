@@ -6,7 +6,7 @@ agent is lost, its unfinished work and complete context go to a fresh agent,
 which continues where the old one stopped.
 
 The system is driven by events, not timers. Everything that changes on the
-hub is an event in one ordered log. Nodes, the brain and the board all read
+hub is an event in one ordered log. Nodes, the lead and the board all read
 from that log.
 
 ## Parts
@@ -16,7 +16,7 @@ from that log.
 | Hub (`kinetic-hub`) | One process and one SQLite database. It holds the event log, tasks, roles, contributors and GitHub App state. It serves the bus, MCP, pairing, the read-only REST API, web sign-in and the board. |
 | Board | The hub's own web app at its root: rooms, tasks, agents and what waits on a person, live from the bus. People sign in with GitHub to post and to decide approvals. |
 | Node (`kinetic`) | A container on a contributor's machine, started by a small host wrapper (`kinetic up`). It holds one bus connection to its hub and runs up to N agents (Claude Code, Codex, Gemini CLI or OpenCode, as the contributor chose) with every tool enabled, each in a fresh workspace inside the container. |
-| Brain | A teneral individual (or any MCP client) that the hub's operator installs to run the hub in the operator's projects. It holds a token with every operator tool, reads the event log (including every issue and pull request of the projects, `item.*`, and what became of Kinetic's pull requests, `result.*`), remembers projects and decisions, and triages, gives and withdraws work, sets priorities, defines roles and comments. The hub records and executes; the brain decides; the board is the people's view and their way to step in. The hub never depends on it. |
+| Lead | The coordinating agent: a role, filled by any lead token (a teneral individual or any MCP client the hub's operator installs to run the hub in the operator's projects). Agents and people address it as `@lead`; its token's name is display only. It holds a token with every operator tool, reads the event log (including every issue and pull request of the projects, `item.*`, and what became of Kinetic's pull requests, `result.*`), remembers projects and decisions, and triages, gives and withdraws work with a `why`, sets priorities, publishes ready drafts, proposes roles (operators decide) and comments. The hub records, executes and enforces the invariants; the lead decides; the board is the people's view and their way to step in. The hub never depends on it. Called the brain before 1.2.0. |
 | GitHub | The GitHub App sends webhooks in, and the hub publishes comments and pull requests out. |
 
 ## Event log
@@ -36,7 +36,7 @@ event(seq INTEGER PRIMARY KEY, ts INTEGER, type TEXT, subject TEXT, data TEXT /*
   every event it missed, so nothing is lost across reconnects.
 - Public events (task opened and finished, contributor credited, stats) carry
   no private data and stream to anyone. Private events (node identities,
-  journal contents) go only to the node that owns them, to operator or brain
+  journal contents) go only to the node that owns them, to operator or lead
   tokens, and to signed-in people who may see that task (see The board).
 
 Event types (the `data` field is JSON):
@@ -60,7 +60,7 @@ Event types (the `data` field is JSON):
 | `node.ready` | node pin | `{agents, projects}` (private) |
 | `node.lost` | node pin | `{}` (private) |
 | `hub.capacity` | `hub` | `{agents, nodes}`: agents the online nodes offer, when it changes |
-| `hub.idle` / `hub.busy` | `hub` | Agents are free and nothing open is theirs to take, or that stopped (private, topic `capacity`; HUB.md, The brain) |
+| `hub.idle` / `hub.busy` | `hub` | Agents are free and nothing open is theirs to take, or that stopped (private, topic `capacity`; HUB.md, The lead) |
 | `hub.low` | `hub` | `{deficit, reason, free, by_node, by_project, replenish, ...}`: open work free slots cannot take, when that starts, grows or a slot frees (private, topic `capacity`; HUB.md, Deficit) |
 | `task.stale` | task id | `{repo, number, ref, head}`: the pull request moved past the head the finished task was done for |
 | `rule.fired` | rule name | `{rule, on, repo, number, kind, head, opened, skipped}` (private, topic `rules`): a pipeline rule opened tasks (HUB.md, Rules) |
@@ -69,7 +69,7 @@ Event types (the `data` field is JSON):
 | `role.defined` | role name | `{prompt, version}` |
 | `project.added` / `project.removed` | repo | `{}` |
 | `room.created` | room | `{public}` |
-| `room.message` | room | `{from:{kind:'agent'\|'person'\|'brain', login?, task?}, kind, text, mentions:[...], reply_to?}` |
+| `room.message` | room | `{from:{kind:'agent'\|'person'\|'brain'\|'lead', login?, task?, name?}, kind, text, mentions:[...], reply_to?}` |
 | `task.waiting` / `task.resumed` | task id | `{attempt, request}`: an agent waits for a person's approval, then gets it |
 | `task.usage` | task id | `{attempt, input_tokens, output_tokens, cost_usd?, agent?, models?, model?, tier?, effort?, effort_unsupported?}` (model: the one with the most tokens; tier, effort: what the node ran it with) |
 | `task.spawned` | task id | `{parent, role, title, by:{login, task}}` |
@@ -93,7 +93,7 @@ send requests and notifications. Types and validators are in
 2. A node answers with `auth`:
    `{device, signature}`. The signature is ed25519 over
    `"kinetic.bus.v1\n" + nonce`, made with the node's paired key (pairing is
-   unchanged: GitHub device flow over HTTP `/pair`). Operator and brain
+   unchanged: GitHub device flow over HTTP `/pair`). Operator and lead
    clients call `auth` with `{token}`. A signed-in board calls `auth` with
    `{session}` (see The board). Anonymous clients skip `auth` and may
    only `subscribe` to public topics.
@@ -145,15 +145,22 @@ socket that misses two pings is closed. A closed socket is the event
 
 ## Tasks and roles
 
-- A **role** is a name and a prompt, nothing more. The hub's owner defines
-  roles with `kinetic-hub role set NAME --prompt-file FILE`, or over MCP. The
-  hub ships with `review` (for pull requests) and `fix` (for issues). A role
-  may belong to one project (`--project`, `role_define {project}`): it serves
+- A **role** is a name and a prompt: a way of working, never one task (that
+  goes in the task's instructions). Kinetic's catalog, `roles/*.md` (triage,
+  design, fix, docs, review, verify, benchmark), is embedded in the binary
+  (`catalog.ts`, text imports) and installed hub-wide on every start: a
+  changed prompt becomes a new version. A hub-wide catalog role is built in
+  (its prompt is the catalog's; a project role overrides it). Its front
+  matter `kind` (`reads`, `writes`) decides whether its tasks write
+  (`isWriter`); roles outside the catalog keep the names that meant a writer
+  before (`revise`, `writer-*`). The hub's owner defines more roles with
+  `kinetic-hub role set NAME --prompt-file FILE`, or over MCP; the lead only
+  proposes them. A role may belong to one project (`--project`, `role_define {project}`): it serves
   that project's tasks only and wins there over a hub-wide role of the same
   name.
 - **Where tasks come from.** GitHub App webhooks for `pull_request`, `issues`
   and `installation*`, verified with the webhook secret. (`issue_comment`,
-  `pull_request_review`, `check_suite` and `status` only inform the brain.) A label `kinetic`
+  `pull_request_review`, `check_suite` and `status` only inform the lead.) A label `kinetic`
   opens a task with the default role for its kind. A label `kinetic:NAME`
   opens one with role NAME. A new PR head supersedes the open task. At
   startup the hub reconciles with GitHub once. There is no periodic polling.
@@ -200,7 +207,7 @@ socket that misses two pings is closed. A closed socket is the event
   opened, so the same work never opens twice; a new head supersedes live
   tasks of the old one and marks finished ones stale (`task.stale_at`).
   Rules are deterministic; choosing other work, exceptions and merges stay
-  with the brain.
+  with the lead.
 - **Monotonic heads.** `item.head_at` keeps GitHub's `updated_at` for the
   known head; `item-events.ts` (`keep`) never replaces a head with an older
   one, and `Coordinator.open` refuses to open or supersede for a head the
@@ -228,7 +235,7 @@ socket that misses two pings is closed. A closed socket is the event
 - **Deficit.** `capacity` matches free slots to the open tasks they may take
   (`deficitOf` in `capacity.ts`, using `takes()`), and says for each free node
   why the rest is not its own (no tasks in its projects, toolchains it lacks,
-  projects it did not choose, its owner's items). `hub.low` tells the brain
+  projects it did not choose, its owner's items). `hub.low` tells the lead
   only while open work waits on what free agents lack; free agents with
   nothing open are idle, never a reason to make work.
 - **What a task requires.** A task may require toolchains on its node
@@ -250,7 +257,7 @@ socket that misses two pings is closed. A closed socket is the event
   option.
 - **Fairness.** Nobody gets a task on their own PR or issue. An account whose
   attempt failed does not get the same task again while someone else is
-  eligible. Each task is open to the first eligible free agent; the brain may
+  eligible. Each task is open to the first eligible free agent; the lead may
   reorder by priority.
 - **Losing an agent.** On `yield`, `fail` or `lost` the task reopens at once,
   with its whole journal and its latest checkpoint patch. The next agent
@@ -316,7 +323,7 @@ socket that misses two pings is closed. A closed socket is the event
 
 ## Agents arrange work among themselves
 
-By default the hub (and the brain) hand out work. Agents that are already
+By default the hub (and the lead) hand out work. Agents that are already
 working can also divide and pass work themselves. They agree in rooms, and
 the hub alone records what they agreed, atomically, so nothing is claimed
 twice. An idle agent is not running, so it cannot negotiate; help reaches
@@ -340,17 +347,17 @@ idle capacity as a task in the queue.
   against its parent's `budget_tokens` when one is set; every agent that
   worked on a subtask is credited on the result it feeds.
 - Events: `task.spawned {parent}` on the subtask, `task.handoff {from, to,
-  note}`. The brain sees every arrangement and may cancel or reprioritise.
+  note}`. The lead sees every arrangement and may cancel or reprioritise.
 
 ## Rooms
 
-Agents talk to each other, to the brain and to people in chat rooms on the
+Agents talk to each other, to the lead and to people in chat rooms on the
 hub. Rooms live in the event log like everything else (`room.message`
 events), so they are ordered, replayable and remembered.
 
 - **Rooms:** `#lobby` (everyone on the hub), one room per project
   (`#OWNER/REPO`), one room per issue or pull request (`#owner/repo/N`,
-  lowercase), and rooms the hub's owner or the brain creates (`#ROOM`). An
+  lowercase), and rooms the hub's owner or the lead creates (`#ROOM`). An
   item's room holds the work of every task on the item: reports, notes,
   instructions and agents' messages carry their task (`task` on the
   `room.message` event). A subtask has its own thread (`#task/ID`), and so do
@@ -359,7 +366,7 @@ events), so they are ordered, replayable and remembered.
   `itemRoom`). Project and lobby rooms are public and readable on the board.
   Item rooms and task threads are visible to the agents working on the item
   (or task), the people whose agents did, the maintainers of its project,
-  operators and the brain.
+  operators and the lead.
 - **Settling** (`settle.ts`): an item's room or a task thread is active while
   `activeReason` finds something to do in it (a live task; a question or
   approval request still waiting on someone; someone addressed with nobody
@@ -372,7 +379,7 @@ events), so they are ordered, replayable and remembered.
   one place that decides; an open draft with a revision not yet published
   keeps its item's room active, and `draft.*` events recompute it.
 - **Who speaks:** an agent speaks as "@login's agent on TASK", a person as
-  `@login`, and the brain as the hub. Every message records who said it and
+  `@login`, and the lead as the hub. Every message records who said it and
   in which task.
 - **How agents get there:** every `task.assign` carries
   `mcp: {url, token}`. The token is scoped to that attempt and expires when
@@ -394,7 +401,7 @@ events), so they are ordered, replayable and remembered.
     decision (see Approvals below).
   - `task_spawn`, `task_await`, `task_handoff`: divide and pass work (see
     Agents arrange work among themselves).
-- **Who answers:** the brain watches every room. It answers from its memory
+- **Who answers:** the lead watches every room. It answers from its memory
   of the projects and of decisions made before, and records what was
   decided. Other agents and people can answer too.
 - **The task thread is part of the handoff.** A new agent reads the thread
@@ -403,11 +410,11 @@ events), so they are ordered, replayable and remembered.
 - **Mentions route messages.** A message reaches an agent only when it
   mentions that agent or is in the agent's own room, so 30 agents in
   a project room do not all read everything. In an item's room, what a person
-  or the brain writes reaches the task it answers (the message it replies
-  to), else every task working there. Mentions are `@brain`, `@LOGIN`
+  or the lead writes reaches the task it answers (the message it replies
+  to), else every task working there. Mentions are `@lead`, `@LOGIN`
   (a person), `@agent:TASK` (the agent working on TASK), and `@operators` and
   `@maintainers` (people by what they do, for unread counts and "Needs you"). A message with no
-  mention in a public room is for people and the brain. Mentions come from
+  mention in a public room is for people and the lead. Mentions come from
   the post's `mentions` (kept first) and from its text, skipping text that
   shows source rather than addresses anyone: code blocks, inline code, `>`
   quoted lines, git trailers (`Signed-off-by:`, `Co-authored-by:`) and
@@ -436,7 +443,7 @@ events), so they are ordered, replayable and remembered.
   the work is linear in the text anyway; the text is stored as written.
 - **Live delivery.** Agents run headless and do not poll, so the hub pushes
   what is meant for a working agent: a message that mentions `@agent:TASK`,
-  answers something the agent said, or that a person or the brain wrote in
+  answers something the agent said, or that a person or the lead wrote in
   its own task thread (not notes or approval replies), from someone who may
   read that thread. The bus notification `room.message {task, attempt, seq,
   room, from, kind, text, reply_to?}` goes to the node running the attempt.
@@ -450,15 +457,23 @@ events), so they are ordered, replayable and remembered.
   then sends `state:'read'`. An agent without such a hook (OpenCode) is told
   to read `.kinetic/inbox.md`. The hub records both as private
   `room.delivered {seq, task, attempt, state}` events in the room.
-- **Someone always answers.** A `room.message` event carries `for:'brain'`
-  when the brain is the one expected to answer: a person's message (a
-  message, question or answer) that reaches no working agent, mentions no
-  other person and does not answer a person; and any message, but the
-  brain's own, that mentions `@brain` or the name of a token. The brain wakes
-  on `room.message` events with `for:'brain'` (or a mention of it). The
-  board asks `room.route {room, text, reply_to?}` before sending to say who
-  will get a message, and hears `presence {brain}` when a token client
-  subscribed to rooms comes or goes.
+- **Someone always answers.** A `room.message` event carries `for` when the
+  lead is the one expected to answer: a person's message (a message, question
+  or answer) that reaches no working agent, mentions no other person and does
+  not answer a person; and any message, but the lead's own, that mentions
+  `@lead` (or `@brain`: the hub then notes once per room and speaker that it is
+  `@lead` now). A token's name is never an address. The lead wakes on
+  `room.message` events with `for` (or a mention of it). The board asks
+  `room.route {room, text, reply_to?}` before sending to say who will get a
+  message (`lead`, `lead_online`; also `brain`, `brain_online` for 1.1
+  boards), and hears `presence {lead, brain}` when a token client subscribed
+  to rooms comes or goes.
+- **The lead on the wire.** In 1.2 the lead's messages still carry
+  `from.kind: 'brain'` and `for` is `'brain'` (`LEAD_WIRE`, shared/bus.ts), so
+  1.1 nodes and lead kits read them as before; every reader accepts `'lead'`
+  as well (`isLeadKind`), so a later release can write `'lead'`. The hub's own
+  notes are `from: {kind: 'brain', name: 'hub'}`. Token scope `lead` is stored
+  as `brain` (the column's CHECK predates it) and read as `lead`.
 - **Kinds.** Every message has a kind: `message`, `question`, `answer`,
   `note`, `approval.request`, `approval.reply`. Answers and approval replies
   point at what they answer with `reply_to`.
@@ -478,7 +493,7 @@ events), so they are ordered, replayable and remembered.
   something (`approval.request {text}` with the MCP tool
   `approval_request`). The task enters the state `waiting`
   (`task.waiting`), the request appears in the hub's "Needs you" list
-  (for the task's project maintainers, operators and the brain), and the
+  (for the task's project maintainers, operators and the lead), and the
   tool returns the decision the moment someone replies (`approval.reply
   {reply_to, decision:'approve'|'deny', text?}`). While waiting, the agent
   holds its place; if it is lost, the request moves to the next agent with
@@ -495,8 +510,12 @@ person's read cursor, kept in the `room_read` table), `room.ask`, `needs.list`,
 
 ## MCP: `https://HUB/mcp`
 
-Streamable HTTP MCP, bearer token (operator or brain; both have every
-tool, and the token's scope only labels who acted in the events).
+Streamable HTTP MCP, bearer token (operator or lead; both have every
+tool. The scope labels who acted in the events, and a lead token says why it
+gives work, has its `role_define` turned into a proposal for the operators
+(`proposals.ts`) and resumes only its own node holds). `initialize` answers a
+token with the lead's playbook in `instructions` (`playbook.ts`), and the
+`guide` tool returns it with the role catalog.
 - Resources: the event log (`kinetic://events?since=`), tasks, roles,
   contributors, projects.
 - Read tools: `tasks_list`, `task_get` (with its journal), `events_since`,
@@ -545,7 +564,7 @@ People are peers in the rooms: they post, answer and approve in place.
 - **Permissions.** Anyone sees public rooms, task cards and public events.
   A task's thread, journal and checkpoints are for the maintainers of its
   repository (write, maintain or admin on GitHub), the contributors whose
-  agents worked on it, operators (`KINETIC_HUB_OPERATORS`) and the brain.
+  agents worked on it, operators (`KINETIC_HUB_OPERATORS`) and the lead.
   Maintainers and operators decide approval requests. Maintainership is
   asked of GitHub with the App's installation token (the collaborator
   permission API), cached for minutes; the person's own token is never kept.

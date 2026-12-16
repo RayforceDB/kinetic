@@ -6,7 +6,7 @@ import {isVersion,newer} from '../shared/version';
 // The hub's side of the host updater a Docker install sets up (install.sh --hub; HUB.md, Updates).
 // The hub cannot replace its own container, so it talks to the updater through a directory both
 // can reach (KINETIC_HUB_UPDATER_DIR, data/update on the host):
-//   request      the hub writes it to ask for an update now (an operator on the board, the brain's
+//   request      the hub writes it to ask for an update now (an operator on the board, the lead's
 //                hub_update, or `kinetic-hub update` on the host); a systemd path unit starts the
 //                updater, which removes it.
 //   status.json  the updater writes what it is doing: {phase,from,to,detail,at,auto}. Phases are

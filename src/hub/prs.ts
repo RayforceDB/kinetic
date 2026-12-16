@@ -10,7 +10,7 @@ import {scopeStored} from './scope';
 // the issues it closes, the pull requests it depends on (named in its description, or stacked: its base
 // is another pull request's branch), and from all of it the blockers and whether it is ready to merge.
 // Read through the App on demand and kept for a few seconds. When what blocks a pull request Kinetic
-// works on changes, a private pr.status event says so (topic items), so the brain is woken by the
+// works on changes, a private pr.status event says so (topic items), so the lead is woken by the
 // change instead of asking again.
 //
 // pr.status   subject OWNER/REPO#N, data {repo, number, url, title, head, kinetic, task?, ready_to_merge,

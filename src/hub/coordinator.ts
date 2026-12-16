@@ -339,7 +339,7 @@ export function coordinator(store:Store,origin?:string){
     // Why it was given (item_give from the lead), kept until the webhook opened it.
     const why=db.query<{why:string},[string,number,string]>('SELECT why FROM pending_why WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role)?.why;
     if(why){db.run('DELETE FROM pending_why WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);explainIn(emit,id,why)}
-    // A priority the brain asked for when it gave the item (item_give), or the one the superseded task had.
+    // A priority the lead asked for when it gave the item (item_give), or the one the superseded task had.
     const pending=db.query<{priority:number},[string,number,string]>('SELECT priority FROM pending_priority WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role);
     const priority=pending?.priority??(old&&old.priority!==0?old.priority:null);
     if(pending)db.run('DELETE FROM pending_priority WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);
@@ -347,7 +347,7 @@ export function coordinator(store:Store,origin?:string){
      db.run('UPDATE task SET priority=? WHERE id=?',[priority,id]);
      emit('task.prioritized',String(id),{priority},true);
     }
-    // Requirements the brain gave with the item (item_give), or those the superseded task had.
+    // Requirements the lead gave with the item (item_give), or those the superseded task had.
     const req=db.query<{requires:string},[string,number,string]>('SELECT requires FROM pending_requires WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role);
     const requires=req?.requires??old?.requires??null;
     if(req)db.run('DELETE FROM pending_requires WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);
@@ -355,7 +355,7 @@ export function coordinator(store:Store,origin?:string){
      db.run('UPDATE task SET requires=? WHERE id=?',[requires,id]);
      emit('task.required',String(id),{requires:JSON.parse(requires)},true);
     }
-    // Instructions the brain gave with the item (item_give), or those the superseded task had.
+    // Instructions the lead gave with the item (item_give), or those the superseded task had.
     const asked=db.query<{instructions:string},[string,number,string]>('SELECT instructions FROM pending_instructions WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role);
     const instructions=asked?.instructions??old?.instructions??null;
     if(asked)db.run('DELETE FROM pending_instructions WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);
@@ -557,7 +557,7 @@ export function coordinator(store:Store,origin?:string){
     const n=db.query<{hold:number,hold_brain:string|null},[string]>('SELECT hold,hold_brain FROM node WHERE pin=?').get(pin);
     if(!n)throw new Refused('not-found','No such node');
     if(n.hold){
-     // A repeated brain hold cannot claim a hold. An operator reasserting it protects it.
+     // A repeated lead hold cannot claim a hold. An operator reasserting it protects it.
      if(on&&(brain!==null||n.hold_brain===null))return false;
      if(!on&&brain!==null&&brain!==n.hold_brain)throw new Refused('denied','A brain can only resume its own hold');
     }else if(!on)return false;

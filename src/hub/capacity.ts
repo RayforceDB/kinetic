@@ -6,8 +6,8 @@ import {lastModelsOf} from './nodes';
 import {newer} from '../shared/version';
 import {overlaps} from './quality';
 
-// What the agents online can take now (HUB.md, The brain: capacity): how many are free, on which
-// nodes, for which projects, and whether the queue holds anything they could take. The brain reads it
+// What the agents online can take now (HUB.md, The lead: capacity): how many are free, on which
+// nodes, for which projects, and whether the queue holds anything they could take. The lead reads it
 // with the MCP tool capacity, and hears hub.idle when free agents start sitting with nothing they may
 // take (and hub.busy when that stops). Free counts as the coordinator's pump does: an online node not
 // held by an operator, with fewer attempts running than the agents it offers; a task is takeable by

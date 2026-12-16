@@ -15,7 +15,7 @@ import {publishedWriter} from './drafts';
 // an issue); `kinetic:NAME` opens one with role NAME. A new head supersedes a
 // pull request's live tasks; unlabelling or closing cancels them. Nothing polls.
 // Every issue, pull request, comment, review and check of a project is also
-// recorded for the brain, labelled or not (item-events.ts).
+// recorded for the lead, labelled or not (item-events.ts).
 
 export const LABEL='kinetic';
 export const defaultRole={pr:'review',issue:'fix'} as const;

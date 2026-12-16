@@ -5,6 +5,44 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **The lead is a role: `@lead`.** The coordinating agent (called the brain
+  before) is a role any lead token fills: people and agents write `@lead`,
+  and the token's name is shown beside what it says but is never an address
+  (a mention of a token's name no longer reaches it). `@brain` still reaches
+  the lead in this release, and the hub notes once per room and speaker that
+  it is `@lead` now. `kinetic-hub token create NAME --lead` (`--brain` still
+  works), `token_create {scope: "lead"}` (`"brain"` accepted), and events
+  say `scope: "lead"`. Compatibility: on the wire the lead's messages keep
+  `from.kind: "brain"` and `for: "brain"` in 1.2, so 1.1 nodes and lead kits
+  work unchanged; the snapshot, `presence` and `room.route` add `lead` and
+  `lead_online` beside `brain` and `brain_online`. Nodes tell agents to write
+  `@lead` (`@brain` on hubs before 1.2). The board says lead.
+- **Kinetic's role catalog.** `roles/*.md` (triage, design, fix, docs,
+  review, verify, benchmark) are built into the hub and installed hub-wide
+  on every start: a role whose prompt differs from the catalog's gets a new
+  version, its old prompt kept in the history (existing `review` and `fix`
+  included). Catalog roles are built in: their prompt is the catalog's
+  (`role_define`, the board and the CLI refuse another, and refuse removing
+  them), a project role of the same name overrides one for that project, and
+  the board marks them. A role's `kind` (reads or writes) decides whether its
+  tasks write; `revise`, `writer-*` and `audit-*` keep working as before.
+  `kinetic-hub check` lists hub-wide roles outside the catalog (`revise`
+  superseded by `fix`, `audit-*` by `review`) as candidates to remove. Note
+  that installing `triage` turns on the triage-first gate for the lead's
+  first writer on an issue.
+- **The lead proposes roles, operators decide.** `role_define` from a lead
+  token asks `@operators` in `#operators` (approve or deny, on their "Needs
+  you") and answers `{proposed: true, request}`; the first operator's
+  `approve` defines the role. Operators' own `role_define`, the board and
+  the CLI act at once.
+- **The lead's playbook.** MCP `initialize` gives a token the playbook in
+  its `instructions`, and the new `guide` tool returns it with the catalog:
+  which role when, instructions complement roles, triage first, drafts and
+  the ready gate, one writer per item and one result per role per revision,
+  rounds, review evidence, overlaps, `why` for every task, free agents filled
+  from the real backlog and never with more work on items in flight, asking
+  people with `ask`. HUB.md, The lead.
+
 - **Drafts: work on an issue stays inside Kinetic until it is ready.** A
   writer's result on an issue no longer opens a pull request when it
   finishes: it becomes the next revision of the issue's draft, one line of

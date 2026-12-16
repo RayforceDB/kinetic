@@ -28,7 +28,7 @@ export function writerAtHead(t:WriterReceipt,head:string|null){
 // rule that fires again, a chain that comes back round, or a label asking for the same work changes
 // nothing. A new head supersedes live tasks of the old one (Coordinator.open), and the results of
 // finished ones are marked stale (headMoved). Choosing what else to work on, exceptions and merging
-// stay with the brain.
+// stay with the lead.
 //
 // rule.defined | rule.removed   subject the rule's name, data {project?, on, roles, when, version, by?}
 // rule.fired                    subject the rule's name, data {rule, project?, on, repo, number, kind, head, url, opened, skipped}

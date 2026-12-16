@@ -193,7 +193,7 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    api.invalidate(p.full_name);
    return {repo:p.full_name,number,removed};
   },
-  // One item whole, for the brain: its text, labels, comments (newest last) and, for a pull request,
+  // One item whole, for the lead: its text, labels, comments (newest last) and, for a pull request,
   // its branches, size, changed files, reviews, checks and mergeability; with Kinetic's tasks for it.
   async get(repo:string,number:number){
    const p=project(repo);
@@ -263,7 +263,7 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    const b=r.body as any;
    return {repo:p.full_name,number,id:b?.id??null,url:typeof b?.html_url==='string'?b.html_url:null};
   },
-  // Merges a pull request through the App (HUB.md, The brain). Refused, with the reason, when it is a draft,
+  // Merges a pull request through the App (HUB.md, The lead). Refused, with the reason, when it is a draft,
   // closed, conflicting, its head moved from sha, the method is not allowed, or (unless force) its checks
   // (the base branch's required ones when GitHub says which) fail or have not finished. A branch Kinetic
   // pushed for a task (kinetic/task-N) is deleted once merged.

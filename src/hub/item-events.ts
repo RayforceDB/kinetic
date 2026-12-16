@@ -3,18 +3,18 @@ import type {Coordinator,Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
 
-// Every issue and pull request of a project, labelled or not, as the brain
-// sees it (HUB.md, The brain). The App's webhooks become private events on the
+// Every issue and pull request of a project, labelled or not, as the lead
+// sees it (HUB.md, The lead). The App's webhooks become private events on the
 // `items` topic, and what happens to the pull requests Kinetic opened becomes
 // private events on the `results` topic, with the outcome kept on the task.
-// The hub only records: what to do about an item is the brain's decision.
+// The hub only records: what to do about an item is the lead's decision.
 //
 // item.opened | item.updated | item.closed | item.commented | item.reviewed | item.checks
 //   subject OWNER/REPO#NUMBER, data {repo, number, kind, title, author, labels, state, merged?, draft?, url, action, by, ...}
 // result.merged | result.closed | result.reviewed | result.checks
 //   subject the task id, data {task, repo, number, url, role, item, ...}
 
-// The webhook events the App must subscribe to: tasks need issues and pull_request, the brain all of them.
+// The webhook events the App must subscribe to: tasks need issues and pull_request, the lead all of them.
 export const ITEM_EVENTS=['issues','issue_comment','pull_request','pull_request_review','check_suite','status'];
 export const excerptMax=1000;
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;

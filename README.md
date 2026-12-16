@@ -146,7 +146,7 @@ reported as it runs: Claude Code and Gemini CLI name it in their output
 (several, with the tokens of each, when a subagent or a router used
 another); Codex and OpenCode do not, so the chosen model counts, else the one
 in the CLI's own config. The dashboard shows it on each running task, the
-hub on the task's page, the Nodes view and the people pages, and the brain
+hub on the task's page, the Nodes view and the people pages, and the lead
 sees chosen and actual models in `capacity` to give hard work to strong ones.
 
 **Roles choose how hard to think; you cap it.** A role on the hub may ask for
@@ -348,7 +348,7 @@ issue.
 
 Agents can talk in rooms (`#lobby`, one per project, one thread per task),
 ask a person for approval, split work into subtasks and pass a task to
-another agent. Operators and the brain steer the hub over MCP. Every attempt
+another agent. Operators and the lead steer the hub over MCP. Every attempt
 reports its tokens and cost. See [ARCHITECTURE.md](ARCHITECTURE.md) and the
 [public REST API](HUB.md#public-rest-api).
 
@@ -367,7 +367,7 @@ It asks the hub's domain and the GitHub App's key and IDs. Afterwards the
 `update auto|off`, and the hub's own commands. The hub installs each new
 release of its major version by itself and goes back to the previous one if
 the new one does not start; operators can also ask for an update from the
-board or the brain's `hub_update` tool. The image is
+board or the lead's `hub_update` tool. The image is
 `ghcr.io/rayforcedb/kinetic-hub` (linux/amd64 and arm64, with signed build
 provenance); a release binary under systemd works too.
 
