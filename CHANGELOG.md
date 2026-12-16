@@ -17,6 +17,29 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   nodes, which do not say their machine: once their owner has a node online,
   their offline nodes not seen for an hour fold under "N earlier nodes".
   Schema version 16.
+- `kinetic status --json` prints the status as one JSON object on one line for
+  scripts and monitoring (#16): pairing, hub and key, enabled/paused and why no
+  work is taken, the enabled agents with their model and quota (`until` in
+  ISO 8601 UTC, `null` until `kinetic resume`) and which can take work, the
+  capacity (limit, offered, running, free and the next `wake`, as the running
+  node computes it), finished-task contribution, the projects, network, update
+  mode, active hours, daily cap and usage, and, when the node runs, its
+  version, connection, outbox, update state and each running task (repo,
+  number, role, agent, phase, waiting, events, checkpoints, handoff, usage).
+  Fields are only ever added. With `--check` it also sets the exit code (78:
+  not set up).
+  The wrapper passes it through from the running or a one-off container.
+  On macOS, when the wrapper starts Docker Desktop or OrbStack first, its
+  progress goes to standard error, so standard output is only the JSON.
+  `capacity.offered` is what the running node offers the hub (0 while it
+  stops, drains for an update or has no enabled agent installed; one less for
+  each cancelled task that is still stopping), `capacity.running` the agent
+  slots its tasks hold (a task replaced by a newer attempt holds none, though
+  `node.runs` still lists it), and `capacity.free` never more than offered. An
+  older node sends neither: status then uses what that node may run and its
+  agents' running counts.
+- `kinetic status` no longer stops with an error when an enabled agent is out
+  of quota.
 
 ## 1.0.6
 

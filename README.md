@@ -137,7 +137,7 @@ your terminal's colours at the depth it supports (24-bit with
 | `kinetic setup` | Walk through the setup again |
 | `kinetic up` / `down` | Start in the background / stop (running tasks go back to the hub with their work) |
 | `kinetic logs` | Follow what the background node does |
-| `kinetic status` | Sign-in, choices, limits, usage and running tasks |
+| `kinetic status` | Sign-in, choices, limits, usage and running tasks; `--json` prints them as one JSON object for scripts, `--check` only sets the exit code (78 when not set up) |
 | `kinetic pause` / `resume` | Take no new work and hand running tasks back / take work again |
 | `kinetic limits` | Show limits; `limits agents N`, `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
 | `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
