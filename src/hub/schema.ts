@@ -607,10 +607,14 @@ export const migrations:((db:Database)=>void)[]=[
  },
  // Version 16: whether a finished task's result changed files (task.changed, 1 when its patch was not
  // empty), kept when retention.ts compacts the patch away, so a change stays a change (prs.ts). A result
- // finished before: its patch, or (patch compacted) the pull request it was published as.
+ // finished before: its patch, or (patch compacted) the pull request it was published as, but only when
+ // that publication was of the current result: published once it ended, with no attempt done since. A
+ // task reopened after publishing keeps its pull_url, so an empty later attempt is no change.
  db=>{
   if(!columns(db,'task').has('changed'))db.run('ALTER TABLE task ADD COLUMN changed INTEGER NOT NULL DEFAULT 0');
-  db.run("UPDATE task SET changed=1 WHERE state='done' AND (trim(patch,' '||char(9,10,13))<>'' OR pull_url IS NOT NULL)");
+  db.run(`UPDATE task SET changed=1 WHERE state='done' AND (trim(patch,' '||char(9,10,13))<>''
+   OR (compacted=1 AND pull_url IS NOT NULL AND published_at IS NOT NULL AND ended_at IS NOT NULL AND ended_at<=published_at
+    AND NOT EXISTS (SELECT 1 FROM attempt a WHERE a.task=task.id AND a.outcome='done' AND a.ended_at>task.published_at)))`);
  },
 ];
 export const prStateDdl=`

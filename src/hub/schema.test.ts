@@ -135,16 +135,26 @@ test('version 11 gives tasks their instructions and keeps those asked for before
 test('version 16 (the latest migration) keeps whether a finished result changed files, also once its patch was compacted',()=>{
  const db=new Database(':memory:'),last=migrations.length-1;
  for(let v=0;v<last;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
- const add=(state:string,patch:string,pull:string|null)=>db.run(`INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,patch,pull_url)
-  VALUES ('o/r','pr',1,'abc','followup','t',?,1,?,?)`,[state,patch,pull]);
- add('done','diff --git a/a b/a\n',null);                     // a patch still kept
- add('done','','https://github.com/o/r/pull/9');              // compacted, published as a pull request
- add('done','',null);                                         // a review: no patch, no pull request
- add('done',' \n',null);                                      // whitespace is no change
- add('superseded','diff --git a/a b/a\n',null);               // never finished: not a result
+ const pull='https://github.com/o/r/pull/9';
+ const add=(state:string,patch:string,o:{pull?:string,compacted?:number,ended?:number,published?:number,attempts?:number[]}={})=>{
+  const id=Number(db.run(`INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,patch,pull_url,compacted,ended_at,published_at)
+   VALUES ('o/r','pr',1,'abc','followup','t',?,1,?,?,?,?,?)`,[state,patch,o.pull??null,o.compacted??0,o.ended??null,o.published??null]).lastInsertRowid);
+  (o.attempts??[]).forEach((at,i)=>db.run("INSERT INTO attempt (task,n,node,assigned_at,ended_at,outcome) VALUES (?,?,'n',?,?,'done')",[id,i+1,at-1,at]));
+ };
+ add('done','diff --git a/a b/a\n');                          // a patch still kept
+ add('done','',{pull,compacted:1,ended:10,published:20,attempts:[10]}); // compacted, published as a pull request
+ add('done','');                                              // a review: no patch, no pull request
+ add('done',' \n');                                           // whitespace is no change
+ add('superseded','diff --git a/a b/a\n');                    // never finished: not a result
+ add('done','',{pull,compacted:1,ended:30,published:20,attempts:[10,30]}); // reopened after publishing, redone with nothing
+ add('done','',{pull,compacted:1,ended:10,published:20,attempts:[10,30]}); // an attempt done after publishing: not this publication's result
+ add('done','',{pull,compacted:0,ended:10,published:20,attempts:[10]});   // empty patch never compacted: nothing was published from it
+ add('done','',{pull,compacted:1,ended:10,attempts:[10]});    // a pull request but no publication time: no evidence
+ add('done','diff --git a/a b/a\n',{pull,compacted:1,ended:30,published:20,attempts:[10,30]}); // reopened and redone with a patch
+ const want=[1,1,0,0,0,0,0,0,0,1];
  expect(migrate(db)).toEqual({from:last,to:schemaVersion});
- expect(db.query('SELECT changed FROM task ORDER BY id').all().map((r:any)=>r.changed)).toEqual([1,1,0,0,0]);
+ expect(db.query('SELECT changed FROM task ORDER BY id').all().map((r:any)=>r.changed)).toEqual(want);
  // Run again (another process migrated meanwhile), nothing changes.
  migrations[last]!(db);
- expect(db.query('SELECT changed FROM task ORDER BY id').all().map((r:any)=>r.changed)).toEqual([1,1,0,0,0]);
+ expect(db.query('SELECT changed FROM task ORDER BY id').all().map((r:any)=>r.changed)).toEqual(want);
 });

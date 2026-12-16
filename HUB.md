@@ -1192,10 +1192,13 @@ counts only through its latest result at this head that is not stale: with
 `VERDICT: approve` it passes, with `changes`, `comment` or none it blocks
 (`verdict-changes`, `verdict-unclear`, `verdict-missing`), and a result for an
 older head leaves the role missing. Without a `VERDICT` line a result passes
-only as a change: it changed files (kept as `task.changed`, which outlives the
-patch that retention compacts 30 days after publishing; for older results, its
-patch or the pull request it was published as) and its role does not review or
-audit. A role reviews or audits when it is named `review` or `audit` (or
+only as a change: its latest attempt changed files (kept as `task.changed`,
+which outlives the patch that retention compacts 30 days after publishing; for
+results from before the hub kept it, its patch, or the pull request it was
+published as when that was published after the result ended and no attempt
+finished since) and its role does not review or audit. A pull request an
+earlier attempt opened is no evidence: `task_reopen` clears the task's verdict
+and `changed`, so a reopened task counts only what its new attempt does. A role reviews or audits when it is named `review` or `audit` (or
 `review-…`, `audit-…`) or its prompt asks for a `VERDICT:` line; such a role
 needs `VERDICT: approve` even when its result changed files. The role's prompt
 is read when the status is worked out, so editing it reclassifies earlier

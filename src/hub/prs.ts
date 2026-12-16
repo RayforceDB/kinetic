@@ -33,12 +33,14 @@ const verdictQuery='query($owner:String!,$name:String!,$number:Int!){repository(
 // The merge states in which GitHub lets a pull request be merged (unstable: only checks that are not required fail).
 const mergeableStates=['clean','has_hooks','unstable'];
 const ttlMs=15_000;
-// A result's verdict: as kept when it finished, else (a result from before the hub kept verdicts) its
-// stored final message's VERDICT line. Never guessed from prose.
-const verdict=(t:Task)=>t.verdict??(t.state==='done'?verdictOf(t.output):null);
-// Whether a result changed files. Durable: task.changed outlives the patch retention.ts compacts away, and
-// a result published as its own pull request (pull_url) changed files whatever is left of it.
-export const changedFiles=(t:Pick<Task,'patch'|'pull_url'|'changed'>)=>t.changed===1||!!t.patch.trim()||t.pull_url!==null;
+// A finished result's verdict: as kept when it finished, else (a result from before the hub kept verdicts)
+// its stored final message's VERDICT line. Never guessed from prose; none while the task is not done (a
+// reopened task's earlier verdict is not its current one).
+const verdict=(t:Task)=>t.state==='done'?t.verdict??verdictOf(t.output):null;
+// Whether the current result changed files: its patch, or task.changed, which outlives the patch
+// retention.ts compacts away (schema.ts version 16 fills it in for results from before). Not pull_url:
+// a reopened task keeps the pull request an earlier attempt opened, whatever its latest attempt did.
+export const changedFiles=(t:Pick<Task,'patch'|'changed'>)=>t.changed===1||!!t.patch.trim();
 // Whether a role reviews or audits, and so passes only on VERDICT: approve even when its result changed
 // files: the default pull request role (review), a role named review or audit (or review-… or audit-…),
 // or one whose prompt asks for the VERDICT line. Read from the role, not from a result, so it holds

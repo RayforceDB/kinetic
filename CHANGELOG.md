@@ -14,8 +14,11 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   `audit-…`, or whose prompt asks for `VERDICT:`), so a review that also
   edited files still needs its approval. Whether a result changed files is
   kept as `task.changed` (schema version 16, filled in for earlier results
-  from their patch or pull request), so a change stays one after its patch
-  is compacted. Roles the rules do not want are unaffected. Results
+  from their patch, or from the pull request they were published as when no
+  attempt finished after publishing), so a change stays one after its patch
+  is compacted. `task_reopen` clears a task's verdict and `changed`, so a
+  reopened task that changes nothing does not pass on the pull request or
+  approval of an earlier attempt. Roles the rules do not want are unaffected. Results
   from before the hub kept verdicts are read from their stored message; run
   them again with `task_reopen` if they have none. The node's prompt says other
   verdict forms count as none, and a report too long for the hub keeps its last
