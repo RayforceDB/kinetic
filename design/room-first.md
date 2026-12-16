@@ -179,11 +179,49 @@ working, not a task:
   approvals do. A plain message is never an escalation. The round budget
   (C) ends in such a question to the project's maintainers or `@operators`.
 
+### G. Quality over quantity, and as much parallel work as there is real work
+
+Depth on one item is limited, breadth across items is not.
+
+- **Serial per item, parallel across items.** One writer at a time per item
+  and one result per role per revision (A); reviews of one revision run in
+  parallel. Any number of independent items run at once: there is no cap per
+  project, free agents take real work wherever it is.
+- **Free capacity is filled from the backlog.** When agents are free the lead
+  admits the next real item (an open issue of a registered project, by
+  priority, with its `why`), never more work on items already in flight.
+  With nothing real left, idle agents are fine.
+- **Read work that shrinks the backlog.** Triage of untriaged issues (once per
+  item until it changes), checking that old open issues still reproduce
+  (closing those that do not, with evidence), splitting big issues.
+- **Big issues split into independent parts.** Triage proposes sub-items with
+  disjoint scope, each with its own draft and reviews.
+- **Independence is checked.** Each draft revision records the paths it
+  touches (`patchPaths`), and a triage plan names the paths it expects to
+  touch. `draft_status` and `capacity` show overlaps between live drafts and
+  with a new writer task; the lead merges the items or orders them. Duplicate
+  issues are merged at triage.
+- **Done is agreed before code.** Non-trivial issues go through triage first,
+  which writes acceptance criteria; fix works to them and review checks
+  against them.
+- **Reviews that check.** A review of a draft is done on a different node
+  than its writer's (and a different model where the nodes allow); an
+  `approve` without what was run and on what counts as `comment`.
+- **Continuity.** The next round on a draft goes first to the agent that
+  wrote the last revision, with its journal, before anyone else.
+- **Outcomes, not activity.** Metrics on the board and in `metrics`: drafts
+  merged as published (no further rounds), tasks, tokens and rounds per
+  merged fix, the share of discarded work (superseded, stale, duplicate,
+  closed unmerged). Credit counts merged work. Revert detection and learning
+  from outcomes come in 1.3.
+
 ## Decisions
 
 1. The role is named `lead` (2026-12-16).
 2. The lead opens the pull request once every required role approved the
    current revision, and says why (2026-12-16).
+3. No cap on items in flight: depth per item is limited, breadth is not;
+   capacity is filled from the real backlog (2026-12-16).
 
 ## Rollout
 
