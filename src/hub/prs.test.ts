@@ -1,8 +1,11 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,startHub,type StartedHub} from './testing';
-import {dependsOn,linkedIssues} from './prs';
+import {changedFiles,dependsOn,linkedIssues,reviewsOrAudits} from './prs';
+import {prune,DAY,JOURNAL_DAYS} from './retention';
 import {spread} from './metrics';
+import {Database} from 'bun:sqlite';
+import {migrations,userVersion} from './schema';
 
 // A pull request's way to a merge (prs.ts) and the metrics of merged work (metrics.ts).
 
@@ -177,6 +180,213 @@ test('pr.status: a clean merge tree GitHub blocks for a required review is not r
  }finally{await h.stop()}
 });
 
+test('pr_status: a required review or audit passes only on an explicit, current VERDICT: approve; none, comment and changes block, other roles do not',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push({number:12,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  for(const r of ['audit-a','audit-b','followup','notes'])h.hub.coord.defineRole(r,`Do ${r}.`);
+  h.hub.rules.define('gate',{on:['pull_request.opened'],roles:[{role:'review'},{role:'audit-a'},{role:'audit-b'},{role:'followup'}]});
+  await h.hub.start();
+  const token=createToken(h.db,'brain');
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const run=async(role:string,output:string,patch='')=>{
+   const o=h.hub.coord.open({repo,kind:'pr',number:12,ref:B,role,title:'Faster joins'});
+   const a=await c.next('task.assign');
+   await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});
+   return o.id;
+  };
+  // As on rayforce#2896: the review asks for changes and the audits fail in prose, with no VERDICT line.
+  const review=await run('review','Request changes: the loop is wrong.');
+  const auditA=await run('audit-a','**Verdict:** FAIL\n\nThe bound check is missing.');
+  const auditB=await run('audit-b','Looks fine overall. Approved, LGTM.');
+  // A change role's result is a patch (a follow-up pull request), not a verdict; a role the rules do not want is not waited on.
+  await run('followup','Added the missing test.','diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n');
+  await run('notes','Some notes, no verdict.');
+  for(const id of [review,auditA,auditB])expect(h.hub.coord.task(id)!.verdict).toBeNull();
+  let s=await h.tool(token,'pr_status',{repo,number:12});
+  expect(s).toMatchObject({ready_to_merge:false,missing_roles:[]});
+  expect(kinds(s)).toEqual(['verdict-missing']);
+  expect(s.blockers[0].detail).toContain(`review (task ${review}), audit-a (task ${auditA}), audit-b (task ${auditB})`);
+  expect(s.blockers[0].detail).not.toContain('followup');
+  expect(s.blockers[0].detail).not.toContain('notes');
+  // A legacy result (finished before the hub kept verdicts) is read from its stored output; a reopened
+  // one that now says VERDICT: comment cannot tell, and one that says changes asks for changes.
+  h.db.run("UPDATE task SET output='Sound.\nVERDICT: approve',verdict=NULL WHERE id=?",[auditB]);
+  h.hub.coord.reopen(review);
+  let a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Not sure the bench is fair.\nVERDICT: comment',patch:''});
+  h.hub.coord.reopen(auditA);
+  a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'The bound check is missing.\nVERDICT: changes',patch:''});
+  s=await h.hub.prs.get(repo,12,true);
+  expect(kinds(s)).toEqual(['verdict-changes','verdict-unclear']);
+  expect(s.blockers.find((b:any)=>b.kind==='verdict-unclear').detail).toContain(`review (task ${review})`);
+  expect(s.roles.find((r:any)=>r.role==='audit-b').verdict).toBe('approve');
+  // Both approve explicitly: ready.
+  h.hub.coord.reopen(review);
+  a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fair now.\n**VERDICT: approve**',patch:''});
+  await run('audit-a','Fixed.\nVERDICT: approve');
+  s=await h.hub.prs.get(repo,12,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[],missing_roles:[]});
+  // A new head: every approval is stale, so the roles are missing again, not passing.
+  gh.items.get(repo)![0]!.pr!.head='c'.repeat(40);
+  await h.webhook('pull_request',gh.payload('synchronize',repo,12));
+  s=await h.hub.prs.get(repo,12,true);
+  expect(s.ready_to_merge).toBe(false);
+  expect(kinds(s)).not.toContain('verdict-missing');
+  expect(s.missing_roles.sort()).toEqual(['audit-a','audit-b','followup','review']);
+ }finally{await h.stop()}
+});
+
+test('pr_status: a review or audit that changed files still needs VERDICT: approve; a change role passes on its changed files, before and after compaction',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push({number:12,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  h.hub.coord.defineRole('audit-perf','Audit the speed.');
+  h.hub.coord.defineRole('gatekeeper','Check the change. End with VERDICT: approve, changes or comment.');
+  h.hub.coord.defineRole('followup','Add the missing tests.');
+  h.hub.coord.defineRole('polish','Tidy the docs.');
+  // Mixed rules: two rules want roles at the head, one of them on a label only this pull request has not got.
+  h.hub.rules.define('gate',{on:['pull_request.opened'],roles:[{role:'review'},{role:'audit-perf'},{role:'followup'}]});
+  h.hub.rules.define('more',{on:['pull_request.opened'],roles:[{role:'gatekeeper'},{role:'polish'}]});
+  h.hub.rules.define('labelled',{on:['pull_request.labeled:notes'],roles:[{role:'notes'}]});
+  await h.hub.start();
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const patch='diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n';
+  const finish=async(output:string,p='')=>{const a=await c.next('task.assign');await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch:p});return Number(a.task)};
+  const run=async(role:string,output:string,p='')=>{h.hub.coord.open({repo,kind:'pr',number:12,ref:B,role,title:'Faster joins'});return finish(output,p)};
+  const redo=async(id:number,output:string,p='')=>{h.hub.coord.reopen(id);return finish(output,p)};
+  const detail=(s:any,kind:string)=>s.blockers.find((b:any)=>b.kind===kind)?.detail??'';
+  // Reviews and audits that changed files, with no VERDICT line: still unknown, not passing as changes.
+  const review=await run('review','Fixed the loop while reviewing.',patch);
+  const audit=await run('audit-perf','Sped it up.',patch);
+  const gate=await run('gatekeeper','Tightened a check.',patch);
+  // A change role that changed files passes without a verdict; one that changed nothing is unknown.
+  const followup=await run('followup','Added the missing test.',patch);
+  const polish=await run('polish','Nothing to tidy.');
+  for(const id of [review,audit,gate,followup])expect(h.hub.coord.task(id)!.changed).toBe(1);
+  expect(h.hub.coord.task(polish)!.changed).toBe(0);
+  let s=await h.hub.prs.get(repo,12,true);
+  expect(s).toMatchObject({ready_to_merge:false,missing_roles:[]});
+  expect(kinds(s)).toEqual(['verdict-missing']);
+  for(const x of [`review (task ${review})`,`audit-perf (task ${audit})`,`gatekeeper (task ${gate})`,`polish (task ${polish})`])expect(detail(s,'verdict-missing')).toContain(x);
+  expect(detail(s,'verdict-missing')).not.toContain('followup');
+  expect(detail(s,'verdict-missing')).not.toContain('notes'); // its rule did not fire: not wanted
+  // An explicit verdict decides for any role, with or without a patch: changes and comment block.
+  await redo(review,'Fixed it.\nVERDICT: changes',patch);
+  await redo(audit,'VERDICT: comment',patch);
+  await redo(followup,'Added the test, unsure it is enough.\nVERDICT: comment',patch);
+  s=await h.hub.prs.get(repo,12,true);
+  expect(kinds(s)).toEqual(['verdict-changes','verdict-missing','verdict-unclear']);
+  expect(detail(s,'verdict-unclear')).toContain(`audit-perf (task ${audit})`);
+  expect(detail(s,'verdict-unclear')).toContain(`followup (task ${followup})`);
+  // All approve (the change role by its changed files): ready.
+  await redo(review,'Fine now.\nVERDICT: approve',patch);
+  await redo(audit,'VERDICT: approve',patch);
+  await redo(gate,'**VERDICT: approve**',patch);
+  await redo(followup,'Added the test.',patch);
+  await redo(polish,'Tidied.',patch);
+  s=await h.hub.prs.get(repo,12,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[],missing_roles:[]});
+  // Thirty days after publishing, retention compacts the patches away: nothing regresses.
+  h.db.run('UPDATE task SET published_at=ended_at WHERE id IN (?,?,?,?,?)',[review,audit,gate,followup,polish]);
+  const later=Math.max(...[review,audit,gate,followup,polish].map(id=>h.hub.coord.task(id)!.ended_at!))+JOURNAL_DAYS*DAY+1;
+  expect(prune(h.db,later).compacted).toBeGreaterThanOrEqual(5);
+  for(const id of [review,audit,gate,followup,polish])expect(h.hub.coord.task(id)).toMatchObject({patch:'',compacted:1,changed:1});
+  s=await h.hub.prs.get(repo,12,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[],missing_roles:[]});
+  // Compaction does not turn an unapproved review into a change either.
+  h.db.run("UPDATE task SET verdict=NULL,output='Fixed the loop while reviewing.' WHERE id=?",[review]);
+  s=await h.hub.prs.get(repo,12,true);
+  expect(kinds(s)).toEqual(['verdict-missing']);
+  expect(detail(s,'verdict-missing')).toContain(`review (task ${review})`);
+  expect(detail(s,'verdict-missing')).not.toContain('followup');
+  // The pull request a result was published as is no evidence by itself: the migration (schema.ts,
+  // user_version 16) decides for results from before the hub kept changed; at run time only changed and the
+  // patch count, so a compacted change whose changed is 0 is unknown, not passing.
+  h.db.run("UPDATE task SET verdict='approve' WHERE id=?",[review]);
+  h.db.run("UPDATE task SET changed=0,pull_url='https://github.com/octo/project/pull/99' WHERE id=?",[followup]);
+  s=await h.hub.prs.get(repo,12,true);
+  expect(kinds(s)).toEqual(['verdict-missing']);
+  expect(detail(s,'verdict-missing')).toContain(`followup (task ${followup})`);
+  h.db.run('UPDATE task SET changed=1 WHERE id=?',[followup]);
+  s=await h.hub.prs.get(repo,12,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
+ }finally{await h.stop()}
+});
+
+test('pr_status: a published change reopened counts its latest attempt, not the pull request or verdict an earlier one left',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push({number:12,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  h.hub.coord.defineRole('followup','Add the missing tests.');
+  h.hub.rules.define('gate',{on:['pull_request.opened'],roles:[{role:'review'},{role:'followup'}]});
+  await h.hub.start();
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const patch='diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n';
+  const finish=async(output:string,p='')=>{const a=await c.next('task.assign');await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch:p});return Number(a.task)};
+  const run=async(role:string,output:string,p='')=>{h.hub.coord.open({repo,kind:'pr',number:12,ref:B,role,title:'Faster joins'});return finish(output,p)};
+  const review=await run('review','Fine.\nVERDICT: approve');
+  const followup=await run('followup','Added the missing test.',patch);
+  // Published as its own pull request, then compacted: still a change, ready.
+  h.db.run("UPDATE task SET pull_url='https://github.com/octo/project/pull/99',published_at=ended_at WHERE id IN (?,?)",[review,followup]);
+  const later=h.hub.coord.task(followup)!.ended_at!+JOURNAL_DAYS*DAY+1;
+  expect(prune(h.db,later).compacted).toBeGreaterThanOrEqual(2);
+  expect(h.hub.coord.task(followup)).toMatchObject({patch:'',compacted:1,changed:1});
+  let s=await h.hub.prs.get(repo,12,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
+  // Reopened: while it runs its earlier verdict and change are not shown or counted.
+  h.hub.coord.reopen(review);
+  h.hub.coord.reopen(followup);
+  expect(h.hub.coord.task(review)).toMatchObject({state:'open',verdict:null,changed:0});
+  expect(h.hub.coord.task(followup)).toMatchObject({state:'open',changed:0,pull_url:'https://github.com/octo/project/pull/99'});
+  s=await h.hub.prs.get(repo,12,true);
+  expect(s.ready_to_merge).toBe(false);
+  expect(s.roles.find((r:any)=>r.role==='review')).toMatchObject({state:'assigned',verdict:null});
+  // The redo changed nothing and gives no verdict: the old pull request does not make it pass.
+  await finish('Nothing more to add.');
+  await finish('Looked again.');
+  expect(h.hub.coord.task(followup)).toMatchObject({state:'done',changed:0,patch:'',pull_url:'https://github.com/octo/project/pull/99'});
+  s=await h.hub.prs.get(repo,12,true);
+  expect(kinds(s)).toEqual(['verdict-missing']);
+  expect(s.blockers[0].detail).toContain(`review (task ${review})`);
+  expect(s.blockers[0].detail).toContain(`followup (task ${followup})`);
+  expect(s.roles.find((r:any)=>r.role==='review')!.verdict).toBeNull();
+  // Another redo that changes files, and a review that approves again: ready.
+  h.hub.coord.reopen(review);
+  await finish('Fine.\nVERDICT: approve');
+  h.hub.coord.reopen(followup);
+  await finish('Added another test.',patch);
+  s=await h.hub.prs.get(repo,12,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
+ }finally{await h.stop()}
+});
+
+test('which results changed files and which roles review',()=>{
+ const t={patch:'',changed:0};
+ expect(changedFiles(t)).toBe(false);
+ expect(changedFiles({...t,patch:'  \n'})).toBe(false);
+ expect(changedFiles({...t,changed:1})).toBe(true);
+ expect(changedFiles({...t,patch:'diff'})).toBe(true);
+ expect(changedFiles({...t,pull_url:'https://github.com/o/r/pull/1'} as any)).toBe(false); // an earlier attempt's pull request
+ expect(changedFiles({patch:''})).toBe(false); // a row from before changed was kept
+ for(const r of ['review','audit','review-security','audit-memory'])expect(reviewsOrAudits(r,'Do it.')).toBe(true);
+ for(const r of ['fix','followup','reviewer','auditor','pre-review'])expect(reviewsOrAudits(r,'Do it.')).toBe(false);
+ expect(reviewsOrAudits('gatekeeper','End with VERDICT: approve or VERDICT: changes.')).toBe(true);
+ expect(reviewsOrAudits('gatekeeper',null)).toBe(false);
+ expect(reviewsOrAudits('fix','Mention the verdict of the tests.')).toBe(false);
+});
+
 test('metrics: merged fixes, lead times between stages, queue wait, rework and waste, cost per merged change',async()=>{
  let now=1_000_000_000;
  const gh=fakeGitHub();
@@ -282,5 +492,70 @@ test('pr_status: a stacked pull request whose base branch has a slash (kinetic/t
   s=await h.hub.prs.get(repo,2893,true);
   expect(s).toMatchObject({base:{ref:'feat&x=1'},depends_on:[],ready_to_merge:false});
   expect(s.blockers).toContainEqual({kind:'dependency',detail:expect.stringContaining('feat&x=1')});
+ }finally{await h.stop()}
+});
+
+for(const from of [14,15])test(`pr_status on a hub upgraded from a populated user_version ${from} database: legacy, compacted, stale and reopened results`,async()=>{
+ const db=new Database(':memory:');
+ for(let v=0;v<from;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ db.run("INSERT INTO node (pin,login,agents,seen_at,detail) VALUES ('gone','alice',2,5,'{\"name\":\"old box\"}')");
+ if(from===15)db.run("UPDATE node SET replaced_by='newer',replaced_at=6 WHERE pin='gone'");
+ const pull='https://github.com/octo/project/pull/99',old='a'.repeat(40);
+ const add=(role:string,o:{ref?:string,verdict?:string,output?:string,pull?:string,ended:number,published?:number,attempts:number[]})=>{
+  const id=Number(db.run(`INSERT INTO task (repo,kind,number,ref,role,title,state,attempts,created_at,patch,output,verdict,pull_url,compacted,ended_at,published_at)
+   VALUES (?,'pr',12,?,?,'Faster joins','done',?,1,'',?,?,?,1,?,?)`,[repo,o.ref??B,role,o.attempts.length,o.output??null,o.verdict??null,o.pull??null,o.ended,o.published??null]).lastInsertRowid);
+  o.attempts.forEach((at,i)=>db.run("INSERT INTO attempt (task,n,node,assigned_at,ended_at,outcome) VALUES (?,?,'gone',?,?,'done')",[id,i+1,at-1,at]));
+  return id;
+ };
+ // All compacted, as retention leaves results older than thirty days.
+ const review=add('review',{verdict:'approve',output:'Sound.\nVERDICT: approve',ended:10,attempts:[10]});            // approved
+ const auditA=add('audit-a',{output:'**Verdict:** FAIL\n\nThe bound check is missing.',ended:10,attempts:[10]});   // prose only
+ const legacy=add('audit-c',{output:'Fine.\nVERDICT: approve',ended:10,attempts:[10]});                              // before task.verdict: read from output
+ const followup=add('followup',{pull,ended:10,published:20,attempts:[10]});                                          // published change
+ const polish=add('polish',{pull,ended:30,published:20,attempts:[10,30]});                                           // reopened after publishing, redone with nothing
+ add('audit-b',{ref:old,verdict:'approve',output:'VERDICT: approve',ended:10,attempts:[10]});                        // approved an older head
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push({number:12,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}});
+ const h=await startHub({db,fake:gh,prStatus:{delayMs:0}});
+ try{
+  expect(userVersion(db)).toBe(16);
+  expect(db.query("SELECT login,agents,seen_at,detail,replaced_by,replaced_at,forgotten_at FROM node WHERE pin='gone'").get()).toEqual(
+   {login:'alice',agents:2,seen_at:5,detail:'{"name":"old box"}',replaced_by:from===15?'newer':null,replaced_at:from===15?6:null,forgotten_at:null});
+  expect([review,auditA,legacy,followup,polish].map(id=>h.hub.coord.task(id)!.changed)).toEqual([0,0,0,1,0]);
+  for(const r of ['audit-a','audit-b','audit-c','followup','polish'])h.hub.coord.defineRole(r,`Do ${r}.`);
+  h.hub.rules.define('gate',{on:['pull_request.opened'],roles:['review','audit-a','audit-b','audit-c','followup','polish'].map(role=>({role}))});
+  await h.hub.start();
+  const detail=(s:any,kind:string)=>s.blockers.find((b:any)=>b.kind===kind)?.detail??'';
+  let s=await h.hub.prs.get(repo,12,true);
+  expect(s.ready_to_merge).toBe(false);
+  expect(kinds(s)).toEqual(['missing-role','verdict-missing']);
+  expect(s.missing_roles).toEqual(['audit-b']);
+  expect(detail(s,'verdict-missing')).toContain(`audit-a (task ${auditA})`);
+  expect(detail(s,'verdict-missing')).toContain(`polish (task ${polish})`);
+  for(const x of ['review','audit-c','followup'])expect(detail(s,'verdict-missing')).not.toContain(x);
+  expect(s.roles.find((r:any)=>r.role==='audit-c')?.verdict).toBe('approve');
+  // Agents redo them through task.done.
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const finish=async(output:string,patch='')=>{const a=await c.next('task.assign');await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});return Number(a.task)};
+  h.hub.coord.open({repo,kind:'pr',number:12,ref:B,role:'audit-b',title:'Faster joins'});
+  await finish('VERDICT: approve');
+  h.hub.coord.reopen(auditA);
+  await finish('Bound check added.\nVERDICT: approve');
+  h.hub.coord.reopen(polish);
+  await finish('Tidied.','diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n');
+  s=await h.hub.prs.get(repo,12,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[],missing_roles:[]});
+  // A reopened review loses its approval at once; redone without a verdict line it is unknown, not passing.
+  h.hub.coord.reopen(review);
+  expect(h.hub.coord.task(review)).toMatchObject({verdict:null,changed:0});
+  s=await h.hub.prs.get(repo,12,true);
+  expect(s.ready_to_merge).toBe(false);
+  expect(s.roles.find((r:any)=>r.role==='review')?.verdict).toBeNull();
+  await finish('LGTM, approved.');
+  s=await h.hub.prs.get(repo,12,true);
+  expect(kinds(s)).toEqual(['verdict-missing']);
+  expect(detail(s,'verdict-missing')).toContain(`review (task ${review})`);
  }finally{await h.stop()}
 });

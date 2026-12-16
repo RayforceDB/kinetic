@@ -16,7 +16,29 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   forget an offline node ("Forget this node", `node.forget {pin}`). Older
   nodes, which do not say their machine: once their owner has a node online,
   their offline nodes not seen for an hour fold under "N earlier nodes".
-  Schema version 16.
+  Schema version 15.
+- `pr_status` no longer counts a review or audit the project's rules want as
+  passing without an explicit verdict: its latest result at the head must end
+  with `VERDICT: approve`. `VERDICT: comment` blocks as `verdict-unclear`, no
+  verdict line (a "FAIL" or "request changes" in prose) as `verdict-missing`.
+  Without a verdict only a change passes: a result that changed files, of a
+  role that does not review or audit (named `review`, `audit`, `review-…`,
+  `audit-…`, or whose prompt asks for `VERDICT:`), so a review that also
+  edited files still needs its approval. Whether a result changed files is
+  kept as `task.changed` (schema version 16, filled in for earlier results
+  from their patch, or from the pull request they were published as when no
+  attempt finished after publishing), so a change stays one after its patch
+  is compacted. `task_reopen` clears a task's verdict and `changed`, so a
+  reopened task that changes nothing does not pass on the pull request or
+  approval of an earlier attempt. Roles the rules do not want are unaffected. Results
+  from before the hub kept verdicts are read from their stored message; run
+  them again with `task_reopen` if they have none. The node's prompt says other
+  verdict forms count as none, and a report too long for the hub keeps its last
+  line, so its `VERDICT` is no longer cut off.
+- Schema versions here are the database's `PRAGMA user_version`. Earlier
+  notes counted one ahead: 1.0.6 actually wrote version 14 (its notes say
+  15), and the versions they give as 14 and 13 are 13 and 12. The comments
+  in `schema.ts` now give each migration its real number.
 
 ## 1.0.6
 

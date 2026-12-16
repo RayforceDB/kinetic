@@ -2,9 +2,10 @@ import {test,expect,afterAll} from 'bun:test';
 import {mkdtempSync,readdirSync,readFileSync,existsSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {check} from '../shared/bus';
+import {check,limits} from '../shared/bus';
+import {verdictOf} from '../hub/coordinator';
 import {fixtureRepo,fakeClaude,assignment,hangingGit} from './fixtures';
-import {runAgent,buildPrompt,quotaReset,batches,fitEntry,usageTracker} from './agent-run';
+import {runAgent,buildPrompt,clip,quotaReset,batches,fitEntry,usageTracker} from './agent-run';
 
 const root=mkdtempSync(join(tmpdir(),'kinetic-run-'));
 afterAll(()=>rmSync(root,{recursive:true,force:true}));
@@ -57,7 +58,8 @@ test('a run streams the journal, checkpoints new and changed files, reports usag
 
 test('a pull request is checked out at its head, fetched from refs/pull/N/head',async()=>{
  const h=harness('edit',assignment({kind:'pr',number:7,ref:head}));
- expect((await h.run.end).outcome).toBe('done');
+ const end=await h.run.end;
+ expect([end.outcome,h.of('task.fail')[0]?.reason]).toEqual(['done',undefined]);
  expect(h.of('task.done')[0].patch).not.toContain('feature.txt'); // part of the base, not of the agent's work
  expect(h.calls()[0].prompt).toContain('pull request #7');
 });
@@ -150,6 +152,31 @@ test('quota reset times and batching',()=>{
  u.see({type:'assistant',message:{id:'m1',usage:{input_tokens:1,output_tokens:2}}}); // same message, another content block
  expect(u.total()).toEqual({input_tokens:1,output_tokens:2});
  expect(buildPrompt({...assignment(),kind:'pr',number:9})).toContain('https://github.com/octo/demo/pull/9');
+});
+
+test('a review report too long for the hub is cut, keeping its last line: the VERDICT the hub reads',async()=>{
+ const h=harness('review-long',assignment({kind:'pr',number:7,ref:head}));
+ expect((await h.run.end).outcome).toBe('done');
+ const done=h.of('task.done')[0];
+ expect(check['task.done'](done)).not.toBeNull();
+ expect(Buffer.byteLength(done.output)).toBeLessThanOrEqual(limits.output);
+ expect(done.output).toStartWith('The loop is wrong.');
+ expect(done.output).toEndWith('…[cut to fit]\nVERDICT: changes');
+ expect(verdictOf(done.output)).toBe('changes');
+ // The pull request's prompt asks for the line and says other forms count as none; an issue's does not.
+ const prompt=h.calls()[0].prompt as string;
+ expect(prompt).toContain('exactly VERDICT: approve');
+ expect(prompt).toContain('counts as passing only with VERDICT: approve');
+ expect(buildPrompt(assignment())).not.toContain('VERDICT:');
+ // Short output is untouched; a last line too long to keep, or multibyte text, still fits.
+ expect(clip('ok\nVERDICT: approve',100)).toBe('ok\nVERDICT: approve');
+ const long=clip('é'.repeat(400)+'\n'+'x'.repeat(600),300);
+ expect(Buffer.byteLength(long)).toBeLessThanOrEqual(300);
+ expect(long).toEndWith('…[cut to fit]');
+ expect(long).not.toContain('\uFFFD');
+ const kept=clip('é'.repeat(400)+'\n  VERDICT: approve  \n\n',300);
+ expect(Buffer.byteLength(kept)).toBeLessThanOrEqual(300);
+ expect(verdictOf(kept)).toBe('approve');
 });
 
 test('the coordinator\'s instructions for the task come right after the role\'s prompt, under their own heading',()=>{

@@ -80,7 +80,13 @@ export function batches(entries:JournalEntry[]):JournalEntry[][]{
  return out;
 }
 const bytes=(s:string)=>Buffer.byteLength(s,'utf8');
-function clip(s:string,max:number){if(bytes(s)<=max)return s;let t=Buffer.from(s,'utf8').subarray(0,max-64).toString('utf8');return t.replace(/�$/,'')+'\n…[cut to fit]'}
+// At most max bytes: the start, and the last line when it is short, since a review's VERDICT line is there (buildPrompt).
+export function clip(s:string,max:number){
+ if(bytes(s)<=max)return s;
+ const last=s.trimEnd().split('\n').at(-1)!.trim(),tail=last&&bytes(last)<=512?'\n'+last:'';
+ const t=Buffer.from(s,'utf8').subarray(0,max-64-bytes(tail)).toString('utf8');
+ return t.replace(/\uFFFD$/,'')+'\n…[cut to fit]'+tail;
+}
 
 /** What the agent is told about building and testing here: what the node has, and where what it adds must go to last. */
 export function toolchainNote(tools?:Tools):string{
@@ -122,7 +128,8 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
   'are collected and proposed as a pull request, and your final message is posted on the '+what+'. End with that final message.');
  // The hub reads the verdict of a review or audit to show where the pull request stands (task.verdict).
  if(a.kind==='pr')lines.push('','If you review or audit the pull request rather than change it, make the last line of your final message exactly VERDICT: approve (it can be merged as it is), '+
-  'VERDICT: changes (it needs changes first) or VERDICT: comment (you cannot tell).');
+  'VERDICT: changes (it needs changes first) or VERDICT: comment (you cannot tell). '+
+  'The hub reads only that line: a verdict in any other form (PASS, FAIL, LGTM, request changes) counts as none, and a review or audit the project requires counts as passing only with VERDICT: approve.');
  return lines.join('\n');
 }
 
