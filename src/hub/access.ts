@@ -4,7 +4,7 @@ import type {GitHubApp} from './github-app';
 // Who may see the private side of a task (its item's room or its #task/ID thread, its journal and
 // checkpoints) and who may decide its approval requests (HUB.md, Permissions).
 //
-// - The brain and operator tokens see and decide everything.
+// - Tokens (the lead's and operators') see and decide everything.
 // - Operators: the GitHub logins in KINETIC_HUB_OPERATORS, signed in on the board.
 // - Maintainers: people with write, maintain or admin permission on the task's
 //   repository. The hub asks GitHub through the App's installation token (never
@@ -17,7 +17,7 @@ export type Who=
  |{kind:'anonymous'}
  |{kind:'agent',task:number}
  |{kind:'person',login:string,account:number|null}
- |{kind:'brain'};
+ |{kind:'lead'};   // a token: the lead's or an operator's
 
 const positiveMs=5*60_000,negativeMs=60_000,errorMs=15_000;
 const loginPattern=/^[A-Za-z0-9-]{1,39}$/,repoPattern=/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
@@ -30,7 +30,7 @@ export function access(db:Database,app:GitHubApp|null,operators:ReadonlySet<stri
  const repoOf=(task:number)=>db.query<{repo:string},[number]>('SELECT repo FROM task WHERE id=?').get(task)?.repo??null;
  const worked=(task:number,account:number|null)=>account!==null&&!!db.query('SELECT 1 FROM attempt WHERE task=? AND account=?').get(task,account);
  const workedItem=(repo:string,number:number,account:number|null)=>account!==null&&!!db.query('SELECT 1 FROM attempt a JOIN task t ON t.id=a.task WHERE lower(t.repo)=lower(?) AND t.number=? AND a.account=?').get(repo,number,account);
- const operator=(who:Who)=>who.kind==='brain'||(who.kind==='person'&&operators.has(who.login.toLowerCase()));
+ const operator=(who:Who)=>who.kind==='lead'||(who.kind==='person'&&operators.has(who.login.toLowerCase()));
 
  // What GitHub said last, while it is fresh; false when unknown.
  function known(login:string,repo:string):boolean{

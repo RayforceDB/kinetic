@@ -10,7 +10,7 @@ import {Refused,type Attempt,type Coordinator} from './coordinator';
 import {mediaType,readText} from './http';
 import {RoomError,roomOfTask,toMessage,type Message,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
-import {createTokenLogged,mute,revokeTokenLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
+import {createTokenLogged,mute,revokeTokenLogged,scopeOf,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
 import {isKineticLabel,ItemsError,type ItemState,type ProjectItems} from './project-items';
 import type {Capacity} from './capacity';
 import {TRIGGERS,type Rules} from './rules';
@@ -22,9 +22,10 @@ import {isWriter} from './rules';
 import {expectedPaths,overlapsWith} from './quality';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
-// stream), stateless, bearer token. Operator and brain tokens steer the hub,
-// with the same tools: a brain runs it on its own (HUB.md, The brain), and a
-// token's scope labels who acted and protects operator holds;
+// stream), stateless, bearer token. Operator and lead tokens steer the hub,
+// with the same tools: the lead runs it on its own (HUB.md, The lead), and a
+// token's scope labels who acted, protects operator holds, makes the lead say why
+// it gives work and turns its role_define into a proposal for the operators;
 // an attempt's token, handed to its agent in task.assign, sees only the
 // agent's tools (rooms, notes, approvals, subtasks and handoff) and expires
 // when the attempt ends. Tools that wait hold the request open and return the
@@ -32,6 +33,7 @@ import {expectedPaths,overlapsWith} from './quality';
 
 const versions=['2025-06-18','2025-03-26','2024-11-05'];
 const bodyLimit=1024*1024,maxWaitS=600;
+// kind brain: a token, the lead's or an operator's (scope says which).
 type Caller={kind:'brain',name:string,scope:TokenScope,tokenHash:string}|{kind:'agent',attempt:Attempt};
 type Tool={description:string,inputSchema:Record<string,unknown>,run:(args:Record<string,any>,c:Caller)=>unknown|Promise<unknown>};
 const obj=(properties:Record<string,unknown>,required:string[]=[])=>({type:'object',properties,required,additionalProperties:false});
@@ -55,7 +57,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const {db}=store,rest=restApi(db);
  const restJson=async(path:string)=>(await rest(new Request(options.origin+path))!.json());
  const id=(v:unknown)=>{const n=typeof v==='number'?v:typeof v==='string'&&/^\d{1,15}$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n))throw new ToolError('Give a task id');return n};
- const speaker=(c:Caller):Speaker=>c.kind==='brain'?{kind:'brain',name:c.name,key:'t:'+c.name}
+ const speaker=(c:Caller):Speaker=>c.kind==='brain'?{kind:'lead',name:c.name,key:'t:'+c.name}
   :{kind:'agent',login:c.attempt.login,account:c.attempt.account,task:c.attempt.task,attempt:c.attempt.n,key:`a:${c.attempt.task}:${c.attempt.n}`};
  const wait=(v:unknown,fallback:number)=>Math.min(maxWaitS,Math.max(0,Number.isFinite(v)?Number(v):fallback))*1000;
  // The caller's attempt ended: stop waiting on its behalf.
@@ -84,9 +86,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   if(a.effort!==undefined&&a.effort!==null&&!isEffort(a.effort))throw new ToolError(`effort is one of ${EFFORTS.join(', ')}, or null to clear it`);
   return {...a.model!==undefined?{model:a.model as Tier|null}:{},...a.effort!==undefined?{effort:a.effort as Effort|null}:{}};
  };
- // A lead token (scope brain) says why it gives work; an operator may.
+ // A lead token says why it gives work; an operator may.
  const whyArg=(v:unknown,c:Caller)=>{
-  const lead=c.kind==='brain'&&c.scope==='brain';
+  const lead=c.kind==='brain'&&c.scope==='lead';
   if(v===undefined&&!lead)return undefined;
   if(typeof v!=='string'||!v.trim()||v.length>whyLimit)throw new ToolError(`why is required from the lead: 1 to ${whyLimit} characters saying what this work answers (the person's request, the event, the draft revision)`);
   return v.trim();
@@ -173,10 +175,12 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!rules().remove(String(a.name),by(c),project))throw new ToolError(`No rule ${a.name}${project?` in ${project}`:''}`);
     return {removed:a.name,...project?{project}:{}};
    }},
-  'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope (operator or brain) labels who acts with it in the events; brains may only create explicit brain-scoped tokens and resume their own node holds.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','brain']}},['name']),
+  'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope operator or lead (brain, its name before 1.2.0, is lead): a lead token fills the lead role, whose address is @lead; its name is display only. A lead may only create lead tokens and resume its own node holds.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','lead','brain']}},['name']),
    run:(a,c)=>{try{
-    if(c.kind!=='brain'||(c.scope!=='operator'&&a.scope!=='brain'))throw new ToolError('Operator scope required');
-    const scope=a.scope==='brain'?'brain':'operator',token=createTokenLogged(store,String(a.name),scope,by(c));
+    const asked=a.scope===undefined?'operator':scopeOf(a.scope);
+    if(!asked)throw new ToolError('scope is operator or lead');
+    if(c.kind!=='brain'||(c.scope!=='operator'&&asked!=='lead'))throw new ToolError('Operator scope required');
+    const scope=asked,token=createTokenLogged(store,String(a.name),scope,by(c));
     return {name:a.name,scope,token};
    }catch(e){throw new ToolError((e as Error).message)}}},
   'token_revoke':{description:'Revoke a token by name.',inputSchema:obj({name:S},['name']),
@@ -217,7 +221,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const given=await github(()=>items().give(repo,number,role,(kind,name)=>{
      // The draft's word first (drafts.ts): one writer per item, its rounds, one result per revision.
      if(options.drafts&&c.kind==='brain'){
-      const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='brain',operator:c.scope==='operator',name:c.name,trivial});
+      const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='lead',operator:c.scope==='operator',name:c.name,trivial});
       if(g&&'refuse' in g){refused=g.kind;throw new ToolError(g.refuse)}
       if(g&&'already' in g)throw new Already(g.already);
      }
@@ -383,7 +387,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'capacity':{description:'What the agents online can take now: nodes online and held, agents offered, running and free, tasks waiting on a person, the queue (open, takeable by a free agent now, by project and role), each coding-agent CLI (nodes it is enabled and ready on, free slots there, the earliest end of a quota, the models chosen for it and the ones it last actually ran on), each project (nodes choosing it, their free agents, its open and takeable tasks), each node (with its kinetic version and whether it is outdated or updating), the latest release and how many nodes online are older, idle: agents are free and nothing open is theirs to take, deficit: free slots no open task can fill (a matching of slots to tasks they may take) with why per free node (projects without tasks, missing toolchains, projects not chosen, own items) and per project, replenish: what keeps open work from free agents (a missing requirement, a project not chosen), and overlaps: pairs of live drafts or writers in one project whose paths touch (a draft\'s latest files, else its triage\'s PATHS), to merge or order. Free agents with nothing open are not a reason to give work: work answers a person or a change in a project.',
    inputSchema:obj({}),run:()=>{if(!options.capacity)throw new ToolError('Not available');return options.capacity.report()}},
   'nodes_list':{description:'Every node, as the board\'s Nodes view shows it: owner, name, version, online, hold, agents offered and its limit, paused and why, chosen projects, each coding-agent CLI with its state, the model chosen for it and the one it last ran on, the tasks running (with their models), usage today and in total, the last week\'s outcomes, and updates: latest (the newest release), update_available, update (mode auto|off, updater attached, state current|available|draining|updating) and updated (from, at). Nodes replaced by a reinstall on the same machine (replaced_by: the node that took their place) or forgotten are left out unless replaced is true.',
-   inputSchema:obj({replaced:B}),run:a=>{if(!options.nodes)throw new ToolError('Not available');return {nodes:options.nodes.list({kind:'brain'},{replaced:a.replaced===true})!.nodes}}},
+   inputSchema:obj({replaced:B}),run:a=>{if(!options.nodes)throw new ToolError('Not available');return {nodes:options.nodes.list({kind:'lead'},{replaced:a.replaced===true})!.nodes}}},
   'node_cleanup':{description:'Preview one batch of completed managed scratch on a node. If more is true, request another preview after handling this batch, even for zero matches. Supply the returned preview ID only to apply that one plan. Never retry ambiguous deletion.',
    inputSchema:obj({pin:S,preview:S},['pin']),run:async(a,c)=>{
     const ref=check['node.get'](a),apply=Object.hasOwn(a,'preview');
@@ -395,7 +399,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!result)return {pin,available:false,reason:r.ok?'invalid reply':r.reason,unconfirmed:apply};
     return {pin,available:true,...result};
    }},
-  'node_hold':{description:'Set hold true to stop new assignments without interrupting running tasks, false to resume scheduling. A brain can only resume its own hold. An operator repeating true protects the hold from brains.',
+  'node_hold':{description:'Set hold true to stop new assignments without interrupting running tasks, false to resume scheduling. A lead token can only resume its own hold. An operator repeating true protects the hold from lead tokens.',
    inputSchema:obj({pin:S,hold:B},['pin','hold']),run:(a,c)=>{
     if(c.kind!=='brain'||!options.nodes)throw new ToolError('Not available');
     const r=check['node.hold'](a);
@@ -417,7 +421,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'node_get':{description:'One node by pin, as in nodes_list, with its last 100 attempts and its history (connected, lost, held, released, update requested, replaced, forgotten).',
    inputSchema:obj({pin:S},['pin']),run:a=>{
     if(!options.nodes)throw new ToolError('Not available');
-    const n=typeof a.pin==='string'?options.nodes.get({kind:'brain'},a.pin):null;
+    const n=typeof a.pin==='string'?options.nodes.get({kind:'lead'},a.pin):null;
     if(!n)throw new ToolError('No such node');
     const {operator:_,...rest}=n;return rest;
    }},
@@ -450,7 +454,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    inputSchema:obj({settled:B}),run:(a,c)=>rooms.list(speaker(c),{settled:a.settled===true})},
   'room_read':{description:'Messages in a room after a sequence number. Agents see all of their own task\'s room (its item\'s room, #owner/repo/N), and elsewhere what mentions them.',
    inputSchema:obj({room:S,since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000}},['room']),run:(a,c)=>rooms.read(speaker(c),String(a.room),a.since??0,a.limit??200)},
-  'room_post':{description:'Post in a room. Mention @brain, @LOGIN, @operators, @maintainers or @agent:TASK to reach them. Answers and approval replies give reply_to. A settled room (its work is over) takes no more posts from agents.',
+  'room_post':{description:'Post in a room. Mention @lead, @LOGIN, @operators, @maintainers or @agent:TASK to reach them. Answers and approval replies give reply_to. A settled room (its work is over) takes no more posts from agents.',
    inputSchema:obj({room:S,text:S,kind:{type:'string',enum:MESSAGE_KINDS},mentions:{type:'array',items:S},reply_to:I,decision:{type:'string',enum:['approve','deny']}},['room','text']),
    run:(a,c)=>{
     const p=check['room.post'](a);
@@ -460,7 +464,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  };
  const agentTools:Record<string,Tool>={
   ...shared,
-  'room_ask':{description:'Ask a question in a room and wait for the first answer (a reply to it). Without who it goes to the brain (or whom mentions name); returns answer null if nobody answers in time: carry on and read the room later. With who (a GitHub login, operators or maintainers) it asks a person: it goes to their "Needs you" list, and your task waits on the answer as on an approval; call again with request to keep waiting.',
+  'room_ask':{description:'Ask a question in a room and wait for the first answer (a reply to it). Without who it goes to the lead (or whom mentions name); returns answer null if nobody answers in time: carry on and read the room later. With who (a GitHub login, operators or maintainers) it asks a person: it goes to their "Needs you" list, and your task waits on the answer as on an approval; call again with request to keep waiting.',
    inputSchema:obj({room:S,question:S,mentions:{type:'array',items:S},who:S,options:{type:'array',items:S,minItems:1,maxItems:8},request:I,wait_seconds:waitS},['room']),
    run:async(a,c)=>{
     if(a.request!==undefined){
@@ -479,7 +483,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      const reply=await rooms.answer(q.seq,q.room,wait(a.wait_seconds,maxWaitS),ended(c),'answer');
      return {question:q.seq,answer:reply,...reply?{}:{pending:true}};
     }
-    const q=rooms.post(speaker(c),String(a.room),a.question,{kind:'question',mentions:Array.isArray(a.mentions)?a.mentions:['brain']});
+    const q=rooms.post(speaker(c),String(a.room),a.question,{kind:'question',mentions:Array.isArray(a.mentions)?a.mentions:['lead']});
     return {question:q.seq,answer:await rooms.answer(q.seq,q.room,wait(a.wait_seconds,120),ended(c))};
    }},
   'task_note':{description:'Leave a note in your task\'s room for whoever continues this work.',inputSchema:obj({text:S},['text']),
@@ -495,7 +499,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      seq=m.seq;
     }else{
      if(typeof a.text!=='string')throw new ToolError('Give text, or request');
-     seq=rooms.post(speaker(c),room,a.text,{kind:'approval.request',mentions:['brain']}).seq;
+     seq=rooms.post(speaker(c),room,a.text,{kind:'approval.request',mentions:['lead']}).seq;
     }
     coord.waiting(at.task,at.n,seq);
     const reply=await rooms.answer(seq,room,wait(a.wait_seconds,maxWaitS),ended(c),'approval.reply');

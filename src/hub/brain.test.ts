@@ -184,7 +184,7 @@ test('MCP: project_items, item_get, item_give with a pending priority and a note
   expect(opened.priority).toBe(9);
   expect(events(h,'task.prioritized').at(-1)).toEqual({subject:String(opened.id),public:1,priority:9});
   expect(h.db.query('SELECT * FROM pending_priority').all()).toEqual([]);
-  expect(events(h,'action.item_give').at(-1)).toMatchObject({subject:`${repo}#3`,role:'fix',priority:9,by:{token:'morsel',scope:'brain'}});
+  expect(events(h,'action.item_give').at(-1)).toMatchObject({subject:`${repo}#3`,role:'fix',priority:9,by:{token:'morsel',scope:'lead'}});
   // Giving it again while the task is live: the priority applies at once, the label stays.
   expect(await h.tool(brain,'item_give',{why:'Asked for in #lobby.',repo,number:3,role:'fix',priority:2})).toMatchObject({task:String(opened.id),priority:{value:2,task:String(opened.id)}});
   expect(h.hub.coord.task(opened.id)!.priority).toBe(2);
@@ -250,7 +250,7 @@ test('MCP: item_merge merges through the App, refusing drafts, conflicts, moved 
   expect(merged.sha).toMatch(/^[0-9a-f]{40}$/);
   expect(gh.calls.slice(calls).filter(c=>!c.startsWith('GET'))).toEqual([`PUT /repos/${repo}/pulls/6/merge`,`DELETE /repos/${repo}/git/refs/heads/kinetic/task-7`]);
   expect(gh.refs.has(`${repo} kinetic/task-7`)).toBe(false);
-  expect(events(h,'action.item_merge')).toEqual([{subject:`${repo}#6`,public:0,repo,number:6,kind:'pr',method:'squash',sha:merged.sha,branch_deleted:'kinetic/task-7',by:{token:'morsel',scope:'brain'}}]);
+  expect(events(h,'action.item_merge')).toEqual([{subject:`${repo}#6`,public:0,repo,number:6,kind:'pr',method:'squash',sha:merged.sha,branch_deleted:'kinetic/task-7',by:{token:'morsel',scope:'lead'}}]);
   await expect(h.tool(brain,'item_merge',{repo,number:6})).rejects.toThrow('is already merged');
   // Forced past its checks, as the owner said; someone else's branch stays.
   const forced=await h.tool(brain,'item_merge',{repo,number:4,force:true,method:'merge'});
@@ -289,7 +289,7 @@ test('MCP: item_close, item_reopen, item_review, item_labels and item_update_bra
   expect(gh.calls).toContain(`PATCH /repos/${repo}/pulls/4`);
   await h.tool(brain,'item_reopen',{repo,number:4});
   expect(events(h,'action.item_close').map(e=>[e.subject,e.by.token])).toEqual([[`${repo}#3`,'morsel'],[`${repo}#4`,'morsel']]);
-  expect(events(h,'action.item_reopen').map(e=>[e.subject,e.by])).toEqual([[`${repo}#3`,{token:'anna',scope:'operator'}],[`${repo}#4`,{token:'morsel',scope:'brain'}]]);
+  expect(events(h,'action.item_reopen').map(e=>[e.subject,e.by])).toEqual([[`${repo}#3`,{token:'anna',scope:'operator'}],[`${repo}#4`,{token:'morsel',scope:'lead'}]]);
   // Reviews: approve someone's pull request; GitHub refuses approving the App's own; a body is needed to ask for changes.
   const approved=await h.tool(brain,'item_review',{repo,number:4,event:'APPROVE',body:'Tested locally: @team/core fine.'});
   expect(approved).toMatchObject({repo,number:4,event:'APPROVE',state:'approved',url:expect.stringContaining('pullrequestreview')});
@@ -324,7 +324,7 @@ test('MCP: item_close, item_reopen, item_review, item_labels and item_update_bra
   const boss=await h.board(h.signIn('boss',1));
   const seen=await boss.request('project.items',{repo});
   const acts=seen.activity.filter((a:any)=>a.type.startsWith('action.'));
-  expect(acts[0]).toMatchObject({type:'action.item_merge',number:6,by:'morsel',scope:'brain',method:'squash'});
+  expect(acts[0]).toMatchObject({type:'action.item_merge',number:6,by:'morsel',scope:'lead',method:'squash'});
   expect(acts.map((a:any)=>a.type)).toContain('action.item_labels');
   await h.webhook('issues',gh.payload('labeled',repo,5,{label:{name:'kinetic:fix'}}));
   h.db.run('UPDATE task SET pull_url=? WHERE number=5',[`https://github.com/${repo}/pull/6`]);

@@ -83,7 +83,7 @@ test('rooms: public rooms for everyone, task threads for the task, mentions rout
   expect((await h.tool(op,'room_read',{room:`#task/${ta.assign.task}`})).map((m:any)=>[m.kind,m.text])).toEqual([['note','Started with the tokenizer.']]);
   // The contributor, over the bus, can read their task's thread and post as a person.
   expect((await ta.c.request('room.read',{room:`#task/${ta.assign.task}`})).messages).toHaveLength(1);
-  expect(await ta.c.request('room.post',{room:'#lobby',text:'hello',mentions:['brain']})).toMatchObject({from:{kind:'person',login:ta.n.login},mentions:['brain']});
+  expect(await ta.c.request('room.post',{room:'#lobby',text:'hello',mentions:['lead']})).toMatchObject({from:{kind:'person',login:ta.n.login},mentions:['lead'],for:'brain'});
   // Anonymous readers get public rooms over REST; threads stay private.
   const rooms=await (await fetch(h.url+'/api/v1/rooms')).json() as any;
   expect(rooms.items.map((r:any)=>r.room)).toEqual(['#lobby']);
@@ -94,7 +94,7 @@ test('rooms: public rooms for everyone, task threads for the task, mentions rout
   const asking=h.tool(ta.assign.mcp.token,'room_ask',{room:'#lobby',question:'Is Friday fixed?',wait_seconds:5});
   await Bun.sleep(30);
   const q=(await h.tool(op,'room_read',{room:'#lobby'})).at(-1);
-  expect(q).toMatchObject({kind:'question',mentions:['brain']});
+  expect(q).toMatchObject({kind:'question',mentions:['lead'],for:'brain'});
   await h.tool(op,'room_post',{room:'#lobby',text:'Yes.',kind:'answer',reply_to:q.seq});
   expect(await asking).toMatchObject({question:q.seq,answer:{text:'Yes.',kind:'answer'}});
   // Muted logins and rate limits.
@@ -119,7 +119,7 @@ test('approvals: the task waits, the operator decides, the agent gets the decisi
   expect(h.hub.coord.task(id)!.state).toBe('waiting');
   const [w]=await h.tool(op,'waiting_list');
   expect(w).toMatchObject({task:id,repo:'octo/project',text:'May I delete the legacy parser?'});
-  await expect(h.tool(assign.mcp.token,'room_post',{room:`#task/${id}`,text:'ok',kind:'approval.reply',reply_to:w.request,decision:'approve'})).rejects.toThrow('Only maintainers of the project, operators and the brain');
+  await expect(h.tool(assign.mcp.token,'room_post',{room:`#task/${id}`,text:'ok',kind:'approval.reply',reply_to:w.request,decision:'approve'})).rejects.toThrow('Only maintainers of the project, operators and the lead');
   await h.tool(op,'room_post',{room:`#task/${id}`,text:'Yes, it is unused.',kind:'approval.reply',reply_to:w.request,decision:'approve'});
   expect(await asking).toMatchObject({request:w.request,decision:'approve',text:'Yes, it is unused.'});
   expect(h.hub.coord.task(id)!.state).toBe('assigned');
@@ -239,13 +239,14 @@ test('a brain-scoped token has every operator tool; events say which token acted
   expect(await names(brain)).toEqual(await names(op));
   for(const n of ['token_create','token_revoke','mute','unmute','project_items','item_get','item_give','item_withdraw','item_comment','item_merge','item_close','item_reopen','item_review','item_labels','item_update_branch'])expect(await names(brain)).toContain(n);
   for(const args of [{name:'implicit'},{name:'explicit',scope:'operator'}])await expect(h.tool(brain,'token_create',args)).rejects.toThrow('Operator scope required');
-  expect(await h.tool(brain,'token_create',{name:'helper',scope:'brain'})).toMatchObject({name:'helper',scope:'brain',token:expect.stringMatching(/^kht_/)});
+  expect(await h.tool(brain,'token_create',{name:'helper',scope:'lead'})).toMatchObject({name:'helper',scope:'lead',token:expect.stringMatching(/^kht_/)});
+  expect(await h.tool(brain,'token_create',{name:'older',scope:'brain'})).toMatchObject({name:'older',scope:'lead'});
   expect(await h.tool(brain,'mute',{who:'spammer'})).toEqual({muted:'spammer'});
   expect(await h.tool(brain,'unmute',{who:'spammer'})).toEqual({unmuted:'spammer'});
   expect(await h.tool(brain,'token_revoke',{name:'helper'})).toEqual({revoked:'helper'});
   await h.tool(brain,'role_define',{name:'triage',prompt:'Sort it.'});
-  const by={token:'morsel',scope:'brain'};
-  expect(events(h,'token.created').at(-1)).toEqual({subject:'helper',scope:'brain',by});
+  const by={token:'morsel',scope:'lead'};
+  expect(events(h,'token.created').filter(e=>e.subject==='helper')).toEqual([{subject:'helper',scope:'lead',by}]);
   expect(events(h,'token.revoked').at(-1)).toEqual({subject:'helper',by});
   expect(events(h,'mute.added').at(-1)).toEqual({subject:'spammer',by});
   expect(events(h,'role.defined').at(-1)).toMatchObject({subject:'triage',version:1,by});
@@ -275,7 +276,7 @@ test('node_hold leaves running work alone and resumes queued work immediately',a
   expect(await h.tool(brain,'node_hold',resume)).toEqual(resume);
   expect((await c.next('task.assign')).task).toBe(String(next));
   expect(events(h,'node.released')).toEqual([]);
-  expect(events(h,'node.held')).toEqual([true,false].map(hold=>({subject:pin,hold,by:{token:'pilot',scope:'brain'}})));
+  expect(events(h,'node.held')).toEqual([true,false].map(hold=>({subject:pin,hold,by:{token:'pilot',scope:'lead'}})));
  }finally{await h.stop()}
 });
 
@@ -296,7 +297,7 @@ test('a brain cannot claim another hold or undo a board reassertion via MCP or b
   await expect(bus.request('node.hold',resume)).rejects.toThrow('own hold');
   expect((await h.tool(op,'node_get',{pin:n.pin})).node.hold).toBe(true);
   await h.tool(op,'node_hold',resume);
-  expect(events(h,'node.held').map(e=>e.by)).toEqual([{token:'a',scope:'brain'},{login:'boss'},{token:'admin',scope:'operator'}]);
+  expect(events(h,'node.held').map(e=>e.by)).toEqual([{token:'a',scope:'lead'},{login:'boss'},{token:'admin',scope:'operator'}]);
   await h.tool(op,'node_hold',pause);
   await bus.request('node.hold',pause);
   await expect(h.tool(a,'node_hold',resume)).rejects.toThrow('own hold');

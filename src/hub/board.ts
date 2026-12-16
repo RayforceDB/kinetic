@@ -83,7 +83,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  }
  // Who the board is showing things to, and which projects they decide approvals on.
  function viewer(who:Who,projects:{repo:string}[]){
-  if(who.kind!=='person')return {kind:who.kind,operator:who.kind==='brain',maintains:[] as string[]};
+  if(who.kind!=='person')return {kind:who.kind,operator:who.kind==='lead',maintains:[] as string[]};
   return {kind:'person',login:who.login,operator:access.operator(who),maintains:projects.map(p=>p.repo).filter(r=>access.maintains(who,r))};
  }
  // The repository a room belongs to: an item's, a task thread's task's, or a project's.
@@ -152,7 +152,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  function needs(who:Who):Need[]{
   const account=who.kind==='person'?who.account:null;
   const dismissed=new Set(account!==null?db.query<{seq:number},[number]>('SELECT seq FROM need_dismissed WHERE account=?').all(account).map(r=>r.seq):[]);
-  const approvals:Need[]=who.kind==='anonymous'?[]:rooms.waiting().filter(w=>!dismissed.has(w.request)&&(who.kind==='brain'||access.approves(who,w.task)))
+  const approvals:Need[]=who.kind==='anonymous'?[]:rooms.waiting().filter(w=>!dismissed.has(w.request)&&(who.kind==='lead'||access.approves(who,w.task)))
    .map(w=>({kind:'approval',request:w.request,ts:w.ts,room:w.room,task:w.task,repo:w.repo,number:w.number,role:w.role,from:w.from,text:w.text}));
   if(who.kind!=='person')return approvals;
   const operator=access.operator(who);
@@ -235,7 +235,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
      .map(r=>({seq:r.seq,ts:r.ts,...JSON.parse(r.data)}));
    }
    const pending=thread?rooms.waiting().filter(w=>w.task===id):[];
-   // What tokens (the brain, operators) did on GitHub to the task's item and to its pull request: private, for operators.
+   // What tokens (the lead, operators) did on GitHub to the task's item and to its pull request: private, for operators.
    let actions:Activity[]|null=null;
    if(access.operator(who)){
     const pr=typeof c.pull_url==='string'?/\/pull\/(\d+)$/.exec(c.pull_url)?.[1]:undefined;

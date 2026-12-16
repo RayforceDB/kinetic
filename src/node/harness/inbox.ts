@@ -47,7 +47,7 @@ export function writeHook(dir:string):string{
 }
 export const hookCommand=(script:string,event:string)=>`sh ${JSON.stringify(script)} ${event}`;
 
-const who=(f:Record<string,unknown>)=>f.kind==='person'?`@${f.login} (a person)`:f.kind==='brain'?`the brain${f.name?` (${f.name})`:''}`
+const who=(f:Record<string,unknown>)=>f.kind==='person'?`@${f.login} (a person)`:f.kind==='lead'||f.kind==='brain'?(f.name==='hub'?'the hub':`the lead${f.name?` (${f.name})`:''}`)
  :f.kind==='agent'?`${f.login?`@${f.login}'s agent`:'the agent'} on task ${f.task} (@agent:${f.task})`:'someone';
 const MAX=8000;
 /** How a message reads to the agent. */

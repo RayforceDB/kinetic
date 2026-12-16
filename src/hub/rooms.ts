@@ -1,4 +1,4 @@
-import {FOR_BRAIN,isAddress,isMention,isRoom,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
+import {isAddress,isLeadAddress,isLeadKind,isMention,isRoom,LEAD_WIRE,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
 import type {Access} from './access';
 import {itemOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
@@ -10,27 +10,30 @@ export {itemOf,itemRoom,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRo
 // request has one room, #owner/repo/N, for all the work on it: each task's
 // reports, notes and agents' messages there carry the task (task on the message).
 // A subtask, and a task that had one before 1.2.0, keeps its own thread, #task/ID
-// (room-names.ts). Both are readable by operators, the brain, the maintainers of
+// (room-names.ts). Both are readable by operators, the lead, the maintainers of
 // the repository and the contributors whose agents worked on the item or task
-// (access.ts); rooms the owner or brain create may be either. Maintainers,
-// operators and the brain decide approval requests. A task's or an item's room
+// (access.ts); rooms the owner or the lead create may be either. Maintainers,
+// operators and the lead decide approval requests. A task's or an item's room
 // settles when its work is over (settle.ts): agents may no longer post there.
 // Mentions route messages: outside its own room an agent sees only what
 // mentions @agent:TASK or answers something it said. @operators and @maintainers
 // address people by what they do (unread counts, "Needs you"; board.ts).
 // Someone always answers (recipients below): a message reaches the agents working
 // now that it is meant for (the bus pushes it to their nodes), and one a person wrote
-// that reaches no working agent and names no other person is for the brain: its
-// event carries for:'brain'. So does anything that mentions @brain or a brain token's name.
+// that reaches no working agent and names no other person is for the lead: its
+// event carries for (LEAD_WIRE). So does anything that mentions @lead (or @brain, its name
+// before 1.2.0: the hub suggests @lead where it is used). The lead is a role, filled by any
+// lead token: a token's name is shown beside what it says and is never an address.
+// On the wire the lead speaks as from.kind LEAD_WIRE ('brain' in 1.2, for 1.1 nodes and kits).
 
 export type Speaker=
  |{kind:'agent',login:string|null,account:number|null,task:number,attempt:number,key:string}
  |{kind:'person',login:string,account:number|null,key:string}
- |{kind:'brain',name:string,key:string};
+ |{kind:'lead',name:string,key:string};
 export type Reader={kind:'anonymous'}|Speaker;
 // task: the task a message in an item's room belongs to (the board threads them). options: what a
 // question offers to pick from.
-export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof FOR_BRAIN,task?:number,options?:string[]};
+export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof LEAD_WIRE,task?:number,options?:string[]};
 // A running attempt a message goes to: the task, the attempt and the node that runs it.
 export type Recipient={task:number,attempt:number,node:string};
 export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:string[]};
@@ -249,7 +252,7 @@ function quoted(text:string,a:number,b:number,mask:Uint8Array,work:Int32Array){
  }
  if(any)for(let i=a,sum=0;i<b;i++){sum+=work[count+i-a]!;if(sum>0)mask[i]!|=2}
 }
-const mention=/@(brain|agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/y;
+const mention=/@(agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/y;
 export const mentionsIn=(text:string)=>{
  const mask=source(text),found:string[]=[];
  for(let i=text.indexOf('@');i>=0;i=text.indexOf('@',i+1)){
@@ -275,7 +278,7 @@ export function ensureRoom(emit:Emit,store:Store,t:TaskRef){
  return name;
 }
 export const toMessage=(e:HubEvent):Message=>({seq:e.seq,ts:e.ts,room:e.subject,from:e.data.from,kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
- ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{},...e.data.for===FOR_BRAIN?{for:FOR_BRAIN}:{},
+ ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{},...isLeadKind(e.data.for)?{for:LEAD_WIRE}:{},
  ...typeof e.data.task==='number'?{task:e.data.task}:{},...Array.isArray(e.data.options)?{options:e.data.options}:{}});
 // The task a message is about: its tag, the agent that wrote it, or its thread's task.
 export const taskOfMessage=(m:Pick<Message,'room'|'from'|'task'>):number|null=>m.task??(m.from.kind==='agent'&&typeof m.from.task==='number'?m.from.task:taskOf(m.room));
@@ -284,6 +287,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  const {db}=store;
  const settle=settling(store);
  const recent=new Map<string,number[]>();
+ // Rooms and speakers told that @brain is @lead now.
+ const hinted=new Set<string>();
  const deliverers=new Set<(m:Message,to:Recipient[])=>void>();
  const room=(name:string)=>db.query<{name:string,public:number,task:number|null,settled_at:number|null},[string]>('SELECT name,public,task,settled_at FROM room WHERE name=?').get(name);
  // #task/ID of a task that talks in its item's room (an older node names its room so) is that room.
@@ -299,17 +304,14 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  const message=(seq:number)=>{const e=store.since(seq-1,1)[0];return e&&e.seq===seq&&e.type==='room.message'?toMessage(e):null};
  // The attempt running a task now, if one is.
  const live=(task:number):Recipient|null=>db.query<Recipient,[number]>('SELECT task,n AS attempt,node FROM attempt WHERE task=? AND outcome IS NULL').get(task)??null;
- // Names that mean the brain in a mention: brain, and the name of every token (the brain connects with one).
- const brainNames=()=>new Set(['brain',...db.query<{name:string},[]>('SELECT lower(name) AS name FROM token WHERE revoked_at IS NULL').all().map(r=>r.name)]);
-
  // Who a message is for. agents: the running attempts it goes to now (the bus pushes it to their
- // nodes); brain: whether the brain is the one to answer it (its event has for:'brain').
+ // nodes); lead: whether the lead is the one to answer it (its event has for, LEAD_WIRE).
  // - An agent gets what mentions @agent:TASK, what answers something it said, and what a person or
- //   the brain writes in its own task thread (not notes or approval replies: the approval tool has
+ //   the lead writes in its own task thread (not notes or approval replies: the approval tool has
  //   those). A person's message reaches it only if that person may read the task's thread.
- // - The brain gets what mentions it (@brain or a token's name), and what a person writes that reaches
+ // - The lead gets what mentions it (@lead, or @brain), and what a person writes that reaches
  //   no working agent and is not addressed to another person (a mention, or an answer to a person).
- function recipients(m:Pick<Message,'room'|'from'|'kind'|'mentions'|'reply_to'|'task'>,sender?:Speaker,replied?:Message|null):{agents:Recipient[],brain:boolean}{
+ function recipients(m:Pick<Message,'room'|'from'|'kind'|'mentions'|'reply_to'|'task'>,sender?:Speaker,replied?:Message|null):{agents:Recipient[],lead:boolean}{
   const from=m.from as {kind?:string,task?:number};
   const self=from.kind==='agent'?from.task:undefined;
   const r=replied!==undefined?replied:m.reply_to!==undefined?message(m.reply_to):null;
@@ -325,7 +327,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    for(const x of m.mentions){const t=/^agent:(\d{1,15})$/.exec(x);if(t)add(Number(t[1]))}
    const rf=r?.from as {kind?:string,task?:unknown}|undefined;
    if(rf?.kind==='agent'&&typeof rf.task==='number')add(rf.task);
-   const own=taskOf(m.room),item=itemOf(m.room),speaks=m.kind!=='note'&&(from.kind==='person'||from.kind==='brain');
+   const own=taskOf(m.room),item=itemOf(m.room),speaks=m.kind!=='note'&&(from.kind==='person'||isLeadKind(from.kind));
    if(own!==null&&speaks)add(own);
    // In an item's room a person or the lead speaks to the task the message is about (an answer to
    // something about it), else to every task working there now.
@@ -335,20 +337,19 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    }
   }
   const agents=[...out.values()];
-  if(from.kind==='brain')return {agents,brain:false};
-  const names=brainNames();
-  if(m.mentions.some(x=>names.has(x.toLowerCase())))return {agents,brain:true};
-  if(from.kind!=='person'||agents.length||!['message','question','answer'].includes(m.kind))return {agents,brain:false};
-  if(m.mentions.some(x=>!x.startsWith('agent:')))return {agents,brain:false};
-  if(r&&(r.from as {kind?:string}).kind==='person')return {agents,brain:false};
-  return {agents,brain:true};
+  if(isLeadKind(from.kind))return {agents,lead:false};
+  if(m.mentions.some(isLeadAddress))return {agents,lead:true};
+  if(from.kind!=='person'||agents.length||!['message','question','answer'].includes(m.kind))return {agents,lead:false};
+  if(m.mentions.some(x=>!x.startsWith('agent:')))return {agents,lead:false};
+  if(r&&(r.from as {kind?:string}).kind==='person')return {agents,lead:false};
+  return {agents,lead:true};
  }
 
  function canRead(who:Reader,name:string):boolean{
   const r=room(name);
   if(!r)return false;
   if(r.public)return true;
-  if(who.kind==='brain'||access?.operator(who))return true;
+  if(who.kind==='lead'||access?.operator(who))return true;
   const item=itemOf(name);
   if(item){
    if(who.kind==='agent')return sameItem(itemOfTask(who.task),item);
@@ -369,11 +370,11 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  const ownSeqs=(who:Reader,name:string)=>new Set(who.kind!=='agent'?[]:db.query<{seq:number},[string,number]>(
   "SELECT seq FROM event WHERE subject=? AND type='room.message' AND json_extract(data,'$.from.task')=?").all(name,who.task).map(r=>r.seq));
  const muted=(who:Speaker)=>{
-  const names=who.kind==='brain'?[who.name]:who.login?[who.login.toLowerCase()]:[];
+  const names=who.kind==='lead'?[who.name]:who.login?[who.login.toLowerCase()]:[];
   return names.some(n=>db.query('SELECT 1 FROM mute WHERE lower(who)=lower(?)').get(n));
  };
  const from=(who:Speaker):Record<string,unknown>=>who.kind==='agent'?{kind:'agent',...who.login?{login:who.login}:{},task:who.task}
-  :who.kind==='person'?{kind:'person',login:who.login}:{kind:'brain',name:who.name};
+  :who.kind==='person'?{kind:'person',login:who.login}:{kind:LEAD_WIRE,name:who.name};
  function limited(key:string,max:number,t:number){
   const times=(recent.get(key)??[]).filter(x=>t-x<60_000);
   recent.set(key,times);
@@ -385,7 +386,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(!isRoom(name))throw new RoomError('invalid','Invalid room name');
   if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>textLimit)throw new RoomError('invalid',`Messages are 1 to ${textLimit} bytes`);
   if(!MESSAGE_KINDS.includes(kind))throw new RoomError('invalid','Unknown message kind');
-  if(opts.mentions!==undefined&&(!Array.isArray(opts.mentions)||opts.mentions.length>16||!opts.mentions.every(isMention)))throw new RoomError('invalid','Mentions are brain, LOGIN, operators, maintainers or agent:TASK, at most 16');
+  if(opts.mentions!==undefined&&(!Array.isArray(opts.mentions)||opts.mentions.length>16||!opts.mentions.every(isMention)))throw new RoomError('invalid','Mentions are lead, LOGIN, operators, maintainers or agent:TASK, at most 16');
   if(opts.options!==undefined&&(kind!=='question'||!Array.isArray(opts.options)||!opts.options.length||opts.options.length>8||!opts.options.every(o=>typeof o==='string'&&!!o.trim()&&o.length<=200)))
    throw new RoomError('invalid','Options are for questions: 1 to 8, each 1 to 200 characters');
   // Written to #task/ID of a task that talks in its item's room: about that task, there.
@@ -402,12 +403,12 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   // person (which wakes it). A person's message wakes it too.
   if(room(name)!.settled_at!==null){
    if(who.kind==='agent')throw new RoomError('denied',`${name} has settled: the work there is over. Post in your own task's room (${roomOfTask(db,who.task)}), or in the project's room.`);
-   if(who.kind==='brain'&&kind!=='answer'&&kind!=='approval.reply'&&!addressesPerson(db,mentions))
+   if(who.kind==='lead'&&kind!=='answer'&&kind!=='approval.reply'&&!addressesPerson(db,mentions))
     throw new RoomError('denied',`${name} has settled: the work there is over. Mention a person (@LOGIN, @operators, @maintainers) or ask one to wake it.`);
   }
   if(kind==='approval.reply'){
    const task=replied?taskOfMessage(replied):taskOf(name);
-   if(who.kind!=='brain'&&!(who.kind==='person'&&task!==null&&access?.approves(who,task)))throw new RoomError('denied','Only maintainers of the project, operators and the brain decide approvals');
+   if(who.kind!=='lead'&&!(who.kind==='person'&&task!==null&&access?.approves(who,task)))throw new RoomError('denied','Only maintainers of the project, operators and the lead decide approvals');
    if(replied!.kind!=='approval.request')throw new RoomError('invalid','reply_to is not an approval request');
    if(opts.decision!=='approve'&&opts.decision!=='deny')throw new RoomError('invalid','An approval reply has decision approve or deny');
    if(db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND json_extract(data,'$.kind')='approval.reply' AND json_extract(data,'$.reply_to')=?").get(name,replied!.seq))
@@ -429,9 +430,18 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(recent.size>10000)for(const [k,v] of recent)if(!v.some(x=>t-x<60_000))recent.delete(k);
   const speaker=from(who);
   const route=recipients({room:name,from:speaker,kind,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...tag!==undefined?{task:tag}:{}},who,replied);
-  const data={from:speaker,kind,text,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...opts.decision?{decision:opts.decision}:{},...route.brain?{for:FOR_BRAIN}:{},
+  const data={from:speaker,kind,text,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...opts.decision?{decision:opts.decision}:{},...route.lead?{for:LEAD_WIRE}:{},
    ...tag!==undefined?{task:tag}:{},...opts.options?{options:opts.options}:{}};
-  const e=store.write(emit=>emit('room.message',name,data,room(name)!.public===1));
+  const e=store.write(emit=>{
+   const e=emit('room.message',name,data,room(name)!.public===1);
+   // @brain reaches the lead in 1.2; the hub says once per room and speaker that it is @lead now.
+   if(who.kind!=='lead'&&mentions.some(x=>x.toLowerCase()==='brain')&&!hinted.has(`${name} ${who.key}`)){
+    hinted.add(`${name} ${who.key}`);
+    if(hinted.size>10000)hinted.clear();
+    emit('room.message',name,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',text:'@brain is now @lead: write @lead to reach the lead (@brain still reaches it in this release).',mentions:[],...tag!==undefined?{task:tag}:{}},room(name)!.public===1);
+   }
+   return e;
+  });
   const m=toMessage(e);
   if(route.agents.length)for(const f of deliverers)try{f(m,route.agents)}catch{}
   return m;
@@ -448,7 +458,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const mentions=[...new Set([...opts.mentions??[],...mentionsIn(text)])].slice(0,16);
   const tag=!itemOf(name)?undefined:alias!==null&&taskOf(name)===null?alias:replied?taskOfMessage(replied)??undefined:undefined;
   const r=recipients({room:name,from:from(who),kind,mentions,...replied?{reply_to:replied.seq}:{},...tag!==undefined?{task:tag}:{}},who,replied);
-  return {agents:r.agents.map(a=>a.task),brain:r.brain,mentions,settled:room(name)!.settled_at!==null};
+  return {agents:r.agents.map(a=>a.task),lead:r.lead,mentions,settled:room(name)!.settled_at!==null};
  }
 
  // newest: only the newest that many messages (people's reads; agents read in order).
@@ -481,7 +491,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    FROM room r ORDER BY r.name`).all();
   const mine=who.kind==='agent'?itemOfTask(who.task):null;
   const sees=(r:{name:string,public:number,task:number|null})=>{
-   if(r.public||who.kind==='brain'||access?.operator(who))return true;
+   if(r.public||who.kind==='lead'||access?.operator(who))return true;
    const item=itemOf(r.name);
    if(item)return who.kind==='agent'?sameItem(mine,item):who.kind==='person'&&(access?access.seesItem(who,item.repo,item.number):workedItem(item,who.account));
    return (who.kind==='agent'&&r.task===who.task)||(who.kind==='person'&&r.task!==null&&(access?access.seesTask(who,r.task):worked(r.task,who.account)));

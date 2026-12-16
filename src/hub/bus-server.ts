@@ -18,7 +18,7 @@ import {itemOf,mentionsIn,taskOf} from './rooms';
 import {nodes as nodeViews} from './nodes';
 
 // The bus (ARCHITECTURE.md, Bus): JSON-RPC 2.0 over one WebSocket per client.
-// Nodes prove their paired key, operators and the brain bring a token, anyone
+// Nodes prove their paired key, operators and the lead bring a token, anyone
 // else may watch public events. The hub pushes task.assign the moment a task
 // and a free agent meet; live queries have deadlines separate from the transport ping.
 
@@ -41,11 +41,11 @@ const anonymousPerAddress=16,anonymousTotal=2000,replayLimit=10000;
 const anonymousTopics=new Set(['public','rooms','tasks','projects','roles']);
 const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
 // Every issue and pull request of the projects (item.*) and what became of Kinetic's pull requests (result.*):
-// private, for tokens (operators and the brain) and operators signed in on the board.
+// private, for tokens (operators and the lead) and operators signed in on the board.
 // What agents are free for (hub.idle, hub.busy, hub.low; and the public hub.capacity): topic capacity.
 // Pipeline rules, defined, removed and fired (rules.ts): topic rules.
-const brainTopics=['items','results','capacity','rules'];
-const allTopics=new Set([...nodeTopics,...brainTopics,'all']);
+const leadTopics=['items','results','capacity','rules'];
+const allTopics=new Set([...nodeTopics,...leadTopics,'all']);
 const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',hub:'capacity',rule:'rules'};
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
@@ -80,7 +80,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  }
 
  // Who a peer is, for permissions (access.ts).
- const who=(p:Peer):Who=>p.kind==='token'?{kind:'brain'}:(p.kind==='person'||p.kind==='node')&&p.login?{kind:'person',login:p.login,account:p.account??null}:{kind:'anonymous'};
+ const who=(p:Peer):Who=>p.kind==='token'?{kind:'lead'}:(p.kind==='person'||p.kind==='node')&&p.login?{kind:'person',login:p.login,account:p.account??null}:{kind:'anonymous'};
  function visible(p:Peer,e:HubEvent):boolean{
   if(p.kind==='token')return true;
   if(e.public||roleEvents.has(e.type))return true;
@@ -98,7 +98,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(e.type.startsWith('room.'))return rooms.canRead(person(p)??{kind:'anonymous'},e.subject);
   return false;
  }
- // Operators, the brain and those who see a task get its events whole; everyone else without the agent's words.
+ // Operators, the lead and those who see a task get its events whole; everyone else without the agent's words.
  function shown(p:Peer,e:HubEvent){
   const r=p.kind==='token'||e.type!=='task.released'&&e.type!=='task.handoff'||options.access?.seesTask(who(p),Number(e.subject))?e:redact(e);
   return {seq:r.seq,ts:r.ts,type:r.type,subject:r.subject,data:r.data};
@@ -112,7 +112,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  }
  const person=(p:Peer):Speaker|null=>p.kind==='node'&&p.login?{kind:'person',login:p.login,account:p.account??null,key:'p:'+p.pin}
   :p.kind==='person'?{kind:'person',login:p.login!,account:p.account??null,key:'w:'+p.account}
-  :p.kind==='token'?{kind:'brain',name:p.name!,key:'t:'+p.name}:null;
+  :p.kind==='token'?{kind:'lead',name:p.name!,key:'t:'+p.name}:null;
 
  store.listen(e=>{
   for(const ws of sockets){
@@ -134,14 +134,15 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(ws)send(ws,notify('room.message',{task:String(a.task),attempt:a.attempt,seq:m.seq,room:m.room,from:m.from,kind:m.kind,text:m.text,...m.reply_to!==undefined?{reply_to:m.reply_to}:{}}));
   }
  });
- // Whether the brain is listening: a token client subscribed to rooms. Boards hear when that changes.
- const brainOnline=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('rooms')||ws.data.topics.has('all')));
- let brainWas=false;
+ // Whether the lead is listening: a token client subscribed to rooms. Boards hear when that changes
+ // (presence {lead}; brain, the same, for boards of 1.1).
+ const leadOnline=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('rooms')||ws.data.topics.has('all')));
+ let leadWas=false;
  function presence(){
-  const now=brainOnline();
-  if(now===brainWas)return;
-  brainWas=now;
-  for(const ws of sockets)if(ws.data.kind!=='node'&&ws.data.kind!=='token'&&ws.data.topics)send(ws,notify('presence',{brain:now}));
+  const now=leadOnline();
+  if(now===leadWas)return;
+  leadWas=now;
+  for(const ws of sockets)if(ws.data.kind!=='node'&&ws.data.kind!=='token'&&ws.data.topics)send(ws,notify('presence',{lead:now,brain:now}));
  }
  // Delivery and read states of the messages a reader got, for the board's "delivered to the agent".
  function deliveries(name:string,messages:{seq:number}[]){
@@ -198,7 +199,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(!s)throw new Refused('invalid','subscribe takes {topics, since?}');
   // A signed-in board: as anonymous, filtered per person; an operator also items and results.
   // Signed in: also nodes (their own, or all for an operator; see visible).
-  const allowed=p.kind==='token'?allTopics:p.kind==='node'?nodeTopics:p.kind==='person'?new Set([...anonymousTopics,'nodes',...options.access?.operator(who(p))?brainTopics:[]]):anonymousTopics;
+  const allowed=p.kind==='token'?allTopics:p.kind==='node'?nodeTopics:p.kind==='person'?new Set([...anonymousTopics,'nodes',...options.access?.operator(who(p))?leadTopics:[]]):anonymousTopics;
   const bad=s.topics.filter(t=>!allowed.has(t));
   if(bad.length)throw new Refused('denied',`Topics not open to this client: ${bad.join(', ')}`);
   const topics=new Set(s.topics);
@@ -226,7 +227,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const roles=coord.roles().map(r=>p.kind==='token'?r:{name:r.name,version:r.version});
   const seq=store.head();
   const extra=options.board?{board:await options.board.snapshot(who(p))}:{};
-  return {seq,stats:stats(db),tasks,roles,brain:{online:brainOnline()},...extra};
+  return {seq,stats:stats(db),tasks,roles,lead:{online:leadOnline()},brain:{online:leadOnline()},...extra};
  }
 
  // Before a person posts: what GitHub says about the task of the room and the tasks of mentioned agents.
@@ -350,7 +351,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
      const messages=rooms.read(speaker??{kind:'anonymous'},r.room,r.since,200,r.last);
      if(!speaker||p.kind==='node')return {messages};
      const seen=p.kind==='person'?db.query<{seq:number},[number,string]>('SELECT seq FROM room_read WHERE account=? AND room=?').get(p.account??-1,r.room)?.seq??null:null;
-     return {messages,deliveries:deliveries(r.room,messages),...p.kind==='person'?{seen}:{},brain:{online:brainOnline()}};
+     return {messages,deliveries:deliveries(r.room,messages),...p.kind==='person'?{seen}:{},lead:{online:leadOnline()},brain:{online:leadOnline()}};
     };
     if(options.access&&speaker?.kind==='person'&&(task!==null||item))return (item?options.access.prepare(who(p),[item.repo]):options.access.prepareTask(who(p),task!)).then(read);
     return read();
@@ -359,7 +360,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     const r=check['room.route'](params);
     if(!r)throw new Refused('invalid','room.route takes {room, text?, kind?, mentions?, reply_to?}');
     if(!speaker)throw new Refused('denied','Sign in with GitHub, or use a token, to post');
-    const route=()=>({...rooms.route(speaker,r.room,r.text??'',{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to}),brain_online:brainOnline()});
+    const route=()=>{const x=rooms.route(speaker,r.room,r.text??'',{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to}),online=leadOnline();return {...x,lead_online:online,brain:x.lead,brain_online:online}};
     return speaker.kind==='person'?prepareFor(p,r.room,r.text??'',r.mentions).then(route):route();
    }
    const r=check['room.post'](params);

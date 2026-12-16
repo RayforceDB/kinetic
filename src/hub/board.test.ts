@@ -110,7 +110,7 @@ test('who decides approvals: maintainers of the project and operators, not contr
   const reply=(b:BusClient,decision:'approve'|'deny',request=w.request)=>b.request('room.post',{room:thread(id),kind:'approval.reply',reply_to:request,decision,text:decision});
   await expect(reply(anon,'approve')).rejects.toMatchObject({code:codes.denied});
   await expect(reply(stranger,'approve')).rejects.toMatchObject({code:codes.denied});
-  await expect(reply(worker,'approve')).rejects.toMatchObject({code:codes.denied,message:'Only maintainers of the project, operators and the brain decide approvals'});
+  await expect(reply(worker,'approve')).rejects.toMatchObject({code:codes.denied,message:'Only maintainers of the project, operators and the lead decide approvals'});
   expect(await reply(maint,'approve')).toMatchObject({kind:'approval.reply',decision:'approve',from:{kind:'person',login:'maint'}});
   expect(await first).toMatchObject({decision:'approve',from:{kind:'person',login:'maint'}});
   await expect(reply(boss,'deny')).rejects.toMatchObject({message:'That request is already decided'});

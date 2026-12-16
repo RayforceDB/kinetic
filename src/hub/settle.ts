@@ -1,6 +1,7 @@
 import type {Database} from 'bun:sqlite';
 import type {HubEvent,Store} from './store';
 import {itemOf,itemRoom,roomsOfTask,taskOf} from './room-names';
+import {isLeadAddress,isLeadKind} from '../shared/bus';
 
 // Rooms settle by themselves (HUB.md, Rooms; design/room-first.md F). Only a task's thread and an
 // item's room do: #lobby, projects' rooms and rooms people made never settle. Such a room is active
@@ -20,21 +21,18 @@ function tasksOf(db:Database,name:string):{id:number,repo:string,state:string}[]
  if(task!==null)return db.query<{id:number,repo:string,state:string},[number]>('SELECT id,repo,state FROM task WHERE id=?').all(task);
  return item?db.query<{id:number,repo:string,state:string},[string,number]>('SELECT id,repo,state FROM task WHERE lower(repo)=? AND number=?').all(item.repo,item.number):[];
 }
-// Whether a message's mentions address a person: a login, @operators or @maintainers (not the lead,
-// a lead token's name or an agent).
-const leadNames=(db:Database)=>new Set(['brain',...db.query<{name:string},[]>('SELECT lower(name) AS name FROM token WHERE revoked_at IS NULL').all().map(r=>r.name)]);
-export function addressesPerson(db:Database,mentions:unknown,leads?:Set<string>):boolean{
+// Whether a message's mentions address a person: a login, @operators or @maintainers (not @lead,
+// @brain or an agent). A token's name is no address: it is shown, never written to.
+export function addressesPerson(_db:Database,mentions:unknown):boolean{
  if(!Array.isArray(mentions)||!mentions.length)return false;
- leads??=leadNames(db);
- return mentions.some(m=>typeof m==='string'&&!m.startsWith('agent:')&&!leads.has(m.toLowerCase()));
+ return mentions.some(m=>typeof m==='string'&&!m.startsWith('agent:')&&!isLeadAddress(m));
 }
 
 // Why a room is active, or null when it has settled. The one place that decides it: a reason added
 // here keeps rooms active everywhere, as long as the events that change it also reach settling().
 export function activeReason(db:Database,name:string):string|null{
  if(!settles(name))return 'open';
- let leads:Set<string>|undefined;
- const addresses=(mentions:unknown)=>Array.isArray(mentions)&&mentions.length>0&&addressesPerson(db,mentions,leads??=leadNames(db));
+ const addresses=(mentions:unknown)=>addressesPerson(db,mentions);
  const tasks=tasksOf(db,name);
  // A task in it is open, assigned or waiting.
  if(tasks.some(t=>['open','assigned','waiting'].includes(t.state)))return 'task';
@@ -73,7 +71,7 @@ export function activeReason(db:Database,name:string):string|null{
    break;
   }
   // The hub's own notes (reports, subtasks done) answer nobody.
-  if(!(f.kind==='brain'&&f.name==='hub'))later.add(who);
+  if(!(isLeadKind(f.kind)&&f.name==='hub'))later.add(who);
  }
  const item=itemOf(name);
  if(item){

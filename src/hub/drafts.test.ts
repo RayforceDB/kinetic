@@ -105,7 +105,7 @@ test('an issue\'s result is a draft revision: reviewed inside Kinetic on drafts-
   expect(gh.fileAt(repo,pull.head,'README.md')).toBe('# Project!\n');
   expect(gh.fileAt(repo,pull.head,'src/a.ts')).toBe('export const a=2;\n');
   expect(await h.tool(lead,'draft_status',{repo,number:6})).toMatchObject({state:'published',published_rev:2,pull_url:pull.html_url,ready:false});
-  expect(events(h,'draft.publishing')).toEqual([expect.objectContaining({revision:2,why:'Review approved revision 2.',by:{token:'morsel',scope:'brain'}})]);
+  expect(events(h,'draft.publishing')).toEqual([expect.objectContaining({revision:2,why:'Review approved revision 2.',by:{token:'morsel',scope:'lead'}})]);
   // Its pull request fires no pull request rules: its review ran on the draft.
   h.hub.rules.define('people',{on:'pull_request.opened',roles:[{role:'review'}]});
   gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:gh.refs.get(`${repo} ${pull.head}`)!,headRef:pull.head}});

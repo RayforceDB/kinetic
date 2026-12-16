@@ -140,18 +140,23 @@ test('for:\'brain\': a person\'s message that reaches no working agent and names
   const toPerson=await post(maint,'#lobby','@boss can you look?');
   expect(toPerson.for).toBeUndefined();
   expect((await post(boss,'#lobby','looking',{reply_to:toPerson.seq})).for).toBeUndefined();
-  // @brain, and a brain token's name, always.
+  // @lead always, and @brain (its name before 1.2.0), with a hint once per room and speaker. A lead
+  // token's name is display only: no address.
+  expect((await post(maint,'#lobby','@boss and @lead, thoughts?')).for).toBe('brain');
   expect((await post(maint,'#lobby','@boss and @brain, thoughts?')).for).toBe('brain');
-  expect((await post(maint,thread(id),'@MorrowTeneral ping')).for).toBe('brain');
+  expect((await post(maint,'#lobby','@brain again')).for).toBe('brain');
+  const hints=h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='room.message' AND subject='#lobby' AND json_extract(data,'$.from.name')='hub'").all().map(r=>JSON.parse(r.data));
+  expect(hints).toEqual([expect.objectContaining({kind:'note',text:expect.stringContaining('@brain is now @lead')})]);
+  expect((await post(maint,thread(id),'@MorrowTeneral ping')).for).toBeUndefined();
   // Notes are for the record.
   expect((await post(maint,'#lobby','for the record',{kind:'note'})).for).toBeUndefined();
   // The agent: only when it mentions the brain.
   const agent=assign.mcp.token;
   const said=await h.tool(agent,'room_post',{room:'#lobby',text:'I am on the parser'});
   expect(said.for).toBeUndefined();
-  expect((await h.tool(agent,'room_post',{room:'#lobby',text:'@brain which branch?'})).for).toBe('brain');
-  // The brain never addresses itself.
-  expect((await h.tool(brain,'room_post',{room:'#lobby',text:'@brain noted'})).for).toBeUndefined();
+  expect((await h.tool(agent,'room_post',{room:'#lobby',text:'@lead which branch?'})).for).toBe('brain');
+  // The lead never addresses itself.
+  expect((await h.tool(brain,'room_post',{room:'#lobby',text:'@lead noted'})).for).toBeUndefined();
   // Once the task is done nobody works on it: its thread, and answers to its agent, go to the brain.
   await node.request('task.done',{task:String(id),attempt:1,output:'fixed',patch:''});
   expect((await post(maint,thread(id),'done?')).for).toBe('brain');
@@ -170,19 +175,20 @@ test('the composer asks who a message would reach, and boards hear whether the b
  try{
   const maint=await h.board(people.maint);
   await maint.request('subscribe',{topics:['rooms']});
-  expect(await maint.request('room.route',{room:thread(id),text:'hi'})).toEqual({agents:[id],brain:false,mentions:[],settled:false,brain_online:false});
-  expect(await maint.request('room.route',{room:'#lobby',text:'anyone?'})).toMatchObject({agents:[],brain:true,brain_online:false});
+  expect(await maint.request('room.route',{room:thread(id),text:'hi'})).toEqual({agents:[id],lead:false,mentions:[],settled:false,lead_online:false,brain:false,brain_online:false});
+  expect(await maint.request('room.route',{room:'#lobby',text:'anyone?'})).toMatchObject({agents:[],lead:true,lead_online:false,brain:true,brain_online:false});
   expect(await maint.request('room.route',{room:'#lobby',text:'@boss look'})).toMatchObject({agents:[],brain:false,mentions:['boss']});
   expect(await maint.request('room.route',{room:'#lobby',text:`@agent:${id} look`})).toMatchObject({agents:[id],brain:false});
   await expect((await h.board()).request('room.route',{room:'#lobby',text:'x'})).rejects.toMatchObject({code:codes.denied});
   // The brain connects with a token and subscribes to rooms.
   const brain=await h.connect(h.token('brain-1'));
   await brain.request('subscribe',{topics:['rooms']});
-  expect(await maint.next('presence')).toEqual({brain:true});
+  expect(await maint.next('presence')).toEqual({lead:true,brain:true});
   expect((await maint.request('room.route',{room:'#lobby',text:'anyone?'})).brain_online).toBe(true);
+  expect((await maint.request('snapshot')).lead).toEqual({online:true});
   expect((await maint.request('snapshot')).brain).toEqual({online:true});
   await brain.close();
-  expect(await maint.next('presence')).toEqual({brain:false});
+  expect(await maint.next('presence')).toEqual({lead:false,brain:false});
  }finally{await h.stop()}
 });
 

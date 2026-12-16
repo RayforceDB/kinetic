@@ -550,7 +550,8 @@ export function coordinator(store:Store,origin?:string){
     if('tokenHash' in actor){
      const token=db.query<{token:string,scope:string},[string]>('SELECT name AS token,scope FROM token WHERE hash=? AND revoked_at IS NULL').get(actor.tokenHash);
      if(!token)throw new Refused('denied','Unknown token');
-     by=token;
+     // Stored as brain, the lead's name before 1.2.0 (tokens.ts).
+     by={token:token.token,scope:token.scope==='brain'?'lead':token.scope};
      if(token.scope==='brain')brain=actor.tokenHash;
     }else by=actor;
     const n=db.query<{hold:number,hold_brain:string|null},[string]>('SELECT hold,hold_brain FROM node WHERE pin=?').get(pin);

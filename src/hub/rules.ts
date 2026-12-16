@@ -151,9 +151,9 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  // A task a rule opened gets the rule's priority, requires and instructions, and why: the rule and its trigger.
  function configure(t:{id:number,created:boolean},r:RuleRole,rule:Rule,trigger:string,revision:number|null){
   if(r.priority!==undefined)coord.prioritize(t.id,r.priority);
-  if(r.requires)coord.require(t.id,r.requires,{token:`rule ${rule.name}`,scope:'brain'});
-  if(r.instructions)coord.instruct(t.id,r.instructions,{by:{token:`rule ${rule.name}`,scope:'brain'}});
-  if(t.created)coord.explain(t.id,`rule ${rule.name}${rule.project?` of ${rule.project}`:''} on ${trigger}${revision!==null?` (revision ${revision})`:''}`,{token:`rule ${rule.name}`,scope:'brain'});
+  if(r.requires)coord.require(t.id,r.requires,{token:`rule ${rule.name}`,scope:'lead'});
+  if(r.instructions)coord.instruct(t.id,r.instructions,{by:{token:`rule ${rule.name}`,scope:'lead'}});
+  if(t.created)coord.explain(t.id,`rule ${rule.name}${rule.project?` of ${rule.project}`:''} on ${trigger}${revision!==null?` (revision ${revision})`:''}`,{token:`rule ${rule.name}`,scope:'lead'});
  }
  // Opens a rule's roles on an item, each once per head. Returns the rule.fired data, or null when it did nothing worth telling.
  function open(emit:Emit,rule:Rule,trigger:string,i:RuleItem){

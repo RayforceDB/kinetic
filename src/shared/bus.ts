@@ -138,7 +138,7 @@ export type TaskAssign = {
   mcp?: { url: string; token: string };
   // Set when this task was spawned by another agent's task.
   parent?: string;
-  // What the coordinator (the brain or an operator) asks of this one task, past its role's prompt:
+  // What the coordinator (the lead or an operator) asks of this one task, past its role's prompt:
   // scope, branch, head, what to avoid, when it is done. Private: never posted on GitHub.
   instructions?: string;
   // Kinetic's draft for the issue (1.2.0): work on an issue is iterated inside Kinetic before GitHub sees
@@ -160,11 +160,15 @@ export type Subscribe = { topics: string[]; since?: number };
 export type Event = { seq: number; ts: number; type: string; subject: string; data: unknown };
 export type MessageKind = 'message' | 'question' | 'answer' | 'note' | 'approval.request' | 'approval.reply';
 export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'answer', 'note', 'approval.request', 'approval.reply'];
-// @brain, @LOGIN (a person), @agent:TASK (the agent working on TASK), and two addresses that mean
+// @lead (the coordinating agent: a role any lead token fills; its token's name is display only, never
+// an address), @LOGIN (a person), @agent:TASK (the agent working on TASK), and two addresses that mean
 // people by what they do: @operators (every operator of the hub) and @maintainers (the maintainers
-// of the room's project). Those two are not logins.
-export const OPERATORS = 'operators', MAINTAINERS = 'maintainers';
-export const isMention = (v: unknown): v is string => typeof v === 'string' && /^(brain|[A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
+// of the room's project). Those three are not logins. @brain, the lead's name before 1.2.0, still
+// reaches the lead in 1.2 (the hub suggests @lead where it is used).
+export const OPERATORS = 'operators', MAINTAINERS = 'maintainers', LEAD = 'lead';
+export const LEAD_ADDRESSES: readonly string[] = [LEAD, 'brain'];
+export const isLeadAddress = (v: unknown): boolean => typeof v === 'string' && LEAD_ADDRESSES.includes(v.toLowerCase());
+export const isMention = (v: unknown): v is string => typeof v === 'string' && /^([A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
 export type RoomPost = { room: string; text: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; decision?: 'approve' | 'deny' };
 // Asking a person (ARCHITECTURE.md, Rooms): a question addressed to who (a login, operators or
 // maintainers), with options to pick from if given. task: the live task that waits on the answer
@@ -210,11 +214,11 @@ export type MetricsQuery = { repo?: string; since?: number };
 export type ProjectGive = { repo: string; number: number; role?: string };
 export type ProjectWithdraw = { repo: string; number: number };
 // Who a question may be put to: a person's login, operators or maintainers (not the lead or an agent).
-export const isAddress = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(v) && v.toLowerCase() !== 'brain';
+export const isAddress = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(v) && !isLeadAddress(v);
 export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[A-Za-z0-9._/-]{1,140}$/.test(v);
 // Live delivery (ARCHITECTURE.md, Rooms). Hub to node: a room message for a running agent, one that
 // mentions @agent:TASK, answers something the agent said, or was written in its task thread by a
-// person or the brain. The node puts it in front of the agent at its next step.
+// person or the lead. The node puts it in front of the agent at its next step.
 export type RoomDelivery = { task: string; attempt: number; seq: number; room: string; from: Record<string, unknown>; kind: MessageKind; text: string; reply_to?: number };
 // Node to hub: how far a delivered message got. delivered: in the agent's inbox; read: shown to the agent.
 export type DeliveryState = 'delivered' | 'read';
@@ -222,10 +226,16 @@ export type RoomDelivered = { task: string; attempt: number; seq: number; state:
 // The board: a signed-in person has read a room up to seq.
 export type RoomSeen = { room: string; seq: number };
 // The board's composer, before sending: who a message like this would reach (the working agents and
-// whether the brain answers). Nothing is posted.
+// whether the lead answers). Nothing is posted.
 export type RoomRoute = { room: string; text?: string; kind?: MessageKind; mentions?: string[]; reply_to?: number };
-// A room.message event's for: 'brain' when the brain (the coordinator) is the one expected to answer it.
-export const FOR_BRAIN = 'brain';
+// The lead on the wire (ARCHITECTURE.md, Rooms). A room.message's from.kind for what the lead (or an
+// operator's token, or the hub itself) said, and its for when the lead is the one expected to answer
+// it. 1.2 still writes 'brain', the name before the lead, so that 1.1 nodes and lead kits read it as
+// they did; readers accept 'lead' as well (isLeadKind), so a later release can write 'lead'.
+export const LEAD_WIRE = 'brain';
+export const isLeadKind = (v: unknown): boolean => v === 'lead' || v === 'brain';
+/** @deprecated The wire value of for; LEAD_WIRE. */
+export const FOR_BRAIN = LEAD_WIRE;
 
 // Methods each side may call, with their params.
 export type NodeToHub = {

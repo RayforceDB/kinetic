@@ -107,7 +107,8 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
   if(command==='token'){
    const [sub,name]=args;
    if(sub==='create'&&name){
-    const scope=flags.has('brain')?'brain' as const:'operator' as const;
+    // --lead makes a lead token (--brain, its name before 1.2.0, too).
+    const scope=flags.has('lead')||flags.has('brain')?'lead' as const:'operator' as const;
     const r=await change('token_create',{name,scope},()=>({token:createTokenLogged(s,name,scope)}));
     if(!r)return 1;
     const token=r.token as string;
@@ -121,7 +122,7 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
     if(!r)return 1;
     io.err(`Revoked ${name}.`);return 0;
    }
-   return usage('token create NAME [--brain] | token list | token revoke NAME');
+   return usage('token create NAME [--lead] | token list | token revoke NAME');
   }
   if(command==='mute'||command==='unmute'){
    const [who]=args;
@@ -167,7 +168,7 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
      }
     }finally{revokeToken(db,name)}
    }
-   r.post({kind:'brain',name:'operator',key:'cli'},request.room,text,{kind:'approval.reply',reply_to:request.seq,decision});
+   r.post({kind:'lead',name:'operator',key:'cli'},request.room,text,{kind:'approval.reply',reply_to:request.seq,decision});
    io.err(`${command==='approve'?'Approved':'Denied'} ${seq}. The hub was not reachable: a running agent hears it when the hub next starts.`);
    return 0;
   }
