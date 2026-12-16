@@ -19,3 +19,13 @@ change), and optionally `requires`, `model`, `effort` (HUB.md, Roles).
 | [review](review.md) | reads | review a draft revision or pull request completely |
 | [verify](verify.md) | reads | check one specific claim with an executable probe |
 | [benchmark](benchmark.md) | reads | measure performance, baseline against candidate |
+| [retro](retro.md) | reads | look back at a draft that ended and recommend changes; the hub opens it when `KINETIC_HUB_RETRO=on` |
+
+Lines the hub reads in a final message: `fix`, `docs`, `review`, `triage`,
+`verify` and `benchmark` report a problem they see outside their task as
+`FINDING: <low|medium|high> <path[:line]> — <title>`, its evidence on the
+lines right after it; the hub keeps them per project for people to file as
+issues or dismiss, and never turns one into work by itself. `retro` gives
+`RECOMMEND: <role:NAME|lead|instructions|docs> — <change>` lines, collected
+across items and ranked by how many said them. See HUB.md, Findings and
+Retrospective.

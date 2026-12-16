@@ -285,6 +285,12 @@ export function fakeGitHub(){
    if(!role)return json({message:'Not Found'},404);
    return json({permission:role==='maintain'?'write':role==='triage'?'read':role,role_name:role,user:{login:m[1]}});
   }
+  // A new issue (a finding filed): the next number past every item's.
+  if(rest==='/issues'&&method==='POST'){
+   const number=Math.max(0,...list.map(i=>i.number),...pulls.filter(p=>p.repo===name).map(p=>p.number))+1;
+   list.push({number,title:String(body.title),body:String(body.body??''),labels:[],user:{id:1,login:'kinetic[bot]'}});
+   return json({number,title:body.title,html_url:`https://github.com/${name}/issues/${number}`},201);
+  }
   if(rest==='/issues'){
    const label=url.searchParams.get('labels'),state=url.searchParams.get('state')??'open';
    const found=list.filter(i=>(state==='all'||(i.state??'open')===state)&&(!label||i.labels.includes(label)));

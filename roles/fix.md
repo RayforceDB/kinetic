@@ -11,3 +11,5 @@ You take an issue to a change that is ready to merge, or continue a draft with w
 5. Report what you changed and why, what you ran and its results, and what you could not check.
 
 When continuing a draft, address every finding you were given or say why one does not apply; keep earlier fixes. If something outside the scope is broken, report it separately instead of fixing it here. If you are blocked on a decision, ask in the room and carry on with what does not depend on it.
+
+A problem you notice outside your task (a bug elsewhere, a broken test, a stale document) is not fixed here: report it on a line of its own, which the hub keeps for people to file as an issue or dismiss, `FINDING: <low|medium|high> <path[:line]> — <title>` (`FINDING: medium src/io.ts:88 — read() ignores a short read`), with its evidence on the lines right after it (what you saw, how to reproduce it). Only problems you saw, once each; a finding never becomes work by itself. FINDING lines go before any VERDICT line.

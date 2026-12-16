@@ -11,11 +11,14 @@ import {defaultRoles} from './schema';
 
 const events=(db:Database,type:string)=>db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 
-test('the catalog: seven roles from roles/*.md with their kind, parsed from front matter',()=>{
- expect(catalog.map(r=>[r.name,r.kind])).toEqual([['triage','reads'],['design','reads'],['fix','writes'],['docs','writes'],['review','reads'],['verify','reads'],['benchmark','reads']]);
+test('the catalog: eight roles from roles/*.md with their kind, parsed from front matter',()=>{
+ expect(catalog.map(r=>[r.name,r.kind])).toEqual([['triage','reads'],['design','reads'],['fix','writes'],['docs','writes'],['review','reads'],['verify','reads'],['benchmark','reads'],['retro','reads']]);
  for(const r of catalog){expect(r.prompt.startsWith('---')).toBe(false);expect(r.prompt.length).toBeGreaterThan(100)}
  // review keeps P5's evidence lines.
  expect(catalog.find(r=>r.name==='review')!.prompt).toContain('RAN');
+ // Roles that write and review report what they see outside their task as findings; retro recommends.
+ for(const n of ['fix','docs','review','triage','verify','benchmark'])expect(catalog.find(r=>r.name===n)!.prompt).toContain('FINDING: <low|medium|high> <path[:line]>');
+ expect(catalog.find(r=>r.name==='retro')!.prompt).toContain('RECOMMEND: <role:NAME|lead|instructions|docs>');
  expect(parseRole('---\nname: x-ray\nkind: writes\nrequires: [python, make]\nmodel: strong\neffort: high\n---\nDo it.\n')).toEqual({name:'x-ray',kind:'writes',prompt:'Do it.',requires:['python','make'],model:'strong',effort:'high'});
  expect(()=>parseRole('no front matter')).toThrow('no front matter');
  expect(()=>parseRole('---\nname: x\nkind: maybe\n---\nDo.')).toThrow('kind is reads or writes');
@@ -36,7 +39,7 @@ test('the hub installs the catalog on start: missing roles, a new version where 
  try{
   // review and fix came with the schema; the catalog replaced their prompts, keeping the old in history.
   const roles=db.query<{name:string,version:number,prompt:string},[]>("SELECT name,version,prompt FROM role WHERE project='' ORDER BY name").all();
-  expect(roles.map(r=>r.name)).toEqual(['benchmark','design','docs','fix','review','triage','verify']);
+  expect(roles.map(r=>r.name)).toEqual(['benchmark','design','docs','fix','retro','review','triage','verify']);
   for(const r of roles)expect(r.prompt).toBe(catalog.find(c=>c.name===r.name)!.prompt);
   expect(roles.find(r=>r.name==='review')!.version).toBeGreaterThan(1);
   const history=events(db,'role.defined').filter(e=>e.subject==='review');

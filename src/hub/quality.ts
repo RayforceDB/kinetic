@@ -108,3 +108,65 @@ export function overlapsWith(db:Database,repo:string,number:number,paths:readonl
  return liveWork(db,repo).filter(w=>w.number!==number&&w.paths.length).map(w=>({number:w.number,draft:w.draft,revision:w.revision,writer:w.writer,source:w.source,paths:overlap(paths,w.paths)}))
   .filter(w=>w.paths.length);
 }
+
+// Findings and recommendations (HUB.md, Findings; Retrospective). In a final message, one line each:
+//   FINDING: <low|medium|high> <path[:line]> — <title>   anyone: a problem seen outside the task, not fixed in it;
+//                                                        the lines right after it (up to a blank line or another
+//                                                        KEY: line) are its evidence. Severity and location are
+//                                                        optional (medium; - or nothing for no location).
+//   RECOMMEND: <role:NAME|lead|instructions|docs> — <what to change>   retro: one concrete change for next time
+export type Severity='low'|'medium'|'high';
+export const SEVERITIES:readonly Severity[]=['low','medium','high'];
+export type FindingSaid={severity:Severity,path:string|null,line:number|null,title:string,evidence:string|null};
+export type RecommendAbout='lead'|'instructions'|'docs'|'other'|`role:${string}`;
+export type RecommendationSaid={about:RecommendAbout,text:string};
+const marker=(word:string)=>new RegExp(`^[ \\t>#*_\`-]*(?:${word})[ \\t*_\`]*:[ \\t*_\`]*(.*)$`,'i');
+const findingLine=marker('finding'),recommendLine=marker('recommend'),anyKey=/^[ \t>#*_`-]*[A-Z][A-Z_]{2,}[ \t*_`]*:/;
+const sep=/^\s*(?:—|–|--|-|:)\s*/;
+const maxSaid=20;
+// A title or text as the hub compares them: lower case, letters and digits, single spaces.
+export const normalized=(text:string)=>text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim().slice(0,160);
+const tidy=(s:string)=>s.replace(/[*_`\s]+$/,'').trim();
+// The findings a final message reports on its FINDING lines, at most 20.
+export function findingsSaid(output:string|null|undefined):FindingSaid[]{
+ const lines=(output??'').split(/\r?\n/),out:FindingSaid[]=[];
+ for(let i=0;i<lines.length&&out.length<maxSaid;i++){
+  const m=findingLine.exec(lines[i]!);
+  if(!m)continue;
+  let rest=tidy(m[1]!),severity:Severity='medium';
+  const sev=/^[[(]?(low|medium|high)[\])]?(?=[\s:,—–-]|$)[:,]?\s*/i.exec(rest);
+  if(sev){severity=sev[1]!.toLowerCase() as Severity;rest=rest.slice(sev[0].length)}
+  let path:string|null=null,line:number|null=null;
+  const loc=/^(\S+)(?=\s|$)/.exec(rest);
+  if(loc&&loc[1]!=='-'&&/[/.]/.test(loc[1]!)&&!/^[—–]/.test(loc[1]!)){
+   const l=/^[`'"]?(.+?)(?::(\d{1,7})(?:[-:]\d{1,7})?)?[`'".,;:]*$/.exec(loc[1]!);
+   const p=l?cleanPath(l[1]!):null;
+   if(p&&/^[\w.@+/-]+$/.test(p)){path=p;line=l![2]?Number(l![2]):null;rest=rest.slice(loc[0].length)}
+  }else if(loc?.[1]==='-'&&sep.test(rest.slice(1)))rest=rest.slice(1);
+  const title=rest.replace(sep,'').trim().slice(0,200);
+  if(!/[\p{L}\p{N}]/u.test(title))continue;
+  const evidence:string[]=[];
+  for(let j=i+1;j<lines.length&&evidence.length<20;j++){
+   const e=lines[j]!;
+   if(!e.trim()||anyKey.test(e))break;
+   evidence.push(e.trimEnd());
+  }
+  const text=evidence.join('\n').slice(0,2000);
+  out.push({severity,path,line,title,evidence:text||null});
+ }
+ return out;
+}
+// The recommendations a retrospective gives on its RECOMMEND lines, at most 20 of 500 characters.
+export function recommendationsSaid(output:string|null|undefined):RecommendationSaid[]{
+ const out:RecommendationSaid[]=[];
+ for(const l of (output??'').split(/\r?\n/)){
+  const m=recommendLine.exec(l);
+  if(!m||out.length>=maxSaid)continue;
+  let rest=tidy(m[1]!),about:RecommendAbout='other';
+  const a=/^[[(]?(role[: ]([a-z][a-z0-9-]{0,31})|lead|instructions|docs)[\])]?(?=[\s:,—–-]|$)/i.exec(rest);
+  if(a){about=a[2]?`role:${a[2].toLowerCase()}`:a[1]!.toLowerCase() as RecommendAbout;rest=rest.slice(a[0].length)}
+  const text=rest.replace(sep,'').trim().slice(0,500);
+  if(/[\p{L}\p{N}]/u.test(text))out.push({about,text});
+ }
+ return out;
+}

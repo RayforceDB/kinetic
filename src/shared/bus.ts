@@ -215,6 +215,12 @@ export type ProjectGive = { repo: string; number: number; role?: string };
 export type ProjectWithdraw = { repo: string; number: number };
 // An operator turns a project on or off (HUB.md, Projects on and off).
 export type ProjectSet = { repo: string; active: boolean };
+// Findings and recommendations on the board (HUB.md, Findings; Retrospective).
+export type FindingsQuery = { repo?: string; state?: 'open' | 'filed' | 'dismissed' | 'merged' | 'all' };
+export type FindingAct = { id: number; why?: string };
+export type FindingMerge = { id: number; into: number };
+export type RecommendationsQuery = { repo?: string; state?: 'open' | 'adopted' | 'dismissed' | 'merged' | 'all' };
+export type RecommendationDecide = { id: number; state: 'adopted' | 'dismissed' | 'open' | 'merged'; note?: string; into?: number };
 // Who a question may be put to: a person's login, operators or maintainers (not the lead or an agent).
 export const isAddress = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(v) && !isLeadAddress(v);
 export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[A-Za-z0-9._/-]{1,140}$/.test(v);
@@ -251,6 +257,8 @@ export type NodeToHub = {
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute; 'room.ask': RoomAsk;
   'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss;
+  'findings.list': FindingsQuery; 'finding.file': FindingAct; 'finding.dismiss': FindingAct; 'finding.reopen': FindingAct; 'finding.merge': FindingMerge;
+  'recommendations.list': RecommendationsQuery; 'recommendation.decide': RecommendationDecide;
   'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
 };
 export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event; 'room.message': RoomDelivery; 'hub.latest': HubLatest; 'node.update': NodeUpdate };
@@ -356,6 +364,14 @@ export const check = {
     && (p.task === undefined || (typeof p.task === 'string' && /^\d{1,15}$/.test(p.task))) ? p as RoomAsk : null,
   'needs.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'needs.dismiss': (p: unknown): NeedsDismiss | null => isObj(p) && pos(p.seq) ? p as NeedsDismiss : null,
+  'findings.list': (p: unknown): FindingsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.state === undefined || ['open', 'filed', 'dismissed', 'merged', 'all'].includes(p.state as string)) ? p as FindingsQuery : null,
+  'finding.file': (p: unknown): FindingAct | null => isObj(p) && pos(p.id) && (p.why === undefined || str(p.why, 500)) ? p as FindingAct : null,
+  'finding.dismiss': (p: unknown): FindingAct | null => isObj(p) && pos(p.id) && str(p.why, 500) ? p as FindingAct : null,
+  'finding.reopen': (p: unknown): FindingAct | null => isObj(p) && pos(p.id) ? p as FindingAct : null,
+  'finding.merge': (p: unknown): FindingMerge | null => isObj(p) && pos(p.id) && pos(p.into) ? p as FindingMerge : null,
+  'recommendations.list': (p: unknown): RecommendationsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.state === undefined || ['open', 'adopted', 'dismissed', 'merged', 'all'].includes(p.state as string)) ? p as RecommendationsQuery : null,
+  'recommendation.decide': (p: unknown): RecommendationDecide | null => isObj(p) && pos(p.id) && ['adopted', 'dismissed', 'open', 'merged'].includes(p.state as string)
+    && (p.note === undefined || text(p.note, 2000)) && (p.into === undefined || pos(p.into)) && (p.state !== 'merged' || pos(p.into)) ? p as RecommendationDecide : null,
   'room.route': (p: unknown): RoomRoute | null => isObj(p) && isRoom(p.room) && (p.text === undefined || text(p.text, 16 * 1024)) && (p.reply_to === undefined || pos(p.reply_to))
     && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention))) ? p as RoomRoute : null,
   'role.define': (p: unknown): RoleDefine | null => isObj(p) && isRoleName(p.name) && typeof p.prompt === 'string' && text(p.prompt, limits.prompt)

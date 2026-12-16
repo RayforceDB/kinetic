@@ -50,7 +50,7 @@ test('a database written by a hub before versioning is adopted with its data',()
  expect(db.query('SELECT full_name FROM projects').all()).toEqual([{full_name:'o/r'}]);
  // Version 3 adds the lobby, a room per project and the default roles; the hub's start the catalog.
  expect(db.query('SELECT name,public FROM room ORDER BY name').all()).toEqual([{name:'#lobby',public:1},{name:'#o/r',public:1}]);
- expect(db.query('SELECT name FROM role ORDER BY name').all().map((r:any)=>r.name)).toEqual(['benchmark','design','docs','fix','review','triage','verify']);
+ expect(db.query('SELECT name FROM role ORDER BY name').all().map((r:any)=>r.name)).toEqual(['benchmark','design','docs','fix','retro','review','triage','verify']);
 });
 
 test('columns added after a table first shipped are added on adoption',()=>{
@@ -232,7 +232,7 @@ test('a populated user_version 18 database (as 1.1 left it) upgrades: user_versi
  db.run("UPDATE task SET correction='pushed',correction_sha='def',corrected_at=20 WHERE id=?",[corrected]);
  expect(migrate(db)).toEqual({from:18,to:schemaVersion});
  expect(userVersion(db)).toBe(schemaVersion);
- expect(schemaVersion).toBe(23);
+ expect(schemaVersion).toBe(24);
  expect(db.query('SELECT pin,replaced_by,replaced_at,forgotten_at FROM node ORDER BY pin').all()).toEqual([
   {pin:'gone',replaced_by:null,replaced_at:null,forgotten_at:7},{pin:'new',replaced_by:null,replaced_at:null,forgotten_at:null},{pin:'old',replaced_by:'new',replaced_at:5,forgotten_at:null}]);
  const changed=(id:number)=>db.query<{changed:number,verdict:string|null},[number]>('SELECT changed,verdict FROM task WHERE id=?').get(id);

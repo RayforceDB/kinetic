@@ -6,6 +6,7 @@ import {createRoom,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {tokenScope} from './tokens';
 import type {ProjectSwitch} from './projects';
+import type {Findings} from './findings';
 
 // The lead proposes roles; operators decide (HUB.md, Roles; design/room-first.md E). A role is a
 // lasting way of working, so a lead token's role_define (MCP, or role.define on the bus) defines
@@ -17,17 +18,22 @@ import type {ProjectSwitch} from './projects';
 // The lead proposes turning a project on or off the same way (HUB.md, Projects on and off): approve
 // switches it as the operator's change.
 
+// The lead proposes filing a finding as an issue the same way (HUB.md, Findings): approve files it, as the
+// operator's change; nothing is filed without that answer.
+
 export const PROPOSALS_ROOM='#operators';
 export type RoleProposal={name:string,prompt:string,project?:string|null,requires?:string[],model?:Tier|null,effort?:Effort|null,why?:string};
 export type ProjectProposal={kind:'project',repo:string,active:boolean,why?:string};
-const decidedType='role.proposal.decided',projectDecided='project.proposal.decided';
+export type FindingProposal={kind:'finding',finding:number,repo:string,title:string,why?:string};
+const decidedType='role.proposal.decided',projectDecided='project.proposal.decided',findingDecided='finding.proposal.decided';
+const decidedTypes=`'${decidedType}','${projectDecided}','${findingDecided}'`;
 
-export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Access,switcher?:ProjectSwitch){
+export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Access,switcher?:ProjectSwitch,filer?:Findings){
  const {db}=store;
  // The same proposal still open: the question that asks it.
- const open=(p:RoleProposal|ProjectProposal)=>db.query<{seq:number},[string,string]>(`SELECT e.seq FROM event e WHERE e.subject=? AND e.type='room.message'
+ const open=(p:RoleProposal|ProjectProposal|FindingProposal)=>db.query<{seq:number},[string,string]>(`SELECT e.seq FROM event e WHERE e.subject=? AND e.type='room.message'
   AND json_extract(e.data,'$.kind')='question' AND json_extract(e.data,'$.proposal') IS NOT NULL AND json_extract(e.data,'$.proposal')=?
-  AND NOT EXISTS (SELECT 1 FROM event d WHERE d.type IN ('${decidedType}','${projectDecided}') AND d.subject=CAST(e.seq AS TEXT)) ORDER BY e.seq DESC LIMIT 1`).get(PROPOSALS_ROOM,JSON.stringify(p))?.seq??null;
+  AND NOT EXISTS (SELECT 1 FROM event d WHERE d.type IN (${decidedTypes}) AND d.subject=CAST(e.seq AS TEXT)) ORDER BY e.seq DESC LIMIT 1`).get(PROPOSALS_ROOM,JSON.stringify(p))?.seq??null;
 
  // The lead asks the operators to turn a project on or off. Nothing changes until one approves.
  function proposeProject(who:Speaker,p:{repo:string,active:boolean,why?:string}):{proposed:true,request:number,room:string,already?:true}|{repo:string,active:boolean,changed:false}{
@@ -82,10 +88,22 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   if(!operator(from))return;
   const q=rooms.message(e.data.reply_to);
   if(!q||q.kind!=='question')return;
-  const asked=store.since(q.seq-1,1)[0]?.data?.proposal as RoleProposal|ProjectProposal|undefined;
-  if(!asked||db.query(`SELECT 1 FROM event WHERE type IN ('${decidedType}','${projectDecided}') AND subject=?`).get(String(q.seq)))return;
+  const asked=store.since(q.seq-1,1)[0]?.data?.proposal as RoleProposal|ProjectProposal|FindingProposal|undefined;
+  if(!asked||db.query(`SELECT 1 FROM event WHERE type IN (${decidedTypes}) AND subject=?`).get(String(q.seq)))return;
   const approve=/^\s*approve\b/i.test(String(e.data.text??''));
   const by=from.kind==='person'?{login:String(from.login)}:{token:String(from.name),scope:'operator'};
+  if((asked as FindingProposal).kind==='finding'){
+   const proposal=asked as FindingProposal;
+   const say=(text:string)=>store.write(emit=>{emit('room.message',PROPOSALS_ROOM,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',text,mentions:[]},false)});
+   // Decided at once, so a second answer changes nothing; the issue is filed after.
+   store.write(emit=>{emit(findingDecided,String(q.seq),{finding:proposal.finding,repo:proposal.repo,outcome:approve?'approved':'denied',by},false)});
+   if(!approve){say(`Finding ${proposal.finding} of ${proposal.repo} is not filed: denied.`);return}
+   if(!filer){say(`Finding ${proposal.finding} could not be filed: not available.`);return}
+   void filer.file(proposal.finding,by,proposal.why??null)
+    .then(r=>say(`Finding ${proposal.finding} of ${proposal.repo} is filed as ${r.url}, as approved.`))
+    .catch(err=>say(`Finding ${proposal.finding} could not be filed (${String((err as Error)?.message??err).slice(0,300)}).`));
+   return;
+  }
   if((asked as ProjectProposal).kind==='project'){
    const proposal=asked as ProjectProposal;
    let outcome:string;
@@ -119,7 +137,27 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
    emit('room.message',PROPOSALS_ROOM,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',text,mentions:[]},false);
   });
  }
+
+ // The lead asks the operators to file a finding as an issue. Nothing is filed until one approves.
+ function proposeFinding(who:Speaker,p:{finding:number,why?:string}):{proposed:true,request:number,room:string,already?:true}|{finding:number,url:string|null,already:true}{
+  if(!filer)throw new Refused('invalid','Not available');
+  const f=filer.get(p.finding);
+  if(!f)throw new Refused('not-found',`No finding ${p.finding}`);
+  if(f.state==='filed')return {finding:f.id,url:f.issue_url,already:true};
+  if(f.state!=='open')throw new Refused('invalid',`Finding ${f.id} is ${f.state}: only an open finding is filed`);
+  const proposal:FindingProposal={kind:'finding',finding:f.id,repo:f.repo,title:f.title,...p.why?{why:p.why.slice(0,500)}:{}};
+  const had=open(proposal);
+  if(had!==null)return {proposed:true,request:had,room:PROPOSALS_ROOM,already:true};
+  store.write(emit=>createRoom(emit,store,PROPOSALS_ROOM,false));
+  const text=[`The lead (${who.kind==='lead'?who.name:'a token'}) proposes filing finding ${f.id} of ${f.repo} as a GitHub issue:`,'',
+   `> ${f.severity}${f.path?` ${f.path}${f.line?`:${f.line}`:''}`:''}: ${f.title}`,
+   `Reported ${f.reports} time${f.reports===1?'':'s'} by agents outside their task.`,
+   p.why?`Why: ${p.why.slice(0,500)}`:'',
+   '','Answer approve to file it (an unlabelled issue: no work starts by itself), or deny.'].filter((l,i,a)=>l!==''||a[i-1]!=='').join('\n');
+  const q=rooms.ask(who,PROPOSALS_ROOM,'operators',text,{options:['approve','deny'],proposal});
+  return {proposed:true,request:q.seq,room:PROPOSALS_ROOM};
+ }
  store.listen(e=>{try{decide(e)}catch{}});
- return {propose,proposeProject};
+ return {propose,proposeProject,proposeFinding};
 }
 export type Proposals=ReturnType<typeof proposals>;

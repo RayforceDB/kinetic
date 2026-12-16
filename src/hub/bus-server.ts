@@ -17,6 +17,8 @@ import type {Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
+import type {Findings} from './findings';
+import type {Retro} from './retro';
 import {itemOf,mentionsIn,taskOf} from './rooms';
 import {nodes as nodeViews} from './nodes';
 
@@ -35,7 +37,7 @@ export type Peer={
 export type BusOptions={pingMs?:number,proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
- access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,
+ access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,
  sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
 type Socket=ServerWebSocket<Peer>;
 
@@ -363,6 +365,50 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     return options.proposals.proposeProject(person(p)!,{repo:r.repo,active:r.active});
    }
    return options.projects.set(r.repo,r.active,p.kind==='person'?{login:p.login!}:{token:p.name!,scope:tokenScope(db,p.name!)});
+  }
+  // Findings (findings.ts): the hub's operators see every project's, maintainers their projects'. They and
+  // operator tokens file, dismiss, reopen and merge; the lead's token proposes filing (an operator approves)
+  // and may dismiss and merge.
+  if(method==='findings.list'||method==='finding.file'||method==='finding.dismiss'||method==='finding.reopen'||method==='finding.merge'){
+   const f=options.findings,access=options.access;
+   const r=check[method](params) as Record<string,any>|null;
+   if(!r||!f)throw new Refused('invalid',`${method} takes ${method==='findings.list'?'{repo?, state?}':method==='finding.merge'?'{id, into}':method==='finding.dismiss'?'{id, why}':'{id, why?}'}`);
+   const w=who(p),lead=p.kind==='token'&&tokenScope(db,p.name!)==='lead';
+   const actor=p.kind==='person'?{login:p.login!}:{token:p.name!,scope:p.kind==='token'?tokenScope(db,p.name!):''};
+   if(p.kind!=='token'&&!(p.kind==='person'&&access))throw new Refused('denied','Sign in to see findings');
+   const mayIn=async(repo:string)=>p.kind==='token'||(await access!.prepare(w,[repo]),access!.maintains(w,repo));
+   if(method==='findings.list'){
+    const q=r as {repo?:string,state?:'open'|'all'};
+    if(q.repo)return mayIn(q.repo).then(ok=>{if(!ok)throw new Refused('denied',`Only maintainers of ${q.repo} and the hub's operators see its findings`);return {findings:f.list({repos:[q.repo!],state:q.state})}});
+    if(p.kind==='token'||access!.operator(w))return {findings:f.list({state:q.state})};
+    return access!.prepare(w).then(()=>{
+     const mine=db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1').all().map(x=>x.full_name).filter(x=>access!.maintains(w,x));
+     return {findings:f.list({repos:mine,state:q.state})};
+    });
+   }
+   const repo=f.repoOf(r.id);
+   if(!repo)throw new Refused('not-found',`No finding ${r.id}`);
+   return mayIn(repo).then(async ok=>{
+    if(!ok)throw new Refused('denied',`Only maintainers of ${repo} and the hub's operators decide its findings`);
+    if(method==='finding.file'){
+     if(lead){if(!options.proposals)throw new Refused('invalid','Not available');return options.proposals.proposeFinding(person(p)!,{finding:r.id,...r.why?{why:r.why}:{}})}
+     return f.file(r.id,actor,r.why??null).catch(e=>{throw e instanceof ItemsError?new Refused('invalid',e.message):e});
+    }
+    if(method==='finding.dismiss')return f.dismiss(r.id,r.why,actor);
+    if(method==='finding.reopen')return f.reopen(r.id,actor);
+    return f.merge(r.id,r.into,actor);
+   });
+  }
+  // Recommendations of retrospectives (retro.ts): for the operators and tokens.
+  if(method==='recommendations.list'||method==='recommendation.decide'){
+   const rt=options.retro;
+   const r=check[method](params) as Record<string,any>|null;
+   if(!r||!rt)throw new Refused('invalid',method==='recommendations.list'?'recommendations.list takes {repo?, state?}':'recommendation.decide takes {id, state, note?, into?}');
+   if(!(p.kind==='token'||(p.kind==='person'&&options.access?.operator(who(p)))))
+    throw new Refused('denied',p.kind==='anonymous'?'Sign in as an operator to see recommendations':'Only the hub\'s operators see recommendations');
+   const actor=p.kind==='person'?{login:p.login!}:{token:p.name!,scope:tokenScope(db,p.name!)};
+   if(method==='recommendations.list')return {enabled:rt.enabled,recommendations:rt.list({repos:r.repo?[r.repo]:null,state:r.state})};
+   return r.state==='merged'?rt.merge(r.id,r.into,actor):rt.decide(r.id,r.state,r.note,actor);
   }
   if(method==='room.post'||method==='room.read'||method==='room.route'){
    const speaker=person(p);

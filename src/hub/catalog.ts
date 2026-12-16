@@ -6,6 +6,7 @@ import benchmarkMd from '../../roles/benchmark.md' with {type:'text'};
 import designMd from '../../roles/design.md' with {type:'text'};
 import docsMd from '../../roles/docs.md' with {type:'text'};
 import fixMd from '../../roles/fix.md' with {type:'text'};
+import retroMd from '../../roles/retro.md' with {type:'text'};
 import reviewMd from '../../roles/review.md' with {type:'text'};
 import triageMd from '../../roles/triage.md' with {type:'text'};
 import verifyMd from '../../roles/verify.md' with {type:'text'};
@@ -51,7 +52,9 @@ export function parseRole(text:string,file='role'):CatalogRole{
 }
 
 export const catalog:readonly CatalogRole[]=Object.freeze(
- [triageMd,designMd,fixMd,docsMd,reviewMd,verifyMd,benchmarkMd].map((t,i)=>parseRole(t as unknown as string,`roles/${['triage','design','fix','docs','review','verify','benchmark'][i]}.md`)));
+ [triageMd,designMd,fixMd,docsMd,reviewMd,verifyMd,benchmarkMd,retroMd].map((t,i)=>parseRole(t as unknown as string,`roles/${['triage','design','fix','docs','review','verify','benchmark','retro'][i]}.md`)));
+// The role the hub gives itself when a draft ends (retro.ts, KINETIC_HUB_RETRO): never given by the lead.
+export const RETRO='retro';
 const byName=new Map(catalog.map(r=>[r.name,r]));
 export const catalogRole=(name:string)=>byName.get(name)??null;
 

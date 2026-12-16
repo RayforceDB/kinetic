@@ -267,6 +267,19 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    const b=r.body as any;
    return {repo:p.full_name,number,id:b?.id??null,url:typeof b?.html_url==='string'?b.html_url:null};
   },
+  // Opens an issue as the App (a finding filed, findings.ts): unlabelled, so it is no work until someone gives it.
+  async createIssue(repo:string,title:string,text:string){
+   const p=project(repo);
+   need();
+   if(typeof title!=='string'||!title.trim())throw new ItemsError('invalid','An issue needs a title');
+   const r=await call(p.installation_id,'POST',`/repos/${p.full_name}/issues`,{title:title.trim().slice(0,256),body:coordinatorBody(text.slice(0,60_000))});
+   if(r.status===410)throw new ItemsError('invalid',`${p.full_name} has issues turned off`);
+   if(r.status!==201&&r.status!==200)throw new ItemsError('unavailable',`GitHub answered ${r.status}`);
+   const b=r.body as any;
+   if(!Number.isSafeInteger(b?.number))throw new ItemsError('unavailable','GitHub did not say which issue it opened');
+   api.invalidate(p.full_name);
+   return {repo:p.full_name,number:b.number as number,url:typeof b?.html_url==='string'?b.html_url as string:`https://github.com/${p.full_name}/issues/${b.number}`};
+  },
   // Merges a pull request through the App (HUB.md, The lead). Refused, with the reason, when it is a draft,
   // closed, conflicting, its head moved from sha, the method is not allowed, or (unless force) its checks
   // (the base branch's required ones when GitHub says which) fail or have not finished. A branch Kinetic

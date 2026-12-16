@@ -371,10 +371,11 @@ export function coordinator(store:Store,origin?:string){
     return {id,created:true};
    });
   },
-  // Ends every live task of an item (all roles, or one), for example when it closes.
+  // Ends every live task of an item (all roles, or one), for example when it closes. A retrospective
+  // (retro.ts) looks back at an item that ended, so its closing leaves it running; only naming the role ends it.
   cancelItem(repo:string,number:number,reason:string,roleName?:string){
    return store.write(emit=>{
-    const rows=db.query<Task,[string,number]>(`SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND ${live}`).all(repo,number).filter(t=>!roleName||t.role===roleName);
+    const rows=db.query<Task,[string,number]>(`SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND ${live}`).all(repo,number).filter(t=>roleName?t.role===roleName:t.role!=='retro');
     for(const t of rows){stop(emit,t,'cancelled',reason);emit('task.cancelled',String(t.id),{reason},true)}
     return rows.length;
    });

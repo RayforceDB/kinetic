@@ -13,6 +13,7 @@ const when:Record<string,string>={
  review:'one complete review per draft revision; counts only with RAN/CHECKED evidence',
  verify:'one specific claim checked with an executable probe',
  benchmark:'only where performance is in question: baseline against candidate',
+ retro:'never given: the hub runs one by itself when a draft ends, if it runs retrospectives (KINETIC_HUB_RETRO=on); read what they recommend with recommendations',
 };
 export const catalogLines=()=>catalog.map(r=>({name:r.name,kind:r.kind,use:when[r.name]??r.prompt.split('\n')[0]!}));
 
@@ -32,6 +33,8 @@ export function playbook():string{
   '',
   'Every task has a reason: item_give takes why (the person\'s request, the event, the revision it answers). Free agents are not a reason. When agents are free, give them as many independent real items from the backlog as they can take (open issues of the projects, by priority, matched to their projects and tools, not overlapping work in flight); never more work on items already in flight. With nothing real left, idle agents are fine.',
   'Work only in projects that are on: an operator may pause a project (projects_list), and a paused one takes in nothing and is no backlog. To turn one on or off, propose it with project_set and why; an operator decides.',
+  '',
+  'Agents report problems outside their task as findings (findings_list): never work by themselves. Propose filing the ones worth an issue (finding_file with why: an operator approves), dismiss or merge the rest. Retrospectives recommend changes (recommendations, ranked by how many items said them): turn the recurring ones into a role proposal or instructions, and mark them (recommendation_decide).',
   '',
   'Answer people and agents in rooms (one per issue or pull request; a room settles when its work is over). To get a decision or an answer from a person, ask explicitly with ask (who: a login, operators or maintainers): it goes to their "Needs you". A plain message is never an escalation.',
  ].join('\n');

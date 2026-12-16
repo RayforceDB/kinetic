@@ -201,7 +201,7 @@ test('roles: anyone reads them with their prompts; only operators define or remo
   expect(list.defaults).toEqual({pr:'review',issue:'fix'});
   expect(list.roles.map((r:any)=>[r.name,r.label,r.builtin,r.default_for])).toEqual([['fix','kinetic:fix',false,['issue']],['review','kinetic:review',false,['pr']]]);
   // Built in: the catalog's roles where its prompts are in force (the hub's start installs them; this hub did not).
-  expect(list.builtin).toEqual(['triage','design','fix','docs','review','verify','benchmark']);
+  expect(list.builtin).toEqual(['triage','design','fix','docs','review','verify','benchmark','retro']);
   expect(list.roles.map((r:any)=>r.kind)).toEqual(['writes','reads']);
   // The world's task used fix and is still live.
   expect(list.roles[0]).toMatchObject({version:1,tasks:{total:1,live:1}});

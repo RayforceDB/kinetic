@@ -31,6 +31,8 @@ import {prStatus} from './prs';
 import {metrics as makeMetrics} from './metrics';
 import {retention} from './retention';
 import {drafts as makeDrafts,defaultRounds} from './drafts';
+import {findings as makeFindings} from './findings';
+import {retro as makeRetro} from './retro';
 import {GITHUB_LATEST,releases as makeReleases} from './releases';
 // Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
@@ -74,6 +76,8 @@ export type Options={
  catalog?:boolean,
  // Whether a repository the GitHub App newly reaches starts active or paused (KINETIC_HUB_PROJECTS_DEFAULT; registry.ts).
  projects?:{default?:ProjectsDefault},
+ // A retrospective (role retro) of every draft that ends (retro.ts; KINETIC_HUB_RETRO). Off by default.
+ retro?:boolean,
 };
 
 // Requests per client address per minute.
@@ -138,15 +142,18 @@ export function createHub(options:Options){
  // Projects on and off: turning one on takes in its labelled items, as at start-up (projects.ts).
  const switcher=projectSwitch(store,{reconcile:repo=>github.reconcileProject(repo),log});
  // The lead's role_define and project_set ask the operators (proposals.ts).
- const roleProposals=proposals(store,coord,rooms,acl,switcher);
- const bus=makeBus(store,coord,rooms,{proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure});
+ // Findings agents report outside their task, and retrospectives of drafts that ended (findings.ts, retro.ts).
+ const found=makeFindings(store,{items:app?items:null});
+ const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
+ const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
+ const bus=makeBus(store,coord,rooms,{proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros});
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active');
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -207,7 +214,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,projects:switcher,
+  store,coord,rooms,bus,publish,prs,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,projects:switcher,findings:found,retro:retros,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();

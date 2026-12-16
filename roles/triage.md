@@ -17,3 +17,5 @@ End your report with these lines, which the hub reads (one per line, plain text)
 - `ACCEPT: ...` one line per acceptance criterion. The fix and its reviews get them with their task.
 
 Do not change code. Your report is the result. If the issue needs a decision from a person (scope, behaviour, compatibility), ask for it in the room explicitly instead of guessing.
+
+A problem you notice outside your task (a bug elsewhere, a broken test, a stale document) is not fixed here: report it on a line of its own, which the hub keeps for people to file as an issue or dismiss, `FINDING: <low|medium|high> <path[:line]> — <title>` (`FINDING: medium src/io.ts:88 — read() ignores a short read`), with its evidence on the lines right after it (what you saw, how to reproduce it). Only problems you saw, once each; a finding never becomes work by itself. FINDING lines go before any VERDICT line.

@@ -24,6 +24,9 @@ import {builtinRefusal} from './catalog';
 import {catalogLines,playbook} from './playbook';
 import type {Proposals} from './proposals';
 import type {ProjectSwitch} from './projects';
+import type {Findings,FindingState} from './findings';
+import type {RecState,Retro} from './retro';
+import {RETRO} from './catalog';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator and lead tokens steer the hub,
@@ -52,7 +55,7 @@ class ToolError extends Error{}
 
 export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
  publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>},
- prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch};
+ prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
 class Already{constructor(readonly value:Record<string,unknown>){}}
@@ -98,6 +101,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   return v.trim();
  };
  const draftsArg=()=>{if(!options.drafts)throw new ToolError('Not available');return options.drafts};
+ const findingsArg=()=>{if(!options.findings)throw new ToolError('Not available');return options.findings};
+ const retroArg=()=>{if(!options.retro)throw new ToolError('Not available');return options.retro};
+ const findingId=(v:unknown)=>{if(!Number.isSafeInteger(v)||(v as number)<1)throw new ToolError('id is a finding or recommendation number');return v as number};
  const instructionsArg=(v:unknown,blank=false)=>{
   if(typeof v!=='string'||(!blank&&!v.trim())||Buffer.byteLength(v.trim())>limits.instructions)throw new ToolError(`instructions are ${blank?'':'1 to '}${limits.instructions} bytes of text`);
   return v;
@@ -234,6 +240,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     trivial:{...B,description:'A writer on an issue without triage: the lead says the issue is trivial, and why says why'}},['repo','number','role']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number),role=String(a.role??'');
+    if(role===RETRO)throw new ToolError('retro is not given: the hub opens one by itself when a draft ends, if the hub runs retrospectives (KINETIC_HUB_RETRO); read them with recommendations');
     if(a.trivial!==undefined&&typeof a.trivial!=='boolean')throw new ToolError('trivial is true or false');
     const trivial=a.trivial===true;
     let why=whyArg(a.why,c);
@@ -406,6 +413,36 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const r=await options.publish.publishDraft(repo,number,a.why.trim(),by(c)??{});
     audit('action.draft_publish',`${repo}#${number}`,{repo,number,why:a.why.trim(),revision:r.revision,published:r.published,...r.pull_url?{pull_url:r.pull_url}:{}},c);
     return r;
+   }},
+  'findings_list':{description:'Problems agents noticed outside their task and reported on FINDING lines (severity, path and line, title, evidence), kept per project, deduplicated by path and title, with how many tasks reported each and which. state: open (default: not yet filed or dismissed), filed (with the issue\'s URL), dismissed (with why), merged (into another) or all. A finding is never work by itself: file the ones worth an issue (finding_file), dismiss the rest (finding_dismiss), merge two that are the same (finding_merge). An issue filed this way is unlabelled, like any other: give it to agents only when a person asks or it is real backlog.',
+   inputSchema:obj({repo:S,state:{type:'string',enum:['open','filed','dismissed','merged','all']},limit:{...I,minimum:1,maximum:500}}),
+   run:a=>{const f=findingsArg();return {findings:f.list({repos:a.repo===undefined?null:[repoArg(a.repo)],state:a.state as FindingState|'all'|undefined,limit:a.limit})}}},
+  'finding_file':{description:'File an open finding as a GitHub issue of its project, through the App (its title, severity, place and evidence; unlabelled, so no work starts). From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the issue is filed when one approves; why says why it deserves an issue. Nothing is ever filed by itself.',
+   inputSchema:obj({id:I,why:{type:'string',maxLength:whyLimit}},['id']),
+   run:async(a,c)=>{
+    const f=findingsArg(),n=findingId(a.id),why=typeof a.why==='string'&&a.why.trim()?a.why.trim().slice(0,whyLimit):undefined;
+    if(c.kind==='brain'&&c.scope==='lead'){
+     if(!options.proposals)throw new ToolError('Not available');
+     return options.proposals.proposeFinding(speaker(c),{finding:n,...why?{why}:{}});
+    }
+    return f.file(n,by(c)!,why??null);
+   }},
+  'finding_dismiss':{description:'Dismiss an open finding, saying why (not a problem, already known, not worth an issue). It stays listed with state dismissed and the reason; a person may reopen it on the board.',
+   inputSchema:obj({id:I,why:{type:'string',maxLength:whyLimit}},['id','why']),
+   run:(a,c)=>findingsArg().dismiss(findingId(a.id),a.why,by(c)!)},
+  'finding_merge':{description:'Merge an open finding into another of the same project that is the same problem: its reports count on that one, and later reports of its path and title too.',
+   inputSchema:obj({id:I,into:I},['id','into']),
+   run:(a,c)=>findingsArg().merge(findingId(a.id),findingId(a.into),by(c)!)},
+  'recommendations':{description:'What retrospectives recommend (role retro, when the hub runs them: KINETIC_HUB_RETRO=on): after each draft that ends, one task reads the item\'s record and writes RECOMMEND lines about a role (role:NAME), the lead\'s decisions (lead), what tasks should be told (instructions) or the project\'s docs (docs). Collected per project, deduplicated and ranked by how many items said each (items), with the retros that said it and what they cost. state: open (default), adopted, dismissed, merged or all. Turn the recurring ones into a role proposal (role_define), instructions or a docs task when a person asks, then mark them with recommendation_decide; one item\'s recommendation is an anecdote.',
+   inputSchema:obj({repo:S,state:{type:'string',enum:['open','adopted','dismissed','merged','all']},limit:{...I,minimum:1,maximum:500}}),
+   run:a=>{const r=retroArg();return {enabled:r.enabled,recommendations:r.list({repos:a.repo===undefined?null:[repoArg(a.repo)],state:a.state as RecState|'all'|undefined,limit:a.limit})}}},
+  'recommendation_decide':{description:'Mark a recommendation: adopted (note: what was done, such as the role proposal or instructions), dismissed (note: why), open again, or merged into another of the same project (into) that says the same.',
+   inputSchema:obj({id:I,state:{type:'string',enum:['adopted','dismissed','open','merged']},note:{type:'string',maxLength:whyLimit},into:I},['id','state']),
+   run:(a,c)=>{
+    const r=retroArg(),n=findingId(a.id);
+    if(a.state==='merged'){if(a.into===undefined)throw new ToolError('merged needs into: the recommendation it repeats');return r.merge(n,findingId(a.into),by(c)!)}
+    if(!['adopted','dismissed','open'].includes(a.state))throw new ToolError('state is adopted, dismissed, open or merged');
+    return r.decide(n,a.state,a.note,by(c)!);
    }},
   'metrics':{description:'How well Kinetic moves fixes to the default branch over a window (since, ms since the epoch; default the last 7 days), in one project or each: pull requests Kinetic opened that were merged into the default branch (merged_to_default; those merged into another branch, steps of a stack, are merged_intermediate and count for nothing else), the issues those merges closed, lead times between stages (issue opened, first agent on it, pull request opened, reviews done, merged: median and p90), time tasks waited in the queue, tokens and cost in all and per merged change; outcomes: drafts merged (and merged_as_published: no revision after their pull request opened), drafts closed unmerged, per merged fix its tasks, tokens and writer rounds, and discarded work (tasks superseded, stale, kept off a draft or on a draft closed unmerged, their share of the tasks opened, and duplicates refused); activity: counters of what ran (queue wait, tasks opened and done, rework, stale and thrown-away tasks), not a measure of the work. Judge the work by outcomes, merged fixes and lead times, not by how many tasks or reviews ran.',
    inputSchema:obj({repo:S,since:{...I,minimum:0},until:{...I,minimum:0}}),

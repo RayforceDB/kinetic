@@ -711,7 +711,63 @@ CREATE INDEX IF NOT EXISTS task_item ON task (lower(repo), number);`);
  db=>{
   if(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='projects'").get()&&!columns(db,'projects').has('paused'))db.run('ALTER TABLE projects ADD COLUMN paused INTEGER NOT NULL DEFAULT 0');
  },
+ // Version 24: findings and retrospectives (1.3.0, HUB.md, Findings; Retrospective). Idempotent, like 22.
+ db=>db.exec(learnDdl),
 ];
+// finding: a problem agents reported outside their task (FINDING lines), one per (project, key: its path and
+// normalized title); merged_into points at the finding a person merged it into. finding_report: which tasks
+// reported it. recommendation: a retrospective's RECOMMEND line, one per (project, key: what it is about and
+// its normalized text); recommendation_report: the retro tasks (and their items) that said it.
+export const learnDdl=`
+CREATE TABLE IF NOT EXISTS finding (
+ id INTEGER PRIMARY KEY,
+ repo TEXT NOT NULL,
+ key TEXT NOT NULL,
+ path TEXT,
+ line INTEGER,
+ severity TEXT NOT NULL CHECK (severity IN ('low','medium','high')),
+ title TEXT NOT NULL,
+ evidence TEXT,
+ state TEXT NOT NULL CHECK (state IN ('open','filed','dismissed','merged')),
+ merged_into INTEGER,
+ issue_url TEXT,
+ why TEXT,
+ decided_by TEXT,
+ reports INTEGER NOT NULL DEFAULT 1,
+ first_task INTEGER,
+ last_task INTEGER,
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS finding_key ON finding (lower(repo), key);
+CREATE TABLE IF NOT EXISTS finding_report (
+ finding INTEGER NOT NULL,
+ task INTEGER NOT NULL,
+ at INTEGER NOT NULL,
+ PRIMARY KEY (finding, task)
+) STRICT;
+CREATE TABLE IF NOT EXISTS recommendation (
+ id INTEGER PRIMARY KEY,
+ repo TEXT NOT NULL,
+ about TEXT NOT NULL,
+ key TEXT NOT NULL,
+ text TEXT NOT NULL,
+ state TEXT NOT NULL CHECK (state IN ('open','adopted','dismissed','merged')),
+ merged_into INTEGER,
+ note TEXT,
+ decided_by TEXT,
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS recommendation_key ON recommendation (lower(repo), key);
+CREATE TABLE IF NOT EXISTS recommendation_report (
+ recommendation INTEGER NOT NULL,
+ task INTEGER NOT NULL,
+ number INTEGER NOT NULL,
+ at INTEGER NOT NULL,
+ PRIMARY KEY (recommendation, task)
+) STRICT;
+`;
 export const draftDdl=`
 CREATE TABLE IF NOT EXISTS draft (
  id INTEGER PRIMARY KEY,

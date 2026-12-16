@@ -17,7 +17,9 @@ export type MergedPr={repo:string,number:number,url:string,task:string,role:stri
 // the tasks opened, apart from the duplicates the hub refused before they opened anything.
 export type Outcomes={drafts_merged:number,merged_as_published:{count:number,share:number|null},drafts_closed_unmerged:number,
  per_merged_fix:{tasks:number|null,tokens:number|null,rounds:number|null},
- discarded:{superseded:number,stale:number,kept_off_draft:number,closed_unmerged:number,tasks:number,share:number|null,duplicate_refusals:number}};
+ discarded:{superseded:number,stale:number,kept_off_draft:number,closed_unmerged:number,tasks:number,share:number|null,duplicate_refusals:number},
+ // Retrospectives (retro.ts) opened in the window and what they cost; not counted in the work above.
+ retro:{tasks:number,tokens:number,cost_usd:number}};
 // Activity: how much ran. Counters, not a measure of the work: judge it by outcomes and merged fixes.
 export type Activity={queue_wait:Spread,tasks:{opened:number,done:number},rework:{revise_tasks:number,per_merged:number|null},
  wasted:{stale:number,superseded:number,cancelled:number,abandoned:number}};
@@ -40,7 +42,7 @@ const round=(n:number,d=6)=>Math.round(n*10**d)/10**d;
 export function metrics(db:Database,now:()=>number=Date.now){
  // What one item of a repository cost: every task on it (subtasks included), from the first.
  const usage=(repo:string,numbers:number[])=>db.query<{tokens:number,cost:number},any[]>(`SELECT coalesce(sum(a.input_tokens+a.output_tokens),0) AS tokens,coalesce(sum(a.cost_usd),0) AS cost
-  FROM attempt a JOIN task t ON t.id=a.task WHERE lower(t.repo)=lower(?) AND t.number IN (${numbers.map(()=>'?').join(',')})`).get(repo,...numbers)!;
+  FROM attempt a JOIN task t ON t.id=a.task WHERE lower(t.repo)=lower(?) AND t.number IN (${numbers.map(()=>'?').join(',')}) AND t.role<>'retro'`).get(repo,...numbers)!;
  // When the hub first heard of an item (item.opened), or null when it never did.
  const openedAt=(repo:string,number:number)=>db.query<{ts:number},[string]>("SELECT min(ts) AS ts FROM event WHERE type='item.opened' AND subject=?").get(`${repo}#${number}`)?.ts??null;
 
@@ -63,7 +65,7 @@ export function metrics(db:Database,now:()=>number=Date.now){
     AND json_extract(data,'$.draft')=? AND json_extract(data,'$.kind')='pull_request'`).get(d.draft)?.rev??null;
    if(first!==null&&r.last===first)asPublished++;
    const numbers=[d.number,...d.pull_url?[pullNumber(d.pull_url)]:[]];
-   tasks+=db.query<{n:number},any[]>(`SELECT COUNT(*) AS n FROM task WHERE lower(repo)=lower(?) AND number IN (${numbers.map(()=>'?').join(',')})`).get(d.repo,...numbers)!.n;
+   tasks+=db.query<{n:number},any[]>(`SELECT COUNT(*) AS n FROM task WHERE lower(repo)=lower(?) AND number IN (${numbers.map(()=>'?').join(',')}) AND role<>'retro'`).get(d.repo,...numbers)!.n;
    tokens+=usage(d.repo,numbers).tokens;
    rounds+=Math.max(0,r.n-1);
   }
@@ -73,14 +75,18 @@ export function metrics(db:Database,now:()=>number=Date.now){
   const superseded=ids(`SELECT t.id FROM task t WHERE ${scope} AND t.state='superseded'`);
   const stale=ids(`SELECT t.id FROM task t WHERE ${scope} AND t.stale_at IS NOT NULL`);
   const kept=ids(`SELECT t.id FROM task t WHERE ${scope} AND EXISTS (SELECT 1 FROM event e WHERE e.type='draft.kept' AND e.subject=CAST(t.id AS TEXT))`);
-  const lost=ids(`SELECT t.id FROM task t JOIN draft d ON d.id=t.draft WHERE ${scope} AND d.state='closed' AND NOT ${mergedSQL}`);
+  const lost=ids(`SELECT t.id FROM task t JOIN draft d ON d.id=t.draft WHERE ${scope} AND t.role<>'retro' AND d.state='closed' AND NOT ${mergedSQL}`);
+  // Retrospectives of drafts (retro.ts): what looking back cost, apart from the work itself.
+  const retro=db.query<{tasks:number,tokens:number,cost:number},[string|null,number,number]>(`SELECT COUNT(DISTINCT t.id) AS tasks,coalesce(sum(a.input_tokens+a.output_tokens),0) AS tokens,
+   coalesce(sum(a.cost_usd),0) AS cost FROM task t LEFT JOIN attempt a ON a.task=t.id WHERE ${scope} AND t.role='retro' AND t.parent IS NULL`).get(repo,since,until)!;
   const all=new Set([...superseded,...stale,...kept,...lost]);
   const duplicates=db.query<{n:number},[string|null,number,number]>(`SELECT COUNT(*) AS n FROM event WHERE type='action.item_give' AND ts>=?2 AND ts<=?3
    AND (?1 IS NULL OR lower(json_extract(data,'$.repo'))=lower(?1)) AND (json_extract(data,'$.already') IS NOT NULL OR json_extract(data,'$.refused')='duplicate')`).get(repo,since,until)!.n;
   const m=merged.length;
   return {drafts_merged:m,merged_as_published:{count:asPublished,share:m?round(asPublished/m,3):null},drafts_closed_unmerged:unmerged.length,
    per_merged_fix:{tasks:m?round(tasks/m,2):null,tokens:m?Math.round(tokens/m):null,rounds:m?round(rounds/m,2):null},
-   discarded:{superseded:superseded.size,stale:stale.size,kept_off_draft:kept.size,closed_unmerged:lost.size,tasks:all.size,share:opened?round(all.size/opened,3):null,duplicate_refusals:duplicates}};
+   discarded:{superseded:superseded.size,stale:stale.size,kept_off_draft:kept.size,closed_unmerged:lost.size,tasks:all.size,share:opened?round(all.size/opened,3):null,duplicate_refusals:duplicates},
+   retro:{tasks:retro.tasks,tokens:retro.tokens,cost_usd:round(retro.cost)}};
  }
 
  function one(repo:string|null,since:number,until:number):Omit<Metrics,'since'|'until'|'repo'>{

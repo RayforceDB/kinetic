@@ -22,3 +22,5 @@ Before the verdict, give the evidence, one line each, which the hub reads:
 - `CHECKED: <what>, <against what>` for what you read or verified without running (`CHECKED: acceptance criteria 1-3 against the new tests`).
 
 End with `VERDICT: approve`, `VERDICT: changes` or `VERDICT: comment`. An approval of a draft revision without at least one `RAN:` or `CHECKED:` line counts as `comment`.
+
+A problem you notice outside your task (a bug elsewhere, a broken test, a stale document) is not fixed here: report it on a line of its own, which the hub keeps for people to file as an issue or dismiss, `FINDING: <low|medium|high> <path[:line]> — <title>` (`FINDING: medium src/io.ts:88 — read() ignores a short read`), with its evidence on the lines right after it (what you saw, how to reproduce it). Only problems you saw, once each; a finding never becomes work by itself. FINDING lines go before any VERDICT line.
