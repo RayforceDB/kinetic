@@ -256,7 +256,26 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
  // maintainer of the project or an operator, as for approvals). An issue closed, or the pull request
  // that published the draft closed or merged, closes the draft. The draft's pull request opened (its
  // task's publication, also on a retry) publishes the draft.
+ // draft.ready: once per revision, the moment nothing blocks its publication any more (a review at
+ // the current revision finished, or a newer revision whose required roles are none). The lead hears
+ // it on the bus topic items instead of asking draft_status again and again.
+ const announced=(d:number,rev:number)=>!!db.query("SELECT 1 FROM event WHERE type='draft.ready' AND json_extract(data,'$.draft')=? AND json_extract(data,'$.revision')=?").get(d,rev);
+ function checkReady(d:Draft){
+  void status(d.repo,d.number).then(s=>{
+   if(!s||!s.ready||announced(d.id,s.revision))return;
+   store.write(emit=>{
+    if(announced(d.id,s.revision))return;
+    emit('draft.ready',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:s.revision,verdicts:s.verdicts,...d.pull_url?{pull_url:d.pull_url}:{}},false);
+   });
+  }).catch(()=>{});
+ }
  store.listen(e=>{
+  if(e.type==='task.done'||e.type==='draft.revised'){
+   const id=e.type==='draft.revised'?Number(e.data?.draft):db.query<{draft:number|null},[number]>('SELECT draft FROM task WHERE id=?').get(Number(e.subject))?.draft;
+   const d=typeof id==='number'&&Number.isSafeInteger(id)?draftById(db,id):null;
+   if(d&&d.state!=='closed')checkReady(d);
+   return;
+  }
   if(e.type==='room.message'&&typeof e.data?.reply_to==='number'&&e.data.from?.kind==='person'&&['answer','message'].includes(e.data.kind??'message')){
    const d=db.query<Draft,[number]>("SELECT * FROM draft WHERE question=? AND state<>'closed'").get(e.data.reply_to);
    if(!d)return;

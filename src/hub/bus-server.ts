@@ -48,7 +48,7 @@ const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
 // Pipeline rules, defined, removed and fired (rules.ts): topic rules.
 const leadTopics=['items','results','capacity','rules'];
 const allTopics=new Set([...nodeTopics,...leadTopics,'all']);
-const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',hub:'capacity',rule:'rules'};
+const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',draft:'items',hub:'capacity',rule:'rules'};
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
 // Events after which an assignment may have become possible.

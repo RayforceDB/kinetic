@@ -1767,6 +1767,13 @@ pull request when the work is ready, and later only ready revisions of it.
   writer anyway.
 - **Why.** The lead's `item_give` needs `why`; a rule's task gets its rule
   and trigger. `task_get` shows `why`, `draft` and `draft_rev`.
+- **Events.** `draft.revised`, `draft.ready`, `draft.kept`, `draft.asked`,
+  `draft.granted`, `draft.publishing`, `draft.published` and `draft.closed`
+  (private, subject `OWNER/REPO#N`) go to the bus topic `items`, which lead
+  tokens and operators may subscribe to. `draft.ready {repo, number, draft,
+  revision, verdicts, pull_url?}` comes once per revision, the moment nothing
+  blocks its publication: the lead publishes on it instead of asking
+  `draft_status` again and again.
 
 The draft's room is its issue's room, `#owner/repo/N` (see [Rooms and
 approvals](#rooms-and-approvals)): an open draft with a revision not yet

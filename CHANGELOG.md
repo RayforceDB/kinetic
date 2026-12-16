@@ -3,6 +3,13 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.2.1
+
+- `draft.ready`: once per revision, the moment nothing blocks a draft's
+  publication, so the lead publishes on an event instead of asking
+  `draft_status` again and again. Draft events (`draft.*`) now go to the bus
+  topic `items`, which lead tokens subscribe to; before, only `all` had them.
+
 ## 1.2.0
 
 Work stays inside Kinetic until it is ready, without duplicates and without

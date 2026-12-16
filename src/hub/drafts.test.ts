@@ -69,6 +69,7 @@ test('an issue\'s result is a draft revision: reviewed inside Kinetic on drafts-
   expect(status).toMatchObject({revision:1,state:'open',required_roles:['review'],ready:false,
    verdicts:[{role:'review',task:String(review.id),verdict:'changes',current:true,by:'bob'}],rounds:{budget:3,granted:0,used:0,left:3}});
   expect(status.blockers.map((b:any)=>b.kind)).toEqual(['verdict-changes']);
+  expect(events(h,'draft.ready')).toEqual([]);
   await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Looks done.'})).rejects.toThrow('not ready at revision 1');
   // The lead must say why; a second reviewer at the same revision is already there.
   await expect(h.tool(lead,'item_give',{repo,number:6,role:'fix'})).rejects.toThrow('why is required');
@@ -94,6 +95,9 @@ test('an issue\'s result is a draft revision: reviewed inside Kinetic on drafts-
   await h.hub.publish.idle();
   status=await h.tool(lead,'draft_status',{repo,number:6});
   expect(status).toMatchObject({revision:2,ready:true,blockers:[],rounds:{used:1,left:2}});
+  // The lead hears it once, on the bus, instead of asking again and again.
+  for(let i=0;i<50&&!events(h,'draft.ready').length;i++)await Bun.sleep(10);
+  expect(events(h,'draft.ready')).toEqual([expect.objectContaining({subject:`${repo}#6`,repo,number:6,revision:2})]);
   expect(status.revisions.map((r:any)=>[r.n,r.files])).toEqual([[1,['src/a.ts']],[2,['src/a.ts','README.md']]]);
   // Published: one pull request from the writer of revision 2, crediting both writers' contributors, listing the verdict.
   const out=await h.tool(lead,'draft_publish',{repo,number:6,why:'Review approved revision 2.'});
