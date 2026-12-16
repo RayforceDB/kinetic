@@ -1,25 +1,34 @@
-# A Kinetic hub behind Caddy, which terminates TLS with automatic certificates.
-# Run from the directory holding this file and the Caddyfile; see HUB.md, "Quick start (Docker)".
-#   KINETIC_HUB_DOMAIN    the hub's DNS name, for example hub.example.org (in .env)
-#   KINETIC_HUB_VERSION   the hub image's tag (in .env): 1.2.3, 1.2 or latest (the default)
-#   ./config/hub.env      written by: docker compose run --rm hub init
+# A Kinetic hub, as `install.sh --hub` sets it up (HUB.md, "Install"). Run from the directory holding
+# this file, its .env and the Caddyfile; the kinetic-hub command does that for you.
+#   KINETIC_HUB_DOMAIN    the hub's DNS name, for example hub.example.org
+#   KINETIC_HUB_VERSION   the hub image's tag: 1.2.3 (the installer and the updater pin one)
+#   KINETIC_HUB_PORT      where the hub listens on this machine's loopback (default 8080), for your
+#                         own reverse proxy or for checks
+#   COMPOSE_PROFILES      caddy: Caddy terminates TLS with automatic certificates on ports 80 and 443.
+#                         Empty: bring your own proxy to 127.0.0.1:KINETIC_HUB_PORT.
+#   ./config/hub.env      written by: kinetic-hub init
+#   ./data                the database, its backups and the updater's directory (data/update)
 #
-# The image is the published ghcr.io/rayforcedb/kinetic-hub. To build it from a checkout instead,
-# run from packaging/hub with: docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+# To build the image from a checkout instead, run from packaging/hub with:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+name: kinetic-hub
 services:
   hub:
-    image: ghcr.io/rayforcedb/kinetic-hub:${KINETIC_HUB_VERSION:-latest}
+    image: ghcr.io/rayforcedb/kinetic-hub:${KINETIC_HUB_VERSION:?Set KINETIC_HUB_VERSION in .env, for example 1.1.0}
     restart: unless-stopped
     environment:
-      # Caddy is the only route to the hub, so its X-Forwarded-For is trusted.
+      # The proxy (Caddy or yours) is the only route to the hub, so its X-Forwarded-For is trusted.
       KINETIC_HUB_TRUST_PROXY: "true"
+      # The host updater (kinetic-hub update) and the hub meet in data/update.
+      KINETIC_HUB_UPDATER_DIR: /var/lib/kinetic-hub/update
     volumes:
       - ./config:/etc/kinetic-hub
-      - hub-data:/var/lib/kinetic-hub
-    expose:
-      - "8080"
+      - ./data:/var/lib/kinetic-hub
+    ports:
+      - "127.0.0.1:${KINETIC_HUB_PORT:-8080}:8080"
   caddy:
     image: caddy:2
+    profiles: [caddy]
     restart: unless-stopped
     depends_on:
       - hub
@@ -34,6 +43,5 @@ services:
       - caddy-data:/data
       - caddy-config:/config
 volumes:
-  hub-data:
   caddy-data:
   caddy-config:

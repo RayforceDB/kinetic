@@ -1,0 +1,10 @@
+# An operator asked for an update on the board or through the brain's hub_update tool.
+[Unit]
+Description=Kinetic hub update requests
+
+[Path]
+PathExists=@DIR@/data/update/request
+Unit=kinetic-hub-update.service
+
+[Install]
+WantedBy=paths.target

@@ -8,47 +8,152 @@ fail() {
     printf 'kinetic: %s\n' "$*" >&2
     exit 1
 }
-# Explicit opt-in only. Normal node installation (including kinetic update)
-# never touches systemd. The administrator trusts this installer and green main.
+# install.sh --hub [--domain=NAME] [--proxy[=PORT]] [--dir=DIR]: installs a Kinetic hub on a Linux
+# server with Docker Compose, Caddy for TLS (or your own proxy) and the host command kinetic-hub,
+# which updates it from GitHub releases (HUB.md, "Install"). Run as root. Run it again to repair or
+# re-pin an install; an existing config/hub.env is kept.
 if [ "${1:-}" = --hub ]; then
-    [ "$#" = 1 ] || fail 'usage: install.sh --hub'
-    PATH=/usr/local/bin:/usr/bin:/bin
-    export PATH
-    [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] || fail 'hub migration requires Linux and administrator privileges'
-    [ -x /usr/local/bin/bun ] && [ -x /usr/bin/git ] && [ -x /usr/bin/flock ] || fail 'hub migration needs system Bun, Git and flock'
-    umask 077
-    cd /
-    stage=$(mktemp -d /var/tmp/kinetic-installer.XXXXXXXX)
-    trap 'rm -rf -- "$stage"' EXIT
-    trap 'exit 1' INT TERM HUP
-    # Resolve the current tested revision before loading its migration code.
-    checked_main() {
-        env -i PATH="$PATH" /usr/local/bin/bun --no-install --no-env-file -e '
-          const repo="RayforceDB/kinetic", signal=AbortSignal.timeout(45000);
-          const get=async path=>{
-            const r=await fetch("https://api.github.com/repos/"+repo+path,{signal,redirect:"error",proxy:false,headers:{"user-agent":"kinetic-install","cache-control":"no-cache"}});
-            if(!r.ok)throw Error("GitHub check failed: "+r.status);
-            return r.json();
-          };
-          const ref=await get("/git/ref/heads/main"), head=ref.object.sha;
-          if(ref.ref!=="refs/heads/main"||ref.object.type!=="commit"||!(/^[a-f0-9]{40}$/).test(head))throw Error("Invalid main");
-          const runs=await get("/actions/workflows/test.yml/runs?event=push&branch=main&head_sha="+head), run=runs.workflow_runs[0];
-          const green=x=>x?.head_sha===head&&x.status==="completed"&&x.conclusion==="success";
-          if(runs.total_count!==1||runs.workflow_runs.length!==1||!green(run)||run.path!==".github/workflows/test.yml"||run.head_branch!=="main"||run.event!=="push"||run.repository.full_name!==repo||run.head_repository.full_name!==repo||!Number.isSafeInteger(run.id)||!Number.isSafeInteger(run.run_attempt))throw Error("Main test run missing or not green");
-          const data=await get(`/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
-          const suite=data.jobs.filter(j=>j.name==="Kinetic suite");
-          if(data.total_count!==data.jobs.length||suite.length!==1||!green(suite[0])||suite[0].run_id!==run.id||suite[0].run_attempt!==run.run_attempt)throw Error("Kinetic suite not green");
-          console.log(head+":"+run.id+":"+run.run_attempt);
-        '
+    shift
+    hub_dir=/opt/kinetic-hub domain= proxy= port=
+    for arg in "$@"; do
+        case "$arg" in
+            --domain=*) domain=${arg#--domain=} ;;
+            --proxy) proxy=yes ;;
+            --proxy=*) proxy=yes port=${arg#--proxy=} ;;
+            --dir=*) hub_dir=${arg#--dir=} ;;
+            *) fail "usage: install.sh --hub [--domain=hub.example.org] [--proxy[=PORT]] [--dir=/opt/kinetic-hub]" ;;
+        esac
+    done
+    case "$hub_dir" in /*) ;; *) fail '--dir must be an absolute path' ;; esac
+    [ "$(uname -s)" = Linux ] || fail 'A hub runs on Linux.'
+    [ "$(id -u)" = 0 ] || fail 'Installing a hub needs root: curl -fsSL https://kinetic.rayforcedb.com/install.sh | sudo sh -s -- --hub'
+    command -v systemctl >/dev/null 2>&1 || fail 'A hub install needs systemd for its updater.'
+    for tool in curl sha256sum tar gzip flock; do
+        command -v "$tool" >/dev/null 2>&1 || fail "Install $tool first."
+    done
+    # Questions come from the terminal even when this script arrives on a pipe.
+    if [ -r /dev/tty ] && (: < /dev/tty) 2>/dev/null; then tty=/dev/tty; else tty=; fi
+    ask() { # ask VARIABLE QUESTION [DEFAULT]
+        [ -n "$tty" ] || fail "$2: give it as a flag, there is no terminal to ask on"
+        if [ -n "${3:-}" ]; then printf '%s [%s]: ' "$2" "$3" > "$tty"; else printf '%s: ' "$2" > "$tty"; fi
+        IFS= read -r answer < "$tty" || answer=
+        [ -n "$answer" ] || answer=${3:-}
+        eval "$1=\$answer"
     }
-    pin=$(checked_main) || fail 'cannot verify main; existing hub unchanged'
-    clean_git() {
-        env -i PATH=/usr/bin:/bin HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=https GIT_TERMINAL_PROMPT=0 /usr/bin/git -c core.hooksPath=/dev/null -c http.followRedirects=false -c fetch.fsckObjects=true "$@"
-    }
-    clean_git clone -q --single-branch --branch main --no-tags --template= https://github.com/RayforceDB/kinetic.git "$stage/source"
-    cd "$stage/source"
-    [ "$(clean_git rev-parse HEAD)" = "${pin%%:*}" ] && [ "$(checked_main)" = "$pin" ] || fail 'main or its checks changed; existing hub unchanged'
-    env -i PATH="$PATH" HOME=/root /bin/bash packaging/hub/migrate.sh </dev/null
+
+    version=${KINETIC_VERSION:-latest}
+    if [ "$version" = latest ]; then
+        url=$(curl -q -fsS -o /dev/null -w '%{redirect_url}' --proto '=https' https://github.com/RayforceDB/kinetic/releases/latest) ||
+            fail 'Could not reach GitHub to find the latest release.'
+        version=${url##*/tag/v}
+    fi
+    printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "KINETIC_VERSION must look like 1.2.3 (got $version)."
+
+    if ! command -v docker >/dev/null 2>&1; then
+        ask reply 'Docker is not installed. Install it now with Docker'"'"'s script from get.docker.com? (y/n)' y
+        case "$reply" in [yY]*) curl -fsSL https://get.docker.com | sh || fail 'Installing Docker failed.' ;;
+            *) fail 'Install Docker (https://docs.docker.com/engine/install/) and run this again.' ;; esac
+    fi
+    docker compose version >/dev/null 2>&1 || fail 'Docker Compose v2 is missing (the docker-compose-plugin package).'
+    systemctl enable --now docker >/dev/null 2>&1 || true
+
+    stage=$(mktemp -d)
+    trap 'rm -rf "$stage"' 0
+    trap 'exit 1' HUP INT TERM
+    base="https://github.com/RayforceDB/kinetic/releases/download/v$version"
+    for asset in SHA256SUMS kinetic-hub-docker.tar.gz; do
+        curl -q -fsSL --proto '=https' --proto-redir '=https' -o "$stage/$asset" "$base/$asset" ||
+            fail "Could not download $asset of release $version (releases before 1.1.0 have no Docker install)."
+    done
+    want=$(awk '$2 == "kinetic-hub-docker.tar.gz" || $2 == "*kinetic-hub-docker.tar.gz" { print tolower($1) }' "$stage/SHA256SUMS")
+    [ ${#want} = 64 ] && [ "$(sha256sum < "$stage/kinetic-hub-docker.tar.gz" | cut -d' ' -f1)" = "$want" ] ||
+        fail 'SHA-256 mismatch for kinetic-hub-docker.tar.gz.'
+    mkdir "$stage/bundle"
+    gzip -dc "$stage/kinetic-hub-docker.tar.gz" | tar -xf - -C "$stage/bundle"
+    if [ -e /usr/local/bin/kinetic-hub ] && ! grep -q 'install.sh --hub set up with Docker Compose' /usr/local/bin/kinetic-hub 2>/dev/null; then
+        fail '/usr/local/bin/kinetic-hub is another program (a hub binary under systemd?). Stop that hub and move it away first.'
+    fi
+
+    printf 'Installing Kinetic hub %s in %s\n' "$version" "$hub_dir"
+    install -d -m 755 "$hub_dir"
+    # The hub runs as uid 65532 in its image; its config, key and database belong to it.
+    install -d -o 65532 -g 65532 -m 700 "$hub_dir/config" "$hub_dir/data" "$hub_dir/data/backups" "$hub_dir/data/update"
+    env_file="$hub_dir/.env"
+    get() { [ -f "$env_file" ] && sed -n "s/^$1=//p" "$env_file" | tail -n 1 || true; }
+    [ -n "$domain" ] || domain=$(get KINETIC_HUB_DOMAIN)
+    [ -n "$domain" ] || ask domain 'The hub'"'"'s domain name (its DNS A/AAAA record must point at this server), for example hub.example.org'
+    domain=${domain#https://}; domain=${domain%%/*}
+    printf '%s' "$domain" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$' || fail "Not a domain name: $domain"
+    profiles=$(get COMPOSE_PROFILES)
+    [ -n "$port" ] || port=$(get KINETIC_HUB_PORT)
+    if [ -n "$proxy" ]; then profiles=
+    elif [ ! -f "$env_file" ]; then
+        if command -v ss >/dev/null 2>&1 && ss -Htln '( sport = :443 or sport = :80 )' | grep -q .; then
+            printf '%s\n' 'Ports 80 or 443 are in use here, so the hub goes behind your own proxy (nginx, Caddy, ...).'
+            profiles=
+        else profiles=caddy; fi
+    fi
+    if [ -z "$profiles" ] && [ -z "$port" ]; then ask port 'Port on 127.0.0.1 for your proxy to forward to' 8080; fi
+    [ -n "$port" ] || port=8080
+    printf '%s' "$port" | grep -Eq '^[0-9]+$' || fail "Not a port: $port"
+    auto=$(get KINETIC_HUB_AUTO_UPDATE)
+    {
+        printf '# Kinetic hub, written by install.sh --hub. kinetic-hub update changes KINETIC_HUB_VERSION.\n'
+        printf 'KINETIC_HUB_DOMAIN=%s\nKINETIC_HUB_VERSION=%s\nKINETIC_HUB_PORT=%s\nCOMPOSE_PROFILES=%s\nKINETIC_HUB_AUTO_UPDATE=%s\n' \
+            "$domain" "$version" "$port" "$profiles" "${auto:-true}"
+    } > "$env_file.new"
+    chmod 600 "$env_file.new"
+    mv -f "$env_file.new" "$env_file"
+    cp "$stage/bundle/docker-compose.yml" "$stage/bundle/Caddyfile" "$hub_dir/"
+    for unit in kinetic-hub-update.service kinetic-hub-update.timer kinetic-hub-update.path; do
+        sed "s#@DIR@#$hub_dir#g" "$stage/bundle/systemd/$unit" > "/etc/systemd/system/$unit"
+    done
+    sed "s#@DIR@#$hub_dir#g" "$stage/bundle/kinetic-hub" > /usr/local/bin/.kinetic-hub.new
+    chmod 755 /usr/local/bin/.kinetic-hub.new
+    mv -f /usr/local/bin/.kinetic-hub.new /usr/local/bin/kinetic-hub
+    compose() { (cd "$hub_dir" && docker compose "$@"); }
+    compose pull --quiet || fail "Could not pull the hub image for $version."
+
+    if [ ! -f "$hub_dir/config/hub.env" ]; then
+        printf '\n%s\n' 'Now the GitHub App (HUB.md, "Register the GitHub App"): its private key, App ID, Client ID and client secret.'
+        key=
+        while :; do
+            ask key 'Path to the GitHub App private key (.pem)'
+            [ -f "$key" ] && grep -q 'BEGIN .*PRIVATE KEY' "$key" && break
+            printf '%s\n' "Not a private key file: $key" > "${tty:-/dev/stderr}"
+            [ -n "$tty" ] || exit 1
+        done
+        install -o 65532 -g 65532 -m 600 "$key" "$hub_dir/config/github-app.pem"
+        [ -n "$tty" ] || fail 'Configuring the hub asks questions: run the installer from a terminal.'
+        compose run --rm hub init --origin="https://$domain" --github-app-key=/etc/kinetic-hub/github-app.pem < "$tty" ||
+            fail 'kinetic-hub init failed; fix the answer and run the installer again.'
+    else
+        printf '%s\n' "Keeping the configuration in $hub_dir/config/hub.env."
+    fi
+    compose run --rm -T hub check || printf '%s\n' 'Some checks failed (above). The hub starts anyway; fix them and run: kinetic-hub check'
+    compose up -d --remove-orphans || fail 'Could not start the hub.'
+    systemctl daemon-reload
+    systemctl enable --now kinetic-hub-update.timer kinetic-hub-update.path >/dev/null 2>&1 ||
+        printf '%s\n' 'Could not enable the updater units; automatic updates are off until: systemctl enable --now kinetic-hub-update.timer kinetic-hub-update.path'
+    printf '%s' 'Waiting for the hub to become healthy'
+    i=0
+    while [ $i -lt 36 ]; do
+        c=$(compose ps -q hub)
+        [ -n "$c" ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$c" 2>/dev/null)" = healthy ] && break
+        printf .; sleep 5; i=$((i + 1))
+    done
+    printf '\n'
+    [ $i -lt 36 ] || fail 'The hub did not become healthy. See: kinetic-hub logs'
+    printf '\nKinetic hub %s is running: https://%s\n' "$version" "$domain"
+    if [ -z "$profiles" ]; then
+        printf 'Point your proxy for %s at http://127.0.0.1:%s (WebSockets on /bus included), for example with nginx:\n' "$domain" "$port"
+        printf '  location / { proxy_pass http://127.0.0.1:%s; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade;\n' "$port"
+        printf '               proxy_set_header Connection upgrade; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; }\n'
+    else
+        printf 'Caddy gets its TLS certificate on first visit; ports 80 and 443 must be reachable.\n'
+    fi
+    printf '%s\n' "Its files are in $hub_dir. Manage it with kinetic-hub: status, logs, update, token create NAME, role list, ..." \
+        'It updates itself to each new release within its major version (kinetic-hub update off turns that off).'
     exit 0
 fi
 

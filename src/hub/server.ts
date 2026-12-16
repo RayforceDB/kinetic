@@ -1,4 +1,5 @@
 import type {UpdateControl} from './update-control';
+import {hostUpdater} from './updater';
 import type {Database} from 'bun:sqlite';
 import type {Server} from 'bun';
 import {pairing} from './device-pair';
@@ -37,7 +38,8 @@ export {checkOrigin};
 // behind a TLS-terminating proxy as with Bun terminating TLS itself.
 
 export type Options={
- updates?:UpdateControl,
+ // Hub updates for the board and MCP: a control, or the host updater's directory (updater.ts).
+ updates?:UpdateControl|{dir:string},
  db:Database,
  origin:string,           // public https origin, for example https://kinetic.example.org
  verifier:string,         // SHA-256 hex of the operator's random 64-hex password
@@ -108,7 +110,9 @@ export function createHub(options:Options){
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,log});
  const measure=makeMetrics(options.db,now);
- const {updates}=options;
+ const updates=options.updates&&'dir' in options.updates
+  ?hostUpdater({dir:options.updates.dir,current:pkg.version,latest:()=>release.latest(),now})
+  :options.updates;
  const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure});
  const publish=publisher(store,coord,app,log,options.publish);
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline);

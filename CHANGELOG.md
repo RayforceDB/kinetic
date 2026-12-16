@@ -5,6 +5,26 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Hub installer and updates.** `install.sh --hub` installs a hub from
+  scratch on a Linux server: Docker (installed if missing, after asking),
+  Docker Compose with Caddy for TLS or your own proxy (`--proxy`), the GitHub
+  App key and `kinetic-hub init`, a health check, and the host command
+  `kinetic-hub` (`status`, `update`, `update auto|off`, `logs`, and every hub
+  command in its container). The hub updates itself from releases: a systemd
+  timer installs each new release of its major version within the hour, and
+  operators ask for one on the board (Nodes, "Update this hub"), with the
+  brain's `hub_update` tool or `sudo kinetic-hub update`. The updater checks
+  the release against `SHA256SUMS`, pulls the image while the hub serves,
+  backs up the database, and goes back to the previous release and its
+  database when the new one does not become healthy. Releases carry the new
+  asset `kinetic-hub-docker.tar.gz`. The setting `KINETIC_HUB_UPDATER_DIR`
+  connects the hub to its updater. HUB.md, Install and Updates.
+- The compose file keeps the database in `./data` next to it instead of the
+  `hub-data` volume. A hub started from the earlier compose file: copy the
+  volume's files to `data/` (owned by 65532) before using the new one.
+- The managed systemd hub that ran source from green main (supervisor,
+  `install.sh --hub` migration) is replaced by the above and removed.
+
 - Review reports stay in Kinetic task rooms instead of generating GitHub
   comments on each check.
 - A correction on one of Kinetic's pull requests no longer opens another

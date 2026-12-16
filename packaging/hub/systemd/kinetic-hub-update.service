@@ -1,0 +1,12 @@
+# Updates the Kinetic hub in @DIR@ (kinetic-hub update): started by the timer for automatic
+# updates and by the path unit when the board or the brain asks for an update.
+[Unit]
+Description=Kinetic hub update
+Documentation=https://github.com/RayforceDB/kinetic/blob/main/HUB.md#updates
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/kinetic-hub update --service
+TimeoutStartSec=30min

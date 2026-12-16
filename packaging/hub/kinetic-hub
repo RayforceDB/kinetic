@@ -1,0 +1,274 @@
+#!/bin/sh
+# kinetic-hub: runs and updates a Kinetic hub that install.sh --hub set up with Docker Compose
+# (HUB.md, "Install"). It lives at /usr/local/bin/kinetic-hub and runs as root.
+#
+#   kinetic-hub status             the running version, the newest release, health and updates
+#   kinetic-hub update             install the newest release now
+#   kinetic-hub update auto|off    turn automatic updates on (the default) or off
+#   kinetic-hub logs [-f]          the hub's log
+#   kinetic-hub restart|stop|start
+#   kinetic-hub COMMAND ...        any other command goes to the hub in its container:
+#                                  token create NAME, role list, check, backup FILE, version, ...
+#
+# Updates come from GitHub releases of RayforceDB/kinetic. The updater downloads the release's
+# kinetic-hub-docker.tar.gz, checks it against SHA256SUMS, pulls the new image while the old hub
+# keeps serving, backs up the database, then replaces the container. When the new hub is not
+# healthy within three minutes it goes back to the previous release and its database. Automatic
+# updates (a systemd timer, hourly) stay within the running major version; `kinetic-hub update`
+# goes to the newest release. The board's "Update this hub" and the brain's hub_update tool write
+# data/update/request, which a systemd path unit turns into an update.
+set -eu
+umask 022
+
+repo=RayforceDB/kinetic
+dir=${KINETIC_HUB_DIR:-@DIR@}
+case "$dir" in /*) ;; *) dir=/opt/kinetic-hub ;; esac
+health_wait=${KINETIC_HUB_HEALTH_WAIT:-180}
+# What install.sh replaces with the hub's directory, spelled so that this line survives it.
+placeholder='@''DIR@'
+# Where the command and the updater's units live (tests point these elsewhere).
+bin=${KINETIC_HUB_BIN:-/usr/local/bin/kinetic-hub}
+units=${KINETIC_HUB_UNITS:-/etc/systemd/system}
+releases=${KINETIC_HUB_RELEASES:-https://github.com/$repo/releases}
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'kinetic-hub: %s\n' "$*" >&2; exit 1; }
+
+[ -f "$dir/docker-compose.yml" ] && [ -f "$dir/.env" ] ||
+    fail "no hub installed in $dir (install one with: curl -fsSL https://kinetic.rayforcedb.com/install.sh | sudo sh -s -- --hub)"
+
+compose() { (cd "$dir" && docker compose "$@"); }
+env_get() { sed -n "s/^$1=//p" "$dir/.env" | tail -n 1; }
+env_set() {
+    tmp="$dir/.env.tmp.$$"
+    { grep -v "^$1=" "$dir/.env" || true; printf '%s=%s\n' "$1" "$2"; } > "$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$dir/.env"
+}
+need_root() { [ "$(id -u)" = 0 ] || fail "$1 needs root: sudo kinetic-hub $1"; }
+
+# 0 when version $1 is newer than $2.
+newer() {
+    [ "$1" != "$2" ] || return 1
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" = "$1" ]
+}
+is_version() { printf '%s' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; }
+
+# The newest published release, from the redirect of /releases/latest (no API rate limit).
+latest_release() {
+    url=$(curl -q -fsS -o /dev/null -w '%{redirect_url}' --proto '=https' --max-time 30 \
+        "$releases/latest") || return 1
+    v=${url##*/tag/v}
+    is_version "$v" || return 1
+    printf '%s\n' "$v"
+}
+
+container() { compose ps -q hub 2>/dev/null | head -n 1; }
+health() {
+    c=$(container)
+    [ -n "$c" ] || { echo stopped; return; }
+    docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$c" 2>/dev/null || echo unknown
+}
+wait_healthy() {
+    waited=0
+    while [ "$waited" -lt "$health_wait" ]; do
+        case "$(health)" in
+            healthy) return 0 ;;
+            unhealthy|exited|dead|stopped) [ "$waited" -ge 20 ] && return 1 ;;
+        esac
+        sleep 5
+        waited=$((waited + 5))
+    done
+    return 1
+}
+
+# What the board shows (the hub reads data/update/status.json).
+status_dir="$dir/data/update"
+status() {
+    phase=$1 from=$2 to=$3 detail=$(printf '%s' "$4" | tr -d '"\\' | tr '\n\t' '  ')
+    auto=false
+    [ "$(env_get KINETIC_HUB_AUTO_UPDATE)" = false ] || auto=true
+    [ -d "$status_dir" ] || return 0
+    at=$(($(date +%s) * 1000))
+    printf '{"phase":"%s","from":"%s","to":"%s","detail":"%s","at":%s,"auto":%s}\n' \
+        "$phase" "$from" "$to" "$detail" "$at" "$auto" > "$status_dir/.status.$$"
+    chmod 644 "$status_dir/.status.$$"
+    mv -f "$status_dir/.status.$$" "$status_dir/status.json"
+    case "$phase" in idle) ;; *) say "$detail" ;; esac
+}
+
+download() {
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 300 \
+        -o "$work/$1" "$releases/download/v$2/$1"
+}
+verify() {
+    want=$(awk -v a="$1" '$2 == a || $2 == "*" a { print tolower($1) }' "$work/SHA256SUMS")
+    [ "$(printf '%s\n' "$want" | wc -l)" = 1 ] && [ ${#want} = 64 ] || return 1
+    [ "$(sha256sum < "$work/$1" | cut -d' ' -f1)" = "$want" ]
+}
+
+# Puts the files of a release bundle (unpacked in $1) in place.
+install_bundle() {
+    for f in docker-compose.yml Caddyfile; do
+        cp "$1/$f" "$dir/.$f.new" && mv -f "$dir/.$f.new" "$dir/$f"
+    done
+    for unit in kinetic-hub-update.service kinetic-hub-update.timer kinetic-hub-update.path; do
+        sed "s#$placeholder#$dir#g" "$1/systemd/$unit" > "$units/.$unit.new"
+        mv -f "$units/.$unit.new" "$units/$unit"
+    done
+    sed "s#$placeholder#$dir#g" "$1/kinetic-hub" > "$bin.new"
+    chmod 755 "$bin.new"
+    mv -f "$bin.new" "$bin"
+    systemctl daemon-reload 2>/dev/null || true
+}
+
+# update MODE: manual (kinetic-hub update, or a request from the board) or auto (the timer).
+update() {
+    mode=$1
+    current=$(env_get KINETIC_HUB_VERSION)
+    status checking "$current" '' 'Looking for a new release'
+    if ! latest=$(latest_release); then
+        status idle "$current" '' 'Could not reach GitHub to look for a release; trying again later'
+        [ "$mode" = auto ] && return 0 || fail 'could not reach GitHub'
+    fi
+    if ! newer "$latest" "$current"; then
+        status idle "$current" '' "Up to date: $current is the newest release"
+        [ "$mode" = auto ] || say "Up to date: $current is the newest release."
+        return 0
+    fi
+    if [ "$mode" = auto ]; then
+        if [ "${latest%%.*}" != "${current%%.*}" ]; then
+            status idle "$current" "$latest" "$latest is a new major version: kinetic-hub update installs it"
+            return 0
+        fi
+        if [ "$(env_get KINETIC_HUB_SKIP)" = "$latest" ]; then
+            status idle "$current" "$latest" "$latest did not start here and was rolled back; kinetic-hub update tries again"
+            return 0
+        fi
+    fi
+
+    work=$(mktemp -d "$dir/.update.XXXXXX")
+    trap 'rm -rf "$work"' 0
+    status pulling "$current" "$latest" "Downloading Kinetic hub $latest"
+    if ! download SHA256SUMS "$latest" || ! download kinetic-hub-docker.tar.gz "$latest" || ! verify kinetic-hub-docker.tar.gz; then
+        status idle "$current" "$latest" "Could not download or verify release $latest; trying again later"
+        [ "$mode" = auto ] && return 0 || fail "could not download or verify release $latest"
+    fi
+    mkdir "$work/bundle"
+    gzip -dc "$work/kinetic-hub-docker.tar.gz" | tar -xf - -C "$work/bundle"
+    [ -f "$work/bundle/docker-compose.yml" ] || fail "release $latest has no docker-compose.yml"
+    # Pull while the old hub keeps serving. Right after a release its image may still be building.
+    if ! (cd "$dir" && KINETIC_HUB_VERSION=$latest docker compose -f "$work/bundle/docker-compose.yml" pull --quiet hub); then
+        status idle "$current" "$latest" "The image for $latest is not published yet; trying again later"
+        [ "$mode" = auto ] && return 0 || fail "the image for $latest is not published yet; try again in a while"
+    fi
+
+    status updating "$current" "$latest" "Updating from $current to $latest"
+    backup=
+    if [ "$(health)" = healthy ]; then
+        name="before-$latest-$(date -u +%Y%m%dT%H%M%SZ).db"
+        if compose exec -T hub kinetic-hub backup "/var/lib/kinetic-hub/backups/$name" >/dev/null; then
+            backup="$dir/data/backups/$name"
+        else
+            status failed "$current" "$latest" 'Could not back up the database; not updating'
+            return 1
+        fi
+    fi
+    mkdir -p "$dir/.previous"
+    cp -p "$dir/docker-compose.yml" "$dir/Caddyfile" "$dir/.env" "$dir/.previous/"
+    cp -p "$bin" "$dir/.previous/kinetic-hub"
+    install_bundle "$work/bundle"
+    env_set KINETIC_HUB_VERSION "$latest"
+    compose up -d --remove-orphans --quiet-pull >/dev/null 2>&1 || true
+    if wait_healthy; then
+        env_set KINETIC_HUB_SKIP ''
+        status idle "$latest" '' "Updated from $current to $latest"
+        docker image rm "ghcr.io/rayforcedb/kinetic-hub:$current" >/dev/null 2>&1 || true
+        # Keep the five newest pre-update backups.
+        ls -1t "$dir"/data/backups/before-*.db 2>/dev/null | tail -n +6 | while read -r old; do rm -f "$old"; done
+        return 0
+    fi
+
+    # The new hub did not become healthy: back to the previous release and its database.
+    log=$(compose logs --no-color --tail 5 hub 2>/dev/null | tail -n 3 | cut -c1-300)
+    compose stop hub >/dev/null 2>&1 || true
+    cp -p "$dir/.previous/docker-compose.yml" "$dir/.previous/Caddyfile" "$dir/"
+    cp -p "$dir/.previous/.env" "$dir/.env"
+    cp -p "$dir/.previous/kinetic-hub" "$bin.old" && mv -f "$bin.old" "$bin"
+    if [ -n "$backup" ] && [ -f "$backup" ]; then
+        owner=$(stat -c %u:%g "$dir/data/hub.db")
+        cp "$backup" "$dir/data/hub.db.restore"
+        rm -f "$dir/data/hub.db-wal" "$dir/data/hub.db-shm"
+        mv -f "$dir/data/hub.db.restore" "$dir/data/hub.db"
+        chown "$owner" "$dir/data/hub.db"
+        chmod 600 "$dir/data/hub.db"
+    fi
+    env_set KINETIC_HUB_SKIP "$latest"
+    compose up -d --remove-orphans >/dev/null 2>&1 || true
+    if wait_healthy; then
+        status rolled-back "$current" "$latest" "$latest did not become healthy, so the hub went back to $current. Last log lines: $log"
+    else
+        status failed "$current" "$latest" "$latest did not become healthy and $current did not start again either. See: kinetic-hub logs"
+    fi
+    return 1
+}
+
+locked_update() {
+    need_root update
+    exec 9>"$dir/.update.lock"
+    flock -n 9 || fail 'an update is already running'
+    update "$1"
+}
+
+command=${1:-status}
+case "$command" in
+    update)
+        case "${2:-}" in
+            '') locked_update manual ;;
+            auto|on) need_root 'update auto'; env_set KINETIC_HUB_AUTO_UPDATE true
+                status idle "$(env_get KINETIC_HUB_VERSION)" '' 'Automatic updates are on'
+                say 'Automatic updates are on: the hub installs each new release of its major version within the hour.' ;;
+            off) need_root 'update off'; env_set KINETIC_HUB_AUTO_UPDATE false
+                status idle "$(env_get KINETIC_HUB_VERSION)" '' 'Automatic updates are off'
+                say 'Automatic updates are off: kinetic-hub update installs the newest release.' ;;
+            # The systemd service: a request from the board first, else the timer's automatic check.
+            --service)
+                need_root update
+                exec 9>"$dir/.update.lock"
+                flock -n 9 || exit 0
+                if [ -e "$status_dir/request" ]; then
+                    rm -f "$status_dir/request"
+                    update manual
+                elif [ "$(env_get KINETIC_HUB_AUTO_UPDATE)" != false ]; then
+                    update auto
+                fi ;;
+            *) fail 'usage: kinetic-hub update [auto|off]' ;;
+        esac ;;
+    status)
+        current=$(env_get KINETIC_HUB_VERSION)
+        say "Kinetic hub $current in $dir: $(health)"
+        domain=$(env_get KINETIC_HUB_DOMAIN)
+        [ -z "$domain" ] || say "Address: https://$domain"
+        if latest=$(latest_release); then
+            if newer "$latest" "$current"; then say "Newest release: $latest (kinetic-hub update installs it)"
+            else say 'Newest release: this one'; fi
+        fi
+        if [ "$(env_get KINETIC_HUB_AUTO_UPDATE)" = false ]; then say 'Automatic updates: off (kinetic-hub update auto turns them on)'
+        else say 'Automatic updates: on (kinetic-hub update off turns them off)'; fi
+        if [ -f "$status_dir/status.json" ]; then
+            last=$(sed -n 's/.*"detail":"\([^"]*\)".*/\1/p' "$status_dir/status.json")
+            [ -z "$last" ] || say "Last update check: $last"
+        fi ;;
+    logs) shift; compose logs "$@" hub ;;
+    restart|stop|start) need_root "$command"; compose "$command" ;;
+    up) need_root up; compose up -d --remove-orphans ;;
+    help|-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)
+        # Everything else is the hub's own command line, in the running container (or a new one).
+        if [ -t 0 ] && [ -t 1 ]; then tty=; else tty=-T; fi
+        if [ -n "$(container)" ]; then
+            compose exec $tty hub kinetic-hub "$@"
+        else
+            compose run --rm $tty hub "$@"
+        fi ;;
+esac

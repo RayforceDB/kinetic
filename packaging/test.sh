@@ -8,11 +8,6 @@ export KINETIC_CONTAINER=kinetic-fixture-node
 
 packaging_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root="$packaging_dir/.."
-# Exercise the stock Linux hub installer before PATH is changed to fixture stand-ins.
-if [ "$(uname -s)" = Linux ] && [ "$(id -u)" != 0 ]; then
-  bun "$packaging_dir/hub-entry-test.mjs"
-  bash "$packaging_dir/hub-migration-test.sh"
-fi
 fixture_dir=$(mktemp -d)
 trap 'rm -rf "$fixture_dir"' 0
 trap 'exit 1' HUP INT TERM
@@ -29,6 +24,8 @@ build_tools="$fixture_dir/build-tools"
 mkdir -p "$fixture_repo/packaging/node" "$fixture_repo/src/node" "$fixture_repo/src/shared" "$fixture_repo/src/hub" "$build_tools"
 cp "$packaging_dir/build.sh" "$fixture_repo/packaging/"
 cp "$packaging_dir/node/kinetic" "$packaging_dir/node/Dockerfile" "$fixture_repo/packaging/node/"
+mkdir -p "$fixture_repo/packaging/hub"
+cp -R "$packaging_dir/hub/docker-compose.yml" "$packaging_dir/hub/Caddyfile" "$packaging_dir/hub/kinetic-hub" "$packaging_dir/hub/systemd" "$fixture_repo/packaging/hub/"
 cp "$root/package.json" "$root/tsconfig.json" "$root/install.sh" "$fixture_repo/"
 printf '%s\n' 'console.log("fixture");' > "$fixture_repo/src/node/kinetic.ts"
 printf '%s\n' 'test fixture' > "$fixture_repo/src/node/kinetic.test.ts"
@@ -53,8 +50,8 @@ STUB
 chmod +x "$build_tools/bun"
 PATH="$build_tools:$PATH" sh "$fixture_repo/packaging/build.sh" > /dev/null
 release_dir="$fixture_repo/packaging/dist"
-check [ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d '[:space:]')" = 5 ]
-for asset in kinetic kinetic-node.tar.gz install.sh kinetic-hub-linux-x64 kinetic-hub-linux-arm64; do
+check [ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d '[:space:]')" = 6 ]
+for asset in kinetic kinetic-node.tar.gz install.sh kinetic-hub-docker.tar.gz kinetic-hub-linux-x64 kinetic-hub-linux-arm64; do
     grep -q "  $asset\$" "$release_dir/SHA256SUMS"
 done
 check [ "$("$release_dir/kinetic-hub-linux-x64")" = kinetic-hub-linux-x64 ]
@@ -66,6 +63,10 @@ has src/node/kinetic.ts "$fixture_dir/context.txt"
 has src/shared/bus.ts "$fixture_dir/context.txt"
 lacks kinetic.test.ts "$fixture_dir/context.txt"
 lacks src/hub "$fixture_dir/context.txt"
+gzip -dc "$release_dir/kinetic-hub-docker.tar.gz" | tar -tf - > "$fixture_dir/hub-bundle.txt"
+for f in docker-compose.yml Caddyfile kinetic-hub systemd/kinetic-hub-update.service systemd/kinetic-hub-update.timer systemd/kinetic-hub-update.path; do
+    has "$f" "$fixture_dir/hub-bundle.txt"
+done
 
 # ---------- install.sh ----------
 install_tools="$fixture_dir/install-tools"
@@ -549,4 +550,5 @@ check [ "$(grep -c 'kinetic await-update$' "$calls")" -eq 2 ]
 contains 'The Kinetic container is gone' "$engine_dir/out"
 lacks 'sleep 21600' "$wrapper"
 
+sh "$packaging_dir/hub-update-test.sh"
 printf '%s\n' 'Offline packaging fixtures passed.'
