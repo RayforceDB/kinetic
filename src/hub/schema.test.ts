@@ -167,3 +167,15 @@ for(const custom of [false,true])test(`version 16 ${custom?'preserves an edited'
  const events=db.query<{data:string,public:number},[]>("SELECT data,public FROM event WHERE type='role.defined' AND subject='fix'").all();
  expect(events.map(e=>({...JSON.parse(e.data),public:e.public}))).toEqual(custom?[]:[{prompt:defaultRoles.fix,version:5,public:0}]);
 });
+
+test('version 18 gives tasks their scope; a pull request opened before it is a fix (null)',()=>{
+ const db=new Database(':memory:'),from=17;
+ for(let v=0;v<from;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,pull_url) VALUES ('o/r','issue',6,'abc','fix','t','done',1,'https://github.com/o/r/pull/7')");
+ expect(migrate(db)).toEqual({from,to:schemaVersion});
+ expect(db.query('SELECT scope,pull_url FROM task').get()).toEqual({scope:null,pull_url:'https://github.com/o/r/pull/7'});
+ // Applied twice (a module that already added the column), nothing changes.
+ migrations[from]!(db);
+ db.run("UPDATE task SET scope='docs'");
+ expect(db.query('SELECT scope FROM task').get()).toEqual({scope:'docs'});
+});

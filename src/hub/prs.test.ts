@@ -284,3 +284,31 @@ test('pr_status: a stacked pull request whose base branch has a slash (kinetic/t
   expect(s.blockers).toContainEqual({kind:'dependency',detail:expect.stringContaining('feat&x=1')});
  }finally{await h.stop()}
 });
+test("pr_status links a Kinetic fix's issue, not one its partial work leaves open",async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
+ gh.items.get(repo)!.push({number:6,title:'Document and fix the writer',labels:['kinetic:fix'],user},{number:9,title:'Crash',labels:['kinetic:fix'],user});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  const token=createToken(h.db,'brain');
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:2,projects:'all'});
+  const patches:Record<number,string>={
+   6:'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# Project\n+# Project: the reader\n',
+   9:'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-export const a=1;\n+export const a=2;\n'};
+  for(let i=0;i<2;i++){
+   const a=await c.next('task.assign');
+   await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch:patches[h.hub.coord.task(Number(a.task))!.number]!});
+  }
+  await h.hub.publish.idle();
+  const linked:Record<number,number[]>={};
+  for(const p of gh.pulls){
+   gh.items.get(repo)!.push({number:p.number,title:p.title,body:p.body,labels:[],user,pr:{head:gh.refs.get(`${repo} ${p.head}`)!,headRef:p.head}});
+   const issue=Number(/#(\d+)/.exec(p.title)![1]);
+   linked[issue]=(await h.tool(token,'pr_status',{repo,number:p.number})).linked_issues;
+  }
+  expect(linked).toEqual({6:[],9:[9]});
+ }finally{await h.stop()}
+});
+

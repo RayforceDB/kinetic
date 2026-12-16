@@ -2,6 +2,7 @@ import type {Coordinator,Task} from './coordinator';
 import {ItemsError,type ProjectItems} from './project-items';
 import {writerAtHead,type Rules} from './rules';
 import type {Emit,HubEvent,Store} from './store';
+import {scopeStored} from './scope';
 
 // One pull request's way to a merge, at its current head (HUB.md, Pull request status): which of
 // Kinetic's roles ran there and what they concluded (task.verdict), which are running or queued and on
@@ -132,7 +133,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const g=record(record(gql?.repository)?.pullRequest);
   const reviewDecision=typeof g?.reviewDecision==='string'?g.reviewDecision:null,mergeStateStatus=typeof g?.mergeStateStatus==='string'?g.mergeStateStatus:null;
   const linked=linkedIssues(pr.body,number);
-  if(origin?.kind==='issue'&&!linked.includes(origin.number))linked.unshift(origin.number);
+  // A Kinetic fix closes its issue; partial work (scope.ts, task.scope) leaves it open.
+  if(origin?.kind==='issue'&&!scopeStored(origin).partial&&!linked.includes(origin.number))linked.unshift(origin.number);
   // What the project's rules want done at this head.
   const required=rules?(await rules.required({repo,kind:'pr',number,head,base:baseRef,draft:pr.draft===true,
    bot:pr.user?.type==='Bot'||String(pr.user?.login??'').endsWith('[bot]'),labels,url,kinetic})).map(x=>x.role):[];

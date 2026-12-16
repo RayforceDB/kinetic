@@ -25,6 +25,21 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 - The managed systemd hub that ran source from green main (supervisor,
   `install.sh --hub` migration) is replaced by the above and removed.
 
+- Partial work on an issue no longer closes it (#33). A pull request whose
+  patch touches only documentation, only tests, or whose final message has
+  a line `SCOPE: partial`, is titled "Docs for #N", "Tests for #N", "Docs
+  and tests for #N" or "Part of #N" and says it leaves the issue open,
+  instead of "Fixes #N"; `SCOPE: fix` keeps a docs-only fix closing its
+  issue. The path rules are conservative: an ambiguous path is neither docs
+  nor tests, so its patch closes the issue as before (HUB.md, Publishing).
+  The scope is kept with the pull request (`task.scope`, schema version 18),
+  so it holds after the patch is compacted; partial work does not make a
+  later fix `fixed-elsewhere`, and `pr_status` does not list its issue in
+  `linked_issues`. A closing keyword in an issue's or a corrected pull
+  request's own title ("Fixes #6 regression", "Fix #5: ...") is broken with
+  a zero-width space, so only the reference Kinetic writes closes anything,
+  correction commits included. A branch an earlier attempt left with
+  "Fix #N" is reported, not rewritten.
 - Review reports stay in Kinetic task rooms instead of generating GitHub
   comments on each check.
 - A correction on one of Kinetic's pull requests no longer opens another

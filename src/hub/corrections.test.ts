@@ -2,6 +2,7 @@ import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
 import {createToken} from './tokens';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
+import {linkedIssues} from './prs';
 
 // A pull request task's patch is a correction: one commit appended to the branch of the Kinetic pull
 // request it was done for, never another pull request. Verification, retries after a lost answer and
@@ -353,5 +354,20 @@ for(const prior of ['pushed','lost response','unlanded'])test(`reopened writer c
   expect(events(h,'room.message').filter(e=>e.report===id&&e.attempt===2).map(e=>e.text)).toEqual(['Replacement']);
   expect(gh.calls.slice(before).filter(c=>!c.startsWith('GET '))).toEqual([]);
   expect(gh.fileAt(repo,branch,'NOTES.md')).toBe('notes\n');
+ }finally{await h.stop()}
+});
+
+test('a correction of a pull request titled "Fix #6: ..." does not close #6 again from its commit (#33)',async()=>{
+ const {gh,h,c,branch}=await kineticPull();
+ try{
+  await label(h,gh,'kinetic:fix');
+  const fix=await finishNext(c,'Added a README line.',readme);
+  await h.hub.publish.idle();
+  const sha=h.hub.coord.task(fix)!.correction_sha!;
+  expect(gh.refs.get(`${repo} ${branch}`)).toBe(sha);
+  const message=gh.commits.get(sha)!.message;
+  expect(message.split('\n')[0]!.replaceAll('​','')).toBe('Follow up on #1000: Fix #6: Crash on empty input');
+  expect(linkedIssues(message,0)).toEqual([]);
+  expect(h.hub.coord.task(fix)!.scope??null).toBeNull();
  }finally{await h.stop()}
 });

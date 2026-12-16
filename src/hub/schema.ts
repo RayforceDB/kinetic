@@ -642,6 +642,10 @@ export const migrations:((db:Database)=>void)[]=[
  },
  // Version 17: the brain token that placed a hold. NULL protects legacy and operator holds.
  db=>{if(!columns(db,'node').has('hold_brain'))db.run('ALTER TABLE node ADD COLUMN hold_brain TEXT')},
+ // Version 18: how much of its issue a task's pull request does (task.scope, scope.ts: fix, docs, tests,
+ // docs-tests or part), written with pull_url when the pull request is opened, so it outlives the patch
+ // it was read from. Null for pull requests opened before it: those said "Fixes #N".
+ db=>{if(!columns(db,'task').has('scope'))db.run('ALTER TABLE task ADD COLUMN scope TEXT')},
 ];
 export const prStateDdl=`
 CREATE TABLE IF NOT EXISTS pr_state (

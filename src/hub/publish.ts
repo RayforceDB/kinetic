@@ -2,6 +2,7 @@ import {createRoom,taskRoom,textLimit} from './rooms';
 import {GitHubError,type GitHubApp} from './github-app';
 import {clip,redoneSQL,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,patchContained,PatchError} from './patch';
+import {references,scopeKey,scopeOf,type Scope} from './scope';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import {roleFor} from './github-events';
@@ -151,7 +152,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
 
  // The task's patch as one commit on parent (whose tree is baseTree), crediting every contributor.
- async function commit(t:Task,inst:number,people:{login:string,account:number}[],files:ReturnType<typeof reader>,parent:string,baseTree:string){
+ // subject: the first line of its message (references in scope.ts), never a closing keyword it did not mean.
+ async function commit(t:Task,inst:number,people:{login:string,account:number}[],files:ReturnType<typeof reader>,parent:string,baseTree:string,subject:string){
   const repo=t.repo;
   const changes=await applyPatch(t.patch,files(baseTree));
   if(!changes.length)throw new PatchError('The patch changes nothing');
@@ -164,7 +166,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    items.push({path:c.path,mode:c.mode,type:'blob',sha:blob?.sha});
   }
   const newTree=record((await call(inst,'POST',`/repos/${repo}/git/trees`,{base_tree:baseTree,tree:items})).body);
-  const message=[`${t.kind==='issue'?'Fix':'Follow up on'} #${t.number}: ${t.title}`.slice(0,200),'',
+  const message=[subject.slice(0,200),'',
    `Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',...people.map(trailer)].join('\n');
   const made=record((await call(inst,'POST',`/repos/${repo}/git/commits`,{message,tree:newTree?.sha,parents:[parent]})).body)?.sha;
   if(typeof made!=='string'||!/^[0-9a-f]{40}$/.test(made))throw Error('Invalid commit response');
@@ -239,7 +241,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   let sha=made;
   if(!sha){
    const {tree}=await commitAt(inst,repo,t.ref);
-   const created=await commit(t,inst,people,reader(inst,repo),t.ref,tree);
+   // A correction follows up on its pull request: the title it quotes ("Fix #5: ...") must not close #5 again.
+   const created=await commit(t,inst,people,reader(inst,repo),t.ref,tree,references(t,{partial:false}).subject);
    current();
    store.write(emit=>{
     db.run("UPDATE task SET correction_sha=?,correction='pending' WHERE id=?",[created,t.id]);
@@ -282,22 +285,43 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // A task-scoped PR, branch or saved correction may predate the replacement
  // patch. Only attest to the attempt when we built the commit from this result.
  const writeAttempt=(t:Task,fresh:boolean)=>fresh&&redone(t.id)?{attempt:t.attempts}:{};
- function savePull(t:Task,url:string,fresh=false){
+ // An issue task's scope is saved in the same write as its link: the patch it was read from is compacted
+ // after 30 days (retention.ts), and a link saved without it would read as a fix.
+ function savePull(t:Task,url:string,fresh=false,scope?:Scope){
   store.write(emit=>{
-   db.run('UPDATE task SET pull_url=?,publish_error=NULL WHERE id=?',[url,t.id]);
+   db.run('UPDATE task SET pull_url=?,scope=?,publish_error=NULL WHERE id=?',[url,t.kind==='issue'&&scope?scopeKey(scope):null,t.id]);
    emit('task.published',String(t.id),{url,kind:'pull_request',...writeAttempt(t,fresh)},true);
   });
  }
 
- async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean):Promise<{url:string,fresh:boolean}>{
-  const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!;
+ // A partial task's pull request or branch left by an earlier attempt (an older hub) whose title,
+ // description or commit still closes the issue: reported (residual), never rewritten. A GitHub error
+ // while reading the commit is logged, not fatal: the pull request is there and its link is kept.
+ async function closes(t:Task,inst:number,pull:Record<string,any>|null,ref?:{status:number,body:unknown}){
+  const says=(text:unknown)=>typeof text==='string'&&linkedIssues(text,0).includes(t.number);
+  if(pull&&(says(pull.title)||says(pull.body)))return true;
+  try{
+   ref??=await call(inst,'GET',`/repos/${t.repo}/git/ref/heads/${branchName(t.id)}`,undefined,[200,404]);
+   const sha=record(record(ref.body)?.object)?.sha;
+   if(ref.status!==200||typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))return false;
+   return says(record((await call(inst,'GET',`/repos/${t.repo}/git/commits/${sha}`,undefined,[200,404])).body)?.message);
+  }catch(e){
+   if(!(e instanceof GitHubError))throw e;
+   log({level:'warn',job:'publish',task:t.id,residual:`could not read the commit an earlier attempt left: ${e.message}`});
+   return false;
+  }
+ }
+
+ async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean,scope:Scope):Promise<{url:string,fresh:boolean,residual:boolean}>{
+  const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!,refs=references(t,scope);
   const existing=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=1`);
   const found=Array.isArray(existing.body)?record(existing.body[0]):null;
-  if(typeof found?.html_url==='string')return {url:found.html_url,fresh:false};
+  if(typeof found?.html_url==='string')return {url:found.html_url,fresh:false,residual:scope.partial&&await closes(t,inst,found)};
   let target=t.target??t.base;
   if(!target)target=record((await call(inst,'GET',`/repos/${repo}`)).body)?.default_branch;
   if(typeof target!=='string')throw Error('No branch to open the pull request against');
   const ref=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);
+  const residual=ref.status===200&&scope.partial&&await closes(t,inst,null,ref);
   if(ref.status===404){
    const files=reader(inst,repo);
    const {sha:parent,tree:baseTree}=await commitAt(inst,repo,t.ref);
@@ -316,14 +340,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      if(contained)throw new Skipped('already-applied',`${target} at ${head.slice(0,12)} already has every change of the patch`);
     }
    }
-   const made=await commit(t,inst,people,files,parent,baseTree);
+   const made=await commit(t,inst,people,files,parent,baseTree,refs.subject);
    await call(inst,'POST',`/repos/${repo}/git/refs`,{ref:`refs/heads/${branch}`,sha:made});
   }
-  const title=`${t.kind==='issue'?'Fix':'Follow-up to'} #${t.number}: ${t.title}`.slice(0,250);
-  const body=[`${t.kind==='issue'?'Fixes':'Follows up on'} #${t.number}.`,'',`Proposed by the coding agents of ${credit(people)} through Kinetic (task ${t.id}, role ${t.role}). Review it like any contribution.`,'',marker(t.id)].join('\n');
+  const title=refs.title.slice(0,250);
+  const body=[refs.body,'',`Proposed by the coding agents of ${credit(people)} through Kinetic (task ${t.id}, role ${t.role}). Review it like any contribution.`,'',
+   ...residual?['Its commit, made by an earlier attempt, still has a closing keyword for the issue: reword it when merging (squash), or the issue will close.','']:[],
+   marker(t.id)].join('\n');
   const pull=record((await call(inst,'POST',`/repos/${repo}/pulls`,{title,head:branch,base:target,body})).body);
   if(typeof pull?.html_url!=='string')throw Error('Invalid pull request response');
-  return {url:pull.html_url,fresh:ref.status===404};
+  return {url:pull.html_url,fresh:ref.status===404,residual};
  }
 
  async function unlabel(t:Task,inst:number){
@@ -345,8 +371,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(item?.state==='closed')return new Skipped('item-closed',`${t.repo}#${t.number} is ${item.merged?'merged':'closed'}`);
   if(t.ended_at!==null&&store.now()-t.ended_at>autoMaxAgeMs)return new Skipped('too-old',`Finished ${Math.round((store.now()-t.ended_at)/3600_000)} h ago; publish it with task_republish`);
   if(t.kind!=='issue'||!t.patch.trim())return null;
+  // Partial work (task.scope, written when its pull request was opened) does not fix the issue: a fix is
+  // still wanted after it. Kept when the patch is compacted; null is a pull request from before it, a fix.
   const other=db.query<{id:number,pull_url:string,merged_at:number|null},[string,number,number]>(`SELECT id,pull_url,merged_at FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='issue'
-   AND parent IS NULL AND id<>? AND pull_url IS NOT NULL AND closed_at IS NULL ORDER BY merged_at IS NULL,id DESC LIMIT 1`).get(t.repo,t.number,t.id);
+   AND parent IS NULL AND id<>? AND pull_url IS NOT NULL AND closed_at IS NULL AND (scope IS NULL OR scope='fix') ORDER BY merged_at IS NULL,id DESC LIMIT 1`).get(t.repo,t.number,t.id);
   if(other)return new Skipped('fixed-elsewhere',`Task ${other.id}'s pull request ${other.pull_url} (${other.merged_at?'merged':'open'}) already fixes ${t.repo}#${t.number}`);
   // A pull request by anyone that says it fixes the issue: GitHub's timeline names those that mention it.
   try{
@@ -506,9 +534,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    }
    else if(!pull&&t.patch.trim()){
     try{
-     const opened=await openPull(t,inst,people,force);
+     const scope=scopeOf(t),opened=await openPull(t,inst,people,force,scope);
      pull=opened.url;
-     savePull(t,pull,opened.fresh);
+     savePull(t,pull,opened.fresh,scope);
+     if(opened.residual){
+      detail='**Note:** this is partial work, but its pull request (opened by an earlier attempt) or its branch\'s commit still has a closing keyword for the issue. Reword it before merging, or the issue will close.';
+      log({level:'warn',job:'publish',task:id,residual:'partial work, but its pull request or commit from an earlier attempt still closes the issue'});
+     }
     }catch(e){
      if(e instanceof Skipped)return skip(t,e);
      if(!(e instanceof PatchError))throw e;
@@ -516,12 +548,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     }
    }
    // An issue's label asked for this work; with a pull request opened the request is met, so the
-   // label comes off (merging closes the issue: the pull request says "Fixes #N"). A pull request
-   // keeps its label, so a new push gets a fresh review.
+   // label comes off (merging a fix closes the issue: the pull request says "Fixes #N"; partial work
+   // leaves it open, and labelling it again asks for more). A pull request keeps its label, so a new
+   // push gets a fresh review.
    if(t.kind==='issue'&&pull)await unlabel(t,inst);
    if(!currentResult(t))return;
    store.write(()=>{
-    report(t,pull?`Proposed change: ${pull}`:detail);
+    report(t,[pull?`Proposed change: ${pull}`:'',detail].filter(Boolean).join('\n\n'));
     db.run('UPDATE task SET publish_error=NULL WHERE id=?',[id]);
    });
   }catch(e){fail(String((e as Error)?.message??e))}

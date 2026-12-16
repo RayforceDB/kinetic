@@ -179,6 +179,9 @@ socket that misses two pings is closed. A closed socket is the event
   for (verified by that pull request's recorded publication, its state and
   the head the task had), kept on the task before the branch moves so a
   retry never writes twice, and otherwise not pushed at all.
+  Whether an issue's pull request closes it (`scope.ts`) is read from the
+  patch's paths and the final message's `SCOPE` line, and kept as
+  `task.scope` when the pull request is opened.
 - **Pull request status** (`prs.ts`) puts together, per pull request at its
   head, Kinetic's results and verdicts (`task.verdict`), live and stale work,
   the roles the rules require (`rules.required`), GitHub's checks, reviews,

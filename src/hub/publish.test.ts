@@ -1,11 +1,16 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,fixtureBytes,gitBlobId,newBinaryDiff,startHub,type StartedHub} from './testing';
+import {isDocPath,isTestPath,neutralTitle,references,scopeOf,scopeSaid} from './scope';
+import {linkedIssues} from './prs';
+import {DAY,prune} from './retention';
 
 // Publishing on a large repository, retries after a failure, and task_republish.
 
 const user={id:42,login:'maintainer'};
 const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+// The latest report of a task in its private room (publish.ts, report).
+const reportOf=(h:StartedHub,id:number)=>String(events(h,'room.message').filter(e=>e.report===id).at(-1)?.text??'');
 const big='line\n'.repeat(1_200_000);   // 6 MB of text: its blob, base64, is over the API's usual 4 MiB limit
 
 function world(files:Record<string,string>={'src/deep/a.ts':'export const a=1;\n','README.md':'# Project\n'}){
@@ -363,5 +368,348 @@ test('a report and pull receipt do not mask a failed explicit retry of the remai
   expect(gh.calls.slice(before).some(c=>c.startsWith('DELETE /repos/octo/project/issues/6/labels/'))).toBe(true);
   expect(gh.pulls).toHaveLength(1);
   expect(events(h,'task.published')).toHaveLength(1);
+ }finally{await h.stop()}
+});
+// Partial work on an issue (only docs, only tests, or SCOPE: partial) names the issue without closing it.
+const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
+const added=(path:string,line:string)=>`diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+${line}\n`;
+const source=diff('src/deep/a.ts','export const a=1;','export const a=2;');
+
+test('the scope of an issue task: docs or tests only, or what its final message says',()=>{
+ const issue=(patch:string,output:string|null=null)=>scopeOf({kind:'issue',patch,output});
+ expect(issue(source)).toEqual({partial:false});
+ expect(issue(readme)).toEqual({partial:true,what:'Docs'});
+ expect(issue(added('docs/reader.md','x'))).toEqual({partial:true,what:'Docs'});
+ // Source code under docs/ (a Go package named doc, a docs site's code) is not documentation.
+ expect(issue(added('docs/reader.c','int x;'))).toEqual({partial:false});
+ for(const p of ['test/empty.c','tests/test_io.py','src/a.test.ts','pkg/io_test.go','src/test/java/IoTest.java','spec/io_spec.rb'])
+  expect(issue(added(p,'x'))).toEqual({partial:true,what:'Tests'});
+ expect(issue(readme+added('test/empty.c','x'))).toEqual({partial:true,what:'Docs and tests'});
+ expect(issue(readme+source)).toEqual({partial:false});
+ // Said outright, plain or in Markdown; when lines disagree, partial wins.
+ expect(issue(source,'Done.\n\n**SCOPE: partial**')).toEqual({partial:true,what:'Part'});
+ expect(issue(source,'Done.\n\n**SCOPE:** partial')).toEqual({partial:true,what:'Part'});
+ expect(issue(readme,'Fixed the typo.\n\n**SCOPE:** fix')).toEqual({partial:false});
+ expect(issue(readme,'SCOPE: partial\nSCOPE: fix')).toEqual({partial:true,what:'Docs'});
+ expect(issue(source,'SCOPE: partial\nSCOPE: fix')).toEqual({partial:true,what:'Part'});
+ expect(issue(source,'SCOPE: fix\nSCOPE: partial')).toEqual({partial:true,what:'Part'});
+ expect(issue(source,'The scope: partial in prose is not a line.')).toEqual({partial:false});
+ // A pull request's task follows up either way; a patch that cannot be read is not called partial.
+ expect(scopeOf({kind:'pr',patch:readme,output:'SCOPE: partial'})).toEqual({partial:false});
+ expect(issue('not a diff')).toEqual({partial:false});
+ const t={kind:'issue',number:6,title:'Crash on empty input'} as any;
+ expect(references(t,{partial:false})).toEqual({title:'Fix #6: Crash on empty input',subject:'Fix #6: Crash on empty input',body:'Fixes #6.'});
+ for(const [what,head] of [['Docs','Docs for #6'],['Tests','Tests for #6'],['Docs and tests','Docs and tests for #6'],['Part','Part of #6']] as const){
+  const r=references(t,{partial:true,what});
+  expect(r.title).toBe(`${head}: Crash on empty input`);
+  expect(r.subject).toBe(r.title);
+  for(const text of [r.title,r.body])expect(linkedIssues(text,0)).toEqual([]);
+ }
+ expect(references({...t,kind:'pr'},{partial:false}).body).toBe('Follows up on #6.');
+});
+
+test('a SCOPE line, plain or in Markdown, partial leniently and fix only on a line of its own',()=>{
+ for(const o of ['SCOPE: partial','scope: Partial','SCOPE:partial','  SCOPE:   partial  ','**SCOPE:** partial','**Scope**: partial','__SCOPE:__ partial',
+  '`SCOPE: partial`','SCOPE: **partial**','- SCOPE: partial','> SCOPE: partial','## SCOPE: partial','SCOPE: partial (the writer is left)','SCOPE: partially',
+  'Done.\r\nSCOPE: partial\r\n'])expect([o,scopeSaid(o)]).toEqual([o,'partial']);
+ for(const o of ['SCOPE: fix','SCOPE: FIX.','**SCOPE:** fix','**SCOPE: fix**','`SCOPE: fix`','- SCOPE: fix','Done.\r\nSCOPE: fix\r\n'])expect([o,scopeSaid(o)]).toEqual([o,'fix']);
+ // Not a SCOPE line, or a fix with more said after it: nothing is said.
+ for(const o of [null,'','Done.','The scope: partial in prose is not a line.','SCOPE:\npartial','SCOPE: fixed most of it','SCOPE: fix, except the writer',
+  'SCOPE: full','SCOPES: partial','Scope of this: partial'])expect([o,scopeSaid(o)]).toEqual([o,null]);
+ // One partial line outweighs any fix line, in either order.
+ for(const o of ['SCOPE: fix\nSCOPE: partial','**SCOPE:** partial\nSCOPE: fix','SCOPE: fix\nSCOPE: fix\n- SCOPE: partial'])expect(scopeSaid(o)).toBe('partial');
+});
+
+// Publishes a task with this patch and output; returns the task and its pull request.
+async function publishWith(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,patch:string,output='Done.'){
+ const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+ await c.request('ready',{agents:1,projects:'all'});
+ const a=await c.next('task.assign');
+ await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});
+ await h.hub.publish.idle();
+ const id=Number(a.task),branch=`kinetic/task-${id}`;
+ const commit=gh.commits.get(gh.refs.get(`octo/project ${branch}`)??'');
+ return {id,branch,pull:gh.pulls.find(p=>p.head===branch),commit};
+}
+
+for(const [name,patch,output,head] of [
+ ['documentation only',readme,'Documented the reader.','Docs for #6'],
+ ['tests only',added('test/empty.test.ts','test("empty",()=>{});'),'Added a regression.','Tests for #6'],
+ ['a source change the agent calls partial',source,'The writer still needs work.\nSCOPE: partial','Part of #6'],
+ ['a source change the agent calls partial in bold',source,'The writer still needs work.\n\n**SCOPE:** partial','Part of #6'],
+ ['a source change the agent calls both, partial winning',source,'SCOPE: fix\nThe writer still needs work.\nSCOPE: partial','Part of #6'],
+] as const)test(`an issue's pull request with ${name} does not close the issue`,async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const {id,pull,commit}=await publishWith(h,gh,patch,output);
+  expect(pull!.title).toBe(`${head}: Crash on empty input`);
+  expect(commit!.message.split('\n')[0]).toBe(`${head}: Crash on empty input`);
+  for(const text of [pull!.title,pull!.body,commit!.message])expect(linkedIssues(text,0)).toEqual([]);
+  expect(pull!.body).toContain('Partial work on #6');
+  // Credit and identity stay: the trailer, the people credited, the marker and the branch.
+  expect(commit!.message).toContain('Co-authored-by: alice <7+alice@users.noreply.github.com>');
+  expect(pull!.body).toContain('[alice](https://github.com/alice)');
+  expect(pull!.body).toContain(`<!-- kinetic:task:${id} -->`);
+  expect(pull!.head).toBe(`kinetic/task-${id}`);
+  expect(gh.comments.get('octo/project#6')??[]).toEqual([]);
+  expect(reportOf(h,id)).toContain(`Proposed change: ${pull!.html_url}`);
+  expect(reportOf(h,id)).not.toContain('**Note:**');
+ }finally{await h.stop()}
+});
+
+test('a fix still closes the issue, also docs-only work the agent calls a fix',async()=>{
+ for(const [patch,output] of [[source,'Fixed.'],[readme,'Fixed the typo.\nSCOPE: fix'],[readme,'Fixed the typo.\n\n**SCOPE:** fix'],[source,'Fixed.\nSCOPE: fixed most of it']] as const){
+  const {gh}=world();
+  const h=await startHub({fake:gh});
+  try{
+   await h.hub.start();
+   const {pull,commit}=await publishWith(h,gh,patch,output);
+   expect(pull!.title).toBe('Fix #6: Crash on empty input');
+   expect(commit!.message.split('\n')[0]).toBe('Fix #6: Crash on empty input');
+   expect(pull!.body.split('\n')[0]).toBe('Fixes #6.');
+   expect(linkedIssues(pull!.body,0)).toEqual([6]);
+  }finally{await h.stop()}
+ }
+});
+
+test('a retry of partial work keeps its branch and neutral references; partial work does not count as fixed elsewhere',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
+ try{
+  await h.hub.start();
+  gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
+  const {id,branch}=await publishWith(h,gh,readme);
+  const sha=gh.refs.get(`octo/project ${branch}`);
+  for(let i=0;i<50&&h.hub.coord.task(id)!.published_at===null;i++)await Bun.sleep(10);
+  await h.hub.publish.idle();
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.pulls[0]!.title).toBe('Docs for #6: Crash on empty input');
+  expect(gh.refs.get(`octo/project ${branch}`)).toBe(sha);
+  expect(reportOf(h,id)).not.toContain('**Note:**');
+  // A newer fix of the same issue, resumed at start, is not skipped because of the partial pull request.
+  const other=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix2',title:'again'});
+  h.db.run("UPDATE task SET state='done',patch=?,output='Fixed.',ended_at=?,publish_tries=1 WHERE id=?",[source,h.hub.store.now(),other.id]);
+  await h.hub.publish.pending();
+  expect(events(h,'task.publish_skipped')).toEqual([]);
+  expect(h.hub.coord.task(other.id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/')});
+  expect(gh.pulls.at(-1)!.title).toBe('Fix #6: again');
+  // Now a fix is open: further work on the issue is skipped as fixed elsewhere.
+  const third=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix3',title:'once more'});
+  h.db.run("UPDATE task SET state='done',patch=?,output='Fixed.',ended_at=?,publish_tries=1 WHERE id=?",[source,h.hub.store.now(),third.id]);
+  await h.hub.publish.pending();
+  expect(events(h,'task.publish_skipped')).toEqual([{subject:String(third.id),reason:'fixed-elsewhere',detail:expect.stringContaining(`Task ${other.id}`)}]);
+ }finally{await h.stop()}
+});
+
+test('partial work on a branch an earlier attempt left with a closing commit is reported, not rewritten',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  // The first try makes the branch, then fails to open the pull request; its commit is an older hub's "Fix #6".
+  gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
+  const {id,branch,commit}=await publishWith(h,gh,readme);
+  const sha=gh.refs.get(`octo/project ${branch}`)!;
+  commit!.message='Fix #6: Crash on empty input\n\nKinetic fix task 1.';
+  const token=createToken(h.db,'brain');
+  // Existing branch, no pull request: the branch stays as it is; the pull request is neutral and says why.
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true});
+  expect(gh.refs.get(`octo/project ${branch}`)).toBe(sha);
+  expect(gh.commits.get(sha)!.message).toStartWith('Fix #6:');
+  expect(gh.pulls).toHaveLength(1);
+  const pull=gh.pulls[0]!;
+  expect(pull.title).toBe('Docs for #6: Crash on empty input');
+  expect(linkedIssues(pull.body,0)).toEqual([]);
+  expect(pull.body).toContain('still has a closing keyword');
+  expect(pull.body).toContain(`<!-- kinetic:task:${id} -->`);
+  // Nothing public besides the pull request. (The room report was written when the first try failed:
+  // one report per attempt, so the warning is in the pull request and the hub's log.)
+  expect(gh.comments.get('octo/project#6')??[]).toEqual([]);
+
+  // Existing pull request (its link and report lost): found again, not opened twice, and still reported.
+  h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[`#task/${id}`]);
+  h.db.run('UPDATE task SET published_at=NULL,pull_url=NULL,comment_url=NULL WHERE id=?',[id]);
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:pull.html_url});
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.refs.get(`octo/project ${branch}`)).toBe(sha);
+  expect(h.hub.coord.task(id)!.scope).toBe('docs');
+  expect(reportOf(h,id)).toContain('**Note:**');
+  expect(reportOf(h,id)).toContain(`Proposed change: ${pull.html_url}`);
+ }finally{await h.stop()}
+});
+
+
+test('binary golden fixtures count by their path: tests with them are tests, whether or not this hub can apply them',()=>{
+ const issue=(patch:string,output:string|null=null)=>scopeOf({kind:'issue',patch,output});
+ expect(issue(mixed)).toEqual({partial:true,what:'Tests'});
+ // Refused by the publisher (another blob id), yet the same scope: the answer does not depend on the bytes.
+ expect(issue(newBinaryDiff('test/golden/one.bin',one,{id:gitBlobId(two)})+cFile)).toEqual({partial:true,what:'Tests'});
+ // A binary beside source is a fix; a binary outside tests and docs alone is not called partial.
+ expect(issue(mixed+source)).toEqual({partial:false});
+ expect(issue(newBinaryDiff('assets/logo.bin',one))).toEqual({partial:false});
+ expect(issue(newBinaryDiff('docs/figure.bin',one)+readme)).toEqual({partial:true,what:'Docs'});
+});
+
+test('tests with binary fixtures by two contributors: neutral references, exact bytes and exact credit',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  // alice starts and is lost after a checkpoint; bob finishes.
+  const alice=h.pairNode({login:'alice',id:7}),bob=h.pairNode({login:'bob',id:8});
+  const a=await h.connect(alice);
+  await a.request('ready',{agents:1,projects:'all'});
+  const mine=await a.next('task.assign');
+  await a.request('task.journal',{task:mine.task,attempt:mine.attempt,n:0,entries:[{type:'assistant'}]});
+  await a.request('task.checkpoint',{task:mine.task,attempt:mine.attempt,n:0,patch:mixed});
+  await a.close();
+  const b=await h.connect(bob);
+  await b.request('ready',{agents:1,projects:'all'});
+  const theirs=await b.next('task.assign');
+  expect(theirs.task).toBe(mine.task);
+  await b.request('task.done',{task:theirs.task,attempt:theirs.attempt,output:'Added a regression with golden outputs; the writer is not fixed.',patch:mixed});
+  await h.hub.publish.idle();
+  const id=Number(theirs.task),branch=`kinetic/task-${id}`;
+  expect(gh.pulls).toHaveLength(1);
+  const pull=gh.pulls[0]!;
+  expect(pull).toMatchObject({head:branch,base:'main',title:'Tests for #6: Crash on empty input'});
+  expect(pull.body).toBe(['Partial work on #6 (tests only): merging it leaves the issue open.','',
+   `Proposed by the coding agents of [alice](https://github.com/alice), [bob](https://github.com/bob) through Kinetic (task ${id}, role fix). Review it like any contribution.`,'',`<!-- kinetic:task:${id} -->`].join('\n'));
+  const commit=gh.commits.get(gh.refs.get(`octo/project ${branch}`)!)!;
+  expect(commit.message).toBe(['Tests for #6: Crash on empty input','',`Kinetic fix task ${id}, written by volunteer coding agents.`,'',
+   'Co-authored-by: alice <7+alice@users.noreply.github.com>','Co-authored-by: bob <8+bob@users.noreply.github.com>'].join('\n'));
+  for(const text of [pull.title,pull.body,commit.message])expect(linkedIssues(text,0)).toEqual([]);
+  for(const [path,bytes] of [['test/golden/one.bin',one],['test/golden/two.bin',two]] as const){
+   const at=gh.bytesAt('octo/project',branch,path)!;
+   expect(at.bytes.equals(bytes)).toBe(true);
+   expect(at).toMatchObject({sha:gitBlobId(bytes),mode:'100644'});
+  }
+  expect(gh.comments.get('octo/project#6')??[]).toEqual([]);
+  expect(reportOf(h,id)).toContain(`Proposed change: ${pull.html_url}`);
+  expect(reportOf(h,id)).not.toContain('**Note:**');
+  // The request is met for now: the label comes off; the issue stays open for a fix.
+  expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual([]);
+  expect(h.hub.coord.task(id)).toMatchObject({pull_url:pull.html_url,scope:'tests',publish_error:null});
+ }finally{await h.stop()}
+});
+
+test('which paths are docs or tests: document names only bare or as documents, Swift Tests/, spec/ tests but not API specs',()=>{
+ // A source file named like a document is code; the document itself is docs.
+ for(const p of ['src/news.py','app/models/authors.rb','lib/changes.ts','src/changes.go','pkg/readme.go','src/history.rs','lib/contributing.js','doc/doc.go','docs/conf.py',
+  'CLAUDE.md','AGENTS.md','.claude/skills/review/SKILL.md','.claude/commands/fix.md','prompts/review.md','src/skills/triage.md','.github/copilot-instructions.md',
+  '.github/prompts/release.prompt.md','review.instructions.md','Makefile','requirements.txt','CMakeLists.txt'])expect([p,isDocPath(p)]).toEqual([p,false]);
+ for(const p of ['NEWS.md','NEWS','README','README.rst','readme.txt','docs/CHANGES.txt','CHANGELOG','CHANGELOG.md','AUTHORS','HISTORY.org','CONTRIBUTING.adoc',
+  '.github/CONTRIBUTING.md','docs/guide.md','doc/figure.png','Documentation/usage.txt','guide.mdx','pkg/notes.markdown'])expect([p,isDocPath(p)]).toEqual([p,true]);
+ // Tests: directories in any case (Swift's Tests/), file names by convention, spec/ code and its fixtures.
+ for(const p of ['Tests/KitTests/ParserTests.swift','Tests/KitTests/Resources/sample.json','Tests/LinuxMain.swift','Sources/Kit/ParserTests.swift','Test/Unit/IoTest.cs',
+  'test/empty.c','tests/test_io.py','src/a.test.ts','pkg/io_test.go','src/test/java/IoTest.java','src/test/groovy/IoSpec.groovy','src/__tests__/io.js',
+  'spec/io_spec.rb','spec/models/user_spec.rb','spec/support/helpers.rb','spec/spec_helper.rb','specs/io.js','src/app.spec.ts','web/io-spec.js',
+  'spec/fixtures/openapi.yaml','spec/fixtures/users.json','spec/models/data/user.yml','tests/openapi.yaml','src/__snapshots__/a.test.ts.snap'])expect([p,isTestPath(p)]).toEqual([p,true]);
+ // An API specification is not a test, under spec/ or named -spec; nor is source that merely says test.
+ for(const p of ['spec/openapi.yaml','api/spec/v1.yaml','specs/schema.json','spec/api.proto','spec/schema.graphql','api-spec.yaml','openapi.spec.yaml',
+  'spec/openapi.ts','spec/swagger.js','spec/README.md','src/testing.ts','src/contest.java','lib/attestation.rb','src/latest.py'])expect([p,isTestPath(p)]).toEqual([p,false]);
+});
+
+test('red/green: a source fix in files named like documents closes its issue; the documents themselves do not',()=>{
+ const issue=(patch:string,output:string|null=null)=>scopeOf({kind:'issue',patch,output});
+ for(const p of ['src/news.py','app/models/authors.rb','lib/changes.ts'])expect([p,issue(diff(p,'a','b'))]).toEqual([p,{partial:false}]);
+ expect(issue(diff('src/news.py','a','b')+diff('NEWS.md','a','b'))).toEqual({partial:false});
+ for(const p of ['NEWS.md','README','README.md','docs/CHANGES.rst'])expect([p,issue(diff(p,'a','b'))]).toEqual([p,{partial:true,what:'Docs'}]);
+ // Swift's tests; an API spec change is a fix unless the agent says partial; a spec's fixture is a test.
+ expect(issue(added('Tests/KitTests/ParserTests.swift','x')+added('Tests/KitTests/Resources/empty.json','{}'))).toEqual({partial:true,what:'Tests'});
+ expect(issue(diff('spec/openapi.yaml','a','b'))).toEqual({partial:false});
+ expect(issue(diff('spec/openapi.yaml','a','b'),'SCOPE: partial')).toEqual({partial:true,what:'Part'});
+ expect(issue(diff('spec/openapi.yaml','a','b')+added('spec/requests/users_spec.rb','x'))).toEqual({partial:false});
+ expect(issue(added('spec/requests/users_spec.rb','x')+added('spec/fixtures/users.json','{}'))).toEqual({partial:true,what:'Tests'});
+ // Agent instructions in Markdown work as code; with a README they are still a fix.
+ expect(issue(diff('.claude/skills/review/SKILL.md','a','b')+diff('README.md','a','b'))).toEqual({partial:false});
+ // Docs and tests together stay partial; genuine docs or tests with SCOPE: fix close the issue.
+ expect(issue(diff('NEWS.md','a','b')+added('Tests/KitTests/NewsTests.swift','x'))).toEqual({partial:true,what:'Docs and tests'});
+ expect(issue(diff('NEWS.md','a','b'),'SCOPE: fix')).toEqual({partial:false});
+ // A path with spaces, which git does not quote, still counts: a binary fixture under tests/.
+ expect(issue(newBinaryDiff('tests/golden files/one.bin',one))).toEqual({partial:true,what:'Tests'});
+ expect(issue(newBinaryDiff('src/golden files/one.bin',one)+cFile)).toEqual({partial:false});
+});
+
+test('a closing keyword inherited from a title is broken, the reference kept; only the generated "Fix #N" closes',()=>{
+ const zw='\u200b',plain=(s:string)=>s.replaceAll(zw,'');
+ for(const title of ['Fixes #6 regression','fix: #7 again','Closes octo/other#8','Resolved https://github.com/octo/project/issues/9 twice','FIXES #6, #7 and #8'])
+  expect([title,plain(neutralTitle(title)),linkedIssues(neutralTitle(title),0)]).toEqual([title,title,[]]);
+ // Words that only look like keywords, and keywords with no reference after them, stay as they are.
+ for(const title of ['Prefix #6 handling','Fix the reader','Bugfix #6','Closed-form solver'])expect(neutralTitle(title)).toBe(title);
+ const t={kind:'issue',number:6,title:'Fixes #6 regression, closes #7'} as any;
+ const fix=references(t,{partial:false});
+ expect(plain(fix.title)).toBe('Fix #6: Fixes #6 regression, closes #7');
+ for(const text of [fix.title,fix.subject,fix.body])expect(linkedIssues(text,0)).toEqual([6]);
+ for(const what of ['Docs','Tests','Docs and tests','Part'] as const){
+  const r=references(t,{partial:true,what});
+  expect(plain(r.title)).toEndWith(': Fixes #6 regression, closes #7');
+  for(const text of [r.title,r.subject,r.body])expect([what,text,linkedIssues(text,0)]).toEqual([what,text,[]]);
+ }
+ // A pull request followed up, even a Kinetic one whose title is "Fix #5: ...": the follow-up closes nothing.
+ const pr=references({kind:'pr',number:12,title:'Fix #5: Crash on empty input'} as any,{partial:false});
+ expect(plain(pr.title)).toBe('Follow-up to #12: Fix #5: Crash on empty input');
+ expect(plain(pr.subject)).toBe('Follow up on #12: Fix #5: Crash on empty input');
+ for(const text of [pr.title,pr.subject,pr.body])expect(linkedIssues(text,0)).toEqual([]);
+});
+
+test('an issue titled with a closing keyword: partial work closes nothing, a fix closes only its issue',async()=>{
+ for(const [patch,output,closes] of [[readme,'Documented.',[]],[source,'Fixed.',[6]]] as const){
+  const {gh}=world();
+  gh.items.get('octo/project')![0]!.title='Fixes #6 regression, closes #7';
+  const h=await startHub({fake:gh});
+  try{
+   await h.hub.start();
+   const {pull,commit}=await publishWith(h,gh,patch,output);
+   expect(pull!.title.replaceAll('\u200b','')).toBe(`${closes.length?'Fix':'Docs for'} #6: Fixes #6 regression, closes #7`);
+   expect(commit!.message.split('\n')[0]).toBe(pull!.title);
+   for(const text of [pull!.title,pull!.body,commit!.message])expect(linkedIssues(text,0)).toEqual([...closes]);
+  }finally{await h.stop()}
+ }
+});
+
+test('partial work stays partial after its patch is compacted: a later fix is not skipped, pr_status does not link the issue',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  const {id,pull}=await publishWith(h,gh,readme);
+  expect(h.hub.coord.task(id)!.scope).toBe('docs');
+  // 31 days on, retention empties the patch the scope was read from.
+  expect(prune(h.db,h.hub.store.now()+31*DAY).compacted).toBeGreaterThan(0);
+  expect(h.hub.coord.task(id)).toMatchObject({patch:'',compacted:1,scope:'docs'});
+  gh.items.get('octo/project')!.push({number:pull!.number,title:pull!.title,body:pull!.body,labels:[],user,pr:{head:gh.refs.get(`octo/project ${pull!.head}`)!,headRef:pull!.head}});
+  const token=createToken(h.db,'brain');
+  expect((await h.tool(token,'pr_status',{repo:'octo/project',number:pull!.number})).linked_issues).toEqual([]);
+  const other=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix2',title:'again'});
+  h.db.run("UPDATE task SET state='done',patch=?,output='Fixed.',ended_at=?,publish_tries=1 WHERE id=?",[source,h.hub.store.now(),other.id]);
+  await h.hub.publish.pending();
+  expect(events(h,'task.publish_skipped')).toEqual([]);
+  expect(h.hub.coord.task(other.id)).toMatchObject({scope:'fix',pull_url:expect.stringContaining('/pull/')});
+  // A pull request opened before task.scope existed said "Fixes #N": it still counts as a fix.
+  h.db.run('UPDATE task SET scope=NULL WHERE id=?',[other.id]);
+  const third=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix3',title:'once more'});
+  h.db.run("UPDATE task SET state='done',patch=?,output='Fixed.',ended_at=?,publish_tries=1 WHERE id=?",[source,h.hub.store.now(),third.id]);
+  await h.hub.publish.pending();
+  expect(events(h,'task.publish_skipped')).toEqual([{subject:String(third.id),reason:'fixed-elsewhere',detail:expect.stringContaining(`Task ${other.id}`)}]);
+ }finally{await h.stop()}
+});
+
+test('a GitHub error while checking an earlier attempt\'s commit does not lose the pull request',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const {id,branch,pull}=await publishWith(h,gh,readme);
+  h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[`#task/${id}`]);
+  h.db.run('UPDATE task SET published_at=NULL,pull_url=NULL,comment_url=NULL WHERE id=?',[id]);
+  gh.limits.fail={call:`GET /repos/octo/project/git/ref/heads/${branch}`,status:502,times:1};
+  const token=createToken(h.db,'brain');
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:pull!.html_url});
+  expect(gh.pulls).toHaveLength(1);
+  expect(reportOf(h,id)).toContain(`Proposed change: ${pull!.html_url}`);
+  expect(reportOf(h,id)).not.toContain('**Note:**');
  }finally{await h.stop()}
 });

@@ -126,6 +126,45 @@ export function parsePatch(text:string):FilePatch[]{
  }
  return files;
 }
+// The paths a patch names (old and new), from its headers alone: hunk bodies are counted, not read, and
+// binary literals are skipped, never decoded or checked. For classifying a patch (scope.ts, scopeOf),
+// so the answer does not depend on whether this hub can apply its binaries, or on their size.
+export function patchPaths(text:string):string[]{
+ const lines=text.split('\n'),paths=new Set<string>();
+ if(lines.at(-1)==='')lines.pop();
+ let remainingOld=0,remainingNew=0,binary=false,diff=false;
+ const add=(p:string|null)=>{if(p)paths.add(p)};
+ for(const line of lines){
+  if(remainingOld>0||remainingNew>0){
+   const c=line[0];
+   if(c===' '||line===''){remainingOld--;remainingNew--;continue}
+   if(c==='-'){remainingOld--;continue}
+   if(c==='+'){remainingNew--;continue}
+   if(c==='\\')continue;
+   throw new PatchError('Truncated hunk');
+  }
+  if(line.startsWith('diff --git ')){
+   diff=true;binary=false;
+   const m=/^diff --git (\S+|"[^"]+") (\S+|"[^"]+")$/.exec(line);
+   if(m){add(strip(m[1]!,'a/'));add(strip(m[2]!,'b/'));continue}
+   // Git quotes only unusual bytes, not spaces: "a/my file.bin b/my file.bin" is split where both halves
+   // name the same path. A rename's halves differ; its rename lines name them.
+   const rest=line.slice(11),half=(rest.length-1)/2,a=rest.slice(0,half),b=rest.slice(half+1);
+   if(Number.isInteger(half)&&rest[half]===' '&&a.startsWith('a/')&&b.startsWith('b/')&&a.slice(2)===b.slice(2))add(a.slice(2));
+   continue;
+  }
+  if(!diff)throw new PatchError('Not a git diff');
+  if(binary)continue;
+  if(line==='GIT binary patch'){binary=true;continue}
+  let m:RegExpExecArray|null;
+  if((m=/^rename (from|to) (.+)$/.exec(line))){add(unquote(m[2]!));continue}
+  if(line.startsWith('--- '))add(strip(line.slice(4).replace(/\t.*$/,''),'a/'));
+  else if(line.startsWith('+++ '))add(strip(line.slice(4).replace(/\t.*$/,''),'b/'));
+  else if((m=/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line))){remainingOld=m[1]===undefined?1:Number(m[1]);remainingNew=m[2]===undefined?1:Number(m[2])}
+ }
+ if(remainingOld>0||remainingNew>0)throw new PatchError('Truncated hunk');
+ return [...paths];
+}
 function markNoNewline(f:FilePatch,h:Hunk){
  const last=h.lines.at(-1);
  if(last?.[0]==='-')f.noNewline.old=true;
