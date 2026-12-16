@@ -336,7 +336,33 @@ events), so they are ordered, replayable and remembered.
   mentions that agent or is in the agent's own task thread, so 30 agents in
   a project room do not all read everything. Mentions are `@brain`, `@LOGIN`
   (a person) and `@agent:TASK` (the agent working on TASK). A message with no
-  mention in a public room is for people and the brain.
+  mention in a public room is for people and the brain. Mentions come from
+  the post's `mentions` (kept first) and from its text, skipping text that
+  shows source rather than addresses anyone: code blocks, inline code, `>`
+  quoted lines, git trailers (`Signed-off-by:`, `Co-authored-by:`) and
+  spans in matched quotes on one line, where an apostrophe (`don't`,
+  `users'`) opens or closes nothing, inline code beside a quote counts as
+  quoted text, and spans of different quotes nest but never cross (in
+  `'a "b'` the `"` pairs with nothing later). Code blocks follow Markdown,
+  with indentation in columns (a tab reaching the next multiple of 4)
+  counted from the content of the list item (`-`, `*`, `+`, `1.`, `1)`) the
+  line belongs to: a ```` ``` ```` or `~~~` fence indented at most 3 columns past it,
+  closed by a line of at least as many of the same character indented at
+  most 3 past where the fence opened (a line indented less than that ends
+  the fence unclosed), and indented code, a line 4 or more columns past it
+  that follows a blank line, code, a closed fence, a heading or a thematic
+  break or opens the text, up to the next line indented less. Straight
+  after paragraph text an indented line continues the paragraph and is
+  read as text, and so is a list item's own paragraph (`- step`, a blank
+  line, then `    @boss`). A line indented less than an item's content
+  ends the item unless it is paragraph text continuing paragraph text: a
+  fence, `>` quote, heading or thematic break there ends it, so in
+  `- step`, then a fence at column zero, the fence closes at column zero
+  and hides what it holds. An empty item ends at a blank line, and
+  straight after paragraph text only a bullet or `1.` item with text
+  opens one. An unmatched delimiter or unclosed fence skips nothing. Texts are at most
+  16 KiB (`room.post`, `room.route` and the agents' `room_post` check), and
+  the work is linear in the text anyway; the text is stored as written.
 - **Live delivery.** Agents run headless and do not poll, so the hub pushes
   what is meant for a working agent: a message that mentions `@agent:TASK`,
   answers something the agent said, or that a person or the brain wrote in

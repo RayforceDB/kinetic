@@ -185,6 +185,109 @@ test('the composer asks who a message would reach, and boards hear whether the b
  }finally{await h.stop()}
 });
 
+test('quoted source, code and trailers in a message address nobody; real mentions, recipients and replies still route (#47)',async()=>{
+ const {h,node,id,assign,people}=await world();
+ try{
+  const maint=await h.board(people.maint),boss=await h.board(people.boss);
+  const post=(b:typeof maint,room:string,text:string,extra:Record<string,unknown>={})=>b.request('room.post',{room,text,...extra});
+  // A quoted POSIX directive, inline and fenced code and a trailer: no mentions, the text kept as written,
+  // and the message, addressed to no person, goes to the brain.
+  const source='Put "# @requires posix" first, call `@agent:'+id+'`, like\n```\n@brain @boss\n```\nCo-authored-by: @octocat';
+  const quoted=await post(maint,'#lobby',source);
+  expect(quoted).toMatchObject({text:source,mentions:[],for:'brain'});
+  expect(await maint.request('room.route',{room:'#lobby',text:source})).toMatchObject({agents:[],brain:true,mentions:[]});
+  // Mixed with direct mentions: those still count, once each, and route to the agent and the brain.
+  const mixed=await post(maint,`#${repo}`,`@agent:${id} keep "# @requires posix" and \`@skip\`; @brain @agent:${id} ok?`);
+  expect(mixed).toMatchObject({mentions:[`agent:${id}`,'brain'],for:'brain'});
+  expect(await node.next('room.message')).toMatchObject({seq:mixed.seq});
+  // Mixed markdown and loose apostrophes or delimiters do not hide a direct mention of the agent.
+  const loose="```js``` and isn't 'it' plain? `` ` `` @agent:"+id+'\n```';
+  expect(await maint.request('room.route',{room:'#lobby',text:loose})).toMatchObject({agents:[id],mentions:[`agent:${id}`]});
+  expect(await post(maint,'#lobby',loose)).toMatchObject({text:loose,mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({text:loose});
+  // Quotes of different kinds do not cross, and inline code next to a quote closes it.
+  const crossed=`'a "b' @agent:${id} "\`x\`" c" 5" wide`;
+  expect(await maint.request('room.route',{room:'#lobby',text:crossed})).toMatchObject({agents:[id],mentions:[`agent:${id}`]});
+  expect(await post(maint,'#lobby',crossed)).toMatchObject({text:crossed,mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({text:crossed});
+  // A direct mention of a person still addresses them, not the brain.
+  expect(await post(maint,'#lobby','@boss is "# @requires posix" right?')).toMatchObject({mentions:['boss']});
+  // Explicit recipients are kept whatever the text quotes, before those in the text, at most 16.
+  const many=Array.from({length:20},(_,i)=>`p${i}`);
+  expect(await post(maint,'#lobby','see `@x` and @p0',{mentions:['boss','p0']})).toMatchObject({mentions:['boss','p0']});
+  expect((await post(maint,'#lobby',many.map(x=>'@'+x).join(' '),{mentions:['boss']})).mentions).toEqual(['boss',...many.slice(0,15)]);
+  expect(await post(maint,'#lobby','"@agent:'+id+'"',{mentions:[`agent:${id}`]})).toMatchObject({mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({text:'"@agent:'+id+'"'});
+  // A reply to the agent reaches it even when all it holds is a quoted directive.
+  const said=await h.tool(assign.mcp.token,'room_post',{room:'#lobby',text:'Which directive skips it?',kind:'question'});
+  const ans=await post(boss,'#lobby','"# @requires posix"',{reply_to:said.seq});
+  expect(ans).toMatchObject({mentions:[]});
+  expect(await node.next('room.message')).toMatchObject({seq:ans.seq,reply_to:said.seq});
+  // An agent quoting @brain in code does not wake it.
+  expect((await h.tool(assign.mcp.token,'room_post',{room:'#lobby',text:'I will grep for `@brain`'})).for).toBeUndefined();
+  await Bun.sleep(50);
+  expect(node.seen('room.message')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('code in a list item or indented after a blank line addresses nobody; list paragraphs and explicit recipients still route (#47)',async()=>{
+ const {h,node,id,people}=await world();
+ try{
+  const maint=await h.board(people.maint);
+  const post=(text:string,extra:Record<string,unknown>={})=>maint.request('room.post',{room:'#lobby',text,...extra});
+  // A fence in a list item, indented to its content after a blank line, and indented code: no one.
+  const fenced='- step\r\n\r\n    ```\r\n    @agent:'+id+' @boss\r\n    ```\r\n';
+  expect(await maint.request('room.route',{room:'#lobby',text:fenced})).toMatchObject({agents:[],brain:true,mentions:[]});
+  expect(await post(fenced)).toMatchObject({text:fenced,mentions:[],for:'brain'});
+  const indented='Run:\n\n\t@agent:'+id+' --now\n';
+  expect(await post(indented)).toMatchObject({text:indented,mentions:[],for:'brain'});
+  // Explicit recipients still reach the agent whatever the code holds.
+  const explicit=await post(fenced,{mentions:[`agent:${id}`]});
+  expect(explicit).toMatchObject({mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({seq:explicit.seq});
+  // A list item's own paragraph after a blank line, and text continuing a paragraph, address the agent.
+  for(const text of [`- step\n\n    @agent:${id} please look`,`Steps:\n    @agent:${id} please look`]){
+   expect(await maint.request('room.route',{room:'#lobby',text})).toMatchObject({agents:[id],mentions:[`agent:${id}`]});
+   const m=await post(text);
+   expect(m).toMatchObject({mentions:[`agent:${id}`]});
+   expect(await node.next('room.message')).toMatchObject({seq:m.seq});
+  }
+  await Bun.sleep(50);
+  expect(node.seen('room.message')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('a fence at column zero straight after a list item addresses nobody; mentions after it and explicit recipients still route (review 1318)',async()=>{
+ const {h,node,id,people}=await world();
+ try{
+  const maint=await h.board(people.maint);
+  const post=(text:string,extra:Record<string,unknown>={})=>maint.request('room.post',{room:'#lobby',text,...extra});
+  // The fence ends the list item, so its closer at column zero closes it: no one is addressed.
+  for(const fenced of ['- step\n```\n@agent:'+id+' @boss\n```\n','1. step\r\n  - nested\r\n~~~sh\r\n@agent:'+id+'\r\n~~~\r\n','- step\n> ```\n> @agent:'+id+'\n> ```\n']){
+   expect(await maint.request('room.route',{room:'#lobby',text:fenced})).toMatchObject({agents:[],brain:true,mentions:[]});
+   expect(await post(fenced)).toMatchObject({text:fenced,mentions:[],for:'brain'});
+  }
+  // A deliberate mention after the closed fence reaches the agent, and only it.
+  const after='- step\n```\n@boss\n```\n@agent:'+id+' please run it';
+  expect(await maint.request('room.route',{room:'#lobby',text:after})).toMatchObject({agents:[id],mentions:[`agent:${id}`]});
+  const m=await post(after);
+  expect(m).toMatchObject({mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({seq:m.seq});
+  // Explicit recipients reach the agent whatever the fence holds.
+  const explicit=await post('- step\n```\n@boss\n```\n',{mentions:[`agent:${id}`]});
+  expect(explicit).toMatchObject({mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({seq:explicit.seq});
+  // A fence that a column-zero line left unclosed in its item hides nothing: the agent is addressed.
+  const open='- a\n  ```\n  @agent:'+id+'\n```\n';
+  expect(await maint.request('room.route',{room:'#lobby',text:open})).toMatchObject({agents:[id],mentions:[`agent:${id}`]});
+  const o=await post(open);
+  expect(o).toMatchObject({mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({seq:o.seq});
+  await Bun.sleep(50);
+  expect(node.seen('room.message')).toEqual([]);
+ }finally{await h.stop()}
+});
+
 test('read cursors: a first look reads everything, others\' messages count as unread, cursors only move forward',async()=>{
  const {h,people}=await world();
  try{

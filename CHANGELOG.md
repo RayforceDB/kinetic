@@ -30,6 +30,25 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   a rule to ask for another correction). Pull request tasks finished before
   the upgrade are published the same way, and branches an older hub left for
   them are left alone. Issue patches still open pull requests. Schema version 16.
+- Quoted source in a room message no longer addresses anyone (#47): a
+  `"# @requires posix"` directive, code (fenced or inline), `>` quoted
+  lines and git trailers such as `Co-authored-by: @octocat` add no mention,
+  so they neither wake the brain nor reach a person or agent. Direct
+  mentions around them, explicit `mentions` and replies still route, and
+  unmatched quotes, backticks or fences hide nothing: quotes of different
+  kinds nest but never cross (`'a "b' @boss c"` still mentions boss),
+  inline code beside a quote counts as quoted text. Code blocks follow
+  Markdown's list items and indentation: a fence's indentation counts from
+  the content of the list item it is in, so `- step`, a blank line and a
+  fence indented four spaces hide what the fence holds, and a line
+  indented four spaces or a tab after a blank line is indented code;
+  straight after text such a line, like a list item's own paragraph, is
+  text and still mentions. A fence, `>` quote, heading or thematic break
+  less indented than a list item ends it, so a fence at column zero
+  straight after `- step` hides what it holds, and a column-zero line
+  does not close a fence opened inside an item. Mentions are worked out in time linear in the
+  text (at most 16 KiB), so long runs of backticks, quotes, unclosed fences
+  or nested list items cannot keep the hub busy.
 - A reinstalled node no longer leaves its old self on the board as a second,
   offline node beside the new one. Nodes report which machine they run on
   (`ready`'s `machine`: SHA-256 of the owner's login and the host's name,
