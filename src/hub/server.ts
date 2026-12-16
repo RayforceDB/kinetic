@@ -1,3 +1,4 @@
+import type {UpdateControl} from './update-control';
 import type {Database} from 'bun:sqlite';
 import type {Server} from 'bun';
 import {pairing} from './device-pair';
@@ -36,6 +37,7 @@ export {checkOrigin};
 // behind a TLS-terminating proxy as with Bun terminating TLS itself.
 
 export type Options={
+ updates?:UpdateControl,
  db:Database,
  origin:string,           // public https origin, for example https://kinetic.example.org
  verifier:string,         // SHA-256 hex of the operator's random 64-hex password
@@ -106,14 +108,15 @@ export function createHub(options:Options){
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,log});
  const measure=makeMetrics(options.db,now);
- const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,metrics:measure});
+ const {updates}=options;
+ const bus=makeBus(store,coord,rooms,{pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure});
  const publish=publisher(store,coord,app,log,options.publish);
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline);
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,metrics:measure,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -180,7 +183,7 @@ export function createHub(options:Options){
    void release.check();
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}
    catch(e){log({level:'error',job:'reconcile',error:String((e as Error)?.message??e).slice(0,500)})}
-   await publish.pending();
+   if(!shutdown.signal.aborted)await publish.pending();
   },
   async stop(){
    bus.stop();idleWatch.stop();stopRetention();release.stop();publish.stop();prs.stop();shutdown.abort();

@@ -169,6 +169,7 @@ export type NodeToHub = {
   'task.get': TaskGet; 'messages.by': MessagesBy;
   'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw;
   'project.prs': ProjectPrs; 'pr.status': PrRef; metrics: MetricsQuery;
+  'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute;
   'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
@@ -210,8 +211,11 @@ export function parseMessage(raw: string | Buffer): Message | null {
 }
 
 const task = (p: Record<string, unknown>) => str(p.task, 128) && pos(p.attempt);
+const noArgs = (p: unknown): Record<string, never> | null => p === undefined || (isObj(p) && !Object.keys(p).length) ? {} : null;
+
 // Validators for every method a hub accepts. Each returns the typed params or null.
 export const check = {
+  'hub.update.status': noArgs, 'hub.update': noArgs,
   auth: (p: unknown): Auth | null => isObj(p) && ((str(p.device, 256) && str(p.signature, 256)) || str(p.token, 256) || str(p.session, 256)) ? p as Auth : null,
   ready: (p: unknown): Ready | null => isObj(p) && nat(p.agents) && (p.agents as number) <= limits.agents
     && (p.projects === 'all' || (Array.isArray(p.projects) && p.projects.length <= 500 && p.projects.every(isRepo)))

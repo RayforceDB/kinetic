@@ -241,7 +241,7 @@ same options.
 
 ## Upgrades
 
-Install the new release and restart; nothing else is needed.
+For automated updates from tested main commits see [Managed systemd hub](#managed-systemd-hub). Otherwise install the new release and restart:
 
 - systemd: repeat step 1 of the quick start, then
   `sudo systemctl restart kinetic-hub`.
@@ -269,6 +269,199 @@ before 1.0 cannot talk to a 1.0 hub: contributors install the new node with
 A hub refuses to start on a database from a newer version, so a downgrade
 cannot damage it. To go back, restore the backup taken before the upgrade,
 then install the older binary.
+
+### Managed systemd hub
+
+Optional, for existing Linux systemd hubs using the quick-start unit. This
+switches from a release binary to running source from `RayforceDB/kinetic`
+main. Only use this option if you trust the installer and tested upstream
+main to administer this machine. Green CI is not a signed release. Docker
+and ordinary `kinetic-hub serve` stay unmanaged. Node updates and
+`KINETIC_HUB_RELEASE_CHECK` are independent.
+
+Schedule a quiet window and let assigned and waiting work finish first.
+The server needs system Bun (as in CI, 1.4.4 at `/usr/local/bin/bun`), Git
+at `/usr/bin/git`, util-linux `/usr/bin/flock`, and HTTPS access to GitHub
+and its API. Use the installer’s **hub** option once on that server:
+
+```sh
+curl -fsSL https://kinetic.rayforcedb.com/install.sh | sudo sh -s -- --hub
+```
+
+Without `--hub` the installer installs a **node**, not a hub. The hub
+installer checks the main push workflow and its `Kinetic suite` job before
+and after fetching the exact revision. If those checks fail, the existing
+service stays untouched. The installer handles the systemd change; don't
+run a second hub against the same database.
+
+A successful migration requires the serving child to finish startup.
+`managed/activated` records the point after which writes are possible;
+`managed/ready` records the child's subsequent startup acknowledgement.
+If startup fails after activation, don't restore an old snapshot over
+possible new writes. See recovery below. Verify the running revision in
+Nodes. Later updates require a descendant of the running release.
+
+Keep `managed/initial`, `managed/bootstrap` and the initial release in
+`/var/lib/kinetic-hub`. Monitor space for releases, staging, migration
+backups and both a rollback snapshot and temporary restore copy of the DB.
+To disable automatic checks, set `Environment=KINETIC_MANAGED_AUTO=false`
+as the last line of managed.conf and restart after reloading systemd. Operators can
+still request an update from Nodes or via the brain’s `hub_update` MCP
+tool; `hub_update_status` reports progress.
+
+#### Managed release retention
+
+With a supervisor containing this change, only checkouts it stages itself
+(scheduled or operator-requested) are recorded for cleanup in
+`managed/supervisor.json`. After commitment, with no pending update or
+rollback, it keeps the active pin and one previous committed pin
+(`lastGood`, not a guarantee of database compatibility). The initial release
+and the actual `bootstrap` release are protected even when different.
+Recovery keeps the prior pins; cancelling a candidate only cleans up that
+candidate. Everything under `managed/supervisors` is outside retention.
+
+This is a best-effort checkout count, **not a disk quota**. Allow room for
+another checkout during staging. Older untracked releases, manually added
+copies, backups and supervisor copies are not collected. Cleanup checks
+directory identity and skips ambiguous bootstrap layouts, links in place
+of release directories and replaced trees. Errors can leave extra copies;
+monitor free space and the service journal. Keep the tree private to the
+unit, without nested mounts, databases or concurrent edits. Existing
+installations need a supervisor refresh, not just a child update.
+
+#### Refresh the pinned supervisor
+
+Automatic checks (every 15 minutes by default) and operator requests update
+only the **serving child**. Even a restart loads the supervisor through
+`managed/bootstrap`. Its CI rules currently require `.github/workflows/test.yml`
+and the `Kinetic suite` job. If upstream renames either, an old supervisor
+can reject even green commits. Refresh it separately; don't bypass CI.
+
+1. Review and independently verify a full main commit with the new rules or
+   supervisor fix. Use a fresh, complete service-user-owned checkout as for
+   initial setup. Check compatibility with the saved journal and the running
+   child's IPC protocol (in particular `ready:2` and correlated drain replies for the watchdog
+   below). If an intermediate child update is required, complete it with the
+   old supervisor first. Don't proceed with an incompatible pair.
+2. Pause submissions, drain work, stop `kinetic-hub` and confirm the unit
+   and child are stopped. Take the verified offline backup described under
+   crash-loop recovery below. Require an intact `managed/supervisor.json`
+   with `pending: null`, `rollback: false`, the unchanged configured DB path
+   and an `active` release matching the last healthy running revision.
+   Otherwise resolve recovery first. **Never delete or rewrite the journal**:
+   without it the launcher seeds from `initial`, potentially starting an old
+   child against today's DB. Keep `initial`, the initial release, all other
+   releases, hidden files, configuration and DB in place.
+3. From the clean checkout root, as the service user, substitute the reviewed
+   full SHA and the journal's full `active` SHA. Record the printed old link
+   target for reversal. Bootstrap only into a fresh private scratch directory,
+   never over live state. Keep supervisor copies outside `managed/releases`
+   so a later child update can still stage the same SHA.
+
+   ```bash
+   (
+     set -euo pipefail
+     umask 077
+     m=/var/lib/kinetic-hub/managed
+     new='<reviewed-sha>'
+     active='<active-sha>'
+     old=$(readlink "$m/bootstrap")
+     printf 'Previous bootstrap: %s\n' "$old"
+     prior=${old##*/}
+     [[ $old == releases/"$prior" || $old == supervisors/"$prior" ]]
+     for id in "$new" "$active" "$prior"; do [[ $id =~ ^[0-9a-f]{40}$ ]]; done
+     [[ -s $m/bootstrap/src/hub/managed.ts && -s $m/releases/$active/src/hub/kinetic-hub.ts ]]
+     [[ $(git rev-parse HEAD) == "$new" ]]
+     git merge-base --is-ancestor "$prior" "$new"
+     git merge-base --is-ancestor "$active" "$new"
+     tmp=$(mktemp -d "$m/.refresh.XXXXXXXX")
+     bash packaging/hub/bootstrap.sh "$tmp"
+     src=$tmp/managed/releases/$new
+     [[ -s $src/src/hub/managed.ts && $(cat "$tmp/managed/initial") == "$new" ]]
+     mkdir -p "$m/supervisors"
+     mv -Tn -- "$src" "$m/supervisors/$new"
+     [[ ! -e $src ]]  # -n may silently skip an existing destination
+     ln -s "supervisors/$new" "$tmp/link"
+     mv -Tf -- "$tmp/link" "$m/bootstrap"
+     rm -- "$tmp/managed/bootstrap" "$tmp/managed/initial"
+     rmdir "$tmp/managed/releases" "$tmp/managed" "$tmp"
+   )
+   ```
+
+4. Check `readlink` and the resolved `bootstrap/src/hub/managed.ts` under
+   `managed/` before starting. On error stay stopped and inspect the link;
+   don't overwrite an existing copy. Start the same unit, check the journal,
+   `/healthz` and Nodes: the child should still be `active`. Verify the next
+   update check separately. To undo just this refresh before any state or
+   child changes, stop and confirm shutdown, then as the service user create
+   a fresh temporary symlink under `managed/` to the recorded relative target
+   and use the same `mv -Tf` replacement. Never roll back the DB for a link
+   change. If state has advanced, check compatibility again before switching.
+
+#### If an update stays pending
+
+The old hub keeps serving and accepting work. Any unfinished attempt or any
+`waiting` or `assigned` task blocks the switch, even if no node looks busy.
+The supervisor retries every five seconds, but steady arrivals or a stuck
+waiting task can keep it pending indefinitely. Arrange a quiet window, pause
+new submissions and let work finish or resolve blocked tasks normally. There
+is no force switch; another update request won't bypass the check.
+
+Each drain request has an ID. The child has **60 seconds per phase** to
+answer the probe and then the confirmation. It checks for work again before
+closing admission. A missing reply cancels the update and quarantines the
+target without killing the unconfirmed child. Late replies cannot authorize
+a switch. A candidate must announce `ready:2` before activation.
+
+The **30-second shutdown watchdog** starts only after the child confirms
+it is idle and has closed admission (`accepted`), not on a request,
+`busy` reply or silence. On timeout the supervisor kills and reaps the child,
+cancels the update and restarts the current release with the live DB. An
+unconfirmed or abnormal drain exit also cancels the switch. No candidate
+ran; no snapshot restore is needed. The failed revision is skipped as below.
+
+Only after confirmed, clean exit (75) does the supervisor snapshot the DB
+and give the new child **five minutes** to signal readiness. This deadline
+doesn't limit the wait for work to clear. If the candidate fails before
+commitment, the supervisor restores the snapshot and returns to the previous
+revision.
+After rollback, automatic checks skip that failed revision until `main`
+moves. To retry the same revision explicitly, request an update from Nodes
+or with `hub_update`.
+
+#### If the hub crash-loops after activation
+
+On readiness the supervisor commits the new revision **before** sending
+activation. From then on systemd restarts the pinned revision. Even an
+immediate crash won't trigger automatic rollback: restoring the snapshot
+could erase writes accepted since activation.
+
+1. Run `sudo systemctl stop kinetic-hub` and confirm the unit has stopped.
+   Review `sudo journalctl -u kinetic-hub -n 100`. Before changing anything,
+   take a verified, private offline copy of the configured DB and all SQLite
+   sidecars, configuration and the entire `/var/lib/kinetic-hub/managed/`
+   directory, including `supervisor.json`, hidden files and releases. Don't
+   edit the supervisor state, repoint `bootstrap` or rerun bootstrap.
+2. Prefer a known-good previous revision compatible with the **current**
+   database. To run it unmanaged, replace just the `ExecStart` command in
+   `managed.conf` (keep the empty `ExecStart=` reset) with the following,
+   substituting the verified full commit ID for `<sha>`:
+
+   ```ini
+   ExecStart=/usr/local/bin/bun --no-env-file --no-install /var/lib/kinetic-hub/managed/releases/<sha>/src/hub/kinetic-hub.ts serve
+   ```
+
+   Alternatively, to leave managed mode with a compatible binary installed
+   at `/usr/local/bin/kinetic-hub`, remove only the `managed.conf` drop-in.
+   Both options bypass the supervisor pin without changing it.
+3. If the older code can't use the current DB, keep the unit stopped until
+   you have a compatible fix or explicitly choose offline recovery. Restoring
+   a verified matching backup **loses later writes**. Restore to the configured
+   path without mixing in stale SQLite sidecars; preserve service ownership
+   and permissions. Don't assume `.rollback.db` is a current backup.
+4. Run `sudo systemctl daemon-reload`, then `sudo systemctl start kinetic-hub`.
+   Verify the logs and `/healthz`. Returning to the original managed drop-in
+   will use the saved pin again, not the temporary recovery revision.
 
 ## Node updates
 

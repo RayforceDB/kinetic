@@ -1,3 +1,4 @@
+import {unavailableUpdates,type UpdateControl} from './update-control';
 import type {RequestNode} from './node-requests';
 import {cleanupResult,validPlan} from '../shared/cleanup';
 import {isResources} from '../shared/resources';
@@ -38,7 +39,7 @@ const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to w
 class ToolError extends Error{}
 
 export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
- publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>},prs?:PrStatusApi,metrics?:MetricsApi};
+ publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>},prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi};
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
  const {db}=store,rest=restApi(db);
@@ -86,7 +87,16 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    ...withJournal?{journal:coord.context(n)}:{}};
  }
 
+ const updates=options.updates??unavailableUpdates;
  const operatorTools:Record<string,Tool>={
+  'hub_update_status':{description:'Read the hub update supervisor status.',inputSchema:obj({}),run:a=>{
+   if(!check['hub.update.status'](a))throw new ToolError('hub_update_status takes no arguments');
+   return updates.status();
+  }},
+  'hub_update':{description:'Request a hub update from its supervisor. The hub may restart.',inputSchema:obj({}),run:a=>{
+   if(!check['hub.update'](a))throw new ToolError('hub_update takes no arguments');
+   return updates.request();
+  }},
   'tasks_list':{description:'List tasks, newest first. Filter by state (open, assigned, waiting, done, superseded, abandoned, cancelled) and repository.',
    inputSchema:obj({state:S,repo:S,limit:{...I,minimum:1,maximum:500},before:I}),
    run:a=>db.query<Record<string,unknown>,any[]>(`SELECT t.id,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.failures,t.parent,t.created_at,t.ended_at,t.comment_url,t.pull_url,t.merged_at,t.closed_at,t.review_state,
