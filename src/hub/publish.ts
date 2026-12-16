@@ -1,78 +1,48 @@
+import {createRoom,taskRoom,textLimit} from './rooms';
 import {GitHubError,type GitHubApp} from './github-app';
-import {Refused,type Coordinator,type Task} from './coordinator';
+import {clip,redoneSQL,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,patchContained,PatchError} from './patch';
 import {linkedIssues} from './prs';
+import {isWriter} from './rules';
 import {roleFor} from './github-events';
 import type {Store} from './store';
 
-// Publishing a finished task, as soon as task.done is in the log. A non-empty
-// final patch becomes a branch and a pull request opened by the App, with a
-// Co-authored-by trailer for every contributor so GitHub credits each of them.
-// The final text is posted as a comment on the PR or issue, crediting the same
-// people. Both steps are idempotent: the branch is named after the task and
-// the comment carries a marker, so a crash between them never posts twice.
+// Publishing a finished task, as soon as task.done is in the log. An issue's
+// non-empty final patch becomes a branch and a pull request opened by the App,
+// with a Co-authored-by trailer for every contributor so GitHub credits each of
+// them. A pull request's patch never becomes another pull request: it is a
+// correction, one commit appended (fast-forward only) to the branch of the
+// Kinetic pull request it was done for, or, on any other pull request, kept on
+// the hub and not pushed (correct). Reports stay in the private task room.
 
+export const rejectedPrefix='Patch rejected: ';
 export const maxTries=5;
 // A failed publication is tried again once per failure, after these waits: 1 min, 5 min, 30 min, 2 h.
 export const retryDelays=[60_000,300_000,1_800_000,7_200_000];
 // A retry, or the resumption at start, of a task that finished longer ago than this waits for task_republish.
 export const autoMaxAgeMs=24*3600_000;
 // Why a publication was skipped rather than tried (task.publish_skipped).
-export type SkipReason='stale'|'superseded'|'item-closed'|'fixed-elsewhere'|'too-old'|'already-applied';
+// A correction is skipped as not-writer (role cannot push), not-kinetic (not a pull request Kinetic opened from this repository, as
+// its publication recorded), moved (its branch is not at the head the task was given) or item-closed.
+export type SkipReason='prior-correction'|'stale'|'superseded'|'item-closed'|'fixed-elsewhere'|'too-old'|'already-applied'|'not-kinetic'|'moved'|'not-writer';
 export class Skipped extends Error{constructor(readonly reason:SkipReason,detail:string){super(detail)}}
 // first: the moment the task is done; auto: a retry after a failure, or the resumption at start;
 // explicit: task_republish (force: also publish a patch the target branch seems to have already).
 type Mode='first'|'auto'|'explicit';
 // Reading a commit, a directory or a file of the repository: larger than the API's usual limit.
 export const bigBytes=32*1024*1024;
-const maxQuoted=60000;
-// publish_error of a task whose comment went out but whose non-empty patch could not become a commit
-// (binary files, a hunk that does not apply, ...): written with task.patch_rejected, never retried by
-// itself, and published again (the pull request only) by task_republish.
-export const rejectedPrefix='Patch rejected: ';
-// A published task (its comment is out) that still owes something: the pull request of its non-empty
-// patch (rejected, a later try failed, or published before rejections were recorded, with no error), or
-// the correction of its comment once that pull request was opened (publish_error says why it failed).
-const owes=(t:Task)=>t.published_at!==null&&(!t.pull_url&&!!t.patch.trim()||!!t.pull_url&&t.publish_error!==null);
-// What a retry or the resumption at start may take up of a published task: only what a failure left. A
-// rejected patch would be rejected again, a skipped one was not wanted, and one without an error was
-// published before rejections were recorded: those wait for task_republish.
-const retriable=(t:Task)=>owes(t)&&t.publish_error!==null&&!t.publish_error.startsWith(rejectedPrefix)&&!t.publish_error.startsWith('Skipped (');
-// publish_error of a published task whose pull request was just opened, until its comment says so.
-export const pendingCorrection='Pull request opened; its comment is not yet corrected';
-// The most pages of 100 comments read when looking for a task's comment by its marker (findComment).
-export const commentPages=100;
 export const marker=(id:number)=>`<!-- kinetic:task:${id} -->`;
 export const branchName=(id:number)=>`kinetic/task-${id}`;
-// Model output cannot mention people, link issues or close comments early.
-export const neutral=(text:string)=>text.replace(/@(?=[A-Za-z0-9-])/g,'@​').replace(/#(?=\d)/g,'#​').replace(/<!--|-->/g,'');
-const credit=(people:{login:string}[])=>people.length?people.map(p=>'@'+p.login).join(', '):'Kinetic contributors';
+// A profile link, not an @mention: a mention would notify and subscribe the contributor on every
+// result their agent shares. GitHub's own credit is the Co-authored-by trailer.
+const profile=(login:string)=>`[${login}](https://github.com/${login})`;
+const credit=(people:{login:string}[])=>people.length?people.map(p=>profile(p.login)).join(', '):'Kinetic contributors';
 export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 
-// rejected: why the task's patch could not be proposed; the comment says so instead of passing for a delivery.
-export function commentBody(t:Task,people:{login:string}[],pull:string|null,rejected:string|null=null){
- let text=(t.output??'').trim()||'(The agent finished without a message.)';
- if(text.length>maxQuoted)text=text.slice(0,maxQuoted)+'\n\n… (truncated)';
- const who=people.length===1?`@${people[0]!.login}'s coding agent`:people.length?`the coding agents of ${credit(people)}, each continuing where the last one stopped`:'volunteer coding agents';
- return [
-  `### Kinetic ${t.role} · contributed by ${credit(people)}`,
-  '',
-  // A result for a head the pull request has moved past (rules.ts, headMoved): said first, so nobody takes it for the current one.
-  ...t.stale_at!==null&&t.stale_at!==undefined?[`> **Stale:** this was written for \`${t.ref.slice(0,12)}\`, and the pull request has moved to a newer head since. It may no longer apply.`,'']:[],
-  neutral(text),
-  '',
-  ...pull?[`Proposed change: ${pull}`,'']:[],
-  ...!pull&&rejected?[`> **No pull request:** the patch with this result could not be published (${neutral(rejected).replace(/\s+/g,' ').slice(0,200)}). None of its files reached GitHub.`,'']:[],
-  `<sub>Written by ${who} at \`${t.ref.slice(0,12)}\` and shared through [Kinetic](https://github.com/RayforceDB/kinetic), volunteer agents for open source. This is model output: treat it as advice, not approval.</sub>`,
-  marker(t.id),
- ].join('\n');
-}
-
 export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
  options:{delays?:number[]}={}){
- // The publication in flight for each task, with how it was asked for: task_republish joins one it asked for itself.
- const {db}=store,running=new Map<number,{p:Promise<void>,mode:Mode,force:boolean}>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
+ const {db}=store,running=new Map<number,{p:Promise<void>,mode:Mode,force:boolean,attempt:number|undefined}>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
  const delays=options.delays??retryDelays;
  let stopped=false;
  // One retry per failure, scheduled when it fails: nothing polls.
@@ -84,6 +54,46 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   (timer as {unref?:()=>void}).unref?.();
   retries.set(id,timer);
   return store.now()+wait;
+ };
+ // The room event is its own durable receipt. published_at would expose the
+ // output on the public board; a report is independent of any GitHub write.
+ const reportedSQL=`EXISTS (SELECT 1 FROM event WHERE subject='#task/'||task.id AND type='room.message' AND json_extract(data,'$.report')=task.id
+  AND (json_extract(data,'$.attempt')=task.attempts OR (json_extract(data,'$.attempt') IS NULL AND NOT ${redoneSQL})))`;
+ // Errors and GitHub receipts survive reopen. Only a republish requested since
+ // the last reopen authorizes retries for this result, including after restart.
+ const explicitRetrySQL=`publish_error IS NOT NULL AND
+  (SELECT type FROM event WHERE subject=CAST(task.id AS TEXT) AND type IN ('task.reopened','task.republish')
+   ORDER BY seq DESC LIMIT 1)='task.republish'`;
+ const redone=(id:number)=>!!db.query(`SELECT 1 FROM task WHERE id=? AND ${redoneSQL}`).get(id);
+ const reported=(t:Task)=>(t.published_at!==null&&!redone(t.id))||!!db.query(`SELECT 1 FROM task WHERE id=? AND attempts=? AND ${reportedSQL}`).get(t.id,t.attempts);
+ function report(t:Task,detail=''){
+  store.write(emit=>{
+   if(reported(t))return;
+   const room=taskRoom(t.id);
+   createRoom(emit,store,room,false,t.id);
+   const stale=t.stale_at!==null?`**Stale:** this was written for \`${t.ref.slice(0,12)}\`.\n\n`:'';
+   const output=t.output||'(The agent finished without a message.)';
+   const footer=detail?'\n\n'+detail:'';
+   let text=stale+output+footer;
+   if(Buffer.byteLength(text)>textLimit){
+    const notice=`\n\n[Report truncated. Read the full output with task_get({"id":"${t.id}"}).]`;
+    const budget=textLimit-Buffer.byteLength(stale+notice);
+    // Keep publication details when possible, but even an oversized detail must fit.
+    const tail=clip(footer,budget);
+    text=stale+clip(output,budget-Buffer.byteLength(tail))+notice+tail;
+   }
+   // Like coordinator.hubNote: never route mentions from model output.
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[],report:t.id,attempt:t.attempts},false);
+  });
+ }
+ const pullMissing=(t:Task)=>!t.pull_url&&!t.corrected_at&&!!t.patch.trim();
+ // Corrections of one pull request run one at a time, so two of Kinetic's tasks never race for its branch.
+ const branches=new Map<string,Promise<unknown>>();
+ const serial=<T>(key:string,f:()=>Promise<T>):Promise<T>=>{
+  const p=(branches.get(key)??Promise.resolve()).catch(()=>{}).then(f);
+  const tail=p.catch(()=>{});branches.set(key,tail);
+  void tail.then(()=>{if(branches.get(key)===tail)branches.delete(key)});
+  return p;
  };
  const installation=(repo:string)=>db.query<{installation_id:number},[string]>('SELECT installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.installation_id??null;
 
@@ -141,17 +151,150 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return {sha,tree};
  }
 
- // The task's pull request if one was opened already (found by its branch), open or not.
- async function findPull(t:Task,inst:number):Promise<string|null>{
-  const existing=await call(inst,'GET',`/repos/${t.repo}/pulls?head=${t.repo.split('/')[0]!}:${branchName(t.id)}&state=all&per_page=1`);
-  const found=Array.isArray(existing.body)?record(existing.body[0]):null;
-  return typeof found?.html_url==='string'?found.html_url:null;
+ // The task's patch as one commit on parent (whose tree is baseTree), crediting every contributor.
+ async function commit(t:Task,inst:number,people:{login:string,account:number}[],files:ReturnType<typeof reader>,parent:string,baseTree:string){
+  const repo=t.repo;
+  const changes=await applyPatch(t.patch,files(baseTree));
+  if(!changes.length)throw new PatchError('The patch changes nothing');
+  const items=[];
+  for(const c of changes){
+   if(c.content===null){items.push({path:c.path,mode:'100644',type:'blob',sha:null});continue}
+   const blob=record((await call(inst,'POST',`/repos/${repo}/git/blobs`,{content:c.content,encoding:c.encoding??'utf-8'})).body);
+   // A binary literal's blob id was checked against the patch: GitHub must have stored exactly those bytes.
+   if(c.encoding==='base64'&&blob?.sha!==blobId(Buffer.from(c.content,'base64')))throw Error(`GitHub stored ${c.path} with another blob id`);
+   items.push({path:c.path,mode:c.mode,type:'blob',sha:blob?.sha});
+  }
+  const newTree=record((await call(inst,'POST',`/repos/${repo}/git/trees`,{base_tree:baseTree,tree:items})).body);
+  const message=[`${t.kind==='issue'?'Fix':'Follow up on'} #${t.number}: ${t.title}`.slice(0,200),'',
+   `Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',...people.map(trailer)].join('\n');
+  const made=record((await call(inst,'POST',`/repos/${repo}/git/commits`,{message,tree:newTree?.sha,parents:[parent]})).body)?.sha;
+  if(typeof made!=='string'||!/^[0-9a-f]{40}$/.test(made))throw Error('Invalid commit response');
+  return made;
  }
- // looked: findPull already found none during this try.
- async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean,looked=false):Promise<string>{
-  const repo=t.repo,branch=branchName(t.id);
-  const found=looked?null:await findPull(t,inst);
-  if(found)return found;
+
+ // A pull request task's patch, as a correction of that pull request: one commit appended to its branch,
+ // only when the pull request is Kinetic's own (from this repository, on the kinetic/task-N branch of
+ // task N, whose recorded publication is this very pull request), open, and its branch still at the head
+ // the task was given. The branch only moves forward (force: false), so work pushed meanwhile is never
+ // overwritten. The commit is kept on the task before the branch moves: a retry after a lost answer, a
+ // restart or a refused update finds it again (on the branch, or under commits pushed on top of it) and
+ // never writes a second one. Anything else is skipped (Skipped): nothing is written to the repository and
+ // no other pull request is opened; the patch stays with the task.
+ // Receipt recovery only observes an earlier attempt (never writes).
+ async function correct(t:Task,inst:number,people:{login:string,account:number}[]|'observe-only'):Promise<string>{
+  const repo=t.repo,url=`https://github.com/${repo}/pull/${t.number}`;
+  // Older publishers could push any role's patch. Look for its receipt, but
+  // never create a commit or retry a ref update for a non-writer.
+  const blocked=!isWriter(t.role)?new Skipped('not-writer',`Role ${t.role} is not a writer; Kinetic does not push its patches to pull requests.`):null;
+  if(blocked&&!t.correction_sha)throw blocked;
+  // A task-scoped SHA may belong to a previous result. Without evidence
+  // tying it to this attempt we can recover a receipt, but not move a ref.
+  const made=t.correction_sha??null;
+  if(made&&redone(t.id)&&!prepared(t,made))people='observe-only';
+  const check=async(made:string|null)=>{
+   const got=await call(inst,'GET',`/repos/${repo}/pulls/${t.number}`,undefined,[200,404]);
+   const pr=got.status===200?record(got.body):null;
+   if(!pr)throw new Skipped('not-kinetic',`${repo}#${t.number} is not a pull request GitHub knows.`);
+   const head=record(pr.head),base=record(pr.base),branch=typeof head?.ref==='string'?head.ref:'';
+   const project=db.query<{repo_id:number},[string,number]>('SELECT repo_id FROM projects WHERE lower(full_name)=lower(?) AND installation_id=? AND active=1').get(repo,inst);
+   const sameRepo=project&&[head,base].every(side=>{
+    const r=record(side?.repo);
+    return r?.id===project.repo_id&&String(r?.full_name??'').toLowerCase()===repo.toLowerCase();
+   });
+   const origin=sameRepo?coord.tasksForPull(repo,t.number).find(o=>o.id!==t.id&&branchName(o.id)===branch):undefined;
+   if(!origin)throw new Skipped('not-kinetic',`${repo}#${t.number} is not a pull request Kinetic opened from this repository, so Kinetic does not push to it.`);
+   if(t.target!==null&&t.target!==branch)throw new Skipped('not-kinetic',`The task was given for branch ${t.target}, and ${repo}#${t.number} is on ${branch} now.`);
+   const itemClosed=()=>new Skipped('item-closed',`${repo}#${t.number} is ${pr.merged===true?'merged':'closed'}.`);
+   const closed=pr.state!=='open'||pr.merged===true;
+   // After close the branch may be deleted or reused. Only the PR's frozen
+   // head can prove a lost update; never follow the live branch or write it.
+   let now:string;
+   if(closed){
+    if(!made||typeof head?.sha!=='string'||!/^[0-9a-f]{40}$/.test(head.sha))throw itemClosed();
+    now=head.sha;
+   }else{
+    const at=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);
+    const live=at.status===200?record(record(at.body)?.object)?.sha:null;
+    if(typeof live!=='string')throw new Skipped('moved',`Branch ${branch} of ${repo}#${t.number} is gone.`);
+    now=live;
+   }
+   // A commit an earlier try made: at the head, or under commits pushed on top since.
+   if(made&&now===made)return {branch,landed:true};
+   if(made&&now!==t.ref){
+    const cmp=await call(inst,'GET',`/repos/${repo}/compare/${made}...${now}`,undefined,[200,404]);
+    const status=record(cmp.body)?.status;
+    if(cmp.status===200&&(status==='ahead'||status==='identical'))return {branch,landed:true};
+   }
+   if(closed)throw itemClosed();
+   if(blocked)throw blocked;
+   if(now!==t.ref)throw new Skipped('moved',`Branch ${branch} of ${repo}#${t.number} is at ${now.slice(0,12)}, not at ${t.ref.slice(0,12)} the task was done for; Kinetic does not overwrite work pushed since.`);
+   if(head?.sha!==t.ref)throw new Skipped('moved',`Pull request ${repo}#${t.number} no longer reports the task head.`);
+   return {branch,landed:false};
+  };
+  const current=()=>{
+   if(!currentResult(t))throw new Skipped('superseded','Task reopened during correction.');
+  };
+  const {branch,landed}=await check(made);
+  if(made&&landed)return made;
+  if(people==='observe-only')throw new Skipped('stale','The saved correction is not on the branch.');
+  let sha=made;
+  if(!sha){
+   const {tree}=await commitAt(inst,repo,t.ref);
+   const created=await commit(t,inst,people,reader(inst,repo),t.ref,tree);
+   current();
+   store.write(emit=>{
+    db.run("UPDATE task SET correction_sha=?,correction='pending' WHERE id=?",[created,t.id]);
+    emit('task.correction_prepared',String(t.id),{sha:created,attempt:t.attempts},false);
+   });
+   sha=created;
+   // Preparing objects can take time. A non-forced update alone would
+   // still accept a rewind, or move a branch after its PR was closed.
+   const latest=await check(sha);
+   if(latest.branch!==branch)throw new Skipped('moved','Pull request branch changed during correction.');
+   if(latest.landed)return sha;
+  }
+  current();
+  const moved=await call(inst,'PATCH',`/repos/${repo}/git/refs/heads/${branch}`,{sha,force:false},[200,201,409,422]);
+  if(moved.status===200||moved.status===201)return sha;
+  // Refused (not a fast-forward): somebody pushed meanwhile. Unless that was this very commit, nothing is written.
+  const again=record(record((await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404])).body)?.object)?.sha;
+  if(again===sha)return sha;
+  throw new Skipped('moved',`Branch ${branch} of ${repo}#${t.number} moved to ${String(again??'nowhere').slice(0,12)} while the correction was written; Kinetic does not overwrite work pushed since. (${url})`);
+ }
+
+ // The old publisher could have opened a follow-up and died before saving its URL.
+ // Look for the PR, not the ref (deleted after closing, or created without a PR).
+ // Only an empty list licenses a correction. Two results already mean ambiguity.
+ async function legacyPull(t:Task,inst:number):Promise<string|null>{
+  const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!;
+  const {body}=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=2`,undefined,[200]);
+  if(Array.isArray(body)&&body.length===0)return null;
+  const pr=Array.isArray(body)&&body.length===1?record(body[0]):null;
+  const target=t.target??t.base;
+  const sameRepo=(r:unknown)=>String(record(r)?.full_name??'').toLowerCase()===repo.toLowerCase();
+  if(!pr||!Number.isSafeInteger(pr.number)||pr.number<=0||pr.number===t.number||
+   typeof pr.html_url!=='string'||pr.html_url.toLowerCase()!==`https://github.com/${repo.toLowerCase()}/pull/${pr.number}`||
+   pr.head?.ref!==branch||!sameRepo(pr.head.repo)||!sameRepo(pr.base?.repo)||
+   (target&&pr.base.ref!==target)||typeof pr.body!=='string'||!pr.body.includes(marker(t.id))||
+   coord.tasksForPull(repo,pr.number).length)throw Error(`Cannot uniquely verify legacy pull request for ${repo}:${branch}`);
+  return pr.html_url;
+ }
+
+ // A task-scoped PR, branch or saved correction may predate the replacement
+ // patch. Only attest to the attempt when we built the commit from this result.
+ const writeAttempt=(t:Task,fresh:boolean)=>fresh&&redone(t.id)?{attempt:t.attempts}:{};
+ function savePull(t:Task,url:string,fresh=false){
+  store.write(emit=>{
+   db.run('UPDATE task SET pull_url=?,publish_error=NULL WHERE id=?',[url,t.id]);
+   emit('task.published',String(t.id),{url,kind:'pull_request',...writeAttempt(t,fresh)},true);
+  });
+ }
+
+ async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean):Promise<{url:string,fresh:boolean}>{
+  const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!;
+  const existing=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=1`);
+  const found=Array.isArray(existing.body)?record(existing.body[0]):null;
+  if(typeof found?.html_url==='string')return {url:found.html_url,fresh:false};
   let target=t.target??t.base;
   if(!target)target=record((await call(inst,'GET',`/repos/${repo}`)).body)?.default_branch;
   if(typeof target!=='string')throw Error('No branch to open the pull request against');
@@ -174,71 +317,17 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      if(contained)throw new Skipped('already-applied',`${target} at ${head.slice(0,12)} already has every change of the patch`);
     }
    }
-   const changes=await applyPatch(t.patch,files(baseTree));
-   if(!changes.length)throw new PatchError('The patch changes nothing');
-   const items=[];
-   for(const c of changes){
-    if(c.content===null){items.push({path:c.path,mode:'100644',type:'blob',sha:null});continue}
-    const blob=record((await call(inst,'POST',`/repos/${repo}/git/blobs`,{content:c.content,encoding:c.encoding??'utf-8'})).body);
-    // A binary literal's blob id was checked against the patch: GitHub must have stored exactly those bytes.
-    if(c.encoding==='base64'&&blob?.sha!==blobId(Buffer.from(c.content,'base64')))throw Error(`GitHub stored ${c.path} with another blob id`);
-    items.push({path:c.path,mode:c.mode,type:'blob',sha:blob?.sha});
-   }
-   const newTree=record((await call(inst,'POST',`/repos/${repo}/git/trees`,{base_tree:baseTree,tree:items})).body);
-   const message=[`${t.kind==='issue'?'Fix':'Follow up on'} #${t.number}: ${t.title}`.slice(0,200),'',
-    `Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',...people.map(trailer)].join('\n');
-   const made=record((await call(inst,'POST',`/repos/${repo}/git/commits`,{message,tree:newTree?.sha,parents:[parent]})).body);
-   await call(inst,'POST',`/repos/${repo}/git/refs`,{ref:`refs/heads/${branch}`,sha:made?.sha});
+   const made=await commit(t,inst,people,files,parent,baseTree);
+   await call(inst,'POST',`/repos/${repo}/git/refs`,{ref:`refs/heads/${branch}`,sha:made});
   }
   const title=`${t.kind==='issue'?'Fix':'Follow-up to'} #${t.number}: ${t.title}`.slice(0,250);
   const body=[`${t.kind==='issue'?'Fixes':'Follows up on'} #${t.number}.`,'',`Proposed by the coding agents of ${credit(people)} through Kinetic (task ${t.id}, role ${t.role}). Review it like any contribution.`,'',marker(t.id)].join('\n');
   const pull=record((await call(inst,'POST',`/repos/${repo}/pulls`,{title,head:branch,base:target,body})).body);
   if(typeof pull?.html_url!=='string')throw Error('Invalid pull request response');
-  return pull.html_url;
+  return {url:pull.html_url,fresh:ref.status===404};
  }
 
- // The task's comment, found by its marker. GitHub lists an item's comments oldest first, 100 a page; every
- // page is read up to the first that is not full (an empty one after an exact multiple of 100), so null means
- // GitHub has no such comment. A search that cannot finish (a page that is not a list, or the scan limit:
- // commentPages full pages read without the marker) is never taken for absence: it throws, the try fails and
- // is retried, and no second comment is posted nor a stale task skipped on it.
- async function findComment(t:Task,inst:number):Promise<Record<string,any>|null>{
-  const path=`/repos/${t.repo}/issues/${t.number}/comments`;
-  for(let page=1;page<=commentPages;page++){
-   const list=(await call(inst,'GET',`${path}?per_page=100&page=${page}`)).body;
-   if(!Array.isArray(list))throw Error(`Invalid comments response for ${t.repo}#${t.number}, page ${page}`);
-   const found=list.find(c=>typeof c?.body==='string'&&c.body.includes(marker(t.id)));
-   if(found)return record(found);
-   if(list.length<100)return null;
-  }
-  // Every page read was full: the item may have exactly commentPages*100 comments or more, which is not known.
-  throw Error(`Comment lookup scan limit reached for task ${t.id} on ${t.repo}#${t.number}: ${commentPages} full pages (${commentPages*100} comments) read without its marker`);
- }
-
- async function comment(t:Task,inst:number,people:{login:string}[],pull:string|null,rejected:string|null):Promise<string>{
-  const path=`/repos/${t.repo}/issues/${t.number}/comments`;
-  const found=await findComment(t,inst);
-  if(found)return String(found.html_url??'');
-  const posted=record((await call(inst,'POST',path,{body:commentBody(t,people,pull,rejected)})).body);
-  return typeof posted?.html_url==='string'?posted.html_url:'';
- }
-
- // A comment that is already out says what its task's latest try left: the pull request once it is opened
- // (instead of "No pull request"), or why the patch was rejected again (also on a comment written before
- // rejections were reported). Edited in place, never posted twice; a comment that is gone is left gone.
- async function correctComment(t:Task,inst:number,people:{login:string}[],pull:string|null,rejected:string|null){
-  const found=await findComment(t,inst),body=commentBody(t,people,pull,rejected);
-  if(!found||found.body===body)return;
-  if(typeof found.id!=='number')throw Error('Invalid comment response');
-  await call(inst,'PATCH',`/repos/${t.repo}/issues/comments/${found.id}`,{body});
- }
-
- // The label is left on while a newer task of the same role on the item is live: it asked for that work
- // (added again after this task was done), and removing it would cancel it (github-events.ts, unlabeled).
  async function unlabel(t:Task,inst:number){
-  const newer=db.query<{id:number},[string,number,string,number]>(`SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND id>?
-   AND state IN ('open','assigned','waiting') LIMIT 1`).get(t.repo,t.number,t.role,t.id);
-  if(newer){log({level:'info',job:'publish',task:t.id,labels:'kept',newer:newer.id});return}
   for(const name of [`kinetic:${t.role}`,...(roleFor('kinetic','issue')===t.role?['kinetic']:[])]){
    const r=await app!.installationCall(inst,'DELETE',`/repos/${t.repo}/issues/${t.number}/labels/${name}`); // role names are [a-z0-9-]: safe in a path
    if(r.status!==200&&r.status!==404)log({level:'warn',job:'publish',task:t.id,label:name,status:r.status});
@@ -251,7 +340,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  async function stale(t:Task,inst:number):Promise<Skipped|null>{
   if(t.stale_at!==null)return new Skipped('stale',`Done for ${t.ref.slice(0,12)}; ${t.repo}#${t.number} has moved to a newer head since`);
   const newer=db.query<{id:number,state:string},[string,number,string,number]>(`SELECT id,state FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND id>?
-   AND (state IN ('open','assigned','waiting') OR published_at IS NOT NULL) ORDER BY id LIMIT 1`).get(t.repo,t.number,t.role,t.id);
+   AND (state IN ('open','assigned','waiting') OR published_at IS NOT NULL OR (${reportedSQL} AND publish_error IS NULL)) ORDER BY id LIMIT 1`).get(t.repo,t.number,t.role,t.id);
   if(newer)return new Skipped('superseded',`Task ${newer.id}, newer ${t.role} work on ${t.repo}#${t.number}, is ${newer.state==='done'?'published':newer.state}`);
   const item=db.query<{state:string,merged:number},[string,number]>('SELECT state,merged FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number);
   if(item?.state==='closed')return new Skipped('item-closed',`${t.repo}#${t.number} is ${item.merged?'merged':'closed'}`);
@@ -277,170 +366,247 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }catch(e){log({level:'warn',job:'publish',task:t.id,timeline:String((e as Error)?.message??e).slice(0,200)})}
   return null;
  }
+ const currentResult=(t:Task)=>{
+  const now=coord.task(t.id);
+  return now?.state==='done'&&now.attempts===t.attempts;
+ };
  // A skipped task is not tried again by itself (its tries are used up); task_republish starts it over.
  const skip=(t:Task,s:Skipped)=>{
+  if(!currentResult(t))return;
   store.write(emit=>{
+   report(t);
    db.run('UPDATE task SET publish_tries=?,publish_error=? WHERE id=?',[maxTries,`Skipped (${s.reason}): ${s.message}`.slice(0,300),t.id]);
-   emit('task.publish_skipped',String(t.id),{reason:s.reason,detail:s.message.slice(0,300)},false);
+   emit('task.publish_skipped',String(t.id),{reason:s.reason,detail:s.message.slice(0,300),
+    ...s.reason==='prior-correction'?{step:'correction',sha:t.correction_sha,attempt:t.attempts}:{}},false);
   });
   log({level:'info',job:'publish',task:t.id,skipped:s.reason,detail:s.message.slice(0,300)});
  };
+ const prepared=(t:Task,sha:string)=>!!db.query(`SELECT 1 FROM event p
+  WHERE p.subject=? AND p.type='task.correction_prepared'
+  AND json_extract(p.data,'$.attempt')=? AND json_extract(p.data,'$.sha')=?
+  AND NOT EXISTS (SELECT 1 FROM event r WHERE r.subject=p.subject AND r.type='task.reopened' AND r.seq>p.seq)`)
+  .get(String(t.id),t.attempts,sha);
+ // A report for the replacement result is not a receipt for its patch.
+ const priorCorrection=(t:Task)=>t.kind==='pr'&&isWriter(t.role)&&!t.pull_url&&t.patch.trim()&&
+  t.correction_sha&&redone(t.id)&&!prepared(t,t.correction_sha)?t.correction_sha:null;
+ const skipPrior=(t:Task,sha:string,landed:boolean)=>skip(t,new Skipped('prior-correction',
+  `Correction ${sha.slice(0,12)} belongs to an earlier attempt and ${landed?'was pushed':'was not confirmed on the branch'}. `+
+  `The new patch was not pushed. It is kept on task ${t.id}. Start a new writer task at the current PR head to push a new correction.`));
+ function saveCorrection(t:Task,sha:string){
+  const id=t.id;
+  const url=`https://github.com/${t.repo}/pull/${t.number}`;
+  const done={pushed:true as const,sha,url:`${url}/commits/${sha}`};
+  store.write(emit=>{
+   const saved=db.run(`UPDATE task SET correction_sha=?,correction='pushed',corrected_at=?,
+    publish_error=CASE WHEN state='done' AND attempts=? THEN NULL ELSE publish_error END
+    WHERE id=? AND corrected_at IS NULL`,[sha,store.now(),t.attempts,id]);
+   if(!saved.changes)return;
+   // The correction's receipt: the commit on the pull request. The pull request stays the result of the task that opened it.
+   emit('task.published',String(id),{url:done.url,kind:'correction',pull:url,sha,...writeAttempt(t,prepared(t,sha))},true);
+  });
+  return done;
+ }
+
  async function run(id:number,mode:Mode,force:boolean){
   const t=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
-  // A published task goes on only for what it still owes (owes): never at the first try, by itself
-  // (a retry, the resumption at start) only after a failure (retriable), else when asked (task_republish).
-  if(!t||t.parent!==null||t.state!=='done'||t.publish_tries>=maxTries)return;
-  if(t.published_at!==null&&(mode==='first'||!owes(t)||mode==='auto'&&!retriable(t)))return;
+  if(!t||t.parent!==null||t.state!=='done')return;
+  // Reopening a completed task requests a new report, not another GitHub push.
+  const retry=mode==='auto'&&t.publish_error!==null&&!!db.query(`SELECT 1 FROM task WHERE id=? AND ${explicitRetrySQL}`).get(id);
+  if(mode!=='explicit'&&!retry&&redone(id))return report(t);
+  if(!t.patch.trim()&&!t.pull_url){
+   store.write(()=>{
+    report(t);
+    if(t.publish_error)db.run('UPDATE task SET publish_error=NULL,publish_tries=0 WHERE id=?',[id]);
+   });
+   return;
+  }
+  // A deterministic rejection waits for an explicit retry, even after restart.
+  if(mode!=='explicit'&&t.kind==='issue'&&t.publish_error?.startsWith(rejectedPrefix))return;
+  if(t.publish_tries>=maxTries)return;
+  // Only a resumed or explicitly retried task can predate corrections.
+  const legacy=mode!=='first'&&t.kind==='pr'&&pullMissing(t)&&!t.correction&&!t.correction_sha;
+  const receiptOnly=legacy&&mode==='auto'&&!retry&&t.published_at!==null;
+  const prior=priorCorrection(t);
+  if(prior&&t.corrected_at!=null)return skipPrior(t,prior,true);
+  if(!prior&&!receiptOnly&&reported(t)&&!t.publish_error&&!(mode==='explicit'&&pullMissing(t)))return;
   const fail=(error:string)=>{
+   if(!currentResult(t))return;
    const tries=t.publish_tries+1,retry_at=later(id,tries);
    store.write(emit=>{
+    report(t);
     db.run('UPDATE task SET publish_tries=?,publish_error=? WHERE id=?',[tries,error.slice(0,300),id]);
     emit('task.publish_failed',String(id),{error:error.slice(0,300),tries,...retry_at?{retry_at}:{}},false);
    });
    log({level:'error',job:'publish',task:id,error:error.slice(0,300),tries,...retry_at?{retry_at}:{}});
   };
-  if(!app)return;
+  if(!app)return fail('This hub does not act as a GitHub App');
   const inst=installation(t.repo);
   if(inst===null)return fail('The project is not registered');
   const people=coord.contributors(id);
   try{
-   // out: the task's comment once it is known to be out (recorded, or found by its marker after a restart).
-   let pull=t.pull_url,rejected:string|null=null,looked=false,out=t.comment_url;
-   // By itself, a try publishes nothing new for work nobody wants any more (stale). With no comment out
-   // yet, that holds whatever GitHub already has: a pull request opened for the task (recorded, or found
-   // by its branch after a crash or a lost answer) is no reason to post a first comment on stale, superseded
-   // or closed work. A task whose comment is out and that owes only its pull request opens none for such
-   // work either, but a pull request already open for it is not new: it is taken up, and its comment corrected.
-   if(mode==='auto'&&out===null){
+   if(prior){
+    // Recover a lost response for the old commit, never retry its ref update
+    // or attribute that commit to the replacement (even with force).
+    try{
+     const sha=await serial(`${t.repo.toLowerCase()}#${t.number}`,()=>correct(t,inst,'observe-only'));
+     store.write(()=>{
+      saveCorrection(t,sha);
+      skipPrior(t,prior,true);
+     });
+    }catch(e){
+     if(!(e instanceof Skipped))throw e;
+     return skipPrior(t,prior,false);
+    }
+    return;
+   }
+   let pull=t.pull_url,detail='';
+   if(legacy){
+    pull=await legacyPull(t,inst);
+    if(pull)savePull(t,pull);
+    else if(receiptOnly&&t.publish_error)store.write(()=>db.run('UPDATE task SET publish_error=NULL WHERE id=?',[id]));
+    if(receiptOnly||(pull&&t.comment_url&&t.published_at!==null))return;
+   }
+   if(mode==='auto'&&!pull&&(!t.comment_url||retry)){
     const s=await stale(t,inst);
     if(s){
-     // A comment GitHub has although none is recorded (a hub stopped after posting it, before recording it)
-     // is delivered all the same: recorded, never posted again. Looked up before skipping: a lookup that
-     // fails is a failure (retried), not a reason to skip. With no such comment, the task is skipped.
-     const found=await findComment(t,inst);
-     if(!found)return skip(t,s);
-     out=String(found.html_url??'');
-     if(!pull&&t.patch.trim()){pull=await findPull(t,inst);looked=true}
-     // Its pull request (rejected, or skipped for an issue's pull request) is not opened now for unwanted
-     // work: the delivery is recorded and the pull request skipped, the comment left as it was posted.
-     if(!pull){
-      const url=out;
-      store.write(emit=>{
-       db.run('UPDATE task SET comment_url=?,published_at=coalesce(published_at,?),publish_error=NULL WHERE id=?',[url,store.now(),id]);
-       emit('task.published',String(id),{url,kind:'comment'},true);
+     // A lost PATCH response can be followed by synchronize before the retry.
+     // Recover only the receipt; stale work must not push or post a comment.
+     if(t.kind==='pr'&&t.correction==='pending'&&t.correction_sha&&!t.corrected_at){
+      try{
+       const sha=await serial(`${t.repo.toLowerCase()}#${t.number}`,()=>correct(t,inst,'observe-only'));
+       saveCorrection(t,sha);return report(t);
+      }catch(e){if(!(e instanceof Skipped))throw e}
+     }
+     return skip(t,s);
+    }
+   }
+   // A pull request's patch: a correction of that pull request, never another pull request (a task that
+   // opened one before corrections existed keeps it).
+   if(t.kind==='pr'){
+    if(!t.corrected_at&&!pull&&t.patch.trim()){
+     try{
+      const sha=await serial(`${t.repo.toLowerCase()}#${t.number}`,async()=>{
+       const current=coord.task(id);
+       // Never substitute a later reopened result while waiting for the branch.
+       if(!current||current.state!=='done'||current.attempts!==t.attempts)throw new Skipped('superseded','Task reopened before correction.');
+       return correct(current,inst,people);
       });
-      if(t.patch.trim())skip(t,s);
-      return;
+      const done=saveCorrection(t,sha);
+      detail=`Pushed to this pull request as ${sha.slice(0,12)}: ${done.url}`;
+     }catch(e){
+      if(!(e instanceof Skipped||e instanceof PatchError))throw e;
+      if(!currentResult(t))return;
+      const kept=coord.task(id)?.correction_sha??null;
+      detail=`The change was not pushed: ${e.message} Its patch is kept with Kinetic task ${id}${kept?` (commit ${kept.slice(0,12)}, on no branch)`:''}.`;
+      store.write(emit=>{
+       db.run("UPDATE task SET correction='skipped' WHERE id=?",[id]);
+       emit('task.publish_skipped',String(id),{reason:e instanceof Skipped?e.reason:'patch',detail:e.message.slice(0,300),step:'correction',...kept?{sha:kept}:{}},false);
+      });
+      log({level:'warn',job:'publish',task:id,correction:e instanceof Skipped?e.reason:'patch',detail:e.message.slice(0,300)});
      }
-     // With a pull request, it goes on as a task whose comment is out: taken up, the comment corrected
-     // to link it, the issue's labels cleaned up (unlabel), and the delivery recorded.
-    }
-   }else if(mode==='auto'&&!pull){
-    if(t.patch.trim()){pull=await findPull(t,inst);looked=true}
-    if(!pull){
-     const s=await stale(t,inst);
-     if(s)return skip(t,s);
     }
    }
-   const recordPull=(url:string)=>store.write(emit=>{
-    // A comment that is out still has to be corrected: until it is, the error says so, and is retriable (a
-    // restart before the correction makes it, not the rejection the comment still reports, or no error).
-    db.run('UPDATE task SET pull_url=?,publish_error=? WHERE id=?',[url,out!==null?pendingCorrection:t.publish_error,id]);
-    emit('task.published',String(id),{url,kind:'pull_request'},true);
-   });
-   if(pull&&!t.pull_url)recordPull(pull);
-   if(!pull&&t.patch.trim()){
+   else if(!pull&&t.patch.trim()){
     try{
-     pull=await openPull(t,inst,people,force,looked);
-     recordPull(pull);
+     const opened=await openPull(t,inst,people,force);
+     pull=opened.url;
+     savePull(t,pull,opened.fresh);
     }catch(e){
-     // An issue's fix the default branch already has is not published at all; a pull request's
-     // result still leaves its comment, as does a patch that cannot become a commit.
-     if(e instanceof Skipped){
-      if(t.kind==='issue')return skip(t,e);
-      store.write(emit=>emit('task.publish_skipped',String(id),{reason:e.reason,detail:e.message.slice(0,300),step:'pull_request'},false));
-     }
-     else if(!(e instanceof PatchError))throw e;
-     else{rejected=e.message.slice(0,300-rejectedPrefix.length);log({level:'warn',job:'publish',task:id,patch:rejected})}
+     if(e instanceof Skipped)return skip(t,e);
+     if(!(e instanceof PatchError))throw e;
+     if(!currentResult(t))return;
+     const error=e.message.slice(0,300-rejectedPrefix.length),reason=rejectedPrefix+error;
+     const notice='**No pull request:** '+reason;
+     store.write(emit=>{
+      // A transient failure or reopen may have delivered the output already.
+      // In that case add only the rejection, once per attempt.
+      if(!reported(t))report(t,notice);
+      else if(!db.query(`SELECT 1 FROM event WHERE subject=? AND type='task.patch_rejected'
+       AND json_extract(data,'$.attempt')=? AND json_extract(data,'$.error')=?`).get(String(id),t.attempts,error)){
+       const room=taskRoom(id);
+       createRoom(emit,store,room,false,id);
+       emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:notice,mentions:[]},false);
+      }
+      db.run('UPDATE task SET publish_error=? WHERE id=?',[reason,id]);
+      emit('task.patch_rejected',String(id),{error,step:'pull_request',attempt:t.attempts},false);
+     });
+     log({level:'warn',job:'publish',task:id,patch:error});
+     return;
     }
    }
-   const url=out??await comment(t,inst,people,pull,rejected);
-   // A comment that went out before: brought up to date before the task is said to be published in full
-   // (a failure here is retried, with the pull request already recorded).
-   if(out!==null)await correctComment(t,inst,people,pull,rejected);
    // An issue's label asked for this work; with a pull request opened the request is met, so the
    // label comes off (merging closes the issue: the pull request says "Fixes #N"). A pull request
    // keeps its label, so a new push gets a fresh review.
    if(t.kind==='issue'&&pull)await unlabel(t,inst);
-   store.write(emit=>{
-    // The comment is delivered either way; a rejected patch stays on the task as its error, and is not
-    // tried again by itself (not retriable: neither a retry nor the resumption at start picks it up).
-    db.run('UPDATE task SET comment_url=?,published_at=coalesce(published_at,?),publish_error=? WHERE id=?',[url,store.now(),rejected?rejectedPrefix+rejected:null,id]);
-    if(rejected)emit('task.patch_rejected',String(id),{error:rejected,step:'pull_request',comment:url},false);
-    if(!t.comment_url)emit('task.published',String(id),{url,kind:'comment'},true);
+   if(!currentResult(t))return;
+   store.write(()=>{
+    report(t,pull?`Proposed change: ${pull}`:detail);
+    db.run('UPDATE task SET publish_error=NULL WHERE id=?',[id]);
    });
   }catch(e){fail(String((e as Error)?.message??e))}
  }
 
- const publish=(id:number,mode:Mode='first',force=false)=>{
+ const publish=(id:number,mode:Mode='auto',force=false)=>{
   const r=running.get(id);
+  // A previous attempt can still be waiting on GitHub when the new result arrives.
+  if(r&&mode==='first'&&redone(id))return run(id,mode,force);
   if(r)return r.p;
+  const attempt=coord.task(id)?.attempts;
   const p=run(id,mode,force).finally(()=>running.delete(id));
-  running.set(id,{p,mode,force});
+  running.set(id,{p,mode,force,attempt});
   return p;
  };
- store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject))});
+ store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  return {
   publish,
-  // At start: everything finished but not yet published, unless it is no longer wanted (stale).
-  // Also a published task whose pull request or comment correction failed after its comment went out
-  // (run() takes up only what is retriable: not a rejected patch, nor one published without an error).
-  pending:()=>Promise.all(db.query<{id:number},[number]>("SELECT id FROM task WHERE state='done' AND parent IS NULL AND (published_at IS NULL OR publish_error IS NOT NULL) AND publish_tries<? ORDER BY id").all(maxTries).map(r=>publish(r.id,'auto'))),
-  // Publishes a finished task again from the start (task_republish): its tries and error are reset.
+  // Resume unfinished publications and look for missing legacy receipts even after a comment.
+  pending:()=>Promise.all(db.query<{id:number},[number,number]>(`SELECT id FROM task WHERE state='done' AND parent IS NULL AND
+   CASE WHEN publish_tries<? AND ${explicitRetrySQL} THEN 1
+   WHEN ${redoneSQL} THEN NOT ${reportedSQL} ELSE (publish_tries<? OR (trim(patch)='' AND pull_url IS NULL))
+   AND ((published_at IS NULL AND (publish_error IS NOT NULL OR NOT ${reportedSQL})) OR (published_at IS NOT NULL AND kind='pr' AND pull_url IS NULL AND correction IS NULL AND correction_sha IS NULL
+    AND corrected_at IS NULL AND trim(patch)<>'')) END ORDER BY id`).all(maxTries,maxTries).map(r=>publish(r.id,'auto'))),
+  // Publishes a finished task again from the start (task_republish): reset tries but keep the error until the failed step succeeds.
   // Refused, with the reason, for a task that is not a finished top-level one, or (unless force) whose
   // pull request moved past the head it was done for.
   async republish(id:number,o:{force?:boolean}={}){
+   const requested=coord.task(id)?.attempts;
    const force=o.force===true;
    const check=()=>{
     const t=coord.task(id);
     if(!t)throw new Refused('not-found',`No task ${id}`);
+    if(t.attempts!==requested)throw new Refused('invalid',`Task ${id} changed while waiting for publication`);
     if(t.parent!==null)throw new Refused('invalid',`Task ${id} is a subtask: its result went to task ${t.parent}, not to GitHub`);
     if(t.state!=='done')throw new Refused('invalid',`Task ${id} is ${t.state}${t.state==='superseded'?': a newer task for a newer head replaced it':''}; only a finished task is published`);
-    if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+    if(!app&&t.patch.trim())throw new Refused('invalid','This hub does not act as a GitHub App');
     if(t.stale_at!==null&&!force){
      const head=db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number)?.head;
-     throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is (marked stale)`);
+     throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is under the usual correction checks`);
     }
     return t;
    };
-   check();
-   // A publication in flight (the first one, a retry, another task_republish) is waited for: what it
-   // leaves (published, rejected, failed, skipped) is what this starts from. Another task_republish
-   // asked with at least this force is joined instead of being run twice.
-   let joined:Promise<void>|null=null;
+   let t=check(),joined:Promise<void>|undefined;
+   // Recheck after each wait: another waiter may have started a try. A
+   // stronger request must not inherit a non-forced already-applied skip.
    for(let r=running.get(id);r;r=running.get(id)){
-    if(r.mode==='explicit'&&(r.force||!force)){joined=r.p;break}
+    if(r.mode==='explicit'&&r.attempt===requested&&(r.force||!force)){joined=r.p;break}
     await r.p;
+    t=check();
    }
-   // Read again after the wait, and from here to publish() without a pause: nothing else starts meanwhile.
-   const t=check();
-   // A published task that still owes its pull request (a rejected patch, one published before rejections
-   // were recorded) or its comment's correction is tried again, its comment kept.
-   const owed=owes(t),was=t.published_at!==null&&!owed;
+   const was=reported(t)&&!t.publish_error&&!priorCorrection(t)&&!(t.kind==='issue'&&pullMissing(t));
    if(!joined){
     clearTimeout(retries.get(id));retries.delete(id);
-    if(!was)store.write(emit=>{
-     // Owed work keeps its error until it is done: a restart during this try finds the task as it was (a
-     // rejected patch still waiting for task_republish, a failure still retried by itself).
-     db.run(`UPDATE task SET publish_tries=0${owed?'':',publish_error=NULL'} WHERE id=?`,[id]);
+    if(!was||pullMissing(t))store.write(emit=>{
+     db.run('UPDATE task SET publish_tries=0 WHERE id=?',[id]);
      emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
     });
     joined=publish(id,'explicit',force);
    }
    await joined;
+   if(!currentResult(t))throw new Refused('invalid',`Task ${id} changed during publication`);
    const n=coord.task(id)!;
-   return {task:String(id),published:n.published_at!==null,...n.publish_error?.startsWith(rejectedPrefix)?{rejected:n.publish_error.slice(rejectedPrefix.length)}:{},already:was,pull_url:n.pull_url,comment_url:n.comment_url,...n.publish_error?{error:n.publish_error}:{},
+   return {task:String(id),published:reported(n)&&!n.publish_error,already:was,pull_url:n.pull_url,comment_url:n.comment_url,...n.publish_error?{error:n.publish_error}:{},
+    ...n.publish_error?.startsWith(rejectedPrefix)?{rejected:n.publish_error.slice(rejectedPrefix.length)}:{},
     ...n.publish_error?.startsWith('Skipped (')?{skipped:/^Skipped \(([^)]+)\)/.exec(n.publish_error)![1]}:{},
     ...retries.has(id)?{retrying:true}:{},...n.stale_at!==null?{stale:true}:{}};
   },

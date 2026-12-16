@@ -1,6 +1,6 @@
 import type {Coordinator,Task} from './coordinator';
 import {ItemsError,type ProjectItems} from './project-items';
-import type {Rules} from './rules';
+import {writerAtHead,type Rules} from './rules';
 import type {Emit,HubEvent,Store} from './store';
 
 // One pull request's way to a merge, at its current head (HUB.md, Pull request status): which of
@@ -17,7 +17,7 @@ import type {Emit,HubEvent,Store} from './store';
 
 export type Blocker={kind:'closed'|'draft'|'conflicts'|'checks-failing'|'checks-pending'|'changes-requested'|'review-required'|'behind-base'|'blocked-by-protection'|'mergeability-unknown'
  |'verdict-changes'|'running'|'missing-role'|'dependency',detail:string};
-export type RoleResult={role:string,task:string,state:string,verdict:string|null,by:string|null,ref:string,current:boolean,stale:boolean,url:string|null};
+export type RoleResult={writer_credit_at?:string,role:string,task:string,state:string,verdict:string|null,by:string|null,ref:string,current:boolean,stale:boolean,url:string|null};
 export type PrStatus={repo:string,number:number,url:string,title:string,state:'open'|'closed'|'merged',draft:boolean,author:string|null,kinetic:boolean,
  result_of?:{task:string,number:number,kind:string,role:string},head:{sha:string|null,ref:string|null},base:{ref:string|null},labels:string[],
  linked_issues:number[],depends_on:{number:number,why:'body'|'stacked',state:string,merged:boolean,url:string}[],
@@ -83,6 +83,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const ownBranch=typeof pr.head?.ref==='string'&&/^kinetic\/task-\d+$/.test(pr.head.ref);
   const kinetic=!!origin||ownBranch;
   const tasks=db.query<Task,[string,number]>("SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL ORDER BY id").all(repo,number);
+  const credited=(t:Task)=>writerAtHead(t,head)==='pushed';
   const roles:RoleResult[]=[],stale:PrStatus['stale']=[];
   for(const role of [...new Set(tasks.map(t=>t.role))]){
    const mine=tasks.filter(t=>t.role===role);
@@ -90,7 +91,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    const lastDone=mine.filter(t=>t.state==='done').at(-1)??null;
    const t=atHead??lastDone??mine.at(-1)!;
    const current=t.ref===head;
-   roles.push({role,task:String(t.id),state:t.state,verdict:t.verdict??null,by:by(t.id),ref:t.ref,current,stale:!current||t.stale_at!==null,url:t.comment_url});
+   roles.push({...credited(t)&&head?{writer_credit_at:head}:{},role,task:String(t.id),state:t.state,verdict:t.verdict??null,by:by(t.id),ref:t.ref,current,stale:!current||t.stale_at!==null,url:t.comment_url});
    if(lastDone&&(lastDone.ref!==head||lastDone.stale_at!==null))stale.push({role,task:String(lastDone.id),ref:lastDone.ref});
   }
   const running=tasks.filter(t=>live.includes(t.state)).map(t=>({role:t.role,task:String(t.id),state:t.state==='open'?'queued':t.state==='assigned'?'running':'waiting',by:t.state==='open'?null:by(t.id),current:t.ref===head}));
@@ -135,7 +136,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   // What the project's rules want done at this head.
   const required=rules?(await rules.required({repo,kind:'pr',number,head,base:baseRef,draft:pr.draft===true,
    bot:pr.user?.type==='Bot'||String(pr.user?.login??'').endsWith('[bot]'),labels,url,kinetic})).map(x=>x.role):[];
-  const doneAtHead=new Set(tasks.filter(t=>t.state==='done'&&t.ref===head&&t.stale_at===null).map(t=>t.role));
+  // Credit the writer, never an approval given before the correction (even before synchronize arrives).
+  const doneAtHead=new Set(tasks.filter(t=>t.state==='done'&&(t.ref===head||credited(t))&&t.stale_at===null).map(t=>t.role));
   const runningAtHead=new Set(running.filter(x=>x.current).map(x=>x.role));
   const missing=required.filter(r=>!doneAtHead.has(r));
   // What stands between it and a merge.

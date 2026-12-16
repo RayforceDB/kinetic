@@ -1,7 +1,8 @@
+import {nodeRequests} from './node-requests';
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
 import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
 import {authMessage,check,codes,fail,limits,notify,parseMessage,PROTOCOL,reply,type Message,type TaskAssign} from '../shared/bus';
-import {Refused,type Coordinator} from './coordinator';
+import {hashToken,Refused,type Coordinator} from './coordinator';
 import {keyFingerprint} from './device-pair';
 import {RoomError,type Rooms,type Speaker,type Message as RoomMessage,type Recipient} from './rooms';
 import {redact,type HubEvent,type Store} from './store';
@@ -18,11 +19,11 @@ import {nodes as nodeViews} from './nodes';
 // The bus (ARCHITECTURE.md, Bus): JSON-RPC 2.0 over one WebSocket per client.
 // Nodes prove their paired key, operators and the brain bring a token, anyone
 // else may watch public events. The hub pushes task.assign the moment a task
-// and a free agent meet; the only timer is the transport ping.
+// and a free agent meet; live queries have deadlines separate from the transport ping.
 
 export type Peer={
  id:number,address:string,nonce:string,kind:'anonymous'|'node'|'token'|'person',
- pin?:string,account?:number|null,login?:string|null,name?:string,
+ pin?:string,account?:number|null,login?:string|null,name?:string,tokenHash?:string,
  // A board signed in with GitHub: the session its upgrade carried, used once auth gives its CSRF token.
  session?:{id:string,csrf:string,login:string,account:number},
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
@@ -62,6 +63,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(status===0&&ws.data.kind!=='node')ws.close(1013,'slow');
   return status!==0;
  };
+
+ const queries=nodeRequests(nodes,send);
 
  function pump(){
   if(scheduled)return;
@@ -119,7 +122,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    const a=coord.attempt(Number(e.subject),e.data.attempt),ws=a&&nodes.get(a.node);
    if(ws)send(ws,notify('task.cancel',{task:e.subject,attempt:e.data.attempt,reason:String(e.data.detail??'cancelled')}));
   }
-  if(triggers.has(e.type))pump();
+  if(triggers.has(e.type)||(e.type==='node.held'&&!e.data.hold))pump();
  });
 
  // Live delivery: a message meant for a running agent goes to its node at once, which puts it in
@@ -161,7 +164,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if('token' in a){
    const name=tokenName(db,a.token);
    if(!name)throw new Refused('denied','Unknown token');
-   Object.assign(p,{kind:'token',name});
+   Object.assign(p,{kind:'token',name,tokenHash:hashToken(a.token)});
    return {kind:'token',name};
   }
   const row=findDevice(a.device);
@@ -175,7 +178,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(!ok)throw new Refused('denied','Bad signature');
   const pin=keyFingerprint(row.public_key);
   const old=nodes.get(pin);
-  if(old&&old!==ws){old.data.replaced=true;nodes.delete(pin);coord.lost(pin);old.close(4000,'replaced')}
+  if(old&&old!==ws){queries.drop(old);old.data.replaced=true;nodes.delete(pin);coord.lost(pin);old.close(4000,'replaced')}
   Object.assign(p,{kind:'node',pin,account:row.github_id,login:row.github_login});
   nodes.set(pin,ws);
   options.releases?.touch();
@@ -397,9 +400,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    }
    if(method==='node.hold'){
     const on=(r as unknown as {hold:boolean}).hold;
-    coord.hold(r.pin,on,by);
-    // Let go: it may take work at once.
-    if(!on)pump();
+    coord.hold(r.pin,on,p.kind==='person'?{login:p.login!}:{tokenHash:p.tokenHash!});
     return {pin:r.pin,hold:on};
    }
    const released=coord.release(r.pin,by);
@@ -464,7 +465,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(++p.window.count>rates[p.kind]){ws.close(1008,'rate');return}
    const m=parseMessage(typeof raw==='string'?raw:Buffer.from(raw));
    if(!m){send(ws,fail(0,codes.parse,'Not a JSON-RPC 2.0 message'));return}
-   if(!('method' in m))return;   // a reply to a notification we never ask for
+   if(!('method' in m)){queries.receive(ws,m);return}
    const id='id' in m?m.id:undefined;
    const failed=(e:unknown)=>{
     const code=errorCode(e);
@@ -481,6 +482,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   },
   pong(ws){ws.data.missed=0},
   close(ws){
+   queries.drop(ws);
    sockets.delete(ws);
    const p=ws.data;
    if(p.kind==='token')presence();
@@ -505,6 +507,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
 
  return {
   websocket,
+  requestNode:queries.requestNode,
   pump,
   // The Nodes view (nodes.ts), for MCP's nodes_list and node_get.
   views,
@@ -530,7 +533,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify('task.assign',assign))},
   stop(){
    clearInterval(timer);
-   for(const ws of sockets)ws.close(1001,'shutdown');
+   for(const ws of sockets){queries.drop(ws);ws.close(1001,'shutdown')}
   },
  };
 }

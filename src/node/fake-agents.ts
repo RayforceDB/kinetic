@@ -3,7 +3,8 @@
 // workspace like an agent would, and prints events shaped like the real CLI's output (captured from
 // codex-cli 0.177, gemini-cli 0.73 and opencode 1.19). The agent is argv[2]:
 //   bun fake-agents.ts codex|gemini|opencode ARGS...
-// FAKE_MODE (or FAKE_MODE_<AGENT> for one agent): edit (default) · slow (edits, then waits to be stopped) · quota · fail · approval · handoff
+// FAKE_MODE (or FAKE_MODE_<AGENT> for one agent): edit (default) · slow (edits, then waits to be stopped) · quota · quota-bare (OpenCode: no reset time) · fail · approval · handoff
+// FAKE_RETRY_AFTER: the retry-after header OpenCode's quota sends (default 3600).
 import {appendFileSync,existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 const [agent='codex',...argv]=process.argv.slice(2);
@@ -76,10 +77,10 @@ const finish=(id:string,reason:string,t:{input:number,output:number,reasoning:nu
 const tool=(id:string,name:string,input:object,output:string,status='completed')=>out({type:'tool_use',timestamp:now(),sessionID:session,
  part:{type:'tool',tool:name,callID:`call_${id}`,state:{status,input,output,metadata:{truncated:false},title:'',time:{start:now(),end:now()}},id:`prt_t${id}`,sessionID:session,messageID:`msg_${id}`}});
 if(mode==='fail'){process.stderr.write('something broke\n');process.exit(1)}
-if(mode==='quota'){
+if(mode==='quota'||mode==='quota-bare'){ // quota-bare: no retry-after, so no reset time
  step('1');
  out({type:'error',timestamp:now(),sessionID:session,error:{name:'APIError',data:{message:'Rate limit exceeded: you have used your quota for this period.',statusCode:429,isRetryable:false,
-  responseHeaders:{'retry-after':'3600','content-type':'application/json'}}}});
+  responseHeaders:{...mode==='quota'?{'retry-after':process.env.FAKE_RETRY_AFTER??'3600'}:{},'content-type':'application/json'}}}});
  process.exit(0); // opencode exits 0 after an error
 }
 step('1');

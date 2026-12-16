@@ -1,12 +1,12 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {isRepo,isRoleName} from '../shared/bus';
-import {Refused,type Coordinator,type Opening} from './coordinator';
+import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {readText} from './http';
 import {applyRepos,dropInstallation,listProjects,syncProjects} from './registry';
 import {ITEM_EVENTS,itemEvents} from './item-events';
 import type {Store} from './store';
-import type {Rules,RuleItem} from './rules';
+import {isReview,type Rules,type RuleItem} from './rules';
 
 // Where tasks come from: the GitHub App's webhooks, verified with the webhook
 // secret, and one reconciliation pass at start-up. A label `kinetic` opens a
@@ -228,10 +228,16 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    if(o)await rules.fire(['pull_request.kinetic','pull_request.opened'],ruleItem('pr',pr,o));
   })().catch(err=>log({level:'error',job:'rules',repo,number,error:String((err as Error)?.message??err).slice(0,300)}));
  });
- // Whether an item's work for a role is done: for a pull request at this head, for an issue at all.
- const finished=(repo:string,number:number,role:string,ref:string|null)=>!!db.query(
-  `SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state='done'${ref?' AND ref=?':''} LIMIT 1`)
-  .get(...(ref?[repo,number,role,ref]:[repo,number,role]) as [string,number,string]);
+ // A persistent label requests a review once per head. A stray patch (even a
+ // published correction) cannot turn a reviewer into a one-shot writer. Keep
+ // the no-replay guard for writers, including skipped and legacy writes.
+ const finished=(repo:string,number:number,role:string,ref:string|null)=>{
+  const done="FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND role=?3 AND parent IS NULL AND state='done'";
+  if(!ref)return !!db.query(`SELECT 1 ${done} LIMIT 1`).get(repo,number,role);
+  return db.query<Pick<Task,'ref'|'role'>,[string,number,string,string]>(
+   `SELECT ref,role ${done} AND (ref=?4 OR correction_sha=?4 OR patch<>'' OR correction IS NOT NULL OR pull_url IS NOT NULL)`)
+   .all(repo,number,role,ref).some(t=>t.ref===ref||!isReview(t.role));
+ };
  // Opens tasks for a project's labelled open items, and cancels live tasks whose label or item is gone.
  async function reconcileProject(repo:string){
   if(!app)return {opened:0,cancelled:0};
