@@ -4,7 +4,7 @@ import {pairing} from './device-pair';
 import {githubPairing} from './github-pair';
 import {initProjects} from './registry';
 import {createHub} from './server';
-import {migrate,migrations,schemaVersion,userVersion} from './schema';
+import {defaultRoles,migrate,migrations,schemaVersion,userVersion} from './schema';
 
 // Everything the schema is: table, index and trigger definitions, ignoring
 // whitespace and the order they were created in.
@@ -135,9 +135,45 @@ test('user_version 10 gives tasks their instructions and keeps those asked for b
  expect(db.query('SELECT instructions FROM pending_instructions').all()).toEqual([{instructions:'Base dev.'}]);
 });
 
-test('user_version 16 keeps whether a finished result changed files, also once its patch was compacted',()=>{
- // user_version 16 is migrations[15], after main's node.replaced_by/forgotten_at (user_version 15).
- const db=new Database(':memory:'),last=15;
+test('new hubs distinguish private reports, issue patches and pull request corrections',()=>{
+ const db=new Database(':memory:');
+ migrate(db);
+ const prompt=defaultRoles.fix!;
+ expect(db.query("SELECT prompt,version FROM role WHERE name='fix'").get()).toEqual({prompt,version:1});
+ expect(prompt).toContain('private task room');
+ expect(prompt).toContain('may open a pull request with your patch');
+ expect(prompt).toContain('never opens another one');
+ expect(prompt).toContain('Kinetic opened the pull request');
+ expect(prompt).toContain('its head has not moved');
+ expect(prompt).toContain('patch stays with the task');
+});
+
+const oldFix=`You are fixing a GitHub issue for its maintainers. Understand the issue, find its cause, and implement the fix in the working tree.
+
+- Keep the change minimal and in the project's existing style; do not refactor unrelated code.
+- Add or update a test that shows the fix when the project has tests, and run the test suite if one exists.
+- If the issue is unclear or cannot be fixed safely, change nothing and explain why.
+
+Your final answer is posted on the issue: say what was wrong, what you changed and how you verified it. Your workspace changes become a pull request.`;
+
+for(const custom of [false,true])test(`version 16 ${custom?'preserves an edited':'upgrades the inherited'} fix prompt and leaves project overrides alone`,()=>{
+ const db=new Database(':memory:');
+ for(let v=0;v<15;v++)migrations[v]!(db);
+ db.run('PRAGMA user_version=15');
+ const before=custom?oldFix+' ':oldFix;
+ db.run("UPDATE role SET prompt=?,version=4,updated_at=1 WHERE name='fix'",[before]);
+ db.run("INSERT INTO role (name,project,prompt,version,updated_at) VALUES ('fix','o/r',?,2,1)",[oldFix]);
+ db.run("DELETE FROM event WHERE type='role.defined' AND subject='fix'");
+ migrate(db);
+ expect(db.query("SELECT prompt,version FROM role WHERE name='fix' AND project=''").get()).toEqual(custom?{prompt:before,version:4}:{prompt:defaultRoles.fix,version:5});
+ expect(db.query("SELECT prompt,version,updated_at FROM role WHERE name='fix' AND project='o/r'").get()).toEqual({prompt:oldFix,version:2,updated_at:1});
+ const events=db.query<{data:string,public:number},[]>("SELECT data,public FROM event WHERE type='role.defined' AND subject='fix'").all();
+ expect(events.map(e=>({...JSON.parse(e.data),public:e.public}))).toEqual(custom?[]:[{prompt:defaultRoles.fix,version:5,public:0}]);
+});
+
+test('user_version 18 keeps whether a finished result changed files, also once its patch was compacted',()=>{
+ // user_version 18 is migrations[17], after node.hold_brain.
+ const db=new Database(':memory:'),last=17;
  expect(migrations.length).toBeGreaterThan(last);
  for(let v=0;v<last;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
  const pull='https://github.com/o/r/pull/9';
@@ -164,13 +200,14 @@ test('user_version 16 keeps whether a finished result changed files, also once i
  expect(db.query('SELECT changed FROM task ORDER BY id').all().map((r:any)=>r.changed)).toEqual(want);
 });
 
-test('a populated user_version 15 database (as main left it) upgrades to 16: user_version, node columns and task.changed',()=>{
+test('a populated user_version 17 database (as main left it) upgrades to 18: user_version, node columns and task.changed',()=>{
  const db=new Database(':memory:');
- for(let v=0;v<15;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
- expect(userVersion(db)).toBe(15);
+ for(let v=0;v<17;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ expect(userVersion(db)).toBe(17);
  expect(db.query("SELECT 1 FROM pragma_table_info('task') WHERE name='changed'").get()).toBeNull();
  // Main's data: a node replaced by a reinstall and a forgotten one.
  db.run("INSERT INTO node (pin,login,seen_at,replaced_by,replaced_at,forgotten_at) VALUES ('old','alice',1,'new',5,NULL),('gone','bob',1,NULL,NULL,7),('new','alice',6,NULL,NULL,NULL)");
+ db.run("UPDATE node SET hold_brain='brain1' WHERE pin='new'");
  const task=(state:string,patch:string,o:{verdict?:string,pull?:string,compacted?:number,ended?:number,published?:number}={})=>Number(db.run(
   `INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,patch,verdict,pull_url,compacted,ended_at,published_at)
    VALUES ('o/r','pr',1,'abc','r','t',?,1,?,?,?,?,?,?)`,[state,patch,o.verdict??null,o.pull??null,o.compacted??0,o.ended??null,o.published??null]).lastInsertRowid);
@@ -179,26 +216,30 @@ test('a populated user_version 15 database (as main left it) upgrades to 16: use
  const shipped=task('done','',{pull:'https://github.com/o/r/pull/9',compacted:1,ended:10,published:20}); // compacted, published
  const reopened=task('open','diff --git a/a b/a\n',{pull:'https://github.com/o/r/pull/9',published:20}); // reopened, not done
  db.run("INSERT INTO attempt (task,n,node,assigned_at,ended_at,outcome) VALUES (?,1,'old',9,10,'done')",[shipped]);
- expect(migrate(db)).toEqual({from:15,to:schemaVersion});
- expect(userVersion(db)).toBe(16);
- expect(schemaVersion).toBe(16);
+ const corrected=task('done','',{compacted:1,ended:10});
+ db.run("UPDATE task SET correction='pushed',correction_sha='def',corrected_at=20 WHERE id=?",[corrected]);
+ expect(migrate(db)).toEqual({from:17,to:schemaVersion});
+ expect(userVersion(db)).toBe(18);
+ expect(schemaVersion).toBe(18);
  expect(db.query('SELECT pin,replaced_by,replaced_at,forgotten_at FROM node ORDER BY pin').all()).toEqual([
   {pin:'gone',replaced_by:null,replaced_at:null,forgotten_at:7},{pin:'new',replaced_by:null,replaced_at:null,forgotten_at:null},{pin:'old',replaced_by:'new',replaced_at:5,forgotten_at:null}]);
  const changed=(id:number)=>db.query<{changed:number,verdict:string|null},[number]>('SELECT changed,verdict FROM task WHERE id=?').get(id);
+ expect(db.query("SELECT hold_brain FROM node WHERE pin='new'").get()).toEqual({hold_brain:'brain1'});
+ expect(db.query('SELECT correction,correction_sha,corrected_at,changed FROM task WHERE id=?').get(corrected)).toEqual({correction:'pushed',correction_sha:'def',corrected_at:20,changed:1});
  expect([done,review,shipped,reopened].map(changed)).toEqual([{changed:1,verdict:null},{changed:0,verdict:'approve'},{changed:1,verdict:null},{changed:0,verdict:null}]);
  // A fresh database ends at the same version and shape.
  const fresh=new Database(':memory:');
- expect(migrate(fresh)).toEqual({from:0,to:16});
- expect(userVersion(fresh)).toBe(16);
+ expect(migrate(fresh)).toEqual({from:0,to:18});
+ expect(userVersion(fresh)).toBe(18);
  expect(shape(fresh)).toEqual(shape(db));
 });
 
-test('a populated user_version 14 database (as 1.0.6 left it) upgrades to 16: node columns added, task.changed filled in',()=>{
+test('a populated user_version 14 database (as 1.0.6 left it) upgrades to 18: node columns added, task.changed filled in',()=>{
  const db=new Database(':memory:');
  for(let v=0;v<14;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
  db.run("INSERT INTO node (pin,login,agents,seen_at) VALUES ('n','alice',2,5)");
  db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,patch,verdict) VALUES ('o/r','pr',1,'abc','fix','t','done',1,'diff --git a/a b/a\n',NULL),('o/r','pr',1,'abc','review','t','done',1,'','approve')");
- expect(migrate(db)).toEqual({from:14,to:16});
+ expect(migrate(db)).toEqual({from:14,to:18});
  expect(db.query('SELECT pin,login,agents,seen_at,replaced_by,replaced_at,forgotten_at FROM node').all()).toEqual([{pin:'n',login:'alice',agents:2,seen_at:5,replaced_by:null,replaced_at:null,forgotten_at:null}]);
  expect(db.query('SELECT changed,verdict FROM task ORDER BY id').all()).toEqual([{changed:1,verdict:null},{changed:0,verdict:'approve'}]);
  const fresh=new Database(':memory:');migrate(fresh);

@@ -1,4 +1,5 @@
 import {test,expect} from 'bun:test';
+import {verdictOf} from './coordinator';
 import {createToken} from './tokens';
 import {fakeGitHub,startHub,type StartedHub} from './testing';
 import {changedFiles,dependsOn,linkedIssues,reviewsOrAudits} from './prs';
@@ -296,7 +297,15 @@ test('pr_status: a review or audit that changed files still needs VERDICT: appro
   s=await h.hub.prs.get(repo,12,true);
   expect(s).toMatchObject({ready_to_merge:true,blockers:[],missing_roles:[]});
   // Thirty days after publishing, retention compacts the patches away: nothing regresses.
-  h.db.run('UPDATE task SET published_at=ended_at WHERE id IN (?,?,?,?,?)',[review,audit,gate,followup,polish]);
+  // Reopened tasks need private reports and write receipts for this attempt (#83).
+  for(const id of [review,audit,gate,followup,polish]){
+   const attempt=h.hub.coord.task(id)!.attempts;
+   h.db.run("UPDATE task SET corrected_at=ended_at,correction='pushed',publish_error=NULL WHERE id=?",[id]);
+   h.hub.store.write(emit=>{
+    emit("room.message",`#task/${id}`,{report:id,attempt});
+    emit("task.published",String(id),{kind:"correction",attempt});
+   });
+  }
   const later=Math.max(...[review,audit,gate,followup,polish].map(id=>h.hub.coord.task(id)!.ended_at!))+JOURNAL_DAYS*DAY+1;
   expect(prune(h.db,later).compacted).toBeGreaterThanOrEqual(5);
   for(const id of [review,audit,gate,followup,polish])expect(h.hub.coord.task(id)).toMatchObject({patch:'',compacted:1,changed:1});
@@ -309,7 +318,7 @@ test('pr_status: a review or audit that changed files still needs VERDICT: appro
   expect(detail(s,'verdict-missing')).toContain(`review (task ${review})`);
   expect(detail(s,'verdict-missing')).not.toContain('followup');
   // The pull request a result was published as is no evidence by itself: the migration (schema.ts,
-  // user_version 16) decides for results from before the hub kept changed; at run time only changed and the
+  // user_version 18) decides for results from before the hub kept changed; at run time only changed and the
   // patch count, so a compacted change whose changed is 0 is unknown, not passing.
   h.db.run("UPDATE task SET verdict='approve' WHERE id=?",[review]);
   h.db.run("UPDATE task SET changed=0,pull_url='https://github.com/octo/project/pull/99' WHERE id=?",[followup]);
@@ -495,11 +504,11 @@ test('pr_status: a stacked pull request whose base branch has a slash (kinetic/t
  }finally{await h.stop()}
 });
 
-for(const from of [14,15])test(`pr_status on a hub upgraded from a populated user_version ${from} database: legacy, compacted, stale and reopened results`,async()=>{
+for(const from of [14,15,17])test(`pr_status on a hub upgraded from a populated user_version ${from} database: legacy, compacted, stale and reopened results`,async()=>{
  const db=new Database(':memory:');
  for(let v=0;v<from;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
  db.run("INSERT INTO node (pin,login,agents,seen_at,detail) VALUES ('gone','alice',2,5,'{\"name\":\"old box\"}')");
- if(from===15)db.run("UPDATE node SET replaced_by='newer',replaced_at=6 WHERE pin='gone'");
+ if(from>=15)db.run("UPDATE node SET replaced_by='newer',replaced_at=6 WHERE pin='gone'");
  const pull='https://github.com/octo/project/pull/99',old='a'.repeat(40);
  const add=(role:string,o:{ref?:string,verdict?:string,output?:string,pull?:string,ended:number,published?:number,attempts:number[]})=>{
   const id=Number(db.run(`INSERT INTO task (repo,kind,number,ref,role,title,state,attempts,created_at,patch,output,verdict,pull_url,compacted,ended_at,published_at)
@@ -519,9 +528,9 @@ for(const from of [14,15])test(`pr_status on a hub upgraded from a populated use
  gh.items.get(repo)!.push({number:12,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}});
  const h=await startHub({db,fake:gh,prStatus:{delayMs:0}});
  try{
-  expect(userVersion(db)).toBe(16);
+  expect(userVersion(db)).toBe(18);
   expect(db.query("SELECT login,agents,seen_at,detail,replaced_by,replaced_at,forgotten_at FROM node WHERE pin='gone'").get()).toEqual(
-   {login:'alice',agents:2,seen_at:5,detail:'{"name":"old box"}',replaced_by:from===15?'newer':null,replaced_at:from===15?6:null,forgotten_at:null});
+   {login:'alice',agents:2,seen_at:5,detail:'{"name":"old box"}',replaced_by:from>=15?'newer':null,replaced_at:from>=15?6:null,forgotten_at:null});
   expect([review,auditA,legacy,followup,polish].map(id=>h.hub.coord.task(id)!.changed)).toEqual([0,0,0,1,0]);
   for(const r of ['audit-a','audit-b','audit-c','followup','polish'])h.hub.coord.defineRole(r,`Do ${r}.`);
   h.hub.rules.define('gate',{on:['pull_request.opened'],roles:['review','audit-a','audit-b','audit-c','followup','polish'].map(role=>({role}))});
@@ -558,4 +567,11 @@ for(const from of [14,15])test(`pr_status on a hub upgraded from a populated use
   expect(kinds(s)).toEqual(['verdict-missing']);
   expect(detail(s,'verdict-missing')).toContain(`review (task ${review})`);
  }finally{await h.stop()}
+});
+
+test('only a complete verdict on the last nonblank line counts',()=>{
+ expect(verdictOf('VERDICT: approve\nVERDICT: changes\r\n  ')).toBe('changes');
+ expect(verdictOf('OK\n**VERDICT: approve**')).toBe('approve');
+ expect(verdictOf('**Verdict:** comment')).toBe('comment');
+ for(const output of ['VERDICT: approve\nActually no','VERDICT: approve if fixed','VERDICT: approve\nVERDICT: fail','VERDICT:\napprove','> VERDICT: approve','not VERDICT: approve',''])expect(verdictOf(output)).toBeNull();
 });

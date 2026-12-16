@@ -137,7 +137,7 @@ your terminal's colours at the depth it supports (24-bit with
 | `kinetic setup` | Walk through the setup again |
 | `kinetic up` / `down` | Start in the background / stop (running tasks go back to the hub with their work) |
 | `kinetic logs` | Follow what the background node does |
-| `kinetic status` | Sign-in, choices, limits, usage and running tasks |
+| `kinetic status` | Sign-in, choices, limits, usage and running tasks; `--json` prints them as one JSON object for scripts, `--check` only sets the exit code (78 when not set up) |
 | `kinetic pause` / `resume` | Take no new work and hand running tasks back / take work again |
 | `kinetic limits` | Show limits; `limits agents N`, `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
 | `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
@@ -199,7 +199,7 @@ that changed files the node sends the workspace as a patch. Pausing, the end
 of your active hours, a lower limit, an agent's usage limit and `kinetic down`
 hand the task back at once with all of that, and another agent continues
 where yours stopped. After a usage limit that agent takes no work until the
-reset time it reports (or until `kinetic resume`); your other agents carry on. The daily cap never
+reset time it reports (at most 7 days, then it tries again), or for 30 minutes when it reports none (or until `kinetic resume`); your other agents carry on. The daily cap never
 interrupts a running task.
 
 Settings for the `kinetic` script: `KINETIC_HUB=https://its.origin` joins
@@ -259,11 +259,12 @@ rm -rf ~/.local/share/kinetic ~/.kinetic   # sources, history, settings, pairing
 2. Add the label `kinetic` to a pull request you want reviewed or an issue you
    want fixed, or `kinetic:ROLE` for another role the hub offers.
 
-A contributor's agent takes the task as soon as one is free. Its result is
-posted as a comment on the pull request or issue; a review never approves or
-blocks a merge. When the agent changed code, as a fix does, the app also
-opens a pull request from a `kinetic/task-ID` branch with a `Co-authored-by`
-trailer for every contributor whose agent worked on it. If an agent stops partway, the next one continues
+A contributor's agent takes the task as soon as one is free. Review reports
+stay in Kinetic's task room. A Kinetic verdict is not a GitHub review.
+For an issue fix the App opens a pull request from a `kinetic/task-ID`
+branch. For a correction it updates the same pull request only if it can
+verify ownership and the assigned head. Otherwise it keeps the patch on the
+hub. Commits credit contributors with `Co-authored-by` trailers. If an agent stops partway, the next one continues
 its work, and everyone who took part is credited. Nobody is given their own
 pull request or issue. A new push to a labelled pull request starts a fresh
 review; removing the label or closing the item stops the work.
@@ -273,14 +274,14 @@ review; removing the label or closing the item stops the work.
 ```
  maintainer labels PR/issue ──▶ GitHub webhook ──▶ hub ──bus──▶ contributor's node
                                                     ▲                  │  agent, all tools,
-   comment + co-authored PR on GitHub ◀─────────────┴── journal, ◀─────┘  in a container
+   co-authored PR or correction      ◀─────────────┴── journal, ◀─────┘  in a container
                                                         checkpoints, result
 ```
 
 - The **hub** keeps the work, its full history and the roles. Every change is
   an event in one ordered log. GitHub App webhooks bring in pull requests and
-  issues labelled `kinetic` (or `kinetic:ROLE`); finished work goes back as a
-  comment and, when the agent changed code, a pull request with a
+  issues labelled `kinetic` (or `kinetic:ROLE`); reports stay in task rooms. The hub publishes
+  accepted changes as a pull request or a correction commit with a
   `Co-authored-by` trailer for every contributor.
 - A **node** is the `kinetic-node` container on a contributor's computer. It
   holds one outbound WebSocket to the hub (the bus, `/bus/v1`), proves its

@@ -365,6 +365,14 @@ Post one clear, actionable review as your final answer, in Markdown:
 - Leave out praise, style nits a formatter would catch, and anything you are not sure of.
 
 Do not change files: a review has no patch.`;
+// The default fix role before version 16.
+const fixV1=`You are fixing a GitHub issue for its maintainers. Understand the issue, find its cause, and implement the fix in the working tree.
+
+- Keep the change minimal and in the project's existing style; do not refactor unrelated code.
+- Add or update a test that shows the fix when the project has tests, and run the test suite if one exists.
+- If the issue is unclear or cannot be fixed safely, change nothing and explain why.
+
+Your final answer is posted on the issue: say what was wrong, what you changed and how you verified it. Your workspace changes become a pull request.`;
 export const defaultRoles:Record<string,string>={
  review:`You are reviewing a pull request for its maintainers. Read the change and the code around it, build and run the tests if the project has them, and check what the change claims to do.
 
@@ -377,13 +385,17 @@ Post one clear, actionable review as your final answer, in Markdown:
 End with one line that is exactly VERDICT: approve (it can be merged as it is), VERDICT: changes (it needs changes first) or VERDICT: comment (you cannot tell). The hub reads it to show where the pull request stands.
 
 Do not change files: a review has no patch.`,
- fix:`You are fixing a GitHub issue for its maintainers. Understand the issue, find its cause, and implement the fix in the working tree.
+ fix:`You are fixing a GitHub issue or correcting a pull request for its maintainers. Understand the requested change, find its cause, and implement the fix in the working tree.
 
 - Keep the change minimal and in the project's existing style; do not refactor unrelated code.
 - Add or update a test that shows the fix when the project has tests, and run the test suite if one exists.
-- If the issue is unclear or cannot be fixed safely, change nothing and explain why.
+- If the request is unclear or cannot be fixed safely, change nothing and explain why.
 
-Your final answer is posted on the issue: say what was wrong, what you changed and how you verified it. Your workspace changes become a pull request.`,
+Report what was wrong, what you changed and how you verified it. Your final answer stays in the private task room, not in a GitHub comment.
+
+Leave your changes in the working tree for the hub. Do not push or open a pull request yourself.
+- For an issue, the hub may open a pull request with your patch.
+- For a pull request, the hub never opens another one. It may append one commit to the existing branch only if Kinetic opened the pull request from this repository, it is still open and its head has not moved. Otherwise the patch stays with the task.`,
 };
 
 function eventsSchema(db:Database,now=Date.now()){
@@ -612,16 +624,36 @@ export const migrations:((db:Database)=>void)[]=[
   for(const [column,type] of [['replaced_by','TEXT'],['replaced_at','INTEGER'],['forgotten_at','INTEGER']])
    if(!columns(db,'node').has(column))db.run(`ALTER TABLE node ADD COLUMN ${column} ${type}`);
  },
- // Version 16: whether a finished task's result changed files (task.changed, 1 when its patch was not
+ // Version 16: a pull request's task publishes its patch as a correction, one commit appended to the
+ // Kinetic branch of that pull request (publish.ts, correct), never as another pull request. The commit
+ // written for it (correction_sha, kept before the branch moves so a retry reuses it), what became of it
+ // (correction: pending, pushed or skipped) and when it reached the branch (corrected_at).
+ db=>{
+  for(const [column,type] of [['correction_sha','TEXT'],['correction','TEXT'],['corrected_at','INTEGER']])
+   if(!columns(db,'task').has(column))db.run(`ALTER TABLE task ADD COLUMN ${column} ${type}`);
+  // Upgrade only the inherited prompt, leaving project overrides and operator edits alone.
+  const r=db.query<{prompt:string,version:number,requires:string|null},[]>("SELECT prompt,version,requires FROM role WHERE name='fix' AND project=''").get();
+  if(r?.prompt===fixV1){
+   const now=Date.now(),version=r.version+1,prompt=defaultRoles.fix!;
+   db.run("UPDATE role SET prompt=?,version=?,updated_at=? WHERE name='fix' AND project=''",[prompt,version,now]);
+   const data={prompt,version,...r.requires?{requires:JSON.parse(r.requires)}:{}};
+   db.run('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,?)',[now,'role.defined','fix',JSON.stringify(data),0]);
+  }
+ },
+ // Version 17: the brain token that placed a hold. NULL protects legacy and operator holds.
+ db=>{if(!columns(db,'node').has('hold_brain'))db.run('ALTER TABLE node ADD COLUMN hold_brain TEXT')},
+ // Version 18: whether a finished task's result changed files (task.changed, 1 when its patch was not
  // empty), kept when retention.ts compacts the patch away, so a change stays a change (prs.ts). A result
- // finished before: its patch, or (patch compacted) the pull request it was published as, but only when
+ // finished before: its patch, or (patch compacted) a pull request or correction receipt, but only when
  // that publication was of the current result: published once it ended, with no attempt done since. A
  // task reopened after publishing keeps its pull_url, so an empty later attempt is no change.
  db=>{
   if(!columns(db,'task').has('changed'))db.run('ALTER TABLE task ADD COLUMN changed INTEGER NOT NULL DEFAULT 0');
-  db.run(`UPDATE task SET changed=1 WHERE state='done' AND (trim(patch,' '||char(9,10,13))<>''
+  db.run(`UPDATE task SET changed=1 WHERE state='done' AND (trim(patch,' '||char(9,10,11,12,13))<>''
    OR (compacted=1 AND pull_url IS NOT NULL AND published_at IS NOT NULL AND ended_at IS NOT NULL AND ended_at<=published_at
-    AND NOT EXISTS (SELECT 1 FROM attempt a WHERE a.task=task.id AND a.outcome='done' AND a.ended_at>task.published_at)))`);
+    AND NOT EXISTS (SELECT 1 FROM attempt a WHERE a.task=task.id AND a.outcome='done' AND a.ended_at>task.published_at))
+   OR (compacted=1 AND correction='pushed' AND ended_at<=corrected_at
+    AND NOT EXISTS (SELECT 1 FROM attempt a WHERE a.task=task.id AND a.outcome='done' AND a.ended_at>task.corrected_at)))`);
  },
 ];
 export const prStateDdl=`

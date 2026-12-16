@@ -9,20 +9,24 @@ import type {Emit,HubEvent,Store} from './store';
 // Nothing here waits or polls: pump() hands open tasks to free agents and is
 // called whenever an event could have made an assignment possible.
 
+// GitHub receipts belong to the task, not to a later result after task_reopen.
+export const redoneSQL=`EXISTS (SELECT 1 FROM event WHERE subject=CAST(task.id AS TEXT)
+ AND type='task.reopened' AND json_extract(data,'$.from')='done')`;
 export const maxFailures=3;
 export type TaskState='open'|'assigned'|'waiting'|'done'|'superseded'|'abandoned'|'cancelled';
 export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:string|null,target:string|null,role:string,title:string,body:string|null,
  author_id:number|null,state:TaskState,priority:number,failures:number,attempts:number,patch:string,output:string|null,
  comment_url:string|null,pull_url:string|null,published_at:number|null,publish_tries:number,publish_error:string|null,created_at:number,ended_at:number|null,compacted:number,
  parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,instructions:string|null,
- merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null,verdict?:Verdict|null,changed?:number};
+ merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null,verdict?:Verdict|null,changed?:number,
+ correction_sha?:string|null,correction?:'pending'|'pushed'|'skipped'|null,corrected_at?:number|null};
 export type Verdict='approve'|'changes'|'comment';
-// A result's verdict: the last line of its final message that reads VERDICT: approve, changes or comment
-// (Markdown emphasis or a code span around it is fine); null when it gives none.
+// Only the last nonblank line is a verdict. Allow Markdown emphasis or a code span.
 export function verdictOf(output:string|null|undefined):Verdict|null{
- let v:Verdict|null=null;
- for(const m of (output??'').matchAll(/^[\s>*_`-]*verdict[*_`]*\s*:\s*[*_`]*(approve|changes|comment)\b/gim))v=m[1]!.toLowerCase() as Verdict;
- return v;
+ const text=output?.trimEnd()??'';
+ const line=text.slice(text.lastIndexOf('\n')+1).trim();
+ const match=/^[*_`]*verdict[*_`]*[ \t]*:[*_`]*[ \t]*[*_`]*(approve|changes|comment)[*_`]*$/i.exec(line);
+ return (match?.[1]?.toLowerCase() as Verdict|undefined)??null;
 }
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
  outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null,models?:string|null};
@@ -162,7 +166,7 @@ export function coordinator(store:Store,origin?:string){
   });
   return made&&api.assignment(id,made.k,made.token);
  }
- const nodeRow=(pin:string)=>db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,detail:string},[string]>('SELECT * FROM node WHERE pin=?').get(pin);
+ const nodeRow=(pin:string)=>db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,detail:string},[string]>('SELECT * FROM node WHERE pin=? AND hold=0').get(pin);
  // How many agents the online nodes offer, as a public event when it changes (node.* events are private).
  let capacity:{agents:number,nodes:number}|null=null;
  function capacityIn(emit:Emit){
@@ -432,10 +436,26 @@ export function coordinator(store:Store,origin?:string){
     return running.map(a=>({task:a.task,attempt:a.n}));
    });
   },
-  // An operator holds a node: it takes no new work until let go. by: who did it, for the log.
-  hold(pin:string,on:boolean,by:Record<string,unknown>){
+  // Hold stops new assignments, never running work. Token names can be reused after revocation:
+  // bind ownership to the credential, but only put its name and scope in the audit.
+  hold(pin:string,on:boolean,actor:{login:string}|{token:string}|{tokenHash:string}){
    return store.write(emit=>{
-    if(!db.run('UPDATE node SET hold=? WHERE pin=? AND hold<>?',[on?1:0,pin,on?1:0]).changes)return false;
+    let brain:string|null=null;
+    let by:{login:string}|{token:string,scope?:string};
+    if('tokenHash' in actor){
+     const token=db.query<{token:string,scope:string},[string]>('SELECT name AS token,scope FROM token WHERE hash=? AND revoked_at IS NULL').get(actor.tokenHash);
+     if(!token)throw new Refused('denied','Unknown token');
+     by=token;
+     if(token.scope==='brain')brain=actor.tokenHash;
+    }else by=actor;
+    const n=db.query<{hold:number,hold_brain:string|null},[string]>('SELECT hold,hold_brain FROM node WHERE pin=?').get(pin);
+    if(!n)throw new Refused('not-found','No such node');
+    if(n.hold){
+     // A repeated brain hold cannot claim a hold. An operator reasserting it protects it.
+     if(on&&(brain!==null||n.hold_brain===null))return false;
+     if(!on&&brain!==null&&brain!==n.hold_brain)throw new Refused('denied','A brain can only resume its own hold');
+    }else if(!on)return false;
+    db.run('UPDATE node SET hold=?,hold_brain=? WHERE pin=?',[on?1:0,on?brain:null,pin]);
     emit('node.held',pin,{hold:on,by});
     return true;
    });

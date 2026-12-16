@@ -183,6 +183,12 @@ export function fakeGitHub(){
   items.set(r.full_name,items.get(r.full_name)??[]);
   return head;
  }
+ // Whether commit a is b or one of b's ancestors.
+ const ancestor=(a:string,b:string)=>{
+  const todo=[b],seen=new Set<string>();
+  while(todo.length){const c=todo.pop()!;if(c===a)return true;if(seen.has(c))continue;seen.add(c);todo.push(...commits.get(c)?.parents??[])}
+  return false;
+ };
  const page=(all:unknown[],url:URL)=>{const p=Number(url.searchParams.get('page')??1),n=Number(url.searchParams.get('per_page')??30);return all.slice((p-1)*n,p*n)};
  const fetcher=(async(input:string,init:RequestInit={})=>{
   const url=new URL(String(input)),method=init.method??'GET',path=url.pathname;
@@ -347,6 +353,22 @@ export function fakeGitHub(){
   }
   if(rest==='/git/commits'&&method==='POST'){const s=sha1('commit '+JSON.stringify(body));commits.set(s,{tree:body.tree,parents:body.parents,message:body.message});return json({sha:s},201)}
   if(rest==='/git/refs'&&method==='POST'){refs.set(`${name} ${String(body.ref).replace('refs/heads/','')}`,body.sha);return json({ref:body.ref},201)}
+  // Moving a branch: only forward unless forced (GitHub: 422 "Update is not a fast forward"); a pull
+  // request on that branch moves with it.
+  if((m=/^\/git\/refs\/heads\/(.+)$/.exec(rest))&&method==='PATCH'){
+   const k=`${name} ${m[1]}`,was=refs.get(k);
+   if(!was)return json({message:'Reference does not exist'},422);
+   if(!commits.has(body.sha))return json({message:'Object does not exist'},422);
+   if(body.force!==true&&!ancestor(was,body.sha))return json({message:'Update is not a fast forward'},422);
+   refs.set(k,body.sha);
+   for(const i of list)if(i.pr&&(i.pr.headRef??'feature')===m[1])i.pr.head=body.sha;
+   return json({ref:`refs/heads/${m[1]}`,object:{sha:body.sha}});
+  }
+  if((m=/^\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(rest))&&method==='GET'){
+   const [a,b]=[m[1]!,m[2]!];
+   if(!commits.has(a)||!commits.has(b))return json({message:'Not Found'},404);
+   return json({status:a===b?'identical':ancestor(a,b)?'ahead':ancestor(b,a)?'behind':'diverged'});
+  }
   if((m=/^\/git\/ref\/heads\/(.+)$/.exec(rest))){const s=refs.get(`${name} ${m[1]}`);return s?json({object:{sha:s}}):json({message:'Not Found'},404)}
   if((m=/^\/issues\/(\d+)\/timeline$/.exec(rest))&&method==='GET')return json(page(timelines.get(`${name}#${m[1]}`)??[],url));
   if((m=/^\/issues\/(\d+)\/comments$/.exec(rest))){
