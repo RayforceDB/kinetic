@@ -24,11 +24,19 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   live task missing from the listings was cancelled as `no longer labelled`.
   Now such a task's item is read again, and the first of these that applies
   decides: if the item cannot be read, the task is kept; if it is deleted
-  (404 or 410), the task is cancelled as `gone`; if it is closed, as
+  (404 or 410), the task is cancelled as `gone`; if it is an issue
+  transferred to another repository, as `transferred`; if it is closed, as
   `closed`; if a rule opened the task, it is kept; if no label asks for its
   role, it is cancelled as `no longer labelled`; if the item is a draft pull
-  request, as `draft`. `gone` and `draft` are new reasons, and `closed` is new
-  at start-up. Webhooks are unchanged: removing a label still cancels that
+  request, as `draft`. `gone`, `transferred` and `draft` are new reasons, and
+  `closed` is new at start-up. A transfer counts only when GitHub answers
+  `301` pointing at `https://api.github.com/repositories/ID/issues/N` of
+  another repository (the `Location` header and the body's `url` agreeing when
+  both are given). The redirect is not followed, so the hub's token is sent
+  nowhere else. A `301` to the same repository (a renamed repository or
+  owner), any other redirect, a pull request, or a target elsewhere keeps the
+  task, like an error. Before, such a read threw on the redirect and the task
+  of a transferred issue was kept at every start-up. Webhooks are unchanged: removing a label still cancels that
   role's tasks, rule tasks included, as `unlabeled`, and marking a pull
   request as a draft or deleting an issue still cancels nothing until the
   next start-up.

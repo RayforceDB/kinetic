@@ -169,6 +169,101 @@ test('start-up supersedes a labelled pull request\'s task at an old head and can
  }finally{await h.stop()}
 });
 
+// A transferred issue answers 301 to /repositories/ID/issues/N of another repository. Before, the
+// client refused every redirect (redirect: 'error'), the read threw and the task was kept at every start-up.
+test('start-up cancels the task of an issue transferred to another repository, and keeps it on any redirect or error that proves less',async()=>{
+ const {gh}=world();
+ const fetch=gh.fetch;
+ const moved=(status:number,location:string|null,url?:string)=>new Response(JSON.stringify({message:'Moved Permanently',...url===undefined?{}:{url},documentation_url:'https://docs.github.com/rest'}),
+  {status,headers:location===null?{'content-type':'application/json'}:{'content-type':'application/json',location}});
+ // What GitHub answers for a direct read of #6; null is the fake's own answer.
+ let issue:null|(()=>Response)=null;
+ const redirects:(string|undefined)[]=[],elsewhere:string[]=[];
+ gh.fetch=(async(input:string,init:RequestInit={})=>{
+  const url=new URL(String(input));
+  if(url.origin!=='https://api.github.com'||url.pathname.startsWith('/repositories/'))elsewhere.push(String(input));
+  if(url.pathname==='/repos/octo/project/issues/6'&&issue){redirects.push(init.redirect);return issue()}
+  return fetch(input,init);
+ }) as typeof gh.fetch;
+ const h=await startHub({fake:gh});
+ const state=(n:number)=>tasks(h).filter(t=>t.number===n).map(t=>t.state);
+ const reasons=()=>events(h,'task.cancelled').map(e=>[Number(e.subject),e.reason]);
+ const other='https://api.github.com/repositories/200/issues/1';
+ try{
+  await h.hub.start();
+  expect(tasks(h).map(t=>[t.number,t.role,t.state])).toEqual([[5,'review','open'],[6,'fix','open']]);
+  // Neither is in the label listings any more, so each is read on its own.
+  gh.items.get('octo/project')![0]!.labels=[];
+  gh.items.get('octo/project')![1]!.labels=[];
+  // Unreadable for now: a network error, then a server error. Kept, and asked again next time.
+  issue=()=>{throw new TypeError('fetch failed')};
+  expect(await h.hub.github.reconcile()).toMatchObject({cancelled:1,failed:0});   // #5 really lost its label
+  expect([state(5),state(6)]).toEqual([['cancelled'],['open']]);
+  issue=()=>Response.json({message:'Server Error'},{status:502});
+  expect(await h.hub.github.reconcile()).toMatchObject({cancelled:0});
+  // Recovered: readable again and labelled (the listing lagged). Kept.
+  issue=()=>Response.json({number:6,state:'open',labels:[{name:'kinetic:fix'}],html_url:'https://github.com/octo/project/issues/6'});
+  expect(await h.hub.github.reconcile()).toMatchObject({cancelled:0});
+  // Redirects that do not prove a transfer keep it: the repository renamed (its own ID), a temporary
+  // redirect, another host, a pull requests path, Location and url disagreeing, no target, a target with a query.
+  for(const answer of [
+   ()=>moved(301,'https://api.github.com/repositories/100/issues/6','https://api.github.com/repositories/100/issues/6'),
+   ()=>moved(302,other,other),()=>moved(307,other,other),()=>moved(308,other,other),
+   ()=>moved(301,'https://evil.example/repositories/200/issues/1','https://evil.example/repositories/200/issues/1'),
+   ()=>moved(301,'http://api.github.com/repositories/200/issues/1'),
+   ()=>moved(301,'https://api.github.com/repositories/200/pulls/1'),
+   ()=>moved(301,other,'https://api.github.com/repositories/300/issues/1'),
+   ()=>moved(301,null),()=>moved(301,other+'?x=1'),()=>moved(301,'/repositories/200/issues/1'),
+  ]){
+   issue=answer;
+   expect(await h.hub.github.reconcile()).toMatchObject({cancelled:0,failed:0});
+   expect(state(6)).toEqual(['open']);
+  }
+  // A body's url alone (no Location) to another repository confirms it: transferred.
+  issue=()=>moved(301,null,other);
+  expect(await h.hub.github.reconcile()).toMatchObject({cancelled:1,failed:0});
+  expect(state(6)).toEqual(['cancelled']);
+  expect(reasons()).toEqual([[1,'no longer labelled'],[2,'transferred']]);
+  // No redirect was followed, and the reads were made with redirect: 'manual'.
+  expect(elsewhere).toEqual([]);
+  expect(new Set(redirects)).toEqual(new Set(['manual']));
+ }finally{await h.stop()}
+});
+
+test('a pull request is never taken as transferred, and a transfer read the webhook overtook cancels nothing more',async()=>{
+ const {gh}=world();
+ const fetch=gh.fetch;
+ const other='https://api.github.com/repositories/200/issues/1';
+ const moved=()=>new Response(JSON.stringify({message:'Moved Permanently',url:other}),{status:301,headers:{location:other}});
+ let during:null|(()=>Promise<void>)=null,transfer=false;
+ gh.fetch=(async(input:string,init:RequestInit={})=>{
+  const url=new URL(String(input));
+  if(transfer&&init.redirect==='manual'&&/^\/repos\/octo\/project\/(issues\/6|pulls\/5)$/.test(url.pathname)){
+   if(during&&url.pathname.endsWith('/issues/6')){const f=during;during=null;await f()}
+   return moved();
+  }
+  return fetch(input,init);
+ }) as typeof gh.fetch;
+ const h=await startHub({fake:gh});
+ const state=(n:number)=>tasks(h).filter(t=>t.number===n).map(t=>t.state);
+ try{
+  await h.hub.start();
+  gh.items.get('octo/project')![0]!.labels=[];
+  gh.items.get('octo/project')![1]!.labels=[];
+  transfer=true;
+  // The issue is closed and its webhook delivered while its read is awaited: the webhook's reason stands.
+  during=async()=>{
+   gh.items.get('octo/project')![1]!.state='closed';
+   await h.webhook('issues',gh.payload('closed','octo/project',6));
+  };
+  expect(await h.hub.github.reconcile()).toMatchObject({cancelled:0,failed:0});
+  expect(during).toBeNull();
+  // A pull request answering 301 cross-repository is unreadable, not transferred: kept.
+  expect([state(5),state(6)]).toEqual([['open'],['cancelled']]);
+  expect(events(h,'task.cancelled').map(e=>[Number(e.subject),e.reason])).toEqual([[2,'closed']]);
+ }finally{await h.stop()}
+});
+
 test('a finished task is published: a pull request with co-author trailers, then a crediting comment, once',async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh});

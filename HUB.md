@@ -431,16 +431,25 @@ secret set:
   A checked task whose item and role the label listings did not include is
   not cancelled from the listings alone: its item is read again from GitHub,
   and the first of these that applies decides:
-  1. the item cannot be read (a network error, or an answer other than 200,
-     404 or 410): the task is kept, and the next start-up checks it again;
-  2. GitHub answers 404 or 410: cancelled with the reason `gone`;
-  3. the item is not open: cancelled with `closed`;
-  4. a pipeline rule opened the task: kept (a rule's task never had a label,
+  1. GitHub answers 404 or 410: cancelled with the reason `gone`;
+  2. the item is an issue GitHub confirms was transferred to another
+     repository: cancelled with `transferred`. Confirmed means a `301` whose
+     target (the `Location` header, and the body's `url` if both are given,
+     the same) is `https://api.github.com/repositories/ID/issues/N` with an
+     `ID` other than the project's repository ID. The redirect is never
+     followed, so the hub's token goes nowhere else;
+  3. the item cannot be read (a network error, or any other answer than 200,
+     including a `301` to the project's own repository ID, as after a rename
+     of the repository or its owner, another 3xx, a pull request's redirect,
+     or a target elsewhere): the task is kept, and the next start-up checks
+     it again;
+  4. the item is not open: cancelled with `closed`;
+  5. a pipeline rule opened the task: kept (a rule's task never had a label,
      so its labels and draft state are not checked);
-  5. no label on the item asks for the task's role (`kinetic` for the kind's
+  6. no label on the item asks for the task's role (`kinetic` for the kind's
      default role, or `kinetic:ROLE`): cancelled with `no longer labelled`;
-  6. the item is a draft pull request: cancelled with `draft`;
-  7. otherwise the task is kept.
+  7. the item is a draft pull request: cancelled with `draft`;
+  8. otherwise the task is kept.
 
   Start-up and webhooks handle these cases differently. At run time, a
   `closed` webhook cancels every live task of the item with `closed`, rule
@@ -449,8 +458,9 @@ secret set:
   Marking a pull request as a draft (`converted_to_draft`) and deleting an
   issue cancel nothing at run time: the tasks keep running until the item
   closes, its label is removed, or start-up reconciliation ends them with
-  `draft` or `gone`. Webhooks also use `closed`. Only start-up uses
-  `no longer labelled`, `gone` and `draft`; a webhook that removes a label
+  `draft`, `gone` or `transferred` (transferring an issue cancels nothing at
+  run time either). Webhooks also use `closed`. Only start-up uses
+  `no longer labelled`, `gone`, `transferred` and `draft`; a webhook that removes a label
   uses `unlabeled`.
   A pull request whose head moved while the hub was down (GitHub reports a
   head other than the one the hub recorded for a labelled pull request, or

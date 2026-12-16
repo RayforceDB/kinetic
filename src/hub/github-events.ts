@@ -238,17 +238,38 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  // A live task the label listings did not account for, asked of GitHub for its item as it is now
  // (the listings may lag, or a label may have been added since): {why} ends it, {item} is the item
  // read to decide further (moved and kept), null keeps it. Unreadable (throw, or a status other than
- // 200/404/410) keeps it; 404/410 is 'gone'; not open is 'closed'. A task kept because its item
- // could not be read is checked again at the next start-up.
- async function current(inst:number,repo:string,t:{id:number,kind:string,number:number}):Promise<{why:string}|{item:Record<string,any>}|null>{
-  let r:{status:number,body:unknown};
-  try{r=await app!.installationCall(inst,'GET',`/repos/${repo}/${t.kind==='pr'?'pulls':'issues'}/${t.number}`)}
+ // 200/404/410, or a redirect transferred does not confirm) keeps it; 404/410 is 'gone'; an issue
+ // moved to another repository is 'transferred'; not open is 'closed'. A task kept because its item could not be read is checked
+ // again at the next start-up. A redirect is never followed: the token stays with this request.
+ async function current(inst:number,repo:string,repoId:number,t:{id:number,kind:string,number:number}):Promise<{why:string}|{item:Record<string,any>}|null>{
+  let r:{status:number,body:unknown,location?:string|null};
+  try{r=await app!.installationCall(inst,'GET',`/repos/${repo}/${t.kind==='pr'?'pulls':'issues'}/${t.number}`,undefined,undefined,{redirect:'report'})}
   catch(e){log({level:'warn',job:'reconcile',repo,number:t.number,task:t.id,error:String((e as Error)?.message??e).slice(0,200)});return null}
   if(r.status===404||r.status===410)return {why:'gone'};
+  if(t.kind==='issue'&&transferred(r,repoId))return {why:'transferred'};
   const item=record(r.body);
   if(r.status!==200||!item){log({level:'warn',job:'reconcile',repo,number:t.number,task:t.id,status:r.status});return null}
   if(item.state!=='open')return {why:'closed'};
   return {item};
+ }
+ // An issue GitHub confirms was transferred out of the repository (repoId): a 301 whose target (the
+ // Location header, and the body's url if it has one, the same) is the API's own
+ // /repositories/ID/issues/N with another repository's ID. A 301 to this repository's ID is a rename of
+ // the repository (or of its owner), not of the issue; any other 3xx, a target elsewhere or two that
+ // disagree prove nothing. Only those confirmed are true; the rest is unreadable and keeps the task.
+ function transferred(r:{status:number,body:unknown,location?:string|null},repoId:number):boolean{
+  if(r.status!==301||!posInt(repoId))return false;
+  const url=record(r.body)?.url;
+  const location=typeof r.location==='string'?r.location:null,said=typeof url==='string'?url:null;
+  const target=location??said;
+  if(!target||(location!==null&&said!==null&&location!==said))return false;
+  let u:URL;
+  try{u=new URL(target)}catch{return false}
+  if(u.origin!=='https://api.github.com'||u.search||u.hash||u.username||u.password)return false;
+  const m=/^\/repositories\/([1-9]\d{0,15})\/issues\/([1-9]\d{0,15})$/.exec(u.pathname);
+  if(!m)return false;
+  const to=Number(m[1]);
+  return Number.isSafeInteger(to)&&to!==repoId;
  }
  // Why a live task on an open item is to end, null keeps it: a task a pipeline rule opened
  // (rule_task) is kept, as it was never owned by a label, so labels and draft are not checked for
@@ -358,7 +379,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    if(!t||seen.has(`${t.number} ${t.role}`))continue;
    // The head the hub knew before asking: a webhook about the item while the answer is awaited knows more than it.
    const knew=items.head(project.fullName,t.number);
-   const c=await current(inst,project.fullName,t);
+   const c=await current(inst,project.fullName,project.repoId,t);
    // Asked again after the await: the task may have ended or been superseded meanwhile.
    if(!c||!isLive(id))continue;
    if('why' in c){coord.cancel(id,c.why);cancelled++;continue}
