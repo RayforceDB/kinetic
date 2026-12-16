@@ -310,6 +310,10 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'item_update_branch':{description:'Bring a pull request\'s branch up to date with its base branch through the App (GitHub merges the base into it). Conflicts are refused with GitHub\'s message: an agent must resolve them.',
    inputSchema:obj({repo:S,number:I},['repo','number']),
    run:async(a,c)=>{
+    // A draft's pull request gets its revisions from the draft (draft_publish): a merge of the base on its
+    // branch would be undone by the next revision, and blocks it.
+    const d=options.drafts?.ofPull(repoArg(a.repo),numberArg(a.number));
+    if(d)throw new ToolError(`${a.repo}#${a.number} publishes the draft of ${d.repo}#${d.number}, which does not rebase: refresh the draft instead with a fix round on #${d.number} whose instructions say to merge the current ${d.base??'base branch'} into its checkout, then draft_publish`);
     const done=await github(()=>items().updateBranch(repoArg(a.repo),numberArg(a.number)));
     audit('action.item_update_branch',`${done.repo}#${done.number}`,{repo:done.repo,number:done.number,kind:'pr'},c);
     return done;

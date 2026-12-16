@@ -2,7 +2,7 @@ import {isRepo,isRequires,isRoleName,limits,REQUIREMENTS} from '../shared/bus';
 import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
-import {latestRevision,liveDraft,draftOfPull,patchFiles,draftById,revisionCount,type Draft,type Revision} from './drafts';
+import {latestRevision,liveDraft,draftOfPull,draftById,revisionCount,type Draft,type Revision} from './drafts';
 
 // Only an explicitly named writer can satisfy a rule with its own correction.
 // PR prompts ask writers for verdicts too; neither a verdict nor its absence
@@ -313,7 +313,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    }
    const d=t.kind==='issue'?liveDraft(db,t.repo,t.number):null,rev=d?latestRevision(db,d.id):null;
    return api.fire([trigger],{repo:t.repo,kind:t.kind,number:t.number,head:t.kind==='pr'?ref:null,base:t.base,draft:item?.draft===1,bot:!!item?.author?.endsWith('[bot]'),
-    labels:item?JSON.parse(item.labels):[],url:item?.url??null,...rev?{files:patchFiles(rev.patch)}:{},
+    labels:item?JSON.parse(item.labels):[],url:item?.url??null,...rev?{files:JSON.parse(rev.files) as string[]}:{},
     opening:{repo:t.repo,kind:t.kind,number:t.number,ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}});
   },
   // What an issue's draft is: the item rules see for draft.revised and draft_status.
@@ -321,7 +321,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const item=db.query<{labels:string,url:string,author:string|null,title:string},[string,number]>('SELECT labels,url,author,title FROM item WHERE lower(repo)=lower(?) AND number=?').get(d.repo,d.number);
    const t=coord.task(rev.task);
    return {repo:d.repo,kind:'issue',number:d.number,head:null,base:d.base,draft:false,bot:!!item?.author?.endsWith('[bot]'),labels:item?JSON.parse(item.labels):[],
-    url:item?.url??`https://github.com/${d.repo}/issues/${d.number}`,files:patchFiles(rev.patch),
+    url:item?.url??`https://github.com/${d.repo}/issues/${d.number}`,files:JSON.parse(rev.files) as string[],
     opening:t?{repo:d.repo,kind:'issue',number:d.number,ref:d.base_ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}:null};
   },
  };

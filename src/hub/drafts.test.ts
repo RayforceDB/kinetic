@@ -4,6 +4,7 @@ import {createToken} from './tokens';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
 import {migrations,schemaVersion,userVersion} from './schema';
 import {patchFiles} from './drafts';
+import {DAY,prune} from './retention';
 
 // Drafts (HUB.md, Drafts): an issue's work is iterated inside Kinetic, reviewed on each revision, and goes
 // to GitHub once, when the lead publishes it; then each later revision as one commit on its branch.
@@ -251,4 +252,96 @@ test('migration 21 moves pull_request.kinetic rules to draft.revised and adds th
 test('the files a patch changes, for when.paths',()=>{
  expect(patchFiles(rev2)).toEqual(['src/a.ts','README.md']);
  expect(patchFiles('diff --git a/old.ts b/new.ts\nsimilarity index 90%\n')).toEqual(['old.ts','new.ts']);
+});
+
+test('a review whose draft revision and own work exceed a bus frame starts afresh without its own work, or ends with the reason',async()=>{
+ const {h}=await world({rules:false});
+ try{
+  const c=await node(h,'alice',7,true);
+  await finish(h,c,'Fixed.',rev1);
+  await c.close();
+  // Quotes double in JSON: a revision of 1.5 MB is a 3 MB frame, the review's earlier work 2 MB more.
+  h.db.run('UPDATE draft_revision SET patch=?',['"'.repeat(1_500_000)]);
+  const r=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'review',title:'Crash on empty input'});
+  h.db.run('UPDATE task SET patch=? WHERE id=?',['"'.repeat(1_000_000),r.id]);
+  const b=await node(h,'bob',8,true);
+  const a=await b.next('task.assign');
+  expect(a).toMatchObject({task:String(r.id),patch:''});
+  expect(a.draft.patch).toHaveLength(1_500_000);
+  await b.request('task.done',{task:a.task,attempt:a.attempt,output:'Fine.\nVERDICT: approve',patch:''});
+  // A revision that alone is more than a frame can never be sent: the task ends, said in its room.
+  h.db.run('UPDATE draft_revision SET patch=?',['"'.repeat(2_100_000)]);
+  const v=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'verify',title:'Crash on empty input'});
+  h.hub.coord.defineRole('verify','Check one claim.');
+  await b.request('ready',{agents:2,projects:'all',drafts:true});
+  await Bun.sleep(50);
+  expect(b.seen('task.assign')).toEqual([]);
+  expect(h.hub.coord.task(v.id)).toMatchObject({state:'abandoned'});
+  expect(events(h,'task.abandoned')).toEqual([expect.objectContaining({subject:String(v.id),reason:'too-large'})]);
+  expect(events(h,'room.message').filter(e=>e.subject===`#task/${v.id}`).at(-1)!.text).toContain('more than one bus frame');
+ }finally{await h.stop()}
+});
+
+test('retention compacts the patches of revisions nothing needs any more, keeping their files',async()=>{
+ const {gh,h,lead}=await world({rules:false});
+ try{
+  const c=await node(h,'alice',7,true);
+  const one=await finish(h,c,'One.',rev1);
+  await give(h,gh,lead,'fix');
+  const two=await finish(h,c,'Two.',rev2);
+  const later=h.hub.store.now()+31*DAY;
+  // Revision 1 is replaced and old: its patch goes, and its task's; revision 2 continues the draft and stays.
+  expect(prune(h.db,later)).toMatchObject({revisions:1});
+  const rows=()=>h.db.query<{n:number,patch:string,files:string,compacted:number},[]>('SELECT n,patch,files,compacted FROM draft_revision ORDER BY n').all();
+  expect(rows()).toEqual([{n:1,patch:'',files:'["src/a.ts"]',compacted:1},{n:2,patch:rev2,files:'["src/a.ts","README.md"]',compacted:0}]);
+  expect(h.hub.coord.task(Number(one.task))).toMatchObject({patch:'',compacted:1});
+  expect(h.hub.coord.task(Number(two.task))).toMatchObject({patch:rev2,compacted:0});
+  expect((await h.tool(lead,'draft_status',{repo,number:6})).revisions).toEqual([
+   expect.objectContaining({n:1,files:['src/a.ts'],compacted:true}),expect.objectContaining({n:2,files:['src/a.ts','README.md']})]);
+  // A closed draft needs none.
+  h.db.run("UPDATE draft SET state='closed'");
+  expect(prune(h.db,later)).toMatchObject({revisions:1});
+  expect(rows().map(r=>r.compacted)).toEqual([1,1]);
+  expect(h.hub.coord.task(Number(two.task))).toMatchObject({patch:'',compacted:1});
+ }finally{await h.stop()}
+});
+
+test('a writer label on a draft\'s pull request continues the draft on its issue; updating the branch with its base is refused or reported',async()=>{
+ const {gh,h,lead}=await world({rules:false});
+ try{
+  const c=await node(h,'alice',7,true);
+  await finish(h,c,'Fixed.',rev1);
+  await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'});
+  const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`;
+  const pr={number:pull.number,title:pull.title,body:pull.body,labels:[] as string[],user:{id:99,login:'kinetic[bot]'},pr:{head:gh.refs.get(key)!,headRef:pull.head}};
+  gh.items.get(repo)!.push(pr);
+  const label=async(action:'labeled'|'unlabeled')=>{
+   pr.labels=action==='labeled'?['kinetic:fix']:[];
+   await h.webhook('pull_request',gh.payload(action,repo,pull.number,{label:{name:'kinetic:fix'}}));
+  };
+  // A maintainer labels the pull request: the writer opens on issue #6, from the draft; unlabelled, it stops.
+  await label('labeled');
+  const first=await c.next('task.assign');
+  expect(first).toMatchObject({kind:'issue',number:6,patch:rev1,draft:{revision:1}});
+  await label('unlabeled');
+  expect(h.hub.coord.task(Number(first.task))!.state).toBe('cancelled');
+  await label('labeled');
+  const a=await c.next('task.assign');
+  expect(a).toMatchObject({kind:'issue',number:6,draft:{revision:1}});
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'More.',patch:rev2});
+  await h.hub.publish.idle();
+  expect(h.db.query("SELECT COUNT(*) AS n FROM task WHERE kind='pr'").get()).toEqual({n:0});
+  expect(gh.refs.get(key)).toBe(pr.pr.head);   // nothing pushed until the lead publishes
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'The maintainer asked.'})).toMatchObject({kind:'commit',revision:2});
+  // Updating the branch with its base would be undone by the next revision: refused, and said if done on GitHub.
+  await expect(h.tool(lead,'item_update_branch',{repo,number:pull.number})).rejects.toThrow('does not rebase');
+  const pushed=gh.refs.get(key)!;
+  const merge='e'.repeat(40);
+  gh.commits.set(merge,{tree:gh.commits.get(pushed)!.tree,parents:[pushed,gh.refs.get(`${repo} main`)!],message:'Merge main'});
+  gh.refs.set(key,merge);
+  await give(h,gh,lead,'fix');
+  await finish(h,c,'Docs.',rev2+diff('NOTES.md','x','y'));
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Docs.'})).rejects.toThrow('was updated with its base');
+  expect(gh.refs.get(key)).toBe(merge);
+ }finally{await h.stop()}
 });

@@ -656,7 +656,15 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const cmp=await call(inst,'GET',`/repos/${repo}/compare/${d.pending_sha}...${now}`,undefined,[200,404]);
    if(cmp.status===200&&['ahead','identical'].includes(String(record(cmp.body)?.status)))return landed(d.pending_sha);
   }
-  if(d.pushed_sha&&now!==d.pushed_sha)throw new Refused('stale',`Branch ${branch} of ${d.pull_url} is at ${now.slice(0,12)}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: someone pushed meanwhile, and Kinetic does not overwrite it`);
+  if(d.pushed_sha&&now!==d.pushed_sha){
+   // Updated with its base (GitHub's "Update branch", item_update_branch): a merge on top of Kinetic's commit.
+   // A revision is the draft's base with its patch, so pushing it would undo that merge: said, not done.
+   const c=record((await call(inst,'GET',`/repos/${repo}/git/commits/${now}`,undefined,[200,404])).body);
+   const parents=Array.isArray(c?.parents)?c.parents.map((p:any)=>p?.sha):[];
+   if(parents.length===2&&parents[0]===d.pushed_sha)throw new Refused('stale',`Branch ${branch} of ${d.pull_url} was updated with its base (merge ${now.slice(0,12)} on top of ${d.pushed_sha.slice(0,12)} Kinetic last wrote). `+
+    `Drafts do not rebase: a revision is built on the draft's base, so pushing it would undo that merge. Move the branch back to ${d.pushed_sha.slice(0,12)}, then refresh the draft with a fix round whose instructions say to merge the current ${d.base??'base branch'} into its checkout, and publish that revision`);
+   throw new Refused('stale',`Branch ${branch} of ${d.pull_url} is at ${now.slice(0,12)}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: someone pushed meanwhile, and Kinetic does not overwrite it`);
+  }
   const {tree}=await commitAt(inst,repo,d.base_ref);
   const made=await commit({...t,patch:rev.patch},inst,coord.contributors(rev.task),reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`);
   store.write(()=>db.run('UPDATE draft SET pending_sha=?,pending_rev=?,updated_at=? WHERE id=?',[made,n,store.now(),d.id]));

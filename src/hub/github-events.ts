@@ -7,6 +7,7 @@ import {applyRepos,dropInstallation,listProjects,syncProjects} from './registry'
 import {ITEM_EVENTS,itemEvents} from './item-events';
 import type {Store} from './store';
 import {isReview,type Rules,type RuleItem} from './rules';
+import {publishedWriter} from './drafts';
 
 // Where tasks come from: the GitHub App's webhooks, verified with the webhook
 // secret, and one reconciliation pass at start-up. A label `kinetic` opens a
@@ -119,7 +120,10 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   if(action==='closed')return `cancelled ${coord.cancelItem(repo,item.number,'closed')}`;
   if(action==='unlabeled'){
    const role=roleFor(record(p.label)?.name,kind);
-   return role?`cancelled ${coord.cancelItem(repo,item.number,'unlabeled',role)}`:'ignored';
+   if(!role)return 'ignored';
+   // A writer label on a draft's pull request asked for work on the draft's issue (drafts.ts).
+   const onIssue=publishedWriter(db,{repo,kind,number:item.number,role});
+   return `cancelled ${coord.cancelItem(repo,item.number,'unlabeled',role)+(onIssue?coord.cancelItem(onIssue.repo,onIssue.number,'unlabeled',role):0)}`;
   }
   if(!['labeled','opened','reopened','ready_for_review','synchronize'].includes(action))return 'ignored';
   // A webhook GitHub sent before a newer head arrived (delivered late): its head is not the pull
@@ -283,6 +287,8 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  // 'unlabeled', and converted_to_draft or a deleted issue cancels nothing.
  function staleReason(repo:string,t:{id:number,kind:string,number:number,role:string},item:Record<string,any>):string|null{
   if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND task=?').get(repo,t.number,t.role,t.id))return null;
+  // Work on a published draft may have been asked for with a label on its pull request (drafts.ts, publishedWriter).
+  if(t.kind==='issue'&&db.query("SELECT 1 FROM task JOIN draft d ON d.id=task.draft WHERE task.id=? AND d.state='published'").get(t.id))return null;
   if(!roles(item,t.kind==='pr'?'pr':'issue').includes(t.role))return 'no longer labelled';
   return t.kind==='pr'&&item.draft===true?'draft':null;
  }

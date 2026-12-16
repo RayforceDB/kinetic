@@ -1,7 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {effortRank,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,projectRoom,taskRoom} from './rooms';
-import {revise,reviewsDraft,revisionAt,startFrom} from './drafts';
+import {publishedWriter,revise,reviewsDraft,revisionAt,startFrom} from './drafts';
 import {REQUIREMENTS as REQ} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
 
@@ -82,6 +82,8 @@ const runOf=(r:{model?:string|null,effort?:string|null}|null|undefined):RunNeeds
 // requires as the hub keeps it: a JSON list, null for none.
 const requiresJson=(v:readonly string[]|null|undefined)=>v&&v.length?JSON.stringify([...v]):null;
 export const parseRequires=(v:string|null|undefined):string[]|null=>{if(!v)return null;try{const r=JSON.parse(v);return isRequires(r)?r:null}catch{return null}};
+// The bytes of a task.assign frame.
+export const frameBytes=(assign:TaskAssign)=>Buffer.byteLength(JSON.stringify({jsonrpc:'2.0',method:'task.assign',params:assign}));
 // A task and every subtask under it.
 const subtree=(id:string)=>`WITH RECURSIVE sub(id) AS (SELECT ${id} UNION ALL SELECT t.id FROM task t JOIN sub ON t.parent=sub.id) SELECT id FROM sub`;
 
@@ -192,7 +194,21 @@ export function coordinator(store:Store,origin?:string){
    emit('task.started',String(id),{attempt:k,login:n.login},true);
    return {k,token};
   });
-  return made&&api.assignment(id,made.k,made.token);
+  if(!made)return null;
+  const assign=api.assignment(id,made.k,made.token);
+  if(frameBytes(assign)<=limits.frame-1024)return assign;
+  // Even without its journal it is more than one bus frame (a draft revision and the task's own work):
+  // it can never be sent, so the task ends here with the reason rather than going round the queue.
+  store.write(emit=>{
+   const t=task(id)!,a=attempt(id,made.k)!;
+   const reason=`The task cannot be sent to a node: with ${assign.draft?.patch?`draft revision ${assign.draft.revision} and `:''}its work it is ${frameBytes(assign)} bytes, more than one bus frame (${limits.frame})`;
+   db.run("UPDATE attempt SET outcome='failed',reason=?,ended_at=? WHERE task=? AND n=?",[reason,store.now(),id,a.n]);
+   emit('task.released',String(id),{attempt:a.n,reason:'failed',detail:reason},true);
+   db.run("UPDATE task SET state='abandoned',failures=?,ended_at=? WHERE id=?",[t.failures+1,store.now(),id]);
+   emit('task.abandoned',String(id),{failures:t.failures+1,reason:'too-large'},true);
+   hubNote(emit,taskRoom(id),reason+'.');
+  });
+  return null;
  }
  const nodeRow=(pin:string)=>db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,detail:string},[string]>('SELECT * FROM node WHERE pin=? AND hold=0').get(pin);
  // How many agents the online nodes offer, as a public event when it changes (node.* events are private).
@@ -276,6 +292,9 @@ export function coordinator(store:Store,origin?:string){
   open(o:Opening):{id:number,created:boolean}{
    if(!isRepo(o.repo)||!Number.isSafeInteger(o.number)||o.number<1||!o.ref||o.ref.length>256||(o.base!=null&&o.base.length>256))throw new Refused('invalid','Invalid task');
    return store.write(emit=>{
+    // A writer on a draft's pull request continues the draft on its issue (drafts.ts).
+    const onIssue=publishedWriter(db,o);
+    if(onIssue)o={...onIssue,role:o.role};
     // An issue with a draft (drafts.ts): a writer continues it from its latest revision, on its base
     // commit; any other role reviews that revision, so a live one for an older revision is superseded.
     const from=startFrom(db,o);
@@ -610,8 +629,10 @@ export function coordinator(store:Store,origin?:string){
     const rev=reviewsDraft(t)?revisionAt(db,t.draft,t.draft_rev):null;
     assign.draft={revision:t.draft_rev,...rev?{patch:rev.patch}:{}};
    }
-   // One frame carries it: drop the oldest journal entries when it would not fit.
-   const frame=()=>Buffer.byteLength(JSON.stringify({jsonrpc:'2.0',method:'task.assign',params:assign}));
+   // One frame carries it: a review of a draft starts afresh without what an earlier attempt changed (a
+   // review leaves no changes), then the oldest journal entries go. Still too large, assignTo ends the task.
+   const frame=()=>frameBytes(assign);
+   if(frame()>limits.frame-1024&&assign.draft?.patch&&assign.patch)assign.patch='';
    if(frame()>limits.frame-1024){
     let dropped=0;
     while(journal.length&&frame()>limits.frame-1024){const cut=Math.max(1,Math.ceil(journal.length/10));journal=journal.slice(cut);dropped+=cut;assign.journal=[{type:'kinetic.truncated',dropped,protocol:PROTOCOL},...journal]}

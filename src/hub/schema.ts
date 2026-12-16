@@ -671,7 +671,8 @@ export const migrations:((db:Database)=>void)[]=[
  // Version 21 (1.2.0, drafts.ts): work on an issue is iterated inside Kinetic as a draft before GitHub
  // sees it. draft: one line of work per issue (at most one not closed), its base commit, whether and
  // where it was published, the rounds people granted past the budget and the open question about it;
- // draft_revision: each writer result that became a revision, with its whole patch against the base.
+ // draft_revision: each writer result that became a revision, with its whole patch against the base and
+// the files it changes (kept when retention compacts the patch).
  // A task on an issue keeps the draft it works on (task.draft) and the revision it starts from or
  // reviews (task.draft_rev); task.why is why it was given (a lead's item_give, a rule's trigger), and
  // pending_why keeps an item_give's why until the webhook opens the task. Rules on
@@ -717,6 +718,8 @@ CREATE TABLE IF NOT EXISTS draft_revision (
  task INTEGER NOT NULL,
  attempt INTEGER NOT NULL,
  patch TEXT NOT NULL,
+ files TEXT NOT NULL DEFAULT '[]',
+ compacted INTEGER NOT NULL DEFAULT 0,
  created_at INTEGER NOT NULL,
  PRIMARY KEY (draft, n)
 ) STRICT;

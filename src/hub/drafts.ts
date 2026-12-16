@@ -23,7 +23,7 @@ import type {Access} from './access';
 export type Draft={id:number,repo:string,number:number,base_ref:string,base:string|null,state:'open'|'published'|'closed',
  pull_task:number|null,pull_url:string|null,pushed_sha:string|null,pending_sha:string|null,pending_rev:number|null,published_rev:number|null,
  granted:number,question:number|null,created_at:number,updated_at:number};
-export type Revision={draft:number,n:number,task:number,attempt:number,patch:string,created_at:number};
+export type Revision={draft:number,n:number,task:number,attempt:number,patch:string,files:string,compacted:number,created_at:number};
 export const defaultRounds=3;
 const live="state IN ('open','assigned','waiting')";
 
@@ -54,6 +54,17 @@ export function draftRoom(db:Database,d:Draft):string|null{
 const note=(emit:Emit,room:string,text:string,o:{kind?:'note'|'question',mentions?:string[]}={})=>
  emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:o.kind??'note',text,mentions:o.mentions??[]},false);
 
+// A writer asked for on a draft's pull request (a person's label, a rule): the draft continues on its
+// issue, so the task opens there and its result is the draft's next revision, which draft_publish pushes
+// to the pull request. null when the pull request is no draft's or the role does not write.
+export function publishedWriter(db:Database,o:{repo:string,kind:string,number:number,role:string}){
+ if(o.kind!=='pr'||!isWriter(o.role))return null;
+ const d=draftOfPull(db,o.repo,o.number);
+ const last=d&&latestRevision(db,d.id);
+ const t=last&&db.query<{title:string,body:string|null,base:string|null,target:string|null,author_id:number|null},[number]>('SELECT title,body,base,target,author_id FROM task WHERE id=?').get(last.task);
+ if(!d||!t)return null;
+ return {repo:d.repo,kind:'issue' as const,number:d.number,ref:d.base_ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id};
+}
 // Where a new task on an issue starts (coordinator.open): a writer continues the draft from its
 // latest revision (its patch, on the draft's base commit); any other role reviews that revision.
 export function startFrom(db:Database,o:{repo:string,kind:string,number:number,role:string}){
@@ -89,7 +100,7 @@ export function revise(emit:Emit,db:Database,now:number,t:{id:number,repo:string
   d=draftById(db,id)!;
  }
  const n=(latestRevision(db,d.id)?.n??0)+1;
- db.run('INSERT INTO draft_revision (draft,n,task,attempt,patch,created_at) VALUES (?,?,?,?,?,?)',[d.id,n,t.id,t.attempts,t.patch,now]);
+ db.run('INSERT INTO draft_revision (draft,n,task,attempt,patch,files,created_at) VALUES (?,?,?,?,?,?,?)',[d.id,n,t.id,t.attempts,t.patch,JSON.stringify(patchFiles(t.patch).slice(0,1000)),now]);
  db.run('UPDATE draft SET updated_at=? WHERE id=?',[now,d.id]);
  emit('draft.revised',subject,{repo:t.repo,number:t.number,draft:d.id,revision:n,task:t.id,base_ref:d.base_ref},false);
  // What was said about an older revision is stale now, as results for an older head of a pull request are.
@@ -103,7 +114,7 @@ export function revise(emit:Emit,db:Database,now:number,t:{id:number,repo:string
 
 export type DraftBlocker={kind:'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed',detail:string};
 export type DraftStatus={repo:string,number:number,draft:number,state:Draft['state'],base_ref:string,base:string|null,pull_url:string|null,published_rev:number|null,
- revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number}[],
+ revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number,compacted?:boolean}[],
  required_roles:string[],verdicts:{role:string,task:string,state:string,verdict:string|null,by:string|null,current:boolean}[],
  running:{role:string,task:string,state:string,revision:number|null}[],blockers:DraftBlocker[],ready:boolean,
  rounds:{budget:number,granted:number,used:number,left:number,question:number|null}};
@@ -124,7 +135,7 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
   if(!d)return null;
   const last=latestRevision(db,d.id)!;
   const revisions=db.query<Revision,[number]>('SELECT * FROM draft_revision WHERE draft=? ORDER BY n').all(d.id)
-   .map(r=>({n:r.n,task:String(r.task),by:(o.contributors?.(r.task)??[]).map(c=>c.login),files:patchFiles(r.patch).slice(0,100),created_at:r.created_at}));
+   .map(r=>({n:r.n,task:String(r.task),by:(o.contributors?.(r.task)??[]).map(c=>c.login),files:(JSON.parse(r.files) as string[]).slice(0,100),created_at:r.created_at,...r.compacted?{compacted:true}:{}}));
   const tasks=db.query<{id:number,role:string,state:string,verdict:string|null,draft_rev:number|null,stale_at:number|null},[number]>(
    "SELECT id,role,state,verdict,draft_rev,stale_at FROM task WHERE draft=? AND kind='issue' AND parent IS NULL ORDER BY id").all(d.id);
   const required=o.required?await o.required(d,last):[];
