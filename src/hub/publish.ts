@@ -1,6 +1,6 @@
-import {createRoom,taskRoom} from './rooms';
+import {createRoom,taskRoom,textLimit} from './rooms';
 import {GitHubError,type GitHubApp} from './github-app';
-import {redoneSQL,Refused,type Coordinator,type Task} from './coordinator';
+import {clip,redoneSQL,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,patchContained,PatchError} from './patch';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
@@ -71,7 +71,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const room=taskRoom(t.id);
    createRoom(emit,store,room,false,t.id);
    const stale=t.stale_at!==null?`**Stale:** this was written for \`${t.ref.slice(0,12)}\`.\n\n`:'';
-   const text=stale+(t.output||'(The agent finished without a message.)')+(detail?'\n\n'+detail:'');
+   const output=t.output||'(The agent finished without a message.)';
+   const footer=detail?'\n\n'+detail:'';
+   let text=stale+output+footer;
+   if(Buffer.byteLength(text)>textLimit){
+    const notice=`\n\n[Report truncated. Read the full output with task_get({"id":"${t.id}"}).]`;
+    const budget=textLimit-Buffer.byteLength(stale+notice);
+    // Keep publication details when possible, but even an oversized detail must fit.
+    const tail=clip(footer,budget);
+    text=stale+clip(output,budget-Buffer.byteLength(tail))+notice+tail;
+   }
    // Like coordinator.hubNote: never route mentions from model output.
    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[],report:t.id,attempt:t.attempts},false);
   });

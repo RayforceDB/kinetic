@@ -365,6 +365,14 @@ Post one clear, actionable review as your final answer, in Markdown:
 - Leave out praise, style nits a formatter would catch, and anything you are not sure of.
 
 Do not change files: a review has no patch.`;
+// The default fix role before version 16.
+const fixV1=`You are fixing a GitHub issue for its maintainers. Understand the issue, find its cause, and implement the fix in the working tree.
+
+- Keep the change minimal and in the project's existing style; do not refactor unrelated code.
+- Add or update a test that shows the fix when the project has tests, and run the test suite if one exists.
+- If the issue is unclear or cannot be fixed safely, change nothing and explain why.
+
+Your final answer is posted on the issue: say what was wrong, what you changed and how you verified it. Your workspace changes become a pull request.`;
 export const defaultRoles:Record<string,string>={
  review:`You are reviewing a pull request for its maintainers. Read the change and the code around it, build and run the tests if the project has them, and check what the change claims to do.
 
@@ -377,13 +385,17 @@ Post one clear, actionable review as your final answer, in Markdown:
 End with one line that is exactly VERDICT: approve (it can be merged as it is), VERDICT: changes (it needs changes first) or VERDICT: comment (you cannot tell). The hub reads it to show where the pull request stands.
 
 Do not change files: a review has no patch.`,
- fix:`You are fixing a GitHub issue for its maintainers. Understand the issue, find its cause, and implement the fix in the working tree.
+ fix:`You are fixing a GitHub issue or correcting a pull request for its maintainers. Understand the requested change, find its cause, and implement the fix in the working tree.
 
 - Keep the change minimal and in the project's existing style; do not refactor unrelated code.
 - Add or update a test that shows the fix when the project has tests, and run the test suite if one exists.
-- If the issue is unclear or cannot be fixed safely, change nothing and explain why.
+- If the request is unclear or cannot be fixed safely, change nothing and explain why.
 
-Your final answer is posted on the issue: say what was wrong, what you changed and how you verified it. Your workspace changes become a pull request.`,
+Report what was wrong, what you changed and how you verified it. Your final answer stays in the private task room, not in a GitHub comment.
+
+Leave your changes in the working tree for the hub. Do not push or open a pull request yourself.
+- For an issue, the hub may open a pull request with your patch.
+- For a pull request, the hub never opens another one. It may append one commit to the existing branch only if Kinetic opened the pull request from this repository, it is still open and its head has not moved. Otherwise the patch stays with the task.`,
 };
 
 function eventsSchema(db:Database,now=Date.now()){
@@ -619,6 +631,14 @@ export const migrations:((db:Database)=>void)[]=[
  db=>{
   for(const [column,type] of [['correction_sha','TEXT'],['correction','TEXT'],['corrected_at','INTEGER']])
    if(!columns(db,'task').has(column))db.run(`ALTER TABLE task ADD COLUMN ${column} ${type}`);
+  // Upgrade only the inherited prompt, leaving project overrides and operator edits alone.
+  const r=db.query<{prompt:string,version:number,requires:string|null},[]>("SELECT prompt,version,requires FROM role WHERE name='fix' AND project=''").get();
+  if(r?.prompt===fixV1){
+   const now=Date.now(),version=r.version+1,prompt=defaultRoles.fix!;
+   db.run("UPDATE role SET prompt=?,version=?,updated_at=? WHERE name='fix' AND project=''",[prompt,version,now]);
+   const data={prompt,version,...r.requires?{requires:JSON.parse(r.requires)}:{}};
+   db.run('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,?)',[now,'role.defined','fix',JSON.stringify(data),0]);
+  }
  },
 ];
 export const prStateDdl=`
