@@ -45,7 +45,7 @@ for(const posted of [false,true])test(`legacy child: recover pull receipt with c
   if(posted)expect(p.coord.task(2)).toMatchObject({comment_url:'saved',published_at:42});
   else{
    const body=gh.comments.get(`${repo}#10`)![0]!.body;
-   expect(body).toContain('@alice');expect(body).toContain(`Proposed change: ${child}`);
+   expect(body).toContain('[alice](https://github.com/alice)');expect(body).not.toContain('@alice');expect(body).toContain(`Proposed change: ${child}`);
   }
   const again=restart();await again.pending();await again.republish(2,{force:true});
   expect(receipts()).toEqual([{kind:'pull_request',url:child},...posted?[]:[{kind:'comment',url:p.coord.task(2)!.comment_url}]]);

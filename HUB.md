@@ -463,14 +463,15 @@ secret set:
     `task.published {kind: correction, url, pull, sha}`): the pull request
     remains the result of the task that opened it (`pull_url`, `result.*`).
     GitHub's `synchronize` for the new head then makes earlier results
-    stale (except the correction's own), and the roles a label or rule asks
-    for run once at it, with GitHub's checks. A pull request task that
-    finished before an upgrade is published the same way; a branch
-    `kinetic/task-ID` an older hub left for it is left untouched.
+    stale. A writer need not repeat its own correction, but a review or
+    audit must run again even when it supplied the patch. When resuming
+    older work, the hub checks for an unrecorded follow-up pull request
+    and restores its link instead of applying the same patch twice.
   - the final text is posted as a comment on the pull request or issue,
-    headed "Kinetic ROLE · contributed by @a, @b", with the new pull
-    request's link, or the correction's commit (or why it was not pushed). @mentions and #references in agent output are
-    neutralized.
+    headed "Kinetic ROLE · contributed by a, b", each name a profile link
+    rather than an @mention. It links the new pull request or correction
+    commit, or says why the correction was not pushed. @mentions and
+    #references in agent output are neutralized.
   - the hub reads only what the patch touches: the task's commit
     (`git/commits`), the directories along each patched path one at a time
     (never the whole tree, which on a large repository is more than one

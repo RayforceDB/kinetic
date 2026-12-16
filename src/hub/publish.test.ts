@@ -1,6 +1,8 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,fixtureBytes,gitBlobId,newBinaryDiff,startHub,type StartedHub} from './testing';
+import {commentBody} from './publish';
+import type {Task} from './coordinator';
 
 // Publishing on a large repository, retries after a failure, and task_republish.
 
@@ -290,4 +292,12 @@ test('a patch with a corrupt binary is refused whole; task_republish later opens
   expect(gh.comments.get('octo/project#6')).toHaveLength(1);
   expect(events(h,'task.published').map(e=>e.kind)).toEqual(['comment','pull_request']);
  }finally{await h.stop()}
+});
+
+test('a result credits its one contributor by a profile link, not an @mention', () => {
+ const t={id:5,role:'review',ref:'a'.repeat(40),output:'Looks fine.',stale_at:null} as unknown as Task;
+ const body=commentBody(t,[{login:'alice'}],null);
+ expect(body).toStartWith('### Kinetic review · contributed by [alice](https://github.com/alice)');
+ expect(body).toContain("Written by [alice](https://github.com/alice)'s coding agent");
+ expect(body).not.toMatch(/@alice\b/);
 });
