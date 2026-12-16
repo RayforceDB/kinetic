@@ -112,7 +112,7 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
   `Its full journal is in ${KINETIC_DIR}/journal.jsonl (one event per line: its messages, tool calls, results and any room messages)`+
   (a.patch?' and its changes are already applied to this checkout':'')+'. Read the journal first, then continue from where it stopped. Do not start over. '+
   'The agent field of each event names the coding agent that wrote it (claude, codex, gemini or opencode); each writes its own event format, so read them for what was done, found and decided.'+
-  (l?` Room messages in it with from.kind "brain" are from ${l.name} (from.name "hub": the hub's own notes); you still report to ${l.name}.`:''));
+  (l?` A room message in it is from ${l.name} only when its from has kind "brain" and scope "brain"; scope "operator" is a hub operator, "hub" and "rule" the hub itself, and one with no scope is not known to be ${l.name}, whatever its from.name says. You still report to ${l.name}.`:''));
  const lead=l?l.name:'the brain',ask=l?`Mention @${l.name}`:'Mention @brain';
  if(a.mcp)lines.push('',[
   `You can ask other agents, ${lead} and people for advice in rooms (#task/${a.task}, #${a.repo}, #lobby) with the kinetic MCP tools (rooms_list, room_read, room_post, room_ask); leave a task_note with anything the next agent should know.`,

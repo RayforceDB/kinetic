@@ -26,10 +26,17 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   report blockers, findings and results to it as `@NAME`. The prompt, the
   inbox (hook and file delivery), instruction updates, the MCP tools' help
   and the board name the lead the same way, from the hub alone. Senders are
-  named from who the hub authenticated, never from the text: the lead (a
-  brain token), "@login (a person)", a person whose login is the lead's name
-  told apart, and the hub's own notes, an operator at the command line and
-  rules as such. Instruction changes say who made them.
+  named from who the hub authenticated, never from the text or a token's
+  name: every sender of kind `brain` now carries `scope` (the token's
+  scope, or `hub` for the hub's notes and `rule` for rules), and only scope
+  `brain` is the lead, in agents' inboxes, instruction notes, the MCP help,
+  `room_read` and the board alike. An operator's token is "a hub operator
+  (token NAME)", even one named after the lead; a lead token named `hub` or
+  `operator` is still the lead; an agent is "@login's agent on task N", not
+  its owner; a person whose login is the lead's name is told apart. Messages
+  from before carry no scope and are never shown as the lead. A lead that
+  connected with an operator's token needs a `--brain` token to speak as
+  the lead. Instruction changes say who made them, the same way.
 - Only `@NAME` (any case, given or in the text) reaches the lead
   (`for:'brain'`); `@brain`, `@coordinator`, token names and names the lead
   had before no longer do, even as the only mention: they name a person of
@@ -48,7 +55,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   there is none or it does not load.
 - Nodes say `ready {lead: true}`. To a node from before, the hub appends the
   same reporting line to the role's prompt (saying `@brain` no longer
-  reaches the lead) until it updates.
+  reaches the lead) until it updates; a role prompt too long for both is
+  cut, and the agent is told so.
+- Any number of renames keeps nodes taking work: the hub keeps every former
+  name, and a `task.assign` carries at most 32 (what a node accepts), first
+  those the task's role prompt and instructions use, then the latest.
+- The board links `@brain` to the person of that login, as the hub routes
+  it, instead of showing it as a special mention.
 
 ## 1.0.6
 

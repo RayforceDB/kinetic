@@ -6,7 +6,7 @@ import { call, callWhenLive, HubError, markRead, onEvent, signInUrl, toMessage, 
 import { ago, roomTitle } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { Delivery, Message, MessageKind, Route } from "../types";
-import { Empty, Link, MessageItem, Section, Speaker, StateBadge, TaskCard, useTick } from "../ui";
+import { Empty, Link, MessageItem, Section, senderName, Speaker, StateBadge, TaskCard, useTick } from "../ui";
 import { RoomTile } from "./everything";
 
 export function Rooms() {
@@ -278,7 +278,7 @@ function Fate({ m, deliveries, answer, brainOnline }: { m: Message; deliveries: 
     steps.push({ on: true, label: `delivered to ${tasks.map((t) => `@agent:${t}`).join(", ")}` });
     steps.push({ on: read.length > 0, label: read.length ? "read" : "not read yet" });
   } else if (m.for === "brain") steps.push({ on: brainOnline, label: brainOnline ? `for ${who}` : `for ${who}, who is not connected` });
-  if (answer) steps.push({ on: true, label: `answered by ${answer.from.kind === "agent" ? `@agent:${answer.from.task}` : answer.from.kind === "brain" ? (answer.from.name === "hub" || answer.from.name === "operator" ? `the ${answer.from.name}` : who) : `@${answer.from.login}`}` });
+  if (answer) steps.push({ on: true, label: `answered by ${senderName(answer.from, lead)}` });
   else if (tasks.length || m.for === "brain") steps.push({ on: false, label: "no answer yet" });
   if (steps.length === 1) return null;
   const done = answer ? L.MessageSquareReply : read.length ? L.CheckCheck : tasks.length ? L.Check : L.Send;

@@ -7,7 +7,7 @@ import {mediaType,readText} from './http';
 import {RoomError,taskRoom,toMessage,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {createTokenLogged,mute,revokeTokenLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
-import {leadBrief,lead as defaultLead,type Lead} from '../shared/lead';
+import {leadBrief,type Lead} from '../shared/lead';
 import {isKineticLabel,ItemsError,type ItemState,type ProjectItems} from './project-items';
 import type {Capacity} from './capacity';
 import {TRIGGERS,type Rules} from './rules';
@@ -41,10 +41,10 @@ export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>vo
  lead?:Lead};
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
- const {db}=store,rest=restApi(db),lead=options.lead??rooms.lead??defaultLead(),L=lead.name;
+ const {db}=store,rest=restApi(db),lead=options.lead??rooms.lead,L=lead.name;
  const restJson=async(path:string)=>(await rest(new Request(options.origin+path))!.json());
  const id=(v:unknown)=>{const n=typeof v==='number'?v:typeof v==='string'&&/^\d{1,15}$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n))throw new ToolError('Give a task id');return n};
- const speaker=(c:Caller):Speaker=>c.kind==='brain'?{kind:'brain',name:c.name,key:'t:'+c.name}
+ const speaker=(c:Caller):Speaker=>c.kind==='brain'?{kind:'brain',name:c.name,scope:c.scope??'operator',key:'t:'+c.name}
   :{kind:'agent',login:c.attempt.login,account:c.attempt.account,task:c.attempt.task,attempt:c.attempt.n,key:`a:${c.attempt.task}:${c.attempt.n}`};
  const wait=(v:unknown,fallback:number)=>Math.min(maxWaitS,Math.max(0,Number.isFinite(v)?Number(v):fallback))*1000;
  // The caller's attempt ended: stop waiting on its behalf.
@@ -309,7 +309,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  };
  const shared:Record<string,Tool>={
   'rooms_list':{description:'Rooms you can read, with message counts.',inputSchema:obj({}),run:(_,c)=>rooms.list(speaker(c))},
-  'room_read':{description:`Messages in a room after a sequence number. Agents see their own task thread, and elsewhere what mentions them. from says who wrote each, as the hub authenticated them: kind brain is ${L}, the ${lead.title} (name hub: the hub's own notes; operator: a hub operator), kind person a person by login, kind agent the agent on a task.`,
+  'room_read':{description:`Messages in a room after a sequence number. Agents see their own task thread, and elsewhere what mentions them. from says who wrote each, as the hub authenticated them: kind person a person by login, kind agent the agent on a task, kind brain the hub's side, told by its scope alone (never its name): scope brain is ${L}, the ${lead.title}; operator a hub operator; hub the hub's own notes; rule a rule; none (older messages) not known to be ${L}.`,
    inputSchema:obj({room:S,since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000}},['room']),run:(a,c)=>rooms.read(speaker(c),String(a.room),a.since??0,a.limit??200)},
   'room_post':{description:`Post in a room. Mention @${L} (the ${lead.title}), @LOGIN (a person) or @agent:TASK to reach them; @brain and token names reach no lead. Answers and approval replies give reply_to.`,
    inputSchema:obj({room:S,text:S,kind:{type:'string',enum:MESSAGE_KINDS},mentions:{type:'array',items:S},reply_to:I,decision:{type:'string',enum:['approve','deny']}},['room','text']),

@@ -183,7 +183,7 @@ export function resolve(raw:Raw,read:(path:string)=>string=p=>readFileSync(p,'ut
  let leadAvatar:HubConfig['leadAvatar'];
  if(has('lead-avatar')){
   const v=get('lead-avatar')!.trim();
-  if(/^[a-z][a-z0-9+.-]*:/i.test(v)&&!v.startsWith('/')){
+  if(/^[a-z][a-z0-9+.-]*:/i.test(v)){
    if(isAvatarUrl(v))leadAvatar={url:v};
    else errors.push(`${label(raw,'lead-avatar')} is a PNG, JPEG, GIF or WebP file on this machine, or an https://avatars.githubusercontent.com/ URL (the board loads no other site).`);
   }else leadAvatar={file:v};

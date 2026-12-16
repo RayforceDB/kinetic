@@ -353,7 +353,12 @@ events), so they are ordered, replayable and remembered.
   other person and does not answer a person; and any message, but the
   brain's own, that mentions the lead's name (any case). `for:'brain'` and
   speakers of kind `brain` are the protocol's words for the lead; `@brain`,
-  a token's name or a former lead name address no lead. The brain wakes
+  a token's name or a former lead name address no lead. A speaker of kind
+  `brain` carries `scope`, set by the hub from what it authenticated: the
+  token's scope (`brain`: the lead; `operator`: an operator's token or the
+  command line), `hub` (its notes) or `rule`. Agents and the board name the
+  sender from that alone, never from `name`; a message without a scope
+  (written before) is never taken for the lead. The brain wakes
   on `room.message` events with `for:'brain'` (or a mention of it). The
   board asks `room.route {room, text, reply_to?}` before sending to say who
   will get a message, and hears `presence {brain}` when a token client
@@ -381,7 +386,8 @@ The bus carries the same thing for clients that are not agents:
 ## MCP: `https://HUB/mcp`
 
 Streamable HTTP MCP, bearer token (operator or brain; both have every
-tool, and the token's scope only labels who acted in the events).
+tool, and the token's scope labels who acted in the events and who spoke in
+rooms: only scope brain speaks as the lead).
 - Resources: the event log (`kinetic://events?since=`), tasks, roles,
   contributors, projects.
 - Read tools: `tasks_list`, `task_get` (with its journal), `events_since`,

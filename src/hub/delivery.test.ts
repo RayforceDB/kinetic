@@ -66,12 +66,13 @@ test('the lead\'s instructions for a task: in every task.assign, pushed to a wor
  const {h,node,id,assign,people,events}=await world();
  try{
   expect(assign.instructions).toBeUndefined();
-  const brain=h.token('morsel');
+  // The lead's token (scope brain): only that scope, never a name, makes a sender the lead.
+  const brain=h.token('morsel','brain');
   // Set while the agent works: a note from the brain in its thread, pushed to its node at once.
   const r=await h.tool(brain,'task_instruct',{task:String(id),instructions:'Base dev; only touch src/parser.'});
   expect(r).toMatchObject({task:String(id),delivered:true,message:expect.any(Number)});
   const pushed=await node.next('room.message');
-  expect(pushed).toMatchObject({task:String(id),attempt:1,seq:r.message,room:thread(id),from:{kind:'brain',name:'morsel'},kind:'note'});
+  expect(pushed).toMatchObject({task:String(id),attempt:1,seq:r.message,room:thread(id),from:{kind:'brain',name:'morsel',scope:'brain'},kind:'note'});
   expect(pushed.text).toContain('Base dev; only touch src/parser.');
   expect(h.hub.coord.task(id)!.instructions).toBe('Base dev; only touch src/parser.');
   // append adds to them; the agent hears only what was added.
@@ -79,7 +80,7 @@ test('the lead\'s instructions for a task: in every task.assign, pushed to a wor
   expect(more.delivered).toBe(true);
   expect((await node.next('room.message')).text).toBe('Morsel, the Kinetic agent lead, added to the instructions for this task:\n\nDone when spec/parser passes.');
   expect(h.hub.coord.task(id)!.instructions).toBe('Base dev; only touch src/parser.\n\nDone when spec/parser passes.');
-  expect(events('task.instructed').map(e=>[e.subject,e.append,e.attempt,e.by])).toEqual([[String(id),false,1,{token:'morsel',scope:'operator'}],[String(id),true,1,{token:'morsel',scope:'operator'}]]);
+  expect(events('task.instructed').map(e=>[e.subject,e.append,e.attempt,e.by])).toEqual([[String(id),false,1,{token:'morsel',scope:'brain'}],[String(id),true,1,{token:'morsel',scope:'brain'}]]);
   // The next attempt gets them with the task, right after the role.
   await node.request('task.yield',{task:String(id),attempt:1,reason:'paused'});
   const again=await node.next('task.assign');

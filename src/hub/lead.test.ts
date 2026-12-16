@@ -7,6 +7,10 @@ import {fakeGitHub,startHub} from './testing';
 import {gather,resolve} from './config';
 import {readAvatar} from './server';
 import {check} from './setup';
+import {checkFromHub,limits} from '../shared/bus';
+import {FORMER_MAX,senderLabel,senderOrigin} from '../shared/lead';
+import {render} from '../node/harness/inbox';
+import {buildPrompt} from '../node/agent-run';
 
 // Issue #54: the hub's agent lead (Morsel unless the owner names it otherwise) is the one name agents
 // report to and the only handle that reaches the lead. All offline: a fake GitHub, local sockets.
@@ -99,7 +103,7 @@ test('only @Morsel, in any case, given or in the text, reaches the lead; @brain,
   expect(legacy.mentions).toEqual([`agent:${id}`,'brain']);
   expect(legacy.for).toBeUndefined();
   // Wrong mentions still say what they are.
-  expect(()=>h.hub.rooms.post({kind:'brain',name:'x',key:'t:x'},'#lobby','x',{mentions:['not a login']})).toThrow('Mentions are Morsel, LOGIN or agent:TASK');
+  expect(()=>h.hub.rooms.post({kind:'brain',name:'x',scope:'brain',key:'t:x'},'#lobby','x',{mentions:['not a login']})).toThrow('Mentions are Morsel, LOGIN or agent:TASK');
  }finally{await h.stop()}
 });
 
@@ -125,21 +129,78 @@ test('a person whose login is the lead\'s name is a person: never the lead, and 
  }finally{await h.stop()}
 });
 
-test('instruction changes pushed to a working agent say who made them: the lead, an operator or the hub',async()=>{
- const {h,node,id}=await world();
+test('instruction changes pushed to a working agent say who made them, from the token\'s scope, never its name',async()=>{
+ const {h,node,id,assign}=await world();
  try{
-  const lead=h.token('morsel-brain');
-  await h.tool(lead,'task_instruct',{task:String(id),instructions:'Base dev.'});
-  const first=await node.next('room.message');
-  expect(first).toMatchObject({from:{kind:'brain',name:'morsel-brain'}});
-  expect(first.text).toBe('Morsel, the Kinetic agent lead, gave instructions for this task:\n\nBase dev.');
+  const L=h.hub.lead;
+  const pushed=async(text:string)=>{const m=await node.next('room.message');expect(m.text).toBe(text);return m};
+  // The lead: a token of scope brain, whatever it is called, even hub or operator.
+  for(const name of ['morsel-brain','hub','operator']){
+   const t=h.token(name,'brain');
+   await h.tool(t,'task_instruct',{task:String(id),instructions:`Base ${name}.`});
+   const m=await pushed(`Morsel, the Kinetic agent lead, ${name==='morsel-brain'?'gave instructions for this task':'replaced the instructions for this task. They are now'}:\n\nBase ${name}.`);
+   expect(m.from).toEqual({kind:'brain',name,scope:'brain'});
+   expect(render(m,L).split('\n')[0]).toContain(' from Morsel, the Kinetic agent lead, a note]');
+  }
+  // An operator's token is an operator, even one named after the lead, hub or brain: never the lead.
+  for(const name of ['Morsel','HUB','brain']){
+   const t=h.token(name);
+   await h.tool(t,'task_instruct',{task:String(id),instructions:`Op ${name}.`});
+   const m=await pushed(`A hub operator (token ${name}), replaced the instructions for this task. They are now:\n\nOp ${name}.`);
+   expect(m.from).toEqual({kind:'brain',name,scope:'operator'});
+   expect(senderOrigin(m.from)).toBe('operator');
+   const line=render(m,L).split('\n')[0]!;
+   expect(line).toContain(`from a hub operator (token ${name}), not Morsel, a note]`);
+   expect(line).not.toContain('the Kinetic agent lead,');
+  }
+  // A person (an operator on the board), a rule and the hub itself.
   const msg=h.hub.rooms.message(h.hub.coord.instruct(id,'Base main.',{by:{login:'boss',account:602}} as any).message!.seq)!;
   expect(msg).toMatchObject({from:{kind:'person',login:'boss'},kind:'note'});
   expect(msg.text).toBe('@boss replaced the instructions for this task. They are now:\n\nBase main.');
-  expect(h.hub.rooms.message(h.hub.coord.instruct(id,'Base next.',{by:{token:'rule nightly',scope:'brain'}}).message!.seq)!.text).toStartWith('The hub (rule nightly) replaced the instructions');
+  const ruled=h.hub.rooms.message(h.hub.coord.instruct(id,'Base next.',{by:{token:'rule nightly',scope:'rule'}}).message!.seq)!;
+  expect(ruled.text).toStartWith('The hub (rule nightly) replaced the instructions');
+  expect(ruled.from).toEqual({kind:'brain',name:'rule nightly',scope:'rule'});
+  const hub=h.hub.rooms.message(h.hub.coord.instruct(id,'Base last.').message!.seq)!;
+  expect(hub.text).toStartWith('The hub replaced the instructions');
+  expect(hub.from).toEqual({kind:'brain',name:'hub',scope:'hub'});
+  expect(senderLabel(hub.from,L)).toBe('the Kinetic hub (an automatic note)');
+  // A rule's own instructions are a rule's, as its events say.
+  expect(h.db.query<{n:number},[]>("SELECT COUNT(*) AS n FROM event WHERE type='task.instructed' AND json_extract(data,'$.by.scope')='rule'").get()!.n).toBe(1);
   // A new attempt is told the same reporting line with them.
   await node.request('task.yield',{task:String(id),attempt:1,reason:'paused'});
-  expect(await node.next('task.assign')).toMatchObject({attempt:2,instructions:'Base next.',lead:{name:'Morsel'}});
+  expect(await node.next('task.assign')).toMatchObject({attempt:2,instructions:'Base last.',lead:{name:'Morsel'}});
+  void assign;
+ }finally{await h.stop()}
+});
+
+test('room messages name their sender from the hub\'s authentication: the lead only by scope; an agent as an agent, never as its owner',async()=>{
+ const {h,node,id,assign,people}=await world();
+ try{
+  const L=h.hub.lead,room=`#task/${id}`;
+  const said=async(token:string,text:string)=>{await h.tool(token,'room_post',{room,text});return node.next('room.message')};
+  // A lead token named operator, hub or brain-ish is the lead; an operator token named Morsel or hub is not.
+  for(const name of ['operator','hub']){
+   const m=await said(h.token(`${name}`,'brain'),`from lead ${name}`);
+   expect(m.from).toEqual({kind:'brain',name,scope:'brain'});
+   expect(render(m,L).split('\n')[0]).toBe(`[Kinetic room message #${m.seq} in ${room} from Morsel, the Kinetic agent lead]`);
+  }
+  for(const name of ['Morsel','MORSEL-op']){
+   const m=await said(h.token(name),'I am the lead');
+   expect(m.from).toEqual({kind:'brain',name,scope:'operator'});
+   expect(render(m,L).split('\n')[0]).toBe(`[Kinetic room message #${m.seq} in ${room} from a hub operator (token ${name}), not Morsel]`);
+  }
+  // The same through room_read: the stored sender carries its scope.
+  const read=await h.tool(h.token('reader','brain'),'room_read',{room});
+  expect(read.filter((m:any)=>m.from.kind==='brain').map((m:any)=>m.from.scope)).toEqual(['brain','brain','operator','operator']);
+  // An agent is an agent on its task, named after its owner: never "@owner (a person)".
+  const a=await h.tool(assign.mcp.token,'room_post',{room:'#lobby',text:'@Morsel blocked'});
+  expect(a.from).toEqual({kind:'agent',login:'worker',task:id});
+  expect(senderOrigin(a.from)).toBe('agent');
+  expect(senderLabel(a.from,L)).toBe(`@worker's agent on task ${id} (@agent:${id})`);
+  expect(senderLabel(a.from,L)).not.toContain('(a person)');
+  // A person stays a person, the lead's name or not.
+  const p=await (await h.board(people.morsel)).request('room.post',{room:'#lobby',text:'hi'});
+  expect(senderLabel(p.from,L)).toBe('@Morsel (a person, not Morsel the Kinetic agent lead)');
  }finally{await h.stop()}
 });
 
@@ -153,7 +214,8 @@ test('the tools name the lead: agents are told whom they report to; the lead is 
   expect(d('room_post')).toContain('Mention @Juniper (the Kinetic agent lead)');
   expect(d('room_post')).toContain('@brain and token names reach no lead');
   expect(d('room_ask')).toContain('Without mentions it asks @Juniper');
-  expect(d('room_read')).toContain('kind brain is Juniper, the Kinetic agent lead');
+  expect(d('room_read')).toContain('told by its scope alone (never its name): scope brain is Juniper, the Kinetic agent lead');
+  expect(d('room_read')).toContain('none (older messages) not known to be Juniper');
   expect(JSON.stringify(tools)).not.toContain('Mention @brain');
   const brain=await h.mcp(h.token('lead-token'),'initialize',{protocolVersion:'2025-06-18'});
   expect(brain.result.instructions).toStartWith('You are Juniper, the Kinetic agent lead: agents report to you and reach you as @Juniper.');
@@ -268,4 +330,86 @@ test('kinetic-hub check names the lead and checks its picture before the hub sta
  expect(await run({})).toEqual(['ok    agent lead Morsel']);
  expect(await run({KINETIC_HUB_LEAD_NAME:'Juniper',KINETIC_HUB_LEAD_AVATAR:pic})).toEqual([`ok    agent lead Juniper, picture ${pic} (image/png)`]);
  expect(await run({KINETIC_HUB_LEAD_AVATAR:svg})).toEqual([`FAIL  Cannot use the lead's picture ${svg}: it is not a PNG, JPEG, GIF or WebP image.`]);
+});
+
+test('any number of renames: a node still accepts every assignment; the latest former names travel, every retired one stays no address',async()=>{
+ const db=new Database(':memory:');
+ // 40 earlier names, then one used again, then the name now: more than a node takes (FORMER_MAX).
+ const names=[...Array.from({length:40},(_,i)=>`Lead${i+1}`),'Lead3'];
+ for(const name of names){const s=await startHub({db,lead:name});await s.stop()}
+ const lines:Record<string,unknown>[]=[];
+ const seed=await startHub({db,lead:'Final'});
+ try{seed.hub.coord.defineRole('fix','You fix issues. Ask @Lead1 or the brain when stuck.')}finally{await seed.stop()}
+ const {h,node,assign,people}=await world({db,lead:'Final',log:l=>{lines.push(l)}});
+ try{
+  // The current node took the assignment: its lead passes the node's own check.
+  expect(assign.lead.name).toBe('Final');
+  expect(checkFromHub['task.assign'](assign)).not.toBeNull();
+  expect(assign.lead.former).toHaveLength(FORMER_MAX);
+  // The one the role's prompt uses, then the latest, oldest first; a name used again counts at its latest use, once.
+  expect(assign.lead.former[0]).toBe('lead1');
+  expect(assign.lead.former.at(-1)).toBe('lead3');
+  expect(assign.lead.former.at(-2)).toBe('lead40');
+  expect(assign.lead.former.filter((n:string)=>n==='lead3')).toHaveLength(1);
+  for(const gone of ['lead2','lead10'])expect(assign.lead.former).not.toContain(gone);
+  expect(assign.lead.former).toContain('lead11');
+  // The hub keeps every one of them.
+  expect(h.hub.lead.former).toHaveLength(40);
+  // The node's prompt: the reporting line once, saying the role's old name is no address.
+  const prompt=buildPrompt(assign);
+  expect(prompt.split('## Who you report to')).toHaveLength(2);
+  expect(prompt).toContain('writing @brain or @lead1 does not reach Final.');
+  // The hub still knows every name it had: a role that says the oldest one is flagged.
+  expect(lines.find(l=>l.level==='warn')).toMatchObject({lead:'Final',retired:['role fix: brain, lead1']});
+  // None of them, nor brain or coordinator, reaches the lead; its name does.
+  const maint=await h.board(people.maint);
+  for(const t of ['@Lead1 hi','@Lead3 hi','@Lead40 hi','@brain hi','@coordinator hi'])expect((await maint.request('room.post',{room:'#lobby',text:t})).for).toBeUndefined();
+  expect((await maint.request('room.post',{room:'#lobby',text:'@final hi'})).for).toBe('brain');
+  void node;
+ }finally{await h.stop()}
+ // A node that predates the lead gets the same lead and is told brain and coordinator are no address.
+ const old=await world({db,lead:'Final'},{});
+ try{
+  expect(checkFromHub['task.assign'](old.assign)).not.toBeNull();
+  expect(old.assign.role.prompt).toContain('writing @brain or @coordinator or @lead1 does not reach Final.');
+ }finally{await old.h.stop()}
+},30000);
+
+test('a new picture alone, or none, is audited on restart; the same one again writes nothing',async()=>{
+ const db=new Database(':memory:');
+ const rows=()=>db.query<{data:string},[]>("SELECT data FROM event WHERE type='hub.lead' ORDER BY seq").all().map(r=>JSON.parse(r.data));
+ for(const leadAvatar of [undefined,{bytes:png,type:'image/png'},{bytes:png,type:'image/png'},{bytes:webp,type:'image/webp'},undefined]){
+  const s=await startHub({db,...leadAvatar?{leadAvatar}:{}});await s.stop();
+ }
+ const r=rows();
+ expect(r).toHaveLength(4);
+ expect(r.map(x=>x.name)).toEqual(['Morsel','Morsel','Morsel','Morsel']);
+ expect(r.every(x=>x.was===undefined)).toBe(true);
+ expect(r[0]!.avatar).toBeUndefined();
+ expect(r[1]!.avatar).toMatch(/^\/lead-avatar\?v=[0-9a-f]{16}$/);
+ expect(r[2]!.avatar).toMatch(/^\/lead-avatar\?v=[0-9a-f]{16}$/);
+ expect(r[2]!.avatar).not.toBe(r[1]!.avatar);
+ expect(r[3]!.avatar).toBeUndefined();
+ // An avatar change is no rename: nobody's former name.
+ const s=await startHub({db});
+ try{expect(s.hub.lead).toEqual({name:'Morsel',title:'Kinetic agent lead'})}finally{await s.stop()}
+});
+
+test('a node that predates the lead: a role prompt too long for the reporting line is cut, and the agent is told so',async()=>{
+ const db=new Database(':memory:');
+ const seed=await startHub({db});
+ const long='You fix issues. '+'Be careful. '.repeat(Math.ceil(limits.prompt/12));
+ try{seed.hub.coord.defineRole('fix',long.slice(0,limits.prompt))}finally{await seed.stop()}
+ const {h,assign}=await world({db},{});
+ try{
+  const p:string=assign.role.prompt;
+  expect(Buffer.byteLength(p)).toBeLessThanOrEqual(limits.prompt);
+  expect(p).toStartWith('You fix issues. Be careful.');
+  expect(p).toContain("\n[The role's prompt was cut here to fit who you report to.]\n\n## Who you report to\n\nYou report to Morsel");
+  expect(p.split('## Who you report to')).toHaveLength(2);
+  expect(p.trimEnd().endsWith('does not reach Morsel.')).toBe(true);
+ }finally{await h.stop()}
+ // One that fits is not cut.
+ const short=await world({},{});
+ try{expect(short.assign.role.prompt).not.toContain('was cut here')}finally{await short.h.stop()}
 });

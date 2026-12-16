@@ -1,7 +1,7 @@
 import {FOR_BRAIN,isMention,isRoom,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
 import type {Access} from './access';
-import {lead as defaultLead,mentionsLead,type Lead} from '../shared/lead';
+import {lead as defaultLead,mentionsLead,type HubScope,type Lead} from '../shared/lead';
 
 // Chat rooms (ARCHITECTURE.md, Rooms). A message is a room.message event; its
 // seq is its id. #lobby and one room per project are public; #task/ID is the
@@ -19,10 +19,12 @@ import {lead as defaultLead,mentionsLead,type Lead} from '../shared/lead';
 // are the protocol's words for the lead, not addresses: @brain, @coordinator, a token's name or a name the
 // lead had before address a person of that login, if any, never the lead.
 
+// A speaker of kind 'brain' carries its scope, from what the hub authenticated (shared/lead.ts, senderOrigin):
+// the token's scope, or the hub's own notes and rules. Only scope 'brain' is the lead; never its name.
 export type Speaker=
  |{kind:'agent',login:string|null,account:number|null,task:number,attempt:number,key:string}
  |{kind:'person',login:string,account:number|null,key:string}
- |{kind:'brain',name:string,key:string};
+ |{kind:'brain',name:string,scope:HubScope,key:string};
 export type Reader={kind:'anonymous'}|Speaker;
 export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof FOR_BRAIN};
 // A running attempt a message goes to: the task, the attempt and the node that runs it.
@@ -114,7 +116,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return names.some(n=>db.query('SELECT 1 FROM mute WHERE lower(who)=lower(?)').get(n));
  };
  const from=(who:Speaker):Record<string,unknown>=>who.kind==='agent'?{kind:'agent',...who.login?{login:who.login}:{},task:who.task}
-  :who.kind==='person'?{kind:'person',login:who.login}:{kind:'brain',name:who.name};
+  :who.kind==='person'?{kind:'person',login:who.login}:{kind:'brain',name:who.name,scope:who.scope};
  function limited(key:string,max:number,t:number){
   const times=(recent.get(key)??[]).filter(x=>t-x<60_000);
   recent.set(key,times);

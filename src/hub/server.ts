@@ -76,7 +76,8 @@ export function hubLead(store:ReturnType<typeof makeStore>,name=DEFAULT_LEAD_NAM
  const rows=store.db.query<{name:string,avatar:string|null},[]>("SELECT json_extract(data,'$.name') AS name,json_extract(data,'$.avatar') AS avatar FROM event WHERE type='hub.lead' ORDER BY seq").all();
  const names=rows.map(r=>String(r.name)),last=names.at(-1),lastAvatar=rows.at(-1)?.avatar??null;
  const url=!avatar?null:'url' in avatar?avatar.url:`${AVATAR_PATH}?v=${createHash('sha256').update(avatar.bytes).digest('hex').slice(0,16)}`;
- const l={...makeLead(name,names),...url?{avatar:url}:{}};
+ // Every former name: the hub's own notes and briefs explain them all; a node is sent at most FORMER_MAX (wireLead).
+ const l={...makeLead(name,names,Infinity),...url?{avatar:url}:{}};
  if(last!==l.name||lastAvatar!==url){
   // Never the file's path: only the URL the board loads.
   store.write(emit=>{emit('hub.lead','hub',{name:l.name,title:l.title,...url?{avatar:url}:{},...last!==undefined&&last!==l.name?{was:last}:{}})});
