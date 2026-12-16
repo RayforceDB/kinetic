@@ -301,8 +301,8 @@ stay unmanaged. Node updates and `KINETIC_HUB_RELEASE_CHECK` are independent.
 
    This copies the Git commit into `managed/releases/<sha>` under state,
    without fetching upstream. Keep `managed/initial`, `managed/bootstrap`
-   and the initial release: they pin the supervisor across restarts even as
-   it switches the serving child. The original checkout isn't needed again.
+   and the initial release. The link pins the supervisor across restarts
+   until you explicitly refresh it below. The checkout isn't needed again.
    Successful releases and migration backups accumulate. Monitor free space
    for retained checkouts plus staging, `backups/` beside the configured DB,
    the full `managed/.rollback.db` snapshot and a temporary restore copy
@@ -330,6 +330,75 @@ stay unmanaged. Node updates and `KINETIC_HUB_RELEASE_CHECK` are independent.
    can still request an update from Nodes or the brain's `hub_update` MCP
    tool; `hub_update_status` reports progress.
 
+#### Refresh the pinned supervisor
+
+Automatic checks (every 15 minutes by default) and operator requests update
+only the **serving child**. Even a restart loads the supervisor through
+`managed/bootstrap`. Its CI rules currently require `.github/workflows/test.yml`
+and the `Kinetic suite` job. If upstream renames either, an old supervisor
+can reject even green commits. Refresh it separately; don't bypass CI.
+
+1. Review and independently verify a full main commit with the new rules or
+   supervisor fix. Use a fresh, complete service-user-owned checkout as for
+   initial setup. Check compatibility with the saved journal and the running
+   child's IPC protocol (in particular `drain-accepted` for the watchdog
+   below). If an intermediate child update is required, complete it with the
+   old supervisor first. Don't proceed with an incompatible pair.
+2. Pause submissions, drain work, stop `kinetic-hub` and confirm the unit
+   and child are stopped. Take the verified offline backup described under
+   crash-loop recovery below. Require an intact `managed/supervisor.json`
+   with `pending: null`, `rollback: false`, the unchanged configured DB path
+   and an `active` release matching the last healthy running revision.
+   Otherwise resolve recovery first. **Never delete or rewrite the journal**:
+   without it the launcher seeds from `initial`, potentially starting an old
+   child against today's DB. Keep `initial`, the initial release, all other
+   releases, hidden files, configuration and DB in place.
+3. From the clean checkout root, as the service user, substitute the reviewed
+   full SHA and the journal's full `active` SHA. Record the printed old link
+   target for reversal. Bootstrap only into a fresh private scratch directory,
+   never over live state. Keep supervisor copies outside `managed/releases`
+   so a later child update can still stage the same SHA.
+
+   ```bash
+   (
+     set -euo pipefail
+     umask 077
+     m=/var/lib/kinetic-hub/managed
+     new='<reviewed-sha>'
+     active='<active-sha>'
+     old=$(readlink "$m/bootstrap")
+     printf 'Previous bootstrap: %s\n' "$old"
+     prior=${old##*/}
+     [[ $old == releases/"$prior" || $old == supervisors/"$prior" ]]
+     for id in "$new" "$active" "$prior"; do [[ $id =~ ^[0-9a-f]{40}$ ]]; done
+     [[ -s $m/bootstrap/src/hub/managed.ts && -s $m/releases/$active/src/hub/kinetic-hub.ts ]]
+     [[ $(git rev-parse HEAD) == "$new" ]]
+     git merge-base --is-ancestor "$prior" "$new"
+     git merge-base --is-ancestor "$active" "$new"
+     tmp=$(mktemp -d "$m/.refresh.XXXXXXXX")
+     bash packaging/hub/bootstrap.sh "$tmp"
+     src=$tmp/managed/releases/$new
+     [[ -s $src/src/hub/managed.ts && $(cat "$tmp/managed/initial") == "$new" ]]
+     mkdir -p "$m/supervisors"
+     mv -Tn -- "$src" "$m/supervisors/$new"
+     [[ ! -e $src ]]  # -n may silently skip an existing destination
+     ln -s "supervisors/$new" "$tmp/link"
+     mv -Tf -- "$tmp/link" "$m/bootstrap"
+     rm -- "$tmp/managed/bootstrap" "$tmp/managed/initial"
+     rmdir "$tmp/managed/releases" "$tmp/managed" "$tmp"
+   )
+   ```
+
+4. Check `readlink` and the resolved `bootstrap/src/hub/managed.ts` under
+   `managed/` before starting. On error stay stopped and inspect the link;
+   don't overwrite an existing copy. Start the same unit, check the journal,
+   `/healthz` and Nodes: the child should still be `active`. Verify the next
+   update check separately. To undo just this refresh before any state or
+   child changes, stop and confirm shutdown, then as the service user create
+   a fresh temporary symlink under `managed/` to the recorded relative target
+   and use the same `mv -Tf` replacement. Never roll back the DB for a link
+   change. If state has advanced, check compatibility again before switching.
+
 #### If an update stays pending
 
 The old hub keeps serving and accepting work. Any unfinished attempt or any
@@ -339,10 +408,18 @@ waiting task can keep it pending indefinitely. Arrange a quiet window, pause
 new submissions and let work finish or resolve blocked tasks normally. There
 is no force switch; another update request won't bypass the check.
 
-Once work clears, the supervisor snapshots the database and gives the new
-child **five minutes** to signal readiness. This deadline doesn't limit the
-wait for work to clear. If the candidate fails before commitment, the
-supervisor restores the snapshot and returns to the previous revision.
+The **30-second shutdown watchdog** starts only after the child confirms
+it is idle and has closed admission (`drain-accepted`), not on a request,
+`busy` reply or silence. On timeout the supervisor kills and reaps the child,
+cancels the update and restarts the current release with the live DB. An
+unconfirmed or abnormal drain exit also cancels the switch. No candidate
+ran; no snapshot restore is needed. The failed revision is skipped as below.
+
+Only after confirmed, clean exit (75) does the supervisor snapshot the DB
+and give the new child **five minutes** to signal readiness. This deadline
+doesn't limit the wait for work to clear. If the candidate fails before
+commitment, the supervisor restores the snapshot and returns to the previous
+revision.
 After rollback, automatic checks skip that failed revision until `main`
 moves. To retry the same revision explicitly, request an update from Nodes
 or with `hub_update`.
