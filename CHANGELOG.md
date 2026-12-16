@@ -5,18 +5,6 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
-- A reinstalled node no longer leaves its old self on the board as a second,
-  offline node beside the new one. Nodes report which machine they run on
-  (`ready`'s `machine`: SHA-256 of the owner's login and the host's name,
-  never the name), and the hub takes a new node on the same owner's machine
-  as the replacement of the old offline one: hidden from the Nodes view and
-  people pages (`nodes.list {replaced: true}` and "Show nodes replaced by a
-  reinstall or forgotten" list them), its open attempts back to the queue,
-  its history and credit kept (`node.replaced`). Its owner or an operator may
-  forget an offline node ("Forget this node", `node.forget {pin}`). Older
-  nodes, which do not say their machine: once their owner has a node online,
-  their offline nodes not seen for an hour fold under "N earlier nodes".
-  Schema version 15.
 - `pr_status` no longer counts a review or audit the project's rules want as
   passing without an explicit verdict: its latest result at the head must end
   with `VERDICT: approve`. `VERDICT: comment` blocks as `verdict-unclear`, no
@@ -37,8 +25,21 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   line, so its `VERDICT` is no longer cut off.
 - Schema versions here are the database's `PRAGMA user_version`. Earlier
   notes counted one ahead: 1.0.6 actually wrote version 14 (its notes say
-  15), and the versions they give as 14 and 13 are 13 and 12. The comments
-  in `schema.ts` now give each migration its real number.
+  15), the versions they give as 14 and 13 are 13 and 12, and the reinstalled
+  node entry below, which gives schema version 16, writes version 15. The
+  comments in `schema.ts` now give each migration its real number.
+- A reinstalled node no longer leaves its old self on the board as a second,
+  offline node beside the new one. Nodes report which machine they run on
+  (`ready`'s `machine`: SHA-256 of the owner's login and the host's name,
+  never the name), and the hub takes a new node on the same owner's machine
+  as the replacement of the old offline one: hidden from the Nodes view and
+  people pages (`nodes.list {replaced: true}` and "Show nodes replaced by a
+  reinstall or forgotten" list them), its open attempts back to the queue,
+  its history and credit kept (`node.replaced`). Its owner or an operator may
+  forget an offline node ("Forget this node", `node.forget {pin}`). Older
+  nodes, which do not say their machine: once their owner has a node online,
+  their offline nodes not seen for an hour fold under "N earlier nodes".
+  Schema version 16.
 
 ## 1.0.6
 
