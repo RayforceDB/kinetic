@@ -34,7 +34,7 @@ await supervise('.', '${old}', 'hub.db', ['auto','quarantine'].includes(process.
 });`;
 const fixture=`
 import {Database} from 'bun:sqlite';
-import {appendFileSync,existsSync,rmSync} from 'node:fs';
+import {appendFileSync,existsSync,readFileSync,rmSync} from 'node:fs';
 const log=s=>appendFileSync('events',s+'\\n');
 const status=JSON.parse(process.env.KINETIC_MANAGED_STATUS),id=status.running;
 if(Bun.argv[2]!=='serve'||Bun.argv[3]!=='--db='+process.cwd()+'/hub.db'||process.env.KINETIC_HUB_CONFIG!=='example'||!import.meta.path.includes(id))throw Error('bad launch');
@@ -49,6 +49,15 @@ process.once('SIGTERM',()=>{log('stop');db.close();process.exit(0)});
 let stale;
 process.on('message',m=>{
  if(m==='activate'){
+  if(mode==='receipt'){
+   if(readFileSync('activated','utf8')!==id+'\\n'||existsSync('ready'))throw Error('bad activation receipts');
+   log('committed');
+   const poll=setInterval(()=>{
+    if(!existsSync('confirm'))return;
+    clearInterval(poll);rmSync('confirm');process.send('activated');
+   },10);
+   return;
+  }
   if(status.phase==='failed')log('failed target '+status.target);
   if(status.phase==='failed')log('failure '+status.detail);
   log('active '+id+' '+status.phase+' '+(db.query('SELECT note FROM notes').all().map(row=>row.note).join(',')||'empty'));
@@ -104,6 +113,7 @@ async function run(mode:string,body:(f:{wait:(event:string)=>Promise<void>,resta
  writeFileSync(join(root,'runner.ts'),runner);
  writeFileSync(join(root,'events'),'');
  writeFileSync(join(root,'request'),'');
+ if(mode==='receipt')writeFileSync(join(root,'ready'),old+'\n'); // Same-SHA crash residue.
  if(mode==='snapshot')mkdirSync(join(root,'.rollback.db'));
  if(mode==='quarantine')writeFileSync(join(root,'supervisor.json'),JSON.stringify({active:old,db:join(root,'hub.db'),pending:null,rollback:false}));
  if(mode==='window')writeFileSync(join(root,'pause'),'');
@@ -126,12 +136,28 @@ async function run(mode:string,body:(f:{wait:(event:string)=>Promise<void>,resta
  finally{try{await stop()}finally{rmSync(root,{recursive:true,force:true})}}
 }
 
+linux('commit precedes activation; only this boot’s completion publishes ready',()=>run('receipt',async({root,wait,restart})=>{
+ const ready=join(root,'ready'),activated=join(root,'activated');
+ await wait('committed');
+ expect(readFileSync(activated,'utf8')).toBe(old+'\n');
+ expect(existsSync(ready)).toBe(false);
+ writeFileSync(join(root,'confirm'),'');
+ for(let i=0;i<200&&!existsSync(ready);i++)await Bun.sleep(10);
+ expect(readFileSync(ready,'utf8')).toBe(old+'\n');
+ writeFileSync(join(root,'events'),'');
+ await restart();await wait('committed');
+ expect(existsSync(ready)).toBe(false);
+ expect(readFileSync(activated,'utf8')).toBe(old+'\n');
+}));
+
 for(const mode of ['busy','resume'])linux(`idle promotion after ${mode} reuses one stage, keeps pin and activated data`,()=>
  run(mode,async({wait,restart,events,root})=>{
   await wait('phase pending '+next);
   rmSync(join(root,'busy'));
   if(mode==='resume')await restart();
   await wait('wrote');
+  expect(readFileSync(join(root,'activated'),'utf8')).toBe(next+'\n');
+  expect(existsSync(join(root,'ready'))).toBe(false); // Older child: no completion ack.
   expect(events().filter(e=>e.startsWith('stage'))).toEqual(['stage '+old]);
   await restart();
   await wait('active '+next+' idle drained,migration,accepted,migration');

@@ -1,5 +1,5 @@
 import type {Database} from 'bun:sqlite';
-import {managedReady,type UpdateControl,type UpdateStatus} from './update-control';
+import {managedActivated,managedReady,type UpdateControl,type UpdateStatus} from './update-control';
 
 function isStatus(value:unknown):value is UpdateStatus{
  if(!value||typeof value!=='object')return false;
@@ -21,12 +21,17 @@ export function updateChild(){
  if(!isStatus(parsed))throw Error('Invalid KINETIC_MANAGED_STATUS');
  let status=parsed;
  const updates:UpdateControl={status:()=>status,request(){process.send!('request');return status}};
- return {updates,ready(db:Database,activate:()=>void,stop:(code:number,afterGate?:()=>void)=>void){
+ return {updates,ready(db:Database,activate:()=>Promise<boolean>,stop:(code:number,afterGate?:()=>void)=>void){
   process.once('disconnect',()=>stop(1));
   if(!process.connected)return stop(1);
   let offered:string|undefined;
   process.on('message',message=>{
-   if(message==='activate')return activate();
+   if(message==='activate'){
+    void activate().then(serving=>{
+     if(serving&&process.connected)process.send!(managedActivated);
+    }).catch(e=>{console.error('Activation failed',e);stop(1)});
+    return;
+   }
    if(!message||typeof message!=='object')return;
    if('status' in message&&isStatus(message.status))status=message.status;
    if(!('id' in message)||typeof message.id!=='string'||!message.id||!('drain' in message))return;

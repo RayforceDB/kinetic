@@ -208,10 +208,11 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
   process.exit(code);
  };
  process.once('SIGINT',()=>stop(0));process.once('SIGTERM',()=>stop(0));
- child.ready(db,()=>{
-  if(active||stopping)return;
+ child.ready(db,async()=>{
+  if(active||stopping)return false;
   active=true;
-  void handle.start();
+  await handle.start();
+  return !stopping;
  },stop);
  return 0;
 }

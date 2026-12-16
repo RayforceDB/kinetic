@@ -37,7 +37,8 @@ linux('IPC gates all requests until activation, forwards updates and drains only
    return JSON.parse((await r.json() as any).result.content[0].text);
   }
   child.send('activate');
-  for(let i=0;i<100&&await health()===503;i++)await Bun.sleep(5);
+  expect(await next()).toBe('activated');
+  expect(await health()).toBe(200);
   expect(await tool('hub_update')).toEqual(initial);
   expect(await next()).toBe('request');
   const status={...initial,phase:'queued',target:'1.0.7'};

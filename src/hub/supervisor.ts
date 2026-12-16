@@ -3,7 +3,7 @@ import {chmodSync,closeSync,copyFileSync,existsSync,fsyncSync,mkdirSync,openSync
  renameSync,rmSync,writeFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {backup} from './backup';
-import {managedReady,type UpdateStatus} from './update-control';
+import {managedActivated,managedReady,type UpdateStatus} from './update-control';
 import {quarantined,stageMain} from './update-source';
 
 // One atomic record: changing the pin and disarming rollback must never be
@@ -21,7 +21,15 @@ function publish(tmp:string,path:string){
 }
 function store(root:string,initial:string,db:string){
  const file=join(root,'supervisor.json'),snapshot=join(root,'.rollback.db');
- if([file,file+'.tmp',snapshot].includes(db))throw Error('Database conflicts with supervisor files');
+ const activated=join(root,'activated'),ready=join(root,'ready');
+ if([file,file+'.tmp',snapshot,activated,activated+'.tmp',ready,ready+'.tmp'].includes(db))throw Error('Database conflicts with supervisor files');
+ function receipt(path:string,id:string){
+  writeFileSync(path+'.tmp',id+'\n',{mode:0o600});
+  publish(path+'.tmp',path);
+ }
+ function clearReady(){
+  rmSync(ready,{force:true});sync(root);
+ }
  const releases=join(root,'releases'),incoming=join(root,'.incoming');
  const release=(id:string)=>join(releases,id);
  function save(active:string,pending:string|null=null,rollback=false,failed:string|null=null):State{
@@ -71,7 +79,8 @@ function store(root:string,initial:string,db:string){
   }
   if(!existsSync(join(release(id),'src/hub/kinetic-hub.ts')))throw Error('Missing staged release');
  }
- return {save,load,prepare,recover,discard,release,incoming,install};
+ return {save,load,prepare,recover,discard,release,incoming,install,clearReady,
+  commit:(id:string)=>receipt(activated,id),confirm:(id:string)=>receipt(ready,id)};
 }
 
 /** Linux, one systemd control group. Unexpected active exits fail the unit;
@@ -79,6 +88,8 @@ function store(root:string,initial:string,db:string){
 export async function supervise(root:string,initial:string,db:string,automatic:boolean,stage=stageMain){
  root=resolve(root);db=resolve(db);
  const disk=store(root,initial,db);
+ // A crash can leave a same-SHA ready receipt. Never erase the commit point.
+ disk.clearReady();
  let state=disk.load();
  const blocked='Previously failed update; retry manually or wait for a new revision';
  let failure=state.failed?blocked:'';
@@ -129,6 +140,8 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
    function message(m:unknown){
     if(cancel.signal.aborted)return;
     if(!active){ready.resolve(m===managedReady);return}
+    // Older ready:2 children can still serve and drain without this optional ack.
+    if(m===managedActivated)return disk.confirm(running);
     if(m==='request')return check(true);
     if(!attempt||attempt.phase==='accepted'||!m||typeof m!=='object'||
      !('id' in m)||m.id!==attempt.id||!('drain' in m))return;
@@ -210,6 +223,7 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
     }else{
      // Once committed, even send failure or immediate exit must NOT restore.
      if(state.rollback)state=disk.save(running);
+     disk.commit(running);
      active=true;
      child.send('activate');
      if(state.pending)drain();
@@ -222,6 +236,7 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
     clearTimeout(timeout);clearTimeout(kill);clearTimeout(reply);clearTimeout(watchdog);clearTimeout(retry);clearInterval(auto);
     if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
     await child.exited;
+    disk.clearReady();
     await checking;
    }
    if(shutdown.signal.aborted)return;
