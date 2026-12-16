@@ -27,7 +27,7 @@ async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>}={}
  const events=(type:string):any[]=>h.db.query('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map((e:any)=>({subject:e.subject,...JSON.parse(e.data)}));
  const until=async(f:()=>boolean,ms=15000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(25)}};
  const open=()=>String(h.hub.coord.open({repo:'octo/demo',kind:'issue',number:3,ref:'main',role:'fix',title:'Fix the readme',authorId:1}).id);
- return {h,db,node,events,until,open,async close(){await node.stop(3000);await h.stop();rmSync(root,{recursive:true,force:true})}};
+ return {h,db,node,root,pin:n.pin,events,until,open,async close(){await node.stop(3000);await h.stop();rmSync(root,{recursive:true,force:true})}};
 }
 
 maybe('a hub assigns a task to the node, which runs it and reports it done with its patch and usage',async()=>{
@@ -100,3 +100,32 @@ maybe('after a usage limit the hub gives the task back only once the block ended
   expect(attempts(id)).toBe(3);
  }finally{await t.close()}
 },30000);
+
+maybe('node_resources samples the authenticated node before its workspace exists',async()=>{
+ const t=await setup('edit');
+ try{
+  await t.until(()=>t.node.bus.online());
+  const pin=t.pin,op=t.h.token(),before=Date.now();
+  const root=join(t.root,'task-temp-v1');
+  mkdirSync(root,{mode:0o700});mkdirSync(join(root,'active'));
+  const sample=await t.h.tool(op,'node_resources',{pin});
+  if(process.platform==='linux'&&['x64','arm64'].includes(process.arch))
+   expect(sample.managed_temp).toEqual({directories:1,unrecorded:1,truncated:false});
+  // The same node must still answer a legacy request with exactly the original keys.
+  const legacy=await t.h.hub.bus.requestNode(pin,'node.resources',{});
+  expect(legacy.ok).toBe(true);
+  expect(Object.keys(legacy.result).sort()).toEqual(['cpu','disk','memory','timestamp']);
+  expect(sample).toMatchObject({available:true,pin});
+  const plan=await t.h.tool(op,'node_cleanup',{pin});
+  expect(plan).toMatchObject({available:true,count:0,estimatedBytes:0});
+  expect(await t.h.hub.bus.requestNode(pin,'node.cleanup',{path:'/'})).toEqual({ok:false,reason:'failed'});
+  expect((await t.h.tool(op,'node_cleanup',{pin,preview:plan.preview})).status).toBe(plan.allowed?'applied':'disabled');
+  expect((await t.h.tool(op,'node_cleanup',{pin,preview:plan.preview})).status).toBe('stale');
+  expect(sample.timestamp).toBeGreaterThanOrEqual(before);
+  expect(sample.disk.workspace.total_bytes).toBeGreaterThan(0);
+  expect(sample.disk.tmp.free_bytes).toBeGreaterThanOrEqual(0);
+  expect(sample.memory.total_bytes).toBeGreaterThan(0);
+  expect(sample.cpu.loadavg).toHaveLength(3);
+  expect(await t.h.hub.bus.requestNode(pin,'node.resources',{path:'/'})).toEqual({ok:false,reason:'failed'});
+ }finally{await t.close()}
+});

@@ -5,7 +5,7 @@ import type {Store} from './store';
 
 // Operator and brain tokens for the bus and MCP. Only a SHA-256 of each token
 // is stored; the token itself is shown once, when it is created. Both scopes
-// may do everything; the scope labels who acted in the events.
+// have the same tools; brains can only resume their own node holds.
 
 export const tokenNamePattern=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 

@@ -640,6 +640,8 @@ export const migrations:((db:Database)=>void)[]=[
    db.run('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,?)',[now,'role.defined','fix',JSON.stringify(data),0]);
   }
  },
+ // Version 17: the brain token that placed a hold. NULL protects legacy and operator holds.
+ db=>{if(!columns(db,'node').has('hold_brain'))db.run('ALTER TABLE node ADD COLUMN hold_brain TEXT')},
 ];
 export const prStateDdl=`
 CREATE TABLE IF NOT EXISTS pr_state (

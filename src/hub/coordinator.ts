@@ -166,7 +166,7 @@ export function coordinator(store:Store,origin?:string){
   });
   return made&&api.assignment(id,made.k,made.token);
  }
- const nodeRow=(pin:string)=>db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,detail:string},[string]>('SELECT * FROM node WHERE pin=?').get(pin);
+ const nodeRow=(pin:string)=>db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,detail:string},[string]>('SELECT * FROM node WHERE pin=? AND hold=0').get(pin);
  // How many agents the online nodes offer, as a public event when it changes (node.* events are private).
  let capacity:{agents:number,nodes:number}|null=null;
  function capacityIn(emit:Emit){
@@ -435,10 +435,26 @@ export function coordinator(store:Store,origin?:string){
     return running.map(a=>({task:a.task,attempt:a.n}));
    });
   },
-  // An operator holds a node: it takes no new work until let go. by: who did it, for the log.
-  hold(pin:string,on:boolean,by:Record<string,unknown>){
+  // Hold stops new assignments, never running work. Token names can be reused after revocation:
+  // bind ownership to the credential, but only put its name and scope in the audit.
+  hold(pin:string,on:boolean,actor:{login:string}|{token:string}|{tokenHash:string}){
    return store.write(emit=>{
-    if(!db.run('UPDATE node SET hold=? WHERE pin=? AND hold<>?',[on?1:0,pin,on?1:0]).changes)return false;
+    let brain:string|null=null;
+    let by:{login:string}|{token:string,scope?:string};
+    if('tokenHash' in actor){
+     const token=db.query<{token:string,scope:string},[string]>('SELECT name AS token,scope FROM token WHERE hash=? AND revoked_at IS NULL').get(actor.tokenHash);
+     if(!token)throw new Refused('denied','Unknown token');
+     by=token;
+     if(token.scope==='brain')brain=actor.tokenHash;
+    }else by=actor;
+    const n=db.query<{hold:number,hold_brain:string|null},[string]>('SELECT hold,hold_brain FROM node WHERE pin=?').get(pin);
+    if(!n)throw new Refused('not-found','No such node');
+    if(n.hold){
+     // A repeated brain hold cannot claim a hold. An operator reasserting it protects it.
+     if(on&&(brain!==null||n.hold_brain===null))return false;
+     if(!on&&brain!==null&&brain!==n.hold_brain)throw new Refused('denied','A brain can only resume its own hold');
+    }else if(!on)return false;
+    db.run('UPDATE node SET hold=?,hold_brain=? WHERE pin=?',[on?1:0,on?brain:null,pin]);
     emit('node.held',pin,{hold:on,by});
     return true;
    });
