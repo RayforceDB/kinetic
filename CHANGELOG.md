@@ -3,6 +3,36 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **Drafts: work on an issue stays inside Kinetic until it is ready.** A
+  writer's result on an issue no longer opens a pull request when it
+  finishes: it becomes the next revision of the issue's draft, one line of
+  work per issue. A later writer on the issue continues the draft from its
+  latest revision; any other role reviews the current revision, on nodes
+  that apply drafts (1.2.0 nodes; older ones are not given such reviews).
+  The new rule trigger `draft.revised` runs reviews on each revision, once
+  per revision; rules on `pull_request.kinetic` move to it (schema version
+  21). The lead publishes the draft with `draft_publish {repo, number, why}`
+  once every role the project's rules require approved its current
+  revision (`draft_status {repo, number}` shows the revisions, verdicts,
+  blockers and rounds): one pull request, its description listing the
+  verdicts, and after that each new revision as one commit on its branch.
+  A draft's pull request fires no pull request rules. HUB.md, Drafts.
+- **One result per item, role and revision.** The lead's `item_give` of a
+  read role whose result at the current revision (on a pull request, at its
+  head) stands opens nothing and answers `already {task, verdict}`.
+  `item_give` refuses a second writer on an item while one is live, and a
+  writer on a draft's pull request (the draft continues on the issue).
+- **Writer rounds.** A draft gets `KINETIC_HUB_DRAFT_ROUNDS` (default 3)
+  writer revisions after its first; then the lead's writers are refused and
+  the hub asks the project's maintainers and `@operators` once, with a
+  question in the draft's room. An answer from a maintainer or an operator,
+  or an operator's `item_give`, grants one more round.
+- **Work says why.** `item_give` from a lead token requires `why` (up to 500
+  characters), kept on the task (`task.why`) and said in its room; tasks a
+  rule opens say their rule and trigger.
+
 ## 1.1.1
 
 - Reverted the configured agent lead name from 1.1.0 (#54): the hub no

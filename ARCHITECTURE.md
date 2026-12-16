@@ -102,7 +102,7 @@ send requests and notifications. Types and validators are in
 
 | method | params | meaning |
 | --- | --- | --- |
-| `ready` | `{agents, projects:'all'\|[repo...], tools?}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. A run the hub no longer counts (cancelled, or lost in a reconnect) that is still stopping lowers `agents` by one until it ended, so the hub's count of open attempts and the node's live runs agree. An assignment the node cannot take is answered with an error and handed straight back (`task.yield`, reason `limit`). `tools {COMMAND: VERSION}`: the toolchains its agents can run (python3, gcc, make, cargo, go, node, javac, ...; Debian packages agents added as `pkg:NAME`; at most 64), looked for at start and after every task. `update {mode, updater, state, to?}`: how the node updates (mode `auto`\|`off`; `updater`: the host's updater is attached; state `current`\|`available`\|`draining`\|`updating`). `agents_detail [{name, state, ..., tiers?, effort?}]`: each agent CLI; `tiers`, the model tiers it runs a role's task on within its contributor's cap (absent from older nodes, which get no task whose role sets a model or effort), `effort`, the highest effort it runs (absent beside `tiers`: its CLI has no effort option). |
+| `ready` | `{agents, projects:'all'\|[repo...], tools?}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. A run the hub no longer counts (cancelled, or lost in a reconnect) that is still stopping lowers `agents` by one until it ended, so the hub's count of open attempts and the node's live runs agree. An assignment the node cannot take is answered with an error and handed straight back (`task.yield`, reason `limit`). `tools {COMMAND: VERSION}`: the toolchains its agents can run (python3, gcc, make, cargo, go, node, javac, ...; Debian packages agents added as `pkg:NAME`; at most 64), looked for at start and after every task. `update {mode, updater, state, to?}`: how the node updates (mode `auto`\|`off`; `updater`: the host's updater is attached; state `current`\|`available`\|`draining`\|`updating`). `agents_detail [{name, state, ..., tiers?, effort?}]`: each agent CLI; `tiers`, the model tiers it runs a role's task on within its contributor's cap (absent from older nodes, which get no task whose role sets a model or effort), `effort`, the highest effort it runs (absent beside `tiers`: its CLI has no effort option). `drafts: true` (1.2.0 nodes): the node applies a draft revision before a review of it (`task.assign` `draft.patch`); nodes that do not say get no such task. |
 | `task.journal` | `{task, attempt, n, entries, agent?}` | The agent's events as they happen: messages, tool calls and results, from the agent CLI's JSON stream, each tagged with `agent` (the CLI that wrote it). `n` is the per-attempt sequence, so delivery is idempotent. |
 | `task.checkpoint` | `{task, attempt, n, patch}` | A snapshot of the workspace: `git diff` against the task's base ref, after every agent turn that changed files. |
 | `task.done` | `{task, attempt, output, patch, agent?}` | The final text and the final workspace patch. |
@@ -118,7 +118,7 @@ connection loses nothing the node produced.
 
 | method | params | meaning |
 | --- | --- | --- |
-| `task.assign` | `{task, attempt, role:{name,prompt,model?,effort?}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. `role.model` (`fast`\|`standard`\|`strong`) and `role.effort` (`low`..`max`): the tier and effort the task runs with at least (HUB.md, Roles); a node refuses a value it does not know rather than run without it. |
+| `task.assign` | `{task, attempt, role:{name,prompt,model?,effort?}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. `role.model` (`fast`\|`standard`\|`strong`) and `role.effort` (`low`..`max`): the tier and effort the task runs with at least (HUB.md, Roles); a node refuses a value it does not know rather than run without it. `draft {revision, patch?}` (1.2.0): the issue's Kinetic draft. A writer continues it from `revision` (its changes are in `patch`, as a previous agent's are, and the result is the next revision); a review gets the revision's `patch`, which the node applies on `ref` and commits before the agent starts, so the task's own patch is only its changes. |
 | `task.cancel` | `{task, attempt, reason}` | Stop, for example because the PR got a new head. |
 | `hub.latest` | `{latest}` | The hub learned of a newer release while the node was connected. |
 | `node.update` | `{latest, by?}` | An operator asks the node to update. It drains first, and goes ahead only when its owner left updates automatic. |
@@ -157,8 +157,25 @@ socket that misses two pings is closed. A closed socket is the event
   opens a task with the default role for its kind. A label `kinetic:NAME`
   opens one with role NAME. A new PR head supersedes the open task. At
   startup the hub reconciles with GitHub once. There is no periodic polling.
+- **Drafts** (`drafts.ts`, HUB.md Drafts). An issue's work is iterated
+  inside Kinetic: a top-level issue task's patch becomes the next revision
+  of the issue's draft in the same write as `task.done` (`revise`), never a
+  pull request by itself. `Coordinator.open` starts a writer on an issue with
+  a draft from its latest revision (base commit and patch) and any other
+  role as a review of that revision (`task.draft`, `task.draft_rev`); a
+  review of a revision goes only to nodes that apply drafts (`takes()`,
+  ready `drafts`). Rules on `draft.revised` review each revision once; the
+  lead publishes the draft (`draft_publish`) when every required role
+  approved its current revision: the first time as the pull request of the
+  task that wrote it (the usual publication), later revisions as one commit
+  each on that branch, built from the base tree and the whole revision.
+  Writer rounds are bounded (`KINETIC_HUB_DRAFT_ROUNDS`), then a person
+  decides through a question in the draft's room. `item_give` checks the
+  draft first (`drafts.gate`): one writer per item, the rounds, and one
+  result per item, role and revision (`already`). A lead's `item_give` says
+  `why`, kept as `task.why`.
 - **Pipeline rules** (`rules.ts`) open routine follow-ups without anyone
-  assigning them: on a trigger (`pull_request.opened`, `.kinetic`,
+  assigning them: on a trigger (`draft.revised`, `pull_request.opened`, `.kinetic`,
   `.synchronize`, `issue.labeled:LABEL`, `task.done:ROLE`, ...) for an item
   that passes the rule's filters, one task per listed role at the item's
   current head, with the rule's requires, instructions and priority. The
@@ -175,7 +192,7 @@ socket that misses two pings is closed. A closed socket is the event
 - **Publishing** (`publish.ts`) resolves only the patched paths, a directory
   at a time, and retries a failure once per failure (1 min, 5 min, 30 min,
   2 h); `task_republish` starts over. An issue's patch becomes a pull
-  request; a pull request's patch never does: it is a correction, one
+  request only when the lead publishes its draft; a pull request's patch never does: it is a correction, one
   fast-forward commit on the branch of the Kinetic pull request it was done
   for (verified by that pull request's recorded publication, its state and
   the head the task had), kept on the task before the branch moves so a
@@ -223,8 +240,8 @@ socket that misses two pings is closed. A closed socket is the event
   gets both: the patch is applied to a fresh clone, and the journal is in
   the workspace as `.kinetic/journal.jsonl`. The prompt tells the agent to
   continue. Failures count toward abandoning (3); yields and losses do not.
-- **Results.** Review reports stay in the task room. An issue patch can
-  open a pull request. A correction can only advance the original verified
+- **Results.** Review reports stay in the task room. An issue patch is a
+  draft revision, which the lead may publish as a pull request. A correction can only advance the original verified
   Kinetic branch; it never opens a nested pull request. Each commit has a
   `Co-authored-by:` trailer for every contributor (their GitHub noreply
   address), so GitHub credits each of them.

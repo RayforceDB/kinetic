@@ -237,6 +237,7 @@ silently.
 | `KINETIC_HUB_GITHUB_WEBHOOK_SECRET` | | The app's webhook secret (16 to 256 characters). Without it `/github/webhook` answers 503 and no labelled work arrives |
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
+| `KINETIC_HUB_DRAFT_ROUNDS` | `3` | Writer rounds an issue's draft gets after its first revision before a person must grant more (see [Drafts](#drafts)) |
 | `KINETIC_HUB_RELEASE_CHECK` | `true` | Ask GitHub for the newest Kinetic release (at start, then every 6 hours), which [nodes update to](#node-updates); the hub's own version is announced only once GitHub has published it. `false`: the hub's own version is the newest it announces |
 
 Without either verifier setting, `kinetic-hub serve` reads the verifier on
@@ -576,9 +577,15 @@ secret set:
   skips a role that is live or done at that head.
   Finished tasks not yet published are published. There are no periodic loops.
 - **Publishing**, the moment a task is done (`task.done`):
-  - an issue's non-empty final patch becomes a branch `kinetic/task-ID`,
-    created by the app from the task's commit with the patch applied, and a
-    pull request "Fix #N: title" into the default branch. The commit has a
+  - an issue's non-empty final patch is not published when the task
+    finishes: it becomes a revision of the issue's draft (see
+    [Drafts](#drafts)), reviewed inside Kinetic. When the lead publishes the
+    draft (`draft_publish`), the task that wrote its current revision is
+    published as below: a branch `kinetic/task-ID`, created by the app from
+    the task's commit with the patch applied, and a pull request "Fix #N:
+    title" into the default branch, its description listing the verdicts of
+    the roles that reviewed that revision. `task_republish` refuses an
+    issue task that is a draft's revision but not its publication. The commit has a
     `Co-authored-by: login <ID+login@users.noreply.github.com>` trailer for
     every contributor, so GitHub credits each of them.
   - partial work on an issue does not close it: a patch that touches only
@@ -1197,7 +1204,8 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `role_define {name, prompt, project?, requires?, model?, effort?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
 | `token_create {name, scope?}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running) |
 | `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The brain) |
-| `item_give {repo, number, role, priority?, requires?, instructions?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents, withdraw it, comment on it, through the App |
+| `item_give {repo, number, role, why?, priority?, requires?, instructions?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents (`why` required from the lead), withdraw it, comment on it, through the App |
+| `draft_status {repo, number}`, `draft_publish {repo, number, why}` | An issue's draft, and publishing it once it is ready (see Drafts) |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The brain) |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
 | `task_instruct {task, instructions?, append?, requires?}` | What one live task needs past its role's reusable prompt (see Task instructions), and on a node (see What a task requires) |
@@ -1289,7 +1297,7 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | --- | --- |
 | `project_items {repo, state?, kind?, labelled?}` | The project's items from GitHub (open by default, or `closed`, `all`), newest activity first, with labels, the Kinetic tasks for each and, for Kinetic's own pull requests, `result_of`. `labelled` keeps those with (true) or without (false) a `kinetic` label. Open items are kept for a minute, as on the board |
 | `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` and `pending_instructions` |
-| `item_give {repo, number, role, priority?, note?}` | Adds `kinetic:ROLE` through the App; the webhook opens the task. If the label is already there and no task of that role is live, it is taken off and put back, so the work is asked for again. `priority` is applied to the task the moment it opens (kept meanwhile per item and role), or at once when one is live; so are `requires` (see What a task requires) and `instructions`, private (see Task instructions). `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
+| `item_give {repo, number, role, why?, priority?, note?}` | Adds `kinetic:ROLE` through the App; the webhook opens the task. A lead token says `why` (up to 500 characters: the request, event or draft revision the work answers); it is kept on the task (`task.why`) and said in its room. On an item with a draft, see Drafts: one writer at a time, its rounds, and a read role whose result at the current revision (on a pull request, its head) stands answers `already {task, verdict}` to the lead and opens nothing. If the label is already there and no task of that role is live, it is taken off and put back, so the work is asked for again. `priority` is applied to the task the moment it opens (kept meanwhile per item and role), or at once when one is live; so are `requires` (see What a task requires) and `instructions`, private (see Task instructions). `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
 | `item_withdraw {repo, number, role?}` | Removes the item's `kinetic` labels (or the one asking for `role`, including plain `kinetic` when `role` is the default for its kind); the webhook cancels the live tasks |
 | `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator. Team mentions, and every mention when there are more than three, are neutralised |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}` | Merges a pull request: `PUT pulls/N/merge`. `method` is `merge`, `squash` or `rebase`; by default `squash` if the repository allows it, else the first it allows. `sha` is the head the caller checked: refused if the branch moved since (the hub always sends the head it read, so a push in between fails too). Refused, with the reason, when the pull request is a draft, closed, already merged, conflicting (`mergeable` false), or, unless `force: true`, its checks fail or have not finished: the base branch's required checks when GitHub names them to the App, otherwise every check at the head; a required check that has not reported counts as pending. GitHub's own refusals (a review required by branch protection, a method the repository forbids) come back as `GitHub answered 405: ...`. Returns `{merged, sha, message, method, checks {state, failing}, forced?, branch_deleted?}`; a merged `kinetic/task-N` branch in the same repository is deleted |
@@ -1422,8 +1430,9 @@ name. The board lists them under Roles, for everyone.
 
 | Trigger | When |
 | --- | --- |
+| `draft.revised` | An issue's draft got a revision (see [Drafts](#drafts)): its reviews run on the revision inside Kinetic, once per revision. The roles of these rules (and the chains behind them) are the ones `draft_publish` waits for |
 | `pull_request.opened` | A pull request is opened, reopened or marked ready for review |
-| `pull_request.kinetic` | A pull request Kinetic opened (its `kinetic/task-N` branch, or a task's `pull_url`) is opened, and each time it gets a new head. The hub fires it when it publishes the pull request, without waiting for the webhook |
+| `pull_request.kinetic` | A pull request Kinetic opened before drafts (its `kinetic/task-N` branch, or a task's `pull_url`) is opened, and each time it gets a new head. A draft's pull request fires no `pull_request.*` trigger but `labeled`: its reviews ran on the draft. Hubs upgraded to 1.2.0 moved their `pull_request.kinetic` rules to `draft.revised` |
 | `pull_request.synchronize` | Any pull request gets a new head |
 | `pull_request.labeled:LABEL`, `issue.labeled:LABEL` | The label is added to a pull request, or to an issue |
 | `task.done:ROLE` | A chain: a task of ROLE (not a subtask) finished; the rule's roles open on the same item at the same head. A task done for a head the pull request has moved past chains nothing |
@@ -1439,13 +1448,16 @@ and said in the event. `when` filters, all of those given must pass:
 | `draft` | `true`: draft pull requests too. Omitted, drafts are skipped (`pull_request.opened` fires when one is marked ready) |
 | `bots` | `false`: skip items opened by bots and apps. Kinetic's own pull requests are opened by its App |
 | `labels`, `not_labels` | Labels the item must all have, and may have none of (no case) |
-| `paths` | Globs; a pull request passes when a file it changes matches one (`**` any directories, `*` within a name, `?` one character; a pattern without `/` matches a file name in any directory). The hub asks GitHub for the files (up to 300) only when a rule needs them. Issues never pass |
+| `paths` | Globs; a pull request passes when a file it changes matches one (`**` any directories, `*` within a name, `?` one character; a pattern without `/` matches a file name in any directory). The hub asks GitHub for the files (up to 300) only when a rule needs them. An issue passes on `draft.revised` when a file its revision changes matches; otherwise issues never pass |
 | `base` | Globs of the base branch a pull request targets |
 
 The same work never opens twice: the hub keeps every (repository, number,
 role, head) a rule opened, and opens nothing where a task for that item,
 role and head already exists (for an issue: a live or finished task of that
-role), whoever opened it. A webhook delivered again, a pull request
+role; with a draft, one at its current revision), whoever opened it. A rule
+opens no writer on a draft that used its writer rounds (`skipped` with
+`reason: 'rounds'`). A task a rule opened says why: `task.why` is
+`rule NAME on TRIGGER (revision N)`. A webhook delivered again, a pull request
 reopened, a chain that comes back round, or a label asking for the same
 review at the same head change nothing. On a new head, the role's live task
 at the old head is superseded by the new one (as for labels), and every
@@ -1476,11 +1488,11 @@ the bus topic `rules` (tokens and operators on the board), with
 | `rule.defined` | rule name | `{project?, on, roles, when, version, by?}` |
 | `rule.removed` | rule name | `{project?, by?}` |
 
-For example, review and two audits on every head of Kinetic's pull requests,
+For example, review and two audits on every revision of an issue's draft,
 the review on a node that builds C:
 
 ```json
-{"name": "kinetic-pr", "on": "pull_request.kinetic",
+{"name": "kinetic-draft", "on": "draft.revised",
  "roles": [{"role": "review", "requires": ["cc", "make"], "priority": 10},
            {"role": "audit-memory"}, {"role": "audit-api"}]}
 ```
@@ -1519,6 +1531,77 @@ Operators see them on the board, in a project's recent activity ("morsel
 (brain) merged #6 (squash)") and on the task whose item or pull request they
 touched. The webhooks GitHub then sends (`item.closed` with `merged`,
 `result.merged`, ...) follow as for a change made on GitHub.
+
+### Drafts
+
+Work on an issue is iterated inside Kinetic, not on GitHub. GitHub sees one
+pull request when the work is ready, and later only ready revisions of it.
+
+- **One draft per issue.** A top-level task on an issue that finishes with
+  a patch makes the first revision of the issue's draft (`draft`,
+  `draft_revision`, migration 21): its patch against the commit the task
+  started from (the draft's base). A writer (`fix`, `revise`, `docs`, ...;
+  see the writer roles) given on the issue afterwards continues the draft:
+  its task starts on the draft's base with the latest revision applied (as a
+  previous agent's work is, `task.assign` `patch` and `draft {revision}`),
+  and its result is the next revision, a private
+  `draft.revised {repo, number, draft, revision, task}`. Nothing is written
+  to GitHub. A result that does not continue the latest revision (a role
+  that reviews it, a writer that started from an older revision, no change)
+  stays on its task, said in its report and in a private `draft.kept`.
+- **Reviews on a revision.** Any other role on an issue with a draft
+  reviews its current revision: `task.assign` carries `draft {revision,
+  patch}`, and the node applies the revision on the base and commits it
+  before the agent starts, so the agent reviews it with `git show` and the
+  task's own patch is only what it changes. Only nodes that say `drafts` in
+  `ready` (1.2.0 and later) are given such a task. Rules on
+  `draft.revised` open their roles on each revision, once per revision;
+  results at an older revision are marked stale (`task.stale {draft,
+  revision, now}`). One result per item, role and revision: `item_give`
+  from the lead for a role whose result at the current revision stands
+  answers `already {task, verdict, revision}` and opens nothing (on a pull
+  request, the same at its head). People and operator tokens may ask again.
+- **One writer at a time.** `item_give` refuses a writer while another
+  writer role is live on the item, and a writer on a draft's pull request
+  (the draft continues on the issue).
+- **Ready and published by the lead.** `draft_status {repo, number}` gives
+  the revisions (who wrote each, the files it changes), the roles the
+  project's rules require on it (those on `draft.revised`, with their
+  chains and filters; `paths` match the revision's files), their verdicts
+  at the current revision, what runs, `blockers` and `ready`, the
+  publication (`state` open, published or closed, `pull_url`,
+  `published_rev`) and the rounds. `draft_publish {repo, number, why}`
+  (lead and operator tokens) is refused, with the blockers, unless every
+  required role's result at the current revision says `VERDICT: approve`,
+  no writer runs, no required review runs at it, and GitHub does not have
+  it yet. The first time it publishes the task that wrote the current
+  revision (see Publishing: credit, scope, retries), its pull request's
+  description listing the verdicts. After that each newer revision goes to
+  that pull request's branch as one commit whose tree is the base with the
+  revision's whole patch, on top of the head Kinetic last wrote: the branch
+  only moves forward, and only from that head (a push by someone else
+  meanwhile is refused, `someone pushed meanwhile`); the commit is kept
+  (`pending_sha`) before the branch moves, so a lost answer is found on the
+  branch on the next try, never written twice. Each publication is a private
+  `draft.publishing {revision, task, why, by}` and `draft.published
+  {revision, url, kind: pull_request | commit, sha?}`, and is said in the
+  draft's room with its `why`. A draft's pull request fires no pull request
+  rules, and `pr_status` wants no roles of it (they ran on the draft).
+  The pull request merged or closed, or the issue closed, closes the draft
+  (`draft.closed`); a later writer starts a new one.
+- **Rounds.** A draft gets `KINETIC_HUB_DRAFT_ROUNDS` (default 3) writer
+  revisions after its first. Then the lead's `item_give` of a writer is
+  refused, rules open no writer on it, and the hub asks once, with a
+  `question` in the draft's room to `@operators` and the project's
+  maintainers (`draft.asked`). A person who may decide approvals there
+  (a maintainer or an operator) answering it (`reply_to`) grants one more
+  round, as does an operator token's `item_give` of a writer
+  (`draft.granted {granted, by}`). A person's label on GitHub opens the
+  writer anyway.
+- **Why.** The lead's `item_give` needs `why`; a rule's task gets its rule
+  and trigger. `task_get` shows `why`, `draft` and `draft_rev`.
+
+The draft's room is the room of the task that wrote its latest revision.
 
 ### Pull request status
 
