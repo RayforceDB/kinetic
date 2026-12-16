@@ -1,3 +1,4 @@
+import {unavailableUpdates,type UpdateControl} from './update-control';
 import {nodeRequests} from './node-requests';
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
 import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
@@ -31,7 +32,7 @@ export type Peer={
 export type BusOptions={pingMs?:number,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
- access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,metrics?:MetricsApi,
+ access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,
  sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
 type Socket=ServerWebSocket<Peer>;
 
@@ -261,6 +262,12 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    const r=check['messages.by'](params);
    if(!r||!options.board)throw new Refused('invalid','messages.by takes {login, limit?}');
    return {messages:options.board.messagesBy(who(p),r.login,r.limit)};
+  }
+  if(method==='hub.update.status'||method==='hub.update'){
+   if(p.kind!=='person'||!options.access?.operator(who(p)))throw new Refused('denied','Only signed-in hub operators control updates');
+   if(!check[method](params))throw new Refused('invalid',method+' takes no arguments');
+   const updates=options.updates??unavailableUpdates;
+   return method==='hub.update.status'?updates.status():updates.request();
   }
   if(method==='roles.list'){
    if(!options.board)throw new Refused('not-found','Unknown method');
