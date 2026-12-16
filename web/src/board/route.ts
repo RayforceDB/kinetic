@@ -21,6 +21,8 @@ export type Route =
 export function parse(path: string): Route {
   const p = path.replace(/\/+$/, "") || "/";
   if (p === "/") return { view: "everything" };
+  // "Needs you" lives at /needs; /waiting is its older name.
+  if (p === "/needs") return { view: "waiting" };
   if (p === "/tasks" || p === "/projects" || p === "/rooms" || p === "/people" || p === "/waiting" || p === "/roles" || p === "/nodes") return { view: p.slice(1) } as Route;
   let m = /^\/p\/([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})$/.exec(p);
   if (m) return { view: "project", repo: m[1]! };

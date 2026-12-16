@@ -907,3 +907,17 @@ body { background: var(--bg); color: var(--ink); }
 .prroles li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tag.ok { color: var(--ok); border-color: var(--ok); }
 .stats.metrics { margin-bottom: 10px; }
+
+/* Rooms and attention (1.2.0): what is new but not for you is a quiet dot; a question's choices;
+   "Needs you" entries can be dismissed; an item's room lists its older task threads; a message in an
+   item's room says which task it belongs to. */
+.dot.new { background: var(--ink2); animation: none; }
+.choices { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+.wait-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wait-actions .choices { margin: 0; }
+.wait-head .wait-dismiss { margin-left: auto; }
+.wait-head .kind svg { width: 12px; height: 12px; }
+.item-rooms { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.item-threads { margin: 0 2px; }
+.task-tag { text-transform: none; letter-spacing: 0.02em; }
+.wait-mention { border-color: var(--line); background: var(--panel); }

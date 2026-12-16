@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { Card, Column, HubEvent, Message, RoomInfo, Session, Snapshot, Viewer, Waiting } from "./types";
+import type { Card, Column, HubEvent, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting } from "./types";
 
 // The board's one connection to its hub: the bus on this origin. The first
 // paint comes from `snapshot`; after that every change arrives as an event, so
@@ -18,6 +18,7 @@ export type State = {
   work: Map<number, Card>;
   projects: string[];
   rooms: Map<string, RoomInfo>;
+  /** "Needs you": what waits on this viewer (approvals, questions, mentions). */
   waiting: Waiting[];
   pulse: Map<string, number>; // room -> when its latest message arrived live
   /** Whether the brain (the coordinator) is connected and listening to rooms. */
@@ -40,6 +41,31 @@ const empty = (): State => ({
   brain: false,
   error: null,
 });
+
+/** An issue's or pull request's room, #owner/repo/N: what it is about (its title comes with the snapshot). */
+export function itemOfRoom(room: string): RoomItem | null {
+  const m = /^#([a-z0-9-]{1,39}\/[a-z0-9._-]{1,100})\/(\d{1,15})$/.exec(room);
+  return m ? { repo: m[1]!, number: Number(m[2]), kind: "issue", title: "" } : null;
+}
+/** The project a room belongs to: its item's, its task's, or a project room's own. */
+export function repoOfRoom(r: Pick<RoomInfo, "room" | "task" | "item">, work: Map<number, Card> = state.work): string | null {
+  if (r.item) return r.item.repo;
+  if (r.task !== null) return work.get(r.task)?.repo ?? null;
+  return /^#[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(r.room) ? r.room.slice(1) : null;
+}
+/** How a message addresses the viewer, if it does: their login, @operators for an operator, @maintainers for a
+ * maintainer of the room's project, or an approval request they decide. */
+export function addressing(m: Message, repo: string | null, s: State = state): Waiting["to"] | "decide" | null {
+  const me = s.viewer.login?.toLowerCase();
+  if (!me || (m.from.kind === "person" && m.from.login?.toLowerCase() === me)) return null;
+  const maintains = !!repo && s.viewer.maintains.some((x) => x.toLowerCase() === repo.toLowerCase());
+  const mentions = m.mentions.map((x) => x.toLowerCase());
+  if (mentions.includes(me)) return "you";
+  if (s.viewer.operator && mentions.includes("operators")) return "operators";
+  if (maintains && mentions.includes("maintainers")) return "maintainers";
+  if (m.kind === "approval.request" && (s.viewer.operator || maintains)) return "decide";
+  return null;
+}
 
 export const columnOf = (state: string): Column =>
   state === "open" ? "todo" : state === "assigned" ? "doing" : state === "waiting" ? "waiting" : state === "done" ? "done" : "closed";
@@ -186,30 +212,47 @@ function apply(e: HubEvent) {
       if (!state.rooms.has(e.subject)) {
         const rooms = new Map(state.rooms);
         const t = /^#task\/(\d+)$/.exec(e.subject);
-        rooms.set(e.subject, { room: e.subject, public: !!e.data.public, task: t ? Number(t[1]) : null, messages: 0, last_ts: null, recent: [] });
+        rooms.set(e.subject, { room: e.subject, public: !!e.data.public, task: t ? Number(t[1]) : null, item: itemOfRoom(e.subject), settled: false, messages: 0, last_ts: null, recent: [] });
         changed.rooms = rooms;
       }
       break;
+    // A task's or an item's room settled (its work is over) or woke up again.
+    case "room.settled":
+    case "room.active": {
+      const r = state.rooms.get(e.subject);
+      if (r) {
+        const rooms = new Map(state.rooms);
+        rooms.set(e.subject, { ...r, settled: e.type === "room.settled" });
+        changed.rooms = rooms;
+      }
+      break;
+    }
     case "room.message": {
       const m = toMessage(e);
       const rooms = new Map(state.rooms);
       const t = /^#task\/(\d+)$/.exec(e.subject);
-      const r = rooms.get(e.subject) ?? { room: e.subject, public: false, task: t ? Number(t[1]) : null, messages: 0, last_ts: null, recent: [] };
+      const r = rooms.get(e.subject) ?? { room: e.subject, public: false, task: t ? Number(t[1]) : null, item: itemOfRoom(e.subject), messages: 0, last_ts: null, recent: [] };
       const mine = !!state.viewer.login && m.from.kind === "person" && m.from.login?.toLowerCase() === state.viewer.login.toLowerCase();
-      const read = mine ? { seen: e.seq, unread: 0 } : { unread: (r.unread ?? 0) + (e.seq > (r.seen ?? 0) ? 1 : 0) };
+      // Unread counts what addresses the viewer; anything else by others is only new.
+      const repo = repoOfRoom(r);
+      const to = addressing(m, repo);
+      const ahead = e.seq > (r.seen ?? 0);
+      const read = mine ? { seen: e.seq, unread: 0, new: false } : ahead ? { unread: (r.unread ?? 0) + (to ? 1 : 0), new: true } : {};
       rooms.set(e.subject, { ...r, ...read, messages: r.messages + 1, last: e.seq, last_ts: e.ts, recent: [...r.recent, m].slice(-3) });
       if (mine && state.viewer.kind === "anonymous") remember(e.subject, e.seq, r.messages + 1);
       const pulse = new Map(state.pulse);
       pulse.set(e.subject, Date.now());
+      // "Needs you": an answer or a decision takes its entry off; what the viewer writes in a room takes care of the mentions there.
       let waiting = state.waiting;
       if (m.reply_to !== undefined) waiting = waiting.filter((w) => w.request !== m.reply_to);
-      const me = state.viewer.login?.toLowerCase();
-      const task = r.task !== null ? state.work.get(r.task) : undefined;
-      const decides = state.viewer.operator || (!!task && state.viewer.maintains.some((x) => x.toLowerCase() === task.repo.toLowerCase()));
-      if (m.kind === "approval.request" && decides && state.viewer.kind !== "anonymous")
-        waiting = [...waiting, { kind: "approval", request: m.seq, ts: m.ts, room: m.room, task: r.task, repo: task?.repo, number: task?.number, from: m.from, text: m.text }];
-      if (m.kind === "question" && me && m.mentions.some((x) => x.toLowerCase() === me))
-        waiting = [...waiting, { kind: "question", request: m.seq, ts: m.ts, room: m.room, task: r.task, from: m.from, text: m.text }];
+      if (mine) waiting = waiting.filter((w) => !(w.kind === "mention" && w.room === m.room && w.request < m.seq));
+      const taskId = m.task ?? (m.from.kind === "agent" ? m.from.task ?? null : r.task);
+      const task = taskId !== null && taskId !== undefined ? state.work.get(taskId) : undefined;
+      const where = { room: m.room, task: taskId ?? null, repo: task?.repo ?? r.item?.repo, number: task?.number ?? r.item?.number };
+      if (m.kind === "approval.request" && to)
+        waiting = [...waiting, { kind: "approval", request: m.seq, ts: m.ts, ...where, from: m.from, text: m.text }];
+      else if ((m.kind === "question" || m.kind === "message" || m.kind === "note") && to && to !== "decide")
+        waiting = [...waiting, { kind: m.kind === "question" ? "question" : "mention", request: m.seq, ts: m.ts, ...where, from: m.from, text: m.text, ...(m.options ? { options: m.options } : {}), to }];
       Object.assign(changed, { rooms, pulse, waiting });
       break;
     }
@@ -221,7 +264,14 @@ function apply(e: HubEvent) {
 /** A room.message event as a message. */
 export function toMessage(e: HubEvent): Message {
   return { seq: e.seq, ts: e.ts, room: e.subject, from: e.data.from, kind: e.data.kind ?? "message", text: e.data.text, mentions: e.data.mentions ?? [],
-    ...(e.data.reply_to !== undefined ? { reply_to: e.data.reply_to } : {}), ...(e.data.decision ? { decision: e.data.decision } : {}), ...(e.data.for === "brain" ? { for: "brain" as const } : {}) };
+    ...(e.data.reply_to !== undefined ? { reply_to: e.data.reply_to } : {}), ...(e.data.decision ? { decision: e.data.decision } : {}), ...(e.data.for === "brain" ? { for: "brain" as const } : {}),
+    ...(typeof e.data.task === "number" ? { task: e.data.task } : {}), ...(Array.isArray(e.data.options) ? { options: e.data.options } : {}) };
+}
+
+/** Takes an entry off the viewer's "Needs you" (the hub keeps it so, for all their boards). */
+export async function dismiss(seq: number) {
+  await call("needs.dismiss", { seq });
+  set({ waiting: state.waiting.filter((w) => w.request !== seq) });
 }
 
 // How far this board read each room. Signed in, the hub keeps it (room_read); signed out, this
@@ -246,8 +296,8 @@ function setRoom(room: string, patch: Partial<RoomInfo>) {
 /** The viewer has seen a room up to seq (its view is open and visible). */
 export function markRead(room: string, seq: number | null | undefined) {
   const r = state.rooms.get(room);
-  if (!seq || !r || ((r.seen ?? 0) >= seq && !r.unread)) return;
-  setRoom(room, { seen: Math.max(seq, r.seen ?? 0), unread: 0 });
+  if (!seq || !r || ((r.seen ?? 0) >= seq && !r.unread && !r.new)) return;
+  setRoom(room, { seen: Math.max(seq, r.seen ?? 0), unread: 0, new: false });
   if (state.viewer.kind === "person") void call("room.seen", { room, seq }).catch(() => {});
   else remember(room, seq, r.messages);
 }
@@ -271,7 +321,8 @@ function load(s: Snapshot) {
     if (mine === null) for (const r of rooms) remember(r.room, r.last ?? 0, r.messages);
     const now = local() ?? {};
     if (mine === null && !rooms.length) try { localStorage.setItem(READ_KEY, "{}"); } catch { /* ignore */ }
-    rooms = rooms.map((r) => { const c = now[r.room]; return { ...r, seen: c?.seq ?? 0, unread: Math.min(99, Math.max(0, r.messages - (c?.n ?? 0))) }; });
+    // Nothing addresses a signed-out viewer: what is new is only new.
+    rooms = rooms.map((r) => { const c = now[r.room]; return { ...r, seen: c?.seq ?? 0, unread: 0, new: r.messages > (c?.n ?? 0) }; });
   }
   set({
     ready: true,
@@ -317,9 +368,11 @@ async function open() {
     if (m.method === "presence") return set({ brain: !!m.params?.brain });
     if (m.method === "room.seen") {
       const r = state.rooms.get(m.params?.room);
-      if (r && m.params.seq >= (r.seen ?? 0)) setRoom(r.room, { seen: m.params.seq, unread: 0 });
+      if (r && m.params.seq >= (r.seen ?? 0)) setRoom(r.room, { seen: m.params.seq, unread: 0, new: false });
       return;
     }
+    // Another of this person's boards took an entry off their "Needs you".
+    if (m.method === "needs.dismissed") return set({ waiting: state.waiting.filter((w) => w.request !== m.params?.seq) });
     if (m.method !== "hello") return;
     try {
       if (sess.user) {

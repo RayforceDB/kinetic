@@ -31,7 +31,13 @@ export const cost = (usd: number) => (usd >= 100 ? `$${usd.toFixed(0)}` : usd >=
 export const count = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 export const avatar = (login: string) => `https://avatars.githubusercontent.com/${encodeURIComponent(login)}?s=64`;
 export const githubItem = (repo: string, kind: "pr" | "issue", n: number) => `https://github.com/${repo}/${kind === "pr" ? "pull" : "issues"}/${n}`;
-export const roomTitle = (room: string) => (room === "#lobby" ? "Lobby" : /^#task\/\d+$/.test(room) ? `Task ${room.slice(6)} thread` : room.slice(1));
+/** A room as people read its name: the lobby, a task's thread, an issue's or pull request's room (owner/repo#N), a project. */
+export const roomTitle = (room: string) => {
+  if (room === "#lobby") return "Lobby";
+  if (/^#task\/\d+$/.test(room)) return `Task ${room.slice(6)} thread`;
+  const item = /^#([^/]+\/[^/]+)\/(\d+)$/.exec(room);
+  return item ? `${item[1]}#${item[2]}` : room.slice(1);
+};
 
 /** The model that did most of the work: the one with the most tokens. */
 export function mainModel(m: Record<string, number> | null | undefined): string | null {

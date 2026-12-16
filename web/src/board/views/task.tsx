@@ -65,6 +65,9 @@ export function TaskView({ id }: { id: number }) {
   useTick();
   const s = useHub();
   const [d, setD] = useState<TaskDetail | null>(null);
+  // The room it talks in, for the event handler below (its item's room, or its own thread).
+  const d0 = useRef<string | undefined>(undefined);
+  d0.current = d?.room;
   const [error, setError] = useState<HubError | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
@@ -76,13 +79,16 @@ export function TaskView({ id }: { id: number }) {
         setD((x) => x && x.journal ? { ...x, journal: [...x.journal, { seq: e.seq, ts: e.ts, attempt: e.data.attempt, n: e.data.n, entries: e.data.entries }] } : x);
         return;
       }
-      if (e.type === "room.message" && e.subject === `#task/${id}`) {
+      // Its messages: its own thread, or in its item's room those about it.
+      const room = d0.current ?? `#task/${id}`;
+      const about = e.type === "room.message" && e.subject === room && (room.startsWith("#task/") || e.data.task === id || e.data.task === undefined);
+      if (about) {
         const m: Message = { seq: e.seq, ts: e.ts, room: e.subject, from: e.data.from, kind: e.data.kind ?? "message", text: e.data.text, mentions: e.data.mentions ?? [],
           ...(e.data.reply_to !== undefined ? { reply_to: e.data.reply_to } : {}), ...(e.data.decision ? { decision: e.data.decision } : {}) };
         setD((x) => x && x.thread ? { ...x, thread: [...x.thread, m], waiting: m.reply_to !== undefined ? x.waiting.filter((w) => w.request !== m.reply_to) : x.waiting } : x);
         if (m.kind !== "approval.request") return;
       }
-      const ours = (e.type.startsWith("task.") && (e.subject === String(id) || e.data?.parent === String(id))) || (e.type === "room.message" && e.subject === `#task/${id}`);
+      const ours = (e.type.startsWith("task.") && (e.subject === String(id) || e.data?.parent === String(id))) || about;
       if (!ours) return;
       // The rest of the task changed: read it again, once for a burst of events.
       clearTimeout(timer.current);
@@ -159,9 +165,9 @@ export function TaskView({ id }: { id: number }) {
         )}
 
         {d.thread && (
-          <Section title={`Thread · ${d.thread.length}`} id="t-thread" icon={NavIcon.rooms} action={<Link to={roomPath(`#task/${id}`)} className="more">Open the thread</Link>}>
+          <Section title={`Thread · ${d.thread.length}`} id="t-thread" icon={NavIcon.rooms} action={<Link to={roomPath(d.room ?? `#task/${id}`)} className="more">{d.room && !d.room.startsWith("#task/") ? "Open the room" : "Open the thread"}</Link>}>
             {/* Requests still open are decided above. */}
-            <Thread room={`#task/${id}`} messages={d.thread.slice(-30)} canDecide={d.access.approve && !!s.session.user && d.waiting.length === 0} />
+            <Thread room={d.room ?? `#task/${id}`} messages={d.thread.slice(-30)} canDecide={d.access.approve && !!s.session.user && d.waiting.length === 0} />
             <Composer room={`#task/${id}`} />
           </Section>
         )}

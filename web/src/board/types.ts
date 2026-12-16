@@ -53,15 +53,24 @@ export type Message = {
   decision?: "approve" | "deny";
   /** "brain": the coordinator is the one to answer it (nobody working got it). */
   for?: "brain";
+  /** In an item's room: the task the message is about (the board threads them). */
+  task?: number;
+  /** A question's choices to pick from. */
+  options?: string[];
 };
-/** last: the seq of its newest message; seen: how far this viewer read it; unread: messages by others since (at most 99). */
-export type RoomInfo = { room: string; public: boolean; task: number | null; messages: number; last?: number | null; last_ts: number | null; recent: Message[]; seen?: number; unread?: number };
+/** An issue's or pull request's room (#owner/repo/N), or a task thread's item: what the room is about. */
+export type RoomItem = { repo: string; number: number; kind: string; title: string };
+/** last: the seq of its newest message; seen: how far this viewer read it; unread: messages since that address the viewer (at most 99);
+ * new: others wrote something since; settled: its work is over (no live task, nothing unanswered). */
+export type RoomInfo = { room: string; public: boolean; task: number | null; item?: RoomItem | null; settled?: boolean; messages: number; last?: number | null; last_ts: number | null; recent: Message[];
+  seen?: number; unread?: number; new?: boolean };
 /** What became of a message meant for a running agent: in its inbox (delivered), shown to it (read). */
 export type Delivery = { seq: number; task: number; attempt: number; state: "delivered" | "read" };
-/** Who a message would reach (room.route). */
-export type Route = { agents: number[]; brain: boolean; mentions: string[]; brain_online: boolean };
+/** Who a message would reach (room.route). settled: the room's work is over (a message wakes it). */
+export type Route = { agents: number[]; brain: boolean; mentions: string[]; brain_online: boolean; settled?: boolean };
+/** An entry of "Needs you": an approval the viewer decides, a question put to them, a message that mentions them. */
 export type Waiting = {
-  kind: "approval" | "question";
+  kind: "approval" | "question" | "mention";
   request: number;
   ts: number;
   room: string;
@@ -70,6 +79,9 @@ export type Waiting = {
   number?: number;
   from: From;
   text: string;
+  options?: string[];
+  /** How it addresses the viewer: by login, as an operator, as a maintainer of the room's project. */
+  to?: "you" | "operators" | "maintainers";
 };
 export type Viewer = { kind: "anonymous" | "person" | "brain" | "agent"; login?: string; operator: boolean; maintains: string[] };
 export type Snapshot = {
@@ -110,6 +122,8 @@ export type TaskDetail = {
   attempts: Attempt[];
   timeline: { seq: number; ts: number; type: string; data: any }[];
   access: { thread: boolean; journal: boolean; approve: boolean };
+  /** The room the task talks in: its item's (#owner/repo/N), or its own thread (#task/ID). */
+  room?: string;
   thread: Message[] | null;
   journal: JournalBatch[] | null;
   checkpoints: { seq: number; ts: number; attempt: number; n: number; patch_sha: string }[] | null;

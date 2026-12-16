@@ -21,14 +21,15 @@ export function SideNav({ route }: { route: Route }) {
   const s = useHub();
   const cards = [...s.work.values()];
   const doing = cards.filter((c) => c.state === "assigned").length;
-  const rooms = [...s.rooms.values()].filter((r) => r.last_ts).sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0));
-  // Rooms with messages this viewer has not seen: the hub keeps the count (or this browser, signed out).
-  const unread = rooms.filter((r) => (r.unread ?? 0) > 0);
+  // Settled rooms (their work is over) stay out of the way.
+  const rooms = [...s.rooms.values()].filter((r) => r.last_ts && !r.settled).sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0));
+  // Rooms with messages that address this viewer since they looked: the hub keeps the count.
+  const unread = [...s.rooms.values()].filter((r) => (r.unread ?? 0) > 0);
   const groups: { label: string; items: Item[] }[] = [
     { label: "Overview", items: [
+      ...(s.session.user ? [{ to: "/needs", label: "Needs you", icon: NavIcon.waiting, views: ["waiting"] as Route["view"][], count: s.waiting.length || undefined, hot: true }] : []),
       { to: "/", label: "Everything", icon: NavIcon.everything, views: ["everything"] },
       { to: "/tasks", label: "Tasks", icon: NavIcon.tasks, views: ["tasks", "task"], count: doing || undefined },
-      { to: "/waiting", label: "Waiting on you", icon: NavIcon.waiting, views: ["waiting"], count: s.waiting.length || undefined, hot: true },
     ] },
     { label: "Work", items: [
       { to: "/projects", label: "Projects", icon: NavIcon.projects, views: ["projects", "project"], count: s.projects.length || undefined },
@@ -72,7 +73,7 @@ export function SideNav({ route }: { route: Route }) {
                   <Link to={roomPath(r.room)} className={route.view === "room" && route.room === r.room ? "on" : undefined}>
                     <I aria-hidden="true" className="sm" />
                     <span className="side-text ellipsis">{roomTitle(r.room)}</span>
-                    {n > 0 ? <span className={`unread-n ${fresh ? "fresh" : ""}`} title={`${n} new message${n === 1 ? "" : "s"}`}>{n > 98 ? "99+" : n}</span> : fresh ? <span className="dot live" title="Active now" /> : null}
+                    {n > 0 ? <span className={`unread-n ${fresh ? "fresh" : ""}`} title={`${n} message${n === 1 ? "" : "s"} for you`}>{n > 98 ? "99+" : n}</span> : fresh ? <span className="dot live" title="Active now" /> : r.new ? <span className="dot new" title="New since you looked" /> : null}
                   </Link>
                 </li>
               );

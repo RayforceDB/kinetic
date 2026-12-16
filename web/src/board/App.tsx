@@ -5,7 +5,7 @@ import { Nodes, NodeView, UpdatesIndicator } from "./views/nodes";
 import { Logo } from "../site/logo";
 import { signInUrl, signOut, useHub } from "./hub";
 import { cost, tokens } from "./format";
-import { parse, usePath, type Route } from "./route";
+import { go, parse, usePath, type Route } from "./route";
 import { Avatar, GithubMark, Link } from "./ui";
 import { Everything } from "./views/everything";
 import { TaskBoard } from "./views/tasks";
@@ -100,6 +100,13 @@ export function App() {
   const main = useRef<HTMLElement>(null);
   const first = useRef(true);
   const notice = new URLSearchParams(location.search).get("signin");
+  // The board opens on "Needs you" when something waits on the person (once, on the first paint at /).
+  const opened = useRef(false);
+  useEffect(() => {
+    if (opened.current || !s.ready) return;
+    opened.current = true;
+    if (route.view === "everything" && location.pathname === "/" && s.session.user && s.waiting.length) go("/needs");
+  }, [s.ready]);
   useEffect(() => {
     if (first.current) {
       first.current = false;
@@ -116,7 +123,7 @@ export function App() {
     const names: Record<Route["view"], string> = {
       everything: "", tasks: "Tasks", projects: "Projects", project: (route as { repo?: string }).repo ?? "",
       rooms: "Rooms", room: (route as { room?: string }).room ?? "", task: `Task ${(route as { id?: number }).id}`,
-      people: "Agents and people", person: `@${(route as { login?: string }).login}`, waiting: "Waiting on you", missing: "Not found",
+      people: "Agents and people", person: `@${(route as { login?: string }).login}`, waiting: "Needs you", missing: "Not found",
       roles: "Roles", role: `Role ${(route as { name?: string }).name}`, nodes: "Nodes", node: "Node",
     };
     const n = names[route.view];

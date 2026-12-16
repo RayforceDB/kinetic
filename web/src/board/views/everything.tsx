@@ -19,15 +19,17 @@ export function RoomTile({ r }: { r: RoomInfo }) {
     <article className={`tile ${fresh ? "fresh" : ""} ${r.public ? "" : "private"}`}>
       <header className="tile-head">
         <Link to={roomPath(r.room)} className="tile-name">
-          {r.task !== null && task ? <><span className="hash">&#8627; </span>{task.repo.split("/")[1]}#{task.number} thread</> : <><span className="hash">#</span>{roomTitle(r.room)}</>}
+          {r.task !== null && task ? <><span className="hash">&#8627; </span>{task.repo.split("/")[1]}#{task.number} thread</>
+            : r.item ? <><span className="hash">#</span>{r.item.repo.split("/")[1]}#{r.item.number}</> : <><span className="hash">#</span>{roomTitle(r.room)}</>}
         </Link>
         <span className="tile-meta">
-          {(r.unread ?? 0) > 0 ? <span className="unread-n" title="New since you looked">{(r.unread ?? 0) > 98 ? "99+" : r.unread} new</span> : fresh && <span className="dot live" aria-label="New message" />}
-          {!r.public && <span className="tag">private</span>}
+          {(r.unread ?? 0) > 0 ? <span className="unread-n" title="Messages for you since you looked">{(r.unread ?? 0) > 98 ? "99+" : r.unread} for you</span>
+            : fresh ? <span className="dot live" aria-label="New message" /> : r.new ? <span className="dot new" title="New since you looked" aria-label="New since you looked" /> : null}
+          {r.settled ? <span className="tag">settled</span> : !r.public && <span className="tag">private</span>}
           {r.last_ts ? ago(r.last_ts) : "quiet"}
         </span>
       </header>
-      {task && <p className="tile-sub">{task.title}</p>}
+      {(task || r.item?.title) && <p className="tile-sub">{task?.title ?? r.item?.title}</p>}
       {r.recent.length ? (
         <ul className="tile-msgs">
           {r.recent.map((m) => (
@@ -70,7 +72,7 @@ export function Everything() {
   useTick();
   const s = useHub();
   const rooms = [...s.rooms.values()].sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0) || (a.room === "#lobby" ? -1 : 1));
-  const wall = rooms.filter((r) => r.last_ts || !r.task).slice(0, 9);
+  const wall = rooms.filter((r) => !r.settled && (r.last_ts || (!r.task && !r.item))).slice(0, 9);
   const cards = [...s.work.values()];
   const working = cards.filter((c) => c.live).sort((a, b) => (b.live!.since) - (a.live!.since));
   if (s.ready && cards.length === 0 && s.projects.length === 0 && rooms.every((r) => !r.messages)) return <div className="page wide"><Welcome /></div>;
@@ -89,7 +91,7 @@ export function Everything() {
       </div>
 
       {s.waiting.length > 0 && (
-        <Section title={`Waiting on you · ${s.waiting.length}`} id="h-wait" icon={NavIcon.waiting} action={<Link to="/waiting" className="more">All</Link>}>
+        <Section title={`Needs you · ${s.waiting.length}`} id="h-wait" icon={NavIcon.waiting} action={<Link to="/needs" className="more">All</Link>}>
           <ul className="waits">{s.waiting.slice(0, 3).map((w) => <WaitingItem key={w.request} w={w} />)}</ul>
         </Section>
       )}

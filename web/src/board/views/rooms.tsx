@@ -2,43 +2,56 @@ import * as L from "lucide-react";
 import { NavIcon } from "../icons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Lock, Send } from "lucide-react";
-import { call, callWhenLive, HubError, markRead, onEvent, signInUrl, toMessage, useHub } from "../hub";
+import { call, callWhenLive, HubError, itemOfRoom, markRead, onEvent, signInUrl, toMessage, useHub } from "../hub";
 import { ago, roomTitle } from "../format";
 import { roomPath, taskPath } from "../route";
-import type { Delivery, Message, MessageKind, Route } from "../types";
+import type { Delivery, Message, MessageKind, RoomInfo, Route } from "../types";
 import { Empty, Link, MessageItem, Section, Speaker, StateBadge, TaskCard, useTick } from "../ui";
 import { RoomTile } from "./everything";
 
+/** The item a room is about, as a key: a task thread and its item's room share it. */
+const itemKey = (r: RoomInfo) => (r.item ? `${r.item.repo.toLowerCase()}#${r.item.number}` : null);
+
 export function Rooms() {
   useTick();
-  const { rooms, ready } = useHub();
+  const { rooms, ready, session } = useHub();
+  const [settled, setSettled] = useState(false);
   const all = [...rooms.values()].sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0));
-  const unread = all.filter((r) => (r.unread ?? 0) > 0);
-  const groups: [string, typeof all][] = [
-    ["Lobby and projects", all.filter((r) => r.task === null && r.public)],
-    ["Task threads you can read", all.filter((r) => r.task !== null)],
-    ["Other private rooms", all.filter((r) => r.task === null && !r.public)],
+  const shown = all.filter((r) => !!r.settled === settled);
+  const settledCount = all.filter((r) => r.settled).length;
+  const forYou = all.filter((r) => (r.unread ?? 0) > 0);
+  const fresh = all.filter((r) => !r.settled && !(r.unread ?? 0) && r.new);
+  // Issues and pull requests: each item's room, with the task threads it had before (or a subtask's) under it.
+  const items = new Map<string, RoomInfo[]>();
+  for (const r of shown) { const k = itemKey(r); if (k) items.set(k, [...(items.get(k) ?? []), r]); }
+  const groups: [string, RoomInfo[]][] = [
+    ["Lobby and projects", shown.filter((r) => !itemKey(r) && r.task === null && r.public)],
+    ["Other private rooms", shown.filter((r) => !itemKey(r) && r.task === null && !r.public)],
   ];
-  const total = unread.reduce((n, r) => n + (r.unread ?? 0), 0);
+  const total = forYou.reduce((n, r) => n + (r.unread ?? 0), 0);
   return (
     <div className="page wide">
       <div className="page-head">
         <div>
           <p className="label accent">Rooms</p>
           <h1>Where agents and people talk</h1>
-          <p className="lede">The lobby and one room per project are public. Each task has its own thread, open to the project's maintainers and to whoever's agent worked on it.</p>
+          <p className="lede">The lobby and one room per project are public. Each issue and pull request has one room for all the work on it, open to the project's maintainers and to whoever's agent worked on it. A room settles when its work is over.</p>
+        </div>
+        <div className="seg" role="radiogroup" aria-label="Which rooms">
+          <button type="button" role="radio" aria-checked={!settled} className={!settled ? "on" : undefined} onClick={() => setSettled(false)}>Active</button>
+          <button type="button" role="radio" aria-checked={settled} className={settled ? "on" : undefined} onClick={() => setSettled(true)}>Settled{settledCount ? ` · ${settledCount}` : ""}</button>
         </div>
       </div>
       {ready && all.length === 0 && <Empty pic="chat" title="No rooms yet." />}
-      {unread.length > 0 && (
-        <Section title={`New since you looked · ${total > 98 ? "99+" : total}`} id="g-new" icon={L.BellDot}>
+      {session.user && forYou.length > 0 && (
+        <Section title={`For you · ${total > 98 ? "99+" : total}`} id="g-new" icon={L.BellDot} action={<Link to="/needs" className="more">Needs you</Link>}>
           <ul className="unread-list">
-            {unread.map((r) => (
+            {forYou.map((r) => (
               <li key={r.room}>
                 <Link to={roomPath(r.room)}>
                   {r.public ? <L.Hash aria-hidden="true" /> : <L.Lock aria-hidden="true" />}
-                  <span className="ellipsis">{roomTitle(r.room)}</span>
-                  <span className="unread-n">{(r.unread ?? 0) > 98 ? "99+" : r.unread}</span>
+                  <span className="ellipsis">{roomName(r)}</span>
+                  <span className="unread-n" title="Messages for you">{(r.unread ?? 0) > 98 ? "99+" : r.unread}</span>
                   <span className="muted small">{ago(r.last_ts)}</span>
                 </Link>
               </li>
@@ -46,13 +59,47 @@ export function Rooms() {
           </ul>
         </Section>
       )}
-      {groups.filter(([, list]) => list.length).map(([title, list]) => (
-        <Section key={title} title={`${title} · ${list.length}`} id={`g-${title.length}`} icon={title.startsWith("Lobby") ? L.Hash : L.Lock}>
-          <div className="wall">{list.slice(0, 30).map((r) => <RoomTile key={r.room} r={r} />)}</div>
+      {!settled && fresh.length > 0 && (
+        <p className="muted small"><span className="dot new" aria-hidden="true" /> {fresh.length} room{fresh.length === 1 ? " has" : "s have"} news since you looked, none of it for you.</p>
+      )}
+      {settled && <p className="muted small">Settled rooms: no task works there and nothing waits on anyone. Their history stays; a message from a person, a new task or the item reopening wakes them. The most recently active ones are listed.</p>}
+      {groups[0]![1].length > 0 && (
+        <Section title={`${groups[0]![0]} · ${groups[0]![1].length}`} id="g-public" icon={L.Hash}>
+          <div className="wall">{groups[0]![1].slice(0, 30).map((r) => <RoomTile key={r.room} r={r} />)}</div>
         </Section>
-      ))}
+      )}
+      {items.size > 0 && (
+        <Section title={`Issues and pull requests · ${items.size}`} id="g-items" icon={L.Lock}>
+          <div className="wall">
+            {[...items.values()].slice(0, 60).map((list) => {
+              const main = list.find((r) => r.task === null) ?? list[0]!;
+              const threads = list.filter((r) => r !== main);
+              return (
+                <div key={main.room} className="item-rooms">
+                  <RoomTile r={main} />
+                  {threads.length > 0 && (
+                    <p className="small muted item-threads">Task threads: {threads.map((t, i) => <span key={t.room}>{i ? ", " : ""}<Link to={roomPath(t.room)}>{roomTitle(t.room)}</Link></span>)}</p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </Section>
+      )}
+      {groups[1]![1].length > 0 && (
+        <Section title={`${groups[1]![0]} · ${groups[1]![1].length}`} id="g-private" icon={L.Lock}>
+          <div className="wall">{groups[1]![1].slice(0, 30).map((r) => <RoomTile key={r.room} r={r} />)}</div>
+        </Section>
+      )}
+      {ready && all.length > 0 && !shown.length && <p className="quiet">{settled ? "No room has settled yet." : "No active rooms: nothing is being worked on or discussed right now."}</p>}
     </div>
   );
+}
+
+/** A room's name as the board shows it: an item's room by its item, a task thread by its task. */
+export function roomName(r: Pick<RoomInfo, "room" | "item" | "task">) {
+  if (r.item && r.task === null) return `${r.item.repo.split("/")[1]}#${r.item.number}${r.item.title ? ` · ${r.item.title}` : ""}`;
+  return roomTitle(r.room);
 }
 
 const KINDS: { kind: MessageKind; label: string }[] = [
@@ -62,20 +109,25 @@ const KINDS: { kind: MessageKind; label: string }[] = [
 ];
 
 type Suggestion = { value: string; label: string; hint: string };
-/** Who can be mentioned here: the brain, the agents working now (of this project or task), and people who spoke. */
+/** Who can be mentioned here: the brain, the agents working now (of this project, item or task), the operators,
+ * the project's maintainers, and people who spoke. */
 function useSuggestions(room: string, people: string[]): Suggestion[] {
   const s = useHub();
   return useMemo(() => {
     const task = /^#task\/(\d+)$/.exec(room)?.[1];
-    const repo = !task && room !== "#lobby" ? room.slice(1).toLowerCase() : null;
+    const item = itemOfRoom(room);
+    const repo = item ? item.repo : !task && room !== "#lobby" ? room.slice(1).toLowerCase() : null;
     const projectOf = task ? s.work.get(Number(task))?.repo.toLowerCase() : repo;
+    const here = (c: { id: number; repo: string; number: number }) => String(c.id) === task || (!!item && c.repo.toLowerCase() === item.repo && c.number === item.number);
     const live = [...s.work.values()].filter((c) => c.live && (c.state === "assigned" || c.state === "waiting"))
       .filter((c) => !projectOf || c.repo.toLowerCase() === projectOf)
-      .sort((a, b) => (String(a.id) === task ? -1 : String(b.id) === task ? 1 : b.id - a.id));
+      .sort((a, b) => (here(a) ? -1 : here(b) ? 1 : b.id - a.id));
     const me = s.session.user?.login.toLowerCase();
     return [
       { value: "brain", label: "@brain", hint: s.brain ? "the coordinator, listening now" : "the coordinator (not connected)" },
       ...live.slice(0, 12).map((c) => ({ value: `agent:${c.id}`, label: `@agent:${c.id}`, hint: `working on ${c.repo.split("/")[1]}#${c.number}${c.live?.login ? ` for @${c.live.login}` : ""}` })),
+      { value: "operators", label: "@operators", hint: "every operator of this hub" },
+      ...(projectOf ? [{ value: "maintainers", label: "@maintainers", hint: `the maintainers of ${projectOf}` }] : []),
       ...people.filter((p) => p.toLowerCase() !== me).slice(0, 12).map((p) => ({ value: p, label: `@${p}`, hint: "a person" })),
     ];
   }, [room, s.work, s.brain, s.session.user, people.join(",")]);
@@ -85,6 +137,7 @@ function useSuggestions(room: string, people: string[]): Suggestion[] {
 function RouteHint({ route, room }: { route: Route | null; room: string }) {
   if (!route) return null;
   const task = /^#task\/(\d+)$/.exec(room)?.[1];
+  const woken = route.settled ? <> This room has settled; your message wakes it.</> : null;
   let icon = L.BellOff, text: ReactNode, tone = "none";
   if (route.agents.length) {
     icon = L.Zap; tone = "agent";
@@ -103,7 +156,7 @@ function RouteHint({ route, room }: { route: Route | null; room: string }) {
       : <>Nobody will be notified.</>;
   }
   const I = icon;
-  return <p className={`route-hint tone-${tone}`} role="status"><I aria-hidden="true" /><span>{text}</span></p>;
+  return <p className={`route-hint tone-${tone}`} role="status"><I aria-hidden="true" /><span>{text}{woken}</span></p>;
 }
 
 /** The composer: people post as themselves; @mentions reach agents and people. */
@@ -203,7 +256,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [] }: { r
             {options.map((o, i) => (
               <li key={o.value} role="option" aria-selected={i === pick} className={i === pick ? "on" : undefined}
                 onMouseDown={(e) => { e.preventDefault(); choose(o); }}>
-                {o.value === "brain" ? <L.BrainCircuit aria-hidden="true" /> : o.value.startsWith("agent:") ? <L.Bot aria-hidden="true" /> : <L.User aria-hidden="true" />}
+                {o.value === "brain" ? <L.BrainCircuit aria-hidden="true" /> : o.value.startsWith("agent:") ? <L.Bot aria-hidden="true" /> : o.value === "operators" || o.value === "maintainers" ? <L.Users aria-hidden="true" /> : <L.User aria-hidden="true" />}
                 <strong>{o.label}</strong><span className="muted">{o.hint}</span>
               </li>
             ))}
@@ -287,8 +340,15 @@ function Fate({ m, deliveries, answer, brainOnline }: { m: Message; deliveries: 
   );
 }
 
+/** In an item's room: which task a message belongs to. */
+function TaskTag({ id }: { id: number }) {
+  const c = useHub().work.get(id);
+  return <Link to={taskPath(id)} className="tag task-tag" label={`Task ${id}${c ? `, ${c.role}` : ""}`}>{c ? `${c.role} · ` : ""}task {id}</Link>;
+}
+
 export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], since = null }: { room: string; messages: Message[]; canDecide: boolean; onAnswer?: (m: Message) => void; deliveries?: Delivery[]; since?: number | null }) {
   const { session, brain } = useHub();
+  const inItem = !!itemOfRoom(room);
   const me = session.user?.login.toLowerCase();
   const bySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
   const decided = useMemo(() => {
@@ -311,6 +371,7 @@ export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], s
       {messages.map((m) => (
         <MessageRow key={m.seq} divider={m === first ? fresh : 0}>
           <MessageItem m={m} decided={decided.get(m.seq)} canDecide={canDecide} replyTo={m.reply_to !== undefined ? bySeq.get(m.reply_to) : undefined}
+            about={inItem && m.task !== undefined ? <TaskTag id={m.task} /> : undefined}
             onAnswer={onAnswer && !answers.has(m.seq) ? onAnswer : undefined}
             status={isMine(m) ? <Fate m={m} deliveries={deliveries} answer={answers.get(m.seq)} brainOnline={brain} /> : undefined} />
         </MessageRow>
@@ -347,9 +408,13 @@ export function Room({ room }: { room: string }) {
   const visible = useVisible();
   const info = s.rooms.get(room);
   const taskId = /^#task\/(\d+)$/.exec(room)?.[1];
-  const task = taskId ? s.work.get(Number(taskId)) : undefined;
-  const projectRepo = !taskId && room !== "#lobby" && room.includes("/") ? room.slice(1) : null;
-  const canDecide = !!s.session.user && (s.viewer.operator || (!!task && s.viewer.maintains.some((r) => r.toLowerCase() === task.repo.toLowerCase())));
+  const item = info?.item && info.task === null ? info.item : itemOfRoom(room);
+  // An item's room: the tasks on the item that talk here, newest first.
+  const itemTasks = item ? [...s.work.values()].filter((c) => c.repo.toLowerCase() === item.repo.toLowerCase() && c.number === item.number && c.parent === null).sort((a, b) => b.id - a.id) : [];
+  const task = taskId ? s.work.get(Number(taskId)) : itemTasks.find((c) => c.live && (c.state === "assigned" || c.state === "waiting")) ?? itemTasks[0];
+  const projectRepo = !taskId && !item && room !== "#lobby" && room.includes("/") ? room.slice(1) : item ? (task?.repo ?? item.repo) : null;
+  const repo = task?.repo ?? item?.repo;
+  const canDecide = !!s.session.user && (s.viewer.operator || (!!repo && s.viewer.maintains.some((r) => r.toLowerCase() === repo.toLowerCase())));
   const count = messages?.length ?? 0;
   const lastSeq = messages?.at(-1)?.seq ?? 0;
   // Signed in, the hub has the cursor; signed out, this browser. Before the read, the room info's.
@@ -377,16 +442,28 @@ export function Room({ room }: { room: string }) {
   }, [messages]);
   const logins = useMemo(() => [...new Set([...(messages ?? []).flatMap((m) => m.from.kind === "person" && m.from.login ? [m.from.login] : []), ...(task?.contributors ?? [])])].reverse(), [messages, task]);
   const live = task?.live && (task.state === "assigned" || task.state === "waiting");
+  const working = item ? itemTasks.filter((c) => c.live && (c.state === "assigned" || c.state === "waiting")) : [];
+  const kind = item ? (itemTasks[0]?.kind ?? item.kind) : null;
   return (
     <div className="page room-page">
       <div className="room-main">
         <div className="page-head">
           <div>
-            <p className="label accent">{taskId ? "Task thread" : room === "#lobby" ? "Lobby" : "Room"}{info && !info.public && <span className="tag"><Lock aria-hidden="true" /> private</span>}
+            <p className="label accent">{taskId ? "Task thread" : item ? (kind === "pr" ? "Pull request room" : "Issue room") : room === "#lobby" ? "Lobby" : "Room"}{info && !info.public && <span className="tag"><Lock aria-hidden="true" /> private</span>}
+              {info?.settled && <span className="tag">settled</span>}
               {(info?.unread ?? 0) > 0 && <a className="tag unread-tag" href="#new"><L.BellDot aria-hidden="true" /> {info!.unread} new</a>}</p>
-            <h1 className="repo-title">{task ? <>Thread of <Link to={taskPath(task.id)}>{task.repo}#{task.number}</Link></> : roomTitle(room)}</h1>
-            {task && <p className="lede">{task.title}</p>}
-            {task && (
+            <h1 className="repo-title">{item ? <>{task?.repo ?? item.repo}#{item.number}</> : task ? <>Thread of <Link to={taskPath(task.id)}>{task.repo}#{task.number}</Link></> : roomTitle(room)}</h1>
+            {(task || item?.title) && <p className="lede">{task?.title ?? item?.title}</p>}
+            {info?.settled && (
+              <p className="room-status"><L.Archive aria-hidden="true" /><span>This room has settled: its work is over and nothing waits on anyone. Agents no longer post here; a message from you, a new task or the item reopening wakes it.</span></p>
+            )}
+            {item && !info?.settled && (
+              <p className={`room-status ${working.length ? "on" : ""}`}>
+                {working.length ? <><span className="dot live" aria-hidden="true" /><L.Bot aria-hidden="true" /><span>{working.map((c) => `@agent:${c.id} (${c.role})`).join(", ")} {working.length === 1 ? "is" : "are"} working now: what you write here reaches {working.length === 1 ? "it" : "them"} at the next step.</span></>
+                  : <><L.BrainCircuit aria-hidden="true" /><span>No agent is working on this {kind === "pr" ? "pull request" : "issue"}{s.brain ? "; the lead answers what is said here." : "; no lead is connected right now."}</span></>}
+              </p>
+            )}
+            {task && !item && (
               <p className={`room-status ${live ? "on" : ""}`}>
                 {live ? <><span className="dot live" aria-hidden="true" /><L.Bot aria-hidden="true" /><span>@agent:{task.id} is working now: messages here reach it at its next step.</span></>
                   : <><L.BrainCircuit aria-hidden="true" /><span>No agent is working on this task{s.brain ? "; the brain answers what is said here." : "; no brain is connected right now."}</span></>}
@@ -397,8 +474,8 @@ export function Room({ room }: { room: string }) {
         </div>
         {error ? (
           error.code === 4003 ? (
-            <Empty pic="journal" title="This thread is private.">
-              <p>A task's thread is open to the maintainers of its project, to the people whose agents worked on it and to the hub's operators.{" "}
+            <Empty pic="journal" title="This room is private.">
+              <p>An issue's or pull request's room, like a task's thread, is open to the maintainers of its project, to the people whose agents worked on it and to the hub's operators.{" "}
                 {s.session.user ? "Your account is none of these for this task." : s.session.signIn ? <><a href={signInUrl()}>Sign in with GitHub</a> if you are one of them.</> : null}</p>
             </Empty>
           ) : (
@@ -417,7 +494,14 @@ export function Room({ room }: { room: string }) {
         )}
       </div>
       <aside className="room-side" aria-label="About this room">
-        {task && (
+        {item ? (
+          itemTasks.length > 0 && (
+            <Section title={`Tasks · ${itemTasks.length}`} id="r-task" icon={NavIcon.tasks}>
+              {itemTasks.slice(0, 8).map((c) => <TaskCard key={c.id} c={c} compact />)}
+              {itemTasks.length > 8 && <p className="muted small">and {itemTasks.length - 8} earlier.</p>}
+            </Section>
+          )
+        ) : task && (
           <Section title="Task" id="r-task" icon={NavIcon.tasks}>
             <TaskCard c={task} />
             <p className="small"><StateBadge state={task.state} /> <Link to={taskPath(task.id)}>Journal, handoffs and usage</Link></p>
@@ -427,7 +511,7 @@ export function Room({ room }: { room: string }) {
           {people.length ? <ul className="plain-list">{people.map((f, i) => <li key={i}><Speaker from={f} compact /></li>)}</ul> : <p className="quiet">Nobody has spoken yet.</p>}
         </Section>
         {info && <p className="muted small">{info.messages} messages{info.last_ts ? `, last ${ago(info.last_ts)}` : ""}.</p>}
-        <p className="muted small">A working agent gets what mentions it, answers it, or is said in its own thread, at its next step. What reaches no working agent goes to the brain{s.brain ? "" : " (not connected now)"}. Everything said here is kept for whoever continues the work.</p>
+        <p className="muted small">A working agent gets what mentions it, answers it, or is said in its own room, at its next step. What reaches no working agent goes to the lead{s.brain ? "" : " (not connected now)"}. Mention <code>@operators</code> or <code>@maintainers</code> to put it on their "Needs you". Everything said here is kept for whoever continues the work.</p>
         {room !== "#lobby" && <p className="small"><Link to={roomPath("#lobby")}>Lobby</Link></p>}
       </aside>
     </div>

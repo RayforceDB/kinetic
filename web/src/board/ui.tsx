@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, Clock3, Coins, CornerDownRight, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, Gavel, Reply, X, type LucideIcon } from "lucide-react";
+import { AtSign, Check, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, Gavel, Reply, X, type LucideIcon } from "lucide-react";
 import { BRANDS } from "../site/brands";
 import { KindIcon, StateIcon } from "./icons";
-import { call, HubError, useHub } from "./hub";
+import { call, dismiss, HubError, useHub } from "./hub";
 import { ago, avatar, cost, githubItem, roomTitle, tokens } from "./format";
 import { go, personPath, roomPath, taskPath } from "./route";
 import type { Card, From, Message, Waiting } from "./types";
@@ -181,8 +181,33 @@ export function Decide({ request, room, onDone }: { request: number; room: strin
   );
 }
 
-/** One message in a room, styled by its kind. */
-export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status }: { m: Message; decided?: Message; canDecide?: boolean; replyTo?: Message; onAnswer?: (m: Message) => void; status?: ReactNode }) {
+/** A question's choices: one click answers with it. */
+export function Choices({ m, onDone }: { m: Pick<Message, "seq" | "room" | "options">; onDone?: () => void }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  if (!m.options?.length) return null;
+  const pick = async (o: string) => {
+    setBusy(o);
+    setError("");
+    try {
+      await call("room.post", { room: m.room, kind: "answer", reply_to: m.seq, text: o });
+      onDone?.();
+    } catch (e) {
+      setError(e instanceof HubError ? e.message : "Could not reach the hub");
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <div className="choices" role="group" aria-label="Answer with">
+      {m.options.map((o) => <button key={o} type="button" className="btn small" disabled={!!busy} onClick={() => void pick(o)}>{busy === o ? "Answering..." : o}</button>)}
+      {error && <p className="error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+/** One message in a room, styled by its kind. In an item's room, about: the task it belongs to (role and number). */
+export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status, about }: { m: Message; decided?: Message; canDecide?: boolean; replyTo?: Message; onAnswer?: (m: Message) => void; status?: ReactNode; about?: ReactNode }) {
   const me = useHub().session.user?.login;
   const kind = m.kind;
   return (
@@ -191,6 +216,7 @@ export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status }
         <Speaker from={m.from} />
         {kind !== "message" && (() => { const I = KIND_ICON[kind]; return <span className={`kind kind-${kind.replace(".", "-")}`}>{I && <I aria-hidden="true" />}{KIND_LABEL[kind]}</span>; })()}
         {kind === "approval.reply" && m.decision && <span className={`badge ${m.decision === "approve" ? "ok" : "no"}`}>{m.decision === "approve" ? "Approved" : "Denied"}</span>}
+        {about}
         <time className="msg-time" dateTime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString()}><Clock3 aria-hidden="true" />{ago(m.ts)}</time>
       </div>
       {replyTo && (
@@ -199,8 +225,9 @@ export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status }
         </a>
       )}
       <div className="msg-text"><Rich text={m.text} me={me} /></div>
+      {kind === "question" && onAnswer && me && m.options?.length ? <Choices m={m} /> : null}
       {kind === "question" && onAnswer && me && (
-        <button type="button" className="btn small msg-answer" onClick={() => onAnswer(m)}><Reply aria-hidden="true" />Answer</button>
+        <button type="button" className="btn small msg-answer" onClick={() => onAnswer(m)}><Reply aria-hidden="true" />{m.options?.length ? "Answer in your words" : "Answer"}</button>
       )}
       {kind === "approval.request" && (
         decided ? (
@@ -251,23 +278,36 @@ export function TaskCard({ c, children, compact = false }: { c: Card; children?:
 }
 
 /** Things waiting on the viewer: approvals they decide and questions that mention them. */
+const TO: Record<NonNullable<Waiting["to"]>, string> = { you: "for you", operators: "for the operators", maintainers: "for the maintainers" };
+/** One entry of "Needs you": decide an approval, answer a question (or pick a choice), or read a mention; dismiss takes it off the list. */
 export function WaitingItem({ w }: { w: Waiting }) {
   const { work } = useHub();
+  const [error, setError] = useState("");
   const task = w.task !== null ? work.get(w.task) : undefined;
+  const where = task ? `${task.repo}#${task.number} · ${task.title}` : w.repo && w.number ? `${w.repo}#${w.number}` : roomTitle(w.room);
+  const label = w.kind === "approval" ? "Approval" : w.kind === "question" ? "Question" : "Mention";
+  const I = w.kind === "approval" ? ShieldQuestion : w.kind === "question" ? HelpCircle : AtSign;
+  const drop = () => dismiss(w.request).catch((e) => setError(e instanceof HubError ? e.message : "Could not reach the hub"));
   return (
     <li className={`wait wait-${w.kind}`}>
       <div className="wait-head">
-        <span className={`kind kind-${w.kind === "approval" ? "approval-request" : "question"}`}>{w.kind === "approval" ? "Approval" : "Question for you"}</span>
-        <Link to={w.task !== null ? taskPath(w.task) : roomPath(w.room)} className="wait-where">
-          {task ? `${task.repo}#${task.number} · ${task.title}` : roomTitle(w.room)}
-        </Link>
+        <span className={`kind kind-${w.kind === "approval" ? "approval-request" : "question"}`}><I aria-hidden="true" />{label}{w.to ? ` ${TO[w.to]}` : ""}</span>
+        <Link to={`${roomPath(w.room)}#m${w.request}`} className="wait-where">{where}</Link>
         <span className="muted">{ago(w.ts)}</span>
+        <button type="button" className="icon-btn wait-dismiss" onClick={() => void drop()} aria-label="Dismiss: take it off your list" title="Dismiss: take it off your list"><EyeOff aria-hidden="true" /></button>
       </div>
       <div className="wait-body">
         <Speaker from={w.from} compact />
         <p className="wait-text"><Rich text={w.text} /></p>
       </div>
-      {w.kind === "approval" ? <Decide request={w.request} room={w.room} /> : <Link className="btn small" to={`${roomPath(w.room)}#m${w.request}`}>Answer in the room</Link>}
+      {w.kind === "approval" ? <Decide request={w.request} room={w.room} />
+        : (
+          <div className="wait-actions">
+            {w.kind === "question" && <Choices m={{ seq: w.request, room: w.room, options: w.options }} />}
+            <Link className="btn small" to={`${roomPath(w.room)}#m${w.request}`}>{w.kind === "question" ? "Answer in the room" : "Open the room"}</Link>
+          </div>
+        )}
+      {error && <p className="error" role="alert">{error}</p>}
     </li>
   );
 }
