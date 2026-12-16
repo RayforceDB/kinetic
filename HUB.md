@@ -452,9 +452,14 @@ secret set:
     at the next start), 5 tries in all. `task_republish {task, force?}` (MCP)
     resets the tries and starts over (a private `task.republish`); it refuses,
     with the reason, a subtask, a task that is not done (superseded,
-    cancelled, ...) or, unless `force`, a stale one. A patch that cannot be
-    applied (binary files, a hunk that does not match) is skipped with a
-    warning; the comment is still posted.
+    cancelled, ...) or, unless `force`, a stale one. A non-empty patch that
+    cannot be applied (binary files, a hunk that does not match) is
+    rejected: the comment is still posted and says no pull request was
+    opened and why, the task's `publish_error` says `Patch rejected:
+    REASON`, and a private `task.patch_rejected {error, step, comment}` is
+    written. It is not tried again by itself, nor at the next start;
+    `task_republish` tries the pull request again (the comment is kept, not
+    posted twice) and answers `rejected: REASON` if it fails again.
   - a retry, and the resumption at start, publish only what is still wanted.
     They skip a task whose result is `stale` (its pull request moved to a
     newer head), `superseded` (newer work for the same role on the item is

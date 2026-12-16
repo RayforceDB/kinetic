@@ -17,6 +17,14 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   nodes, which do not say their machine: once their owner has a node online,
   their offline nodes not seen for an hour fold under "N earlier nodes".
   Schema version 16.
+- A patch that cannot become a pull request (binary files, a hunk that does
+  not apply, ...) is no longer passed off as a delivery by its comment alone.
+  The comment says that no pull request was opened and why, the task keeps
+  `publish_error: "Patch rejected: REASON"` and a private
+  `task.patch_rejected {error, step, comment}` is written. It is not retried
+  by itself (nor at start); `task_republish` tries the pull request again
+  without posting the comment twice and answers `rejected: REASON` when it is
+  rejected again.
 
 ## 1.0.6
 

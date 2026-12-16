@@ -204,3 +204,72 @@ test('work a slash-named target already has is not proposed again; a target that
   expect(gh.calls.filter(c=>c.includes('/git/ref/heads/feat'))).toEqual([]);
  }finally{await h.stop()}
 });
+
+test('a rejected patch is reported apart from its comment, survives a restart, and is retried only when asked, without a second comment',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
+ let h2:StartedHub|null=null;
+ try{
+  await h.hub.start();
+  // A text change and a binary one: none of it can become a commit.
+  const mixed=readme+'diff --git a/fixture.bin b/fixture.bin\nnew file mode 100644\nindex 0000000..1234567\nGIT binary patch\nliteral 3\nKcmZ>F&ABl\n\nliteral 0\nHcmV?d00001\n\n';
+  const id=await finish(h,mixed);
+  await h.hub.publish.idle();
+  const comments=()=>gh.comments.get('octo/project#6')??[];
+  expect(gh.pulls).toHaveLength(0);
+  expect(comments()).toHaveLength(1);
+  expect(comments()[0]!.body).toContain('**No pull request:** the patch with this result could not be published (Binary changes are not supported)');
+  expect(h.hub.coord.task(id)).toMatchObject({published_at:expect.any(Number),pull_url:null,comment_url:expect.any(String),publish_tries:0,
+   publish_error:'Patch rejected: Binary changes are not supported'});
+  expect(events(h,'task.patch_rejected')).toEqual([{subject:String(id),error:'Binary changes are not supported',step:'pull_request',comment:expect.any(String)}]);
+  expect(events(h,'task.publish_failed')).toEqual([]);
+  expect(events(h,'task.published').map(e=>e.kind)).toEqual(['comment']);
+  // Nothing tries it again by itself: not a retry, not the resumption at start, not a retry of a published task.
+  await Bun.sleep(100);
+  await h.hub.publish.pending();
+  await h.hub.publish.publish(id,'auto');
+  expect(events(h,'task.patch_rejected')).toHaveLength(1);
+  await h.stop();
+  h2=await startHub({fake:gh,db:h.db,publish:{delays:[30,30,30,30]}});
+  await h2.hub.start();
+  await h2.hub.publish.pending();
+  await h2.hub.publish.idle();
+  expect(gh.pulls).toHaveLength(0);
+  expect(comments()).toHaveLength(1);
+  expect(h2.hub.coord.task(id)!.publish_error).toBe('Patch rejected: Binary changes are not supported');
+
+  // task_republish tries the pull request again: rejected again, still one comment.
+  const token=createToken(h2.db,'brain');
+  expect(await h2.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:false,pull_url:null,
+   rejected:'Binary changes are not supported',error:'Patch rejected: Binary changes are not supported'});
+  expect(events(h2,'task.patch_rejected')).toHaveLength(2);
+  expect(comments()).toHaveLength(1);
+  // A transient failure on a later explicit try is retried by itself; the pull request is opened, the comment kept.
+  h2.db.run('UPDATE task SET patch=? WHERE id=?',[readme,id]);
+  gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
+  expect(await h2.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:false,pull_url:null,retrying:true,error:expect.stringContaining('502')});
+  for(let i=0;i<50&&!h2.hub.coord.task(id)!.pull_url;i++)await Bun.sleep(10);
+  await h2.hub.publish.idle();
+  expect(h2.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/')});
+  expect(gh.pulls).toHaveLength(1);
+  expect(comments()).toHaveLength(1);
+  expect(events(h2,'task.published').map(e=>e.kind)).toEqual(['comment','pull_request']);
+  // Published in full: asking again changes nothing.
+  expect(await h2.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:true});
+  expect(gh.pulls).toHaveLength(1);
+  expect(comments()).toHaveLength(1);
+ }finally{if(h2)await h2.stop();else await h.stop()}
+});
+
+test('a comment-only result and an empty patch report no rejection',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const id=await finish(h,'');
+  await h.hub.publish.idle();
+  expect(h.hub.coord.task(id)).toMatchObject({published_at:expect.any(Number),publish_error:null,pull_url:null});
+  expect(events(h,'task.patch_rejected')).toEqual([]);
+  expect(gh.comments.get('octo/project#6')![0]!.body).not.toContain('No pull request');
+ }finally{await h.stop()}
+});

@@ -26,6 +26,12 @@ type Mode='first'|'auto'|'explicit';
 // Reading a commit, a directory or a file of the repository: larger than the API's usual limit.
 export const bigBytes=32*1024*1024;
 const maxQuoted=60000;
+// publish_error of a task whose comment went out but whose non-empty patch could not become a commit
+// (binary files, a hunk that does not apply, ...): written with task.patch_rejected, never retried by
+// itself, and published again (the pull request only) by task_republish.
+export const rejectedPrefix='Patch rejected: ';
+// A published task whose pull request is still owed: its patch was rejected, or a later try failed.
+const pullOwed=(t:Task)=>t.published_at!==null&&!t.pull_url&&!!t.patch.trim()&&!!t.publish_error;
 export const marker=(id:number)=>`<!-- kinetic:task:${id} -->`;
 export const branchName=(id:number)=>`kinetic/task-${id}`;
 // Model output cannot mention people, link issues or close comments early.
@@ -34,7 +40,8 @@ const credit=(people:{login:string}[])=>people.length?people.map(p=>'@'+p.login)
 export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 
-export function commentBody(t:Task,people:{login:string}[],pull:string|null){
+// rejected: why the task's patch could not be proposed; the comment says so instead of passing for a delivery.
+export function commentBody(t:Task,people:{login:string}[],pull:string|null,rejected:string|null=null){
  let text=(t.output??'').trim()||'(The agent finished without a message.)';
  if(text.length>maxQuoted)text=text.slice(0,maxQuoted)+'\n\n… (truncated)';
  const who=people.length===1?`@${people[0]!.login}'s coding agent`:people.length?`the coding agents of ${credit(people)}, each continuing where the last one stopped`:'volunteer coding agents';
@@ -46,6 +53,7 @@ export function commentBody(t:Task,people:{login:string}[],pull:string|null){
   neutral(text),
   '',
   ...pull?[`Proposed change: ${pull}`,'']:[],
+  ...!pull&&rejected?[`> **No pull request:** the patch with this result could not be published (${neutral(rejected).replace(/\s+/g,' ').slice(0,200)}). None of its files reached GitHub.`,'']:[],
   `<sub>Written by ${who} at \`${t.ref.slice(0,12)}\` and shared through [Kinetic](https://github.com/RayforceDB/kinetic), volunteer agents for open source. This is model output: treat it as advice, not approval.</sub>`,
   marker(t.id),
  ].join('\n');
@@ -170,7 +178,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return pull.html_url;
  }
 
- async function comment(t:Task,inst:number,people:{login:string}[],pull:string|null):Promise<string>{
+ async function comment(t:Task,inst:number,people:{login:string}[],pull:string|null,rejected:string|null):Promise<string>{
   const path=`/repos/${t.repo}/issues/${t.number}/comments`;
   for(let page=1;page<=10;page++){
    const list=(await call(inst,'GET',`${path}?per_page=100&page=${page}`)).body;
@@ -179,7 +187,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(found)return String(found.html_url??'');
    if(list.length<100)break;
   }
-  const posted=record((await call(inst,'POST',path,{body:commentBody(t,people,pull)})).body);
+  const posted=record((await call(inst,'POST',path,{body:commentBody(t,people,pull,rejected)})).body);
   return typeof posted?.html_url==='string'?posted.html_url:'';
  }
 
@@ -233,7 +241,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  async function run(id:number,mode:Mode,force:boolean){
   const t=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
-  if(!t||t.parent!==null||t.state!=='done'||t.published_at!==null||t.publish_tries>=maxTries)return;
+  // A published task goes on only for the pull request it still owes: never at the first try, and a
+  // rejected patch only when asked (task_republish), as it would be rejected again.
+  if(!t||t.parent!==null||t.state!=='done'||t.publish_tries>=maxTries)return;
+  if(t.published_at!==null&&(mode==='first'||!pullOwed(t)||mode==='auto'&&t.publish_error!.startsWith(rejectedPrefix)))return;
   const fail=(error:string)=>{
    const tries=t.publish_tries+1,retry_at=later(id,tries);
    store.write(emit=>{
@@ -251,7 +262,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     const s=await stale(t,inst);
     if(s)return skip(t,s);
    }
-   let pull=t.pull_url;
+   let pull=t.pull_url,rejected:string|null=null;
    if(!pull&&t.patch.trim()){
     try{
      pull=await openPull(t,inst,people,force);
@@ -264,16 +275,19 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
       store.write(emit=>emit('task.publish_skipped',String(id),{reason:e.reason,detail:e.message.slice(0,300),step:'pull_request'},false));
      }
      else if(!(e instanceof PatchError))throw e;
-     else log({level:'warn',job:'publish',task:id,patch:e.message});
+     else{rejected=e.message.slice(0,300-rejectedPrefix.length);log({level:'warn',job:'publish',task:id,patch:rejected})}
     }
    }
-   const url=t.comment_url??await comment(t,inst,people,pull);
+   const url=t.comment_url??await comment(t,inst,people,pull,rejected);
    // An issue's label asked for this work; with a pull request opened the request is met, so the
    // label comes off (merging closes the issue: the pull request says "Fixes #N"). A pull request
    // keeps its label, so a new push gets a fresh review.
    if(t.kind==='issue'&&pull)await unlabel(t,inst);
    store.write(emit=>{
-    db.run('UPDATE task SET comment_url=?,published_at=?,publish_error=NULL WHERE id=?',[url,store.now(),id]);
+    // The comment is delivered either way; a rejected patch stays on the task as its error, and is not
+    // tried again by itself (published_at is set: neither a retry nor the resumption at start picks it up).
+    db.run('UPDATE task SET comment_url=?,published_at=coalesce(published_at,?),publish_error=? WHERE id=?',[url,store.now(),rejected?rejectedPrefix+rejected:null,id]);
+    if(rejected)emit('task.patch_rejected',String(id),{error:rejected,step:'pull_request',comment:url},false);
     if(!t.comment_url)emit('task.published',String(id),{url,kind:'comment'},true);
    });
   }catch(e){fail(String((e as Error)?.message??e))}
@@ -304,14 +318,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    }
    await running.get(id);
    clearTimeout(retries.get(id));retries.delete(id);
-   const was=t.published_at!==null;
+   // A published task that still owes its pull request (a rejected patch) is tried again, its comment kept.
+   const owed=pullOwed(t),was=t.published_at!==null&&!owed;
    if(!was)store.write(emit=>{
-    db.run('UPDATE task SET publish_tries=0,publish_error=NULL WHERE id=?',[id]);
+    // An owed pull request keeps its error until it is opened: it is what lets the task be tried again.
+    db.run(`UPDATE task SET publish_tries=0${owed?'':',publish_error=NULL'} WHERE id=?`,[id]);
     emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
    });
    await publish(id,'explicit',o.force===true);
    const n=coord.task(id)!;
-   return {task:String(id),published:n.published_at!==null,already:was,pull_url:n.pull_url,comment_url:n.comment_url,...n.publish_error?{error:n.publish_error}:{},
+   return {task:String(id),published:n.published_at!==null,...n.publish_error?.startsWith(rejectedPrefix)?{rejected:n.publish_error.slice(rejectedPrefix.length)}:{},already:was,pull_url:n.pull_url,comment_url:n.comment_url,...n.publish_error?{error:n.publish_error}:{},
     ...n.publish_error?.startsWith('Skipped (')?{skipped:/^Skipped \(([^)]+)\)/.exec(n.publish_error)![1]}:{},
     ...retries.has(id)?{retrying:true}:{},...n.stale_at!==null?{stale:true}:{}};
   },

@@ -52,6 +52,7 @@ Event types (the `data` field is JSON):
 | `task.released` | task id | `{attempt, reason:'yield'\|'lost'\|'failed'\|'cancelled', detail?}` |
 | `task.done` | task id | `{attempt, contributors:[login...], verdict?}` (verdict: approve, changes or comment, from the result's last `VERDICT:` line) |
 | `task.publish_failed` | task id | `{error, tries, retry_at?}` (private): publishing failed; one retry is scheduled per failure |
+| `task.patch_rejected` | task id | `{error, step:'pull_request', comment}` (private): the comment went out, the non-empty patch could not become a pull request; not retried until `task_republish` |
 | `task.republish` | task id | `{tries, error?}` (private): `task_republish` started publishing over |
 | `task.published` | task id | `{url, kind:'comment'\|'pull_request'}` |
 | `task.abandoned` | task id | `{failures}` |
