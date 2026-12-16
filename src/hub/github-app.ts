@@ -33,7 +33,10 @@ export type GitHubApp={
  // POSTs JSON as the installation and returns the parsed reply; any status other than 200 or 201 throws.
  installationPost(installationId:number,path:string,body:unknown,maxBytes?:number):Promise<unknown>,
  // Any method as the installation; the status is returned, not thrown. The body is null when it is not JSON.
- installationCall(installationId:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,maxBytes?:number):Promise<{status:number,body:unknown}>,
+ // A redirect throws, unless options.redirect is 'report': then a 3xx is returned as it is, with its
+ // Location header (null without one), and never followed, so the token goes nowhere else.
+ installationCall(installationId:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,maxBytes?:number,
+  options?:{redirect?:'report'}):Promise<{status:number,body:unknown,location?:string|null}>,
 };
 
 export class GitHubError extends Error{
@@ -74,10 +77,11 @@ export function githubApp(options:AppOptions):GitHubApp{
  const tokens=new Map<number,{token:string,refreshAt:number}>();
  const pending=new Map<number,Promise<string>>();
 
- async function get(path:string,auth:string,accept:string,maxBytes:number,method='GET',json?:unknown):Promise<{status:number,body:string}>{
+ // redirect 'manual' hands a 3xx back unfollowed (with its Location); 'error', the default, throws on one.
+ async function get(path:string,auth:string,accept:string,maxBytes:number,method='GET',json?:unknown,redirect:'error'|'manual'='error'):Promise<{status:number,body:string,location:string|null}>{
   if(!validPath(path))throw Error('Invalid GitHub path');
   const timeout=AbortSignal.timeout(TIMEOUT_MS);
-  const r=await fetcher(API+path,{method,redirect:'error',...json===undefined?{}:{body:JSON.stringify(json)},
+  const r=await fetcher(API+path,{method,redirect,...json===undefined?{}:{body:JSON.stringify(json)},
    signal:options.signal?AbortSignal.any([timeout,options.signal]):timeout,
    headers:{Accept:accept,Authorization:auth,'User-Agent':'kinetic-hub','X-GitHub-Api-Version':API_VERSION,...json===undefined?{}:{'Content-Type':'application/json'}}});
   const declared=Number(r.headers.get('content-length'));
@@ -90,7 +94,7 @@ export function githubApp(options:AppOptions):GitHubApp{
   }
   let body:string;
   try{body=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))}catch{throw Error(`GitHub response not UTF-8 for ${path}`)}
-  return {status:r.status,body};
+  return {status:r.status,body,location:r.headers.get('location')};
  }
  const parse=(body:string,path:string)=>{try{return JSON.parse(body) as unknown}catch{throw Error(`GitHub response not JSON for ${path}`)}};
 
@@ -146,13 +150,14 @@ export function githubApp(options:AppOptions):GitHubApp{
    if(r.status!==200&&r.status!==201)throw new GitHubError(r.status,path);
    return parse(r.body,path);
   },
-  async installationCall(id,method,path,body,maxBytes=JSON_LIMIT){
+  async installationCall(id,method,path,body,maxBytes=JSON_LIMIT,options){
    const token=await installationToken(id);
-   const r=await get(path,'token '+token,'application/vnd.github+json',maxBytes,method,body);
+   const report=options?.redirect==='report';
+   const r=await get(path,'token '+token,'application/vnd.github+json',maxBytes,method,body,report?'manual':'error');
    if(r.status===401&&tokens.get(id)?.token===token)tokens.delete(id);
    let json:unknown=null;
    try{json=r.body?JSON.parse(r.body):null}catch{json=null}
-   return {status:r.status,body:json};
+   return report&&r.status>=300&&r.status<400?{status:r.status,body:json,location:r.location}:{status:r.status,body:json};
   },
  };
 }

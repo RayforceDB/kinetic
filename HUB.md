@@ -489,8 +489,85 @@ secret set:
     until they are ready for review.
 - **Start-up reconciliation**, once: the registry is synced with GitHub, every
   active project's open items with a `kinetic` label are taken in, and live
-  tasks whose label or item is gone are cancelled. Finished tasks not yet
-  published are published. There are no periodic loops.
+  tasks whose label or item is gone are cancelled. Only tasks that were live
+  when the scan began are checked; tasks opened while it runs are left alone.
+  A checked task whose item and role the label listings did not include is
+  not cancelled from the listings alone: its item is read again from GitHub,
+  and the first of these that applies decides:
+  1. GitHub answers 404 or 410: cancelled with the reason `gone`;
+  2. the item is an issue GitHub confirms was transferred to another
+     repository: cancelled with `transferred`. Confirmed means a `301` whose
+     target (the `Location` header, and the body's `url` if both are given,
+     the same) is `https://api.github.com/repositories/ID/issues/N` with an
+     `ID` other than the project's repository ID. The redirect is never
+     followed, so the hub's token goes nowhere else;
+  3. the item cannot be read (a network error, or any other answer than 200,
+     including a `301` to the project's own repository ID, as after a rename
+     of the repository or its owner, another 3xx, a pull request's redirect,
+     or a target elsewhere): the task is kept, and the next start-up checks
+     it again;
+  4. the item is not open: cancelled with `closed`;
+  5. a pipeline rule opened the task: kept (a rule's task never had a label,
+     so its labels and draft state are not checked);
+  6. no label on the item asks for the task's role (`kinetic` for the kind's
+     default role, or `kinetic:ROLE`): cancelled with `no longer labelled`;
+  7. the item is a draft pull request: cancelled with `draft`;
+  8. otherwise the task is kept.
+
+  A webhook about the same item during the read takes precedence, even if
+  it only restores a label at the same head and keeps an existing assignment.
+  A webhook already handled before the read does not mask a later removal.
+
+  Start-up and webhooks handle these cases differently. At run time, a
+  `closed` webhook cancels every live task of the item with `closed`, rule
+  tasks included. An `unlabeled` webhook cancels the live tasks of the removed
+  label's role with the reason `unlabeled`, rule tasks of that role included.
+  Marking a pull request as a draft (`converted_to_draft`) and deleting an
+  issue cancel nothing at run time: the tasks keep running until the item
+  closes, its label is removed, or start-up reconciliation ends them with
+  `draft`, `gone` or `transferred` (transferring an issue cancels nothing at
+  run time either). Webhooks also use `closed`. Only start-up uses
+  `no longer labelled`, `gone`, `transferred` and `draft`; a webhook that removes a label
+  uses `unlabeled`.
+  A pull request whose head moved while the hub was down (GitHub reports a
+  head other than the one the hub recorded for a labelled pull request, or
+  than a live task's) is handled as the missed `synchronize` webhook would
+  have been, once per start-up: the
+  hub records the new head, so results finished on the old head are marked
+  stale (resuming a pending correction then skips it as `stale`, see Publishing;
+  one that finishes later has a stale banner in its private report); rules on `pull_request.synchronize`
+  (and `pull_request.kinetic` on Kinetic's own pull requests) open their roles
+  at the new head, and so do its `kinetic` labels; each new task supersedes the
+  live task of its role at the old head. A live task at an older head starts
+  this replay even if the `synchronize` webhook did arrive, so rules on
+  `pull_request.synchronize` defined after that push open their roles at the
+  current head too. A pull request with neither (unlabelled, or a draft, and
+  no live task) is not replayed and keeps its recorded head; only the current
+  head is replayed, not each push in between. The new head is recorded like
+  any read of GitHub (heads only move forward, see Rules): an answer
+  whose `updated_at` is no newer than the head the hub recorded replays
+  nothing, and the recorded head's work stands. If nothing opens a role at the new head
+  (say, a rule only on `pull_request.opened`), its old task keeps running, as
+  after a live push, and its result is marked stale when it finishes. If the
+  pull request cannot be read, nothing changes until the next start-up. If a
+  webhook about the pull request arrives while it is being read, the webhook
+  decides: a labelled pull request read at a head the webhook has moved past
+  gets nothing opened at that head, and a replay that a webhook for a newer
+  head overtakes while it waits (say, for the changed files a rule's `paths`
+  needs) opens nothing more, by rule or by label, so the newer head's tasks
+  are never superseded by older ones. The webhook that moved the head is
+  trusted to have opened what that head needs, which `synchronize` does. A
+  webhook that records a head but opens nothing (`edited`, a submitted
+  review) leaves the new head without the labels' and push rules' work if
+  its `synchronize` never arrived. There is no periodic reconciliation, so
+  only a later webhook repairs this without a restart: another push
+  (`synchronize`), `labeled` (that role), `reopened` or `ready_for_review`.
+  At the next start-up the labels open their roles at the recorded head. Push
+  rules are replayed there too, but only if the pull request still has live
+  tasks at an older head. Another start-up opens nothing again: a rule never opens a role at
+  a head where the pull request already has a task for that role, in any state, and a label
+  skips a role that is live or done at that head.
+  Finished tasks not yet published are published. There are no periodic loops.
 - **Publishing**, the moment a task is done (`task.done`):
   - an issue's non-empty final patch becomes a branch `kinetic/task-ID`,
     created by the app from the task's commit with the patch applied, and a

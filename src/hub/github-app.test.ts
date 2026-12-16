@@ -134,3 +134,25 @@ test('the app refuses bad keys and IDs, and stops on abort',async()=>{
  controller.abort();
  await expect(pending).rejects.toThrow();
 });
+
+test('installationCall throws on a redirect, or with redirect: report returns it unfollowed with its Location',async()=>{
+ const gh=fakeGitHub();
+ const to='https://api.github.com/repositories/200/issues/1';
+ gh.routes.set('/repos/octo/project/issues/6',c=>{
+  if(c.redirect==='error')throw new TypeError('UnexpectedRedirect');
+  return new Response(JSON.stringify({message:'Moved Permanently',url:to}),{status:301,headers:{location:to}});
+ });
+ gh.routes.set('/repos/octo/project/issues/7',()=>Response.json({number:7}));
+ const app=githubApp({appId:7,privateKey:pem,fetch:gh.fetch,now:gh.now});
+ await expect(app.installationCall(9,'GET','/repos/octo/project/issues/6')).rejects.toThrow('UnexpectedRedirect');
+ expect(await app.installationCall(9,'GET','/repos/octo/project/issues/6',undefined,undefined,{redirect:'report'}))
+  .toEqual({status:301,body:{message:'Moved Permanently',url:to},location:to});
+ // A non-redirect answer is as without the option.
+ expect(await app.installationCall(9,'GET','/repos/octo/project/issues/7',undefined,undefined,{redirect:'report'})).toEqual({status:200,body:{number:7}});
+ const reads=gh.calls.filter(c=>!c.url.includes('access_tokens'));
+ expect(reads.map(c=>[c.url.replace('https://api.github.com',''),c.redirect])).toEqual([
+  ['/repos/octo/project/issues/6','error'],['/repos/octo/project/issues/6','manual'],['/repos/octo/project/issues/7','manual'],
+ ]);
+ // Nothing went to the redirect's target.
+ expect(gh.calls.some(c=>c.url.includes('/repositories/'))).toBe(false);
+});
