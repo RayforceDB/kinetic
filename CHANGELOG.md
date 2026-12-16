@@ -3,7 +3,24 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.4.0
+
+- **Questions with choices** are a menu: options with a short label and
+  details, the recommended one marked, answered in one click on the board
+  (Needs you and the room), or with another answer in place. Agents and the
+  lead are told to ask this way; a question an older node's agent writes as
+  "(a) … (b) … I recommend (a)" gets its options read from the text.
+- **Topics in an item's room**: one per task plus General, with role,
+  revision, state and verdict; live ones open, ended ones folded; a strip to
+  show one; a message posted in a topic reaches that task's agent.
+- **The node says it is starting** while it installs the packages agents
+  added before, instead of "not running"; it logs why it stops
+  (`~/.kinetic/exits.log`, `status`), and its updater no longer gives up on a
+  container Docker keeps restarting.
+
+- The node image's downloads (Node, Go, Rust, Zig, uv, mise, Claude Code)
+  retry on network errors, so a hiccup at GitHub or a vendor does not fail a
+  release.
 
 - Questions with choices are a clickable menu. Options are `{label,
   detail?, recommended?}` (strings still work) on `room.ask`, the lead's

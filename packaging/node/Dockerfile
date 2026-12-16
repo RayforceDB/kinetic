@@ -45,7 +45,7 @@ ARG NODE_SHA256_AMD64=8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b
 ARG NODE_SHA256_ARM64=9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af
 RUN case "$(dpkg --print-architecture)" in \
       amd64) a=x64 sum=$NODE_SHA256_AMD64 ;; arm64) a=arm64 sum=$NODE_SHA256_ARM64 ;; *) echo unsupported; exit 1 ;; esac \
- && curl -fsSLo /tmp/node.tar.xz "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$a.tar.xz" \
+ && curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/node.tar.xz "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$a.tar.xz" \
  && echo "$sum  /tmp/node.tar.xz" | sha256sum -c - \
  && mkdir -p /opt/node && tar -xJf /tmp/node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \
  && rm -rf /tmp/node.tar.xz /opt/node/include /opt/node/share/doc /opt/node/share/man \
@@ -57,7 +57,7 @@ ARG GO_VERSION=1.27.5
 ARG GO_SHA256_AMD64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 ARG GO_SHA256_ARM64=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
 RUN case "$(dpkg --print-architecture)" in amd64) sum=$GO_SHA256_AMD64 ;; arm64) sum=$GO_SHA256_ARM64 ;; *) exit 1 ;; esac \
- && curl -fsSLo /tmp/go.tar.gz "https://go.dev/dl/go$GO_VERSION.linux-$(dpkg --print-architecture).tar.gz" \
+ && curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/go.tar.gz "https://go.dev/dl/go$GO_VERSION.linux-$(dpkg --print-architecture).tar.gz" \
  && echo "$sum  /tmp/go.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/go.tar.gz -C /usr/local --no-same-owner && rm /tmp/go.tar.gz && rm -rf /usr/local/go/test /usr/local/go/doc \
  && /usr/local/go/bin/go version
@@ -70,7 +70,7 @@ ARG RUSTUP_SHA256_ARM64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57a
 ARG RUST_TOOLCHAIN=stable
 ENV RUSTUP_HOME=/usr/local/rustup
 RUN case "$(dpkg --print-architecture)" in amd64) t=x86_64 sum=$RUSTUP_SHA256_AMD64 ;; arm64) t=aarch64 sum=$RUSTUP_SHA256_ARM64 ;; *) exit 1 ;; esac \
- && curl -fsSLo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$t-unknown-linux-gnu/rustup-init" \
+ && curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$t-unknown-linux-gnu/rustup-init" \
  && echo "$sum  /tmp/rustup-init" | sha256sum -c - && chmod 755 /tmp/rustup-init \
  && CARGO_HOME=/usr/local/cargo /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN" -c rustfmt -c clippy \
  && rm /tmp/rustup-init && rm -rf /usr/local/rustup/downloads /usr/local/rustup/tmp \
@@ -82,7 +82,7 @@ ARG ZIG_VERSION=0.17.1
 ARG ZIG_SHA256_AMD64=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
 ARG ZIG_SHA256_ARM64=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
 RUN case "$(dpkg --print-architecture)" in amd64) t=x86_64 sum=$ZIG_SHA256_AMD64 ;; arm64) t=aarch64 sum=$ZIG_SHA256_ARM64 ;; *) exit 1 ;; esac \
- && curl -fsSLo /tmp/zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/zig-$t-linux-$ZIG_VERSION.tar.xz" \
+ && curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/zig-$t-linux-$ZIG_VERSION.tar.xz" \
  && echo "$sum  /tmp/zig.tar.xz" | sha256sum -c - \
  && mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 --no-same-owner && rm /tmp/zig.tar.xz \
  && rm -rf /opt/zig/doc && ln -s /opt/zig/zig /usr/local/bin/zig && zig version
@@ -97,10 +97,10 @@ ARG MISE_SHA256_AMD64=36e459756b4bbd30597f8218d87accd675a1ce41fc3494d9e7bb751966
 ARG MISE_SHA256_ARM64=fac352988badfe4f15f86e7e1e8667918200a459e1b4720b106fecbebc0eff51
 RUN case "$(dpkg --print-architecture)" in \
       amd64) t=x86_64 m=x64 uvsum=$UV_SHA256_AMD64 misesum=$MISE_SHA256_AMD64 ;; arm64) t=aarch64 m=arm64 uvsum=$UV_SHA256_ARM64 misesum=$MISE_SHA256_ARM64 ;; *) exit 1 ;; esac \
- && curl -fsSLo /tmp/uv.tar.gz "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-$t-unknown-linux-gnu.tar.gz" \
+ && curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/uv.tar.gz "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-$t-unknown-linux-gnu.tar.gz" \
  && echo "$uvsum  /tmp/uv.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/uv.tar.gz -C /usr/local/bin --strip-components=1 --no-same-owner && rm /tmp/uv.tar.gz \
- && curl -fsSLo /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v$MISE_VERSION/mise-v$MISE_VERSION-linux-$m" \
+ && curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v$MISE_VERSION/mise-v$MISE_VERSION-linux-$m" \
  && echo "$misesum  /usr/local/bin/mise" | sha256sum -c - && chmod 755 /usr/local/bin/mise && strip /usr/local/bin/mise \
  && uv --version && mise --version
 
@@ -135,7 +135,7 @@ ENV HOME=/home/kinetic \
     MISE_DATA_DIR=/home/kinetic/.kinetic/cache/mise MISE_CACHE_DIR=/home/kinetic/.kinetic/cache/mise-cache MISE_YES=1
 # Claude Code, the official native installer (it verifies its download). CLAUDE_VERSION pins one.
 ARG CLAUDE_VERSION=stable
-RUN curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_VERSION" && claude --version
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 https://claude.ai/install.sh | bash -s "$CLAUDE_VERSION" && claude --version
 RUN git config --global user.name 'Kinetic agent' \
  && git config --global user.email 'agent@kinetic.invalid' \
  && git config --global init.defaultBranch main \
