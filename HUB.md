@@ -238,6 +238,7 @@ silently.
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
 | `KINETIC_HUB_PROJECTS_DEFAULT` | `active` | Whether a repository the GitHub App newly reaches is worked on at once (`active`) or waits until an operator turns it on (`paused`); see [Projects on and off](#projects-on-and-off). Projects the hub already has keep their state |
+| `KINETIC_HUB_RETRO` | `off` | `on`: a retrospective (role `retro`) of every draft that ends, once per draft; see [Retrospective](#retrospective) |
 | `KINETIC_HUB_DRAFT_ROUNDS` | `3` | Writer rounds an issue's draft gets after its first revision before a person must grant more (see [Drafts](#drafts)) |
 | `KINETIC_HUB_RELEASE_CHECK` | `true` | Ask GitHub for the newest Kinetic release (at start, then every 6 hours), which [nodes update to](#node-updates); the hub's own version is announced only once GitHub has published it. `false`: the hub's own version is the newest it announces |
 
@@ -914,6 +915,10 @@ into the hub binary and the same on every hub:
 | `review` | reads | review a draft revision or pull request completely, with `RAN:`/`CHECKED:` evidence |
 | `verify` | reads | check one specific claim with an executable probe |
 | `benchmark` | reads | measure performance, baseline against candidate |
+| `retro` | reads | look back at a draft that ended and recommend changes (`RECOMMEND:`); the hub opens it by itself when `KINETIC_HUB_RETRO=on`, never the lead (see [Retrospective](#retrospective)) |
+
+Roles that write and review also report problems outside their task as
+`FINDING:` lines (see [Findings](#findings)).
 
 Each file has front matter: `name`, `kind` (`reads`: its tasks report;
 `writes`: they change the code, one writer per item, its result a draft
@@ -1335,6 +1340,9 @@ methods it uses, open to any client and filtered for the caller:
 | `project.give {repo, number, role?}` | Maintainers and operators: add `kinetic`, or `kinetic:ROLE`, to the item through the App |
 | `project.set {repo, active}` | Operators (and operator tokens): turn a project on or off; a lead token's is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
 | `project.withdraw {repo, number}` | Maintainers and operators: remove the item's `kinetic` labels |
+| `findings.list {repo?, state?}` | Signed in: the findings of the projects the caller maintains (operators: every project's) |
+| `finding.file {id, why?}`, `finding.dismiss {id, why}`, `finding.reopen {id}`, `finding.merge {id, into}` | Maintainers of the finding's project and operators: file it as an issue, dismiss it, reopen a dismissed one, merge it into another. A lead token's `finding.file` is a proposal the operators decide |
+| `recommendations.list {repo?, state?}`, `recommendation.decide {id, state, note?, into?}` | Operators: what retrospectives recommend (`enabled` says whether the hub runs them), and marking one |
 
 Boards also subscribe to `roles`: `role.defined` and `role.removed` reach
 every client, prompts included, since prompts are not secret. A board signed
@@ -1385,6 +1393,8 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `node_resources {pin}` | Private live sample from one connected node, or `available:false` with a reason (including disconnected, unsupported, busy or timeout). No history. |
 | `pr_status {repo, number}`, `prs_status {repo?, state?}` | One pull request's way to a merge at its current head, or every pull request Kinetic has a part in (see Pull request status) |
 | `metrics {repo?, since?, until?}` | Merged fixes, lead times between stages, queue wait, rework, waste and cost per merged change (see Metrics) |
+| `findings_list {repo?, state?, limit?}`, `finding_file {id, why?}`, `finding_dismiss {id, why}`, `finding_merge {id, into}` | Problems agents reported outside their task; file one as an issue (from a lead token, a proposal the operators decide), dismiss or merge one (see [Findings](#findings)) |
+| `recommendations {repo?, state?, limit?}`, `recommendation_decide {id, state, note?, into?}` | What retrospectives recommend, ranked by how many items said it; mark one adopted, dismissed, open or merged (see [Retrospective](#retrospective)) |
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
 
 **Manual temp removal (Linux).** Each `node_cleanup` preview scans one batch
@@ -1844,6 +1854,8 @@ few lines in final messages, one per line, plain or in Markdown
 | `PATHS: src/a.ts, src/b/` | triage | The paths the fix is expected to touch, comma or space separated; a trailing `/` is a directory. `PATHS: none`: no change |
 | `ACCEPT: ...` | triage | One acceptance criterion per line (at most 20) |
 | `RAN: ...`, `CHECKED: ...` | a review | What it ran and with what outcome; what it read or verified against what |
+| `FINDING: <low\|medium\|high> <path[:line]> — <title>` | any role (the catalog asks fix, docs, review, triage, verify, benchmark) | A problem seen outside the task; the lines right after it are its evidence (see [Findings](#findings)) |
+| `RECOMMEND: <role:NAME\|lead\|instructions\|docs> — <change>` | retro | One concrete change for next time (see [Retrospective](#retrospective)) |
 
 - **Triage first.** Where the project has a `triage` role (hub-wide or its
   own), the lead's `item_give` of a writer on an issue with no draft and no
@@ -1887,6 +1899,92 @@ few lines in final messages, one per line, plain or in Markdown
   `prefer_agent`, the coding-agent CLI that wrote it: the node runs the task
   with it when that agent is enabled and ready there, else chooses as usual.
   Older nodes ignore the field.
+
+### Findings
+
+Agents notice problems outside their task: a bug in another module, a
+flaky test, a stale page. They report them instead of fixing them on the
+side, one line each in the final message (the catalog's `fix`, `docs`,
+`review`, `triage`, `verify` and `benchmark` ask for it):
+
+```
+FINDING: medium src/io.ts:88 — read() ignores a short read
+  read(fd, buf, 4096) returned 10 and the loop stopped
+  repro: bun test src/io.test.ts -t short
+```
+
+- **Format.** `FINDING:`, then optionally a severity (`low`, `medium` or
+  `high`; `medium` when left out), optionally a location (a path relative
+  to the repository, with `:line` if useful; `-` or nothing for none), a
+  separator (`—`, `-` or `:`) and a one-line title. The lines right after
+  it, up to a blank line or another `KEY:` line, are its evidence (at most
+  20 lines). Markdown around the word is fine. At most 20 per message; a
+  line without a title is ignored (`src/hub/quality.ts`, `findingsSaid`).
+- **Kept per project, deduplicated.** When any task finishes, its findings
+  join its project's list (`src/hub/findings.ts`). Two reports are the same
+  finding when their path (the line aside) and title, in lower case with
+  punctuation dropped, are the same: the finding then counts one more
+  report (`reports`, and which tasks in `reported_by`), keeps the highest
+  severity said, and stays in whatever state it is in. People merge two
+  findings that are the same problem in other words (`finding_merge`):
+  the merged one's reports, and later reports of its path and title, count
+  on the other.
+- **Nothing is filed by itself**, under any setting, and a finding opens no
+  task. A maintainer of the project or an operator (board, or an operator
+  token) files one as an issue (`finding_file`): the App opens an
+  unlabelled issue with the title, severity, place and evidence, the
+  finding records its URL and becomes `filed`, and like any issue it
+  becomes work only when someone gives it to agents. From a lead token,
+  `finding_file` is a proposal: a question in `#operators` (their "Needs
+  you") with `approve` and `deny`; an operator's `approve` files it as that
+  operator's change (`finding.proposal.decided`, then a note with the
+  issue's URL). Or they dismiss it with a reason (`finding_dismiss`, kept
+  as `why`; the lead may too), and a person may reopen a dismissed one.
+- **Where they show.** The board's Findings view (maintainers see their
+  projects', operators every project's), `findings_list` for the lead.
+  Events: `finding.reported`, `finding.filed`, `finding.dismissed`,
+  `finding.reopened`, `finding.merged` (private).
+
+### Retrospective
+
+Off by default; `KINETIC_HUB_RETRO=on` turns it on. When a draft ends
+(`draft.closed`: its pull request merged or closed, or its issue closed),
+the hub opens one task of the built-in role `retro` (kind `reads`) on the
+draft's issue, once per draft (`src/hub/retro.ts`). Its instructions are
+the record of the work, built by the hub: how the draft ended and its pull
+request, the revisions with their files, every task on the issue and its
+pull request with role, state, verdict, attempts, tokens, cost and why,
+and the newest 60 messages of the item's rooms. The retro says how it
+went, ends with a verdict, and gives concrete changes for next time on
+`RECOMMEND:` lines:
+
+```
+RECOMMEND: role:fix — run the focused tests before the whole suite
+RECOMMEND: lead — give triage first on issues that name more than one module
+```
+
+`about` is `role:NAME` (that role's prompt), `lead` (how the lead gives and
+orders work), `instructions` (what tasks of this kind should be told) or
+`docs` (the project's documentation); anything else counts as `other`.
+
+- **Collected and ranked.** Each recommendation is kept per project, one
+  per `about` and normalized text, with the items whose retro said it.
+  `recommendations` (the lead) and the board's Recommendations view (the
+  operators) rank them by how many items said them: one item is an
+  anecdote, several a pattern. The lead turns recurring ones into a role
+  proposal (`role_define`, which the operators decide) or instructions,
+  and marks them (`recommendation_decide`: `adopted` with a note on what
+  was done, `dismissed` with why, `open` again, or `merged` into another).
+  A recommendation changes nothing by itself.
+- **No work for its own sake.** A retro runs once per ended draft and only
+  when the hub runs them; the lead never gives one (`item_give` refuses
+  `retro`). Closing its item does not cancel it (it looks back at an item
+  that ended); withdrawing its label does. Its cost is the item's like any
+  task's, shown per item in `recommendations` (`said_on[].retro_cost`) and
+  apart from the work in `metrics` (`outcomes.retro {tasks, tokens,
+  cost_usd}`; not counted in `per_merged_fix`, `cost_usd.per_merged` or
+  `discarded`).
+- Events: `retro.opened`, `recommendation.said`, `recommendation.decided`.
 
 ### Pull request status
 
@@ -1984,6 +2082,7 @@ each project:
 | `outcomes.drafts_merged`, `merged_as_published {count, share}` | Drafts whose pull request merged in the window, and those with no revision after their pull request opened |
 | `outcomes.drafts_closed_unmerged` | Drafts closed in the window without a merge |
 | `outcomes.per_merged_fix {tasks, tokens, rounds}` | Per merged draft: the tasks on its issue and pull request, their tokens, and its writer rounds (revisions after the first) |
+| `outcomes.retro {tasks, tokens, cost_usd}` | Retrospectives opened in the window and what they cost, apart from the work (see [Retrospective](#retrospective)) |
 | `outcomes.discarded {superseded, stale, kept_off_draft, closed_unmerged, tasks, share, duplicate_refusals}` | The window's tasks whose work went nowhere: superseded, stale, kept off a draft (`draft.kept`), on a draft closed unmerged; `tasks` counts each once and `share` is of the tasks opened. `duplicate_refusals`: the lead's `item_give` answered `already` or refused for a live writer |
 | `activity.queue_wait` | From a task opening to its first agent, for the window's tasks |
 | `activity.tasks {opened, done}`, `activity.rework {revise_tasks, per_merged}` | Finished changes to pull requests (a patch on a pull request's task) are rounds of rework |

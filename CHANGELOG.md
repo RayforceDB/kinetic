@@ -21,8 +21,31 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   labels. `KINETIC_HUB_PROJECTS_DEFAULT=paused` makes repositories the App
   newly reaches wait for an operator.
 
+- **Findings.** Agents report problems they notice outside their task as
+  `FINDING: <low|medium|high> <path[:line]> — <title>` lines, with evidence
+  on the lines after (the catalog's `fix`, `docs`, `review`, `triage`,
+  `verify` and `benchmark` ask for them). The hub keeps them per project,
+  deduplicated by path and title, with how many tasks reported each. A
+  maintainer or operator files one as an unlabelled GitHub issue, dismisses
+  it with a reason, reopens or merges it, on the board's new Findings view
+  or over MCP (`findings_list`, `finding_file`, `finding_dismiss`,
+  `finding_merge`); the lead's `finding_file` is a proposal an operator
+  approves in Needs you. Nothing is filed, and no task opened, by itself.
+
+- **Retrospectives** (off by default; `KINETIC_HUB_RETRO=on`). When a draft
+  ends, the hub opens one task of the new built-in role `retro` on its
+  issue with the record of the work (revisions, tasks with verdicts and
+  cost, the room). Its `RECOMMEND: <role:NAME|lead|instructions|docs> —
+  <change>` lines are collected per project, deduplicated and ranked by how
+  many items said them: `recommendations` and `recommendation_decide` for
+  the lead, the board's Recommendations view for operators. A retro is
+  never given by the lead and survives its item's close; `metrics` shows its
+  cost apart (`outcomes.retro`).
+
 Upgrading: every existing project stays on (schema version 23 adds the
-switch). `/api/v1/projects` and the board's snapshot say `paused` per
+switch); schema version 24 adds findings and recommendations. The hub
+installs the `retro` role and new versions of six catalog roles (the
+`FINDING:` line). `/api/v1/projects` and the board's snapshot say `paused` per
 project; nodes' project pickers leave paused projects out.
 
 ## 1.2.2

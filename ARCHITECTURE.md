@@ -212,6 +212,25 @@ socket that misses two pings is closed. A closed socket is the event
   criteria. `done()` counts an unevidenced `approve` on a draft review as
   `comment`. `metrics` separates outcomes (merged drafts, discarded work)
   from activity counters.
+- **Findings** (`findings.ts`, HUB.md Findings). After every `task.done`
+  the hub reads `FINDING:` lines in the output (`quality.ts`,
+  `findingsSaid`) and records them in `finding`, one row per project, path
+  and normalized title (`finding_report`: which tasks said it); a merged
+  finding points at the one it was merged into, so later reports land
+  there. Nothing is filed by itself: `file()` opens an unlabelled issue
+  through the App (`project-items.ts`, `createIssue`) only from a
+  maintainer's or operator's call (bus `finding.file`, MCP `finding_file`);
+  a lead token's is a proposal in `#operators` (`proposals.ts`, kind
+  `finding`), filed when an operator approves.
+- **Retrospectives** (`retro.ts`, HUB.md Retrospective), with
+  `KINETIC_HUB_RETRO=on`: on `draft.closed` the hub opens one task of the
+  built-in role `retro` on the draft's issue (its `task.draft` the ended
+  draft, no `draft_rev`), its instructions the record (revisions, tasks with
+  verdicts and cost, the item's rooms). `coordinator.cancelItem` spares it
+  when the item closes. Its `RECOMMEND:` lines (`recommendationsSaid`) go
+  to `recommendation`, one per project, `about` and normalized text, with
+  `recommendation_report` per retro task and item; lists rank by distinct
+  items. `metrics` counts retros apart (`outcomes.retro`).
 - **Pipeline rules** (`rules.ts`) open routine follow-ups without anyone
   assigning them: on a trigger (`draft.revised`, `pull_request.opened`, `.kinetic`,
   `.synchronize`, `issue.labeled:LABEL`, `task.done:ROLE`, ...) for an item
