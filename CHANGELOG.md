@@ -5,6 +5,31 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- Review reports stay in Kinetic task rooms instead of generating GitHub
+  comments on each check.
+- A correction on one of Kinetic's pull requests no longer opens another
+  pull request against it (stacks such as a follow-up to a follow-up, #80).
+  A pull request task's patch is appended as one commit, credited to every
+  contributor, to the branch of the Kinetic pull request it was done for,
+  only when that pull request is from the same repository, on the
+  `kinetic/task-N` branch whose task recorded this very pull request, open,
+  and still at the head the task was given; the branch only moves forward,
+  never forced. Anything else (a person's or a fork's pull request, a
+  lookalike branch, a closed one, a branch that moved) leaves the patch
+  and the reason it was not pushed on the hub
+  (`task.publish_skipped {step: correction}`). The commit is kept on the task
+  before the branch moves, so a lost answer, a crash or a restart never
+  writes a second one, also when commits were pushed on top meanwhile; two
+  of Kinetic's writers on one pull request take turns. The receipt
+  (`task.published {kind: correction, url, pull, sha}`, `correction`,
+  `correction_sha`, `corrected_at`) is the correction's own: the pull request
+  stays the result of the task that opened it. The new head makes earlier
+  verdicts stale (not the correction's own) and reruns the review once; a
+  label that stays on the pull request no longer replays a role that wrote a
+  patch there on each push or restart (add the label again, `item_give` or
+  a rule to ask for another correction). Pull request tasks finished before
+  the upgrade are published the same way, and branches an older hub left for
+  them are left alone. Issue patches still open pull requests. Schema version 16.
 - A reinstalled node no longer leaves its old self on the board as a second,
   offline node beside the new one. Nodes report which machine they run on
   (`ready`'s `machine`: SHA-256 of the owner's login and the host's name,
@@ -16,7 +41,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   forget an offline node ("Forget this node", `node.forget {pin}`). Older
   nodes, which do not say their machine: once their owner has a node online,
   their offline nodes not seen for an hour fold under "N earlier nodes".
-  Schema version 16.
+  Schema version 15.
 - `kinetic status --json` prints the status as one JSON object on one line for
   scripts and monitoring (#16): pairing, hub and key, enabled/paused and why no
   work is taken, the enabled agents with their model and quota (`until` in
@@ -140,7 +165,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   and thrown-away work, tokens and cost per merged change. The board shows
   them on a project's page to its maintainers and operators, and on
   Everything to operators.
-- Database schema version 15 (`item.head_at`, `task.verdict`, `pr_state`;
+- Database schema version 14 (`item.head_at`, `task.verdict`, `pr_state`;
   the default review role gets the verdict line unless it was changed); the
   hub migrates on start.
 
@@ -174,7 +199,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   frees while it lasts, at most every 30 seconds, so the brain refills the
   queue before agents sit idle; `hub.idle` stays. Operators see the reserve
   on the board beside the roles.
-- Database schema version 14 (`rule`, `rule_task`, `task.stale_at`); the hub
+- Database schema version 13 (`rule`, `rule_task`, `task.stale_at`); the hub
   migrates on start.
 - Nodes update themselves. The hub tells every node the newest release (its
   own version, or a newer one on GitHub, asked at start and every 6 hours and
@@ -246,7 +271,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   hub assigns such a task only to a node that has them, through the same
   eligibility check `capacity` uses; `capacity` and `hub.idle` say when open
   tasks need what no free node has ("2 open tasks need python; no free node
-  has it"). `task.required` events record each change. Schema version 13.
+  has it"). `task.required` events record each change. Schema version 12.
 
 ## 1.0.2
 
@@ -270,7 +295,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   model or the one in the CLI's config. `task.usage` gains `models`
   (`{model: tokens}`), `ready`'s `agents_detail[].model` is the chosen one
   (`default` when the CLI decides). The hub keeps them per attempt (schema
-  version 12) and shows them on the board's task page, node cards (each
+  version 11) and shows them on the board's task page, node cards (each
   agent's chosen and last actual model), running tasks and people pages; in
   `/api/v1/work` and `/api/v1/contributors` (`models`); and in `capacity`
   (`by_agent[].models`, `nodes[].models`) and `nodes_list` for the brain.

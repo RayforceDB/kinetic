@@ -41,7 +41,7 @@ hub hears about labels through its webhook.
    - Metadata: read
    - Contents: read and write (to push a branch with an agent's change,
      merge pull requests and delete Kinetic's merged branches)
-   - Issues: read and write (to comment the result on an issue, add or
+   - Issues: read and write (to post explicit comments, add or
      remove labels when work is given from the board or by the brain, and
      close or reopen issues)
    - Pull requests: read and write (to comment on pull requests, open
@@ -421,7 +421,19 @@ secret set:
     default role for its kind (`review` for a pull request, `fix` for an
     issue); `kinetic:NAME` opens one with role NAME, if the hub has that role.
     A new push to a pull request (`synchronize`) supersedes its live tasks and
-    tells their agents to stop; new tasks open at the new head. Removing the
+    tells their agents to stop. A persistent label requests a fresh pass at
+    each new head, except after a writer has produced a patch on that pull
+    request (even if publication was skipped). Re-add the label or use
+    `item_give` to explicitly request another pass. A rule can request the
+    writer at a later head, but not replay it on its own correction.
+
+    The writer roles are `fix`, `revise`, `writer`, `docs`, `refactor` and
+    `perf`. Use `writer-` for custom writers, followed by a letter or digit.
+    A `review` or `audit` segment always denotes a check. Reserve writer names
+    for writers, never review gates. Other roles require a fresh pass;
+    their patches stay on the hub. A verdict cannot change a role's class:
+    a pushed correction counts as the writer's work at that SHA, but its
+    verdict belongs only to the original head. Removing the
     label, or closing the item, cancels its tasks. Draft pull requests wait
     until they are ready for review.
 - **Start-up reconciliation**, once: the registry is synced with GitHub, every
@@ -429,24 +441,48 @@ secret set:
   tasks whose label or item is gone are cancelled. Finished tasks not yet
   published are published. There are no periodic loops.
 - **Publishing**, the moment a task is done (`task.done`):
-  - a non-empty final patch becomes a branch `kinetic/task-ID`, created by the
-    app from the task's commit with the patch applied, and a pull request
-    "Fix #N: title" (for an issue, into the default branch; for a pull
-    request, into its head branch when it is in the same repository,
-    otherwise its base). The commit has a `Co-authored-by: login
-    <ID+login@users.noreply.github.com>` trailer for every contributor, so
-    GitHub credits each of them.
-  - the final text is posted as a comment on the pull request or issue,
-    headed "Kinetic ROLE · contributed by a, b", each name a link to that
-    person's profile rather than an @mention, so contributors are not
-    notified of every result. It carries the new pull request's link.
-    @mentions and #references in agent output are neutralized.
+  - an issue's non-empty final patch becomes a branch `kinetic/task-ID`,
+    created by the app from the task's commit with the patch applied, and a
+    pull request "Fix #N: title" into the default branch. The commit has a
+    `Co-authored-by: login <ID+login@users.noreply.github.com>` trailer for
+    every contributor, so GitHub credits each of them.
+  - a pull request's task never opens another pull request (no stack of
+    follow-ups on follow-ups): its patch is a **correction**, one commit
+    (credited the same way) appended to the branch of that pull request, so
+    the change stays in one place for review. Only when all of these hold:
+    the pull request is from the same repository, its head branch is
+    `kinetic/task-N` and task N's recorded publication (`pull_url`) is this
+    very pull request; it is open; the task was given for that branch; and
+    the branch is still at the head the task was done for. The branch moves
+    only forward (a ref update without `force`), so work pushed meanwhile
+    is never overwritten. Otherwise nothing is written to the repository:
+    the hub records the reason, the patch stays
+    with the task (`task_get`), and the skip is a private
+    `task.publish_skipped {reason: not-writer | not-kinetic | moved | item-closed | patch | superseded | prior-correction,
+    step: correction, sha?}`. The commit is kept on the task
+    (`correction_sha`, `correction: pending`) before the branch moves, so a
+    retry after a lost answer, a crash or a restart reuses it: found on the
+    branch, or under commits pushed on top of it since (the branch is never
+    moved back), it is recorded as pushed; never a second commit.
+    Corrections of one pull request run one at a time. The receipt is the
+    correction's own (`correction: pushed`, `corrected_at`, and a public
+    `task.published {kind: correction, url, pull, sha}`): the pull request
+    remains the result of the task that opened it (`pull_url`, `result.*`).
+    GitHub's `synchronize` for the new head then makes earlier results
+    stale. A writer need not repeat its own correction, but a review or
+    audit must run again even when it supplied the patch. When resuming
+    older work, the hub checks for an unrecorded follow-up pull request
+    and restores its link instead of applying the same patch twice.
+  - Reports on both issues and pull requests stay in the task room.
+    Read the report there or in the task's output. No automatic GitHub
+    comment is needed for a review verdict or a correction receipt.
   - the hub reads only what the patch touches: the task's commit
     (`git/commits`), the directories along each patched path one at a time
     (never the whole tree, which on a large repository is more than one
     GitHub response holds) and those files, each up to 32 MiB.
-  - both steps are idempotent: the branch is named after the task and the
-    comment carries a hidden marker, so a crash never posts twice. A failure
+  - The branch name identifies the task. The hub records the room note
+    separately from GitHub publication so a retry can recover a missing
+    pull request or correction without repeating the report. A failure
     is recorded on the task (`publish_tries`, `publish_error`), written as a
     private `task.publish_failed {error, tries, retry_at?}`, and tried again
     once per failure after 1 minute, 5 minutes, 30 minutes and 2 hours (and
@@ -460,9 +496,7 @@ secret set:
     that same id. A patch that cannot be applied (a binary delta, a changed,
     deleted or corrupt binary file, one over the limits, a hunk that does not
     match) is refused as a whole before anything of it is written, with a
-    warning; the comment is still posted. `task_republish` on such a task,
-    once its patch can be applied, opens the pull request without posting
-    a second comment.
+    warning. Once the patch can be applied, `task_republish` can retry it.
   - a retry, and the resumption at start, publish only what is still wanted.
     They skip a task whose result is `stale` (its pull request moved to a
     newer head), `superseded` (newer work for the same role on the item is
@@ -470,17 +504,24 @@ secret set:
     has an open or merged pull request that fixes it: another of Kinetic's,
     or anyone's whose description says "Fixes #N", from the issue's timeline
     on GitHub) or `too-old` (finished more than 24 hours ago).
-  - before opening a pull request, the hub reads the target branch: when it
+  - before opening an issue's pull request, the hub reads the target branch: when it
     has moved past the task's commit and already has every hunk of the patch
     (each hunk's new lines in one piece, wherever they moved, and none of the
     lines it removes; deleted files gone), the change landed another way and
-    is not proposed again (`already-applied`). An issue's task is then not
-    published at all; a pull request's task still posts its comment.
+    is not proposed again (`already-applied`): the task is not published at
+    all.
   - a skipped task is written as a private `task.publish_skipped {reason,
     detail, step?}`, its `publish_error` says `Skipped (REASON): ...`, and it
     is not tried again by itself. `task_republish` publishes it (it answers
     `skipped: REASON` if it is skipped again); `force` publishes a stale
-    result and a patch the target branch seems to have already.
+    result and a patch the target branch seems to have already. A published
+    pull request task whose correction was not pushed is tried again by
+    `task_republish` under the same checks (`force` skips none of them),
+    without posting a GitHub comment.
+    A successful private report (`published: true`) is not proof of a push.
+    Check the correction receipt and the private skip event. A reopened writer
+    with an earlier correction returns `skipped: prior-correction` for its
+    replacement patch. Assign a new writer at the current head instead.
   - subtasks are not published: their results return to the task that
     spawned them, and their contributors are credited on its result.
 

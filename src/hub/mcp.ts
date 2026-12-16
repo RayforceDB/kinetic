@@ -270,8 +270,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const told=text!==undefined?instruct(n,text,a.append===true,c):null;
     return {task:String(n),...told??{},...required?{requires:required.requires,needs:required.needs}:{}};
    }},
-  'task_republish':{description:'Publish a finished task again from the start: its pull request (for a patch) and its comment, as when it finished. Resets the failed tries and the error (publish_tries, publish_error; a failure retries by itself after 1 min, 5 min, 30 min and 2 h, then waits for this). Nothing is posted twice: an existing branch, pull request or comment is found again. A published task whose patch did not become a pull request (its comment is out) gets the pull request now, without a second comment. Refused with the reason for a subtask, a task that is not done (superseded, cancelled, ...), or (unless force) a stale one whose pull request moved past its head. Retries and the resumption at start skip work nobody wants any more (stale, superseded, item closed, issue already fixed by a pull request, finished over 24 h ago: task.publish_skipped); this publishes it. A patch the target branch already has is skipped too (result skipped: already-applied) unless force. Use it instead of rebuilding a patch by hand.',
-   inputSchema:obj({task:taskId,force:{...B,description:'Publish a stale result anyway (it is marked stale on GitHub)'}},['task']),
+  'task_republish':{description:'Retry a finished top-level task from its saved patch. Reports stay in the private task room; no GitHub comment is posted. An issue patch may open a pull request. A PR patch never opens another PR: only a writer on a verified open Kinetic branch at the assigned head can push a correction. Existing receipts are reconciled first. Returns the result or a skip reason.',
+   inputSchema:obj({task:taskId,force:{...B,description:'Allow a stale result or an apparently applied issue patch. Does not bypass correction checks.'}},['task']),
    run:async(a,c)=>{
     if(!options.publish)throw new ToolError('Not available');
     const n=id(a.task);

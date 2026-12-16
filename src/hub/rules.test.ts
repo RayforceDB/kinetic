@@ -115,8 +115,9 @@ test('a task finishing after its pull request moved is stale, and its result say
   // The live review was not superseded (nothing opened at the new head); it finishes on the old one.
   await c.request('task.done',{task:a.task,attempt:1,output:'Fine at the old head.',patch:''});
   expect(events(h,'task.stale')).toEqual([{subject:a.task,repo,number:20,ref:head1,head:head2}]);
-  await until(()=>(gh.comments.get(`${repo}#20`)??[]).length===1);
-  expect(gh.comments.get(`${repo}#20`)![0]!.body).toContain(`**Stale:** this was written for \`${head1.slice(0,12)}\``);
+  await h.hub.publish.idle();
+  expect(gh.comments.size).toBe(0);
+  expect(events(h,"room.message").find(e=>e.report===Number(a.task)).text).toContain(`**Stale:** this was written for \`${head1.slice(0,12)}\``);
  }finally{await h.stop()}
 });
 

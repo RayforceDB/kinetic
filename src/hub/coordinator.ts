@@ -9,13 +9,17 @@ import type {Emit,HubEvent,Store} from './store';
 // Nothing here waits or polls: pump() hands open tasks to free agents and is
 // called whenever an event could have made an assignment possible.
 
+// GitHub receipts belong to the task, not to a later result after task_reopen.
+export const redoneSQL=`EXISTS (SELECT 1 FROM event WHERE subject=CAST(task.id AS TEXT)
+ AND type='task.reopened' AND json_extract(data,'$.from')='done')`;
 export const maxFailures=3;
 export type TaskState='open'|'assigned'|'waiting'|'done'|'superseded'|'abandoned'|'cancelled';
 export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:string|null,target:string|null,role:string,title:string,body:string|null,
  author_id:number|null,state:TaskState,priority:number,failures:number,attempts:number,patch:string,output:string|null,
  comment_url:string|null,pull_url:string|null,published_at:number|null,publish_tries:number,publish_error:string|null,created_at:number,ended_at:number|null,compacted:number,
  parent:number|null,depth:number,prompt:string|null,budget_tokens:number|null,instructions:string|null,
- merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null,verdict?:Verdict|null};
+ merged_at:number|null,closed_at:number|null,review_state:string|null,checks:string|null,requires:string|null,stale_at:number|null,verdict?:Verdict|null,
+ correction_sha?:string|null,correction?:'pending'|'pushed'|'skipped'|null,corrected_at?:number|null};
 export type Verdict='approve'|'changes'|'comment';
 // A result's verdict: the last line of its final message that reads VERDICT: approve, changes or comment
 // (Markdown emphasis or a code span around it is fine); null when it gives none.
