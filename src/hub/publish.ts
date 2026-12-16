@@ -397,7 +397,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      if(t.kind==='pr'&&t.correction==='pending'&&t.correction_sha&&!t.corrected_at){
       try{
        const sha=await serial(`${t.repo.toLowerCase()}#${t.number}`,()=>correct(t,inst,'observe-only'));
-       saveCorrection(t,sha);
+       saveCorrection(t,sha);return report(t);
       }catch(e){if(!(e instanceof Skipped))throw e}
      }
      return skip(t,s);

@@ -88,6 +88,7 @@ test(`lost PATCH recovery: ${role} correction ${position}`,async()=>{
   const t=h.hub.coord.task(id)!;
   if(position==='head'||position==='ancestor'||position==='closed-head'||position==='merged-ancestor'){
    expect(t.correction).toBe('pushed');
+   expect(t.publish_error).toBeNull();
    expect(t.corrected_at).not.toBeNull();
    expect(receipts).toEqual([expect.objectContaining({kind:'correction',sha,url:`https://github.com/${repo}/pull/1000/commits/${sha}`})]);
   }else{
