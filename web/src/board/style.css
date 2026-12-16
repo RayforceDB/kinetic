@@ -940,3 +940,9 @@ body { background: var(--bg); color: var(--ink); }
 .finding .actions:empty { display: none; }
 .finding pre.evidence { margin: 6px 0; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; font: 0.75rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow: auto; }
 .filters { display: inline-flex; gap: 8px; }
+
+/* An action's short answer in place of a browser dialog (learn.tsx, Ask). */
+.inline-ask { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.inline-ask input { min-width: 18rem; max-width: 100%; }
+/* The paused projects, folded under the ones Kinetic works on (nav.tsx, SideProjects). */
+.side-toggle.side-sub { margin-top: 6px; font-size: 0.6875rem; opacity: 0.8; }

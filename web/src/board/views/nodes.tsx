@@ -277,13 +277,11 @@ export function NodeView({ pin }: { pin: string }) {
   const { data, error, reload } = useLive<Detail>("node.get", { pin }, signedIn);
   const [busy, setBusy] = useState("");
   const forget = async () => {
-    if (!confirm("Forget this node? It disappears from the Nodes view; its attempts and credit stay. If it connects again, it shows again.")) return;
     setBusy("forget");
     try { await call("node.forget", { pin }); reload(); } catch (e) { alert((e as Error).message); } finally { setBusy(""); }
   };
   const act = async (what: "hold" | "release" | "update", hold?: boolean) => {
     if (what === "release" && !confirm("Hand back every task this node runs? Its agents stop after a last checkpoint and the tasks go to other agents.")) return;
-    if (what === "update" && !confirm("Update this node? It takes no new work, lets its running tasks finish (at most 2 hours), then its computer installs the new release and starts it again.")) return;
     setBusy(what);
     try { await call(what === "hold" ? "node.hold" : what === "update" ? "node.update" : "node.release", what === "hold" ? { pin, hold } : { pin }); reload(); } catch (e) { alert((e as Error).message); } finally { setBusy(""); }
   };

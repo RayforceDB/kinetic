@@ -30,18 +30,21 @@ function useTotals() {
 export function ProjectSwitch({ repo }: { repo: string }) {
   const { paused, viewer } = useHub();
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const off = paused.has(repo.toLowerCase());
   if (!viewer.operator) return off ? <span className="badge" title="An operator paused it: Kinetic takes in no work here until it is on again">Paused</span> : null;
   const flip = async () => {
-    if (!off && !confirm(`Pause ${repo}? Kinetic takes in no new work there and its queued tasks wait; live tasks finish.`)) return;
-    setBusy(true);
-    try { await call("project.set", { repo, active: off }); } catch (e) { alert((e as Error).message); } finally { setBusy(false); }
+    setBusy(true); setError("");
+    try { await call("project.set", { repo, active: off }); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   return (
+    <>
     <button type="button" role="switch" aria-checked={!off} className={`switch${off ? "" : " on"}`} disabled={busy} onClick={flip}
       title={off ? "Paused: turn it on to take in its labelled items" : "On: Kinetic works on it; pause to stop new work"}>
       <span className="switch-knob" aria-hidden="true" /> {off ? "Paused" : "On"}
     </button>
+    {error && <span className="error inline small" role="alert">{error}</span>}
+    </>
   );
 }
 

@@ -1,5 +1,5 @@
 import * as L from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { callWhenLive, call, signInUrl, useHub } from "../hub";
 import { ago, cost } from "../format";
 import { projectPath, taskPath } from "../route";
@@ -30,8 +30,30 @@ function useList<T>(method: string, params: Record<string, unknown>, key: string
   return { data, error, reload: () => setN((x) => x + 1) };
 }
 
-async function act(method: string, params: Record<string, unknown>, done: () => void) {
-  try { await call(method, params); done(); } catch (e) { alert((e as Error).message); }
+async function act(method: string, params: Record<string, unknown>, done: () => void, fail: (m: string) => void) {
+  try { await call(method, params); done(); } catch (e) { fail((e as Error).message); }
+}
+
+// A button that opens a short text field in place: what the action needs (a reason, a number), then Done.
+// No browser dialogs. required: Done waits for text; otherwise an empty answer is fine.
+function Ask({ label, icon, placeholder, required, busy, numeric, onDone }: {
+  label: string; icon: ReactNode; placeholder: string; required?: boolean; busy: boolean; numeric?: boolean;
+  onDone: (text: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  if (!open) return <button type="button" className="btn small" disabled={busy} onClick={() => setOpen(true)}>{icon} {label}</button>;
+  const ok = !required || text.trim().length > 0;
+  const done = () => { if (!ok) return; onDone(text.trim()); setOpen(false); setText(""); };
+  return (
+    <span className="inline-ask">
+      <input className="small" autoFocus aria-label={label} placeholder={placeholder} value={text} inputMode={numeric ? "numeric" : undefined}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter") done(); if (e.key === "Escape") { setOpen(false); setText(""); } }} />
+      <button type="button" className="btn small" disabled={busy || !ok} onClick={done}>{label}</button>
+      <button type="button" className="btn small quiet" onClick={() => { setOpen(false); setText(""); }}>Cancel</button>
+    </span>
+  );
 }
 
 function Filter<T extends string>({ value, options, onChange, label }: { value: T; options: readonly T[]; onChange: (v: T) => void; label: string }) {
@@ -40,7 +62,8 @@ function Filter<T extends string>({ value, options, onChange, label }: { value: 
 
 function FindingItem({ f, reload }: { f: Finding; reload: () => void }) {
   const [busy, setBusy] = useState(false);
-  const run = (method: string, params: Record<string, unknown>) => { setBusy(true); void act(method, { id: f.id, ...params }, reload).finally(() => setBusy(false)); };
+  const [error, setError] = useState("");
+  const run = (method: string, params: Record<string, unknown>) => { setBusy(true); setError(""); void act(method, { id: f.id, ...params }, reload, setError).finally(() => setBusy(false)); };
   return (
     <li className="finding">
       <p>
@@ -60,12 +83,13 @@ function FindingItem({ f, reload }: { f: Finding; reload: () => void }) {
       {f.state === "merged" && <p className="small muted">Merged into #{f.merged_into}</p>}
       <p className="actions">
         {f.state === "open" && <>
-          <button type="button" className="btn small" disabled={busy} onClick={() => { const why = prompt(`File "${f.title}" as an issue of ${f.repo}? It is unlabelled: no work starts. Why (optional):`); if (why !== null) run("finding.file", why.trim() ? { why: why.trim() } : {}); }}><L.FilePlus2 aria-hidden="true" /> File issue</button>
-          <button type="button" className="btn small" disabled={busy} onClick={() => { const why = prompt("Why dismiss it?"); if (why?.trim()) run("finding.dismiss", { why: why.trim() }); }}><L.X aria-hidden="true" /> Dismiss</button>
-          <button type="button" className="btn small" disabled={busy} onClick={() => { const into = Number(prompt("Merge into which finding (its number)?")); if (Number.isSafeInteger(into) && into > 0) run("finding.merge", { into }); }}><L.Merge aria-hidden="true" /> Merge</button>
+          <Ask label="File issue" icon={<L.FilePlus2 aria-hidden="true" />} busy={busy} placeholder="Why (optional): it opens an unlabelled issue, no work starts" onDone={(why) => run("finding.file", why ? { why } : {})} />
+          <Ask label="Dismiss" icon={<L.X aria-hidden="true" />} busy={busy} required placeholder="Why dismiss it?" onDone={(why) => run("finding.dismiss", { why })} />
+          <Ask label="Merge" icon={<L.Merge aria-hidden="true" />} busy={busy} required numeric placeholder="Into finding number…" onDone={(n) => { const into = Number(n.replace(/^#/, "")); if (Number.isSafeInteger(into) && into > 0) run("finding.merge", { into }); else setError("A finding's number, such as 12."); }} />
         </>}
         {f.state === "dismissed" && <button type="button" className="btn small" disabled={busy} onClick={() => run("finding.reopen", {})}><L.RotateCcw aria-hidden="true" /> Reopen</button>}
       </p>
+      {error && <p className="error small">{error}</p>}
     </li>
   );
 }
@@ -107,7 +131,8 @@ export function FindingsView() {
 
 function RecommendationItem({ r, reload }: { r: Recommendation; reload: () => void }) {
   const [busy, setBusy] = useState(false);
-  const decide = (state: string, note?: string) => { setBusy(true); void act("recommendation.decide", { id: r.id, state, ...note ? { note } : {} }, reload).finally(() => setBusy(false)); };
+  const [error, setError] = useState("");
+  const decide = (state: string, note?: string) => { setBusy(true); setError(""); void act("recommendation.decide", { id: r.id, state, ...note ? { note } : {} }, reload, setError).finally(() => setBusy(false)); };
   const spent = r.said_on.reduce((n, x) => n + x.retro_cost.cost_usd, 0);
   return (
     <li className="finding">
@@ -125,11 +150,12 @@ function RecommendationItem({ r, reload }: { r: Recommendation; reload: () => vo
       {r.state === "merged" && <p className="small muted">Merged into #{r.merged_into}</p>}
       <p className="actions">
         {r.state === "open" && <>
-          <button type="button" className="btn small" disabled={busy} onClick={() => { const note = prompt("Adopted: what was done (a role proposal, instructions, docs)?"); if (note !== null) decide("adopted", note.trim() || undefined); }}><L.Check aria-hidden="true" /> Adopted</button>
-          <button type="button" className="btn small" disabled={busy} onClick={() => { const note = prompt("Why dismiss it?"); if (note?.trim()) decide("dismissed", note.trim()); }}><L.X aria-hidden="true" /> Dismiss</button>
+          <Ask label="Adopted" icon={<L.Check aria-hidden="true" />} busy={busy} placeholder="What was done (optional): a role proposal, instructions, docs" onDone={(note) => decide("adopted", note || undefined)} />
+          <Ask label="Dismiss" icon={<L.X aria-hidden="true" />} busy={busy} required placeholder="Why dismiss it?" onDone={(note) => decide("dismissed", note)} />
         </>}
         {(r.state === "adopted" || r.state === "dismissed") && <button type="button" className="btn small" disabled={busy} onClick={() => decide("open")}><L.RotateCcw aria-hidden="true" /> Reopen</button>}
       </p>
+      {error && <p className="error small">{error}</p>}
     </li>
   );
 }

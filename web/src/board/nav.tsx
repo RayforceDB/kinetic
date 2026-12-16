@@ -94,16 +94,40 @@ export function SideNav({ route }: { route: Route }) {
 function SideProjects({ route }: { route: Route }) {
   const s = useHub();
   const [open, setOpen] = usePref("kinetic.board.projects", true);
+  const [pausedOpen, setPausedOpen] = usePref("kinetic.board.projects.paused", false);
   const [q, setQ] = useState("");
   if (!s.projects.length) return null;
   const cards = [...s.work.values()];
-  // Projects Kinetic works on first; the paused ones after them.
+  // The projects Kinetic works on; the paused ones fold away below them.
   const off = (p: string) => s.paused.has(p.toLowerCase());
-  const list = s.projects.filter((p) => !q || p.toLowerCase().includes(q.toLowerCase())).sort((a, b) => Number(off(a)) - Number(off(b)));
+  const match = (p: string) => !q || p.toLowerCase().includes(q.toLowerCase());
+  const active = s.projects.filter((p) => !off(p) && match(p));
+  const paused = s.projects.filter((p) => off(p) && match(p));
+  const row = (p: string) => {
+    const mine = cards.filter((c) => c.repo.toLowerCase() === p.toLowerCase());
+    const doing = mine.filter((c) => c.state === "assigned").length;
+    const todo = mine.filter((c) => c.state === "open").length;
+    const waiting = mine.filter((c) => c.state === "waiting").length;
+    const [owner, name] = p.split("/");
+    return (
+      <li key={p}>
+        <Link to={projectPath(p)} className={route.view === "project" && route.repo.toLowerCase() === p.toLowerCase() ? "on" : undefined} label={`${p}${off(p) ? " (paused)" : ""}: ${doing} in progress, ${todo} to do`}>
+          <Avatar login={owner!} size={18} />
+          <span className={`side-text ellipsis${off(p) ? " muted" : ""}`}><span className="muted">{owner}/</span>{name}</span>
+          {waiting > 0 ? <span className="mini-count hot" title="Waiting on a person">{waiting}</span>
+            : doing > 0 ? <span className="mini-count live" title="In progress"><span className="dot live" />{doing}</span>
+            : todo > 0 ? <span className="mini-count" title="To do">{todo}</span> : null}
+        </Link>
+      </li>
+    );
+  };
+  // A search looks in the paused ones too.
+  const showPaused = pausedOpen || (!!q && paused.length > 0);
+  const total = s.projects.filter((p) => !off(p)).length;
   return (
     <div className="side-group side-extra">
       <button type="button" className="side-label side-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-        Projects <span className="muted">{s.projects.length}</span>
+        Projects <span className="muted">{total}</span>
         <ChevronDown aria-hidden="true" className={open ? "" : "shut"} />
       </button>
       {open && (
@@ -116,27 +140,19 @@ function SideProjects({ route }: { route: Route }) {
             </label>
           )}
           <ul className="side-projects">
-            {list.slice(0, q ? 50 : 12).map((p) => {
-              const mine = cards.filter((c) => c.repo.toLowerCase() === p.toLowerCase());
-              const doing = mine.filter((c) => c.state === "assigned").length;
-              const todo = mine.filter((c) => c.state === "open").length;
-              const waiting = mine.filter((c) => c.state === "waiting").length;
-              const [owner, name] = p.split("/");
-              return (
-                <li key={p}>
-                  <Link to={projectPath(p)} className={route.view === "project" && route.repo.toLowerCase() === p.toLowerCase() ? "on" : undefined} label={`${p}${off(p) ? " (paused)" : ""}: ${doing} in progress, ${todo} to do`}>
-                    <Avatar login={owner!} size={18} />
-                    <span className={`side-text ellipsis${off(p) ? " muted" : ""}`}><span className="muted">{owner}/</span>{name}</span>
-                    {off(p) && waiting + doing + todo === 0 && <span className="mini-count" title="Paused by an operator">paused</span>}
-                    {waiting > 0 ? <span className="mini-count hot" title="Waiting on a person">{waiting}</span>
-                      : doing > 0 ? <span className="mini-count live" title="In progress"><span className="dot live" />{doing}</span>
-                      : todo > 0 ? <span className="mini-count" title="To do">{todo}</span> : null}
-                  </Link>
-                </li>
-              );
-            })}
-            {!q && list.length > 12 && <li><Link to="/projects" className="side-more">All {list.length} projects</Link></li>}
+            {active.slice(0, q ? 50 : 12).map(row)}
+            {!q && active.length > 12 && <li><Link to="/projects" className="side-more">All {active.length} projects</Link></li>}
+            {!active.length && !paused.length && q && <li className="side-more muted">No project matches.</li>}
           </ul>
+          {paused.length > 0 && (
+            <>
+              <button type="button" className="side-label side-toggle side-sub" aria-expanded={showPaused} onClick={() => setPausedOpen(!pausedOpen)}>
+                Paused <span className="muted">{paused.length}</span>
+                <ChevronDown aria-hidden="true" className={showPaused ? "" : "shut"} />
+              </button>
+              {showPaused && <ul className="side-projects">{paused.slice(0, 50).map(row)}</ul>}
+            </>
+          )}
         </>
       )}
     </div>

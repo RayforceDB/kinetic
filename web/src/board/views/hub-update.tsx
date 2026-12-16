@@ -27,7 +27,6 @@ export function HubUpdate() {
   const [followUp, setFollowUp] = useState<{ at: number; remaining: number } | null>(null);
 
   async function run(method: "hub.update.status" | "hub.update") {
-    if (method === "hub.update" && !confirm("Install the newest release now? The hub restarts and disconnects everyone for a few seconds; if the new release does not start, it goes back to this one.")) return;
     setBusy(method === "hub.update" ? "requesting" : "checking");
     setError("");
     try {

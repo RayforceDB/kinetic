@@ -3,6 +3,17 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.3.2
+
+- Board: no browser dialogs for what can be undone. Pausing a project,
+  forgetting a node, updating a node or the hub act at once; filing,
+  dismissing and merging findings and deciding recommendations ask for their
+  reason in a field beside the button. Errors show in place. Discarding a
+  role's unsaved edits and handing back a node's tasks still confirm.
+- Board: the sidebar lists the projects Kinetic works on; paused ones fold
+  under "Paused" (closed by default, remembered), and a search looks in them
+  too.
+
 ## 1.3.1
 
 - The hub's updater could not update: it read the new release's compose
