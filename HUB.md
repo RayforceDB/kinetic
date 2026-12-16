@@ -452,9 +452,16 @@ secret set:
     at the next start), 5 tries in all. `task_republish {task, force?}` (MCP)
     resets the tries and starts over (a private `task.republish`); it refuses,
     with the reason, a subtask, a task that is not done (superseded,
-    cancelled, ...) or, unless `force`, a stale one. A patch that cannot be
-    applied (binary files, a hunk that does not match) is skipped with a
-    warning; the comment is still posted.
+    cancelled, ...) or, unless `force`, a stale one. Binary files are
+    supported as new regular files given in full by `git diff --binary`
+    (a `literal`, at most 1 MiB each and 4 MiB per patch), whose bytes must
+    match the blob id on their `index` line; GitHub must store them under
+    that same id. A patch that cannot be applied (a binary delta, a changed,
+    deleted or corrupt binary file, one over the limits, a hunk that does not
+    match) is refused as a whole before anything of it is written, with a
+    warning; the comment is still posted. `task_republish` on such a task,
+    once its patch can be applied, opens the pull request without posting
+    a second comment.
   - a retry, and the resumption at start, publish only what is still wanted.
     They skip a task whose result is `stale` (its pull request moved to a
     newer head), `superseded` (newer work for the same role on the item is

@@ -1,4 +1,5 @@
 import {Database} from 'bun:sqlite';
+import {deflateSync} from 'node:zlib';
 import {createHash,generateKeyPairSync,randomBytes,sign,type KeyObject} from 'node:crypto';
 import {authMessage,BUS_PATH,type Message} from '../shared/bus';
 import {keyFingerprint} from './device-pair';
@@ -155,6 +156,7 @@ export function fakeGitHub(){
  const pulls:{repo:string,number:number,title:string,head:string,base:string,body:string,html_url:string}[]=[];
  const refs=new Map<string,string>();     // repo branch -> commit sha
  const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string}>();
+ const binaries=new Map<string,Buffer>();   // blobs posted as base64: sha -> bytes
  const calls:string[]=[];
  // Directories of a commit's tree, as non-recursive tree reads name them: sha -> the root tree and the directory's path.
  const subtrees=new Map<string,{root:string,prefix:string}>();
@@ -330,7 +332,12 @@ export function fakeGitHub(){
    return json({sha:m[1],tree:[...out.values()],truncated:false});
   }
   if((m=/^\/git\/commits\/([0-9a-f]{40})$/.exec(rest))&&method==='GET'){const c=commits.get(m[1]!);return c?json({sha:m[1],tree:{sha:c.tree},parents:c.parents.map(sha=>({sha})),message:c.message}):json({message:'Not Found'},404)}
-  if((m=/^\/git\/blobs\/([0-9a-f]+)$/.exec(rest))){const b=blobs.get(m[1]!);return b!==undefined?json({sha:m[1],content:Buffer.from(b).toString('base64'),encoding:'base64'}):json({message:'Not Found'},404)}
+  if((m=/^\/git\/blobs\/([0-9a-f]+)$/.exec(rest))){const b=binaries.get(m[1]!)??blobs.get(m[1]!);return b!==undefined?json({sha:m[1],content:Buffer.from(b).toString('base64'),encoding:'base64'}):json({message:'Not Found'},404)}
+  // A base64 blob is kept as bytes under its real git blob id; text blobs keep the fake's simpler id.
+  if(rest==='/git/blobs'&&method==='POST'&&body.encoding==='base64'){
+   const bytes=Buffer.from(body.content,'base64'),s=createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+   binaries.set(s,bytes);return json({sha:s},201);
+  }
   if(rest==='/git/blobs'&&method==='POST'){const s=sha1('blob '+body.content);blobs.set(s,body.content);return json({sha:s},201)}
   if(rest==='/git/trees'&&method==='POST'){
    const base=new Map((trees.get(body.base_tree)??[]).map(e=>[e.path,e]));
@@ -379,5 +386,35 @@ export function fakeGitHub(){
    const e=c&&trees.get(c.tree)?.find(e=>e.path===path);
    return e?blobs.get(e.sha)??null:null;
   },
+  // A file of a branch as bytes, and its blob sha (binary files posted as base64).
+  bytesAt(repoName:string,branch:string,path:string){
+   const c=commits.get(refs.get(`${repoName} ${branch}`)??'');
+   const e=c&&trees.get(c.tree)?.find(e=>e.path===path);
+   const b=e?binaries.get(e.sha)??(blobs.has(e.sha)?Buffer.from(blobs.get(e.sha)!):undefined):undefined;
+   return e&&b?{sha:e.sha,mode:e.mode,bytes:b}:null;
+  },
  };
+}
+
+// Disposable binary fixtures: deterministic bytes (a seeded xorshift, so they compress poorly, as real
+// binaries do) and the new-file section `git diff --binary` writes for them (base85 lines of zlib data).
+export function fixtureBytes(size:number,seed:number){
+ const out=Buffer.alloc(size);let x=seed>>>0||1;
+ for(let i=0;i<size;i++){x^=x<<13;x>>>=0;x^=x>>>17;x^=x<<5;x>>>=0;out[i]=x&255}
+ return out;
+}
+const b85chars='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~';
+export function gitLiteral(data:Uint8Array){
+ const z=deflateSync(data),lines:string[]=[];
+ for(let p=0;p<z.length;p+=52){
+  const chunk=z.subarray(p,p+52),n=chunk.length,pad=Buffer.alloc(Math.ceil(n/4)*4);chunk.copy(pad);
+  let line=n<=26?String.fromCharCode(64+n):String.fromCharCode(70+n);
+  for(let g=0;g<pad.length;g+=4){let v=pad.readUInt32BE(g),s='';for(let k=0;k<5;k++){s=b85chars[v%85]+s;v=Math.floor(v/85)}line+=s}
+  lines.push(line);
+ }
+ return [`literal ${data.length}`,...lines,''].join('\n')+'\n';
+}
+export const gitBlobId=(data:Uint8Array)=>createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex');
+export function newBinaryDiff(path:string,data:Uint8Array,o:{mode?:string,id?:string}={}){
+ return `diff --git a/${path} b/${path}\nnew file mode ${o.mode??'100644'}\nindex ${'0'.repeat(40)}..${o.id??gitBlobId(data)}\nGIT binary patch\n${gitLiteral(data)}${gitLiteral(new Uint8Array(0))}`;
 }

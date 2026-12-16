@@ -1,6 +1,6 @@
 import {GitHubError,type GitHubApp} from './github-app';
 import {Refused,type Coordinator,type Task} from './coordinator';
-import {applyPatch,patchContained,PatchError} from './patch';
+import {applyPatch,blobId,patchContained,PatchError} from './patch';
 import {linkedIssues} from './prs';
 import {roleFor} from './github-events';
 import type {Store} from './store';
@@ -66,6 +66,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   retries.set(id,timer);
   return store.now()+wait;
  };
+ // A patch that has not become a pull request (it could not be applied when the comment went out).
+ const pullMissing=(t:Task)=>!t.pull_url&&!!t.patch.trim();
  const installation=(repo:string)=>db.query<{installation_id:number},[string]>('SELECT installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.installation_id??null;
 
  async function call(inst:number,method:'GET'|'POST'|'DELETE',path:string,body?:unknown,expect:number[]=[200,201],maxBytes?:number){
@@ -154,7 +156,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const items=[];
    for(const c of changes){
     if(c.content===null){items.push({path:c.path,mode:'100644',type:'blob',sha:null});continue}
-    const blob=record((await call(inst,'POST',`/repos/${repo}/git/blobs`,{content:c.content,encoding:'utf-8'})).body);
+    const blob=record((await call(inst,'POST',`/repos/${repo}/git/blobs`,{content:c.content,encoding:c.encoding??'utf-8'})).body);
+    // A binary literal's blob id was checked against the patch: GitHub must have stored exactly those bytes.
+    if(c.encoding==='base64'&&blob?.sha!==blobId(Buffer.from(c.content,'base64')))throw Error(`GitHub stored ${c.path} with another blob id`);
     items.push({path:c.path,mode:c.mode,type:'blob',sha:blob?.sha});
    }
    const newTree=record((await call(inst,'POST',`/repos/${repo}/git/trees`,{base_tree:baseTree,tree:items})).body);
@@ -233,7 +237,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  async function run(id:number,mode:Mode,force:boolean){
   const t=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
-  if(!t||t.parent!==null||t.state!=='done'||t.published_at!==null||t.publish_tries>=maxTries)return;
+  if(!t||t.parent!==null||t.state!=='done'||t.publish_tries>=maxTries)return;
+  // A published task is done with, except when its comment is out but its patch has no pull request yet:
+  // task_republish opens it, and a retry after that failed tries again.
+  if(t.published_at!==null&&!(pullMissing(t)&&(mode==='explicit'||mode==='auto'&&t.publish_error!==null)))return;
   const fail=(error:string)=>{
    const tries=t.publish_tries+1,retry_at=later(id,tries);
    store.write(emit=>{
@@ -305,7 +312,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    await running.get(id);
    clearTimeout(retries.get(id));retries.delete(id);
    const was=t.published_at!==null;
-   if(!was)store.write(emit=>{
+   if(!was||pullMissing(t))store.write(emit=>{
     db.run('UPDATE task SET publish_tries=0,publish_error=NULL WHERE id=?',[id]);
     emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
    });
