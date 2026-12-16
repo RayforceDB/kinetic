@@ -58,6 +58,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // output on the public board; a report is independent of any GitHub write.
  const reportedSQL=`EXISTS (SELECT 1 FROM event WHERE subject='#task/'||task.id AND type='room.message' AND json_extract(data,'$.report')=task.id
   AND (json_extract(data,'$.attempt')=task.attempts OR (json_extract(data,'$.attempt') IS NULL AND NOT ${redoneSQL})))`;
+ // Errors and GitHub receipts survive reopen. Only a republish requested since
+ // the last reopen authorizes retries for this result, including after restart.
+ const explicitRetrySQL=`publish_error IS NOT NULL AND
+  (SELECT type FROM event WHERE subject=CAST(task.id AS TEXT) AND type IN ('task.reopened','task.republish')
+   ORDER BY seq DESC LIMIT 1)='task.republish'`;
  const redone=(id:number)=>!!db.query(`SELECT 1 FROM task WHERE id=? AND ${redoneSQL}`).get(id);
  const reported=(t:Task)=>(t.published_at!==null&&!redone(t.id))||!!db.query(`SELECT 1 FROM task WHERE id=? AND attempts=? AND ${reportedSQL}`).get(t.id,t.attempts);
  function report(t:Task,detail=''){
@@ -349,7 +354,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // Subtasks return to their parent; only the top-level result goes to GitHub.
   if(!t||t.parent!==null||t.state!=='done')return;
   // Reopening a completed task requests a new report, not another GitHub push.
-  if(mode!=='explicit'&&redone(id))return report(t);
+  const retry=mode==='auto'&&t.publish_error!==null&&!!db.query(`SELECT 1 FROM task WHERE id=? AND ${explicitRetrySQL}`).get(id);
+  if(mode!=='explicit'&&!retry&&redone(id))return report(t);
   if(!t.patch.trim()&&!t.pull_url){
    store.write(()=>{
     report(t);
@@ -360,7 +366,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(t.publish_tries>=maxTries)return;
   // Only a resumed or explicitly retried task can predate corrections.
   const legacy=mode!=='first'&&t.kind==='pr'&&pullMissing(t)&&!t.correction&&!t.correction_sha;
-  const receiptOnly=legacy&&mode==='auto'&&t.published_at!==null;
+  const receiptOnly=legacy&&mode==='auto'&&!retry&&t.published_at!==null;
   if(!receiptOnly&&reported(t)&&!t.publish_error&&!(mode==='explicit'&&pullMissing(t)))return;
   const fail=(error:string)=>{
    const tries=t.publish_tries+1,retry_at=later(id,tries);
@@ -383,7 +389,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     else if(receiptOnly&&t.publish_error)store.write(()=>db.run('UPDATE task SET publish_error=NULL WHERE id=?',[id]));
     if(receiptOnly||(pull&&t.comment_url&&t.published_at!==null))return;
    }
-   if(mode==='auto'&&!pull&&!t.comment_url){
+   if(mode==='auto'&&!pull&&(!t.comment_url||retry)){
     const s=await stale(t,inst);
     if(s){
      // A lost PATCH response can be followed by synchronize before the retry.
@@ -402,7 +408,12 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(t.kind==='pr'){
     if(!t.corrected_at&&!pull&&t.patch.trim()){
      try{
-      const sha=await serial(`${t.repo.toLowerCase()}#${t.number}`,()=>correct({...t,...coord.task(id)},inst,people));
+      const sha=await serial(`${t.repo.toLowerCase()}#${t.number}`,()=>{
+       const current=coord.task(id);
+       // Never substitute a later reopened result while waiting for the branch.
+       if(!current||current.state!=='done'||current.attempts!==t.attempts)throw new Skipped('superseded','Task reopened before correction.');
+       return correct(current,inst,people);
+      });
       const done=saveCorrection(t,sha);
       detail=`Pushed to this pull request as ${sha.slice(0,12)}: ${done.url}`;
      }catch(e){
@@ -449,16 +460,20 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  return {
   publish,
   // Resume unfinished publications and look for missing legacy receipts even after a comment.
-  pending:()=>Promise.all(db.query<{id:number},[number]>(`SELECT id FROM task WHERE state='done' AND parent IS NULL AND
-   CASE WHEN ${redoneSQL} THEN NOT ${reportedSQL} ELSE (publish_tries<? OR (trim(patch)='' AND pull_url IS NULL))
+  pending:()=>Promise.all(db.query<{id:number},[number,number]>(`SELECT id FROM task WHERE state='done' AND parent IS NULL AND
+   CASE WHEN publish_tries<? AND ${explicitRetrySQL} THEN 1
+   WHEN ${redoneSQL} THEN NOT ${reportedSQL} ELSE (publish_tries<? OR (trim(patch)='' AND pull_url IS NULL))
    AND ((published_at IS NULL AND (publish_error IS NOT NULL OR NOT ${reportedSQL})) OR (published_at IS NOT NULL AND kind='pr' AND pull_url IS NULL AND correction IS NULL AND correction_sha IS NULL
-    AND corrected_at IS NULL AND trim(patch)<>'')) END ORDER BY id`).all(maxTries).map(r=>publish(r.id,'auto'))),
-  // Publishes a finished task again from the start (task_republish): its tries and error are reset.
+    AND corrected_at IS NULL AND trim(patch)<>'')) END ORDER BY id`).all(maxTries,maxTries).map(r=>publish(r.id,'auto'))),
+  // Publishes a finished task again from the start (task_republish): reset tries but keep the error until the failed step succeeds.
   // Refused, with the reason, for a task that is not a finished top-level one, or (unless force) whose
   // pull request moved past the head it was done for.
   async republish(id:number,o:{force?:boolean}={}){
+   const requested=coord.task(id)?.attempts;
+   await running.get(id);
    const t=coord.task(id);
    if(!t)throw new Refused('not-found',`No task ${id}`);
+   if(t.attempts!==requested)throw new Refused('invalid',`Task ${id} changed while waiting for publication`);
    if(t.parent!==null)throw new Refused('invalid',`Task ${id} is a subtask: its result went to task ${t.parent}, not to GitHub`);
    if(t.state!=='done')throw new Refused('invalid',`Task ${id} is ${t.state}${t.state==='superseded'?': a newer task for a newer head replaced it':''}; only a finished task is published`);
    if(!app&&t.patch.trim())throw new Refused('invalid','This hub does not act as a GitHub App');
@@ -466,11 +481,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     const head=db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number)?.head;
     throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is (marked stale)`);
    }
-   await running.get(id);
    clearTimeout(retries.get(id));retries.delete(id);
    const was=reported(t)&&!t.publish_error;
    if(!was||pullMissing(t))store.write(emit=>{
-    db.run('UPDATE task SET publish_tries=0,publish_error=NULL WHERE id=?',[id]);
+    db.run('UPDATE task SET publish_tries=0 WHERE id=?',[id]);
     emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
    });
    await publish(id,'explicit',o.force===true);

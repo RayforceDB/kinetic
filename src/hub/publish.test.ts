@@ -345,3 +345,23 @@ for(const legacy of [false,true])test(`reopened review reports each attempt priv
   expect(notes()).toEqual(expected);
  }finally{await h.stop()}
 });
+
+test('a report and pull receipt do not mask a failed explicit retry of the remaining publication step',async()=>{
+ const {gh}=world(),h=await startHub({fake:gh,publish:{delays:[]}});
+ try{
+  await h.hub.start();
+  const id=await finish(h,readme);
+  await h.hub.publish.idle();
+  h.db.run("UPDATE task SET publish_error='Interrupted removing label',publish_tries=5 WHERE id=?",[id]);
+  h.db.run('UPDATE projects SET active=0');
+  expect(await h.hub.publish.republish(id)).toMatchObject({published:false,already:false,error:'The project is not registered'});
+  expect(h.hub.coord.task(id)!.publish_tries).toBe(1);
+  h.db.run('UPDATE projects SET active=1');
+  const before=gh.calls.length;
+  await h.hub.publish.pending();
+  expect(h.hub.coord.task(id)!.publish_error).toBeNull();
+  expect(gh.calls.slice(before).some(c=>c.startsWith('DELETE /repos/octo/project/issues/6/labels/'))).toBe(true);
+  expect(gh.pulls).toHaveLength(1);
+  expect(events(h,'task.published')).toHaveLength(1);
+ }finally{await h.stop()}
+});

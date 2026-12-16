@@ -25,7 +25,7 @@ function fixture(){
   (1,?,'issue',6,?,'main','fix','Original','done','',?,1,1,1),
   (2,?,'pr',10,?,?,'fix','Correction','done',?,NULL,NULL,1,?)`,[repo,head,original,repo,head,branchName(1),patch,Date.now()]);
  db.run("INSERT INTO attempt(task,n,node,account,login,assigned_at,outcome) VALUES(2,1,'n',7,'alice',1,'done')");
- const restart=()=>{const s=store(db),coord=coordinator(s);return {...publisher(s,coord,app,()=>{},{delays:[]}),coord}};
+ const restart=(delays:number[]=[])=>{const s=store(db),coord=coordinator(s);return {...publisher(s,coord,app,()=>{},{delays}),coord}};
  const receipts=()=>db.query<{data:string},[]>("SELECT data FROM event WHERE subject='2' AND type='task.published' ORDER BY seq").all().map(e=>JSON.parse(e.data));
  const writes=()=>gh.calls.filter(c=>/^(POST|PATCH|DELETE) .*\/(git\/|pulls$)/.test(c));
  return {db,gh,items,follow,restart,receipts,writes};
@@ -107,5 +107,39 @@ test('a reopened writer reports its new patch without automatically pushing it',
   await p.publish(2,'first');
   expect(writes()).toEqual([]);
   expect(db.query("SELECT json_extract(data,'$.text') AS text FROM event WHERE type='room.message' AND subject='#task/2'").all()).toEqual([{text:'New output'}]);
+ }finally{db.close()}
+});
+
+for(const when of ['timer','restart','reopened again'] as const)test(`failed explicit correction on a reopened writer: ${when}`,async()=>{
+ const {db,gh,items,restart,writes,receipts}=fixture();
+ try{
+  items.pop();
+  db.run("UPDATE task SET published_at=42,comment_url='saved' WHERE id=2");
+  const p=restart(when==='timer'?[20]:[]);
+  const redo=async()=>{
+   p.coord.reopen(2);
+   db.run("UPDATE task SET state='done',attempts=attempts+1,ended_at=? WHERE id=2",[Date.now()]);
+   await p.publish(2,'first');
+  };
+  await redo();
+  expect(writes()).toEqual([]);
+  gh.limits.fail={call:`GET /repos/${repo}/pulls?`,status:502,times:1};
+  expect(await p.republish(2)).toMatchObject({published:false,error:expect.stringContaining('502')});
+  if(when==='reopened again'){
+   await redo();
+   await restart().pending();await p.publish(2);
+   expect(writes()).toEqual([]);
+   expect(p.coord.task(2)!.publish_error).toContain('502');
+   return;
+  }
+  if(when==='timer'){
+   for(let i=0;i<100&&!receipts().length;i++)await Bun.sleep(10);
+   await p.idle();
+  }else await restart().pending();
+  expect(p.coord.task(2)).toMatchObject({correction:'pushed',publish_error:null});
+  await restart().pending();await p.republish(2);
+  expect(receipts()).toHaveLength(1);
+  expect(writes().filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
+  expect(db.query("SELECT seq FROM event WHERE type='room.message' AND subject='#task/2'").all()).toHaveLength(1);
  }finally{db.close()}
 });
