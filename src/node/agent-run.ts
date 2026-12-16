@@ -2,7 +2,7 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync,copyFileSync,existsSync,appen
 import {join} from 'node:path';
 import {isModel,limits,type JournalEntry,type RoomDelivery,type TaskAssign,type TaskDone,type Tools,type YieldReason} from '../shared/bus';
 import type {Method} from './outbox';
-import {agentEnv,agentHome,harness,stateDir,type AgentName,type Signal} from './harness';
+import {agentEnv,agentHome,appliedEffort,harness,stateDir,type AgentName,type Effort,type Signal} from './harness';
 import {inbox as makeInbox,INBOX_ENV,writeHook,type Inbox} from './harness/inbox';
 import {leadBrief} from '../shared/lead';
 export {usageTracker} from './harness/claude';
@@ -35,6 +35,7 @@ export type RunOptions={
  agent?:AgentName, // which CLI runs the task (default claude)
  bin:string, // its command
  model?:string|null, // a model the contributor chose for it
+ effort?:Effort|null, // an effort the contributor chose for it; passed only where its CLI takes it (appliedEffort)
  state?:string, // ~/.kinetic: where each agent keeps its login and config
  gitBase?:string, // where repositories are cloned from: https://github.com, or a local path in tests
  env?:Record<string,string|undefined>,
@@ -155,6 +156,8 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  const env={...agentEnv(name,state,o.env),GIT_TERMINAL_PROMPT:'0'} as Record<string,string>;
  const p:Progress={phase:'preparing',events:0,checkpoints:0,usage:{input_tokens:0,output_tokens:0},models:{},waiting:false};
  const parser=h.parser(now),approvals=new Set<string>();let usageDirty=false,usageLast=JSON.stringify([p.usage,p.models]);
+ // The effort on its command line: the one chosen, when its CLI takes it (else null: it runs at its own).
+ const applied=appliedEffort(name,o.effort);
  // When the stream does not name the model: the one chosen for this agent, else the one its own config names.
  const fallback=o.model||(()=>{try{return h.configuredModel?.(agentHome(name,state))??null}catch{return null}})();
  const models=():Record<string,number>=>{
@@ -295,12 +298,13 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  }
  async function agent(){
   const home=agentHome(name,state);
-  const launch=h.launch({bin:o.bin,dir,kinetic:join(dir,KINETIC_DIR),home,mcp:a.mcp,model:o.model,...h.delivery==='hook'?{hook:writeHook(join(state,'hooks'))}:{}});
+  const launch=h.launch({bin:o.bin,dir,kinetic:join(dir,KINETIC_DIR),home,mcp:a.mcp,model:o.model,effort:applied,...h.delivery==='hook'?{hook:writeHook(join(state,'hooks'))}:{}});
   if(stopping)throw new Stopped();
   // PWD too: OpenCode takes its project directory from it, not from the process's working directory.
   // KINETIC_INBOX: where the inbox hook finds this run's messages.
   // Say at once which agent runs this, so the hub and the board show it before the first event.
-  journal([{type:'kinetic.start',agent:name,...o.model?{model:o.model}:{}}]);
+  // effort: the level on its command line; effort_unsupported: one was chosen but its CLI has no such option, so it ran on its own.
+  journal([{type:'kinetic.start',agent:name,...o.model?{model:o.model}:{},...applied?{effort:applied}:o.effort?{effort_unsupported:o.effort}:{}}]);
   if(!o.keep)scratch=o.beginScratch?.();
   const tmp=scratch?{TMPDIR:scratch.temp,TMP:scratch.temp,TEMP:scratch.temp}:{};
   const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,...tmp,PWD:dir,[INBOX_ENV]:join(dir,KINETIC_DIR,'inbox')},stdin:new Blob([buildPrompt(a,h.delivery,o.tools)]),stdout:'pipe',stderr:'pipe',detached:true});

@@ -20,8 +20,8 @@ import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
 import {describeLimits,formatHours,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
 import {contribution,readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
-import {blocked,parseAgentNames,readAgents,setAgent,signedIn} from './agents';
-import {AGENT_NAMES,HARNESSES,agentBin,agentEnv,agentHome,authStatus,install,isAgentName,listModels,version,type AgentName} from './harness';
+import {blocked,checkEffort,parseAgentNames,readAgents,setAgent,signedIn} from './agents';
+import {AGENT_NAMES,HARNESSES,agentBin,agentEnv,agentHome,authStatus,install,isAgentName,listModels,version,type AgentName,type Effort} from './harness';
 import {geminiApiKey} from './harness/gemini';
 // Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
@@ -36,7 +36,7 @@ const COMMANDS:[string,string][]=[
  ['status','Show pairing, choices, limits, usage and the running node; --json as one object, --check for the exit code'],
  ['pause','Take no new work; running tasks are handed back with their journal and changes'],
  ['resume','Take work again (also after an agent\'s usage limit)'],
- ['agents','Show the agents: agents enable|disable NAME... | login NAME | model NAME MODEL|default | update'],
+ ['agents','Show the agents: agents enable|disable NAME... | login NAME | model NAME MODEL|default | effort NAME LEVEL|default | update'],
  ['projects','Show or choose projects: projects all | add OWNER/NAME... | remove OWNER/NAME...'],
  ['limits',`Show or set limits: limits agents 1-${MAX_AGENTS} | hours HH:MM-HH:MM|off | daily N|off`],
  ['refresh','Tell the running node to read its settings again'],
@@ -55,7 +55,7 @@ const argsOk=cmd==='projects'?rest.length===0||(rest[0]==='all'&&rest.length===1
  :cmd==='status'?new Set(rest).size===rest.length&&rest.every(a=>a==='--check'||a==='--json')
  :cmd==='await-update'?(rest.length<=1&&(!rest.length||rest[0]==='--now'))||(rest[0]==='--none'&&rest.length<=2)
  :cmd==='agents'?rest.length===0||(['enable','disable'].includes(rest[0]!)&&rest.length>1)||(rest[0]==='login'&&rest.length===2)
-  ||(rest[0]==='model'&&rest.length===3)||(rest[0]==='update'&&rest.length<=2)
+  ||(['model','effort'].includes(rest[0]!)&&rest.length===3)||(rest[0]==='update'&&rest.length<=2)
  :rest.length===0;
 if(!COMMANDS.some(([c])=>c===cmd)||!argsOk){console.error(usage());process.exit(2)}
 if(cmd==='help'){console.log(usage());process.exit(0)}
@@ -97,6 +97,8 @@ const node=process.env.KINETIC_HOST||hostname();
 const say=(s:string)=>console.log(s);
 // Tells a running node about a change; says whether it took it.
 async function changed(){if(await notify(socketPath()))say('The running node took the change.')}
+// A model or effort reaches the tasks that start after it: one already running keeps its own until it ends.
+async function changedRuns(){if(await notify(socketPath()))say('The running node took the change: tasks that start from now on use it; tasks already running keep their setting until they finish.')}
 const agentStatus=(name:AgentName)=>authStatus(name,dir);
 // Its own sign-in, on this terminal. Gemini can also take an API key, asked for here.
 async function agentLogin(name:AgentName,ask?:(q:string)=>Promise<string|null>):Promise<boolean>{
@@ -269,6 +271,8 @@ function statusJson(db:Database,origin:string,problem:ReturnType<typeof ready>,r
   enabled:s.enabled,paused:s.paused,reason:w.reason?REASON[w.reason]:null,
   agents:{limit:s.agents,enabled:agents.map(a=>a.name),usable:w.usable,
    list:agents.map(a=>({name:a.name,label:HARNESSES[a.name].label,model:a.model??null,
+    // effort: the level chosen (null: the CLI's default); efforts: the levels its CLI takes ([]: it has no effort option).
+    effort:a.effort,efforts:[...HARNESSES[a.name].efforts??[]],
     quota:blocked(a,now)?{until:a.quotaUntil?iso(a.quotaUntil):null}:null}))},
   capacity:{limit:s.agents,offered,running:runningNow,free:Math.max(0,Math.min(offered,c.agents-runningNow)),wake:c.wake?iso(c.wake):null},
   contribution:snap?.contribution??contribution(db,now),
@@ -295,7 +299,7 @@ async function status(db:Database,origin:string){
  say(d?.approved?`Paired as ${d.login?'@'+d.login:'(unknown login)'} · hub ${origin}`:`Not paired · hub ${origin}`);
  if(problem==='key')say('The key of this pairing is missing: kinetic reset --yes, then kinetic.');
  say(`Kinetic: ${s.enabled?'enabled':'not enabled'} · up to ${s.agents} at once${w.reason?` · not taking work: ${REASON[w.reason]}`:''}`);
- for(const a of readAgents(db).filter(a=>a.enabled))say(`  ${a.name.padEnd(9)} ${HARNESSES[a.name].label}${a.model?` · ${a.model}`:''}${blocked(a,new Date())?` · ${quotaText(a.quotaUntil!)}`:''}`);
+ for(const a of readAgents(db).filter(a=>a.enabled))say(`  ${a.name.padEnd(9)} ${HARNESSES[a.name].label}${a.model?` · ${a.model}`:''}${a.effort?` · effort ${a.effort}`:''}${blocked(a,new Date())?` · ${quotaText(a.quotaUntil!)}`:''}`);
  say(describeScope(projectScope(db)));
  say(describeNetwork(network(dir)));
  say(`Updates: ${updateMode(dir)==='auto'?'automatic · it updates itself when idle (kinetic update off turns this off)':'off · kinetic update installs the latest; kinetic update auto turns them on'}`);
@@ -357,16 +361,25 @@ async function agents(db:Database){
   for(const a of readAgents(db)){
    const h=HARNESSES[a.name],st=await agentStatus(a.name),v=st==='missing'?null:await version(a.name,dir),u=usageTotals(db,now,a.name);
    say(`${a.enabled?'●':'○'} ${a.name.padEnd(9)} ${h.label}${v?` ${v}`:''} · ${a.enabled?'enabled':'off'} · ${st==='ready'?'signed in':st==='missing'?'not installed':st==='signed-out'?'not signed in':'sign-in unknown'}`
-    +`${a.model?` · model ${a.model}`:''}${a.enabled&&blocked(a,now)?` · ${quotaText(a.quotaUntil!)}`:''} · today ${describeUsage(u.today)} · all time ${describeUsage(u.total)}`);
+    +` · model ${a.model??'default'}${!h.efforts?.length?'':` · effort ${a.effort??'default'}`}${a.enabled&&blocked(a,now)?` · ${quotaText(a.quotaUntil!)}`:''} · today ${describeUsage(u.today)} · all time ${describeUsage(u.total)}`);
   }
-  say('kinetic agents enable NAME... · disable NAME... · login NAME · model NAME MODEL|default · update');
+  say('kinetic agents enable NAME... · disable NAME... · login NAME · model NAME MODEL|default · effort NAME LEVEL|default · update');
+  say('default: the CLI\'s own choice, which may be a smaller model than your own computer uses (its settings do not reach the node).');
   return;
  }
  if(what==='model'){
   const [name,model]=args as [string,string];
   if(!isAgentName(name))throw Error(`Unknown agent ${name}: choose from ${AGENT_NAMES.join(', ')}`);
   setAgent(db,name,{model:model==='default'?null:model});
-  say(`${HARNESSES[name].label} uses ${model==='default'?'its default model':model}.`);await changed();return;
+  say(`${HARNESSES[name].label} uses ${model==='default'?'its default model':model}.`);await changedRuns();return;
+ }
+ if(what==='effort'){
+  const [name,level]=args as [string,string];
+  if(!isAgentName(name))throw Error(`Unknown agent ${name}: choose from ${AGENT_NAMES.join(', ')}`);
+  // Checked before anything is written: a level its CLI would not take is refused, not stored.
+  try{if(level!=='default')checkEffort(name,level)}catch(e){console.error((e as Error).message);process.exitCode=2;return}
+  setAgent(db,name,{effort:level==='default'?null:level as Effort});
+  say(`${HARNESSES[name].label} runs at ${level==='default'?'its default effort':`${level} effort`}.`);await changedRuns();return;
  }
  let names:AgentName[];
  try{names=parseAgentNames(what==='update'&&!args.length?readAgents(db).filter(a=>a.enabled).map(a=>a.name):args)}catch(e){console.error((e as Error).message);process.exitCode=2;return}

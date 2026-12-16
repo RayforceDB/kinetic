@@ -7,6 +7,12 @@ import type {JournalEntry} from '../../shared/bus';
 export const AGENT_NAMES=['claude','codex','gemini','opencode'] as const;
 export type AgentName=typeof AGENT_NAMES[number];
 export const isAgentName=(v:unknown):v is AgentName=>typeof v==='string'&&(AGENT_NAMES as readonly string[]).includes(v);
+// Effort: how hard the agent thinks, lowest first. The contributor's choice per agent (kinetic agents
+// effort NAME LEVEL); unset, the CLI uses its own default and gets no option for it. A CLI takes
+// only the levels in its harness's efforts; one without efforts has no such option and runs as it would.
+export const EFFORTS=['low','medium','high','xhigh','max'] as const;
+export type Effort=typeof EFFORTS[number];
+export const isEffort=(v:unknown):v is Effort=>typeof v==='string'&&(EFFORTS as readonly string[]).includes(v);
 export type Usage={input_tokens:number,output_tokens:number,cost_usd?:number};
 /** What the runner needs to know from one event, whatever the CLI's format. */
 export type Signal=
@@ -28,8 +34,9 @@ export type Parser={
  models():Record<string,number>,
 };
 export type Mcp={url:string,token:string};
+// effort: passed only to a harness whose efforts include it (appliedEffort); null or absent leaves the command line as it was.
 // hook: the inbox hook script (inbox.ts), for CLIs that run a command after each tool call.
-export type LaunchInput={bin:string,dir:string,kinetic:string,home:string,mcp?:Mcp,model?:string|null,hook?:string};
+export type LaunchInput={bin:string,dir:string,kinetic:string,home:string,mcp?:Mcp,model?:string|null,effort?:Effort|null,hook?:string};
 // The prompt always goes on stdin, so its size is not bound by the command line.
 export type Launch={argv:string[],env:Record<string,string>};
 export type AuthState='ready'|'signed-out'|'missing'|'unknown';
@@ -57,6 +64,11 @@ export type Harness={
   * the CLI can list its models, asks it (signed in, its list follows the account).
   */
  models:{list:string[],ask?:(bin:string,env:Record<string,string>)=>Promise<string[]>},
+ /**
+  * The effort levels the CLI takes on its command line, lowest first; absent when it has no effort
+  * option, and then launch ignores LaunchInput.effort (the node reports it unsupported, never applied).
+  */
+ efforts?:readonly Effort[],
  /** The model the CLI uses when Kinetic names none, when its own config says (else null: the CLI decides). */
  configuredModel?(home:string):string|null,
 };

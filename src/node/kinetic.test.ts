@@ -59,7 +59,7 @@ test('settings commands write the database, and a running node is told',async()=
  const json=cli(h,['status','--json']);
  expect(json.code).toBe(0);
  expect(JSON.parse(json.out)).toEqual({paired:false,login:null,hub:expect.any(String),key:true,enabled:false,paused:true,reason:'not enabled',
-  agents:{limit:3,enabled:['claude'],usable:['claude'],list:[{name:'claude',label:HARNESSES.claude.label,model:null,quota:null}]},
+  agents:{limit:3,enabled:['claude'],usable:['claude'],list:[{name:'claude',label:HARNESSES.claude.label,model:null,effort:null,efforts:['low','medium','high','xhigh','max'],quota:null}]},
   capacity:{limit:3,offered:0,running:0,free:0,wake:null},contribution:{today:0,week:0,total:0},projects:['octo/demo'],
   network:{mode:'default',chosen:'default',pending:false},updates:'auto',hours:null,inside_hours:true,daily:{cap:null,today:0,reached:false},
   usage:{today:{input_tokens:0,output_tokens:0},total:{input_tokens:0,output_tokens:0}},node:{running:false}});
@@ -72,6 +72,59 @@ test('settings commands write the database, and a running node is told',async()=
  const db=new Database(join(h,'.kinetic','node.db'));
  expect(db.query('SELECT enabled,agents,paused FROM node_settings').get()).toEqual({enabled:1,agents:3,paused:0});
  db.close();
+});
+
+test('agents model and effort: stored per agent, checked before writing, and a running node is told its running tasks keep theirs',async()=>{
+ const h=home('effort');
+ let told=0;const server=serve(join(h,'node.sock'),{changed:()=>told++,state:()=>({})});
+ try{
+  const effort=await cliAsync(h,['agents','effort','claude','high']);
+  expect(effort.code).toBe(0);
+  expect(effort.out).toContain('Claude Code runs at high effort.');
+  expect(effort.out).toContain('tasks already running keep their setting until they finish');
+  const model=await cliAsync(h,['agents','model','claude','opus']);
+  expect(model.out).toContain('Claude Code uses opus.');
+  expect(model.out).toContain('tasks already running keep their setting until they finish');
+  expect((await cliAsync(h,['agents','effort','codex','max'])).code).toBe(0);
+  // Refused before anything is written: a level the CLI does not take, a CLI with no effort option, an unknown agent.
+  const bad=await cliAsync(h,['agents','effort','claude','ultra']);
+  expect(bad.code).toBe(2);expect(bad.err).toContain('An effort for Claude Code is one of low, medium, high, xhigh, max, or default');
+  const none=await cliAsync(h,['agents','effort','gemini','high']);
+  expect(none.code).toBe(2);expect(none.err).toContain('Gemini CLI has no effort option');
+  expect((await cliAsync(h,['agents','effort','nope','high'])).code).not.toBe(0);
+  for(const args of [['agents','effort','claude'],['agents','effort','claude','high','x']])expect((await cliAsync(h,args)).code).toBe(2);
+  expect(told).toBe(3);
+  const db=new Database(join(h,'.kinetic','node.db'));
+  expect(agentChoice(db,'claude')).toMatchObject({model:'opus',effort:'high'});
+  expect(agentChoice(db,'codex').effort).toBe('max');
+  expect(agentChoice(db,'gemini').effort).toBeNull();
+  db.close();
+  // Listed with the model; status shows it next to the agent.
+  const status=await cliAsync(h,['status']);
+  expect(status.out).toContain('claude    Claude Code · opus · effort high');
+  // default: back to the CLI's own.
+  expect((await cliAsync(h,['agents','effort','claude','default'])).out).toContain('Claude Code runs at its default effort.');
+  const db2=new Database(join(h,'.kinetic','node.db'));
+  expect(agentChoice(db2,'claude')).toMatchObject({model:'opus',effort:null});
+  db2.close();
+ }finally{server.stop()}
+});
+
+test('the effort column comes to an older database on first use; a level this node does not know reads as unset',()=>{
+ const db=new Database(':memory:');
+ db.run('CREATE TABLE node_agents(name TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,quota_until INTEGER,model TEXT,off INTEGER NOT NULL DEFAULT 0)');
+ db.run("INSERT INTO node_agents(name,enabled,model) VALUES('claude',1,'opus')");
+ expect(agentChoice(db,'claude')).toMatchObject({enabled:true,model:'opus',effort:null});
+ expect(setAgent(db,'claude',{effort:'low'})).toMatchObject({model:'opus',effort:'low'});
+ // Other changes keep it; null clears it.
+ expect(setAgent(db,'claude',{model:'sonnet'})).toMatchObject({model:'sonnet',effort:'low'});
+ expect(setAgent(db,'claude',{effort:null}).effort).toBeNull();
+ db.run("UPDATE node_agents SET effort='ultra' WHERE name='claude'");
+ expect(agentChoice(db,'claude').effort).toBeNull();
+ // setAgent refuses what the CLI would not take, and writes nothing.
+ expect(()=>setAgent(db,'opencode',{effort:'high'})).toThrow('OpenCode has no effort option');
+ expect(()=>setAgent(db,'claude',{effort:'bogus' as never})).toThrow('An effort for Claude Code');
+ expect(agentChoice(db,'opencode').effort).toBeNull();
 });
 
 test('setup without a terminal says what is left; reset forgets the key',()=>{
@@ -340,7 +393,7 @@ const STATUS:Spec={paired:'boolean',login:'string|null',hub:'string',key:'boolea
  contribution:{today:'number',week:'number',total:'number'},projects:'string|array',
  network:{mode:'string',chosen:'string',pending:'boolean'},updates:'string',hours:'string|null',inside_hours:'boolean',
  daily:{cap:'number|null',today:'number',reached:'boolean'},usage:{today:TOKENS,total:TOKENS},node:{running:'boolean'}};
-const AGENT:Spec={name:'string',label:'string',model:'string|null',quota:'object|null'};
+const AGENT:Spec={name:'string',label:'string',model:'string|null',effort:'string|null',efforts:'array',quota:'object|null'};
 const NODE:Spec={running:'boolean',version:'string',online:'boolean',connection:'string',tasks:'number',outbox:'number',update:'object|null',runs:'array'};
 const RUN:Spec={task:'string',attempt:'number',parent:'string|null',repo:'string',kind:'string',number:'number',role:'string',title:'string',
  agent:'string',phase:'string',waiting:'boolean',events:'number',started:'string',continued:'boolean',usage:TOKENS,checkpoints:'number',handoff:'string|null'};
@@ -393,7 +446,7 @@ test('status --json contract: paired, with a running node snapshot (no update vi
   expect(cli(h,args,env).code).toBe(0);
  const db=new Database(join(dir,'node.db'));
  const until=Date.UTC(2098,5,7,8,9,10);
- setAgent(db,'claude',{quotaUntil:until,model:'opus-x'});setAgent(db,'gemini',{enabled:true,quotaUntil:0});setAgent(db,'codex',{enabled:true});
+ setAgent(db,'claude',{quotaUntil:until,model:'opus-x'});setAgent(db,'gemini',{enabled:true,quotaUntil:0});setAgent(db,'codex',{enabled:true,effort:'xhigh'});
  db.close();
  const started=Date.UTC(2026,11,15,9,30,0);
  // No `update` in the snapshot (a node without the updater view): version falls back to this CLI's, update to null.
@@ -415,9 +468,9 @@ test('status --json contract: paired, with a running node snapshot (no update vi
  expect(j).toMatchObject({paired:true,login:'hubot',key:true,enabled:true,paused:false,reason:'outside active hours',
   hours,inside_hours:false,daily:{cap:9,today:0,reached:false},projects:['octo/one','octo/two'],updates:'auto'});
  expect(j.agents).toEqual({limit:4,enabled:['claude','codex','gemini'],usable:['codex'],list:[
-  {name:'claude',label:HARNESSES.claude.label,model:'opus-x',quota:{until:'2098-06-07T08:09:10.000Z'}},
-  {name:'codex',label:HARNESSES.codex.label,model:null,quota:null},
-  {name:'gemini',label:HARNESSES.gemini.label,model:null,quota:{until:null}}]});
+  {name:'claude',label:HARNESSES.claude.label,model:'opus-x',effort:null,efforts:['low','medium','high','xhigh','max'],quota:{until:'2098-06-07T08:09:10.000Z'}},
+  {name:'codex',label:HARNESSES.codex.label,model:null,effort:'xhigh',efforts:['low','medium','high','xhigh','max'],quota:null},
+  {name:'gemini',label:HARNESSES.gemini.label,model:null,effort:null,efforts:[],quota:{until:null}}]});
  expect(j.capacity).toEqual({limit:4,offered:0,running:1,free:0,wake:'2098-06-07T08:09:10.000Z'});
  expect(j.contribution).toEqual({today:0,week:3,total:11});
  expect(j.node).toEqual({running:true,version:pkg.version,online:false,connection:'reconnecting in 5s',tasks:1,outbox:0,update:null,

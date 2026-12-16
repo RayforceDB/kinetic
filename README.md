@@ -102,7 +102,7 @@ and is noted in the activity:
 | `↑` `↓` | Select an agent or a task |
 | `Space` | Turn the selected agent on or off (turning on installs it and signs it in when needed) |
 | `S` | Sign the selected agent in (again); its own sign-in runs, then the dashboard comes back |
-| `M` | Choose the selected agent's model, from its next task |
+| `M` | Choose the selected agent's model and, with `←` `→`, its effort, from its next task |
 | `+` `-` | More or fewer tasks at once |
 | `P` | Pause (running tasks go back to the hub with their work) or resume |
 | `J` | Choose projects: every project on the hub, or the ones you tick |
@@ -118,7 +118,30 @@ The list offers Default, the models the CLI itself lists where it can say
 (`codex debug models`, `gemini models`, `opencode models`; Claude Code's
 aliases `fable`, `opus`, `sonnet`, `haiku`), and Other to type any name the
 CLI accepts (`claude-opus-5-5[1m]`, `provider/model` for OpenCode). A change
-applies from the agent's next task. The model a task actually ran on is
+applies from the agent's next task; tasks already running keep the model and
+effort they started with until they finish.
+
+Default means the CLI's own choice, in Kinetic's own config for it
+(`~/.kinetic/NAME`), not the one on your computer: your personal
+`~/.claude/settings.json` does not reach the container, so with no model
+chosen Claude Code may pick a smaller model (Haiku has been seen) than the one
+you use yourself. Choose one if it matters to you; the model each task ran on
+is reported either way (below).
+
+**Choosing effort.** Claude Code and Codex take an effort level: `low`,
+`medium`, `high`, `xhigh` or `max`. Choose it with `←` `→` in the same `M`
+picker, or `kinetic agents effort NAME LEVEL` (`default` goes back to the
+CLI's own). Kinetic passes it as `claude --effort LEVEL` or
+`codex exec -c model_reasoning_effort="LEVEL"`; Claude Code ignores
+`effortLevel` in its settings file when it runs headless, so this is the way
+to set it. Unset, nothing is passed and the CLI runs as it would. Gemini CLI
+and OpenCode have no effort option, so the command refuses a level for them
+rather than store one that would not apply. A model that does not offer the
+chosen level makes the CLI refuse the run. Each run's journal starts with
+what it was given (`kinetic.start` with `model` and `effort`; a level its CLI
+does not take shows as `effort_unsupported`), `kinetic status` shows the
+choice next to each agent, and `kinetic status --json` lists `effort` (null:
+the CLI's own) and `efforts` (the levels its CLI takes; empty: none). The model a task actually ran on is
 reported as it runs: Claude Code and Gemini CLI name it in their output
 (several, with the tokens of each, when a subagent or a router used
 another); Codex and OpenCode do not, so the chosen model counts, else the one
@@ -141,7 +164,7 @@ your terminal's colours at the depth it supports (24-bit with
 | `kinetic pause` / `resume` | Take no new work and hand running tasks back / take work again |
 | `kinetic limits` | Show limits; `limits agents N`, `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
 | `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
-| `kinetic agents` | Your agents: signed in, version, quota, usage; `agents enable`/`disable NAME...`, `agents login NAME`, `agents model NAME MODEL` (or `default`), `agents update` |
+| `kinetic agents` | Your agents: signed in, version, quota, usage; `agents enable`/`disable NAME...`, `agents login NAME`, `agents model NAME MODEL` (or `default`), `agents effort NAME LEVEL` (or `default`), `agents update` |
 | `kinetic update` | Install the latest release and restart the node on it; running tasks finish first (`--now` hands them back at once). `kinetic update 1.2.3` installs that release; `update auto` / `update off` turn automatic updates on or off |
 | `kinetic version` | Print the version, and whether a newer one is out |
 | `kinetic network` | Show the container's network; `network host` lets agents reach this computer's localhost services too (from the next start), `network default` goes back |

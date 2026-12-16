@@ -18,7 +18,7 @@ import {projectScope,type Scope} from './project-scope';
 import {formatHours,limitState} from './limits';
 import {serve} from './control';
 import {agentChoice,blocked,boundQuotas,QUOTA_MAX,quotaBlock,usableReset,readAgents,setAgent} from './agents';
-import {agentBin,harness,stateDir,type AgentName} from './harness';
+import {agentBin,harness,stateDir,type AgentName,type Effort} from './harness';
 import {detectTools} from './toolchain';
 import {network,type NetworkMode} from './network';
 import {retryFile,updateMode,updates,type UpdateView} from './update';
@@ -29,7 +29,8 @@ import {retryFile,updateMode,updates,type UpdateView} from './update';
 // changes by itself (an hour boundary, midnight, a quota reset) arrived.
 export type RunView={task:string,attempt:number,parent?:string,repo:string,kind:string,number:number,role:string,title:string,started:number,continued:boolean,agent:AgentName}&Progress;
 // Each agent CLI: whether it is enabled, out of quota (until), how many tasks it runs and what it used.
-export type AgentView={name:AgentName,label:string,enabled:boolean,quotaUntil:number|null,model:string|null,running:number,usage:UsageTotals};
+// effort: optional, as a dashboard may follow an older node that sends none.
+export type AgentView={name:AgentName,label:string,enabled:boolean,quotaUntil:number|null,model:string|null,effort?:Effort|null,running:number,usage:UsageTotals};
 // offer: what the node offers the hub now (its ready's agents: 0 while it stops, drains for an update or has
 // no enabled agent installed; fewer while stopping or finishing runs linger) and held, the slots
 // runs hold (a run replaced by a newer attempt of its task holds none). Older nodes send neither.
@@ -169,11 +170,13 @@ export function startNode(o:NodeOptions){
   const sub=a.parent?` · subtask of ${a.parent}`:'';
   recordStart(db,{...a,continued,agent},now());
   record(db,continued?'resumed':'started',`${label(a)} · ${agent} · ${continued?`continuing another agent's work (${a.journal.length} events${a.patch?', changes applied':''})`:a.title.slice(0,80)}${sub}`);
+  // The contributor's model and effort as they are now: a change reaches the runs that start after it.
+  const choice=agentChoice(db,agent);
   const run=runAgent(a,{beginScratch:scratch.begin,
    // Submission already marks this run as finishing. Send the reduced offer before
    // task.done can trigger another assignment; run.end restores it after sealing.
    submitDone:(done,signal)=>{bus.refresh();return bus.submitDone(done,signal)},
-   work:o.work,agent,bin:bin(agent)!,model:agentChoice(db,agent).model,state,gitBase:o.gitBase,keep:o.keep,env:o.env,now,tools:tools??undefined,
+   work:o.work,agent,bin:bin(agent)!,model:choice.model,effort:choice.effort,state,gitBase:o.gitBase,keep:o.keep,env:o.env,now,tools:tools??undefined,
    send:(method,params)=>box.put(method,params),progress:changed,
    room:(tool,room)=>record(db,'room',`${label(a)} · ${tool}${room?' '+room:''}`),
    // The hub must hear "no capacity" before the yield, or it hands the task straight back.
@@ -242,7 +245,7 @@ export function startNode(o:NodeOptions){
    running:[...runs.values()].map(r=>({task:r.a.task,attempt:r.a.attempt,...r.a.parent?{parent:r.a.parent}:{},repo:r.a.repo,kind:r.a.kind,number:r.a.number,role:r.a.role.name,title:r.a.title,started:r.started,continued:r.continued,agent:r.agent,...r.run.progress()})),
    outbox:box.size(),activity:recent(db,40),scope:projectScope(db),
    limits:{hours:lim.hours?formatHours(lim.hours):null,inside:lim.inside,today:lim.today,cap:lim.daily},contribution:contribution(db,now()),usage:withRunning(usageTotals(db,now())),
-   agents:readAgents(db).map(x=>({name:x.name,label:harness(x.name).label,enabled:x.enabled,quotaUntil:blocked(x,now())?x.quotaUntil:null,model:x.model,running:running(x.name),usage:withRunning(usageTotals(db,now(),x.name),x.name)})),
+   agents:readAgents(db).map(x=>({name:x.name,label:harness(x.name).label,enabled:x.enabled,quotaUntil:blocked(x,now())?x.quotaUntil:null,model:x.model,effort:x.effort,running:running(x.name),usage:withRunning(usageTotals(db,now(),x.name),x.name)})),
    network:network(state,{...process.env,...o.env}),tools,update:upd.view()};
  }
  const control=o.socket?serve(o.socket,{changed:note=>{record(db,'settings',note||'Settings changed');upd.refresh();refresh()},state:snapshot,

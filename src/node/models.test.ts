@@ -7,10 +7,10 @@ import {check} from '../shared/bus';
 import {HARNESSES,type AgentName} from './harness';
 import {runAgent} from './agent-run';
 import {fixtureRepo,fakeAgents,assignment} from './fixtures';
-import {modelPicker,modelKey,modelsAsked,modelRows,modelLines,type ModelPicker} from './model-picker';
+import {describeChoice,modelPicker,modelKey,modelsAsked,modelRows,modelLines,type ModelPicker} from './model-picker';
 import {Setup,type SetupIO} from './setup';
 import {renderSetup} from './setup-view';
-import {readAgents,setAgent} from './agents';
+import {agentChoice,readAgents,setAgent} from './agents';
 import {styles} from './theme';
 import {decode,type Key} from './keys';
 
@@ -175,4 +175,52 @@ test('setup: M on an agent\'s card chooses its model, saved at once; the CLI\'s 
  // The card shows the choice.
  expect(plain(renderSetup(s.state,140,44,styles('none')))).toContain('model opus');
  setAgent(db,'claude',{model:null});
+});
+
+test('the picker\'s effort: ←→ over Default and the CLI\'s levels, kept with the model; none for a CLI without the option',()=>{
+ const k=(p:ModelPicker,s:string)=>{let r:ReturnType<typeof modelKey>={p};for(const x of decode(s)){r=modelKey(r.p,x);if(r.action)break}return r};
+ const p=modelPicker('claude',null,false,'high');
+ expect(p.effort).toBe('high');expect(p.efforts).toEqual(['low','medium','high','xhigh','max']);
+ expect(k(p,'\x1b[C\x1b[C\x1b[C').p.effort).toBe('max'); // stops at the highest
+ expect(k(p,'\x1b[D\x1b[D\x1b[D\x1b[D').p.effort).toBeNull(); // below the lowest: Default
+ // Enter on a model, on Default and on Other each return the effort with it.
+ expect(k(p,'\x1b[D\x1b[B\r')).toMatchObject({action:'done',model:'fable',effort:'medium'});
+ expect(k(p,'\x1b[H\r')).toMatchObject({action:'done',model:null,effort:'high'});
+ expect(k(p,'\x1b[F\rmy-model\r')).toMatchObject({action:'done',model:'my-model',effort:'high'});
+ expect(k(p,'\x1b[C\x1b')).toMatchObject({action:'cancel'});
+ const lines=(q:ModelPicker)=>modelLines(q,100,20,styles('none')).map(l=>l.map(s=>s[1]).join('')).join('\n');
+ expect(lines(p)).toContain('Effort ‹ high ›');
+ expect(lines(modelPicker('claude',null))).toContain('Effort ‹ Default ›');
+ // Gemini CLI has none: ←→ change nothing, and the picker says so.
+ const g=modelPicker('gemini',null,false,'high');
+ expect(g.effort).toBeNull();expect(g.efforts).toEqual([]);
+ expect(k(g,'\x1b[C').p.effort).toBeNull();
+ expect(lines(g)).toContain('Gemini CLI has no effort option');
+ expect(describeChoice(null,null)).toBe('default');
+ expect(describeChoice('opus','high')).toBe('opus · high');
+ expect(describeChoice(null,'low')).toBe('default · effort low');
+});
+
+test('setup: ←→ in an agent\'s model picker choose its effort, saved with the model and shown on its card',async()=>{
+ const db=new Database(':memory:');
+ const io:SetupIO={status:async()=>'ready',install:async()=>true,login:async()=>true,apiKey:async()=>{},pair:async()=>{},projects:async()=>[],models:async()=>[]};
+ const s=new Setup(db,io,{hub:'https://hub'});await s.settle();
+ const press=async(k:string|Key)=>{for(const x of typeof k==='string'?decode(k):[k])s.key(x);await s.settle()};
+ (s as any).go('agents');
+ // Claude: M, → three times (low, medium, high), Enter on Default: the model stays the CLI's, the effort is high.
+ await press('m');await press('\x1b[C\x1b[C\x1b[C');
+ expect(plain(renderSetup(s.state,100,32,styles('none')))).toContain('Effort ‹ high ›');
+ await press('\r');
+ expect(agentChoice(db,'claude')).toMatchObject({model:null,effort:'high'});
+ expect(s.state.toast?.text).toContain('at high effort');
+ expect(plain(renderSetup(s.state,140,44,styles('none')))).toContain('model default · high');
+ // Esc changes nothing.
+ await press('m');await press('\x1b[D\x1b');await s.settle();
+ expect(agentChoice(db,'claude').effort).toBe('high');
+ // Gemini CLI (third card): no effort option, so a model choice leaves its effort unset.
+ await press('\x1b[C\x1b[C');await press('m');
+ expect(s.state.models?.agent).toBe('gemini');
+ await press('\x1b[C\x1b[B\r');
+ expect(agentChoice(db,'gemini')).toMatchObject({effort:null});
+ expect(agentChoice(db,'gemini').model).not.toBeNull();
 });

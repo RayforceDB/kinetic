@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {check} from '../shared/bus';
 import {fixtureRepo,fakeAgents,assignment} from './fixtures';
 import {runAgent} from './agent-run';
-import {HARNESSES,agentEnv,authStatus,type AgentName} from './harness';
+import {AGENT_NAMES,EFFORTS,HARNESSES,agentEnv,appliedEffort,authStatus,isEffort,type AgentName,type Effort} from './harness';
 import {quotaReset,duration} from './harness/quota';
 import {geminiApiKey} from './harness/gemini';
 import {opencode} from './harness/opencode';
@@ -212,5 +212,48 @@ test('a model chosen for an agent reaches its command line, Claude Code included
     expect(flag('claude', 'claude-sonnet-5-5')).toEqual(expect.arrayContaining(['--model', 'claude-sonnet-5-5']));
     expect(flag('claude')).not.toContain('--model');
     expect(flag('codex', 'gpt-5.5')).toEqual(expect.arrayContaining(['-m', 'gpt-5.5']));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an effort reaches only a CLI that takes it; none leaves every command line as it was', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kinetic-effort-'));
+  try {
+    const argv = (name: AgentName, effort?: Effort | null) =>
+      HARNESSES[name].launch({ bin: name, home: join(dir, name), kinetic: dir, ...(effort !== undefined ? { effort } : {}) } as never).argv;
+    for (const name of AGENT_NAMES) {
+      // Unset and null: byte for byte the command line of a node without the option.
+      expect(argv(name, null)).toEqual(argv(name));
+      expect(argv(name).join(' ')).not.toMatch(/effort/);
+    }
+    expect(argv('claude', 'high')).toEqual([...argv('claude'), '--effort', 'high']);
+    expect(argv('claude', 'max')).toEqual(expect.arrayContaining(['--effort', 'max']));
+    const codex = argv('codex', 'xhigh');
+    expect(codex.slice(codex.indexOf('-c'), codex.indexOf('-c') + 2)).toEqual(['-c', 'model_reasoning_effort="xhigh"']);
+    expect(codex.at(-1)).toBe('-'); // the prompt still comes on stdin, after every option
+    // Gemini CLI and OpenCode have no effort option: their command line does not change.
+    for (const name of ['gemini', 'opencode'] as const) {
+      expect(HARNESSES[name].efforts).toBeUndefined();
+      expect(argv(name, 'high')).toEqual(argv(name));
+      expect(appliedEffort(name, 'high')).toBeNull();
+    }
+    expect(appliedEffort('claude', 'low')).toBe('low');
+    expect(appliedEffort('claude', null)).toBeNull();
+    expect(appliedEffort('claude', 'ultra' as never)).toBeNull();
+    for (const name of AGENT_NAMES) for (const e of HARNESSES[name].efforts ?? []) expect(EFFORTS).toContain(e);
+    expect(EFFORTS.filter(isEffort)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(isEffort('default')).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Claude Code\'s configured model is the one in Kinetic\'s own config, when it names one', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kinetic-claude-config-'));
+  try {
+    expect(HARNESSES.claude.configuredModel!(dir)).toBeNull();
+    writeFileSync(join(dir, 'settings.json'), '{"model":"opus"}');
+    expect(HARNESSES.claude.configuredModel!(dir)).toBe('opus');
+    for (const bad of ['{"model":""}', '{"model":3}', 'not json', '{}']) {
+      writeFileSync(join(dir, 'settings.json'), bad);
+      expect(HARNESSES.claude.configuredModel!(dir)).toBeNull();
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
