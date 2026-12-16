@@ -8,7 +8,6 @@ import {outcome} from './item-events';
 import {mainModel} from '../shared/bus';
 import type {Rules} from './rules';
 import type {Capacity} from './capacity';
-import {lead as defaultLead,sameAsLead,type Lead} from '../shared/lead';
 
 // What the board reads over the bus (ARCHITECTURE.md, The board): one snapshot
 // for the first paint, one task at a time and a person's recent messages, each
@@ -67,9 +66,8 @@ function activityOf(r:Row):Activity{
   url:d.comment?.url??(typeof d.comment==='string'?d.comment:undefined)??d.review?.url??d.url??null};
 }
 
-export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,capacity?:Capacity,lead?:Lead}={}){
+export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,capacity?:Capacity}={}){
  const {db}=store;
- const lead=more.lead??defaultLead();
  const now=()=>store.now();
  const dayStart=()=>{const d=new Date(now());d.setUTCHours(0,0,0,0);return d.getTime()};
 
@@ -109,8 +107,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  // What waits on this viewer: approvals they may decide, and questions that mention them unanswered.
  function waiting(who:Who){
   const approvals=who.kind==='anonymous'?[]:rooms.waiting().filter(w=>who.kind==='brain'||access.approves(who,w.task)).map(w=>({kind:'approval',...w}));
-  // A person whose login is the lead's name is not who @NAME asks: those questions are the lead's.
-  if(who.kind!=='person'||sameAsLead(who.login,lead))return approvals;
+  if(who.kind!=='person')return approvals;
   const questions=db.query<{seq:number,ts:number,subject:string,data:string},[string,number]>(`SELECT seq,ts,subject,data FROM event e
    WHERE type='room.message' AND json_extract(data,'$.kind')='question' AND ts>?2 AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value)=lower(?1))
     AND NOT EXISTS (SELECT 1 FROM event x WHERE x.subject=e.subject AND x.type='room.message' AND x.seq>e.seq AND json_extract(x.data,'$.reply_to')=e.seq)
@@ -131,7 +128,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const usage=db.query<{input_tokens:number,output_tokens:number,cost_usd:number},[number,number]>(`SELECT coalesce(sum(input_tokens),0) AS input_tokens,
     coalesce(sum(output_tokens),0) AS output_tokens,round(coalesce(sum(cost_usd),0),6) AS cost_usd FROM attempt WHERE assigned_at>=? OR ended_at>=? OR ended_at IS NULL`).get(day,day)!;
    return {viewer:viewer(who,projects),agents,today:{since:day,done:today.done,...usage},work:work.map(c=>({...c,column:column(c.state)})),
-    projects,rooms:roomList(who),waiting:waiting(who),lead:{name:lead.name,title:lead.title,...lead.avatar?{avatar:lead.avatar}:{}}};
+    projects,rooms:roomList(who),waiting:waiting(who)};
   },
 
   // One task: its card, attempts, public history and subtasks for anyone; its thread,

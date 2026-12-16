@@ -1,5 +1,4 @@
 import { isVersion } from './version';
-import { isLead, type Lead } from './lead';
 // The kinetic.bus.v1 contract between hub and nodes, operators and subscribers:
 // JSON-RPC 2.0 over one WebSocket, one message per text frame. See ARCHITECTURE.md.
 export const PROTOCOL = 'kinetic.bus.v1';
@@ -88,9 +87,7 @@ export const runsNeeds = (agents: readonly Offer[] | null | undefined, need: Run
 // machine: which computer it runs on, the same across restarts, updates and reinstalls (a new key):
 // SHA-256 hex of its owner's login and its host's name (machineId), never the name itself. A hub
 // takes a node that reports the machine of an offline node of the same owner as its replacement.
-// lead: the node words its agents' prompts and inboxes from task.assign's lead; a hub folds the
-// reporting line into the role's prompt for a node that does not say so (it predates the lead).
-export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string; lead?: boolean };
+export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string };
 export const isMachine = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 export type Tools = Record<string, string>;
 // The commands a node looks for and reports in ready's tools.
@@ -139,20 +136,16 @@ export type TaskAssign = {
   mcp?: { url: string; token: string };
   // Set when this task was spawned by another agent's task.
   parent?: string;
-  // What the lead (the brain) or an operator asks of this one task, past its role's prompt:
+  // What the coordinator (the brain or an operator) asks of this one task, past its role's prompt:
   // scope, branch, head, what to avoid, when it is done. Private: never posted on GitHub.
   instructions?: string;
-  // Who the agent reports to: the hub's agent lead (shared/lead.ts). Hubs before it did not send one;
-  // a node then words its prompt and inbox as it did before.
-  lead?: Lead;
 };
 export type TaskCancel = { task: string; attempt: number; reason: string };
 export type Subscribe = { topics: string[]; since?: number };
 export type Event = { seq: number; ts: number; type: string; subject: string; data: unknown };
 export type MessageKind = 'message' | 'question' | 'answer' | 'note' | 'approval.request' | 'approval.reply';
 export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'answer', 'note', 'approval.request', 'approval.reply'];
-// @LOGIN (a person, or the hub's agent lead by its name: shared/lead.ts), @agent:TASK (the agent working
-// on TASK). brain still parses, as any login does, for old clients; it addresses no lead.
+// @brain, @LOGIN (a person), @agent:TASK (the agent working on TASK).
 export const isMention = (v: unknown): v is string => typeof v === 'string' && /^(brain|[A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
 export type RoomPost = { room: string; text: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; decision?: 'approve' | 'deny' };
 // models (optional): the models the agent actually ran on in this attempt so far, each with the tokens
@@ -274,7 +267,7 @@ export const check = {
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 120))
     && (p.agents_detail === undefined || (Array.isArray(p.agents_detail) && p.agents_detail.length <= 8 && p.agents_detail.every(isAgentDetail)))
     && (p.tools === undefined || isTools(p.tools)) && (p.update === undefined || isUpdate(p.update))
-    && (p.machine === undefined || isMachine(p.machine)) && (p.lead === undefined || typeof p.lead === 'boolean') ? p as Ready : null,
+    && (p.machine === undefined || isMachine(p.machine)) ? p as Ready : null,
   'nodes.list': (p: unknown): NodesList | null => p === undefined || p === null ? {} : isObj(p) && (p.replaced === undefined || typeof p.replaced === 'boolean') ? p as NodesList : null,
   'node.forget': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.get': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
@@ -344,7 +337,6 @@ export const checkFromHub = {
     && text(p.patch, limits.patch)
     && (p.parent === undefined || str(p.parent, 128))
     && (p.instructions === undefined || text(p.instructions, limits.instructions))
-    && (p.lead === undefined || isLead(p.lead))
     && (p.mcp === undefined || (isObj(p.mcp) && typeof p.mcp.url === 'string' && /^https?:\/\//.test(p.mcp.url) && str(p.mcp.token, 256))) ? p as TaskAssign : null,
   'task.cancel': (p: unknown): TaskCancel | null => isObj(p) && task(p) && text(p.reason, 1024) ? p as TaskCancel : null,
   'room.message': (p: unknown): RoomDelivery | null => isObj(p) && task(p) && pos(p.seq) && isRoom(p.room) && isObj(p.from)

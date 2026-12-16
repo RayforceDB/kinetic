@@ -24,7 +24,7 @@ export type BusClient={
 };
 export type StartedHub={url:string,origin:string,db:Database,hub:Hub,stop:()=>Promise<void>,
  pairNode:(o?:{login?:string|null,id?:number|null,name?:string})=>PairedNode,
- token:(name?:string,scope?:'operator'|'brain')=>string,
+ token:(name?:string)=>string,
  connect:(auth?:PairedNode|string|null)=>Promise<BusClient>,
  // A board signed in with GitHub: a session row and its cookie, as /auth/github/callback makes them.
  signIn:(login:string,id:number)=>{cookie:string,csrf:string,sid:string},
@@ -59,7 +59,7 @@ export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier
    db.run('INSERT INTO device_pair_keys (public_key,name,approved_at,github_id,github_login) VALUES (?,?,?,?,?)',[key,o.name??`node ${n}`,Date.now(),id,login]);
    return {publicKey:key,privateKey,pin:keyFingerprint(key),login,id,sign:nonce=>sign(null,Buffer.from(authMessage(nonce)),privateKey).toString('base64')};
   },
-  token:(name=`t${++counter}`,scope?:'operator'|'brain')=>createToken(db,name,undefined,scope),
+  token:(name=`t${++counter}`)=>createToken(db,name),
   signIn(login,id){
    const sid=randomBytes(32).toString('base64url'),csrf=randomBytes(32).toString('base64url');
    db.run('INSERT INTO web_session (id,account,login,csrf,created_at,expires_at) VALUES (?,?,?,?,?,?)',[createHash('sha256').update(sid).digest('hex'),id,login,csrf,Date.now(),Date.now()+3600_000]);

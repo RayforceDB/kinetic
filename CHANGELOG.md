@@ -3,6 +3,13 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- Reverted the configured agent lead name from 1.1.0 (#54): the hub no
+  longer names one particular agent (`KINETIC_HUB_LEAD_NAME`, default
+  Morsel) as the lead, and `@brain` reaches the brain again. The brain is a
+  role that any brain token fills; a renamed role address follows.
+
 ## 1.1.0
 
 - **Hub installer and updates.** `install.sh --hub` installs a hub from

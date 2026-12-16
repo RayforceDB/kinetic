@@ -1,7 +1,6 @@
 import {appendFileSync,existsSync,mkdirSync,readdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {RoomDelivery} from '../../shared/bus';
-import {senderLabel,type Lead} from '../../shared/lead';
 
 // Room messages for a running agent (ARCHITECTURE.md, Rooms: live delivery). The node writes each
 // message the hub pushes into the workspace's inbox, .kinetic/inbox/new/SEQ.txt, already escaped as
@@ -48,20 +47,17 @@ export function writeHook(dir:string):string{
 }
 export const hookCommand=(script:string,event:string)=>`sh ${JSON.stringify(script)} ${event}`;
 
-// Hubs before the lead (shared/lead.ts) send no lead: their messages read as they did.
-const legacy=(f:Record<string,unknown>)=>f.kind==='person'?`@${f.login} (a person)`:f.kind==='brain'?`the brain${f.name?` (${f.name})`:''}`
+const who=(f:Record<string,unknown>)=>f.kind==='person'?`@${f.login} (a person)`:f.kind==='brain'?`the brain${f.name?` (${f.name})`:''}`
  :f.kind==='agent'?`${f.login?`@${f.login}'s agent`:'the agent'} on task ${f.task} (@agent:${f.task})`:'someone';
 const MAX=8000;
-/** How a message reads to the agent. Who sent it comes from the hub's authenticated sender, never its text:
- * the lead by name and title, a person by login (one whose login is the lead's name is told apart). */
-export function render(d:RoomDelivery,lead?:Lead):string{
- const who=(f:Record<string,unknown>)=>lead?senderLabel(f,lead):legacy(f);
+/** How a message reads to the agent. */
+export function render(d:RoomDelivery):string{
  const text=d.text.length>MAX?d.text.slice(0,MAX)+`\n[cut: read the whole message with room_read {room: "${d.room}"}]`:d.text;
  return `[Kinetic room message #${d.seq} in ${d.room} from ${who(d.from)}${d.kind!=='message'?`, a ${d.kind}`:''}${d.reply_to?`, answering message #${d.reply_to}`:''}]\n${text}\n`
   +`[If it needs an answer, answer in the room: room_post {room: "${d.room}", text, reply_to: ${d.seq}}.]\n\n`;
 }
 
-export function inbox(kinetic:string,lead?:Lead){
+export function inbox(kinetic:string){
  const dir=join(kinetic,'inbox'),fresh=join(dir,'new'),seen=join(dir,'seen'),tmp=join(dir,'tmp');
  for(const d of [fresh,seen,tmp])mkdirSync(d,{recursive:true});
  const name=(seq:number)=>`${String(seq).padStart(15,'0')}.txt`;
@@ -73,7 +69,7 @@ export function inbox(kinetic:string,lead?:Lead){
   put(d:RoomDelivery):boolean{
    const f=name(d.seq);
    if(existsSync(join(fresh,f))||existsSync(join(seen,f)))return false;
-   const body=render(d,lead);
+   const body=render(d);
    writeFileSync(join(tmp,f),JSON.stringify(body).slice(1,-1));
    renameSync(join(tmp,f),join(fresh,f));
    appendFileSync(join(kinetic,'inbox.md'),body);

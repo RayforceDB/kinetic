@@ -112,7 +112,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  }
  const person=(p:Peer):Speaker|null=>p.kind==='node'&&p.login?{kind:'person',login:p.login,account:p.account??null,key:'p:'+p.pin}
   :p.kind==='person'?{kind:'person',login:p.login!,account:p.account??null,key:'w:'+p.account}
-  :p.kind==='token'?{kind:'brain',name:p.name!,scope:tokenScope(db,p.name!),key:'t:'+p.name}:null;
+  :p.kind==='token'?{kind:'brain',name:p.name!,key:'t:'+p.name}:null;
 
  store.listen(e=>{
   for(const ws of sockets){

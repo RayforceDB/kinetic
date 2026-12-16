@@ -391,8 +391,7 @@ function AddedByNode() {
   return (
     <Section title="What the node adds after it" id="r-added" icon={L.Layers}>
       <ul className="added">
-        <li><strong>The task's instructions</strong>, when the lead or an operator gave some: what this one task needs past the role (scope, base, head, what to avoid, when it is done). Private, unlike the role's prompt.</li>
-        <li><strong>Who the agent reports to</strong>: the hub's lead, by name, who assigns its work, sets priorities and accepts results, and how to reach it (@ its name). The same for a fresh agent and one that continues.</li>
+        <li><strong>The task's instructions</strong>, when the coordinator gave some: what this one task needs past the role (scope, base, head, what to avoid, when it is done). Private, unlike the role's prompt.</li>
         <li><strong>The task</strong>: pull request or issue, its number, repository and title, and its GitHub link.</li>
         <li><strong>The checkout</strong>: the repository is cloned in the agent's working directory at the task's commit (and the base branch, for a pull request).</li>
         <li><strong>The description</strong> of the pull request or issue, when it has one.</li>
@@ -512,15 +511,12 @@ function Editor({ role, initial, existing = [], projects = [], onCancel, onSaved
 
 /** The whole prompt an agent starts from, with the parts the node fills in shown as placeholders. */
 function AgentPreview({ name, prompt }: { name: string; prompt: string }) {
-  const { lead } = useHub();
   const slot = (t: string) => <span className="slot">{t}</span>;
-  const l = lead.name || "the lead";
   return (
     <div className="agent-preview" aria-label={`What an agent with the role ${name} receives`}>
       <pre className="prompt-view own">{prompt.trim() || "(your prompt)"}</pre>
       <pre className="prompt-view added-part">
-        {"## Instructions for this task\n\n"}{slot("when the lead or an operator gave some: scope, base, head, what to avoid, when it is done")}{"\n\n"}
-        {`## Who you report to\n\nYou report to ${l}, the ${lead.title}, who assigns your work, sets its priorities and accepts your results. Report blockers, findings and results to ${l}`}{slot(`: mention @${l} in a room, with the hub's MCP`)}{"\n\n"}
+        {"## Instructions for this task from the coordinator\n\n"}{slot("when it gave some: scope, base, head, what to avoid, when it is done")}{"\n\n"}
         {"---\nTask: "}{slot("pull request|issue")}{" #"}{slot("number")}{" in "}{slot("owner/repo")}{": "}{slot("title")}
         {"\nLink: https://github.com/"}{slot("owner/repo")}{"/"}{slot("pull|issues")}{"/"}{slot("number")}
         {"\nThe repository is checked out in the current directory at "}{slot("commit")}{" (base "}{slot("branch")}{")."}

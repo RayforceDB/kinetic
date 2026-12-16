@@ -39,9 +39,7 @@ export type Activity = {
   /** action.* events: by is the token that acted, scope says whether it is the brain's or an operator's. */
   scope?: "brain" | "operator"; method?: string; event?: string; role?: string; added?: string[]; removed?: string[]; forced?: boolean;
 };
-// scope (kind brain only): who the hub authenticated, as in src/shared/lead.ts (senderOrigin): "brain" the lead,
-// "operator" an operator's token or the command line, "hub" the hub's notes, "rule" a rule; older messages have none.
-export type From = { kind: "agent" | "person" | "brain"; login?: string; task?: number; name?: string; scope?: string };
+export type From = { kind: "agent" | "person" | "brain"; login?: string; task?: number; name?: string };
 export type MessageKind = "message" | "question" | "answer" | "note" | "approval.request" | "approval.reply";
 export type Message = {
   seq: number;
@@ -73,14 +71,11 @@ export type Waiting = {
   from: From;
   text: string;
 };
-/** The hub's agent lead: who agents report to and reach as @name (the hub owner names it). avatar: its picture, when one was given. */
-export type Lead = { name: string; title: string; avatar?: string };
 export type Viewer = { kind: "anonymous" | "person" | "brain" | "agent"; login?: string; operator: boolean; maintains: string[] };
 export type Snapshot = {
   seq: number;
   brain?: { online: boolean };
   board: {
-    lead?: Lead;
     viewer: Viewer;
     agents: { agents: number; nodes: number };
     today: { since: number; done: number } & Usage;

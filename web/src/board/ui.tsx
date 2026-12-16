@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, Clock3, Coins, CornerDownRight, Crown, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, Gavel, Reply, X, type LucideIcon } from "lucide-react";
+import { Check, Clock3, Coins, CornerDownRight, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, Gavel, Reply, X, type LucideIcon } from "lucide-react";
 import { BRANDS } from "../site/brands";
 import { KindIcon, StateIcon } from "./icons";
 import { call, HubError, useHub } from "./hub";
 import { ago, avatar, cost, githubItem, roomTitle, tokens } from "./format";
 import { go, personPath, roomPath, taskPath } from "./route";
-import type { Card, From, Lead, Message, Waiting } from "./types";
+import type { Card, From, Message, Waiting } from "./types";
 
 /** A link inside the board: no page load. */
 export function Link({ to, children, className, label }: { to: string; children: ReactNode; className?: string; label?: string }) {
@@ -29,21 +29,6 @@ export function Avatar({ login, size = 24 }: { login: string; size?: number }) {
   const [broken, setBroken] = useState(false);
   if (broken) return <span className="av av-x" data-size={size} aria-hidden="true">{login.slice(0, 1).toUpperCase()}</span>;
   return <img className="av" src={avatar(login)} alt="" width={size} height={size} loading="lazy" decoding="async" onError={() => setBroken(true)} />;
-}
-
-/** The lead's picture, with a small crown: the hub owner's image, or its initials when there is none or it does not load. */
-export function LeadAvatar({ lead, size = 24 }: { lead: Lead; size?: number }) {
-  const [broken, setBroken] = useState<string | null>(null);
-  const initials = (lead.name || "L").replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "L";
-  // A new picture (its URL changes with the image) is tried again.
-  const src = lead.avatar && broken !== lead.avatar ? lead.avatar : null;
-  return (
-    <span className="lead-av" data-size={size} aria-hidden="true">
-      {src ? <img className="av" src={src} alt="" width={size} height={size} decoding="async" onError={() => setBroken(src)} />
-        : <span className="av av-brain" data-size={size}>{initials}</span>}
-      <Crown className="lead-crown" />
-    </span>
-  );
 }
 
 /** The coding agent a task ran with: its mark and name. */
@@ -108,35 +93,8 @@ export function Empty({ pic = "chat", title, children }: { pic?: string; title: 
   );
 }
 
-/** Who sent a message, from its authenticated kind and scope alone, never a name (src/shared/lead.ts, senderOrigin):
- * only scope "brain" is the lead; a message from before hubs set a scope is "unverified", never the lead. */
-export type Origin = "lead" | "operator" | "hub" | "rule" | "unverified" | "person" | "agent" | "unknown";
-export function origin(from: From): Origin {
-  if (from.kind === "agent") return "agent";
-  if (from.kind === "person") return "person";
-  if (from.kind !== "brain") return "unknown";
-  const s = from.scope;
-  return s === "brain" ? "lead" : s === "operator" ? "operator" : s === "hub" ? "hub" : s === "rule" ? "rule" : "unverified";
-}
-/** A sender in a few words, for "answered by" and "approved by". */
-export function senderName(from: From, lead: Lead): string {
-  switch (origin(from)) {
-    case "agent": return `@agent:${from.task}`;
-    case "person": return `@${from.login}`;
-    case "lead": return lead.name || "the lead";
-    case "operator": return "an operator";
-    case "hub": return "the hub";
-    case "rule": return `the hub (${from.name ?? "a rule"})`;
-    case "unverified": return `the hub${from.name ? ` (${from.name})` : ""}`;
-    default: return "someone";
-  }
-}
-
-/** Who said something: a person, an agent on a task, the hub's lead (a token of scope brain: never a person,
- * a token that only has its name, or text), or the hub's side otherwise: an operator, its notes, a rule, or,
- * for a message from before hubs said, the hub without naming the lead. */
+/** Who said something: a person, an agent on a task, or the brain. */
 export function Speaker({ from, compact = false }: { from: From; compact?: boolean }) {
-  const { lead } = useHub();
   if (from.kind === "agent")
     return (
       <span className="who who-agent">
@@ -154,31 +112,18 @@ export function Speaker({ from, compact = false }: { from: From; compact?: boole
         <Link to={personPath(from.login ?? "")}>@{from.login}</Link>
       </span>
     );
-  const o = origin(from);
-  const hub = o === "lead" ? null : o === "operator" ? `operator${from.name && from.name !== "operator" ? ` (${from.name})` : ""}`
-    : o === "hub" ? "hub" : o === "rule" ? `hub (${from.name ?? "rule"})` : `hub${from.name ? ` (${from.name})` : ""}`;
-  if (hub !== null)
-    return (
-      <span className="who who-brain">
-        <span className="av av-brain" aria-hidden="true">K</span>
-        <span>{hub}</span>
-      </span>
-    );
   return (
-    <span className="who who-brain who-lead" title={`${lead.name || "The lead"}, the ${lead.title}`}>
-      <LeadAvatar lead={lead} size={compact ? 18 : 24} />
-      <span className="who-name">{lead.name || "lead"}</span>
-      <span className="lead-badge">Agent lead</span>
+    <span className="who who-brain">
+      <span className="av av-brain" aria-hidden="true">K</span>
+      <span>{from.name === "hub" ? "hub" : "brain"}</span>
     </span>
   );
 }
 
-/** Text with @mentions picked out; @agent:12 links to the task, the lead's name to nobody (it is the lead), and any
- * other @login, brain included (it addresses no lead), to the person of that login, as the hub routes it. */
+/** Text with @mentions picked out; @agent:12 links to the task, @login to the person. */
 export function Rich({ text, me }: { text: string; me?: string }) {
-  const { lead } = useHub();
   const parts: ReactNode[] = [];
-  const re = /(?<![\w@/])@(agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/g;
+  const re = /(?<![\w@/])@(brain|agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/g;
   let last = 0;
   for (const m of text.matchAll(re)) {
     if (m.index! > last) parts.push(text.slice(last, m.index));
@@ -187,8 +132,8 @@ export function Rich({ text, me }: { text: string; me?: string }) {
     parts.push(
       who.startsWith("agent:") ? (
         <Link key={m.index} className="mention" to={taskPath(Number(who.slice(6)))}>@{who}</Link>
-      ) : lead.name && who.toLowerCase() === lead.name.toLowerCase() ? (
-        <span key={m.index} className="mention mention-lead" title={`${lead.name}, the ${lead.title}`}>@{who}</span>
+      ) : who === "brain" ? (
+        <span key={m.index} className="mention">@brain</span>
       ) : (
         <Link key={m.index} className={`mention ${mine ? "me" : ""}`} to={personPath(who)}>@{who}</Link>
       ),
@@ -238,7 +183,7 @@ export function Decide({ request, room, onDone }: { request: number; room: strin
 
 /** One message in a room, styled by its kind. */
 export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status }: { m: Message; decided?: Message; canDecide?: boolean; replyTo?: Message; onAnswer?: (m: Message) => void; status?: ReactNode }) {
-  const hub = useHub(), me = hub.session.user?.login, lead = hub.lead;
+  const me = useHub().session.user?.login;
   const kind = m.kind;
   return (
     <li className={`msg k-${kind.replace(".", "-")} ${m.from.kind === "agent" ? "from-agent" : ""} ${m.reply_to !== undefined ? "is-reply" : ""}`} id={`m${m.seq}`}>
@@ -259,7 +204,7 @@ export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status }
       )}
       {kind === "approval.request" && (
         decided ? (
-          <p className="msg-foot">{decided.decision === "approve" ? "Approved" : "Denied"} by {senderName(decided.from, lead)} {ago(decided.ts)}.</p>
+          <p className="msg-foot">{decided.decision === "approve" ? "Approved" : "Denied"} by {decided.from.login ? `@${decided.from.login}` : decided.from.kind === "brain" ? "the operator" : "someone"} {ago(decided.ts)}.</p>
         ) : canDecide ? (
           <Decide request={m.seq} room={m.room} />
         ) : (
