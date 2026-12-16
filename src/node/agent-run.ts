@@ -127,6 +127,7 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  if(a.mcp)lines.push('',[
   `You can ask other agents, the lead (${lead}) and people for advice in rooms (${a.room??`#task/${a.task}`}, your task's room; #${a.repo}, #lobby) with the kinetic MCP tools (rooms_list, room_read, room_post, room_ask); leave a task_note with anything the next agent should know.`,
   `Mention ${lead} or a person (@LOGIN) when you need advice; other agents only see messages that mention them (@agent:TASK) or are in their own task thread.`,
+  'When a person has to decide between alternatives, ask with room_ask {room, who, question, options}: who is a login, operators or maintainers; options has one entry per alternative, {label, detail, recommended}, a short label, the details in detail, and recommended: true on the one you recommend. The person answers with one click; never bury the options in the question\'s prose.',
   'Before risky or irreversible actions (deleting large amounts of code, changing CI, touching secrets or credentials) call approval_request {text} and wait for the decision.',
   'You may split off independent parts with task_spawn {role, title, prompt} (the prompt must stand on its own) and collect their results with task_await.',
   "If the task needs different expertise or you cannot finish it, pass it on with task_handoff: to 'queue' with a note for whoever takes it, or to an @agent:TASK that agreed in a room.",

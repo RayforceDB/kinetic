@@ -922,9 +922,32 @@ body { background: var(--bg); color: var(--ink); }
    "Needs you" entries can be dismissed; an item's room lists its older task threads; a message in an
    item's room says which task it belongs to. */
 .dot.new { background: var(--ink2); animation: none; }
-.choices { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+.choices { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 0; }
 .wait-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.wait-actions .choices { margin: 0; }
+.wait-actions .choices { margin: 0; flex: 1 1 100%; }
+.msg .choices { margin-left: 31px; }
+
+/* A question's options (1.4): one click answers; the recommended one stands out; each with its detail. */
+.choice-list { display: flex; flex-direction: column; gap: 6px; }
+.choice { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; max-width: 720px; padding: 8px 12px; text-align: left;
+  border: 1px solid var(--line3); border-radius: 6px; background: var(--panel2); color: var(--ink); font: inherit; }
+button.choice { cursor: pointer; transition: border-color 0.15s var(--ease), background 0.15s var(--ease); }
+button.choice:hover:not(:disabled), button.choice:focus-visible { border-color: var(--accent); background: var(--panel3); outline: none; }
+button.choice:disabled { opacity: 0.6; cursor: default; }
+.choice.is-rec { border-color: color-mix(in srgb, var(--accent) 55%, var(--line3)); background: color-mix(in srgb, var(--accent) 7%, var(--panel2)); }
+.choice-label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 600; font-size: 0.875rem; }
+.choice-label svg { width: 14px; height: 14px; color: var(--ok); }
+.choice-detail { font-size: 0.8125rem; color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tag.rec { color: var(--accent); border-color: var(--accent); }
+.choices.answered .choice { opacity: 0.55; }
+.choices.answered .choice.is-chosen { opacity: 1; border-color: var(--ok); }
+.choice-hint { margin: 0; font-size: 0.75rem; color: var(--mute); }
+.choice-more { align-self: flex-start; }
+.choice-other { display: flex; flex-direction: column; gap: 6px; max-width: 720px; }
+.choice-other textarea { width: 100%; font: inherit; font-size: 0.8125rem; padding: 7px 10px; resize: vertical; }
+.choice-other-actions { display: flex; gap: 6px; }
+.choice-badge { text-transform: none; }
+@media (max-width: 860px) { .msg .choices { margin-left: 0; } }
 .wait-head .wait-dismiss { margin-left: auto; }
 .wait-head .kind svg { width: 12px; height: 12px; }
 .item-rooms { display: flex; flex-direction: column; gap: 4px; min-width: 0; }

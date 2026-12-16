@@ -132,7 +132,7 @@ test('Needs you: approvals, questions and mentions for this person until answere
   const asked=await h.tool(lead,'ask',{who:'maint',task:String(id),text:'Keep the old API?',options:['Keep it','Drop it']});
   expect(asked).toMatchObject({room,answer:null});
   expect(h.hub.coord.task(id)!.state).toBe('waiting');
-  expect((await maint.request('needs.list')).needs).toEqual([expect.objectContaining({kind:'question',room,task:id,repo,number:9,text:'Keep the old API?',options:['Keep it','Drop it'],to:'you'})]);
+  expect((await maint.request('needs.list')).needs).toEqual([expect.objectContaining({kind:'question',room,task:id,repo,number:9,text:'Keep the old API?',options:[{label:'Keep it'},{label:'Drop it'}],to:'you'})]);
   expect(await needs(boss)).toEqual([]);
   // A message for the operators reaches each operator's list, not the maintainer's.
   await h.tool(lead,'room_post',{room:'#lobby',text:'@operators the disk is almost full'});
@@ -172,7 +172,7 @@ test('an agent asks a person with room_ask who: its task waits, the answer resum
   const asking=h.tool(assign.mcp.token,'room_ask',{room,question:'Which branch?',who:'@maintainers',options:['main','dev'],wait_seconds:10});
   await until(()=>h.hub.coord.task(id)!.state==='waiting');
   const [q]=(await maint.request('needs.list')).needs;
-  expect(q).toMatchObject({kind:'question',to:'maintainers',options:['main','dev'],task:id});
+  expect(q).toMatchObject({kind:'question',to:'maintainers',options:[{label:'main'},{label:'dev'}],task:id});
   await maint.request('room.post',{room,kind:'answer',reply_to:q.request,text:'dev'});
   expect(await asking).toMatchObject({question:q.request,answer:{text:'dev',from:{kind:'person',login:'maint'}}});
   await until(()=>h.hub.coord.task(id)!.state==='assigned');
@@ -180,5 +180,59 @@ test('an agent asks a person with room_ask who: its task waits, the answer resum
   expect(await maint.request('room.ask',{room:'#lobby',who:'boss',text:'Can I get operator rights?'})).toMatchObject({kind:'question',mentions:['boss']});
   await expect(maint.request('room.ask',{room,who:'boss',text:'x',task:String(id)})).rejects.toMatchObject({code:codes.denied});
   await expect(maint.request('room.ask',{room,who:'brain',text:'x'})).rejects.toMatchObject({code:codes.params});
+ }finally{await h.stop()}
+});
+
+test('choices: options with details and a recommendation; one click answers with choice, resumes the task and says which',async()=>{
+ const {h,id,assign,people,events}=await world();
+ try{
+  const maint=await h.board(people.maint);
+  const options=[{label:'Write header_version 2',detail:'Old readers refuse the column with a version error.',recommended:true},{label:'Keep the header',detail:'Old readers misread the column silently.'}];
+  const asking=h.tool(assign.mcp.token,'room_ask',{room,question:'How do we stay compatible?',who:'maintainers',options,wait_seconds:10});
+  await until(()=>h.hub.coord.task(id)!.state==='waiting');
+  const [q]=(await maint.request('needs.list')).needs;
+  expect(q.options).toEqual(options);
+  expect(q.derived).toBeUndefined();
+  // A choice that is not an option, or on a message without options, is refused.
+  await expect(maint.request('room.post',{room,kind:'answer',reply_to:q.request,choice:'Something else'})).rejects.toMatchObject({code:codes.params});
+  // One click: the choice alone; the text is its label.
+  const a=await maint.request('room.post',{room,kind:'answer',reply_to:q.request,choice:'write header_version 2'});
+  expect(a).toMatchObject({kind:'answer',choice:'Write header_version 2',text:'Write header_version 2'});
+  expect(await asking).toMatchObject({answer:{choice:'Write header_version 2',text:'Write header_version 2'}});
+  await until(()=>h.hub.coord.task(id)!.state==='assigned');
+  expect(events('task.resumed').at(-1)).toMatchObject({subject:String(id),request:q.request,decision:'answered'});
+  expect((await maint.request('needs.list')).needs).toEqual([]);
+  // A choice with words of the person's own: both, the label first.
+  const lead=h.token('brain');
+  const asked=await h.tool(lead,'ask',{who:'maint',room,text:'Release now?',options:['Yes',{label:'No',recommended:true}]});
+  await maint.request('room.post',{room,kind:'answer',reply_to:asked.question,choice:'No',text:'wait for the fix'});
+  expect((await h.tool(lead,'ask',{question:asked.question})).answer).toMatchObject({choice:'No',text:'No: wait for the fix'});
+  // At most one recommended.
+  await expect(h.tool(lead,'ask',{who:'maint',room,text:'x',options:[{label:'a',recommended:true},{label:'b',recommended:true}]})).rejects.toThrow('at most one recommended');
+ }finally{await h.stop()}
+});
+
+test('choices read from prose: an older node\'s agent writes the options out; the hub offers them as buttons',async()=>{
+ const {h,assign,people}=await world();
+ try{
+  const maint=await h.board(people.maint);
+  const text="@maintainers #9 triage needs a decision on compatibility before anyone writes code. Options: (a) only for a GUID column that uses the new encoding, write header_version 2 (src/store/encfmt.h:50). Old readers then refuse that column. (b) Keep the header and add a compatibility note to docs, accepting that old readers misread these columns silently. I recommend (a). Which do you want?";
+  // Posted as a plain message (room_post) and as a question without options.
+  await h.tool(assign.mcp.token,'room_post',{room,text});
+  const [n]=(await maint.request('needs.list')).needs;
+  expect(n).toMatchObject({kind:'mention',derived:true,to:'maintainers'});
+  expect(n.options.map((o:any)=>[o.label,!!o.recommended])).toEqual([['(a) only for a GUID column that uses the new encoding',true],['(b) Keep the header and add a compatibility note to docs',false]]);
+  const a=await maint.request('room.post',{room,kind:'answer',reply_to:n.request,choice:n.options[0].label});
+  expect(a.text).toBe('(a) only for a GUID column that uses the new encoding');
+  expect((await maint.request('needs.list')).needs).toEqual([]);
+  // An old message (options not stored) still gets them when read.
+  h.db.run("UPDATE event SET data=json_remove(data,'$.options','$.derived') WHERE seq=?",[n.request]);
+  const read=(await maint.request('room.read',{room})).messages.find((m:any)=>m.seq===n.request);
+  expect(read).toMatchObject({derived:true,options:[{recommended:true},{}]});
+  // Messages to the lead or other agents only, and prose without a list, get none.
+  const plain=await h.tool(assign.mcp.token,'room_post',{room,text:'@lead options: (a) one, (b) two. Which?'});
+  expect(plain.options).toBeUndefined();
+  const none=await h.tool(assign.mcp.token,'room_post',{room,text:'@maint which do you want, the old parser or the new one?'});
+  expect(none.options).toBeUndefined();
  }finally{await h.stop()}
 });

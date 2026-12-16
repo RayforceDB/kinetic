@@ -77,7 +77,7 @@ test('findings are kept per project and deduplicated; nothing is filed until a p
   expect(await h.tool(lead,'finding_file',{id,why:'Two reviews hit it.'})).toEqual({...p,already:true});
   const boss=await h.board(h.signIn('boss',70));
   const needs=(await boss.request('needs.list')).needs;
-  expect(needs).toEqual([expect.objectContaining({request:p.request,options:['approve','deny'],to:'operators'})]);
+  expect(needs).toEqual([expect.objectContaining({request:p.request,options:[{label:'approve'},{label:'deny'}],to:'operators'})]);
   expect(needs[0].text).toContain('read() ignores a short read');
   // The lead's own approval files nothing; an operator's does.
   await h.tool(lead,'room_post',{room:'#operators',text:'approve',kind:'answer',reply_to:p.request});

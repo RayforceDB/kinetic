@@ -1,4 +1,6 @@
 import { isVersion } from './version';
+import { isChoices, type Choice } from './choices';
+export type { Choice } from './choices';
 // The kinetic.bus.v1 contract between hub and nodes, operators and subscribers:
 // JSON-RPC 2.0 over one WebSocket, one message per text frame. See ARCHITECTURE.md.
 export const PROTOCOL = 'kinetic.bus.v1';
@@ -169,11 +171,14 @@ export const OPERATORS = 'operators', MAINTAINERS = 'maintainers', LEAD = 'lead'
 export const LEAD_ADDRESSES: readonly string[] = [LEAD, 'brain'];
 export const isLeadAddress = (v: unknown): boolean => typeof v === 'string' && LEAD_ADDRESSES.includes(v.toLowerCase());
 export const isMention = (v: unknown): v is string => typeof v === 'string' && /^([A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
-export type RoomPost = { room: string; text: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; decision?: 'approve' | 'deny' };
+// choice (1.4): an answer that picks one of the question's options, by its label; text may then be
+// left out (the hub writes the label) or add to it.
+export type RoomPost = { room: string; text: string; kind?: MessageKind; mentions?: string[]; reply_to?: number; decision?: 'approve' | 'deny'; choice?: string };
 // Asking a person (ARCHITECTURE.md, Rooms): a question addressed to who (a login, operators or
-// maintainers), with options to pick from if given. task: the live task that waits on the answer
+// maintainers), with options to pick from if given: {label, detail?, recommended?} (at most one
+// recommended), or labels alone as before 1.4. task: the live task that waits on the answer
 // (the lead asking on a task's behalf); it waits as on an approval and the answer resumes it.
-export type RoomAsk = { room: string; who: string; text: string; options?: string[]; task?: string };
+export type RoomAsk = { room: string; who: string; text: string; options?: (string | Choice)[]; task?: string };
 // "Needs you": what waits on the signed-in person; dismiss takes one entry (by its message seq) off their list.
 export type NeedsDismiss = { seq: number };
 // models (optional): the models the agent actually ran on in this attempt so far, each with the tokens
@@ -329,7 +334,8 @@ export const check = {
   'task.done': (p: unknown): TaskDone | null => isObj(p) && task(p) && text(p.output, limits.output) && text(p.patch, limits.patch) && agent(p) ? p as TaskDone : null,
   'task.yield': (p: unknown): TaskYield | null => isObj(p) && task(p) && ['paused', 'limit', 'quota', 'stopped'].includes(p.reason as string) ? p as TaskYield : null,
   'task.fail': (p: unknown): TaskFail | null => isObj(p) && task(p) && text(p.reason, 4096) ? p as TaskFail : null,
-  'room.post': (p: unknown): RoomPost | null => isObj(p) && isRoom(p.room) && str(p.text, 16 * 1024) && (p.reply_to === undefined || pos(p.reply_to))
+  'room.post': (p: unknown): RoomPost | null => isObj(p) && isRoom(p.room) && (str(p.text, 16 * 1024) || (str(p.choice, 200) && (p.text === undefined || p.text === ''))) && (p.reply_to === undefined || pos(p.reply_to))
+    && (p.choice === undefined || (str(p.choice, 200) && p.kind === 'answer' && pos(p.reply_to)))
     && (p.kind === undefined || MESSAGE_KINDS.includes(p.kind as MessageKind)) && (p.mentions === undefined || (Array.isArray(p.mentions) && p.mentions.length <= 16 && p.mentions.every(isMention)))
     && (p.kind === 'approval.reply' ? (p.decision === 'approve' || p.decision === 'deny') && pos(p.reply_to) : p.decision === undefined) ? p as RoomPost : null,
   'task.spawn': (p: unknown): TaskSpawn | null => isObj(p) && isRoleName(p.role) && str(p.title, 200) && str(p.prompt, limits.prompt)
@@ -360,7 +366,7 @@ export const check = {
   'room.delivered': (p: unknown): RoomDelivered | null => isObj(p) && task(p) && pos(p.seq) && (p.state === 'delivered' || p.state === 'read') ? p as RoomDelivered : null,
   'room.seen': (p: unknown): RoomSeen | null => isObj(p) && isRoom(p.room) && pos(p.seq) ? p as RoomSeen : null,
   'room.ask': (p: unknown): RoomAsk | null => isObj(p) && isRoom(p.room) && typeof p.who === 'string' && isAddress(p.who.replace(/^@/, '')) && str(p.text, 16 * 1024)
-    && (p.options === undefined || (Array.isArray(p.options) && p.options.length >= 1 && p.options.length <= 8 && p.options.every(o => str(o, 200))))
+    && (p.options === undefined || isChoices(p.options))
     && (p.task === undefined || (typeof p.task === 'string' && /^\d{1,15}$/.test(p.task))) ? p as RoomAsk : null,
   'needs.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'needs.dismiss': (p: unknown): NeedsDismiss | null => isObj(p) && pos(p.seq) ? p as NeedsDismiss : null,

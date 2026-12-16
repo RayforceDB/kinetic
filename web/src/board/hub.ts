@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { Card, Column, HubEvent, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting } from "./types";
+import type { Card, Choice, Column, HubEvent, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting } from "./types";
 
 // The board's one connection to its hub: the bus on this origin. The first
 // paint comes from `snapshot`; after that every change arrives as an event, so
@@ -263,7 +263,7 @@ function apply(e: HubEvent) {
       if (m.kind === "approval.request" && to)
         waiting = [...waiting, { kind: "approval", request: m.seq, ts: m.ts, ...where, from: m.from, text: m.text }];
       else if ((m.kind === "question" || m.kind === "message" || m.kind === "note") && to && to !== "decide")
-        waiting = [...waiting, { kind: m.kind === "question" ? "question" : "mention", request: m.seq, ts: m.ts, ...where, from: m.from, text: m.text, ...(m.options ? { options: m.options } : {}), to }];
+        waiting = [...waiting, { kind: m.kind === "question" ? "question" : "mention", request: m.seq, ts: m.ts, ...where, from: m.from, text: m.text, ...(m.options ? { options: m.options, ...(m.derived ? { derived: true as const } : {}) } : {}), to }];
       Object.assign(changed, { rooms, pulse, waiting });
       break;
     }
@@ -276,7 +276,16 @@ function apply(e: HubEvent) {
 export function toMessage(e: HubEvent): Message {
   return { seq: e.seq, ts: e.ts, room: e.subject, from: e.data.from, kind: e.data.kind ?? "message", text: e.data.text, mentions: e.data.mentions ?? [],
     ...(e.data.reply_to !== undefined ? { reply_to: e.data.reply_to } : {}), ...(e.data.decision ? { decision: e.data.decision } : {}), ...(e.data.for === "brain" || e.data.for === "lead" ? { for: "lead" as const } : {}),
-    ...(typeof e.data.task === "number" ? { task: e.data.task } : {}), ...(Array.isArray(e.data.options) ? { options: e.data.options } : {}) };
+    ...(typeof e.data.task === "number" ? { task: e.data.task } : {}), ...choicesOf(e.data.options, e.data.derived === true),
+    ...(typeof e.data.choice === "string" ? { choice: e.data.choice } : {}) };
+}
+
+/** A message's options as the board shows them: objects, also from older messages (labels alone). */
+export function choicesOf(v: unknown, derived = false): { options?: Choice[]; derived?: true } {
+  if (!Array.isArray(v)) return {};
+  const options = v.flatMap((o): Choice[] => typeof o === "string" ? [{ label: o }]
+    : o && typeof o === "object" && typeof o.label === "string" ? [{ label: o.label, ...(typeof o.detail === "string" && o.detail ? { detail: o.detail } : {}), ...(o.recommended === true ? { recommended: true } : {}) }] : []);
+  return options.length ? { options, ...(derived ? { derived: true as const } : {}) } : {};
 }
 
 /** Takes an entry off the viewer's "Needs you" (the hub keeps it so, for all their boards). */

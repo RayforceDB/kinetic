@@ -1,3 +1,4 @@
+import type {Choice} from '../shared/choices';
 import {redoneSQL} from './coordinator';
 import {itemOf,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
@@ -23,7 +24,7 @@ const needsMs=30*24*3600_000;
 // mentions them (@login, @operators for an operator, @maintainers for a maintainer of the room's
 // project). to: how it addresses them. request: the message's seq.
 export type Need={kind:'approval'|'question'|'mention',request:number,ts:number,room:string,task:number|null,repo?:string,number?:number,role?:string,
- from:Record<string,unknown>,text:string,options?:string[],to?:'you'|'operators'|'maintainers'};
+ from:Record<string,unknown>,text:string,options?:Choice[],derived?:true,to?:'you'|'operators'|'maintainers'};
 const worked="(a.outcome='done' OR a.entries>0 OR a.checkpoint>=0)";
 const cardSql=`SELECT t.id,t.parent,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.created_at,t.ended_at,t.comment_url,t.pull_url,
  t.merged_at,t.closed_at,t.review_state,t.checks,t.stale_at,
@@ -175,7 +176,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    if(kind==='mention'&&db.query(`SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.from.kind')='person'
     AND lower(json_extract(data,'$.from.login'))=lower(?) LIMIT 1`).get(r.subject,r.seq,who.login))continue;
    const about=aboutOf(r.subject);
-   out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options}:{},to});
+   out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options,...m.derived?{derived:true as const}:{}}:{},to});
    if(out.length>=100)break;
   }
   return [...approvals,...out];

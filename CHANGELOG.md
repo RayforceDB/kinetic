@@ -3,6 +3,21 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- Questions with choices are a clickable menu. Options are `{label,
+  detail?, recommended?}` (strings still work) on `room.ask`, the lead's
+  `ask` and agents' `room_ask`; at most one is recommended. "Needs you" and
+  the room show them as buttons, the recommended one highlighted, each with
+  its detail; one click answers, "Other answer…" writes one in place. The
+  answer records the option picked (`choice`) and resumes the waiting task
+  as before; the room shows the choice.
+- Agents are told to ask with options and mark the one they recommend
+  (their prompt, `room_ask`, the triage and design roles). For agents on
+  older nodes that write options out in prose (`(a) … (b) …`, `1. … 2. …`,
+  `Option A: …`, with "I recommend (a)"), the hub reads them from the text,
+  conservatively, so they get buttons too.
+
 ## 1.3.2
 
 - Board: no browser dialogs for what can be undone. Pausing a project,

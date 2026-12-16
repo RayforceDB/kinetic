@@ -372,6 +372,7 @@ export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], s
         <MessageRow key={m.seq} divider={m === first ? fresh : 0}>
           <MessageItem m={m} decided={decided.get(m.seq)} canDecide={canDecide} replyTo={m.reply_to !== undefined ? bySeq.get(m.reply_to) : undefined}
             about={inItem && m.task !== undefined ? <TaskTag id={m.task} /> : undefined}
+            answer={m.options?.length ? answers.get(m.seq) : undefined}
             onAnswer={onAnswer && !answers.has(m.seq) ? onAnswer : undefined}
             status={isMine(m) ? <Fate m={m} deliveries={deliveries} answer={answers.get(m.seq)} leadOnline={lead} /> : undefined} />
         </MessageRow>

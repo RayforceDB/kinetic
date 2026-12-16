@@ -148,7 +148,7 @@ test('only operators switch projects; the lead proposes and an operator decides'
   expect(await h.tool(lead,'project_set',{repo:'octo/on',active:true})).toEqual({repo:'octo/on',active:true,changed:false});
   const boss=await h.board(h.signIn('boss',70));
   const needs=(await boss.request('needs.list')).needs;
-  expect(needs).toEqual([expect.objectContaining({kind:'question',room:'#operators',request:p.request,options:['approve','deny'],to:'operators'})]);
+  expect(needs).toEqual([expect.objectContaining({kind:'question',room:'#operators',request:p.request,options:[{label:'approve'},{label:'deny'}],to:'operators'})]);
   expect(needs[0].text).toContain('octo/off');
   expect(needs[0].text).toContain('Nobody maintains it this month.');
   // The lead's own answer decides nothing; an operator's approve switches it.

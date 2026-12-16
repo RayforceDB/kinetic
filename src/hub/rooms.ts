@@ -3,6 +3,7 @@ import type {Emit,HubEvent,Store} from './store';
 import type {Access} from './access';
 import {itemOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
 import {addressesPerson,settling} from './settle';
+import {deriveChoices,findChoice,isChoices,toChoices,type Choice} from '../shared/choices';
 export {itemOf,itemRoom,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
 
 // Chat rooms (ARCHITECTURE.md, Rooms). A message is a room.message event; its
@@ -32,12 +33,14 @@ export type Speaker=
  |{kind:'lead',name:string,key:string};
 export type Reader={kind:'anonymous'}|Speaker;
 // task: the task a message in an item's room belongs to (the board threads them). options: what a
-// question offers to pick from.
-export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof LEAD_WIRE,task?:number,options?:string[]};
+// question offers to pick from; derived: the hub read them from the text (an agent on an older node
+// wrote them out in prose). choice: the option an answer picks, by its label.
+export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof LEAD_WIRE,task?:number,
+ options?:Choice[],derived?:true,choice?:string};
 // A running attempt a message goes to: the task, the attempt and the node that runs it.
 export type Recipient={task:number,attempt:number,node:string};
 // proposal: what a question proposes, for the hub to apply once answered (proposals.ts); the hub's own, never a client's.
-export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:string[],proposal?:Record<string,unknown>};
+export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:(string|Choice)[],choice?:string,proposal?:Record<string,unknown>};
 export class RoomError extends Error{constructor(readonly code:'not-found'|'denied'|'muted'|'busy'|'invalid',message:string){super(message)}}
 
 export const textLimit=16*1024;
@@ -278,9 +281,21 @@ export function ensureRoom(emit:Emit,store:Store,t:TaskRef){
  createRoom(emit,store,name,false,name===taskRoom(t.id)?t.id:undefined);
  return name;
 }
-export const toMessage=(e:HubEvent):Message=>({seq:e.seq,ts:e.ts,room:e.subject,from:e.data.from,kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
+// Whether a message without options may have them read from its text: a question, or a message to
+// people (not to the lead or agents alone), by anyone but the hub itself.
+const asksPeople=(kind:unknown,mentions:unknown,from:unknown)=>(kind==='question'||kind==='message'||kind===undefined)
+ &&!((from as {name?:unknown}|undefined)?.name==='hub'&&(from as {kind?:unknown}).kind!=='person')
+ &&(kind==='question'||(Array.isArray(mentions)&&mentions.some(m=>typeof m==='string'&&!isLeadAddress(m)&&!m.startsWith('agent:'))));
+/** Options a message's text lists, when it may have them (asksPeople) and has none of its own. */
+export const derivedOptions=(kind:unknown,text:unknown,mentions:unknown,from:unknown):Choice[]|undefined=>
+ asksPeople(kind,mentions,from)&&typeof text==='string'?deriveChoices(text):undefined;
+export const toMessage=(e:HubEvent):Message=>{
+ const own=toChoices(e.data.options),derived=own?undefined:derivedOptions(e.data.kind,e.data.text,e.data.mentions,e.data.from);
+ return {seq:e.seq,ts:e.ts,room:e.subject,from:e.data.from,kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
  ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{},...isLeadKind(e.data.for)?{for:LEAD_WIRE}:{},
- ...typeof e.data.task==='number'?{task:e.data.task}:{},...Array.isArray(e.data.options)?{options:e.data.options}:{}});
+ ...typeof e.data.task==='number'?{task:e.data.task}:{},...own?{options:own,...e.data.derived===true?{derived:true as const}:{}}:derived?{options:derived,derived:true as const}:{},
+ ...typeof e.data.choice==='string'?{choice:e.data.choice}:{}};
+};
 // The task a message is about: its tag, the agent that wrote it, or its thread's task.
 export const taskOfMessage=(m:Pick<Message,'room'|'from'|'task'>):number|null=>m.task??(m.from.kind==='agent'&&typeof m.from.task==='number'?m.from.task:taskOf(m.room));
 
@@ -385,11 +400,13 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  function post(who:Speaker,name:string,text:string,opts:Post={}):Message{
   const kind=opts.kind??'message';
   if(!isRoom(name))throw new RoomError('invalid','Invalid room name');
-  if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>textLimit)throw new RoomError('invalid',`Messages are 1 to ${textLimit} bytes`);
+  if(opts.choice!==undefined&&(typeof opts.choice!=='string'||!opts.choice.trim()||kind!=='answer'))throw new RoomError('invalid','A choice is for an answer to a question with options');
+  if(opts.choice!==undefined&&(text===undefined||text===null))text='';
+  if(typeof text!=='string'||(!text.trim()&&opts.choice===undefined)||Buffer.byteLength(text)>textLimit)throw new RoomError('invalid',`Messages are 1 to ${textLimit} bytes`);
   if(!MESSAGE_KINDS.includes(kind))throw new RoomError('invalid','Unknown message kind');
   if(opts.mentions!==undefined&&(!Array.isArray(opts.mentions)||opts.mentions.length>16||!opts.mentions.every(isMention)))throw new RoomError('invalid','Mentions are lead, LOGIN, operators, maintainers or agent:TASK, at most 16');
-  if(opts.options!==undefined&&(kind!=='question'||!Array.isArray(opts.options)||!opts.options.length||opts.options.length>8||!opts.options.every(o=>typeof o==='string'&&!!o.trim()&&o.length<=200)))
-   throw new RoomError('invalid','Options are for questions: 1 to 8, each 1 to 200 characters');
+  if(opts.options!==undefined&&(kind!=='question'||!isChoices(opts.options)))
+   throw new RoomError('invalid','Options are for questions: 1 to 8, each a label of 1 to 200 characters (or {label, detail?, recommended?}: a detail of at most 2000, at most one recommended), labels different');
   // Written to #task/ID of a task that talks in its item's room: about that task, there.
   const alias=taskOf(name);
   name=resolve(name);
@@ -399,6 +416,17 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const replied=opts.reply_to!==undefined?message(opts.reply_to):null;
   if(opts.reply_to!==undefined&&(!replied||replied.room!==name))throw new RoomError('invalid','reply_to is not a message in this room');
   if((kind==='answer'||kind==='approval.reply')&&!replied)throw new RoomError('invalid',`An ${kind} needs reply_to`);
+  // A choice is one of the question's options (its own, or those read from its text); the answer's
+  // text says it too, for whoever reads only text (an agent on an older node).
+  let choice:string|undefined;
+  if(opts.choice!==undefined){
+   const picked=replied?.options?findChoice(replied.options,opts.choice):undefined;
+   if(!picked)throw new RoomError('invalid',replied?.options?`choice is not one of the options: ${replied.options.map(o=>o.label).join(', ')}`:'That message has no options to choose from');
+   choice=picked.label;
+   const more=text.trim();
+   text=!more||more.toLowerCase()===choice.toLowerCase()?choice:more.toLowerCase().startsWith(choice.toLowerCase())?more:`${choice}: ${more}`;
+   if(Buffer.byteLength(text)>textLimit)throw new RoomError('invalid',`Messages are 1 to ${textLimit} bytes`);
+  }
   const mentions=[...new Set([...opts.mentions??[],...mentionsIn(text)])].slice(0,16);
   // A settled room is history: agents no longer post there, and the lead only to ask or answer a
   // person (which wakes it). A person's message wakes it too.
@@ -432,7 +460,10 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const speaker=from(who);
   const route=recipients({room:name,from:speaker,kind,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...tag!==undefined?{task:tag}:{}},who,replied);
   const data={from:speaker,kind,text,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...opts.decision?{decision:opts.decision}:{},...route.lead?{for:LEAD_WIRE}:{},
-   ...tag!==undefined?{task:tag}:{},...opts.options?{options:opts.options}:{},...opts.proposal&&kind==='question'?{proposal:opts.proposal}:{}};
+   ...tag!==undefined?{task:tag}:{},...choice!==undefined?{choice}:{},...opts.proposal&&kind==='question'?{proposal:opts.proposal}:{}};
+  // Options: the asker's, or those its text lists (kept with the message, so everyone sees the same).
+  const options=opts.options?toChoices(opts.options):derivedOptions(kind,text,mentions,speaker);
+  if(options)Object.assign(data,{options},opts.options?{}:{derived:true});
   const e=store.write(emit=>{
    const e=emit('room.message',name,data,room(name)!.public===1);
    // @brain reaches the lead in 1.2; the hub says once per room and speaker that it is @lead now.
@@ -546,7 +577,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
 
  // A question put to a person (room.ask, the ask and room_ask tools): who is a login, operators or
  // maintainers; options, what to pick from. The asker waits on it as on an approval where a task does.
- function ask(who:Speaker,name:string,to:string,text:string,o:{options?:string[],task?:number,proposal?:Record<string,unknown>}={}):Message{
+ function ask(who:Speaker,name:string,to:string,text:string,o:{options?:(string|Choice)[],task?:number,proposal?:Record<string,unknown>}={}):Message{
   const address=to.replace(/^@/,'');
   if(!isAddress(address))throw new RoomError('invalid','Ask a person: who is a login, operators or maintainers');
   if(o.task!==undefined&&resolve(name)!==roomOfTask(db,o.task))throw new RoomError('invalid',`Task ${o.task} talks in ${roomOfTask(db,o.task)}: ask there`);
