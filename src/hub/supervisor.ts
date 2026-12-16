@@ -1,0 +1,202 @@
+import {Database} from 'bun:sqlite';
+import {chmodSync,closeSync,copyFileSync,existsSync,fsyncSync,mkdirSync,openSync,readFileSync,
+ renameSync,rmSync,writeFileSync} from 'node:fs';
+import {dirname,join,resolve} from 'node:path';
+import {backup} from './backup';
+import type {UpdateStatus} from './update-control';
+import {stageMain} from './update-source';
+
+// One atomic record: changing the pin and disarming rollback must never be
+// separate operations. Only this unit owns the releases and the database.
+type State={active:string,db:string,pending:string|null,rollback:boolean};
+function sha(s:unknown):s is string{
+ return typeof s==='string'&&/^[a-f0-9]{40}$/.test(s)&&s!=='0'.repeat(40);
+}
+function sync(path:string){
+ const fd=openSync(path,'r');
+ try{fsyncSync(fd)}finally{closeSync(fd)}
+}
+function publish(tmp:string,path:string){
+ sync(tmp);renameSync(tmp,path);sync(dirname(path));
+}
+function store(root:string,initial:string,db:string){
+ const file=join(root,'supervisor.json'),snapshot=join(root,'.rollback.db');
+ if([file,file+'.tmp',snapshot].includes(db))throw Error('Database conflicts with supervisor files');
+ const releases=join(root,'releases'),incoming=join(root,'.incoming');
+ const release=(id:string)=>join(releases,id);
+ function save(active:string,pending:string|null=null,rollback=false):State{
+  const state={active,db,pending,rollback};
+  writeFileSync(file+'.tmp',JSON.stringify(state),{mode:0o600});
+  publish(file+'.tmp',file);
+  return state;
+ }
+ function load():State{
+  let raw:string;
+  try{raw=readFileSync(file,'utf8')}catch(e){
+   if((e as NodeJS.ErrnoException).code!=='ENOENT'||!sha(initial))throw e;
+   return save(initial);
+  }
+  const s:State=JSON.parse(raw);
+  if(!sha(s.active)||s.db!==db||typeof s.rollback!=='boolean'||s.pending===s.active||
+   !(sha(s.pending)||s.pending===null&&!s.rollback))throw Error('Invalid hub supervisor state or database path');
+  return s;
+ }
+ function prepare(active:string,target:string){
+  rmSync(snapshot,{force:true});
+  const live=new Database(db,{readwrite:true,create:false});
+  try{backup(live,snapshot)}finally{live.close()}
+  sync(snapshot);sync(root);
+  return save(active,target,true);
+ }
+ function discard(s:State){
+  rmSync(release(s.pending!),{recursive:true,force:true});sync(releases);
+  return save(s.active);
+ }
+ function recover(s:State){
+  // Retain the immutable snapshot until even an interrupted restore can be
+  // repeated. Never open the candidate's database to perform a rollback.
+  const tmp=db+'.restore';
+  copyFileSync(snapshot,tmp);chmodSync(tmp,0o600);
+  for(const suffix of ['-wal','-shm','-journal'])rmSync(db+suffix,{force:true});
+  publish(tmp,db);
+  return discard(s);
+ }
+ function install(id:string){
+  const src=join(incoming,'releases',id);
+  if(existsSync(src)){
+   if(existsSync(release(id)))throw Error('Release already exists');
+   renameSync(src,release(id));sync(releases);sync(dirname(src));
+  }
+  if(!existsSync(join(release(id),'src/hub/kinetic-hub.ts')))throw Error('Missing staged release');
+ }
+ return {save,load,prepare,recover,discard,release,incoming,install};
+}
+
+/** Linux, one systemd control group. Unexpected active exits fail the unit;
+ * systemd restarts from the durable pin, never from an older database. */
+export async function supervise(root:string,initial:string,db:string,automatic:boolean,stage=stageMain){
+ root=resolve(root);db=resolve(db);
+ const disk=store(root,initial,db);
+ let state=disk.load();
+ let failure='';
+ if(state.rollback){
+  state=disk.recover(state);
+  failure='Recovered interrupted update';
+ }
+ if(state.pending){
+  try{disk.install(state.pending)}catch{
+   state=disk.discard(state);
+   failure='Could not install staged release';
+  }
+ }
+ const shutdown=new AbortController();
+ const stop=()=>shutdown.abort();
+ process.on('SIGINT',stop);process.on('SIGTERM',stop);
+ try{
+  while(!shutdown.signal.aborted){
+   const running=state.rollback?state.pending!:state.active;
+   const status=(phase:string,detail:string,target=state.pending):UpdateStatus=>
+    ({automatic,running,target,phase,detail,at:Date.now()});
+   const initialStatus=failure?status('failed',failure):status('idle','Ready',null);
+   failure='';
+   const cancel=new AbortController();
+   let active=false,draining=false;
+   let checking:Promise<void>|undefined;
+   let retry:ReturnType<typeof setTimeout>|undefined,auto:ReturnType<typeof setInterval>|undefined;
+   const ready=Promise.withResolvers<boolean>();
+   function message(m:unknown){
+    if(cancel.signal.aborted)return;
+    if(!active){if(m==='ready')ready.resolve(true);return}
+    if(m==='request')check();
+    if(m==='busy'&&draining){
+     draining=false;
+     report('pending','Waiting for active work to finish');
+     retry=setTimeout(drain,5000);
+    }
+   }
+   function launch(){
+    return Bun.spawn([process.execPath,join(disk.release(running),'src/hub/kinetic-hub.ts'),'serve',`--db=${db}`],{
+     env:{...process.env,KINETIC_MANAGED_STATUS:JSON.stringify(initialStatus)},
+     stdin:'ignore',stdout:'inherit',stderr:'inherit',ipc:message,
+    });
+   }
+   let child:ReturnType<typeof launch>;
+   try{child=launch()}catch(e){
+    if(!state.rollback)throw e;
+    state=disk.recover(state);
+    failure='Could not launch update; rolled back';
+    continue;
+   }
+   function report(phase:string,detail:string){
+    try{child.send({status:status(phase,detail)})}catch{child.kill()}
+   }
+   function drain(){
+    if(cancel.signal.aborted)return;
+    draining=true;
+    report('restarting','Checking for active work');
+    try{child.send('drain')}catch{child.kill()}
+   }
+   async function update(){
+    report('checking','Checking main');
+    // stageMain refuses existing releases. Isolate even the window between
+    // its rename and our journal write. A pending pin resumes without fetch.
+    rmSync(disk.incoming,{recursive:true,force:true});
+    mkdirSync(disk.incoming,{mode:0o700});
+    const id=await stage(disk.incoming,running,cancel.signal);
+    if(cancel.signal.aborted)return;
+    if(!id||id===running)return report('idle','Up to date');
+    if(!sha(id)||existsSync(disk.release(id)))throw Error('Invalid release');
+    state=disk.save(running,id);
+    try{disk.install(id)}catch(e){state=disk.discard(state);throw e}
+    drain();
+   }
+   function check(){
+    if(checking||state.pending||cancel.signal.aborted)return;
+    checking=update().catch(()=>{
+     if(!cancel.signal.aborted)report('failed','Update check or staging failed');
+    }).finally(()=>{checking=undefined});
+   }
+   let kill:ReturnType<typeof setTimeout>|undefined;
+   function terminate(){
+    cancel.abort();child.kill('SIGTERM');
+    kill=setTimeout(()=>child.kill('SIGKILL'),10_000);
+   }
+   shutdown.signal.addEventListener('abort',terminate);
+   const timeout=setTimeout(()=>ready.resolve(false),30_000);
+   let code:number;
+   try{
+    const booted=await Promise.race([ready.promise,child.exited.then(()=>false)]);
+    clearTimeout(timeout);
+    if(!booted||shutdown.signal.aborted){
+     if(!shutdown.signal.aborted)child.kill('SIGKILL');
+    }else{
+     // Once committed, even send failure or immediate exit must NOT restore.
+     if(state.rollback)state=disk.save(running);
+     active=true;
+     child.send('activate');
+     if(state.pending)drain();
+     if(automatic)auto=setInterval(check,15*60_000);
+    }
+    code=await child.exited;
+   }finally{
+    active=false;cancel.abort();
+    shutdown.signal.removeEventListener('abort',terminate);
+    clearTimeout(timeout);clearTimeout(kill);clearTimeout(retry);clearInterval(auto);
+    if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
+    await child.exited;
+    await checking;
+   }
+   if(shutdown.signal.aborted)return;
+   if(state.rollback){
+    state=disk.recover(state);
+    failure='Update did not become ready; rolled back';
+   }else if(draining&&code===75&&state.pending){
+    try{state=disk.prepare(running,state.pending)}catch{
+     // No candidate ran. Clear any intent before restarting the old hub.
+     state=disk.discard(state);
+     failure='Could not prepare rollback snapshot';
+    }
+   }else throw Error(`Managed hub exited unexpectedly (${code})`);
+  }
+ }finally{process.off('SIGINT',stop);process.off('SIGTERM',stop)}
+}

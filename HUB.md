@@ -241,7 +241,7 @@ same options.
 
 ## Upgrades
 
-Install the new release and restart; nothing else is needed.
+For automated updates from tested main commits see [Managed systemd hub](#managed-systemd-hub). Otherwise install the new release and restart:
 
 - systemd: repeat step 1 of the quick start, then
   `sudo systemctl restart kinetic-hub`.
@@ -269,6 +269,68 @@ before 1.0 cannot talk to a 1.0 hub: contributors install the new node with
 A hub refuses to start on a database from a newer version, so a downgrade
 cannot damage it. To go back, restore the backup taken before the upgrade,
 then install the older binary.
+
+### Managed systemd hub
+
+Optional, Linux only. Start with the existing quick-start unit. This switches
+from release binaries to source, automatically following `RayforceDB/kinetic`
+main by default. Only enable it if you trust upstream main with the hub's
+credentials and database. Updates require a descendant commit and successful
+main test workflow and suite, not a signed release. **You** verify the initial
+commit; bootstrap doesn't check CI. Docker and ordinary `kinetic-hub serve`
+stay unmanaged. Node updates and `KINETIC_HUB_RELEASE_CHECK` are independent.
+
+1. Install system-wide Bun (as in CI, 1.4.4 at `/usr/local/bin/bun`), Git
+   at `/usr/bin/git` and util-linux `/usr/bin/flock`. Allow outbound HTTPS to
+   GitHub and its API. Use absolute paths in the existing unit environment or
+   config file, including `KINETIC_HUB_DB` if set (otherwise the same
+   `/var/lib/kinetic-hub/hub.db`). Move custom command-line flags into config
+   first. Keep the unprivileged user, environment file, hardening and private
+   writable state directory.
+2. Prepare a fresh, **service-user-owned** checkout of a reviewed main commit
+   containing managed support. Don't install dependencies or add files in it.
+   Drain work, stop the hub and take a verified offline backup of its state
+   (including SQLite sidecars) and configuration. Seed once from the checkout
+   root:
+
+   ```sh
+   sudo systemctl stop kinetic-hub
+   # Take the offline backup here before proceeding.
+   sudo -u kinetic-hub bash packaging/hub/bootstrap.sh /var/lib/kinetic-hub
+   ```
+
+   This copies the Git commit into `managed/releases/<sha>` under state,
+   without fetching upstream. Keep `managed/initial`, `managed/bootstrap`
+   and the initial release: they pin the supervisor across restarts even as
+   it switches the serving child. The original checkout isn't needed again.
+   Budget disk for Git checkouts and database backups.
+3. As administrator install this drop-in, **not** a second unit:
+
+   ```sh
+   sudo install -d /etc/systemd/system/kinetic-hub.service.d
+   sudo tee /etc/systemd/system/kinetic-hub.service.d/managed.conf >/dev/null <<'EOF'
+   [Service]
+   ExecStart=
+   ExecStart=/usr/bin/flock --nonblock --no-fork /var/lib/kinetic-hub/managed/instance.lock /usr/local/bin/bun --no-env-file --no-install /var/lib/kinetic-hub/managed/bootstrap/src/hub/managed.ts /var/lib/kinetic-hub/managed
+   KillMode=control-group
+   EOF
+   sudo systemctl daemon-reload
+   sudo systemctl start kinetic-hub
+   sudo journalctl -u kinetic-hub -n 50
+   ```
+
+   Check `/healthz` and the running revision on the operator's Nodes page.
+   Never start a second server against the same DB: the lock covers only this
+   managed launcher. The supervisor needs no sudo or systemctl access.
+   To disable automatic checks, add `Environment=KINETIC_MANAGED_AUTO=false`
+   under `[Service]` in the drop-in, reload systemd and restart. Operators
+   can still request an update from Nodes or the brain's `hub_update` MCP
+   tool; `hub_update_status` reports progress. Active attempts block switching.
+
+To leave managed mode, stop the unit, remove **only** `managed.conf`, run
+`sudo systemctl daemon-reload` and start the unit with a schema-compatible
+binary. If necessary restore the matching offline backup while stopped
+(restoring loses later changes). Don't re-run bootstrap over existing state.
 
 ## Node updates
 
