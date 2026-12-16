@@ -330,13 +330,17 @@ events), so they are ordered, replayable and remembered.
   (a person) and `@agent:TASK` (the agent working on TASK). A message with no
   mention in a public room is for people and the brain. Mentions come from
   the post's `mentions` (kept first) and from its text, skipping text that
-  shows source rather than addresses anyone: closed code fences (closed by
-  a line of at least as many of the same character), inline code, `>`
+  shows source rather than addresses anyone: closed code fences (indented
+  at most 3 spaces and closed by such a line of at least as many of the
+  same character; text indented further is read as text), inline code, `>`
   quoted lines, git trailers (`Signed-off-by:`, `Co-authored-by:`) and
   spans in matched quotes on one line, where an apostrophe (`don't`,
-  `users'`) opens or closes nothing. An unmatched delimiter skips nothing.
-  This takes time linear in the text, as `room.route` sees texts up to a
-  whole frame; the text is stored as written.
+  `users'`) opens or closes nothing, inline code beside a quote counts as
+  quoted text, and spans of different quotes nest but never cross (in
+  `'a "b'` the `"` pairs with nothing later). An unmatched delimiter skips
+  nothing. Texts are at most 16 KiB (`room.post`, `room.route` and the
+  agents' `room_post` check), and the work is linear in the text anyway;
+  the text is stored as written.
 - **Live delivery.** Agents run headless and do not poll, so the hub pushes
   what is meant for a working agent: a message that mentions `@agent:TASK`,
   answers something the agent said, or that a person or the brain wrote in

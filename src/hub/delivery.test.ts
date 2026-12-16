@@ -205,6 +205,11 @@ test('quoted source, code and trailers in a message address nobody; real mention
   expect(await maint.request('room.route',{room:'#lobby',text:loose})).toMatchObject({agents:[id],mentions:[`agent:${id}`]});
   expect(await post(maint,'#lobby',loose)).toMatchObject({text:loose,mentions:[`agent:${id}`]});
   expect(await node.next('room.message')).toMatchObject({text:loose});
+  // Quotes of different kinds do not cross, and inline code next to a quote closes it.
+  const crossed=`'a "b' @agent:${id} "\`x\`" c" 5" wide`;
+  expect(await maint.request('room.route',{room:'#lobby',text:crossed})).toMatchObject({agents:[id],mentions:[`agent:${id}`]});
+  expect(await post(maint,'#lobby',crossed)).toMatchObject({text:crossed,mentions:[`agent:${id}`]});
+  expect(await node.next('room.message')).toMatchObject({text:crossed});
   // A direct mention of a person still addresses them, not the brain.
   expect(await post(maint,'#lobby','@boss is "# @requires posix" right?')).toMatchObject({mentions:['boss']});
   // Explicit recipients are kept whatever the text quotes, before those in the text, at most 16.

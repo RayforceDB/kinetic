@@ -63,12 +63,47 @@ test('apostrophes and loose quotes leave deliberate mentions alone',()=>{
  expect(mentionsIn('“open “inner @x” then @boss')).toEqual(['boss']);
 });
 
-// Every delimiter run is read a bounded number of times: these frame-sized inputs took minutes to
-// hours when unclosed fences and backtick runs were retried from each position (review of #49).
-test('adversarial delimiters at frame size are scanned once and still find the mention after them',()=>{
+// Review of #55: quotes of different kinds nest and never cross, inline code beside a quote is text,
+// and a fence is indented at most 3 spaces, as in Markdown.
+test('quotes of different kinds do not cross, so a quote inside a span pairs with nothing after it',()=>{
+ expect(mentionsIn(`'a "b' @boss c"`)).toEqual(['boss']);
+ expect(mentionsIn(`"a 'b" @boss c'`)).toEqual(['boss']);
+ expect(mentionsIn('“a ‘b” @boss c’')).toEqual(['boss']);
+ expect(mentionsIn('‘a “b’ @boss c”')).toEqual(['boss']);
+ expect(mentionsIn(`"a 'b" @boss c' and "@x"`)).toEqual(['boss']);
+ // Nested spans still hide what they hold.
+ expect(mentionsIn(`'a "b @x" c @y' @boss`)).toEqual(['boss']);
+ expect(mentionsIn(`"a 'b @x' c" @boss 'd @y'`)).toEqual(['boss']);
+});
+
+test('inline code next to a quote is quoted text, not a space that keeps the quote open',()=>{
+ expect(mentionsIn('"see `x`" @boss 5" wide')).toEqual(['boss']);
+ expect(mentionsIn('"`x`" @boss it\'s 5" wide')).toEqual(['boss']);
+ expect(mentionsIn('`x`"@y" @boss')).toEqual(['boss']);
+ expect(mentionsIn('"`x` @y" @boss')).toEqual(['boss']);
+ expect(mentionsIn('@boss`x` and @brain `y`')).toEqual(['boss','brain']);
+});
+
+test('a fence line indented four spaces or a tab is text, not a fence',()=>{
+ expect(mentionsIn('Steps:\n    ```\n@boss please look\n    ```')).toEqual(['boss']);
+ expect(mentionsIn('\t```\n@boss\n\t```')).toEqual(['boss']);
+ expect(mentionsIn('```\ncode\n    ```\n@x\n```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('   ```\n@x\n   ```\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('   ~~~\r\n@x\r\n  ~~~~\r\n@boss')).toEqual(['boss']);
+ expect(mentionsIn('    ```\n@boss')).toEqual(['boss']);
+});
+
+// Parser stress test, not a supported message size (messages are at most 16 KiB): every delimiter
+// run is read a bounded number of times, so 1 MiB inputs that took minutes to hours when unclosed
+// fences and backtick runs were retried from each position (review of #49) finish at once.
+test('parser stress: 1 MiB of adversarial delimiters is scanned once and still finds the mention after it',()=>{
  const size=1<<20,fill=(unit:string)=>unit.repeat(Math.ceil(size/unit.length));
  for(const unit of ['````x\n','~~~~x\n','`','`a','``a`','```\n','"a',"'a ",'“','“a”','> \n','a-','\t'])
   expect(mentionsIn(fill(unit)+'\n@boss')).toEqual(['boss']);
+ for(const unit of [`'"“‘`,'`x`"','    ```\n','“a ‘b” '])
+  expect(mentionsIn(fill(unit)+'\n@boss')).toEqual(['boss']);
+ // 32k unmatched backticks on one line, about twice the 16 KiB a message may have.
+ expect(mentionsIn('`'.repeat(1<<15)+' @boss')).toEqual(['boss']);
  expect(mentionsIn('`'.repeat(size)+'a @x'+'`'.repeat(size)+' @boss')).toEqual(['boss']);
  expect(mentionsIn('```\n'+'@x\n'.repeat(size/4)+'```\n@boss')).toEqual(['boss']);
  expect(mentionsIn(Array.from({length:2000},(_,i)=>'`'.repeat(i+1)).join('a')+' @boss')).toEqual(['boss']);

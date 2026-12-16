@@ -10,9 +10,12 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   lines and git trailers such as `Co-authored-by: @octocat` add no mention,
   so they neither wake the brain nor reach a person or agent. Direct
   mentions around them, explicit `mentions` and replies still route, and
-  unmatched quotes, backticks or fences hide nothing. Mentions are worked
-  out in time linear in the text, so a long run of backticks or unclosed
-  fences sent to `room.route` cannot keep the hub busy for minutes.
+  unmatched quotes, backticks or fences hide nothing: quotes of different
+  kinds nest but never cross (`'a "b' @boss c"` still mentions boss),
+  inline code beside a quote counts as quoted text, and a fence line
+  indented four spaces or a tab is text, not a fence. Mentions are worked
+  out in time linear in the text (at most 16 KiB), so long runs of
+  backticks, quotes or unclosed fences cannot keep the hub busy.
 - A reinstalled node no longer leaves its old self on the board as a second,
   offline node beside the new one. Nodes report which machine they run on
   (`ready`'s `machine`: SHA-256 of the owner's login and the host's name,
