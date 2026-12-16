@@ -293,7 +293,8 @@ export function coordinator(store:Store,origin?:string){
     if(['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is already ${t.state}`);
     if(t.parent===null&&db.query(`SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ${live} AND parent IS NULL`).get(t.repo,t.number,t.role))
      throw new Refused('invalid',`${t.repo}#${t.number} already has a live ${t.role} task`);
-    db.run("UPDATE task SET state='open',failures=0,ended_at=NULL WHERE id=?",[id]);
+    // The earlier result's verdict and changed are not the next one's (prs.ts); task.done sets them again.
+    db.run("UPDATE task SET state='open',failures=0,ended_at=NULL,verdict=NULL,changed=0 WHERE id=?",[id]);
     emit('task.reopened',String(id),{from:t.state},true);
    });
   },
