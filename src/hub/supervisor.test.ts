@@ -11,7 +11,7 @@ const runner=`
 import {supervise} from ${JSON.stringify(join(import.meta.dir,'supervisor.ts'))};
 import {appendFileSync,existsSync,mkdirSync,copyFileSync,rmSync} from 'node:fs';
 const timeout=setTimeout,interval=setInterval;
-globalThis.setTimeout=(fn,ms)=>timeout(fn,ms===300000?900:ms===30000?150:ms===5000?200:ms);
+globalThis.setTimeout=(fn,ms)=>timeout(fn,ms===60000?550:ms===300000?900:ms===30000?150:ms===5000?200:ms);
 globalThis.setInterval=(fn,ms)=>interval(fn,ms===900000?100:ms);
 await supervise('.', '${old}', 'hub.db', ['auto','quarantine'].includes(process.env.MODE),async(root,id,signal,skip)=>{
  appendFileSync('events','stage '+id+'\\n');
@@ -46,6 +46,7 @@ const mode=process.env.MODE;
 const candidate=id==='${next}';
 process.once('disconnect',()=>process.exit(1));
 process.once('SIGTERM',()=>{log('stop');db.close();process.exit(0)});
+let stale;
 process.on('message',m=>{
  if(m==='activate'){
   if(status.phase==='failed')log('failed target '+status.target);
@@ -55,16 +56,35 @@ process.on('message',m=>{
   if(mode!=='auto'&&existsSync('request')){
    rmSync('request');process.send('request');process.send('request');
   }
- }else if(m==='drain'){
-  if(mode==='slow-busy'&&existsSync('busy')){
-   rmSync('busy');Bun.sleepSync(350);log('still busy');process.send('busy');return;
+ }else if(m.drain==='probe'){
+  const {id}=m;
+  if(mode==='silent'){log('silent');return}
+  if(mode==='delayed'){
+   if(!stale){stale=id;return}
+   process.send({id:stale,drain:'offer'});
+   process.send({id:stale,drain:'busy'});
+   process.send({id:stale,drain:'accepted'});
+   Bun.sleepSync(250);
   }
-  if(existsSync('busy')){log('busy');process.send('busy');return}
-  if(mode!=='unconfirmed')process.send('drain-accepted');
+  if(mode==='slow-busy'&&existsSync('busy')){
+   rmSync('busy');Bun.sleepSync(350);log('still busy');process.send({id,drain:'busy'});return;
+  }
+  if(existsSync('busy')){log('busy');process.send({id,drain:'busy'});return}
+  process.send({id,drain:'offer'});
+ }else if(m.drain==='confirm'){
+  if(m.id===stale){log('stale confirm');return}
+  if(mode==='late-exit')Bun.sleepSync(750);
+  if(mode!=='unconfirmed')process.send({id:m.id,drain:'accepted'});
   write('drained');
   if(mode==='shutdown-hang'){log('stuck');return}
   db.close();process.exit(75);
- }else if(m.status)log('phase '+m.status.phase+' '+m.status.target);
+ }else if(m.status){
+  log('phase '+m.status.phase+' '+m.status.target);
+  if(m.status.phase==='failed'){
+   log(m.status.detail);
+   if(mode==='delayed')process.send('request');
+  }
+ }
 });
 if(candidate){
  write('migration');log('migrated');
@@ -72,7 +92,7 @@ if(candidate){
  if(mode==='slow-migration')Bun.sleepSync(350);
  if(mode==='fail')process.exit(2);
 }
-if(!candidate||!['hang','interrupt'].includes(mode))process.send('ready');`;
+if(!candidate||!['hang','interrupt'].includes(mode))process.send(candidate&&mode==='legacy'?'ready':'ready:2');`;
 
 async function run(mode:string,body:(f:{wait:(event:string)=>Promise<void>,restart:()=>Promise<void>,
  events:()=>string[],root:string})=>Promise<void>){
@@ -116,7 +136,7 @@ for(const mode of ['busy','resume'])linux(`idle promotion after ${mode} reuses o
   await restart();
   await wait('active '+next+' idle drained,migration,accepted,migration');
  }));
-for(const mode of ['fail','hang','interrupt','snapshot'])linux(`${mode} quarantines candidate and preserves post-drain data`,()=>
+for(const mode of ['legacy','fail','hang','interrupt','snapshot'])linux(`${mode} quarantines candidate and preserves post-drain data`,()=>
  run(mode,async({wait,restart,events,root})=>{
   if(mode!=='snapshot')await wait('migrated');
   if(mode==='interrupt')await restart();
@@ -171,4 +191,28 @@ for(const mode of ['shutdown-hang','unconfirmed'])linux(`drain failure: ${mode} 
   writeFileSync(join(root,"events"),"");await restart();await wait('active '+old+' failed drained');
   expect(events()).not.toContain('migrated');
   expect(events().filter(e=>e.startsWith('phase restarting'))).toHaveLength(0);
+ }));
+
+linux('silent drain leaves child running and durably quarantines pending across restart',()=>
+ run('silent',async({wait,events,root,restart})=>{
+  await wait('silent');await wait('phase failed '+next);
+  await wait('Hub drain reply timed out; update cancelled');
+  await Bun.sleep(200);
+  expect(events().filter(e=>e.startsWith('active '))).toEqual(['active '+old+' idle empty']);
+  expect(JSON.parse(readFileSync(join(root,'supervisor.json'),'utf8'))).toMatchObject({active:old,pending:null,rollback:false,failed:next});
+  expect(existsSync(join(root,'releases',next))).toBe(false);
+  await restart();await wait('stop');await wait('active '+old+' failed empty');
+  expect(events().filter(e=>e==='silent')).toHaveLength(1);
+ }));
+linux('late replies cannot confirm, retry or arm shutdown watchdog for a new request',()=>
+ run('delayed',async({wait,events})=>{
+  await wait('phase failed '+next);await wait('wrote');
+  expect(events()).not.toContain('stale confirm');
+  expect(events()).not.toContain('phase pending '+next);
+  expect(events().filter(e=>e.startsWith('stage '))).toHaveLength(2);
+ }));
+linux('late acceptance and exit after confirm timeout restart current without promotion',()=>
+ run('late-exit',async({wait,events})=>{
+  await wait('active '+old+' failed drained');
+  expect(events()).not.toContain('migrated');
  }));

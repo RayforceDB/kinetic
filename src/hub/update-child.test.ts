@@ -23,7 +23,7 @@ function launch(){
 linux('IPC gates all requests until activation, forwards updates and drains only when idle',async()=>{
  const {path,child,next,cleanup}=launch();
  try{
-  expect(await next()).toBe('ready');
+  expect(await next()).toBe('ready:2');
   const {value}=await child.stderr.getReader().read();
   const url=JSON.parse(new TextDecoder().decode(value).split('\n')[0]!).listening;
   const health=async()=>(await fetch(new URL('/healthz',url))).status;
@@ -46,13 +46,25 @@ linux('IPC gates all requests until activation, forwards updates and drains only
   for(const sql of ["UPDATE task SET state='waiting'","UPDATE task SET state='assigned'",
    "UPDATE task SET state='open'; INSERT INTO attempt(task,n,node,assigned_at) VALUES(1,1,'pin',1)"]){
    db.exec(sql);
-   child.send('drain');
-   expect(await next()).toBe('busy');
+   child.send({id:sql,drain:'probe'});
+   expect(await next()).toEqual({id:sql,drain:'busy'});
    expect(await tool('hub_update_status')).toEqual(status);
   }
   db.run("UPDATE attempt SET outcome='done'");
-  child.send('drain');
-  expect(await next()).toBe('drain-accepted');
+  const offer=async(id:string)=>{
+   child.send({id,drain:'probe'});
+   expect(await next()).toEqual({id,drain:'offer'});
+  };
+  const confirm=(id:string,until=Date.now()+5000)=>child.send({id,drain:'confirm',until});
+  await offer('expired');confirm('expired',Date.now()-1);
+  await offer('old');await offer('new');confirm('old');
+  expect(await tool('hub_update_status')).toEqual(status);
+  db.run("UPDATE task SET state='waiting'");
+  confirm('new');
+  expect(await next()).toEqual({id:'new',drain:'busy'});
+  db.run("UPDATE task SET state='open'");
+  await offer('final');confirm('final');
+  expect(await next()).toEqual({id:'final',drain:'accepted'});
   expect(await child.exited).toBe(75);
  }finally{await cleanup()}
 });
@@ -60,7 +72,7 @@ linux('IPC gates all requests until activation, forwards updates and drains only
 linux('parent disconnect stops the listener even before activation',async()=>{
  const {child,next,cleanup}=launch();
  try{
-  expect(await next()).toBe('ready');
+  expect(await next()).toBe('ready:2');
   child.disconnect();
   expect(await child.exited).toBe(1);
  }finally{await cleanup()}

@@ -1,3 +1,6 @@
+// Require correlated drain support before committing a candidate.
+export const managedReady='ready:2';
+
 export type UpdateStatus={running:string|null,automatic:boolean,phase:string,target:string|null,detail:string,at:number};
 
 export interface UpdateControl {

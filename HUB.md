@@ -341,7 +341,7 @@ can reject even green commits. Refresh it separately; don't bypass CI.
 1. Review and independently verify a full main commit with the new rules or
    supervisor fix. Use a fresh, complete service-user-owned checkout as for
    initial setup. Check compatibility with the saved journal and the running
-   child's IPC protocol (in particular `drain-accepted` for the watchdog
+   child's IPC protocol (in particular `ready:2` and correlated drain replies for the watchdog
    below). If an intermediate child update is required, complete it with the
    old supervisor first. Don't proceed with an incompatible pair.
 2. Pause submissions, drain work, stop `kinetic-hub` and confirm the unit
@@ -408,8 +408,14 @@ waiting task can keep it pending indefinitely. Arrange a quiet window, pause
 new submissions and let work finish or resolve blocked tasks normally. There
 is no force switch; another update request won't bypass the check.
 
+Each drain request has an ID. The child has **60 seconds per phase** to
+answer the probe and then the confirmation. It checks for work again before
+closing admission. A missing reply cancels the update and quarantines the
+target without killing the unconfirmed child. Late replies cannot authorize
+a switch. A candidate must announce `ready:2` before activation.
+
 The **30-second shutdown watchdog** starts only after the child confirms
-it is idle and has closed admission (`drain-accepted`), not on a request,
+it is idle and has closed admission (`accepted`), not on a request,
 `busy` reply or silence. On timeout the supervisor kills and reaps the child,
 cancels the update and restarts the current release with the live DB. An
 unconfirmed or abnormal drain exit also cancels the switch. No candidate

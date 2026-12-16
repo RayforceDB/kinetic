@@ -3,7 +3,7 @@ import {chmodSync,closeSync,copyFileSync,existsSync,fsyncSync,mkdirSync,openSync
  renameSync,rmSync,writeFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {backup} from './backup';
-import type {UpdateStatus} from './update-control';
+import {managedReady,type UpdateStatus} from './update-control';
 import {quarantined,stageMain} from './update-source';
 
 // One atomic record: changing the pin and disarming rollback must never be
@@ -103,26 +103,50 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
    const initialStatus=failure?status('failed',failure):status('idle','Ready',null);
    failure='';
    const cancel=new AbortController();
-   let active=false,draining=false,drainTimedOut=false;
+   let active=false,drainTimedOut=false,replyExpired=false;
+   const replyMs=60_000;
+   let attempt:{id:string,phase:'probe'|'confirm'|'accepted',until:number}|undefined;
+   let reply:ReturnType<typeof setTimeout>|undefined;
    let watchdog:ReturnType<typeof setTimeout>|undefined;
    let checking:Promise<void>|undefined;
    let retry:ReturnType<typeof setTimeout>|undefined,auto:ReturnType<typeof setInterval>|undefined;
    const ready=Promise.withResolvers<boolean>();
+   function expire(sent:NonNullable<typeof attempt>){
+    if(cancel.signal.aborted||attempt!==sent||sent.phase==='accepted')return;
+    clearTimeout(reply);
+    attempt=undefined;
+    replyExpired=true;
+    state=disk.discard(state);
+    report('failed','Hub drain reply timed out; update cancelled');
+   }
+   function sendDrain(id:string,phase:'probe'|'confirm'){
+    clearTimeout(reply);
+    const until=Date.now()+replyMs;
+    const sent=attempt={id,phase,until};
+    reply=setTimeout(()=>expire(sent),replyMs);
+    try{child.send({id,drain:phase,until})}catch{expire(sent)}
+   }
    function message(m:unknown){
     if(cancel.signal.aborted)return;
-    if(!active){if(m==='ready')ready.resolve(true);return}
-    if(m==='request')check(true);
-    // Neither a drain request nor silence proves idle. Only the child can
-    // confirm admission is closed and no attempts remain.
-    if(!draining||watchdog)return;
-    if(m==='drain-accepted'){
+    if(!active){ready.resolve(m===managedReady);return}
+    if(m==='request')return check(true);
+    if(!attempt||attempt.phase==='accepted'||!m||typeof m!=='object'||
+     !('id' in m)||m.id!==attempt.id||!('drain' in m))return;
+    if(Date.now()>=attempt.until)return expire(attempt);
+    if(m.drain==='offer'&&attempt.phase==='probe'){
+     sendDrain(attempt.id,'confirm');
+    }else if(m.drain==='accepted'&&attempt.phase==='confirm'){
+     // Only this reply proves admission is closed and no attempts remain.
+     clearTimeout(reply);
+     attempt.phase='accepted';
      watchdog=setTimeout(()=>{
       if(cancel.signal.aborted)return;
       drainTimedOut=true;
       child.kill('SIGKILL');
      },30_000);
-    }else if(m==='busy'){
-     draining=false;
+    }else if(m.drain==='busy'){
+     clearTimeout(reply);
+     attempt=undefined;
      report('pending','Waiting for active work to finish');
      retry=setTimeout(drain,5000);
     }
@@ -141,13 +165,12 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
     continue;
    }
    function report(phase:string,detail:string){
-    try{child.send({status:status(phase,detail)})}catch{child.kill()}
+    try{child.send({status:status(phase,detail)})}catch{console.error(`Could not report ${phase}: ${detail}`)}
    }
    function drain(){
     if(cancel.signal.aborted)return;
-    draining=true;
     report('restarting','Checking for active work');
-    try{child.send('drain')}catch{child.kill()}
+    sendDrain(crypto.randomUUID(),'probe');
    }
    async function update(manual:boolean){
     report('checking','Checking main');
@@ -196,7 +219,7 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
    }finally{
     active=false;cancel.abort();
     shutdown.signal.removeEventListener('abort',terminate);
-    clearTimeout(timeout);clearTimeout(kill);clearTimeout(watchdog);clearTimeout(retry);clearInterval(auto);
+    clearTimeout(timeout);clearTimeout(kill);clearTimeout(reply);clearTimeout(watchdog);clearTimeout(retry);clearInterval(auto);
     if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
     await child.exited;
     await checking;
@@ -205,18 +228,21 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
    if(state.rollback){
     state=disk.recover(state);
     failure='Update did not become ready; rolled back';
-   }else if(draining&&state.pending&&(drainTimedOut||!watchdog||code!==75)){
-    // Reaped, but not a clean handoff. No candidate ran: retain the live DB
-    // and clear the pending pin before relaunch so we don't drain in a loop.
-    state=disk.discard(state);
-    failure=drainTimedOut?'Idle hub shutdown timed out; update cancelled, restarted current release':
-     'Hub drain failed; update cancelled, restarted current release';
-   }else if(draining&&state.pending){
+   }else if(attempt?.phase==='accepted'&&state.pending&&!drainTimedOut&&code===75){
     try{state=disk.prepare(running,state.pending)}catch{
      // No candidate ran. Clear any intent before restarting the old hub.
      state=disk.discard(state);
      failure='Could not prepare rollback snapshot';
     }
+   }else if(replyExpired&&code===75&&!state.pending){
+    // A shutdown raced the reply deadline. Never promote on a late exit.
+    failure='Hub drain reply timed out; restarted current release';
+   }else if(state.pending&&(attempt||replyExpired&&code===75)){
+    // Reaped, but not a clean handoff. No candidate ran: retain the live DB
+    // and clear the pending pin before relaunch so we don't drain in a loop.
+    state=disk.discard(state);
+    failure=drainTimedOut?'Idle hub shutdown timed out; update cancelled, restarted current release':
+     'Hub drain failed; update cancelled, restarted current release';
    }else throw Error(`Managed hub exited unexpectedly (${code})`);
   }
  }finally{process.off('SIGINT',stop);process.off('SIGTERM',stop)}

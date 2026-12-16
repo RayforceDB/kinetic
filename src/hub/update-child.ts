@@ -1,5 +1,5 @@
 import type {Database} from 'bun:sqlite';
-import type {UpdateControl,UpdateStatus} from './update-control';
+import {managedReady,type UpdateControl,type UpdateStatus} from './update-control';
 
 function isStatus(value:unknown):value is UpdateStatus{
  if(!value||typeof value!=='object')return false;
@@ -24,15 +24,26 @@ export function updateChild(){
  return {updates,ready(db:Database,activate:()=>void,stop:(code:number,afterGate?:()=>void)=>void){
   process.once('disconnect',()=>stop(1));
   if(!process.connected)return stop(1);
+  let offered:string|undefined;
   process.on('message',message=>{
-   if(message==='activate')activate();
-   else if(message==='drain'){
-    // Do not yield between checking for work and blocking assignments.
-    if(busy(db))process.send!('busy');
-    else stop(75,()=>process.send!('drain-accepted'));
-   }else if(message&&typeof message==='object'&&'status' in message&&isStatus(message.status))status=message.status;
+   if(message==='activate')return activate();
+   if(!message||typeof message!=='object')return;
+   if('status' in message&&isStatus(message.status))status=message.status;
+   if(!('id' in message)||typeof message.id!=='string'||!message.id||!('drain' in message))return;
+   const {id,drain}=message;
+   if(drain==='probe'){
+    // An offer reserves nothing: keep serving even if confirmation never comes.
+    offered=busy(db)?undefined:id;
+    process.send!({id,drain:offered?'offer':'busy'});
+   }else if(drain==='confirm'&&id===offered&&'until' in message&&typeof message.until==='number'){
+    offered=undefined;
+    // Work may have arrived since the offer. Check again immediately before
+    // closing admission, including time spent waiting on the database.
+    if(busy(db))process.send!({id,drain:'busy'});
+    else if(Date.now()<message.until)stop(75,()=>process.send!({id,drain:'accepted'}));
+   }
   });
   busy(db); // Exercise both tables before the parent commits to this child.
-  process.send!('ready');
+  process.send!(managedReady);
  }};
 }
