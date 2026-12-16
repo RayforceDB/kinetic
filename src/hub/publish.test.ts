@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
-import {fakeGitHub,startHub,type StartedHub} from './testing';
+import {fakeGitHub,fixtureBytes,gitBlobId,newBinaryDiff,startHub,type StartedHub} from './testing';
 
 // Publishing on a large repository, retries after a failure, and task_republish.
 
@@ -202,5 +202,111 @@ test('work a slash-named target already has is not proposed again; a target that
   expect(events(h,'task.publish_skipped')).toMatchObject([{subject:slash.task,reason:'already-applied',detail:expect.stringContaining('kinetic/task-510 at')}]);
   expect(gh.pulls).toEqual([expect.objectContaining({head:`kinetic/task-${odd.task}`,base:'feat#x'})]);
   expect(gh.calls.filter(c=>c.includes('/git/ref/heads/feat'))).toEqual([]);
+ }finally{await h.stop()}
+});
+
+// New binary golden fixtures beside text: two 3248-byte literals and a C file (as in a test-only patch).
+const one=fixtureBytes(3248,1),two=fixtureBytes(3248,2);
+const cFile='diff --git a/test/t.c b/test/t.c\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/test/t.c\n@@ -0,0 +1 @@\n+int main(void){return 0;}\n';
+const mixed=newBinaryDiff('test/golden/one.bin',one)+newBinaryDiff('test/golden/two.bin',two)+cFile;
+const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>/^POST \/repos\/octo\/project\/git\/(blobs|trees|commits|refs)/.test(c));
+
+test('new binary files beside text reach GitHub with their exact bytes and blob ids; a crash before the pull request resumes without writing twice',async()=>{
+ const {gh}=world();
+ gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
+ const db=new (await import('bun:sqlite')).Database(':memory:');
+ let h=await startHub({fake:gh,db});
+ try{
+  await h.hub.start();
+  const id=await finish(h,mixed);
+  await h.hub.publish.idle();
+  const branch=`kinetic/task-${id}`;
+  // The branch is there, the pull request not yet: blobs, tree, commit and ref were written once.
+  expect(h.hub.coord.task(id)).toMatchObject({publish_tries:1,published_at:null,pull_url:null});
+  expect(writes(gh)).toHaveLength(6);
+  for(const [path,bytes] of [['test/golden/one.bin',one],['test/golden/two.bin',two]] as const){
+   const at=gh.bytesAt('octo/project',branch,path)!;
+   expect(at.bytes.equals(bytes)).toBe(true);
+   expect(at).toMatchObject({sha:gitBlobId(bytes),mode:'100644'});
+  }
+  expect(gh.fileAt('octo/project',branch,'test/t.c')).toBe('int main(void){return 0;}\n');
+  expect(gh.fileAt('octo/project',branch,'README.md')).toBe('# Project\n');
+  // The hub restarts on the same database: it resumes, finds the branch and only opens the pull request.
+  await h.stop();
+  h=await startHub({fake:gh,db});
+  await h.hub.start();
+  await h.hub.publish.idle();
+  expect(h.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/'),published_at:expect.any(Number)});
+  expect(writes(gh)).toHaveLength(6);
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+  // Started again: nothing more.
+  await h.stop();
+  h=await startHub({fake:gh,db});
+  await h.hub.start();
+  await h.hub.publish.idle();
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+test('a binary patch GitHub would store under another blob id is not published',async()=>{
+ const {gh}=world();
+ const real=gh.fetch;
+ // GitHub answers a base64 blob with a different sha (as if it changed the bytes).
+ gh.fetch=(async(input:string,init:RequestInit={})=>{
+  const r=await real(input,init);
+  if(init.method==='POST'&&String(input).endsWith('/git/blobs')&&JSON.parse(String(init.body)).encoding==='base64')return Response.json({sha:'f'.repeat(40)},201);
+  return r;
+ }) as typeof fetch;
+ const h=await startHub({fake:{...gh,fetch:gh.fetch}});
+ try{
+  await h.hub.start();
+  const id=await finish(h,mixed);
+  await h.hub.publish.idle();
+  expect(h.hub.coord.task(id)).toMatchObject({publish_tries:1,published_at:null,publish_error:expect.stringContaining('another blob id')});
+  expect(gh.calls.filter(c=>/git\/(trees|commits|refs)$/.test(c)&&c.startsWith('POST'))).toEqual([]);
+  expect(gh.pulls).toHaveLength(0);
+ }finally{await h.stop()}
+});
+
+test('a patch with a corrupt binary is refused whole; task_republish later opens its pull request from the comment alone, once',async()=>{
+ const {gh}=world();
+ const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
+ try{
+  await h.hub.start();
+  const corrupt=newBinaryDiff('test/golden/one.bin',one)+newBinaryDiff('test/golden/two.bin',two,{id:gitBlobId(one)})+cFile;
+  const id=await finish(h,corrupt);
+  await h.hub.publish.idle();
+  // Nothing of the patch was written: no blob of the good binary, no C file, no branch, no pull request; the comment is out.
+  expect(writes(gh)).toEqual([]);
+  expect(gh.pulls).toHaveLength(0);
+  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+  expect(h.hub.coord.task(id)).toMatchObject({pull_url:null,published_at:expect.any(Number)});
+  // A retry or a restart does not take it up again by itself.
+  await h.hub.publish.pending();
+  await h.hub.publish.publish(id,'auto');
+  expect(writes(gh)).toEqual([]);
+  const token=createToken(h.db,'brain');
+  // Still refused when asked: no pull request, no second comment.
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:true,pull_url:null});
+  expect(writes(gh)).toEqual([]);
+  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+  // The patch can be applied now (as when a hub that refused it is upgraded); the first try at the pull
+  // request fails, the retry it schedules opens it.
+  h.db.run('UPDATE task SET patch=? WHERE id=?',[mixed,id]);
+  gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:null,error:expect.stringContaining('502'),retrying:true});
+  for(let i=0;i<50&&!h.hub.coord.task(id)!.pull_url;i++)await Bun.sleep(10);
+  await h.hub.publish.idle();
+  expect(h.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:gh.pulls[0]!.html_url});
+  expect(gh.bytesAt('octo/project',`kinetic/task-${id}`,'test/golden/two.bin')!.bytes.equals(two)).toBe(true);
+  expect(writes(gh)).toHaveLength(6);
+  // Again: the same pull request, nothing written, no second comment or pull request.
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:gh.pulls[0]!.html_url});
+  expect(writes(gh)).toHaveLength(6);
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+  expect(events(h,'task.published').map(e=>e.kind)).toEqual(['comment','pull_request']);
  }finally{await h.stop()}
 });

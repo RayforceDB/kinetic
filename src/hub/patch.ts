@@ -1,12 +1,51 @@
-// Applies a `git diff` (text only) to files the caller reads, so the hub can
+import {createHash} from 'node:crypto';
+import {inflateSync} from 'node:zlib';
+
+// Applies a `git diff --binary` to files the caller reads, so the hub can
 // turn an agent's final patch into a commit through the GitHub API. Hunks must
 // apply exactly where they say: the patch was made against the same commit.
+// Binary content is supported only as a new regular file given as a `literal`
+// (no deltas, no changed or deleted binaries), bounded in size, whose bytes
+// must hash to the full blob id on its `index` line; anything else is refused
+// with a PatchError before the caller writes anything.
 
-export type FileChange={path:string,from:string|null,mode:string|null,content:string|null};  // content null: deleted
+// content null: deleted. encoding 'base64': content is the file's exact bytes in base64 (a binary literal);
+// otherwise content is the text itself.
+export type FileChange={path:string,from:string|null,mode:string|null,content:string|null,encoding?:'base64'};
 export class PatchError extends Error{}
+// Bounds on binary literals: each new file, and all of a patch's together (decoded bytes).
+export const maxBinaryBytes=1024*1024,maxBinaryTotal=4*1024*1024;
 
 type Hunk={oldStart:number,lines:string[]};
-type FilePatch={from:string|null,to:string|null,mode:string|null,hunks:Hunk[],rename:boolean,noNewline:{old:boolean,new:boolean}};
+type FilePatch={from:string|null,to:string|null,mode:string|null,hunks:Hunk[],rename:boolean,noNewline:{old:boolean,new:boolean},
+ index:{old:string,new:string}|null,binary:Buffer|null,created:boolean};
+
+// Git's base85 alphabet (base85.c) and a blob's id: sha1 of "blob <size>\0<bytes>".
+const b85=new Map([...'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~'].map((c,i)=>[c,i]));
+export const blobId=(data:Uint8Array)=>createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex');
+// One `literal N` block's data lines (to the blank line that ends it): each line is a length letter
+// (A-Z 1-26, a-z 27-52) and that many bytes in base85; the bytes are zlib data of exactly N bytes.
+function literal(size:number,data:string[]):Buffer{
+ const parts:Buffer[]=[];
+ for(const line of data){
+  const c=line.charCodeAt(0),n=c>=65&&c<=90?c-64:c>=97&&c<=122?c-70:0;
+  const body=line.slice(1);
+  if(!n||body.length!==Math.ceil(n/4)*5)throw new PatchError('Corrupt binary patch');
+  const out=Buffer.alloc(body.length/5*4);
+  for(let g=0;g<body.length;g+=5){
+   let v=0;
+   for(let k=0;k<5;k++){const d=b85.get(body[g+k]!);if(d===undefined)throw new PatchError('Corrupt binary patch');v=v*85+d}
+   if(v>0xffffffff)throw new PatchError('Corrupt binary patch');
+   out.writeUInt32BE(v,g/5*4);
+  }
+  parts.push(out.subarray(0,n));
+ }
+ let bytes:Buffer;
+ // The declared size bounds what is inflated: a stream that inflates to more is refused, not buffered.
+ try{bytes=inflateSync(Buffer.concat(parts),{maxOutputLength:Math.max(1,size)})}catch{throw new PatchError('Corrupt binary patch')}
+ if(bytes.length!==size)throw new PatchError('Corrupt binary patch: wrong size');
+ return bytes;
+}
 
 const unquote=(p:string)=>{
  if(!p.startsWith('"'))return p;
@@ -31,24 +70,48 @@ export function parsePatch(text:string):FilePatch[]{
   }
   if(line.startsWith('\\')&&hunk){markNoNewline(f!,hunk);continue}
   if(line.startsWith('diff --git ')){
-   f={from:null,to:null,mode:null,hunks:[],rename:false,noNewline:{old:false,new:false}};hunk=null;files.push(f);
+   f={from:null,to:null,mode:null,hunks:[],rename:false,noNewline:{old:false,new:false},index:null,binary:null,created:false};hunk=null;files.push(f);
    const m=/^diff --git (\S+|"[^"]+") (\S+|"[^"]+")$/.exec(line);
    if(m){f.from=strip(m[1]!,'a/');f.to=strip(m[2]!,'b/')}
    continue;
   }
   if(!f)throw new PatchError('Not a git diff');
-  if(line.startsWith('GIT binary patch')||/^Binary files .* differ$/.test(line))throw new PatchError('Binary changes are not supported');
+  if(line==='GIT binary patch'){
+   // Only a new regular file, given in full: its literal, then the reverse (empty) literal.
+   if(!f.created||(f.mode!=='100644'&&f.mode!=='100755'))throw new PatchError('Binary changes other than new regular files are not supported');
+   if(f.binary||f.hunks.length)throw new PatchError('Corrupt binary patch');
+   if(!f.index||!/^[0-9a-f]{40}$/.test(f.index.new)||!/^0{40}$/.test(f.index.old))throw new PatchError('A binary file needs its full blob id (git diff --binary)');
+   const blocks:Buffer[]=[];
+   // The new content, then the reverse change: for a new file, an empty literal.
+   while(blocks.length<2){
+    const head=/^literal (\d+)$/.exec(lines[++i]??'');
+    if(!head)throw new PatchError(/^delta \d+$/.test(lines[i]??'')?'Binary deltas are not supported':'Corrupt binary patch');
+    const size=Number(head[1]);
+    if(size>maxBinaryBytes)throw new PatchError(`Binary file ${f.to} is over ${maxBinaryBytes} bytes`);
+    const data:string[]=[];
+    while(++i<lines.length&&lines[i]!=='')data.push(lines[i]!);
+    if(!data.length)throw new PatchError('Corrupt binary patch');
+    blocks.push(literal(size,data));
+   }
+   if(blocks[1]!.length)throw new PatchError('Corrupt binary patch');
+   if(blobId(blocks[0]!)!==f.index.new)throw new PatchError(`Binary file ${f.to} does not match its blob id`);
+   f.binary=blocks[0]!;
+   continue;
+  }
+  if(/^Binary files .* differ$/.test(line))throw new PatchError('Binary changes are not supported without git diff --binary');
   let m:RegExpExecArray|null;
-  if((m=/^new file mode (\d{6})$/.exec(line))){f.from=null;f.mode=m[1]!;continue}
+  if((m=/^new file mode (\d{6})$/.exec(line))){f.from=null;f.mode=m[1]!;f.created=true;continue}
   if(/^deleted file mode \d{6}$/.test(line)){f.to=null;continue}
   if((m=/^new mode (\d{6})$/.exec(line))){f.mode=m[1]!;continue}
-  if(/^old mode \d{6}$/.test(line)||/^(similarity|dissimilarity) index /.test(line)||/^index [0-9a-f]+\.\.[0-9a-f]+/.test(line))continue;
+  if((m=/^index ([0-9a-f]+)\.\.([0-9a-f]+)/.exec(line))){f.index={old:m[1]!,new:m[2]!};continue}
+  if(/^old mode \d{6}$/.test(line)||/^(similarity|dissimilarity) index /.test(line))continue;
   if((m=/^rename from (.+)$/.exec(line))){f.from=unquote(m[1]!);f.rename=true;continue}
   if((m=/^rename to (.+)$/.exec(line))){f.to=unquote(m[1]!);f.rename=true;continue}
   if(/^copy (from|to) /.test(line))throw new PatchError('Copies are not supported');
   if(line.startsWith('--- ')){f.from=strip(line.slice(4).replace(/\t.*$/,''),'a/');continue}
   if(line.startsWith('+++ ')){f.to=strip(line.slice(4).replace(/\t.*$/,''),'b/');continue}
   if((m=/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line))){
+   if(f.binary)throw new PatchError('Corrupt binary patch');
    hunk={oldStart:Number(m[1]),lines:[]};f.hunks.push(hunk);
    remainingOld=m[2]===undefined?1:Number(m[2]);remainingNew=m[4]===undefined?1:Number(m[4]);
    continue;
@@ -56,6 +119,11 @@ export function parsePatch(text:string):FilePatch[]{
   throw new PatchError(`Unexpected line in patch: ${line.slice(0,80)}`);
  }
  if(remainingOld>0||remainingNew>0)throw new PatchError('Truncated hunk');
+ let total=0;
+ for(const f of files)if(f.binary){
+  if(f.rename||f.to===null||f.from!==null)throw new PatchError('Binary changes other than new regular files are not supported');
+  if((total+=f.binary.length)>maxBinaryTotal)throw new PatchError(`Binary files of the patch are over ${maxBinaryTotal} bytes`);
+ }
  return files;
 }
 function markNoNewline(f:FilePatch,h:Hunk){
@@ -96,6 +164,7 @@ export async function applyPatch(patch:string,read:(path:string)=>Promise<{conte
   const old=f.from===null?null:await read(f.from);
   if(f.from!==null&&!old)throw new PatchError(`${f.from} is not in the commit`);
   if(f.to===null){changes.push({path:f.from!,from:f.from,mode:null,content:null});continue}
+  if(f.binary){changes.push({path:f.to,from:null,mode:f.mode!,content:f.binary.toString('base64'),encoding:'base64'});continue}
   const content=applyHunks(old?.content??'',f);
   changes.push({path:f.to,from:f.from,mode:f.mode??old?.mode??'100644',content});
   if(f.rename&&f.from&&f.from!==f.to)changes.push({path:f.from,from:f.from,mode:null,content:null});
@@ -124,6 +193,8 @@ export async function patchContained(patch:string,read:(path:string)=>Promise<{c
   if(f.rename&&f.from&&f.from!==f.to&&await read(f.from))return false;
   const now=await read(f.to);
   if(!now)return false;
+  // A binary file: there with the same bytes (read gives text, so bytes that are not UTF-8 are never there).
+  if(f.binary){if(!Buffer.from(now.content,'utf8').equals(f.binary))return false;continue}
   const lines=now.content.replace(/\n$/,'').split('\n');
   for(const h of f.hunks){
    const after=h.lines.filter(l=>l[0]!=='-').map(l=>l.slice(1)),before=h.lines.filter(l=>l[0]!=='+').map(l=>l.slice(1));
