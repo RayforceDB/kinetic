@@ -1,6 +1,9 @@
+import type {RequestNode} from './node-requests';
+import {cleanupResult,validPlan} from '../shared/cleanup';
+import {isResources} from '../shared/resources';
 import pkg from '../../package.json';
 import {check,isRequires,limits,MESSAGE_KINDS,REQUIREMENTS,type TaskAssign} from '../shared/bus';
-import {parseRequires} from './coordinator';
+import {hashToken,parseRequires} from './coordinator';
 import {api as restApi} from './api';
 import {Refused,type Attempt,type Coordinator} from './coordinator';
 import {mediaType,readText} from './http';
@@ -17,7 +20,7 @@ import type {MetricsApi} from './metrics';
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator and brain tokens steer the hub,
 // with the same tools: a brain runs it on its own (HUB.md, The brain), and a
-// token's scope only says, in the events, who acted;
+// token's scope labels who acted and protects operator holds;
 // an attempt's token, handed to its agent in task.assign, sees only the
 // agent's tools (rooms, notes, approvals, subtasks and handoff) and expires
 // when the attempt ends. Tools that wait hold the request open and return the
@@ -25,7 +28,7 @@ import type {MetricsApi} from './metrics';
 
 const versions=['2025-06-18','2025-03-26','2024-11-05'];
 const bodyLimit=1024*1024,maxWaitS=600;
-type Caller={kind:'brain',name:string,scope?:TokenScope}|{kind:'agent',attempt:Attempt};
+type Caller={kind:'brain',name:string,scope:TokenScope,tokenHash:string}|{kind:'agent',attempt:Attempt};
 type Tool={description:string,inputSchema:Record<string,unknown>,run:(args:Record<string,any>,c:Caller)=>unknown|Promise<unknown>};
 const obj=(properties:Record<string,unknown>,required:string[]=[])=>({type:'object',properties,required,additionalProperties:false});
 const S={type:'string'},I={type:'integer'},B={type:'boolean'};
@@ -34,7 +37,7 @@ const requiresSchema={type:'array',items:{type:'string'},maxItems:8,description:
 const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to wait at most'};
 class ToolError extends Error{}
 
-export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,rules?:Rules,
+export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
  publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>},prs?:PrStatusApi,metrics?:MetricsApi};
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
@@ -54,7 +57,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    COUNT(*) AS attempts FROM attempt a JOIN task t ON t.id=a.task GROUP BY 1 ORDER BY cost_usd DESC,input_tokens DESC LIMIT 500`).all();
  };
  // Who acted, for the events a token's change writes.
- const by=(c:Caller)=>c.kind==='brain'?{token:c.name,scope:c.scope??'operator'}:undefined;
+ const by=(c:Caller)=>c.kind==='brain'?{token:c.name,scope:c.scope}:undefined;
  const items=()=>{if(!options.items)throw new ToolError('This hub does not act as a GitHub App');return options.items};
  const rules=()=>{if(!options.rules)throw new ToolError('Not available');return options.rules};
  const prs=()=>{if(!options.prs)throw new ToolError('Not available');return options.prs};
@@ -135,8 +138,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!rules().remove(String(a.name),by(c),project))throw new ToolError(`No rule ${a.name}${project?` in ${project}`:''}`);
     return {removed:a.name,...project?{project}:{}};
    }},
-  'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope (operator or brain) labels who acts with it in the events; both may do everything.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','brain']}},['name']),
+  'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope (operator or brain) labels who acts with it in the events; brains may only create explicit brain-scoped tokens and resume their own node holds.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','brain']}},['name']),
    run:(a,c)=>{try{
+    if(c.kind!=='brain'||(c.scope!=='operator'&&a.scope!=='brain'))throw new ToolError('Operator scope required');
     const scope=a.scope==='brain'?'brain':'operator',token=createTokenLogged(store,String(a.name),scope,by(c));
     return {name:a.name,scope,token};
    }catch(e){throw new ToolError((e as Error).message)}}},
@@ -270,8 +274,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const told=text!==undefined?instruct(n,text,a.append===true,c):null;
     return {task:String(n),...told??{},...required?{requires:required.requires,needs:required.needs}:{}};
    }},
-  'task_republish':{description:'Publish a finished task again from the start: its pull request (for a patch) and its comment, as when it finished. Resets the failed tries and the error (publish_tries, publish_error; a failure retries by itself after 1 min, 5 min, 30 min and 2 h, then waits for this). Nothing is posted twice: an existing branch, pull request or comment is found again. A published task whose patch did not become a pull request (its comment is out) gets the pull request now, without a second comment. Refused with the reason for a subtask, a task that is not done (superseded, cancelled, ...), or (unless force) a stale one whose pull request moved past its head. Retries and the resumption at start skip work nobody wants any more (stale, superseded, item closed, issue already fixed by a pull request, finished over 24 h ago: task.publish_skipped); this publishes it. A patch the target branch already has is skipped too (result skipped: already-applied) unless force. Use it instead of rebuilding a patch by hand.',
-   inputSchema:obj({task:taskId,force:{...B,description:'Publish a stale result anyway (it is marked stale on GitHub)'}},['task']),
+  'task_republish':{description:'Retry a finished top-level task from its saved patch. Reports stay in the private task room; no GitHub comment is posted. An issue patch may open a pull request. A PR patch never opens another PR: only a writer on a verified open Kinetic branch at the assigned head can push a correction. Existing receipts are reconciled first. Returns the result or a skip reason.',
+   inputSchema:obj({task:taskId,force:{...B,description:'Allow a stale result or an apparently applied issue patch. Does not bypass correction checks.'}},['task']),
    run:async(a,c)=>{
     if(!options.publish)throw new ToolError('Not available');
     const n=id(a.task);
@@ -294,6 +298,36 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    inputSchema:obj({}),run:()=>{if(!options.capacity)throw new ToolError('Not available');return options.capacity.report()}},
   'nodes_list':{description:'Every node, as the board\'s Nodes view shows it: owner, name, version, online, hold, agents offered and its limit, paused and why, chosen projects, each coding-agent CLI with its state, the model chosen for it and the one it last ran on, the tasks running (with their models), usage today and in total, the last week\'s outcomes, and updates: latest (the newest release), update_available, update (mode auto|off, updater attached, state current|available|draining|updating) and updated (from, at). Nodes replaced by a reinstall on the same machine (replaced_by: the node that took their place) or forgotten are left out unless replaced is true.',
    inputSchema:obj({replaced:B}),run:a=>{if(!options.nodes)throw new ToolError('Not available');return {nodes:options.nodes.list({kind:'brain'},{replaced:a.replaced===true})!.nodes}}},
+  'node_cleanup':{description:'Preview one batch of completed managed scratch on a node. If more is true, request another preview after handling this batch, even for zero matches. Supply the returned preview ID only to apply that one plan. Never retry ambiguous deletion.',
+   inputSchema:obj({pin:S,preview:S},['pin']),run:async(a,c)=>{
+    const ref=check['node.get'](a),apply=Object.hasOwn(a,'preview');
+    if(c.kind!=='brain'||!ref||Object.keys(a).length!==(apply?2:1)||(apply&&!validPlan(a.preview)))throw new ToolError('Expected pin and optional preview ID');
+    const {pin}=ref;
+    if(!options.requestNode)return {pin,available:false,reason:'disconnected'};
+    const r=await options.requestNode(pin,'node.cleanup',apply?{preview:a.preview}:{});
+    const result=r.ok?cleanupResult(r.result,apply):undefined;
+    if(!result)return {pin,available:false,reason:r.ok?'invalid reply':r.reason,unconfirmed:apply};
+    return {pin,available:true,...result};
+   }},
+  'node_hold':{description:'Set hold true to stop new assignments without interrupting running tasks, false to resume scheduling. A brain can only resume its own hold. An operator repeating true protects the hold from brains.',
+   inputSchema:obj({pin:S,hold:B},['pin','hold']),run:(a,c)=>{
+    if(c.kind!=='brain'||!options.nodes)throw new ToolError('Not available');
+    const r=check['node.hold'](a);
+    if(!r||Object.keys(a).length!==2)throw new ToolError('node_hold takes {pin, hold:boolean}');
+    coord.hold(r.pin,r.hold,{tokenHash:c.tokenHash});
+    return {pin:r.pin,hold:r.hold};
+   }},
+  'node_resources':{description:'Live resources by node pin: workspace and temporary disk free/total bytes, memory available/total bytes, system load averages (1/5/15 minutes), timestamp (epoch ms). System readings may exceed container limits. Returns available:false with a reason if not sampled.',
+   inputSchema:obj({pin:S},['pin']),run:async a=>{
+    const ref=check['node.get'](a);
+    if(!ref||Object.keys(a).length!==1)throw new ToolError('Give only a node pin');
+    const {pin}=ref;
+    if(!options.requestNode)return {pin,available:false,reason:'disconnected'};
+    const r=await options.requestNode(pin,'node.resources',{},{managed_temp:true});
+    if(!r.ok)return {pin,available:false,reason:r.reason};
+    if(!isResources(r.result))return {pin,available:false,reason:'invalid reply'};
+    return {pin,available:true,...r.result};
+   }},
   'node_get':{description:'One node by pin, as in nodes_list, with its last 100 attempts and its history (connected, lost, held, released, update requested, replaced, forgotten).',
    inputSchema:obj({pin:S},['pin']),run:a=>{
     if(!options.nodes)throw new ToolError('Not available');
@@ -448,7 +482,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   let caller:Caller|null=null;
   if(bearer){
    const name=tokenName(db,bearer);
-   if(name)caller={kind:'brain',name,scope:tokenScope(db,name)};
+   if(name)caller={kind:'brain',name,scope:tokenScope(db,name),tokenHash:hashToken(bearer)};
    else{const a=coord.attemptByToken(bearer);if(a)caller={kind:'agent',attempt:a}}
   }
   if(!caller)return plain(401,{error:'unauthorized'},{'www-authenticate':'Bearer realm="kinetic-hub"'});

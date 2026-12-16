@@ -1,12 +1,12 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {isRepo,isRoleName} from '../shared/bus';
-import {Refused,type Coordinator,type Opening} from './coordinator';
+import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {readText} from './http';
 import {applyRepos,dropInstallation,listProjects,syncProjects} from './registry';
 import {ITEM_EVENTS,itemEvents} from './item-events';
 import type {Store} from './store';
-import type {Rules,RuleItem} from './rules';
+import {isReview,type Rules,type RuleItem} from './rules';
 
 // Where tasks come from: the GitHub App's webhooks, verified with the webhook
 // secret, and one reconciliation pass at start-up. A label `kinetic` opens a
@@ -231,10 +231,16 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    if(o)await rules.fire(['pull_request.kinetic','pull_request.opened'],ruleItem('pr',pr,o));
   })().catch(err=>log({level:'error',job:'rules',repo,number,error:String((err as Error)?.message??err).slice(0,300)}));
  });
- // Whether an item's work for a role is done: for a pull request at this head, for an issue at all.
- const finished=(repo:string,number:number,role:string,ref:string|null)=>!!db.query(
-  `SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state='done'${ref?' AND ref=?':''} LIMIT 1`)
-  .get(...(ref?[repo,number,role,ref]:[repo,number,role]) as [string,number,string]);
+ // A persistent label requests a review once per head. A stray patch (even a
+ // published correction) cannot turn a reviewer into a one-shot writer. Keep
+ // the no-replay guard for writers, including skipped and legacy writes.
+ const finished=(repo:string,number:number,role:string,ref:string|null)=>{
+  const done="FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND role=?3 AND parent IS NULL AND state='done'";
+  if(!ref)return !!db.query(`SELECT 1 ${done} LIMIT 1`).get(repo,number,role);
+  return db.query<Pick<Task,'ref'|'role'>,[string,number,string,string]>(
+   `SELECT ref,role ${done} AND (ref=?4 OR correction_sha=?4 OR patch<>'' OR correction IS NOT NULL OR pull_url IS NOT NULL)`)
+   .all(repo,number,role,ref).some(t=>t.ref===ref||!isReview(t.role));
+ };
  // A live task the label listings did not account for, asked of GitHub for its item as it is now
  // (the listings may lag, or a label may have been added since): {why} ends it, {item} is the item
  // read to decide further (moved and kept), null keeps it. Unreadable (throw, or a status other than
@@ -249,7 +255,6 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   if(t.kind==='issue'&&transferred(r,repoId))return {why:'transferred'};
   const item=record(r.body);
   if(r.status!==200||!item){log({level:'warn',job:'reconcile',repo,number:t.number,task:t.id,status:r.status});return null}
-  if(item.state!=='open')return {why:'closed'};
   return {item};
  }
  // An issue GitHub confirms was transferred out of the repository (repoId): a 301 whose target (the
@@ -296,14 +301,14 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  // the hub knows (GitHub's updated_at) replays nothing either. A webhook arriving while the replay
  // awaits (a rule's changed files) moves the row off this head, after which the replay opens nothing
  // more, in rules or by label, and so cannot supersede the webhook's work at the newer head.
- async function missedPush(repo:string,pr:Record<string,any>,knew:string|null):Promise<number|null>{
+ async function missedPush(repo:string,pr:Record<string,any>,knew:string|null,overtaken:()=>boolean):Promise<number|null>{
   const head=String(pr.head.sha);
   const now=()=>items.head(repo,pr.number);
   if(now()!==knew)return null;
   const at=()=>coord.liveTasks(repo,pr.number).filter(t=>t.ref===head).length;
   const had=at();
   if(items.observe(repo,pr)!==head)return null;
-  const still=()=>now()===head;
+  const still=()=>now()===head&&!overtaken();
   if(rules)await ruleEvent('pr','synchronize',{},pr,repo,still);
   await labelEvent('pr','synchronize',{},pr,repo,still);
   const opened=Math.max(0,at()-had);
@@ -320,6 +325,12 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   // The live tasks as the scan starts: only these can be found stale by it. A task a webhook opens
   // while the scan runs (a label added meanwhile) knows more than the listings below.
   const before=db.query<{id:number},[string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND parent IS NULL AND state IN ('open','assigned','waiting')").all(project.fullName).map(t=>t.id);
+  // A same-head label webhook may reuse the very same assigned task. Check
+  // event order, not task identity or wall time. Earlier deliveries do not
+  // protect work against a later, genuine removal with no webhook.
+  const changedSince=db.query(`SELECT 1 FROM event WHERE seq>? AND subject=? COLLATE NOCASE
+   AND type IN ('item.opened','item.updated','item.closed') LIMIT 1`);
+  const watch=(number:number,since=store.head())=>()=>!!changedSince.get(since,project.fullName+'#'+number);
   const all=(await list(inst,`/repos/${project.fullName}/labels`)).map(l=>l?.name).filter((n:unknown):n is string=>typeof n==='string');
   await ensureLabels(inst,project.fullName,all);
   const labels=all.filter(n=>roleFor(n,'pr')!==null);
@@ -327,16 +338,21 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const info=record(await app.installationJson(inst,`/repos/${project.fullName}`));
   const defaultBranch=typeof info?.default_branch==='string'?info.default_branch:'main';
   const listed=new Map<number,Record<string,any>>();
+  const listingStart=store.head();
   for(const label of labels)for(const i of await list(inst,`/repos/${project.fullName}/issues?labels=${label}&state=open`))if(posInt(i?.number))listed.set(i.number,i);
   // Pull requests found at a new head (missedPush), each handled once.
   const moved=new Set<number>();
   for(const item of listed.values()){
+   const overtaken=watch(item.number,listingStart);
+   if(overtaken())continue;
    const kind=item.pull_request?'pr':'issue';
    let o:Omit<Opening,'role'>|null;
    if(kind==='pr'){
     const knew=items.head(project.fullName,item.number);
     const pr=record(await app.installationJson(inst,`/repos/${project.fullName}/pulls/${item.number}`));
-    if(!pr||pr.state!=='open'||pr.draft===true)continue;
+    if(!pr||overtaken()||items.outdated(project.fullName,pr)||pr.state!=='open'||pr.draft===true)continue;
+    // A listing discovers the PR; its own GET decides which roles still apply.
+    if(Array.isArray(pr.labels))item.labels=pr.labels;
     o=pullOpening(project.fullName,{...pr,labels:item.labels});
     // A webhook told the hub of another head while GitHub was being asked: it knows more than this
     // answer, and has opened (or superseded) what that head needs. Nothing here acts on the older
@@ -348,11 +364,10 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
      continue;
     }
     // The hub knew another head, or has live work at one, and no webhook told it of the item
-    // meanwhile: a push it missed. (A webhook at this very head is not overtaken: what it did not
-    // open, the labels below open there, once.)
+    // meanwhile: a push it missed. A webhook during the read wins even at the same head.
     const behind=!!o&&((!!knew&&knew!==o.ref)||coord.liveTasks(project.fullName,item.number).some(t=>t.ref!==o!.ref));
     if(o&&behind&&now===knew){
-     const replayed=await missedPush(project.fullName,{...pr,labels:item.labels},knew);
+     const replayed=await missedPush(project.fullName,{...pr,labels:item.labels},knew,overtaken);
      if(replayed!==null){
       for(const r of roles(item,kind))seen.add(`${item.number} ${r}`);
       moved.add(item.number);
@@ -365,7 +380,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
     const head=o?items.observe(project.fullName,pr):null;
     if(o&&head)o={...o,ref:head};
    }else o=await issueOpening(project.fullName,item,defaultBranch,inst);
-   if(!o)continue;
+   if(!o||overtaken())continue;
    const names=roles(item,kind);
    for(const r of names)seen.add(`${item.number} ${r}`);
    // Work already finished stays finished across restarts: an issue once per label, a pull request once per head.
@@ -379,15 +394,21 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    if(!t||seen.has(`${t.number} ${t.role}`))continue;
    // The head the hub knew before asking: a webhook about the item while the answer is awaited knows more than it.
    const knew=items.head(project.fullName,t.number);
+   const overtaken=watch(t.number);
    const c=await current(inst,project.fullName,project.repoId,t);
    // Asked again after the await: the task may have ended or been superseded meanwhile.
-   if(!c||!isLive(id))continue;
+   if(!c||!isLive(id)||overtaken()||items.head(project.fullName,t.number)!==knew)continue;
    if('why' in c){coord.cancel(id,c.why);cancelled++;continue}
+   if(t.kind==='pr'&&items.outdated(project.fullName,c.item))continue;
+   if(c.item.state!=='open'){coord.cancel(id,'closed');cancelled++;continue}
    const head=t.kind==='pr'&&typeof c.item.head?.sha==='string'?c.item.head.sha:null;
    if(head&&head!==t.ref){
-    if(items.head(project.fullName,t.number)!==knew)continue;
-    if(!moved.has(t.number)){moved.add(t.number);opened+=await missedPush(project.fullName,c.item,knew)??0}
-    if(!isLive(id))continue;
+    if(!moved.has(t.number)){
+     const replayed=await missedPush(project.fullName,c.item,knew,overtaken);
+     if(replayed===null)continue;
+     moved.add(t.number);opened+=replayed;
+    }
+    if(!isLive(id)||overtaken()||items.head(project.fullName,t.number)!==head)continue;
    }
    const why=staleReason(project.fullName,t,c.item);
    if(why){coord.cancel(id,why);cancelled++}

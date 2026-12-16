@@ -219,6 +219,12 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    });
   },
   known,
+  // An older API snapshot cannot establish a label removal or closure either.
+  // As in keep(strict), a tie cannot move a webhook's head backwards.
+  outdated(repo:string,pr:Record<string,any>){
+   const row=known(repo,pr.number),at=updatedAt(pr);
+   return !!row?.head&&row.head_at!==null&&at!==null&&(at<row.head_at||(at===row.head_at&&pr.head?.sha!==row.head));
+  },
   // A pull request as the API returned it (reconciling, or one Kinetic just opened): recorded like a
   // webhook, but its head never replaces one learned at the same time or later. Returns the head to use.
   observe(repo:string,pr:Record<string,any>):string|null{

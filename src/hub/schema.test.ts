@@ -4,7 +4,7 @@ import {pairing} from './device-pair';
 import {githubPairing} from './github-pair';
 import {initProjects} from './registry';
 import {createHub} from './server';
-import {migrate,migrations,schemaVersion,userVersion} from './schema';
+import {defaultRoles,migrate,migrations,schemaVersion,userVersion} from './schema';
 
 // Everything the schema is: table, index and trigger definitions, ignoring
 // whitespace and the order they were created in.
@@ -122,12 +122,48 @@ test('version 7 keeps every role as a hub-wide one and adds the brain\'s tables'
  expect(db.query("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name IN ('item','pending_priority')").get()).toEqual({n:2});
 });
 
-test('version 11 gives tasks their instructions and keeps those asked for before a task opens',()=>{
+test('version 10 gives tasks their instructions and keeps those asked for before a task opens',()=>{
  const db=new Database(':memory:');
- for(let v=0;v<10;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ for(let v=0;v<9;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
  db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at) VALUES ('o/r','pr',1,'abc','review','t','open',1)");
- expect(migrate(db)).toEqual({from:10,to:schemaVersion});
+ expect(migrate(db)).toEqual({from:9,to:schemaVersion});
  expect(db.query('SELECT instructions FROM task').get()).toEqual({instructions:null});
  db.run("INSERT INTO pending_instructions (repo,number,role,instructions,created_at) VALUES ('o/r',1,'fix','Base dev.',2)");
  expect(db.query('SELECT instructions FROM pending_instructions').all()).toEqual([{instructions:'Base dev.'}]);
+});
+
+test('new hubs distinguish private reports, issue patches and pull request corrections',()=>{
+ const db=new Database(':memory:');
+ migrate(db);
+ const prompt=defaultRoles.fix!;
+ expect(db.query("SELECT prompt,version FROM role WHERE name='fix'").get()).toEqual({prompt,version:1});
+ expect(prompt).toContain('private task room');
+ expect(prompt).toContain('may open a pull request with your patch');
+ expect(prompt).toContain('never opens another one');
+ expect(prompt).toContain('Kinetic opened the pull request');
+ expect(prompt).toContain('its head has not moved');
+ expect(prompt).toContain('patch stays with the task');
+});
+
+const oldFix=`You are fixing a GitHub issue for its maintainers. Understand the issue, find its cause, and implement the fix in the working tree.
+
+- Keep the change minimal and in the project's existing style; do not refactor unrelated code.
+- Add or update a test that shows the fix when the project has tests, and run the test suite if one exists.
+- If the issue is unclear or cannot be fixed safely, change nothing and explain why.
+
+Your final answer is posted on the issue: say what was wrong, what you changed and how you verified it. Your workspace changes become a pull request.`;
+
+for(const custom of [false,true])test(`version 16 ${custom?'preserves an edited':'upgrades the inherited'} fix prompt and leaves project overrides alone`,()=>{
+ const db=new Database(':memory:');
+ for(let v=0;v<15;v++)migrations[v]!(db);
+ db.run('PRAGMA user_version=15');
+ const before=custom?oldFix+' ':oldFix;
+ db.run("UPDATE role SET prompt=?,version=4,updated_at=1 WHERE name='fix'",[before]);
+ db.run("INSERT INTO role (name,project,prompt,version,updated_at) VALUES ('fix','o/r',?,2,1)",[oldFix]);
+ db.run("DELETE FROM event WHERE type='role.defined' AND subject='fix'");
+ migrate(db);
+ expect(db.query("SELECT prompt,version FROM role WHERE name='fix' AND project=''").get()).toEqual(custom?{prompt:before,version:4}:{prompt:defaultRoles.fix,version:5});
+ expect(db.query("SELECT prompt,version,updated_at FROM role WHERE name='fix' AND project='o/r'").get()).toEqual({prompt:oldFix,version:2,updated_at:1});
+ const events=db.query<{data:string,public:number},[]>("SELECT data,public FROM event WHERE type='role.defined' AND subject='fix'").all();
+ expect(events.map(e=>({...JSON.parse(e.data),public:e.public}))).toEqual(custom?[]:[{prompt:defaultRoles.fix,version:5,public:0}]);
 });

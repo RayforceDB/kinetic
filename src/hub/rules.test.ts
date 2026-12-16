@@ -103,7 +103,7 @@ test('a Kinetic pull request opens review and audits at its head once; a new hea
  }finally{await h.stop()}
 });
 
-test('a task finishing after its pull request moved is stale, and its result says so on GitHub',async()=>{
+test('a task finishing after its pull request moved is stale, and its private report says so',async()=>{
  const gh=world();
  const {h,op}=await setup(gh);
  try{
@@ -119,8 +119,9 @@ test('a task finishing after its pull request moved is stale, and its result say
   // The live review was not superseded (nothing opened at the new head); it finishes on the old one.
   await c.request('task.done',{task:a.task,attempt:1,output:'Fine at the old head.',patch:''});
   expect(events(h,'task.stale')).toEqual([{subject:a.task,repo,number:20,ref:head1,head:head2}]);
-  await until(()=>(gh.comments.get(`${repo}#20`)??[]).length===1);
-  expect(gh.comments.get(`${repo}#20`)![0]!.body).toContain(`**Stale:** this was written for \`${head1.slice(0,12)}\``);
+  await h.hub.publish.idle();
+  expect(gh.comments.size).toBe(0);
+  expect(events(h,"room.message").find(e=>e.report===Number(a.task)).text).toContain(`**Stale:** this was written for \`${head1.slice(0,12)}\``);
  }finally{await h.stop()}
 });
 
@@ -254,7 +255,7 @@ test('a restart after a missed push opens the rule at the new head over the old 
 });
 
 // Task 382: with no rule for a new head, the old task runs on, and its result says it is stale.
-test('a task left at its old head by a restart is stale when it finishes, and its result says so on GitHub',async()=>{
+test('a task left at its old head by a restart is stale when it finishes, and its result says so in its private report',async()=>{
  const gh=world(),r=await restarts(gh);
  try{
   let h=await r.boot();
@@ -273,8 +274,12 @@ test('a task left at its old head by a restart is stale when it finishes, and it
   const a=await c.next('task.assign');
   await c.request('task.done',{task:a.task,attempt:1,output:'Fine at the old head.',patch:''});
   expect(events(h,'task.stale')).toEqual([{subject:'1',repo,number:20,ref:head1,head:head2}]);
-  await until(()=>(gh.comments.get(`${repo}#20`)??[]).length===1);
-  expect(gh.comments.get(`${repo}#20`)![0]!.body).toContain(`**Stale:** this was written for \`${head1.slice(0,12)}\``);
+  const report=()=>events(h,'room.message').find(e=>e.report===Number(a.task));
+  await until(()=>!!report());
+  expect(report().subject).toBe('#task/1');
+  expect(report().text).toContain('Fine at the old head.');
+  expect(gh.comments.get(`${repo}#20`)??[]).toEqual([]);
+  expect(report().text).toContain(`**Stale:** this was written for \`${head1.slice(0,12)}\``);
   await c.close();
  }finally{await r.done()}
 });
@@ -321,7 +326,7 @@ test('a restart after a missed push to a labelled pull request marks its finishe
   const a=await c.next('task.assign');
   // Finished while publishing is unavailable: left for the next boot to publish.
   h.db.run("UPDATE projects SET active=0");
-  await c.request('task.done',{task:a.task,attempt:1,output:'Fine at F1.',patch:''});
+  await c.request('task.done',{task:a.task,attempt:1,output:'Fine at F1.\n\n**VERDICT: approve**',patch:'diff --git a/new b/new\nnew file mode 100644\n--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+one\n'});
   await c.close();await r.down();
   item(gh,21).pr!.head=f2;
   h=await r.boot();
@@ -329,9 +334,17 @@ test('a restart after a missed push to a labelled pull request marks its finishe
   expect(tasks(h).map(t=>[t.ref,t.role,t.state,t.stale_at!==null])).toEqual([[f1,'review','done',true],[f2,'audit-a','open',false],[f2,'review','open',false]]);
   expect(events(h,'task.stale').map(e=>[e.subject,e.ref,e.head])).toEqual([['1',f1,f2]]);
   expect(headOf(h,21)).toBe(f2);
-  // Not published as the current review by this boot (after reconciling): resuming publication skips a stale result.
+  // Private delivery survives. A pending correction, unlike a text-only report,
+  // exercises the stale publication guard when the new boot resumes it.
+  const status=await h.hub.prs.get(repo,21,true);
+  expect(status.stale).toContainEqual({role:'review',task:'1',ref:f1});
+  expect(status.roles.find(x=>x.role==='review')).toMatchObject({task:'3',current:true,verdict:null});
+  expect(h.hub.coord.task(1)!.verdict).toBe('approve');
+  expect(events(h,'room.message').filter(e=>e.report===1)).toEqual([expect.objectContaining({subject:'#task/1',text:expect.stringContaining('Fine at F1.')})]);
   await until(()=>events(h,'task.publish_skipped').length===1);
   expect(events(h,'task.publish_skipped').map(e=>[e.subject,e.reason])).toEqual([['1','stale']]);
+  expect(events(h,'task.published')).toEqual([]);
+  expect(item(gh,21).pr!.head).toBe(f2);
   expect(gh.comments.get(`${repo}#21`)??[]).toEqual([]);
   await r.down();
   h=await r.boot();

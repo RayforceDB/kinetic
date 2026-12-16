@@ -136,7 +136,8 @@ function apply(e: HubEvent) {
       }
       break;
     case "task.published":
-      if (card) put({ ...card, ...(e.data.kind === "pull_request" ? { pull_url: e.data.url } : { comment_url: e.data.url }) });
+      // A correction (a commit pushed to the pull request the task was on) is neither the task's pull request nor its comment.
+      if (card && (e.data.kind === "pull_request" || e.data.kind === "comment")) put({ ...card, ...(e.data.kind === "pull_request" ? { pull_url: e.data.url } : { comment_url: e.data.url }) });
       break;
     case "task.abandoned":
     case "task.cancelled":

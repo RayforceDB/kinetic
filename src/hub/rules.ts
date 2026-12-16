@@ -3,6 +3,21 @@ import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
 
+// Only an explicitly named writer can satisfy a rule with its own correction.
+// PR prompts ask writers for verdicts too; neither a verdict nor its absence
+// identifies the role. Unknown and compound names require a fresh pass.
+const writers=new Set(['fix','revise','writer','docs','refactor','perf']);
+export const isWriter=(role:string)=>writers.has(role)||(/^writer-[a-z0-9]/ .test(role)&&!/-(review|audit)(-|$)/.test(role));
+export const isReview=(role:string)=>!isWriter(role);
+
+// A pending receipt reserves the head across a synchronize/publication race,
+// but only a confirmed push earns credit. A retained SHA alone proves neither.
+type WriterReceipt=Pick<Task,'role'|'state'|'stale_at'|'correction_sha'|'correction'>;
+export function writerAtHead(t:WriterReceipt,head:string|null){
+ if(!head||t.correction_sha!==head||t.state!=='done'||t.stale_at!==null||!isWriter(t.role))return null;
+ return t.correction==='pending'||t.correction==='pushed'?t.correction:null;
+}
+
 // Pipeline rules (HUB.md, Rules): the follow-ups a project always wants, opened by the hub itself
 // instead of one assignment at a time. A rule says on which triggers, for which items (when), which
 // roles get a task: when a pull request Kinetic opened gets a head, review it and audit it four ways
@@ -135,8 +150,10 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const now=i.kind==='pr'?coord.currentHead(i.repo,i.number):null;
    if(now&&now!==head){skipped.push({role:r.role,reason:'older-head'});continue}
    // Never the same work twice: a task for this item, role and head (for an issue, any live or finished one) is enough.
+   // A writer's correction is its own work, but never a review of the resulting head.
    const had=i.kind==='pr'
-    ?db.query<{id:number},[string,number,string,string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ref=? AND parent IS NULL ORDER BY id DESC LIMIT 1").get(i.repo,i.number,r.role,head)
+    ?db.query<WriterReceipt&Pick<Task,'id'|'ref'>,[string,number,string,string]>("SELECT id,role,ref,state,stale_at,correction_sha,correction FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND kind='pr' AND role=?3 AND (ref=?4 OR correction_sha=?4) AND parent IS NULL ORDER BY id DESC").all(i.repo,i.number,r.role,head)
+      .find(t=>t.ref===head||writerAtHead(t,head))
     :db.query<{id:number},[string,number,string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(i.repo,i.number,r.role);
    if(had){skipped.push({role:r.role,reason:'exists',task:String(had.id)});continue}
    if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND head=?').get(i.repo,i.number,r.role,head)){skipped.push({role:r.role,reason:'exists'});continue}
@@ -227,17 +244,22 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    }
    return out;
   },
-  // A pull request moved to a new head: what was done for an older one is stale.
+  // A pull request moved to a new head: what was done for an older one is stale, except a writer's correction
+  // that moved it there (its own commit is the new head, publish.ts).
   headMoved(repo:string,number:number,head:string){
    return store.write(emit=>{
     // Only the head the pull request is at now makes others stale, never an older one told late.
     const now=coord.currentHead(repo,number);
     if(now&&now!==head)return 0;
-    const rows=db.query<{id:number,ref:string},[string,number,string]>("SELECT id,ref FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL AND state='done' AND ref<>? AND stale_at IS NULL").all(repo,number,head);
+    const rows=db.query<WriterReceipt&Pick<Task,'id'|'ref'>,[string,number,string]>("SELECT id,role,ref,state,stale_at,correction_sha,correction FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL AND state='done' AND ref<>?3 AND stale_at IS NULL").all(repo,number,head)
+     .filter(t=>!writerAtHead(t,head));
     for(const t of rows){
      db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);
      emit('task.stale',String(t.id),{repo,number,ref:t.ref,head},true);
     }
+    // Publication and synchronize can arrive in either order. If the receipt
+    // came first, the corrected head is now current and can accept its chains.
+    for(const t of db.query<Task,[string,number,string]>("SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND correction_sha=? AND correction='pushed' AND stale_at IS NULL").all(repo,number,head))runChain(t);
     return rows.length;
    });
   },
@@ -248,16 +270,27 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    if(!api.wants(t.repo,[trigger]))return [];
    const item=db.query<{kind:string,author:string|null,labels:string,state:string,draft:number,url:string,head:string|null},[string,number]>('SELECT * FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number);
    if(item?.state==='closed')return [];
-   return api.fire([trigger],{repo:t.repo,kind:t.kind,number:t.number,head:t.kind==='pr'?t.ref:null,base:t.base,draft:item?.draft===1,bot:!!item?.author?.endsWith('[bot]'),
+   let ref=t.ref;
+   if(app&&t.kind==='pr'&&t.patch.trim()&&!t.pull_url&&t.correction!=='skipped'){
+    // Never dispatch against the pre-patch head while publication is pending.
+    // A reviewer must finish a fresh pass before its own chain can continue.
+    if(!item?.head||writerAtHead(t,item.head)!=='pushed')return [];
+    ref=item.head;
+   }
+   return api.fire([trigger],{repo:t.repo,kind:t.kind,number:t.number,head:t.kind==='pr'?ref:null,base:t.base,draft:item?.draft===1,bot:!!item?.author?.endsWith('[bot]'),
     labels:item?JSON.parse(item.labels):[],url:item?.url??null,
-    opening:{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}});
+    opening:{repo:t.repo,kind:t.kind,number:t.number,ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}});
   },
  };
- // Chains run as soon as a task is done.
+ function runChain(t:Task){
+  void api.chain(t).catch(err=>log({level:'error',job:'rules',task:t.id,error:String((err as Error)?.message??err).slice(0,300)}));
+ }
+ // A skipped correction leaves the original head eligible; a pushed one needs synchronize.
  store.listen(e=>{
-  if(e.type!=='task.done')return;
+  if(e.type!=='task.done'&&!(e.type==='task.published'&&e.data.kind==='correction')&&
+   !(e.type==='task.publish_skipped'&&e.data.step==='correction'))return;
   const t=coord.task(Number(e.subject));
-  if(t)void api.chain(t).catch(err=>log({level:'error',job:'rules',task:t.id,error:String((err as Error)?.message??err).slice(0,300)}));
+  if(t)runChain(t);
  });
  return api;
 }

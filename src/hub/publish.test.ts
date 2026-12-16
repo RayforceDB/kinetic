@@ -60,7 +60,7 @@ test('a failed publication is retried once per failure, and task_republish start
   expect(h.hub.coord.task(id)).toMatchObject({publish_tries:1,publish_error:'GitHub response 502 for /repos/octo/project/pulls',published_at:null});
   expect(events(h,'task.publish_failed')).toEqual([{subject:String(id),error:expect.stringContaining('502'),tries:1,retry_at:expect.any(Number)}]);
   // The retry comes by itself.
-  for(let i=0;i<50&&h.hub.coord.task(id)!.published_at===null;i++)await Bun.sleep(10);
+  for(let i=0;i<50&&h.hub.coord.task(id)!.pull_url===null;i++)await Bun.sleep(10);
   await h.hub.publish.idle();
   expect(h.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/')});
   expect(gh.pulls).toHaveLength(1);
@@ -159,9 +159,11 @@ test('a patch the target branch already has is not proposed again, unless forced
  }finally{await h.stop()}
 });
 
-// A follow-up on a pull request whose head branch has a slash (a stack on kinetic/task-N) targets that
-// branch; the ref lookup sends the slash as is (the App's path check refuses any '%').
-for(const target of ['kinetic/task-510','feature'])test(`a follow-up targeting ${target} is published against it, once`,async()=>{
+// A pull request task never opens a pull request of its own (a child of the one it was done for): on a
+// pull request that is not Kinetic's by its recorded publication (a person's branch, or a kinetic/task-N
+// branch no task published), its patch and report stay private (corrections.test.ts has
+// the pull requests it does push to).
+for(const target of ['kinetic/task-510','feature'])test(`a pull request task on ${target} opens no pull request and writes nothing, also when republished`,async()=>{
  const gh=fakeGitHub();
  const head=gh.addRepo(9,{id:100,full_name:'octo/project',files:{'README.md':'# Project\n'}});
  gh.refs.set(`octo/project ${target}`,head);
@@ -171,37 +173,16 @@ for(const target of ['kinetic/task-510','feature'])test(`a follow-up targeting $
   await h.hub.start();
   const id=await finish(h,readme);
   await h.hub.publish.idle();
-  expect(h.hub.coord.task(id)).toMatchObject({target,publish_error:null,published_at:expect.any(Number)});
-  expect(gh.pulls).toEqual([expect.objectContaining({head:`kinetic/task-${id}`,base:target})]);
-  expect(gh.calls).toContain(`GET /repos/octo/project/git/ref/heads/${target}`);
-  expect(gh.fileAt('octo/project',`kinetic/task-${id}`,'README.md')).toBe('# Project!\n');
-  // Republished: the pull request already there is returned, not opened again.
+  expect(h.hub.coord.task(id)).toMatchObject({target,publish_error:null,published_at:null,pull_url:null,correction:'skipped',patch:readme});
+  expect(events(h,'task.publish_skipped')).toEqual([{subject:String(id),reason:'not-kinetic',step:'correction',detail:expect.stringContaining('not a pull request Kinetic opened')}]);
+  expect(gh.pulls).toEqual([]);
+  expect(gh.calls.filter(c=>!c.startsWith('GET ')&&/\/git\/|\/pulls$/.test(c))).toEqual([]);
+  expect(gh.refs.get(`octo/project ${target}`)).toBe(head);
+  expect(gh.comments.size).toBe(0);
   const token=createToken(h.db,'brain');
-  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:gh.pulls[0]!.html_url});
-  expect(gh.pulls).toHaveLength(1);
- }finally{await h.stop()}
-});
-
-test('work a slash-named target already has is not proposed again; a target that cannot be looked up still gets its pull request',async()=>{
- const gh=fakeGitHub();
- const head=gh.addRepo(9,{id:100,full_name:'octo/project',files:{'README.md':'# Project\n'}});
- gh.refs.set('octo/project kinetic/task-510',head);
- gh.refs.set('octo/project feat#x',head);
- gh.items.get('octo/project')!.push({number:7,title:'Groundwork',labels:['kinetic:fix'],user,pr:{head,headRef:'kinetic/task-510'}},
-  {number:8,title:'Odd',labels:['kinetic:fix'],user,pr:{head,headRef:'feat#x'}});
- const h=await startHub({fake:gh});
- try{
-  await h.hub.start();
-  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
-  await c.request('ready',{agents:2,projects:'all'});
-  const a=await c.next('task.assign'),b=await c.next('task.assign');
-  const [slash,odd]=h.hub.coord.task(Number(a.task))!.target==='kinetic/task-510'?[a,b]:[b,a];
-  gh.push('octo/project','kinetic/task-510',{'README.md':'Intro\n# Project!\n'});
-  for(const t of [slash,odd])await c.request('task.done',{task:t.task,attempt:t.attempt,output:'Fixed.',patch:readme});
-  await h.hub.publish.idle();
-  expect(events(h,'task.publish_skipped')).toMatchObject([{subject:slash.task,reason:'already-applied',detail:expect.stringContaining('kinetic/task-510 at')}]);
-  expect(gh.pulls).toEqual([expect.objectContaining({head:`kinetic/task-${odd.task}`,base:'feat#x'})]);
-  expect(gh.calls.filter(c=>c.includes('/git/ref/heads/feat'))).toEqual([]);
+  expect(await h.tool(token,'task_republish',{task:String(id),force:true})).toMatchObject({published:true,already:true,pull_url:null});
+  expect(gh.pulls).toEqual([]);
+  expect(gh.comments.size).toBe(0);
  }finally{await h.stop()}
 });
 
@@ -236,17 +217,17 @@ test('new binary files beside text reach GitHub with their exact bytes and blob 
   h=await startHub({fake:gh,db});
   await h.hub.start();
   await h.hub.publish.idle();
-  expect(h.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/'),published_at:expect.any(Number)});
+  expect(h.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/'),published_at:null});
   expect(writes(gh)).toHaveLength(6);
   expect(gh.pulls).toHaveLength(1);
-  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+  expect(gh.comments.size).toBe(0);
   // Started again: nothing more.
   await h.stop();
   h=await startHub({fake:gh,db});
   await h.hub.start();
   await h.hub.publish.idle();
   expect(gh.pulls).toHaveLength(1);
-  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+  expect(gh.comments.size).toBe(0);
  }finally{await h.stop()}
 });
 
@@ -270,7 +251,7 @@ test('a binary patch GitHub would store under another blob id is not published',
  }finally{await h.stop()}
 });
 
-test('a patch with a corrupt binary is refused whole; task_republish later opens its pull request from the comment alone, once',async()=>{
+test('a patch with a corrupt binary is refused whole; task_republish later opens its pull request from the saved patch, once',async()=>{
  const {gh}=world();
  const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
  try{
@@ -278,35 +259,109 @@ test('a patch with a corrupt binary is refused whole; task_republish later opens
   const corrupt=newBinaryDiff('test/golden/one.bin',one)+newBinaryDiff('test/golden/two.bin',two,{id:gitBlobId(one)})+cFile;
   const id=await finish(h,corrupt);
   await h.hub.publish.idle();
-  // Nothing of the patch was written: no blob of the good binary, no C file, no branch, no pull request; the comment is out.
+  // Nothing of the patch was written: no blob of the good binary, no C file, no branch, no pull request; the report is private.
   expect(writes(gh)).toEqual([]);
   expect(gh.pulls).toHaveLength(0);
-  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
-  expect(h.hub.coord.task(id)).toMatchObject({pull_url:null,published_at:expect.any(Number)});
+  expect(gh.comments.size).toBe(0);
+  expect(h.hub.coord.task(id)).toMatchObject({pull_url:null,published_at:null});
   // A retry or a restart does not take it up again by itself.
   await h.hub.publish.pending();
   await h.hub.publish.publish(id,'auto');
   expect(writes(gh)).toEqual([]);
   const token=createToken(h.db,'brain');
-  // Still refused when asked: no pull request, no second comment.
+  // Still refused when asked: no pull request, no duplicate note.
   expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,already:true,pull_url:null});
   expect(writes(gh)).toEqual([]);
-  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
+  expect(gh.comments.size).toBe(0);
   // The patch can be applied now (as when a hub that refused it is upgraded); the first try at the pull
   // request fails, the retry it schedules opens it.
   h.db.run('UPDATE task SET patch=? WHERE id=?',[mixed,id]);
   gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
-  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:null,error:expect.stringContaining('502'),retrying:true});
+  expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:false,pull_url:null,error:expect.stringContaining('502'),retrying:true});
   for(let i=0;i<50&&!h.hub.coord.task(id)!.pull_url;i++)await Bun.sleep(10);
   await h.hub.publish.idle();
   expect(h.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:gh.pulls[0]!.html_url});
   expect(gh.bytesAt('octo/project',`kinetic/task-${id}`,'test/golden/two.bin')!.bytes.equals(two)).toBe(true);
   expect(writes(gh)).toHaveLength(6);
-  // Again: the same pull request, nothing written, no second comment or pull request.
+  // Again: the same pull request, nothing written, no duplicate note or pull request.
   expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:gh.pulls[0]!.html_url});
   expect(writes(gh)).toHaveLength(6);
   expect(gh.pulls).toHaveLength(1);
-  expect(gh.comments.get('octo/project#6')).toHaveLength(1);
-  expect(events(h,'task.published').map(e=>e.kind)).toEqual(['comment','pull_request']);
+  expect(gh.comments.size).toBe(0);
+  expect(events(h,'task.published').map(e=>e.kind)).toEqual(['pull_request']);
+ }finally{await h.stop()}
+});
+
+test('issue report stays private through startup recovery and explicit retry, without inferred mentions',async()=>{
+ const {gh}=world(),h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all'});
+  const a=await c.next('task.assign'),id=Number(a.task),output='Private @brain @alice #12';
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch:''});
+  await h.hub.publish.idle();
+  const notes=()=>h.hub.store.since(0,100,{types:['room.message'],subject:`#task/${id}`});
+  expect(notes()).toEqual([expect.objectContaining({public:false,data:expect.objectContaining({kind:'note',mentions:[],text:output})})]);
+  await h.hub.publish.pending();
+  await h.hub.publish.republish(id,{force:true});
+  expect(notes()).toHaveLength(1);
+  expect(h.hub.coord.task(id)).toMatchObject({published_at:null,comment_url:null,pull_url:null,publish_error:null,publish_tries:0});
+  const board=await h.board();
+  expect(JSON.stringify(await board.request('task.get',{task:a.task}))).not.toContain(output);
+  expect(gh.calls.filter(c=>c.includes('/comments'))).toEqual([]);
+ }finally{await h.stop()}
+});
+
+for(const legacy of [false,true])test(`reopened review reports each attempt privately (old GitHub comment: ${legacy})`,async()=>{
+ const {gh,head}=world();
+ gh.items.set('octo/project',[{number:5,title:'Review',labels:['kinetic'],user,pr:{head,headRef:'feature'}}]);
+ const h=await startHub({fake:gh});
+ try{
+  await h.hub.start();
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all'});
+  const finish=async(output:string)=>{
+   const a=await c.next('task.assign');
+   await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch:''});
+   await h.hub.publish.idle();
+   return Number(a.task);
+  };
+  const id=await finish('First review');
+  if(legacy){
+   h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[`#task/${id}`]);
+   h.db.run("UPDATE task SET published_at=ended_at,comment_url='saved' WHERE id=?",[id]);
+  }
+  h.hub.coord.reopen(id);
+  expect(await finish('Private second review')).toBe(id);
+  const notes=()=>events(h,'room.message').filter(e=>e.report===id).map(e=>[e.attempt,e.text]);
+  const expected=[...legacy?[]:[[1,'First review']],[2,'Private second review']];
+  expect(notes()).toEqual(expected);
+  const board=await h.board();
+  expect(JSON.stringify(await board.request('task.get',{task:String(id)}))).not.toContain('Private second review');
+  h.db.run("DELETE FROM event WHERE type='room.message' AND json_extract(data,'$.attempt')=2");
+  await h.hub.publish.pending();
+  await h.hub.publish.republish(id);
+  expect(notes()).toEqual(expected);
+ }finally{await h.stop()}
+});
+
+test('a report and pull receipt do not mask a failed explicit retry of the remaining publication step',async()=>{
+ const {gh}=world(),h=await startHub({fake:gh,publish:{delays:[]}});
+ try{
+  await h.hub.start();
+  const id=await finish(h,readme);
+  await h.hub.publish.idle();
+  h.db.run("UPDATE task SET publish_error='Interrupted removing label',publish_tries=5 WHERE id=?",[id]);
+  h.db.run('UPDATE projects SET active=0');
+  expect(await h.hub.publish.republish(id)).toMatchObject({published:false,already:false,error:'The project is not registered'});
+  expect(h.hub.coord.task(id)!.publish_tries).toBe(1);
+  h.db.run('UPDATE projects SET active=1');
+  const before=gh.calls.length;
+  await h.hub.publish.pending();
+  expect(h.hub.coord.task(id)!.publish_error).toBeNull();
+  expect(gh.calls.slice(before).some(c=>c.startsWith('DELETE /repos/octo/project/issues/6/labels/'))).toBe(true);
+  expect(gh.pulls).toHaveLength(1);
+  expect(events(h,'task.published')).toHaveLength(1);
  }finally{await h.stop()}
 });
