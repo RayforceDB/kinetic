@@ -244,7 +244,9 @@ socket that misses two pings is closed. A closed socket is the event
 - **Which agent runs a task.** Of the enabled agents that are not out of
   quota, the one running the fewest tasks; on a tie, the one that started a
   task longest ago. An agent out of quota hands its task back and rests until
-  its reset; `ready` only drops to 0 when no enabled agent can run.
+  its reset, as whole epoch ms: 30 minutes when it reports none (or one past,
+  or no finite time), at most 7 days; `ready` only drops to 0 when no enabled
+  agent can run.
 - **Any agent continues any other.** The journal is agent-neutral: each
   event is the CLI's own JSON with an `agent` field naming the CLI, and the
   continuation prompt says so. The hub records the agent on the attempt.

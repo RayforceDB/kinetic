@@ -80,7 +80,7 @@ maybe('after a usage limit the hub gives the task back only once the block ended
   await t.until(()=>t.node.bus.online());
   const id=t.open();
   await t.until(()=>t.events('task.released').filter(e=>e.subject===id).length===1);
-  // The reset (1900000000000) passes; the hub gives the task back, and the agent hits the limit again.
+  // The reset (1900000000000, bounded to QUOTA_MAX from this clock) passes; the hub gives the task back, and the agent hits the limit again.
   clock=new Date(1900000000000+60_000);t.node.refresh();
   await t.until(()=>t.events('task.released').filter(e=>e.subject===id).length===2);
   await Bun.sleep(300);

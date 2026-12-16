@@ -27,6 +27,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   its capacity. A block until `kinetic resume` left by an older node becomes
   30 minutes from the node's start, so `ready`'s `agents_detail[].until` from
   these nodes is always a time (0, until resumed, comes only from older nodes).
+- A reset time an agent reports is checked before the node rests on it: a
+  fraction of a millisecond rounds up (before, an OpenCode `retry-after` like
+  `1.5` was kept as a fraction, which the hub's `ready` check refuses, so the
+  node's whole `ready` was rejected); one that is no finite time (`1e999`, a
+  runaway number of digits, `NaN`) counts as none and rests 30 minutes
+  (before: blocked for good); and none rests longer than 7 days, after which
+  the agent tries again and rests on what it reports then. At start the node
+  brings blocks older versions stored into the same bounds. A numeric
+  OpenCode `x-ratelimit-reset` header is read as seconds from now, or as an
+  epoch when that large (before, `3600` was taken for the year 3600).
 
 ## 1.0.6
 

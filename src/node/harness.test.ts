@@ -8,6 +8,7 @@ import {runAgent} from './agent-run';
 import {HARNESSES,agentEnv,authStatus,type AgentName} from './harness';
 import {quotaReset,duration} from './harness/quota';
 import {geminiApiKey} from './harness/gemini';
+import {opencode} from './harness/opencode';
 
 // Every agent CLI through the same runner, with fakes that print each CLI's real event format.
 const root=mkdtempSync(join(tmpdir(),'kinetic-harness-'));
@@ -165,6 +166,33 @@ test('quota reset times from every CLI',()=>{
  expect(quotaReset('try again in 2 days 3 hours',now)).toBe(now.getTime()+(2*86400+3*3600)*1000);
  expect(quotaReset("You've hit your limit · resets 3pm (Europe/Berlin)",now)).toBe(new Date(2026,11,15,15,0).getTime());
  expect(duration('1h 5m')).toBe(3900000);
+});
+
+test('OpenCode 429 headers: whole ms, seconds or an epoch for numbers, no finite time is none',()=>{
+ const now=new Date(2026,11,15,10,0),ms=now.getTime();
+ const until=(headers:Record<string,string>|undefined,message='Rate limit exceeded')=>{
+  const p=opencode.parser(()=>now);
+  p.see({type:'error',error:{name:'APIError',data:{message,statusCode:429,responseHeaders:headers}}});
+  return (p.end!().find(s=>s.kind==='quota') as {until:number}|undefined)?.until;
+ };
+ // Valid controls.
+ expect(until({'retry-after':'3600'})).toBe(ms+3600e3);
+ expect(until({'Retry-After-Ms':'2500'})).toBe(ms+2500);
+ expect(until({'retry-after':'Wed, 16 Dec 2026 12:00:00 GMT'})).toBe(Date.parse('Wed, 16 Dec 2026 12:00:00 GMT'));
+ // Fractional durations round up to a whole ms.
+ expect(until({'retry-after':'1.0005'})).toBe(ms+1001);
+ expect(until({'retry-after-ms':'1500.4'})).toBe(ms+1501);
+ // A numeric reset header is seconds from now, or an epoch when that large; never the year 3600.
+ expect(until({'x-ratelimit-reset-requests':'3600'})).toBe(ms+3600e3);
+ expect(until({'x-ratelimit-reset':'1900000000'})).toBe(1900000000000);
+ expect(until({'x-ratelimit-reset':'1900000000123'})).toBe(1900000000123);
+ // Malformed: none of these is a time, so the message decides (here: none, 0).
+ expect(until({'retry-after-ms':'1e999'})).toBe(0);
+ expect(until({'retry-after':'9'.repeat(400)})).toBe(0);
+ expect(until({'retry-after-ms':'-5','retry-after':'soon'})).toBe(0);
+ expect(until(undefined)).toBe(0);
+ expect(until({'retry-after-ms':'1e999'},'Rate limit exceeded, retry in 30s')).toBe(ms+30e3);
+ for(const h of [{'retry-after':'1.0005'},{'retry-after-ms':'1500.4'},{'retry-after-ms':'1e999'},{'retry-after':'9'.repeat(400)}] as Record<string,string>[])expect(Number.isSafeInteger(until(h))).toBe(true);
 });
 
 test('an agent home exists before its CLI runs, so a first codex login works', () => {
