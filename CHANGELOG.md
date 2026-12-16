@@ -18,7 +18,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   revision (`draft_status {repo, number}` shows the revisions, verdicts,
   blockers and rounds): one pull request, its description listing the
   verdicts, and after that each new revision as one commit on its branch.
-  A draft's pull request fires no pull request rules. HUB.md, Drafts.
+  A draft's pull request fires no pull request rules, and a writer label
+  on it opens the writer on the issue, continuing the draft. Drafts do not
+  rebase: refresh one with a fix round that merges the base branch.
+  Retention compacts revisions nothing needs any more. HUB.md, Drafts.
 - **One result per item, role and revision.** The lead's `item_give` of a
   read role whose result at the current revision (on a pull request, at its
   head) stands opens nothing and answers `already {task, verdict}`.

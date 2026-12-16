@@ -173,7 +173,9 @@ socket that misses two pings is closed. A closed socket is the event
   decides through a question in the draft's room. `item_give` checks the
   draft first (`drafts.gate`): one writer per item, the rounds, and one
   result per item, role and revision (`already`). A lead's `item_give` says
-  `why`, kept as `task.why`.
+  `why`, kept as `task.why`. A writer opened on a draft's pull request
+  (`Coordinator.open`, `publishedWriter`) opens on its issue instead. Drafts
+  do not rebase; retention compacts revisions no longer needed.
 - **Pipeline rules** (`rules.ts`) open routine follow-ups without anyone
   assigning them: on a trigger (`draft.revised`, `pull_request.opened`, `.kinetic`,
   `.synchronize`, `issue.labeled:LABEL`, `task.done:ROLE`, ...) for an item

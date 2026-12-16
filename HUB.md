@@ -428,6 +428,7 @@ runs on a clock.
 | --- | --- |
 | `device_pair_requests`, `github_pair_requests` | the pairing code expires (10 to 15 minutes) |
 | journal entries (in `task.journal` events) and the task's workspace patch | 30 days after the task is published, or abandoned, cancelled or superseded |
+| a draft revision's patch (and the patch of the issue task that wrote it, or whose result was kept off the draft) | 30 days after the revision was made, once its draft is closed or a newer revision replaced it; the files it changes stay. The latest revision of an open draft is kept |
 
 Compacting keeps each journal event (who, which attempt, when, how many
 entries) and drops only what the agent wrote. The event log otherwise, tasks,
@@ -1563,7 +1564,15 @@ pull request when the work is ready, and later only ready revisions of it.
   request, the same at its head). People and operator tokens may ask again.
 - **One writer at a time.** `item_give` refuses a writer while another
   writer role is live on the item, and a writer on a draft's pull request
-  (the draft continues on the issue).
+  (the draft continues on the issue). A writer asked for on a draft's pull
+  request in any other way (a person's `kinetic:fix` label there, a rule on
+  `pull_request.labeled:LABEL`) opens on the draft's issue instead,
+  continuing the draft, and `draft_publish` pushes its revision as usual;
+  removing that label cancels it. Nothing is pushed to the branch by it.
+- **Size.** A review's `task.assign` carries the revision; when it and the
+  review's own earlier work would not fit one bus frame, the review starts
+  afresh without its own work, and a revision too large for a frame alone
+  ends the task (`task.abandoned {reason: too-large}`, said in its room).
 - **Ready and published by the lead.** `draft_status {repo, number}` gives
   the revisions (who wrote each, the files it changes), the roles the
   project's rules require on it (those on `draft.revised`, with their
@@ -1589,6 +1598,17 @@ pull request when the work is ready, and later only ready revisions of it.
   rules, and `pr_status` wants no roles of it (they ran on the draft).
   The pull request merged or closed, or the issue closed, closes the draft
   (`draft.closed`); a later writer starts a new one.
+- **Drafts do not rebase.** Every revision is the draft's base commit (the
+  default branch when the draft began) with the revision's whole patch, and
+  so is every commit `draft_publish` pushes. To bring a draft up to date,
+  give a fix round on the issue whose instructions say to merge the current
+  base branch into its checkout: its revision then carries the base's
+  changes, and its commit on the pull request is the merged state.
+  `item_update_branch` on a draft's pull request is refused for that
+  reason: the next revision would undo the merge. When the branch was
+  updated on GitHub anyway (a merge on top of Kinetic's last commit),
+  `draft_publish` says so and pushes nothing; move the branch back to the
+  commit it names, then refresh the draft as above.
 - **Rounds.** A draft gets `KINETIC_HUB_DRAFT_ROUNDS` (default 3) writer
   revisions after its first. Then the lead's `item_give` of a writer is
   refused, rules open no writer on it, and the hub asks once, with a
