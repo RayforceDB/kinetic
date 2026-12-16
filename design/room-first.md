@@ -188,9 +188,11 @@ Depth on one item is limited, breadth across items is not.
   parallel. Any number of independent items run at once: there is no cap per
   project, free agents take real work wherever it is.
 - **Free capacity is filled from the backlog.** When agents are free the lead
-  admits the next real item (an open issue of a registered project, by
-  priority, with its `why`), never more work on items already in flight.
-  With nothing real left, idle agents are fine.
+  admits as many real items as they can take: open issues of registered
+  projects, by priority, each with its `why`, matched to the free agents'
+  projects and tools, independent of each other and of the items in flight.
+  Never more work on items already in flight to fill agents. With nothing
+  real left, idle agents are fine.
 - **Read work that shrinks the backlog.** Triage of untriaged issues (once per
   item until it changes), checking that old open issues still reproduce
   (closing those that do not, with evidence), splitting big issues.
