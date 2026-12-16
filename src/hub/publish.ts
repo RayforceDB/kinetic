@@ -176,7 +176,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // restart or a refused update finds it again (on the branch, or under commits pushed on top of it) and
  // never writes a second one. Anything else is skipped (Skipped): nothing is written to the repository and
  // no other pull request is opened; the patch stays with the task.
- async function correct(t:Task,inst:number,people:{login:string,account:number}[]):Promise<string>{
+ // Receipt recovery only observes an earlier attempt (never writes).
+ async function correct(t:Task,inst:number,people:{login:string,account:number}[]|'observe-only'):Promise<string>{
   const repo=t.repo,url=`https://github.com/${repo}/pull/${t.number}`;
   const got=await call(inst,'GET',`/repos/${repo}/pulls/${t.number}`,undefined,[200,404]);
   const pr=got.status===200?record(got.body):null;
@@ -200,6 +201,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(cmp.status===200&&(status==='ahead'||status==='identical'))return made;
   }
   if(now!==t.ref)throw new Skipped('moved',`Branch ${branch} of ${repo}#${t.number} is at ${now.slice(0,12)}, not at ${t.ref.slice(0,12)} the task was done for; Kinetic does not overwrite work pushed since.`);
+  if(people==='observe-only')throw new Skipped('stale','The saved correction is not on the branch.');
   let sha=made;
   if(!sha){
    const {tree}=await commitAt(inst,repo,t.ref);
@@ -336,6 +338,19 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   });
   log({level:'info',job:'publish',task:t.id,skipped:s.reason,detail:s.message.slice(0,300)});
  };
+ function saveCorrection(t:Task,sha:string){
+  const id=t.id;
+  const url=`https://github.com/${t.repo}/pull/${t.number}`;
+  const done={pushed:true as const,sha,url:`${url}/commits/${sha}`};
+  store.write(emit=>{
+   const saved=db.run("UPDATE task SET correction_sha=?,correction='pushed',corrected_at=?,publish_error=NULL WHERE id=? AND corrected_at IS NULL",[sha,store.now(),id]);
+   if(!saved.changes)return;
+   // The correction's receipt: the commit on the pull request. The pull request stays the result of the task that opened it.
+   emit('task.published',String(id),{url:done.url,kind:'correction',pull:url,sha},true);
+  });
+  return done;
+ }
+
  async function run(id:number,mode:Mode,force:boolean){
   const t=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
@@ -369,7 +384,17 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    }
    if(mode==='auto'&&!pull&&!t.comment_url){
     const s=await stale(t,inst);
-    if(s)return skip(t,s);
+    if(s){
+     // A lost PATCH response can be followed by synchronize before the retry.
+     // Recover only the receipt; stale work must not push or post a comment.
+     if(t.kind==='pr'&&t.correction==='pending'&&t.correction_sha&&!t.corrected_at){
+      try{
+       const sha=await serial(`${t.repo.toLowerCase()}#${t.number}`,()=>correct(t,inst,'observe-only'));
+       saveCorrection(t,sha);
+      }catch(e){if(!(e instanceof Skipped))throw e}
+     }
+     return skip(t,s);
+    }
    }
    // A pull request's patch: a correction of that pull request, never another pull request (a task that
    // opened one before corrections existed keeps it).
@@ -378,13 +403,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     else if(!pull&&t.patch.trim()){
      try{
       const sha=await serial(`${t.repo.toLowerCase()}#${t.number}`,()=>correct({...t,...coord.task(id)},inst,people));
-      const url=`https://github.com/${t.repo}/pull/${t.number}`;
-      const done={pushed:true as const,sha,url:`${url}/commits/${sha}`};fix=done;
-      store.write(emit=>{
-       db.run("UPDATE task SET correction_sha=?,correction='pushed',corrected_at=?,publish_error=NULL WHERE id=?",[sha,store.now(),id]);
-       // The correction's receipt: the commit on the pull request. The pull request stays the result of the task that opened it.
-       emit('task.published',String(id),{url:done.url,kind:'correction',pull:url,sha},true);
-      });
+      fix=saveCorrection(t,sha);
      }catch(e){
       if(!(e instanceof Skipped||e instanceof PatchError))throw e;
       const kept=coord.task(id)?.correction_sha??null;

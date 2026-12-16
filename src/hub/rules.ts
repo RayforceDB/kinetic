@@ -3,9 +3,10 @@ import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
 
-// Verdicts belong only to the head examined. Review/audit roles need a fresh
-// pass even when their output omitted the verdict line (including older tasks).
-export const isReview=(t:Pick<Task,'role'|'verdict'>)=>t.verdict!=null||/(^|-)(review|audit)(-|$)/.test(t.role);
+// Named reviews and audits always need a fresh pass. A verdict identifies other
+// reviewers too, but the PR prompt also asks writers for one.
+export const isReview=(t:Pick<Task,'role'|'verdict'>)=>/(^|-)(review|audit)(-|$)/.test(t.role)||
+ (t.verdict!=null&&!/(^|-)(fix|revise|writer|docs)(-|$)/.test(t.role));
 
 // Pipeline rules (HUB.md, Rules): the follow-ups a project always wants, opened by the hub itself
 // instead of one assignment at a time. A rule says on which triggers, for which items (when), which
@@ -244,6 +245,9 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
      db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);
      emit('task.stale',String(t.id),{repo,number,ref:t.ref,head},true);
     }
+    // Publication and synchronize can arrive in either order. If the receipt
+    // came first, the corrected head is now current and can accept its chains.
+    for(const t of db.query<Task,[string,number,string]>("SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND correction_sha=? AND correction='pushed' AND stale_at IS NULL").all(repo,number,head))runChain(t);
     return rows.length;
    });
   },
@@ -254,16 +258,27 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    if(!api.wants(t.repo,[trigger]))return [];
    const item=db.query<{kind:string,author:string|null,labels:string,state:string,draft:number,url:string,head:string|null},[string,number]>('SELECT * FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number);
    if(item?.state==='closed')return [];
-   return api.fire([trigger],{repo:t.repo,kind:t.kind,number:t.number,head:t.kind==='pr'?t.ref:null,base:t.base,draft:item?.draft===1,bot:!!item?.author?.endsWith('[bot]'),
+   let ref=t.ref;
+   if(app&&t.kind==='pr'&&t.patch.trim()&&!t.pull_url&&t.correction!=='skipped'){
+    // Never dispatch against the pre-patch head while publication is pending.
+    // A reviewer must finish a fresh pass before its own chain can continue.
+    if(t.correction!=='pushed'||!t.correction_sha||item?.head!==t.correction_sha||isReview(t))return [];
+    ref=t.correction_sha;
+   }
+   return api.fire([trigger],{repo:t.repo,kind:t.kind,number:t.number,head:t.kind==='pr'?ref:null,base:t.base,draft:item?.draft===1,bot:!!item?.author?.endsWith('[bot]'),
     labels:item?JSON.parse(item.labels):[],url:item?.url??null,
-    opening:{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}});
+    opening:{repo:t.repo,kind:t.kind,number:t.number,ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}});
   },
  };
- // Chains run as soon as a task is done.
+ function runChain(t:Task){
+  void api.chain(t).catch(err=>log({level:'error',job:'rules',task:t.id,error:String((err as Error)?.message??err).slice(0,300)}));
+ }
+ // A skipped correction leaves the original head eligible; a pushed one needs synchronize.
  store.listen(e=>{
-  if(e.type!=='task.done')return;
+  if(e.type!=='task.done'&&!(e.type==='task.published'&&e.data.kind==='correction')&&
+   !(e.type==='task.publish_skipped'&&e.data.step==='correction'))return;
   const t=coord.task(Number(e.subject));
-  if(t)void api.chain(t).catch(err=>log({level:'error',job:'rules',task:t.id,error:String((err as Error)?.message??err).slice(0,300)}));
+  if(t)runChain(t);
  });
  return api;
 }
