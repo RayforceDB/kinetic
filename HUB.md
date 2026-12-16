@@ -303,7 +303,10 @@ stay unmanaged. Node updates and `KINETIC_HUB_RELEASE_CHECK` are independent.
    without fetching upstream. Keep `managed/initial`, `managed/bootstrap`
    and the initial release: they pin the supervisor across restarts even as
    it switches the serving child. The original checkout isn't needed again.
-   Budget disk for Git checkouts and database backups.
+   Successful releases and migration backups accumulate. Monitor free space
+   for retained checkouts plus staging, `backups/` beside the configured DB,
+   the full `managed/.rollback.db` snapshot and a temporary restore copy
+   beside the DB. Budget for these copies to coexist.
 3. As administrator install this drop-in, **not** a second unit:
 
    ```sh
@@ -325,12 +328,58 @@ stay unmanaged. Node updates and `KINETIC_HUB_RELEASE_CHECK` are independent.
    To disable automatic checks, add `Environment=KINETIC_MANAGED_AUTO=false`
    under `[Service]` in the drop-in, reload systemd and restart. Operators
    can still request an update from Nodes or the brain's `hub_update` MCP
-   tool; `hub_update_status` reports progress. Active attempts block switching.
+   tool; `hub_update_status` reports progress.
 
-To leave managed mode, stop the unit, remove **only** `managed.conf`, run
-`sudo systemctl daemon-reload` and start the unit with a schema-compatible
-binary. If necessary restore the matching offline backup while stopped
-(restoring loses later changes). Don't re-run bootstrap over existing state.
+#### If an update stays pending
+
+The old hub keeps serving and accepting work. Any unfinished attempt or any
+`waiting` or `assigned` task blocks the switch, even if no node looks busy.
+The supervisor retries every five seconds, but steady arrivals or a stuck
+waiting task can keep it pending indefinitely. Arrange a quiet window, pause
+new submissions and let work finish or resolve blocked tasks normally. There
+is no force switch; another update request won't bypass the check.
+
+Once work clears, the supervisor snapshots the database and gives the new
+child **five minutes** to signal readiness. This deadline doesn't limit the
+wait for work to clear. If the candidate fails before commitment, the
+supervisor restores the snapshot and returns to the previous revision.
+After rollback, automatic checks skip that failed revision until `main`
+moves. To retry the same revision explicitly, request an update from Nodes
+or with `hub_update`.
+
+#### If the hub crash-loops after activation
+
+On readiness the supervisor commits the new revision **before** sending
+activation. From then on systemd restarts the pinned revision. Even an
+immediate crash won't trigger automatic rollback: restoring the snapshot
+could erase writes accepted since activation.
+
+1. Run `sudo systemctl stop kinetic-hub` and confirm the unit has stopped.
+   Review `sudo journalctl -u kinetic-hub -n 100`. Before changing anything,
+   take a verified, private offline copy of the configured DB and all SQLite
+   sidecars, configuration and the entire `/var/lib/kinetic-hub/managed/`
+   directory, including `supervisor.json`, hidden files and releases. Don't
+   edit the supervisor state, repoint `bootstrap` or rerun bootstrap.
+2. Prefer a known-good previous revision compatible with the **current**
+   database. To run it unmanaged, replace just the `ExecStart` command in
+   `managed.conf` (keep the empty `ExecStart=` reset) with the following,
+   substituting the verified full commit ID for `<sha>`:
+
+   ```ini
+   ExecStart=/usr/local/bin/bun --no-env-file --no-install /var/lib/kinetic-hub/managed/releases/<sha>/src/hub/kinetic-hub.ts serve
+   ```
+
+   Alternatively, to leave managed mode with a compatible binary installed
+   at `/usr/local/bin/kinetic-hub`, remove only the `managed.conf` drop-in.
+   Both options bypass the supervisor pin without changing it.
+3. If the older code can't use the current DB, keep the unit stopped until
+   you have a compatible fix or explicitly choose offline recovery. Restoring
+   a verified matching backup **loses later writes**. Restore to the configured
+   path without mixing in stale SQLite sidecars; preserve service ownership
+   and permissions. Don't assume `.rollback.db` is a current backup.
+4. Run `sudo systemctl daemon-reload`, then `sudo systemctl start kinetic-hub`.
+   Verify the logs and `/healthz`. Returning to the original managed drop-in
+   will use the saved pin again, not the temporary recovery revision.
 
 ## Node updates
 

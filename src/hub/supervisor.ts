@@ -4,11 +4,11 @@ import {chmodSync,closeSync,copyFileSync,existsSync,fsyncSync,mkdirSync,openSync
 import {dirname,join,resolve} from 'node:path';
 import {backup} from './backup';
 import type {UpdateStatus} from './update-control';
-import {stageMain} from './update-source';
+import {quarantined,stageMain} from './update-source';
 
 // One atomic record: changing the pin and disarming rollback must never be
 // separate operations. Only this unit owns the releases and the database.
-type State={active:string,db:string,pending:string|null,rollback:boolean};
+type State={active:string,db:string,pending:string|null,rollback:boolean,failed:string|null};
 function sha(s:unknown):s is string{
  return typeof s==='string'&&/^[a-f0-9]{40}$/.test(s)&&s!=='0'.repeat(40);
 }
@@ -24,8 +24,8 @@ function store(root:string,initial:string,db:string){
  if([file,file+'.tmp',snapshot].includes(db))throw Error('Database conflicts with supervisor files');
  const releases=join(root,'releases'),incoming=join(root,'.incoming');
  const release=(id:string)=>join(releases,id);
- function save(active:string,pending:string|null=null,rollback=false):State{
-  const state={active,db,pending,rollback};
+ function save(active:string,pending:string|null=null,rollback=false,failed:string|null=null):State{
+  const state={active,db,pending,rollback,failed};
   writeFileSync(file+'.tmp',JSON.stringify(state),{mode:0o600});
   publish(file+'.tmp',file);
   return state;
@@ -37,7 +37,9 @@ function store(root:string,initial:string,db:string){
    return save(initial);
   }
   const s:State=JSON.parse(raw);
-  if(!sha(s.active)||s.db!==db||typeof s.rollback!=='boolean'||s.pending===s.active||
+  if(s.failed===undefined)s.failed=null; // Pre-quarantine journal.
+  if(s.failed!==null&&(!sha(s.failed)||s.failed===s.active||s.pending!==null)||
+   !sha(s.active)||s.db!==db||typeof s.rollback!=='boolean'||s.pending===s.active||
    !(sha(s.pending)||s.pending===null&&!s.rollback))throw Error('Invalid hub supervisor state or database path');
   return s;
  }
@@ -50,7 +52,7 @@ function store(root:string,initial:string,db:string){
  }
  function discard(s:State){
   rmSync(release(s.pending!),{recursive:true,force:true});sync(releases);
-  return save(s.active);
+  return save(s.active,null,false,s.pending);
  }
  function recover(s:State){
   // Retain the immutable snapshot until even an interrupted restore can be
@@ -78,7 +80,8 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
  root=resolve(root);db=resolve(db);
  const disk=store(root,initial,db);
  let state=disk.load();
- let failure='';
+ const blocked='Previously failed update; retry manually or wait for a new revision';
+ let failure=state.failed?blocked:'';
  if(state.rollback){
   state=disk.recover(state);
   failure='Recovered interrupted update';
@@ -95,7 +98,7 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
  try{
   while(!shutdown.signal.aborted){
    const running=state.rollback?state.pending!:state.active;
-   const status=(phase:string,detail:string,target=state.pending):UpdateStatus=>
+   const status=(phase:string,detail:string,target=state.pending??(phase==='failed'?state.failed:null)):UpdateStatus=>
     ({automatic,running,target,phase,detail,at:Date.now()});
    const initialStatus=failure?status('failed',failure):status('idle','Ready',null);
    failure='';
@@ -107,7 +110,7 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
    function message(m:unknown){
     if(cancel.signal.aborted)return;
     if(!active){if(m==='ready')ready.resolve(true);return}
-    if(m==='request')check();
+    if(m==='request')check(true);
     if(m==='busy'&&draining){
      draining=false;
      report('pending','Waiting for active work to finish');
@@ -136,23 +139,25 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
     report('restarting','Checking for active work');
     try{child.send('drain')}catch{child.kill()}
    }
-   async function update(){
+   async function update(manual:boolean){
     report('checking','Checking main');
     // stageMain refuses existing releases. Isolate even the window between
     // its rename and our journal write. A pending pin resumes without fetch.
     rmSync(disk.incoming,{recursive:true,force:true});
     mkdirSync(disk.incoming,{mode:0o700});
-    const id=await stage(disk.incoming,running,cancel.signal);
+    const skip=manual?null:state.failed;
+    const id=await stage(disk.incoming,running,cancel.signal,skip);
     if(cancel.signal.aborted)return;
+    if(id===quarantined||skip!==null&&id===skip)return report('failed',blocked);
     if(!id||id===running)return report('idle','Up to date');
     if(!sha(id)||existsSync(disk.release(id)))throw Error('Invalid release');
     state=disk.save(running,id);
     try{disk.install(id)}catch(e){state=disk.discard(state);throw e}
     drain();
    }
-   function check(){
+   function check(manual:boolean){
     if(checking||state.pending||cancel.signal.aborted)return;
-    checking=update().catch(()=>{
+    checking=update(manual).catch(()=>{
      if(!cancel.signal.aborted)report('failed','Update check or staging failed');
     }).finally(()=>{checking=undefined});
    }
@@ -175,7 +180,7 @@ export async function supervise(root:string,initial:string,db:string,automatic:b
      active=true;
      child.send('activate');
      if(state.pending)drain();
-     if(automatic)auto=setInterval(check,15*60_000);
+     if(automatic)auto=setInterval(()=>check(false),15*60_000);
     }
     code=await child.exited;
    }finally{

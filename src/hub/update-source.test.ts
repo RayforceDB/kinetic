@@ -2,7 +2,7 @@ import {test,expect} from 'bun:test';
 import {existsSync,mkdirSync,mkdtempSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {stageMain} from './update-source';
+import {quarantined,stageMain} from './update-source';
 
 // Keep production endpoints closed over constants. Intercept transport only;
 // real git still does the fetch, ancestry test and detached checkout.
@@ -117,4 +117,18 @@ test('rejects divergent history and never trusts a partial release',()=>fixture(
 }));
 test('aborting interrupts git and removes staging directory',()=>fixture(async f=>{
  f.state.hang=true;await expect(f.stage()).rejects.toThrow();expect(readdirSync(f.releases)).toEqual([]);
+}));
+
+test('quarantine stops at main ref; manual retry still needs green evidence',()=>fixture(async f=>{
+ expect(await stageMain(f.root,f.current,f.ctl.signal,f.head)).toBe(quarantined);
+ expect(f.state.calls).toBe(1);
+ expect(existsSync(f.releases)).toBe(false);
+ f.state.run.conclusion='failure';
+ await expect(f.stage()).rejects.toThrow('workflow');
+ f.state.run.conclusion='success';
+ expect(await f.stage()).toBe(f.head);
+}));
+test('a different green main stages automatically despite quarantine',()=>fixture(async f=>{
+ expect(await stageMain(f.root,f.current,f.ctl.signal,'c'.repeat(40))).toBe(f.head);
+ expect(f.git(f.dest,'rev-parse','HEAD')).toBe(f.head);
 }));

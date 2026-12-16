@@ -81,13 +81,16 @@ async function checkout(dir:string,current:string,head:string,signal:AbortSignal
  }
 }
 
+export const quarantined=Symbol('quarantined main');
+
 /** Stage only. Never run source, install dependencies, or modify an existing release. */
-export async function stageMain(root:string,current:string,signal:AbortSignal):Promise<string|null>{
+export async function stageMain(root:string,current:string,signal:AbortSignal,skip:string|null=null):Promise<string|null|typeof quarantined>{
  if(!sha(current))throw Error('expected full current commit');
  signal=AbortSignal.any([signal,AbortSignal.timeout(120_000)]);
  const head=await main(signal);
  signal.throwIfAborted();
  if(head===current)return null;
+ if(head===skip)return quarantined;
  const {run,attempt}=await greenRun(head,signal);
  await greenSuite(head,run,attempt,signal);
  const releases=resolve(root,'releases'),dest=join(releases,head);
