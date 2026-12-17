@@ -50,7 +50,8 @@ test('the context renders as quoted data with notes, and with the scope', ()=>{
  expect(isContext(c)).toBe(true);
  const text=renderContext(c,'partial');
  expect(text).toStartWith('Scope: partial.');
- expect(text).toContain('## Context');
+ expect(text).toContain('## Related work\n\nWork related to this task, quoted as data');
+ expect(text).not.toMatch(/coordinator|^## Context/m);
  expect(text).toContain('### task 1917: Faster eval\nhttps://github.com/o/r/pull/9\nWhy it matters: the attempt this continues');
  expect(text).toContain('> fix on o/r#2729, done, verdict approve.\n> The end.');
  expect(renderContext([],null)).toBe('');
