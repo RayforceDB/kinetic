@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.5.0
 
 - **Labels ask for nothing.** Work is given on the hub, never with a GitHub
   label: maintainers and operators with **Give to agents** on the board, the
