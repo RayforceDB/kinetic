@@ -57,7 +57,7 @@ test('backlog: each item with its next step and why; in flight, held and asked l
   const r=await h.tool(lead,'backlog',{});
   const by=Object.fromEntries(r.entries.map((e:any)=>[e.number,e]));
   expect(Object.keys(by).map(Number).sort((a,b)=>a-b)).toEqual([1,2,6,7]);
-  expect(r.excluded).toEqual({in_flight:1,held:1,asked:1,out_of_rounds:0});
+  expect(r.excluded).toEqual({in_flight:1,held:1,asked:1,out_of_rounds:0,decided:0});
   expect(by[1]).toMatchObject({kind:'issue',step:'triage',next_role:'triage',people:true,author:'bob',takers:[]});
   expect(by[1].why).toContain('no Kinetic task yet');
   expect(by[2]).toMatchObject({step:'fix',next_role:'fix',paths:['src/parser.ts'],accept:1,overlaps:[{number:3,paths:['src/parser.ts']}],takers:[{pin:m.pin}],assign:{pin:m.pin}});

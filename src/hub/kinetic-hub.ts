@@ -46,6 +46,7 @@ over the --config env file):
   --operators=LOGIN,...         GitHub logins that see and decide everything
   --operator-verifier=HEX | --operator-verifier-file=FILE
   --draft-rounds=N              writer rounds a draft gets after its first revision (default 3)
+  --lead-wait=MINUTES           how long the lead has to answer a backlog entry before the hub gives it itself (default 30)
   --projects-default=active|paused  whether a repository the GitHub App newly reaches is worked on at once (default active)
 Without a verifier option, serve reads the verifier on stdin. See HUB.md.`;
 
@@ -187,7 +188,7 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
   migrate(db);
   const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};
   handle=createHub({db,updates:config.updaterDir?{dir:config.updaterDir}:undefined,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
-   drafts:{rounds:config.draftRounds},projects:{default:config.projectsDefault},retro:config.retro,autofill:config.autofill,autopublish:config.autopublish,...config.releaseCheck?{releases:{}}:{}});
+   drafts:{rounds:config.draftRounds},projects:{default:config.projectsDefault},retro:config.retro,autofill:config.autofill,idle:{leadWaitMs:config.leadWaitMs},autopublish:config.autopublish,...config.releaseCheck?{releases:{}}:{}});
  }catch(e){
   db.close();
   const m=(e as Error).message;

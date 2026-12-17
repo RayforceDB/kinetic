@@ -4,9 +4,10 @@ import type {ProjectItems} from './project-items';
 import {autofills,isPaused} from './registry';
 import type {Store} from './store';
 
-// Auto-fill (HUB.md, Auto-fill): the mechanical part of filling free agents does not wait for the lead.
-// On the same coalesced checks that tell hub.underused (capacity.ts), the hub opens the backlog's
-// routine steps itself, at most one per free slot the backlog matched them to:
+// Auto-fill (HUB.md, Auto-fill): the net under the lead. What to do next is the lead's to choose
+// (turns.ts); only an entry the lead left unanswered for its wait (KINETIC_HUB_LEAD_WAIT), or any when no
+// lead is there, is opened by the hub, on the same coalesced checks that tell hub.underused (capacity.ts).
+// Only the backlog's routine steps, at most one per free slot:
 //   - triage on an issue no Kinetic task ever touched;
 //   - fix on an issue whose finished triage gave ACCEPT lines, with no writer since, no draft, and no
 //     overlap with live work (by its triage's PATHS): overlapping entries are skipped, never ordered by guesswork.
@@ -18,7 +19,7 @@ import type {Store} from './store';
 //
 // action.autofill  subject OWNER/REPO#N, data {repo, number, role, step, task, why, by: {token: 'hub', scope: 'hub'}}
 
-export type NotAutofilled='autofill-off'|'project-autofill-off'|'lead-decides'|'no-accept'|'overlaps'|'no-free-slot'|'no-github'|'failed';
+export type NotAutofilled='lead-first'|'autofill-off'|'project-autofill-off'|'lead-decides'|'no-accept'|'overlaps'|'no-free-slot'|'no-github'|'failed';
 export type Left=MatchedEntry&{not_autofilled:NotAutofilled,detail?:string};
 
 export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendingWhy'|'liveTasks'>,o:{items?:ProjectItems|null,enabled?:boolean,
@@ -46,9 +47,11 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
   return null;
  }
 
+ // Whether auto-fill would ever open this entry's step, a free slot aside.
+ const routine=(e:MatchedEntry)=>{const r=reason(e);return !r||r.not==='no-free-slot'||r.not==='overlaps'&&e.waits_for!==undefined&&!e.overlaps.length};
  // Opens what it may of a backlog report matched to free agents. Returns the tasks opened and the
  // entries with a free slot (or a taker) it left, each with why.
- async function fill(b:BacklogReport){
+ async function fill(b:Pick<BacklogReport,'entries'>){
   const opened:{repo:string,number:number,role:string,step:string,task:number}[]=[];
   const left:Left[]=[];
   for(const e of b.entries){
@@ -76,6 +79,6 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
   }
   return {opened,left};
  }
- return {fill,reason,enabled};
+ return {fill,reason,routine,enabled};
 }
 export type Autofill=ReturnType<typeof autofill>;
