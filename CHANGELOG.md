@@ -15,7 +15,9 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   applies to its base branch's head, or its pull request conflicts, a `fix`
   round to bring it up to that base, once per base head), `checks-failed`
   (one `fix` round per red head of a draft's pull request) and
-  `people-pr-review` (a review of every pull request a person opens). The
+  `people-pr-review` (a review of every pull request a person opens, once;
+  a courtesy review, not a merge gate: built-in rules add no required role
+  to `pr_status`). The
   new triggers `draft.changes` and `draft.conflict` are available to any
   rule. Rounds never open while anything runs on the item, on a held draft,
   in a paused project, past the writer rounds (people are asked, as before)

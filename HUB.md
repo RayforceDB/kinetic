@@ -2056,7 +2056,7 @@ rule hub-wide.
 | `draft-changes` | `draft.changes` | The next `fix` round on the draft: the reviews that asked for changes in its context, and an instruction to address each finding |
 | `draft-conflict` | `draft.conflict` | A `fix` round to merge the base branch's head (named, with its sha) into the draft and change nothing else; never the lead's own work |
 | `checks-failed` | `checks.failed` | One `fix` round per red head of a draft's pull request, the failed jobs as findings |
-| `people-pr-review` | `pull_request.opened`, `when.bots: false` | `review` of every pull request a person opens in an active project (its result is delivered, below) |
+| `people-pr-review` | `pull_request.opened`, `when.bots: false` | `review` of every pull request a person opens in an active project, once (its result is delivered, below). A courtesy review, not a merge gate: built-in rules never make a role required in `pr_status`, and a later push gets a review only when someone gives one or a project's own rule says so |
 
 Rounds respect what holds work back: none opens while any task runs on the
 item (it opens when they end), on a held draft, in a paused project, past

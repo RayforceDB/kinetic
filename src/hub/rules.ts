@@ -273,7 +273,9 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const out=new Map<string,string>();
    const direct=i.kind==='issue'?['draft.revised']:['pull_request.opened','pull_request.synchronize',...i.kinetic?['pull_request.kinetic']:[]];
    const fired=new Set<string>();
-   for(const r of rs)if(r.on.some(t=>direct.includes(t))&&await passes(r.when,i,filesOnce)){fired.add(r.name);for(const x of r.roles)if(!out.has(x.role))out.set(x.role,r.name)}
+   // A built-in rule on a pull request's heads (people-pr-review) is a courtesy review, never a merge gate: what a
+   // pull request must pass is the project's own rules' (and, for a draft, its revision's reviews).
+   for(const r of rs)if(!(i.kind==='pr'&&r.builtin)&&r.on.some(t=>direct.includes(t))&&await passes(r.when,i,filesOnce)){fired.add(r.name);for(const x of r.roles)if(!out.has(x.role))out.set(x.role,r.name)}
    // Chains: a rule on task.done:ROLE runs once ROLE is wanted.
    for(let more=true;more;){
     more=false;

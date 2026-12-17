@@ -221,6 +221,19 @@ test('a person\'s pull request is reviewed, and the review is posted on it as Ki
   expect(posted[0]!.body).toContain('The join drops rows with null keys.');
   expect(posted[0]!.body).toContain(`<!-- kinetic:review:${head} task:${review.id} -->`);
   expect(events(h,'review.delivered')).toEqual([expect.objectContaining({repo,number:30,head,task:String(review.id),event:'COMMENT',verdict:'changes'})]);
+  // A courtesy review, not a merge gate: pr_status wants no role of a person's pull request, also after a push,
+  // and a push opens no new review (only a give or a project's own rule does).
+  expect((await h.hub.prs.get(repo,30,true)).required_roles).toEqual([]);
+  gh.items.get(repo)!.find(i=>i.number===30)!.pr!.head='9'.repeat(40);
+  await h.webhook('pull_request',gh.payload('synchronize',repo,30));
+  await settle(h);
+  const moved=await h.hub.prs.get(repo,30,true);
+  expect(moved.required_roles).toEqual([]);
+  expect(moved.blockers.map((b:any)=>b.kind)).not.toContain('missing-role');
+  expect(h.hub.coord.liveTasks(repo,30)).toEqual([]);
+  gh.items.get(repo)!.find(i=>i.number===30)!.pr!.head=head;
+  await h.webhook('pull_request',gh.payload('synchronize',repo,30));
+  await settle(h);
   // Another read at the same head: never a second review for it.
   h.hub.coord.open({repo,kind:'pr',number:30,ref:head,role:'verify',title:'Faster joins'});
   await finish(h,c,'Reproduced.\nVERDICT: changes','','verify');
