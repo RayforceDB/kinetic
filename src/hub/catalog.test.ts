@@ -14,10 +14,11 @@ const events=(db:Database,type:string)=>db.query<{subject:string,data:string},[s
 test('the catalog: eight roles from roles/*.md with their kind, parsed from front matter',()=>{
  expect(catalog.map(r=>[r.name,r.kind])).toEqual([['triage','reads'],['design','reads'],['fix','writes'],['docs','writes'],['review','reads'],['verify','reads'],['benchmark','reads'],['retro','reads']]);
  for(const r of catalog){expect(r.prompt.startsWith('---')).toBe(false);expect(r.prompt.length).toBeGreaterThan(100)}
- // review keeps P5's evidence lines.
- expect(catalog.find(r=>r.name==='review')!.prompt).toContain('RAN');
- // Roles that write and review report what they see outside their task as findings; retro recommends.
- for(const n of ['fix','docs','review','triage','verify','benchmark'])expect(catalog.find(r=>r.name===n)!.prompt).toContain('FINDING: <low|medium|high> <path[:line]>');
+ // The lines every task writes by its shape (FINDING, SCOPE, RAN, CHECKED, VERDICT) are the node's (prompt.test.ts);
+ // a role defines only its own: triage PATHS and ACCEPT, retro RECOMMEND and its verdict.
+ for(const r of catalog)expect([r.name,/\b(FINDING|SCOPE|RAN|CHECKED):/.test(r.prompt)]).toEqual([r.name,false]);
+ expect(catalog.find(r=>r.name==='triage')!.prompt).toContain('- `PATHS: <path>, <directory>/`');
+ expect(catalog.find(r=>r.name==='triage')!.prompt).toContain('- `ACCEPT: <criterion>`');
  expect(catalog.find(r=>r.name==='retro')!.prompt).toContain('RECOMMEND: <role:NAME|lead|instructions|docs>');
  expect(parseRole('---\nname: x-ray\nkind: writes\nrequires: [python, make]\nmodel: strong\neffort: high\n---\nDo it.\n')).toEqual({name:'x-ray',kind:'writes',prompt:'Do it.',requires:['python','make'],model:'strong',effort:'high'});
  expect(()=>parseRole('no front matter')).toThrow('no front matter');

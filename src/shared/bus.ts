@@ -38,7 +38,9 @@ export const isEffort = (v: unknown): v is Effort => typeof v === 'string' && (E
 export const tierRank = (t: Tier) => TIERS.indexOf(t);
 export const effortRank = (e: Effort) => EFFORTS.indexOf(e);
 export type RunNeeds = { model?: Tier; effort?: Effort };
-export type Role = { name: string; prompt: string } & RunNeeds;
+// kind (1.5.3): whether the role's tasks change the code (writes) or only report (reads), as the hub
+// decides it (catalog.ts, kindOf); the node words the end of the prompt by it. Older hubs leave it out.
+export type Role = { name: string; prompt: string; kind?: 'reads' | 'writes' } & RunNeeds;
 export type JournalEntry = Record<string, unknown>; // one stream-json event from the agent
 
 // latest (optional): the newest Kinetic release the hub knows of; a node older than it updates
@@ -417,6 +419,7 @@ export const checkFromHub = {
   // A role's model or effort the node does not know (a newer hub) is refused, never run without it.
   'task.assign': (p: unknown): TaskAssign | null => isObj(p) && task(p) && isObj(p.role) && isRoleName(p.role.name) && text(p.role.prompt, limits.prompt)
     && (p.role.model === undefined || isTier(p.role.model)) && (p.role.effort === undefined || isEffort(p.role.effort))
+    && (p.role.kind === undefined || p.role.kind === 'reads' || p.role.kind === 'writes')
     && isRepo(p.repo) && (p.kind === 'pr' || p.kind === 'issue') && pos(p.number) && str(p.ref, 256) && (p.base === undefined || str(p.base, 256))
     && text(p.title, 1024) && (p.body === undefined || text(p.body, 64 * 1024)) && Array.isArray(p.journal) && p.journal.every(isObj)
     && text(p.patch, limits.patch)

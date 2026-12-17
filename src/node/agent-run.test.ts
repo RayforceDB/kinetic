@@ -213,8 +213,8 @@ test('a review report too long for the hub is cut, keeping its last line: the VE
  expect(verdictOf(done.output)).toBe('changes');
  // The pull request's prompt asks for the line and says other forms count as none; an issue's does not.
  const prompt=h.calls()[0].prompt as string;
- expect(prompt).toContain('exactly VERDICT: approve');
- expect(prompt).toContain('counts as passing only with VERDICT: approve');
+ expect(prompt).toContain('`VERDICT: approve`, `VERDICT: changes` or `VERDICT: comment` as the very last line, exactly so');
+ expect(prompt).toContain('passes only with `VERDICT: approve`');
  expect(buildPrompt(assignment())).not.toContain('VERDICT:');
  // Short output is untouched; a last line too long to keep, or multibyte text, still fits.
  expect(clip('ok\nVERDICT: approve',100)).toBe('ok\nVERDICT: approve');
@@ -264,19 +264,23 @@ test('one name for whoever reports to the agent: neutral headings, @lead in the 
 
 test('an issue\'s agent is told about SCOPE: partial and SCOPE: fix; a pull request\'s about VERDICT',()=>{
  const issue=buildPrompt(assignment()),pr=buildPrompt({...assignment(),kind:'pr',number:9});
- expect(issue).toContain('exactly SCOPE: partial');
- expect(issue).toContain('add a line SCOPE: fix');
+ expect(issue).toContain('- `SCOPE: partial` when your change does only part');
+ expect(issue).toContain('write `SCOPE: fix` instead');
  expect(issue).not.toContain('VERDICT:');
  expect(pr).not.toContain('SCOPE:');
  expect(pr).toContain('VERDICT: approve');
 });
 
-test('a review of a draft revision is asked for RAN and CHECKED lines before its verdict; a writer is not',()=>{
+test('a review of a draft revision is asked for RAN and CHECKED lines before its verdict, and told an approval without them is not counted; a writer is not',()=>{
  const review=buildPrompt({...assignment(),draft:{revision:2,patch:'diff --git a/x b/x\n'}}),writer=buildPrompt({...assignment(),draft:{revision:2}});
- expect(review).toContain('RAN: followed by a command you ran');
- expect(review).toContain('without at least one RAN: or CHECKED: line counts as VERDICT: comment');
+ expect(review).toContain('- `RAN: <command>, <outcome>` for each command you ran');
+ expect(review).toContain('An approval without at least one of them is not counted as one');
+ expect(review.indexOf('`RAN:')).toBeLessThan(review.indexOf('`VERDICT:'));
  expect(writer).not.toContain('RAN:');
- expect(buildPrompt({...assignment(),kind:'pr',number:9})).not.toContain('RAN:');
+ // A pull request's read is asked for them too, without the rule that only drafts are held to.
+ const pr=buildPrompt({...assignment(),kind:'pr',number:9,role:{name:'review',prompt:'You review.',kind:'reads'}});
+ expect(pr).toContain('`RAN:');
+ expect(pr).not.toContain('is not counted');
 });
 
 test('a room message the hub pushes reaches the running agent through its hook, and the hub hears delivered then read',async()=>{

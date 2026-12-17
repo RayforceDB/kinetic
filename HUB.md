@@ -956,8 +956,14 @@ into the hub binary and the same on every hub:
 | `benchmark` | reads | measure performance, baseline against candidate |
 | `retro` | reads | look back at a draft that ended and recommend changes (`RECOMMEND:`); the hub opens it by itself when `KINETIC_HUB_RETRO=on`, never the lead (see [Retrospective](#retrospective)) |
 
-Roles that write and review also report problems outside their task as
-`FINDING:` lines (see [Findings](#findings)).
+Every task also reports problems outside it as `FINDING:` lines (see
+[Findings](#findings)). A role defines only the report lines it alone writes
+(`triage`: `PATHS:` and `ACCEPT:`; `retro`: `RECOMMEND:` and its verdict);
+the node's part of the prompt defines the others by the task's shape, once
+each (`FINDING:` for every task, `SCOPE:` for a writer on an issue, `RAN:`,
+`CHECKED:` and the last line `VERDICT:` for a read on a pull request or a
+draft revision). [roles/README.md](roles/README.md#how-executors-are-briefed)
+describes the whole prompt, so that instructions add only what one task needs.
 
 Each file has front matter: `name`, `kind` (`reads`: its tasks report;
 `writes`: they change the code, one writer per item, its result a draft
@@ -1035,7 +1041,9 @@ Code `--effort`, Codex `model_reasoning_effort`). Both are **floors**:
   that it was.
 
 Every `task.assign` carries the role's setting as it is at that moment
-(`role: {name, prompt, model?, effort?}`), so a resumed attempt gets the
+(`role: {name, prompt, kind?, model?, effort?}`; `kind`, `reads` or
+`writes` as the hub decides it, from 1.5.3, words the end of the node's
+prompt), so a resumed attempt gets the
 current one; a running attempt is not moved. `task_spawn {model?, effort?}`
 may ask more of a subtask than its role does, never less: a cheap search under
 an expensive review is spawned with a cheaper role. What an attempt ran with comes back in `task.usage`
@@ -2143,8 +2151,8 @@ few lines in final messages, one per line, plain or in Markdown
 | --- | --- | --- |
 | `PATHS: src/a.ts, src/b/` | triage | The paths the fix is expected to touch, comma or space separated; a trailing `/` is a directory. `PATHS: none`: no change |
 | `ACCEPT: ...` | triage | One acceptance criterion per line (at most 20) |
-| `RAN: ...`, `CHECKED: ...` | a review | What it ran and with what outcome; what it read or verified against what |
-| `FINDING: <low\|medium\|high> <path[:line]> — <title>` | any role (the catalog asks fix, docs, review, triage, verify, benchmark) | A problem seen outside the task; the lines right after it are its evidence (see [Findings](#findings)) |
+| `RAN: ...`, `CHECKED: ...` | a read on a pull request or draft revision | What it ran and with what outcome; what it read or verified against what |
+| `FINDING: <low\|medium\|high> <path[:line]> — <title>` | any role (the node asks every task) | A problem seen outside the task; the lines right after it are its evidence (see [Findings](#findings)) |
 | `RECOMMEND: <role:NAME\|lead\|instructions\|docs> — <change>` | retro | One concrete change for next time (see [Retrospective](#retrospective)) |
 
 - **Triage first.** Where the project has a `triage` role (hub-wide or its
@@ -2182,7 +2190,8 @@ few lines in final messages, one per line, plain or in Markdown
   `CHECKED:` line with something after it: `task.verdict` is `comment`,
   `task.done` says `unproven: true`, and a hub note in the item's room (with
   the task) says why. Nodes from 1.2.0 ask reviews of drafts for these lines (only they
-  review drafts). Reviews of pull requests are unchanged.
+  review drafts); from 1.5.3 they ask every read on a pull request too,
+  where they are not enforced.
 - **Continuity.** A writer that continues a draft from its latest revision
   goes first to the node whose attempt wrote that revision when it is free
   (otherwise as usual, least busy first), and its `task.assign` carries
@@ -2194,8 +2203,9 @@ few lines in final messages, one per line, plain or in Markdown
 
 Agents notice problems outside their task: a bug in another module, a
 flaky test, a stale page. They report them instead of fixing them on the
-side, one line each in the final message (the catalog's `fix`, `docs`,
-`review`, `triage`, `verify` and `benchmark` ask for it):
+side, one line each in the final message (the node's prompt asks every task
+for it from 1.5.3; before, the catalog's `fix`, `docs`, `review`, `triage`,
+`verify` and `benchmark` did):
 
 ```
 FINDING: medium src/io.ts:88 — read() ignores a short read
@@ -2330,9 +2340,10 @@ yet run), `dependency` (a pull request it depends on is not merged).
 
 **Verdicts.** A result says what it concluded in its final message's last
 line `VERDICT: approve`, `VERDICT: changes` or `VERDICT: comment`; the hub
-keeps that final verdict as `task.verdict` and in `task.done`. The default
-review role and the node's prompt for a pull request ask for it; a role an
-operator wrote should too. A full stop or a parenthesis after the word is
+keeps that final verdict as `task.verdict` and in `task.done`. The node's
+prompt asks every read on a pull request or draft revision for it (a role
+says what approve, changes and comment mean for it, not how to write them);
+the default review role asks too. A full stop or a parenthesis after the word is
 fine, and a `VERDICT: changes` line anywhere counts when the last line gives
 none. Nothing else counts: "PASS", "FAIL", "LGTM" or
 "request changes" in prose is no verdict. A role the rules want at this head

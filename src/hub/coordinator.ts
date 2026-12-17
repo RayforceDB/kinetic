@@ -4,6 +4,7 @@ import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,m
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
 import {latestRevision,publishedWriter,revise,reviewsDraft,revisionAt,startFrom} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
+import {kindOf} from './catalog';
 import {isPaused,pausedRepos} from './registry';
 import {LEAD_WIRE,REQUIREMENTS as REQ} from '../shared/bus';
 import {tokenSender} from './tokens';
@@ -725,7 +726,7 @@ export function coordinator(store:Store,origin?:string){
    // A subtask's prompt is its role's, then what the agent that spawned it asked for.
    const prompt=t.prompt?clip(`${r.prompt}\n\n${t.prompt}`,limits.prompt):r.prompt;
    // The model tier and effort it runs with at least, as they are now: a change reaches the next attempt.
-   const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt,...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},room:roomOfTask(db,id),repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
+   const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt,kind:kindOf(t.role),...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},room:roomOfTask(db,id),repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
     ...t.base?{base:t.base}:{},title:t.title,...t.body?{body:t.body}:{},...t.instructions?{instructions:t.instructions}:{},journal,patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
    // A task on a draft: a writer starts from the revision in its patch; a review gets the revision to apply.
    if(t.parent===null&&t.draft!=null&&t.draft_rev!=null&&t.draft_rev>0){

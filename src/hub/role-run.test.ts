@@ -40,7 +40,7 @@ test('a role\'s tier and effort reach only nodes whose agents run them; older an
   const got=[old,capped,low].flatMap(c=>c.seen('task.assign'));
   expect(got.map(g=>g.task)).toEqual([String(plain)]);
   const any=got[0];
-  expect(any.role).toEqual({name:'fix',prompt:expect.any(String)});
+  expect(any.role).toEqual({name:'fix',prompt:expect.any(String),kind:'writes'});
   // A node whose agent runs strong at high gets it, with the role's setting in task.assign.
   const good=await h.connect(h.pairNode({login:'good',id:604}));
   await good.request('ready',ready([all]));

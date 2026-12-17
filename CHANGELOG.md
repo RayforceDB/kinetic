@@ -5,6 +5,41 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Executors get one clear brief, each report line defined once.** The
+  prompt an agent received said the verdict, the RAN/CHECKED evidence and
+  the FINDING line twice (role and node, in different words), asked
+  readers (triage, design, review, benchmark, retro) for a `SCOPE:` line
+  meant for writers (4 of 29 reviews and 3 of 16 triages on one node wrote
+  one), and left out what executors kept getting wrong: agents used fixed
+  scratch paths such as `/tmp/w` (a review's probe wrote 120 GB under
+  `/tmp` and filled a shared host's disk), only a sixth of sessions read
+  the project's CONTRIBUTING, and read-only roles were never told that
+  what they leave in the checkout is kept off the draft. The node's part is now
+  in sections: the task; how to work here (the project's own guidance
+  first, a read leaves the checkout clean, a writer's change is the
+  working tree and nothing else, read anything but write nothing outside
+  Kinetic, stop when done or when it cannot be done, the machine, scratch
+  with `mktemp -d` and its limits); rooms; and the final message, which
+  says what a report contains and defines the lines the hub reads once
+  each, by the task's shape: `FINDING:` for every task, `SCOPE:` for a
+  writer on an issue, `RAN:`/`CHECKED:` and the last line `VERDICT:` for a
+  read on a pull request or draft revision. `task.assign` carries the
+  role's `kind` for this; from an older hub the node decides as before.
+- **The catalog's roles are rewritten** around purpose, how to work and what
+  the report says, and define only their own lines (`triage`: `PATHS:` and
+  `ACCEPT:`; `retro`: `RECOMMEND:` and its verdict). `fix` shows the problem
+  before fixing it and says for each acceptance criterion and finding what
+  proves it; `review` reports everything in one round, blockers apart from
+  suggestions, and says when to approve; `verify` and `benchmark` say what
+  their verdicts mean; `benchmark` checks the disk and deletes its data.
+  Hubs install them as new versions on start. Findings are now asked of
+  every role through the node, so a node older than this release running a
+  new role is not asked for them until it updates.
+- **roles/README.md, "How executors are briefed"**, describes the layers of
+  the prompt (role, the lead's instructions, the task, how to work, rooms,
+  final message), so that the lead's instructions add only what one task
+  needs.
+
 - **One name for whoever an agent reports to.** The task prompt headed the
   instructions "Instructions for this task from the coordinator" and the
   referenced work "Work the coordinator refers to", while its rooms text
