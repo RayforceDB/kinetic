@@ -225,7 +225,7 @@ in one second, 1,256 in one minute. Rayforce 3.6.0 built from source
 
 | Measure | Result |
 | --- | --- |
-| Load every table from SQLite into Rayforce | 1.4 s |
+| One-time import of every table from SQLite (migration only) | 1.4 s |
 | Task by id / attempts of a task | 0.03 / 0.02 ms |
 | Events after a seq (100) | 0.25 ms |
 | Events grouped by type (375k rows) | 3.2 ms |
@@ -235,21 +235,36 @@ in one second, 1,256 in one minute. Rayforce 3.6.0 built from source
 | SQLite WAL commit as the hub runs it today (`synchronous=FULL`) | 5.3 ms |
 | AOF, one commit per 10 writes | 0.5 ms per write |
 | Checkpoint every table splayed to disk | 3.8 s, 803 MB |
-| Reopen the checkpoint (mapped) | 9 ms |
+| Open the saved tables (mapped): the hub's start | 9 ms |
 
 Durability costs what it costs SQLite now: the disk's fsync. Group commit
 (one fsync per event-loop turn) is available if the write rate needs it.
+
+**Layout on disk.** The database is Rayforce's own on-disk tables under one
+root with one `.sym`; nothing is loaded at start, tables are mapped.
+
+- **State** (task, attempt, item, draft, room, node, token, rule, edge, gate
+  and the rest): splayed tables. Mapped at start; an `upsert`, `update` or
+  `delete` moves the table to memory and leaves the files as they were
+  (checked: a mapped splayed table takes in-place upserts); a checkpoint
+  writes it back with `.db.splayed.set`, atomic per table.
+- **History** (`event`, `journal`): parted by day. Past days are immutable
+  partitions on disk; the current day is the live tail in memory (`insert
+  'event day rows`); at the day's end the tail is written as its partition
+  and the table is reopened. `task.journal` (692 of 832 MB of events) is
+  never held in memory beyond its day.
 
 **Durability: AOF, not `.log`.** Rayforce's `.log` journal treats a torn
 tail as fatal (`badtail`, manual recovery), which a hub that loses power
 mid-write must not need. The AOF C API (`ray_aof_*`) is made for embedders:
 explicit commit barriers with fsync, a torn uncommitted tail truncated on
 open, CRC on committed data. The hub appends one record per `write()` (its
-row operations, as data) and commits; checkpoints are every table splayed
-to disk with `.db.splayed.set` (atomic per table, staged in a directory
-renamed into place), recording the AOF position they include; recovery
-loads the latest checkpoint and applies the AOF after it. A new AOF
-directory starts at each checkpoint, so old ones are deleted whole.
+row operations, as data) and commits. The AOF covers what is not on disk
+yet: state changed since the last checkpoint and the current day's history.
+A checkpoint (state tables saved) and a day's rollover record the AOF
+position they include; at start the hub maps the tables and applies the AOF
+after that position. A new AOF directory starts at each checkpoint, so old
+ones are deleted whole.
 
 ## What it costs, and the risks
 
