@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {check,limits} from '../shared/bus';
 import {verdictOf} from '../hub/coordinator';
 import {fixtureRepo,fakeClaude,assignment,hangingGit} from './fixtures';
+import {withAddendum,hasHubLines} from './harness/claude';
 import {runAgent,buildPrompt,clip,quotaReset,batches,fitEntry,usageTracker,type RunOptions} from './agent-run';
 
 const root=mkdtempSync(join(tmpdir(),'kinetic-run-'));
@@ -349,3 +350,74 @@ test('a run that does not end after a stop is given up, and the hub hears of the
  await Bun.sleep(5500);
  for(const pid of readFileSync(pids,'utf8').trim().split('\n').map(Number))expect(alive(pid)).toBe(false);
 },15000);
+
+// #100: a background job that ends after the report makes the CLI run one more turn and write a second result.
+const REPORT='Integration plan: wire the parser into the runner.\nEvidence: replayed the stream, two finals.';
+const CLOSING='FINDING: low src/a.ts:1 — a stale comment\nSeen at line 1.\n\nRAN: bun test, 12 pass 0 fail\nCHECKED: selection against the parser\nVERDICT: approve';
+const resultsOf=(h:ReturnType<typeof harness>)=>h.of('task.journal').flatMap(j=>j.entries).filter((e:any)=>e.type==='result');
+
+test('a plain reply after a background job\'s notification keeps the report: one task.done, the reply before its closing lines, every turn counted once',async()=>{
+ const h=harness('notify');
+ expect((await h.run.end).outcome).toBe('done');
+ const done=h.of('task.done');
+ expect(done.length).toBe(1);expect(h.of('task.fail')).toEqual([]);
+ expect(check['task.done'](done[0])).not.toBeNull();
+ expect(done[0].output).toBe(`${REPORT}\n\nThe background check finished and changed nothing: the report stands.\n\n${CLOSING}`);
+ expect(verdictOf(done[0].output)).toBe('approve');
+ // Both results stay in the journal.
+ expect(resultsOf(h).map((e:any)=>e.num_turns)).toEqual([2,1]);
+ // Each result's usage is its own turns: 212 + 117 output tokens, the cumulative modelUsage; the cost is the last total.
+ const last=resultsOf(h).at(-1);
+ expect(done[0].usage.output_tokens).toBe(last.modelUsage['claude-fable-5'].outputTokens);
+ expect(done[0].usage.output_tokens).toBe(329);
+ expect(done[0].usage.cost_usd).toBe(0.03);
+ expect(h.of('task.usage').at(-1).output_tokens).toBe(329);
+});
+
+test('a report too long for the hub keeps its verdict as the last line with a late reply',async()=>{
+ const h=harness('notify-long',assignment({kind:'pr',number:7,ref:head}));
+ expect((await h.run.end).outcome).toBe('done');
+ const [done]=h.of('task.done');
+ expect(Buffer.byteLength(done.output)).toBeLessThanOrEqual(limits.output);
+ expect(done.output).toStartWith('Integration plan.');
+ expect(done.output).toEndWith('…[cut to fit]\nVERDICT: approve');
+ expect(verdictOf(done.output)).toBe('approve');
+});
+
+test('a short late report with lines of its own replaces the earlier one',async()=>{
+ const h=harness('notify-correction');
+ expect((await h.run.end).outcome).toBe('done');
+ const done=h.of('task.done');
+ expect(done.length).toBe(1);
+ expect(done[0].output).toBe('Correction: the background check failed, the plan does not hold.\nRAN: sleep 8, exit 1\nVERDICT: changes');
+ expect(verdictOf(done[0].output)).toBe('changes');
+ expect(resultsOf(h).length).toBe(2);
+});
+
+test('a late result that failed fails the run, whatever came before it',async()=>{
+ for(const mode of ['notify-error','notify-subtype']){
+  const h=harness(mode);
+  expect([mode,(await h.run.end).outcome]).toEqual([mode,'failed']);
+  expect(h.of('task.done')).toEqual([]);
+  expect(h.of('task.fail').length).toBe(1);
+  expect(resultsOf(h).length).toBe(2);
+ }
+});
+
+test('without a notification between them, the last of two results is the answer, as before',async()=>{
+ const h=harness('two-results');
+ expect((await h.run.end).outcome).toBe('done');
+ const done=h.of('task.done');
+ expect(done.length).toBe(1);
+ expect(done[0].output).toBe('Second answer.');
+ expect(done[0].usage.output_tokens).toBe(329);
+});
+
+test('a late reply goes before the report\'s closing lines, or at its end when it has none',()=>{
+ expect(withAddendum('Body.\n\n**VERDICT: approve**\n','Late.')).toBe('Body.\n\nLate.\n\n**VERDICT: approve**');
+ expect(withAddendum('Body.\nSCOPE: partial\nMore prose.','Late.')).toBe('Body.\nSCOPE: partial\nMore prose.\n\nLate.');
+ expect(withAddendum('Body.\nVERDICT: approve','  ')).toBe('Body.\nVERDICT: approve');
+ expect(withAddendum('VERDICT: comment','Late.')).toBe('Late.\n\nVERDICT: comment');
+ expect(hasHubLines('It mentions VERDICT: approve in passing.')).toBe(false);
+ expect(hasHubLines('Fixed.\n- RAN: bun test, ok')).toBe(true);
+});
