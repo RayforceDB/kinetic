@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.7.3
 
 - **Overlaps hold work back only against a live writer.** An open draft
   with no writer no longer keeps auto-fill from a triaged fix that touches
