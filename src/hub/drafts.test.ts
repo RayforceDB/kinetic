@@ -665,3 +665,26 @@ test('a draft revision credits its task\'s nested subtasks started before it, no
   expect(h.hub.coord.contributors(r1.task).map(p=>p.login).sort()).toEqual(['alice','gina','lars','lena']);
  }finally{await h.stop()}
 });
+
+test('a consolidation supersedes Kinetic\'s older pull requests for the issue: it is published, and they close with a link to it',async()=>{
+ const {gh,h,lead}=await world({rules:false});
+ try{
+  // An older pull request of Kinetic's for the same issue, from before drafts: open on GitHub.
+  gh.items.get(repo)!.push({number:900,title:'Fix #6: older attempt',labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:'f'.repeat(40),headRef:'kinetic/task-77'}});
+  h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at,output,pull_url) VALUES (?,'issue',6,'main','fix','older','done',?,?,'Fixed.',?)",
+   [repo,Date.now()-86_400_000,Date.now()-86_400_000,`https://github.com/${repo}/pull/900`]);
+  const c=await node(h,'alice',7,true);
+  await finish(h,c,'Consolidated.',rev1);
+  // Without supersedes the older pull request counts as the issue's: nothing opens.
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Consolidation reviewed.'})).toMatchObject({published:false});
+  expect(gh.pulls).toEqual([]);
+  // Naming something that is not Kinetic's, or not open, is refused.
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'x',supersedes:[901]})).rejects.toThrow("not a pull request Kinetic opened");
+  const out=await h.tool(lead,'draft_publish',{repo,number:6,why:'Consolidation reviewed; it carries #900.',supersedes:[900]});
+  expect(out).toMatchObject({published:true,kind:'pull_request',superseded:[900]});
+  expect(gh.pulls).toHaveLength(1);
+  expect(gh.items.get(repo)!.find(i=>i.number===900)!.state).toBe('closed');
+  expect(gh.comments.get(`${repo}#900`)!.at(-1)!.body).toContain(`Superseded by ${gh.pulls[0]!.html_url}`);
+  expect(events(h,'draft.superseded')).toEqual([expect.objectContaining({repo,number:6,closed:[900],failed:[]})]);
+ }finally{await h.stop()}
+});

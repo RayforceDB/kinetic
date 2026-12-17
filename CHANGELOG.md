@@ -3,6 +3,15 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.8.3
+
+- `draft_publish {supersedes: [N, ...]}`: a consolidation's first
+  publication names Kinetic's own open pull requests in the same repository
+  whose work it carries. They no longer block it as the issue's pull
+  request (one issue, one pull request), and after it opens the hub closes
+  each with a comment linking the new one (`draft.superseded {closed,
+  failed}`). Anything that is not Kinetic's own, or not open, is refused.
+
 ## 1.8.2
 
 - Kinetic's own pull request turned into a draft on GitHub (how holds were
