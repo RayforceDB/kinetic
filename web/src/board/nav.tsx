@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, Hash, Lock, LogIn, LogOut, Search, ShieldCheck, Wrench } from "lucide-react";
 import { signInUrl, signOut, useHub } from "./hub";
-import { roomTitle } from "./format";
+import { roomFull, roomTitle } from "./format";
 import { NavIcon } from "./icons";
 import { projectPath, roomPath, type Route } from "./route";
 import { Avatar, Link } from "./ui";
@@ -75,7 +75,9 @@ export function SideNav({ route }: { route: Route }) {
                 <li key={r.room}>
                   <Link to={roomPath(r.room)} className={route.view === "room" && route.room === r.room ? "on" : undefined}>
                     <I aria-hidden="true" className="sm" />
-                    <span className="side-text ellipsis">{roomTitle(r.room)}</span>
+                    <span className="side-text ellipsis" title={roomFull(r.room, r.item)}>{r.item && r.task === null
+                      ? <>{r.item.repo.split("/")[1]}#{r.item.number}{r.item.title ? <span className="muted"> · {r.item.title}</span> : null}</>
+                      : roomTitle(r.room)}</span>
                     {n > 0 ? <span className={`unread-n ${fresh ? "fresh" : ""}`} title={`${n} message${n === 1 ? "" : "s"} for you`}>{n > 98 ? "99+" : n}</span> : fresh ? <span className="dot live" title="Active now" /> : r.new ? <span className="dot new" title="New since you looked" /> : null}
                   </Link>
                 </li>
