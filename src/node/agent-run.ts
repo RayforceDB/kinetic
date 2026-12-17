@@ -2,6 +2,7 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync,copyFileSync,existsSync,appen
 import {join} from 'node:path';
 import {isModel,limits,type JournalEntry,type RoomDelivery,type TaskAssign,type TaskDone,type Tier,type Tools,type YieldReason} from '../shared/bus';
 import type {Method} from './outbox';
+import {renderContext} from '../shared/context';
 import {agentEnv,agentHome,appliedEffort,harness,stateDir,type AgentName,type Effort,type Signal} from './harness';
 import {inbox as makeInbox,INBOX_ENV,writeHook,type Inbox} from './harness/inbox';
 export {usageTracker} from './harness/claude';
@@ -109,6 +110,8 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  // What the coordinator asks of this one task: right after the role, so it reads as part of the brief.
  if(a.instructions?.trim())lines.push('','## Instructions for this task from the coordinator','',a.instructions.trim(),'',
   'These are for this task only and take precedence over general guidance above where they are more specific. They may be updated while you work: an update reaches you like a room message.');
+ // The work the instructions refer to (other tasks, room messages, items) and the task's scope (1.5.0).
+ if(a.context?.length||a.scope)lines.push('',renderContext(a.context??[],a.scope));
  lines.push('','---',
   `Task: ${what} #${a.number} in ${a.repo}: ${a.title}`,`Link: ${url}`,
   `The repository is checked out in the current directory at ${a.ref}${a.base?` (base ${a.base})`:''}.`);

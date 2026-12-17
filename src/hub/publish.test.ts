@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {roomOfTask} from './room-names';
 import {createToken} from './tokens';
-import {fakeGitHub,fixtureBytes,gitBlobId,newBinaryDiff,shipDraft,startHub,type StartedHub} from './testing';
+import {fakeGitHub,fixtureBytes,give,gitBlobId,newBinaryDiff,shipDraft,startHub,type StartedHub} from './testing';
 import {isDocPath,isTestPath,neutralTitle,references,scopeOf,scopeSaid} from './scope';
 import {linkedIssues} from './prs';
 import {DAY,prune} from './retention';
@@ -22,6 +22,21 @@ function world(files:Record<string,string>={'src/deep/a.ts':'export const a=1;\n
  gh.items.get('octo/project')!.push({number:6,title:'Crash on empty input',labels:['kinetic:fix'],user});
  return {gh,head};
 }
+// Starts the hub, then gives each open item to the roles its kinetic labels name, as maintainers did
+// with labels before 1.5.0: once per item and role (a restart gives nothing again).
+async function begin(h:StartedHub,gh:ReturnType<typeof fakeGitHub>){
+ await h.hub.start();
+ for(const [repo,list] of gh.items)for(const i of list){
+  if((i.state??'open')!=='open')continue;
+  for(const l of i.labels){
+   const role=l==='kinetic'?undefined:/^kinetic:(.+)$/.exec(l)?.[1];
+   if(role===undefined&&l!=='kinetic')continue;
+   const name=role??(i.pr?'review':'fix');
+   if(h.db.query('SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=?').get(repo,i.number,name))continue;
+   await give(h,repo,i.number,role).catch(()=>{});
+  }
+ }
+}
 // A node takes the fix task and finishes it with this patch, a revision of the issue's draft, and the
 // lead publishes the draft (draft_publish).
 async function finish(h:StartedHub,patch:string){
@@ -41,7 +56,7 @@ test('a patch on a large repository reads only the directories and files it touc
  gh.limits.recursiveTreeBytes=6*1024*1024;
  const h=await startHub({fake:gh});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const patch=['diff --git a/src/deep/a.ts b/src/deep/a.ts','--- a/src/deep/a.ts','+++ b/src/deep/a.ts','@@ -1 +1 @@','-export const a=1;','+export const a=2;',
    'diff --git a/data/big.txt b/data/big.txt','--- a/data/big.txt','+++ b/data/big.txt','@@ -1199999,2 +1199999,2 @@',' line','-line','+last','',].join('\n');
   const id=await finish(h,patch);
@@ -62,7 +77,7 @@ test('a failed publication is retried once per failure, and task_republish start
  const {gh}=world();
  const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const patch='diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# Project\n+# Project!\n';
   gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
   const id=await finish(h,patch);
@@ -100,7 +115,7 @@ test('a retry does not publish a stale result, and resumption at start skips wor
  const {gh}=world();
  const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   // The first try fails; before the retry, the result goes stale.
   gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
   const id=await finish(h,readme);
@@ -150,7 +165,7 @@ test('a patch the target branch already has is not proposed again, unless forced
  const {gh}=world();
  const h=await startHub({fake:gh});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
   await c.request('ready',{agents:1,projects:'all'});
   const a=await c.next('task.assign');
@@ -188,7 +203,7 @@ for(const target of ['kinetic/task-510','feature'])test(`a pull request task on 
  gh.items.get('octo/project')!.push({number:7,title:'Groundwork',labels:['kinetic:fix'],user,pr:{head,headRef:target}});
  const h=await startHub({fake:gh});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const id=await finish(h,readme);
   await h.hub.publish.idle();
   expect(h.hub.coord.task(id)).toMatchObject({target,publish_error:null,published_at:null,pull_url:null,correction:'skipped',patch:readme});
@@ -216,7 +231,7 @@ test('new binary files beside text reach GitHub with their exact bytes and blob 
  const db=new (await import('bun:sqlite')).Database(':memory:');
  let h=await startHub({fake:gh,db});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const id=await finish(h,mixed);
   await h.hub.publish.idle();
   const branch=`kinetic/task-${id}`;
@@ -233,7 +248,7 @@ test('new binary files beside text reach GitHub with their exact bytes and blob 
   // The hub restarts on the same database: it resumes, finds the branch and only opens the pull request.
   await h.stop();
   h=await startHub({fake:gh,db});
-  await h.hub.start();
+  await begin(h,gh);
   await h.hub.publish.idle();
   expect(h.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/'),published_at:null});
   expect(writes(gh)).toHaveLength(6);
@@ -242,7 +257,7 @@ test('new binary files beside text reach GitHub with their exact bytes and blob 
   // Started again: nothing more.
   await h.stop();
   h=await startHub({fake:gh,db});
-  await h.hub.start();
+  await begin(h,gh);
   await h.hub.publish.idle();
   expect(gh.pulls).toHaveLength(1);
   expect(gh.comments.size).toBe(0);
@@ -260,7 +275,7 @@ test('a binary patch GitHub would store under another blob id is not published',
  }) as typeof fetch;
  const h=await startHub({fake:{...gh,fetch:gh.fetch}});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const id=await finish(h,mixed);
   await h.hub.publish.idle();
   expect(h.hub.coord.task(id)).toMatchObject({publish_tries:1,published_at:null,publish_error:expect.stringContaining('another blob id')});
@@ -273,7 +288,7 @@ test('a patch with a corrupt binary is refused whole; task_republish later opens
  const {gh}=world();
  const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const corrupt=newBinaryDiff('test/golden/one.bin',one)+newBinaryDiff('test/golden/two.bin',two,{id:gitBlobId(one)})+cFile;
   const id=await finish(h,corrupt);
   await h.hub.publish.idle();
@@ -323,7 +338,7 @@ test('a patch with a corrupt binary is refused whole; task_republish later opens
 test('issue report stays private through startup recovery and explicit retry, without inferred mentions',async()=>{
  const {gh}=world(),h=await startHub({fake:gh});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const c=await h.connect(h.pairNode({login:'alice',id:7}));
   await c.request('ready',{agents:1,projects:'all'});
   const a=await c.next('task.assign'),id=Number(a.task),output='Private @brain @alice #12';
@@ -346,7 +361,7 @@ for(const legacy of [false,true])test(`reopened review reports each attempt priv
  gh.items.set('octo/project',[{number:5,title:'Review',labels:['kinetic'],user,pr:{head,headRef:'feature'}}]);
  const h=await startHub({fake:gh});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const c=await h.connect(h.pairNode({login:'alice',id:7}));
   await c.request('ready',{agents:1,projects:'all'});
   const finish=async(output:string)=>{
@@ -377,7 +392,7 @@ for(const legacy of [false,true])test(`reopened review reports each attempt priv
 test('a report and pull receipt do not mask a failed explicit retry of the remaining publication step',async()=>{
  const {gh}=world(),h=await startHub({fake:gh,publish:{delays:[]}});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const id=await finish(h,readme);
   await h.hub.publish.idle();
   h.db.run("UPDATE task SET publish_error='Interrupted removing label',publish_tries=5 WHERE id=?",[id]);
@@ -388,7 +403,8 @@ test('a report and pull receipt do not mask a failed explicit retry of the remai
   const before=gh.calls.length;
   await h.hub.publish.pending();
   expect(h.hub.coord.task(id)!.publish_error).toBeNull();
-  expect(gh.calls.slice(before).some(c=>c.startsWith('DELETE /repos/octo/project/issues/6/labels/'))).toBe(true);
+  // Since 1.5.0 the hub never touches labels after publishing.
+  expect(gh.calls.slice(before).some(c=>c.includes('/labels'))).toBe(false);
   expect(gh.pulls).toHaveLength(1);
   expect(events(h,'task.published')).toHaveLength(1);
  }finally{await h.stop()}
@@ -465,7 +481,7 @@ for(const [name,patch,output,head] of [
  const {gh}=world();
  const h=await startHub({fake:gh});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const {id,pull,commit}=await publishWith(h,gh,patch,output);
   expect(pull!.title).toBe(`${head}: Crash on empty input`);
   expect(commit!.message.split('\n')[0]).toBe(`${head}: Crash on empty input`);
@@ -488,7 +504,7 @@ test('a fix still closes the issue, also docs-only work the agent calls a fix',a
   const {gh}=world();
   const h=await startHub({fake:gh});
   try{
-   await h.hub.start();
+   await begin(h,gh);
    const {pull,commit}=await publishWith(h,gh,patch,output);
    expect(pull!.title).toBe('Fix #6: Crash on empty input');
    expect(commit!.message.split('\n')[0]).toBe('Fix #6: Crash on empty input');
@@ -502,7 +518,7 @@ test('a retry of partial work keeps its branch and neutral references',async()=>
  const {gh}=world();
  const h=await startHub({fake:gh,publish:{delays:[30,30,30,30]}});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
   const {id,branch}=await publishWith(h,gh,readme);
   const sha=gh.refs.get(`octo/project ${branch}`);
@@ -520,7 +536,7 @@ test('partial work on a branch an earlier attempt left with a closing commit is 
  const {gh}=world();
  const h=await startHub({fake:gh});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   // The first try makes the branch, then fails to open the pull request; its commit is an older hub's "Fix #6".
   gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
   const {id,branch,commit}=await publishWith(h,gh,readme);
@@ -569,7 +585,7 @@ test('tests with binary fixtures by two contributors: neutral references, exact 
  const {gh}=world();
  const h=await startHub({fake:gh});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   // alice starts and is lost after a checkpoint; bob finishes.
   const alice=h.pairNode({login:'alice',id:7}),bob=h.pairNode({login:'bob',id:8});
   const a=await h.connect(alice);
@@ -602,8 +618,8 @@ test('tests with binary fixtures by two contributors: neutral references, exact 
   expect(gh.comments.get('octo/project#6')??[]).toEqual([]);
   expect(roomOf(h,id)).toContain(`Draft revision 1 published as ${pull.html_url}`);
   expect(reportOf(h,id)).not.toContain('**Note:**');
-  // The request is met for now: the label comes off; the issue stays open for a fix.
-  expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual([]);
+  // The issue stays open for a fix, and its labels are left as they were (labels ask for nothing since 1.5.0).
+  expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual(['kinetic:fix']);
   expect(h.hub.coord.task(id)).toMatchObject({pull_url:pull.html_url,scope:'tests',publish_error:null});
  }finally{await h.stop()}
 });
@@ -674,7 +690,7 @@ test('an issue titled with a closing keyword: partial work closes nothing, a fix
   gh.items.get('octo/project')![0]!.title='Fixes #6 regression, closes #7';
   const h=await startHub({fake:gh});
   try{
-   await h.hub.start();
+   await begin(h,gh);
    const {pull,commit}=await publishWith(h,gh,patch,output);
    expect(pull!.title.replaceAll('\u200b','')).toBe(`${closes.length?'Fix':'Docs for'} #6: Fixes #6 regression, closes #7`);
    expect(commit!.message.split('\n')[0]).toBe(pull!.title);
@@ -687,7 +703,7 @@ test('partial work stays partial after its patch is compacted: pr_status does no
  const {gh}=world();
  const h=await startHub({fake:gh,prStatus:{delayMs:0}});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const {id,pull}=await publishWith(h,gh,readme);
   expect(h.hub.coord.task(id)!.scope).toBe('docs');
   // 31 days on, retention empties the patch the scope was read from.
@@ -703,7 +719,7 @@ test('a GitHub error while checking an earlier attempt\'s commit does not lose t
  const {gh}=world();
  const h=await startHub({fake:gh});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const {id,branch,pull}=await publishWith(h,gh,readme);
   h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[roomOfTask(h.db,id)]);
   h.db.run('UPDATE task SET published_at=NULL,pull_url=NULL,comment_url=NULL WHERE id=?',[id]);
@@ -719,7 +735,7 @@ test('a GitHub error while checking an earlier attempt\'s commit does not lose t
 test('a force waiter cannot publish a replacement attempt; joined callers also revalidate',async()=>{
  const {gh}=world(),h=await startHub({fake:gh});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const id=await finish(h,readme.replace('-# Project','-# Missing'));
   await h.hub.publish.idle();
   expect(h.hub.coord.task(id)!.publish_error).toStartWith('Patch rejected: Hunk does not apply');
@@ -746,7 +762,7 @@ test('a writer given on an issue whose draft is published continues the draft: n
  const {gh}=world();
  const h=await startHub({fake:gh});
  try{
-  await h.hub.start();
+  await begin(h,gh);
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
   await c.request('ready',{agents:1,projects:'all',drafts:true});
   const a=await c.next('task.assign');

@@ -6,7 +6,6 @@ import {applyPatch,blobId,patchContained,PatchError} from './patch';
 import {references,scopeKey,scopeOf,type Scope} from './scope';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
-import {roleFor} from './github-events';
 import type {Store} from './store';
 import {latestRevision,liveDraft,type Draft,type Drafts} from './drafts';
 
@@ -370,12 +369,6 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return {url:pull.html_url,fresh:ref.status===404,residual,sha};
  }
 
- async function unlabel(t:Task,inst:number){
-  for(const name of [`kinetic:${t.role}`,...(roleFor('kinetic','issue')===t.role?['kinetic']:[])]){
-   const r=await app!.installationCall(inst,'DELETE',`/repos/${t.repo}/issues/${t.number}/labels/${name}`); // role names are [a-z0-9-]: safe in a path
-   if(r.status!==200&&r.status!==404)log({level:'warn',job:'publish',task:t.id,label:name,status:r.status});
-  }
- }
  // Why a retry or a resumption at start would publish something nobody wants any more: the result is
  // for an older head, a newer task on the item replaced it, the item is closed, the issue already has a
  // pull request that fixes it (open or merged), or it finished too long ago. Only task_republish
@@ -607,11 +600,6 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      return;
     }
    }
-   // An issue's label asked for this work; with a pull request opened the request is met, so the
-   // label comes off (merging a fix closes the issue: the pull request says "Fixes #N"; partial work
-   // leaves it open, and labelling it again asks for more). A pull request keeps its label, so a new
-   // push gets a fresh review.
-   if(t.kind==='issue'&&pull)await unlabel(t,inst);
    if(!currentResult(t))return;
    store.write(()=>{
     report(t,[pull?`Proposed change: ${pull}`:'',detail].filter(Boolean).join('\n\n'));

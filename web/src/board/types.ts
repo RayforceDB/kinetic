@@ -42,6 +42,8 @@ export type Activity = {
   label?: string; merged?: boolean; review?: string; check?: string; conclusion?: string; checks?: string; task?: number; item?: number; text?: string;
   /** action.* events: by is the token that acted, scope says whether it is the lead's or an operator's ("brain": the lead's, before 1.2.0). */
   scope?: "lead" | "brain" | "operator"; method?: string; event?: string; role?: string; added?: string[]; removed?: string[]; forced?: boolean;
+  /** action.item_give from 1.5.0: the task it opened on the hub (nothing went to GitHub but a public note's comment: github); action.item_withdraw: the tasks it cancelled; via board: a person on the board. */
+  given?: string; cancelled?: string[]; github?: boolean; via?: string;
 };
 /** kind "brain" is the lead (or an operator's token, or the hub itself: name "hub") on the wire in 1.2; "lead" is accepted too.
  *  A token's newer messages say which it was (scope) and, for a lead token with one, its GitHub login when it posted (github). */
@@ -143,9 +145,14 @@ export type TaskDetail = {
   waiting: Waiting[];
   /** What the coordinator asked of this task past its role (task_instruct, item_give): '' for none; null when the viewer may not see the thread. */
   instructions: string | null;
+  /** Why it was given, who opened it (origin), the work its instructions refer to and its scope: for those who see the thread, else null. */
+  brief?: TaskBrief | null;
   /** Operators only: what tokens did through the App to the task's item and its pull request (action.* events). */
   actions?: Activity[];
 };
+/** One piece of referenced work attached to a task (item_give, task_instruct context). */
+export type ContextEntry = { kind: "task" | "message" | "item"; ref: string; title: string; text: string; url?: string; note?: string };
+export type TaskBrief = { why: string | null; origin: string | null; context: ContextEntry[]; scope: "partial" | "fix" | null };
 export type Role = {
   name: string;
   /** The project the role belongs to (it wins over a hub-wide role of that name there); null: hub-wide. */
@@ -153,7 +160,6 @@ export type Role = {
   prompt: string;
   version: number;
   updated_at: number;
-  label: string;
   /** A hub-wide role of Kinetic's catalog, its prompt the catalog's: the hub keeps it up to date. */
   builtin: boolean;
   /** writes: its tasks change the code (one writer per item, its result a draft revision); reads: they report. */

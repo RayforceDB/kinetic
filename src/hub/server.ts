@@ -133,14 +133,14 @@ export function createHub(options:Options){
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
  const capacity=makeCapacity(store,coord,()=>release.latest());
-  const items=projectItems(options.db,app,{now,log});
+  const items=projectItems(options.db,app,{now,log,coord});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,log});
  const measure=makeMetrics(options.db,now);
  const updates=options.updates&&'dir' in options.updates
   ?hostUpdater({dir:options.updates.dir,current:pkg.version,latest:()=>release.latest(),now})
   :options.updates;
- // Projects on and off: turning one on takes in its labelled items, as at start-up (projects.ts).
+ // Projects on and off: turning one on checks its live tasks against GitHub, as at start-up (projects.ts).
  const switcher=projectSwitch(store,{reconcile:repo=>github.reconcileProject(repo),log});
  // The lead's role_define and project_set ask the operators (proposals.ts).
  // Findings agents report outside their task, and retrospectives of drafts that ended (findings.ts, retro.ts).

@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {verdictOf} from './coordinator';
 import {createToken} from './tokens';
-import {fakeGitHub,shipDraft,startHub,type StartedHub} from './testing';
+import {fakeGitHub,give,shipDraft,startHub,type StartedHub} from './testing';
 import {changedFiles,dependsOn,linkedIssues} from './prs';
 import {prune,DAY,JOURNAL_DAYS} from './retention';
 import {spread} from './metrics';
@@ -38,8 +38,9 @@ test('pr_status: roles and verdicts at the head, checks, reviews, dependencies, 
   h.hub.coord.defineRole('audit','Audit the change.');
   h.hub.rules.define('gate',{on:['pull_request.opened'],roles:[{role:'audit'}]});
   await h.hub.start();
+  await give(h,repo,5,'review');
   const token=createToken(h.db,'brain');
-  // The review the label asked for is queued; the audit the rule wants has not run; #7 is not merged.
+  // The review given is queued; the audit the rule wants has not run; #7 is not merged.
   let s=await h.tool(token,'pr_status',{repo,number:5});
   expect(s).toMatchObject({repo,number:5,state:'open',kinetic:false,head:{sha:B,ref:'speed'},labels:['kinetic'],linked_issues:[6],
    depends_on:[{number:7,why:'body',state:'open',merged:false}],required_roles:['audit'],missing_roles:['audit'],
@@ -401,11 +402,10 @@ test('metrics: merged fixes, lead times between stages, queue wait, rework and w
  try{
   await h.hub.start();
   const token=createToken(h.db,'brain');
-  // The issue is opened, labelled 10 s later; an agent takes it after 20 s more and finishes in 60 s.
+  // The issue is opened, given to agents 10 s later; an agent takes it after 20 s more and finishes in 60 s.
   await h.webhook('issues',gh.payload('opened',repo,6));
   now+=10_000;
-  gh.items.get(repo)![0]!.labels=['kinetic:fix'];
-  await h.webhook('issues',gh.payload('labeled',repo,6,{label:{name:'kinetic:fix'}}));
+  await give(h,repo,6,'fix');
   now+=20_000;
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
   await c.request('ready',{agents:1,projects:'all'});
@@ -506,6 +506,7 @@ test("pr_status links a Kinetic fix's issue, not one its partial work leaves ope
  const h=await startHub({fake:gh,prStatus:{delayMs:0}});
  try{
   await h.hub.start();
+  for(const n of [6,9])await give(h,repo,n,'fix');
   const token=createToken(h.db,'brain');
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
   await c.request('ready',{agents:2,projects:'all'});

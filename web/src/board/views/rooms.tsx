@@ -8,6 +8,7 @@ import { roomPath, taskPath } from "../route";
 import type { Card, Delivery, Message, MessageKind, RoomInfo, Route } from "../types";
 import { AgentMark, Empty, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
 import { RoomTile } from "./everything";
+import { TopicBrief } from "../brief";
 
 /** The item a room is about, as a key: a task thread and its item's room share it. */
 const itemKey = (r: RoomInfo) => (r.item ? `${r.item.repo.toLowerCase()}#${r.item.number}` : null);
@@ -447,6 +448,7 @@ function useTopics(messages: Message[], tasks: Card[]): Topic[] {
 
 function TopicHead({ t, open, onToggle, onOpen }: { t: Topic; open: boolean; onToggle: () => void; onOpen?: () => void }) {
   const c = t.task;
+  const [brief, setBrief] = useState(false);
   const st = c ? topicState(c) : null;
   const who = c?.live?.login ? `@${c.live.login}` : c?.contributors.length ? c.contributors.map((l) => "@" + l).join(", ") : null;
   const last = t.messages.at(-1);
@@ -468,7 +470,8 @@ function TopicHead({ t, open, onToggle, onOpen }: { t: Topic; open: boolean; onT
         <span className="topic-meta muted">{t.messages.length} message{t.messages.length === 1 ? "" : "s"}{t.messages.length ? ` · ${ago(t.last)}` : ""}</span>
       </button>
       {!open && last && <p className="topic-preview"><Speaker from={last.from} compact /> <span>{last.text.slice(0, 140)}{last.text.length > 140 ? "…" : ""}</span></p>}
-      {typeof t.key === "number" && <span className="topic-links">{onOpen && <button type="button" className="link-btn" onClick={onOpen}>Only this topic</button>}<Link to={taskPath(t.key)}>Task</Link></span>}
+      {typeof t.key === "number" && <span className="topic-links"><button type="button" className="link-btn" aria-expanded={brief} onClick={() => setBrief(!brief)} title="The task's instructions, why it was given and the work it refers to">{brief ? "Hide the brief" : "Brief"}</button>{onOpen && <button type="button" className="link-btn" onClick={onOpen}>Only this topic</button>}<Link to={taskPath(t.key)}>Task</Link></span>}
+      {typeof t.key === "number" && brief && <TopicBrief task={t.key} />}
     </div>
   );
 }

@@ -1,24 +1,27 @@
 import type {Database} from 'bun:sqlite';
 import {isRepo,isRoleName} from '../shared/bus';
 import type {GitHubApp} from './github-app';
-import {defaultRole,LABEL} from './github-events';
+import {defaultRole,pullOpening} from './github-events';
 import {checksState,excerpt} from './item-events';
 import {isPaused} from './registry';
-import {pausedText} from './coordinator';
+import {pausedText,Refused,type Coordinator,type Opening,type Origin} from './coordinator';
+import {publishedWriter} from './drafts';
+import type {ContextEntry} from '../shared/context';
 
 // A project's open issues and pull requests as the board shows them (HUB.md,
 // Giving work to agents from the board): read from GitHub with the App's
 // installation token, kept for a minute and dropped at once when a webhook
-// says an item changed. Maintainers and operators give an item to agents by
-// adding the label `kinetic` or `kinetic:ROLE` through the App, and withdraw it
-// by removing the label: the webhook then opens or cancels the task as for a
-// label added on GitHub, so GitHub stays the source of truth.
+// says an item changed. Maintainers and operators (the board), the lead and
+// operator tokens (item_give) give an item to agents: the hub opens the task
+// itself, and GitHub sees nothing until the work is ready (design/room-first.md).
+// Labels ask for nothing since 1.5.0; labelsClean takes Kinetic's old ones away.
 
 export type Item={number:number,kind:'pr'|'issue',title:string,labels:string[],author:string|null,url:string,updated_at:string|null,draft:boolean,comments:number,state:'open'|'closed'};
 export type ItemState='open'|'closed'|'all';
 const freshMs=60_000,maxPages=5,perPage=100;
 export class ItemsError extends Error{constructor(readonly code:'denied'|'invalid'|'not-found'|'unavailable',message:string){super(message)}}
-export const isKineticLabel=(l:string)=>l===LABEL||/^kinetic:[a-z][a-z0-9-]{0,31}$/.test(l);
+// Kinetic's labels before 1.5.0 (kinetic, kinetic:ROLE): they open and cancel nothing any more.
+export const isKineticLabel=(l:string)=>/^kinetic(:.*)?$/i.test(l);
 
 // Mass mentions are neutralised: team mentions always, and every mention when there are more than three.
 export function quiet(text:string){
@@ -29,7 +32,11 @@ export function quiet(text:string){
 }
 export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Posted by Kinetic's coordinator for this hub.</sub>`;
 
-export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void}={}){
+// How a give opens its task: who asks, and the context and scope it comes with (item_give).
+export type Giving={origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix'};
+export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
+ // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
+ coord?:Pick<Coordinator,'open'|'cancelItem'|'currentHead'>}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
  const cache=new Map<string,{items:Item[],at:number,truncated:boolean}>();
  const pending=new Map<string,Promise<{items:Item[],at:number,truncated:boolean}>>();
@@ -147,13 +154,16 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    return {repo:p.full_name,paused:isPaused(db,p.full_name),fetched_at:c.at,truncated:c.truncated,items:c.items.map(i=>({...i,tasks:(tasks.get(i.number)??[]).slice(0,5),
     ...i.kind==='pr'&&results.has(i.number)?{result_of:results.get(i.number)}:{}}))};
   },
-  // Adds `kinetic` (role omitted) or `kinetic:ROLE`; the webhook opens the task. When the label is
-  // already there and no task of that role is live, it is taken off and put back, so the webhook asks
-  // for the work again. before(): run once the item is known to be open, before the label is added.
-  // before: called with the item's kind once it is known and before any label changes; it may throw to stop.
-  async give(repo:string,number:number,role?:string,before?:(kind:'pr'|'issue',role:string)=>void){
+  // Opens the task for (item, role) on the hub: role omitted is the default for its kind (review for a
+  // pull request, fix for an issue). GitHub is only read (the item, its head or the default branch's
+  // commit); nothing is written there. A live task of the role at the same head is the answer
+  // (created: false). before: called with the item's kind and role once the item is known to be open,
+  // before anything opens; it may throw to stop.
+  async give(repo:string,number:number,role?:string,before?:(kind:'pr'|'issue',role:string)=>void,how:Giving={origin:'operator'}){
    const p=project(repo);
    need();
+   const coord=options.coord;
+   if(!coord)throw new ItemsError('unavailable','Giving work is not available here');
    if(isPaused(db,p.full_name))throw new ItemsError('invalid',pausedText(p.full_name));
    if(role!==undefined&&(!isRoleName(role)||!roleExists(role,p.full_name)))throw new ItemsError('invalid',`No role ${role} for ${p.full_name}`);
    const item=await call(p.installation_id,'GET',`/repos/${p.full_name}/issues/${number}`);
@@ -162,40 +172,90 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    if(i?.state!=='open')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
    const name=role??defaultRole[kind];
    if(role===undefined&&!roleExists(name,p.full_name))throw new ItemsError('invalid',`The default role for a ${kind==='pr'?'pull request':'issue'}, ${name}, is not defined`);
-   const label=role===undefined?LABEL:`kinetic:${role}`;
-   const labels:string[]=(i.labels??[]).map((l:any)=>typeof l==='string'?l:l?.name);
-   const task=live(p.full_name,number,name);
+   let o:Omit<Opening,'role'>|null;
+   if(kind==='pr'){
+    const pr=await call(p.installation_id,'GET',`/repos/${p.full_name}/pulls/${number}`);
+    if(pr.status!==200)throw new ItemsError('unavailable',`Could not read ${p.full_name}#${number}: GitHub answered ${pr.status}`);
+    o=pullOpening(p.full_name,pr.body as Record<string,any>);
+   }else{
+    // The commit to start from: the default branch as it is now, so the final patch applies to a known commit.
+    const r=await call(p.installation_id,'GET',`/repos/${p.full_name}`);
+    const branch=r.status===200&&typeof (r.body as any)?.default_branch==='string'?(r.body as any).default_branch as string:'main';
+    const c=await call(p.installation_id,'GET',`/repos/${p.full_name}/commits/${branch}`);
+    const sha=c.status===200&&typeof (c.body as any)?.sha==='string'&&/^[0-9a-f]{40}$/.test((c.body as any).sha)?(c.body as any).sha as string:branch;
+    o={repo:p.full_name,kind:'issue',number,ref:sha,base:branch,target:branch,title:String(i.title??'').slice(0,1024)||`${p.full_name}#${number}`,
+     body:typeof i.body==='string'?i.body:null,authorId:Number.isSafeInteger(i.user?.id)&&i.user.id>0?i.user.id:null};
+   }
+   if(!o)throw new ItemsError('unavailable',`GitHub's answer for ${p.full_name}#${number} lacks its head or base`);
+   const had=live(p.full_name,number,name);
    before?.(kind,name);
-   if(task===null&&labels.includes(label)){
-    // Kinetic labels are letters, digits, dashes and one colon: safe in a path as they are.
-    const r=await call(p.installation_id,'DELETE',`/repos/${p.full_name}/issues/${number}/labels/${label}`);
-    if(r.status!==200&&r.status!==204&&r.status!==404)throw new ItemsError('unavailable',`GitHub answered ${r.status}`);
+   const opening:Opening={...o,role:name,origin:how.origin,...how.context?.length?{context:how.context}:{},...how.scope?{scope:how.scope}:{}};
+   let opened:{id:number,created:boolean};
+   try{opened=coord.open(opening)}
+   catch(e){
+    if(!(e instanceof Refused))throw e;
+    // The hub already knows a newer head (a webhook came first): the work is for that head.
+    const head=kind==='pr'&&e.code==='stale'?coord.currentHead(p.full_name,number):null;
+    if(!head)throw new ItemsError(e.code==='not-found'?'not-found':'invalid',e.message);
+    try{opened=coord.open({...opening,ref:head})}catch(e2){throw e2 instanceof Refused?new ItemsError('invalid',e2.message):e2}
    }
-   if(task===null||!labels.includes(label)){
-    const r=await call(p.installation_id,'POST',`/repos/${p.full_name}/issues/${number}/labels`,{labels:[label]});
-    if(r.status===404||r.status===410)throw new ItemsError('not-found',`No open item #${number} in ${p.full_name}`);
-    if(r.status!==200&&r.status!==201)throw new ItemsError('unavailable',`GitHub answered ${r.status}`);
-   }
-   api.invalidate(p.full_name);
-   return {repo:p.full_name,number,kind,role:name,label,...task!==null?{task}:{}};
+   return {repo:p.full_name,number,kind,role:name,task:opened.id,created:opened.created||had!==opened.id};
   },
-  // Removes the item's Kinetic labels (or only the one asking for role); the webhook cancels its live tasks.
+  // Ends the item's live tasks (or only those of role), on the hub; GitHub is not touched. A writer on a
+  // draft's pull request works on the draft's issue, so withdrawing it there ends that one.
   async withdraw(repo:string,number:number,role?:string){
    const p=project(repo);
+   const coord=options.coord;
+   if(!coord)throw new ItemsError('unavailable','Withdrawing work is not available here');
+   if(role!==undefined&&!isRoleName(role))throw new ItemsError('invalid','role is a role name');
+   // A retro is left to end by itself unless named (coordinator.cancelItem).
+   const ids=(r:string,n:number)=>db.query<{id:number},[string,number,string|null]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND (?3 IS NULL OR role=?3) AND (?3 IS NOT NULL OR role<>'retro') AND state IN ('open','assigned','waiting') ORDER BY id").all(r,n,role??null).map(t=>t.id);
+   const cancelled=ids(p.full_name,number);
+   coord.cancelItem(p.full_name,number,'withdrawn',role);
+   const onIssue=role?publishedWriter(db,{repo:p.full_name,kind:'pr',number,role}):null;
+   if(onIssue){cancelled.push(...ids(onIssue.repo,onIssue.number));coord.cancelItem(onIssue.repo,onIssue.number,'withdrawn',role)}
+   return {repo:p.full_name,number,cancelled:cancelled.map(String)};
+  },
+  // Kinetic's labels from before 1.5.0, taken away (HUB.md, Upgrading to 1.5): every `kinetic` and
+  // `kinetic:*` label the repository defines, with the items (open and closed, as far as GitHub lists them)
+  // that carry it. Dry run by default; apply deletes each label definition, which takes it off every item
+  // with one call per label rather than an unlabeled event per item. Other labels are never touched.
+  async labelsClean(repo:string,apply=false){
+   const p=project(repo);
    need();
-   const now=await call(p.installation_id,'GET',`/repos/${p.full_name}/issues/${number}`);
-   if(now.status!==200)throw new ItemsError('not-found',`No item #${number} in ${p.full_name}`);
-   const kind:'pr'|'issue'=(now.body as any)?.pull_request?'pr':'issue';
-   const labels=((now.body as any)?.labels??[]).map((l:any)=>typeof l==='string'?l:l?.name).filter((l:unknown):l is string=>typeof l==='string'&&isKineticLabel(l))
-    .filter((l:string)=>role===undefined||l===`kinetic:${role}`||(l===LABEL&&defaultRole[kind]===role));
-   const removed:string[]=[];
-   for(const l of labels){
-    const r=await call(p.installation_id,'DELETE',`/repos/${p.full_name}/issues/${number}/labels/${l}`);
-    if(r.status===200||r.status===204||r.status===404)removed.push(l);
-    else throw new ItemsError('unavailable',`GitHub answered ${r.status}`);
+   const full=p.full_name,inst=p.installation_id;
+   const defs:string[]=[];
+   for(let page=1;page<=10;page++){
+    const r=await call(inst,'GET',`/repos/${full}/labels?per_page=100&page=${page}`);
+    if(r.status!==200||!Array.isArray(r.body))throw refused(r,`Could not list the labels of ${full}`);
+    for(const l of r.body as any[])if(typeof l?.name==='string'&&isKineticLabel(l.name))defs.push(l.name);
+    if((r.body as unknown[]).length<100)break;
    }
-   api.invalidate(p.full_name);
-   return {repo:p.full_name,number,removed};
+   const labels:{name:string,items:number[],truncated:boolean,deleted:boolean}[]=[];
+   // A name with characters a request path cannot carry as it is (spaces, %, ...) is reported, not touched.
+   const skipped=defs.filter(n=>!/^[A-Za-z0-9:._-]+$/.test(n));
+   for(const name of defs.filter(n=>!skipped.includes(n))){
+    const on:number[]=[];let truncated=false;
+    for(let page=1;page<=10;page++){
+     const r=await call(inst,'GET',`/repos/${full}/issues?labels=${name}&state=all&per_page=100&page=${page}`,undefined,8*1024*1024);
+     if(r.status!==200||!Array.isArray(r.body))break;
+     for(const i of r.body as any[])if(Number.isSafeInteger(i?.number))on.push(i.number);
+     if((r.body as unknown[]).length<100)break;
+     if(page===10)truncated=true;
+    }
+    let deleted=false;
+    if(apply){
+     const d=await call(inst,'DELETE',`/repos/${full}/labels/${name}`);
+     if(d.status!==204&&d.status!==200&&d.status!==404)throw refused(d,`The label ${name} of ${full} was not deleted (${labels.filter(l=>l.deleted).length} deleted before it)`);
+     deleted=true;
+    }
+    labels.push({name,items:on.sort((a,b)=>a-b),truncated,deleted});
+   }
+   if(apply&&labels.length)api.invalidate(full);
+   return {repo:full,applied:apply,labels,items:[...new Set(labels.flatMap(l=>l.items))].length,...skipped.length?{skipped}:{},
+    note:labels.length?apply?`Deleted ${labels.length} label${labels.length===1?'':'s'}: GitHub took them off every item that had them.`
+     :`Dry run: ${labels.length} label${labels.length===1?'':'s'} would be deleted, which takes ${labels.length===1?'it':'them'} off every item that has ${labels.length===1?'it':'them'}. Run again with apply to do it.`
+     :`${full} has no kinetic labels${skipped.length?' the hub can remove':''}.`};
   },
   // One item whole, for the lead: its text, labels, comments (newest last) and, for a pull request,
   // its branches, size, changed files, reviews, checks and mergeability; with Kinetic's tasks for it.

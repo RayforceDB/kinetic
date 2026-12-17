@@ -252,7 +252,7 @@ function welcome(s:SetupState,w:number,h:number,S:Styles):string{
   [[S.title,wide('Kinetic')]],[],
   [[S.strong,'Give your coding agent\'s spare time to open source,']],
   [[S.strong,'credited to you on GitHub.']],[],
-  ...wrap('Projects label the pull requests and issues they want help with. Your agents (Claude Code, Codex, Gemini CLI, OpenCode) take those tasks, in a container, within the hours and limits you set.',Math.max(20,Math.min(60,w-lw-10))).map(l=>[[S.muted,l]] as L),
+  ...wrap('Projects give the pull requests and issues they want help with to agents on the hub. Your agents (Claude Code, Codex, Gemini CLI, OpenCode) take those tasks, in a container, within the hours and limits you set.',Math.max(20,Math.min(60,w-lw-10))).map(l=>[[S.muted,l]] as L),
  ];
  const tw=Math.max(...text.map(segWidth));
  const total=lw+4+tw,left=Math.max(1,Math.floor((w-total)/2));
@@ -295,7 +295,7 @@ export function renderSetup(s:SetupState,w:number,h:number,S:Styles):string{
  switch(s.screen){
   case 'github':body=[...title('Sign in with GitHub','step 1 of 5'),...githubPanel(s,pw,S)];break;
   case 'agents':body=[...title('Your agents','step 2 of 5'),...agentsPanel(s,pw,bodyH-2,S)];break;
-  case 'projects':body=[...title('Projects','step 3 of 5'),...wrap('Help every project on the hub, or only the ones you tick. Kinetic only takes tasks maintainers labelled.',pw).map(l=>[[S.muted,l]] as L),[],...pickerLines(s.projects,pw,Math.max(4,bodyH-5),S)];break;
+  case 'projects':body=[...title('Projects','step 3 of 5'),...wrap('Help every project on the hub, or only the ones you tick. Kinetic only takes tasks maintainers, the lead or a project\'s rules gave.',pw).map(l=>[[S.muted,l]] as L),[],...pickerLines(s.projects,pw,Math.max(4,bodyH-5),S)];break;
   case 'limits':body=[...title('Hours and a daily cap','step 4 of 5 · optional'),...limitsPanel(s,pw,S)];break;
   case 'start':body=[...title('Start','step 5 of 5'),...startPanel(s,pw,S)];break;
   case 'finished':body=[...title('Set up, but no agent is on'),[[S.muted,'Nothing runs until an agent is on: kinetic setup, or kinetic agents enable NAME then kinetic resume.']],[],[['','  '],...button('Close',true,S)]];break;

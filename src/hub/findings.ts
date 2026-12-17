@@ -10,7 +10,7 @@ import type {Store} from './store';
 // is filed by itself, under any setting: a maintainer of the project or an operator files one as a
 // GitHub issue (finding_file, the board), or the lead proposes it and an operator approves (proposals.ts);
 // or they dismiss it, saying why. A filed finding keeps its issue's URL. A filed issue is an ordinary
-// unlabelled issue: like any other, it becomes work only when someone gives it to agents.
+// plain issue: like any other, it becomes work only when someone gives it to agents.
 //
 // finding.reported  subject the finding id, data {repo, finding, task, new, severity, path, title}
 // finding.filed     subject the finding id, data {repo, finding, url, number, why?, by}

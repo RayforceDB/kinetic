@@ -40,7 +40,7 @@ export function ProjectSwitch({ repo }: { repo: string }) {
   return (
     <>
     <button type="button" role="switch" aria-checked={!off} className={`switch${off ? "" : " on"}`} disabled={busy} onClick={flip}
-      title={off ? "Paused: turn it on to take in its labelled items" : "On: Kinetic works on it; pause to stop new work"}>
+      title={off ? "Paused: turn it on to take in work again" : "On: Kinetic works on it; pause to stop new work"}>
       <span className="switch-knob" aria-hidden="true" /> {off ? "Paused" : "On"}
     </button>
     {error && <span className="error inline small" role="alert">{error}</span>}
@@ -64,7 +64,7 @@ export function Projects() {
       </div>
       {ready && projects.length === 0 ? (
         <Empty pic="badge" title="No projects yet.">
-          <p>A project joins when a maintainer installs the <a href={APP_URL} rel="noopener noreferrer">Kinetic GitHub App</a> on a public repository. It gets a room here, and labelled issues and pull requests become tasks.</p>
+          <p>A project joins when a maintainer installs the <a href={APP_URL} rel="noopener noreferrer">Kinetic GitHub App</a> on a public repository. It gets a room here; its maintainers give issues and pull requests to agents from its page, and the lead and its rules give work too.</p>
         </Empty>
       ) : (
         <ul className="grid-cards">

@@ -10,8 +10,8 @@ import type {GitHubApp} from './github-app';
 //
 // Operators choose which projects Kinetic works on (HUB.md, Projects on and
 // off): paused is the operators' switch, apart from active (whether the App
-// reaches the repository). A paused project takes in no work and gets no
-// labels; its live tasks finish. A repository first registered is paused when
+// reaches the repository). A paused project takes in no work; its live
+// tasks finish. A repository first registered is paused when
 // the hub's default says so (KINETIC_HUB_PROJECTS_DEFAULT); GitHub never
 // changes the switch afterwards.
 

@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {fakeGitHub,shipDraft,startHub} from './testing';
+import {fakeGitHub,give,shipDraft,startHub} from './testing';
 
 const repo='octo/project',user={id:42,login:'maintainer'};
 const patch=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
@@ -10,7 +10,7 @@ for(const [role,position] of [['review','head'],['review','ancestor'],['fix','an
 test(`lost PATCH recovery: ${role} correction ${position}`,async()=>{
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'README.md':'Hello\n','a.ts':'one\n'}});
- gh.items.get(repo)!.push({number:6,title:'Crash',labels:['kinetic:fix'],user});
+ gh.items.get(repo)!.push({number:6,title:'Crash',labels:[],user});
  const fetch=(async(input:string,init:RequestInit={})=>{
   const response=await gh.fetch(input,init);
   return init.method==='PATCH'?Response.json({message:'Bad Gateway'},{status:502}):response;
@@ -19,6 +19,7 @@ test(`lost PATCH recovery: ${role} correction ${position}`,async()=>{
  const h=await startHub({fake:{...gh,fetch},publish:{delays:[]}});
  try{
   await h.hub.start();
+  await give(h,repo,6,'fix');
   const c=await h.connect(h.pairNode({login:'alice',id:7}));
   await c.request('ready',{agents:1,projects:'all'});
   async function finish(patch:string){
@@ -30,9 +31,9 @@ test(`lost PATCH recovery: ${role} correction ${position}`,async()=>{
    return Number(a.task);
   }
   const branch=`kinetic/task-${await finish(patch('a.ts','one','two'))}`,key=`${repo} ${branch}`;
-  const original=gh.refs.get(key)!,pr={head:original,headRef:branch},name=`kinetic:${role}`;
-  gh.items.get(repo)!.push({number:1000,title:'Fix #6',labels:[name],user:{id:99,login:'kinetic[bot]'},pr});
-  await h.webhook('pull_request',gh.payload('labeled',repo,1000,{label:{name}}));
+  const original=gh.refs.get(key)!,pr={head:original,headRef:branch};
+  gh.items.get(repo)!.push({number:1000,title:'Fix #6',labels:[],user:{id:99,login:'kinetic[bot]'},pr});
+  await give(h,repo,1000,role);
   const change=patch('README.md','Hello','Hello!');
   let id:number;
   if(role==='review'){

@@ -56,7 +56,7 @@ export function draftRoom(_db:Database,d:Draft):string|null{
 const note=(emit:Emit,room:string,text:string,o:{kind?:'note'|'question',mentions?:string[]}={})=>
  emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:o.kind??'note',text,mentions:o.mentions??[]},false);
 
-// A writer asked for on a draft's pull request (a person's label, a rule): the draft continues on its
+// A writer asked for on a draft's pull request (a give, a rule): the draft continues on its
 // issue, so the task opens there and its result is the draft's next revision, which draft_publish pushes
 // to the pull request. null when the pull request is no draft's or the role does not write.
 export function publishedWriter(db:Database,o:{repo:string,kind:string,number:number,role:string}){
@@ -215,7 +215,7 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
   });
  }
 
- // What an item_give for (item, role) does about the draft, before any label is added: null goes on;
+ // What an item_give for (item, role) does about the draft, before anything opens: null goes on;
  // already, a read role whose result at the current revision (or head) stands, opens nothing; refuse
  // says why nothing may open. lead: the caller is a lead token (the round budget, already and triage
  // first apply to it); operator: an operator token, whose writer past the budget grants one more round.

@@ -58,9 +58,11 @@ export function scopeSaid(output:string|null):'partial'|'fix'|null{
 }
 
 // The scope of a task's result, from its patch and final message.
-export function scopeOf(t:{kind:string,patch:string,output:string|null}):Scope{
+// scope_given: what the coordinator said with item_give (partial or fix); a partial said by either wins.
+export function scopeOf(t:{kind:string,patch:string,output:string|null,scope_given?:string|null}):Scope{
  if(t.kind!=='issue')return {partial:false};
- const said=scopeSaid(t.output);
+ const out=scopeSaid(t.output),given=t.scope_given==='partial'||t.scope_given==='fix'?t.scope_given:null;
+ const said=out==='partial'||given==='partial'?'partial':out??given;
  if(said==='fix')return {partial:false};
  let paths:string[]=[];
  // Paths only (patchPaths): binaries are not decoded, so the scope stays the same whatever this hub can apply.

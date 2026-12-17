@@ -24,6 +24,7 @@ const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
        kinetic-hub mute [LOGIN|TOKEN] | unmute LOGIN|TOKEN
        kinetic-hub project list | project on OWNER/NAME | project off OWNER/NAME | project ci OWNER/NAME on|off
        kinetic-hub waiting | approve SEQ [TEXT] | deny SEQ [TEXT]
+       kinetic-hub labels clean OWNER/NAME [--apply]  (Kinetic's labels from before 1.5.0: dry run unless --apply)
        kinetic-hub version
 Every command takes --config=FILE or --db=PATH to find the hub.
 
@@ -68,12 +69,12 @@ export async function main(argv:string[]):Promise<number>{
  const args=command==='serve'&&argv[0]!=='serve'?argv:argv.slice(1);
  if(command==='version'||command==='--version'){console.log(pkg.version);return 0}
  if(command==='help'||command==='--help'||command==='-h'){console.log(usage);return 0}
- const adminCommands=['role','rule','token','mute','unmute','waiting','approve','deny','project'];
+ const adminCommands=['role','rule','token','mute','unmute','waiting','approve','deny','project','labels'];
  // --prompt-file FILE as well as --prompt-file=FILE (and --model, --effort; token's --github).
  const spaced=['--prompt-file','--file','--model','--effort',...command==='token'?['--github']:[]];
  const joined=args.flatMap((a,i)=>spaced.includes(a)&&args[i+1]!==undefined?[`${a}=${args[i+1]}`]:spaced.includes(args[i-1]!)?[]:[a]);
  const {flags,rest,errors}=parseFlags(joined);
- const extra=({serve:[],init:['force'],check:['offline'],backup:[],health:[],role:['prompt-file','project','model','effort'],rule:['file','project'],token:['lead','brain','github','clear']} as Record<string,string[]>)[command]??(adminCommands.includes(command)?[]:undefined);
+ const extra=({serve:[],init:['force'],check:['offline'],backup:[],health:[],role:['prompt-file','project','model','effort'],rule:['file','project'],token:['lead','brain','github','clear'],labels:['apply']} as Record<string,string[]>)[command]??(adminCommands.includes(command)?[]:undefined);
  if(!extra){say(`Unknown command ${command}.\n\n${usage}`);return 2}
  if(!adminCommands.includes(command)&&rest.length!==(command==='backup'?1:0)){say(usage);return 2}
  const env={...process.env};

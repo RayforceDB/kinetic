@@ -349,7 +349,18 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    return may().then(async can=>{
     if(!can)throw new Refused('denied',w.kind==='anonymous'?'Sign in to give work to agents':`Only maintainers of ${r.repo} and the hub's operators give it work`);
     const n=(r as unknown as {number:number}).number;
-    const done=method==='project.give'?await items.give(r.repo,n,(r as unknown as {role?:string}).role):await items.withdraw(r.repo,n);
+    const role=(r as unknown as {role?:string}).role;
+    // Given on the hub (no label): an operator's or a maintainer's, as the audit trail and the task say.
+    const actor=w.kind==='person'?{login:w.login}:{token:p.name??'token',scope:'operator'};
+    const origin=w.kind==='person'&&!access.operator(w)?'maintainer':'operator';
+    if(method==='project.give'){
+     const done=await items.give(r.repo,n,role,undefined,{origin});
+     store.write(emit=>{emit('action.item_give',`${done.repo}#${n}`,{repo:done.repo,number:n,role:done.role,task:String(done.task),opened:done.created,origin,via:'board',by:actor})});
+     itemsChanged(r.repo);
+     return {...done,task:String(done.task)};
+    }
+    const done=await items.withdraw(r.repo,n);
+    store.write(emit=>{emit('action.item_withdraw',`${done.repo}#${n}`,{repo:done.repo,number:n,cancelled:done.cancelled,via:'board',by:actor})});
     itemsChanged(r.repo);
     return done;
    }).catch(mapped);

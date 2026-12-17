@@ -28,11 +28,9 @@ const node=async(h:StartedHub,login:string,id:number,agents=1)=>{
  await c.request('ready',{agents,projects:'all',drafts:true});
  return c;
 };
-// The lead gives an issue a role, and GitHub's webhook for the label opens it.
-async function give(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,token:string,number:number,role:string,extra:Record<string,unknown>={}){
- const r=await h.tool(token,'item_give',{repo,number,role,why:'A person asked in the room.',...extra});
- if(r.label)await h.webhook('issues',gh.payload('labeled',repo,number,{label:{name:r.label}}));
- return r;
+// The lead gives an issue a role: the hub opens the task itself.
+async function give(h:StartedHub,_gh:ReturnType<typeof fakeGitHub>,token:string,number:number,role:string,extra:Record<string,unknown>={}){
+ return h.tool(token,'item_give',{repo,number,role,why:'A person asked in the room.',...extra});
 }
 async function done(h:StartedHub,c:BusClient,a:any,output:string,patch='',agent?:string){
  await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch,...agent?{agent}:{}});
@@ -87,8 +85,8 @@ test('triage first: the lead\'s writer on an untriaged issue is refused unless t
   // Trivial: the lead says so and why; the why says it.
   const trivial=await give(h,gh,lead,7,'fix',{trivial:true});
   expect(trivial).toMatchObject({role:'fix',why:{value:'Trivial, no triage: A person asked in the room.'}});
-  // Operators and people's labels are not held to it.
-  expect(await h.tool(operator,'item_give',{repo,number:8,role:'fix'})).toMatchObject({role:'fix',label:'kinetic:fix'});
+  // Operators are not held to it.
+  expect(await h.tool(operator,'item_give',{repo,number:8,role:'fix'})).toMatchObject({role:'fix',opened:true,task:expect.any(String)});
  }finally{await h.stop()}
 });
 

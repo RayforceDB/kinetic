@@ -729,6 +729,30 @@ CREATE INDEX IF NOT EXISTS task_item ON task (lower(repo), number);`);
  db=>{
   if(!columns(db,'token').has('github'))db.run('ALTER TABLE token ADD COLUMN github TEXT');
  },
+ // Version 27: work without labels (1.5.0, HUB.md, Giving work to agents). task.origin: who opened a task:
+ // lead, operator or maintainer (item_give, the board), rule (a pipeline rule, a draft round, a retro),
+ // or label-legacy (a kinetic label before 1.5.0; labels open and cancel nothing any more). task.context:
+ // the referenced work the lead attached (JSON, context.ts); task.scope_given: partial or fix, said with
+ // item_give. Live tasks get their origin from what opened them; finished ones keep null. Idempotent, like 22.
+ db=>{
+  if(!db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='task'").get())return;
+  for(const c of ['origin','context','scope_given'])if(!columns(db,'task').has(c))db.run(`ALTER TABLE task ADD COLUMN ${c} TEXT`);
+  const live="state IN ('open','assigned','waiting') AND origin IS NULL";
+  if(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='rule_task'").get())
+   db.run(`UPDATE task SET origin='rule' WHERE ${live} AND id IN (SELECT task FROM rule_task)`);
+  db.run(`UPDATE task SET origin='rule' WHERE ${live} AND role='retro'`);
+  db.run(`UPDATE task SET origin='rule' WHERE ${live} AND parent IS NOT NULL`);
+  if(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='event'").get()){
+   // A live task an item_give asked for: the last give of its item and role before it opened.
+   const gives=db.query<{scope:string|null},[string,string,number]>(`SELECT json_extract(data,'$.by.scope') AS scope FROM event WHERE type='action.item_give'
+    AND subject=? COLLATE NOCASE AND json_extract(data,'$.role')=? AND ts<=? AND json_extract(data,'$.refused') IS NULL AND json_extract(data,'$.already') IS NULL ORDER BY seq DESC LIMIT 1`);
+   for(const t of db.query<{id:number,repo:string,number:number,role:string,created_at:number},[]>(`SELECT id,repo,number,role,created_at FROM task WHERE ${live}`).all()){
+    const g=gives.get(`${t.repo}#${t.number}`,t.role,t.created_at);
+    if(g)db.run('UPDATE task SET origin=? WHERE id=?',[g.scope==='operator'?'operator':'lead',t.id]);
+   }
+  }
+  db.run(`UPDATE task SET origin='label-legacy' WHERE ${live}`);
+ },
 ];
 // finding: a problem agents reported outside their task (FINDING lines), one per (project, key: its path and
 // normalized title); merged_into points at the finding a person merged it into. finding_report: which tasks

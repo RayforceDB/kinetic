@@ -320,7 +320,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    if(ci?.state==='fixing'&&ci.fix_head===sha){
     store.write(emit=>{
      const q=askAboutChecks(emit,d,`the checks of ${d.pull_url} still fail (${failingNames.join(', ')}) at ${sha.slice(0,12)}, the revision fix round ${ci.round} pushed for the failure at ${ci.head.slice(0,12)}. `+
-      'The hub gives one automatic round per failing head: decide whether to give another (draft_round from checks, or a kinetic:fix label on the issue), fix it yourselves, or leave it.');
+      'The hub gives one automatic round per failing head: decide whether to give another (draft_round from checks, or give the issue to fix on the board), fix it yourselves, or leave it.');
      setCi(emit,d,{...ci,head:sha,state:'fix-failed',failed_head:ci.head,failing:failingNames,question:q,since:store.now()});
     });
     return;
@@ -490,7 +490,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    const rev=latestRevision(db,d.id);
    const item=rev&&rules.draftItem(d,rev);
    if(!item?.opening)throw new Refused('invalid',`The draft of ${d.repo}#${d.number} has no revision to continue`);
-   const t=coord.open({...item.opening,role});
+   const t=coord.open({...item.opening,role,origin:x.who.operator?'operator':'lead'});
    if(!t.created)throw new Refused('invalid',`${d.repo}#${d.number} has a live ${role} (task ${t.id}) already`);
    coord.explain(t.id,x.why,x.by);
    const r=attach(d,from,f,t.id,x.by);

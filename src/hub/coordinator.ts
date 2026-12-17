@@ -6,6 +6,7 @@ import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {isPaused,pausedRepos} from './registry';
 import {REQUIREMENTS as REQ} from '../shared/bus';
 import type {Emit,HubEvent,Store} from './store';
+import {isContext,renderContext,type ContextEntry} from '../shared/context';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
 // the event log. Every change is a store.write, so its events commit with it.
@@ -26,7 +27,13 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  model?:string|null,effort?:string|null,
  correction_sha?:string|null,correction?:'pending'|'pushed'|'skipped'|null,corrected_at?:number|null,scope?:string|null,
  // An issue task's draft (drafts.ts) and the revision it starts from (a writer) or reviews; why it was given.
- draft?:number|null,draft_rev?:number|null,why?:string|null};
+ draft?:number|null,draft_rev?:number|null,why?:string|null,
+ // Who opened it (HUB.md, Giving work to agents): lead, operator or maintainer, rule, or label-legacy (a
+ // kinetic label before 1.5.0); null for tasks that ended before origins were kept. context: the
+ // referenced work its coordinator attached (JSON, ContextEntry[]); scope_given: partial or fix, said with item_give.
+ origin?:Origin|null,context?:string|null,scope_given?:'partial'|'fix'|null};
+export type Origin='lead'|'operator'|'maintainer'|'rule'|'label-legacy';
+export const parseContext=(v:string|null|undefined):ContextEntry[]=>{if(!v)return [];try{const c=JSON.parse(v);return isContext(c)?c:[]}catch{return []}};
 export type Verdict='approve'|'changes'|'comment';
 // A result's verdict: its last nonblank line when it reads exactly VERDICT: approve, changes or comment
 // (Markdown emphasis or a code span around it is fine, and so are a full stop or a parenthesis after the
@@ -45,7 +52,9 @@ export type Attempt={task:number,n:number,node:string,account:number|null,login:
  outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null,models?:string|null,
  // What its node ran it with (task.usage): the model's tier, the effort applied, or one asked for its CLI has no option for.
  tier?:string|null,effort?:string|null,effort_unsupported?:string|null};
-export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null};
+export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null,
+ // Who asks (default rule), and what the task is given with when it opens: context and scope (item_give).
+ origin?:Origin,context?:ContextEntry[],scope?:'partial'|'fix'};
 // Why a paused project refuses new work.
 export const pausedText=(repo:string)=>`${repo} is paused on this hub: Kinetic takes in no new work there until an operator turns it on`;
 export class Refused extends Error{constructor(readonly code:'denied'|'stale'|'invalid'|'not-found',message:string){super(message)}}
@@ -82,6 +91,8 @@ export const reviewers=<N extends {pin:string}>(eligible:N[],writer:string|null)
  writer!==null&&eligible.some(n=>n.pin!==writer)?eligible.filter(n=>n.pin!==writer):eligible;
 // Whether a node said in ready that it applies drafts (detail.drafts).
 export const draftsOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.drafts===true}catch{return false}};
+// Whether a node said in ready that it renders context and scope itself (detail.context, 1.5.0).
+export const contextOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.context===true}catch{return false}};
 // The toolchains a node reported in ready (detail.tools), or null when it did not say.
 export const toolsOf=(detail:string|null|undefined):Tools|null=>{try{const d=JSON.parse(detail||'{}');return d&&typeof d.tools==='object'&&d.tools&&!Array.isArray(d.tools)?d.tools as Tools:null}catch{return null}};
 // The agents a node reported in ready (detail.agents_detail), or null when it did not say.
@@ -335,10 +346,12 @@ export function coordinator(store:Store,origin?:string){
     }
     if(old)stop(emit,old,'superseded','superseded');
     const title=clip(o.title,1024)||`${o.repo}#${o.number}`,body=o.body==null?null:clip(o.body,60*1024);
-    const {id}=db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,base,target,role,title,body,author_id,state,created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,'open',?) RETURNING id`).get(o.repo,o.kind,o.number,o.ref,o.base??null,o.target??null,o.role,title,body,o.authorId??null,store.now())!;
+    const {id}=db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,base,target,role,title,body,author_id,state,created_at,origin,context,scope_given)
+     VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?) RETURNING id`).get(o.repo,o.kind,o.number,o.ref,o.base??null,o.target??null,o.role,title,body,o.authorId??null,store.now(),
+     o.origin??'rule',o.context?.length?JSON.stringify(o.context):null,o.scope??null)!;
     if(from)db.run('UPDATE task SET draft=?,draft_rev=?,patch=? WHERE id=?',[from.draft,from.rev,from.writer?from.patch:'',id]);
-    emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,...from?{draft:from.draft,revision:from.rev}:{}},true);
+    emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,origin:o.origin??'rule',...from?{draft:from.draft,revision:from.rev}:{}},true);
+    if(o.context?.length||o.scope)emit('task.context',String(id),{context:o.context??[],...o.scope?{scope:o.scope}:{}},false);
     if(old)emit('task.superseded',String(old.id),{by:String(id)},true);
     ensureRoom(emit,store,{id,repo:o.repo,number:o.number,parent:null});
     // Why it was given (item_give from the lead), kept until the webhook opened it.
@@ -450,6 +463,27 @@ export function coordinator(store:Store,origin?:string){
    return store.write(emit=>{
     if(!task(id))throw new Refused('not-found','No such task');
     explainIn(emit,id,why,by);
+   });
+  },
+  // The referenced work (and scope) one live task is given with, replacing what it had: private like its
+  // instructions. An agent working now gets it at once, as a note in its thread (to and message, as instruct).
+  setContext(id:number,context:ContextEntry[]|undefined,scope:'partial'|'fix'|undefined,by?:By){
+   return store.write(emit=>{
+    const t=task(id);
+    if(!t)throw new Refused('not-found','No such task');
+    if(!['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is ${t.state}; context is for live tasks`);
+    if(context!==undefined)db.run('UPDATE task SET context=? WHERE id=?',[context.length?JSON.stringify(context):null,id]);
+    if(scope!==undefined)db.run('UPDATE task SET scope_given=? WHERE id=?',[scope,id]);
+    const now=task(id)!;
+    emit('task.context',String(id),{context:parseContext(now.context),...now.scope_given?{scope:now.scope_given}:{},...by?{by}:{}},false);
+    const running=db.query<{n:number,node:string},[number]>('SELECT n,node FROM attempt WHERE task=? AND outcome IS NULL').get(id);
+    if(!running)return {task:String(id)};
+    const who=by&&'token' in by?by.token:by&&'login' in by?by.login:'hub';
+    const rendered=renderContext(parseContext(now.context),now.scope_given);
+    const text=rendered?`The coordinator gave this task ${context!==undefined?'context':'a scope'}:\n\n${rendered}`:'The coordinator withdrew the context it gave this task.';
+    const room=roomOfTask(db,id);
+    const message=emit('room.message',room,{from:by&&'login' in by?{kind:'person',login:by.login}:{kind:'brain',name:who},kind:'note',text:clip(text,16*1024-64),mentions:[],...itemOf(room)?{task:id}:{}},false);
+    return {task:String(id),to:{task:id,attempt:running.n,node:running.node},message};
    });
   },
   // What the coordinator asks of one live task past its role: private, given to every attempt with
@@ -674,6 +708,18 @@ export function coordinator(store:Store,origin?:string){
    // Continuity: the agent CLI that wrote the revision a writer continues, which its node prefers.
    const last=continues(t);
    if(last?.agent&&isAgent(last.agent))assign.prefer_agent=last.agent;
+   // Referenced work and scope (item_give context and scope): fields for nodes that render them, text after
+   // the instructions for older ones.
+   const ctx=parseContext(t.context),scope=t.scope_given==='partial'||t.scope_given==='fix'?t.scope_given:null;
+   if(ctx.length||scope){
+    const node=attempt(id,n)?.node;
+    const detail=node?db.query<{detail:string},[string]>('SELECT detail FROM node WHERE pin=?').get(node)?.detail:null;
+    if(contextOf(detail)){if(ctx.length)assign.context=ctx;if(scope)assign.scope=scope}
+    else{
+     const text=renderContext(ctx,scope);
+     assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
+    }
+   }
    // Done is agreed before code: the issue's triage's acceptance criteria, for its writers and reviews.
    if(t.parent===null&&t.kind==='issue'&&t.role!=='triage'){
     const tr=triageOf(db,t.repo,t.number),accept=acceptanceSaid(tr?.output);

@@ -11,6 +11,7 @@ import { AgentMark, Avatar, Decide, Empty, itemUrl, Link, Rich, Section, Speaker
 import { Journal } from "../journal";
 import { Composer, Thread } from "./rooms";
 import { ActivityList } from "./items";
+import { Brief, ContextList } from "../brief";
 
 const OUTCOME: Record<string, string> = {
   done: "finished the task",
@@ -132,7 +133,7 @@ export function TaskView({ id }: { id: number }) {
           </Section>
         )}
 
-        {d.instructions ? <Instructions d={d} text={d.instructions} /> : null}
+        {d.instructions || d.brief?.why || d.brief?.context.length || d.brief?.scope ? <Instructions d={d} text={d.instructions ?? ""} /> : null}
 
         <Section title="Who worked on it" id="t-hops" icon={KindIcon.handoff}><Handoffs d={d} /></Section>
 
@@ -158,8 +159,8 @@ export function TaskView({ id }: { id: number }) {
         )}
 
         {d.actions && d.actions.length > 0 && (
-          <Section title={`Done through the App · ${d.actions.length}`} id="t-actions" icon={L.Bot}>
-            <p className="quiet small">What the lead and operators did on GitHub to this task's item and its pull request. Only operators see this.</p>
+          <Section title={`Done by the lead and operators · ${d.actions.length}`} id="t-actions" icon={L.Bot}>
+            <p className="quiet small">What the lead, operators and maintainers did to this task's item and its pull request: work given or withdrawn on the hub, and what went to GitHub through the App (merges, reviews, comments, labels). Only operators see this.</p>
             <ActivityList activity={d.actions} />
           </Section>
         )}
@@ -219,7 +220,9 @@ function Instructions({ d, text }: { d: TaskDetail; text: string }) {
     <Section title="Instructions for this task" id="t-instr" icon={L.ClipboardList}
       action={last ? <span className="muted small">{who ? `${who}, ` : ""}{ago(last.ts)}</span> : undefined}>
       <p className="quiet small">From the coordinator, for this task only: the agent gets them right after its role's prompt, and a change reaches a working agent at once. Private, like the thread.</p>
-      <pre className="prompt-view instr-view">{text}</pre>
+      <Brief brief={d.brief ?? null} />
+      {text ? <pre className="prompt-view instr-view">{text}</pre> : null}
+      {d.brief?.context.length ? <ContextList context={d.brief.context} /> : null}
     </Section>
   );
 }

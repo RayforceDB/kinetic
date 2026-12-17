@@ -3,7 +3,7 @@ import {activeReason} from './settle';
 import {roomOfTask} from './room-names';
 import {Database} from 'bun:sqlite';
 import {createToken} from './tokens';
-import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
+import {fakeGitHub,give as giveItem,startHub,type BusClient,type StartedHub} from './testing';
 import {migrations,schemaVersion,userVersion} from './schema';
 import {patchFiles} from './drafts';
 import {DAY,prune} from './retention';
@@ -20,10 +20,12 @@ const rev2=rev1+diff('README.md','# Project','# Project!');
 async function world(o:{rounds?:number,rules?:boolean}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
- gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:['kinetic:fix'],user});
+ gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
  const h=await startHub({fake:gh,operators:['boss'],...o.rounds!==undefined?{drafts:{rounds:o.rounds}}:{}});
  if(o.rules!==false)h.hub.rules.define('gate',{on:'draft.revised',roles:[{role:'review'}]});
  await h.hub.start();
+ // A maintainer gives the issue to fix on the board (labels ask for nothing since 1.5.0).
+ await giveItem(h,repo,6,'fix');
  const lead=createToken(h.db,'morsel',Date.now(),'brain');
  return {gh,h,lead};
 }
@@ -39,11 +41,9 @@ async function finish(h:StartedHub,c:BusClient,output:string,patch:string){
  await Bun.sleep(20);
  return a;
 }
-// The lead gives the issue a role, and GitHub's webhook for the label opens it.
-async function give(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,token:string,role:string,why='Review found the bound check missing.'){
- const r=await h.tool(token,'item_give',{repo,number:6,role,why});
- if(r.label)await h.webhook('issues',gh.payload('labeled',repo,6,{label:{name:r.label}}));
- return r;
+// The lead gives the issue a role: the hub opens the task itself.
+async function give(h:StartedHub,_gh:ReturnType<typeof fakeGitHub>,token:string,role:string,why='Review found the bound check missing.'){
+ return h.tool(token,'item_give',{repo,number:6,role,why});
 }
 
 test('an issue\'s result is a draft revision: reviewed inside Kinetic on drafts-capable nodes, revised, then published once as one pull request',async()=>{
@@ -76,7 +76,7 @@ test('an issue\'s result is a draft revision: reviewed inside Kinetic on drafts-
   expect(await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Again.'})).toEqual({repo,number:6,role:'review',already:{task:String(review.id),verdict:'changes',revision:1}});
   // The writer continues the draft from revision 1: its result is revision 2, the old review is stale.
   const given=await give(h,gh,lead,'fix');
-  expect(given).toMatchObject({role:'fix',why:{pending:true}});
+  expect(given).toMatchObject({role:'fix',opened:true,why:{task:expect.any(String)}});
   const writer=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='fix')!;
   expect(writer).toMatchObject({draft_rev:1,patch:rev1,why:'Review found the bound check missing.'});
   expect(events(h,'room.message').some(e=>(e.subject===roomOfTask(h.db,writer.id)&&(e.task===undefined||e.task===writer.id))&&e.text==='Why this task: Review found the bound check missing.')).toBe(true);
@@ -317,7 +317,7 @@ test('retention compacts the patches of revisions nothing needs any more, keepin
  }finally{await h.stop()}
 });
 
-test('a writer label on a draft\'s pull request continues the draft on its issue; updating the branch with its base is refused or reported',async()=>{
+test('a writer given on a draft\'s pull request continues the draft on its issue; a label asks for nothing; updating the branch with its base is refused or reported',async()=>{
  const {gh,h,lead}=await world({rules:false});
  try{
   const c=await node(h,'alice',7,true);
@@ -326,17 +326,19 @@ test('a writer label on a draft\'s pull request continues the draft on its issue
   const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`;
   const pr={number:pull.number,title:pull.title,body:pull.body,labels:[] as string[],user:{id:99,login:'kinetic[bot]'},pr:{head:gh.refs.get(key)!,headRef:pull.head}};
   gh.items.get(repo)!.push(pr);
-  const label=async(action:'labeled'|'unlabeled')=>{
-   pr.labels=action==='labeled'?['kinetic:fix']:[];
-   await h.webhook('pull_request',gh.payload(action,repo,pull.number,{label:{name:'kinetic:fix'}}));
-  };
-  // A maintainer labels the pull request: the writer opens on issue #6, from the draft; unlabelled, it stops.
-  await label('labeled');
+  // A kinetic:fix label on the pull request opens nothing (1.5.0).
+  pr.labels=['kinetic:fix'];
+  await h.webhook('pull_request',gh.payload('labeled',repo,pull.number,{label:{name:'kinetic:fix'}}));
+  await expect(c.next('task.assign',300)).rejects.toThrow('No task.assign');
+  expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
+  // A maintainer gives the pull request to fix: the writer opens on issue #6, from the draft; withdrawn, it stops.
+  await giveItem(h,repo,pull.number,'fix');
   const first=await c.next('task.assign');
   expect(first).toMatchObject({kind:'issue',number:6,patch:rev1,draft:{revision:1}});
-  await label('unlabeled');
+  const op=h.token();
+  expect(await h.tool(op,'item_withdraw',{repo,number:pull.number,role:'fix'})).toMatchObject({cancelled:[first.task]});
   expect(h.hub.coord.task(Number(first.task))!.state).toBe('cancelled');
-  await label('labeled');
+  await giveItem(h,repo,pull.number,'fix');
   const a=await c.next('task.assign');
   expect(a).toMatchObject({kind:'issue',number:6,draft:{revision:1}});
   await c.request('task.done',{task:a.task,attempt:a.attempt,output:'More.',patch:rev2});

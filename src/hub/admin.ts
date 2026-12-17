@@ -73,7 +73,7 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
     if(builtin){io.err(builtin);return 1}
     const r=await change('role_remove',{name,...project?{project}:{}},()=>{if(!coord.removeRole(name,undefined,project))throw Error(`No role ${name}${scope}.`);return {removed:name}});
     if(!r)return 1;
-    io.err(`Removed role ${name}${scope}. Labels kinetic:${name} no longer open tasks${project?` in ${project}, unless the hub has a role ${name}`:''}.`);
+    io.err(`Removed role ${name}${scope}. It is no longer given${project?` in ${project}, unless the hub has a role ${name}`:''}.`);
     return 0;
    }
    return usage('role list | role show NAME [--project=OWNER/NAME] | role set NAME --prompt-file=FILE [--model=TIER|none] [--effort=LEVEL|none] [--project=OWNER/NAME] | role rm NAME [--project=OWNER/NAME]');
@@ -127,7 +127,7 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
     if(!r)return 1;
     const name=String(r.repo??repo);
     if(!r.changed)io.err(`${name} is already ${active?'on':'paused'}.`);
-    else io.err(active?`${name} is on: its labelled open items are taken in${reach?'':' when the hub next starts'}, and its queued tasks are handed out.`
+    else io.err(active?`${name} is on: its live tasks are checked against GitHub${reach?'':' when the hub next starts'}, and its queued tasks are handed out.`
      :`${name} is paused: Kinetic takes in no new work there and its queued tasks wait; live tasks finish.`);
     return 0;
    }
@@ -194,6 +194,20 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
    });
    if(!r)return 1;
    io.err(command==='mute'?`Muted ${name}: its messages are refused in every room.`:`Unmuted ${name}.`);
+   return 0;
+  }
+  // Kinetic's labels from before 1.5.0, taken off a repository (labels_cleanup). It needs the GitHub App,
+  // so it runs through the running hub; dry run unless --apply.
+  if(command==='labels'){
+   const [sub,repo]=args;
+   if(sub!=='clean'||!repo||args.length!==2||!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo))return usage('labels clean OWNER/NAME [--apply]');
+   const apply=flags.has('apply');
+   const answer=await viaHub('labels_cleanup',{repo,apply});
+   if(!answer){io.err('labels clean works through the running hub (it reads and changes the repository through the GitHub App): start it, then run this again.');return 1}
+   if(!answer.ok){io.err(answer.text);return 1}
+   const r=JSON.parse(answer.text) as {repo:string,applied:boolean,labels:{name:string,items:number[],truncated:boolean,deleted:boolean}[],note:string};
+   for(const l of r.labels)io.out(`${l.name}\t${r.applied?'deleted':'would delete'}\t${l.items.length?`on ${l.items.map(n=>`#${n}`).join(' ')}${l.truncated?' and more':''}`:'on no item'}`);
+   io.err(r.note);
    return 0;
   }
   if(command==='waiting'){

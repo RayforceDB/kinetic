@@ -852,6 +852,16 @@ body { background: var(--bg); color: var(--ink); }
 *::-webkit-scrollbar-thumb:active { background-color: var(--accent); }
 *::-webkit-scrollbar-corner { background: transparent; }
 .instr-view { max-height: 360px; }
+/* A task's brief (brief.tsx): why, who gave it, its scope and the work it refers to. */
+.brief { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 12px; }
+.brief > div { display: contents; }
+.brief dt { color: var(--muted, #8a8a8a); font-size: 0.8125rem; }
+.brief dd { margin: 0; }
+.context-list { margin-top: 12px; }
+.context-entry { margin-bottom: 12px; }
+.context-entry p { margin: 0 0 4px; }
+.context-text { max-height: 200px; padding: 10px 12px; }
+.topic-brief { margin: 8px 0 4px 26px; }
 
 /* Node statuses, one colour each. */
 .node-card { --st: var(--mute); }

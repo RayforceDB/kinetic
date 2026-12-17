@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
-import {fakeGitHub,startHub,type BusClient,type FakeThread,type StartedHub} from './testing';
+import {fakeGitHub,give,startHub,type BusClient,type FakeThread,type StartedHub} from './testing';
 import {logTail,outcomes,render,type Findings} from './pull-rounds';
 
 // Rounds from GitHub (HUB.md, Reviews and checks on a draft's pull request): people's review threads and a
@@ -16,9 +16,11 @@ const rev2=rev1+diff('README.md','# Project','# Project!');
 async function world(){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
- gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:['kinetic:fix'],user});
+ gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
  const h=await startHub({fake:gh,operators:['boss']});
  await h.hub.start();
+ // A maintainer gives the issue to fix on the board.
+ await give(h,repo,6,'fix');
  const lead=createToken(h.db,'morsel',Date.now(),'brain');
  const c=await h.connect(h.pairNode({login:'alice',id:7}));
  await c.request('ready',{agents:1,projects:'all',drafts:true});
@@ -232,7 +234,7 @@ test('the default branch\'s checks: watched per project by operators only; a red
   const q=events(h,'room.message').find(e=>e.seq===asked[0].question)!;
   expect(q).toMatchObject({subject:`#${repo}`,kind:'question',mentions:['operators','maintainers']});
   expect(q.text).toContain('Kinetic opens no work on the default branch by itself');
-  expect(events(h,'task.opened')).toHaveLength(1);   // the labelled issue's fix, from start-up
+  expect(events(h,'task.opened')).toHaveLength(1);   // the issue's fix, given at the start
  }finally{await h.stop()}
 });
 

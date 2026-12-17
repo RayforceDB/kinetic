@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test';
-import {fakeGitHub,startHub} from './testing';
+import {fakeGitHub,give,startHub} from './testing';
 
 const repo='octo/project',branch='kinetic/task-1';
 const patch='diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n';
@@ -27,8 +27,7 @@ async function setup(syncBeforeReceipt=false){
   return h.hub.coord.task(Number(a.task))!;
  };
  const fix=async(output:string,diff=patch)=>{
-  labels.push('kinetic:fix');
-  await h.webhook('pull_request',gh.payload('labeled',repo,10,{label:{name:'kinetic:fix'}}));
+  await give(h,repo,10,'fix');
   return finish(output,diff);
  };
  const sync=()=>h.webhook('pull_request',gh.payload('synchronize',repo,10));
@@ -50,7 +49,7 @@ test('task.done:fix waits for the correction and reviews only the pushed head',a
  }finally{await h.stop()}
 });
 
-test('a verdict line does not make the persistent fix label replay its own correction',async()=>{
+test('a verdict line does not make a fix replay its own correction',async()=>{
  const {h,head,fix,sync,tasks}=await setup();
  try{
   const t=await fix('Done.\nVERDICT: comment');

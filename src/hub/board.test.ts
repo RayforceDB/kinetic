@@ -199,7 +199,9 @@ test('roles: anyone reads them with their prompts; only operators define or remo
   const list=await anon.request('roles.list',{});
   expect(list.can_edit).toBe(false);
   expect(list.defaults).toEqual({pr:'review',issue:'fix'});
-  expect(list.roles.map((r:any)=>[r.name,r.label,r.builtin,r.default_for])).toEqual([['fix','kinetic:fix',false,['issue']],['review','kinetic:review',false,['pr']]]);
+  expect(list.roles.map((r:any)=>[r.name,r.builtin,r.default_for])).toEqual([['fix',false,['issue']],['review',false,['pr']]]);
+  // Labels ask for nothing since 1.5.0: a role has none.
+  expect(list.roles.every((r:any)=>!('label' in r))).toBe(true);
   // Built in: the catalog's roles where its prompts are in force (the hub's start installs them; this hub did not).
   expect(list.builtin).toEqual(['triage','design','fix','docs','review','verify','benchmark','retro']);
   expect(list.roles.map((r:any)=>r.kind)).toEqual(['writes','reads']);
@@ -248,18 +250,19 @@ test('roles: versions, history, stale edits, refused removal while live, and eve
  }finally{await h.stop()}
 });
 
-test('roles: a role defined on the board gets its label in every project',async()=>{
+test('roles: a role defined on the board creates no label on GitHub',async()=>{
  const {h,fake,people}=await world();
  try{
   const boss=await h.board(people.boss);
   await boss.request('role.define',{name:'docs',prompt:'Write the docs.',base:0});
-  for(let i=0;i<100&&!(fake.labels.get(repo)??[]).includes('kinetic:docs');i++)await Bun.sleep(10);
-  expect(fake.labels.get(repo)).toContain('kinetic:docs');
+  await Bun.sleep(100);
+  expect(fake.labels.get(repo)??[]).toEqual([]);
+  expect(fake.calls.some(c=>c.startsWith(`POST /repos/${repo}/labels`))).toBe(false);
  }finally{await h.stop()}
 });
 
 // A project's open issues and pull requests (HUB.md, Giving work to agents from the board).
-test('project items: anyone lists them; maintainers and operators give and withdraw by label; GitHub stays the source of truth',async()=>{
+test('project items: anyone lists them; maintainers and operators give and withdraw on the hub; nothing is written on GitHub',async()=>{
  const {h,fake,people,id}=await world();
  try{
   const user={id:42,login:'author'};
@@ -282,25 +285,36 @@ test('project items: anyone lists them; maintainers and operators give and withd
    await expect(b.request('project.withdraw',{repo,number:9})).rejects.toMatchObject({code:codes.denied});
   }
   expect(fake.calls.some(c=>c.startsWith('POST /repos/octo/project/issues/')||c.startsWith('DELETE /repos/octo/project/issues/'))).toBe(false);
-  // A maintainer gives the pull request to agents: the label goes on through the App, nothing opens directly.
+  // A maintainer gives the pull request to agents: the hub opens the task itself, no label goes on.
   const before=h.db.query('SELECT COUNT(*) AS n FROM task').get() as {n:number};
   await boards.anon.request('subscribe',{topics:['public','tasks'],since:h.hub.store.head()});
-  expect(await boards.maint.request('project.give',{repo,number:12})).toEqual({repo,number:12,kind:'pr',role:'review',label:'kinetic'});
-  expect(await boards.anon.next('project.items')).toEqual({repo});
+  const given=await boards.maint.request('project.give',{repo,number:12});
+  expect(given).toMatchObject({repo,number:12,kind:'pr',role:'review',created:true});
+  const t12=Number(given.task);
+  expect(h.hub.coord.task(t12)).toMatchObject({repo,number:12,kind:'pr',role:'review',ref:'c'.repeat(40),state:'open',origin:'maintainer'});
+  const audit=h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='action.item_give' ORDER BY seq DESC LIMIT 1").get()!;
+  expect(JSON.parse(audit.data)).toMatchObject({repo,number:12,role:'review',task:String(t12),via:'board',origin:'maintainer',by:{login:'maint'}});
+  for(let i=0;i<20;i++){const e=await boards.anon.next('project.items');if(e.repo===repo)break}
   await expect(boards.maint.request('project.give',{repo,number:12,role:'nope'})).rejects.toMatchObject({code:codes.params});
-  expect(await boards.boss.request('project.give',{repo,number:12,role:'review'})).toEqual({repo,number:12,kind:'pr',role:'review',label:'kinetic:review'});
-  expect(fake.items.get(repo)![1]!.labels).toEqual(['bug','kinetic','kinetic:review']);
-  expect((h.db.query('SELECT COUNT(*) AS n FROM task').get() as {n:number}).n).toBe(before.n);
-  // The list is read again after a change.
-  expect((await boards.anon.request('project.items',{repo})).items[1].labels).toEqual(['bug','kinetic','kinetic:review']);
-  expect(reads()).toBe(2);
-  // Withdrawing removes every Kinetic label and leaves the rest.
-  expect(await boards.maint.request('project.withdraw',{repo,number:12})).toEqual({repo,number:12,removed:['kinetic','kinetic:review']});
+  // Given again while it is live: the same task, now an operator's ask.
+  expect(await boards.boss.request('project.give',{repo,number:12,role:'review'})).toMatchObject({repo,number:12,kind:'pr',role:'review',task:String(t12),created:false});
   expect(fake.items.get(repo)![1]!.labels).toEqual(['bug']);
+  expect((h.db.query('SELECT COUNT(*) AS n FROM task').get() as {n:number}).n).toBe(before.n+1);
+  expect(fake.calls.some(c=>/^(POST|PUT|PATCH|DELETE) \/repos\//.test(c))).toBe(false);
+  // The list shows the task (Kinetic's side is read from the hub; GitHub's is still cached).
+  const again=(await boards.anon.request('project.items',{repo})).items[1];
+  expect(again.labels).toEqual(['bug']);
+  expect(again.tasks[0]).toMatchObject({id:t12,role:'review',state:'open'});
+  expect(reads()).toBe(1);
+  // Withdrawing cancels the live tasks; GitHub is not touched.
+  expect(await boards.maint.request('project.withdraw',{repo,number:12})).toEqual({repo,number:12,cancelled:[String(t12)]});
+  expect(h.hub.coord.task(t12)!.state).toBe('cancelled');
+  expect(fake.items.get(repo)![1]!.labels).toEqual(['bug']);
+  expect(fake.calls.some(c=>/^(POST|PUT|PATCH|DELETE) \/repos\//.test(c))).toBe(false);
   // A webhook about an item drops the cached list and tells the boards.
   await h.webhook('issues',{action:'edited',repository:{id:100,full_name:repo,private:false},installation:{id:7},issue:{number:9,title:'Fix the parser',labels:[{name:'kinetic:fix'}],user}});
   expect(await boards.anon.next('project.items')).toEqual({repo});
   await boards.anon.request('project.items',{repo});
-  expect(reads()).toBe(3);
+  expect(reads()).toBe(2);
  }finally{await h.stop()}
 });

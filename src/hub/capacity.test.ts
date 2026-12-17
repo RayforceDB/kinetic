@@ -179,7 +179,7 @@ test('a task that requires toolchains goes only to a node that has them, and cap
   await h.tool(op,'task_instruct',{task:String(t3),requires:['pkg:libpq-dev']});
   expect((await h.tool(op,'capacity')).queue.notes).toEqual(['1 open task needs pkg:libpq-dev; no free node has it']);
   await expect(h.tool(op,'task_instruct',{task:String(t3),requires:['cobol']})).rejects.toThrow('requires is a list');
-  await expect(h.tool(op,'task_instruct',{task:String(t3)})).rejects.toThrow('Give instructions, requires or both');
+  await expect(h.tool(op,'task_instruct',{task:String(t3)})).rejects.toThrow('Give instructions, requires, context or some of them');
   // Clearing it, the role's default applies (cc and make): still nobody free has them.
   await h.tool(op,'task_instruct',{task:String(t3),requires:[]});
   expect((await h.tool(op,'task_get',{id:String(t3),journal:false})).needs).toEqual(['cc','make']);

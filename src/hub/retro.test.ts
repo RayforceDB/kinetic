@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
-import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
+import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
 
 // Retrospectives (HUB.md, Retrospective): off by default; on, one retro per draft that ends, its
 // RECOMMEND lines collected per project and ranked by how many items said them.
@@ -12,11 +12,12 @@ const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string}
 async function world(retro:boolean){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo});
- for(const number of [6,7])gh.items.get(repo)!.push({number,title:`Issue ${number}`,labels:number===6?['kinetic:fix']:[],user});
+ for(const number of [6,7])gh.items.get(repo)!.push({number,title:`Issue ${number}`,labels:[],user});
  const h=await startHub({fake:gh,operators:['boss'],retro});
  h.hub.coord.defineRole('fix','Fix it.');
  h.hub.coord.defineRole('retro','Look back.');
  await h.hub.start();
+ await give(h,repo,6,'fix');
  return {gh,h};
 }
 async function finish(h:StartedHub,c:BusClient,output:string,patch=''){
@@ -59,8 +60,7 @@ test('a draft that ends gets one retrospective with its record; closing the item
   expect(h.db.query("SELECT COUNT(*) AS n FROM task WHERE role='retro'").get()).toEqual({n:1});
 
   // A second item says one of the same things: it ranks first.
-  gh.items.get(repo)!.find(i=>i.number===7)!.labels.push('kinetic:fix');
-  await h.webhook('issues',gh.payload('labeled',repo,7,{label:{name:'kinetic:fix'}}));
+  await give(h,repo,7,'fix');
   await finish(h,c,'Fixed.',diff('README.md'));
   await close(h,gh,7);
   await finish(h,c,'RECOMMEND: role:fix: Run the focused tests before the whole suite.\nVERDICT: changes');

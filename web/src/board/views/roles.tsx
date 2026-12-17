@@ -1,7 +1,7 @@
 import * as L from "lucide-react";
 import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, GitCompare, Pencil, Plus, Tag, Trash, Undo2 } from "lucide-react";
+import { AlertTriangle, GitCompare, Pencil, Plus, Trash, Undo2 } from "lucide-react";
 import { call, callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
 import { ago, count } from "../format";
 import { go, rolePath } from "../route";
@@ -43,30 +43,16 @@ function useRoles() {
   return { list, error, reload: () => callWhenLive<RolesList>("roles.list").then(setList) };
 }
 
-function LabelChip({ name }: { name: string }) {
-  return <code className="label-chip"><Tag aria-hidden="true" />{name}</code>;
-}
-
-/** How maintainers ask for a role, and which role each kind gets by default. */
-function HowLabels({ defaults }: { defaults: { pr: string; issue: string } }) {
+/** How work is given a role, and which role each kind gets by default. */
+function HowGiven({ defaults }: { defaults: { pr: string; issue: string } }) {
   return (
     <div className="how">
       <div className="how-row">
-        <LabelChip name="kinetic" />
+        <span>Give to agents</span>
         <span className="how-arrow" aria-hidden="true">→</span>
-        <span>on a pull request: <Link to={rolePath(defaults.pr)}><strong className="mono-name">{defaults.pr}</strong></Link></span>
+        <span>on a pull request: <Link to={rolePath(defaults.pr)}><strong className="mono-name">{defaults.pr}</strong></Link>; on an issue: <Link to={rolePath(defaults.issue)}><strong className="mono-name">{defaults.issue}</strong></Link>; or any role you pick</span>
       </div>
-      <div className="how-row">
-        <LabelChip name="kinetic" />
-        <span className="how-arrow" aria-hidden="true">→</span>
-        <span>on an issue: <Link to={rolePath(defaults.issue)}><strong className="mono-name">{defaults.issue}</strong></Link></span>
-      </div>
-      <div className="how-row">
-        <LabelChip name="kinetic:NAME" />
-        <span className="how-arrow" aria-hidden="true">→</span>
-        <span>the role <strong className="mono-name">NAME</strong>, on either</span>
-      </div>
-      <p className="how-note">Maintainers add the label on GitHub; the next free agent takes the task with that role's prompt. The hub creates the label <code>kinetic:NAME</code> in every project when a role is defined (only in its project, for a project's own role), so there is nothing to set up. Removing the label, or closing the item, stops the work.</p>
+      <p className="how-note">Maintainers and operators give an item to agents from its project's page here; the lead gives work too (item_give), and a project's rules open their roles by themselves. The hub opens the task, and GitHub sees nothing until the work is ready. Withdrawing, or closing the item, stops the work. Labels on GitHub ask for nothing.</p>
       <p className="how-note">A role may belong to one project: it serves only that project, and there it wins over a hub-wide role of the same name.</p>
     </div>
   );
@@ -152,7 +138,7 @@ export function Roles() {
                     <h2 className="rcard-name"><Link to={rolePath(r.name, r.project)}>{r.name}</Link></h2>
                     <span className="mono muted">v{r.version}</span>
                   </div>
-                  <div className="rcard-tags"><LabelChip name={r.label} /><RoleTags r={r} /></div>
+                  <div className="rcard-tags"><RoleTags r={r} /></div>
                   <p className="rcard-prompt">{r.prompt}</p>
                   <p className="rcard-foot">
                     <Uses r={r} />
@@ -164,8 +150,8 @@ export function Roles() {
           )}
         </div>
         <aside className="roles-side">
-          <Section title="How maintainers ask for a role" id="r-how" icon={KindIcon.label}>
-            <HowLabels defaults={list?.defaults ?? { pr: "review", issue: "fix" }} />
+          <Section title="How work is given a role" id="r-how" icon={KindIcon.label}>
+            <HowGiven defaults={list?.defaults ?? { pr: "review", issue: "fix" }} />
           </Section>
           {list?.reserve && (
             <Section title="Reserve" id="r-reserve" icon={L.Gauge}>
@@ -258,7 +244,6 @@ export function RoleView({ name, project }: { name: string; project?: string }) 
           <p className="label accent"><Link to="/roles">Roles</Link> <span className="muted">/</span> {role ? `version ${role.version}` : "not defined"}</p>
           <h1 className="repo-title">{name}</h1>
           <div className="rcard-tags head-tags">
-            <LabelChip name={`kinetic:${name}`} />
             {role ? <RoleTags r={role} /> : <Scope project={project ?? null} />}
           </div>
         </div>
@@ -272,7 +257,7 @@ export function RoleView({ name, project }: { name: string; project?: string }) 
       {!role ? (
         <Empty pic="badge" title={removed ? "This role was deleted." : "There is no such role."}>
           <p>
-            {removed ? <>Deleted {ago(removed.ts)}{removed.by ? <> by @{removed.by}</> : null}. Labels <code>kinetic:{name}</code> open no tasks now. </> : null}
+            {removed ? <>Deleted {ago(removed.ts)}{removed.by ? <> by @{removed.by}</> : null}. It is no longer given. </> : null}
             {canEdit && versions.length ? "Restore one of its versions below to define it again. " : null}
             <Link to="/roles">See every role</Link>.
           </p>
@@ -324,13 +309,12 @@ export function RoleView({ name, project }: { name: string; project?: string }) 
             <dl className="facts">
               <div><dt>Version</dt><dd>{role.version}</dd></div>
               <div><dt>Changed</dt><dd title={new Date(role.updated_at).toLocaleString()}>{ago(role.updated_at)}</dd></div>
-              <div><dt>Label</dt><dd><code>{role.label}</code></dd></div>
               <div><dt>Applies to</dt><dd>{role.project ? <>tasks in <Link to={`/p/${role.project}`}>{role.project}</Link> only</> : "every project (unless one has its own role of this name)"}</dd></div>
               <div><dt>Tasks</dt><dd><Uses r={role} /></dd></div>
-              <div><dt>Default for</dt><dd>{role.default_for.length ? role.default_for.map((k) => `${KIND[k]} labelled kinetic`).join(", ") : <span className="muted">none</span>}</dd></div>
+              <div><dt>Default for</dt><dd>{role.default_for.length ? role.default_for.map((k) => `${KIND[k]} given without a role`).join(", ") : <span className="muted">none</span>}</dd></div>
             </dl>
-            <Section title="How maintainers ask for it" id="r-how" icon={KindIcon.label}>
-              <p className="side-note small">Add the label <code>{role.label}</code> to a pull request or an issue{role.default_for.length ? <>, or plain <code>kinetic</code> to {role.default_for.map((k) => k === "pr" ? "a pull request" : "an issue").join(" or ")}</> : null}. A change to the prompt applies to tasks assigned from then on; work already running keeps the prompt it started with.</p>
+            <Section title="How work is given it" id="r-how" icon={KindIcon.label}>
+              <p className="side-note small">Give to agents on a project's page and pick {role.name}{role.default_for.length ? <> (the default for {role.default_for.map((k) => k === "pr" ? "a pull request" : "an issue").join(" and ")})</> : null}; the lead and the project's rules give it too. A change to the prompt applies to tasks assigned from then on; work already running keeps the prompt it started with.</p>
             </Section>
             <AddedByNode />
           </aside>
@@ -340,7 +324,7 @@ export function RoleView({ name, project }: { name: string; project?: string }) 
   );
 }
 
-/** Delete, with what it means: live tasks refuse it, built-in roles leave the plain kinetic label with nothing to open. */
+/** Delete, with what it means: live tasks refuse it, and a default role leaves gives without a role with nothing to open. */
 function DeleteRole({ role, onCancel }: { role: Role; onCancel: () => void }) {
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -365,9 +349,9 @@ function DeleteRole({ role, onCancel }: { role: Role; onCancel: () => void }) {
       ) : (
         <>
           <ul className="danger-list">
-            <li>Labels <code>{role.label}</code> stay on GitHub but open no tasks{role.project ? <> in {role.project}, unless the hub has a role named {role.name}</> : null}.</li>
+            <li>It can no longer be given{role.project ? <> in {role.project}, unless the hub has a role named {role.name}</> : null}, and rules that name it open nothing.</li>
             {role.default_for.map((k) => (
-              <li key={k}><strong>The plain <code>kinetic</code> label on {KIND[k]} opens nothing</strong> until a role named {role.name} exists again.</li>
+              <li key={k}><strong>Giving {KIND[k]} without a role is refused</strong> until a role named {role.name} exists again.</li>
             ))}
             {role.builtin && <li>{role.name} is built in: the hub refuses to remove it and installs it again at every start. Define a project role of the same name to change it for one project.</li>}
             <li>Finished tasks keep it in their record.</li>
@@ -457,7 +441,7 @@ function Editor({ role, initial, existing = [], projects = [], onCancel, onSaved
             <span className="name-row">
               <input value={name} onChange={(e) => setName(e.target.value.toLowerCase())} placeholder="triage" maxLength={32} autoComplete="off" spellCheck={false}
                 aria-invalid={!!name && !!nameProblem} aria-describedby="role-name-help" />
-              <span className="muted small" id="role-name-help">Maintainers will ask for it with <code>kinetic:{name || "NAME"}</code>.</span>
+              <span className="muted small" id="role-name-help">Maintainers, the lead and rules give it by this name.</span>
             </span>
             {name && nameProblem && <span className="error">{nameProblem}</span>}
           </label>

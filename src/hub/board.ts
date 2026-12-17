@@ -1,5 +1,5 @@
 import type {Choice} from '../shared/choices';
-import {redoneSQL} from './coordinator';
+import {parseContext,redoneSQL} from './coordinator';
 import {itemOf,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
 import {redact,type Store} from './store';
@@ -66,11 +66,13 @@ function activityOf(r:Row):Activity{
  const d=JSON.parse(r.data),action=r.type.startsWith('action.');
  const text=d.comment?.excerpt??d.review?.excerpt??(d.action==='opened'||d.action==='edited'?d.body?.excerpt:undefined);
  return {seq:r.seq,ts:r.ts,type:r.type,number:d.number,kind:d.kind??'pr',title:d.title??'',action:d.action??null,
-  by:action?(d.by?.token??null):d.by??d.comment?.author??d.review?.author??null,...action&&d.by?.scope?{scope:d.by.scope}:{},
+  by:action?(d.by?.token??d.by?.login??null):d.by??d.comment?.author??d.review?.author??null,...action&&d.by?.scope?{scope:d.by.scope}:{},
   ...d.label?{label:d.label}:{},...d.merged!==undefined?{merged:d.merged}:{},...d.review?{review:d.review.state}:{},...d.check?{check:d.check.name,conclusion:d.check.conclusion}:{},
   ...d.checks?{checks:d.checks}:{},...d.task&&!action?{task:Number(d.task),item:d.item}:{},...text?{text:String(text).slice(0,300)}:{},
   ...action?{...d.method?{method:d.method}:{},...d.event?{event:d.event}:{},...d.role?{role:d.role}:{},...Array.isArray(d.added)?{added:d.added}:{},
-   ...Array.isArray(d.removed)?{removed:d.removed}:{},...d.forced?{forced:true}:{}}:{},
+   ...Array.isArray(d.removed)?{removed:d.removed}:{},...d.forced?{forced:true}:{},
+   // A give or a withdrawal on the hub (1.5.0): the task it opened or the tasks it cancelled; nothing went to GitHub.
+   ...r.type==='action.item_give'&&d.task?{given:String(d.task)}:{},...Array.isArray(d.cancelled)?{cancelled:d.cancelled}:{},...d.comment?{github:true}:{},...d.via?{via:d.via}:{}}:{},
   url:d.comment?.url??(typeof d.comment==='string'?d.comment:undefined)??d.review?.url??d.url??null};
 }
 
@@ -215,8 +217,9 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const [c]=cards('WHERE t.id=?',id);
    if(!c)return null;
    const sees=access.seesTask(who,id),approves=access.approves(who,id);
-   const t=db.query<{body:string|null,ref:string,base:string|null,output:string|null,published_at:number|null,prompt:string|null,budget_tokens:number|null,instructions:string|null},[number]>(
-    `SELECT body,ref,base,output,CASE WHEN NOT ${redoneSQL} THEN published_at END AS published_at,prompt,budget_tokens,instructions FROM task WHERE id=?`).get(id)!;
+   const t=db.query<{body:string|null,ref:string,base:string|null,output:string|null,published_at:number|null,prompt:string|null,budget_tokens:number|null,instructions:string|null,
+    why:string|null,context:string|null,scope_given:string|null,origin:string|null},[number]>(
+    `SELECT body,ref,base,output,CASE WHEN NOT ${redoneSQL} THEN published_at END AS published_at,prompt,budget_tokens,instructions,why,context,scope_given,origin FROM task WHERE id=?`).get(id)!;
    const attempts=db.query<Record<string,unknown>,[number]>(`SELECT n,login,agent,models,tier,effort,effort_unsupported,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd
     FROM attempt WHERE task=? ORDER BY n`).all(id)
     // Why an agent failed may quote its workspace: only for those who see the task.
@@ -250,6 +253,8 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
      output:sees||t.published_at!==null?(t.output?clipText(t.output,64*1024):null):null},
     // What the coordinator asked of this task past its role, for those who see its thread; null for everyone else.
     instructions:sees?t.instructions??'':null,
+    // Why it was given, who gave it, the work its instructions refer to and its scope (item_give): with the instructions.
+    brief:sees?{why:t.why,origin:t.origin,context:parseContext(t.context),scope:t.scope_given}:null,
     parent,subtasks,attempts,timeline,access:{thread:sees,journal:sees,approve:approves},room,thread,journal,checkpoints,waiting:pending,...actions?{actions}:{}};
   },
 
@@ -273,7 +278,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   dismiss(account:number,seq:number){db.run('INSERT OR IGNORE INTO need_dismissed (account,seq,at) VALUES (?,?,?)',[account,seq,now()])},
 
   // Roles as anyone may see them (prompts are not secret): how many tasks used each, how many are
-  // live, and the label that asks for it. A project's role (project set) serves that project only and
+  // live. A project's role (project set) serves that project only and
   // wins over the hub-wide role of the same name there. Operators may change them (HUB.md, Roles on the board).
   roles(who:Who){
    const rows=db.query<{name:string,project:string,prompt:string,version:number,updated_at:number,model:string|null,effort:string|null},[]>('SELECT name,project,prompt,version,updated_at,model,effort FROM role ORDER BY name,project').all();
@@ -283,7 +288,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const roles=rows.map(r=>{
     const mine=used.filter(u=>u.role===r.name&&(r.project?u.repo===r.project.toLowerCase():!own.has(`${r.name} ${u.repo}`)));
     // model, effort: the tier and effort its tasks run with at least (null: none set).
-    return {name:r.name,project:r.project||null,prompt:r.prompt,version:r.version,updated_at:r.updated_at,model:r.model??null,effort:r.effort??null,label:`kinetic:${r.name}`,
+    return {name:r.name,project:r.project||null,prompt:r.prompt,version:r.version,updated_at:r.updated_at,model:r.model??null,effort:r.effort??null,
      builtin:!r.project&&catalogRole(r.name)?.prompt===r.prompt,kind:kindOf(r.name),default_for:r.project?[]:(['pr','issue'] as const).filter(k=>defaultRole[k]===r.name),
      tasks:{total:mine.reduce((n,u)=>n+u.total,0),live:mine.reduce((n,u)=>n+u.live,0)}};
    });

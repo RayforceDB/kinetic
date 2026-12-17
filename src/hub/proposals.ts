@@ -45,7 +45,7 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   const had=open(proposal);
   if(had!==null)return {proposed:true,request:had,room:PROPOSALS_ROOM,already:true};
   store.write(emit=>createRoom(emit,store,PROPOSALS_ROOM,false));
-  const text=[`The lead (${who.kind==='lead'?who.name:'a token'}) proposes turning ${now.repo} ${p.active?'on: Kinetic takes in its labelled items and works on it':'off: Kinetic takes in no new work there, and its queued tasks wait; live tasks finish'}.`,
+  const text=[`The lead (${who.kind==='lead'?who.name:'a token'}) proposes turning ${now.repo} ${p.active?'on: Kinetic takes in work given there and works on it':'off: Kinetic takes in no new work there, and its queued tasks wait; live tasks finish'}.`,
    p.why?`Why: ${p.why.slice(0,500)}`:'',
    now.live?`It has ${now.live} live task${now.live===1?'':'s'}${now.open?`, ${now.open} of them queued`:''}.`:'',
    '',`Answer approve to turn it ${p.active?'on':'off'}, or deny.`].filter((l,i,a)=>l!==''||a[i-1]!=='').join('\n');
@@ -153,7 +153,7 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
    `> ${f.severity}${f.path?` ${f.path}${f.line?`:${f.line}`:''}`:''}: ${f.title}`,
    `Reported ${f.reports} time${f.reports===1?'':'s'} by agents outside their task.`,
    p.why?`Why: ${p.why.slice(0,500)}`:'',
-   '','Answer approve to file it (an unlabelled issue: no work starts by itself), or deny.'].filter((l,i,a)=>l!==''||a[i-1]!=='').join('\n');
+   '','Answer approve to file it (no work starts until someone gives it to agents), or deny.'].filter((l,i,a)=>l!==''||a[i-1]!=='').join('\n');
   const q=rooms.ask(who,PROPOSALS_ROOM,'operators',text,{options:['approve','deny'],proposal});
   return {proposed:true,request:q.seq,room:PROPOSALS_ROOM};
  }

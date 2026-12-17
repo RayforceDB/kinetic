@@ -3,7 +3,7 @@ import {Database} from 'bun:sqlite';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fakeGitHub,startHub,type StartedHub} from './testing';
+import {fakeGitHub,give,startHub,type StartedHub} from './testing';
 import {createToken} from './tokens';
 import {isPaused} from './registry';
 import {rows,type Picker} from '../node/picker';
@@ -16,7 +16,8 @@ const tasks=(h:StartedHub)=>h.db.query<{id:number,repo:string,number:number,role
 const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 async function until(fn:()=>boolean){for(let i=0;i<200&&!fn();i++)await Bun.sleep(10);return fn()}
 
-// Two repositories of one installation: octo/on and octo/off, each with a labelled pull request and issue.
+// Two repositories of one installation: octo/on and octo/off, each with a pull request and an issue (their old
+// kinetic labels ask for nothing since 1.5.0: work is given on the hub, giveAll).
 function world(){
  const gh=fakeGitHub();
  for(const [id,name] of [[100,'octo/on'],[200,'octo/off']] as const){
@@ -28,6 +29,7 @@ function world(){
  }
  return gh;
 }
+async function giveAll(h:StartedHub){for(const repo of ['octo/off','octo/on'])for(const [n,role] of [[5,'review'],[6,'fix']] as const)await give(h,repo,n,role)}
 const install=(h:StartedHub)=>h.webhook('installation',{action:'created',installation:{id:9},repositories:[{id:100,full_name:'octo/on',private:false},{id:200,full_name:'octo/off',private:false}]});
 
 test('upgrading keeps every project active, and new repositories start as the hub\'s default says',async()=>{
@@ -37,7 +39,9 @@ test('upgrading keeps every project active, and new repositories start as the hu
  try{
   await h.hub.start();
   expect(h.hub.projects.list().map(p=>[p.repo,p.active])).toEqual([['octo/off',true],['octo/on',true]]);
-  expect(tasks(h)).toHaveLength(4);
+  // Their kinetic labels open nothing, and the hub makes no labels.
+  expect(tasks(h)).toEqual([]);
+  expect(gh.calls.filter(c=>c.startsWith('POST')&&c.includes('/labels'))).toEqual([]);
  }finally{await h.stop()}
  // KINETIC_HUB_PROJECTS_DEFAULT=paused: what the App newly reaches waits for an operator, labels and all.
  const gh2=world();
@@ -53,11 +57,12 @@ test('upgrading keeps every project active, and new repositories start as the hu
  }finally{await p.stop()}
 });
 
-test('a paused project takes in nothing; its live tasks finish; queued ones wait; on again it takes in its labelled items',async()=>{
+test('a paused project takes in nothing; its live tasks finish; queued ones wait; on again it takes work again',async()=>{
  const gh=world();
  const h=await startHub({fake:gh,operators:['boss']});
  try{
   await h.hub.start();
+  await giveAll(h);
   expect(tasks(h).map(t=>[t.repo,t.number,t.state])).toEqual([['octo/off',5,'open'],['octo/off',6,'open'],['octo/on',5,'open'],['octo/on',6,'open']]);
   // One agent takes the first task of octo/off before it is paused; the others stay queued.
   const n=h.pairNode({login:'alice',id:7}),node=await h.connect(n);
@@ -111,16 +116,17 @@ test('a paused project takes in nothing; its live tasks finish; queued ones wait
   expect(cap.paused).toEqual(['octo/off']);
   expect(cap.queue.open).toBe(0);
   expect(cap.projects.map((p:any)=>p.repo)).toEqual(['octo/on']);
-  // Labels are not made while paused: a new role's label goes to octo/on only.
+  // A new role makes no label anywhere.
   await h.tool(op,'role_define',{name:'perf',prompt:'Measure it.'});
-  await until(()=>gh.labels.get('octo/on')?.includes('kinetic:perf')??false);
-  expect(gh.labels.get('octo/off')?.includes('kinetic:perf')??false).toBe(false);
-  // On again from the board: its labelled open items are taken in, its labels made, the queue moves.
+  await Bun.sleep(30);
+  expect(gh.calls.filter(c=>c.startsWith('POST')&&c.includes('/labels'))).toEqual([]);
+  // On again from the board: the queue moves, and work is given there again (its labels still open nothing).
   const boss=await h.board(h.signIn('boss',70));
   expect(await boss.request('project.set',{repo:'octo/off',active:true})).toEqual({repo:'octo/off',active:true,changed:true});
   expect(events(h,'project.resumed')).toEqual([{subject:'octo/off',by:{login:'boss'}}]);
-  expect(await until(()=>tasks(h).some(t=>t.repo==='octo/off'&&t.number===7&&t.role==='fix'))).toBe(true);
-  expect(await until(()=>gh.labels.get('octo/off')?.includes('kinetic:perf')??false)).toBe(true);
+  expect(tasks(h).some(t=>t.repo==='octo/off'&&t.number===7)).toBe(false);
+  await h.tool(op,'item_give',{repo:'octo/off',number:7,role:'fix'});
+  expect(tasks(h).some(t=>t.repo==='octo/off'&&t.number===7&&t.role==='fix')).toBe(true);
   // The task queued while it was paused is handed out now, to a free agent that may take it.
   expect(await until(()=>h.hub.coord.task(Number(queued))!.state==='assigned')).toBe(true);
   expect(tasks(h).filter(t=>t.repo==='octo/off'&&t.number===8)).toHaveLength(1);
@@ -132,6 +138,7 @@ test('only operators switch projects; the lead proposes and an operator decides'
  const h=await startHub({fake:gh,operators:['boss']});
  try{
   await h.hub.start();
+  await giveAll(h);
   // A signed-in person who is not an operator, and nobody signed in, are refused.
   const stranger=await h.board(h.signIn('someone',71));
   await expect(stranger.request('project.set',{repo:'octo/on',active:false})).rejects.toMatchObject({message:expect.stringContaining('operators')});

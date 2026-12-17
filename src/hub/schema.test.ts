@@ -232,7 +232,7 @@ test('a populated user_version 18 database (as 1.1 left it) upgrades: user_versi
  db.run("UPDATE task SET correction='pushed',correction_sha='def',corrected_at=20 WHERE id=?",[corrected]);
  expect(migrate(db)).toEqual({from:18,to:schemaVersion});
  expect(userVersion(db)).toBe(schemaVersion);
- expect(schemaVersion).toBe(26);
+ expect(schemaVersion).toBe(27);
  expect(db.query('SELECT pin,replaced_by,replaced_at,forgotten_at FROM node ORDER BY pin').all()).toEqual([
   {pin:'gone',replaced_by:null,replaced_at:null,forgotten_at:7},{pin:'new',replaced_by:null,replaced_at:null,forgotten_at:null},{pin:'old',replaced_by:'new',replaced_at:5,forgotten_at:null}]);
  const changed=(id:number)=>db.query<{changed:number,verdict:string|null},[number]>('SELECT changed,verdict FROM task WHERE id=?').get(id);
@@ -306,6 +306,28 @@ test('user_version 26: a lead token\'s GitHub login, null for every token kept; 
   {name:'admin',hash:'h2',scope:'operator',github:null},{name:'pilot',hash:'h1',scope:'brain',github:null}]);
  migrations[25]!(db);
  expect(db.query('SELECT count(*) AS n FROM token').get()).toEqual({n:2});
+ const fresh=new Database(':memory:');migrate(fresh);
+ expect(shape(fresh)).toEqual(shape(db));
+});
+test('user_version 27: live tasks get their origin (rule, the lead\'s or an operator\'s give, else label-legacy); ended ones keep none; applied twice, nothing changes',()=>{
+ const db=new Database(':memory:');
+ for(let v=0;v<26;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
+ const task=(number:number,role:string,state:string,created:number,parent:number|null=null)=>db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,parent)
+  VALUES ('o/r','issue',?,'main',?,'t',?,?,?) RETURNING id`).get(number,role,state,created,parent)!.id;
+ const ev=(type:string,subject:string,data:unknown,ts:number)=>db.run('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,0)',[ts,type,subject,JSON.stringify(data)]);
+ const ruled=task(1,'review','open',10),led=task(2,'fix','assigned',20),operated=task(3,'docs','waiting',30),labelled=task(4,'fix','open',40),ended=task(5,'fix','done',50);
+ const retro=task(6,'retro','open',60),sub=task(7,'fix','open',70,led);
+ db.run("INSERT INTO rule_task (repo,number,role,head,task,rule,created_at) VALUES ('o/r',1,'review','h',?,'reviews',10)",[ruled]);
+ ev('action.item_give','o/r#2',{repo:'o/r',number:2,role:'fix',by:{token:'morsel',scope:'lead'}},15);
+ ev('action.item_give','O/R#3',{repo:'o/r',number:3,role:'docs',by:{token:'ops',scope:'operator'}},25);
+ // Refused, or given after the task opened: not what opened it.
+ ev('action.item_give','o/r#4',{repo:'o/r',number:4,role:'fix',refused:'triage',by:{token:'morsel',scope:'lead'}},35);
+ ev('action.item_give','o/r#4',{repo:'o/r',number:4,role:'fix',by:{token:'morsel',scope:'lead'}},45);
+ expect(migrate(db)).toEqual({from:26,to:schemaVersion});
+ const origin=(id:number)=>db.query<{origin:string|null},[number]>('SELECT origin FROM task WHERE id=?').get(id)!.origin;
+ expect([ruled,led,operated,labelled,ended,retro,sub].map(origin)).toEqual(['rule','lead','operator','label-legacy',null,'rule','rule']);
+ migrations[26]!(db);
+ expect(origin(labelled)).toBe('label-legacy');
  const fresh=new Database(':memory:');migrate(fresh);
  expect(shape(fresh)).toEqual(shape(db));
 });

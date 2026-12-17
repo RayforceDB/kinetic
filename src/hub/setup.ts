@@ -188,7 +188,7 @@ export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,o
   try{appKey=readFileSync(config.githubApp.keyPath,'utf8');rsaKey(appKey);ok(`GitHub App key ${config.githubApp.keyPath}`)}
   catch(e){appKey=null;fail(e instanceof Error&&e.message.startsWith('GitHub App')?`${label(raw,'github-app-key')}: ${config.githubApp.keyPath} is not a PEM RSA private key.`:`Cannot read ${label(raw,'github-app-key')} ${config.githubApp.keyPath} (${errno(e)}).`)}
  if(config.webhookSecret)ok('GitHub webhook secret set');
-  else fail(`No ${envName('github-webhook-secret')}: GitHub webhooks would be refused, so no labelled work would arrive.`);
+  else fail(`No ${envName('github-webhook-secret')}: GitHub webhooks would be refused, so the hub would not hear of pushes, reviews, checks or closed items.`);
  }else warn('No GitHub App ID and key: projects cannot join and results are not posted.');
  if(!config.github)warn('No GitHub client ID: nodes pair only when the operator approves them at /pair.');
  if(config.github?.clientSecret)ok(`board sign-in with GitHub; the app's Redirect URI must be ${config.origin}/auth/github/callback`);

@@ -294,6 +294,15 @@ export function fakeGitHub(){
    if(have.has(String(body.name).toLowerCase()))return json({message:'Validation Failed',errors:[{code:'already_exists'}]},422);
    labels.set(name,[...labels.get(name)??[],String(body.name)]);return json({name:body.name,color:body.color,description:body.description},201);
   }
+  // Deleting a label definition takes it off every item, as GitHub does.
+  if((m=/^\/labels\/([^/]+)$/.exec(rest))&&method==='DELETE'){
+   const l=decodeURIComponent(m[1]!).toLowerCase();
+   const had=[...list.flatMap(i=>i.labels),...labels.get(name)??[]].some(n=>n.toLowerCase()===l);
+   if(!had)return json({message:'Not Found'},404);
+   for(const i of list)i.labels=i.labels.filter(n=>n.toLowerCase()!==l);
+   labels.set(name,(labels.get(name)??[]).filter(n=>n.toLowerCase()!==l));
+   return new Response(null,{status:204});
+  }
   if(rest==='/labels')return json(page([...new Set([...list.flatMap(i=>i.labels),...labels.get(name)??[]])].map(n=>({name:n})),url));
   if((m=/^\/collaborators\/([^/]+)\/permission$/.exec(rest))){
    const role=permissions.get(`${name.toLowerCase()} ${m[1]!.toLowerCase()}`);
@@ -497,3 +506,7 @@ export async function shipDraft(h:StartedHub,id:number,why='ready'){
  await h.hub.publish.idle();
  return r;
 }
+
+// Gives an item to agents on the hub, as an operator does on the board (1.5.0: labels ask for nothing).
+// Resolves to the task it opened (or the live one), or throws GitHub's or the hub's refusal.
+export const give=(h:StartedHub,repo:string,number:number,role?:string)=>h.hub.items.give(repo,number,role,undefined,{origin:'operator'});

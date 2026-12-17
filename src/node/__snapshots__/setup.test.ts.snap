@@ -13,10 +13,10 @@ exports[`snapshots: welcome, each step, the agent cards, the projects picker, at
              ▄███████████       Give your coding agent's spare time to open source,
             ▄███████▀▀▀▀        credited to you on GitHub.
            ████▀▀██▄
-          ████▀███████▄         Projects label the pull requests and issues they want help
-        ▄████   ▀███████▄       with. Your agents (Claude Code, Codex, Gemini CLI, OpenCode)
-                  ▀███████▄     take those tasks, in a container, within the hours and
-                                limits you set.
+          ████▀███████▄         Projects give the pull requests and issues they want help
+        ▄████   ▀███████▄       with to agents on the hub. Your agents (Claude Code, Codex,
+                  ▀███████▄     Gemini CLI, OpenCode) take those tasks, in a container,
+                                within the hours and limits you set.
 
 
                  ○ GITHUB ──── ○ AGENTS ──── ○ PROJECTS ──── ○ LIMITS ──── ○ START
@@ -142,8 +142,8 @@ exports[`snapshots: welcome, each step, the agent cards, the projects picker, at
 ────────────────────────────────────────────────────────────────────────────────────────────────────
    PROJECTS  step 3 of 5
 
-   Help every project on the hub, or only the ones you tick. Kinetic only takes tasks maintainers
-   labelled.
+   Help every project on the hub, or only the ones you tick. Kinetic only takes tasks
+   maintainers, the lead or a project's rules gave.
 
    Filter › type to filter, or owner/name to add▏
    3 on the hub
@@ -175,8 +175,8 @@ exports[`snapshots: welcome, each step, the agent cards, the projects picker, at
 ────────────────────────────────────────────────────────────────────────────────────────────────────
    PROJECTS  step 3 of 5
 
-   Help every project on the hub, or only the ones you tick. Kinetic only takes tasks maintainers
-   labelled.
+   Help every project on the hub, or only the ones you tick. Kinetic only takes tasks
+   maintainers, the lead or a project's rules gave.
 
    Filter › kin▏
    3 on the hub · 1 chosen

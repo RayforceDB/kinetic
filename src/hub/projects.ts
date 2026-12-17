@@ -6,9 +6,9 @@ import type {Store} from './store';
 // the operators want Kinetic to work on a few. Every registered project is active or paused; only
 // operators switch it (the board's Projects view, MCP project_set, kinetic-hub project on|off), and
 // the lead's project_set is a proposal they decide (proposals.ts). Paused: webhooks are recorded but
-// open nothing, no labels are made, item_give is refused, queued tasks are not handed out and nodes
-// are not offered it; live tasks finish. Turning it on takes in its labelled open items and makes its
-// labels, as at start-up (github-events.ts, reconcileProject), and the queue moves again.
+// open nothing, item_give and the board's give are refused, queued tasks are not handed out and nodes
+// are not offered it; live tasks finish. Turning it on checks its live tasks against GitHub, as at
+// start-up (github-events.ts, reconcileProject), and the queue moves again.
 
 export type By={login:string}|{token:string,scope:string}|{cli:true};
 // watch_ci: whether the hub watches the default branch's checks (pull-rounds.ts), off unless an operator turns it on.

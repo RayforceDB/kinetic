@@ -4,14 +4,16 @@ import {cleanupResult,validPlan} from '../shared/cleanup';
 import {isResources} from '../shared/resources';
 import pkg from '../../package.json';
 import {check,EFFORTS,isEffort,isRequires,isTier,limits,MESSAGE_KINDS,REQUIREMENTS,TIERS,type Effort,type TaskAssign,type Tier} from '../shared/bus';
-import {hashToken,parseRequires} from './coordinator';
+import {hashToken,parseContext as parseContextOf,parseRequires} from './coordinator';
 import {api as restApi} from './api';
 import {Refused,type Attempt,type Coordinator} from './coordinator';
 import {mediaType,readText} from './http';
 import {RoomError,roomOfTask,toMessage,type Message,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {createTokenLogged,mute,revokeTokenLogged,scopeOf,setTokenGithubLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
-import {isKineticLabel,ItemsError,type ItemState,type ProjectItems} from './project-items';
+import {ItemsError,type ItemState,type ProjectItems} from './project-items';
+import {checkInstructions,contextArg,ContextError,resolveContext} from './context';
+import type {ContextEntry} from '../shared/context';
 import type {Capacity} from './capacity';
 import {TRIGGERS,type Rules} from './rules';
 import type {Nodes} from './nodes';
@@ -62,6 +64,10 @@ export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>vo
  prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,pullRounds?:PullRounds};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
+// item_give and task_instruct: referenced work, resolved into excerpts the agent gets with the task (context.ts).
+const contextSchema={type:'array',maxItems:10,description:'Work the instructions refer to, which the agent cannot see otherwise (it reads only its own item\'s room): {task: N} (a task: its role, state, verdict and the end of its final report), {message: SEQ} (a room message: its author and text), {item: "owner/repo#N"} (an issue or pull request of a project: its title and body). Each may have note: why it matters, in a sentence. At most 10. The hub resolves each into an excerpt sent with the assignment.',
+ items:{type:'object',properties:{task:{type:['integer','string']},message:{type:'integer'},item:{type:'string'},note:{type:'string'}},additionalProperties:false}};
+const instructionsHelp='Plain sentences in three parts: Goal (what this task is to achieve), Must not change (what has to stay as it is), Done when (how the agent knows it is finished). They complement the role\'s prompt, never repeat it. Referenced work goes in context, never as bare numbers; scope is a field, never a SCOPE: line. The answer\'s notes point out what an agent will find hard to use.';
 class Already{constructor(readonly value:Record<string,unknown>){}}
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
@@ -118,6 +124,17 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   if(r.to&&r.message)rooms.deliver(toMessage(r.message),[r.to]);
   return {task:r.task,length:r.length,delivered:!!r.to,...r.message?{message:r.message.seq}:{}};
  };
+ // context as asked, resolved (context.ts); refused with the reason when a reference is unknown.
+ const contextOf=async(v:unknown):Promise<ContextEntry[]>=>{
+  try{return await resolveContext(db,options.items??null,contextArg(v))}
+  catch(e){if(e instanceof ContextError)throw new ToolError(e.message);if(e instanceof ItemsError)throw new ToolError(`context: ${e.message}`);throw e}
+ };
+ // Context and scope for a live task; a working agent gets them at once, as a note in its thread.
+ const giveContext=(n:number,context:ContextEntry[]|undefined,scope:'partial'|'fix'|undefined,c:Caller)=>{
+  const r=coord.setContext(n,context,scope,by(c));
+  if(r.to&&r.message)rooms.deliver(toMessage(r.message),[r.to]);
+  return !!r.to;
+ };
  function taskView(n:number,withJournal:boolean){
   const t=coord.task(n);
   if(!t)throw new ToolError('No such task');
@@ -153,7 +170,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'guide':{description:'The lead\'s playbook: the role catalog and when to use each role, roles versus instructions, drafts and the ready gate (triage first, one writer per item, one result per role per revision, rounds, evidence in reviews, overlaps), why for every task, filling free agents from the real backlog, asking people. The same as the instructions MCP gives on connecting.',
    inputSchema:obj({}),run:()=>({guide:playbook(),roles:catalogLines()})},
   'waiting_list':{description:'Approval requests waiting on a person: what the agent asked, on which task.',inputSchema:obj({}),run:()=>rooms.waiting()},
-  'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. A role is a lasting way of working, never one task: the hub ships a catalog (triage, design, fix, docs, review, verify, benchmark; guide), and what one task needs goes in its instructions (item_give instructions, task_instruct), which complement the role. The catalog\'s roles are built in hub-wide (their prompt is the catalog\'s; requires, model and effort may be set with it); a project role of the same name overrides one for that project. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the role is defined when one approves; why says what lasting need it serves. With project (OWNER/NAME), the role is that project\'s only, and wins over a hub-wide role of the same name there; its label kinetic:NAME is created in that repository only.',
+  'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. A role is a lasting way of working, never one task: the hub ships a catalog (triage, design, fix, docs, review, verify, benchmark; guide), and what one task needs goes in its instructions (item_give instructions, task_instruct), which complement the role. The catalog\'s roles are built in hub-wide (their prompt is the catalog\'s; requires, model and effort may be set with it); a project role of the same name overrides one for that project. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the role is defined when one approves; why says what lasting need it serves. With project (OWNER/NAME), the role is that project\'s only, and wins over a hub-wide role of the same name there.',
    inputSchema:obj({name:S,prompt:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide role'},requires:{...requiresSchema,description:'What its tasks need on a node by default (a task\'s own requires wins); omit to keep, [] to clear. '+requiresSchema.description},
     model:{type:['string','null'],enum:[...TIERS,null],description:modelSchema.description+' Omit to keep, null to clear.'},effort:{type:['string','null'],enum:[...EFFORTS,null],description:effortSchema.description+' Omit to keep, null to clear.'},why:{type:'string',maxLength:whyLimit,description:'From the lead: the lasting need the role serves, for the operators who decide'}},['name','prompt']),
    run:(a,c)=>{
@@ -221,9 +238,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:(a,c)=>{try{return {muted:mute(store,String(a.who),by(c))}}catch(e){throw new ToolError((e as Error).message)}}},
   'unmute':{description:'Lift a mute.',inputSchema:obj({who:S},['who']),
    run:(a,c)=>{if(!unmute(store,String(a.who),by(c)))throw new ToolError(`${a.who} is not muted`);return {unmuted:a.who}}},
-  'projects_list':{description:'Every project on this hub (each repository the GitHub App is installed on) with whether Kinetic works on it: active, or paused by an operator, and its live and queued tasks. A paused project takes in no work: its labels and rules open nothing, item_give is refused, its queued tasks wait and nodes are not offered it; live tasks finish.',
+  'projects_list':{description:'Every project on this hub (each repository the GitHub App is installed on) with whether Kinetic works on it: active, or paused by an operator, and its live and queued tasks. A paused project takes in no work: its rules open nothing, item_give is refused, its queued tasks wait and nodes are not offered it; live tasks finish.',
    inputSchema:obj({}),run:()=>{if(!options.projects)throw new ToolError('Not available');return {projects:options.projects.list()}}},
-  'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (labels and rules open nothing, no labels are created, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its labelled open items are taken in and its labels created, as at start-up. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the project is switched when one approves; why says why. watch_ci (operators only; off by default): watch the default branch\'s checks, so a commit there whose checks fail is a question to the project\'s maintainers and the operators (once per commit; nothing opens by itself).',
+  'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (rules open nothing, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its live tasks are checked against GitHub, as at start-up, and its queue moves again. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the project is switched when one approves; why says why. watch_ci (operators only; off by default): watch the default branch\'s checks, so a commit there whose checks fail is a question to the project\'s maintainers and the operators (once per commit; nothing opens by itself).',
    inputSchema:obj({repo:S,active:B,watch_ci:B,why:{type:'string',maxLength:whyLimit,description:'From the lead: why the project should be on or off, for the operators who decide'}},['repo']),
    run:(a,c)=>{
     const repo=repoArg(a.repo);
@@ -243,25 +260,30 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     }
     return options.projects.set(repo,a.active,by(c));
    }},
-  'project_items':{description:'A project\'s issues and pull requests as GitHub has them (open by default, newest activity first), labelled or not, with their labels and Kinetic\'s tasks for each. Filter by state (open, closed, all), kind (pr, issue) and labelled (whether a kinetic label asks agents for it). A project an operator paused answers paused: true with no items: it is not part of the backlog until it is on again (projects_list, project_set).',
-   inputSchema:obj({repo:S,state:{type:'string',enum:['open','closed','all']},kind:{type:'string',enum:['pr','issue']},labelled:B},['repo']),
+  'project_items':{description:'A project\'s issues and pull requests as GitHub has them (open by default, newest activity first), with their labels and Kinetic\'s tasks for each. Filter by state (open, closed, all), kind (pr, issue) and live (whether Kinetic has a live task on it). A project an operator paused answers paused: true with no items: it is not part of the backlog until it is on again (projects_list, project_set).',
+   inputSchema:obj({repo:S,state:{type:'string',enum:['open','closed','all']},kind:{type:'string',enum:['pr','issue']},live:{...B,description:'Only items with (true) or without (false) a live Kinetic task'}},['repo']),
    run:async a=>{
     const state:ItemState=a.state==='closed'||a.state==='all'?a.state:'open';
     const list=await github(()=>items().list(repoArg(a.repo),state));
     // Not the lead's backlog while paused: nothing given there opens.
     if(list.paused)return {...list,state,items:[],note:`${list.repo} is paused: Kinetic takes in no work there, so it has no backlog. An operator turns it on (project_set); the lead may propose it.`};
-    const out=list.items.filter(i=>(a.kind===undefined||i.kind===a.kind)&&(a.labelled===undefined||i.labels.some(isKineticLabel)===a.labelled));
+    const out=list.items.filter(i=>(a.kind===undefined||i.kind===a.kind)&&(a.live===undefined||i.tasks.some(t=>['open','assigned','waiting'].includes(t.state))===a.live));
     return {...list,state,items:out};
    }},
   'item_get':{description:'One issue or pull request whole: title, body, labels, author, the newest comments (oldest first); for a pull request its head and base, size, changed files, reviews, checks and mergeability; and Kinetic\'s tasks for it.',
    inputSchema:obj({repo:S,number:I},['repo','number']),run:a=>github(()=>items().get(repoArg(a.repo),numberArg(a.number)))},
-  'item_give':{description:'Give an item to agents with a role: adds the label kinetic:ROLE through the App, and the webhook opens the task (if it is already labelled and nothing is live, the label is put back to ask again). why (required from the lead, up to 500 characters) is what the work answers: a person\'s request, an event, a draft revision; it is kept on the task and shown in its room. Free agents are not a reason. On an issue, a writer (fix) continues the issue\'s draft: its result is the draft\'s next revision, reviewed inside Kinetic and published with draft_publish, never a pull request by itself; one writer at a time per item, and a draft gets a few writer rounds (draft_status) before a person must grant more. Triage first: the lead\'s first writer on an issue with no draft needs a finished triage (role triage: scope, PATHS and ACCEPT lines) and is refused otherwise, unless trivial is true (a typo, a one-line change everyone agrees on) with why saying so. When the writer\'s expected paths (its draft\'s files, else its triage\'s PATHS) touch other live work in the project, the answer lists them in overlaps: merge or order the items; the hub does not block. A read role (review, verify, ...) runs on the draft\'s current revision (on a pull request, its head) once: given again by the lead where its result stands, nothing opens and the answer is already {task, verdict}. priority applies to the task as soon as it opens, and so does requires (only nodes with those toolchains take it; omitted, the role\'s apply). instructions (private, up to 16 KiB) are what this one task needs past the role\'s reusable prompt: scope, what to avoid, what the last review found, when it is done; the agent gets them right after the role\'s prompt, and a live task gets them at once. note is PUBLIC: posted on the item as a short comment, signed as Kinetic\'s coordinator, saying why. role is one of the catalog\'s (guide) or a project\'s own, never one made for this item. Fill free agents with as many independent real backlog items as they can take, never with more work on items in flight; idle agents are fine.',
-   inputSchema:obj({repo:S,number:I,role:S,why:{type:'string',maxLength:whyLimit,description:'Why this work is given: the request, event or draft revision it answers (required from the lead)'},priority:I,requires:requiresSchema,instructions:{type:'string',description:'Private, for the agent: what this task needs past its role (scope, what to avoid, findings to address, acceptance)'},note:{type:'string',description:'Public comment on the item'},
+  'item_give':{description:'Give an item to agents with a role: the hub opens the task itself, inside Kinetic; nothing is written on GitHub (no label, no comment). why (required from the lead, up to 500 characters) is what the work answers: a person\'s request, an event, a draft revision; it is kept on the task and shown in its room. Free agents are not a reason. On an issue, a writer (fix) continues the issue\'s draft: its result is the draft\'s next revision, reviewed inside Kinetic and published with draft_publish, never a pull request by itself; one writer at a time per item, and a draft gets a few writer rounds (draft_status) before a person must grant more. Triage first: the lead\'s first writer on an issue with no draft needs a finished triage (role triage: scope, PATHS and ACCEPT lines) and is refused otherwise, unless trivial is true (a typo, a one-line change everyone agrees on) with why saying so. When the writer\'s expected paths (its draft\'s files, else its triage\'s PATHS) touch other live work in the project, the answer lists them in overlaps: merge or order the items; the hub does not block. A read role (review, verify, ...) runs on the draft\'s current revision (on a pull request, its head) once: given again by the lead where its result stands, nothing opens and the answer is already {task, verdict}. A give is one task, not a standing request: a new head does not repeat it (rules do that). priority and requires apply to the task as it opens (requires: only nodes with those toolchains take it; omitted, the role\'s apply). instructions (private, up to 16 KiB) are what this one task needs past the role\'s reusable prompt: '+instructionsHelp+' context attaches the tasks, room messages and items they refer to. scope (a writer on an issue): partial when the work is known up front to do part of the issue (its pull request will not close it), fix when it is meant to resolve it. A live task of the role gets why, instructions, context and scope at once. note is PUBLIC: posted on the item as a short comment, signed as Kinetic\'s coordinator, saying why; leave it out unless a person on GitHub should hear it now. role is one of the catalog\'s (guide) or a project\'s own, never one made for this item. Fill free agents with as many independent real backlog items as they can take, never with more work on items in flight; idle agents are fine.',
+   inputSchema:obj({repo:S,number:I,role:S,why:{type:'string',maxLength:whyLimit,description:'Why this work is given: the request, event or draft revision it answers (required from the lead)'},priority:I,requires:requiresSchema,
+    instructions:{type:'string',description:'Private, for the agent: what this task needs past its role. '+instructionsHelp},context:contextSchema,
+    scope:{type:'string',enum:['partial','fix'],description:'A writer on an issue: partial (known up front to do part of the issue; its pull request will not close it) or fix'},
+    note:{type:'string',description:'Public comment on the item'},
     trivial:{...B,description:'A writer on an issue without triage: the lead says the issue is trivial, and why says why'}},['repo','number','role']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number),role=String(a.role??'');
     if(role===RETRO)throw new ToolError('retro is not given: the hub opens one by itself when a draft ends, if the hub runs retrospectives (KINETIC_HUB_RETRO); read them with recommendations');
     if(a.trivial!==undefined&&typeof a.trivial!=='boolean')throw new ToolError('trivial is true or false');
+    if(a.scope!==undefined&&a.scope!=='partial'&&a.scope!=='fix')throw new ToolError('scope is partial or fix');
+    if(a.scope!==undefined&&!isWriter(role))throw new ToolError(`scope is for a writer on an issue (fix, docs, ...); ${role} does not write`);
     const trivial=a.trivial===true;
     let why=whyArg(a.why,c);
     if(trivial&&why===undefined)throw new ToolError('trivial needs why: say why the issue needs no triage');
@@ -270,11 +292,15 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(a.note!==undefined&&(typeof a.note!=='string'||!a.note.trim()||a.note.length>4096))throw new ToolError('note is 1 to 4096 characters');
     const text=a.instructions===undefined?undefined:instructionsArg(a.instructions);
     const needs=a.requires===undefined?undefined:requiresArg(a.requires);
+    const context=a.context===undefined?undefined:await contextOf(a.context);
+    const scope=a.scope as 'partial'|'fix'|undefined;
     let priority:{task:string}|{pending:true}|undefined;
     let requires:{task:string}|{pending:true}|undefined;
     let instructions:{task:string,delivered:boolean}|{pending:true}|undefined;
     let whyAt:{task:string}|{pending:true}|undefined;
+    let live:number|undefined;
     let refused:GateRefusal|undefined;
+    const origin=c.kind==='brain'&&c.scope==='operator'?'operator':'lead';
     const given=await github(()=>items().give(repo,number,role,(kind,name)=>{
      // The draft's word first (drafts.ts): one writer per item, its rounds, one result per revision.
      if(options.drafts&&c.kind==='brain'){
@@ -282,7 +308,10 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
       if(g&&'refuse' in g){refused=g.kind;throw new ToolError(g.refuse)}
       if(g&&'already' in g)throw new Already(g.already);
      }
+     if(scope!==undefined&&kind!=='issue')throw new ToolError('scope is for work on an issue: a pull request\'s writer follows up on it either way');
+     // A live task of the role takes what is given at once; otherwise the task opening next takes it (coordinator.open).
      const t=coord.liveTasks(repo,number).find(t=>t.role===role);
+     live=t?.id;
      if(why!==undefined){
       if(t){coord.explain(t.id,why,by(c));whyAt={task:String(t.id)}}
       else{coord.pendWhy(repo,number,role,why);whyAt={pending:true}}
@@ -299,7 +328,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
       if(t)instructions={task:String(t.id),delivered:instruct(t.id,text,false,c).delivered};
       else{coord.pendInstructions(repo,number,role,text);instructions={pending:true}}
      }
-    })).catch(e=>{
+     if(t&&(context!==undefined||scope!==undefined))giveContext(t.id,context,scope,c);
+    },{origin,...context?.length?{context}:{},...scope?{scope}:{}})).catch(e=>{
      if(e instanceof Already)return {already:e.value};
      // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
      if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused,...why?{why}:{}},c);
@@ -309,30 +339,48 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      if(requires&&'pending' in requires)coord.dropPendingRequires(repo,number,role);
      throw e;
     });
+    const notes=checkInstructions(text,context??[]);
     if('already' in given){
      audit('action.item_give',`${repo}#${number}`,{repo,number,role,already:given.already,...why?{why}:{}},c);
-     return {repo,number,role,already:given.already};
+     return {repo,number,role,already:given.already,...notes.length?{notes}:{}};
     }
+    // Anything still pending (a give that opened nothing new) is not for a later task.
+    coord.dropPendingWhy(repo,number,role);coord.dropPendingPriority(repo,number,role);coord.dropPendingInstructions(repo,number,role);coord.dropPendingRequires(repo,number,role);
+    const opened=given.task;
+    // A live task at an older head was superseded by the new one: what was given to it goes to the new one.
+    if(live!==undefined&&live!==opened&&(context!==undefined||scope!==undefined))giveContext(opened,context,scope,c);
+    const settled=(x:{task:string}|{pending:true}|undefined)=>x&&('pending' in x)?{task:String(opened)}:x;
     const note=a.note!==undefined?await github(()=>items().comment(given.repo,number,String(a.note))):null;
     // Independence (quality.ts): a writer whose expected paths touch other live work in the project.
     const expected=given.kind==='issue'&&isWriter(given.role)?expectedPaths(db,given.repo,number):null;
     const touching=expected?overlapsWith(db,given.repo,number,expected.paths):[];
     const overlaps=touching.length?{paths:expected!.paths.slice(0,50),source:expected!.source,with:touching,
      note:`${given.role} on ${given.repo}#${number} is expected to touch paths that live work on ${touching.map(w=>`#${w.number}`).join(', ')} touches too. The hub does not block it: merge the items, or order them (withdraw this writer until the other is merged).`}:undefined;
-    audit('action.item_give',`${given.repo}#${number}`,{repo:given.repo,number,role,label:given.label,...why?{why}:{},...trivial?{trivial}:{},...overlaps?{overlaps:touching.map(w=>w.number)}:{},...a.priority!==undefined?{priority:a.priority}:{},
-     ...text!==undefined?{instructions:Buffer.byteLength(text.trim())}:{},...needs!==undefined?{requires:needs}:{},...note?{comment:note.url}:{}},c);
-    return {...given,...given.task!==undefined?{task:String(given.task)}:{},...whyAt?{why:{value:why,...whyAt}}:{},...priority?{priority:{value:a.priority,...priority}}:{},
-     ...instructions?{instructions}:{},...requires?{requires:{value:needs,...requires}}:{},...note?{comment_url:note.url}:{},...overlaps?{overlaps}:{}};
+    audit('action.item_give',`${given.repo}#${number}`,{repo:given.repo,number,role,task:String(opened),opened:given.created,origin,...why?{why}:{},...trivial?{trivial}:{},...overlaps?{overlaps:touching.map(w=>w.number)}:{},...a.priority!==undefined?{priority:a.priority}:{},
+     ...text!==undefined?{instructions:Buffer.byteLength(text.trim())}:{},...context?.length?{context:context.map(x=>x.ref)}:{},...scope?{scope}:{},...needs!==undefined?{requires:needs}:{},...note?{comment:note.url}:{}},c);
+    return {repo:given.repo,number,kind:given.kind,role:given.role,task:String(opened),opened:given.created,...whyAt?{why:{value:why,...settled(whyAt)}}:{},...priority?{priority:{value:a.priority,...settled(priority)}}:{},
+     ...instructions?{instructions:'pending' in instructions?{task:String(opened),delivered:false}:instructions}:{},...requires?{requires:{value:needs,...settled(requires)}}:{},
+     ...context?.length?{context:context.map(x=>({kind:x.kind,ref:x.ref,title:x.title}))}:{},...scope?{scope}:{},...note?{comment_url:note.url}:{},...overlaps?{overlaps}:{},...notes.length?{notes}:{}};
    }},
-  'item_withdraw':{description:'Withdraw an item from agents: removes its kinetic labels (or only the one for role) through the App, and the webhook cancels the live tasks.',
+  'item_withdraw':{description:'Withdraw an item from agents: cancels its live tasks (or only the one of role) on the hub. Nothing is written on GitHub. A retrospective is ended only when role names it.',
    inputSchema:obj({repo:S,number:I,role:S},['repo','number']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number),role=a.role===undefined?undefined:String(a.role);
     const done=await github(()=>items().withdraw(repo,number,role));
+    coord.dropPendingWhy(done.repo,number,role);
     coord.dropPendingPriority(done.repo,number,role);
     coord.dropPendingInstructions(done.repo,number,role);
     coord.dropPendingRequires(done.repo,number,role);
-    audit('action.item_withdraw',`${done.repo}#${number}`,{repo:done.repo,number,...role?{role}:{},removed:done.removed},c);
+    audit('action.item_withdraw',`${done.repo}#${number}`,{repo:done.repo,number,...role?{role}:{},cancelled:done.cancelled},c);
+    return done;
+   }},
+  'labels_cleanup':{description:'Take Kinetic\'s old labels off a repository: since 1.5.0 labels ask for nothing, and work is given on the hub (the board, item_give) and by rules. Lists every kinetic and kinetic:* label the repository defines, with the items (open and closed) that carry it; with apply true it deletes those label definitions, which takes them off every item (one call per label, no event per item). Dry run by default: the answer says exactly what would be (or was) done. Other labels are never touched. Operator tokens only.',
+   inputSchema:obj({repo:S,apply:B},['repo']),
+   run:async(a,c)=>{
+    if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('labels_cleanup is for operator tokens');
+    if(a.apply!==undefined&&typeof a.apply!=='boolean')throw new ToolError('apply is true or false');
+    const done=await github(()=>items().labelsClean(repoArg(a.repo),a.apply===true));
+    if(done.applied)audit('action.labels_cleanup',done.repo,{repo:done.repo,deleted:done.labels.map(l=>l.name),items:done.items},c);
     return done;
    }},
   'item_comment':{description:'Comment on an issue or pull request as the App, signed as Kinetic\'s coordinator. Team mentions, and mentions of more than three people, are neutralised.',
@@ -376,7 +424,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     audit('action.item_review',`${done.repo}#${done.number}`,{repo:done.repo,number:done.number,kind:'pr',event:done.event,...done.url?{url:done.url}:{}},c);
     return done;
    }},
-  'item_labels':{description:'Add and remove labels on an issue or pull request through the App, any labels (a kinetic label added or removed opens or cancels work as item_give and item_withdraw do). GitHub creates a label added that the repository lacks.',
+  'item_labels':{description:'Add and remove labels on an issue or pull request through the App, any labels. Labels ask agents for nothing (since 1.5.0, a kinetic label neither): work is given with item_give. GitHub creates a label added that the repository lacks.',
    inputSchema:obj({repo:S,number:I,add:{type:'array',items:S},remove:{type:'array',items:S}},['repo','number']),
    run:async(a,c)=>{
     const done=await github(()=>items().labels(repoArg(a.repo),numberArg(a.number),a.add??[],a.remove??[]));
@@ -395,15 +443,22 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     return done;
    }},
   'task_instruct':{description:'Set what one live task (open, assigned or waiting) needs past its role\'s reusable prompt: scope, branch or base, head sha, what to avoid, when it is done. Private: never posted on GitHub; shown on the board to those who see the task\'s thread. Replaces the task\'s instructions (blank clears them), or with append adds to them. Every later attempt gets them right after the role\'s prompt; an agent working now gets the change at once, as a note from you in its thread. requires replaces what the task needs on a node ([] clears it, and its role\'s apply): only nodes with those toolchains take it from then on. Give instructions, requires or both. Instructions complement the role, never replace it: a need of one task is never a new role.',
-   inputSchema:obj({task:taskId,instructions:S,append:B,requires:requiresSchema},['task']),
-   run:(a,c)=>{
+   inputSchema:obj({task:taskId,instructions:{type:'string',description:instructionsHelp},append:B,requires:requiresSchema,context:{...contextSchema,description:contextSchema.description+' Replaces the task\'s context ([] clears it).'}},['task']),
+   run:async(a,c)=>{
     const n=id(a.task);
-    if(a.instructions===undefined&&a.requires===undefined)throw new ToolError('Give instructions, requires or both');
+    if(a.instructions===undefined&&a.requires===undefined&&a.context===undefined)throw new ToolError('Give instructions, requires, context or some of them');
     const needs=a.requires===undefined?undefined:requiresArg(a.requires);
     const text=a.instructions===undefined?undefined:instructionsArg(a.instructions,a.append!==true);
+    const context=a.context===undefined?undefined:await contextOf(a.context);
+    const t=coord.task(n);
+    if(!t)throw new ToolError('No such task');
     const required=needs!==undefined?coord.require(n,needs,by(c)):null;
     const told=text!==undefined?instruct(n,text,a.append===true,c):null;
-    return {task:String(n),...told??{},...required?{requires:required.requires,needs:required.needs}:{}};
+    const delivered=context!==undefined?giveContext(n,context,undefined,c):false;
+    const all=coord.task(n)!;
+    const notes=checkInstructions(all.instructions??'',context??parseContextOf(all.context));
+    return {task:String(n),...told??{},...context!==undefined?{context:context.map(x=>({kind:x.kind,ref:x.ref,title:x.title})),...told?{}:{delivered}}:{},
+     ...required?{requires:required.requires,needs:required.needs}:{},...notes.length?{notes}:{}};
    }},
   'task_republish':{description:'Retry a finished top-level task from its saved patch. Reports stay in the private task room; no GitHub comment is posted. An issue patch may open a pull request. A PR patch never opens another PR: only a writer on a verified open Kinetic branch at the assigned head can push a correction. Existing receipts are reconciled first. Returns the result or a skip reason. A rejected issue patch returns published:false, rejected and error; retry explicitly.',
    inputSchema:obj({task:taskId,force:{...B,description:'Allow a stale result or an apparently applied issue patch. Does not bypass correction checks.'}},['task']),
@@ -452,7 +507,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'findings_list':{description:'Problems agents noticed outside their task and reported on FINDING lines (severity, path and line, title, evidence), kept per project, deduplicated by path and title, with how many tasks reported each and which. state: open (default: not yet filed or dismissed), filed (with the issue\'s URL), dismissed (with why), merged (into another) or all. A finding is never work by itself: file the ones worth an issue (finding_file), dismiss the rest (finding_dismiss), merge two that are the same (finding_merge). An issue filed this way is unlabelled, like any other: give it to agents only when a person asks or it is real backlog.',
    inputSchema:obj({repo:S,state:{type:'string',enum:['open','filed','dismissed','merged','all']},limit:{...I,minimum:1,maximum:500}}),
    run:a=>{const f=findingsArg();return {findings:f.list({repos:a.repo===undefined?null:[repoArg(a.repo)],state:a.state as FindingState|'all'|undefined,limit:a.limit})}}},
-  'finding_file':{description:'File an open finding as a GitHub issue of its project, through the App (its title, severity, place and evidence; unlabelled, so no work starts). From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the issue is filed when one approves; why says why it deserves an issue. Nothing is ever filed by itself.',
+  'finding_file':{description:'File an open finding as a GitHub issue of its project, through the App (its title, severity, place and evidence; no work starts until it is given). From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the issue is filed when one approves; why says why it deserves an issue. Nothing is ever filed by itself.',
    inputSchema:obj({id:I,why:{type:'string',maxLength:whyLimit}},['id']),
    run:async(a,c)=>{
     const f=findingsArg(),n=findingId(a.id),why=typeof a.why==='string'&&a.why.trim()?a.why.trim().slice(0,whyLimit):undefined;
@@ -676,7 +731,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const asked=m.params?.protocolVersion;
     return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
      serverInfo:{name:'kinetic-hub',version:pkg.version},
-     instructions:c.kind==='brain'?playbook()+'\n\nWhat the tools do: run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions (item_give instructions, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and you publish it once with draft_publish when draft_status says it is ready; answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for (capacity, nodes_list, node_get; hub.idle on the bus topic capacity).'
+     instructions:c.kind==='brain'?playbook()+'\n\nWhat the tools do: run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions with the work they refer to (item_give instructions and context, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and you publish it once with draft_publish when draft_status says it is ready; answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for (capacity, nodes_list, node_get; hub.idle on the bus topic capacity).'
       :`You are the agent on Kinetic task ${c.attempt.task}; your task's room is ${roomOfTask(db,c.attempt.task)}. Use rooms to ask and answer, room_ask with who to ask a person (your task waits on the answer), task_note for whoever continues, approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
    case 'ping':return ok({});

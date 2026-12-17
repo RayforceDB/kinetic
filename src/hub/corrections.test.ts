@@ -1,12 +1,12 @@
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
 import {createToken} from './tokens';
-import {fakeGitHub,shipDraft,startHub,type BusClient,type StartedHub} from './testing';
+import {fakeGitHub,give,shipDraft,startHub,type BusClient,type StartedHub} from './testing';
 import {linkedIssues} from './prs';
 
 // A pull request task's patch is a correction: one commit appended to the branch of the Kinetic pull
 // request it was done for, never another pull request. Verification, retries after a lost answer and
-// restarts, concurrent writers, and what a new head does to earlier results and persistent labels.
+// restarts, concurrent writers, and what a new head does to earlier results.
 
 const user={id:42,login:'maintainer'},bot={id:99,login:'kinetic[bot]'};
 const repo='octo/project';
@@ -28,13 +28,14 @@ const commitsMade=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>c==='PO
 async function kineticPull(o:{db?:Database,hook?:{fn:Hook|null}}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'README.md':'# Project\n','src/a.ts':'export const a=1;\n','NOTES.md':'notes\n'}});
- gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:['kinetic:fix'],user});
+ gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
  const hook=o.hook??{fn:null};
  const fetch=((input:string,init:RequestInit={})=>hook.fn?.(String(input),init,gh.fetch)??gh.fetch(input,init)) as typeof globalThis.fetch;
  const h=await startHub({fake:{...gh,fetch},publish:{delays:[30,30,30,30]},...o.db?{db:o.db}:{}});
  await h.hub.start();
  const c=await h.connect(h.pairNode({login:'alice',id:7}));
  await c.request('ready',{agents:1,projects:'all'});
+ await give(h,repo,6,'fix');
  const a=await c.next('task.assign');
  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed.',patch:fixA});
  await shipDraft(h,Number(a.task));
@@ -46,10 +47,10 @@ async function kineticPull(o:{db?:Database,hook?:{fn:Hook|null}}={}){
  return {gh,h,c,origin,branch,head,hook,fetch};
 }
 const pr=(gh:ReturnType<typeof fakeGitHub>,n=1000)=>gh.items.get(repo)!.find(i=>i.number===n)!;
-// Labels the pull request (as a maintainer would) and has the node finish the task the label opened.
+// Gives the pull request to agents with a role (as a maintainer would on the board).
 async function label(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,name:string,n=1000){
- pr(gh,n).labels.push(name);
- await h.webhook('pull_request',gh.payload('labeled',repo,n,{label:{name}}));
+ void gh;
+ await give(h,repo,n,name.replace(/^kinetic:/,''));
 }
 async function finishNext(c:BusClient,output:string,patch=''){
  const a=await c.next('task.assign');
@@ -58,7 +59,7 @@ async function finishNext(c:BusClient,output:string,patch=''){
 }
 const openTasks=(h:StartedHub,role?:string)=>h.db.query<{id:number,role:string,ref:string},[]>("SELECT id,role,ref FROM task WHERE number=1000 AND state IN ('open','assigned','waiting') ORDER BY id").all().filter(t=>!role||t.role===role);
 
-test('a correction of a Kinetic pull request is one commit on its branch, credited; the new head invalidates old verdicts and reruns the review once, never the writer',async()=>{
+test('a correction of a Kinetic pull request is one commit on its branch, credited; the new head invalidates old verdicts; a review given again runs once, never the writer',async()=>{
  const {gh,h,c,origin,branch,head}=await kineticPull();
  try{
   // A review asks for changes; a fix is asked for on the pull request (the label stays on it).
@@ -93,13 +94,17 @@ test('a correction of a Kinetic pull request is one commit on its branch, credit
   expect(said).toContain(`Pushed to this pull request as ${now.slice(0,12)}: ${url}/commits/${now}`);
   expect(said).not.toContain('Stale');
 
-  // GitHub tells the push (twice, as a redelivery would): the review's verdict is stale and the review
-  // runs once at the new head; the fix, whose own commit the head is, stays current and is not asked again.
+  // GitHub tells the push (twice, as a redelivery would): the review's verdict is stale; the fix, whose
+  // own commit the head is, stays current. A give is one task, so nothing opens by itself (rules would);
+  // the review given again runs once at the new head, and the writer is not asked again.
   for(let i=0;i<2;i++)await h.webhook('pull_request',gh.payload('synchronize',repo,1000));
   expect(events(h,'task.stale').map(e=>e.subject)).toEqual([String(review)]);
   expect(h.hub.coord.task(fix)!.stale_at).toBeNull();
+  expect(openTasks(h)).toEqual([]);
+  await label(h,gh,'kinetic:review');
+  await label(h,gh,'kinetic:review');
   expect(openTasks(h)).toEqual([{id:expect.any(Number),role:'review',ref:now}]);
-  // A restart's reconciliation (labels still on) asks for nothing more either.
+  // A restart's reconciliation asks for nothing more either.
   await h.hub.github!.reconcile();
   expect(openTasks(h)).toEqual([{id:expect.any(Number),role:'review',ref:now}]);
   // Republishing pushes nothing again.
@@ -130,7 +135,7 @@ test('a push before or during the correction is never overwritten, no pull reque
 
   // During: somebody pushes between the commit and the branch update; GitHub refuses the update.
   pr(gh).pr!.head=pushed;
-  await h.webhook('pull_request',gh.payload('labeled',repo,1000,{label:{name:'kinetic:fix'}}));   // asked again explicitly
+  await give(h,repo,1000,'fix');   // asked again explicitly
   const b=await c.next('task.assign');
   expect(h.hub.coord.task(Number(b.task))!.ref).toBe(pushed);
   let racer='';
@@ -192,7 +197,7 @@ test('a lost answer, a crash before the branch moved and a restart never write a
   // already made its kinetic/task-M branch): it crashes after its commit, before the branch moved.
   pr(gh).pr!.head=onTop;
   await h.webhook('pull_request',gh.payload('synchronize',repo,1000));
-  await h.webhook('pull_request',gh.payload('labeled',repo,1000,{label:{name:'kinetic:fix'}}));
+  await give(h,repo,1000,'fix');
   const a=await c.next('task.assign');
   const legacy=Number(a.task),legacyRef=gh.push(repo,'main',{'LEGACY.md':'old\n'});
   gh.refs.set(`${repo} kinetic/task-${legacy}`,legacyRef);

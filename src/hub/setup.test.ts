@@ -108,7 +108,7 @@ test('check names each problem',dir(async d=>{
   'warn  The app has permissions Kinetic does not use: administration. Remove them.',
  ]);
  expect(checked.filter(l=>l.startsWith('FAIL'))).toEqual(['FAIL  The app does not subscribe to the webhook events issue_comment, pull_request, pull_request_review, check_suite, status; check them under "Subscribe to events".']);
- expect(await fails({KINETIC_HUB_GITHUB_WEBHOOK_SECRET:''})).toEqual(['FAIL  No KINETIC_HUB_GITHUB_WEBHOOK_SECRET: GitHub webhooks would be refused, so no labelled work would arrive.']);
+ expect(await fails({KINETIC_HUB_GITHUB_WEBHOOK_SECRET:''})).toEqual(['FAIL  No KINETIC_HUB_GITHUB_WEBHOOK_SECRET: GitHub webhooks would be refused, so the hub would not hear of pushes, reviews, checks or closed items.']);
  expect(await fails({KINETIC_HUB_GITHUB_WEBHOOK_SECRET:'short'})).toEqual([expect.stringContaining('must be 16 to 256 characters')]);
 }));
 
