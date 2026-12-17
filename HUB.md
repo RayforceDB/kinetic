@@ -1987,6 +1987,19 @@ pull request when the work is ready, and later only ready revisions of it.
   rules, and `pr_status` wants no roles of it (they ran on the draft).
   The pull request merged or closed, or the issue closed, closes the draft
   (`draft.closed`); a later writer starts a new one.
+- **Credit on a draft.** A draft's patch is cumulative, so its pull request
+  credits every writer of the revisions it publishes, not only the one that
+  wrote the current revision: the "Proposed by" line and the
+  `Co-authored-by` trailers name, once per account, everyone whose agent
+  worked on revision 1 up to the published one (handoffs and subtasks
+  included), in the order of the revisions. A later commit credits only the
+  writers of the revisions it adds since the last publication. A revision
+  credits the attempts of its task up to the one that wrote it and its
+  subtasks (at any depth) started before it was recorded, and only
+  attempts that did work (as for any task); reviewers are never co-authors,
+  they are named on the "Reviewed inside Kinetic" line. Retries, a restart
+  and a lost answer give the same credit: it is read from the stored
+  revisions and attempts.
 - **Drafts do not rebase.** Every revision is the draft's base commit (the
   default branch when the draft began) with the revision's whole patch, and
   so is every commit `draft_publish` pushes. To bring a draft up to date,

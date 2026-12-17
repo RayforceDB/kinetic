@@ -455,6 +455,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return done;
  }
 
+ // The credit of the draft whose first publication is this task's pull request: the writers of its
+ // revisions up to the one this task wrote. null for any other task, credited as itself.
+ function draftPeople(t:Task){
+  const d=t.kind==='issue'?drafts?.publishing(t):null;
+  const rev=d&&db.query<{n:number},[number,number]>('SELECT n FROM draft_revision WHERE draft=? AND task=? ORDER BY n DESC LIMIT 1').get(d.id,t.id)?.n;
+  return d&&rev?coord.draftContributors(d.id,0,rev):null;
+ }
  async function run(id:number,mode:Mode,force:boolean){
   const t=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
@@ -500,7 +507,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(!app)return fail('This hub does not act as a GitHub App');
   const inst=installation(t.repo);
   if(inst===null)return fail('The project is not registered');
-  const people=coord.contributors(id);
+  // A draft's first publication proposes its whole patch (every revision so far): it credits every
+  // writer of the revisions it publishes, not only the one that wrote the last (drafts.ts).
+  const people=draftPeople(t)??coord.contributors(id);
   try{
    if(prior){
     // Recover a lost response for the old commit, never retry its ref update
@@ -619,7 +628,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // base with the revision's whole patch (so a change dropped since an earlier revision is dropped there too),
  // on top of the head Kinetic last wrote. The branch moves only forward and only from that head: work pushed
  // meanwhile is never overwritten. The commit is kept on the draft (pending_sha) before the branch moves, so a
- // retry after a lost answer finds it on the branch instead of writing a second one.
+ // retry after a lost answer finds it on the branch instead of writing a second one. The commit credits the
+ // writers of the revisions it adds (after published_rev, up to n), not those of revisions published before.
  async function pushRevision(d:Draft,n:number,inst:number):Promise<{sha:string,url:string}>{
   const rev=db.query<{task:number,patch:string},[number,number]>('SELECT task,patch FROM draft_revision WHERE draft=? AND n=?').get(d.id,n)!;
   const t=coord.task(rev.task)!,repo=d.repo,branch=branchName(d.pull_task!),number=Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1]);
@@ -653,7 +663,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} is at ${now.slice(0,12)}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: someone pushed meanwhile, and Kinetic does not overwrite it`);
   }
   const {tree}=await commitAt(inst,repo,d.base_ref);
-  const made=await commit({...t,patch:rev.patch},inst,coord.contributors(rev.task),reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`);
+  const made=await commit({...t,patch:rev.patch},inst,coord.draftContributors(d.id,d.published_rev??0,n),reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`);
   store.write(()=>db.run('UPDATE draft SET pending_sha=?,pending_rev=?,updated_at=? WHERE id=?',[made,n,store.now(),d.id]));
   const moved=await call(inst,'PATCH',`/repos/${repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422]);
   if(moved.status===200||moved.status===201||await at()===made)return landed(made);

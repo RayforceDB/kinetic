@@ -130,6 +130,23 @@ export function coordinator(store:Store,origin?:string){
  const contributors=(id:number)=>db.query<{login:string,account:number},[number]>(`SELECT login,account FROM attempt
   WHERE task IN (${subtree('?')}) AND login IS NOT NULL AND account IS NOT NULL AND (outcome='done' OR entries>0 OR checkpoint>=0)
   GROUP BY account ORDER BY min(assigned_at)`).all(id);
+ // Who to credit for a draft's revisions from < n <= to (publish.ts): a draft's patch is cumulative, so its
+ // first publication credits every writer of revisions 1..n, and a later commit only those of the revisions
+ // it adds since the last publication. A revision credits the attempts of its task up to the one that wrote
+ // it (later attempts did not write it), as contributors does, and the subtasks' attempts that started
+ // before it was recorded. Only writers' results become revisions (drafts.revise): a reviewer is never
+ // credited here. One per account, in the order of the revisions, then of their start, then by login.
+ const draftContributors=(draft:number,from:number,to:number)=>{
+  const out=new Map<number,{login:string,account:number}>();
+  for(const r of db.query<{login:string,account:number},[number,number,number]>(`WITH RECURSIVE
+   rev AS (SELECT n,task,attempt,created_at FROM draft_revision WHERE draft=? AND n>? AND n<=?),
+   sub(rev,id) AS (SELECT n,task FROM rev UNION ALL SELECT sub.rev,t.id FROM task t JOIN sub ON t.parent=sub.id)
+   SELECT a.login,a.account FROM sub JOIN rev r ON r.n=sub.rev JOIN attempt a ON a.task=sub.id
+   WHERE a.login IS NOT NULL AND a.account IS NOT NULL AND (a.outcome='done' OR a.entries>0 OR a.checkpoint>=0)
+    AND CASE WHEN sub.id=r.task THEN a.n<=r.attempt ELSE a.assigned_at<=r.created_at END
+   ORDER BY r.n,a.assigned_at,a.login,a.task,a.n`).all(draft,from,to))if(!out.has(r.account))out.set(r.account,r);
+  return [...out.values()];
+ };
 
  function end(emit:Emit,t:Task,a:Attempt,outcome:Exclude<Attempt['outcome'],null>,reason:string|null){
   db.run('UPDATE attempt SET outcome=?,reason=?,ended_at=? WHERE task=? AND n=?',[outcome,reason,store.now(),a.task,a.n]);
@@ -261,7 +278,7 @@ export function coordinator(store:Store,origin?:string){
 
  const requiresArg=(v:unknown)=>{if(!isRequires(v))throw new Refused('invalid',`requires is a list of at most 8 of ${Object.keys(REQ).join(', ')}, or pkg:NAME (a Debian package)`);return v};
  const api={
-  task,attempt,role,roleIn,contributors,
+  task,attempt,role,roleIn,contributors,draftContributors,
   // The node whose attempt wrote the draft revision a review task reviews, or null (not a draft review).
   reviewWriter:(t:Task):string|null=>reviewsDraft(t)?writerOf(t.draft!,t.draft_rev!)?.node??null:null,
   // What a task needs on a node: its own requires, else its role's, else nothing.

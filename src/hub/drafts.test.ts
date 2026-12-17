@@ -17,11 +17,11 @@ const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\
 const rev1=diff('src/a.ts','export const a=1;','export const a=2;');
 const rev2=rev1+diff('README.md','# Project','# Project!');
 
-async function world(o:{rounds?:number,rules?:boolean}={}){
+async function world(o:{rounds?:number,rules?:boolean,delays?:number[]}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
  gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
- const h=await startHub({fake:gh,operators:['boss'],...o.rounds!==undefined?{drafts:{rounds:o.rounds}}:{}});
+ const h=await startHub({fake:gh,operators:['boss'],...o.rounds!==undefined?{drafts:{rounds:o.rounds}}:{},...o.delays?{publish:{delays:o.delays}}:{}});
  if(o.rules!==false)h.hub.rules.define('gate',{on:'draft.revised',roles:[{role:'review'}]});
  await h.hub.start();
  // A maintainer gives the issue to fix on the board (labels ask for nothing since 1.5.0).
@@ -356,5 +356,183 @@ test('a writer given on a draft\'s pull request continues the draft on its issue
   await finish(h,c,'Docs.',rev2+diff('NOTES.md','x','y'));
   await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Docs.'})).rejects.toThrow('was updated with its base');
   expect(gh.refs.get(key)).toBe(merge);
+ }finally{await h.stop()}
+});
+
+// Credit (#90): a draft's patch is cumulative, so its first publication credits every writer of its revisions,
+// and a later commit only the writers of the revisions it adds; a reviewer is never a co-author.
+const revK=(k:number)=>diff('src/a.ts','export const a=1;',`export const a=${k};`)+diff('README.md','# Project','# Project!');
+const trailers=(message:string)=>message.split('\n').filter(l=>l.startsWith('Co-authored-by: '));
+const co=(login:string,id:number)=>`Co-authored-by: ${login} <${id}+${login}@users.noreply.github.com>`;
+// Only one node is connected at a time, so the next task goes to it.
+async function solo(h:StartedHub,login:string,id:number,output:string,patch:string){
+ const c=await node(h,login,id,true);
+ const a=await finish(h,c,output,patch);
+ await c.close();await Bun.sleep(20);
+ return a;
+}
+// A draft written by alice (r1), alice then bob (r2, a handoff), bob (r3, after zed's attempt that did no work),
+// reviewed by carol at r3.
+async function written(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,lead:string){
+ await solo(h,'alice',7,'Fixed.',rev1);
+ await give(h,gh,lead,'fix');
+ const a=await node(h,'alice',7,true);
+ const mine=await a.next('task.assign');
+ await a.request('task.journal',{task:mine.task,attempt:mine.attempt,n:0,entries:[{type:'assistant'}]});
+ await a.request('task.checkpoint',{task:mine.task,attempt:mine.attempt,n:0,patch:rev2});
+ await a.close();await Bun.sleep(20);
+ const second=await solo(h,'bob',8,'Docs too.',rev2);
+ expect(second.task).toBe(mine.task);
+ await give(h,gh,lead,'fix');
+ // zed is given r3 first and is lost before doing anything: no entries, no checkpoint, not done.
+ const z=await node(h,'zed',13,true);
+ await z.next('task.assign');
+ await z.close();await Bun.sleep(20);
+ const third=await solo(h,'bob',8,'Diagnostics.',revK(3));
+ await give(h,gh,lead,'review');
+ await solo(h,'carol',9,'Sound.\nRAN: bun test, 12 pass\nVERDICT: approve','');
+ return Number(third.task);
+}
+
+test('a draft\'s first publication credits every writer of its revisions once, in order; a reviewer only as reviewer; later commits only their own writers',async()=>{
+ const {gh,h,lead}=await world({rounds:9,rules:false});
+ try{
+  const last=await written(h,gh,lead);
+  const d=h.hub.drafts.live(repo,6)!;
+  expect((await h.tool(lead,'draft_status',{repo,number:6})).revisions.map((r:any)=>r.by)).toEqual([['alice'],['alice','bob'],['bob']]);
+  expect(h.db.query<{login:string,outcome:string|null},[number]>('SELECT login,outcome FROM attempt WHERE task=? ORDER BY n').all(last)).toEqual([{login:'zed',outcome:'lost'},{login:'bob',outcome:'done'}]);
+  // An attempt after the one a revision recorded did not write it.
+  const r1=h.db.query<{task:number,attempt:number},[number]>('SELECT task,attempt FROM draft_revision WHERE draft=? AND n=1').get(d.id)!;
+  h.db.run("INSERT INTO attempt (task,n,node,account,login,assigned_at,outcome,entries) VALUES (?,?,'later',14,'mallory',?,'done',3)",[r1.task,r1.attempt+1,Date.now()]);
+  expect(h.hub.coord.draftContributors(d.id,0,3)).toEqual([{login:'alice',account:7},{login:'bob',account:8}]);
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Approved.'})).toMatchObject({published:true,kind:'pull_request',revision:3,task:String(last)});
+  const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`;
+  expect(pull.body).toContain(`Proposed by the coding agents of [alice](https://github.com/alice), [bob](https://github.com/bob) through Kinetic (task ${last}, role fix).`);
+  expect(pull.body).toContain('Reviewed inside Kinetic at draft revision 3: review approve ([carol](https://github.com/carol)\'s agent).');
+  for(const who of ['zed','mallory'])expect(pull.body).not.toContain(who);
+  const first=gh.commits.get(gh.refs.get(key)!)!;
+  expect(trailers(first.message)).toEqual([co('alice',7),co('bob',8)]);
+  // Later: dave writes r4 and erin r5, published as one commit crediting exactly them; carol reviews r5.
+  gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:gh.refs.get(key)!,headRef:pull.head}});
+  await give(h,gh,lead,'fix');
+  await solo(h,'dave',10,'More.',revK(4));
+  await give(h,gh,lead,'fix');
+  await solo(h,'erin',11,'Even more.',revK(5));
+  await give(h,gh,lead,'review');
+  await solo(h,'carol',9,'Sound.\nRAN: bun test, 12 pass\nVERDICT: approve','');
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Approved.'})).toMatchObject({kind:'commit',revision:5});
+  const second=gh.commits.get(gh.refs.get(key)!)!;
+  expect(second.message).toStartWith('Fix #6: Crash on empty input (revision 5)');
+  expect(trailers(second.message)).toEqual([co('dave',10),co('erin',11)]);
+  // A single later revision by one writer, reviewed by bob: only its writer.
+  await give(h,gh,lead,'fix');
+  await solo(h,'erin',11,'Last.',revK(6));
+  await give(h,gh,lead,'review');
+  await solo(h,'bob',8,'Fine.\nRAN: bun test, 12 pass\nVERDICT: approve','');
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Approved.'})).toMatchObject({kind:'commit',revision:6});
+  expect(trailers(gh.commits.get(gh.refs.get(key)!)!.message)).toEqual([co('erin',11)]);
+ }finally{await h.stop()}
+});
+
+// The first publication fails once (the branch and its commit are written, the pull request is not), then is
+// retried on each path a retry takes: the auto retry after its wait, draft_publish again, and the
+// resumption when the hub starts again. Each opens one pull request with one commit, credited as an
+// uninterrupted run.
+async function failedFirst(path:'timer'|'explicit'|'restart'){
+ const {gh,h:started,lead}=await world({rounds:9,rules:false,...path==='timer'?{delays:[30]}:{}});
+ let h=started;
+ const last=await written(h,gh,lead);
+ const pulls=`POST /repos/${repo}/pulls`,count=(call:string)=>gh.calls.filter(c=>c===call).length;
+ gh.limits.fail={call:pulls,status:502,times:1};
+ expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Approved.'})).toMatchObject({published:false,task:String(last),retrying:true});
+ expect(gh.pulls).toEqual([]);
+ expect(count(pulls)).toBe(1);
+ expect(events(h,'task.publish_failed')).toEqual([expect.objectContaining({subject:String(last),tries:1})]);
+ if(path==='timer'){
+  // Nobody asks again: the scheduled retry publishes.
+  for(let i=0;i<200&&!gh.pulls.length;i++)await Bun.sleep(10);
+  await h.hub.publish.idle();
+ }else if(path==='explicit'){
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Again.'})).toMatchObject({published:true,kind:'pull_request',revision:3,task:String(last)});
+ }else{
+  // The hub restarts before the retry's wait is over: starting again resumes the publication, nobody asks.
+  await h.stop();
+  expect(gh.pulls).toEqual([]);
+  h=await startHub({fake:gh,operators:['boss'],db:started.db,drafts:{rounds:9}});
+  await h.hub.start();
+  await h.hub.publish.idle();
+ }
+ expect(count(pulls)).toBe(2);
+ expect(gh.pulls).toHaveLength(1);
+ expect(h.hub.coord.task(last)).toMatchObject({publish_error:null,pull_url:gh.pulls[0]!.html_url});
+ const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`;
+ expect(pull.body).toContain(`Proposed by the coding agents of [alice](https://github.com/alice), [bob](https://github.com/bob) through Kinetic (task ${last}, role fix).`);
+ expect(pull.body).not.toContain('carol](https://github.com/carol) through');
+ // The retry found the commit the failed try wrote on the branch instead of writing a second one.
+ expect(count(`POST /repos/${repo}/git/commits`)).toBe(1);
+ expect(trailers(gh.commits.get(gh.refs.get(key)!)!.message)).toEqual([co('alice',7),co('bob',8)]);
+ return {gh,h,lead,pull,key};
+}
+for(const path of ['timer','explicit','restart'] as const)test(`a failed first publication retried (${path}) credits as an uninterrupted run`,async()=>{
+ const {h}=await failedFirst(path);
+ await h.stop();
+});
+
+test('a revision push whose answer was lost, or that was refused before the branch moved, credits as an uninterrupted run',async()=>{
+ const {gh,h,lead,pull,key}=await failedFirst('explicit');
+ try{
+  // Later: dave r4, erin r5; the push's answer is lost, the retry finds the commit, which credits exactly them.
+  gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:gh.refs.get(key)!,headRef:pull.head}});
+  await give(h,gh,lead,'fix');
+  await solo(h,'dave',10,'More.',revK(4));
+  await give(h,gh,lead,'fix');
+  await solo(h,'erin',11,'Even more.',revK(5));
+  gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/${pull.head}`,status:502,times:1};
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow();
+  const made=h.db.query<{pending_sha:string},[]>('SELECT pending_sha FROM draft').get()!.pending_sha;
+  expect(gh.refs.get(key)).not.toBe(made);
+  // The ref update did land; only its answer was lost.
+  gh.refs.set(key,made);
+  const commits=gh.calls.filter(c=>c===`POST /repos/${repo}/git/commits`).length;
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({kind:'commit',revision:5,sha:made});
+  expect(gh.calls.filter(c=>c===`POST /repos/${repo}/git/commits`)).toHaveLength(commits);
+  expect(trailers(gh.commits.get(made)!.message)).toEqual([co('dave',10),co('erin',11)]);
+  // A push refused before the branch moved is written again with the same credit.
+  await give(h,gh,lead,'fix');
+  await solo(h,'dave',10,'Again.',revK(6));
+  gh.limits.fail={call:`POST /repos/${repo}/git/trees`,status:502,times:1};
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow();
+  expect(gh.refs.get(key)).toBe(made);
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({kind:'commit',revision:6});
+  expect(trailers(gh.commits.get(gh.refs.get(key)!)!.message)).toEqual([co('dave',10)]);
+ }finally{await h.stop()}
+});
+
+// A revision credits its task's subtasks, at any depth, that started before the revision was recorded;
+// a subtask started after it (at any depth) did not write it.
+test('a draft revision credits its task\'s nested subtasks started before it, not those started after',async()=>{
+ const {h}=await world({rules:false});
+ try{
+  await solo(h,'alice',7,'Fixed.',rev1);
+  const d=h.hub.drafts.live(repo,6)!;
+  const r1=h.db.query<{task:number,created_at:number},[number]>('SELECT task,created_at FROM draft_revision WHERE draft=? AND n=1').get(d.id)!;
+  // alice's attempt started at or before the revision was recorded: the subtasks start between the two.
+  const at=h.db.query<{assigned_at:number},[number]>('SELECT assigned_at FROM attempt WHERE task=? AND n=1').get(r1.task)!.assigned_at;
+  expect(at).toBeLessThanOrEqual(r1.created_at);
+  const sub=(parent:number,depth:number)=>Number(h.db.query<{id:number},[string,string,number,number,number]>(`INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,parent,depth)
+   VALUES (?,'issue',6,'',?,'part','done',?,?,?) RETURNING id`).get(repo,'review',at,parent,depth)!.id);
+  const ran=(task:number,login:string,account:number,at:number,work:boolean)=>h.db.run(`INSERT INTO attempt (task,n,node,account,login,assigned_at,outcome,entries)
+   VALUES (?,1,'n',?,?,?,?,?)`,[task,account,login,at,work?'done':'lost',work?2:0]);
+  // A child that did no work itself, with a grandchild that did, both before revision 1: the grandchild is credited.
+  const child=sub(r1.task,1),grandchild=sub(child,2);
+  ran(child,'idle',20,at,false);
+  ran(grandchild,'gina',21,r1.created_at,true);
+  // Started after revision 1 was recorded: another child, and a grandchild under the early child.
+  const lateChild=sub(r1.task,1),lateGrandchild=sub(child,2);
+  ran(lateChild,'lena',22,r1.created_at+1,true);
+  ran(lateGrandchild,'lars',23,r1.created_at+1,true);
+  expect(h.hub.coord.draftContributors(d.id,0,1)).toEqual([{login:'alice',account:7},{login:'gina',account:21}]);
+  // The task's own credit (any other publication) still counts its whole subtree.
+  expect(h.hub.coord.contributors(r1.task).map(p=>p.login).sort()).toEqual(['alice','gina','lars','lena']);
  }finally{await h.stop()}
 });
