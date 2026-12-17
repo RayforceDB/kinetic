@@ -177,7 +177,13 @@ nothing is kept beside Rayforce: its own write-ahead log is the durability
 **The cost.** About 945 SQL call sites in 46 files (125 `json_extract`, 30
 upserts, 25 joins, 2 recursive CTEs), all behind `Store.db`. They move
 module by module to query functions over Rayforce tables; nothing else in
-the hub changes shape, because `write()`, events and listeners stay.
+the hub changes shape, because `write()`, events and listeners stay. JSON
+columns (event data, specs, findings, statuses) stay JSON strings:
+`.json.get` reads a field by a dotted path for every row of a column
+without parsing the rest, as `json_extract` does, `.json.parse` gives the
+whole value and `.json.format` writes one (rayforce
+`docs/docs/namespaces/json.md`). Upserts, joins and the recursive CTEs have
+their counterparts in Rayforce's `upsert`, joins and Datalog.
 
 **Integration.** Rayforce builds a shared library (`make shared`); the hub
 loads it with Bun's FFI and evaluates Rayfall. The hub and node images carry
