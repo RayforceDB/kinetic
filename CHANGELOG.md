@@ -3,6 +3,24 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **One name for whoever an agent reports to.** The task prompt headed the
+  instructions "Instructions for this task from the coordinator" and the
+  referenced work "Work the coordinator refers to", while its rooms text
+  names the lead `@lead`. The headings are now neutral, "Instructions for
+  this task" and "Related work", on assignment, on resume and in the text
+  an older node gets; the notes that push a change of instructions or
+  related work to a working agent no longer say "the coordinator" either.
+  Routing, `@lead` and `@brain` are unchanged (#54).
+- **Instruction and context notes say who sent them.** The note that
+  `task_instruct` or a context change pushes to a working agent was from
+  `{kind: "brain", name}` with no `scope`, so an agent read an operator's
+  change as the lead's and the board showed a lead's without its avatar. It
+  now records the token's `scope`, and a lead's GitHub login, as the token's
+  room messages do. Hub notes stay `{kind: "brain", name: "hub"}`, and older
+  notes render as before (#54).
+
 ## 1.5.2
 
 - **A finding that a change must not merge keeps it from being ready.**
@@ -26,21 +44,6 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   `pr.held` and `pr.released`; schema version 28. The lead's playbook says to
   hold this way, and to comment on GitHub only to answer people there.
 
-- **One name for whoever an agent reports to.** The task prompt headed the
-  instructions "Instructions for this task from the coordinator" and the
-  referenced work "Work the coordinator refers to", while its rooms text
-  names the lead `@lead`. The headings are now neutral, "Instructions for
-  this task" and "Related work", on assignment, on resume and in the text
-  an older node gets; the notes that push a change of instructions or
-  related work to a working agent no longer say "the coordinator" either.
-  Routing, `@lead` and `@brain` are unchanged (#54).
-- **Instruction and context notes say who sent them.** The note that
-  `task_instruct` or a context change pushes to a working agent was from
-  `{kind: "brain", name}` with no `scope`, so an agent read an operator's
-  change as the lead's and the board showed a lead's without its avatar. It
-  now records the token's `scope`, and a lead's GitHub login, as the token's
-  room messages do. Hub notes stay `{kind: "brain", name: "hub"}`, and older
-  notes render as before (#54).
 - **A draft credits all its writers.** The first publication of a draft
   (`draft_publish`) credited only the writer of its last revision, although
   its patch is the whole draft: earlier writers were missing from the
