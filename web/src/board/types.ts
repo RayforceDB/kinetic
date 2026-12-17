@@ -205,8 +205,14 @@ export type PrStatus = {
   running: { role: string; task: string; state: string; by: string | null; current: boolean }[];
   stale: { role: string; task: string; ref: string }[];
   required_roles: string[]; missing_roles: string[];
-  blockers: { kind: string; detail: string }[]; ready_to_merge: boolean; computed_at: number;
+  /** A hold on the hub (pr_hold, pr.hold); who and why only for its maintainers and the operators. */
+  held: PrHold | null;
+  /** What people said on GitHub since the head: no blocker by itself. */
+  attention?: { kind: "comment" | "review"; author: string; state?: string; at: number | null; url: string | null; text: string; note?: string }[];
+  head_at?: number | null;
+  blockers: { kind: string; detail: string; tasks?: string[] }[]; ready_to_merge: boolean; computed_at: number;
 };
+export type PrHold = { by: string | null; by_kind: "lead" | "operator" | "maintainer" | null; why: string | null; at: number };
 export type Spread = { count: number; median_ms: number | null; p90_ms: number | null };
 export type MergedPr = { repo: string; number: number; url: string; task: string; role: string; item: number; base: string | null; merged_at: number; lead_ms: number | null };
 type MetricsBody = {

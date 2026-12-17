@@ -929,6 +929,13 @@ body { background: var(--bg); color: var(--ink); }
 .prroles li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tag.ok { color: var(--ok); border-color: var(--ok); }
 .stats.metrics { margin-bottom: 10px; }
+/* A hold on a pull request's merge (HUB.md, Holding a merge): who and why, Release; or Hold with a reason. */
+.hold-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.8125rem; margin: 4px 0; }
+.hold-bar:not(.idle):not(.open) { padding: 6px 8px; border: 1px solid var(--accent); border-radius: 6px; }
+.hold-bar .ic { color: var(--accent); flex: none; }
+.hold-bar.open input { flex: 1 1 220px; min-width: 0; }
+.hold-bar .error { flex-basis: 100%; margin: 0; }
+.attention li { overflow-wrap: anywhere; }
 
 /* Rooms and attention (1.2.0): what is new but not for you is a quiet dot; a question's choices;
    "Needs you" entries can be dismissed; an item's room lists its older task threads; a message in an

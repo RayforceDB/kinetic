@@ -753,6 +753,10 @@ CREATE INDEX IF NOT EXISTS task_item ON task (lower(repo), number);`);
   }
   db.run(`UPDATE task SET origin='label-legacy' WHERE ${live}`);
  },
+ // Version 28: holds on merges (HUB.md, Holding a merge; prs.ts). pr_hold: a pull request the lead, an
+ // operator or a maintainer held on the hub, who (a login or a token's name, and as what) and why; its row
+ // goes when it is released. Nothing of it is written to GitHub. Idempotent, like 22.
+ db=>db.exec(prHoldDdl),
 ];
 // finding: a problem agents reported outside their task (FINDING lines), one per (project, key: its path and
 // normalized title); merged_into points at the finding a person merged it into. finding_report: which tasks
@@ -872,6 +876,17 @@ CREATE TABLE IF NOT EXISTS pr_state (
  number INTEGER NOT NULL,
  status TEXT NOT NULL,
  updated_at INTEGER NOT NULL,
+ PRIMARY KEY (repo, number)
+) STRICT;
+`;
+export const prHoldDdl=`
+CREATE TABLE IF NOT EXISTS pr_hold (
+ repo TEXT NOT NULL,
+ number INTEGER NOT NULL,
+ by TEXT NOT NULL,
+ by_kind TEXT NOT NULL CHECK (by_kind IN ('lead','operator','maintainer')),
+ why TEXT NOT NULL,
+ at INTEGER NOT NULL,
  PRIMARY KEY (repo, number)
 ) STRICT;
 `;

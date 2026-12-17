@@ -9,6 +9,18 @@ import type { Card, Delivery, Message, MessageKind, RoomInfo, Route } from "../t
 import { AgentMark, Empty, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
 import { RoomTile } from "./everything";
 import { TopicBrief } from "../brief";
+import { HoldBar } from "./prs";
+import type { PrHold } from "../types";
+
+/** A pull request's hold on the hub, for those who may see it (its maintainers and the operators); read again when its room hears from the hub. */
+function useHold(repo: string | null, number: number | null, enabled: boolean, last: number) {
+  const [held, setHeld] = useState<PrHold | null>(null);
+  useEffect(() => {
+    if (!enabled || !repo || !number) { setHeld(null); return; }
+    callWhenLive<{ held: PrHold | null }>("pr.held", { repo, number }).then((r) => setHeld(r.held), () => setHeld(null));
+  }, [repo, number, enabled, last]);
+  return [held, setHeld] as const;
+}
 
 /** The item a room is about, as a key: a task thread and its item's room share it. */
 const itemKey = (r: RoomInfo) => (r.item ? `${r.item.repo.toLowerCase()}#${r.item.number}` : null);
@@ -531,6 +543,9 @@ export function Room({ room }: { room: string }) {
   const isOpen = (t: Topic) => topic !== "all" || (folds.get(t.key) ?? (t.key === "general" ? t.messages.length > 0 : t.live));
   const fold = (t: Topic) => setFolds((f) => new Map(f).set(t.key, !isOpen(t)));
   const postTask = typeof topic === "number" ? topic : undefined;
+  const isPr = !!item && !taskId && kind === "pr";
+  const lastHub = messages?.filter((m) => m.from.kind === "brain").at(-1)?.seq ?? 0;
+  const [held, setHeld] = useHold(repo ?? null, item?.number ?? null, isPr && canDecide, lastHub);
   return (
     <div className="page room-page">
       <div className="room-main">
@@ -541,6 +556,7 @@ export function Room({ room }: { room: string }) {
               {(info?.unread ?? 0) > 0 && <a className="tag unread-tag" href="#new"><L.BellDot aria-hidden="true" /> {info!.unread} new</a>}</p>
             <h1 className="repo-title">{item ? <>{task?.repo ?? item.repo}#{item.number}</> : task ? <>Thread of <Link to={taskPath(task.id)}>{task.repo}#{task.number}</Link></> : roomTitle(room)}</h1>
             {(task || item?.title) && <p className="lede">{task?.title ?? item?.title}</p>}
+            {isPr && canDecide && repo && <HoldBar repo={repo} number={item!.number} held={held} onChanged={setHeld} />}
             {info?.settled && (
               <p className="room-status"><L.Archive aria-hidden="true" /><span>This room has settled: its work is over and nothing waits on anyone. Agents no longer post here; a message from you, a new task or the item reopening wakes it.</span></p>
             )}

@@ -812,8 +812,10 @@ or the MCP tool `labels_cleanup {repo, apply?}` (operator tokens only). It
 lists every `kinetic` and `kinetic:*` label the repository defines, each with
 the items, open and closed, that carry it (as far as GitHub lists them:
 `truncated` past 1000). With `apply` it deletes those label definitions,
-which takes each off every item with one call per label instead of an
-`unlabeled` event per item; a done run writes a private
+which takes each off every item with one call per label. GitHub still
+records the removal in each such item's timeline (an `unlabeled` event per
+label) and sends the hub an `unlabeled` webhook per label and item, which
+Kinetic only records: expect that once per repository. A done run writes a private
 `action.labels_cleanup {repo, deleted, items}`. The answer says exactly what
 was, or would be, done (`{repo, applied, labels: [{name, items, truncated,
 deleted}], items, note}`). No other label is touched.
@@ -1473,6 +1475,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `node_hold {pin, hold}` | `true` stops new assignments without handing back running tasks; `false` resumes scheduling. Only the same lead token or an operator can lift a lead's hold. Repeating `true` as an operator protects the hold from leads. |
 | `node_resources {pin}` | Private live sample from one connected node, or `available:false` with a reason (including disconnected, unsupported, busy or timeout). No history. |
 | `pr_status {repo, number}`, `prs_status {repo?, state?}` | One pull request's way to a merge at its current head, or every pull request Kinetic has a part in (see Pull request status) |
+| `pr_hold {repo, number, why}`, `pr_release {repo, number}` | Hold a pull request's merge on the hub, or release the hold; nothing goes to GitHub (see [Holding a merge](#holding-a-merge)) |
 | `metrics {repo?, since?, until?}` | Merged fixes, lead times between stages, queue wait, rework, waste and cost per merged change (see Metrics) |
 | `findings_list {repo?, state?, limit?}`, `finding_file {id, why?}`, `finding_dismiss {id, why}`, `finding_merge {id, into}` | Problems agents reported outside their task; file one as an issue (from a lead token, a proposal the operators decide), dismiss or merge one (see [Findings](#findings)) |
 | `recommendations {repo?, state?, limit?}`, `recommendation_decide {id, state, note?, into?}` | What retrospectives recommend, ranked by how many items said it; mark one adopted, dismissed, open or merged (see [Retrospective](#retrospective)) |
@@ -1619,8 +1622,8 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` and `pending_instructions` |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?}` | Opens the task on the hub; nothing is written on GitHub unless `note` is given. The answer is `{repo, number, kind, role, task, opened, ...}`: `opened` false when a live task of that role at the same head was there (it gets what was given at once). The task's origin is `lead` from a lead token, `operator` from an operator token. A lead token says `why` (up to 500 characters: the request, event or draft revision the work answers); it is kept on the task (`task.why`) and said in its room. On an item with a draft, see Drafts: one writer at a time, its rounds, and a read role whose result at the current revision (on a pull request, its head) stands answers `already {task, verdict}` to the lead and opens nothing. A give is one task: a new head does not repeat it. `priority`, `requires` (see What a task requires), `instructions` (private), `context` and `scope` go to the task as it opens, or at once to a live one (see [Instructions and context](#instructions-and-context)); the answer carries `notes` when the instructions will be hard for an agent to use. `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
 | `item_withdraw {repo, number, role?}` | Cancels the item's live tasks (or those of `role`; a retrospective only when `role` names it) on the hub, and drops what was given for a task not yet open. A writer withdrawn on a draft's pull request is cancelled on the draft's issue. Nothing is written on GitHub. Returns `{repo, number, cancelled}` |
-| `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator. Team mentions, and every mention when there are more than three, are neutralised |
-| `item_merge {repo, number, method?, sha?, title?, message?, force?}` | Merges a pull request: `PUT pulls/N/merge`. `method` is `merge`, `squash` or `rebase`; by default `squash` if the repository allows it, else the first it allows. `sha` is the head the caller checked: refused if the branch moved since (the hub always sends the head it read, so a push in between fails too). Refused, with the reason, when the pull request is a draft, closed, already merged, conflicting (`mergeable` false), or, unless `force: true`, its checks fail or have not finished: the base branch's required checks when GitHub names them to the App, otherwise every check at the head; a required check that has not reported counts as pending. GitHub's own refusals (a review required by branch protection, a method the repository forbids) come back as `GitHub answered 405: ...`. Returns `{merged, sha, message, method, checks {state, failing}, forced?, branch_deleted?}`; a merged `kinetic/task-N` branch in the same repository is deleted |
+| `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator, to answer people there. Team mentions, and every mention when there are more than three, are neutralised. Never to hold a merge: that is `pr_hold`, on the hub |
+| `item_merge {repo, number, method?, sha?, title?, message?, force?}` | Merges a pull request: `PUT pulls/N/merge`. `method` is `merge`, `squash` or `rebase`; by default `squash` if the repository allows it, else the first it allows. `sha` is the head the caller checked: refused if the branch moved since (the hub always sends the head it read, so a push in between fails too). Refused, with the reason, when the pull request is held on the hub (`pr_hold`: only an operator token's `force: true` merges past a hold, which the `action.item_merge` event records as `past_hold {by, by_kind, why, at}` and which then goes, with `pr.released {merged: true}`; a lead's `force` does not), a draft, closed, already merged, conflicting (`mergeable` false), or, unless `force: true`, its checks fail or have not finished: the base branch's required checks when GitHub names them to the App, otherwise every check at the head; a required check that has not reported counts as pending. GitHub's own refusals (a review required by branch protection, a method the repository forbids) come back as `GitHub answered 405: ...`. Returns `{merged, sha, message, method, checks {state, failing}, forced?, past_hold?, branch_deleted?}`; a merged `kinetic/task-N` branch in the same repository is deleted |
 | `item_close {repo, number, comment?}`, `item_reopen {repo, number}` | Closes or reopens an issue or pull request. `comment` is posted first (signed as Kinetic's coordinator), once the item is known to be open. A merged pull request cannot be closed or reopened |
 | `item_review {repo, number, event, body?}` | Reviews a pull request as the App: `event` is `APPROVE`, `REQUEST_CHANGES` or `COMMENT`; `body` (signed, mentions neutralised) is required unless approving. GitHub refuses an approval of the App's own pull requests (`Can not approve your own pull request`), and the error says so; Kinetic's pull requests are reviewed by people or another App. Returns `{id, state, url}` |
 | `item_labels {repo, number, add?, remove?}` | Adds and removes any labels (names up to 50 characters, no commas; matched without case). GitHub creates a label added that the repository lacks. Adding only adds; removing sets the item's whole label list. Labels ask agents for nothing, `kinetic` ones included. Returns `{labels, added, removed}` |
@@ -2287,20 +2290,38 @@ current head, read through the App and kept for 15 seconds:
 | `required_roles`, `missing_roles` | What the project's rules want at this head (rules on `pull_request.opened`, `.synchronize`, `.kinetic` for Kinetic's own, and the chains behind them, whose filters it passes), and which have no current result yet |
 | `checks {state, failing, pending, required}` | As `item_merge` gates: the base branch's required checks when GitHub names them, otherwise every check |
 | `reviews {state, reviews [{author, state, commit_id, current}]}` | Each reviewer's standing review on GitHub; `state` is `changes_requested` if anyone's is, else `approved`, `commented` or `none` |
+| `held {by, by_kind, why, at}` | A hold on the hub (see [Holding a merge](#holding-a-merge)), or null |
+| `attention [{kind: comment\|review, author, state?, at, url, text, note?}]`, `head_at` | What people (not bots or apps) said on GitHub since the head: comments made after the head commit's date (`head_at`, GitHub's committer date; null when GitHub does not give it, and then the newest of them), and reviews of the head or after it; newest first, at most 5, `text` cut to 300 characters. A change request by someone without write access is listed here, first, with a `note`, and blocks nothing. No blocker by itself: the lead reads it, and answers people on GitHub when they asked something |
 | `mergeable`, `mergeable_state` | GitHub's |
 | `review_decision`, `merge_state_status` | GitHub's verdict through GraphQL (`REVIEW_REQUIRED`, `APPROVED`, `CHANGES_REQUESTED`; `CLEAN`, `BLOCKED`, `BEHIND`, ...), when the installation's token can ask it; otherwise null |
 | `linked_issues` | "Fixes #N", "closes #N", "resolves #N", and the issue a Kinetic fix came from (not one its partial work leaves open, `task.scope`) |
 | `depends_on [{number, why: body\|stacked, state, merged, url}]` | "Depends on #N", "follow-up to #N", "stacked on #N", "based on #N", "blocked by #N", "requires #N"; or stacked: its base branch is another pull request's head branch |
-| `blockers [{kind, detail}]`, `ready_to_merge` | What stands between it and a merge; ready when nothing does and GitHub's merge state is `clean`, `has_hooks` or `unstable` (only checks that are not required fail) |
+| `blockers [{kind, detail, tasks?}]`, `ready_to_merge` | What stands between it and a merge; ready when nothing does and GitHub's merge state is `clean`, `has_hooks` or `unstable` (only checks that are not required fail) |
 
-Blocker kinds: `closed`, `draft`, `conflicts`, `checks-failing`,
-`checks-pending`, `changes-requested` (on GitHub), `review-required` (the
+Blocker kinds: `closed`, `draft`, `held` (held on the hub: `pr_hold`, with
+who and why), `conflicts`, `checks-failing`,
+`checks-pending`, `changes-requested` (on GitHub: a person with write,
+maintain or admin permission, as GitHub answers the App, whose standing review
+requests changes: not dismissed, and not followed by their own approval; a
+later comment of theirs does not withdraw it. It blocks whatever the branch
+protection says; when GitHub cannot say whether they may write, it counts.
+With no such review found, GitHub's own review decision `CHANGES_REQUESTED`
+(when GraphQL answers) blocks too.
+A plain comment or a `COMMENTED` review never blocks: it is in `attention`), `review-required` (the
 base branch's protection wants an approving review: GitHub's review decision),
 `behind-base` (the base branch must be up to date before merging: update the
 branch), `blocked-by-protection` (GitHub blocks the merge and nothing above
 says why: another rule of the protection), `mergeability-unknown` (GitHub has
 not worked it out yet), `verdict-changes` (a
-Kinetic result at this head asked for changes), `verdict-unclear` (a role the
+Kinetic result at this head asked for changes: on the pull request, or on the
+draft revision whose push is this head; `tasks` names them),
+`findings-unresolved` (a role that reads, every role but the writers and
+`retro`, whose latest result with `VERDICT: approve` or `changes`, on the pull
+request or on the draft revisions it published, asked for changes at an
+earlier head: the head moved, and nothing of that role approved since, so its
+findings stand; a result of another role, or one that says `comment`, does not
+answer them. `tasks` names them; give the role again at this head, with the
+findings as context, and the blocker goes when it approves), `verdict-unclear` (a role the
 rules want ended at this head with `VERDICT: comment`: it cannot tell),
 `verdict-missing` (a role the rules want ended at this head with no `VERDICT`
 line at all, so whether it approves is unknown), `running` (Kinetic's work at
@@ -2356,7 +2377,45 @@ pull requests do not wait for it:
 The board shows the same as cards: in a project's "Pull requests", and on a
 task's page for the pull request it worked on or opened. The bus methods are
 `project.prs {repo?, state?}` and `pr.status {repo, number}`, open to every
-board.
+board; who held a merge and why is shown only to the project's maintainers and
+the operators (others get `held {by: null, by_kind: null, why: null, at}` and
+the `held` blocker without its reason).
+
+### Holding a merge
+
+To stop a pull request from being merged while something is settled (a
+reviewer reproduced a bug, a person asked a question), the lead holds it on
+the hub, never with a comment on GitHub: `pr_hold {repo, number, why}` (`why`:
+1 to 500 characters, what has to be settled). Nothing is written to GitHub.
+While it is held:
+
+- `pr_status` has `held {by, by_kind, why, at}` and a `held` blocker, so it is
+  not `ready_to_merge`;
+- `item_merge` refuses it, with who held it and why. An operator token may
+  pass `force: true` to merge past it: the merge's `action.item_merge` event
+  records `past_hold`, and the hold goes (`pr.released {merged: true}`). A lead
+  token's `force` does not go past a hold;
+- the board shows "Held by LOGIN (kind): why" with a Release button on the
+  pull request's card (a project's "Pull requests", a task's page) and in the
+  pull request's room's header, to the project's maintainers and the operators.
+  They may hold one there too (Hold merge, with a reason).
+
+Holding again replaces the reason. `pr_release {repo, number}` releases it: a
+lead token releases only a hold a lead gave; an operator, or a maintainer of
+the repository on the board, releases any. The holds are kept in the hub's
+database (`pr_hold`, schema version 28), not on GitHub. Each hold and release
+is said in the pull request's room by the hub, and written as a private event
+(topic `items`); the `pr.status` that follows tells the lead the blockers
+changed:
+
+| Event | Subject | Data |
+| --- | --- | --- |
+| `pr.held` | `OWNER/REPO#N` | `{repo, number, by, by_kind: lead\|operator\|maintainer, why, at, was?: {by, by_kind, why, at}}` |
+| `pr.released` | `OWNER/REPO#N` | `{repo, number, by, by_kind, held: {by, by_kind, why, at}, merged?}` |
+
+The bus methods for the board are `pr.held {repo, number}` (read),
+`pr.hold {repo, number, why}` and `pr.release {repo, number}`: for the
+project's maintainers and the operators signed in, and tokens.
 
 ### Metrics
 

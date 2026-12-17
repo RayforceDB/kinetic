@@ -3,6 +3,10 @@ import {ItemsError,type ProjectItems} from './project-items';
 import {isWriter,writerAtHead,type Rules} from './rules';
 import type {Emit,HubEvent,Store} from './store';
 import {scopeStored} from './scope';
+import {draftOfPull} from './drafts';
+import {createRoom} from './rooms';
+import {itemRoom} from './room-names';
+import {RETRO} from './catalog';
 
 // One pull request's way to a merge, at its current head (HUB.md, Pull request status): which of
 // Kinetic's roles ran there and what they concluded (task.verdict), which are running or queued and on
@@ -15,9 +19,19 @@ import {scopeStored} from './scope';
 //
 // pr.status   subject OWNER/REPO#N, data {repo, number, url, title, head, kinetic, task?, ready_to_merge,
 //             blockers, was: {ready_to_merge, blockers}|null, added, removed}
+//
+// A merge is held on the hub, never on GitHub (HUB.md, Holding a merge): pr_hold / pr.hold keeps a
+// pull request from being merged through Kinetic until it is released; pr_status shows it as a held
+// blocker and item_merge refuses it.
+//
+// pr.held     subject OWNER/REPO#N, data {repo, number, by, by_kind, why, at, was?: {by, by_kind, why, at}}
+// pr.released subject OWNER/REPO#N, data {repo, number, by, by_kind, held: {by, by_kind, why, at}, merged?}
 
-export type Blocker={kind:'closed'|'draft'|'conflicts'|'checks-failing'|'checks-pending'|'changes-requested'|'review-required'|'behind-base'|'blocked-by-protection'|'mergeability-unknown'
- |'verdict-changes'|'verdict-unclear'|'verdict-missing'|'running'|'missing-role'|'dependency',detail:string};
+export type Blocker={kind:'closed'|'draft'|'held'|'conflicts'|'checks-failing'|'checks-pending'|'changes-requested'|'review-required'|'behind-base'|'blocked-by-protection'|'mergeability-unknown'
+ |'verdict-changes'|'findings-unresolved'|'verdict-unclear'|'verdict-missing'|'running'|'missing-role'|'dependency',detail:string,tasks?:string[]};
+export type Hold={by:string,by_kind:'lead'|'operator'|'maintainer',why:string,at:number};
+// What people said on GitHub since the head (comments, reviews): no blocker by itself, but the lead reads it.
+export type Attention={kind:'comment'|'review',author:string,state?:string,at:number|null,url:string|null,text:string,note?:string};
 export type RoleResult={writer_credit_at?:string,role:string,task:string,state:string,verdict:string|null,by:string|null,ref:string,current:boolean,stale:boolean,url:string|null};
 export type PrStatus={repo:string,number:number,url:string,title:string,state:'open'|'closed'|'merged',draft:boolean,author:string|null,kinetic:boolean,
  result_of?:{task:string,number:number,kind:string,role:string},head:{sha:string|null,ref:string|null},base:{ref:string|null},labels:string[],
@@ -26,7 +40,7 @@ export type PrStatus={repo:string,number:number,url:string,title:string,state:'o
  checks:{state:string,failing:string[],pending:string[],required:string[]|null},
  reviews:{state:'approved'|'changes_requested'|'commented'|'none',reviews:{author:string|null,state:string,commit_id:string|null,current:boolean}[]},
  roles:RoleResult[],running:{role:string,task:string,state:string,by:string|null,current:boolean}[],stale:{role:string,task:string,ref:string}[],
- required_roles:string[],missing_roles:string[],blockers:Blocker[],ready_to_merge:boolean,computed_at:number};
+ required_roles:string[],missing_roles:string[],held:Hold|null,attention:Attention[],head_at:number|null,blockers:Blocker[],ready_to_merge:boolean,computed_at:number};
 
 const live=['open','assigned','waiting'];
 // GitHub's verdict on a merge (GraphQL): the review the base branch's protection requires, and the merge state.
@@ -34,6 +48,15 @@ const verdictQuery='query($owner:String!,$name:String!,$number:Int!){repository(
 // The merge states in which GitHub lets a pull request be merged (unstable: only checks that are not required fail).
 const mergeableStates=['clean','has_hooks','unstable'];
 const ttlMs=15_000;
+// A person's write access to a repository, as GitHub answers it, kept this long (a failed answer, shorter).
+const permissionMs=5*60_000,permissionErrorMs=15_000;
+const loginPattern=/^[A-Za-z0-9-]{1,39}$/;
+// Why a hold is given: a sentence or a few.
+export const holdWhyLimit=500;
+// A login of a bot or app: never a person whose word is surfaced or counted.
+const isBot=(u:any)=>u?.type==='Bot'||/\[bot\]$/.test(String(u?.login??''));
+const excerpt=(t:unknown)=>{const x=String(t??'').replace(/\s+/g,' ').trim();return x.length>300?x.slice(0,299)+'…':x};
+const when=(v:unknown)=>{const n=typeof v==='string'?Date.parse(v):NaN;return Number.isFinite(n)?n:null};
 // A finished result's verdict: as kept when it finished, else (a result from before the hub kept verdicts)
 // its stored final message's VERDICT line. Never guessed from prose; none while the task is not done (a
 // reopened task's earlier verdict is not its current one).
@@ -67,6 +90,24 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  const need=()=>{if(!items)throw new ItemsError('unavailable','This hub does not act as a GitHub App');return items};
  const by=(task:number)=>db.query<{login:string|null},[number]>('SELECT login FROM attempt WHERE task=? ORDER BY n DESC LIMIT 1').get(task)?.login??null;
  const get=async(repo:string,path:string)=>{const r=await need().call(repo,'GET',path);return r.status===200?r.body:null};
+ const heldRow=(repo:string,number:number)=>db.query<Hold,[string,number]>('SELECT by,by_kind,why,at FROM pr_hold WHERE repo=lower(?) AND number=?').get(repo,number)??null;
+ // Whether a person may write to repo (admin, maintain or write), as GitHub says: true, false, or null
+ // when GitHub could not say (then their change request counts, as it would on GitHub).
+ const permissions=new Map<string,{at:number,ms:number,value:boolean|null}>();
+ async function writes(repo:string,login:string|null):Promise<boolean|null>{
+  if(!login||!loginPattern.test(login))return false;
+  const k=`${repo.toLowerCase()} ${login.toLowerCase()}`,c=permissions.get(k);
+  if(c&&store.now()-c.at<c.ms)return c.value;
+  let value:boolean|null;
+  try{
+   const r=await need().call(repo,'GET',`/collaborators/${login}/permission`);
+   const b=record(r.body);
+   value=r.status===404?false:r.status===200?['admin','write'].includes(String(b?.permission))||['admin','maintain','write'].includes(String(b?.role_name)):null;
+  }catch{value=null}
+  permissions.set(k,{at:store.now(),ms:value===null?permissionErrorMs:permissionMs,value});
+  if(permissions.size>5000)for(const [x,v] of permissions)if(store.now()-v.at>=v.ms)permissions.delete(x);
+  return value;
+ }
 
  async function defaultBranch(repo:string){
   const d=defaults.get(repo.toLowerCase());
@@ -109,7 +150,9 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   // GitHub: checks at the head, reviews, dependencies.
   const gate=head&&state==='open'?await need().gate(repo,head,baseRef??''):null;
   const reviewsRaw=await get(repo,`/pulls/${number}/reviews?per_page=100`);
-  const list=(Array.isArray(reviewsRaw)?reviewsRaw:[]).map((x:any)=>({author:typeof x?.user?.login==='string'?x.user.login:null,state:String(x?.state??'').toLowerCase(),commit_id:typeof x?.commit_id==='string'?x.commit_id:null}));
+  const raw=(Array.isArray(reviewsRaw)?reviewsRaw:[]).map((x:any)=>({author:typeof x?.user?.login==='string'?x.user.login:null,state:String(x?.state??'').toLowerCase(),commit_id:typeof x?.commit_id==='string'?x.commit_id:null,
+   bot:isBot(x?.user),at:when(x?.submitted_at),url:typeof x?.html_url==='string'?x.html_url:null,body:x?.body}));
+  const list=raw.map(({author,state,commit_id})=>({author,state,commit_id}));
   // Each reviewer's standing review: their last approval or change request (a dismissal clears it), else their last comment.
   const standing=new Map<string,{author:string|null,state:string,commit_id:string|null,current:boolean}>();
   for(const x of list){
@@ -142,6 +185,22 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const gql=state==='open'?await need().graphql(repo,verdictQuery,{owner:repo.split('/')[0],name:repo.split('/')[1],number}):null;
   const g=record(record(gql?.repository)?.pullRequest);
   const reviewDecision=typeof g?.reviewDecision==='string'?g.reviewDecision:null,mergeStateStatus=typeof g?.mergeStateStatus==='string'?g.mergeStateStatus:null;
+  // What people said since the head: when its commit was made (GitHub's committer date), their comments
+  // after it and their reviews of it or after it. No head date: the newest of them.
+  const headAt=head&&state==='open'?when(record(record(record(await get(repo,`/commits/${head}`))?.commit)?.committer)?.date):null;
+  const comments=state==='open'?await get(repo,`/issues/${number}/comments?per_page=100${headAt!==null?`&since=${new Date(headAt).toISOString()}`:''}`):null;
+  const attention:Attention[]=[];
+  for(const x of Array.isArray(comments)?comments:[]){
+   if(isBot(x?.user)||x?.performed_via_github_app||typeof x?.user?.login!=='string')continue;
+   const at=when(x?.created_at);
+   if(headAt!==null&&at!==null&&at<headAt)continue;
+   attention.push({kind:'comment',author:x.user.login,at,url:typeof x?.html_url==='string'?x.html_url:null,text:excerpt(x?.body)});
+  }
+  if(state==='open')for(const x of raw){
+   if(x.bot||!x.author||x.state==='pending'||x.state==='dismissed')continue;
+   if(headAt!==null&&x.commit_id!==head&&!(x.at!==null&&x.at>=headAt))continue;
+   attention.push({kind:'review',author:x.author,state:x.state,at:x.at,url:x.url,text:excerpt(x.body)});
+  }
   const linked=linkedIssues(pr.body,number);
   // A Kinetic fix closes its issue; partial work (scope.ts, task.scope) leaves it open.
   if(origin?.kind==='issue'&&!scopeStored(origin).partial&&!linked.includes(origin.number))linked.unshift(origin.number);
@@ -157,13 +216,27 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   // What stands between it and a merge.
   const blockers:Blocker[]=[];
   if(state!=='open')blockers.push({kind:'closed',detail:state==='merged'?'already merged':'closed'});
+  const held=heldRow(repo,number);
+  if(held&&state==='open')blockers.push({kind:'held',detail:`held on the hub by ${held.by} (${held.by_kind}): ${held.why}. Release it with pr_release once that is settled`});
   if(pr.draft===true)blockers.push({kind:'draft',detail:'a draft: mark it ready for review first'});
   const ghState=(typeof pr.mergeable_state==='string'&&pr.mergeable_state!=='unknown'?pr.mergeable_state:mergeStateStatus?.toLowerCase())??null;
   if(pr.mergeable===false||ghState==='dirty')blockers.push({kind:'conflicts',detail:ghState==='dirty'?'conflicts with its base branch: an agent must resolve them':`GitHub says ${ghState??'not mergeable'}`});
   if(gate?.failing.length)blockers.push({kind:'checks-failing',detail:`${gate.required?'required ':''}checks failing: ${gate.failing.join(', ')}`});
   if(gate?.pending.length)blockers.push({kind:'checks-pending',detail:`${gate.required?'required ':''}checks pending: ${gate.pending.join(', ')}`});
-  const asked=reviews.filter(x=>x.state==='changes_requested').map(x=>x.author??'someone');
-  if(asked.length)blockers.push({kind:'changes-requested',detail:`changes requested on GitHub by ${asked.join(', ')}`});
+  // A person with write access asked for changes and has not approved since (nor was the review dismissed):
+  // it blocks, whatever the branch protection says. Anyone else's change request is for the lead to read.
+  const asked:string[]=[];
+  for(const x of reviews.filter(x=>x.state==='changes_requested')){
+   // An app's or a bot's (Kinetic's own item_review among them) is a deliberate change request: it counts.
+   const w=raw.some(y=>y.author===x.author&&y.bot)?true:await writes(repo,x.author);
+   if(w===false){
+    const r=raw.filter(y=>y.author===x.author&&y.state==='changes_requested').at(-1);
+    if(r&&!attention.some(a=>a.kind==='review'&&a.url===r.url&&a.author===r.author&&a.at===r.at))
+     attention.push({kind:'review',author:x.author!,state:'changes_requested',at:r.at,url:r.url,text:excerpt(r.body)});
+    for(const a of attention)if(a.kind==='review'&&a.author===x.author&&a.state==='changes_requested')a.note='asks for changes without write access: no blocker, read it';
+   }else asked.push(`${x.author??'someone'}${w===null?' (GitHub did not say whether they may write; counted)':''}`);
+  }
+  if(asked.length)blockers.push({kind:'changes-requested',detail:`changes requested on GitHub by ${asked.join(', ')}, not approved by them since`});
   else if(reviewDecision==='CHANGES_REQUESTED')blockers.push({kind:'changes-requested',detail:'GitHub says changes were requested (review decision CHANGES_REQUESTED)'});
   if(state==='open'){
    if(reviewDecision==='REVIEW_REQUIRED')blockers.push({kind:'review-required',detail:`the base branch's protection requires an approving review${reviews.some(x=>x.state==='approved')?' from someone who may approve (an approval so far does not count: stale, or not by a code owner or a member with write access)':', and there is none'} (GitHub's review decision: REVIEW_REQUIRED)`});
@@ -176,6 +249,27 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
     blockers.push({kind:'mergeability-unknown',detail:`GitHub has not worked out whether it can be merged yet (${ghState??'unknown'}); ask again in a moment`});
   }
   const against=roles.filter(x=>x.current&&!x.stale&&x.state==='done'&&x.verdict==='changes');
+  // Kinetic's read results (every role that does not write) that speak for this pull request: those on it,
+  // and those on the revisions of the draft it publishes. At this head: on the pull request at its head, or
+  // on the draft's published revision when Kinetic's push of it is the head.
+  const draft=draftOfPull(db,repo,number);
+  const reads:{t:Task,atHead:boolean,where:string}[]=[];
+  const reads0=(r:string)=>!isWriter(r)&&r!==RETRO;
+  for(const t of tasks)if(t.state==='done'&&reads0(t.role))reads.push({t,atHead:t.ref===head&&t.stale_at===null,where:t.ref.slice(0,10)});
+  if(draft&&draft.published_rev!==null)
+   for(const t of db.query<Task,[number,number]>("SELECT * FROM task WHERE draft=? AND kind='issue' AND parent IS NULL AND state='done' AND draft_rev IS NOT NULL AND draft_rev<=? ORDER BY id").all(draft.id,draft.published_rev))
+    if(reads0(t.role))reads.push({t,atHead:!!head&&draft.pushed_sha===head&&t.draft_rev===draft.published_rev,where:`draft revision ${t.draft_rev}`});
+  // A draft review at the published head asking for changes blocks as one on the pull request does.
+  for(const r of reads)if(r.atHead&&r.t.kind==='issue'&&verdict(r.t)==='changes'&&!against.some(x=>x.task===String(r.t.id)))
+   against.push({role:r.t.role,task:String(r.t.id),state:'done',verdict:'changes',by:by(r.t.id),ref:r.t.ref,current:true,stale:false,url:r.t.comment_url});
+  // Findings that do not go away with the head: per role, its latest result that decided (approve or
+  // changes); when that asked for changes at an earlier head, nothing of the role approved since.
+  const unresolved:{role:string,task:string,where:string}[]=[];
+  for(const role of new Set(reads.map(r=>r.t.role))){
+   const last=reads.filter(r=>r.t.role===role&&['approve','changes'].includes(verdict(r.t)??''))
+    .sort((a,b)=>(a.t.ended_at??0)-(b.t.ended_at??0)||a.t.id-b.t.id).at(-1);
+   if(last&&!last.atHead&&verdict(last.t)==='changes')unresolved.push({role,task:String(last.t.id),where:last.where});
+  }
   // A required role's current result passes on an explicit VERDICT: approve; changes asks for changes and
   // comment cannot tell, whatever the role. Without a VERDICT line it passes only as a change: a result
   // that changed files (durably, past compaction) of a named writer role (rules.ts, isWriter). Every other
@@ -192,7 +286,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    else if(v==='comment')unclear.push(name);
    else if(v!=='approve'&&!write)unread.push(name);
   }
-  if(against.length)blockers.push({kind:'verdict-changes',detail:`Kinetic ${against.map(x=>`${x.role} (task ${x.task})`).join(', ')} asked for changes at this head`});
+  if(against.length)blockers.push({kind:'verdict-changes',detail:`Kinetic ${against.map(x=>`${x.role} (task ${x.task})`).join(', ')} asked for changes at this head`,tasks:against.map(x=>x.task)});
+  if(unresolved.length)blockers.push({kind:'findings-unresolved',detail:`Kinetic ${unresolved.map(x=>`${x.role} (task ${x.task}, at ${x.where})`).join(', ')} asked for changes at an earlier head, and no result of ${unresolved.length===1?'that role':'those roles'} approved since: the findings stand until a review at this head approves (item_give the role again with the findings as context)`,tasks:unresolved.map(x=>x.task)});
   if(unclear.length)blockers.push({kind:'verdict-unclear',detail:`Kinetic ${unclear.join(', ')} could not tell at this head (VERDICT: comment); the rules want an approval`});
   if(unread.length)blockers.push({kind:'verdict-missing',detail:`Kinetic ${unread.join(', ')} finished at this head without a VERDICT line, so whether it approves is unknown: run the role again (task_reopen), and if it keeps happening make its role prompt ask for VERDICT: approve, changes or comment as the last line`});
   const inFlight=running.filter(x=>x.current);
@@ -209,7 +304,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    merge_state_status:mergeStateStatus,review_decision:reviewDecision,
    checks:gate?{state:gate.failing.length?'failure':gate.pending.length?'pending':gate.checks.runs.length?'success':'none',failing:gate.failing,pending:gate.pending,required:gate.required}
     :{state:'none',failing:[],pending:[],required:null},
-   reviews:{state:reviewState,reviews},roles,running,stale,required_roles:required,missing_roles:missing,blockers,
+   reviews:{state:reviewState,reviews},roles,running,stale,required_roles:required,missing_roles:missing,held:state==='open'?held:null,
+   attention:attention.sort((a,b)=>Number(!!b.note)-Number(!!a.note)||(b.at??0)-(a.at??0)).slice(0,5),head_at:headAt,blockers,
    // Kinetic's gates and GitHub's: nothing blocks, and GitHub's merge state lets it merge.
    ready_to_merge:state==='open'&&blockers.length===0&&ghState!==null&&mergeableStates.includes(ghState),computed_at:store.now()};
  }
@@ -310,7 +406,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   timers.set(k,t);
  }
  // Whether Kinetic has a part in this pull request: then its changes are worth telling.
- const involved=(repo:string,number:number)=>!!db.query("SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL LIMIT 1").get(repo,number)
+ const involved=(repo:string,number:number)=>!!heldRow(repo,number)||!!db.query("SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL LIMIT 1").get(repo,number)
   ||coord.tasksForPull(repo,number).length>0||!!db.query('SELECT 1 FROM pr_state WHERE repo=lower(?) AND number=?').get(repo,number);
  const pullOf=(url:unknown)=>{const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d{1,9})$/.exec(String(url??''));return m?{repo:m[1]!,number:Number(m[2])}:null};
  const taskTypes=new Set(['task.opened','task.started','task.done','task.stale','task.superseded','task.cancelled','task.abandoned','task.reopened','task.waiting','task.resumed','task.released']);
@@ -330,8 +426,46 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(at&&typeof at.repo==='string'&&involved(at.repo,at.number))soon(at.repo,at.number);
  });
 
+ // Holding a merge on the hub (HUB.md, Holding a merge): kept in pr_hold, said in the item's room and as a
+ // private pr.held / pr.released event; nothing goes to GitHub. A hold given again replaces the reason.
+ function holdOf(repo:string,number:number){
+  const p=need().project(repo);
+  return {repo:p.full_name,held:heldRow(p.full_name,number)};
+ }
+ function hold(repo0:string,number:number,why:string,who:{by:string,by_kind:Hold['by_kind']}){
+  const repo=need().project(repo0).full_name;
+  const text=typeof why==='string'?why.trim():'';
+  if(!text||text.length>holdWhyLimit)throw new ItemsError('invalid',`why is 1 to ${holdWhyLimit} characters saying what has to be settled before it may be merged`);
+  const was=heldRow(repo,number),h:Hold={by:who.by,by_kind:who.by_kind,why:text,at:store.now()};
+  store.write((emit:Emit)=>{
+   db.run('INSERT INTO pr_hold (repo,number,by,by_kind,why,at) VALUES (lower(?),?,?,?,?,?) ON CONFLICT (repo,number) DO UPDATE SET by=excluded.by,by_kind=excluded.by_kind,why=excluded.why,at=excluded.at',
+    [repo,number,h.by,h.by_kind,h.why,h.at]);
+   const room=itemRoom(repo,number);
+   createRoom(emit,store,room,false);
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:`${was?'Hold changed':'Merge held'} by ${h.by} (${h.by_kind}): ${h.why}\n\nNothing merges this pull request through Kinetic until it is released (pr_release, or Release on the board).`,mentions:[]},false);
+   emit('pr.held',`${repo}#${number}`,{repo,number,...h,...was?{was}:{}},false);
+  });
+  soon(repo,number);
+  return {repo,number,held:h};
+ }
+ // Releases a hold. onlyLead: the caller is a lead token, which releases only what a lead held.
+ function release(repo0:string,number:number,who:{by:string,by_kind:Hold['by_kind']},o:{onlyLead?:boolean,merged?:boolean}={}){
+  const repo=need().project(repo0).full_name,h=heldRow(repo,number);
+  if(!h)throw new ItemsError('invalid',`${repo}#${number} is not held`);
+  if(o.onlyLead&&h.by_kind!=='lead')throw new ItemsError('denied',`${repo}#${number} is held by ${h.by} (${h.by_kind}): only an operator or a maintainer of ${repo} releases it`);
+  store.write((emit:Emit)=>{
+   db.run('DELETE FROM pr_hold WHERE repo=lower(?) AND number=?',[repo,number]);
+   const room=itemRoom(repo,number);
+   createRoom(emit,store,room,false);
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:o.merged?`Merged past the hold of ${h.by} (${h.by_kind}: ${h.why}) by ${who.by} (${who.by_kind}); the hold is gone.`:`Hold released by ${who.by} (${who.by_kind}). It was: ${h.why}`,mentions:[]},false);
+   emit('pr.released',`${repo}#${number}`,{repo,number,by:who.by,by_kind:who.by_kind,held:h,...o.merged?{merged:true}:{}},false);
+  });
+  soon(repo,number);
+  return {repo,number,released:h};
+ }
+
  return {
-  get:status,list,check,idle,
+  get:status,list,check,idle,hold,release,held:holdOf,
   stop(){stopped=true;for(const t of timers.values())clearTimeout(t);timers.clear()},
  };
 }
