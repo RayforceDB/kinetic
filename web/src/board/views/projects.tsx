@@ -2,7 +2,7 @@ import * as L from "lucide-react";
 import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { call, useHub } from "../hub";
+import { call, callWhenLive, useHub } from "../hub";
 import { cost, tokens } from "../format";
 import { projectPath, roomPath, taskPath } from "../route";
 import type { Usage } from "../types";
@@ -45,6 +45,57 @@ export function ProjectSwitch({ repo }: { repo: string }) {
     </button>
     {error && <span className="error inline small" role="alert">{error}</span>}
     </>
+  );
+}
+
+type PipelineSettings = {
+  repo: string; can_change: boolean;
+  settings: { autopublish: boolean; automerge: "off" | "kinetic"; review_delivery: "comment" | "request_changes" | "off"; lead_merges_people_prs: boolean; rules_off: string[] };
+  rules: { name: string; project: string | null; on: string[]; roles: string[]; builtin: boolean; off: boolean }[];
+};
+
+/** The built-in pipeline (HUB.md, The pipeline): what the hub does by itself in this project. Operators change it; maintainers see it. */
+export function PipelinePanel({ repo }: { repo: string }) {
+  const s = useHub();
+  const [p, setP] = useState<PipelineSettings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const allowed = s.viewer.operator || s.viewer.maintains.some((x) => x.toLowerCase() === repo.toLowerCase());
+  const load = () => callWhenLive<PipelineSettings>("project.settings", { repo }).then(setP, () => setP(null));
+  useEffect(() => { if (allowed) void load(); }, [repo, allowed]);
+  if (!allowed || !p) return null;
+  const change = async (patch: Record<string, unknown>) => {
+    setBusy(true); setError("");
+    try { await call("project.configure", { repo, ...patch }); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  const st = p.settings, can = p.can_change && !busy;
+  const pick = (key: string, value: string, options: [string, string][], label: string) => (
+    <select className="small" aria-label={label} value={value} disabled={!can} onChange={(e) => void change({ [key]: e.target.value })}>
+      {options.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+    </select>
+  );
+  return (
+    <Section title="Pipeline" id="p-pipeline" icon={L.Workflow}>
+      <p className="muted small">What the hub does by itself here, without the lead. {p.can_change ? "Operators change it." : "The hub's operators change it."}</p>
+      <dl className="stats metrics">
+        <div><dt>Publish ready drafts</dt><dd>{pick("autopublish", st.autopublish ? "on" : "off", [["on", "By the hub"], ["off", "The lead decides"]], "Auto-publish")}<span className="sub">once every required review approved the revision</span></dd></div>
+        <div><dt>Merge</dt><dd>{pick("automerge", st.automerge, [["off", "People or the lead"], ["kinetic", "Kinetic's ready pull requests"]], "Auto-merge")}<span className="sub">only Kinetic's own pull requests that are ready to merge</span></dd></div>
+        <div><dt>Reviews of people's pull requests</dt><dd>{pick("review_delivery", st.review_delivery, [["comment", "Posted as a comment"], ["request_changes", "Request changes when asked"], ["off", "Not posted"]], "Review delivery")}<span className="sub">one review per head, marked as Kinetic's</span></dd></div>
+        <div><dt>The lead and people's pull requests</dt><dd>{pick("lead_merges_people_prs", st.lead_merges_people_prs ? "on" : "off", [["off", "May not merge or close"], ["on", "May merge and close"]], "Lead merges people's pull requests")}<span className="sub">never its own</span></dd></div>
+      </dl>
+      <ul className="plain-list small">
+        {p.rules.map((r) => (
+          <li key={`${r.name}@${r.project ?? ""}`}>
+            <label>
+              <input type="checkbox" checked={!r.off} disabled={!can} onChange={(e) => void change({ rules: { [r.name]: e.target.checked ? "on" : "off" } })} />{" "}
+              <span className="mono">{r.name}</span>{r.builtin ? <span className="badge">built in</span> : null}{r.project ? <span className="badge">this project's</span> : null}{" "}
+              <span className="muted">on {r.on.join(", ")}: {r.roles.join(", ")}</span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      {error && <span className="error inline small" role="alert">{error}</span>}
+    </Section>
   );
 }
 
@@ -149,6 +200,8 @@ export function Project({ repo }: { repo: string }) {
       <ProjectPrsSection repo={known ?? repo} />
 
       <MetricsPanel repo={known ?? repo} />
+
+      {known && <PipelinePanel repo={known} />}
 
       <ProjectItemsSection repo={known ?? repo} />
 

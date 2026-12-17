@@ -236,6 +236,8 @@ test('MCP: item_merge merges through the App, refusing drafts, conflicts, moved 
  const {gh,h}=await world();
  try{
   const brain=createToken(h.db,'morsel',Date.now(),'brain');
+  // These are people's pull requests: this project lets the lead merge and close them (lead_merges_people_prs).
+  h.hub.settings.set(repo,'lead_merges_people_prs','on');
   const ok='a'.repeat(40),bot={id:7,login:'kinetic[bot]'};
   gh.items.get(repo)!.push(
    {number:6,title:'Fix the parser',labels:['kinetic:fix'],user:bot,pr:{head:ok,headRef:'kinetic/task-7'}},
@@ -275,6 +277,7 @@ test('MCP: item_merge merges through the App, refusing drafts, conflicts, moved 
   // The repository's allowed methods decide the default; a method it forbids is refused.
   const r=gh.installations.get(9)!.find(r=>r.full_name===other)!;
   r.allow={squash:false};r.required=['test'];
+  h.hub.settings.set(other,'lead_merges_people_prs','on');
   gh.items.get(other)!.push({number:1,title:'A',labels:[],user,pr:{head:'f'.repeat(40)}},{number:2,title:'B',labels:[],user,pr:{head:'1'.repeat(40)}});
   // Only the required checks count: lint is still running, test passed.
   gh.checkRuns.set('f'.repeat(40),[{name:'test',status:'completed',conclusion:'success'},{name:'lint',status:'in_progress',conclusion:null}]);
@@ -289,6 +292,7 @@ test('MCP: item_close, item_reopen, item_review, item_labels and item_update_bra
  const {gh,h}=await world();
  try{
   const brain=createToken(h.db,'morsel',Date.now(),'brain'),op=createToken(h.db,'anna');
+  h.hub.settings.set(repo,'lead_merges_people_prs','on');
   const bot={id:7,login:'kinetic[bot]'};
   gh.items.get(repo)!.push({number:6,title:'Kinetic fix',labels:[],user:bot,pr:{head:'a'.repeat(40),headRef:'kinetic/task-7'}},{number:9,title:'Conflicts',labels:[],user,pr:{head:'c'.repeat(40),mergeable:false}});
   // Close with a reason, posted first; then reopen.
@@ -504,7 +508,7 @@ test('item_give: context resolved into excerpts, scope as a field, notes on inst
   await expect(h.tool(brain,'item_give',{why:'x',repo,number:4,role:'review',context:[{issue:3}]})).rejects.toThrow('context is a list');
   expect(h.hub.coord.liveTasks(repo,4)).toEqual([]);
   // Plain instructions with their references in context: no notes.
-  const plain=await h.tool(brain,'item_give',{why:'x',repo,number:4,role:'review',instructions:'Goal: check the API shape. Must not change: nothing. Done when: each public function is reviewed.'});
+  const plain=await h.tool(brain,'item_give',{why:'x',repo,number:4,role:'review',instructions:'Goal: check the API shape of the parser module before the release, because people call it from plugins. Must not change: nothing. Done when: each public function is reviewed and listed.'});
   expect(plain.notes).toBeUndefined();
  }finally{await h.stop()}
 });

@@ -5,6 +5,8 @@ import type {GitHubApp} from './github-app';
 import {kindOf} from './catalog';
 import type {Emit,Store} from './store';
 import {latestRevision,liveDraft,draftOfPull,draftById,revisionCount,type Draft,type Revision} from './drafts';
+import {ruleOff,rulesOffHubWide} from './settings';
+import {catalogRule} from './rule-catalog';
 
 // Only a writer can satisfy a rule with its own correction. Whether a role writes is its kind in
 // the catalog (catalog.ts), and for roles outside it the names that meant a writer before (revise,
@@ -40,18 +42,22 @@ export function writerAtHead(t:WriterReceipt,head:string|null){
 // pull_request.reviewed and checks.failed: people reviewed a draft's pull request, or its checks failed at
 // Kinetic's head (pull-rounds.ts); their roles open on the draft's issue, once per revision, carrying the
 // review threads or the failed jobs as findings.
-export const TRIGGERS=['draft.revised','pull_request.opened','pull_request.kinetic','pull_request.synchronize','pull_request.reviewed','checks.failed','pull_request.labeled:LABEL','issue.labeled:LABEL','task.done:ROLE'];
+// draft.changes: a required review asked for changes on a draft's current revision and none of them runs
+// there any more; draft.conflict: a draft (or its pull request) no longer applies to its base's head
+// (pipeline.ts). Both open on the draft's issue, once per revision.
+export const TRIGGERS=['draft.revised','draft.changes','draft.conflict','pull_request.opened','pull_request.kinetic','pull_request.synchronize','pull_request.reviewed','checks.failed','pull_request.labeled:LABEL','issue.labeled:LABEL','task.done:ROLE'];
 export type RuleRole={role:string,requires?:string[],instructions?:string,priority?:number};
 export type RuleWhen={draft?:boolean,bots?:boolean,labels?:string[],not_labels?:string[],paths?:string[],base?:string[]};
 export type RuleSpec={on:string[],roles:RuleRole[],when:RuleWhen};
-export type Rule=RuleSpec&{name:string,project:string|null,version:number,updated_at:number};
+// builtin: the rule is Kinetic's (rules/*.json, rule-catalog.ts), as the release that wrote it installed it.
+export type Rule=RuleSpec&{name:string,project:string|null,version:number,updated_at:number,builtin?:boolean};
 // What a trigger knows about the item it fired for.
 // files: the paths a draft revision changes, for when.paths (an issue with a draft); a pull request's are read from GitHub.
 export type RuleItem={repo:string,kind:'pr'|'issue',number:number,head:string|null,base:string|null,draft:boolean,bot:boolean,labels:string[],url:string|null,
  opening:Omit<Opening,'role'>,files?:string[]};
 
 const isTrigger=(v:unknown):v is string=>typeof v==='string'&&v.length<=120&&
- (v==='draft.revised'||v==='pull_request.reviewed'||v==='checks.failed'||/^pull_request\.(opened|kinetic|synchronize)$/.test(v)||/^(issue|pull_request)\.labeled:[^\s].{0,99}$/.test(v)||/^task\.done:[a-z][a-z0-9-]{0,31}$/.test(v));
+ (v==='draft.revised'||v==='draft.changes'||v==='draft.conflict'||v==='pull_request.reviewed'||v==='checks.failed'||/^pull_request\.(opened|kinetic|synchronize)$/.test(v)||/^(issue|pull_request)\.labeled:[^\s].{0,99}$/.test(v)||/^task\.done:[a-z][a-z0-9-]{0,31}$/.test(v));
 const strings=(v:unknown,what:string,max=20)=>{
  if(v===undefined)return undefined;
  if(!Array.isArray(v)||v.length>max||!v.every(x=>typeof x==='string'&&x.trim()&&x.length<=200))throw new Refused('invalid',`${what} is a list of at most ${max} names`);
@@ -106,8 +112,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  draftRounds:number=3){
  const {db}=store;
  const roundsSpent=(d:Draft)=>Math.max(0,revisionCount(db,d.id)-1)>=draftRounds+d.granted;
- type Row={name:string,project:string,spec:string,version:number,updated_at:number};
- const fromRow=(r:Row):Rule=>{const s=JSON.parse(r.spec) as RuleSpec;return {name:r.name,project:r.project||null,on:s.on,roles:s.roles,when:s.when??{},version:r.version,updated_at:r.updated_at}};
+ type Row={name:string,project:string,spec:string,version:number,updated_at:number,builtin?:string|null};
+ const fromRow=(r:Row):Rule=>{const s=JSON.parse(r.spec) as RuleSpec;return {name:r.name,project:r.project||null,on:s.on,roles:s.roles,when:s.when??{},version:r.version,updated_at:r.updated_at,...r.builtin?{builtin:true}:{}}};
  const one=(name:string,project:string)=>db.query<Row,[string,string]>('SELECT * FROM rule WHERE name=? AND lower(project)=lower(?)').get(name,project);
  const projectName=(repo:string)=>db.query<{full_name:string},[string]>('SELECT full_name FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.full_name??null;
  // The rules that apply in a repository: its own, and the hub-wide ones it has no rule of the same name for.
@@ -115,7 +121,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   const rows=db.query<Row,[string]>("SELECT * FROM rule WHERE project='' OR lower(project)=lower(?) ORDER BY name,project DESC").all(repo);
   const out=new Map<string,Rule>();
   for(const r of rows)if(!out.has(r.name))out.set(r.name,fromRow(r));
-  return [...out.values()];
+  // A rule turned off for the project or the hub (settings.ts) does not apply there.
+  return [...out.values()].filter(r=>!ruleOff(db,repo,r.name));
  }
  // rule_task.rule: NAME, or NAME@owner/repo for a project's rule.
  const key=(r:{name:string,project:string|null})=>`${r.name}${r.project?'@'+r.project.toLowerCase():''}`;
@@ -166,6 +173,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   const opened:string[]=[],skipped:{role:string,reason:string,task?:string}[]=[];
   for(const r of rule.roles){
    if(!coord.role(r.role,i.repo)){skipped.push({role:r.role,reason:'no-role'});continue}
+   // A held draft (draft_hold): no writer opens on it by itself until a person releases it.
+   if(i.kind==='issue'&&isWriter(r.role)&&db.query('SELECT 1 FROM pr_hold WHERE repo=lower(?) AND number=?').get(i.repo,i.number)){skipped.push({role:r.role,reason:'held'});continue}
    // A head the pull request has moved past (a late webhook, a slow read): the newer head's work stands.
    const now=i.kind==='pr'?coord.currentHead(i.repo,i.number):null;
    if(now&&now!==head){skipped.push({role:r.role,reason:'older-head'});continue}
@@ -205,9 +214,11 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  }
 
  const api={
-  list(project?:string|null):(Rule&{fired:number,last_fired_at:number|null})[]{
+  // off: turned off for the hub, or (with project) for that project.
+  list(project?:string|null):(Rule&{fired:number,last_fired_at:number|null,off:boolean})[]{
    const rows=db.query<Row,[string|null]>("SELECT * FROM rule WHERE ?1 IS NULL OR project='' OR lower(project)=lower(?1) ORDER BY name,project").all(project??null);
-   return rows.map(fromRow).map(r=>{const s=stats(r);return {...r,fired:s.fired,last_fired_at:s.last}});
+   const hubOff=new Set(rulesOffHubWide(db));
+   return rows.map(fromRow).map(r=>{const s=stats(r);return {...r,fired:s.fired,last_fired_at:s.last,off:project?ruleOff(db,project,r.name):hubOff.has(r.name)}});
   },
   get:(name:string,project?:string|null)=>{const r=one(name,project??'');return r?fromRow(r):null},
   define(name:string,spec:{on?:unknown,roles?:unknown,when?:unknown},by?:Record<string,unknown>,project?:string|null){
@@ -221,9 +232,11 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    }
    return store.write(emit=>{
     const version=(one(name,scope)?.version??0)+1;
-    db.run('INSERT INTO rule (name,project,spec,version,updated_at) VALUES (?,?,?,?,?) ON CONFLICT (name,project) DO UPDATE SET spec=excluded.spec,version=excluded.version,updated_at=excluded.updated_at',
+    // Defined by someone: theirs from now on, also over a built-in rule of the same name (an override the catalog leaves alone).
+    const overrides=!scope&&!!one(name,'')?.builtin;
+    db.run('INSERT INTO rule (name,project,spec,version,updated_at,builtin) VALUES (?,?,?,?,?,NULL) ON CONFLICT (name,project) DO UPDATE SET spec=excluded.spec,version=excluded.version,updated_at=excluded.updated_at,builtin=NULL',
      [name,scope,JSON.stringify(s),version,store.now()]);
-    emit('rule.defined',name,{...scope?{project:scope}:{},...s,version,...by?{by}:{}});
+    emit('rule.defined',name,{...scope?{project:scope}:{},...s,version,...overrides?{overrides:'builtin'}:{},...by?{by}:{}});
     return api.get(name,scope)!;
    });
   },
@@ -231,6 +244,14 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    return store.write(emit=>{
     const r=one(name,project??'');
     if(!r)return false;
+    const c=r.project?null:catalogRule(name);
+    if(c&&r.builtin)throw new Refused('invalid',`${name} is a built-in rule: the hub installs it at every start. Turn it off instead, for a project (project_set {repo, rules: {${name}: "off"}}) or for the hub (kinetic-hub rule off ${name}), or define a rule of the same name to override it`);
+    if(c){
+     // Removing an override brings the built-in rule back.
+     db.run("UPDATE rule SET spec=?,version=version+1,updated_at=?,builtin=? WHERE name=? AND project=''",[JSON.stringify(c.spec),store.now(),'restored',name]);
+     emit('rule.defined',name,{...c.spec,version:r.version+1,builtin:true,...by?{by}:{}});
+     return true;
+    }
     db.run('DELETE FROM rule WHERE name=? AND project=?',[r.name,r.project]);
     emit('rule.removed',name,{...r.project?{project:r.project}:{},...by?{by}:{}});
     return true;

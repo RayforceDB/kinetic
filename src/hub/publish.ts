@@ -731,6 +731,22 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return {repo:d.repo,number,revision:last.n,published:true,kind:'commit',pull_url:d.pull_url,sha:done.sha,url:done.url};
  }
 
+ // Whether a draft's latest revision still applies to the current head of its base branch (pipeline.ts,
+ // draft.conflict): its patch applied to that head's tree, reading only the files it touches. null when
+ // the hub cannot tell (no App, no base branch, GitHub not answering).
+ async function applies(d:Draft):Promise<{base_sha:string,ok:boolean,error?:string}|null>{
+  if(!app||!d.base)return null;
+  const inst=installation(d.repo);
+  const rev=latestRevision(db,d.id);
+  if(inst===null||!rev||!rev.patch.trim())return null;
+  try{
+   const {sha,tree}=await commitAt(inst,d.repo,d.base);
+   if(sha===d.base_ref)return {base_sha:sha,ok:true};
+   try{await applyPatch(rev.patch,reader(inst,d.repo)(tree));return {base_sha:sha,ok:true}}
+   catch(e){if(e instanceof PatchError)return {base_sha:sha,ok:false,error:e.message.slice(0,300)};throw e}
+  }catch(e){log({level:'warn',job:'publish',draft:d.id,applies:String((e as Error)?.message??e).slice(0,200)});return null}
+ }
+
  const publish=(id:number,mode:Mode='auto',force=false)=>{
   const r=running.get(id);
   // A previous attempt can still be waiting on GitHub when the new result arrives.
@@ -743,7 +759,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  const api={
-  publish,publishDraft,
+  publish,publishDraft,applies,
   // Resume unfinished publications and look for missing legacy receipts even after a comment.
   pending:()=>Promise.all(db.query<{id:number},[number,number]>(`SELECT id FROM task WHERE state='done' AND parent IS NULL AND
    CASE WHEN publish_tries<? AND ${explicitRetrySQL} THEN 1

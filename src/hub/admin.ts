@@ -5,6 +5,7 @@ import {coordinator,Refused} from './coordinator';
 import {EFFORTS,isEffort,isTier,TIERS,type Effort,type Tier} from '../shared/bus';
 import {rules as makeRules,type Rule} from './rules';
 import {projectSwitch} from './projects';
+import {settings as makeSettings,settingsOf} from './settings';
 import {RoomError,rooms} from './rooms';
 import {store} from './store';
 import {createToken,createTokenLogged,listTokens,mute,revokeToken,revokeTokenLogged,setTokenGithubLogged,unmute} from './tokens';
@@ -84,7 +85,7 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
    if(project==='true')return usage('rule ... --project=OWNER/NAME');
    const scope=project?` of ${project}`:'';
    const pipeline=makeRules(s,coord,null);
-   const line=(r:Rule&{fired?:number})=>`${r.name}${r.project?`@${r.project}`:''}\tv${r.version}\ton ${r.on.join(',')}\t${r.roles.map(x=>x.role).join(',')}${r.fired!==undefined?`\topened ${r.fired}`:''}`;
+   const line=(r:Rule&{fired?:number,off?:boolean})=>`${r.name}${r.project?`@${r.project}`:''}\tv${r.version}${r.builtin?'\tbuilt in':''}${r.off?'\toff':''}\ton ${r.on.join(',')}\t${r.roles.map(x=>x.role).join(',')}${r.fired!==undefined?`\topened ${r.fired}`:''}`;
    if(sub==='list'&&!name){for(const r of pipeline.list())io.out(line(r));return 0}
    if(sub==='show'&&name){
     const r=pipeline.get(name,project);
@@ -109,7 +110,16 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
     io.err(`Removed rule ${name}${scope}. Tasks it opened go on.`);
     return 0;
    }
-   return usage('rule list | rule show NAME [--project=OWNER/NAME] | rule set NAME --file=RULE.json [--project=OWNER/NAME] | rule rm NAME [--project=OWNER/NAME]');
+   // A rule on or off (settings.ts): for the hub, or with --project for one project. Built-in rules are turned off, not removed.
+   if((sub==='on'||sub==='off')&&name&&args.length===2){
+    const on=sub==='on';
+    const r=await change('rule_switch',{name,on,...project?{project}:{}},()=>makeSettings(s).set(project??null,`rule:${name}`,on?'on':'off',{cli:true}));
+    if(!r)return 1;
+    if(!r.changed)io.err(`Rule ${name} is already ${sub}${project?` in ${project}`:' for the hub'}.`);
+    else io.err(`Rule ${name} is ${sub}${project?` in ${project}`:' for the hub'}.`);
+    return 0;
+   }
+   return usage('rule list | rule show NAME [--project=OWNER/NAME] | rule set NAME --file=RULE.json [--project=OWNER/NAME] | rule rm NAME [--project=OWNER/NAME] | rule on|off NAME [--project=OWNER/NAME]');
   }
   if(command==='project'){
    const [sub,repo]=args;
@@ -153,7 +163,30 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
     else io.err(on?`${name}: the hub fills free agents from its backlog (triage, and fix after a triage with ACCEPT).`:`${name}: the hub no longer fills free agents from its backlog; the lead hears hub.underused.`);
     return 0;
    }
-   return usage('project list | project on OWNER/NAME | project off OWNER/NAME | project ci OWNER/NAME on|off | project autofill OWNER/NAME on|off');
+   // The built-in pipeline's settings (settings.ts).
+   const repoOk=(r:string|undefined):r is string=>!!r&&/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(r);
+   if(sub==='show'&&repoOk(repo)&&args.length===2){
+    const st=settingsOf(db,repo);
+    io.out(`autopublish\t${st.autopublish?'on':'off'}\nautomerge\t${st.automerge}\nreview_delivery\t${st.review_delivery}\nlead_merges_people_prs\t${st.lead_merges_people_prs?'on':'off'}${st.rules_off.length?`\nrules off\t${st.rules_off.join(', ')}`:''}`);
+    return 0;
+   }
+   const keys:Record<string,[string,string[]]>={autopublish:['autopublish',['on','off']],automerge:['automerge',['off','kinetic']],reviews:['review_delivery',['comment','request_changes','off']],'lead-merges':['lead_merges_people_prs',['on','off']]};
+   const k=keys[sub??''];
+   if(k&&repoOk(repo)&&args.length===3&&k[1].includes(args[2]!)){
+    const r=await change('project_set',{repo,[k[0]]:args[2]},()=>makeSettings(s).apply(repo,{[k[0]]:args[2]},{cli:true}));
+    if(!r)return 1;
+    const changed=(r.set as Record<string,{changed:boolean}>|undefined)?.[k[0]]?.changed;
+    io.err(`${String(r.repo??repo)}: ${k[0]} ${changed?'is now':'is already'} ${args[2]}.`);
+    return 0;
+   }
+   if(sub==='rule'&&repoOk(repo)&&args.length===4&&(args[3]==='on'||args[3]==='off')){
+    const r=await change('project_set',{repo,rules:{[args[2]!]:args[3]}},()=>makeSettings(s).apply(repo,{rules:{[args[2]!]:args[3]}},{cli:true}));
+    if(!r)return 1;
+    const changed=(r.set as Record<string,{changed:boolean}>|undefined)?.[`rule:${args[2]}`]?.changed;
+    io.err(`${String(r.repo??repo)}: rule ${args[2]} ${changed?'is now':'is already'} ${args[3]}.`);
+    return 0;
+   }
+   return usage('project list | project on OWNER/NAME | project off OWNER/NAME | project ci OWNER/NAME on|off | project autofill OWNER/NAME on|off | project show OWNER/NAME | project autopublish OWNER/NAME on|off | project automerge OWNER/NAME off|kinetic | project reviews OWNER/NAME comment|request_changes|off | project lead-merges OWNER/NAME on|off | project rule OWNER/NAME RULE on|off');
   }
   if(command==='token'){
    const [sub,name]=args;

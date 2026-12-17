@@ -234,7 +234,10 @@ export type MetricsQuery = { repo?: string; since?: number };
 export type ProjectGive = { repo: string; number: number; role?: string };
 export type ProjectWithdraw = { repo: string; number: number };
 // An operator turns a project on or off (HUB.md, Projects on and off).
+export type PrRepo = { repo: string };
 export type ProjectSet = { repo: string; active: boolean };
+/** The built-in pipeline's settings of a project (settings.ts): read by operators and maintainers, changed by operators. */
+export type ProjectConfigure = { repo: string; autopublish?: 'on' | 'off'; automerge?: 'off' | 'kinetic'; review_delivery?: 'comment' | 'request_changes' | 'off'; lead_merges_people_prs?: 'on' | 'off'; rules?: Record<string, 'on' | 'off'> };
 // Findings and recommendations on the board (HUB.md, Findings; Retrospective).
 export type FindingsQuery = { repo?: string; state?: 'open' | 'filed' | 'dismissed' | 'merged' | 'all' };
 export type FindingAct = { id: number; why?: string };
@@ -271,7 +274,7 @@ export type NodeToHub = {
   'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail;
   'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
   'task.get': TaskGet; 'messages.by': MessagesBy;
-  'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw; 'project.set': ProjectSet;
+  'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw; 'project.set': ProjectSet; 'project.settings': PrRepo; 'project.configure': ProjectConfigure;
   'project.prs': ProjectPrs; 'pr.status': PrRef; 'pr.held': PrRef; 'pr.hold': PrHold; 'pr.release': PrRef; metrics: MetricsQuery;
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
@@ -379,6 +382,10 @@ export const check = {
   'pr.release': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as PrRef : null,
   metrics: (p: unknown): MetricsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.since === undefined || nat(p.since)) ? p as MetricsQuery : null,
   'project.withdraw': (p: unknown): ProjectWithdraw | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as ProjectWithdraw : null,
+  'project.settings': (p: unknown): PrRepo | null => isObj(p) && isRepo(p.repo) && Object.keys(p).length === 1 ? p as PrRepo : null,
+  'project.configure': (p: unknown): ProjectConfigure | null => isObj(p) && isRepo(p.repo) && Object.keys(p).length >= 2
+   && Object.keys(p).every(k => ['repo', 'autopublish', 'automerge', 'review_delivery', 'lead_merges_people_prs', 'rules'].includes(k))
+   && (p.rules === undefined || (isObj(p.rules) && Object.values(p.rules).every(v => v === 'on' || v === 'off'))) ? p as ProjectConfigure : null,
   'project.set': (p: unknown): ProjectSet | null => isObj(p) && isRepo(p.repo) && typeof p.active === 'boolean' && Object.keys(p).length === 2 ? p as ProjectSet : null,
   'role.history': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,
   'role.remove': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,

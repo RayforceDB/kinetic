@@ -10,6 +10,9 @@ import {githubApp as makeApp,type GitHubApp} from './github-app';
 import {checkOrigin} from './origin';
 import {migrate} from './schema';
 import {installCatalog} from './catalog';
+import {installRules} from './rule-catalog';
+import {pipeline as makePipeline,willAutopublish} from './pipeline';
+import {settings as makeSettings} from './settings';
 import {proposals} from './proposals';
 import {projectSwitch} from './projects';
 import {pullRounds} from './pull-rounds';
@@ -86,6 +89,12 @@ export type Options={
  retro?:boolean,
  // Fill free agents from the backlog by itself (autofill.ts; KINETIC_HUB_AUTOFILL). On by default; each project may turn it off.
  autofill?:boolean,
+ // The built-in pipeline (pipeline.ts, rule-catalog.ts): install Kinetic's default rules hub-wide on start (rules:
+ // false leaves the rules as they are); publish ready drafts by itself (KINETIC_HUB_AUTOPUBLISH, on; each project
+ // may turn it off); post reviews of people's pull requests on GitHub (each project's review_delivery).
+ rules?:boolean,
+ autopublish?:boolean,
+ reviewDelivery?:boolean,
 };
 
 // Requests per client address per minute.
@@ -116,10 +125,16 @@ export function createHub(options:Options){
  const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal});
  const store=makeStore(options.db,now,log);
  const coord=coordinator(store,origin);
+ // Each project's pipeline settings (settings.ts).
+ const projectSettings=makeSettings(store);
  // The role catalog this release ships: missing or changed roles get a new version (catalog.ts).
  if(options.catalog!==false){
   const installed=installCatalog(options.db,coord.defineRole);
   if(installed.length)log({level:'info',job:'roles',catalog:installed});
+ }
+ if(options.rules!==false){
+  const installed=store.write(emit=>installRules(options.db,now(),(type,subject,data)=>{emit(type,subject,data,false)}));
+  if(installed.length)log({level:'info',job:'rules',catalog:installed});
  }
  const operators=new Set([...options.operators??[]].map(o=>o.toLowerCase()));
  const acl=makeAccess(options.db,app,operators,{now,log});
@@ -136,6 +151,7 @@ export function createHub(options:Options){
  const rounds=options.drafts?.rounds??defaultRounds;
  const pipeline=makeRules(store,coord,app,log,rounds);
  const draftsApi=makeDrafts(store,{rounds,access:acl,contributors:coord.contributors,
+  willPublish:(d,s)=>options.autopublish!==false&&willAutopublish(options.db,d.repo,s),
   required:(d,last)=>pipeline.required({...pipeline.draftItem(d,last),kinetic:false}).then(r=>r.map(x=>x.role))});
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
@@ -158,8 +174,10 @@ export function createHub(options:Options){
  const found=makeFindings(store,{items:app?items:null});
  const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
  const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
- const bus=makeBus(store,coord,rooms,{proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros});
+ const bus=makeBus(store,coord,rooms,{proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline});
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
+ // The built-in pipeline: rounds on drafts, auto-publish, reviews delivered, auto-merge (pipeline.ts).
+ const flow=makePipeline(store,coord,{rules:pipeline,drafts:draftsApi,publish,prs,items:app?items:null,autopublish:options.autopublish!==false,delivery:options.reviewDelivery!==false,log});
  // Reviews and checks on a draft's pull request come back as fix rounds (pull-rounds.ts).
  const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,log});
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active');
@@ -167,7 +185,7 @@ export function createHub(options:Options){
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -228,13 +246,14 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
+  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}
    catch(e){log({level:'error',job:'reconcile',error:String((e as Error)?.message??e).slice(0,500)})}
    if(!shutdown.signal.aborted)await publish.pending();
+   if(!shutdown.signal.aborted)flow.sweep();
   },
   async stop(){
    bus.stop();idleWatch.stop();stopRetention();release.stop();publish.stop();prs.stop();shutdown.abort();

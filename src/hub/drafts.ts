@@ -117,7 +117,7 @@ export function revise(emit:Emit,db:Database,now:number,t:{id:number,repo:string
 // Why drafts.gate refused an item_give: a duplicate (a live writer, a writer on a draft's pull request),
 // no triage yet, or the writer rounds spent. Kept in the audit trail (metrics counts duplicates).
 export type GateRefusal='duplicate'|'triage'|'rounds';
-export type DraftBlocker={kind:'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed',detail:string};
+export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed',detail:string};
 export type DraftStatus={repo:string,number:number,draft:number,state:Draft['state'],base_ref:string,base:string|null,pull_url:string|null,published_rev:number|null,
  revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number,compacted?:boolean}[],
  required_roles:string[],verdicts:{role:string,task:string,state:string,verdict:string|null,by:string|null,current:boolean}[],
@@ -130,7 +130,8 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
  github_rounds:{round:number,kind:string,task:string,state:string,head:string,revision:number|null,sha:string|null,findings:number}[]};
 type Required=(d:Draft,last:Revision)=>Promise<string[]>;
 
-export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Required,contributors?:(task:number)=>{login:string}[]}={}){
+// willPublish: whether the hub publishes this ready draft itself (pipeline.ts, auto-publish), said in draft.ready as autopublish.
+export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Required,contributors?:(task:number)=>{login:string}[],willPublish?:(d:Draft,s:DraftStatus)=>boolean}={}){
  const {db}=store;
  const rounds=o.rounds??defaultRounds;
  const by=(task:number)=>db.query<{login:string|null},[number]>('SELECT login FROM attempt WHERE task=? ORDER BY n DESC LIMIT 1').get(task)?.login??null;
@@ -155,6 +156,9 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
   const verdicts:DraftStatus['verdicts']=[];
   const blockers:DraftBlocker[]=[];
   if(d.state==='closed')blockers.push({kind:'closed',detail:'the draft is closed'});
+  // A hold on the draft (draft_hold, kept in pr_hold under the issue's number): nothing publishes it until released.
+  const h=db.query<{by:string,by_kind:string,why:string},[string,number]>('SELECT by,by_kind,why FROM pr_hold WHERE repo=lower(?) AND number=?').get(d.repo,d.number);
+  if(h&&d.state!=='closed')blockers.push({kind:'held',detail:`held by ${h.by} (${h.by_kind}): ${h.why}`});
   if(d.published_rev!==null&&d.published_rev>=last.n)blockers.push({kind:'published',detail:`revision ${last.n} is on ${d.pull_url} already`});
   const running=tasks.filter(t=>['open','assigned','waiting'].includes(t.state)).map(t=>({role:t.role,task:String(t.id),state:t.state==='open'?'queued':t.state==='assigned'?'running':'waiting',revision:t.draft_rev}));
   const writing=running.filter(r=>isWriter(r.role));
@@ -275,11 +279,16 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
    if(!s||!s.ready||announced(d.id,s.revision))return;
    store.write(emit=>{
     if(announced(d.id,s.revision))return;
-    emit('draft.ready',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:s.revision,verdicts:s.verdicts,...d.pull_url?{pull_url:d.pull_url}:{}},false);
+    emit('draft.ready',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:s.revision,verdicts:s.verdicts,...d.pull_url?{pull_url:d.pull_url}:{},autopublish:o.willPublish?.(d,s)===true},false);
    });
   }).catch(()=>{});
  }
  store.listen(e=>{
+  if(e.type==='draft.released'){
+   const d=typeof e.data?.repo==='string'?liveDraft(db,e.data.repo,Number(e.data.number)):null;
+   if(d)checkReady(d);
+   return;
+  }
   if(e.type==='task.done'||e.type==='draft.revised'){
    const id=e.type==='draft.revised'?Number(e.data?.draft):db.query<{draft:number|null},[number]>('SELECT draft FROM task WHERE id=?').get(Number(e.subject))?.draft;
    const d=typeof id==='number'&&Number.isSafeInteger(id)?draftById(db,id):null;

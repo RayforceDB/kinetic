@@ -17,6 +17,11 @@ import type {ContextEntry} from '../shared/context';
 import type {Capacity} from './capacity';
 import type {Backlog} from './backlog';
 import {TRIGGERS,type Rules} from './rules';
+import {catalogRule} from './rule-catalog';
+import type {ProjectSettings} from './settings';
+import {settingsOf} from './settings';
+import {tokenSender} from './tokens';
+import {historyNotes} from './context';
 import type {Nodes} from './nodes';
 import type {PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
@@ -62,7 +67,7 @@ class ToolError extends Error{}
 
 export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,backlog?:Backlog,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
  publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>},
- prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,pullRounds?:PullRounds};
+ prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,pullRounds?:PullRounds,settings?:ProjectSettings};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
 // item_give and task_instruct: referenced work, resolved into excerpts the agent gets with the task (context.ts).
@@ -92,6 +97,22 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const items=()=>{if(!options.items)throw new ToolError('This hub does not act as a GitHub App');return options.items};
  const rules=()=>{if(!options.rules)throw new ToolError('Not available');return options.rules};
  const prs=()=>{if(!options.prs)throw new ToolError('Not available');return options.prs};
+ // The lead never merges, approves or closes a pull request its own GitHub account opened, nor (unless the
+ // project allows it, lead_merges_people_prs) one the Kinetic App did not open. Operators and people are not held to it.
+ const leadGuard=async(c:Caller,repo:string,number:number,verb:'merge'|'approve'|'close')=>{
+  if(c.kind!=='brain'||c.scope!=='lead')return;
+  const r=await github(()=>items().call(repo,'GET',`/pulls/${number}`));
+  if(r.status===404)return;
+  if(r.status!==200)throw new ToolError(`Could not read ${repo}#${number} to see who opened it (GitHub answered ${r.status}): the lead may ${verb} only pull requests the Kinetic App opened`);
+  const pr=r.body as any,author=String(pr?.user?.login??'');
+  const mine=tokenSender(db,c.name)?.github;
+  if(mine&&author.toLowerCase()===mine.toLowerCase())
+   throw new ToolError(`${repo}#${number} was opened by ${author}, the GitHub account of this lead token (${c.name}): the lead never ${verb}s its own pull requests. Leave it to a maintainer or an operator: ask them (ask) if it waits on a decision`);
+  const app=pr?.user?.type==='Bot'||author.endsWith('[bot]');
+  const kinetic=(app&&/^kinetic\/task-\d+$/.test(String(pr?.head?.ref??'')))||coord.tasksForPull(repo,number).length>0;
+  if(!kinetic&&!settingsOf(db,repo).lead_merges_people_prs)
+   throw new ToolError(`${repo}#${number} was opened by ${author||'someone'}, not by the Kinetic App: the lead does not ${verb} people's pull requests in ${repo} (lead_merges_people_prs is off). Review it (item_give review: the hub posts the review on it), answer people there, and leave the decision to its maintainers; an operator may allow it with project_set {repo, lead_merges_people_prs: "on"}`);
+ };
  const repoArg=(v:unknown)=>{if(typeof v!=='string'||!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(v))throw new ToolError('repo is OWNER/NAME');return v};
  const numberArg=(v:unknown)=>{if(!Number.isSafeInteger(v)||(v as number)<1)throw new ToolError('number is the issue or pull request number');return v as number};
  // GitHub's refusals as the tool's error.
@@ -206,10 +227,20 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      base:{type:'array',items:S,description:'Base branch globs a pull request must target'}}}},['name','on','roles']),
    run:(a,c)=>{
     const project=a.project===undefined||a.project===null||a.project===''?null:repoArg(a.project);
+    if(!project&&catalogRule(String(a.name))&&!(c.kind==='brain'&&c.scope==='operator'))
+     throw new ToolError(`${a.name} is a built-in rule of the hub's pipeline: only an operator overrides it hub-wide. Give the project its own rule of that name (project), or ask an operator to turn it off for the project (project_set rules)`);
     const r=rules().define(String(a.name),{on:a.on,roles:a.roles,when:a.when},by(c),project);
     return {name:r.name,...r.project?{project:r.project}:{},version:r.version,rule:r};
    }},
-  'rule_list':{description:'Pipeline rules, hub-wide and each project\'s (or those that apply in project), with how many tasks each opened and when it last did.',
+  'rule_switch':{description:'Turn a rule on or off (operators only): with project for that project (as project_set rules), without for the whole hub. Built-in rules (the hub\'s default pipeline: draft-review, draft-changes, draft-conflict, checks-failed, people-pr-review) are turned off this way, never removed: the hub installs them at every start.',
+   inputSchema:obj({name:S,on:B,project:S},['name','on']),
+   run:(a,c)=>{
+    if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators turn rules on or off');
+    if(!options.settings)throw new ToolError('Not available');
+    if(typeof a.on!=='boolean')throw new ToolError('on is true or false');
+    return options.settings.set(a.project?repoArg(a.project):null,`rule:${String(a.name)}`,a.on?'on':'off',by(c));
+   }},
+  'rule_list':{description:'Pipeline rules, hub-wide and each project\'s (or those that apply in project), with how many tasks each opened and when it last did, whether it is built in (the hub\'s default pipeline, installed at every start) and whether it is off (for the hub, or in project).',
    inputSchema:obj({project:S}),run:a=>({rules:rules().list(a.project?repoArg(a.project):null)})},
   'rule_remove':{description:'Remove a pipeline rule (with project, that project\'s). Tasks it opened go on.',inputSchema:obj({name:S,project:S},['name']),
    run:(a,c)=>{
@@ -241,11 +272,21 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:(a,c)=>{if(!unmute(store,String(a.who),by(c)))throw new ToolError(`${a.who} is not muted`);return {unmuted:a.who}}},
   'projects_list':{description:'Every project on this hub (each repository the GitHub App is installed on) with whether Kinetic works on it: active, or paused by an operator, and its live and queued tasks. A paused project takes in no work: its rules open nothing, item_give is refused, its queued tasks wait and nodes are not offered it; live tasks finish.',
    inputSchema:obj({}),run:()=>{if(!options.projects)throw new ToolError('Not available');return {projects:options.projects.list()}}},
-  'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (rules open nothing, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its live tasks are checked against GitHub, as at start-up, and its queue moves again. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the project is switched when one approves; why says why. watch_ci (operators only; off by default): watch the default branch\'s checks, so a commit there whose checks fail is a question to the project\'s maintainers and the operators (once per commit; nothing opens by itself). autofill (operators only; on by default): the hub fills free agents from the project\'s backlog by itself (triage of untriaged issues, fix after a triage with ACCEPT lines).',
-   inputSchema:obj({repo:S,active:B,watch_ci:B,autofill:B,why:{type:'string',maxLength:whyLimit,description:'From the lead: why the project should be on or off, for the operators who decide'}},['repo']),
+  'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (rules open nothing, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its live tasks are checked against GitHub, as at start-up, and its queue moves again. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the project is switched when one approves; why says why. watch_ci (operators only; off by default): watch the default branch\'s checks, so a commit there whose checks fail is a question to the project\'s maintainers and the operators (once per commit; nothing opens by itself). autofill (operators only; on by default): the hub fills free agents from the project\'s backlog by itself (triage of untriaged issues, fix after a triage with ACCEPT lines). The built-in pipeline (operators only): autopublish (on by default: a draft every required review approved is published by the hub), automerge (off by default; kinetic: a Kinetic pull request pr_status says is ready_to_merge is merged by the hub), review_delivery (comment by default, request_changes, or off: how a review of a person\'s pull request is posted on it), lead_merges_people_prs (off by default: a lead token may not merge, approve or close pull requests the Kinetic App did not open), rules ({NAME: on | off}: a rule, built in or not, applies in the project or not).',
+   inputSchema:obj({repo:S,active:B,watch_ci:B,autofill:B,autopublish:{anyOf:[B,{type:'string',enum:['on','off']}]},automerge:{type:'string',enum:['off','kinetic']},
+    review_delivery:{type:'string',enum:['comment','request_changes','off']},lead_merges_people_prs:{anyOf:[B,{type:'string',enum:['on','off']}]},
+    rules:{type:'object',additionalProperties:{type:'string',enum:['on','off']},description:'Rules on or off in this project, by name'},why:{type:'string',maxLength:whyLimit,description:'From the lead: why the project should be on or off, for the operators who decide'}},['repo']),
    run:(a,c)=>{
     const repo=repoArg(a.repo);
-    if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined)throw new ToolError('Give active, watch_ci or autofill');
+    const pipelineKeys=['autopublish','automerge','review_delivery','lead_merges_people_prs','rules'].filter(k=>a[k]!==undefined);
+    if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined&&!pipelineKeys.length)throw new ToolError('Give active, watch_ci, autofill or a pipeline setting (autopublish, automerge, review_delivery, lead_merges_people_prs, rules)');
+    let pipelineSet:Record<string,unknown>|null=null;
+    if(pipelineKeys.length){
+     if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators change a project\'s pipeline settings (autopublish, automerge, review_delivery, lead_merges_people_prs, rules)');
+     if(!options.settings)throw new ToolError('Not available');
+     pipelineSet=options.settings.apply(repo,a,by(c));
+     if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined)return pipelineSet;
+    }
     if(a.autofill!==undefined){
      if(typeof a.autofill!=='boolean')throw new ToolError('autofill is true or false');
      if(!options.projects)throw new ToolError('Not available');
@@ -347,7 +388,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      if(requires&&'pending' in requires)coord.dropPendingRequires(repo,number,role);
      throw e;
     });
-    const notes=checkInstructions(text,context??[]);
+    const notes=[...checkInstructions(text,context??[]),...'already' in given?[]:historyNotes(db,repo,number,{instructions:text,context:context??[],exclude:Number(given.task)})];
     if('already' in given){
      audit('action.item_give',`${repo}#${number}`,{repo,number,role,already:given.already,...why?{why}:{}},c);
      return {repo,number,role,already:given.already,...notes.length?{notes}:{}};
@@ -403,6 +444,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
     for(const k of ['sha','title','message','method'])if(a[k]!==undefined&&typeof a[k]!=='string')throw new ToolError(`${k} is text`);
+    await leadGuard(c,repo,number,'merge');
     // A hold on the hub (pr_hold) stops a merge; an operator's force goes past it, recorded.
     const h=options.prs?await github(async()=>prs().held(repo,number)):null;
     const operator=c.kind==='brain'&&c.scope==='operator';
@@ -425,11 +467,30 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators release holds');
     return github(async()=>prs().release(repoArg(a.repo),numberArg(a.number),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{onlyLead:c.scope!=='operator'}));
    }},
+  'draft_hold':{description:'Hold an issue\'s draft on the hub, with why: what has to be settled before it goes to GitHub. While held the hub neither publishes it (draft_status shows a held blocker; draft_publish refuses) nor opens fix rounds on it by itself; reviews still run. Nothing is written to GitHub; the room gets a note. number is the issue or its draft\'s pull request. Holding again replaces why. Release with draft_release.',
+   inputSchema:obj({repo:S,number:I,why:{type:'string',description:'What has to be settled before the draft goes out, at most 500 characters'}},['repo','number','why']),
+   run:(a,c)=>{
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators hold drafts');
+    const repo=repoArg(a.repo),number=numberArg(a.number);
+    const d=options.drafts?.ofPull(repo,number)??options.drafts?.live(repo,number);
+    if(!d)throw new ToolError(`${repo}#${number} has no draft`);
+    return github(async()=>prs().hold(d.repo,d.number,String(a.why??''),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{draft:true}));
+   }},
+  'draft_release':{description:'Release a hold on a draft (draft_hold). If the draft is ready then, the hub publishes it (unless the project turned autopublish off). A lead token releases only holds a lead gave.',
+   inputSchema:obj({repo:S,number:I},['repo','number']),
+   run:(a,c)=>{
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators release drafts');
+    const repo=repoArg(a.repo),number=numberArg(a.number);
+    const d=options.drafts?.ofPull(repo,number)??options.drafts?.live(repo,number);
+    if(!d)throw new ToolError(`${repo}#${number} has no draft`);
+    return github(async()=>prs().release(d.repo,d.number,{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{onlyLead:c.scope!=='operator',draft:true}));
+   }},
   'item_close':{description:'Close an issue or pull request through the App; comment, if given, is posted first, signed as Kinetic\'s coordinator, saying why.',
    inputSchema:obj({repo:S,number:I,comment:S},['repo','number']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
     if(a.comment!==undefined&&(typeof a.comment!=='string'||!a.comment.trim()))throw new ToolError('comment is text');
+    await leadGuard(c,repo,number,'close');
     let note:{url:string|null}|null=null;
     const done=await github(()=>items().setState(repo,number,'closed',a.comment===undefined?undefined:async()=>{note=await items().comment(repo,number,String(a.comment))}));
     const url=(note as {url:string|null}|null)?.url;
@@ -446,6 +507,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'item_review':{description:'Review a pull request as the App: APPROVE, REQUEST_CHANGES or COMMENT, with body (required unless approving), signed as Kinetic\'s coordinator. GitHub refuses an approval of the App\'s own pull request; its message comes back.',
    inputSchema:obj({repo:S,number:I,event:{type:'string',enum:['APPROVE','REQUEST_CHANGES','COMMENT']},body:S},['repo','number','event']),
    run:async(a,c)=>{
+    if(a.event==='APPROVE')await leadGuard(c,repoArg(a.repo),numberArg(a.number),'approve');
     const done=await github(()=>items().review(repoArg(a.repo),numberArg(a.number),String(a.event??''),a.body===undefined?undefined:String(a.body)));
     audit('action.item_review',`${done.repo}#${done.number}`,{repo:done.repo,number:done.number,kind:'pr',event:done.event,...done.url?{url:done.url}:{}},c);
     return done;
@@ -482,7 +544,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const told=text!==undefined?instruct(n,text,a.append===true,c):null;
     const delivered=context!==undefined?giveContext(n,context,undefined,c):false;
     const all=coord.task(n)!;
-    const notes=checkInstructions(all.instructions??'',context??parseContextOf(all.context));
+    const notes=[...checkInstructions(all.instructions??'',context??parseContextOf(all.context)),
+     ...historyNotes(db,all.repo,all.number,{instructions:all.instructions??'',context:context??parseContextOf(all.context)??[],exclude:n})];
     return {task:String(n),...told??{},...context!==undefined?{context:context.map(x=>({kind:x.kind,ref:x.ref,title:x.title})),...told?{}:{delivered}}:{},
      ...required?{requires:required.requires,needs:required.needs}:{},...notes.length?{notes}:{}};
    }},
@@ -505,7 +568,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!s)throw new ToolError(`${a.repo}#${a.number} has no draft`);
     return s;
    }},
-  'draft_publish':{description:'Publish an issue\'s draft to GitHub once it is ready (draft_status ready: every role the project\'s rules require approved its current revision, nothing writing or reviewing it, a newer revision than GitHub has). The first time it opens one pull request (credit, scope and checks as any publication; its body lists the verdicts); after that each new revision is pushed to that pull request\'s branch as one commit. Refused, with the blockers, when it is not ready. why (required, up to 500 characters) says why it is ready to go out now; it is kept with the publication and said in the draft\'s room. A review counts as approve only with RAN/CHECKED evidence; when the rounds are spent, ask a person rather than give more work.',
+  'draft_publish':{description:'The hub publishes a ready draft by itself (autopublish, unless the project turned it off or the draft is held): use this only for a draft it does not publish (its rules want no review, autopublish off). Publish an issue\'s draft to GitHub once it is ready (draft_status ready: every role the project\'s rules require approved its current revision, nothing writing or reviewing it, a newer revision than GitHub has). The first time it opens one pull request (credit, scope and checks as any publication; its body lists the verdicts); after that each new revision is pushed to that pull request\'s branch as one commit. Refused, with the blockers, when it is not ready. why (required, up to 500 characters) says why it is ready to go out now; it is kept with the publication and said in the draft\'s room. A review counts as approve only with RAN/CHECKED evidence; when the rounds are spent, ask a person rather than give more work.',
    inputSchema:obj({repo:S,number:I,why:{type:'string',maxLength:whyLimit}},['repo','number','why']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
@@ -764,7 +827,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const asked=m.params?.protocolVersion;
     return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
      serverInfo:{name:'kinetic-hub',version:pkg.version},
-     instructions:c.kind==='brain'?playbook()+'\n\nWhat the tools do: run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions with the work they refer to (item_give instructions and context, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and you publish it once with draft_publish when draft_status says it is ready; answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for and the real backlog they could take (capacity, backlog, nodes_list, node_get; hub.underused, hub.idle and hub.low on the bus topic capacity).'
+     instructions:c.kind==='brain'?playbook()+'\n\nWhat the tools do: run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions with the work they refer to (item_give instructions and context, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and the hub publishes it once every required review approved it (draft_hold keeps one back; draft_publish is for drafts the hub does not publish); answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for and the real backlog they could take (capacity, backlog, nodes_list, node_get; hub.underused, hub.idle and hub.low on the bus topic capacity).'
       :`You are the agent on Kinetic task ${c.attempt.task}; your task's room is ${roomOfTask(db,c.attempt.task)}. Use rooms to ask and answer, room_ask with who to ask a person (your task waits on the answer), task_note for whoever continues, approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
    case 'ping':return ok({});

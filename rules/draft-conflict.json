@@ -1,0 +1,6 @@
+{
+ "name": "draft-conflict",
+ "about": "When a draft (or its pull request) no longer applies to the current head of its base branch, a fix round brings it up to that base: once per base head, never by the lead.",
+ "on": "draft.conflict",
+ "roles": [{"role": "fix"}]
+}

@@ -3,6 +3,93 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **The built-in pipeline: mechanical steps no longer wait for the lead.**
+  Kinetic ships a rule catalog (`rules/*.json`, embedded in the hub like the
+  role catalog) and installs it hub-wide on start, marked built in
+  (`rule_list` `builtin`): `draft-review` (a review on every new draft
+  revision), `draft-changes` (when a required review asks for changes on
+  the current revision and none still runs there, the next `fix` round,
+  with those reviews as context), `draft-conflict` (when a draft no longer
+  applies to its base branch's head, or its pull request conflicts, a `fix`
+  round to bring it up to that base, once per base head), `checks-failed`
+  (one `fix` round per red head of a draft's pull request) and
+  `people-pr-review` (a review of every pull request a person opens). The
+  new triggers `draft.changes` and `draft.conflict` are available to any
+  rule. Rounds never open while anything runs on the item, on a held draft,
+  in a paused project, past the writer rounds (people are asked, as before)
+  or while a question to people waits in the item's room. Auto-fill keeps
+  triage and fix after triage; nothing is duplicated.
+- **The hub publishes ready drafts itself.** On `draft.ready` (every required
+  review approved the current revision) the hub runs `draft_publish` with
+  why "every required review approved revision N: review (task T)", and
+  pushes later revisions the same way; `action.autopublish` records it (with
+  `error` and a note to `@lead` when GitHub refuses). `draft.ready` carries
+  `autopublish: true` exactly when the hub will publish that revision, so a
+  lead need not wake for it. A draft whose rules require no review is never
+  published by the hub. New `draft_hold {repo, number, why}` and
+  `draft_release` hold a draft (a `held` blocker in `draft_status`;
+  `draft_publish` refuses it; no automatic writer opens on it).
+- **Reviews of people's pull requests reach them.** A read role's result on
+  a person's pull request (not the App's, not a bot's) is posted as one
+  pull request review from the App, marked as Kinetic's automated review,
+  with the verdict and the report: `COMMENT`, or `REQUEST_CHANGES` where the
+  project sets `review_delivery: request_changes`. Once per head (the hub
+  keeps `review_post`, and finds a review it posted before by a marker in
+  its body); event `review.delivered`.
+- **Auto-merge, per project, off by default.** `automerge: kinetic`: a
+  Kinetic pull request (the App's, from a `kinetic/task-N` branch) whose
+  `pr_status` is `ready_to_merge` (no blockers, not held) is merged by the
+  hub at the head it checked, recorded as `action.automerge`. People's pull
+  requests are never merged by the hub.
+- **The lead never merges its own pull requests.** A lead token's
+  `item_merge`, `item_review {event: APPROVE}` and `item_close` are refused
+  on a pull request opened by the token's GitHub login (`token_github`),
+  and, unless the project sets `lead_merges_people_prs: on`, on any pull
+  request the Kinetic App did not open. Operators and people are unaffected.
+- **Briefs without context are flagged.** `item_give` and `task_instruct`
+  answer with a note when the item already has earlier tasks (on it, its
+  draft or its draft's pull request) and `context` is empty, and when the
+  instructions are under 25 words. Warnings only.
+- **Settings.** `project_set {repo, autopublish?, automerge?,
+  review_delivery?, lead_merges_people_prs?, rules?: {NAME: on|off}}`
+  (operators), `rule_switch {name, on, project?}` for the hub; `kinetic-hub
+  project show|autopublish|automerge|reviews|lead-merges|rule ...` and
+  `kinetic-hub rule on|off NAME [--project=...]`; a Pipeline panel on a
+  project's page on the board (operators change it, maintainers read it;
+  bus methods `project.settings` and `project.configure`). Hub-wide
+  `KINETIC_HUB_AUTOPUBLISH` (on). Schema version 30 adds `rule.builtin`,
+  `project_setting` and `review_post`.
+- **The lead's playbook** says what the hub now does by itself: the lead
+  writes and pushes no code (conflicts and fixes are rounds for executors),
+  does not hand-publish what the hub publishes, holds with `pr_hold` and
+  `draft_hold`, and spends its attention on the exceptions the hub reports.
+
+### Upgrading
+
+After the upgrade, without any change to your configuration:
+
+- every project gets the five built-in rules. A hub-wide rule you already
+  have under one of their names is kept as yours (an override); rules of
+  other names keep firing beside them, and the hub never opens the same
+  work twice. Turn one off for a project with `project_set {repo, rules:
+  {NAME: "off"}}` or `kinetic-hub project rule OWNER/NAME NAME off`, for the
+  hub with `kinetic-hub rule off NAME`;
+- a draft whose required reviews approved its current revision is
+  published by the hub, also drafts that were ready before the upgrade (on
+  the first start). Turn it off with `KINETIC_HUB_AUTOPUBLISH=off`, or per
+  project with `kinetic-hub project autopublish OWNER/NAME off`; hold one
+  draft with `draft_hold`;
+- every new pull request a person opens gets a review, and finished reviews
+  of people's pull requests are posted on GitHub as comments. Turn the
+  posting off with `kinetic-hub project reviews OWNER/NAME off`, the
+  reviews themselves with the rule `people-pr-review` off;
+- a lead token can no longer merge, approve or close people's pull
+  requests, nor those of its own GitHub account. Allow people's per project
+  with `kinetic-hub project lead-merges OWNER/NAME on`;
+- auto-merge stays off until you set `automerge kinetic` for a project.
+
 ## 1.6.0
 
 - **Executors get one clear brief, each report line defined once.** The
