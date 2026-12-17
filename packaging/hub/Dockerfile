@@ -9,10 +9,9 @@ FROM mirror.gcr.io/library/debian:bookworm-slim AS rayforce
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git make gcc libc6-dev \
  && rm -rf /var/lib/apt/lists/*
-ARG TARGETARCH
 COPY rayforce.json /build/rayforce.json
 COPY scripts/rayforce.sh /build/scripts/rayforce.sh
-RUN sh /build/scripts/rayforce.sh /out "$([ "$TARGETARCH" = arm64 ] && echo armv8-a || echo x86-64-v2)"
+RUN sh /build/scripts/rayforce.sh /out "$(case "$(uname -m)" in aarch64|arm64) echo armv8-a ;; *) echo x86-64-v2 ;; esac)"
 
 FROM mirror.gcr.io/oven/bun:1.4.4 AS build
 WORKDIR /src

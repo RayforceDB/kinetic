@@ -44,11 +44,12 @@ grep -q "^version='$version'\$" "$build_dir/kinetic" || { printf '%s\n' 'Cannot 
 chmod 755 "$build_dir/kinetic"
 # The image's build context: the Dockerfile at its root, then the node's sources without tests.
 context="$build_dir/context"
-mkdir -p "$context/src"
-cp "$packaging_dir/node/Dockerfile" package.json tsconfig.json "$context/"
+mkdir -p "$context/src" "$context/scripts"
+cp "$packaging_dir/node/Dockerfile" package.json tsconfig.json rayforce.json "$context/"
+cp scripts/rayforce.sh "$context/scripts/"
 cp -R src/node src/shared "$context/src/"
 find "$context/src" -name '*.test.ts' -exec rm -f {} +
-(cd "$context" && tar -cf - Dockerfile package.json tsconfig.json src | gzip -n -9) > "$build_dir/kinetic-node.tar.gz"
+(cd "$context" && tar -cf - Dockerfile package.json tsconfig.json rayforce.json scripts src | gzip -n -9) > "$build_dir/kinetic-node.tar.gz"
 rm -rf "$context"
 cp install.sh "$build_dir/install.sh"
 (cd "$build_dir" && checksum kinetic kinetic-node.tar.gz install.sh) >> "$build_dir/SHA256SUMS"
