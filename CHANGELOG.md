@@ -3,7 +3,11 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.7.0
+
+- The hub image copies `rules/` (the built-in rule catalog); a test now
+  checks that every top-level directory the hub imports from is copied into
+  the image.
 
 - **The built-in pipeline: mechanical steps no longer wait for the lead.**
   Kinetic ships a rule catalog (`rules/*.json`, embedded in the hub like the

@@ -9,6 +9,7 @@ COPY package.json tsconfig.json ./
 COPY src ./src
 COPY board ./board
 COPY roles ./roles
+COPY rules ./rules
 RUN bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
       --outfile=/out/kinetic-hub src/hub/kinetic-hub.ts \
  && /out/kinetic-hub --version \
