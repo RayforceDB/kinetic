@@ -4,6 +4,7 @@ import type {PullRounds} from './pull-rounds';
 import type {BacklogReport,MatchedEntry} from './backlog';
 import type {ProjectItems} from './project-items';
 import {autofills,isPaused} from './registry';
+import {ruleOff} from './settings';
 import type {Store} from './store';
 
 // Auto-fill (HUB.md, Auto-fill): the mechanical part of filling free agents does not wait for the lead.
@@ -18,6 +19,8 @@ import type {Store} from './store';
 //     from conflict (merge its base in), checks (the failures) or findings (Kinetic's reviews that asked
 //     for changes, as context). On a draft the round is a writer on its issue (its next revision; a checks
 //     round through draft_round); before drafts, a writer on the pull request whose result is pushed as a correction.
+//     Each round follows its built-in rule's switch (roundRule): off for the project or the hub, it is left
+//     to the lead (rule-off).
 // Never on an item in flight, held, in a paused project, out of rounds or with a question to people
 // unanswered (the backlog leaves those out), and never past a slot. Everything else (re-looks, rounds
 // from people's change requests, people's pull requests) stays the lead's: hub.underused lists what
@@ -26,7 +29,10 @@ import type {Store} from './store';
 //
 // action.autofill  subject OWNER/REPO#N, data {repo, number, role, step, task, why, by: {token: 'hub', scope: 'hub'}}
 
-export type NotAutofilled='autofill-off'|'project-autofill-off'|'lead-decides'|'no-accept'|'overlaps'|'no-free-slot'|'no-github'|'failed';
+export type NotAutofilled='autofill-off'|'project-autofill-off'|'lead-decides'|'no-accept'|'overlaps'|'rule-off'|'no-free-slot'|'no-github'|'failed';
+// The built-in rule whose switch governs each kind of round: off for the project or the hub, auto-fill does
+// not open that round either (the backlog still lists it, for the lead).
+export const roundRule={checks:'checks-failed',conflict:'draft-conflict',findings:'draft-changes'} as const;
 export type Left=MatchedEntry&{not_autofilled:NotAutofilled,detail?:string};
 
 const hub={token:'hub',scope:'hub'};
@@ -50,6 +56,8 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
   // Kinetic's own pull requests: the review its head lacks, and the rounds toward a merge (not a person's change request).
   const ours=!!e.kinetic&&(e.step==='review'||(e.step==='round'&&['conflict','checks','findings'].includes(e.round?.from??'')));
   if(!triage&&!fix&&!ours)return {not:'lead-decides',detail:`${e.step} is the lead's to give`};
+  const rule=ours&&e.step==='round'?roundRule[e.round!.from as keyof typeof roundRule]:undefined;
+  if(rule&&ruleOff(db,e.repo,rule))return {not:'rule-off',detail:`the rule ${rule} is off ${db.query("SELECT 1 FROM project_setting WHERE repo='' AND key=? AND value='off'").get(`rule:${rule}`)?'for the hub':`for ${e.repo}`}: the lead decides this round`};
   if(ours&&e.draft&&e.round?.from==='checks'&&!o.rounds?.())return {not:'lead-decides',detail:'a checks round on a draft is given with draft_round'};
   if(fix&&!(e.accept&&e.accept>0))return {not:'no-accept',detail:'its triage gave no ACCEPT lines'};
   const live=e.overlaps.filter(w=>w.live);

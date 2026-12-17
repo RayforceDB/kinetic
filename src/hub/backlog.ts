@@ -103,7 +103,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  async function pullStatus(repo:string,number:number):Promise<PrStatus|null>{
   if(!o.prs)return null;
   const k=pk(repo,number),c=pulls.get(k),now=store.now();
-  if(c&&now-c.at<=pullRefreshMs&&!(pullsDirty.has(k)&&now-c.at>=minMs))return c.s;
+  if(c&&now-c.at<pullRefreshMs&&!(pullsDirty.has(k)&&now-c.at>=minMs))return c.s;
   try{
    const s=await o.prs.get(repo,number,true);
    if(pulls.size>2000)pulls.clear();
@@ -228,21 +228,16 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     if(req)return [{entry:{...base,next_role:'fix',step:'round',people:true,since:req.ts,draft,round:{from:'review',pull},
      why:`${req.d.review.author} asked for changes on #${pull} on ${day(req.ts)}, after the last round`}}];
     // What pr_status says stands between it and a merge: a conflict with its base or Kinetic's findings
-    // (a fix round on the issue, unless a writer already went from this revision), a role the rules want at its head.
+    // (a fix round on the issue, unless a writer already went from this revision). Its checks are the
+    // draft's ci above; no role is wanted at a draft's pull request's head (its reviews ran on the draft).
     const s=await pullStatus(repo,pull);
     const step=s&&pullStep(s,false);
-    if(!s||!step||(step.step==='round'&&step.from==='checks'))return [];
-    const since=s.head_at??last.created_at;
-    if(step.step==='round'){
-     if(db.query<{role:string},[number,number]>('SELECT role FROM task WHERE draft=? AND draft_rev=? AND parent IS NULL').all(d.id,last.n).some(t=>isWriter(t.role)))return [];
-     if(!hasRole('fix',repo))return [];
-     return [{entry:{...base,next_role:'fix',step:'round',people:false,since,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
-      kinetic:{pull,blocker:step.from==='conflict'?'conflicts':'findings',legacy:false},
-      why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`}}];
-    }
-    if(!hasRole(step.role,repo))return [];
-    return [{entry:{repo,number:pull,kind:'pr',title:i.title,url:d.pull_url!,author:null,next_role:step.role,step:'review',people:false,since,draft,
-     kinetic:{pull,blocker:'missing-role',legacy:false},why:`#${pull} (the draft's pull request of #${i.number}): ${shortWhy(step.detail)}`}}];
+    if(!s||!step||step.step!=='round'||step.from==='checks')return [];
+    if(db.query<{role:string},[number,number]>('SELECT role FROM task WHERE draft=? AND draft_rev=? AND parent IS NULL').all(d.id,last.n).some(t=>isWriter(t.role)))return [];
+    if(!hasRole('fix',repo))return [];
+    return [{entry:{...base,next_role:'fix',step:'round',people:false,since:s.head_at??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
+     kinetic:{pull,blocker:step.from==='conflict'?'conflicts':'findings',legacy:false},
+     why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`}}];
    }
    if(!o.drafts)return [];
    const s=await o.drafts.status(repo,i.number);

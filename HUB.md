@@ -1750,7 +1750,8 @@ again soon after a `pr.status`, a webhook or a task on it said it changed:
 conflicts → `round` from `conflict` (bring it up to its base); checks
 failing → `round` from `checks`; `verdict-changes` or `findings-unresolved`
 → `round` from `findings`; `missing-role`, or for one from before drafts no
-Kinetic review at its head at all → `review`. Ready to merge (and read by
+Kinetic review at its head at all → `review` (a draft's pull request wants
+no role at its head: its reviews ran on the draft). Ready to merge (and read by
 Kinetic at its head) is no entry: the merge is a person's or the lead's call
 (or auto-merge's), and `pr.status` says so. Checks pending, something
 running at its head, a person's change request or a dependency alone are no
@@ -1787,7 +1788,7 @@ entries of the backlog while the queue has nothing for them, after
 [auto-fill](#auto-fill) took what it may: `top` lists what is left, up to ten
 entries each with its `assign` and `not_autofilled` (`autofill-off`,
 `project-autofill-off`, `lead-decides`, `no-accept`, `overlaps`,
-`no-free-slot`, `no-github`, `failed`) and `detail`. It is told when that
+`rule-off`, `no-free-slot`, `no-github`, `failed`) and `detail`. It is told when that
 starts and when it changes (free slots, takeable entries, those matched),
 like `hub.low` at most once every 30 seconds with the last change told
 after; `hub.used` says it stopped. Nothing polls: the checks that tell
@@ -1815,7 +1816,13 @@ itself, at most one per free slot they were matched to:
   change nothing else; make the failing checks pass; address the findings,
   whose reviews are its related work). On a draft it is a writer on the
   issue (a checks round through `draft_round`); before drafts, a `fix` on
-  the pull request whose result is pushed as a correction.
+  the pull request whose result is pushed as a correction. Each kind of
+  round follows its built-in rule's switch: a checks round only where
+  `checks-failed` is on, a conflict round only where `draft-conflict` is
+  on, a findings round only where `draft-changes` is on (for the project
+  and the hub). Where the rule is off the backlog still lists the round,
+  and auto-fill leaves it to the lead (`not_autofilled: rule-off`, its
+  `detail` naming the rule and whether it is off for the project or the hub).
 
 Never on an item in flight, held, in a paused project, out of rounds or
 with a question to people unanswered (the backlog leaves those out). Other

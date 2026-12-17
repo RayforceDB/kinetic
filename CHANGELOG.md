@@ -22,7 +22,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   `why` naming what it stacks on. Auto-fill opens these steps within free
   slots: before drafts a round is a `fix` on the pull request whose result
   is pushed as a correction (one per head, at most the draft rounds'
-  budget); on a draft, a writer on its issue.
+  budget); on a draft, a writer on its issue. Each round follows its
+  built-in rule's switch (`checks-failed`, `draft-conflict`,
+  `draft-changes`, for the project or the hub): where it is off the round
+  stays listed for the lead, `not_autofilled: rule-off`.
 
 ## 1.7.0
 

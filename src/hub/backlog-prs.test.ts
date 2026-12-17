@@ -1,6 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
+import {autofill} from './autofill';
 
 // The backlog and auto-fill beyond fresh issues (backlog.ts, autofill.ts; HUB.md, Backlog, Auto-fill):
 // overlaps hold work back only against a live writer, and Kinetic's own pull requests (from before
@@ -146,5 +147,101 @@ test('auto-fill opens rounds and reviews on Kinetic\'s pull requests within free
   const r=await h.hub.backlog.report({});
   expect(r.entries.map(e=>e.number)).toEqual([]);
   expect(writes(gh).filter(w=>!w.includes('/git/'))).toEqual([]);
+ }finally{await h.stop()}
+});
+
+// A draft for #6, published as pull request #1000 (as GitHub then tells the hub).
+async function publishedDraft(gh:ReturnType<typeof fakeGitHub>,h:StartedHub,lead:string,c:BusClient){
+ issue(gh,6,'Crash on empty input');
+ await give(h,repo,6,'fix');
+ await finish(c,'Fixed the bound.',diff('src/a.ts','export const a=1;','export const a=2;'));
+ await h.hub.publish.idle();
+ await h.tool(lead,'draft_publish',{repo,number:6,why:'Small fix.'});
+ const p=gh.pulls[0]!,key=`${repo} ${p.head}`;
+ gh.items.get(repo)!.push({number:p.number,title:p.title,body:p.body,labels:[],user:app,pr:{head:gh.refs.get(key)!,headRef:p.head}});
+ await h.webhook('pull_request',gh.payload('opened',repo,p.number));
+ return {pull:p.number,head:()=>gh.refs.get(key)!,item:()=>gh.items.get(repo)!.find(i=>i.number===p.number)!};
+}
+
+test('a draft\'s pull request: a conflict and Kinetic\'s findings are rounds on its issue; auto-fill leaves them where the rule is off, for the project or the hub',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  await h.hub.start();
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all',drafts:true});
+  const {pull,item}=await publishedDraft(gh,h,lead,c);
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items,enabled:true});
+  // reason() without free slots: no-free-slot means every other gate passed.
+  const entry=async()=>(await h.hub.backlog.report({})).entries.find(e=>e.number===6);
+  // Nothing stands in its way: no entry (a draft's pull request has no role to want at its head).
+  expect((await h.hub.backlog.report({})).entries).toEqual([]);
+  // Its base moved under it: a round from conflict on the issue, not on the pull request.
+  item().pr!.mergeable=false;
+  let e=(await entry())!;
+  expect(e).toMatchObject({kind:'issue',step:'round',next_role:'fix',round:{from:'conflict',pull,base:'main'},draft:{issue:6,revision:1},kinetic:{pull,blocker:'conflicts',legacy:false}});
+  expect(e.why).toStartWith(`#${pull} (the draft's pull request): conflicts with its base branch`);
+  expect((await h.hub.backlog.report({})).entries.map(x=>x.number)).toEqual([6]);
+  expect(filler.reason(e)).toEqual({not:'no-free-slot'});
+  h.hub.settings.set(repo,'rule:draft-conflict','off');
+  expect(filler.reason(e)).toEqual({not:'rule-off',detail:`the rule draft-conflict is off for ${repo}: the lead decides this round`});
+  h.hub.settings.set(repo,'rule:draft-conflict','on');
+  h.hub.settings.set(null,'rule:draft-conflict','off');
+  expect(filler.reason(e)).toMatchObject({not:'rule-off',detail:expect.stringContaining('off for the hub')});
+  // Resolved; a review of the published revision asks for changes: a round from findings, with that review.
+  item().pr!.mergeable=true;
+  const review=await give(h,repo,6,'review');
+  await finish(c,'Off by one.\nRAN: bun test\nVERDICT: changes');
+  e=(await entry())!;
+  expect(e).toMatchObject({step:'round',round:{from:'findings',pull,tasks:[String(review.task)]},kinetic:{blocker:'findings'}});
+  expect(e.why).toContain('asked for changes at this head');
+  expect(filler.reason(e)).toEqual({not:'no-free-slot'});
+  h.hub.settings.set(repo,'rule:draft-changes','off');
+  expect(filler.reason(e)).toMatchObject({not:'rule-off',detail:expect.stringContaining('draft-changes')});
+  // A writer from this revision already: the round was given, nothing more is listed.
+  await give(h,repo,6,'fix');
+  expect((await h.hub.backlog.report({})).entries).toEqual([]);
+  expect(writes(gh).filter(w=>!w.includes('/git/')&&!w.endsWith('/pulls'))).toEqual([]);
+ }finally{await h.stop()}
+});
+
+for(const off of [false,true])test(`auto-fill gives a draft's red pipeline a checks round through draft_round${off?'; not where checks-failed is off':''}`,async()=>{
+ const {gh,h,lead}=await world({autofill:true});
+ try{
+  await h.hub.start();
+  if(off)h.hub.settings.set(repo,'rule:checks-failed','off');
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all',drafts:true});
+  const {pull,head}=await publishedDraft(gh,h,lead,c);
+  gh.checkRuns.set(head(),[{name:'ci',status:'completed',conclusion:'failure'}]);
+  await h.webhook('check_suite',gh.payload('completed',repo,pull,{check_suite:{head_sha:head(),conclusion:'failure',app:{slug:'github-actions'},head_branch:'kinetic/x',pull_requests:[{number:pull,base:{repo:{full_name:repo}}}]}}));
+  if(off){
+   await until(()=>events(h,'hub.underused').some(x=>x.top.some((t:any)=>t.number===6)));
+   const left=events(h,'hub.underused').at(-1).top.find((t:any)=>t.number===6);
+   expect(left).toMatchObject({step:'round',round:{from:'checks',pull},not_autofilled:'rule-off'});
+   expect(left.detail).toContain('checks-failed');
+   expect(events(h,'action.autofill')).toEqual([]);
+   expect(events(h,'draft.round')).toEqual([]);
+   return;
+  }
+  await until(()=>events(h,'action.autofill').length===1);
+  expect(events(h,'action.autofill')[0]).toMatchObject({number:6,role:'fix',step:'round'});
+  expect(events(h,'draft.round')).toEqual([expect.objectContaining({kind:'checks',pull,head:head()})]);
+  const fix=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='fix')!;
+  expect(fix).toMatchObject({kind:'issue',draft_rev:1});
+  expect(fix.instructions).toContain('ci');
+ }finally{await h.stop()}
+});
+
+test('auto-fill leaves a round on Kinetic\'s pull request from before drafts where its rule is off hub-wide',async()=>{
+ const {gh,h}=await world({autofill:true});
+ try{
+  pull(gh,20,1,{mergeable:false});
+  await h.hub.start();
+  h.hub.settings.set(null,'rule:draft-conflict','off');
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all'});
+  await until(()=>events(h,'hub.underused').length>0);
+  expect(events(h,'hub.underused').at(-1).top).toEqual([expect.objectContaining({number:20,step:'round',not_autofilled:'rule-off',detail:expect.stringContaining('draft-conflict is off for the hub')})]);
+  expect(events(h,'action.autofill')).toEqual([]);
  }finally{await h.stop()}
 });
