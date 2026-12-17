@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.8.1
 
 - **Every open item of an active project is accounted for.** `backlog`
   lists the items with a next step, as before, and now accounts for every
