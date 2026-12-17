@@ -16,8 +16,60 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   `from.github` as it was then, so a changed or cleared login applies to
   later messages only, and reconnecting boards show each as it was. The
   board labels an operator's messages "operator (NAME)" rather than "lead
-  (operator)". Hub notes, `@lead`/`@brain` routing and older messages are
-  unchanged; the login is never an address.
+  (operator)", and an agent's inbox says "an operator (NAME)" rather than
+  "the lead (NAME)". Hub notes, `@lead`/`@brain` routing and older messages
+  are unchanged; the login is never an address.
+
+## 1.4.0
+
+- **Questions with choices** are a menu: options with a short label and
+  details, the recommended one marked, answered in one click on the board
+  (Needs you and the room), or with another answer in place. Agents and the
+  lead are told to ask this way; a question an older node's agent writes as
+  "(a) … (b) … I recommend (a)" gets its options read from the text.
+- **Topics in an item's room**: one per task plus General, with role,
+  revision, state and verdict; live ones open, ended ones folded; a strip to
+  show one; a message posted in a topic reaches that task's agent.
+- **The node says it is starting** while it installs the packages agents
+  added before, instead of "not running"; it logs why it stops
+  (`~/.kinetic/exits.log`, `status`), and its updater no longer gives up on a
+  container Docker keeps restarting.
+
+- The node image's downloads (Node, Go, Rust, Zig, uv, mise, Claude Code)
+  retry on network errors, so a hiccup at GitHub or a vendor does not fail a
+  release.
+
+- Questions with choices are a clickable menu. Options are `{label,
+  detail?, recommended?}` (strings still work) on `room.ask`, the lead's
+  `ask` and agents' `room_ask`; at most one is recommended. "Needs you" and
+  the room show them as buttons, the recommended one highlighted, each with
+  its detail; one click answers, "Other answer…" writes one in place. The
+  answer records the option picked (`choice`) and resumes the waiting task
+  as before; the room shows the choice.
+- Agents are told to ask with options and mark the one they recommend
+  (their prompt, `room_ask`, the triage and design roles). For agents on
+  older nodes that write options out in prose (`(a) … (b) …`, `1. … 2. …`,
+  `Option A: …`, with "I recommend (a)"), the hub reads them from the text,
+  conservatively, so they get buttons too.
+- Topics in an issue's or pull request's room: the board groups its
+  messages by task (role, draft revision, state and verdict, who runs it,
+  messages, last activity), with General for the rest and replies in the
+  topic of what they answer. Live topics are open, ended ones fold to their
+  last message, and a strip shows one topic alone. Posting inside a topic
+  tags the message with its task (`room.post {task}`, the lead's `room_post
+  {task}`), so the task's agent gets it.
+- Node: `kinetic`, `kinetic status` and the dashboard no longer say "not
+  running" while a new container installs the packages agents added (a
+  minute or more): they say it is starting and what it does, and the
+  dashboard waits and opens once the node is up. A container Docker keeps
+  restarting is reported as such, with the restart count and the node's last
+  stop.
+- Node: it says why it stops (a signal, an error, the instance lock held by
+  another node, not set up) in its log and in `~/.kinetic/exits.log`, which
+  outlives the container; `kinetic status` shows the last stop.
+- The updater no longer gives up after five minutes of a container that does
+  not run (after a reboot, or while Docker restarts it): it keeps waiting,
+  once a minute, until the container is gone.
 
 ## 1.3.2
 

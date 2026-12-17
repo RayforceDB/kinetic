@@ -430,20 +430,20 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     const r=check['room.route'](params);
     if(!r)throw new Refused('invalid','room.route takes {room, text?, kind?, mentions?, reply_to?}');
     if(!speaker)throw new Refused('denied','Sign in with GitHub, or use a token, to post');
-    const route=()=>{const x=rooms.route(speaker,r.room,r.text??'',{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to}),online=leadOnline();return {...x,lead_online:online,brain:x.lead,brain_online:online}};
+    const route=()=>{const x=rooms.route(speaker,r.room,r.text??'',{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to,...r.task!==undefined?{task:rooms.topic(r.room,Number(r.task))}:{}}),online=leadOnline();return {...x,lead_online:online,brain:x.lead,brain_online:online}};
     return speaker.kind==='person'?prepareFor(p,r.room,r.text??'',r.mentions).then(route):route();
    }
    const r=check['room.post'](params);
-   if(!r)throw new Refused('invalid','room.post takes {room, text, reply_to?}');
+   if(!r)throw new Refused('invalid','room.post takes {room, text, kind?, mentions?, reply_to?, decision?, choice?, task?}: an answer may give choice, the label of an option of the question, with text or without; task, in an item\'s room, the topic (a task on the item) to post into');
    if(!speaker)throw new Refused('denied','Sign in with GitHub, or use a token, to post');
    const post=()=>{
-    const m=rooms.post(speaker,r.room,r.text,{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to,decision:r.decision});
+    const m=rooms.post(speaker,r.room,r.text??'',{kind:r.kind,mentions:r.mentions,reply_to:r.reply_to,decision:r.decision,...r.choice!==undefined?{choice:r.choice}:{},...r.task!==undefined&&speaker.kind!=='agent'?{task:rooms.topic(r.room,Number(r.task))}:{}});
     // What a person writes they have read.
     if(p.kind==='person'&&p.account!=null)seen(p,r.room,m.seq);
     return m;
    };
    // Whether a person maintains the task's project, or may talk to a mentioned agent, is GitHub's answer: ask before deciding.
-   return speaker.kind==='person'?prepareFor(p,r.room,r.text,r.mentions).then(post):post();
+   return speaker.kind==='person'?prepareFor(p,r.room,r.text??'',r.mentions).then(post):post();
   }
   if(method==='nodes.list'||method==='node.get'||method==='node.hold'||method==='node.release'||method==='node.update'||method==='node.forget'){
    if(!views)throw new Refused('not-found','Unknown method');
@@ -493,7 +493,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // waits on the answer.
   if(method==='room.ask'){
    const r=check['room.ask'](params);
-   if(!r)throw new Refused('invalid','room.ask takes {room, who, text, options?, task?}: who is a login, operators or maintainers; options 1 to 8 choices');
+   if(!r)throw new Refused('invalid','room.ask takes {room, who, text, options?, task?}: who is a login, operators or maintainers; options 1 to 8, each a label or {label, detail?, recommended?} (at most one recommended)');
    const speaker=person(p);
    if(!speaker||p.kind==='node')throw new Refused('denied','Sign in with GitHub, or use a token, to ask');
    if(r.task!==undefined&&p.kind!=='token')throw new Refused('denied','Only the lead makes a task wait on a question');

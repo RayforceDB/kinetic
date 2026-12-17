@@ -26,6 +26,10 @@ export type Card = {
   outcome: Outcome | null;
   /** When the pull request moved past the head this task was done for (pipeline rules); null while current. */
   stale_at?: number | null;
+  /** A finished read's verdict (approve, changes, comment), when it gave one. */
+  verdict?: string | null;
+  /** On an issue with a draft: the revision the task continues or reviews. */
+  draft_rev?: number | null;
   contributors: string[];
   agents: string[];
   handoffs: number;
@@ -57,9 +61,15 @@ export type Message = {
   for?: "brain" | "lead";
   /** In an item's room: the task the message is about (the board threads them). */
   task?: number;
-  /** A question's choices to pick from. */
-  options?: string[];
+  /** A question's choices to pick from (in older messages, labels alone: see choicesOf). */
+  options?: Choice[];
+  /** The hub read the options from the text (an agent on an older node wrote them out). */
+  derived?: true;
+  /** An answer's pick: the label of one of the question's options. */
+  choice?: string;
 };
+/** One option of a question: label, the button; detail, what it means; recommended, the asker's pick. */
+export type Choice = { label: string; detail?: string; recommended?: boolean };
 /** An issue's or pull request's room (#owner/repo/N), or a task thread's item: what the room is about. */
 export type RoomItem = { repo: string; number: number; kind: string; title: string };
 /** last: the seq of its newest message; seen: how far this viewer read it; unread: messages since that address the viewer (at most 99);
@@ -81,7 +91,8 @@ export type Waiting = {
   number?: number;
   from: From;
   text: string;
-  options?: string[];
+  options?: Choice[];
+  derived?: true;
   /** How it addresses the viewer: by login, as an operator, as a maintainer of the room's project. */
   to?: "you" | "operators" | "maintainers";
 };

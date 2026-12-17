@@ -223,6 +223,14 @@ again. `kinetic down` stops it; its log is `~/.local/share/kinetic/updater.log`
 (launchd and background) or the journal (systemd). `KINETIC_UPDATER=none`
 starts none.
 
+The updater keeps waiting while the container exists, even when it does not
+run for a while (after a reboot, or while Docker restarts it): it checks every
+few seconds, then once a minute, and stops only when the container is gone
+(`kinetic down`). The node says why it stops in its log and keeps the reason
+in `~/.kinetic/exits.log`, which outlives the container: `kinetic status`
+shows the last one when the node is not running, and `kinetic` says when
+Docker keeps restarting the container, how often, and why it stopped last.
+
 - `kinetic update off`: no automatic updates. The node and the board still say
   when a release is out; `kinetic update` (or `U` in the dashboard) installs it.
   `kinetic update auto` turns them on again.
@@ -276,7 +284,11 @@ image carries the common toolchains, and agents may add anything else:
 Inside the container agents have passwordless `sudo`.
 `kinetic-install PACKAGE...` installs Debian packages and records them in
 `~/.kinetic/packages.txt`; a new container (a new image, or `kinetic down`
-then `kinetic up`) installs them again before it takes work. Everything
+then `kinetic up`) installs them again before it takes work. That takes a
+minute or more; meanwhile `kinetic status` says the node is starting and what
+it does ("installing 12 packages agents added before, since 09:14"), and
+`kinetic` shows the same line and opens the dashboard once the node is up.
+Everything
 agents install in user space stays in `~/.kinetic` too, so the next task
 finds it instead of downloading it again: every package manager's cache and
 the toolchains it installs (pip, uv, cargo, go, npm, Bun, Zig, mise) are in

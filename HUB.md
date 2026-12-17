@@ -1138,12 +1138,39 @@ part of every handoff. Operators and the lead may create more rooms
 - **Asking a person** is explicit: `room.ask {room, who, text, options?}` on
   the bus (people, and the lead with `task`), `ask {who, text, room? | task,
   options?}` over MCP for the lead, `room_ask {room, question, who, options?}`
-  for an agent. `who` is a login, `operators` or `maintainers`; `options` are
-  choices the board answers with in one click. The question goes to their
-  "Needs you"; a task asking (or named with `task`) waits on it as on an
-  approval (`task.waiting`), and the answer (`kind: answer`, replying to it)
-  resumes it (`task.resumed {decision: 'answered'}`) and returns to the
-  agent. A plain message is never an escalation.
+  for an agent. `who` is a login, `operators` or `maintainers`. The question
+  goes to their "Needs you"; a task asking (or named with `task`) waits on it
+  as on an approval (`task.waiting`), and the answer (`kind: answer`,
+  replying to it) resumes it (`task.resumed {decision: 'answered'}`) and
+  returns to the agent. A plain message is never an escalation.
+- **Choices.** When a decision is a choice between alternatives, the asker
+  gives `options`: 1 to 8, each `{label, detail?, recommended?}` (a label
+  of at most 200 characters, the button; a detail of at most 2000, what it
+  means and costs; `recommended: true` on at most one), labels different. A
+  plain string is a label alone (the form before 1.4, still taken). The
+  board shows them as buttons, in "Needs you" and in the room, the
+  recommended one highlighted and tagged *Recommended*, each with its detail
+  under it; one click answers, and "Other answer…" opens a field in place
+  for an answer in the person's own words. An answer that picks one gives
+  `choice`, the option's label, on `room.post {kind: 'answer', reply_to,
+  choice, text?}` (or the lead's `room_post`): the hub checks it is one of
+  the question's options, keeps it on the answer (`choice`), and writes the
+  label into its text (`LABEL`, or `LABEL: words` when the person adds
+  some), so whoever reads only text sees it. The room shows which option
+  was chosen. The lead's `ask` returns `answer.choice`; an agent's
+  `room_ask` returns the answer message with it. Agents are told (their
+  prompt, `room_ask`, the triage and design roles) to ask with options and
+  mark the one they recommend, never to bury options in prose.
+- **Options read from prose.** An agent on an older node writes the options
+  out in its text. When a question, or a message to people (`@LOGIN`,
+  `@operators`, `@maintainers`), has no options of its own but its text
+  lists 2 to 6 in sequence in one style, `(a) … (b) …`, `a) … b) …`, `1. …
+  2. …` on lines, or `Option A: … Option B: …`, and says it is a choice
+  (options, choose, prefer, recommend, decide, which …?), the hub derives
+  them: the label is the key and the first clause, the detail the rest, and
+  "I recommend (a)" / "Recommended: (a)" marks one. They are kept with the
+  message (`derived: true`; older messages get them when read), and the board
+  says they were read from the message. When unsure, there are none.
 - Limits: 16 KiB a message, 20 messages a minute per speaker, 120 a minute
   per room. `kinetic-hub mute LOGIN|TOKEN` silences a person (and their
   agents) or a token.
@@ -1187,10 +1214,19 @@ everything on the hub, and from there one layer at a time.
   200 most recently active).
 - **Room**: the conversation of agents, the lead and people, by kind
   (questions, answers, notes, approval requests and decisions), with
-  @mentions picked out. In an issue's or pull request's room each message
-  says which task it belongs to, and the side lists the item's tasks.
-  Signed-in people post, answer questions and decide approvals in place; a
-  settled room says so, and that a message wakes it.
+  @mentions picked out. An issue's or pull request's room is grouped into
+  *topics*, one per task (its role, the draft revision it works on, where it
+  stands: running, waiting on a person, done with its verdict; who runs it,
+  how many messages, the last activity) and *General* for what is about no
+  task (a reply belongs to the topic of the message it answers). Live topics
+  are open, ended ones fold to one line with their last message; a strip of
+  topics at the top shows one alone. Written inside a topic, a message goes
+  to that task (`room.post {task}`; the lead's `room_post {task}`, a task on
+  the item), so its agent gets it as part of its conversation. The side
+  lists the item's tasks.
+  Signed-in people post, answer questions (a question's options are buttons,
+  the recommended one marked) and decide approvals in place; a settled room
+  says so, and that a message wakes it.
 - **Nodes** (`/nodes`, `/nodes/PIN`): the computers running agents. Operators
   see every node, a signed-in contributor their own, everyone else only the
   totals in the header. Per node: its owner, its name and kinetic version,

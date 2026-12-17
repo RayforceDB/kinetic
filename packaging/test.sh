@@ -198,7 +198,7 @@ case "$1" in
     info) [ -z "${FIXTURE_DOWN:-}" ] || [ -f "$d/opened" ] || exit 1; exit 0 ;;
     container)
         [ -f "$d/state" ] || exit 1
-        case "$*" in *Config.Image*) cat "$d/image" ;; *) cat "$d/state" ;; esac ;;
+        case "$*" in *Config.Image*) cat "$d/image" ;; *RestartCount*) cat "$d/restarts" 2>/dev/null || echo 0 ;; *) cat "$d/state" ;; esac ;;
     exec)
         # The node's await-update: --now answers at once; the updater's first wait too, and the
         # next one finds the container gone (kinetic down meanwhile).
@@ -524,6 +524,19 @@ if FIXTURE_RELEASE="$fixture_dir/release-bad" wrap update; then exit 1; fi
 contains 'SHA-256 mismatch for install.sh' "$engine_dir/out"
 check [ ! -e "$calls" ]
 check [ "$(sh "$wrapper" version)" = "$version" ]
+# A container Docker keeps restarting: kinetic and kinetic status say so, how often, and why the node
+# stopped last (its ~/.kinetic/exits.log), instead of failing on docker exec.
+printf 'restarting\n' > "$engine_dir/state"; printf '17\n' > "$engine_dir/restarts"
+printf '%s\n' '2026-12-17T08:00:00.000Z Kinetic 1.3.2 · Exited with code 0: SIGTERM received' > "$fixture_home/.kinetic/exits.log"
+if wrap dashboard; then exit 1; fi
+contains 'restarting (Docker restarted it 17 times)' "$engine_dir/out"
+contains 'Its last stop: 2026-12-17T08:00:00.000Z Kinetic 1.3.2 · Exited with code 0: SIGTERM received' "$engine_dir/out"
+lacks 'docker exec' "$engine_dir/calls"
+wrap status
+contains 'restarted it 17 times' "$engine_dir/out"
+contains 'docker run' "$engine_dir/calls"
+lacks 'docker exec' "$engine_dir/calls"
+rm -f "$engine_dir/restarts" "$fixture_home/.kinetic/exits.log"
 # The updater: the node says it is ready, the updater installs and restarts it, then runs the new
 # kinetic's updater, which stops when the container is gone.
 sed "s/^version='$version'\$/version='0.0.1'/" "$wrapper" > "$wrapper.old" && cat "$wrapper.old" > "$wrapper" && rm -f "$wrapper.old"

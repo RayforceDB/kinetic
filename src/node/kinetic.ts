@@ -13,6 +13,7 @@ import {record} from './activity';
 import type {ProjectItem} from './picker';
 import {startNode,type Snapshot} from './node';
 import {restorePackages} from './toolchain';
+import {clearStarting,describeStarting,lastExit,markStarting,readStarting,recordExit,type Starting} from './starting';
 import {chooseNetwork,chosenNetwork,describeNetwork,network} from './network';
 import {askUpdate,awaitUpdate,notify,socketPath,updateNone,watch} from './control';
 import {describeUpdate,updateMode} from './update';
@@ -160,8 +161,12 @@ try{
   process.exitCode=outcome==='background'?0:outcome==='foreground'?3:1;
  }
  else if(cmd==='dashboard'){
-  const s=await follow();
-  if(!s){console.error('Kinetic is not running. kinetic up starts it in the background.');process.exitCode=1}
+  const s=await follow()??await whileStarting();
+  if(!s){
+   console.error('Kinetic is not running. kinetic up starts it in the background.');
+   const last=lastExit(dir);if(last)console.error(`Last stop: ${last}`);
+   process.exitCode=1;
+  }
   else try{
    // This process shares the node's database: a change is written there, then the node is told.
    let control;let readOnly:string|undefined;
@@ -242,6 +247,25 @@ async function follow():Promise<{source:Source,close:()=>void}|null>{
  await Promise.race([first,Bun.sleep(2000)]);
  return {source:{snapshot:()=>last,subscribe:f=>{subs.add(f);return ()=>{subs.delete(f)}}},close};
 }
+// The dashboard of a node that is starting (installing packages after a new container, say): it
+// says what it does and waits, then opens. A node that is gone, or not yet there after the first
+// seconds of its container, is not running.
+async function whileStarting():Promise<Awaited<ReturnType<typeof follow>>>{
+ const t0=Date.now(),out=process.stderr,live=out.isTTY;
+ let said='';
+ for(;;){
+  const st=readStarting();
+  if(!st&&Date.now()-t0>(said?2000:3000)){if(live&&said)out.write('\n');return null}
+  if(st){
+   const line=`${describeStarting(st)}. The dashboard opens when it is up; Ctrl-C leaves.`;
+   if(live)out.write(`\r\x1b[2K${line}`);else if(st.phase!==said)out.write(line+'\n');
+   said=st.phase;
+  }
+  await Bun.sleep(1000);
+  const f=await follow();
+  if(f){if(live&&said)out.write('\r\x1b[2K');return f}
+ }
+}
 function ready(db:Database){
  const d=device(db);
  if(!d?.approved)return 'unpaired';
@@ -259,7 +283,7 @@ function iso(t:number){return new Date(t).toISOString()}
 // kinetic status --json: what the text says, for scripts. Fields are only ever added. Times are ISO 8601
 // (UTC); a quota "until" of null means until kinetic resume. node.running false: no node answers on
 // this computer; true without "online": it answered but sent no snapshot in time.
-function statusJson(db:Database,origin:string,problem:ReturnType<typeof ready>,running:boolean,snap:Snapshot|null,now=new Date()){
+function statusJson(db:Database,origin:string,problem:ReturnType<typeof ready>,running:boolean,snap:Snapshot|null,now=new Date(),starting:Starting|null=running?null:readStarting()){
  const d=device(db),s=readSettings(db),w=want(db,0,now),u=usageTotals(db),l=limitState(db,now);
  // Capacity as the running node reports it: what it offers the hub (its ready) and the slots its runs
  // hold, which the run list overstates (a run replaced by a newer attempt holds none). From an older
@@ -279,7 +303,8 @@ function statusJson(db:Database,origin:string,problem:ReturnType<typeof ready>,r
   contribution:snap?.contribution??contribution(db,now),
   projects:w.projects,network:network(dir),updates:updateMode(dir),
   hours:l.hours?formatHours(l.hours):null,inside_hours:l.inside,daily:{cap:l.daily,today:l.today,reached:!!l.daily&&l.today>=l.daily},usage:u,
-  node:!running?{running:false}:!snap?{running:true}:{running:true,version:snap.update?.current??pkg.version,
+  // starting (no node answers yet): what the node does before it does (packages to install); last_exit: why it stopped last (each only when known).
+  node:!running?{running:false,...starting?{starting:{phase:starting.phase,since:iso(starting.since),...starting.packages!==undefined?{packages:starting.packages}:{}}}:{},...lastExit(dir)?{last_exit:lastExit(dir)}:{}}:!snap?{running:true}:{running:true,version:snap.update?.current??pkg.version,
    online:snap.connection.kind==='online',connection:snap.connection.text,tasks:snap.running.length,outbox:snap.outbox,
    update:snap.update??null,
    runs:snap.running.map(r=>({task:r.task,attempt:r.attempt,parent:r.parent??null,repo:r.repo,kind:r.kind,number:r.number,role:r.role,title:r.title,
@@ -307,7 +332,13 @@ async function status(db:Database,origin:string){
  for(const l of describeLimits(limitState(db)))say(l);
  say(`Usage today: ${describeUsage(u.today)}`);say(`Usage all time: ${describeUsage(u.total)}`);
  const f=await follow();
- if(!f){say('Node: not running · kinetic up starts it');return}
+ if(!f){
+  const st=readStarting();
+  if(st){say(`Node: starting · ${describeStarting(st).replace(/^Kinetic is starting: /,'')}. kinetic opens the dashboard when it is up.`);return}
+  say('Node: not running · kinetic up starts it');
+  const last=lastExit(dir);if(last)say(`Last stop: ${last}`);
+  return;
+ }
  const snap=f.source.snapshot();f.close();
  if(!snap){say('Node: running');return}
  say(`Node: running · Kinetic ${snap.update?.current??pkg.version} · ${snap.connection.text} · ${snap.running.length} task${snap.running.length===1?'':'s'} running${snap.outbox?` · ${snap.outbox} to send`:''}`);
@@ -318,25 +349,42 @@ async function status(db:Database,origin:string){
 function stamp(){const d=new Date(),p=(n:number)=>String(n).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`}
 // kinetic run: the node with its activity on stdout. Not set up: it says so and waits to be
 // stopped, so a container restart policy does not spin.
+// Why it stops is said in its log and kept in ~/.kinetic/exits.log, which outlives the container.
 async function headless(db:Database,origin:string){
  const log=(s:string)=>console.log(`${stamp()} ${s}`);
- const stop=new AbortController(),signals=['SIGINT','SIGTERM','SIGHUP'] as const,quit=()=>stop.abort();
- for(const s of signals)process.on(s,quit);
+ let why='it returned';
+ const stop=new AbortController(),signals=['SIGINT','SIGTERM','SIGHUP'] as const;
+ const quits=signals.map(sig=>{const f=()=>{why=`${sig} received`;stop.abort()};process.on(sig,f);return [sig,f] as const});
  const stopped=new Promise<void>(r=>stop.signal.addEventListener('abort',()=>r(),{once:true}));
+ // However it ends (an error the code below does not catch included), the reason is kept.
+ const exiting=(code:number)=>{const line=`Exited with code ${code}: ${why}`;console.log(`${stamp()} ${line}`);recordExit(dir,`Kinetic ${pkg.version} · ${line}`)};
+ process.once('exit',exiting);
  try{
   const problem=ready(db);
-  if(problem){log(problem==='unpaired'?'Not set up yet · run kinetic in a terminal':'The pairing key is missing · kinetic reset --yes, then kinetic');await stopped;return}
-  using _lock=acquireInstance(join(dir,'instance.lock'));
+  if(problem){why=problem==='unpaired'?'not set up':'the pairing key is missing';log(problem==='unpaired'?'Not set up yet · run kinetic in a terminal':'The pairing key is missing · kinetic reset --yes, then kinetic');await stopped;return}
+  let lock:Database;
+  try{lock=acquireInstance(join(dir,'instance.lock'))}
+  catch(e){why=(e as Error)?.message==='running'?'another node holds ~/.kinetic/instance.lock (one runs already on this state directory)':`the instance lock failed: ${(e as Error)?.message??e}`;throw e}
+  using _lock=lock;
+  const last=lastExit(dir);
   log(`Kinetic ${pkg.version} · ${login(db)?'@'+login(db):'paired'} · hub ${origin}`);
+  if(last)log(`The last stop: ${last}`);
+  markStarting({phase:'starting the node'});
   const off=listen(a=>log(`${a.kind.padEnd(10)} ${a.text}`));
   // A new container starts from the image: the packages agents added come back before work does.
-  await restorePackages(dir,{log});
+  await restorePackages(dir,{log,installing:p=>markStarting({phase:`installing ${p.length} package${p.length===1?'':'s'} agents added before`,packages:p.length})});
+  markStarting({phase:'connecting'});
   const n=startNode({...nodeOptions(db,origin),log});
+  // The control socket answers from here: kinetic status and the dashboard see the node itself.
+  clearStarting();
   await stopped;
-  log('Stopping · handing running tasks back');
+  log(`Stopping (${why}) · handing running tasks back`);
   await n.stop();off();
   log('Stopped');
- }finally{for(const s of signals)process.off(s,quit)}
+ }catch(e){
+  if(why==='it returned')why=`it failed: ${String((e as Error)?.message??e).slice(0,300)}`;
+  throw e;
+ }finally{clearStarting();for(const [sig,f] of quits)process.off(sig,f)}
 }
 // kinetic start: setup when something is left, then the node and its dashboard in this terminal.
 async function start(db:Database,origin:string){

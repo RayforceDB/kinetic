@@ -197,33 +197,73 @@ export function Decide({ request, room, onDone }: { request: number; room: strin
   );
 }
 
-/** A question's choices: one click answers with it. */
-export function Choices({ m, onDone }: { m: Pick<Message, "seq" | "room" | "options">; onDone?: () => void }) {
-  const [busy, setBusy] = useState("");
+/** A question's choices: one click answers with one (the recommended one marked); "Other answer..." writes
+ * one of your own in place, when other is set. picked: the question is answered (with that choice, if any):
+ * the options are shown, not offered. */
+export function Choices({ m, other = false, picked, onDone }: { m: Pick<Message, "seq" | "room" | "options" | "derived">; other?: boolean; picked?: string | null; onDone?: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [writing, setWriting] = useState(false);
+  const [text, setText] = useState("");
   if (!m.options?.length) return null;
-  const pick = async (o: string) => {
-    setBusy(o);
+  const answered = picked !== undefined;
+  const send = async (key: string, params: { choice?: string; text?: string }) => {
+    setBusy(key);
     setError("");
     try {
-      await call("room.post", { room: m.room, kind: "answer", reply_to: m.seq, text: o });
+      await call("room.post", { room: m.room, kind: "answer", reply_to: m.seq, ...params });
+      setWriting(false);
+      setText("");
       onDone?.();
     } catch (e) {
       setError(e instanceof HubError ? e.message : "Could not reach the hub");
     } finally {
-      setBusy("");
+      setBusy(null);
     }
   };
   return (
-    <div className="choices" role="group" aria-label="Answer with">
-      {m.options.map((o) => <button key={o} type="button" className="btn small" disabled={!!busy} onClick={() => void pick(o)}>{busy === o ? "Answering..." : o}</button>)}
+    <div className={`choices ${answered ? "answered" : ""}`}>
+      <div className="choice-list" role="group" aria-label={answered ? "The options" : "Answer with one click"}>
+        {m.options.map((o) => {
+          const chosen = answered && !!picked && picked.toLowerCase() === o.label.toLowerCase();
+          const body = (
+            <>
+              <span className="choice-label">
+                {chosen && <Check aria-hidden="true" />}
+                {busy === o.label ? "Answering..." : o.label}
+                {o.recommended && <span className="tag rec">Recommended</span>}
+              </span>
+              {o.detail && <span className="choice-detail">{o.detail}</span>}
+            </>
+          );
+          const cls = `choice ${o.recommended ? "is-rec" : ""} ${chosen ? "is-chosen" : ""}`;
+          return answered
+            ? <div key={o.label} className={cls}>{body}</div>
+            : <button key={o.label} type="button" className={cls} disabled={busy !== null} onClick={() => void send(o.label, { choice: o.label })}>{body}</button>;
+        })}
+      </div>
+      {m.derived && <p className="choice-hint">Options read from the message.</p>}
+      {!answered && other && (writing ? (
+        <form className="choice-other" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void send("other", { text: text.trim() }); }}>
+          <label className="sr-only" htmlFor={`other-${m.seq}`}>Your answer</label>
+          <textarea id={`other-${m.seq}`} rows={2} maxLength={16000} value={text} autoFocus placeholder="Your answer, in your own words"
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && text.trim()) { e.preventDefault(); void send("other", { text: text.trim() }); } if (e.key === "Escape") setWriting(false); }} />
+          <div className="choice-other-actions">
+            <button type="submit" className="btn small primary" disabled={busy !== null || !text.trim()}>{busy === "other" ? "Answering..." : "Answer"}</button>
+            <button type="button" className="btn small" onClick={() => setWriting(false)}>Cancel</button>
+          </div>
+        </form>
+      ) : (
+        <button type="button" className="btn small choice-more" disabled={busy !== null} onClick={() => setWriting(true)}>Other answer…</button>
+      ))}
       {error && <p className="error" role="alert">{error}</p>}
     </div>
   );
 }
 
 /** One message in a room, styled by its kind. In an item's room, about: the task it belongs to (role and number). */
-export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status, about }: { m: Message; decided?: Message; canDecide?: boolean; replyTo?: Message; onAnswer?: (m: Message) => void; status?: ReactNode; about?: ReactNode }) {
+export function MessageItem({ m, decided, canDecide, replyTo, answer, onAnswer, status, about }: { m: Message; decided?: Message; canDecide?: boolean; replyTo?: Message; answer?: Message; onAnswer?: (m: Message) => void; status?: ReactNode; about?: ReactNode }) {
   const me = useHub().session.user?.login;
   const kind = m.kind;
   return (
@@ -232,6 +272,7 @@ export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status, 
         <Speaker from={m.from} />
         {kind !== "message" && (() => { const I = KIND_ICON[kind]; return <span className={`kind kind-${kind.replace(".", "-")}`}>{I && <I aria-hidden="true" />}{KIND_LABEL[kind]}</span>; })()}
         {kind === "approval.reply" && m.decision && <span className={`badge ${m.decision === "approve" ? "ok" : "no"}`}>{m.decision === "approve" ? "Approved" : "Denied"}</span>}
+        {kind === "answer" && m.choice && <span className="badge ok choice-badge" title="The option picked">Chose {m.choice}</span>}
         {about}
         <time className="msg-time" dateTime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString()}><Clock3 aria-hidden="true" />{ago(m.ts)}</time>
       </div>
@@ -241,7 +282,8 @@ export function MessageItem({ m, decided, canDecide, replyTo, onAnswer, status, 
         </a>
       )}
       <div className="msg-text"><Rich text={m.text} me={me} /></div>
-      {kind === "question" && onAnswer && me && m.options?.length ? <Choices m={m} /> : null}
+      {m.options?.length && answer ? <Choices m={m} picked={answer.choice ?? null} />
+        : m.options?.length && onAnswer && me ? <Choices m={m} /> : null}
       {kind === "question" && onAnswer && me && (
         <button type="button" className="btn small msg-answer" onClick={() => onAnswer(m)}><Reply aria-hidden="true" />{m.options?.length ? "Answer in your words" : "Answer"}</button>
       )}
@@ -319,8 +361,8 @@ export function WaitingItem({ w }: { w: Waiting }) {
       {w.kind === "approval" ? <Decide request={w.request} room={w.room} />
         : (
           <div className="wait-actions">
-            {w.kind === "question" && <Choices m={{ seq: w.request, room: w.room, options: w.options }} />}
-            <Link className="btn small" to={`${roomPath(w.room)}#m${w.request}`}>{w.kind === "question" ? "Answer in the room" : "Open the room"}</Link>
+            {w.options?.length ? <Choices m={{ seq: w.request, room: w.room, options: w.options, derived: w.derived }} other /> : null}
+            <Link className="btn small" to={`${roomPath(w.room)}#m${w.request}`}>{w.options?.length ? "Open the room" : w.kind === "question" ? "Answer in the room" : "Open the room"}</Link>
           </div>
         )}
       {error && <p className="error" role="alert">{error}</p>}

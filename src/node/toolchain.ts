@@ -98,11 +98,12 @@ async function installedVersions(names:string[]):Promise<Record<string,string>>{
  * A new container starts from the image: the Debian packages agents added with kinetic-install are
  * installed again (kinetic-install --restore) before the node takes work. Returns what it said.
  */
-export async function restorePackages(state:string,o:{bin?:string,log?:(s:string)=>void,env?:Record<string,string|undefined>}={}):Promise<{ok:boolean,packages:string[],output:string}>{
+export async function restorePackages(state:string,o:{bin?:string,log?:(s:string)=>void,env?:Record<string,string|undefined>,installing?:(packages:string[])=>void}={}):Promise<{ok:boolean,packages:string[],output:string}>{
  const packages=readPackages(state);
  const bin=o.bin??Bun.which('kinetic-install');
  if(!packages.length||!bin)return {ok:true,packages,output:''};
  o.log?.(`Installing the packages agents added before (${packages.join(' ')})`);
+ o.installing?.(packages);
  const p=Bun.spawn([bin,'--restore'],{env:{...process.env,...o.env,KINETIC_STATE:state},stdin:'ignore',stdout:'pipe',stderr:'pipe'});
  const [out,err,code]=await Promise.all([new Response(p.stdout).text(),new Response(p.stderr).text(),p.exited]);
  const output=(out+err).trim();

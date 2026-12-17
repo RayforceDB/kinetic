@@ -49,6 +49,9 @@ const S={type:'string'},I={type:'integer'},B={type:'boolean'};
 const taskId={type:'string',description:'Task id, as in events and task.assign'};
 const requiresSchema={type:'array',items:{type:'string'},maxItems:8,description:'What the task needs on a node: python, cc, cxx, make, cmake, ninja, meson, gdb, valgrind, rust, go, node, npm, bun, java, zig, uv, sqlite, mise, or pkg:NAME (a Debian package an agent added there). Only a node with all of them gets it.'};
 const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to wait at most'};
+// A question's options (shared/choices.ts): what the person picks with one click on the board.
+const optionsSchema={type:'array',minItems:1,maxItems:8,description:'When the answer is a choice between alternatives: the alternatives, each {label, detail?, recommended?}. label: short (a few words, at most 200 characters), the button the person clicks; detail: what it means and costs (at most 2000), shown under it; recommended: true on the one you recommend (at most one). Never write options out in text instead. A plain string is a label alone.',
+ items:{anyOf:[{type:'string'},{type:'object',properties:{label:{type:'string'},detail:{type:'string'},recommended:{type:'boolean'}},required:['label'],additionalProperties:false}]}};
 // A role's (or a subtask's) model tier and effort: what its tasks run with at least (shared/bus.ts TIERS, EFFORTS).
 const modelSchema={type:'string',enum:[...TIERS],description:'The model tier its tasks run with at least: fast, standard or strong; each agent CLI maps it to its own model (Claude Code: haiku, sonnet, opus). Only a node with an agent that runs it, within its contributor\'s cap, gets the task.'};
 const effortSchema={type:'string',enum:[...EFFORTS],description:'The effort its tasks run with at least: low, medium, high, xhigh or max, passed to the agent CLI\'s own option (an agent CLI without one runs it as it would, and the attempt says so). Only a node with an agent whose cap allows it gets the task.'};
@@ -526,8 +529,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    }},
   'room_create':{description:'Create a room, #name. Public rooms are readable by anyone and on the site.',inputSchema:obj({room:S,public:B},['room']),
    run:a=>({created:rooms.create(String(a.room),a.public!==false)})},
-  'ask':{description:'Ask a person a question and wait for the answer: the way to escalate. A plain message is never an escalation; this one goes to the person\'s "Needs you" list on the board. who: a GitHub login, operators (every operator of the hub) or maintainers (the maintainers of the room\'s project). options: what to pick from, if the answer is a choice. room: where to ask (an item\'s room #owner/repo/N, a project\'s room); with task, the task\'s room by default, and that task waits on the answer as on an approval (the answer resumes it). Returns answer null when nobody answered in time: the question stays on their list; call again with question to keep waiting.',
-   inputSchema:obj({who:S,text:S,room:S,task:taskId,options:{type:'array',items:S,minItems:1,maxItems:8},question:I,wait_seconds:waitS}),
+  'ask':{description:'Ask a person a question and wait for the answer: the way to escalate. A plain message is never an escalation; this one goes to the person\'s "Needs you" list on the board. who: a GitHub login, operators (every operator of the hub) or maintainers (the maintainers of the room\'s project). options: when the decision is a choice between alternatives, the alternatives as {label, detail?, recommended?}: a short label, its details in detail, recommended on the one you recommend; the person answers with one click (or in their own words), and the answer says which (choice, the label). Never bury options in the text. room: where to ask (an item\'s room #owner/repo/N, a project\'s room); with task, the task\'s room by default, and that task waits on the answer as on an approval (the answer resumes it). Returns answer null when nobody answered in time: the question stays on their list; call again with question to keep waiting.',
+   inputSchema:obj({who:S,text:S,room:S,task:taskId,options:optionsSchema,question:I,wait_seconds:waitS}),
    run:async(a,c)=>{
     let q:Message;
     if(a.question!==undefined){
@@ -540,12 +543,12 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      const room=typeof a.room==='string'?a.room:task!==undefined?roomOfTask(db,task):null;
      if(!room)throw new ToolError('Give room, or task');
      const r=check['room.ask']({room,who:a.who,text:a.text,...a.options!==undefined?{options:a.options}:{}});
-     if(!r)throw new ToolError('who is a login, operators or maintainers; text 1 to 16384 bytes; options 1 to 8, each 1 to 200 characters');
+     if(!r)throw new ToolError('who is a login, operators or maintainers; text 1 to 16384 bytes; options 1 to 8, each a label of 1 to 200 characters or {label, detail?, recommended?} (detail at most 2000, at most one recommended), labels different');
      q=rooms.ask(speaker(c),room,r.who,r.text,{...r.options?{options:r.options}:{},...task!==undefined?{task}:{}});
      if(task!==undefined){const t=coord.task(task);if(t&&(t.state==='assigned'||t.state==='waiting'))coord.waiting(task,t.attempts,q.seq)}
     }
     const reply=await rooms.answer(q.seq,q.room,wait(a.wait_seconds,0),undefined,'answer');
-    return {question:q.seq,room:q.room,answer:reply?{text:reply.text,from:reply.from,seq:reply.seq}:null};
+    return {question:q.seq,room:q.room,answer:reply?{text:reply.text,from:reply.from,seq:reply.seq,...reply.choice!==undefined?{choice:reply.choice}:{}}:null};
    }},
  };
  const shared:Record<string,Tool>={
@@ -553,18 +556,18 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    inputSchema:obj({settled:B}),run:(a,c)=>rooms.list(speaker(c),{settled:a.settled===true})},
   'room_read':{description:'Messages in a room after a sequence number. Agents see all of their own task\'s room (its item\'s room, #owner/repo/N), and elsewhere what mentions them.',
    inputSchema:obj({room:S,since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000}},['room']),run:(a,c)=>rooms.read(speaker(c),String(a.room),a.since??0,a.limit??200)},
-  'room_post':{description:'Post in a room. Mention @lead, @LOGIN, @operators, @maintainers or @agent:TASK to reach them. Answers and approval replies give reply_to. A settled room (its work is over) takes no more posts from agents.',
-   inputSchema:obj({room:S,text:S,kind:{type:'string',enum:MESSAGE_KINDS},mentions:{type:'array',items:S},reply_to:I,decision:{type:'string',enum:['approve','deny']}},['room','text']),
+  'room_post':{description:'Post in a room. Mention @lead, @LOGIN, @operators, @maintainers or @agent:TASK to reach them. Answers and approval replies give reply_to; an answer to a question with options may give choice, the label of the option picked (text then adds to it, or may be empty). A settled room (its work is over) takes no more posts from agents. To ask a person to decide between alternatives, use room_ask with who and options, never a list in text.',
+   inputSchema:obj({room:S,text:S,kind:{type:'string',enum:MESSAGE_KINDS},mentions:{type:'array',items:S},reply_to:I,decision:{type:'string',enum:['approve','deny']},choice:S,task:{type:'string',description:'In an item\'s room (#owner/repo/N), from the lead: the topic to post into, a task on the item; its agent gets the message as part of its conversation. An agent always posts in its own task\'s topic.'}},['room']),
    run:(a,c)=>{
     const p=check['room.post'](a);
     if(!p)throw new ToolError('Invalid message: see the input schema');
-    return rooms.post(speaker(c),p.room,p.text,{kind:p.kind,mentions:p.mentions,reply_to:p.reply_to,decision:p.decision});
+    return rooms.post(speaker(c),p.room,p.text??'',{kind:p.kind,mentions:p.mentions,reply_to:p.reply_to,decision:p.decision,...p.choice!==undefined?{choice:p.choice}:{},...p.task!==undefined&&c.kind!=='agent'?{task:rooms.topic(p.room,Number(p.task))}:{}});
    }},
  };
  const agentTools:Record<string,Tool>={
   ...shared,
-  'room_ask':{description:'Ask a question in a room and wait for the first answer (a reply to it). Without who it goes to the lead (or whom mentions name); returns answer null if nobody answers in time: carry on and read the room later. With who (a GitHub login, operators or maintainers) it asks a person: it goes to their "Needs you" list, and your task waits on the answer as on an approval; call again with request to keep waiting.',
-   inputSchema:obj({room:S,question:S,mentions:{type:'array',items:S},who:S,options:{type:'array',items:S,minItems:1,maxItems:8},request:I,wait_seconds:waitS},['room']),
+  'room_ask':{description:'Ask a question in a room and wait for the first answer (a reply to it). Without who it goes to the lead (or whom mentions name); returns answer null if nobody answers in time: carry on and read the room later. With who (a GitHub login, operators or maintainers) it asks a person: it goes to their "Needs you" list, and your task waits on the answer as on an approval; call again with request to keep waiting. When the decision is a choice between alternatives, give options: each {label, detail?, recommended?}, a short label, the details in detail, recommended: true on the one you recommend; the person picks one with a click (or answers in their own words), and the answer\'s choice is the label picked. Never bury the options in the question\'s text.',
+   inputSchema:obj({room:S,question:S,mentions:{type:'array',items:S},who:S,options:optionsSchema,request:I,wait_seconds:waitS},['room']),
    run:async(a,c)=>{
     if(a.request!==undefined){
      const m=rooms.message(Number(a.request));
@@ -576,13 +579,13 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(a.who!==undefined){
      const at=agent(c);
      const r=check['room.ask']({room:a.room,who:a.who,text:a.question,...a.options!==undefined?{options:a.options}:{}});
-     if(!r)throw new ToolError('who is a login, operators or maintainers; options 1 to 8, each 1 to 200 characters');
+     if(!r)throw new ToolError('who is a login, operators or maintainers; options 1 to 8, each a label of 1 to 200 characters or {label, detail?, recommended?} (detail at most 2000, at most one recommended), labels different');
      const q=rooms.ask(speaker(c),r.room,r.who,r.text,r.options?{options:r.options}:{});
      coord.waiting(at.task,at.n,q.seq);
      const reply=await rooms.answer(q.seq,q.room,wait(a.wait_seconds,maxWaitS),ended(c),'answer');
      return {question:q.seq,answer:reply,...reply?{}:{pending:true}};
     }
-    const q=rooms.post(speaker(c),String(a.room),a.question,{kind:'question',mentions:Array.isArray(a.mentions)?a.mentions:['lead']});
+    const q=rooms.post(speaker(c),String(a.room),a.question,{kind:'question',mentions:Array.isArray(a.mentions)?a.mentions:['lead'],...a.options!==undefined?{options:a.options}:{}});
     return {question:q.seq,answer:await rooms.answer(q.seq,q.room,wait(a.wait_seconds,120),ended(c))};
    }},
   'task_note':{description:'Leave a note in your task\'s room for whoever continues this work.',inputSchema:obj({text:S},['text']),

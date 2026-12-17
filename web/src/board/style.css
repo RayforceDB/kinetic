@@ -924,9 +924,32 @@ body { background: var(--bg); color: var(--ink); }
    "Needs you" entries can be dismissed; an item's room lists its older task threads; a message in an
    item's room says which task it belongs to. */
 .dot.new { background: var(--ink2); animation: none; }
-.choices { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+.choices { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 0; }
 .wait-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.wait-actions .choices { margin: 0; }
+.wait-actions .choices { margin: 0; flex: 1 1 100%; }
+.msg .choices { margin-left: 31px; }
+
+/* A question's options (1.4): one click answers; the recommended one stands out; each with its detail. */
+.choice-list { display: flex; flex-direction: column; gap: 6px; }
+.choice { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; max-width: 720px; padding: 8px 12px; text-align: left;
+  border: 1px solid var(--line3); border-radius: 6px; background: var(--panel2); color: var(--ink); font: inherit; }
+button.choice { cursor: pointer; transition: border-color 0.15s var(--ease), background 0.15s var(--ease); }
+button.choice:hover:not(:disabled), button.choice:focus-visible { border-color: var(--accent); background: var(--panel3); outline: none; }
+button.choice:disabled { opacity: 0.6; cursor: default; }
+.choice.is-rec { border-color: color-mix(in srgb, var(--accent) 55%, var(--line3)); background: color-mix(in srgb, var(--accent) 7%, var(--panel2)); }
+.choice-label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 600; font-size: 0.875rem; }
+.choice-label svg { width: 14px; height: 14px; color: var(--ok); }
+.choice-detail { font-size: 0.8125rem; color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tag.rec { color: var(--accent); border-color: var(--accent); }
+.choices.answered .choice { opacity: 0.55; }
+.choices.answered .choice.is-chosen { opacity: 1; border-color: var(--ok); }
+.choice-hint { margin: 0; font-size: 0.75rem; color: var(--mute); }
+.choice-more { align-self: flex-start; }
+.choice-other { display: flex; flex-direction: column; gap: 6px; max-width: 720px; }
+.choice-other textarea { width: 100%; font: inherit; font-size: 0.8125rem; padding: 7px 10px; resize: vertical; }
+.choice-other-actions { display: flex; gap: 6px; }
+.choice-badge { text-transform: none; }
+@media (max-width: 860px) { .msg .choices { margin-left: 0; } }
 .wait-head .wait-dismiss { margin-left: auto; }
 .wait-head .kind svg { width: 12px; height: 12px; }
 .item-rooms { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -948,3 +971,27 @@ body { background: var(--bg); color: var(--ink); }
 .inline-ask input { min-width: 18rem; max-width: 100%; }
 /* The paused projects, folded under the ones Kinetic works on (nav.tsx, SideProjects). */
 .side-toggle.side-sub { margin-top: 6px; font-size: 0.6875rem; opacity: 0.8; }
+
+/* Topics in an item's room (1.4): one per task, and General; a strip to show one; ended ones fold. */
+.topic-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.topic-strip .chip { cursor: pointer; font: inherit; font-size: 0.75rem; }
+.topic-strip .chip.on { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
+.topic-strip .chip-n { font: 500 0.6875rem var(--mono); color: var(--mute); }
+.topic { border: 1px solid var(--line2); border-radius: 8px; margin: 0 0 10px; background: var(--panel); }
+.topic.is-live { border-color: color-mix(in srgb, var(--c-doing) 40%, var(--line2)); }
+.topic-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 12px; }
+.topic-toggle { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; border: 0; background: none; padding: 0; color: var(--ink); font: inherit; font-size: 0.8125rem; text-align: left; cursor: pointer; }
+.topic-toggle > svg { width: 14px; height: 14px; color: var(--mute); }
+.topic-name { font-weight: 600; }
+.topic-state { font: 500 0.6875rem var(--mono); color: var(--ink2); }
+.topic-state.is-on { color: var(--c-doing); }
+.topic-state.is-wait { color: var(--c-waiting); }
+.topic-state.is-ok { color: var(--ok); }
+.topic-state.is-warn { color: var(--accent); }
+.topic-meta { margin-left: auto; font-size: 0.75rem; }
+.topic-links { display: inline-flex; gap: 10px; font-size: 0.75rem; }
+.topic-preview { flex: 1 1 100%; display: flex; align-items: center; gap: 6px; margin: 0 0 0 22px; font-size: 0.8125rem; color: var(--mute); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.topic-preview > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.topic .msgs { border-top: 1px solid var(--line2); }
+.topic-empty { margin: 0; padding: 8px 12px 12px; border-top: 1px solid var(--line2); }
+.topic-target { margin: 0 0 6px; }

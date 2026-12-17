@@ -91,7 +91,7 @@ test('the lead proposes a role; an operator decides it in "Needs you"; operators
   // It waits on every operator.
   const boss=await h.board(h.signIn('boss',7));
   const needs=(await boss.request('needs.list')).needs;
-  expect(needs).toEqual([expect.objectContaining({kind:'question',room:'#operators',request:p.request,options:['approve','deny'],to:'operators'})]);
+  expect(needs).toEqual([expect.objectContaining({kind:'question',room:'#operators',request:p.request,options:[{label:'approve'},{label:'deny'}],to:'operators'})]);
   expect(needs[0].text).toContain('parser-expert');
   expect(needs[0].text).toContain('Half the backlog is in the parser.');
   // The lead's own answer decides nothing.

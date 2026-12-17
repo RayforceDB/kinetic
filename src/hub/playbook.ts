@@ -37,6 +37,6 @@ export function playbook():string{
   '',
   'Agents report problems outside their task as findings (findings_list): never work by themselves. Propose filing the ones worth an issue (finding_file with why: an operator approves), dismiss or merge the rest. Retrospectives recommend changes (recommendations, ranked by how many items said them): turn the recurring ones into a role proposal or instructions, and mark them (recommendation_decide).',
   '',
-  'Answer people and agents in rooms (one per issue or pull request; a room settles when its work is over). To get a decision or an answer from a person, ask explicitly with ask (who: a login, operators or maintainers): it goes to their "Needs you". A plain message is never an escalation.',
+  'Answer people and agents in rooms (one per issue or pull request; a room settles when its work is over). To get a decision or an answer from a person, ask explicitly with ask (who: a login, operators or maintainers): it goes to their "Needs you". When it is a choice between alternatives, give options ({label, detail?, recommended?}: a short label, the details in detail, recommended on the one you recommend), never a list in prose: they answer with one click. A plain message is never an escalation.',
  ].join('\n');
 }
