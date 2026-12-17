@@ -1979,8 +1979,16 @@ pull request when the work is ready, and later only ready revisions of it.
   revision's whole patch, on top of the head Kinetic last wrote: the branch
   only moves forward, and only from that head (a push by someone else
   meanwhile is refused, `someone pushed meanwhile`); the commit is kept
-  (`pending_sha`) before the branch moves, so a lost answer is found on the
-  branch on the next try, never written twice. Each publication is a private
+  (`pending_sha`, `pending_rev`) before the branch moves, so a lost answer
+  is found on the branch on the next try, never written twice. That holds
+  when a newer revision is published before the lost one was tried again:
+  an earlier revision's commit found at the head, or under it, is recorded
+  first as published at its own revision (one `draft.published` with its
+  `sha`), and the newer revision goes on top of it, crediting only the
+  writers after it; when someone pushed on top of it the newer revision is
+  refused as above. A commit that is not on the branch (someone pushed
+  instead of it), or that GitHub cannot compare, is not recorded and the
+  branch is not moved. Each publication is a private
   `draft.publishing {revision, task, why, by}` and `draft.published
   {revision, url, kind: pull_request | commit, sha?}`, and is said in the
   draft's room with its `why`. A draft's pull request fires no pull request
