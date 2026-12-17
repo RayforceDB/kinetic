@@ -5,6 +5,27 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A finding that a change must not merge keeps it from being ready.**
+  `pr_status` said `ready_to_merge` for a pull request whose review had
+  reproduced a deadlock, because the head moved after the review asked for
+  changes and nothing reviewed the new head. A role that reads (review,
+  verify, any role but the writers) whose latest deciding result asked for
+  changes at an earlier head now blocks as `findings-unresolved`, naming the
+  task, until a result of that role approves; a review of the draft revision
+  published as the head counts as one at the head (`verdict-changes`).
+  People's change requests block (`changes-requested`) when the reviewer may
+  write to the repository and has not approved since, whatever the branch
+  protection; anyone else's, and every comment or commented review since the
+  head, is in the new `pr_status.attention`, for the lead to read.
+- **Hold a merge on the hub.** `pr_hold {repo, number, why}` and
+  `pr_release {repo, number}` (and Hold merge / Release on the board, for a
+  project's maintainers and the operators) keep a pull request from being
+  merged through Kinetic, without a word to GitHub: `pr_status` shows a `held`
+  blocker, `item_merge` refuses it (an operator token's `force` merges past it,
+  recorded), and the pull request's room says who held it and why. Events
+  `pr.held` and `pr.released`; schema version 28. The lead's playbook says to
+  hold this way, and to comment on GitHub only to answer people there.
+
 - **A draft credits all its writers.** The first publication of a draft
   (`draft_publish`) credited only the writer of its last revision, although
   its patch is the whole draft: earlier writers were missing from the

@@ -226,6 +226,8 @@ export type ProjectItemsQuery = { repo: string };
 // The board: the pull requests Kinetic has a part in (all, or one project's), one pull request's status, and metrics.
 export type ProjectPrs = { repo?: string; state?: 'open' | 'all' };
 export type PrRef = { repo: string; number: number };
+/** Hold a pull request's merge on the hub (HUB.md, Holding a merge): why it waits. */
+export type PrHold = { repo: string; number: number; why: string };
 export type MetricsQuery = { repo?: string; since?: number };
 export type ProjectGive = { repo: string; number: number; role?: string };
 export type ProjectWithdraw = { repo: string; number: number };
@@ -268,7 +270,7 @@ export type NodeToHub = {
   'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
   'task.get': TaskGet; 'messages.by': MessagesBy;
   'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw; 'project.set': ProjectSet;
-  'project.prs': ProjectPrs; 'pr.status': PrRef; metrics: MetricsQuery;
+  'project.prs': ProjectPrs; 'pr.status': PrRef; 'pr.held': PrRef; 'pr.hold': PrHold; 'pr.release': PrRef; metrics: MetricsQuery;
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute; 'room.ask': RoomAsk;
@@ -370,6 +372,9 @@ export const check = {
   'project.give': (p: unknown): ProjectGive | null => isObj(p) && isRepo(p.repo) && pos(p.number) && (p.role === undefined || isRoleName(p.role)) ? p as ProjectGive : null,
   'project.prs': (p: unknown): ProjectPrs | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.state === undefined || p.state === 'open' || p.state === 'all') ? p as ProjectPrs : null,
   'pr.status': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as PrRef : null,
+  'pr.held': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as PrRef : null,
+  'pr.hold': (p: unknown): PrHold | null => isObj(p) && isRepo(p.repo) && pos(p.number) && str(p.why, 500) && !!(p.why as string).trim() ? p as PrHold : null,
+  'pr.release': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as PrRef : null,
   metrics: (p: unknown): MetricsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.since === undefined || nat(p.since)) ? p as MetricsQuery : null,
   'project.withdraw': (p: unknown): ProjectWithdraw | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as ProjectWithdraw : null,
   'project.set': (p: unknown): ProjectSet | null => isObj(p) && isRepo(p.repo) && typeof p.active === 'boolean' && Object.keys(p).length === 2 ? p as ProjectSet : null,

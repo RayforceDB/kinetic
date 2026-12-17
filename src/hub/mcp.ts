@@ -383,21 +383,39 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(done.applied)audit('action.labels_cleanup',done.repo,{repo:done.repo,deleted:done.labels.map(l=>l.name),items:done.items},c);
     return done;
    }},
-  'item_comment':{description:'Comment on an issue or pull request as the App, signed as Kinetic\'s coordinator. Team mentions, and mentions of more than three people, are neutralised.',
+  'item_comment':{description:'Comment on an issue or pull request as the App, signed as Kinetic\'s coordinator, to answer people there. Team mentions, and mentions of more than three people, are neutralised. Not to hold a merge: hold it on the hub with pr_hold.',
    inputSchema:obj({repo:S,number:I,text:S},['repo','number','text']),
    run:async(a,c)=>{
     const posted=await github(()=>items().comment(repoArg(a.repo),numberArg(a.number),String(a.text??'')));
     audit('action.item_comment',`${posted.repo}#${posted.number}`,{...posted},c);
     return posted;
    }},
-  'item_merge':{description:'Merge a pull request through the App. method is merge, squash or rebase (default: squash if the repository allows it, else what it allows). sha is the head you checked: refused if the branch moved. Refused with the reason when it is a draft, closed, conflicting, or (unless force) its required checks (every check when GitHub does not say which) fail or are pending; GitHub\'s own refusals (branch protection, required reviews) come back as its status and message. A kinetic/task-N branch is deleted once merged.',
+  'item_merge':{description:'Merge a pull request through the App. method is merge, squash or rebase (default: squash if the repository allows it, else what it allows). sha is the head you checked: refused if the branch moved. Refused with the reason when it is held on the hub (pr_hold; only an operator token\'s force merges past a hold, and it is recorded), a draft, closed, conflicting, or (unless force) its required checks (every check when GitHub does not say which) fail or are pending; GitHub\'s own refusals (branch protection, required reviews) come back as its status and message. A kinetic/task-N branch is deleted once merged.',
    inputSchema:obj({repo:S,number:I,method:{type:'string',enum:['merge','squash','rebase']},sha:S,title:S,message:S,force:B},['repo','number']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
     for(const k of ['sha','title','message','method'])if(a[k]!==undefined&&typeof a[k]!=='string')throw new ToolError(`${k} is text`);
+    // A hold on the hub (pr_hold) stops a merge; an operator's force goes past it, recorded.
+    const h=options.prs?await github(async()=>prs().held(repo,number)):null;
+    const operator=c.kind==='brain'&&c.scope==='operator';
+    if(h?.held&&!(operator&&a.force===true))
+     throw new ToolError(`${h.repo}#${number} is held on the hub by ${h.held.by} (${h.held.by_kind}): ${h.held.why}. Settle that, then release it with pr_release${operator?', or pass force: true to merge past the hold (recorded)':' (a lead releases only what a lead held; force does not go past a hold)'}`);
     const done=await github(()=>items().merge(repo,number,{method:a.method,sha:a.sha,title:a.title,message:a.message,force:a.force===true}));
-    audit('action.item_merge',`${done.repo}#${number}`,{repo:done.repo,number,kind:'pr',method:done.method,sha:done.sha,...done.forced?{forced:true}:{},...done.branch_deleted?{branch_deleted:done.branch_deleted}:{}},c);
-    return done;
+    audit('action.item_merge',`${done.repo}#${number}`,{repo:done.repo,number,kind:'pr',method:done.method,sha:done.sha,...done.forced?{forced:true}:{},...h?.held?{past_hold:h.held}:{},...done.branch_deleted?{branch_deleted:done.branch_deleted}:{}},c);
+    if(h?.held&&c.kind==='brain')prs().release(repo,number,{by:c.name,by_kind:'operator'},{merged:true});
+    return {...done,...h?.held?{past_hold:h.held}:{}};
+   }},
+  'pr_hold':{description:'Hold a pull request\'s merge on the hub, with why: what has to be settled first (a finding, a reproduced bug, a person\'s question). Nothing is written to GitHub: pr_status shows a held blocker, item_merge refuses it, the board shows who held it and why with a Release button, and the item\'s room gets a note. Hold this way, never with a GitHub comment asking to hold. Holding again replaces why.',
+   inputSchema:obj({repo:S,number:I,why:{type:'string',description:'What has to be settled before it may be merged, in a sentence or a few (at most 500 characters)'}},['repo','number','why']),
+   run:(a,c)=>{
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators hold merges');
+    return github(async()=>prs().hold(repoArg(a.repo),numberArg(a.number),String(a.why??''),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'}));
+   }},
+  'pr_release':{description:'Release a hold on a pull request\'s merge (pr_hold) once what it waited for is settled. A lead token releases only holds a lead gave; an operator or a maintainer of the repository releases any (maintainers on the board).',
+   inputSchema:obj({repo:S,number:I},['repo','number']),
+   run:(a,c)=>{
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators release holds');
+    return github(async()=>prs().release(repoArg(a.repo),numberArg(a.number),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{onlyLead:c.scope!=='operator'}));
    }},
   'item_close':{description:'Close an issue or pull request through the App; comment, if given, is posted first, signed as Kinetic\'s coordinator, saying why.',
    inputSchema:obj({repo:S,number:I,comment:S},['repo','number']),
@@ -469,7 +487,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     audit('action.task_republish',String(n),{task:String(n),published:r.published,...a.force===true?{force:true}:{}},c);
     return r;
    }},
-  'pr_status':{description:'One pull request\'s way to a merge, at its current head: Kinetic\'s roles that ran there with their verdicts (approve, changes, comment) and on whose agent, those running or queued, results that are stale (done for an older head), the roles the project\'s rules want at this head and which are missing, GitHub\'s checks (the required ones when GitHub says which), reviews, mergeability and GitHub\'s own verdict (mergeable_state; review_decision and merge_state_status when GraphQL answers: a required review, a branch behind its base, protection), labels, the issues it closes, the pull requests it depends on ("depends on #N", "follow-up to #N", or stacked: its base is another pull request\'s branch), and from all of it blockers [{kind, detail}] and ready_to_merge (a role the rules want passes only on its current result\'s explicit VERDICT: approve, or with no verdict line as a change: a result that changed files, of a named writer role (fix, revise, writer, docs, refactor, perf, writer-…); comment or no verdict line otherwise blocks as verdict-unclear or verdict-missing). Check it before item_merge, and to see what to do next for a pull request.',
+  'pr_status':{description:'One pull request\'s way to a merge, at its current head: Kinetic\'s roles that ran there with their verdicts (approve, changes, comment) and on whose agent, those running or queued, results that are stale (done for an older head), the roles the project\'s rules want at this head and which are missing, GitHub\'s checks (the required ones when GitHub says which), reviews, mergeability and GitHub\'s own verdict (mergeable_state; review_decision and merge_state_status when GraphQL answers: a required review, a branch behind its base, protection), labels, the issues it closes, the pull requests it depends on ("depends on #N", "follow-up to #N", or stacked: its base is another pull request\'s branch), and from all of it blockers [{kind, detail}] and ready_to_merge (a role the rules want passes only on its current result\'s explicit VERDICT: approve, or with no verdict line as a change: a result that changed files, of a named writer role (fix, revise, writer, docs, refactor, perf, writer-…); comment or no verdict line otherwise blocks as verdict-unclear or verdict-missing). It also blocks on: held (pr_hold), a Kinetic result at this head or at the draft revision published as it asking for changes (verdict-changes), a role whose latest deciding result asked for changes at an earlier head with no approval of it since (findings-unresolved, with the tasks), and a change request on GitHub by someone with write access not approved by them since (changes-requested). attention: what people said on GitHub since the head (comments and reviews, newest first; a change request without write access is there, not a blocker): read it, and answer people there on GitHub when they asked something. Check it before item_merge, and to see what to do next for a pull request.',
    inputSchema:obj({repo:S,number:I},['repo','number']),run:a=>github(()=>prs().get(repoArg(a.repo),numberArg(a.number)))},
   'prs_status':{description:'pr_status for every pull request Kinetic has a part in (it opened it, or works or worked on it lately), in one project or all: ready ones first. state open (default) or all (also merged and closed ones Kinetic opened).',
    inputSchema:obj({repo:S,state:{type:'string',enum:['open','all']}}),run:a=>github(()=>prs().list(a.repo===undefined?null:repoArg(a.repo),a.state==='all'?'all':'open'))},

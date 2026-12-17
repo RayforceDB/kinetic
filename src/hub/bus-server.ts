@@ -15,7 +15,7 @@ import {stats} from './api';
 import type {Access,Who} from './access';
 import type {Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
-import type {PrStatusApi} from './prs';
+import type {PrStatus,PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
 import type {Findings} from './findings';
 import type {Retro} from './retro';
@@ -320,9 +320,36 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    const r=method==='pr.status'?check['pr.status'](params):check['project.prs'](params);
    if(!r||!options.prs)throw new Refused('invalid',method==='pr.status'?'pr.status takes {repo, number}':'project.prs takes {repo?, state?}');
    const mapped=(e:unknown)=>{throw e instanceof ItemsError?new Refused(e.code==='not-found'?'not-found':'invalid',e.message):e};
-   if(method==='pr.status'){const q=r as {repo:string,number:number};return options.prs.get(q.repo,q.number).catch(mapped)}
+   // Who held a merge and why is for the project's maintainers and the operators; everyone else sees that it is held.
+   const w=who(p),access=options.access;
+   const sees=async(repo:string)=>p.kind==='token'||!!access?.operator(w)||(!!access&&w.kind==='person'&&(await access.prepare(w,[repo]),access.maintains(w,repo)));
+   const shown=async(s:PrStatus)=>!s.held||await sees(s.repo)?s:{...s,held:{by:null,by_kind:null,why:null,at:s.held.at},
+    blockers:s.blockers.map(b=>b.kind==='held'?{kind:b.kind,detail:'held on the hub until its maintainers release it'}:b)};
+   if(method==='pr.status'){const q=r as {repo:string,number:number};return options.prs.get(q.repo,q.number).then(shown).catch(mapped)}
    const q=r as {repo?:string,state?:'open'|'all'};
-   return options.prs.list(q.repo??null,q.state??'open').catch(mapped);
+   return options.prs.list(q.repo??null,q.state??'open').then(async l=>({...l,prs:await Promise.all(l.prs.map(shown))})).catch(mapped);
+  }
+  // Holding a merge on the hub (prs.ts): the project's maintainers and the operators, signed in on the
+  // board, or a token (the lead releases only what a lead held). pr.held reads it.
+  if(method==='pr.held'||method==='pr.hold'||method==='pr.release'){
+   const r=check[method](params) as {repo:string,number:number,why?:string}|null;
+   if(!r||!options.prs)throw new Refused('invalid',method==='pr.hold'?'pr.hold takes {repo, number, why}: why of 1 to 500 characters':`${method} takes {repo, number}`);
+   const prs=options.prs,access=options.access,w=who(p);
+   const mapped=(e:unknown)=>{throw e instanceof ItemsError?new Refused(e.code==='not-found'?'not-found':e.code==='denied'?'denied':'invalid',e.message):e};
+   const scope=p.kind==='token'?tokenScope(db,p.name!):null;
+   const actor=async():Promise<{by:string,by_kind:'lead'|'operator'|'maintainer'}|null>=>{
+    if(p.kind==='token')return {by:p.name!,by_kind:scope==='lead'?'lead':'operator'};
+    if(w.kind!=='person'||!access)return null;
+    if(access.operator(w))return {by:w.login,by_kind:'operator'};
+    await access.prepare(w,[r.repo]);
+    return access.maintains(w,r.repo)?{by:w.login,by_kind:'maintainer'}:null;
+   };
+   return actor().then(a=>{
+    if(!a)throw new Refused('denied',w.kind==='anonymous'?'Sign in to see or change holds':`Only maintainers of ${r.repo} and the hub's operators hold and release its merges`);
+    if(method==='pr.held')return prs.held(r.repo,r.number);
+    if(method==='pr.hold')return prs.hold(r.repo,r.number,r.why!,a);
+    return prs.release(r.repo,r.number,a,{onlyLead:a.by_kind==='lead'});
+   }).catch(mapped);
   }
   // Metrics (metrics.ts): a project's for its maintainers and the operators; the whole hub's for the operators.
   if(method==='metrics'){

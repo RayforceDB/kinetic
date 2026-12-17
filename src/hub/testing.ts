@@ -157,7 +157,7 @@ export function fakeGitHub(){
  const comments=new Map<string,{id:number,body:string,html_url:string}[]>();
  const pulls:{repo:string,number:number,title:string,head:string,base:string,body:string,html_url:string}[]=[];
  const refs=new Map<string,string>();     // repo branch -> commit sha
- const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string}>();
+ const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string,date?:string}>();
  const binaries=new Map<string,Buffer>();   // blobs posted as base64: sha -> bytes
  const calls:string[]=[];
  // Directories of a commit's tree, as non-recursive tree reads name them: sha -> the root tree and the directory's path.
@@ -371,7 +371,7 @@ export function fakeGitHub(){
   if((m=/^\/commits\/(.+)$/.exec(rest))){
    const sha=commits.has(m[1]!)?m[1]!:refs.get(`${name} ${m[1]}`);
    const c=sha&&commits.get(sha);
-   return c?json({sha,commit:{tree:{sha:c.tree},message:c.message}}):json({message:'Not Found'},404);
+   return c?json({sha,commit:{tree:{sha:c.tree},message:c.message,...c.date?{committer:{date:c.date}}:{}}}):json({message:'Not Found'},404);
   }
   if((m=/^\/git\/trees\/([0-9a-f]+)$/.exec(rest))){
    // Recursive: the whole tree, flat (as large as the repository); otherwise one directory, its subdirectories as trees.

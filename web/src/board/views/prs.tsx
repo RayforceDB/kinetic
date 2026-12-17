@@ -1,11 +1,11 @@
 import * as L from "lucide-react";
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { callWhenLive, HubError, onEvent, useHub } from "../hub";
+import { call, callWhenLive, HubError, onEvent, useHub } from "../hub";
 import { ago, cost, tokens } from "../format";
 import { KindIcon } from "../icons";
 import { taskPath } from "../route";
-import type { Metrics, PrStatus, Spread } from "../types";
+import type { Metrics, PrHold, PrStatus, Spread } from "../types";
 import { Link, RoleTag, Section } from "../ui";
 
 // Pull requests' way to a merge (HUB.md, Pull request status): what Kinetic's roles concluded at the
@@ -14,7 +14,7 @@ import { Link, RoleTag, Section } from "../ui";
 
 const errorText = (e: unknown) => (e instanceof HubError ? e.message : "Could not reach the hub");
 const BLOCKER: Record<string, string> = {
-  closed: "Closed", draft: "Draft", conflicts: "Conflicts", "checks-failing": "Checks failing", "checks-pending": "Checks pending",
+  closed: "Closed", draft: "Draft", held: "Held on the hub", "findings-unresolved": "Findings not resolved", conflicts: "Conflicts", "checks-failing": "Checks failing", "checks-pending": "Checks pending",
   "changes-requested": "Changes requested", "review-required": "Review required", "behind-base": "Behind its base", "blocked-by-protection": "Blocked by protection",
   "mergeability-unknown": "Mergeability unknown", "verdict-changes": "Agents asked for changes", "verdict-unclear": "Agents could not tell", "verdict-missing": "No verdict from agents", running: "Agents at work", "missing-role": "Roles not run", dependency: "Waits on another PR",
 };
@@ -29,15 +29,58 @@ function useReload(load: () => void, repo: string | null, deps: unknown[]) {
     load();
     const stop = onEvent((e) => {
       const r = typeof e.data?.repo === "string" ? e.data.repo.toLowerCase() : e.type === "project.items" ? e.subject.toLowerCase() : null;
-      const moved = e.type === "pr.status" || e.type === "project.items" || ["task.done", "task.stale", "task.superseded", "task.started", "task.opened", "task.published"].includes(e.type);
+      const moved = e.type === "pr.status" || e.type === "pr.held" || e.type === "pr.released" || e.type === "project.items" || ["task.done", "task.stale", "task.superseded", "task.started", "task.opened", "task.published"].includes(e.type);
       if (moved && (!repo || !r || r === repo.toLowerCase())) { clearTimeout(timer); timer = setTimeout(load, 1500); }
     });
     return () => { stop(); clearTimeout(timer); };
   }, [...deps, status === "live"]);
 }
 
+/** Whether the viewer may hold and release this project's merges: its maintainers and the operators. */
+export function useMayHold(repo: string) {
+  const s = useHub();
+  return !!s.session.user && (s.viewer.operator || s.viewer.maintains.some((x) => x.toLowerCase() === repo.toLowerCase()));
+}
+
+/** A hold on a pull request's merge (HUB.md, Holding a merge): who held it and why, Release; or Hold. Nothing goes to GitHub. */
+export function HoldBar({ repo, number, held, onChanged }: { repo: string; number: number; held: PrHold | null; onChanged: (h: PrHold | null) => void }) {
+  const may = useMayHold(repo);
+  const [open, setOpen] = useState(false);
+  const [why, setWhy] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const act = async (fn: () => Promise<PrHold | null>) => {
+    setBusy(true); setError("");
+    try { onChanged(await fn()); setOpen(false); setWhy(""); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  };
+  const release = () => act(() => call("pr.release", { repo, number }).then(() => null));
+  const hold = () => act(() => call<{ held: PrHold }>("pr.hold", { repo, number, why: why.trim() }).then((r) => r.held));
+  if (held)
+    return (
+      <div className="hold-bar" role="status">
+        <L.Hand aria-hidden="true" className="ic" />
+        <span>{held.by ? <>Held by <strong>{held.by}</strong>{held.by_kind ? ` (${held.by_kind})` : ""}: {held.why}</> : "Held on the hub"} <span className="muted">{ago(held.at)}</span></span>
+        {may && <button type="button" className="btn small" disabled={busy} onClick={release}>{busy ? "Releasing..." : "Release"}</button>}
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
+    );
+  if (!may) return null;
+  if (!open) return <div className="hold-bar idle"><button type="button" className="btn small" onClick={() => setOpen(true)} title="Keeps it from being merged through Kinetic until released; nothing is written to GitHub"><L.Hand aria-hidden="true" /> Hold merge</button></div>;
+  return (
+    <form className="hold-bar open" onSubmit={(e) => { e.preventDefault(); if (why.trim()) void hold(); }}>
+      <label className="sr-only" htmlFor={`hold-${repo}-${number}`}>Why it must wait</label>
+      <input id={`hold-${repo}-${number}`} value={why} maxLength={500} autoFocus placeholder="What has to be settled before it may be merged" onChange={(e) => setWhy(e.target.value)} />
+      <button type="submit" className="btn small primary" disabled={busy || !why.trim()}>{busy ? "Holding..." : "Hold"}</button>
+      <button type="button" className="btn small" onClick={() => setOpen(false)}>Cancel</button>
+      {error && <p className="error" role="alert">{error}</p>}
+    </form>
+  );
+}
+
 export function PrStatusCard({ s, compact = false }: { s: PrStatus; compact?: boolean }) {
   const now = s.roles.filter((r) => r.current && !r.stale);
+  const [held, setHeld] = useState<PrHold | null>(s.held ?? null);
+  useEffect(() => setHeld(s.held ?? null), [s.held?.at, s.held?.why]);
   return (
     <article className={`prcard ${s.ready_to_merge ? "ready" : s.state !== "open" ? "closed" : "blocked"}`}>
       <header className="prcard-head">
@@ -51,6 +94,7 @@ export function PrStatusCard({ s, compact = false }: { s: PrStatus; compact?: bo
         {s.linked_issues.length > 0 && <> · closes {s.linked_issues.map((n) => `#${n}`).join(", ")}</>}
         {" "}· checks {s.checks.state} · reviews {s.reviews.state.replace("_", " ")}
       </p>
+      {s.state === "open" && <HoldBar repo={s.repo} number={s.number} held={held} onChanged={setHeld} />}
       {s.blockers.length > 0 && (
         <ul className="blockers">
           {s.blockers.map((b) => <li key={b.kind}><strong>{BLOCKER[b.kind] ?? b.kind}</strong> <span className="muted">{b.detail}</span></li>)}
@@ -65,6 +109,14 @@ export function PrStatusCard({ s, compact = false }: { s: PrStatus; compact?: bo
             <li key={r.task}><RoleTag role={r.role} /> <Link to={taskPath(Number(r.task))}>{r.state}</Link>{r.by && <span className="muted"> · @{r.by}</span>}</li>
           ))}
           {s.stale.map((r) => <li key={`s${r.task}`} className="muted"><RoleTag role={r.role} /> <Link to={taskPath(Number(r.task))}>stale</Link> <span className="mono">{r.ref.slice(0, 10)}</span></li>)}
+        </ul>
+      )}
+      {!compact && (s.attention?.length ?? 0) > 0 && (
+        <ul className="plain-list small attention">
+          {s.attention!.map((x, i) => (
+            <li key={i}><span className="mono">@{x.author}</span> <span className="muted">{x.kind === "review" ? `review (${(x.state ?? "").replace("_", " ")})` : "comment"}{x.at ? `, ${ago(x.at)}` : ""}</span>{" "}
+              {x.url ? <a href={x.url} rel="noopener noreferrer">{x.text || "(no text)"}</a> : x.text}{x.note && <span className="muted"> · {x.note}</span>}</li>
+          ))}
         </ul>
       )}
       {s.depends_on.length > 0 && <p className="small muted">Depends on {s.depends_on.map((d) => <a key={d.number} href={d.url} rel="noopener noreferrer">#{d.number} ({d.state}) </a>)}</p>}

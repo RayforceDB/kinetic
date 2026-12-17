@@ -73,6 +73,7 @@ test('pr_status: roles and verdicts at the head, checks, reviews, dependencies, 
   expect(told.at(-1)).toMatchObject({subject:`${repo}#5`,public:0,repo,number:5,head:B,kinetic:false,ready_to_merge:false,added:['verdict-changes'],removed:['running']});
   // CI fails, a maintainer requests changes, and the branch conflicts.
   gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'failure'}]);
+  gh.permissions.set(`${repo} carol`,'write');
   gh.reviews.set(`${repo}#5`,[{id:1,user:{login:'carol'},state:'CHANGES_REQUESTED',body:'No.',submitted_at:'2026-12-02T00:00:00Z'}]);
   gh.items.get(repo)![0]!.pr!.mergeable=false;
   s=await h.hub.prs.get(repo,5,true);

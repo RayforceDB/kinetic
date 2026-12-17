@@ -11,7 +11,7 @@ test('the lead hears its playbook on connecting and from guide: catalog, instruc
   const lead=createToken(h.db,'morsel',Date.now(),'lead');
   const init=await h.mcp(lead,'initialize',{protocolVersion:'2025-06-18'});
   const said:string=init.result.instructions;
-  for(const words of ['@lead','triage first','trivial: true','one result per role per revision','RAN/CHECKED','overlaps','draft_publish','why','never more work on items already in flight','idle agents are fine','ask','never replace it','proposal the operators decide','project_set'])
+  for(const words of ['@lead','triage first','trivial: true','one result per role per revision','RAN/CHECKED','overlaps','draft_publish','why','never more work on items already in flight','idle agents are fine','ask','never replace it','proposal the operators decide','project_set','pr_hold','Never post a GitHub comment asking to hold','findings-unresolved'])
    expect(said.toLowerCase()).toContain(words.toLowerCase());
   for(const r of catalog)expect(said).toContain(`- ${r.name} (${r.kind}):`);
   const g=await h.tool(lead,'guide');
@@ -24,5 +24,7 @@ test('the lead hears its playbook on connecting and from guide: catalog, instruc
   expect(desc('project_set')).toContain('From a lead token this is a proposal');
   expect(desc('task_instruct')).toContain('never a new role');
   expect(desc('draft_publish')).toContain('RAN/CHECKED');
+  expect(desc('pr_hold')).toContain('never with a GitHub comment');
+  expect(desc('item_comment')).toContain('Not to hold a merge');
  }finally{await h.stop()}
 });
