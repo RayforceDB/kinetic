@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Rdb, ci, oneOf, noneOf, like, isNull, notNull, gt, lt, ne, raw, ConstraintError, likePattern } from './rdb';
@@ -154,6 +154,50 @@ describe('rdb on disk', () => {
         db.close();
         const copy = new Rdb({ dir: target });
         expect(copy.find('task', {}).map((r) => r.id)).toEqual([5, 9, 10]);
+        copy.close();
+      } finally {
+        rmSync(target, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('the history is kept by day: partitions on disk, changes and new days through the AOF', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rdb-'));
+    const day = 86_400_000, t0 = Date.UTC(2026, 11, 15, 12);
+    const ev = (ts: number, type: string, data = '{}') => ({ ts, type, subject: 's', data, public: 0 });
+    try {
+      let db = new Rdb({ dir });
+      db.insert('event', ev(t0, 'a'));
+      db.insert('event', ev(t0 + day, 'b'));
+      db.insert('event', ev(t0 + 2 * day, 'c'));
+      db.checkpoint();
+      expect(readdirSync(join(dir, 'events')).filter((n) => !n.startsWith('.')).sort()).toEqual(['2026.12.15', '2026.12.16', '2026.12.17']);
+      expect(db.find('event', {}, { order: 'seq' }).map((e) => [e.seq, e.type])).toEqual([[1, 'a'], [2, 'b'], [3, 'c']]);
+      expect(Object.keys(db.get('event', { seq: 1 })!)).toEqual(['seq', 'ts', 'type', 'subject', 'data', 'public']);
+      db.update('event', { seq: 1 }, { data: '{"compacted":3}' });
+      db.insert('event', ev(t0 + 2 * day + 1, 'd'));
+      db.insert('event', ev(t0 + 3 * day, 'e'));
+      db.delete('event', { seq: 2 });
+      db.close();
+
+      db = new Rdb({ dir });
+      const rows = () => db.find('event', {}, { order: 'seq' }).map((e) => [e.seq, e.type, e.data]);
+      expect(rows()).toEqual([[1, 'a', '{"compacted":3}'], [3, 'c', '{}'], [4, 'd', '{}'], [5, 'e', '{}']]);
+      expect(db.count('event', { type: oneOf(['c', 'd']) })).toBe(2);
+      db.checkpoint();
+      db.close();
+
+      db = new Rdb({ dir });
+      expect(rows()).toEqual([[1, 'a', '{"compacted":3}'], [3, 'c', '{}'], [4, 'd', '{}'], [5, 'e', '{}']]);
+      expect(db.insert('event', ev(t0 + 3 * day + 5, 'f')).id).toBe(6);
+      const target = join(dir, '..', `${dir.split('/').pop()}-copy`);
+      try {
+        db.backup(target);
+        db.close();
+        const copy = new Rdb({ dir: target });
+        expect(copy.find('event', {}, { order: 'seq', cols: ['seq'] }).map((e) => e.seq)).toEqual([1, 3, 4, 5, 6]);
         copy.close();
       } finally {
         rmSync(target, { recursive: true, force: true });

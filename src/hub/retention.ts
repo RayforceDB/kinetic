@@ -16,7 +16,7 @@ export const JOURNAL_DAYS=30;
 export type Pruned={pairRequests:number,githubPairRequests:number,compacted:number,revisions:number};
 const ending=new Set(['task.published','task.abandoned','task.cancelled','task.superseded','task.done','draft.revised','draft.closed']);
 
-export function prune(db:Rdb,now=Date.now()):Pruned{
+export function prune(db:Rdb,now=Date.now(),options:{compact?:boolean}={}):Pruned{
  const cutoff=now-JOURNAL_DAYS*DAY;
  const pairRequests=db.delete('device_pair_requests',{expires_at:le(now)});
  const githubPairRequests=db.delete('github_pair_requests',{expires_at:le(now)});
@@ -71,7 +71,7 @@ export function prune(db:Rdb,now=Date.now()):Pruned{
   return rooms(t).some(room=>(said.get(room)??[]).some(e=>field(e,'report')===t.id&&
    (field(e,'attempt')===t.attempts||(field(e,'attempt')===null&&!redone))));
  };
- const due=ended.filter(isDue).map(t=>t.id);
+ const due=options.compact===false?[]:ended.filter(isDue).map(t=>t.id);
  // The journal events stay; their entries go, counted.
  if(due.length)db.tx(()=>{
   db.update('event',{subject:oneOf(due.map(String)),type:'task.journal'},e=>{
@@ -83,10 +83,19 @@ export function prune(db:Rdb,now=Date.now()):Pruned{
  return {pairRequests,githubPairRequests,compacted:due.length,revisions};
 }
 
-// Prunes now, and again after each event that ends a task.
+// Prunes now, and again after each event that ends a task. Compacting rewrites the days of history
+// the journals lie in (rdb.ts), so it gathers what fell due: once it compacted something it waits an
+// hour before compacting again, and the tasks due meanwhile go together.
+export const COMPACT_EVERY=3600_000;
 export function retention(store:Store,log:(line:Record<string,unknown>)=>void){
+ let compactedAt=-Infinity;
  const run=()=>{
-  try{const r=prune(store.db,store.now());if(r.compacted||r.revisions||r.pairRequests||r.githubPairRequests)log({level:'info',job:'retention',...r})}
+  try{
+   const now=store.now(),compact=now-compactedAt>=COMPACT_EVERY;
+   const r=prune(store.db,now,{compact});
+   if(r.compacted)compactedAt=now;
+   if(r.compacted||r.revisions||r.pairRequests||r.githubPairRequests)log({level:'info',job:'retention',...r});
+  }
   catch(e){log({level:'error',job:'retention',error:String((e as Error)?.message??e).slice(0,500)})}
  };
  run();

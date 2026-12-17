@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, openSync, fsyncSync, closeSync, cpSync, chmodSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, openSync, fsyncSync, closeSync, cpSync, chmodSync, mkdtempSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { openRay, NAME, RayError, type Aof, type Column, type Ray, type Table, type Value } from './ray';
+import { openRay, NAME, RayError, rayDay, dayName, type Aof, type Column, type Ray, type Table, type Value } from './ray';
 import { TABLES, type Col, type TableSpec } from './tables';
 
 // The hub's database: Rayforce, inside the hub's process (design/work-graph.md, Storage).
@@ -71,6 +71,8 @@ let shared: Ray | null = null;
 let databases = 0;
 /** Directories this process has open: a LOCK with this process's pid and not here is a past process's (a container's pid 1 again). */
 const openDirs = new Set<string>();
+/** The test mode's directories (KINETIC_RDB_TEST_DIR), removed when the process exits. */
+const scratches = new Set<string>();
 /** The process's runtime, started on first use. */
 export function runtime(): Ray {
   if (shared === null) shared = openRay({ library: rayLibrary(), cores: Number(process.env.KINETIC_RAYFORCE_CORES ?? 2) });
@@ -113,8 +115,18 @@ export class Rdb {
   constructor(options: RdbOptions = {}) {
     this.ray = runtime();
     this.prefix = `d${++databases}_`;
-    this.dir = options.dir ?? null;
-    this.checkpointEvery = options.checkpointEvery ?? 20_000;
+    // KINETIC_RDB_TEST_DIR (tests only): every database without a directory gets one there, with a
+    // checkpoint every KINETIC_RDB_TEST_CHECKPOINT transactions, so the whole suite runs through the
+    // AOF, checkpoints and the partitioned history.
+    const testDir = options.dir === undefined ? process.env.KINETIC_RDB_TEST_DIR : undefined;
+    if (testDir) {
+      mkdirSync(testDir, { recursive: true });
+      this.scratch = mkdtempSync(join(testDir, 'rdb-'));
+      if (scratches.size === 0) process.once('exit', () => { for (const d of scratches) rmSync(d, { recursive: true, force: true }); });
+      scratches.add(this.scratch);
+    }
+    this.dir = options.dir ?? this.scratch;
+    this.checkpointEvery = options.checkpointEvery ?? (this.scratch ? Number(process.env.KINETIC_RDB_TEST_CHECKPOINT ?? 5) : 20_000);
     if (this.dir === null) {
       for (const spec of Object.values(TABLES)) this.create(spec);
     } else {
@@ -197,6 +209,8 @@ export class Rdb {
 
   /** The Rayfall selecting the rows of `table` that `where` admits. */
   select(table: string, where: Where = {}, cols?: string[]): { src: string; params: Params } {
+    // A partitioned table has the virtual column `date`: rows are read with the table's own columns.
+    if ((!cols || !cols.length) && this.parted(table)) cols = this.spec(table).cols.map((c) => c.name);
     const { cond, params } = this.compileWhere(table, where);
     const proj = cols && cols.length && !cols.some((c) => QUERY_WORDS.has(c)) ? ' ' + cols.map((c) => `${c}: ${c}`).join(' ') : '';
     const src = cond === null && !proj ? `$${table}` : `(select {from: $${table}${cond === null ? '' : ` where: ${cond}`}${proj}})`;
@@ -310,6 +324,12 @@ export class Rdb {
     if (++this.sinceCheckpoint >= this.checkpointEvery) this.pendingCheckpoint = true;
   }
   private pendingCheckpoint = false;
+  /** A directory of the test mode, removed on close. */
+  private scratch: string | null = null;
+  /** The history table (`event`), partitioned by day on disk in a database with a directory; null until its first partition. */
+  private eventsParted = false;
+  /** Days of `event` changed since the last checkpoint: rewritten by the next one. */
+  private readonly dirtyDays = new Set<number>();
 
   /** Inserts a row. `or: 'ignore'` skips a row whose key or unique columns are taken; `or: 'replace'` removes the rows in the way first. */
   insert(table: string, row: Row, options: { or?: 'ignore' | 'replace' } = {}): { changes: number; id: number } {
@@ -468,15 +488,109 @@ export class Rdb {
     this.undo.push(() => this.applyPut(spec, rows));
   }
 
+  private parted(table: string): boolean {
+    return table === 'event' && this.eventsParted;
+  }
+
+  /** Days of `event` that rows with these keys lie in, as the table holds them now: their partition, or their time's day before the first. */
+  private daysOfKeys(keys: unknown[]): number[] {
+    if (!keys.length) return [];
+    const name = `${this.prefix}w_dkeys`;
+    this.bindParam(name, keys as (number | string)[]);
+    const col = this.eventsParted ? 'date' : 'ts';
+    const v = this.ray.query(`(distinct (at (select {from: (select {from: ${this.t('event')} where: (in seq ${name})}) d: ${col}}) 'd))`);
+    const values = ArrayBuffer.isView(v) ? Array.from(v as unknown as ArrayLike<number | bigint>, Number) : [];
+    return [...new Set(this.eventsParted ? values : values.map(rayDay))];
+  }
+
   private applyPut(spec: TableSpec, rows: Row[]): void {
     if (rows.length === 0) return;
+    if (spec.name === 'event' && this.dir !== null) {
+      for (const r of rows) this.dirtyDays.add(rayDay(Number(r.ts)));
+      if (this.eventsParted) return this.putParted(spec, rows);
+    }
     const holder = `${this.prefix}w_rows`;
     this.ray.bind(holder, columnsOf(spec, rows));
     this.ray.run(`(upsert '${this.t(spec.name)} ${spec.key.length} ${holder})`);
   }
 
+  /**
+   * Rows into the partitioned history. A new row joins its day's partition (the last one or a later)
+   * as Rayforce's live tail. A row whose key is there already and reads the same is left (the AOF
+   * applied again over partitions a checkpoint wrote); one that differs changes the history, which is
+   * done by rewriting its day (rewriteEvents).
+   */
+  private putParted(spec: TableSpec, rows: Row[]): void {
+    const t = this.t(spec.name), key = spec.key[0]!;
+    const kname = `${this.prefix}w_pkeys`;
+    this.bindParam(kname, rows.map((r) => r[key] as number));
+    const there = new Map<number, Row>();
+    for (const r of this.all(`(select {from: ${t} where: (in ${key} ${kname}) ${spec.cols.map((c) => `${c.name}: ${c.name}`).join(' ')}})`, {}, { table: spec.name })) there.set(Number(r[key]), r);
+    const changed = rows.filter((r) => there.has(Number(r[key])) && spec.cols.some((c) => (there.get(Number(r[key]))![c.name] ?? null) !== (r[c.name] ?? null)));
+    const fresh = rows.filter((r) => !there.has(Number(r[key])));
+    if (changed.length) this.rewriteEvents(changed, []);
+    if (fresh.length) {
+      const last = scalar(this.ray.query(`(max (at (select {from: ${t} d: date}) 'd))`));
+      const lastDay = typeof last === 'number' ? last : -Infinity;
+      const byDay = new Map<number, Row[]>();
+      for (const r of fresh) {
+        const day = Math.max(rayDay(Number(r.ts)), lastDay);
+        (byDay.get(day) ?? byDay.set(day, []).get(day)!).push(r);
+      }
+      const holder = `${this.prefix}w_rows`;
+      for (const day of [...byDay.keys()].sort((a, b) => a - b)) {
+        this.dirtyDays.add(day);
+        this.ray.bind(holder, columnsOf(spec, byDay.get(day)!));
+        this.ray.run(`(insert '${t} ${dayName(day)} ${holder})`);
+      }
+    }
+  }
+
+  /**
+   * Changes rows of the partitioned history, and removes rows by key, by writing each day they lie
+   * in again, in Rayforce, then mapping the history again: Rayforce's live tail takes new rows only
+   * into the history as it maps it, so a change is made on disk, never in memory. The days still in
+   * memory are written with them.
+   */
+  private rewriteEvents(puts: Row[], dels: unknown[]): void {
+    const spec = TABLES.event!, key = spec.key[0]!, t = this.t('event');
+    const root = this.eventsRoot(), sym = join(root, '.sym');
+    const days = this.daysOfKeys([...puts.map((r) => r[key]), ...dels]);
+    const v = (c: string) => `${this.prefix}w_v_${c}`, gone = `${this.prefix}w_gone`;
+    // New values bound by name first: inside an update a quoted name reads the table's column.
+    const holder = `${this.prefix}w_rows`;
+    this.ray.bind(holder, columnsOf(spec, puts));
+    for (const c of spec.cols) this.ray.run(`(set ${v(c.name)} (at ${holder} '${c.name}))`);
+    this.bindParam(gone, dels.length ? (dels as number[]) : [-1]);
+    const cols = spec.cols.map((c) => `${c.name}: ${c.name}`).join(' ');
+    const sets = spec.cols.filter((c) => c.name !== key).map((c) => `${c.name}: (at ${v(c.name)} (find ${v(key)} ${key}))`).join(' ');
+    for (const day of days) this.dirtyDays.delete(day);
+    for (const day of days.sort((a, b) => a - b)) {
+      const name = dayName(day);
+      const kept = `(select {from: ${t} where: (and (== date ${name}) (not (in ${key} ${gone}))) ${cols}})`;
+      const src = puts.length ? `(update {from: ${kept} where: (in ${key} ${v(key)}) ${sets}})` : kept;
+      this.writeDay(day, src, sym);
+    }
+    this.writeEvents();
+    this.ray.run(`(set ${t} (.db.parted.get "${root}" 'event))`);
+  }
+
+  /** One day of the history written from `src`, staged and renamed over its partition. */
+  private writeDay(day: number, src: string, sym: string): void {
+    const root = this.eventsRoot(), name = dayName(day);
+    const stage = join(root, `.stage-${name}`), at = join(root, name), old = join(root, `.old-${name}`);
+    rmSync(stage, { recursive: true, force: true });
+    this.ray.run(`(.db.splayed.set "${stage}/event/" ${src} "${sym}")`);
+    rmSync(old, { recursive: true, force: true });
+    if (existsSync(at)) renameSync(at, old);
+    renameSync(stage, at);
+    rmSync(old, { recursive: true, force: true });
+  }
+
   private applyDel(spec: TableSpec, keys: unknown[][]): void {
     if (keys.length === 0) return;
+    if (this.parted(spec.name)) return this.rewriteEvents([], keys.map((k) => k[0]));
+    if (spec.name === 'event' && this.dir !== null) for (const d of this.daysOfKeys(keys.map((k) => k[0]))) this.dirtyDays.add(d);
     const t = this.t(spec.name);
     if (spec.key.length === 1) {
       const name = `${this.prefix}w_keys`;
@@ -552,6 +666,7 @@ export class Rdb {
     this.gen = Number(readFileSync(current, 'utf8').trim());
     const genDir = join(dir, `gen-${this.gen}`);
     for (const spec of Object.values(TABLES)) {
+      if (spec.name === 'event') { this.openEvents(); continue; }
       const at = join(genDir, spec.name);
       if (existsSync(join(at, '.d'))) {
         this.ray.run(`(set ${this.t(spec.name)} (.db.splayed.get "${at}/" "${join(genDir, 'sym')}"))`);
@@ -583,6 +698,50 @@ export class Rdb {
     this.ray.bind(t, columnsOf(spec, rows));
   }
 
+  private eventsRoot(): string {
+    return join(this.dir!, 'events');
+  }
+
+  /** Maps the history's partitions, if it has any; else the history starts in memory. */
+  private openEvents(): void {
+    const root = this.eventsRoot();
+    const days = existsSync(root) ? readdirSync(root).filter((n) => /^\d{4}\.\d{2}\.\d{2}$/.test(n)) : [];
+    if (days.length) {
+      this.ray.run(`(set ${this.t('event')} (.db.parted.get "${root}" 'event))`);
+      this.eventsParted = true;
+    } else {
+      this.create(TABLES.event!);
+      this.eventsParted = false;
+    }
+  }
+
+  /**
+   * Writes the days of the history that changed since the last checkpoint, each staged and renamed
+   * over its partition, then maps the history again. Before its first partition the whole history
+   * is in memory and every day of it is written.
+   */
+  private writeEvents(): void {
+    const root = this.eventsRoot();
+    const t = this.t('event');
+    let days = [...this.dirtyDays];
+    if (!this.eventsParted) {
+      const v = this.ray.query(`(distinct (at ${t} 'ts))`);
+      days = [...new Set((ArrayBuffer.isView(v) ? Array.from(v as BigInt64Array, Number) : []).map(rayDay))];
+    }
+    this.dirtyDays.clear();
+    if (!days.length) return;
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const sym = join(root, '.sym');
+    const cols = TABLES.event!.cols.map((c) => `${c.name}: ${c.name}`).join(' ');
+    for (const day of days.sort((a, b) => a - b)) {
+      const where = this.eventsParted ? `(== date ${dayName(day)})` : `(and (>= ts ${dayStartMs(day)}) (< ts ${dayStartMs(day + 1)}))`;
+      this.writeDay(day, `(select {from: ${t} where: ${where} ${cols}})`, sym);
+    }
+    syncDir(root);
+    this.ray.run(`(set ${t} (.db.parted.get "${root}" 'event))`);
+    this.eventsParted = true;
+  }
+
   /** Writes every table into the next generation, then makes it current. */
   checkpoint(): void {
     if (this.dir === null) return;
@@ -591,8 +750,10 @@ export class Rdb {
     const stage = join(this.dir, `.stage-${next}`);
     rmSync(stage, { recursive: true, force: true });
     mkdirSync(stage, { recursive: true });
-    // An empty table is not written: opening makes a table it does not find, empty.
-    const written = Object.values(TABLES).filter((spec) => this.count(spec.name) > 0);
+    // An empty table is not written: opening makes a table it does not find, empty. The history is
+    // written by day, beside the generations.
+    this.writeEvents();
+    const written = Object.values(TABLES).filter((spec) => spec.name !== 'event' && this.count(spec.name) > 0);
     for (const spec of written) {
       this.ray.run(`(.db.splayed.set "${join(stage, spec.name)}/" ${this.t(spec.name)} "${join(stage, 'sym')}")`);
     }
@@ -646,6 +807,7 @@ export class Rdb {
     mkdirSync(partial, { recursive: true, mode: 0o700 });
     try {
       cpSync(join(this.dir, `gen-${this.gen}`), join(partial, `gen-${this.gen}`), { recursive: true });
+      if (existsSync(this.eventsRoot())) cpSync(this.eventsRoot(), join(partial, 'events'), { recursive: true, filter: (src) => !/\/\.(stage|old)-/.test(src) });
       writeFileSync(join(partial, 'CURRENT'), `${this.gen}\n`, { mode: 0o600 });
       chmodSync(partial, 0o700);
       renameSync(partial, target);
@@ -662,9 +824,13 @@ export class Rdb {
     this.aof?.close();
     this.aof = null;
     if (this.dir !== null) { rmSync(join(this.dir, 'LOCK'), { force: true }); openDirs.delete(this.dir); }
+    if (this.scratch) rmSync(this.scratch, { recursive: true, force: true });
     for (const spec of Object.values(TABLES)) this.ray.run(`(set ${this.t(spec.name)} null)`);
   }
 }
+
+/** The first millisecond of a database day. */
+const dayStartMs = (day: number): number => Date.UTC(2000, 0, 1) + day * 86_400_000;
 
 function syncDir(dir: string): void {
   try { const fd = openSync(dir, 'r'); fsyncSync(fd); closeSync(fd); } catch { /* not every system syncs a directory */ }
