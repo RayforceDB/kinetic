@@ -295,10 +295,13 @@ export class Rdb {
     this.depth++;
     this.ops = [];
     this.undo = [];
+    this.deferred = [];
     this.savedCounters = new Map(this.counters);
+    let committed: Op[] | null = null;
     try {
       const result = fn();
       this.commitTx();
+      committed = this.deferred;
       return result;
     } catch (err) {
       for (let i = this.undo.length - 1; i >= 0; i--) {
@@ -310,7 +313,11 @@ export class Rdb {
       this.depth--;
       this.ops = [];
       this.undo = [];
+      this.deferred = [];
       this.savedCounters = null;
+      // Committed: the history's changes reach its days now (putRows). A failure here leaves the
+      // AOF ahead of the tables, which the next start applies again.
+      if (committed?.length) this.replay(committed);
     }
   }
 
@@ -324,6 +331,7 @@ export class Rdb {
     this.aof.commit();
     if (++this.sinceCheckpoint >= this.checkpointEvery) this.pendingCheckpoint = true;
   }
+  private deferred: Op[] = [];
   private pendingCheckpoint = false;
   /** A directory of the test mode, removed on close. */
   private scratch: string | null = null;
@@ -474,8 +482,14 @@ export class Rdb {
     return out;
   }
 
-  /** Puts rows (by key) and records it; `old` are their rows before, for undo (none: they were new). */
+  /**
+   * Puts rows (by key) and records it; `old` are their rows before, for undo (none: they were new).
+   * A change to the partitioned history waits for the transaction's commit: written in place it would
+   * put on disk what a transaction not yet committed did (rewriteEvents writes days), so it is applied
+   * once the AOF holds it, and dropped if the transaction is undone.
+   */
   private putRows(spec: TableSpec, rows: Row[], old: Row[]): void {
+    if (this.parted(spec.name)) { this.ops.push({ t: spec.name, put: rows }); this.deferred.push({ t: spec.name, put: rows }); return; }
     this.applyPut(spec, rows);
     this.ops.push({ t: spec.name, put: rows });
     if (old.length) this.undo.push(() => this.applyPut(spec, old));
@@ -484,6 +498,7 @@ export class Rdb {
 
   private removeRows(spec: TableSpec, rows: Row[]): void {
     const keys = rows.map((r) => spec.key.map((k) => r[k]));
+    if (this.parted(spec.name)) { this.ops.push({ t: spec.name, del: keys }); this.deferred.push({ t: spec.name, del: keys }); return; }
     this.applyDel(spec, keys);
     this.ops.push({ t: spec.name, del: keys });
     this.undo.push(() => this.applyPut(spec, rows));
