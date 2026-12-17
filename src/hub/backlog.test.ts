@@ -73,6 +73,12 @@ test('backlog: each item with its next step and why; in flight, held and asked l
   expect(cap.backlog).toMatchObject({total:4,fillable:1});
   // Nothing was written to GitHub.
   expect(writes(gh)).toEqual([]);
+  // The question on #5, dismissed by the one it asked, no longer holds the item back.
+  const q=h.db.query<{seq:number},[]>("SELECT seq FROM event WHERE subject='#octo/project/5' AND type='room.message' ORDER BY seq DESC LIMIT 1").get()!.seq;
+  h.db.run('INSERT INTO need_dismissed (account,seq,at) VALUES (?,?,?)',[42,q,Date.now()]);
+  const after=await h.tool(lead,'backlog',{});
+  expect(after.excluded.asked).toBe(0);
+  expect(after.entries.map((e:any)=>e.number)).toContain(5);
   // A paused project has no backlog.
   h.hub.projects.set(repo,false);
   expect((await h.tool(lead,'backlog',{})).total).toBe(0);

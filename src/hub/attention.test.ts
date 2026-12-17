@@ -76,13 +76,16 @@ test('a room settles when its work is over: out of the list, closed to agents; a
   expect(()=>h.hub.rooms.post(agent,room,'one more thing')).toThrow(RoomError);
   // The lead only to address a person, which wakes it; the person's answer keeps it awake until the lead answers.
   await expect(h.tool(lead,'room_post',{room,text:'Status: all done.'})).rejects.toThrow('has settled');
-  await h.tool(lead,'room_post',{room,text:'@maint is the fix enough for the release?'});
+  // The lead's note that only mentions someone wakes nothing; its question to a person does.
+  await h.tool(lead,'room_post',{room,text:'@maint fyi: the release notes are drafted.'});
+  expect(settledOf(h,room)).not.toBeNull();
+  await h.tool(lead,'room_post',{room,kind:'question',text:'@maint is the fix enough for the release?'});
   expect(settledOf(h,room)).toBeNull();
-  expect(events('room.active').at(-1)).toMatchObject({subject:room,reason:'woken'});
+  expect(events('room.active').at(-1)).toMatchObject({subject:room,reason:'question'});
   const maint=await h.board(people.maint);
-  await maint.request('room.post',{room,text:'Yes, ship it.'});
-  expect(settledOf(h,room)).toBeNull();
-  await h.tool(lead,'room_post',{room,text:'Thanks.',kind:'answer',reply_to:(await maint.request('room.read',{room})).messages.at(-1).seq});
+  const q=(await maint.request('room.read',{room})).messages.find((m:any)=>m.text.startsWith('@maint is the fix')).seq;
+  // The answer leaves nothing waiting on anyone: the room settles again.
+  await maint.request('room.post',{room,kind:'answer',reply_to:q,text:'Yes, ship it.'});
   expect(settledOf(h,room)).not.toBeNull();
   // The item reopening wakes it; a task opened there answers that.
   h.hub.store.write(emit=>emit('item.opened',`${repo}#9`,{repo,number:9,kind:'issue',action:'reopened'}));
@@ -107,15 +110,20 @@ test('unread counts only what addresses the viewer; a settled room comes with it
   expect(await info(boss)).toMatchObject({unread:0,new:false});
   await h.tool(assign.mcp.token,'room_post',{room,text:'Halfway there.'});
   expect(await info()).toMatchObject({unread:0,new:true});
-  await h.tool(assign.mcp.token,'room_post',{room,text:'@maintainers which branch should this go to?'});
+  // An agent's note that mentions people is information: new, not unread.
+  await h.tool(assign.mcp.token,'room_post',{room,text:'@maintainers fyi: the parser tests pass.'});
+  expect(await info()).toMatchObject({unread:0,new:true});
+  await h.tool(assign.mcp.token,'room_post',{room,kind:'question',text:'@maintainers which branch should this go to?'});
   expect(await info()).toMatchObject({unread:1,new:true});
-  expect(await info(boss)).toMatchObject({unread:0,new:true});
+  // Operators decide everything: a question to the maintainers reaches them too, in the badge and in Needs you.
+  expect(await info(boss)).toMatchObject({unread:1,new:true});
+  expect((await boss.request('needs.list')).needs.map((n:any)=>[n.kind,n.to])).toEqual([['question','maintainers']]);
   await node.request('task.done',{task:String(id),attempt:assign.attempt,output:'Fixed.',patch:''});
   // A message to a person keeps its room awake while nobody else has spoken since.
   await Bun.sleep(50);
   expect(settledOf(h,room)).toBeNull();
   expect(await info()).toMatchObject({settled:false});
-  await maint.request('room.post',{room,text:'main',kind:'answer',reply_to:(await maint.request('room.read',{room})).messages.find((m:any)=>m.text.startsWith('@maintainers')).seq});
+  await maint.request('room.post',{room,text:'main',kind:'answer',reply_to:(await maint.request('room.read',{room})).messages.find((m:any)=>m.text.startsWith('@maintainers which')).seq});
   await h.tool(h.token('brain'),'room_post',{room,text:'Noted.',kind:'answer',reply_to:(await maint.request('room.read',{room})).messages.at(-1).seq});
   await until(()=>settledOf(h,room)!==null);
   expect(await info()).toMatchObject({settled:true,recent:[]});
@@ -134,8 +142,11 @@ test('Needs you: approvals, questions and mentions for this person until answere
   expect(h.hub.coord.task(id)!.state).toBe('waiting');
   expect((await maint.request('needs.list')).needs).toEqual([expect.objectContaining({kind:'question',room,task:id,repo,number:9,text:'Keep the old API?',options:[{label:'Keep it'},{label:'Drop it'}],to:'you'})]);
   expect(await needs(boss)).toEqual([]);
-  // A message for the operators reaches each operator's list, not the maintainer's.
-  await h.tool(lead,'room_post',{room:'#lobby',text:'@operators the disk is almost full'});
+  // The lead's note that mentions the operators is information: it stays in its room, off the lists.
+  await h.tool(lead,'room_post',{room:'#lobby',text:'@operators no action needed: the hold is in place'});
+  expect(await needs(boss)).toEqual([]);
+  // A person's message for the operators reaches each operator's list, not the maintainer's.
+  await maint.request('room.post',{room:'#lobby',text:'@operators the disk is almost full'});
   expect(await needs(boss)).toEqual([['mention','@operators the disk is almost full','operators']]);
   expect(await needs()).toEqual([['question','Keep the old API?','you']]);
   // Answering resumes the task and takes the question off the list.
@@ -156,8 +167,10 @@ test('Needs you: approvals, questions and mentions for this person until answere
   await maint.request('room.post',{room,kind:'approval.reply',reply_to:(await maint.request('needs.list')).needs[0].request,decision:'approve',text:'Go ahead.'});
   expect(await approval).toMatchObject({decision:'approve'});
   expect(await needs()).toEqual([]);
-  // A mention is taken care of once they write in its room.
+  // An agent's report that mentions them is information; a person's mention waits on them, until they write in its room.
   await h.tool(assign.mcp.token,'room_post',{room,text:'@maint done, have a look'});
+  expect(await needs()).toEqual([]);
+  await boss.request('room.post',{room,text:'@maint done, have a look'});
   expect(await needs()).toEqual([['mention','@maint done, have a look','you']]);
   expect((await maint.request('snapshot')).board.waiting.map((n:any)=>n.kind)).toEqual(['mention']);
   await maint.request('room.post',{room,text:'Looks good.'});

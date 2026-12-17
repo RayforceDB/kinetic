@@ -54,8 +54,8 @@ export function activeReason(db:Database,name:string):string|null{
   if((d.from?.kind==='agent'&&liveTask(d.from.task))||liveTask(d.task)||addresses(d.mentions))return 'question';
  }
  // Someone spoke to it since its work ended, and nobody else has answered yet: the newest message
- // that addresses someone (a person's message or question, which the lead answers, or anyone's that
- // mentions a person) with no later message by anyone else (the hub's own notes aside) and no task
+ // that addresses someone (a person's message or question, which the lead answers, or a question to a
+ // person) with no later message by anyone else (the hub's own notes aside) and no task
  // opened after it; or its item
  // reopened after everything said and started there.
  const started=tasks.length?db.query<{seq:number|null},string[]>(`SELECT max(seq) AS seq FROM event WHERE type='task.opened' AND subject IN (${tasks.map(()=>'?').join(',')})`)
@@ -65,7 +65,10 @@ export function activeReason(db:Database,name:string):string|null{
  for(const r of recent){
   const d=JSON.parse(r.data),f=d.from??{};
   const who=f.kind==='agent'?`a${f.task}`:f.kind==='person'?`p${String(f.login).toLowerCase()}`:`b${f.name}`;
-  const wakes=(f.kind==='person'&&['message','question'].includes(d.kind??'message'))||(d.kind!=='answer'&&d.kind!=='approval.reply'&&addresses(d.mentions));
+  // An agent's or the lead's note that mentions someone is information and keeps nothing awake; their
+  // question (or a message with options to pick) to a person does, as a person's message does.
+  const asks=d.kind==='question'||(Array.isArray(d.options)&&d.options.length>0);
+  const wakes=(f.kind==='person'&&['message','question'].includes(d.kind??'message'))||(d.kind!=='answer'&&d.kind!=='approval.reply'&&addresses(d.mentions)&&(f.kind==='person'||asks));
   if(wakes){
    if(r.seq>started&&![...later].some(x=>x!==who))return 'woken';
    break;

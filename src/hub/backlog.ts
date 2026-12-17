@@ -88,10 +88,11 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const tasksOn=(repo:string,numbers:number[])=>db.query<T&{number:number},any[]>(`SELECT id,number,role,state,ended_at,created_at,requires FROM task
   WHERE lower(repo)=lower(?) AND number IN (${numbers.map(()=>'?').join(',')}) AND parent IS NULL ORDER BY id`).all(repo,...numbers);
  const held=(repo:string,number:number)=>!!db.query('SELECT 1 FROM pr_hold WHERE lower(repo)=lower(?) AND number=?').get(repo,number);
- // A question to people in the item's room that nobody answered (the lead's ask, the hub's questions about rounds and checks).
+ // A question to people in the item's room that nobody answered or dismissed (the lead's ask, the hub's questions about rounds and checks).
  const asked=(repo:string,number:number)=>!!db.query<{seq:number},[string]>(`SELECT q.seq FROM event q WHERE q.subject=? AND q.type='room.message'
   AND json_extract(q.data,'$.kind')='question' AND EXISTS (SELECT 1 FROM json_each(q.data,'$.mentions') m WHERE m.value NOT IN ('lead','brain'))
   AND NOT EXISTS (SELECT 1 FROM event a WHERE a.subject=q.subject AND a.type='room.message' AND a.seq>q.seq AND json_extract(a.data,'$.reply_to')=q.seq)
+  AND NOT EXISTS (SELECT 1 FROM need_dismissed n WHERE n.seq=q.seq)
   LIMIT 1`).get(itemRoom(repo,number));
  // The latest word of a person on the item after ts: on GitHub (not Kinetic's App, not a bot) or in its room.
  function personAfter(repo:string,number:number,ts:number):{ts:number,who:string,what:string}|null{

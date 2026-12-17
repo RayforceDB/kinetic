@@ -62,11 +62,14 @@ export function addressing(m: Message, repo: string | null, s: State = state): W
   const me = s.viewer.login?.toLowerCase();
   if (!me || (m.from.kind === "person" && m.from.login?.toLowerCase() === me)) return null;
   const maintains = !!repo && s.viewer.maintains.some((x) => x.toLowerCase() === repo.toLowerCase());
+  if (m.kind === "approval.request") return s.viewer.operator || maintains ? "decide" : null;
+  // An agent's or the lead's note that mentions someone is information, not a request: only a question
+  // (or a message with options to pick) from them addresses a person. A person's mention always does.
+  if (m.from.kind !== "person" && m.kind !== "question" && !m.options?.length) return null;
   const mentions = m.mentions.map((x) => x.toLowerCase());
   if (mentions.includes(me)) return "you";
   if (s.viewer.operator && mentions.includes("operators")) return "operators";
-  if (maintains && mentions.includes("maintainers")) return "maintainers";
-  if (m.kind === "approval.request" && (s.viewer.operator || maintains)) return "decide";
+  if ((maintains || s.viewer.operator) && mentions.includes("maintainers")) return "maintainers";
   return null;
 }
 
