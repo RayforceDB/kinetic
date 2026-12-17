@@ -1,0 +1,663 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, openSync, fsyncSync, closeSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { openRay, NAME, RayError, type Aof, type Column, type Ray, type Table, type Value } from './ray';
+import { TABLES, type Col, type TableSpec } from './tables';
+
+// The hub's database: Rayforce, inside the hub's process (design/work-graph.md, Storage).
+//
+// Tables live in Rayforce. In a database with a directory they are splayed tables of a generation
+// (`gen-N/TABLE/`), mapped when the database opens; a change moves a table into memory and leaves
+// its files as they were. Every transaction is one record of the generation's AOF, committed (and
+// fsynced) before it returns: the record holds the rows it put and the keys it deleted, as data,
+// so applying it again gives the same tables under any build of the hub. A checkpoint writes every
+// table into the next generation, points CURRENT at it and starts its AOF; opening maps the
+// generation CURRENT names and applies its AOF. A database without a directory (tests) is the same
+// tables in memory only.
+//
+// The library has one runtime for a process, so every database of the process shares it: each
+// binds its tables under its own prefix (`d3_task`). Source names a table as `$task` and a
+// parameter as `:name`; parameters are bound as values, never written into source.
+
+const I64_NULL = -9223372036854775808n;
+
+export type Param = number | string | boolean | null | bigint | readonly (number | string)[];
+export type Params = Record<string, Param>;
+export type Row = Record<string, any>;
+
+/** A condition on one column, for `find`, `update` and `delete`. A plain value means equality; null means the column is null. */
+export type Cond =
+  | Param
+  | { op: 'ci'; v: string }
+  | { op: 'ne'; v: Param }
+  | { op: 'null' }
+  | { op: 'notnull' }
+  | { op: 'in'; v: readonly (number | string)[] }
+  | { op: 'notin'; v: readonly (number | string)[] }
+  | { op: 'gt' | 'ge' | 'lt' | 'le'; v: number | string }
+  | { op: 'like'; v: string };
+export type Where = Record<string, Cond> & { $raw?: { src: string; params?: Params } };
+
+export const ci = (v: string): Cond => ({ op: 'ci', v });
+export const ne = (v: Param): Cond => ({ op: 'ne', v });
+export const isNull: Cond = { op: 'null' };
+export const notNull: Cond = { op: 'notnull' };
+export const oneOf = (v: readonly (number | string)[]): Cond => ({ op: 'in', v });
+export const noneOf = (v: readonly (number | string)[]): Cond => ({ op: 'notin', v });
+export const gt = (v: number | string): Cond => ({ op: 'gt', v });
+export const ge = (v: number | string): Cond => ({ op: 'ge', v });
+export const lt = (v: number | string): Cond => ({ op: 'lt', v });
+export const le = (v: number | string): Cond => ({ op: 'le', v });
+/** SQL LIKE: `%` any run, `_` one character. Case-sensitive, as Rayforce's `like`. */
+export const like = (v: string): Cond => ({ op: 'like', v });
+/** A Rayfall condition over the table's columns, with its own parameters. */
+export const raw = (src: string, params?: Params): Where => ({ $raw: { src, params } } as Where);
+
+export type Order = string | readonly (readonly [string, 'asc' | 'desc'])[];
+export interface FindOptions { order?: Order; limit?: number; cols?: string[] }
+
+/** Where the shared library is: `KINETIC_RAYFORCE_LIB`, the images' place, or the developer's build (scripts/rayforce.sh). */
+export function rayLibrary(): string {
+  const candidates = [process.env.KINETIC_RAYFORCE_LIB, '/usr/local/lib/kinetic/librayforce.so', join(homedir(), '.cache', 'kinetic', 'rayforce', 'librayforce.so')];
+  for (const c of candidates) if (c && existsSync(c)) return c;
+  throw new Error('librayforce.so was not found: build it with scripts/rayforce.sh, or set KINETIC_RAYFORCE_LIB');
+}
+
+let shared: Ray | null = null;
+let databases = 0;
+/** The process's runtime, started on first use. */
+export function runtime(): Ray {
+  if (shared === null) shared = openRay({ library: rayLibrary(), cores: Number(process.env.KINETIC_RAYFORCE_CORES ?? 2) });
+  return shared;
+}
+
+type Op = { t: string; put?: Row[]; del?: unknown[][] };
+
+/** SQLite's constraint errors, which the hub's code and tests know by their text. */
+export class ConstraintError extends Error {
+  constructor(message: string) { super(message); this.name = 'ConstraintError'; }
+}
+
+export interface RdbOptions {
+  /** The database's directory; without one it lives in memory only. */
+  dir?: string;
+  /** Checkpoint after this many committed transactions (default 20,000). */
+  checkpointEvery?: number;
+}
+
+export class Rdb {
+  readonly ray: Ray;
+  readonly prefix: string;
+  readonly dir: string | null;
+  private readonly counters = new Map<string, number>();
+  private depth = 0;
+  private ops: Op[] = [];
+  private undo: (() => void)[] = [];
+  private savedCounters: Map<string, number> | null = null;
+  private aof: Aof | null = null;
+  private gen = 0;
+  private sinceCheckpoint = 0;
+  private readonly checkpointEvery: number;
+  private closed = false;
+  private readonly sources = new Map<string, string>();
+  private paramSeq = 0;
+  private readonly encoder = new TextEncoder();
+  private readonly decoder = new TextDecoder();
+
+  constructor(options: RdbOptions = {}) {
+    this.ray = runtime();
+    this.prefix = `d${++databases}_`;
+    this.dir = options.dir ?? null;
+    this.checkpointEvery = options.checkpointEvery ?? 20_000;
+    if (this.dir === null) {
+      for (const spec of Object.values(TABLES)) this.create(spec);
+    } else {
+      this.openDir(this.dir);
+    }
+    for (const spec of Object.values(TABLES)) if (spec.autoinc) this.counters.set(spec.name, this.maxOf(spec.name, spec.autoinc));
+  }
+
+  /** The bound name of a table. */
+  t(table: string): string {
+    if (!(table in TABLES)) throw new Error(`no such table: ${table}`);
+    return this.prefix + table;
+  }
+
+  spec(table: string): TableSpec {
+    const spec = TABLES[table];
+    if (!spec) throw new Error(`no such table: ${table}`);
+    return spec;
+  }
+
+  // ---------- reading ----------
+
+  /** Source with `$table` and `:param` resolved; the parameters bound. */
+  private prepare(src: string, params: Params = {}): string {
+    const names: Record<string, string> = {};
+    for (const [k, v] of Object.entries(params)) {
+      if (!NAME.test(k)) throw new Error(`not a parameter name: ${k}`);
+      const bound = `${this.prefix}p_${k}`;
+      this.bindParam(bound, v);
+      names[k] = bound;
+    }
+    let out = this.sources.get(src);
+    if (out === undefined) {
+      out = src.replace(/\$([a-z_]+)/g, (_, t) => this.t(t));
+      this.sources.set(src, out);
+    }
+    return out.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, (m, k) => {
+      if (!(k in names)) throw new Error(`parameter :${k} was not given`);
+      return names[k]!;
+    });
+  }
+
+  private bindParam(name: string, v: Param): void {
+    if (Array.isArray(v)) {
+      const holder = `${name}_v`;
+      if (v.every((x) => typeof x === 'number')) this.ray.bind(holder, { v: { type: 'i64', data: BigInt64Array.from(v as number[], (x) => BigInt(Math.trunc(x))) } });
+      else this.ray.bind(holder, { v: { type: 'str', data: v.map((x) => String(x)) } });
+      this.ray.run(`(set ${name} (at ${holder} 'v))`);
+      return;
+    }
+    if (v === null || v === undefined) return this.ray.set(name, null);
+    if (typeof v === 'bigint') return this.ray.set(name, { type: 'i64', value: v });
+    if (typeof v === 'boolean') return this.ray.set(name, { type: 'i64', value: v ? 1n : 0n });
+    if (typeof v === 'number') return Number.isInteger(v) ? this.ray.set(name, { type: 'i64', value: BigInt(v) }) : this.ray.set(name, { type: 'f64', value: v });
+    return this.ray.set(name, { type: 'str', value: String(v) });
+  }
+
+  /** Evaluates Rayfall and gives its value as it comes. */
+  q(src: string, params?: Params): Value {
+    return this.ray.query(this.prepare(src, params));
+  }
+  /** Evaluates Rayfall for its effect. */
+  run(src: string, params?: Params): void {
+    this.ray.run(this.prepare(src, params));
+  }
+  /** A scalar result as a number (null for a null). */
+  num(src: string, params?: Params): number | null {
+    return scalar(this.q(src, params)) as number | null;
+  }
+
+  /** Rows of a query's table. Text columns of `table` that may be null read '' as null; so do those named in `nulls`. */
+  all<T = Row>(src: string, params?: Params, hint?: { table?: string; nulls?: string[] }): T[] {
+    const result = this.q(src, params);
+    if (result === null || typeof result !== 'object' || !('rows' in result)) throw new RayError('type', 'the query did not return a table');
+    return toRows(result as Table, nullableText(hint?.table, hint?.nulls)) as T[];
+  }
+  one<T = Row>(src: string, params?: Params, hint?: { table?: string; nulls?: string[] }): T | null {
+    return this.all<T>(src, params, hint)[0] ?? null;
+  }
+
+  /** The Rayfall selecting the rows of `table` that `where` admits. */
+  select(table: string, where: Where = {}, cols?: string[]): { src: string; params: Params } {
+    const { cond, params } = this.compileWhere(table, where);
+    const proj = cols && cols.length ? ' ' + cols.map((c) => `${c}: ${c}`).join(' ') : '';
+    const src = cond === null && !proj ? `$${table}` : `(select {from: $${table}${cond === null ? '' : ` where: ${cond}`}${proj}})`;
+    return { src, params };
+  }
+
+  find<T = Row>(table: string, where: Where = {}, options: FindOptions = {}): T[] {
+    let { src, params } = this.select(table, where, options.cols);
+    if (options.order !== undefined) {
+      const keys: (readonly [string, 'asc' | 'desc'])[] = typeof options.order === 'string' ? [[options.order, 'asc']] : [...options.order];
+      for (let i = keys.length - 1; i >= 0; i--) src = `(${keys[i]![1] === 'asc' ? 'xasc' : 'xdesc'} ${src} '${keys[i]![0]})`;
+    }
+    if (options.limit !== undefined) src = `(do (let r ${src}) (take r (min ${Math.max(0, Math.trunc(options.limit))} (count r))))`;
+    return this.all<T>(src, params, { table });
+  }
+  get<T = Row>(table: string, where: Where, options: Omit<FindOptions, 'limit'> = {}): T | null {
+    return this.find<T>(table, where, { ...options, limit: 1 })[0] ?? null;
+  }
+  count(table: string, where: Where = {}): number {
+    const { src, params } = this.select(table, where);
+    return Number(scalar(this.q(`(count ${src})`, params)) ?? 0);
+  }
+  exists(table: string, where: Where): boolean {
+    return this.count(table, where) > 0;
+  }
+
+  private compileWhere(table: string, where: Where): { cond: string | null; params: Params } {
+    const spec = this.spec(table);
+    const parts: string[] = [];
+    const params: Params = {};
+    const p = (v: Param): string => {
+      const name = `w${this.paramSeq++ % 1_000_000}`;
+      params[name] = v;
+      return `:${name}`;
+    };
+    for (const [col, c] of Object.entries(where)) {
+      if (col === '$raw') {
+        const r = c as unknown as { src: string; params?: Params };
+        Object.assign(params, r.params ?? {});
+        parts.push(r.src);
+        continue;
+      }
+      if (!spec.cols.some((x) => x.name === col)) throw new Error(`no such column: ${table}.${col}`);
+      if (c === null || c === undefined) { parts.push(`(nil? ${col})`); continue; }
+      if (typeof c !== 'object' || Array.isArray(c)) { parts.push(`(== ${col} ${p(c as Param)})`); continue; }
+      const cond = c as Exclude<Cond, Param>;
+      switch (cond.op) {
+        case 'ci': parts.push(`(== (lower ${col}) ${p(cond.v.toLowerCase())})`); break;
+        case 'ne': parts.push(cond.v === null ? `(not (nil? ${col}))` : `(!= ${col} ${p(cond.v)})`); break;
+        case 'null': parts.push(`(nil? ${col})`); break;
+        case 'notnull': parts.push(`(not (nil? ${col}))`); break;
+        case 'in': parts.push(cond.v.length === 0 ? '(== 0 1)' : `(in ${col} ${p(cond.v)})`); break;
+        case 'notin': parts.push(cond.v.length === 0 ? '(== 0 0)' : `(not (in ${col} ${p(cond.v)}))`); break;
+        case 'gt': parts.push(`(> ${col} ${p(cond.v)})`); break;
+        case 'ge': parts.push(`(>= ${col} ${p(cond.v)})`); break;
+        case 'lt': parts.push(`(< ${col} ${p(cond.v)})`); break;
+        case 'le': parts.push(`(<= ${col} ${p(cond.v)})`); break;
+        case 'like': parts.push(`(like ${col} ${p(likePattern(cond.v))})`); break;
+      }
+    }
+    const cond = parts.length === 0 ? null : parts.length === 1 ? parts[0]! : `(and ${parts.join(' ')})`;
+    return { cond, params };
+  }
+
+  // ---------- writing ----------
+
+  /** Runs `fn` as one transaction: all of its writes, or none. Nested calls join the outer one. */
+  tx<T>(fn: () => T): T {
+    if (this.depth > 0) return fn();
+    this.depth++;
+    this.ops = [];
+    this.undo = [];
+    this.savedCounters = new Map(this.counters);
+    try {
+      const result = fn();
+      this.commitTx();
+      return result;
+    } catch (err) {
+      for (let i = this.undo.length - 1; i >= 0; i--) {
+        try { this.undo[i]!(); } catch { /* the next undo still runs */ }
+      }
+      if (this.savedCounters) for (const [k, v] of this.savedCounters) this.counters.set(k, v);
+      throw err;
+    } finally {
+      this.depth--;
+      this.ops = [];
+      this.undo = [];
+      this.savedCounters = null;
+    }
+  }
+
+  private write<T>(fn: () => T): T {
+    return this.depth > 0 ? fn() : this.tx(fn);
+  }
+
+  private commitTx(): void {
+    if (this.ops.length === 0 || this.aof === null) return;
+    this.aof.append(this.encoder.encode(JSON.stringify(this.ops)));
+    this.aof.commit();
+    if (++this.sinceCheckpoint >= this.checkpointEvery) this.pendingCheckpoint = true;
+  }
+  private pendingCheckpoint = false;
+
+  /** Inserts a row. `or: 'ignore'` skips a row whose key or unique columns are taken; `or: 'replace'` removes the rows in the way first. */
+  insert(table: string, row: Row, options: { or?: 'ignore' | 'replace' } = {}): { changes: number; id: number } {
+    return this.write(() => {
+      const spec = this.spec(table);
+      const full = this.complete(spec, row);
+      const clash = this.clashes(spec, full, null);
+      if (clash.length) {
+        if (options.or === 'ignore') return { changes: 0, id: 0 };
+        if (options.or === 'replace') this.removeRows(spec, clash);
+        else throw new ConstraintError(`UNIQUE constraint failed: ${table}`);
+      }
+      this.putRows(spec, [full], []);
+      return { changes: 1, id: spec.autoinc ? Number(full[spec.autoinc]) : 0 };
+    });
+  }
+
+  /**
+   * INSERT ... ON CONFLICT (key) DO UPDATE: a row whose key is taken updates that row instead,
+   * with the columns `update` names (default: every column the row gives), or what `update` returns.
+   */
+  upsert(table: string, row: Row, update?: string[] | ((old: Row, row: Row) => Row | null)): { changes: number; id: number } {
+    return this.write(() => {
+      const spec = this.spec(table);
+      const key: Where = {};
+      for (const k of spec.key) {
+        if (row[k] === undefined) return this.insert(table, row);
+        key[k] = row[k];
+      }
+      const old = this.get(table, key);
+      if (old === null) return this.insert(table, row);
+      let set: Row | null;
+      if (typeof update === 'function') set = update(old, row);
+      else set = Object.fromEntries((update ?? Object.keys(row).filter((k) => !spec.key.includes(k))).map((k) => [k, row[k]]));
+      if (set === null || Object.keys(set).length === 0) return { changes: 0, id: spec.autoinc ? Number(old[spec.autoinc]) : 0 };
+      this.update(table, key, set);
+      return { changes: 1, id: spec.autoinc ? Number(old[spec.autoinc]) : 0 };
+    });
+  }
+
+  /** Updates the rows `where` admits with `set` (or what it returns for each row); returns how many. */
+  update(table: string, where: Where, set: Row | ((row: Row) => Row | null)): number {
+    return this.write(() => {
+      const spec = this.spec(table);
+      const rows = this.find(table, where);
+      if (rows.length === 0) return 0;
+      const next: Row[] = [];
+      const old: Row[] = [];
+      for (const r of rows) {
+        const change = typeof set === 'function' ? set(r) : set;
+        if (change === null) continue;
+        const merged = this.check(spec, { ...r, ...change });
+        old.push(r);
+        next.push(merged);
+      }
+      if (next.length === 0) return 0;
+      for (let i = 0; i < next.length; i++) {
+        const clash = this.clashes(spec, next[i]!, old[i]!);
+        if (clash.length) throw new ConstraintError(`UNIQUE constraint failed: ${table}`);
+      }
+      const keyChanged = next.some((r, i) => spec.key.some((k) => r[k] !== old[i]![k]));
+      if (keyChanged) {
+        this.removeRows(spec, old);
+        this.putRows(spec, next, []);
+      } else {
+        this.putRows(spec, next, old);
+      }
+      return next.length;
+    });
+  }
+
+  /** Deletes the rows `where` admits; returns how many. */
+  delete(table: string, where: Where = {}): number {
+    return this.write(() => {
+      const spec = this.spec(table);
+      const rows = this.find(table, where);
+      if (rows.length) this.removeRows(spec, rows);
+      return rows.length;
+    });
+  }
+
+  /** The next value of a table's autoincrement column, as SQLite would give it. */
+  private nextId(spec: TableSpec): number {
+    const n = (this.counters.get(spec.name) ?? 0) + 1;
+    this.counters.set(spec.name, n);
+    return n;
+  }
+
+  /** The row with defaults filled in and its autoincrement column given. */
+  private complete(spec: TableSpec, row: Row): Row {
+    for (const k of Object.keys(row)) if (!spec.cols.some((c) => c.name === k)) throw new Error(`table ${spec.name} has no column named ${k}`);
+    const out: Row = {};
+    for (const c of spec.cols) {
+      let v = row[c.name];
+      if (v === undefined) v = c.default !== undefined ? c.default : null;
+      out[c.name] = v;
+    }
+    if (spec.autoinc) {
+      const v = out[spec.autoinc];
+      if (v === null || v === undefined) out[spec.autoinc] = this.nextId(spec);
+      else if (Number(v) > (this.counters.get(spec.name) ?? 0)) this.counters.set(spec.name, Number(v));
+    }
+    return this.check(spec, out);
+  }
+
+  private check(spec: TableSpec, row: Row): Row {
+    for (const c of spec.cols) {
+      const v = row[c.name];
+      if (typeof v === 'boolean') row[c.name] = v ? 1 : 0;
+      if ((row[c.name] === null || row[c.name] === undefined) && c.notNull) throw new ConstraintError(`NOT NULL constraint failed: ${spec.name}.${c.name}`);
+      if (row[c.name] !== null && row[c.name] !== undefined) {
+        if (c.type === 'text' && typeof row[c.name] !== 'string') row[c.name] = String(row[c.name]);
+        if (c.type === 'int' && typeof row[c.name] !== 'number') {
+          const n = Number(row[c.name]);
+          if (!Number.isFinite(n)) throw new ConstraintError(`cannot store ${typeof row[c.name]} value in INTEGER column ${spec.name}.${c.name}`);
+          row[c.name] = n;
+        }
+      }
+    }
+    return row;
+  }
+
+  /** Rows already in the table that `row` would clash with on its key or a unique rule; `self` is the row being changed. */
+  private clashes(spec: TableSpec, row: Row, self: Row | null): Row[] {
+    const out: Row[] = [];
+    const same = (r: Row) => self !== null && spec.key.every((k) => r[k] === self[k]);
+    const keyWhere: Where = {};
+    for (const k of spec.key) keyWhere[k] = row[k];
+    for (const r of this.find(spec.name, keyWhere)) if (!same(r)) out.push(r);
+    for (const u of spec.uniques ?? []) {
+      if (u.where && !u.where(row)) continue;
+      const w: Where = {};
+      let skip = false;
+      for (const c of u.cols) {
+        if (row[c] === null || row[c] === undefined) { skip = true; break; }
+        w[c] = u.lower?.includes(c) ? ci(String(row[c])) : row[c];
+      }
+      if (skip) continue;
+      for (const r of this.find(spec.name, w)) if (!same(r) && (!u.where || u.where(r)) && !out.some((o) => spec.key.every((k) => o[k] === r[k]))) out.push(r);
+    }
+    return out;
+  }
+
+  /** Puts rows (by key) and records it; `old` are their rows before, for undo (none: they were new). */
+  private putRows(spec: TableSpec, rows: Row[], old: Row[]): void {
+    this.applyPut(spec, rows);
+    this.ops.push({ t: spec.name, put: rows });
+    if (old.length) this.undo.push(() => this.applyPut(spec, old));
+    else this.undo.push(() => this.applyDel(spec, rows.map((r) => spec.key.map((k) => r[k]))));
+  }
+
+  private removeRows(spec: TableSpec, rows: Row[]): void {
+    const keys = rows.map((r) => spec.key.map((k) => r[k]));
+    this.applyDel(spec, keys);
+    this.ops.push({ t: spec.name, del: keys });
+    this.undo.push(() => this.applyPut(spec, rows));
+  }
+
+  private applyPut(spec: TableSpec, rows: Row[]): void {
+    if (rows.length === 0) return;
+    const holder = `${this.prefix}w_rows`;
+    this.ray.bind(holder, columnsOf(spec, rows));
+    this.ray.run(`(upsert '${this.t(spec.name)} ${spec.key.length} ${holder})`);
+  }
+
+  private applyDel(spec: TableSpec, keys: unknown[][]): void {
+    if (keys.length === 0) return;
+    const t = this.t(spec.name);
+    if (spec.key.length === 1) {
+      const name = `${this.prefix}w_keys`;
+      this.bindParam(name, keys.map((k) => k[0] as number | string));
+      this.ray.run(`(delete {from: '${t} where: (in ${spec.key[0]} ${name})})`);
+      return;
+    }
+    for (const k of keys) {
+      const conds = spec.key.map((col, i) => {
+        const name = `${this.prefix}w_k${i}`;
+        this.bindParam(name, k[i] as Param);
+        return `(== ${col} ${name})`;
+      });
+      this.ray.run(`(delete {from: '${t} where: (and ${conds.join(' ')})})`);
+    }
+  }
+
+  /** Applies one committed record of the AOF. */
+  private replay(ops: Op[]): void {
+    for (const op of ops) {
+      const spec = this.spec(op.t);
+      if (op.put) {
+        this.applyPut(spec, op.put);
+        if (spec.autoinc) for (const r of op.put) if (Number(r[spec.autoinc]) > (this.counters.get(spec.name) ?? 0)) this.counters.set(spec.name, Number(r[spec.autoinc]));
+      }
+      if (op.del) this.applyDel(spec, op.del);
+    }
+  }
+
+  // ---------- tables on disk ----------
+
+  private create(spec: TableSpec): void {
+    this.ray.bind(this.t(spec.name), columnsOf(spec, []));
+  }
+
+  private maxOf(table: string, col: string): number {
+    const v = scalar(this.ray.query(`(max (at ${this.t(table)} '${col}))`));
+    return typeof v === 'number' ? v : 0;
+  }
+
+  private openDir(dir: string): void {
+    mkdirSync(dir, { recursive: true });
+    const current = join(dir, 'CURRENT');
+    this.gen = existsSync(current) ? Number(readFileSync(current, 'utf8').trim()) : 0;
+    const genDir = join(dir, `gen-${this.gen}`);
+    for (const spec of Object.values(TABLES)) {
+      const at = join(genDir, spec.name);
+      if (existsSync(join(at, '.d'))) {
+        this.ray.run(`(set ${this.t(spec.name)} (.db.splayed.get "${at}/" "${join(genDir, 'sym')}"))`);
+        this.ensureColumns(spec);
+      } else {
+        this.create(spec);
+      }
+    }
+    for (const spec of Object.values(TABLES)) if (spec.autoinc) this.counters.set(spec.name, this.maxOf(spec.name, spec.autoinc));
+    const aofDir = join(genDir, 'aof');
+    this.ray.scan(aofDir, 0, (_lsn, payload) => this.replay(JSON.parse(this.decoder.decode(payload)) as Op[]));
+    this.aof = this.ray.aof(aofDir);
+    // Generations before this one are done with.
+    for (const name of readdirSync(dir)) {
+      const m = name.match(/^gen-(\d+)$/);
+      if (m && Number(m[1]) !== this.gen) rmSync(join(dir, name), { recursive: true, force: true });
+    }
+  }
+
+  /** A table saved by an older layout gets the columns this one added, empty. */
+  private ensureColumns(spec: TableSpec): void {
+    const t = this.t(spec.name);
+    const have = this.ray.query(`(key ${t})`);
+    const names = Array.isArray(have) ? (have as string[]) : [];
+    const missing = spec.cols.filter((c) => !names.includes(c.name));
+    const order = spec.cols.map((c) => c.name);
+    if (missing.length === 0 && names.join(',') === order.join(',')) return;
+    const rows = this.all(t, {}, { table: spec.name });
+    this.ray.bind(t, columnsOf(spec, rows));
+  }
+
+  /** Writes every table into the next generation, then makes it current. */
+  checkpoint(): void {
+    if (this.dir === null) return;
+    if (this.depth > 0) throw new Error('a checkpoint may not run inside a transaction');
+    const next = this.gen + 1;
+    const stage = join(this.dir, `.stage-${next}`);
+    rmSync(stage, { recursive: true, force: true });
+    mkdirSync(stage, { recursive: true });
+    for (const spec of Object.values(TABLES)) {
+      this.ray.run(`(.db.splayed.set "${join(stage, spec.name)}/" ${this.t(spec.name)} "${join(stage, 'sym')}")`);
+    }
+    const genDir = join(this.dir, `gen-${next}`);
+    renameSync(stage, genDir);
+    syncDir(this.dir);
+    // The new generation's AOF exists before CURRENT names it.
+    const aof = this.ray.aof(join(genDir, 'aof'));
+    aof.commit();
+    const tmp = join(this.dir, 'CURRENT.tmp');
+    writeFileSync(tmp, `${next}\n`);
+    const fd = openSync(tmp, 'r');
+    fsyncSync(fd);
+    closeSync(fd);
+    renameSync(tmp, join(this.dir, 'CURRENT'));
+    syncDir(this.dir);
+    this.aof?.close();
+    this.aof = aof;
+    rmSync(join(this.dir, `gen-${this.gen}`), { recursive: true, force: true });
+    this.gen = next;
+    this.sinceCheckpoint = 0;
+    this.pendingCheckpoint = false;
+    // Map the tables just written: memory goes back to the files.
+    for (const spec of Object.values(TABLES)) this.ray.run(`(set ${this.t(spec.name)} (.db.splayed.get "${join(genDir, spec.name)}/" "${join(genDir, 'sym')}"))`);
+  }
+
+  /** Checkpoints when enough has been written since the last one. Called between transactions. */
+  maybeCheckpoint(): void {
+    if (this.pendingCheckpoint && this.depth === 0) this.checkpoint();
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.aof?.close();
+    this.aof = null;
+    for (const spec of Object.values(TABLES)) this.ray.run(`(set ${this.t(spec.name)} null)`);
+  }
+}
+
+function syncDir(dir: string): void {
+  try { const fd = openSync(dir, 'r'); fsyncSync(fd); closeSync(fd); } catch { /* not every system syncs a directory */ }
+}
+
+/** SQL LIKE to Rayforce's glob: `%` is `*`, `_` is `?`; glob's own metacharacters are escaped. */
+export function likePattern(sql: string): string {
+  let out = '';
+  for (const ch of sql) {
+    if (ch === '%') out += '*';
+    else if (ch === '_') out += '?';
+    else if (ch === '*' || ch === '?' || ch === '[' || ch === ']' || ch === '\\') out += `\\${ch}`;
+    else out += ch;
+  }
+  return out;
+}
+
+/** Columns for a table's rows, typed by its spec, in its column order. */
+export function columnsOf(spec: TableSpec, rows: Row[]): Record<string, Column> {
+  const out: Record<string, Column> = {};
+  for (const c of spec.cols) out[c.name] = column(c, rows.map((r) => r[c.name]));
+  return out;
+}
+
+function column(c: Col, values: unknown[]): Column {
+  switch (c.type) {
+    case 'int':
+      return { type: 'i64', data: BigInt64Array.from(values, (v) => (v === null || v === undefined ? I64_NULL : BigInt(Math.trunc(Number(v))))) };
+    case 'real':
+      return { type: 'f64', data: Float64Array.from(values, (v) => (v === null || v === undefined ? NaN : Number(v))) };
+    case 'text':
+      return { type: 'str', data: values.map((v) => (v === null || v === undefined ? '' : String(v))) };
+  }
+}
+
+/** Text columns that read '' as null. */
+function nullableText(table?: string, extra?: string[]): Set<string> {
+  const out = new Set<string>(extra ?? []);
+  if (table && TABLES[table]) for (const c of TABLES[table]!.cols) if (c.type === 'text' && !c.notNull) out.add(c.name);
+  return out;
+}
+
+/** A table's rows as objects: numbers, strings and nulls, as SQLite gave them. */
+export function toRows(t: Table, nulls: Set<string>): Row[] {
+  const out: Row[] = Array.from({ length: t.rows }, () => ({}));
+  for (const name of t.names) {
+    const col = t.columns[name]!;
+    for (let i = 0; i < t.rows; i++) out[i]![name] = cell(col, i, nulls.has(name));
+  }
+  return out;
+}
+
+function cell(col: unknown, i: number, nullText: boolean): unknown {
+  if (col instanceof BigInt64Array) { const v = col[i]!; return v === I64_NULL ? null : Number(v); }
+  if (col instanceof Float64Array || col instanceof Float32Array) { const v = col[i]!; return Number.isNaN(v) ? null : v; }
+  if (col instanceof Int32Array || col instanceof Int16Array || col instanceof Uint8Array) return col[i];
+  if (Array.isArray(col)) {
+    const v = col[i];
+    if (typeof v === 'string') return v === '' && nullText ? null : v;
+    if (typeof v === 'bigint') return v === I64_NULL ? null : Number(v);
+    return v ?? null;
+  }
+  return null;
+}
+
+/** An atom as a plain value: integers as numbers, nulls as null. */
+export function scalar(v: Value): string | number | boolean | null {
+  if (v === null) return null;
+  if (typeof v === 'bigint') return v === I64_NULL ? null : Number(v);
+  if (typeof v === 'number') return Number.isNaN(v) ? null : v;
+  if (typeof v === 'string' || typeof v === 'boolean') return v;
+  if (ArrayBuffer.isView(v) || Array.isArray(v)) {
+    const arr = v as unknown as ArrayLike<unknown>;
+    return arr.length === 0 ? null : scalar(arr[0] as Value);
+  }
+  return null;
+}
