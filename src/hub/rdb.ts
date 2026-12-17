@@ -17,7 +17,7 @@ import { TABLES, type Col, type TableSpec } from './tables';
 //
 // The library has one runtime for a process, so every database of the process shares it: each
 // binds its tables under its own prefix (`d3_task`). Source names a table as `$task` and a
-// parameter as `:name`; parameters are bound as values, never written into source.
+// parameter as `@name`; parameters are bound as values, never written into source.
 
 const I64_NULL = -9223372036854775808n;
 
@@ -131,7 +131,7 @@ export class Rdb {
 
   // ---------- reading ----------
 
-  /** Source with `$table` and `:param` resolved; the parameters bound. */
+  /** Source with `$table` and `@param` resolved; the parameters bound. */
   private prepare(src: string, params: Params = {}): string {
     const names: Record<string, string> = {};
     for (const [k, v] of Object.entries(params)) {
@@ -145,8 +145,8 @@ export class Rdb {
       out = src.replace(/\$([a-z_]+)/g, (_, t) => this.t(t));
       this.sources.set(src, out);
     }
-    return out.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, (m, k) => {
-      if (!(k in names)) throw new Error(`parameter :${k} was not given`);
+    return out.replace(/@([A-Za-z_][A-Za-z0-9_]*)/g, (m, k) => {
+      if (!(k in names)) throw new Error(`parameter @${k} was not given`);
       return names[k]!;
     });
   }
@@ -224,7 +224,7 @@ export class Rdb {
     const p = (v: Param): string => {
       const name = `w${this.paramSeq++ % 1_000_000}`;
       params[name] = v;
-      return `:${name}`;
+      return `@${name}`;
     };
     for (const [col, c] of Object.entries(where)) {
       if (col === '$raw') {

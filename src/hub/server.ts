@@ -1,6 +1,6 @@
 import type {UpdateControl} from './update-control';
 import {hostUpdater} from './updater';
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import type {Server} from 'bun';
 import {pairing} from './device-pair';
 import {operatorAccess} from './operator-auth';
@@ -8,7 +8,7 @@ import {admits,githubPairing,type Policy} from './github-pair';
 import {api} from './api';
 import {githubApp as makeApp,type GitHubApp} from './github-app';
 import {checkOrigin} from './origin';
-import {migrate} from './schema';
+import {seed} from './seed';
 import {installCatalog} from './catalog';
 import {installRules} from './rule-catalog';
 import {pipeline as makePipeline,willAutopublish} from './pipeline';
@@ -53,7 +53,7 @@ export {checkOrigin};
 export type Options={
  // Hub updates for the board and MCP: a control, or the host updater's directory (updater.ts).
  updates?:UpdateControl|{dir:string},
- db:Database,
+ db:Rdb,
  origin:string,           // public https origin, for example https://kinetic.example.org
  verifier:string,         // SHA-256 hex of the operator's random 64-hex password
  trustProxy?:boolean,     // take the client address from the proxy's X-Forwarded-For
@@ -120,8 +120,8 @@ function rateLimiter(now:()=>number){
 
 export function createHub(options:Options){
  const origin=checkOrigin(options.origin);
- migrate(options.db);
  const now=options.now??Date.now;
+ seed(options.db);
  const log=options.log??(line=>console.log(JSON.stringify(line)));
  const shutdown=new AbortController();
  const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal});

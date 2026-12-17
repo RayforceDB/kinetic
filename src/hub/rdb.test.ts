@@ -82,7 +82,7 @@ describe('rdb in memory', () => {
     const db = new Rdb();
     db.insert('task', task());
     db.insert('task', task({ number: 2, state: 'done' }));
-    const rows = db.all('(select {from: $task where: (== state :s) n: number})', { s: 'done' });
+    const rows = db.all('(select {from: $task where: (== state @s) n: number})', { s: 'done' });
     expect(rows).toEqual([{ n: 2 }]);
     expect(db.num('(count $task)')).toBe(2);
     db.close();
