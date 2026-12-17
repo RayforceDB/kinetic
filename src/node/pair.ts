@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import {createPrivateKey,createPublicKey,generateKeyPairSync,type KeyObject} from 'node:crypto';
 import {chmodSync,existsSync,readFileSync,rmSync,writeFileSync,statSync} from 'node:fs';
 import {hostname} from 'node:os';
@@ -22,21 +22,15 @@ export function checkHub(value:string):string{
  if((url.protocol!=='https:'&&!local)||url.username||url.password||url.origin!==value.replace(/\/$/,''))throw Error('hub');
  return url.origin;
 }
-const TABLE='CREATE TABLE IF NOT EXISTS device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL,login TEXT,hub TEXT)';
-function init(db:Database){
- db.run(TABLE);
- for(const col of ['login','hub'])if(!db.query("SELECT 1 FROM pragma_table_info('device') WHERE name=?").get(col))db.run(`ALTER TABLE device ADD COLUMN ${col} TEXT`);
-}
 export type Device={account:string,publicKey:string,approved:boolean,login:string|null,hub:string|null};
-export function device(db:Database):Device|null{
- init(db);
- const r=db.query('SELECT account,publicKey,approved,login,hub FROM device').get() as {account:string,publicKey:string,approved:number,login:string|null,hub:string|null}|null;
+export function device(db:Rdb):Device|null{
+ const r=db.get<{account:string,publicKey:string,approved:number,login:string|null,hub:string|null}>('device',{},{cols:['account','publicKey','approved','login','hub']});
  return r?{...r,approved:!!r.approved}:null;
 }
-export const paired=(db:Database)=>!!device(db)?.approved;
-export const login=(db:Database)=>device(db)?.login??undefined;
+export const paired=(db:Rdb)=>!!device(db)?.approved;
+export const login=(db:Rdb)=>device(db)?.login??undefined;
 /** The hub: the one the key was registered with, otherwise KINETIC_HUB, otherwise the default. */
-export function hub(db:Database,requested:string|undefined=process.env.KINETIC_HUB):string{
+export function hub(db:Rdb,requested:string|undefined=process.env.KINETIC_HUB):string{
  const wanted=requested?checkHub(requested):undefined,d=device(db);
  const stored=d?(d.hub&&MOVED[d.hub])||d.hub||DEFAULT_HUB:null;
  if(stored&&wanted&&stored!==wanted)throw new HubMismatch(stored,wanted);
@@ -52,7 +46,7 @@ export function readKey(dir:string):KeyObject|null{
  try{return createPrivateKey(readFileSync(file,'utf8'))}catch{return null}
 }
 /** The paired key, checked against the device row. Throws 'key' when it is gone or does not match. */
-export function deviceKey(db:Database,dir:string):{publicKey:string,key:KeyObject}{
+export function deviceKey(db:Rdb,dir:string):{publicKey:string,key:KeyObject}{
  const d=device(db),key=readKey(dir);
  if(!d?.approved)throw Error('unpaired');
  if(!key||spki(key)!==d.publicKey)throw Error('key');
@@ -77,15 +71,14 @@ export type PairIO={post:Post,say:(s:string)=>void,wait:()=>Promise<void>,origin
  * Pairs this node: makes a key if there is none (or an unpaired one does not match), asks the hub
  * for a GitHub device code and waits for the approval. A paired node is left as it is.
  */
-export async function pair(db:Database,dir:string,io:PairIO){
- init(db);
+export async function pair(db:Rdb,dir:string,io:PairIO){
  let d=device(db);
  if(d?.approved){if(readKey(dir)&&spki(readKey(dir)!)===d.publicKey)return;throw Error('key')}
  let key=readKey(dir);
  if(!d||!key||spki(key)!==d.publicKey){
   const pairKey=generateKeyPairSync('ed25519');key=pairKey.privateKey;
   writeFileSync(join(dir,KEY_FILE),key.export({format:'pem',type:'pkcs8'}).toString(),{mode:0o600});chmodSync(join(dir,KEY_FILE),0o600);
-  db.run('INSERT OR REPLACE INTO device(id,account,publicKey,approved,hub) VALUES(1,?,?,0,?)',[crypto.randomUUID(),spki(key),io.origin]);
+  db.insert('device',{id:1,account:crypto.randomUUID(),publicKey:spki(key),approved:0,hub:io.origin},{or:'replace'});
   d=device(db)!;
  }
  const publicKey=d.publicKey;
@@ -98,7 +91,7 @@ export async function pair(db:Database,dir:string,io:PairIO){
  for(let i=0;i<300;i++){
   await io.wait();const {state,login,reason}=await io.post('/pair/status',{publicKey,code});
   if(state==='approved'){
-   db.run('UPDATE device SET approved=1,login=? WHERE publicKey=?',[typeof login==='string'&&/^[A-Za-z0-9-]{1,39}$/.test(login)?login:null,publicKey]);return;
+   db.update('device',{publicKey},{approved:1,login:typeof login==='string'&&/^[A-Za-z0-9-]{1,39}$/.test(login)?login:null});return;
   }
   if(state==='refused')throw new Refused(typeof reason==='string'?reason.replace(/[^a-z-]/g,'').slice(0,40)||'policy':'policy');
   if(state!=='pending')break;
@@ -106,9 +99,8 @@ export async function pair(db:Database,dir:string,io:PairIO){
  throw Error('pair');
 }
 /** Forgets the key and the pairing. Task history and settings stay. */
-export function reset(db:Database,dir:string):'none'|'reset'{
- init(db);
+export function reset(db:Rdb,dir:string):'none'|'reset'{
  const had=!!device(db)||existsSync(join(dir,KEY_FILE));
- db.run('DELETE FROM device');rmSync(join(dir,KEY_FILE),{force:true});
+ db.delete('device');rmSync(join(dir,KEY_FILE),{force:true});
  return had?'reset':'none';
 }

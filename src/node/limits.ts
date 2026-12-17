@@ -1,17 +1,21 @@
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import {startedOn} from './task-ledger';
 
 // Contributor limits: when this computer takes new work, and how much per day. Only the local
 // contributor sets them (kinetic limits). When active hours end, the node tells its hub it has no
 // capacity and running agents hand their work back with its journal and changes. The daily cap
-// only stops new work. A missing table means no limits.
+// only stops new work. No row means no limits.
 export type Hours={start:number,end:number}; // minutes after local midnight; end may be before start
 export type Limits={hours:Hours|null,daily:number|null};
 export const MAX_DAILY=10000;
 
-const TABLE='CREATE TABLE IF NOT EXISTS node_limits(id INTEGER PRIMARY KEY CHECK(id=1),hours_start INTEGER,hours_end INTEGER,daily INTEGER,'+
- 'CHECK((hours_start IS NULL)=(hours_end IS NULL)),CHECK(hours_start IS NULL OR (hours_start BETWEEN 0 AND 1439 AND hours_end BETWEEN 0 AND 1439 AND hours_start<>hours_end)),'+
- `CHECK(daily IS NULL OR daily BETWEEN 1 AND ${MAX_DAILY}))`;
+// One row, node_limits id 1 (tables.ts). Hours are both set or both not, whole minutes of the day
+// and not the same; a daily cap is from 1 to MAX_DAILY, or none. write() refuses anything else.
+const minute=(m:unknown)=>Number.isInteger(m)&&(m as number)>=0&&(m as number)<=1439;
+function valid(l:Limits){
+ if(l.hours&&(!minute(l.hours.start)||!minute(l.hours.end)||l.hours.start===l.hours.end))return false;
+ return l.daily===null||(Number.isInteger(l.daily)&&l.daily>=1&&l.daily<=MAX_DAILY);
+}
 
 const clock=(m:number)=>`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
 export const formatHours=(h:Hours)=>`${clock(h.start)}-${clock(h.end)}`;
@@ -30,26 +34,25 @@ export function parseDaily(text:string):number{
  return Number(text);
 }
 
-export function readLimits(db:Database):Limits{
- let row:{hours_start:number|null,hours_end:number|null,daily:number|null}|null;
- try{row=db.query('SELECT hours_start,hours_end,daily FROM node_limits').get() as typeof row}
- catch(e){if(/no such table/.test(String((e as Error)?.message)))return {hours:null,daily:null};throw e}
+export function readLimits(db:Rdb):Limits{
+ const row=db.get<{hours_start:number|null,hours_end:number|null,daily:number|null}>('node_limits',{},{cols:['hours_start','hours_end','daily']});
  if(!row)return {hours:null,daily:null};
  return {hours:row.hours_start===null||row.hours_end===null?null:{start:row.hours_start,end:row.hours_end},daily:row.daily};
 }
-export function setHours(db:Database,hours:Hours|null):Limits{return write(db,{hours})}
-export function setDaily(db:Database,daily:number|null):Limits{
+export function setHours(db:Rdb,hours:Hours|null):Limits{return write(db,{hours})}
+export function setDaily(db:Rdb,daily:number|null):Limits{
  if(daily!==null&&(!Number.isInteger(daily)||daily<0||daily>MAX_DAILY))throw Error('Invalid daily cap');
  return write(db,{daily:daily||null}); // 0 means no cap
 }
-function write(db:Database,change:Partial<Limits>){
- if(db.inTransaction)throw Error('Independent commit required');
- db.run('PRAGMA busy_timeout=2000');
- db.transaction(()=>{
-  db.run(TABLE);
+// Rdb keeps whether a transaction is open to itself; a write here must commit on its own.
+const inTransaction=(db:Rdb)=>db.inTransaction;
+function write(db:Rdb,change:Partial<Limits>){
+ if(inTransaction(db))throw Error('Independent commit required');
+ db.tx(()=>{
   const next={...readLimits(db),...change};
-  db.run('INSERT OR REPLACE INTO node_limits(id,hours_start,hours_end,daily) VALUES(1,?,?,?)',[next.hours?.start??null,next.hours?.end??null,next.daily]);
- }).immediate();
+  if(!valid(next))throw Error('Invalid limits');
+  db.insert('node_limits',{id:1,hours_start:next.hours?.start??null,hours_end:next.hours?.end??null,daily:next.daily},{or:'replace'});
+ });
  return readLimits(db);
 }
 
@@ -62,7 +65,7 @@ export function insideHours(hours:Hours|null,now:Date){
 
 export type LimitState={hours:Hours|null,daily:number|null,inside:boolean,today:number,ok:boolean,reason?:'hours'|'daily'};
 /** Whether a new task may start now, and why not. */
-export function limitState(db:Database,now=new Date()):LimitState{
+export function limitState(db:Rdb,now=new Date()):LimitState{
  const {hours,daily}=readLimits(db);
  const inside=insideHours(hours,now),today=startedOn(db,now);
  const reason=!inside?'hours':daily&&today>=daily?'daily':undefined;

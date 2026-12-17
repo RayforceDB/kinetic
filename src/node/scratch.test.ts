@@ -1,12 +1,12 @@
 import {afterEach,beforeEach,expect,test,spyOn} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {existsSync,linkSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {taskScratch} from './scratch';
 import {assignment,fixtureRepo} from './fixtures';
 import {runAgent} from './agent-run';
 
-let state:string,db:Database,scratch:ReturnType<typeof taskScratch>;
+let state:string,db:Rdb,scratch:ReturnType<typeof taskScratch>;
 const previous=process.env.KINETIC_ALLOW_CLEANUP;
 const previousAuto=process.env.KINETIC_AUTO_CLEANUP;
 const linux=test.skipIf(process.platform!=='linux');
@@ -14,7 +14,7 @@ beforeEach(()=>{
  delete process.env.KINETIC_AUTO_CLEANUP;
  state=mkdtempSync(join(import.meta.dir,'.scratch-test-'));
  process.env.KINETIC_ALLOW_CLEANUP='1';
- db=new Database(':memory:');scratch=taskScratch(db,state);
+ db=new Rdb();scratch=taskScratch(db,state);
 });
 afterEach(()=>{
  if(previousAuto===undefined)delete process.env.KINETIC_AUTO_CLEANUP;else process.env.KINETIC_AUTO_CLEANUP=previousAuto;
@@ -52,7 +52,7 @@ linux('superseded, expanded and changed snapshots fail before any deletion',asyn
 linux('linked files, forged paths and nested or ancestor symlink swaps are not candidates',async()=>{
  const target=join(state,'valuable');writeFileSync(target,'keep');
  const a=scratch.begin()!,b=scratch.begin()!;symlinkSync(target,join(a.temp,'link'));linkSync(target,join(b.temp,'link'));await a.complete();await b.complete();
- db.run('INSERT INTO completed_scratch VALUES(?,?,?)',['../valuable','bogus',1]);
+ db.insert('completed_scratch',{id:'../valuable',seal:'bogus',finished:1});
  const {preview,apply}=scratch.cleanup;expect((await preview()).count).toBe(0);
  const dir=await done(),p=await preview();renameSync(join(dir,'sub'),join(dir,'saved'));symlinkSync(state,join(dir,'sub'));
  expect((await apply(p.token)).status).toBe('stale');expect((await preview()).count).toBe(0);
@@ -81,10 +81,10 @@ linux('expired previews are refused even with no changes',async()=>{
 linux('swap after final inventory, during claim, cannot redirect deletion',async()=>{
  const dir=await done(),{preview,apply}=scratch.cleanup,p=await preview();
  const saved=join(state,'saved');
- const run=db.run.bind(db);
- const claim=spyOn(db,'run').mockImplementation((sql,...args)=>{
-  const result=run(sql,...args);
-  if(String(sql).startsWith('DELETE FROM completed_scratch')){renameSync(dir,saved);symlinkSync(saved,dir)}
+ const del=db.delete.bind(db);
+ const claim=spyOn(db,'delete').mockImplementation((table,...args)=>{
+  const result=del(table,...args);
+  if(table==='completed_scratch'){renameSync(dir,saved);symlinkSync(saved,dir)}
   return result;
  });
  try{expect(await apply(p.token)).toMatchObject({status:'partial',removed:0})}finally{claim.mockRestore()}
@@ -101,18 +101,22 @@ linux('auto needs both owner flags and leaves older previews, active and unknown
  process.env.KINETIC_AUTO_CLEANUP='1';delete process.env.KINETIC_ALLOW_CLEANUP;
  expect(scratch.begin()).toBeUndefined();process.env.KINETIC_ALLOW_CLEANUP='1';
  const active=scratch.begin()!,unknown=join(state,'task-temp-v1','unknown');mkdirSync(unknown);
- const query=spyOn(db,'query');
- try{expect(existsSync(await done())).toBe(false);expect(query).not.toHaveBeenCalled()}finally{query.mockRestore()}
+ // No scan of the records: a claim reads only its own record.
+ const find=spyOn(db,'find');
+ try{
+  expect(existsSync(await done())).toBe(false);
+  expect(find.mock.calls.filter(([table,where])=>table==='completed_scratch'&&!Object.keys(where??{}).length)).toEqual([]);
+ }finally{find.mockRestore()}
  for(const path of [older,active.temp,unknown])expect(existsSync(path)).toBe(true);
  expect(await scratch.cleanup.apply(p.token)).toMatchObject({status:'applied',removed:1});
 });
 linux('auto rechecks the seal after recording completion and cannot reseal changed data',async()=>{
  process.env.KINETIC_AUTO_CLEANUP='1';
  const a=scratch.begin()!,file=join(a.temp,'data');writeFileSync(file,'original');
- const run=db.run.bind(db);
- const insert=spyOn(db,'run').mockImplementation((sql,...args)=>{
-  const result=run(sql,...args);
-  if(String(sql).startsWith('INSERT INTO completed_scratch'))writeFileSync(file,'changed');
+ const put=db.insert.bind(db);
+ const insert=spyOn(db,'insert').mockImplementation((table,...args)=>{
+  const result=put(table,...args);
+  if(table==='completed_scratch')writeFileSync(file,'changed');
   return result;
  });
  try{await a.complete()}finally{insert.mockRestore()}
@@ -135,7 +139,7 @@ exit "$STATUS"
  expect((await scratch.cleanup.preview()).count).toBe(0);
 });
 linux('257 sealed records drain in one-use batches across a database restart',async()=>{
- db.close();const file=join(state,'node.db');db=new Database(file);db.run('PRAGMA synchronous=OFF');scratch=taskScratch(db,state);
+ db.close();const file=join(state,'node.rdb');db=new Rdb({dir:file});scratch=taskScratch(db,state);
  const dirs:string[]=[],{preview,apply}=scratch.cleanup;
  for(let i=0;i<257;i++)dirs.push(await done());
  const p=await preview();expect(p).toMatchObject({count:256,estimatedBytes:1280,more:true});
@@ -144,14 +148,14 @@ linux('257 sealed records drain in one-use batches across a database restart',as
  expect((await apply(p.token)).status).toBe('stale');
  expect(dirs.filter(dir=>existsSync(dir))).toEqual(dirs.slice(256));
  const pending=await preview();expect(pending.count).toBe(1);
- db.close();db=new Database(file);const restarted=taskScratch(db,state).cleanup;
+ db.close();db=new Rdb({dir:file});const restarted=taskScratch(db,state).cleanup;
  expect((await restarted.apply(pending.token)).status).toBe('stale');
  const q=await restarted.preview();expect(q).toMatchObject({count:1,more:false,estimatedBytes:5});
  expect(await restarted.apply(q.token)).toEqual({status:'applied',removed:1,estimatedBytes:5});
  expect(existsSync(dirs[256])).toBe(false);expect((await restarted.preview()).count).toBe(0);
 });
 linux('a full invalid page cannot starve a sealed record or authorize a later addition',async()=>{
- for(let i=0;i<256;i++)db.run('INSERT INTO completed_scratch VALUES(?,?,?)',[String(i),'unknown',1]);
+ db.tx(()=>{for(let i=0;i<256;i++)db.insert('completed_scratch',{id:String(i),seal:'unknown',finished:1})});
  const dir=await done(),{preview,apply}=scratch.cleanup,p=await preview();
  expect(p).toMatchObject({count:0,more:true});const q=await preview();
  expect((await apply(p.token)).status).toBe('stale');expect(q).toMatchObject({count:1,more:false});
@@ -194,10 +198,10 @@ linux('scan yields to the bus and an expired operation stops before claiming',as
 });
 linux('deadline after claim stops even the first filesystem mutation',async()=>{
  const dir=await done(),{preview,apply}=scratch.cleanup,p=await preview();
- const run=db.run.bind(db),clock=spyOn(performance,'now');
- const claim=spyOn(db,'run').mockImplementation((sql,...args)=>{
-  const result=run(sql,...args);
-  if(String(sql).startsWith('DELETE FROM completed_scratch'))clock.mockReturnValue(performance.now()+5000);
+ const del=db.delete.bind(db),clock=spyOn(performance,'now');
+ const claim=spyOn(db,'delete').mockImplementation((table,...args)=>{
+  const result=del(table,...args);
+  if(table==='completed_scratch')clock.mockReturnValue(performance.now()+5000);
   return result;
  });
  try{expect(await apply(p.token)).toMatchObject({status:'partial',removed:0})}
@@ -210,18 +214,22 @@ linux('2000 files seal and auto-remove in yielding passes with independent deadl
  for(let i=0;i<2000;i++)writeFileSync(join(a.temp,String(i)),'x');
  let now=0,sealYield=false,autoYield=false,inserted=false,claimed=false;
  const clock=spyOn(performance,'now').mockImplementation(()=>now+=0.01);
- const run=db.run.bind(db);
- const observe=spyOn(db,'run').mockImplementation((sql,...args)=>{
-  const result=run(sql,...args);
-  if(String(sql).startsWith('INSERT INTO completed_scratch')){
+ const put=db.insert.bind(db),del=db.delete.bind(db);
+ const observeInsert=spyOn(db,'insert').mockImplementation((table,...args)=>{
+  const result=put(table,...args);
+  if(table==='completed_scratch'){
    inserted=true;
    setImmediate(()=>{autoYield=!claimed;now+=2000});
   }
-  if(String(sql).startsWith('DELETE FROM completed_scratch'))claimed=true;
+  return result;
+ });
+ const observeDelete=spyOn(db,'delete').mockImplementation((table,...args)=>{
+  const result=del(table,...args);
+  if(table==='completed_scratch')claimed=true;
   return result;
  });
  setImmediate(()=>{sealYield=!inserted;now+=2000});
- try{await a.complete()}finally{observe.mockRestore();clock.mockRestore()}
+ try{await a.complete()}finally{observeInsert.mockRestore();observeDelete.mockRestore();clock.mockRestore()}
  expect(sealYield).toBe(true);expect(autoYield).toBe(true);expect(claimed).toBe(true);
  expect(existsSync(a.temp)).toBe(false);
 });

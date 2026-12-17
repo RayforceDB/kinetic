@@ -1,13 +1,13 @@
 // Runs the guided setup on a terminal: keys to the state machine, its state to the screen, a
 // spinner while something is in flight.
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import {Setup,type SetupIO} from './setup';
 import {renderSetup} from './setup-view';
 import {styles} from './theme';
 import type {Term} from './term';
 import type {Outcome} from './first-run';
 
-export async function runSetup(db:Database,io:SetupIO,term:Term,o:ConstructorParameters<typeof Setup>[2]):Promise<Outcome>{
+export async function runSetup(db:Rdb,io:SetupIO,term:Term,o:ConstructorParameters<typeof Setup>[2]):Promise<Outcome>{
  const S=styles(term.level);
  let s:Setup|null=null,queued=false;
  const paint=()=>{

@@ -1,7 +1,9 @@
-import {Database} from 'bun:sqlite';
 import {homedir,hostname,tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {chmodSync,lstatSync,mkdirSync} from 'node:fs';
+import {chmodSync,existsSync,lstatSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {Rdb} from './rdb';
+import {NODE_TABLES} from './tables';
+import {importNodeSqlite} from './import-sqlite';
 import {acquireInstance} from './instance';
 import {deviceKey,hub,HubMismatch,login,pair,poster,reset,device} from './pair';
 import {lineReader,remaining,explain} from './first-run';
@@ -15,7 +17,7 @@ import {startNode,type Snapshot} from './node';
 import {restorePackages} from './toolchain';
 import {clearStarting,describeStarting,lastExit,markStarting,readStarting,recordExit,type Starting} from './starting';
 import {chooseNetwork,chosenNetwork,describeNetwork,network} from './network';
-import {askUpdate,awaitUpdate,notify,socketPath,updateNone,watch} from './control';
+import {apply,askUpdate,awaitUpdate,notify,serve,snapshot,socketPath,updateNone,watch} from './control';
 import {describeUpdate,updateMode} from './update';
 import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
@@ -47,6 +49,31 @@ const COMMANDS:[string,string][]=[
  ['version','Print the version'],
  ['help','Show this help'],
 ];
+// How this process reaches the node's database (src/shared/rdb.ts), which one process writes: the node
+// that runs holds it. A command beside it works on a copy the node hands over (control.ts, snapshot)
+// and hands each change back (apply); without a running node the command opens the database itself.
+// A node from before keeps ~/.kinetic/node.db, imported into ~/.kinetic/node.rdb once.
+let flush:()=>Promise<void>=async()=>{};
+async function openNodeDb(owns:boolean):Promise<{db:Rdb,flush:()=>Promise<void>,remote:boolean}>{
+ if(!owns){
+  const tables=await snapshot(socketPath());
+  if(tables){
+   const db=new Rdb();
+   for(const [t,rows] of Object.entries(tables))if(t in NODE_TABLES)db.load(t,rows);
+   let chain=Promise.resolve();
+   db.onCommit=ops=>{chain=chain.then(async()=>{const r=await apply(socketPath(),ops);if(!r?.ok)console.error(`The running node did not take the change: ${r?.text??'it did not answer'}`)})};
+   return {db,flush:()=>chain,remote:true};
+  }
+ }
+ const at=join(dir,'node.rdb'),legacy=join(dir,'node.db'),marker=join(at,'IMPORTING');
+ if(existsSync(marker))rmSync(at,{recursive:true,force:true});
+ const importing=!existsSync(join(at,'CURRENT'))&&existsSync(legacy);
+ if(importing){mkdirSync(at,{recursive:true,mode:0o700});writeFileSync(marker,'')}
+ let db:Rdb;
+ try{db=new Rdb({dir:at})}catch(e){if(/in use/.test(String((e as Error)?.message)))throw Error('running');throw e}
+ if(importing){try{importNodeSqlite(legacy,db);rmSync(marker,{force:true})}catch(e){db.close();throw e}}
+ return {db,flush:async()=>{},remote:false};
+}
 const usage=()=>['Usage: kinetic [command]','',...COMMANDS.map(([c,d])=>`  ${c.padEnd(10)} ${d}`)].join('\n');
 const [first='start',...rest]=Bun.argv.slice(2);
 const cmd=({'--help':'help','-h':'help','--version':'version'} as Record<string,string>)[first]??first;
@@ -84,7 +111,7 @@ if(cmd==='await-update'){
 }
 if(cmd==='reset'&&rest[0]!=='--yes'){console.error('kinetic reset forgets this computer\'s key and pairing. History and choices are kept.\nRun kinetic reset --yes to continue.');process.exit(2)}
 // Checked before anything is written, so a typo changes nothing.
-let limitChange:((db:Database)=>void)|undefined;
+let limitChange:((db:Rdb)=>void)|undefined;
 if(cmd==='limits'&&rest.length){
  const [what,value]=rest as [string,string];
  try{
@@ -98,9 +125,9 @@ const dir=join(homedir(),'.kinetic');
 const node=process.env.KINETIC_HOST||hostname();
 const say=(s:string)=>console.log(s);
 // Tells a running node about a change; says whether it took it.
-async function changed(){if(await notify(socketPath()))say('The running node took the change.')}
+async function changed(){await flush();if(await notify(socketPath()))say('The running node took the change.')}
 // A model or effort reaches the tasks that start after it: one already running keeps its own until it ends.
-async function changedRuns(){if(await notify(socketPath()))say('The running node took the change: tasks that start from now on use it; tasks already running keep their setting until they finish.')}
+async function changedRuns(){await flush();if(await notify(socketPath()))say('The running node took the change: tasks that start from now on use it; tasks already running keep their setting until they finish.')}
 const agentStatus=(name:AgentName)=>authStatus(name,dir);
 // Its own sign-in, on this terminal. Gemini can also take an API key, asked for here.
 async function agentLogin(name:AgentName,ask?:(q:string)=>Promise<string|null>):Promise<boolean>{
@@ -128,8 +155,10 @@ try{
  const st=lstatSync(dir);
  if(!st.isDirectory()||st.uid!==process.getuid!())throw Error('directory');
  if(st.mode&0o077)chmodSync(dir,0o700);
- using db=new Database(join(dir,'node.db'),{create:true});
- db.run('PRAGMA journal_mode=WAL');db.run('PRAGMA busy_timeout=2000');
+ // The commands that run the node, or reset it, hold its database; the others work beside a running node.
+ const opened=await openNodeDb(cmd==='start'||cmd==='run'||cmd==='reset');
+ flush=opened.flush;
+ using db=opened.db;
  const origin=cmd==='reset'?'':hub(db);
  if(cmd==='status')await status(db,origin);
  else if(cmd==='refresh'){if(!await notify(socketPath())){console.error('Kinetic is not running.');process.exitCode=1}}
@@ -168,10 +197,10 @@ try{
    process.exitCode=1;
   }
   else try{
-   // This process shares the node's database: a change is written there, then the node is told.
-   let control;let readOnly:string|undefined;
-   try{db.run('BEGIN IMMEDIATE');db.run('COMMIT');control=dbControl(db,note=>notify(socketPath(),note),{update:async()=>{const r=await askUpdate(socketPath());return r?{text:r.text,tone:r.ok?'ok':'bad'}:{text:'The node did not answer',tone:'bad'}}})}
-   catch(e){readOnly=`Read-only: cannot write ~/.kinetic/node.db (${String((e as Error)?.message??e).slice(0,60)})`}
+   // This process works on a copy of the node's database: a change goes to the node, which is then told.
+   let readOnly:string|undefined;
+   if(!opened.remote)readOnly='Read-only: the running node did not hand over its database';
+   const control=dbControl(db,note=>flush().then(()=>notify(socketPath(),note)),{update:async()=>{const r=await askUpdate(socketPath());return r?{text:r.text,tone:r.ok?'ok':'bad'}:{text:'The node did not answer',tone:'bad'}}});
    await dashboard(s.source,{node,term:tty(),control,readOnly,ops:agentOps(origin),version:pkg.version});
   }finally{s.close()}
  }
@@ -222,7 +251,7 @@ function open(url:string){
  if(!bin||!(process.env.DISPLAY||process.env.WAYLAND_DISPLAY||process.platform==='darwin'))return;
  try{Bun.spawn([bin,url],{stdio:['ignore','ignore','ignore']}).unref()}catch{}
 }
-async function setup(db:Database,origin:string,all:boolean){
+async function setup(db:Rdb,origin:string,all:boolean){
  if(!process.stdin.isTTY||!process.stdout.isTTY){console.error(explain(remaining(db)));return 'incomplete' as const}
  if(!all&&!await needed(db,agentStatus)){
   const bg=readSettings(db).background;
@@ -266,13 +295,13 @@ async function whileStarting():Promise<Awaited<ReturnType<typeof follow>>>{
   if(f){if(live&&said)out.write('\r\x1b[2K');return f}
  }
 }
-function ready(db:Database){
+function ready(db:Rdb){
  const d=device(db);
  if(!d?.approved)return 'unpaired';
  try{deviceKey(db,dir)}catch{return 'key'}
  return null;
 }
-function nodeOptions(db:Database,origin:string){
+function nodeOptions(db:Rdb,origin:string){
  const {publicKey,key}=deviceKey(db,dir);
  return {db,origin,publicKey,key,state:dir,work:process.env.KINETIC_WORK||join(tmpdir(),'kinetic-work'),
   gitBase:process.env.KINETIC_GIT_BASE||undefined,socket:socketPath()};
@@ -283,7 +312,7 @@ function iso(t:number){return new Date(t).toISOString()}
 // kinetic status --json: what the text says, for scripts. Fields are only ever added. Times are ISO 8601
 // (UTC); a quota "until" of null means until kinetic resume. node.running false: no node answers on
 // this computer; true without "online": it answered but sent no snapshot in time.
-function statusJson(db:Database,origin:string,problem:ReturnType<typeof ready>,running:boolean,snap:Snapshot|null,now=new Date(),starting:Starting|null=running?null:readStarting()){
+function statusJson(db:Rdb,origin:string,problem:ReturnType<typeof ready>,running:boolean,snap:Snapshot|null,now=new Date(),starting:Starting|null=running?null:readStarting()){
  const d=device(db),s=readSettings(db),w=want(db,0,now),u=usageTotals(db),l=limitState(db,now);
  // Capacity as the running node reports it: what it offers the hub (its ready) and the slots its runs
  // hold, which the run list overstates (a run replaced by a newer attempt holds none). From an older
@@ -311,7 +340,7 @@ function statusJson(db:Database,origin:string,problem:ReturnType<typeof ready>,r
     agent:r.agent,phase:r.phase,waiting:r.waiting,events:r.events,started:iso(r.started),continued:r.continued,usage:r.usage,
     checkpoints:r.checkpoints,handoff:r.handoff??null}))}};
 }
-async function status(db:Database,origin:string){
+async function status(db:Rdb,origin:string){
  const problem=ready(db);
  if(rest.includes('--json')){
   // The text below as one object, from the same sources; with --check, the same exit code.
@@ -350,7 +379,7 @@ function stamp(){const d=new Date(),p=(n:number)=>String(n).padStart(2,"0");retu
 // kinetic run: the node with its activity on stdout. Not set up: it says so and waits to be
 // stopped, so a container restart policy does not spin.
 // Why it stops is said in its log and kept in ~/.kinetic/exits.log, which outlives the container.
-async function headless(db:Database,origin:string){
+async function headless(db:Rdb,origin:string){
  const log=(s:string)=>console.log(`${stamp()} ${s}`);
  let why='it returned';
  const stop=new AbortController(),signals=['SIGINT','SIGTERM','SIGHUP'] as const;
@@ -361,8 +390,14 @@ async function headless(db:Database,origin:string){
  process.once('exit',exiting);
  try{
   const problem=ready(db);
-  if(problem){why=problem==='unpaired'?'not set up':'the pairing key is missing';log(problem==='unpaired'?'Not set up yet · run kinetic in a terminal':'The pairing key is missing · kinetic reset --yes, then kinetic');await stopped;return}
-  let lock:Database;
+  if(problem){
+   why=problem==='unpaired'?'not set up':'the pairing key is missing';log(problem==='unpaired'?'Not set up yet · run kinetic in a terminal':'The pairing key is missing · kinetic reset --yes, then kinetic');
+   // kinetic first-run, beside this process, sets the node up through its socket: this process holds the database.
+   const door=serve(socketPath(),{changed:()=>{},state:()=>({phase:'not set up'}),snapshot:()=>db.snapshot(),apply:ops=>db.applyOps(ops)});
+   try{await stopped}finally{door.stop()}
+   return;
+  }
+  let lock:Disposable;
   try{lock=acquireInstance(join(dir,'instance.lock'))}
   catch(e){why=(e as Error)?.message==='running'?'another node holds ~/.kinetic/instance.lock (one runs already on this state directory)':`the instance lock failed: ${(e as Error)?.message??e}`;throw e}
   using _lock=lock;
@@ -387,7 +422,7 @@ async function headless(db:Database,origin:string){
  }finally{clearStarting();for(const [sig,f] of quits)process.off(sig,f)}
 }
 // kinetic start: setup when something is left, then the node and its dashboard in this terminal.
-async function start(db:Database,origin:string){
+async function start(db:Rdb,origin:string){
  if(!process.stdin.isTTY||!process.stdout.isTTY)throw Error('terminal');
  const o=await setup(db,origin,false);if(o==='stopped'||o==='incomplete'){process.exitCode=1;return}
  const problem=ready(db);if(problem)throw Error(problem);
@@ -403,7 +438,7 @@ async function start(db:Database,origin:string){
 function capText(a:{maxTier:string|null,maxEffort:string|null}){return a.maxTier||a.maxEffort?` · capped at ${[a.maxTier,a.maxEffort&&`effort ${a.maxEffort}`].filter(Boolean).join(', ')}`:''}
 function quotaText(until:number){return until?`out of quota until ${new Date(until).toLocaleString()}`:'out of quota until kinetic resume'}
 // kinetic agents: which agent CLIs run tasks, their sign-in, model, quota and usage.
-async function agents(db:Database){
+async function agents(db:Rdb){
  const [what,...args]=rest;
  if(!what){
   const s=readSettings(db),now=new Date();

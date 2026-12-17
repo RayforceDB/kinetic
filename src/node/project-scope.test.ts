@@ -1,9 +1,9 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {changeScope,describeScope,projectScope} from './project-scope';
 
 test('contributors give to all projects by default, or to a list they choose',()=>{
- using db=new Database(':memory:');
+ const db=new Rdb();
  expect(projectScope(db)).toEqual({mode:'all'});
  expect(changeScope(db,'add',['octo/one','Octo/Two'])).toEqual({mode:'list',repos:['octo/one','Octo/Two']});
  expect(changeScope(db,'add',['OCTO/ONE'])).toEqual({mode:'list',repos:['octo/one','Octo/Two']});

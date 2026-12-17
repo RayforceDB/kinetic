@@ -1,10 +1,9 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
 import {existsSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {startNode} from './node';
-import {device} from './pair';
+import {Rdb} from './rdb';
 import {writeSettings,pause} from './settings';
 import {QUOTA_FALLBACK} from './agents';
 import {fixtureRepo,fakeClaude} from './fixtures';
@@ -20,14 +19,14 @@ async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>}={}
  const {gitBase}=fixtureRepo(root);
  const n=h.pairNode({login:'contributor',id:77});
  const dir=join(root,'state');mkdirSync(dir);
- const db=new Database(join(dir,'node.db'),{create:true});
- device(db);db.run('INSERT INTO device(id,account,publicKey,approved,login,hub) VALUES(1,?,?,1,?,?)',['a',n.publicKey,'contributor',h.url]);
+ const db=new Rdb({dir:join(dir,'node.rdb')});
+ db.insert('device',{id:1,account:'a',publicKey:n.publicKey,approved:1,login:'contributor',hub:h.url});
  writeSettings(db,{enabled:true,agents:1});
  const node=startNode({db,origin:h.url,publicKey:n.publicKey,key:n.privateKey,bins:{claude:fakeClaude(root)},state:root,work:join(root,'work'),gitBase,env:Object.assign(o.env??{},{FAKE_MODE:mode}),tools:async()=>({}),...o.now?{now:o.now}:{}});
  const events=(type:string):any[]=>h.db.find('event',{type},{order:'seq',cols:['subject','data']}).map((e:any)=>({subject:e.subject,...JSON.parse(e.data)}));
  const until=async(f:()=>boolean,ms=15000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(25)}};
  const open=()=>String(h.hub.coord.open({repo:'octo/demo',kind:'issue',number:3,ref:'main',role:'fix',title:'Fix the readme',authorId:1}).id);
- return {h,db,node,root,pin:n.pin,events,until,open,async close(){await node.stop(3000);await h.stop();rmSync(root,{recursive:true,force:true})}};
+ return {h,db,node,root,pin:n.pin,events,until,open,async close(){await node.stop(3000);db.close();await h.stop();rmSync(root,{recursive:true,force:true})}};
 }
 
 maybe('a hub assigns a task to the node, which runs it and reports it done with its patch and usage',async()=>{

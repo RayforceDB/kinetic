@@ -1,5 +1,5 @@
 import {test,expect,afterAll,describe} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -144,7 +144,7 @@ describe('choosing a model',()=>{
 });
 
 test('setup: M on an agent\'s card chooses its model, saved at once; the CLI\'s list replaces the suggestions',async()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  const asked:string[]=[];
  const io:SetupIO={status:async()=>'ready',install:async()=>true,login:async()=>true,apiKey:async()=>{},pair:async()=>{},projects:async()=>[],
   models:async n=>{asked.push(n);return n==='codex'?['gpt-6.3-astra','gpt-6-luna']:[]}};
@@ -202,7 +202,7 @@ test('the picker\'s effort: ←→ over Default and the CLI\'s levels, kept with
 });
 
 test('setup: ←→ in an agent\'s model picker choose its effort, saved with the model and shown on its card',async()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  const io:SetupIO={status:async()=>'ready',install:async()=>true,login:async()=>true,apiKey:async()=>{},pair:async()=>{},projects:async()=>[],models:async()=>[]};
  const s=new Setup(db,io,{hub:'https://hub'});await s.settle();
  const press=async(k:string|Key)=>{for(const x of typeof k==='string'?decode(k):[k])s.key(x);await s.settle()};

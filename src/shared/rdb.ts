@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, openSync, fsyncSync, closeSync, cpSync, chmodSync, mkdtempSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dlopen } from 'bun:ffi';
+import { lockFile, Locked } from './lock';
 import { join } from 'node:path';
 import { openRay, NAME, RayError, rayDay, dayName, type Aof, type Column, type Ray, type Table, type Value } from './ray';
 import type { Col, TableSpec } from './tables';
@@ -64,14 +65,13 @@ export interface FindOptions { order?: Order; limit?: number; cols?: string[] }
 /** Where the shared library is: `KINETIC_RAYFORCE_LIB`, the images' place, or the developer's build (scripts/rayforce.sh). */
 export function rayLibrary(): string {
   const candidates = [process.env.KINETIC_RAYFORCE_LIB, '/usr/local/lib/kinetic/librayforce.so', join(homedir(), '.cache', 'kinetic', 'rayforce', 'librayforce.so')];
-  for (const c of candidates) if (c && existsSync(c)) return c;
+  // Found, it is said in the environment, so the processes this one starts find it wherever their HOME is.
+  for (const c of candidates) if (c && existsSync(c)) { process.env.KINETIC_RAYFORCE_LIB = c; return c; }
   throw new Error('librayforce.so was not found: build it with scripts/rayforce.sh, or set KINETIC_RAYFORCE_LIB');
 }
 
 let shared: Ray | null = null;
 let databases = 0;
-/** Directories this process has open: a LOCK with this process's pid and not here is a past process's (a container's pid 1 again). */
-const openDirs = new Set<string>();
 /** The test mode's directories (KINETIC_RDB_TEST_DIR), removed when the process exits. */
 const scratches = new Set<string>();
 /** The process's runtime, started on first use. */
@@ -80,7 +80,8 @@ export function runtime(): Ray {
   return shared;
 }
 
-type Op = { t: string; put?: Row[]; del?: unknown[][] };
+/** One table's change in a transaction: rows put (by key) or keys deleted; what the AOF holds, and what applyOps takes. */
+export type Op = { t: string; put?: Row[]; del?: unknown[][] };
 
 /** SQLite's constraint errors, which the hub's code and tests know by their text. */
 export class ConstraintError extends Error {
@@ -332,11 +333,52 @@ export class Rdb {
     }
   }
 
+  /** Whether a transaction is running. */
+  get inTransaction(): boolean {
+    return this.depth > 0;
+  }
+
+  /**
+   * Called with a transaction's changes once it committed: how a copy of a database (a CLI beside the
+   * running node, node/kinetic.ts) hands what it did to the process that owns the database.
+   */
+  onCommit: ((ops: Op[]) => void) | null = null;
+
+  /** Every row of every table: for a copy of the database elsewhere (load it table by table). */
+  snapshot(): Record<string, Row[]> {
+    const out: Record<string, Row[]> = {};
+    for (const spec of Object.values(this.tables)) if (spec.name !== this.history && spec.name !== SEQ_TABLE.name) out[spec.name] = this.find(spec.name);
+    return out;
+  }
+
+  /** Another copy's changes (onCommit), applied as one transaction of this database: rows put by key, keys deleted. */
+  applyOps(ops: Op[]): void {
+    this.tx(() => {
+      for (const op of ops) {
+        const spec = this.spec(op.t);
+        for (const row of op.put ?? []) {
+          // A strict table's new row gets its id here: the copy's could be one this database gave meanwhile.
+          if (spec.strict && spec.autoinc) { const { [spec.autoinc]: _id, ...rest } = row; this.insert(spec.name, rest); continue; }
+          const key: Where = {};
+          for (const k of spec.key) key[k] = row[k];
+          if (this.exists(spec.name, key)) this.update(spec.name, key, Object.fromEntries(Object.entries(row).filter(([k]) => !spec.key.includes(k))));
+          else this.insert(spec.name, row);
+        }
+        for (const k of op.del ?? []) {
+          const key: Where = {};
+          spec.key.forEach((c, i) => { key[c] = k[i] as Param; });
+          this.delete(spec.name, key);
+        }
+      }
+    });
+  }
+
   private write<T>(fn: () => T): T {
     return this.depth > 0 ? fn() : this.tx(fn);
   }
 
   private commitTx(): void {
+    if (this.ops.length && this.onCommit) this.onCommit(this.ops.filter((o) => o.t !== SEQ_TABLE.name));
     if (this.ops.length === 0 || this.aof === null) return;
     this.aof.append(this.encoder.encode(JSON.stringify(this.ops)));
     this.aof.commit();
@@ -685,26 +727,16 @@ export class Rdb {
     return typeof v === 'number' ? v : 0;
   }
 
-  /** One process writes a database: the LOCK file names it while it lives. */
+  /** One process writes a database: it holds the lock on its LOCK file (lock.ts) while the database is open. */
   private lock(dir: string): void {
-    const file = join(dir, 'LOCK');
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        writeFileSync(file, `${process.pid}\n`, { flag: 'wx', mode: 0o600 });
-        openDirs.add(dir);
-        return;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-        const pid = Number(readFileSync(file, 'utf8').trim());
-        let alive = false;
-        if (pid === process.pid) alive = openDirs.has(dir);
-        else if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 0); alive = true; } catch (e) { alive = (e as NodeJS.ErrnoException).code === 'EPERM'; } }
-        if (alive) throw new Error(`the database ${dir} is in use by process ${pid}`);
-        rmSync(file, { force: true });
-      }
+    try {
+      this.held = lockFile(join(dir, 'LOCK'));
+    } catch (err) {
+      if (err instanceof Locked) throw new Error(`the database ${dir} is in use by another process`);
+      throw err;
     }
-    throw new Error(`the database ${dir} could not be locked`);
   }
+  private held: { release(): void } | null = null;
 
   private openDir(dir: string): void {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -846,7 +878,7 @@ export class Rdb {
     const spec = this.spec(table);
     const full = rows.map((r) => this.check(spec, Object.fromEntries(spec.cols.map((c) => [c.name, r[c.name] === undefined ? (c.default ?? null) : r[c.name]]))));
     this.ray.bind(this.t(table), columnsOf(spec, full));
-    if (spec.autoinc) this.counters.set(spec.name, this.maxOf(spec.name, spec.autoinc));
+    this.loadCounters();
   }
 
   /** A copy of the database as of now in `target` (a new directory), openable as a database. */
@@ -870,12 +902,17 @@ export class Rdb {
     return { bytes: size(target), generation: this.gen };
   }
 
+  [Symbol.dispose](): void {
+    this.close();
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
     this.aof?.close();
     this.aof = null;
-    if (this.dir !== null) { rmSync(join(this.dir, 'LOCK'), { force: true }); openDirs.delete(this.dir); }
+    this.held?.release();
+    this.held = null;
     if (this.scratch) rmSync(this.scratch, { recursive: true, force: true });
     for (const spec of Object.values(this.tables)) this.ray.run(`(set ${this.t(spec.name)} null)`);
   }

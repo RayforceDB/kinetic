@@ -1,5 +1,5 @@
 import {dlopen} from 'bun:ffi';
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import {closeSync,constants,fstatSync,openSync} from 'node:fs';
 import {readFile,statfs} from 'node:fs/promises';
 import {dirname,resolve} from 'node:path';
@@ -27,14 +27,14 @@ async function memory():Promise<Resources['memory']>{
  return {scope:'os_free',available_bytes:freemem(),total_bytes:totalmem()};
 }
 
-type Local={state:string,db:Database};
+type Local={state:string,db:Rdb};
 // Bun opendir can materialize the whole directory. Like scratch, use fixed
 // Linux dirent64 batches instead; charge even files, links and unknown names.
 function libc(){return dlopen('libc.so.6',{getdents64:{args:['i32','ptr','usize'],returns:'i64'}})}
 let native:ReturnType<typeof libc>|undefined;
-function counts(fd:number,db:Database):NonNullable<Resources['managed_temp']>{
+function counts(fd:number,db:Rdb):NonNullable<Resources['managed_temp']>{
  const api=native??=libc(),buf=Buffer.alloc(4096);
- const recorded=db.query('SELECT 1 FROM completed_scratch WHERE id=?');
+ const recorded=(id:string)=>db.exists('completed_scratch',{id});
  let entries=0,directories=0,unrecorded=0;
  for(;;){
   const size=Number(api.symbols.getdents64(fd,buf,buf.length));
@@ -52,7 +52,7 @@ function counts(fd:number,db:Database):NonNullable<Resources['managed_temp']>{
    if(type===0)throw Error('unknown directory entry type');
    if(type!==4)continue; // DT_DIR only; never open a child
    directories++;
-   if(!recorded.get(name))unrecorded++;
+   if(!recorded(name))unrecorded++;
   }
  }
 }

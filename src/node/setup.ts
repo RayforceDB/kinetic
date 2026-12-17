@@ -2,7 +2,7 @@
 // sign-ins, the hub's project list) done through injected IO. setup-view.ts draws the state; the
 // driver (runSetup) connects both to a terminal. Each finished step is remembered in the node
 // database (first-run.ts), so running kinetic again picks up where it stopped.
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import {formatHours,parseDaily,parseHours,readLimits,setDaily,setHours} from './limits';
 import {projectScope} from './project-scope';
 import {readSettings,writeSettings,MAX_AGENTS} from './settings';
@@ -78,7 +78,7 @@ export class Setup{
  private finish!:(o:Outcome)=>void;
  readonly result:Promise<Outcome>;
  onChange:()=>void=()=>{};
- constructor(private db:Database,private io:SetupIO,o:{all?:boolean,hub:string,network?:{mode:NetworkMode,set:(m:NetworkMode)=>void}}){
+ constructor(private db:Rdb,private io:SetupIO,o:{all?:boolean,hub:string,network?:{mode:NetworkMode,set:(m:NetworkMode)=>void}}){
   this.net=o.network;
   this.result=new Promise(r=>this.finish=r);
   const left=remaining(db);
@@ -364,7 +364,7 @@ export class Setup{
 }
 
 /** Whether setup has anything to ask: a step left, or a chosen agent that is not signed in. */
-export async function needed(db:Database,status:(n:AgentName)=>Promise<AuthState>):Promise<boolean>{
+export async function needed(db:Rdb,status:(n:AgentName)=>Promise<AuthState>):Promise<boolean>{
  if(remaining(db).length)return true;
  for(const a of readAgents(db))if(a.enabled&&await status(a.name)!=='ready')return true;
  return false;

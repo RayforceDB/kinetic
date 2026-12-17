@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import {paired} from './pair';
 import type {AgentName} from './harness';
 
@@ -15,11 +15,11 @@ export const ABOUT:Record<AgentName,string>={
  gemini:'Google · a Google account (free tier included), or a Gemini API key',
  opencode:'open source · any provider: OpenCode Zen, Anthropic, OpenAI, GitHub Copilot, OpenRouter, ...',
 };
-const TABLE='CREATE TABLE IF NOT EXISTS node_setup(step TEXT PRIMARY KEY,at INTEGER NOT NULL)';
-const answered=(db:Database,step:Step)=>{db.run(TABLE);return !!db.query('SELECT 1 FROM node_setup WHERE step=?').get(step)};
-export const answer=(db:Database,step:Step)=>{db.run(TABLE);db.run('INSERT OR REPLACE INTO node_setup VALUES(?,?)',[step,Date.now()])};
+// node_setup (tables.ts): a row per step answered.
+const answered=(db:Rdb,step:Step)=>db.exists('node_setup',{step});
+export const answer=(db:Rdb,step:Step)=>{db.insert('node_setup',{step,at:Date.now()},{or:'replace'})};
 /** Steps not done yet. The agents' sign-ins are checked live, so they are not listed here. */
-export function remaining(db:Database):Step[]{
+export function remaining(db:Rdb):Step[]{
  const out:Step[]=[];
  if(!paired(db))out.push('github');
  for(const s of ['agent','projects','limits','start'] as const)if(!answered(db,s))out.push(s);

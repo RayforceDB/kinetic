@@ -1,5 +1,5 @@
 import {dlopen} from 'bun:ffi';
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import {createHash,randomUUID} from 'node:crypto';
 import {closeSync,constants,fstatSync,mkdirSync,openSync,readFileSync,renameSync,rmdirSync,unlinkSync,type BigIntStats} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -164,21 +164,33 @@ function* discard(budget:Budget,dir:string,tree:Entry,mnt:string){
 }
 
 type RecordRow={id:string,seal:string,finished:number};
+// SQLite's rowid of completed_scratch, which the paging below is keyed on: a number per record in
+// the order records were made (the table's order), never given twice while the process runs.
+// Records new since the last look get the next numbers; numbers of records gone are forgotten.
+const rowids=new WeakMap<Rdb,{last:number,of:Map<string,number>}>();
+function numbered(db:Rdb):(RecordRow&{seq:number})[]{
+ const all=db.find<RecordRow>('completed_scratch',{},{cols:['id','seal','finished']});
+ let n=rowids.get(db);
+ if(!n)rowids.set(db,n={last:0,of:new Map()});
+ const of=new Map<string,number>();
+ for(const {id} of all)of.set(id,n.of.get(id)??++n.last);
+ n.of=of;
+ return all.map(({id,seal,finished})=>({seq:of.get(id)!,id,seal,finished}));
+}
 type Candidate=RecordRow&{bytes:number};
 export type ScratchPreview={token:string,expires:number,allowed:boolean,more:boolean,count:number,estimatedBytes:number};
 export type ScratchResult={status:'disabled'|'stale'|'applied'|'partial',removed:number,estimatedBytes:number};
 
 /** Construct once per node with its own local state; automatic cleanup never uses the manual preview slot. */
-export function taskScratch(db:Database,nodeState:string){
+export function taskScratch(db:Rdb,nodeState:string){
  const state=resolve(nodeState);
- db.run('CREATE TABLE IF NOT EXISTS completed_scratch(id TEXT PRIMARY KEY,seal TEXT NOT NULL,finished INTEGER NOT NULL)');
  type Batch={after:number,window:string,next:number,list:Candidate[]};
  let cursor=0,pending:{token:string,deadline:number,allowed:boolean,batch:Batch}|undefined;
  function* remove(budget:Budget,dir:string,mnt:string,key:string,item:RecordRow){
   const {id,seal,finished}=item,snap=yield* snapshot(budget,dir,id,mnt,key);
   requireSafe(snap.seal===seal);budget.check();
   // Consume before mutation. Concurrent applies cannot both claim this record.
-  requireSafe(db.run('DELETE FROM completed_scratch WHERE id=? AND seal=? AND finished=?',[id,seal,finished]).changes===1);
+  requireSafe(db.delete('completed_scratch',{id,seal,finished})===1);
   yield* discard(budget,dir,snap.tree,mnt);
   return snap.bytes;
  }
@@ -206,7 +218,7 @@ export function taskScratch(db:Database,nodeState:string){
       const {tree,seal}=yield* snapshot(budget,dir,id,mnt,key),finished=Date.now();
       requireSafe(key+'/'+tree.key===original);
       failure='record unavailable';
-      requireSafe(db.run('INSERT INTO completed_scratch VALUES(?,?,?)',[id,seal,finished]).changes===1);
+      requireSafe(db.insert('completed_scratch',{id,seal,finished}).changes===1);
       return {id,seal,finished};
      }));
      failure='';
@@ -229,10 +241,9 @@ export function taskScratch(db:Database,nodeState:string){
  // Keyset paging keeps rejected records in place without repeatedly scanning
  // the same prefix. Bind the window and high-water mark to the one-use plan.
  function rows(after:number){
-  const records=db.query<RecordRow&{seq:number},[number,number]>(
-   'SELECT rowid AS seq,id,seal,finished FROM completed_scratch WHERE rowid>? ORDER BY rowid LIMIT ?'
-  ).all(after,ROWS);
-  const tail=db.query<{seq:number|null},[]>('SELECT max(rowid) AS seq FROM completed_scratch').get()?.seq;
+  const all=numbered(db);
+  const records=all.filter(r=>r.seq>after).sort((a,b)=>a.seq-b.seq).slice(0,ROWS);
+  const tail=all.reduce<number|null>((m,r)=>m===null||r.seq>m?r.seq:m,null);
   return {records,tail};
  }
  async function candidates(budget:Budget,after:number):Promise<Batch>{

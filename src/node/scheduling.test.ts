@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {generateKeyPairSync} from 'node:crypto';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -9,7 +9,7 @@ import {startNode} from './node';
 import {writeSettings} from './settings';
 
 test.skipIf(process.platform!=='linux')('one slot: queued assignment waits through sliced sealing without a yield',async()=>{
- const state=mkdtempSync(join(import.meta.dir,'.schedule-')),db=new Database(':memory:');
+ const state=mkdtempSync(join(import.meta.dir,'.schedule-')),db=new Rdb();
  const {gitBase}=fixtureRepo(state),bin=join(state,'agent');
  writeFileSync(bin,`#!/bin/sh
 cat >/dev/null
@@ -27,7 +27,7 @@ echo '{"type":"result","subtype":"success","result":"ok","is_error":false}'
  let socket!:Socket,agents=0,busy=false,sent=0,yields=0;
  const done:string[]=[],offers:number[]=[],finished=Promise.withResolvers<void>();
  const sealsAtAssignment:number[]=[];
- const sealed=()=>db.query('SELECT id FROM completed_scratch').all().length;
+ const sealed=()=>db.count('completed_scratch');
  const receive=(m:unknown)=>socket.onmessage({data:JSON.stringify(m)});
  function pump(){
   if(!agents||busy||sent===2)return;

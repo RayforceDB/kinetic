@@ -1,5 +1,5 @@
 import {test,expect,afterEach} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {insideHours,parseDaily,parseHours,readLimits,setDaily,setHours} from './limits';
 import {localDay,startedOn} from './task-ledger';
 import {recordStart} from './settings';
@@ -37,9 +37,9 @@ test('window edges: start is inside, end is outside, and the window may cross mi
 });
 
 test('limits persist, can be turned off, and an empty database has none',()=>{
- using db=new Database(':memory:');
+ const db=new Rdb();
  expect(readLimits(db)).toEqual({hours:null,daily:null});
- expect(db.query("SELECT name FROM sqlite_schema WHERE name='node_limits'").get()).toBeNull();
+ expect(db.count('node_limits')).toBe(0);
  setHours(db,parseHours('22:00-07:00'));setDaily(db,3);
  expect(readLimits(db)).toEqual({hours:{start:1320,end:420},daily:3});
  setDaily(db,0);
@@ -47,12 +47,14 @@ test('limits persist, can be turned off, and an empty database has none',()=>{
  setHours(db,null);
  expect(readLimits(db)).toEqual({hours:null,daily:null});
  expect(()=>setDaily(db,-1)).toThrow();
- expect(()=>db.run('UPDATE node_limits SET hours_start=60,hours_end=60')).toThrow();
+ expect(()=>setHours(db,{start:60,end:60})).toThrow();
+ expect(()=>setHours(db,{start:60,end:1440})).toThrow();
+ expect(readLimits(db)).toEqual({hours:null,daily:null});
 });
 
 test('the day count uses local calendar days, also across DST changes',()=>{
  process.env.TZ='America/New_York';
- using db=new Database(':memory:');
+ const db=new Rdb();
  const task=(n:number)=>({task:String(n).padStart(32,'0'),attempt:1,repo:'o/r',kind:'pr',number:n,role:{name:'review'},title:'x',continued:false});
  // 2026-03-08 is 23 hours long in New York. Starts at 23:30 on the 7th, 00:30 and 23:30 on the 8th.
  recordStart(db,task(1),new Date('2026-03-08T04:30:00Z'));
