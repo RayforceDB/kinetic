@@ -4,7 +4,7 @@ import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {kindOf} from './catalog';
 import type {Emit,Store} from './store';
-import {latestRevision,liveDraft,draftOfPull,draftById,revisionCount,type Draft,type Revision} from './drafts';
+import {latestRevision,liveDraft,draftOfPull,draftById,roundsUsed,type Draft,type Revision} from './drafts';
 import {ruleOff,rulesOffHubWide} from './settings';
 import {catalogRule} from './rule-catalog';
 
@@ -111,7 +111,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  // Writer rounds a draft has (drafts.ts): a rule opens no writer on a draft that used them.
  draftRounds:number=3){
  const {db}=store;
- const roundsSpent=(d:Draft)=>Math.max(0,revisionCount(db,d.id)-1)>=draftRounds+d.granted;
+ const roundsSpent=(d:Draft)=>roundsUsed(db,d.id)>=draftRounds+d.granted;
  type Row={name:string,project:string,spec:string,version:number,updated_at:number,builtin?:string|null};
  const fromRow=(r:Row):Rule=>{const s=JSON.parse(r.spec) as RuleSpec;return {name:r.name,project:r.project||null,on:s.on,roles:s.roles,when:s.when??{},version:r.version,updated_at:r.updated_at,...r.builtin?{builtin:true}:{}}};
  const one=(name:string,project:string)=>db.query<Row,[string,string]>('SELECT * FROM rule WHERE name=? AND lower(project)=lower(?)').get(name,project);
@@ -179,10 +179,10 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const now=i.kind==='pr'?coord.currentHead(i.repo,i.number):null;
    if(now&&now!==head){skipped.push({role:r.role,reason:'older-head'});continue}
    // An issue with a draft: once per revision, the one it is at now (drafts.ts). A writer would
-   // continue the draft: never past its rounds.
+   // continue the draft: never past its rounds, unless it only brings the draft up to its base.
    const d=i.kind==='issue'?liveDraft(db,i.repo,i.number):null,rev=d?latestRevision(db,d.id):null;
    if(d&&rev){
-    if(isWriter(r.role)&&roundsSpent(d)){skipped.push({role:r.role,reason:'rounds'});continue}
+    if(isWriter(r.role)&&!i.opening.refresh?.only&&roundsSpent(d)){skipped.push({role:r.role,reason:'rounds'});continue}
     const at=db.query<{id:number},[number,number,string]>("SELECT id FROM task WHERE draft=? AND draft_rev=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(d.id,rev.n,r.role);
     if(at){skipped.push({role:r.role,reason:'exists',task:String(at.id)});continue}
     const key2=`draft:${d.id}:${rev.n}`;

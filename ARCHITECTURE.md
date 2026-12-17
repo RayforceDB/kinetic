@@ -215,13 +215,15 @@ socket that misses two pings is closed. A closed socket is the event
   approved its current revision: the first time as the pull request of the
   task that wrote it (the usual publication), later revisions as one commit
   each on that branch, built from the base tree and the whole revision.
-  Writer rounds are bounded (`KINETIC_HUB_DRAFT_ROUNDS`), then a person
-  decides through a question in the draft's room. `item_give` checks the
+  Writer rounds are bounded (`KINETIC_HUB_DRAFT_ROUNDS`), then the lead, and
+  after it a person, decides through a question in the draft's room. `item_give` checks the
   draft first (`drafts.gate`): one writer per item, the rounds, and one
   result per item, role and revision (`already`). A lead's `item_give` says
   `why`, kept as `task.why`. A writer opened on a draft's pull request
-  (`Coordinator.open`, `publishedWriter`) opens on its issue instead. Drafts
-  do not rebase; retention compacts revisions no longer needed.
+  (`Coordinator.open`, `publishedWriter`) opens on its issue instead. A
+  draft's base moves when it conflicts with its base branch: the hub merges
+  the revision into the newer commit (`merge3.ts`, three-way, through the
+  API) and a round resolves what is marked; retention compacts revisions no longer needed.
 - **Rounds from GitHub** (`pull-rounds.ts`, HUB.md Reviews and checks on a
   draft's pull request). After a draft is published, a person's review on
   its pull request (`item.reviewed`, not a bot's, changes requested or

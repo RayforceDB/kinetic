@@ -265,6 +265,8 @@ function apply(e: HubEvent) {
       const where = { room: m.room, task: taskId ?? null, repo: task?.repo ?? r.item?.repo, number: task?.number ?? r.item?.number };
       if (m.kind === "approval.request" && to)
         waiting = [...waiting, { kind: "approval", request: m.seq, ts: m.ts, ...where, from: m.from, text: m.text }];
+      // The lead's first until then: it comes with the list itself, should the lead not answer (needs.list, below).
+      else if (typeof e.data.lead_until === "number" && e.data.lead_until > Date.now()) void 0;
       else if ((m.kind === "question" || m.kind === "message" || m.kind === "note") && to && to !== "decide")
         waiting = [...waiting, { kind: m.kind === "question" ? "question" : "mention", request: m.seq, ts: m.ts, ...where, from: m.from, text: m.text, ...(m.options ? { options: m.options, ...(m.derived ? { derived: true as const } : {}) } : {}), to }];
       Object.assign(changed, { rooms, pulse, waiting });
@@ -290,6 +292,16 @@ export function choicesOf(v: unknown, derived = false): { options?: Choice[]; de
     : o && typeof o === "object" && typeof o.label === "string" ? [{ label: o.label, ...(typeof o.detail === "string" && o.detail ? { detail: o.detail } : {}), ...(o.recommended === true ? { recommended: true } : {}) }] : []);
   return options.length ? { options, ...(derived ? { derived: true as const } : {}) } : {};
 }
+
+// A question the lead left unanswered joins the list when its time is over, with no event: read again now and then.
+setInterval(() => {
+  if (!state.ready || state.viewer.kind !== "person") return;
+  const asked = Date.now();
+  call<{ needs: Waiting[] }>("needs.list").then(({ needs }) => {
+    // What came while the hub was answering is kept.
+    set({ waiting: [...needs, ...state.waiting.filter((w) => w.ts >= asked && !needs.some((n) => n.request === w.request))] });
+  }).catch(() => {});
+}, 5 * 60_000);
 
 /** Takes an entry off the viewer's "Needs you" (the hub keeps it so, for all their boards). */
 export async function dismiss(seq: number) {

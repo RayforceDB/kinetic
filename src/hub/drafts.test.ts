@@ -183,7 +183,7 @@ test('a lost answer to the push is found on the branch: no second commit',async(
  }finally{await h.stop()}
 });
 
-test('writer rounds: past the budget the lead is refused and the maintainers and operators are asked once; an answer or an operator grants one more',async()=>{
+test('writer rounds: past the budget the lead grants as many again, then it is refused and the maintainers and operators are asked once; an answer or an operator grants one more',async()=>{
  const {gh,h,lead}=await world({rounds:1,rules:false});
  try{
   const c=await node(h,'alice',7,true);
@@ -191,6 +191,10 @@ test('writer rounds: past the budget the lead is refused and the maintainers and
   await give(h,gh,lead,'fix');
   await finish(h,c,'Again.',rev2);
   expect(await h.tool(lead,'draft_status',{repo,number:6})).toMatchObject({rounds:{budget:1,used:1,left:0,question:null}});
+  // The lead's own: as many more as the budget, each granted as it gives the writer.
+  await give(h,gh,lead,'fix','The review found one more case.');
+  expect(events(h,'draft.granted')).toEqual([expect.objectContaining({granted:1,by:{token:'morsel',scope:'lead'}})]);
+  await finish(h,c,'And again.',rev2+diff('MORE.md','x','y'));
   // One writer at a time: another writer role is refused while one is live.
   h.hub.coord.defineRole('docs','Write docs.');
   // Spent: refused, and one question in the draft's room, to @operators.
@@ -202,7 +206,7 @@ test('writer rounds: past the budget the lead is refused and the maintainers and
   expect(asked).toHaveLength(1);
   const question=events(h,'room.message').find(e=>e.kind==='question')!;
   expect(question).toMatchObject({mentions:['operators','maintainers'],from:{kind:'brain',name:'hub'}});
-  expect(question.text).toStartWith('@operators and the maintainers of octo/project: the draft for octo/project#6 has used its 1 writer round');
+  expect(question.text).toStartWith('@operators and the maintainers of octo/project: the draft for octo/project#6 has used its 2 writer rounds');
   expect(labelled()).toBe(before);
   // An operator answers in the room: one more round.
   const board=await h.board(h.signIn('boss',5));
@@ -213,7 +217,7 @@ test('writer rounds: past the budget the lead is refused and the maintainers and
   expect(h.db.query("SELECT settled_at FROM room WHERE name='#octo/project/6'").get()).toEqual({settled_at:null});
   await board.request('room.post',{room:asked[0]!.room,text:'Go on, one more.',kind:'answer',reply_to:question.seq});
   await Bun.sleep(20);
-  expect(events(h,'draft.granted')).toEqual([expect.objectContaining({granted:1,by:{login:'boss'}})]);
+  expect(events(h,'draft.granted').at(-1)).toMatchObject({granted:2,by:{login:'boss'}});
   expect((await give(h,gh,lead,'fix')).role).toBe('fix');
   const live=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='fix')!;
   await expect(h.tool(lead,'item_give',{repo,number:6,role:'docs',why:'Docs.'})).rejects.toThrow(`has a live writer, fix (task ${live.id})`);
@@ -221,7 +225,7 @@ test('writer rounds: past the budget the lead is refused and the maintainers and
   // An operator's token past the budget grants a round itself.
   const op=createToken(h.db,'ops');
   expect((await give(h,gh,op,'fix')).role).toBe('fix');
-  expect(events(h,'draft.granted').at(-1)).toMatchObject({granted:2,by:{token:'ops'}});
+  expect(events(h,'draft.granted').at(-1)).toMatchObject({granted:3,by:{token:'ops'}});
   expect(Number(first.task)).toBeGreaterThan(0);
  }finally{await h.stop()}
 });
@@ -347,7 +351,7 @@ test('a writer given on a draft\'s pull request continues the draft on its issue
   expect(gh.refs.get(key)).toBe(pr.pr.head);   // nothing pushed until the lead publishes
   expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'The maintainer asked.'})).toMatchObject({kind:'commit',revision:2});
   // Updating the branch with its base would be undone by the next revision: refused, and said if done on GitHub.
-  await expect(h.tool(lead,'item_update_branch',{repo,number:pull.number})).rejects.toThrow('does not rebase');
+  await expect(h.tool(lead,'item_update_branch',{repo,number:pull.number})).rejects.toThrow('would undo that merge');
   const pushed=gh.refs.get(key)!;
   const merge='e'.repeat(40);
   gh.commits.set(merge,{tree:gh.commits.get(pushed)!.tree,parents:[pushed,gh.refs.get(`${repo} main`)!],message:'Merge main'});

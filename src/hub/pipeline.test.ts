@@ -175,7 +175,11 @@ test('a draft that no longer applies to its base gets one round to bring it up t
   expect(events(h,'draft.conflict')).toEqual([expect.objectContaining({repo,number:6,revision:1,base:'main',base_sha:base,source:'draft'})]);
   const fix=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='fix')!;
   expect(fix.why).toBe('rule draft-conflict on draft.conflict (revision 1)');
-  expect(fix.instructions).toContain(`Merge main at ${base} into your checkout`);
+  // It starts on the newer base, with the revision merged into it and the conflict marked.
+  expect(fix.ref).toBe(base);
+  expect(fix.patch).toContain('+<<<<<<< draft revision 1\n+export const a=2;\n+=======\n export const a=3;\n+>>>>>>> main\n');
+  expect(fix.instructions).toContain(`Your checkout is main at ${base} with draft revision 1 already merged into it`);
+  expect(fix.instructions).toContain('- src/a.ts: both changed the same lines');
   // Told again (another merge at the same base head): nothing more.
   await h.webhook('pull_request',gh.payload('closed',repo,50));
   await settle(h);
@@ -191,6 +195,7 @@ test('a draft that no longer applies to its base gets one round to bring it up t
   await finish(w.h,w.c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
   expect(w.gh.pulls).toHaveLength(1);
   const pull=w.gh.pulls[0]!.number;
+  w.gh.push(repo,'main',{'OTHER.md':'theirs\n'});
   w.h.hub.coord.open({repo,kind:'issue',number:6,ref:w.h.hub.drafts.live(repo,6)!.base_ref,role:'verify',title:'Crash on empty input'});
   w.h.hub.store.write(emit=>{emit('pr.status',`${repo}#${pull}`,{repo,number:pull,kinetic:true,ready_to_merge:false,blockers:[{kind:'conflicts'}],added:['conflicts'],removed:[]},false)});
   await settle(w.h);
@@ -199,7 +204,7 @@ test('a draft that no longer applies to its base gets one round to bring it up t
   await finish(w.h,w.c,'Holds.\nRAN: probe\nVERDICT: approve','','verify');
   const fix=w.h.hub.coord.liveTasks(repo,6).find(t=>t.role==='fix')!;
   expect(fix.why).toBe('rule draft-conflict on draft.conflict (revision 1)');
-  expect(fix.instructions).toContain('conflicts with its base');
+  expect(fix.instructions).toContain('though GitHub reported one');
  }finally{await w.h.stop()}
 });
 
@@ -378,4 +383,107 @@ test('settings: operators set them through project_set, the CLI and the board; m
  expect(await admin(db,'project',['show','octo/project'],new Map(),io)).toBe(0);
  expect(out.join('\n')).toBe('autopublish\ton\nautomerge\tkinetic\nreview_delivery\tcomment\nlead_merges_people_prs\toff\nrules off\tdraft-conflict');
  expect(err).toEqual(['octo/project: automerge is now kinetic.','octo/project: rule draft-conflict is now off.','Rule checks-failed is off for the hub.']);
+});
+
+const merged=async(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,number:number)=>{
+ if(!gh.items.get(repo)!.some(i=>i.number===number))gh.items.get(repo)!.push({number,title:'Other change',labels:[],user:{id:5,login:'erin'},state:'closed',pr:{head:'e'.repeat(40),headRef:'other',merged:true}});
+ await h.webhook('pull_request',gh.payload('closed',repo,number));
+ await settle(h);
+};
+const fixOn=(h:StartedHub)=>h.hub.coord.liveTasks(repo,6).find(t=>t.role==='fix')!;
+
+test('bringing a draft up to its base moves its base, takes no writer round and asks nobody; what does not conflict gives no round',async()=>{
+ const {gh,h,lead,op,c}=await world();
+ try{
+  await h.tool(op,'project_set',{repo,autopublish:'off'});
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  // The base moved elsewhere: the strict check of a patch against a moved base would not matter, nothing conflicts.
+  gh.push(repo,'main',{'OTHER.md':'new\n','README.md':'# Project\n\nMore.\n'});
+  await merged(h,gh,50);
+  expect(events(h,'draft.conflict')).toEqual([]);
+  expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
+  // Four times in a row, one more than the writer rounds a draft has: each is given, each moves the base.
+  for(let n=2;n<=5;n++){
+   const base=gh.push(repo,'main',{'src/a.ts':`export const a=${n*10};\n`});
+   await merged(h,gh,50+n);
+   expect(fixOn(h).ref).toBe(base);
+   await finish(h,c,'Merged.',diff('src/a.ts',`export const a=${n*10};`,`export const a=${n*10+1};`),'fix');
+   const s=await h.tool(lead,'draft_status',{repo,number:6});
+   expect(s).toMatchObject({revision:n,base_ref:base,rounds:{used:0,left:3,question:null}});
+   // The review of that revision starts there too.
+   const review=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='review')!;
+   expect(review).toMatchObject({ref:base,draft_rev:n});
+   await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  }
+  expect(events(h,'draft.asked')).toEqual([]);
+  expect(events(h,'draft.granted')).toEqual([]);
+  // Published: one commit on the newest base.
+  const head=gh.refs.get(`${repo} main`)!;
+  await h.tool(lead,'draft_publish',{repo,number:6,why:'Approved.'});
+  const made=gh.refs.get(`${repo} ${gh.pulls[0]!.head}`)!;
+  expect(gh.commits.get(made)!.parents).toEqual([head]);
+ }finally{await h.stop()}
+});
+
+test('a round that leaves conflict markers makes no revision',async()=>{
+ const {gh,h,op,c}=await world();
+ try{
+  await h.tool(op,'project_set',{repo,autopublish:'off'});
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
+  await merged(h,gh,50);
+  await finish(h,c,'Could not.',fixOn(h).patch,'fix');
+  expect(h.hub.drafts.live(repo,6)).toMatchObject({refresh_task:expect.any(Number)});
+  expect(events(h,'draft.revised')).toHaveLength(1);
+  expect(events(h,'draft.kept').at(-1)!.reason).toContain('left merge conflicts unresolved');
+ }finally{await h.stop()}
+});
+
+test('a published draft brought up to its base is pushed as a merge commit, later revisions as plain ones',async()=>{
+ const {gh,h,c}=await world();
+ try{
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  const pull=gh.pulls[0]!,first=gh.refs.get(`${repo} ${pull.head}`)!;
+  gh.items.get(repo)!.push({number:pull.number,title:pull.title,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:first,headRef:pull.head}});
+  const base=gh.push(repo,'main',{'src/a.ts':'export const a=3;\n','OTHER.md':'theirs\n'});
+  h.hub.store.write(emit=>{emit('pr.status',`${repo}#${pull.number}`,{repo,number:pull.number,kinetic:true,ready_to_merge:false,blockers:[{kind:'conflicts'}],added:['conflicts'],removed:[]},false)});
+  await settle(h);
+  await finish(h,c,'Merged.',diff('src/a.ts','export const a=3;','export const a=4;'),'fix');
+  await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  const second=gh.refs.get(`${repo} ${pull.head}`)!;
+  expect(gh.commits.get(second)!.parents).toEqual([first,base]);
+  const tree=new Map(gh.trees.get(gh.commits.get(second)!.tree)!.map(e=>[e.path,gh.blobs.get(e.sha)]));
+  expect([tree.get('src/a.ts'),tree.get('OTHER.md')]).toEqual(['export const a=4;\n','theirs\n']);
+  await give(h,repo,6,'fix');
+  await finish(h,c,'One more.',diff('src/a.ts','export const a=3;','export const a=5;'),'fix');
+  await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  expect(gh.commits.get(gh.refs.get(`${repo} ${pull.head}`)!)!.parents).toEqual([second]);
+ }finally{await h.stop()}
+});
+
+test('at start a question left from before, about bringing a draft up to its base, is withdrawn, and the round is given',async()=>{
+ const {gh,h,op,c}=await world();
+ try{
+  await h.tool(op,'project_set',{repo,autopublish:'off'});
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  const d=h.hub.drafts.live(repo,6)!;
+  const q=h.hub.drafts.ask(d,'The draft no longer applies to main, and the built-in pipeline wants a round to bring it up to date.');
+  const board=await h.board(h.signIn('boss',5));
+  expect((await board.request('needs.list')).needs.map((n:any)=>n.request)).toEqual([q]);
+  gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
+  h.hub.pipeline.sweep();
+  await settle(h);
+  expect((await board.request('needs.list')).needs).toEqual([]);
+  expect(h.hub.drafts.live(repo,6)!.question).toBeNull();
+  expect(events(h,'draft.granted')).toEqual([]);
+  expect(fixOn(h).why).toBe('rule draft-conflict on draft.conflict (revision 1)');
+ }finally{await h.stop()}
 });
