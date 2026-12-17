@@ -1,6 +1,7 @@
 # The work graph: one dependency graph as the hub's model of work
 
-Status: proposal, 2026-12-17. Prompted by beads (github.com/gastownhall/beads):
+Status: proposal, 2026-12-17. Storage: Rayforce only, SQLite removed (the
+user, same day). Prompted by beads (github.com/gastownhall/beads):
 its `bd ready` is a dependency graph that answers "what can be worked on now".
 Kinetic takes the idea, not the tool (no `.beads/` in projects, no Dolt, no
 agents claiming work themselves: the hub stays the only writer and assigner).
@@ -139,12 +140,42 @@ needs, so the graph runs on it rather than on hand-written TypeScript.
   neighbourhood to a depth; `connected` groups items into pieces of work for
   the board and for compaction.
 
-**Division of labour.** SQLite stays the system of record: the event log and
-every change are written in one transaction, as now, and edges and gates are
-two more tables there. Rayforce is the reasoning engine, in process: it
-loads facts from those tables at start and applies each committed edge or
-state change as a fact, then answers `ready`, `accounted`, `graph` and
-cycle checks. Losing its state loses nothing: it is rebuilt from SQLite.
+**Storage: Rayforce only, the journal is the truth.** SQLite goes, in the
+hub and in the node. The hub takes teneral's shape (teneral `brain/journal.ts`,
+`brain/store.ts`, `brain/ray.ts`):
+
+- **The journal** is the only truth: the hub's event log as an append-only
+  file, one event a line, `fsync` per `write()` batch, never rewritten. It
+  already orders every change; what changes is that each event must carry
+  everything needed to apply it (today some state is written beside the
+  event and not in it: patches, tokens, sessions, journal entries of
+  attempts). Events are versioned like teneral's: add fields as optional,
+  never change what one means.
+- **The store** is Rayforce, made from the journal: current-state tables
+  (task, attempt, item, draft, node, room, token, rule, edge, gate, ...)
+  upserted by key as each event is applied, history partitioned by day and
+  mapped from disk. Nothing in it is the truth, so it needs no log of its
+  own: after a crash the events not yet written out are applied again. Its
+  directory carries a layout version; a new layout is built from the journal
+  beside the old one, which replaces today's 31 schema migrations.
+- **A write** is: check against the store, append the events to the journal,
+  `fsync`, apply them to the store, then deliver them to listeners, as
+  `store.write()` does now. The hub is one thread and Rayforce's runtime
+  belongs to one thread, so the store is in process (Bun FFI, synchronous
+  calls), unlike teneral's separate server: every decision in the hub reads
+  state synchronously, and an IPC hop would make all of them async.
+- **Backups** are copies of the journal. **Retention** is snapshots: a
+  snapshot event folds closed history (compacted tasks, settled rooms) into
+  state, and older journal files are archived.
+- **Secrets** (token hashes, device keys, sessions) are events too, kept in
+  a private journal file with tighter permissions.
+- **The node** keeps a few settings and its agents' journal; it gets the same
+  journal-plus-store shape, or plain files where a table is overkill.
+
+**The cost.** About 945 SQL call sites in 46 files (125 `json_extract`, 30
+upserts, 25 joins, 2 recursive CTEs), all behind `Store.db`. They move
+module by module to query functions over the Rayforce store; nothing else in
+the hub changes shape, because `write()`, events and listeners stay.
 
 **Integration.** Rayforce builds a shared library (`make shared`); the hub
 loads it with Bun's FFI and evaluates Rayfall. The hub and node images carry
@@ -159,14 +190,19 @@ a real user of Rayforce's graph and Datalog engine, on a live workload, and
 what it finds there (rule evaluation per event, incremental facts) is
 feedback for Rayforce.
 
-**To check before step 3 of the rollout.**
+**To check first (step 0 of the rollout).**
 
 - Incremental cost: today each query recompiles the fixpoint. Measure
   `ready` over a prod-sized graph (about 2,000 tasks, 30 projects, 500 open
   items each) per event; if too slow, evaluate per affected item only.
 - Facts are entity/attribute/value with `I64` values: task, item and gate
-  ids need one id space (a kind tag in the high bits), strings stay in
-  SQLite.
+  ids need one id space (a kind tag in the high bits); strings are symbols
+  or live in the state tables.
+- Point updates: the hub changes single rows all the time (task state,
+  attempt ends). Measure upsert by key on in-memory tables of prod size.
+- A fault in the library takes the hub down. Everything is checked in
+  TypeScript before a call (as teneral's `ray.ts` does), only source written
+  in this repository is evaluated, and data goes in through bind.
 - Thread and memory model of an embedded Rayforce inside Bun: one context,
   owned by the hub's event loop.
 
@@ -182,24 +218,35 @@ feedback for Rayforce.
   without an event or a person behind it, expansion one step ahead only.
 - Two models during migration: the shadow diff is the price of not breaking
   the prod hub.
+- The storage move is the larger half of this work, and it lands under a
+  live hub: every step has a shadow and a way back until step 3.
 
 ## Rollout
 
-1. **Edges, read-only.** `edge` and `gate` tables. Write the edges the hub
-   already knows (parent, fixes, stacked, depends-on, superseded, rule at
-   head, holds, questions, deferrals) as they happen, and backfill. MCP
-   `graph`, item graph on the board. Nothing reads it for decisions.
-2. **The lead links.** `link`/`unlink`, cross-repo `blocks`, epics with
-   `part-of`. The backlog honours `blocks` as one new accounted reason. This
-   is useful on its own and is the smallest step that changes behaviour.
-3. **Shadow readiness, on Rayforce.** Load the facts into an embedded
-   Rayforce and compute ready and accounted with the rules above, beside
-   the backlog; log every difference as an event; fix until the diff is
-   empty on prod for a week.
-4. **Planned tasks.** Rules expand the graph; auto-fill assigns ready tasks;
-   the backlog becomes a view of the frontier.
-5. **Delete** the per-case derivation in `backlog.ts` and the parallel
-   bookkeeping (`rule_task`, `pending_*`, `backlog_turn`) the graph replaces.
+0. **Spike.** Pin Rayforce as teneral does (`brain/engines.json`, sha256 of a
+   release), load it in the hub with FFI, replay the prod event log into
+   state tables, and measure: replay time, upsert, `ready` per event, memory.
+   Go or no-go on numbers.
+1. **The journal.** Make events complete (every change replayable), write
+   the journal file beside SQLite, and replay it in tests and on prod into
+   a fresh state that must equal SQLite's. One-time genesis: export today's
+   prod database as events.
+2. **The store.** Rayforce state tables applied from the journal, shadowing
+   SQLite; move reads module by module (the graph first: `edge`, `gate`,
+   MCP `graph`, the board's item graph).
+3. **The switch.** Writes go journal then Rayforce; SQLite is removed from
+   the hub, then from the node.
+4. **The lead links.** `link`/`unlink`, cross-repo `blocks`, epics with
+   `part-of`.
+5. **Readiness from rules.** Datalog `ready` and `accounted` beside the
+   backlog, the difference logged until it is empty on prod for a week.
+6. **Planned tasks.** Rules expand the graph; auto-fill assigns ready tasks;
+   the backlog becomes a view of the frontier. Then delete the per-case
+   derivation in `backlog.ts` and the bookkeeping (`rule_task`, `pending_*`,
+   `backlog_turn`) the graph replaces.
+
+Steps 4 to 6 do not depend on 3 finishing: the graph can run on the
+Rayforce store while other modules still read SQLite.
 
 ## Open questions
 
