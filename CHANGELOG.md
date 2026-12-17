@@ -3,6 +3,21 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.9.1
+
+- **Only who decides answers the hub's questions about a draft.** Since
+  1.9.0 anyone who reads an item's room, an agent on it too, could answer
+  *Try again* or *Leave it*, and the first answer stood for good. Now the
+  lead, an operator or a maintainer of the project decides, also for a
+  question the lead passed on (or the person it names); any other reply
+  decides nothing and leaves the question on "Needs you". The latest answer
+  counts. The same holds for the question about writer rounds, which such a
+  reply took off every list without granting one.
+- Every open draft is checked against its base when a pull request merges
+  and as the hub starts, not the oldest 50 and 100.
+- 1.9.0's questions to the lead need its kit at kinetic-brain 1.13.0 to be
+  passed on; with an older one they reach people after the wait.
+
 ## 1.9.0
 
 - **A draft is brought up to its base by a round that can succeed.** Its base

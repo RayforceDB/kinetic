@@ -164,3 +164,25 @@ test('a question about rounds keeps its own options when passed on, and its copy
   void board;
  }finally{await h.stop()}
 });
+
+test('a question passed on, and one about rounds, are not settled by an agent\'s reply',async()=>{
+ const {h,token,c,needs,board}=await world();
+ try{
+  const {a,q}=await agentAsks(h,c);
+  const mine=(await h.tool(token,'ask',{who:'boss',text:'Yes?',room,passes:q})).question;
+  await h.tool(a.mcp.token,'room_post',{room,kind:'answer',text:'I say yes.',reply_to:mine});
+  expect(said(h,q)).toEqual([]);
+  expect((await needs()).map(n=>n.request)).toEqual([mine]);
+  await board.request('room.post',{room,kind:'answer',reply_to:mine,text:'Yes.'});
+  expect(said(h,q)).toHaveLength(1);
+ }finally{await h.stop()}
+ const w=await world({lead:false});
+ try{
+  const a=await w.c.next('task.assign');await w.c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch:diff(1)});await w.h.hub.publish.idle();
+  const q=w.h.hub.drafts.ask(w.h.hub.drafts.live(repo,6)!,'Changes.')!;
+  const t=w.h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'review',title:'x'}).id;
+  w.h.hub.rooms.post({kind:'agent',login:'alice',task:t,key:'a1'} as any,room,'',{kind:'answer',reply_to:q,choice:'One more round'});
+  expect(events(w.h,'draft.granted')).toEqual([]);
+  expect((await w.needs()).map(n=>n.request)).toEqual([q]);
+ }finally{await w.h.stop()}
+});

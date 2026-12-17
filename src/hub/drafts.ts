@@ -239,11 +239,13 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
      about:'refresh',draft:now.id,refresh:t.id,...leadFirst(o.leadFirst?.()??0,store.now())});
   });
  }
- // Whether another round may follow one (task t) that failed to bring the draft up to its base: undefined, nobody was asked yet.
+ // Whether another round may follow one (task t) that failed to bring the draft up to its base: the latest word of one
+ // who decides (rooms.ts, undecided), so a later "Try again" takes back a "Leave it". undefined, nobody was asked yet.
  function refreshAgain(t:number):boolean|undefined{
   const q=db.query<{seq:number,subject:string},[number]>("SELECT seq,subject FROM event WHERE type='room.message' AND json_extract(data,'$.refresh')=? AND json_extract(data,'$.about')='refresh'").get(t);
   if(!q)return undefined;
-  const a=db.query<{data:string},[string,number,number]>("SELECT data FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.reply_to')=? AND json_extract(data,'$.kind')='answer' ORDER BY seq LIMIT 1").get(q.subject,q.seq,q.seq);
+  const a=db.query<{data:string},[string,number,number]>(`SELECT data FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.reply_to')=? AND json_extract(data,'$.undecided') IS NULL
+   AND (json_extract(data,'$.kind')='answer' OR (json_extract(data,'$.kind')='message' AND json_extract(data,'$.from.kind')='person')) ORDER BY seq DESC LIMIT 1`).get(q.subject,q.seq,q.seq);
   const d=a?JSON.parse(a.data):null;
   return !!d&&!String(d.choice??d.text??'').trim().toLowerCase().startsWith(leaveIt.toLowerCase());
  }
@@ -356,7 +358,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    if(d&&d.state!=='closed')checkReady(d);
    return;
   }
-  if(e.type==='room.message'&&typeof e.data?.reply_to==='number'&&['answer','message'].includes(e.data.kind??'message')){
+  if(e.type==='room.message'&&typeof e.data?.reply_to==='number'&&!e.data.undecided&&['answer','message'].includes(e.data.kind??'message')){
    const d=db.query<Draft,[number]>("SELECT * FROM draft WHERE question=? AND state<>'closed'").get(e.data.reply_to);
    if(!d||String(e.data.choice??e.data.text??'').trim().toLowerCase().startsWith(noMore.toLowerCase()))return;
    if(isLeadKind(e.data.from?.kind)&&e.data.from.scope){

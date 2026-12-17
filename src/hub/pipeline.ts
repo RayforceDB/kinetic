@@ -339,7 +339,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const d=draftById(db,Number(data.draft));
    if(d){drafts.withdraw(d,`No answer is needed any more: the draft is at revision ${data.revision}.`,'refresh');void serial(`draft:${d.id}`,()=>checkBase(d.id))}
   }
-  else if(e.type==='room.message'&&data.kind==='answer'&&typeof data.reply_to==='number'){
+  else if(e.type==='room.message'&&['answer','message'].includes(data.kind??'message')&&!data.undecided&&typeof data.reply_to==='number'){
    const q=db.query<{draft:number|null},[number]>("SELECT json_extract(data,'$.draft') AS draft FROM event WHERE seq=? AND type='room.message' AND json_extract(data,'$.about')='refresh' AND json_extract(data,'$.passes') IS NULL").get(data.reply_to);
    if(q?.draft)void serial(`draft:${q.draft}`,()=>advance(q.draft!));
   }
@@ -360,7 +360,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   }
   else if(e.type==='item.closed'&&data.kind==='pr'&&data.merged===true&&typeof data.repo==='string'){
    // The base branch moved: the project's drafts are checked against it.
-   for(const d of db.query<{id:number},[string]>("SELECT id FROM draft WHERE lower(repo)=lower(?) AND state<>'closed' ORDER BY id LIMIT 50").all(data.repo))
+   for(const d of db.query<{id:number},[string]>("SELECT id FROM draft WHERE lower(repo)=lower(?) AND state<>'closed' ORDER BY id").all(data.repo))
     void serial(`draft:${d.id}`,()=>checkBase(d.id));
   }
  });
@@ -370,7 +370,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // At start: drafts that became ready while the hub was down (or before it published by itself), and those
   // whose base moved meanwhile.
   sweep(){
-   for(const d of db.query<Draft,[]>("SELECT * FROM draft WHERE state<>'closed' ORDER BY id LIMIT 100").all()){
+   for(const d of db.query<Draft,[]>("SELECT * FROM draft WHERE state<>'closed' ORDER BY id").all()){
     // Before 1.9 such a round took one of the draft's and people were asked for it: no question any more.
     const q=d.question===null?null:db.query<{text:string},[number]>("SELECT json_extract(data,'$.text') AS text FROM event WHERE seq=?").get(d.question);
     if(q?.text.includes('the built-in pipeline wants a round to bring it up to date.'))drafts.withdraw(d,'No answer is needed any more: bringing a draft up to its base takes none of its writer rounds now, and the hub does it by itself.');
