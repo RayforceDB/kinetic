@@ -15,6 +15,13 @@ const B='b'.repeat(40);
 const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string,public:number},[string]>('SELECT subject,data,public FROM event WHERE type=? ORDER BY seq').all(type)
  .map(e=>({subject:e.subject,public:e.public,...JSON.parse(e.data)}));
 const kinds=(s:any)=>s.blockers.map((b:any)=>b.kind).sort();
+// A bounded poll for events of a type: fails with an assertion, never hangs.
+async function eventsAtLeast(h:StartedHub,type:string,n:number){
+ for(let i=0;i<300&&events(h,type).length<n;i++)await Bun.sleep(10);
+ const got=events(h,type);
+ expect(got.length).toBeGreaterThanOrEqual(n);
+ return got;
+}
 
 test('dependencies and linked issues are read from the description',()=>{
  expect(dependsOn('Depends on #7 and #8. Follow-up to #3; stacked on #4, blocked by: #9. See #10.',5)).toEqual([7,8,3,4,9]);
@@ -46,6 +53,10 @@ test('pr_status: roles and verdicts at the head, checks, reviews, dependencies, 
    depends_on:[{number:7,why:'body',state:'open',merged:false}],required_roles:['audit'],missing_roles:['audit'],
    running:[{role:'review',task:'1',state:'queued',by:null,current:true}],checks:{state:'none'},reviews:{state:'none'},ready_to_merge:false});
   expect(kinds(s)).toEqual(['dependency','missing-role','running']);
+  // The first pr.status is told before the review finishes, so the next one is the change alone.
+  let told=await eventsAtLeast(h,'pr.status',1);
+  expect(told).toHaveLength(1);
+  expect(told[0]).toMatchObject({subject:`${repo}#5`,public:0,repo,number:5,head:B,was:null,added:['dependency','missing-role','running'],removed:[]});
   // The review finishes asking for changes: its verdict is kept and blocks.
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
   await c.request('ready',{agents:1,projects:'all'});
@@ -53,12 +64,12 @@ test('pr_status: roles and verdicts at the head, checks, reviews, dependencies, 
   await c.request('task.done',{task:a.task,attempt:a.attempt,output:'The loop is wrong.\n\n**VERDICT: changes**',patch:''});
   expect(h.hub.coord.task(1)!.verdict).toBe('changes');
   expect(events(h,'task.done').at(-1)).toMatchObject({verdict:'changes'});
-  await Bun.sleep(30);
+  await eventsAtLeast(h,'pr.status',2);
   s=await h.tool(token,'pr_status',{repo,number:5});
   expect(s.roles).toEqual([expect.objectContaining({role:'review',task:'1',state:'done',verdict:'changes',by:'alice',current:true,stale:false})]);
   expect(kinds(s)).toEqual(['dependency','missing-role','verdict-changes']);
-  const told=events(h,'pr.status');
-  expect(told.length).toBeGreaterThan(0);
+  told=events(h,'pr.status');
+  expect(told).toHaveLength(2);
   expect(told.at(-1)).toMatchObject({subject:`${repo}#5`,public:0,repo,number:5,head:B,kinetic:false,ready_to_merge:false,added:['verdict-changes'],removed:['running']});
   // CI fails, a maintainer requests changes, and the branch conflicts.
   gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'failure'}]);
