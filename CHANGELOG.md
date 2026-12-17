@@ -3,6 +3,13 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.5.1
+
+- `kinetic-hub labels clean` waits up to 10 minutes for the hub: on a big
+  repository reading every label's items takes longer than the 10 s other
+  commands get, and it used to say "start it" about a hub that was running.
+  A command the hub does not answer in time now says so.
+
 ## 1.5.0
 
 - **Labels ask for nothing.** Work is given on the hub, never with a GitHub
