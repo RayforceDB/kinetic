@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.9.0
 
 - **A draft is brought up to its base by a round that can succeed.** Its base
   commit was fixed when the draft began: a round told to merge the current
