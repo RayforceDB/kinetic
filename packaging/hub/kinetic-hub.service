@@ -12,7 +12,9 @@ Type=simple
 User=kinetic-hub
 Group=kinetic-hub
 EnvironmentFile=/etc/kinetic-hub/hub.env
-# The database defaults to $STATE_DIRECTORY/hub.db, /var/lib/kinetic-hub/hub.db.
+# The database defaults to $STATE_DIRECTORY/hub.rdb, /var/lib/kinetic-hub/hub.rdb (a hub.db
+# from before 1.10 there is imported into it once). Rayforce's library is read from
+# /usr/local/lib/kinetic/librayforce.so.
 StateDirectory=kinetic-hub
 StateDirectoryMode=0700
 ExecStart=/usr/local/bin/kinetic-hub serve

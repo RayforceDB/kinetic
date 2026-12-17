@@ -283,30 +283,33 @@ ones are deleted whole.
 
 ## Rollout
 
-0. **Spike.** Pin Rayforce as teneral does (`brain/engines.json`, sha256 of a
-   release) and load it in the hub with FFI. Copy the prod database into
-   Rayforce tables, then measure: a sync journal entry per hub write (the
-   hub's write rate at its busiest), upsert by key, snapshot and replay time,
-   `ready` per event, memory. Check that snapshot load and replay work in an
-   embedded runtime, not only behind the server's `-L`. Go or no-go on
-   numbers.
-1. **Tables and the journal beside SQLite.** Every `write()` also writes its
-   rows as one journal entry into Rayforce; tests and prod compare the two
-   after each write and after a restart's replay. Reads move module by
-   module, the graph first (`edge`, `gate`, MCP `graph`, the board's item
-   graph).
-2. **The switch.** One-time import of the prod database, a snapshot, then
-   SQLite is removed from the hub; later from the node.
-3. **The lead links.** `link`/`unlink`, cross-repo `blocks`, epics with
-   `part-of`.
-4. **Readiness from rules.** Datalog `ready` and `accounted` beside the
-   backlog, the difference logged until it is empty on prod for a week.
-5. **Planned tasks.** Rules expand the graph; auto-fill assigns ready tasks;
-   the backlog becomes a view of the frontier. Then delete the per-case
-   derivation in `backlog.ts` and the bookkeeping (`rule_task`, `pending_*`,
-   `backlog_turn`) the graph replaces.
+Done on the branch `rayforce-store` (2026-12-17):
 
-Steps 3 to 5 need only step 1's graph tables, not the whole switch.
+0. **Spike**: above.
+1. **Storage on Rayforce, SQLite gone** (the hub and the node): `src/shared/rdb.ts`
+   (transactions with undo, AOF synced per transaction, checkpoints staged and
+   made durable with one syncfs, the event log kept by day, flock on the
+   database), the whole hub and node ported (design/rdb-guide.md), SQLite files
+   imported once at first start, `kinetic-hub` commands through the running hub,
+   `kinetic` commands beside a running node on a copy, packaging building
+   Rayforce from the pinned source. A test kills a writing process and checks
+   the database holds exactly what was committed; the whole suite also runs
+   with every database on disk (`KINETIC_RDB_TEST_DIR`).
+2. **The lead links**: `link`/`unlink`/`graph`, cross-repo `blocks`, cycles
+   refused, the backlog accounting for a held item as `blocked`; the edges the
+   hub's tables already say are read as derived edges, not written twice.
+
+Next:
+
+3. **Gates** as vertices: a person's answer, checks at a head, a hold, a time,
+   so `held_by` names everything an item waits on, not only `blocks` edges
+   (the backlog already accounts for these itself: `held`, `asked`, `decided`).
+4. **Readiness from rules**: Datalog `ready` and `accounted` beside the
+   backlog's own derivation, the difference logged until it is empty on prod
+   for a week.
+5. **Planned tasks**: rules expand the graph one step ahead; auto-fill assigns
+   ready tasks; the backlog becomes a view of the frontier; then the per-case
+   derivation in `backlog.ts` goes.
 
 ## Open questions
 

@@ -1,8 +1,9 @@
 # Writing hub code against Rayforce (`src/hub/rdb.ts`)
 
 The hub's database is Rayforce, in process (design/work-graph.md, Storage). There is no SQL.
-Code reads and writes through `Rdb` (`store.db`), and the tables are those of
-`src/hub/tables.ts` (the same names and columns as the SQLite hub's schema 31).
+Code reads and writes through `Rdb` (`store.db`; `src/shared/rdb.ts`, with the hub's tables in
+`src/hub/rdb.ts` and `src/hub/tables.ts`, the same names and columns as the SQLite hub's schema 31;
+the node's in `src/node/rdb.ts` and `src/node/tables.ts`).
 
 ## The API
 
