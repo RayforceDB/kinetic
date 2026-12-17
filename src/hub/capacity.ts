@@ -337,7 +337,8 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    const open=b?b.entries.filter(e=>e.takers.length&&(!waits||waits.has(e))):[];
    const now=store.now();
    // With a lead, its time runs from the first question about an entry, so nothing is given that it was not asked about.
-   const opensAt=(e:MatchedEntry)=>lead?(waits?.get(e)?.first_asked_at??Infinity)+leadWaitMs:-Infinity;
+   // Finishing what is begun (Kinetic's own pull requests) is the hub's, lead or not.
+   const opensAt=(e:MatchedEntry)=>lead&&!fill?.finishing(e)?(waits?.get(e)?.first_asked_at??Infinity)+leadWaitMs:-Infinity;
    let left:(MatchedEntry|Left)[]=open;
    if(fill&&open.length){
     // Auto-fill first, for what the lead's time has passed on: what it opens is handed out by the pump, whose
@@ -350,6 +351,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
      if(f.opened.length)return;
     }
     left=open.flatMap((e):Left[]=>{
+     if(lead&&fill.finishing(e))return [];
      const why=fill.reason(e);
      if(why)return [{...e,not_autofilled:why.not,...why.detail?{detail:why.detail}:{}}];
      // Neither opened nor refused: no longer there.

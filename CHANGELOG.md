@@ -17,10 +17,54 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   something off was not reminded and one that waited had nothing to wake it.
 - **Auto-fill is the net, not the way of work.** It takes routine entries
   only after the lead left them unanswered for 30 minutes
-  (`KINETIC_HUB_LEAD_WAIT`, `0` for at once), or when there is no lead.
+  (`KINETIC_HUB_LEAD_WAIT`, `0` for at once), or when there is no lead. The
+  steps that finish Kinetic's own pull requests (since 1.7.3) wait for nobody.
+- `ask` makes the room of an item no task has touched yet.
 - Auto-fill no longer stalls when ten entries only the lead may give come
   first in the backlog: they do not hold the slots of those it may open.
 - Schema version 31 adds `backlog_turn`.
+
+## 1.7.3
+
+- **Overlaps hold work back only against a live writer.** An open draft
+  with no writer no longer keeps auto-fill from a triaged fix that touches
+  the same files: both proceed, and the second to land gets a conflict
+  round from the pipeline. `overlaps` stay in backlog entries, `draft_status`,
+  `capacity` and `item_give` as information, each now with `live` (a writer
+  works on that item now); auto-fill skips (`not_autofilled: overlaps`)
+  only live ones.
+- **Kinetic's own pull requests are in the backlog.** Each open pull
+  request the App opened (a draft's, or one from before drafts), not held
+  and with nothing running on it or its issue, is listed with the step
+  `pr_status` calls for: a `round` from `conflict`, `checks` or `findings`
+  (Kinetic's reviews asked for changes), or a `review` its head lacks (from
+  before drafts: any Kinetic review there). Ready to merge is no entry. A
+  chain of pull requests stacked on each other is listed by its tip, its
+  `why` naming what it stacks on. Auto-fill opens these steps within free
+  slots: before drafts a round is a `fix` on the pull request whose result
+  is pushed as a correction (one per head, at most the draft rounds'
+  budget); on a draft, a writer on its issue. Each round follows its
+  built-in rule's switch (`checks-failed`, `draft-conflict`,
+  `draft-changes`, for the project or the hub): where it is off the round
+  stays listed for the lead, `not_autofilled: rule-off`.
+
+Also in this release, from 1.7.1 and 1.7.2, which were tagged but never
+published (their CHANGELOG sections were missing):
+
+- **Needs you shows what needs you.** An agent's or the lead's note that
+  only mentions someone (`@login`, `@operators`, `@maintainers`) is
+  information: it is new in its room but no longer in Needs you, in the
+  unread count, or keeping a room awake. Their questions (`kind: question`,
+  or a message with options to pick) and approval requests still are, and
+  so is any mention by a person.
+- **Operators see questions to the maintainers** in Needs you and the
+  unread count; before, an operator who was not a maintainer of the
+  repository never saw them, while each one held its item back from the
+  backlog. A question dismissed from Needs you no longer holds its item
+  back.
+- Board: rooms are named by repository and number (`kinetic#54`), so a
+  narrow list keeps the number; the sidebar's recent rooms show the item's
+  title after it and the full name on hover.
 
 ## 1.7.0
 

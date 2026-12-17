@@ -3,7 +3,9 @@ import {isWriter} from './rules';
 
 // Quality over quantity (HUB.md, Independence and evidence; design/room-first.md G): what the hub reads
 // in results to keep parallel work independent and reviews honest. Nothing here blocks work: overlaps
-// are shown to the lead (draft_status, capacity, item_give), who merges or orders the items.
+// are shown to the lead (draft_status, capacity, item_give), who merges or orders the items. An overlap
+// is live when a writer works on the other side now; open drafts with no live writer only inform (the
+// second of two drafts to land gets a conflict round from the pipeline), and auto-fill skips only live ones.
 //
 // In a final message, one line each, plain or in Markdown ("PATHS: a.ts", "**PATHS:** a.ts", "- `RAN: bun test`"):
 //   PATHS: src/a.ts, src/b/      triage: the paths the fix is expected to touch (a trailing / is a directory)
@@ -59,7 +61,8 @@ export const triageOf=(db:Database,repo:string,number:number)=>db.query<{id:numb
 // Live work on a project's issues and the paths it touches: each draft not closed (its latest revision's
 // files; before a revision, the triage plan's paths), and each issue a writer works on without a draft
 // yet (the triage plan's paths). source says where the paths come from; paths [] means none known.
-export type Work={repo:string,number:number,draft:number|null,revision:number|null,writer:string|null,source:'revision'|'triage'|'none',paths:string[]};
+// live: a writer task is live (open, assigned or waiting) on the item now.
+export type Work={repo:string,number:number,draft:number|null,revision:number|null,writer:string|null,live:boolean,source:'revision'|'triage'|'none',paths:string[]};
 export function liveWork(db:Database,repo?:string|null):Work[]{
  const out=new Map<string,Work>();
  const key=(r:string,n:number)=>`${r.toLowerCase()}#${n}`;
@@ -69,15 +72,15 @@ export function liveWork(db:Database,repo?:string|null):Work[]{
   WHERE d.state<>'closed' AND (?1 IS NULL OR lower(d.repo)=lower(?1)) ORDER BY d.id`).all(repo??null)){
   const files=d.files?(JSON.parse(d.files) as string[]):[];
   const p=files.length?null:plan(d.repo,d.number);
-  out.set(key(d.repo,d.number),{repo:d.repo,number:d.number,draft:d.id,revision:d.n,writer:null,source:files.length?'revision':p?.length?'triage':'none',paths:files.length?files:p??[]});
+  out.set(key(d.repo,d.number),{repo:d.repo,number:d.number,draft:d.id,revision:d.n,writer:null,live:false,source:files.length?'revision':p?.length?'triage':'none',paths:files.length?files:p??[]});
  }
  for(const t of db.query<{id:number,repo:string,number:number,role:string},[string|null]>(`SELECT id,repo,number,role FROM task WHERE kind='issue' AND parent IS NULL
   AND state IN ('open','assigned','waiting') AND (?1 IS NULL OR lower(repo)=lower(?1)) ORDER BY id`).all(repo??null)){
   if(!isWriter(t.role))continue;
   const k=key(t.repo,t.number),w=out.get(k);
-  if(w){w.writer??=`${t.role} (task ${t.id})`;continue}
+  if(w){w.writer??=`${t.role} (task ${t.id})`;w.live=true;continue}
   const p=plan(t.repo,t.number)??[];
-  out.set(k,{repo:t.repo,number:t.number,draft:null,revision:null,writer:`${t.role} (task ${t.id})`,source:p.length?'triage':'none',paths:p});
+  out.set(k,{repo:t.repo,number:t.number,draft:null,revision:null,writer:`${t.role} (task ${t.id})`,live:true,source:p.length?'triage':'none',paths:p});
  }
  return [...out.values()];
 }
@@ -88,8 +91,9 @@ export function expectedPaths(db:Database,repo:string,number:number):Pick<Work,'
  const p=pathsSaid(triageOf(db,repo,number)?.output)??[];
  return {source:p.length?'triage':'none',paths:p};
 }
-export type Overlap={repo:string,items:[number,number],paths:string[]};
-// Pairs of live work in the same project whose paths touch, at most limit.
+export type Overlap={repo:string,items:[number,number],paths:string[],live:boolean};
+// Pairs of live work in the same project whose paths touch, at most limit; live: a writer works on either
+// side now (pairs of open drafts with no writer are information only).
 export function overlaps(db:Database,repo?:string|null,limit=50):Overlap[]{
  const work=liveWork(db,repo).filter(w=>w.paths.length);
  const out:Overlap[]=[];
@@ -97,15 +101,16 @@ export function overlaps(db:Database,repo?:string|null,limit=50):Overlap[]{
   const a=work[i]!,b=work[j]!;
   if(a.repo.toLowerCase()!==b.repo.toLowerCase())continue;
   const paths=overlap(a.paths,b.paths);
-  if(paths.length)out.push({repo:a.repo,items:[a.number,b.number],paths});
+  if(paths.length)out.push({repo:a.repo,items:[a.number,b.number],paths,live:a.live||b.live});
   if(out.length>=limit)return out;
  }
  return out;
 }
-// The live work of other issues in the project that the paths touch, for one item.
+// The live work of other issues in the project that the paths touch, for one item; live: a writer works
+// on that issue now (only that may hold work back: auto-fill).
 export function overlapsWith(db:Database,repo:string,number:number,paths:readonly string[]){
  if(!paths.length)return [];
- return liveWork(db,repo).filter(w=>w.number!==number&&w.paths.length).map(w=>({number:w.number,draft:w.draft,revision:w.revision,writer:w.writer,source:w.source,paths:overlap(paths,w.paths)}))
+ return liveWork(db,repo).filter(w=>w.number!==number&&w.paths.length).map(w=>({number:w.number,draft:w.draft,revision:w.revision,writer:w.writer,live:w.live,source:w.source,paths:overlap(paths,w.paths)}))
   .filter(w=>w.paths.length);
 }
 

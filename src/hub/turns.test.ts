@@ -258,3 +258,16 @@ test('deferred until an item given right after: the end of that work brings it b
   expect(await open()).not.toContain(3);
  }finally{await h.stop()}
 });
+
+test('finishing Kinetic\'s own pull requests waits for no lead; what comes next does',async()=>{
+ const {gh,h,issue,token}=await world();
+ try{
+  issue(1,'Crash');
+  gh.items.get(repo)!.push({number:20,title:'Follow-up',labels:[],user:{id:77,login:'kinetic-hub[bot]'},pr:{head:'2'.repeat(40),headRef:'kinetic/task-900',mergeable:false}});
+  await h.hub.start();await node(h,3);
+  await until(()=>events(h,'action.autofill').length===1&&asks(h).length>=1);
+  expect(events(h,'action.autofill')[0]).toMatchObject({number:20,role:'fix',step:'round'});
+  expect(asks(h).every(e=>numbers(e).join()==='1')).toBe(true);
+  expect((await h.tool(token,'backlog',{})).entries.map((e:any)=>e.number)).toEqual([1]);
+ }finally{await h.stop()}
+});
