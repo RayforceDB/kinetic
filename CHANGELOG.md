@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.10.0
 
 - **The hub and the node keep their data in Rayforce, not SQLite.**
   [Rayforce](https://github.com/RayforceDB/rayforce) runs inside each process
