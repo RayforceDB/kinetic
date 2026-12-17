@@ -22,6 +22,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   now recorded once as published at its own revision, and the newer
   revision goes on top of it, crediting only its own writers; work pushed
   on top of it or instead of it is still never overwritten (#91).
+- **A slow pull request check no longer undoes a newer one.** Two checks
+  of one pull request's status could finish out of order: one still
+  reading GitHub when a review finished asking for changes then wrote and
+  told its older state, `running`, removing `verdict-changes` from
+  `pr.status` and the stored state. A check now records and tells its
+  result only when no check of the same pull request that started after it
+  has already finished (whether it wrote or found nothing changed); a check
+  that fails outdates nothing. Other pull requests' checks are unaffected
+  (#95).
 
 ## 1.5.1
 

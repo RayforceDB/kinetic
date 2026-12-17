@@ -260,20 +260,45 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const r=db.query<{status:string},[string,number]>('SELECT status FROM pr_state WHERE repo=lower(?) AND number=?').get(repo,number);
   try{return r?JSON.parse(r.status) as {ready_to_merge:boolean,blockers:string[],head:string|null}:null}catch{return null}
  };
- async function check(repo:string,number:number){
-  const s=await status(repo,number,true);
+ // Checks of one pull request can overlap (each reads GitHub afresh) and finish out of order: one that
+ // started earlier but finishes after a newer one has settled reads an older state, and must neither
+ // write it nor announce it (#95). Each check takes a number when it starts; a pull request's `settled`
+ // is the newest check that compared its result with pr_state, whether it then wrote or found nothing
+ // changed. A check that fails settles nothing, so an older one still running may record its result,
+ // which is no older than what pr_state holds. The entry lives while checks of it run and is dropped
+ // with the last, so nothing is kept per pull request between checks.
+ let started=0;
+ const order=new Map<string,{running:number,settled:number}>();
+ // The checks running now, to wait for (tests, which cannot otherwise see a check soon() started end).
+ const runs=new Set<Promise<unknown>>();
+ async function idle(){while(runs.size)await Promise.allSettled([...runs])}
+ function check(repo:string,number:number){
+  const k=key(repo,number),seq=++started;
+  const o=order.get(k)??{running:0,settled:0};
+  o.running++;order.set(k,o);
+  const run=status(repo,number,true).then(s=>settle(o,seq,s));
+  const done=()=>{if(--o.running===0)order.delete(k);runs.delete(run)};
+  runs.add(run);run.then(done,done);
+  return run;
+ }
+ // From the end of the read to the write, nothing awaits: no other check of it can come between.
+ function settle(o:{settled:number},seq:number,s:PrStatus){
+  if(seq<o.settled)return null;
   const now={ready_to_merge:s.ready_to_merge,blockers:[...new Set<string>(s.blockers.map(b=>b.kind))].sort(),head:s.head.sha};
-  const was=told(s.repo,number);
-  if(was&&JSON.stringify(was)===JSON.stringify(now))return null;
+  const was=told(s.repo,s.number);
+  if(was&&JSON.stringify(was)===JSON.stringify(now)){o.settled=seq;return null}
   // A pull request first seen closed has nothing to say.
-  if(!was&&s.state!=='open')return null;
-  return store.write((emit:Emit)=>{
+  if(!was&&s.state!=='open'){o.settled=seq;return null}
+  const number=s.number;
+  const e=store.write((emit:Emit)=>{
    db.run('INSERT INTO pr_state (repo,number,status,updated_at) VALUES (lower(?),?,?,?) ON CONFLICT (repo,number) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at',
     [s.repo,number,JSON.stringify(now),store.now()]);
    return emit('pr.status',`${s.repo}#${number}`,{repo:s.repo,number,url:s.url,title:s.title,head:s.head.sha,kinetic:s.kinetic,...s.result_of?{task:s.result_of.task}:{},
     ready_to_merge:s.ready_to_merge,blockers:s.blockers,was:was?{ready_to_merge:was.ready_to_merge,blockers:was.blockers}:null,
     added:now.blockers.filter(k=>!was?.blockers.includes(k)),removed:(was?.blockers??[]).filter(k=>!now.blockers.includes(k))},false);
   });
+  o.settled=seq;
+  return e;
  }
  function soon(repo:string,number:number){
   if(stopped||!items||!Number.isSafeInteger(number)||number<1)return;
@@ -306,7 +331,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  });
 
  return {
-  get:status,list,check,
+  get:status,list,check,idle,
   stop(){stopped=true;for(const t of timers.values())clearTimeout(t);timers.clear()},
  };
 }

@@ -2336,7 +2336,11 @@ has a part in (it opened it and it is not merged or closed, or it worked on
 it in the last 30 days), in one project or all, ready ones first (at most
 40). When a pull request Kinetic works on changes its readiness, its
 blockers or its head, the hub writes a private `pr.status` event (topic
-`items`), a few seconds after the change that caused it:
+`items`), a few seconds after the change that caused it. Checks of one pull
+request may overlap and finish out of order; one that read GitHub before a
+newer check had its result (written, or found unchanged) is dropped, so an
+older state never replaces a newer one or is told after it. Checks of other
+pull requests do not wait for it:
 
 | Event | Subject | Data |
 | --- | --- | --- |
