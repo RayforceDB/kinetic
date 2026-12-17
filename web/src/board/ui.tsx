@@ -3,7 +3,7 @@ import { AtSign, Check, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, Mess
 import { BRANDS } from "../site/brands";
 import { KindIcon, StateIcon } from "./icons";
 import { call, dismiss, HubError, useHub } from "./hub";
-import { ago, avatar, cost, githubItem, roomTitle, tokens } from "./format";
+import { ago, avatar, cost, githubItem, roomTitle, speakerOf, tokens } from "./format";
 import { go, personPath, roomPath, taskPath } from "./route";
 import type { Card, From, Message, Waiting } from "./types";
 
@@ -93,31 +93,47 @@ export function Empty({ pic = "chat", title, children }: { pic?: string; title: 
   );
 }
 
-/** Who said something: a person, an agent on a task, the lead (its token's name beside it), or the hub. */
+/** Who said something: a person, an agent on a task, the lead (its token's name beside it, its GitHub
+ *  avatar when its message recorded one), an operator's token, or the hub (speakerOf). */
 export function Speaker({ from, compact = false }: { from: From; compact?: boolean }) {
-  if (from.kind === "agent")
+  const v = speakerOf(from);
+  if (v.kind === "agent")
     return (
       <span className="who who-agent">
-        {from.login ? <Avatar login={from.login} size={compact ? 18 : 24} /> : <span className="av av-x">A</span>}
+        {v.login ? <Avatar login={v.login} size={compact ? 18 : 24} /> : <span className="av av-x">A</span>}
         <span>
-          {from.login ? <Link to={personPath(from.login)}>@{from.login}</Link> : "An agent"}
-          <span className="who-sub">'s agent{from.task ? <> on <Link to={taskPath(from.task)}>#{from.task}</Link></> : null}</span>
+          {v.login ? <Link to={personPath(v.login)}>@{v.login}</Link> : "An agent"}
+          <span className="who-sub">'s agent{v.task ? <> on <Link to={taskPath(v.task)}>#{v.task}</Link></> : null}</span>
         </span>
       </span>
     );
-  if (from.kind === "person")
+  if (v.kind === "person")
     return (
       <span className="who who-person">
         <Avatar login={from.login ?? "?"} size={compact ? 18 : 24} />
         <Link to={personPath(from.login ?? "")}>@{from.login}</Link>
       </span>
     );
+  if (v.kind === "operator")
+    return (
+      <span className="who who-brain who-operator">
+        <span className="av av-brain" aria-hidden="true">K</span>
+        <span>operator{v.name ? <span className="who-sub"> ({v.name})</span> : null}</span>
+      </span>
+    );
   return (
     <span className="who who-brain">
-      <span className="av av-brain" aria-hidden="true">K</span>
-      {from.name === "hub" ? <span>hub</span> : <span>lead{from.name ? <span className="who-sub"> ({from.name})</span> : null}</span>}
+      {v.kind === "lead" && v.github ? <LeadAvatar key={v.github} login={v.github} size={compact ? 18 : 24} /> : <span className="av av-brain" aria-hidden="true">K</span>}
+      {v.kind === "hub" ? <span>hub</span> : <span>lead{v.name ? <span className="who-sub"> ({v.name})</span> : null}</span>}
     </span>
   );
+}
+
+/** The lead's GitHub avatar, or the K mark when the image does not load. Not a link: the login is no address. */
+function LeadAvatar({ login, size }: { login: string; size: number }) {
+  const [broken, setBroken] = useState(false);
+  if (broken) return <span className="av av-brain" aria-hidden="true">K</span>;
+  return <img className="av av-lead" src={avatar(login)} alt="" width={size} height={size} loading="lazy" decoding="async" onError={() => setBroken(true)} />;
 }
 
 /** Text with @mentions picked out; @agent:12 links to the task, @login to the person. */

@@ -534,7 +534,10 @@ events), so they are ordered, replayable and remembered.
   1.1 nodes and lead kits read them as before; every reader accepts `'lead'`
   as well (`isLeadKind`), so a later release can write `'lead'`. The hub's own
   notes are `from: {kind: 'brain', name: 'hub'}`. Token scope `lead` is stored
-  as `brain` (the column's CHECK predates it) and read as `lead`.
+  as `brain` (the column's CHECK predates it) and read as `lead`. A token's
+  messages also carry `from.scope` (`lead` or `operator`) and, for a lead
+  token with a GitHub login, `from.github`, as they were when it posted (the
+  board's avatar; HUB.md, The lead's avatar). Routing never reads either.
 - **Kinds.** Every message has a kind: `message`, `question`, `answer`,
   `note`, `approval.request`, `approval.reply`. Answers and approval replies
   point at what they answer with `reply_to`.

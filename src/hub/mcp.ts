@@ -10,7 +10,7 @@ import {Refused,type Attempt,type Coordinator} from './coordinator';
 import {mediaType,readText} from './http';
 import {RoomError,roomOfTask,toMessage,type Message,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
-import {createTokenLogged,mute,revokeTokenLogged,scopeOf,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
+import {createTokenLogged,mute,revokeTokenLogged,scopeOf,setTokenGithubLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
 import {isKineticLabel,ItemsError,type ItemState,type ProjectItems} from './project-items';
 import type {Capacity} from './capacity';
 import {TRIGGERS,type Rules} from './rules';
@@ -199,13 +199,21 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!rules().remove(String(a.name),by(c),project))throw new ToolError(`No rule ${a.name}${project?` in ${project}`:''}`);
     return {removed:a.name,...project?{project}:{}};
    }},
-  'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope operator or lead (brain, its name before 1.2.0, is lead): a lead token fills the lead role, whose address is @lead; its name is display only. A lead may only create lead tokens and resume its own node holds.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','lead','brain']}},['name']),
+  'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope operator or lead (brain, its name before 1.2.0, is lead): a lead token fills the lead role, whose address is @lead; its name is display only. A lead may only create lead tokens and resume its own node holds. github (lead tokens only): a GitHub login, only so the board shows its avatar beside the lead\'s messages; never an address.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','lead','brain']},github:S},['name']),
    run:(a,c)=>{try{
     const asked=a.scope===undefined?'operator':scopeOf(a.scope);
     if(!asked)throw new ToolError('scope is operator or lead');
     if(c.kind!=='brain'||(c.scope!=='operator'&&asked!=='lead'))throw new ToolError('Operator scope required');
-    const scope=asked,token=createTokenLogged(store,String(a.name),scope,by(c));
-    return {name:a.name,scope,token};
+    if(a.github!==undefined&&typeof a.github!=='string')throw new ToolError('github is a GitHub login');
+    const scope=asked,github=a.github as string|undefined,token=createTokenLogged(store,String(a.name),scope,by(c),github);
+    return {name:a.name,scope,...github!==undefined?{github}:{},token};
+   }catch(e){throw new ToolError((e as Error).message)}}},
+  'token_github':{description:'Set (github: a login) or clear (github: null) an existing lead token\'s GitHub login, shown as its avatar on the messages it posts from then on; messages posted before keep theirs. The token, its name and its hash stay as they are. Operators only.',inputSchema:obj({name:S,github:{type:['string','null']}},['name','github']),
+   run:(a,c)=>{try{
+    if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Operator scope required');
+    if(a.github!==null&&typeof a.github!=='string')throw new ToolError('github is a GitHub login, or null to clear it');
+    const github=a.github as string|null;
+    return {name:a.name,github,changed:setTokenGithubLogged(store,String(a.name),github,by(c))};
    }catch(e){throw new ToolError((e as Error).message)}}},
   'token_revoke':{description:'Revoke a token by name.',inputSchema:obj({name:S},['name']),
    run:(a,c)=>{if(!revokeTokenLogged(store,String(a.name),by(c)))throw new ToolError(`No token ${a.name}`);return {revoked:a.name}}},

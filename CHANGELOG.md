@@ -3,6 +3,23 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- The lead's avatar: a lead token may carry a GitHub login
+  (`kinetic-hub token create NAME --lead --github LOGIN`, `token github NAME
+  LOGIN|--clear` on an existing lead token without issuing a new one,
+  `token_create {github}` and `token_github` over MCP; schema version 26).
+  Only the login is stored; operator tokens are refused. The board shows the
+  lead's GitHub avatar beside "lead (NAME)", or the K mark without one.
+- A token's room messages record who spoke: `from.scope` (`lead` or
+  `operator`; `kinetic-hub approve`/`deny` are an operator's) and a lead's
+  `from.github` as it was then, so a changed or cleared login applies to
+  later messages only, and reconnecting boards show each as it was. The
+  board labels an operator's messages "operator (NAME)" rather than "lead
+  (operator)", and an agent's inbox says "an operator (NAME)" rather than
+  "the lead (NAME)". Hub notes, `@lead`/`@brain` routing and older messages
+  are unchanged; the login is never an address.
+
 ## 1.4.0
 
 - **Questions with choices** are a menu: options with a short label and

@@ -29,6 +29,26 @@ export function tokens(n: number): string {
 
 export const cost = (usd: number) => (usd >= 100 ? `$${usd.toFixed(0)}` : usd >= 0.01 || usd === 0 ? `$${usd.toFixed(2)}` : "<$0.01");
 export const count = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+/** Who a message is from, as the board shows it. A token's message says which kind of token it was
+ *  (scope): "lead" shows its GitHub avatar when it recorded a login, "operator" is labelled as one.
+ *  Hub notes ({name: "hub"}, no scope) and messages from before scopes were recorded show "lead (name)"
+ *  with the K mark, as they always did. The login is only ever an avatar, never an address. */
+export type SpeakerView =
+  | { kind: "agent"; login?: string; task?: number }
+  | { kind: "person"; login: string }
+  | { kind: "hub" }
+  | { kind: "lead"; name?: string; github?: string }
+  | { kind: "operator"; name?: string };
+const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+export function speakerOf(from: { kind: string; login?: string; task?: number; name?: string; scope?: string; github?: string }): SpeakerView {
+  if (from.kind === "agent") return { kind: "agent", ...(from.login ? { login: from.login } : {}), ...(from.task ? { task: from.task } : {}) };
+  if (from.kind === "person") return { kind: "person", login: from.login ?? "?" };
+  const name = from.name ? { name: from.name } : {};
+  if (from.scope === "operator") return { kind: "operator", ...name };
+  if (from.scope === "lead") return { kind: "lead", ...name, ...(typeof from.github === "string" && GITHUB_LOGIN.test(from.github) ? { github: from.github } : {}) };
+  if (from.name === "hub") return { kind: "hub" };
+  return { kind: "lead", ...name };
+}
 export const avatar = (login: string) => `https://avatars.githubusercontent.com/${encodeURIComponent(login)}?s=64`;
 export const githubItem = (repo: string, kind: "pr" | "issue", n: number) => `https://github.com/${repo}/${kind === "pr" ? "pull" : "issues"}/${n}`;
 /** A room as people read its name: the lobby, a task's thread, an issue's or pull request's room (owner/repo#N), a project. */

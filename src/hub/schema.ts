@@ -724,6 +724,11 @@ CREATE INDEX IF NOT EXISTS task_item ON task (lower(repo), number);`);
   if(!columns(db,'draft').has('ci'))db.run('ALTER TABLE draft ADD COLUMN ci TEXT');
   if(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='projects'").get()&&!columns(db,'projects').has('watch_ci'))db.run('ALTER TABLE projects ADD COLUMN watch_ci INTEGER NOT NULL DEFAULT 0');
  },
+ // Version 26: a lead token's GitHub login (HUB.md, The lead's avatar; tokens.ts). token.github: the
+ // login only, never a URL or an image; null for every token a hub had before. Idempotent, like 22.
+ db=>{
+  if(!columns(db,'token').has('github'))db.run('ALTER TABLE token ADD COLUMN github TEXT');
+ },
 ];
 // finding: a problem agents reported outside their task (FINDING lines), one per (project, key: its path and
 // normalized title); merged_into points at the finding a person merged it into. finding_report: which tasks
