@@ -771,7 +771,28 @@ CREATE INDEX IF NOT EXISTS task_item ON task (lower(repo), number);`);
   if(!columns(db,'rule').has('builtin'))db.run('ALTER TABLE rule ADD COLUMN builtin TEXT');
   db.exec(pipelineDdl);
  },
+ // Version 31: the lead's turn (1.8.0, HUB.md, The lead's turn; turns.ts). backlog_turn: one row per backlog
+ // entry (item and next role): since when it waits for the lead, when and how often the lead was asked, and what
+ // the lead decided (defer until something, or skip) and why. Idempotent, like 22.
+ db=>db.exec(backlogTurnDdl),
 ];
+export const backlogTurnDdl=`
+CREATE TABLE IF NOT EXISTS backlog_turn (
+ repo TEXT NOT NULL,
+ number INTEGER NOT NULL,
+ role TEXT NOT NULL,
+ waiting_since INTEGER NOT NULL,
+ first_asked_at INTEGER,
+ asked_at INTEGER,
+ asked INTEGER NOT NULL DEFAULT 0,
+ decision TEXT CHECK (decision IN ('defer','skip')),
+ until TEXT,
+ why TEXT,
+ by TEXT,
+ decided_at INTEGER,
+ PRIMARY KEY (repo, number, role)
+) STRICT;
+`;
 export const pipelineDdl=`
 CREATE TABLE IF NOT EXISTS project_setting (
  repo TEXT NOT NULL,

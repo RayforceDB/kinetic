@@ -36,7 +36,10 @@ export type Peer={
  session?:{id:string,csrf:string,login:string,account:number},
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
 };
-export type BusOptions={pingMs?:number,proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
+export type BusOptions={pingMs?:number,
+ // A lead token began or stopped listening for what the hub asks it (capacity.ts).
+ onLead?:(listens:boolean)=>void,
+ proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
  access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,settings?:ProjectSettings,rules?:Rules,
@@ -53,7 +56,7 @@ const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
 // Pipeline rules, defined, removed and fired (rules.ts): topic rules.
 const leadTopics=['items','results','capacity','rules'];
 const allTopics=new Set([...nodeTopics,...leadTopics,'all']);
-const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',draft:'items',hub:'capacity',rule:'rules'};
+const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',draft:'items',hub:'capacity',backlog:'capacity',rule:'rules'};
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
 // Events after which an assignment may have become possible.
@@ -144,8 +147,11 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  // Whether the lead is listening: a token client subscribed to rooms. Boards hear when that changes
  // (presence {lead}; brain, the same, for boards of 1.1).
  const leadOnline=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('rooms')||ws.data.topics.has('all')));
- let leadWas=false;
+ // Whether a lead token itself listens, whatever operators' tools are connected: the one whose turn the backlog is (turns.ts).
+ const leadListens=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('capacity')||ws.data.topics.has('all'))&&tokenScope(db,ws.data.name!)==='lead');
+ let leadWas=false,listened=false;
  function presence(){
+  if(leadListens()!==listened){listened=!listened;options.onLead?.(listened)}
   const now=leadOnline();
   if(now===leadWas)return;
   leadWas=now;
@@ -703,6 +709,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // One ping round now, as the timer does: for tests, which cannot wait out a real interval.
   pingTick,
   // A newer release: every node hears it at once (hub.latest).
+  leadListens,
   announce(latest:string){for(const ws of nodes.values())send(ws,notify('hub.latest',{latest}))},
   send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify('task.assign',assign))},
   stop(){

@@ -3,6 +3,27 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.8.0
+
+- **What free agents do next is the lead's to choose again, and the hub
+  keeps asking until it has.** While agents are free and the backlog has
+  entries they may take, `hub.underused` asks the lead (`ask`) for all of
+  them at once, and asks again after 10, 20, 40 and then every 60 minutes.
+  An entry is answered by giving it, by `ask`, or with the new tool
+  `backlog_decide`: `defer` until items or a time, or `skip`. The hub keeps
+  the answer and brings the entry back when what it waited for is over, or
+  when a person speaks on it; `backlog` lists what was decided. Before, the
+  hub told each entry once and filled free agents itself, so a lead that put
+  something off was not reminded and one that waited had nothing to wake it.
+- **Auto-fill is the net, not the way of work.** It takes routine entries
+  only after the lead left them unanswered for 30 minutes
+  (`KINETIC_HUB_LEAD_WAIT`, `0` for at once), or when there is no lead. The
+  steps that finish Kinetic's own pull requests (since 1.7.3) wait for nobody.
+- `ask` makes the room of an item no task has touched yet.
+- Auto-fill no longer stalls when ten entries only the lead may give come
+  first in the backlog: they do not hold the slots of those it may open.
+- Schema version 31 adds `backlog_turn`.
+
 ## 1.7.3
 
 - **Overlaps hold work back only against a live writer.** An open draft

@@ -18,7 +18,8 @@ const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\
 async function world(o:{autofill?:boolean}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
- const h=await startHub({fake:gh,autofill:o.autofill??false,backlog:{refreshMs:0,minMs:0},idle:{delayMs:10,quietMs:0,lowMs:50}});
+ // graceMs 0: the lead's token is there, but no lead on the bus, so auto-fill does not wait (turns.test.ts has one).
+ const h=await startHub({fake:gh,autofill:o.autofill??false,backlog:{refreshMs:0,minMs:0},idle:{delayMs:10,quietMs:0,lowMs:50,graceMs:0}});
  for(const r of ['triage','fix','review'])h.hub.coord.defineRole(r,`The ${r} role.`);
  return {gh,h,lead:createToken(h.db,'lead',Date.now(),'lead')};
 }

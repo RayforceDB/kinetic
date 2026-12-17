@@ -246,6 +246,7 @@ silently.
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
 | `KINETIC_HUB_PROJECTS_DEFAULT` | `active` | Whether a repository the GitHub App newly reaches is worked on at once (`active`) or waits until an operator turns it on (`paused`); see [Projects on and off](#projects-on-and-off). Projects the hub already has keep their state |
+| `KINETIC_HUB_LEAD_WAIT` | `30` | Minutes the lead has to answer a backlog entry before [auto-fill](#auto-fill) gives it, 0 to 1440; `0`: the hub never waits |
 | `KINETIC_HUB_AUTOFILL` | `on` | `off`: the hub never fills free agents from the backlog by itself (each project may also turn it off); see [Auto-fill](#auto-fill) |
 | `KINETIC_HUB_AUTOPUBLISH` | `on` | `off`: the hub never publishes a ready draft by itself; the lead does (each project may also turn it off); see [The pipeline](#the-pipeline) |
 | `KINETIC_HUB_RETRO` | `off` | `on`: a retrospective (role `retro`) of every draft that ends, once per draft; see [Retrospective](#retrospective) |
@@ -1733,12 +1734,13 @@ App it uses the items webhooks told it about.
 | `round` | A draft's pull request whose checks fail at Kinetic's head with no round for that head, or a person asked for changes since the last round, with no writer: give it with `draft_round {from: checks \| review}`. A Kinetic pull request (below) that conflicts with its base (`from: conflict`), whose checks fail (`checks`) or whose Kinetic reviews asked for changes (`verdict-changes`, `findings-unresolved`: `findings`, with those reviews in `round.tasks`) | `fix` |
 | `relook` | A person commented, edited, reviewed or reopened the item (on GitHub or in its room) after its last result | the last result's role (`triage` after a writer) |
 
-Left out, and counted in `excluded {in_flight, held, asked, out_of_rounds}`:
+Left out, and counted in `excluded {in_flight, held, asked, out_of_rounds, decided}`:
 items with a live task (on the issue or its draft's pull request), merges
 held on the hub (`pr_hold`), items whose room has a question to people
 nobody answered (the lead's `ask`, the hub's questions about rounds and
 checks), drafts out of writer rounds (and Kinetic pull requests from before
-drafts whose writer rounds on the pull request reached the same budget).
+drafts whose writer rounds on the pull request reached the same budget), entries the
+lead decided on ([The lead's turn](#the-leads-turn)).
 Paused projects, closed items and GitHub draft pull requests are not listed.
 
 **Kinetic's own pull requests.** Each open pull request the App opened
@@ -1786,21 +1788,60 @@ person waits on come first, oldest first; then the rest by project. At most
 `hub.underused` (private, topic `capacity`) says when free agents could take
 entries of the backlog while the queue has nothing for them, after
 [auto-fill](#auto-fill) took what it may: `top` lists what is left, up to ten
-entries each with its `assign` and `not_autofilled` (`autofill-off`,
+entries each with its `assign` and `not_autofilled` (`lead-first`: the lead's
+to answer, `detail` says when the hub gives it itself; `autofill-off`,
 `project-autofill-off`, `lead-decides`, `no-accept`, `overlaps`,
 `rule-off`, `no-free-slot`, `no-github`, `failed`) and `detail`. It is told when that
 starts and when it changes (free slots, takeable entries, those matched),
 like `hub.low` at most once every 30 seconds with the last change told
-after; `hub.used` says it stopped. Nothing polls: the checks that tell
-`hub.idle` and `hub.low` tell it, and a new or changed item checks too. While
+after; `hub.used` says it stopped. The checks that tell
+`hub.idle` and `hub.low` tell it, and a new or changed item, a person's word
+in an item's room and a lead that comes or goes check too; only while entries
+wait for an answer or a deferral has a time does a timer look again. While
 it lasts the hub is not idle; `hub.idle` is for free agents with nothing
 real to take, which is fine and quiet.
 
+### The lead's turn
+
+What to do next is the lead's to choose. While agents are free and the
+backlog has entries they may take, the hub asks the lead for all of them at
+once: `hub.underused` with `ask {entries, again}` (`again`: how many of them
+it was asked about before). The hub holds the question, so nothing depends
+on the lead remembering it. Each entry has four answers:
+
+| Answer | With | The entry |
+| --- | --- | --- |
+| give it | `item_give`, or `draft_round` for a round | is in flight |
+| let a person decide | `ask` | is left out until they answer |
+| not yet | `backlog_decide` `defer` with `until` | comes back when every item `until` names is closed or the work in flight on it ended, at its time (at most seven days ahead), and after a week at the latest |
+| not to be done | `backlog_decide` `skip` | comes back when a person says something new on the item |
+
+`backlog_decide {decisions: [{repo, number, decision, until?, why}]}` takes
+up to 30 at once and answers each on its own. A person's word on the item
+ends a deferral too. An entry that comes back says what was decided before
+(`was`); `backlog` counts the decided ones in `excluded.decided` and lists
+them in `decided`. Event `backlog.decided {repo, number, role, decision,
+until, why, by}` (private, topic `capacity`).
+
+One question is about every entry without an answer (30 at most, those asked
+about least first), with a free slot for it or not. It is asked again 10, 20,
+40 and then every 60 minutes after the last time; a question comes at most
+every five minutes, so what turns up together is asked together. A lead that
+is away is asked when it is back. Between questions `hub.underused`
+is told with `ask` null, as news. Schema version 31 adds `backlog_turn`.
+
 ### Auto-fill
 
-The mechanical part of filling free agents does not wait for the lead. On
-the same checks that tell `hub.underused`, the hub opens backlog entries
-itself, at most one per free slot they were matched to:
+The net under the lead. An entry the lead left unanswered for 30 minutes
+after it was first asked (`KINETIC_HUB_LEAD_WAIT`, minutes; `0`: the hub
+gives it on the next check) the hub gives itself if it is routine, at most one
+per free slot. The time starts again when the entry left the backlog and came
+back, when a person spoke on it, and when no agent was free meanwhile. A hub
+with no lead token, or whose lead has been off the bus for five minutes, does
+not wait. Nor do the steps of Kinetic's own pull requests, the last kind
+below: they finish what was begun, and the lead is not asked about them.
+Entries only the lead may give do not hold the slots of those the hub may.
+Routine is:
 
 - `triage` on an issue no Kinetic task ever touched;
 - `fix` on an issue whose finished triage gave `ACCEPT` lines, with no

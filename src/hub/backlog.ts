@@ -8,6 +8,7 @@ import {itemRoom} from './room-names';
 import {isWriter} from './rules';
 import {RETRO} from './catalog';
 import type {Store} from './store';
+import {turns as makeTurns,type Was} from './turns';
 import type {Offer} from '../shared/bus';
 
 // The real backlog (HUB.md, Backlog; design/room-first.md C and G): per active project, the items that
@@ -30,6 +31,7 @@ import type {Offer} from '../shared/bus';
 //   relook  an item a person updated (a comment, an edit, a review, a reopen) after its last result
 // Left out: paused projects, items with a live task (on the issue or its draft's pull request), items
 // held (pr_hold), closed items, items with a question to people unanswered, drafts out of writer rounds,
+// entries the lead decided on (deferred until something, or skipped: turns.ts),
 // GitHub draft pull requests, Kinetic pull requests ready to merge (a person's or the lead's call) and
 // the inner links of a chain of Kinetic pull requests stacked on each other (only its tip is listed).
 
@@ -54,14 +56,18 @@ export type BacklogEntry={repo:string,number:number,kind:'issue'|'pr',title:stri
  round?:{from:'checks'|'review'|'conflict'|'findings',pull:number,tasks?:string[],base?:string|null},
  // A Kinetic pull request (a draft's, or one from before drafts): the blocker its step answers, and for
  // the tip of a chain stacked on other Kinetic pull requests, those below it (nearest first).
- kinetic?:{pull:number,blocker:string,legacy:boolean,chain?:number[]}};
-export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:number};
+ kinetic?:{pull:number,blocker:string,legacy:boolean,chain?:number[]},
+ // What the lead decided on it before, now over (a defer's end came, or a person spoke).
+ was?:Was};
+export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:number,decided:number};
+// Entries the lead decided on, left out while the decision stands.
+export type Decided={repo:string,number:number,title:string,next_role:string}&Was;
 export type Taker={pin:string,name:string|null};
 export type MatchedEntry=BacklogEntry&{takers:Taker[],assign?:Taker,waits_for?:number};
 // A free node as capacity sees it.
 export type FreeNode={pin:string,name:string|null,login:string|null,account:number|null,free:number,chosen:'all'|string[],tools:Record<string,unknown>|null,agents_detail:unknown[],drafts?:boolean};
 export type BacklogReport={entries:MatchedEntry[],total:number,takeable:number,fillable:number,free:number,
- projects:{repo:string,entries:number,source:'github'|'hub',fetched_at:number|null,truncated:boolean}[],excluded:Excluded,computed_at:number};
+ projects:{repo:string,entries:number,source:'github'|'hub',fetched_at:number|null,truncated:boolean}[],excluded:Excluded,decided:Decided[],computed_at:number};
 
 const live="state IN ('open','assigned','waiting')";
 const maxEntries=50;
@@ -158,6 +164,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    AND json_extract(data,'$.from.kind')='person' ORDER BY seq DESC LIMIT 1`).get(itemRoom(repo,number),ts);
   return m?{ts:m.ts,who:m.login??'a person',what:'wrote in its room'}:null;
  }
+ const turns=makeTurns(store,{personAfter});
  const hasRole=(role:string,repo:string)=>!!coord.role(role,repo);
  function requires(role:string,repo:string):string[]{
   const own=coord.needs({requires:null,role,repo});
@@ -380,7 +387,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const now=store.now();
   const projects=db.query<{full_name:string},[string|null]>(`SELECT full_name FROM projects WHERE active=1 AND paused=0 AND (?1 IS NULL OR lower(full_name)=lower(?1))
    ORDER BY lower(full_name)`).all(opt.repo??null);
-  const excluded:Excluded={in_flight:0,held:0,asked:0,out_of_rounds:0};
+  const excluded:Excluded={in_flight:0,held:0,asked:0,out_of_rounds:0,decided:0};
+  const decided:Decided[]=[];
   const all:BacklogEntry[]=[];
   const per:BacklogReport['projects']=[];
   for(const p of projects){
@@ -395,13 +403,16 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    for(const x of outs){
     if(x.excluded){excluded[x.excluded]++;continue}
     const e=x.entry!;
-    all.push({...e,overlaps:e.overlaps??[],requires:requires(e.next_role,p.full_name),age_ms:Math.max(0,now-e.since)});n++;
+    const standing=turns.standing(e);
+    if(standing){excluded.decided++;decided.push({repo:e.repo,number:e.number,title:e.title,next_role:e.next_role,...standing});continue}
+    const was=turns.before(e);
+    all.push({...e,overlaps:e.overlaps??[],requires:requires(e.next_role,p.full_name),age_ms:Math.max(0,now-e.since),...was?{was}:{}});n++;
    }
    per.push({repo:p.full_name,entries:n,source:k.source,fetched_at:k.fetched_at,truncated:k.truncated});
   }
   all.sort((a,b)=>Number(b.people)-Number(a.people)||(a.people?a.since-b.since:0)||a.repo.toLowerCase().localeCompare(b.repo.toLowerCase())||a.since-b.since||a.number-b.number);
   const limit=Math.max(1,Math.min(maxEntries,Math.floor(opt.limit??maxEntries)));
-  return {entries:all,limit,projects:per,excluded,computed_at:now};
+  return {entries:all,limit,projects:per,excluded,decided:decided.sort((a,b)=>b.at-a.at),computed_at:now};
  }
 
  // Which free nodes may take each entry, and one assignment of entries to free slots: each entry one
@@ -432,14 +443,31 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   return {entries:out,takeable,fillable};
  }
 
- async function report(opt:{repo?:string|null,limit?:number,free?:FreeNode[]}={}):Promise<BacklogReport>{
+ async function report(opt:{repo?:string|null,limit?:number,all?:boolean,free?:FreeNode[]}={}):Promise<BacklogReport>{
   const l=await list(opt);
   const free=(opt.free??[]).filter(n=>n.free>0);
   const m=match(l.entries,free);
-  return {entries:m.entries.slice(0,l.limit),total:l.entries.length,takeable:m.takeable,fillable:m.fillable,free:free.reduce((s,n)=>s+n.free,0),
-   projects:l.projects,excluded:l.excluded,computed_at:l.computed_at};
+  return {entries:opt.all?m.entries:m.entries.slice(0,l.limit),total:l.entries.length,takeable:m.takeable,fillable:m.fillable,free:free.reduce((s,n)=>s+n.free,0),
+   projects:l.projects,excluded:l.excluded,decided:l.decided.slice(0,l.limit),computed_at:l.computed_at};
  }
- return {list,match,report,
+ // The lead's answers to entries: each on its own, so that one refused does not lose the others.
+ async function decide(asked:{repo:string,number:number,decision:unknown,until?:unknown,why:unknown}[],by:{token:string,scope:string}){
+  const out:Record<string,unknown>[]=[],lists=new Map<string,Awaited<ReturnType<typeof list>>>();
+  for(const a of asked){
+   const k=a.repo.toLowerCase();
+   try{
+    let l=lists.get(k);
+    if(!l)lists.set(k,l=await list({repo:a.repo}));
+    const mine:Pick<BacklogEntry,'repo'|'number'|'next_role'|'since'>[]=l.entries.filter(e=>e.number===a.number);
+    // Decided already: decided anew, for the same step.
+    if(!mine.length)for(const d of l.decided)if(d.number===a.number)mine.push({repo:d.repo,number:d.number,next_role:d.next_role,since:0});
+    if(!mine.length)throw Error('not in the backlog: it is in flight, held, asked or closed, or has no next step');
+    for(const e of mine)out.push(turns.decide(e,a,by));
+   }catch(err){out.push({repo:a.repo,number:a.number,error:String((err as Error)?.message??err).slice(0,300)})}
+  }
+  return {decisions:out};
+ }
+ return {list,match,report,decide,turns,
   // Forget the snapshots (tests; a project's list read again at once).
   reset(){snaps.clear();dirty.clear();firstSeen.clear()}};
 }

@@ -66,7 +66,9 @@ export type Options={
  pingMs?:number,
  // hub.idle and hub.busy: one check delayMs after a change, a second hub.idle no sooner than quietMs after the last;
  // hub.low and hub.underused no sooner than lowMs after the last.
- idle?:{delayMs?:number,quietMs?:number,lowMs?:number},
+ // The lead's turn on the backlog: leadWaitMs before auto-fill takes what it left unanswered (KINETIC_HUB_LEAD_WAIT), askMs
+ // between two questions, graceMs until a lead that went away counts as gone, minuteMs the unit of asking again (capacity.ts).
+ idle?:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,askMs?:number,graceMs?:number,minuteMs?:number},
  // The backlog reads a project's open items from GitHub again at most every refreshMs, and no sooner
  // than minMs after a webhook changed them (backlog.ts).
  backlog?:{refreshMs?:number,minMs?:number},
@@ -87,7 +89,7 @@ export type Options={
  projects?:{default?:ProjectsDefault},
  // A retrospective (role retro) of every draft that ends (retro.ts; KINETIC_HUB_RETRO). Off by default.
  retro?:boolean,
- // Fill free agents from the backlog by itself (autofill.ts; KINETIC_HUB_AUTOFILL). On by default; each project may turn it off.
+ // Fill free agents from the backlog by itself when the lead does not (autofill.ts; KINETIC_HUB_AUTOFILL). On by default; each project may turn it off.
  autofill?:boolean,
  // The built-in pipeline (pipeline.ts, rule-catalog.ts): install Kinetic's default rules hub-wide on start (rules:
  // false leaves the rules as they are); publish ready drafts by itself (KINETIC_HUB_AUTOPUBLISH, on; each project
@@ -162,7 +164,7 @@ export function createHub(options:Options){
  const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,rounds,log,...options.backlog});
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
  const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,log});
- const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler});
+ const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens()});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const measure=makeMetrics(options.db,now);
  const updates=options.updates&&'dir' in options.updates
@@ -175,7 +177,7 @@ export function createHub(options:Options){
  const found=makeFindings(store,{items:app?items:null});
  const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
  const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
- const bus=makeBus(store,coord,rooms,{proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline});
+ const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline});
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
  // The built-in pipeline: rounds on drafts, auto-publish, reviews delivered, auto-merge (pipeline.ts).
  const flow=makePipeline(store,coord,{rules:pipeline,drafts:draftsApi,publish,prs,items:app?items:null,autopublish:options.autopublish!==false,delivery:options.reviewDelivery!==false,log});

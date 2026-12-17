@@ -7,9 +7,11 @@ import {autofills,isPaused} from './registry';
 import {ruleOff} from './settings';
 import type {Store} from './store';
 
-// Auto-fill (HUB.md, Auto-fill): the mechanical part of filling free agents does not wait for the lead.
-// On the same coalesced checks that tell hub.underused (capacity.ts), the hub opens the backlog's
-// routine steps itself, at most one per free slot the backlog matched them to:
+// Auto-fill (HUB.md, Auto-fill): the net under the lead. What to do next is the lead's to choose
+// (turns.ts); only an entry the lead left unanswered for its wait (KINETIC_HUB_LEAD_WAIT), or any when no
+// lead is there, is opened by the hub, on the same coalesced checks that tell hub.underused (capacity.ts).
+// Kinetic's own pull requests on their way to a merge are no such choice: their steps wait for nobody.
+// Only the backlog's routine steps, at most one per free slot:
 //   - triage on an issue no Kinetic task ever touched;
 //   - fix on an issue whose finished triage gave ACCEPT lines, with no writer since, no draft, and no
 //     overlap with a live writer (by its triage's PATHS): those entries are skipped, never ordered by
@@ -29,7 +31,7 @@ import type {Store} from './store';
 //
 // action.autofill  subject OWNER/REPO#N, data {repo, number, role, step, task, why, by: {token: 'hub', scope: 'hub'}}
 
-export type NotAutofilled='autofill-off'|'project-autofill-off'|'lead-decides'|'no-accept'|'overlaps'|'rule-off'|'no-free-slot'|'no-github'|'failed';
+export type NotAutofilled='lead-first'|'autofill-off'|'project-autofill-off'|'lead-decides'|'no-accept'|'overlaps'|'rule-off'|'no-free-slot'|'no-github'|'failed';
 // The built-in rule whose switch governs each kind of round: off for the project or the hub, auto-fill does
 // not open that round either (the backlog still lists it, for the lead).
 export const roundRule={checks:'checks-failed',conflict:'draft-conflict',findings:'draft-changes'} as const;
@@ -70,9 +72,14 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
   return null;
  }
 
+ // Whether auto-fill would ever open this entry's step, a free slot aside.
+ const routine=(e:MatchedEntry)=>{const r=reason(e);return !r||r.not==='no-free-slot'||r.not==='overlaps'&&e.waits_for!==undefined&&!e.overlaps.some(w=>w.live)};
+ // Finishing what is begun, not choosing what comes next: the steps of Kinetic's own pull requests toward a merge. They wait for no lead.
+ const finishing=(e:MatchedEntry)=>!!e.kinetic&&routine(e);
  // Opens what it may of a backlog report matched to free agents. Returns the tasks opened and the
  // entries with a free slot (or a taker) it left, each with why.
- async function fill(b:BacklogReport){
+ // open: whether an entry still waits for an answer; asked again before each, since what comes before takes time.
+ async function fill(b:Pick<BacklogReport,'entries'>,open:(e:MatchedEntry)=>boolean=()=>true){
   const opened:{repo:string,number:number,role:string,step:string,task:number}[]=[];
   const left:Left[]=[];
   for(const e of b.entries){
@@ -80,7 +87,7 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
    const r=reason(e);
    if(r){left.push({...e,not_autofilled:r.not,...r.detail?{detail:r.detail}:{}});continue}
    // Checked again right before it opens: a give or a rule may have come first.
-   if(isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length))continue;
+   if(isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e))continue;
    const why=`Auto-fill from the backlog: ${e.why}`.slice(0,500);
    try{
     let given:{repo:string,role:string,task:number,created:boolean};
@@ -127,6 +134,6 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
    `Address each finding, or say in your report why it does not apply; keep the change's earlier fixes. ${push}`;
   return null;
  }
- return {fill,reason,enabled};
+ return {fill,reason,routine,finishing,enabled};
 }
 export type Autofill=ReturnType<typeof autofill>;
