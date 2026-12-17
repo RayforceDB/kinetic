@@ -76,10 +76,12 @@ Event types (the `data` field is JSON):
 | `task.usage` | task id | `{attempt, input_tokens, output_tokens, cost_usd?, agent?, models?, model?, tier?, effort?, effort_unsupported?}` (model: the one with the most tokens; tier, effort: what the node ran it with) |
 | `task.spawned` | task id | `{parent, role, title, by:{login, task}}` |
 | `task.handoff` | task id | `{attempt, from, to:'queue'\|'agent:TASK', note}` |
-| `item.opened` / `item.updated` / `item.closed` | `OWNER/REPO#N` | `{repo, number, kind, title, author, labels, state, merged?, draft?, url, action, by, ...}` (private): any issue or pull request of a project, labelled or not |
+| `item.opened` / `item.updated` / `item.closed` | `OWNER/REPO#N` | `{repo, number, kind, title, author, labels, state, merged?, draft?, url, action, by, ...}` (private): any issue or pull request of a project; a label opens or cancels nothing |
 | `item.commented` / `item.reviewed` / `item.checks` | `OWNER/REPO#N` | the same, with `comment`, `review`, or `check, checks, failing` (private) |
 | `result.merged` / `result.closed` / `result.reviewed` / `result.checks` | task id | `{task, repo, number, url, role, item, item_kind, ...}` (private): what became of the pull request Kinetic opened for the task |
-| `action.item_give` / `action.item_withdraw` / `action.item_comment` / `action.item_merge` / `action.item_close` / `action.item_reopen` / `action.item_review` / `action.item_labels` / `action.item_update_branch` | `OWNER/REPO#N` | what a token asked of GitHub, with `by {token, scope}` (private) |
+| `action.item_give` / `action.item_withdraw` | `OWNER/REPO#N` | work given or withdrawn on the hub (1.5.0): `{repo, number, role, task, opened, origin, context?, scope?, why?}` or `{cancelled}`, with `by {token, scope}`, or `by {login}` and `via: board` from the board (private) |
+| `action.item_comment` / `action.item_merge` / `action.item_close` / `action.item_reopen` / `action.item_review` / `action.item_labels` / `action.item_update_branch` / `action.labels_cleanup` | `OWNER/REPO#N` (`OWNER/REPO` for `labels_cleanup`) | what a token asked of GitHub, with `by {token, scope}` (private) |
+| `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it |
 
 ## Bus: `wss://HUB/bus/v1`
 
@@ -104,7 +106,7 @@ send requests and notifications. Types and validators are in
 
 | method | params | meaning |
 | --- | --- | --- |
-| `ready` | `{agents, projects:'all'\|[repo...], tools?}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. A run the hub no longer counts (cancelled, or lost in a reconnect) that is still stopping lowers `agents` by one until it ended, so the hub's count of open attempts and the node's live runs agree. An assignment the node cannot take is answered with an error and handed straight back (`task.yield`, reason `limit`). `tools {COMMAND: VERSION}`: the toolchains its agents can run (python3, gcc, make, cargo, go, node, javac, ...; Debian packages agents added as `pkg:NAME`; at most 64), looked for at start and after every task. `update {mode, updater, state, to?}`: how the node updates (mode `auto`\|`off`; `updater`: the host's updater is attached; state `current`\|`available`\|`draining`\|`updating`). `agents_detail [{name, state, ..., tiers?, effort?}]`: each agent CLI; `tiers`, the model tiers it runs a role's task on within its contributor's cap (absent from older nodes, which get no task whose role sets a model or effort), `effort`, the highest effort it runs (absent beside `tiers`: its CLI has no effort option). `drafts: true` (1.2.0 nodes): the node applies a draft revision before a review of it (`task.assign` `draft.patch`); nodes that do not say get no such task. |
+| `ready` | `{agents, projects:'all'\|[repo...], tools?}` | How many agents may run at once and which projects the contributor chose. Sent after `auth` and on every change. `agents: 0` means paused. A run the hub no longer counts (cancelled, or lost in a reconnect) that is still stopping lowers `agents` by one until it ended, so the hub's count of open attempts and the node's live runs agree. An assignment the node cannot take is answered with an error and handed straight back (`task.yield`, reason `limit`). `tools {COMMAND: VERSION}`: the toolchains its agents can run (python3, gcc, make, cargo, go, node, javac, ...; Debian packages agents added as `pkg:NAME`; at most 64), looked for at start and after every task. `update {mode, updater, state, to?}`: how the node updates (mode `auto`\|`off`; `updater`: the host's updater is attached; state `current`\|`available`\|`draining`\|`updating`). `agents_detail [{name, state, ..., tiers?, effort?}]`: each agent CLI; `tiers`, the model tiers it runs a role's task on within its contributor's cap (absent from older nodes, which get no task whose role sets a model or effort), `effort`, the highest effort it runs (absent beside `tiers`: its CLI has no effort option). `drafts: true` (1.2.0 nodes): the node applies a draft revision before a review of it (`task.assign` `draft.patch`); nodes that do not say get no such task. `context: true` (1.5.0 nodes): the node renders `task.assign` `context` and `scope` itself; nodes that do not say get them appended to `instructions` as text. |
 | `task.journal` | `{task, attempt, n, entries, agent?}` | The agent's events as they happen: messages, tool calls and results, from the agent CLI's JSON stream, each tagged with `agent` (the CLI that wrote it). `n` is the per-attempt sequence, so delivery is idempotent. |
 | `task.checkpoint` | `{task, attempt, n, patch}` | A snapshot of the workspace: `git diff` against the task's base ref, after every agent turn that changed files. |
 | `task.done` | `{task, attempt, output, patch, agent?}` | The final text and the final workspace patch. |
@@ -120,7 +122,7 @@ connection loses nothing the node produced.
 
 | method | params | meaning |
 | --- | --- | --- |
-| `task.assign` | `{task, attempt, role:{name,prompt,model?,effort?}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. `role.model` (`fast`\|`standard`\|`strong`) and `role.effort` (`low`..`max`): the tier and effort the task runs with at least (HUB.md, Roles); a node refuses a value it does not know rather than run without it. `draft {revision, patch?}` (1.2.0): the issue's Kinetic draft. A writer continues it from `revision` (its changes are in `patch`, as a previous agent's are, and the result is the next revision); a review gets the revision's `patch`, which the node applies on `ref` and commits before the agent starts, so the task's own patch is only its changes. `prefer_agent` (1.2.0): the agent CLI that wrote the draft revision a writer continues; the node runs the task with it when it is enabled and ready there, else chooses as usual. |
+| `task.assign` | `{task, attempt, role:{name,prompt,model?,effort?}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. `role.model` (`fast`\|`standard`\|`strong`) and `role.effort` (`low`..`max`): the tier and effort the task runs with at least (HUB.md, Roles); a node refuses a value it does not know rather than run without it. `draft {revision, patch?}` (1.2.0): the issue's Kinetic draft. A writer continues it from `revision` (its changes are in `patch`, as a previous agent's are, and the result is the next revision); a review gets the revision's `patch`, which the node applies on `ref` and commits before the agent starts, so the task's own patch is only its changes. `prefer_agent` (1.2.0): the agent CLI that wrote the draft revision a writer continues; the node runs the task with it when it is enabled and ready there, else chooses as usual. `context [{kind: task\|message\|item, ref, title, text, url?, note?}]` (at most 10, each text at most 2 KiB) and `scope` (`partial`\|`fix`) (1.5.0, to nodes whose `ready` says `context: true`): the work the instructions refer to and how much of the issue the task is meant to do; the node puts them after the instructions as a "Context" section, excerpts quoted as data. |
 | `task.cancel` | `{task, attempt, reason}` | Stop, for example because the PR got a new head. |
 | `hub.latest` | `{latest}` | The hub learned of a newer release while the node was connected. |
 | `node.update` | `{latest, by?}` | An operator asks the node to update. It drains first, and goes ahead only when its owner left updates automatic. |
@@ -166,20 +168,41 @@ socket that misses two pings is closed. A closed socket is the event
   (`projects.ts`: the board's `project.set`, MCP `project_set`,
   `kinetic-hub project on|off`); the lead's `project_set` is a proposal
   (`proposals.ts`). Paused, the project takes in nothing: intake
-  (`github-events.ts` labels, `rules.fire`) and `coordinator.open` refuse
-  it, no labels are created, `item_give` is refused, `project_items` answers
+  (`rules.fire`, gives) and `coordinator.open` refuse
+  it, `item_give` and the board's give are refused, `project_items` answers
   `paused`, and `coordinator.pump` and `capacity` skip its queued top-level
   tasks; live tasks and their subtasks finish. Turning it on runs that
   project's start-up reconciliation (`reconcileProject`) and the pump. A
   repository first registered starts as `KINETIC_HUB_PROJECTS_DEFAULT` says.
-- **Where tasks come from.** GitHub App webhooks for `pull_request`, `issues`
-  and `installation*`, verified with the webhook secret. (`issue_comment`,
-  `pull_request_review`, `check_suite` and `status` inform the lead; on a
-  draft's pull request, reviews and checks also give rounds from GitHub, see
-  below.) A label `kinetic`
-  opens a task with the default role for its kind. A label `kinetic:NAME`
-  opens one with role NAME. A new PR head supersedes the open task. At
-  startup the hub reconciles with GitHub once. There is no periodic polling.
+- **Where tasks come from.** Gives and rules, never labels (1.5.0).
+  A give opens the task on the hub (`project-items.ts` `give`, then
+  `Coordinator.open`), reading GitHub only for the item, its head or the
+  default branch's commit: maintainers and operators on the board
+  (`project.give`), the lead and operator tokens (`item_give`, gated by
+  `drafts.gate`). Pipeline rules open their roles on webhooks and on events
+  (`rules.ts`); the hub opens fix rounds from GitHub (`pull-rounds.ts`) and
+  retrospectives. Each task records its `origin` (`lead`, `operator`,
+  `maintainer`, `rule`, or `label-legacy` for a task a label opened before
+  1.5.0). Schema version 27 adds the columns `task.origin`, `task.context`
+  and `task.scope_given`; the migration gives live tasks their origin (a
+  rule's, the give that opened them, else `label-legacy`) and leaves ended
+  ones null. GitHub App webhooks for `pull_request`, `issues`, `issue_comment`,
+  `pull_request_review`, `check_suite`, `status` and `installation*`,
+  verified with the webhook secret, are recorded for the lead (`item.*`)
+  and fire rules; `labeled` and `unlabeled` open and cancel nothing; a
+  `closed` item cancels its live tasks. At start-up the hub checks each live
+  task's item once (`reconcileProject`): gone, transferred or closed items
+  cancel it, and a push missed while it was down is replayed for the rules;
+  labels are not read. There is no periodic polling.
+- **Context** (`context.ts`, `shared/context.ts`, HUB.md Instructions and
+  context). `item_give` and `task_instruct` take `context` (tasks, room
+  messages, items), resolved into bounded excerpts kept as `task.context`
+  (JSON), and `item_give` takes `scope` (`task.scope_given`, which
+  `scopeOf` reads beside the agent's `SCOPE:` line). `Coordinator.assignment`
+  sends them as `task.assign` `context` and `scope` to nodes whose `ready`
+  says `context: true`, and appends the same text (`renderContext`) to
+  `instructions` for older nodes. `checkInstructions` turns instructions an
+  agent will find hard to use into `notes` on the answer; it never refuses.
 - **Drafts** (`drafts.ts`, HUB.md Drafts). An issue's work is iterated
   inside Kinetic: a top-level issue task's patch becomes the next revision
   of the issue's draft in the same write as `task.done` (`revise`), never a
@@ -245,7 +268,7 @@ socket that misses two pings is closed. A closed socket is the event
   `findingsSaid`) and records them in `finding`, one row per project, path
   and normalized title (`finding_report`: which tasks said it); a merged
   finding points at the one it was merged into, so later reports land
-  there. Nothing is filed by itself: `file()` opens an unlabelled issue
+  there. Nothing is filed by itself: `file()` opens a plain issue
   through the App (`project-items.ts`, `createIssue`) only from a
   maintainer's or operator's call (bus `finding.file`, MCP `finding_file`);
   a lead token's is a proposal in `#operators` (`proposals.ts`, kind
@@ -584,17 +607,19 @@ token with the lead's playbook in `instructions` (`playbook.ts`), and the
   contributors, projects.
 - Read tools: `tasks_list`, `task_get` (with its journal), `events_since`,
   `contributors_list`, `rooms_list`, `room_read`, `project_items` (a
-  project's issues and pull requests, labelled or not), `item_get` (one item
+  project's issues and pull requests, filtered by `live` Kinetic work), `item_get` (one item
   whole: comments, diff stats, files, reviews, checks, Kinetic's tasks).
 - Projects: `projects_list` (every project, on or paused, with its live and
   queued tasks), `project_set` (turn one on or off).
 - Write tools: `role_define` (hub-wide or `project`), `task_instruct`
-  (a task's private instructions past its role), `task_prioritize`,
+  (a task's private instructions past its role, and its `context`), `task_prioritize`,
   `task_cancel`, `task_reopen`, `room_create`, `room_post`, `ask` (a
   question to a person, which a named task waits on), `item_give`
-  (label `kinetic:ROLE` through the App, with a priority applied when the
-  task opens, private instructions for the task and an optional public
-  note), `item_withdraw`, `item_comment`,
+  (opens the task on the hub, with a priority, private instructions,
+  `context`, `scope` and an optional public note; answers `notes` on
+  instructions that are hard to use), `item_withdraw` (cancels live tasks
+  on the hub), `labels_cleanup` (operator tokens: deletes Kinetic's labels
+  from before 1.5.0, dry run by default), `item_comment`,
   `item_merge` (refused for drafts, conflicts, a moved head and, unless
   forced, unfinished checks; deletes Kinetic's merged branch),
   `item_close`, `item_reopen`, `item_review`, `item_labels`,

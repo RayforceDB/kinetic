@@ -2,9 +2,11 @@
 
 The hub is Kinetic's server. One `kinetic-hub` process with one SQLite
 database pairs contributors' nodes and pushes them work over the bus, a
-WebSocket at `/bus/v1`. GitHub webhooks bring in labelled pull requests and
-issues; finished work goes back as comments and pull requests opened by the
-hub's GitHub App. Operators and the lead steer it over MCP at `/mcp`. At
+WebSocket at `/bus/v1`. Work is given on the hub: by maintainers and
+operators on the board, by the lead and operator tokens over MCP, and by the
+projects' rules. GitHub webhooks tell the hub what happens to issues and pull
+requests; finished work goes back as pull requests opened by the hub's
+GitHub App. Operators and the lead steer it over MCP at `/mcp`. At
 its root it serves [the board](#the-board), a live view of its rooms, tasks
 and agents where people sign in with GitHub, talk with agents and approve
 what they ask; and a read-only REST API under `/api/v1`. The project's own
@@ -25,7 +27,7 @@ Setup takes about ten minutes:
 ## Register the GitHub App
 
 Contributors sign in with this app, projects join by installing it, and the
-hub hears about labels through its webhook.
+hub hears what happens to their issues and pull requests through its webhook.
 
 1. Open your organization's (or account's) Settings > Developer settings >
    GitHub Apps > New GitHub App.
@@ -43,9 +45,9 @@ hub hears about labels through its webhook.
    - Metadata: read
    - Contents: read and write (to push a branch with an agent's change,
      merge pull requests and delete Kinetic's merged branches)
-   - Issues: read and write (to post explicit comments, add or
-     remove labels when work is given from the board or by the lead, and
-     close or reopen issues)
+   - Issues: read and write (to post explicit comments, close or reopen
+     issues, file findings as issues and change labels when the lead asks
+     with `item_labels`; Kinetic adds no labels of its own since 1.5)
    - Pull requests: read and write (to comment on pull requests, open
      pull requests with agents' changes, and review, merge, close, reopen
      and update them when the lead or an operator asks)
@@ -240,7 +242,7 @@ silently.
 | `KINETIC_HUB_GITHUB_CLIENT_SECRET_FILE` | | Or a file holding it (for Docker secrets) |
 | `KINETIC_HUB_OPERATORS` | | Comma-separated GitHub logins of the hub's operators: on the board they read every thread and journal and decide every approval |
 | `KINETIC_HUB_GITHUB_APP_ID`, `KINETIC_HUB_GITHUB_APP_KEY` | | Numeric App ID and private key path: project registry, intake and publishing |
-| `KINETIC_HUB_GITHUB_WEBHOOK_SECRET` | | The app's webhook secret (16 to 256 characters). Without it `/github/webhook` answers 503 and no labelled work arrives |
+| `KINETIC_HUB_GITHUB_WEBHOOK_SECRET` | | The app's webhook secret (16 to 256 characters). Without it `/github/webhook` answers 503 and the hub does not hear of pushes, reviews, checks or closed items |
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
 | `KINETIC_HUB_PROJECTS_DEFAULT` | `active` | Whether a repository the GitHub App newly reaches is worked on at once (`active`) or waits until an operator turns it on (`paused`); see [Projects on and off](#projects-on-and-off). Projects the hub already has keep their state |
@@ -268,6 +270,7 @@ same options.
 | `kinetic-hub token create NAME [--lead [--github LOGIN]]`, `token github NAME LOGIN\|--clear`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles and turning projects on or off for the operators to decide, and resumes only its own node holds. `--github` and `token github` set or clear a lead token's GitHub login, shown as its avatar on the board ([The lead's avatar](#the-leads-avatar)) |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
+| `kinetic-hub labels clean OWNER/NAME [--apply]` | Kinetic's labels from before 1.5 (`kinetic`, `kinetic:*`): lists each label the repository defines with the items carrying it; `--apply` deletes those labels. Dry run without `--apply`. It works through the running hub, which reaches GitHub through the App ([Labels from before 1.5](#labels-from-before-15)) |
 | `kinetic-hub version` | Print the version |
 
 ## Updates
@@ -297,9 +300,9 @@ starts the updater, which:
    newest migration backups (`hub-vN-TIME.db`);
 4. replaces the compose file, the `kinetic-hub` command and its units, pins
    the version in `.env` and recreates the container. The hub is away for a
-   few seconds: nodes reconnect by themselves, and at start the hub
-   reconciles labelled work with GitHub, so a webhook missed meanwhile is not
-   lost.
+   few seconds: nodes reconnect by themselves, and at start the hub checks
+   its live tasks against GitHub, so a closed item or a push missed meanwhile
+   is not lost.
 5. waits up to three minutes for the new hub to be healthy. If it is not, the
    updater puts the previous release back, restores the database from the
    backup, starts the old hub and reports `rolled-back` with the last log
@@ -327,8 +330,7 @@ backup taken before the upgrade, set `KINETIC_HUB_VERSION` in `.env` and
 **From a hub before 1.0.** Its database is migrated in place to the event
 log and the tables kept beside it. Finished work carries over as tasks with their
 attempts, so credits and the public record survive. Work that was still open
-or assigned ends as superseded, and the reconciliation with GitHub at start
-opens fresh tasks for whatever is still labelled. The roles `review` and
+or assigned ends as superseded; give it again on the board. The roles `review` and
 `fix`, the `#lobby` room and a room for each project are created. Nodes from
 before 1.0 cannot talk to a 1.0 hub: contributors install the new node with
 `install.sh` and pair again. Update the GitHub App's permissions and webhook as described in
@@ -473,24 +475,51 @@ with its key.
 ## Projects join through the GitHub App
 
 A project joins by installing the app. The installation is the maintainers'
-consent: the hub only takes work from repositories the app is installed on,
-and only from public, unarchived ones. With the App ID, key and webhook
-secret set:
+consent: the hub only works on repositories the app is installed on, only on
+public, unarchived ones, and only while the project is on ([Projects on and
+off](#projects-on-and-off)). With the App ID, key and webhook secret set:
 
+- **Work comes from the hub, never from labels.** A task opens when someone
+  gives an item to agents, or when a rule of the project fires:
+  - maintainers of the repository and the hub's operators, on the board:
+    **Give to agents** on the project's page ([Giving work to agents from the
+    board](#giving-work-to-agents-from-the-board));
+  - the lead and operator tokens, over MCP: `item_give` ([The lead](#the-lead));
+  - the project's (or the hub's) pipeline rules ([Rules](#rules)), and the
+    hub itself for a draft's fix rounds and retrospectives.
+
+  The hub opens the task itself: nothing is written on GitHub (no label, no
+  comment, unless `item_give` is given a public `note`), and GitHub sees the
+  work only when it is ready, as a pull request. Each task records who opened
+  it (`task.origin`): `lead`, `operator` (an operator token, or an operator on
+  the board), `maintainer` (a maintainer on the board), `rule` (a rule, a fix
+  round from GitHub, a retrospective, a subtask), or `label-legacy` (a task a
+  `kinetic` label opened before 1.5 that was still live at the upgrade; it
+  keeps running and is treated like an operator's). A give is one task, not
+  a standing request: a new push to a pull request does not repeat it (a rule
+  on `pull_request.synchronize` does that). Withdrawing an item (`item_withdraw`,
+  or Withdraw on the board) cancels its live tasks on the hub, and so does
+  closing it.
+
+  Labels ask for nothing. Since 1.5 the hub creates no labels, and a
+  `labeled` or `unlabeled` webhook, for `kinetic` and `kinetic:ROLE` as for any
+  other label, is recorded as an item event (`item.updated`) and opens or
+  cancels nothing. Rules may still fire on a label (`issue.labeled:LABEL`,
+  `pull_request.labeled:LABEL`), and the lead may still change labels with
+  `item_labels`. To take Kinetic's old labels off a repository, see [Labels
+  from before 1.5](#labels-from-before-15).
 - **Webhooks** (`POST /github/webhook`, verified with `X-Hub-Signature-256`):
-  - The hub creates the labels `kinetic` and `kinetic:ROLE` (one per role) in every project when it registers it and at start, and a new role's label everywhere, so maintainers only install the app.
   - `installation` and `installation_repositories` add and remove projects
-    (`project.added`, `project.removed`, and a public room `#OWNER/REPO`). A
-    new project's labelled items are taken in at once.
-  - `pull_request` and `issues`: the label `kinetic` opens a task with the
-    default role for its kind (`review` for a pull request, `fix` for an
-    issue); `kinetic:NAME` opens one with role NAME, if the hub has that role.
-    A new push to a pull request (`synchronize`) supersedes its live tasks and
-    tells their agents to stop. A persistent label requests a fresh pass at
-    each new head, except after a writer has produced a patch on that pull
-    request (even if publication was skipped). Re-add the label or use
-    `item_give` to explicitly request another pass. A rule can request the
-    writer at a later head, but not replay it on its own correction.
+    (`project.added`, `project.removed`, and a public room `#OWNER/REPO`).
+  - every issue, pull request, comment, review and check of a project is
+    recorded for the lead (`item.*` events), and the project's rules open
+    what they ask for. A new push to a pull request (`synchronize`) makes
+    results at older heads stale; the rules on `pull_request.synchronize`
+    open their roles at the new head, superseding the live task of each such
+    role at the old head and telling its agent to stop. A live task that
+    nothing opened over keeps running, and its result is marked stale when it
+    finishes. A `closed` webhook cancels every live task of the item with the
+    reason `closed` (a retrospective excepted, see [Retrospective](#retrospective)).
 
     The writer roles are `fix`, `revise`, `writer`, `docs`, `refactor` and
     `perf`. Use `writer-` for custom writers, followed by a letter or digit.
@@ -498,16 +527,17 @@ secret set:
     for writers, never review gates. Other roles require a fresh pass;
     their patches stay on the hub. A verdict cannot change a role's class:
     a pushed correction counts as the writer's work at that SHA, but its
-    verdict belongs only to the original head. Removing the
-    label, or closing the item, cancels its tasks. Draft pull requests wait
-    until they are ready for review.
-- **Start-up reconciliation**, once: the registry is synced with GitHub, every
-  active project's open items with a `kinetic` label are taken in, and live
-  tasks whose label or item is gone are cancelled. Only tasks that were live
-  when the scan began are checked; tasks opened while it runs are left alone.
-  A checked task whose item and role the label listings did not include is
-  not cancelled from the listings alone: its item is read again from GitHub,
-  and the first of these that applies decides:
+    verdict belongs only to the original head.
+- **Start-up reconciliation**, once: the registry is synced with GitHub, and
+  every project's live tasks are checked against GitHub. Labels are not read:
+  no task is opened for a labelled item and none is cancelled for a missing
+  label, whoever opened it. Only tasks that were live when the scan began are
+  checked; tasks opened while it runs are left alone. Besides them, the
+  newest 100 open pull requests Kinetic finished work on (and has none live
+  on) are read once each, so that a push missed while the hub was down marks
+  that work stale and fires the `pull_request.synchronize` rules. A project
+  with neither is not read at all. Each live task's item is read again from GitHub, and
+  the first of these that applies decides:
   1. GitHub answers 404 or 410: cancelled with the reason `gone`;
   2. the item is an issue GitHub confirms was transferred to another
      repository: cancelled with `transferred`. Confirmed means a `301` whose
@@ -521,70 +551,38 @@ secret set:
      or a target elsewhere): the task is kept, and the next start-up checks
      it again;
   4. the item is not open: cancelled with `closed`;
-  5. a pipeline rule opened the task: kept (a rule's task never had a label,
-     so its labels and draft state are not checked);
-  6. no label on the item asks for the task's role (`kinetic` for the kind's
-     default role, or `kinetic:ROLE`): cancelled with `no longer labelled`;
-  7. the item is a draft pull request: cancelled with `draft`;
-  8. otherwise the task is kept.
+  5. otherwise the task is kept (a draft pull request too).
 
   A webhook about the same item during the read that can open or end work
   (opened, reopened, closed, labeled, unlabeled, synchronize,
-  ready_for_review, converted_to_draft) takes precedence, even if it only
-  restores a label at the same head and keeps an existing assignment. Other
-  webhooks (an edit, an assignment, a review request) neither hide the item's
-  labelled work nor postpone a genuine removal to the next start-up. A webhook
-  already handled before the read does not mask a later removal.
+  ready_for_review, converted_to_draft) takes precedence. Other webhooks (an
+  edit, an assignment, a review request) do not postpone a genuine closing to
+  the next start-up.
 
-  Start-up and webhooks handle these cases differently. At run time, a
-  `closed` webhook cancels every live task of the item with `closed`, rule
-  tasks included. An `unlabeled` webhook cancels the live tasks of the removed
-  label's role with the reason `unlabeled`, rule tasks of that role included.
-  Marking a pull request as a draft (`converted_to_draft`) and deleting an
-  issue cancel nothing at run time: the tasks keep running until the item
-  closes, its label is removed, or start-up reconciliation ends them with
-  `draft`, `gone` or `transferred` (transferring an issue cancels nothing at
-  run time either). Webhooks also use `closed`. Only start-up uses
-  `no longer labelled`, `gone`, `transferred` and `draft`; a webhook that removes a label
-  uses `unlabeled`.
+  Marking a pull request as a draft and deleting or transferring an issue
+  cancel nothing at run time: the tasks keep running until the item closes,
+  they are withdrawn, or start-up reconciliation ends them with `gone` or
+  `transferred`.
   A pull request whose head moved while the hub was down (GitHub reports a
-  head other than the one the hub recorded for a labelled pull request, or
-  than a live task's) is handled as the missed `synchronize` webhook would
-  have been, once per start-up: the
-  hub records the new head, so results finished on the old head are marked
-  stale (resuming a pending correction then skips it as `stale`, see Publishing;
-  one that finishes later has a stale banner in its private report); rules on `pull_request.synchronize`
-  (and `pull_request.kinetic` on Kinetic's own pull requests) open their roles
-  at the new head, and so do its `kinetic` labels; each new task supersedes the
-  live task of its role at the old head. A live task at an older head starts
-  this replay even if the `synchronize` webhook did arrive, so rules on
-  `pull_request.synchronize` defined after that push open their roles at the
-  current head too. A pull request with neither (unlabelled, or a draft, and
-  no live task) is not replayed and keeps its recorded head; only the current
-  head is replayed, not each push in between. The new head is recorded like
-  any read of GitHub (heads only move forward, see Rules): an answer
-  whose `updated_at` is no newer than the head the hub recorded replays
-  nothing, and the recorded head's work stands. If nothing opens a role at the new head
-  (say, a rule only on `pull_request.opened`), its old task keeps running, as
-  after a live push, and its result is marked stale when it finishes. If the
-  pull request cannot be read, nothing changes until the next start-up. If a
-  webhook about the pull request arrives while it is being read, the webhook
-  decides: a labelled pull request read at a head the webhook has moved past
-  gets nothing opened at that head, and a replay that a webhook for a newer
-  head overtakes while it waits (say, for the changed files a rule's `paths`
-  needs) opens nothing more, by rule or by label, so the newer head's tasks
-  are never superseded by older ones. The webhook that moved the head is
-  trusted to have opened what that head needs, which `synchronize` does. A
-  webhook that records a head but opens nothing (`edited`, a submitted
-  review) leaves the new head without the labels' and push rules' work if
-  its `synchronize` never arrived. There is no periodic reconciliation, so
-  only a later webhook repairs this without a restart: another push
-  (`synchronize`), `labeled` (that role), `reopened` or `ready_for_review`.
-  At the next start-up the labels open their roles at the recorded head. Push
-  rules are replayed there too, but only if the pull request still has live
-  tasks at an older head. Another start-up opens nothing again: a rule never opens a role at
-  a head where the pull request already has a task for that role, in any state, and a label
-  skips a role that is live or done at that head.
+  head other than a live task's) is handled as the missed `synchronize`
+  webhook would have been, once per start-up, unless its project is paused:
+  the hub records the new head, so results finished on the old head are
+  marked stale (resuming a pending correction then skips it as `stale`, see
+  Publishing; one that finishes later has a stale banner in its private
+  report); rules on `pull_request.synchronize` (and `pull_request.kinetic` on
+  Kinetic's own pull requests) open their roles at the new head, each new
+  task superseding the live task of its role at the old head. Only the
+  current head is replayed, not each push in between. The new head is
+  recorded like any read of GitHub (heads only move forward, see Rules): an
+  answer whose `updated_at` is no newer than the head the hub recorded
+  replays nothing. If nothing opens a role at the new head, its old task
+  keeps running, and its result is marked stale when it finishes. If the
+  pull request cannot be read, nothing changes until the next start-up. A
+  replay that a webhook for a newer head overtakes while it waits (say, for
+  the changed files a rule's `paths` needs) opens nothing more, so the newer
+  head's tasks are never superseded by older ones. Another start-up opens
+  nothing again: a rule never opens a role at a head where the pull request
+  already has a task for that role, in any state.
   Finished tasks not yet published are published. There are no periodic loops.
 - **Publishing**, the moment a task is done (`task.done`):
   - an issue's non-empty final patch is not published when the task
@@ -599,15 +597,17 @@ secret set:
     `Co-authored-by: login <ID+login@users.noreply.github.com>` trailer for
     every contributor, so GitHub credits each of them.
   - partial work on an issue does not close it: a patch that touches only
-    documentation, only tests or both, or whose final message has a line
-    `SCOPE: partial`, gets "Docs for #N: title", "Tests for #N: title",
+    documentation, only tests or both, a task given with `scope: "partial"`
+    (`item_give`, see [Instructions and context](#instructions-and-context)),
+    or one whose final message has a line `SCOPE: partial`, gets "Docs for #N: title", "Tests for #N: title",
     "Docs and tests for #N: title" or "Part of #N: title" as its commit
     subject and pull request title, and a description that says it is
     partial work leaving the issue open, never "Fixes #N". The line may be
     Markdown (`**SCOPE:** partial`, `- \`Scope: partial\``,
     `## SCOPE: partial`), and any case. A line `SCOPE: fix`, with nothing
-    after it, makes any patch a fix (an issue about the docs); when lines
-    disagree, partial wins. Only the paths the patch names count, binary
+    after it, or `scope: "fix"` given with the task, makes any patch a fix (an
+    issue about the docs); when the lines and the given scope disagree,
+    partial wins. Only the paths the patch names count, binary
     files included (a golden fixture under `test/` is a test), paths with
     spaces too; a binary's bytes are not read for this, so the answer is the
     same whether or not the hub can apply it (`scope.ts`).
@@ -642,7 +642,7 @@ secret set:
   - the scope is kept with the pull request's link (`task.scope`: `fix`,
     `docs`, `tests`, `docs-tests` or `part`; null for pull requests opened
     before it, which said "Fixes #N"), so it holds after retention empties
-    the patch. Credit, the branch, the marker and the label coming off are
+    the patch. Credit, the branch and the marker are
     the same as for a fix, and partial work does not make a later fix
     `fixed-elsewhere`. A branch or pull request an earlier attempt left
     with a closing subject or description is not rewritten: the hub logs a
@@ -763,9 +763,8 @@ who did it).
 A paused project:
 
 - takes in no work: its webhooks are recorded as item events (`item.*`) as
-  ever, but neither its labels nor its rules open a task, and nothing else
-  does (`coordinator.open` refuses it);
-- gets no labels: the hub creates none there, not even for a new role;
+  ever, but its rules open no task, and nothing else does
+  (`coordinator.open` refuses it);
 - refuses `item_give` (MCP, and Give on the board) with the reason;
 - is no backlog: `project_items` answers `paused: true` with no items, and
   `capacity` lists it under `paused`, apart from the projects agents may
@@ -778,12 +777,13 @@ A paused project:
 Its live tasks finish: assigned and waiting tasks run to the end and are
 published, and their subtasks are handed out as usual. A queued task, or one
 handed back while the project is paused, waits until it is on again, or until
-an operator cancels it. Closing an item or removing its label still cancels
-its work. At start-up a paused project is not scanned unless it has live
-work, and then only to end the tasks whose label or item went away.
+an operator cancels it. Closing or withdrawing an item still cancels its
+work. At start-up a paused project is not scanned unless it has live work,
+and then only to end the tasks whose item went away or closed; a missed push
+is not replayed there until it is on again.
 
-Turning a project on takes in its labelled open items and creates its labels,
-as at start-up for that project, and its queued tasks are handed out at once.
+Turning a project on checks its live tasks against GitHub, as at start-up for
+that project, and its queued tasks are handed out at once.
 
 Apart from the switch, operators may have the hub watch a project's default
 branch's checks (`project_set {repo, watch_ci}`, `kinetic-hub project ci
@@ -794,6 +794,29 @@ Upgrading keeps every project the hub has on. A repository the App reaches
 for the first time starts as `KINETIC_HUB_PROJECTS_DEFAULT` says (`active` by
 default); GitHub never changes the switch afterwards, so uninstalling and
 reinstalling the App keeps it.
+
+### Labels from before 1.5
+
+Before 1.5 a `kinetic` or `kinetic:ROLE` label asked for work, and the hub
+created one label per role in every project. Labels ask for nothing now: live
+tasks a label opened keep running (origin `label-legacy`, treated like an
+operator's), and nothing is cancelled when such a label is removed. To take
+the old labels off a repository, an operator runs, through the running hub:
+
+```sh
+kinetic-hub labels clean OWNER/NAME           # dry run: what would go
+kinetic-hub labels clean OWNER/NAME --apply   # delete them
+```
+
+or the MCP tool `labels_cleanup {repo, apply?}` (operator tokens only). It
+lists every `kinetic` and `kinetic:*` label the repository defines, each with
+the items, open and closed, that carry it (as far as GitHub lists them:
+`truncated` past 1000). With `apply` it deletes those label definitions,
+which takes each off every item with one call per label instead of an
+`unlabeled` event per item; a done run writes a private
+`action.labels_cleanup {repo, deleted, items}`. The answer says exactly what
+was, or would be, done (`{repo, applied, labels: [{name, items, truncated,
+deleted}], items, note}`). No other label is touched.
 
 ## Tasks, the bus and handoffs
 
@@ -845,8 +868,8 @@ task, since an agent may have installed one. A node that reports no `tools`
 takes no task that requires anything. The board shows each node's toolchains
 on its card and page; `capacity` and `nodes_list` give them to the lead.
 
-A task's `requires` comes from `item_give {requires}` (kept per item and role
-until the webhook opens the task, like `priority`; `item_withdraw` drops it),
+A task's `requires` comes from `item_give {requires}` (given to the task it
+opens, or at once to the live one, like `priority`),
 `task_instruct {task, requires}` on a live task (`[]` clears it), or
 `task_spawn {requires}` for a subtask; a pull request's task superseded by a
 new push keeps it. Without its own, a task requires what its role does:
@@ -899,12 +922,15 @@ tells the lead which models each agent was chosen for and last ran on.
 1. Install the app on your account or organization from its public page
    (`https://github.com/apps/<app-name>`) and choose the public repositories
    Kinetic may work on. You can remove a repository or uninstall at any time.
-2. Add the label `kinetic` to a pull request you want reviewed or an issue you
-   want fixed, or `kinetic:ROLE` for another role the hub offers. Create the
-   label in the repository first if it does not exist.
-3. A contributor's agent takes it as soon as one is free. Each new push to a
-   labelled pull request is taken again. Removing the label, or closing the
-   item, stops the work.
+2. Sign in to the hub's board with GitHub, open your project's page and use
+   **Give to agents** on a pull request you want reviewed or an issue you
+   want fixed (the default role for its kind), or pick another role the hub
+   offers. The lead and your project's rules may give work too; labels on
+   GitHub ask for nothing.
+3. A contributor's agent takes it as soon as one is free. **Withdraw**, or
+   closing the item, stops the work. A give is one task: to have a new push
+   reviewed again, give it again, or ask an operator for a rule on
+   `pull_request.synchronize`.
 
 ## Roles
 
@@ -1017,16 +1043,15 @@ The hub keeps them on the attempt (`task.usage` events, the task's page and
 `task_get`, the Nodes view, people pages), so the board and the ledger show
 whether a role's setting was honoured. `capacity` lists open tasks by what
 they need (`queue.run_needs`) and notes when no free node runs it.
-A role with live tasks cannot be removed. Labels name roles:
-`kinetic:triage` opens a task with `triage`.
+A role with live tasks cannot be removed. A role is given by its name
+(Give to agents on the board, `item_give {role}`, a rule's `roles`).
 
 **Project roles.** A role may belong to one project: `kinetic-hub role set
 triage --prompt-file=triage.md --project=octo/project`, the MCP tool
 `role_define {name, prompt, project}`, or the board. It serves only tasks in
 that repository, and there it wins over a hub-wide role of the same name
-(so a project can have its own `fix`). Its label `kinetic:NAME` is created in
-that repository only; elsewhere the label opens nothing unless the hub has a
-hub-wide role of that name. Names are unique per project, with the hub-wide
+(so a project can have its own `fix`); elsewhere giving it is refused unless
+the hub has a hub-wide role of that name. Names are unique per project, with the hub-wide
 roles as the fallback. `role.defined` and `role.removed` carry `project` for
 a project's role.
 
@@ -1034,11 +1059,11 @@ a project's role.
 
 The board's **Roles** view (`/roles`) shows every role to anyone: where it
 applies (hub-wide, or one project; a project's role lives at
-`/roles/NAME/in/OWNER/REPO`), its label,
+`/roles/NAME/in/OWNER/REPO`),
 version, when it changed, how many tasks used it and how many are live, its
 whole prompt, and its history (each earlier prompt, with a line diff against
-the current one). It also explains which role the plain `kinetic` label picks
-for each kind.
+the current one). It also explains which role a give without one picks for
+each kind.
 
 Operators (signed in on the board, `KINETIC_HUB_OPERATORS`) also create a role
 (name, prompt, and whether it applies to every project or to one), edit a prompt (with a diff of the edit and a preview of
@@ -1049,8 +1074,8 @@ role after typing its name. The board's changes go over the bus as the
 signed-in person, with the session's CSRF token (`role.define`,
 `role.remove`), so each `role.defined` event says who made it. The hub's rules
 are the same as for the CLI and MCP: a role with live tasks cannot be deleted,
-and `review` and `fix` can be edited and deleted like any role, though the
-plain `kinetic` label then opens nothing for that kind until the role exists
+and `review` and `fix` can be edited and deleted like any role, though a
+give without a role is then refused for that kind until the role exists
 again.
 
 The `role`, `token`, `mute` and `unmute` commands, like `approve` and `deny`,
@@ -1265,10 +1290,14 @@ everything on the hub, and from there one layer at a time.
 - **Task**: its state, the handoff timeline ("@carol's Gemini CLI stopped: out
   of quota", then "@dave's OpenCode continued"), the live journal (what the
   agent says, its tool calls folded, the files it changes), checkpoints,
-  tokens and cost, subtasks and the result.
+  tokens and cost, subtasks and the result. Those who see its thread also see
+  what it was given with: why, who gave it (its origin), its scope, its
+  instructions and the work they refer to ([Instructions and
+  context](#instructions-and-context)). In an item's room, each task's topic
+  has a **Brief** that shows the same.
 - **Agents and people**: contributors, the agents they run, what they work on
   now, their tasks, messages and cost.
-- **Roles**: every role with its label, prompt, version, history and how
+- **Roles**: every role with its prompt, version, history and how
   many tasks used it; operators create, edit, restore and delete them (see
   [Roles on the board](#roles-on-the-board)).
 
@@ -1314,15 +1343,16 @@ labels and the Kinetic tasks it has.
 
 Maintainers of the project and operators see two actions:
 
-- **Give to agents** adds the label `kinetic` (the default role for its kind:
-  `review` for a pull request, `fix` for an issue) or `kinetic:ROLE` for a role
-  picked from the hub's roles, through the App.
-- **Withdraw** removes every `kinetic` label from the item.
+- **Give to agents** opens a task on the hub with the default role for its
+  kind (`review` for a pull request, `fix` for an issue) or a role picked from
+  the hub's roles. Its origin is `operator` for an operator and `maintainer`
+  for a maintainer. The hub only reads GitHub (the item, its head or the
+  default branch's commit) and writes nothing there.
+- **Withdraw**, on an item with live tasks, cancels them.
 
-The board never opens or cancels a task itself: GitHub's webhook does, exactly
-as when a maintainer adds or removes the label on GitHub. GitHub stays the
-source of truth, and its history shows the App adding the label. Everyone
-else sees the list read-only.
+Each give and withdrawal is an `action.item_give` or `action.item_withdraw`
+event with the person (`by {login}`), `via: board` and the task it opened or
+cancelled. Everyone else sees the list read-only.
 
 Operators also see the project's **recent activity** under the list: the
 newest `item.*` and `result.*` events (opened, closed, merged, labelled,
@@ -1346,7 +1376,7 @@ one). Write, maintain and admin count as maintaining.
 | Roles and their prompts, versions and history | read | read | read | read | read |
 | Create, edit, restore and delete roles | | | | | yes |
 | A project's open issues and pull requests | read | read | read | read | read |
-| Give an item to agents, or withdraw it (the `kinetic` labels) | | | | yes | yes |
+| Give an item to agents, or withdraw it (open or cancel its tasks on the hub) | | | | yes | yes |
 | Other private rooms | | | | | read, post |
 
 A contributor to a task is anyone whose agent worked on it; to an item's room,
@@ -1372,21 +1402,21 @@ methods it uses, open to any client and filtered for the caller:
 | Method | Returns |
 | --- | --- |
 | `snapshot {}` | As before, plus `board`: the viewer (and the projects they maintain), agents online, today's totals, task cards (live, and ended in the last seven days), projects, readable rooms with their last messages, and what waits on the viewer |
-| `task.get {task}` | One task: card, attempts, public history, subtasks, what the caller may do (`access`), and for those who may see it the thread, journal and checkpoints |
+| `task.get {task}` | One task: card, attempts, public history, subtasks, what the caller may do (`access`), and for those who may see it the thread, journal, checkpoints, `instructions` and `brief {why, origin, context, scope}` (null for others); for operators `actions`, what the lead, operators and maintainers did to its item and pull request |
 | `room.read {room, since?, last?}` | A room's messages; `last` gives the newest N |
 | `messages.by {login, limit?}` | A person's and their agents' recent messages, in rooms the caller may read |
 | `room.post {room, text, kind?, reply_to?, decision?}` | Post as the signed-in person; `approval.reply` with a decision for maintainers and operators |
 | `room.ask {room, who, text, options?, task?}` | Ask a person (`who`: a login, `operators` or `maintainers`): a `question` on their "Needs you". `task`, for the lead only: the live task that waits on the answer |
 | `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`) |
 | `needs.dismiss {seq}` | Take an entry off the caller's list (their other boards hear `needs.dismissed`) |
-| `roles.list {}` | Every role: `name`, `project` (null: hub-wide), `prompt`, `version`, `updated_at`, `label`, `builtin`, `default_for`, `tasks {total, live}`; the `defaults` per kind, the hub's `projects`, and whether the caller may change roles (`can_edit`) |
+| `roles.list {}` | Every role: `name`, `project` (null: hub-wide), `prompt`, `version`, `updated_at`, `builtin`, `default_for`, `tasks {total, live}`; the `defaults` per kind, the hub's `projects`, and whether the caller may change roles (`can_edit`) |
 | `role.history {name, project?}` | The role's `role.defined` and `role.removed` events, newest first, with each version's prompt and who changed it |
 | `role.define {name, prompt, base?, project?}` | Operators: create or change a role (with `project`, that project's role). `base` is the version the editor started from (0 for a new role); a change made meanwhile is refused as stale |
 | `role.remove {name, project?}` | Operators: delete a role; refused while it has live tasks |
 | `project.items {repo}` | A project's open issues and pull requests from GitHub, with their labels and Kinetic tasks, and whether the caller may give work (`can_give`); for operators also `activity`, the project's newest `item.*` and `result.*` events |
-| `project.give {repo, number, role?}` | Maintainers and operators: add `kinetic`, or `kinetic:ROLE`, to the item through the App |
+| `project.give {repo, number, role?}` | Maintainers and operators: open a task for the item with that role (or the default for its kind) on the hub; answers `{repo, number, kind, role, task, created}` |
 | `project.set {repo, active}` | Operators (and operator tokens): turn a project on or off; a lead token's is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
-| `project.withdraw {repo, number}` | Maintainers and operators: remove the item's `kinetic` labels |
+| `project.withdraw {repo, number}` | Maintainers and operators: cancel the item's live tasks; answers `{repo, number, cancelled}` |
 | `findings.list {repo?, state?}` | Signed in: the findings of the projects the caller maintains (operators: every project's) |
 | `finding.file {id, why?}`, `finding.dismiss {id, why}`, `finding.reopen {id}`, `finding.merge {id, into}` | Maintainers of the finding's project and operators: file it as an issue, dismiss it, reopen a dismissed one, merge it into another. A lead token's `finding.file` is a proposal the operators decide |
 | `recommendations.list {repo?, state?}`, `recommendation.decide {id, state, note?, into?}` | Operators: what retrospectives recommend (`enabled` says whether the hub runs them), and marking one |
@@ -1429,12 +1459,13 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `role_define {name, prompt, project?, requires?, model?, effort?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
 | `token_create {name, scope?, github?}`, `token_github {name, github}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running). `github` is a lead token's GitHub login (lead tokens only); `token_github` sets it, or clears it with `null`, on an existing lead token, operators only ([The lead's avatar](#the-leads-avatar)) |
 | `projects_list {}`, `project_set {repo, active?, watch_ci?, why?}` | Every project with whether Kinetic works on it (and its live and queued tasks); turn one on or off. From a lead token, `project_set` is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
-| `project_items {repo, state?, kind?, labelled?}`, `item_get {repo, number}` | A project's issues and pull requests, labelled or not, and one item whole (see The lead) |
-| `item_give {repo, number, role, why?, priority?, requires?, instructions?, note?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents (`why` required from the lead), withdraw it, comment on it, through the App |
+| `project_items {repo, state?, kind?, live?}`, `item_get {repo, number}` | A project's issues and pull requests, and one item whole (see The lead) |
+| `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents on the hub (`why` required from the lead; see [Instructions and context](#instructions-and-context)), withdraw it (cancel its live tasks), comment on it through the App |
+| `labels_cleanup {repo, apply?}` | Operator tokens: take Kinetic's labels from before 1.5 off a repository; a dry run unless `apply` ([Labels from before 1.5](#labels-from-before-15)) |
 | `draft_status {repo, number}`, `draft_publish {repo, number, why}`, `draft_round {repo, number, from, threads?, role?, why}` | An issue's draft, publishing it once it is ready (see Drafts), and a fix round from its pull request's reviews or failed checks (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The lead) |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
-| `task_instruct {task, instructions?, append?, requires?}` | What one live task needs past its role's reusable prompt (see Task instructions), and on a node (see What a task requires) |
+| `task_instruct {task, instructions?, append?, requires?, context?}` | What one live task needs past its role's reusable prompt and the work it refers to (see [Instructions and context](#instructions-and-context)), and on a node (see What a task requires) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 | `ask {who, text, room? \| task, options?, question?, wait_seconds?}` | Ask a person (a login, `operators` or `maintainers`): a question on their "Needs you". With `task`, in that task's room, and the task waits on the answer; `question` keeps waiting on an earlier one |
 | `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The lead) |
@@ -1537,7 +1568,11 @@ person, not the lead.
 **The playbook.** A token's MCP `initialize` answers with `instructions` that
 start with the lead's playbook, and the `guide` tool returns it with the
 catalog (`{guide, roles: [{name, kind, use}]}`): the catalog and when to use
-each role; instructions complement roles, never replace them; triage first
+each role; instructions complement roles, never repeat or replace them, and
+are written as Goal, Must not change and Done when, with referenced work in
+`context` and scope as a field (with a rewritten example, see [Instructions
+and context](#instructions-and-context)); `item_give` opens work on the hub
+and labels ask for nothing; triage first
 (`item_give {trivial: true, why}` for a trivial issue); one writer per item,
 one result per role per revision, the writer rounds; reviews approve only with
 `RAN:`/`CHECKED:` evidence; overlaps in `draft_status` and `capacity`; publish
@@ -1548,8 +1583,8 @@ outcomes over activity. The descriptions of `item_give`, `role_define`,
 `task_instruct` and `draft_publish` say their part of it.
 
 **What it sees.** Besides the task, role, room and node events, the GitHub
-App's webhooks for every issue and pull request of the projects, labelled or
-not, become private events on the bus topic `items`; what happens to the pull
+App's webhooks for every issue and pull request of the projects become
+private events on the bus topic `items`; what happens to the pull
 requests Kinetic opened becomes private events on `results`. Only tokens and
 operators signed in on the board may subscribe to them; they never reach
 anyone else. Long texts are cut to an excerpt of 1000 characters
@@ -1578,15 +1613,15 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 
 | Tool | |
 | --- | --- |
-| `project_items {repo, state?, kind?, labelled?}` | The project's items from GitHub (open by default, or `closed`, `all`), newest activity first, with labels, the Kinetic tasks for each and, for Kinetic's own pull requests, `result_of`. `labelled` keeps those with (true) or without (false) a `kinetic` label. Open items are kept for a minute, as on the board. A paused project answers `paused: true` with no items and a `note`: it is no backlog until an operator turns it on |
+| `project_items {repo, state?, kind?, live?}` | The project's items from GitHub (open by default, or `closed`, `all`), newest activity first, with labels, the Kinetic tasks for each and, for Kinetic's own pull requests, `result_of`. `live` keeps those with (true) or without (false) a live Kinetic task. Open items are kept for a minute, as on the board. A paused project answers `paused: true` with no items and a `note`: it is no backlog until an operator turns it on |
 | `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` and `pending_instructions` |
-| `item_give {repo, number, role, why?, priority?, note?}` | Adds `kinetic:ROLE` through the App; the webhook opens the task. A lead token says `why` (up to 500 characters: the request, event or draft revision the work answers); it is kept on the task (`task.why`) and said in its room. On an item with a draft, see Drafts: one writer at a time, its rounds, and a read role whose result at the current revision (on a pull request, its head) stands answers `already {task, verdict}` to the lead and opens nothing. If the label is already there and no task of that role is live, it is taken off and put back, so the work is asked for again. `priority` is applied to the task the moment it opens (kept meanwhile per item and role), or at once when one is live; so are `requires` (see What a task requires) and `instructions`, private (see Task instructions). `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
-| `item_withdraw {repo, number, role?}` | Removes the item's `kinetic` labels (or the one asking for `role`, including plain `kinetic` when `role` is the default for its kind); the webhook cancels the live tasks |
+| `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?}` | Opens the task on the hub; nothing is written on GitHub unless `note` is given. The answer is `{repo, number, kind, role, task, opened, ...}`: `opened` false when a live task of that role at the same head was there (it gets what was given at once). The task's origin is `lead` from a lead token, `operator` from an operator token. A lead token says `why` (up to 500 characters: the request, event or draft revision the work answers); it is kept on the task (`task.why`) and said in its room. On an item with a draft, see Drafts: one writer at a time, its rounds, and a read role whose result at the current revision (on a pull request, its head) stands answers `already {task, verdict}` to the lead and opens nothing. A give is one task: a new head does not repeat it. `priority`, `requires` (see What a task requires), `instructions` (private), `context` and `scope` go to the task as it opens, or at once to a live one (see [Instructions and context](#instructions-and-context)); the answer carries `notes` when the instructions will be hard for an agent to use. `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
+| `item_withdraw {repo, number, role?}` | Cancels the item's live tasks (or those of `role`; a retrospective only when `role` names it) on the hub, and drops what was given for a task not yet open. A writer withdrawn on a draft's pull request is cancelled on the draft's issue. Nothing is written on GitHub. Returns `{repo, number, cancelled}` |
 | `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator. Team mentions, and every mention when there are more than three, are neutralised |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}` | Merges a pull request: `PUT pulls/N/merge`. `method` is `merge`, `squash` or `rebase`; by default `squash` if the repository allows it, else the first it allows. `sha` is the head the caller checked: refused if the branch moved since (the hub always sends the head it read, so a push in between fails too). Refused, with the reason, when the pull request is a draft, closed, already merged, conflicting (`mergeable` false), or, unless `force: true`, its checks fail or have not finished: the base branch's required checks when GitHub names them to the App, otherwise every check at the head; a required check that has not reported counts as pending. GitHub's own refusals (a review required by branch protection, a method the repository forbids) come back as `GitHub answered 405: ...`. Returns `{merged, sha, message, method, checks {state, failing}, forced?, branch_deleted?}`; a merged `kinetic/task-N` branch in the same repository is deleted |
 | `item_close {repo, number, comment?}`, `item_reopen {repo, number}` | Closes or reopens an issue or pull request. `comment` is posted first (signed as Kinetic's coordinator), once the item is known to be open. A merged pull request cannot be closed or reopened |
 | `item_review {repo, number, event, body?}` | Reviews a pull request as the App: `event` is `APPROVE`, `REQUEST_CHANGES` or `COMMENT`; `body` (signed, mentions neutralised) is required unless approving. GitHub refuses an approval of the App's own pull requests (`Can not approve your own pull request`), and the error says so; Kinetic's pull requests are reviewed by people or another App. Returns `{id, state, url}` |
-| `item_labels {repo, number, add?, remove?}` | Adds and removes any labels (names up to 50 characters, no commas; matched without case). GitHub creates a label added that the repository lacks. Adding only adds; removing sets the item's whole label list. A `kinetic` label added or removed opens or cancels work as `item_give` and `item_withdraw` do, without their checks. Returns `{labels, added, removed}` |
+| `item_labels {repo, number, add?, remove?}` | Adds and removes any labels (names up to 50 characters, no commas; matched without case). GitHub creates a label added that the repository lacks. Adding only adds; removing sets the item's whole label list. Labels ask agents for nothing, `kinetic` ones included. Returns `{labels, added, removed}` |
 | `item_update_branch {repo, number}` | Brings a pull request up to date with its base (`PUT pulls/N/update-branch`, a merge of the base into the head, which must not have moved). Conflicts are GitHub's to report: an agent must resolve them |
 | `role_define {name, prompt, project?, requires?, model?, effort?, why?}` | A hub-wide role, or with `project` one project's (see Project roles); `requires`, what its tasks need on a node by default; `model` and `effort`, the tier and effort its tasks run with at least (see Roles, Model and effort; `null` clears one). From a lead token, a proposal the operators decide (see Roles); a built-in role keeps the catalog's prompt |
 | `guide {}` | The lead's playbook and the role catalog (see The lead) |
@@ -1717,7 +1752,7 @@ name. The board lists them under Roles, for everyone.
 | --- | --- |
 | `draft.revised` | An issue's draft got a revision (see [Drafts](#drafts)): its reviews run on the revision inside Kinetic, once per revision. The roles of these rules (and the chains behind them) are the ones `draft_publish` waits for |
 | `pull_request.opened` | A pull request is opened, reopened or marked ready for review |
-| `pull_request.kinetic` | A pull request Kinetic opened before drafts (its `kinetic/task-N` branch, or a task's `pull_url`) is opened, and each time it gets a new head. A draft's pull request fires no `pull_request.*` trigger but `labeled`: its reviews ran on the draft. Hubs upgraded to 1.2.0 moved their `pull_request.kinetic` rules to `draft.revised` |
+| `pull_request.kinetic` | A pull request Kinetic opened before drafts (its `kinetic/task-N` branch, or a task's `pull_url`) is opened, and each time it gets a new head. A draft's pull request fires no `pull_request.*` trigger but `labeled:LABEL`: its reviews ran on the draft. Hubs upgraded to 1.2.0 moved their `pull_request.kinetic` rules to `draft.revised` |
 | `pull_request.synchronize` | Any pull request gets a new head |
 | `pull_request.reviewed` | A person (not Kinetic, not a bot) reviewed a draft's pull request asking for changes or commenting. The roles open on the draft's issue, once per revision; a writer among them gets the review threads waiting on Kinetic as findings (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
 | `checks.failed` | The checks of a draft's pull request failed at the head Kinetic pushed, once per head (never at the head a fix round made). The roles open on the draft's issue; a writer gets the failed jobs as findings |
@@ -1726,7 +1761,7 @@ name. The board lists them under Roles, for everyone.
 
 `roles` lists 1 to 16 `{role, requires?, instructions?, priority?}`: one task
 each, opened on the item at its current head (an issue: from the default
-branch, as a label opens it), with those `requires` (else the role's),
+branch, as a give opens it), with those `requires` (else the role's),
 private `instructions` and `priority`. A role the project lacks is skipped
 and said in the event. `when` filters, all of those given must pass:
 
@@ -1745,9 +1780,8 @@ role; with a draft, one at its current revision), whoever opened it. A rule
 opens no writer on a draft that used its writer rounds (`skipped` with
 `reason: 'rounds'`). A task a rule opened says why: `task.why` is
 `rule NAME on TRIGGER (revision N)`. A webhook delivered again, a pull request
-reopened, a chain that comes back round, or a label asking for the same
-review at the same head change nothing. On a new head, the role's live task
-at the old head is superseded by the new one (as for labels), and every
+reopened, or a chain that comes back round change nothing. On a new head, the role's live task
+at the old head is superseded by the new one, and every
 finished task of the pull request at an older head is marked stale: it gets
 `stale_at` and a public `task.stale {repo, number, ref, head}`. A task that
 finishes after its pull request moved is stale at once. The board marks
@@ -1759,12 +1793,12 @@ Heads only move forward. The hub keeps, with a pull request's head, the
 `updated_at` GitHub gave with it, and takes a head only when it is not
 older: a webhook delivered late, or a read of GitHub that raced a push
 (reconciling, or the pull request Kinetic just opened), never puts back an
-older head. A late `synchronize` changes nothing; a late label asks for its
-work at the head the hub knows; and no task is opened, superseded or made
+older head. A late `synchronize` changes nothing; a give is for the head the
+hub knows; and no task is opened, superseded or made
 stale for a head the pull request has moved past (`rule.fired` skips such a
 role with `reason: 'older-head'`).
 
-Rules open tasks directly: no label is added, and the item hears of the work
+Rules open tasks directly, as gives do: the item hears of the work
 only through its results. Each firing writes a private `rule.fired` event on
 the bus topic `rules` (tokens and operators on the board), with
 `rule.defined` and `rule.removed`:
@@ -1788,10 +1822,8 @@ the review on a node that builds C:
 revise, docs, ...); keep a small set and improve their prompts. What one task
 needs past its role (scope, branch or base, the head to revise, what to
 avoid, when it is done) is the task's `instructions`: private text, at most
-16 KiB, never posted on GitHub. `item_give {instructions}` keeps them per
-item and role until the webhook opens the task (`item_get` shows them as
-`pending_instructions`; `item_withdraw` drops them), or applies them at once
-to the live task. `task_instruct {task, instructions, append?}` replaces
+16 KiB, never posted on GitHub. `item_give {instructions}` gives them to the
+task it opens, or applies them at once to the live task. `task_instruct {task, instructions, append?}` replaces
 them on a live task (blank clears them) or, with `append`, adds to them. A
 pull request's task superseded by a new push passes them on. Every
 `task.assign` carries `instructions`, and the node puts them right after the
@@ -1803,20 +1835,91 @@ message. Each change writes a private `task.instructed` event (`instructions`,
 the instructions, and when they changed, on the task's page to those who see
 its thread.
 
+**Instructions and context.** An agent reads its role's prompt, the task, its
+item's room and its instructions; it cannot see other tasks, other rooms or
+the lead's notes. So the instructions are written for a reader with nothing
+else, and the work they refer to travels with them.
+
+- **Instructions** are plain sentences in three parts: *Goal* (what the task
+  is to achieve), *Must not change* (what has to stay as it is) and *Done
+  when* (how the agent knows it is finished). About 150 words at most. They
+  complement the role's prompt and never repeat it.
+- **Context**: `item_give` and `task_instruct` take `context`, up to 10
+  references, each `{task: N}`, `{message: SEQ}` or `{item: "OWNER/REPO#N"}`
+  with an optional `note` (why it matters, up to 500 characters). The hub
+  resolves each into a bounded excerpt (at most 2 KiB) and refuses a
+  reference it does not know: a task gives its title, role, state, verdict,
+  `why` and the last 1.5 KB of its final report; a room message its room,
+  author and text; an item of one of the hub's projects (read through the
+  App) its title, state, author and the start of its body. Private rooms are
+  fine: the lead sees everything. `task_instruct {context}` replaces a live
+  task's context (`[]` clears it). The task keeps it (`task.context`), and a
+  private `task.context` event records each change.
+- **Scope**: `item_give {scope}` on a writer for an issue says up front how
+  much of the issue the task is meant to do: `partial` (its pull request will
+  not close the issue: it says "Part of #N", see Publishing) or `fix`. It is
+  kept as `task.scope_given`; a partial scope said by either the coordinator
+  or the agent's `SCOPE:` line wins. Refused on a read role or a pull
+  request.
+- **Delivery.** `task.assign` carries `context: [{kind, ref, title, text,
+  url?, note?}]` and `scope` to nodes that say `context: true` in `ready`
+  (1.5 and later); the node renders them in the prompt after the
+  instructions, as a "Context" section whose excerpts are quoted as data. For
+  older nodes the hub appends the same text to `instructions`. A running
+  agent gets a change at once, as a note in its thread.
+- **Notes.** `item_give` and `task_instruct` answer with `notes`, warnings
+  that never refuse the work, when the instructions will be hard to use:
+  numbers that look like references and are not in `context` ("task 1917",
+  "design 1884", "decision 333045", or a bare number of four or more digits;
+  `#N` is an issue or pull request the agent can read and is fine); lines
+  meant for agents' reports (`SCOPE:`, `VERDICT:`, `RAN:`, `PATHS:`,
+  `ACCEPT:`, `FINDING:`, `RECOMMEND:`); more than about 150 words; and
+  shouting (two or more words of three or more capitals that are not common
+  acronyms).
+
+For example, a lead sent an agent:
+
+> Partial private draft only. Follow 1917 and design 1884 option A where
+> equivalent. Do not change ANY result, effect or error including depth
+> 10–14 LIST vs length pending decision 333045. ... If unsafe stop and
+> explain in room. SCOPE: partial, Refs #2729.
+
+The agent sees three bare numbers, a report line and capitals. The same work,
+given so the agent can use it:
+
+```json
+{"repo": "RayforceDB/rayforce", "number": 2729, "role": "fix", "scope": "partial",
+ "why": "...",
+ "context": [{"task": 1917, "note": "the earlier attempt this continues"},
+             {"task": 1884, "note": "the design; follow option A"},
+             {"message": 333045, "note": "depth 10 to 14, LIST against length, is not decided yet"}],
+ "instructions": "Goal: a partial fix for #2729 that makes node counts linear for the safe N cases, following option A of the design where it applies. Leave out the ambiguous (+ v N) paths and list them as remaining limits. Must not change: any result, effect or error, including depth 10 to 14 (LIST against length waits on the decision in context); the evaluator, the stack heuristic, inlining and #2905; the behaviour #1991 and #2271 fixed. Done when: node counts are linear for the safe N cases, bounded controls (incompatible lengths included) give the same outputs as dev, timings are reported and make test passes. Keep probes bounded per process and their files in a private scratch directory, and remove what you generated. If it cannot be done safely, stop and explain in the room."}
+```
+
+On the board, those who see a task's thread (operators, the project's
+maintainers, the people whose agents worked on it) see what it was given
+with on the task's page and in its topic's **Brief** in the item's room: why,
+who gave it, its scope, its instructions and its context.
+
 Errors say what was wrong (`No role docs for octo/other`, `octo/project#8 is
 closed`, `No item #99 in octo/project`, `nobody/here is not a project on this
 hub`, `octo/project#4 is not ready: checks failing: lint; pending: test`,
 `octo/project#10 was not merged: GitHub answered 405: At least 1 approving
 review is required by reviewers with write access.`). The lead's changes
-are events like anyone's: each `item_*` tool that changes GitHub also writes
-a private `action.<tool>` event (`action.item_give`, `action.item_withdraw`,
-`action.item_comment`, `action.item_merge`, `action.item_close`,
+are events like anyone's: `item_give` and `item_withdraw` (which change only
+the hub) and each `item_*` tool that changes GitHub write a private
+`action.<tool>` event (`action.item_give` with the `task` it opened, `opened`,
+`origin`, `context` refs and `scope`; `action.item_withdraw` with the tasks it
+`cancelled`; `action.item_comment`, `action.item_merge`, `action.item_close`,
 `action.item_reopen`, `action.item_review`, `action.item_labels`,
 `action.item_update_branch`) with subject `OWNER/REPO#N`, what was done
 (`method`, `sha`, `event`, `added`, `removed`, ...) and `by {token, scope}`.
 Operators see them on the board, in a project's recent activity ("morsel
 (lead) merged #6 (squash)") and on the task whose item or pull request they
-touched. The webhooks GitHub then sends (`item.closed` with `merged`,
+touched, in its "Done by the lead and operators" list: gives and withdrawals
+on the hub, with their task numbers, beside what went to GitHub through the
+App. Gives and withdrawals from the board are there too (`via: board`, `by
+{login}`). The webhooks GitHub then sends (`item.closed` with `merged`,
 `result.merged`, ...) follow as for a change made on GitHub.
 
 ### Drafts
@@ -1851,10 +1954,10 @@ pull request when the work is ready, and later only ready revisions of it.
 - **One writer at a time.** `item_give` refuses a writer while another
   writer role is live on the item, and a writer on a draft's pull request
   (the draft continues on the issue). A writer asked for on a draft's pull
-  request in any other way (a person's `kinetic:fix` label there, a rule on
+  request in any other way (a give on the board, a rule on
   `pull_request.labeled:LABEL`) opens on the draft's issue instead,
   continuing the draft, and `draft_publish` pushes its revision as usual;
-  removing that label cancels it. Nothing is pushed to the branch by it.
+  withdrawing it on the pull request (`item_withdraw` with the role) cancels it. Nothing is pushed to the branch by it.
 - **Size.** A review's `task.assign` carries the revision; when it and the
   review's own earlier work would not fit one bus frame, the review starts
   afresh without its own work, and a revision too large for a frame alone
@@ -1902,8 +2005,8 @@ pull request when the work is ready, and later only ready revisions of it.
   (`draft.asked`). A person who may decide approvals there
   (a maintainer or an operator) answering it (`reply_to`) grants one more
   round, as does an operator token's `item_give` of a writer
-  (`draft.granted {granted, by}`). A person's label on GitHub opens the
-  writer anyway.
+  (`draft.granted {granted, by}`). A maintainer's give on the board opens
+  the writer anyway.
 - **Why.** The lead's `item_give` needs `why`; a rule's task gets its rule
   and trigger. `task_get` shows `why`, `draft` and `draft_rev`.
 - **Events.** `draft.revised`, `draft.ready`, `draft.kept`, `draft.asked`,
@@ -2018,7 +2121,7 @@ few lines in final messages, one per line, plain or in Markdown
   finished triage (a top-level `triage` task on it that is done) is refused,
   saying to give `triage` first (or that one is running). `trivial: true`
   with `why` lets it through, the task's `why` then saying `Trivial, no
-  triage: ...`. Operator tokens, people's labels and rules are not held to
+  triage: ...`. Operator tokens, people's gives on the board and rules are not held to
   it. The latest triage's `ACCEPT` lines go to every later top-level task on
   the issue (writers and reviews) in its instructions, under "Acceptance
   criteria (from triage, task N)".
@@ -2088,7 +2191,7 @@ FINDING: medium src/io.ts:88 — read() ignores a short read
 - **Nothing is filed by itself**, under any setting, and a finding opens no
   task. A maintainer of the project or an operator (board, or an operator
   token) files one as an issue (`finding_file`): the App opens an
-  unlabelled issue with the title, severity, place and evidence, the
+  issue with the title, severity, place and evidence, the
   finding records its URL and becomes `filed`, and like any issue it
   becomes work only when someone gives it to agents. From a lead token,
   `finding_file` is a proposal: a question in `#operators` (their "Needs
@@ -2135,7 +2238,7 @@ orders work), `instructions` (what tasks of this kind should be told) or
 - **No work for its own sake.** A retro runs once per ended draft and only
   when the hub runs them; the lead never gives one (`item_give` refuses
   `retro`). Closing its item does not cancel it (it looks back at an item
-  that ended); withdrawing its label does. Its cost is the item's like any
+  that ended); withdrawing it with `item_withdraw {role: retro}` does. Its cost is the item's like any
   task's, shown per item in `recommendations` (`said_on[].retro_cost`) and
   apart from the work in `metrics` (`outcomes.retro {tasks, tokens,
   cost_usd}`; not counted in `per_merged_fix`, `cost_usd.per_merged` or

@@ -3,6 +3,74 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **Labels ask for nothing.** Work is given on the hub, never with a GitHub
+  label: maintainers and operators with **Give to agents** on the board, the
+  lead and operator tokens with `item_give`, and the projects' rules. The
+  hub opens the task itself and writes nothing on GitHub (no label, no
+  comment unless `item_give` has a public `note`), so watchers of an issue no
+  longer see a label event per assignment. The hub creates no labels; a
+  `labeled` or `unlabeled` webhook, `kinetic` and `kinetic:ROLE` included,
+  is recorded for the lead and opens or cancels nothing. Rules on
+  `issue.labeled:LABEL` and `pull_request.labeled:LABEL` still fire.
+  `item_withdraw` and the board's Withdraw cancel live tasks on the hub.
+  A give is one task: a new push to a pull request does not repeat it (a
+  rule on `pull_request.synchronize` does). `project_items` filters by `live`
+  (a live Kinetic task) instead of `labelled`. A published issue's labels
+  are no longer touched.
+- Start-up reconciliation reads no labels: it cancels a live task only when
+  its item is gone, transferred or closed, and replays a push missed while
+  the hub was down for the rules. A paused project's missed pushes wait
+  until it is on again.
+- **Who opened a task**: `task.origin` is `lead`, `operator`, `maintainer`
+  (a maintainer on the board), `rule` or `label-legacy` (schema version 27).
+  Gives and withdrawals are `action.item_give` / `action.item_withdraw`
+  events with the task they opened or cancelled, from the board too
+  (`via: board`, `by {login}`). The board's task list "Done by the lead and
+  operators" (was "Done through the App") shows them beside what went to
+  GitHub.
+- **Instructions and context.** `item_give` and `task_instruct` take
+  `context`: up to 10 tasks, room messages or items the instructions refer
+  to, each with a note. The hub resolves each into a bounded excerpt and
+  sends it with the assignment (`task.assign` `context`, to nodes that say
+  `context: true` in `ready`; appended to `instructions` for older nodes).
+  `item_give {scope: partial | fix}` on a writer says how much of the issue
+  the task is to do; a partial scope makes its pull request "Part of #N".
+  Both answers carry `notes` (warnings, never refusals) on instructions an
+  agent will find hard to use: bare references, report lines such as
+  `SCOPE:`, more than about 150 words, shouting.
+- The lead's playbook and the tool descriptions ask for instructions in
+  three parts (Goal, Must not change, Done when), referenced work in
+  `context` and scope as a field, with a rewritten real example.
+- Board: the task's page and each topic's **Brief** in an item's room show
+  why the task was given, who gave it, its scope, its instructions and its
+  context to those who see its thread. Roles no longer show labels.
+- `labels_cleanup {repo, apply?}` (operator tokens) and `kinetic-hub labels
+  clean OWNER/NAME [--apply]` take Kinetic's old labels off a repository:
+  a dry run lists every `kinetic` and `kinetic:*` label with the items that
+  carry it; `apply` deletes those label definitions. Other labels are never
+  touched.
+
+### Upgrading
+
+- Labels no longer do anything. Live tasks a label opened keep running
+  (origin `label-legacy`) and are not cancelled when the label is removed.
+  For each project, run `kinetic-hub labels clean OWNER/NAME` to see what
+  would go, then `kinetic-hub labels clean OWNER/NAME --apply` (the hub
+  must be running). Tell maintainers to give work on the board.
+- The GitHub App keeps its permissions: `kinetic-hub check` still expects
+  Issues: write, which Kinetic uses for comments (`item_comment`,
+  `item_give`'s `note`, `item_close`'s comment), closing and reopening
+  issues, filing findings as issues, `item_labels` and `labels clean`; it no
+  longer uses it for labels of its own. Keep the Issues and Pull request
+  webhook events: they report pushes, reviews and closed items.
+- Lead kits: give instructions as Goal, Must not change and Done when;
+  attach the tasks, messages and items they refer to with `context`; give
+  `scope` as a field instead of a `SCOPE:` line; read the answers' `notes`.
+  Assignments no longer leave a trace on GitHub, so nothing needs
+  cleaning up after `item_give`.
+
 ## 1.4.1
 
 - Board: a question's buttons (its options, "Other answer…", "Open the
