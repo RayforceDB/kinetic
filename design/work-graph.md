@@ -214,6 +214,43 @@ feedback for Rayforce.
 - Thread and memory model of an embedded Rayforce inside Bun: one context,
   owned by the hub's event loop.
 
+## Spike results (2026-12-17, local stand, prod copy)
+
+Prod copy: 881 MB, schema 31; `event` 375,107 rows (832 MB, of which
+`task.journal` 692 MB), `journal` 281k, `task` 2,064, `attempt` 2,571,
+`room` 1,972, `item` 419; the rest tiny. Peak write rate on prod: 119 events
+in one second, 1,256 in one minute. Rayforce 3.6.0 built from source
+(the published Linux archive needs glibc 2.38; the hub image is Debian 12,
+2.36), in process through Bun FFI (`src/hub/ray.ts`, from teneral).
+
+| Measure | Result |
+| --- | --- |
+| Load every table from SQLite into Rayforce | 1.4 s |
+| Task by id / attempts of a task | 0.03 / 0.02 ms |
+| Events after a seq (100) | 0.25 ms |
+| Events grouped by type (375k rows) | 3.2 ms |
+| `.json.get` one field over every event (832 MB JSON) | 1.15 s |
+| Bind one row and upsert it into `task` in place | 0.025 ms |
+| AOF append + commit (fsync), one per write | 5.1 ms |
+| SQLite WAL commit as the hub runs it today (`synchronous=FULL`) | 5.3 ms |
+| AOF, one commit per 10 writes | 0.5 ms per write |
+| Checkpoint every table splayed to disk | 3.8 s, 803 MB |
+| Reopen the checkpoint (mapped) | 9 ms |
+
+Durability costs what it costs SQLite now: the disk's fsync. Group commit
+(one fsync per event-loop turn) is available if the write rate needs it.
+
+**Durability: AOF, not `.log`.** Rayforce's `.log` journal treats a torn
+tail as fatal (`badtail`, manual recovery), which a hub that loses power
+mid-write must not need. The AOF C API (`ray_aof_*`) is made for embedders:
+explicit commit barriers with fsync, a torn uncommitted tail truncated on
+open, CRC on committed data. The hub appends one record per `write()` (its
+row operations, as data) and commits; checkpoints are every table splayed
+to disk with `.db.splayed.set` (atomic per table, staged in a directory
+renamed into place), recording the AOF position they include; recovery
+loads the latest checkpoint and applies the AOF after it. A new AOF
+directory starts at each checkpoint, so old ones are deleted whole.
+
 ## What it costs, and the risks
 
 - It touches the core: backlog, auto-fill, pipeline, drafts, `pr_status`.
