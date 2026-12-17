@@ -27,6 +27,24 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   `draft-changes`, for the project or the hub): where it is off the round
   stays listed for the lead, `not_autofilled: rule-off`.
 
+Also in this release, from 1.7.1 and 1.7.2, which were tagged but never
+published (their CHANGELOG sections were missing):
+
+- **Needs you shows what needs you.** An agent's or the lead's note that
+  only mentions someone (`@login`, `@operators`, `@maintainers`) is
+  information: it is new in its room but no longer in Needs you, in the
+  unread count, or keeping a room awake. Their questions (`kind: question`,
+  or a message with options to pick) and approval requests still are, and
+  so is any mention by a person.
+- **Operators see questions to the maintainers** in Needs you and the
+  unread count; before, an operator who was not a maintainer of the
+  repository never saw them, while each one held its item back from the
+  backlog. A question dismissed from Needs you no longer holds its item
+  back.
+- Board: rooms are named by repository and number (`kinetic#54`), so a
+  narrow list keeps the number; the sidebar's recent rooms show the item's
+  title after it and the full name on hover.
+
 ## 1.7.0
 
 - The hub image copies `rules/` (the built-in rule catalog); a test now

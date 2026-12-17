@@ -12,6 +12,9 @@ fixture_dir=$(mktemp -d)
 trap 'rm -rf "$fixture_dir"' 0
 trap 'exit 1' HUP INT TERM
 version=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' "$root/package.json" | head -n 1)
+# The release takes its notes from CHANGELOG.md's section for this version: without one it publishes
+# nothing (1.7.1 and 1.7.2 were tagged and never released for want of it).
+grep -qx "## $version" "$root/CHANGELOG.md" || { printf 'CHANGELOG.md has no section "## %s" for package.json'"'"'s version\n' "$version" >&2; exit 1; }
 
 check() { "$@" || { printf 'Check failed: %s\n' "$*" >&2; exit 1; }; }
 has() { grep -Fx -- "$1" "$2" >/dev/null || { printf 'Expected the line: %s\nin %s:\n' "$1" "$2" >&2; cat "$2" >&2; exit 1; }; }
