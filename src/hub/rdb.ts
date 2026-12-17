@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, openSync, fsyncSync, closeSync, cpSync, chmodSync, mkdtempSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { dlopen } from 'bun:ffi';
 import { join } from 'node:path';
 import { openRay, NAME, RayError, rayDay, dayName, type Aof, type Column, type Ray, type Table, type Value } from './ray';
 import { TABLES, type Col, type TableSpec } from './tables';
@@ -565,26 +566,46 @@ export class Rdb {
     const cols = spec.cols.map((c) => `${c.name}: ${c.name}`).join(' ');
     const sets = spec.cols.filter((c) => c.name !== key).map((c) => `${c.name}: (at ${v(c.name)} (find ${v(key)} ${key}))`).join(' ');
     for (const day of days) this.dirtyDays.delete(day);
+    const staged: Staged[] = [];
     for (const day of days.sort((a, b) => a - b)) {
       const name = dayName(day);
       const kept = `(select {from: ${t} where: (and (== date ${name}) (not (in ${key} ${gone}))) ${cols}})`;
       const src = puts.length ? `(update {from: ${kept} where: (in ${key} ${v(key)}) ${sets}})` : kept;
-      this.writeDay(day, src, sym);
+      staged.push(this.stageDay(day, src, sym));
     }
-    this.writeEvents();
-    this.ray.run(`(set ${t} (.db.parted.get "${root}" 'event))`);
+    staged.push(...this.stageEvents());
+    syncAll(root);
+    this.publishDays(staged);
   }
 
-  /** One day of the history written from `src`, staged and renamed over its partition. */
-  private writeDay(day: number, src: string, sym: string): void {
+  /**
+   * One day of the history written from `src` beside its partition, not yet in its place: files are
+   * written without a sync each, and syncAll makes every staged file durable at once before any is
+   * renamed into place (publishDays).
+   */
+  private stageDay(day: number, src: string, sym: string): Staged {
     const root = this.eventsRoot(), name = dayName(day);
-    const stage = join(root, `.stage-${name}`), at = join(root, name), old = join(root, `.old-${name}`);
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const stage = join(root, `.stage-${name}`);
     rmSync(stage, { recursive: true, force: true });
-    this.ray.run(`(.db.splayed.set "${stage}/event/" ${src} "${sym}")`);
-    rmSync(old, { recursive: true, force: true });
-    if (existsSync(at)) renameSync(at, old);
-    renameSync(stage, at);
-    rmSync(old, { recursive: true, force: true });
+    this.ray.run(`(.db.splayed.set "${stage}/event/" ${src} "${sym}" {durable: false})`);
+    return { stage, at: join(root, name), old: join(root, `.old-${name}`) };
+  }
+
+  /** Staged days into their places, then the history mapped again. */
+  private publishDays(staged: Staged[]): void {
+    const root = this.eventsRoot();
+    for (const { stage, at, old } of staged) {
+      rmSync(old, { recursive: true, force: true });
+      if (existsSync(at)) renameSync(at, old);
+      renameSync(stage, at);
+    }
+    syncDir(root);
+    for (const { old } of staged) rmSync(old, { recursive: true, force: true });
+    if (staged.length || this.eventsParted) {
+      this.ray.run(`(set ${this.t('event')} (.db.parted.get "${root}" 'event))`);
+      this.eventsParted = true;
+    }
   }
 
   private applyDel(spec: TableSpec, keys: unknown[][]): void {
@@ -716,12 +737,10 @@ export class Rdb {
   }
 
   /**
-   * Writes the days of the history that changed since the last checkpoint, each staged and renamed
-   * over its partition, then maps the history again. Before its first partition the whole history
-   * is in memory and every day of it is written.
+   * Stages the days of the history that changed since the last checkpoint. Before its first
+   * partition the whole history is in memory and every day of it is staged.
    */
-  private writeEvents(): void {
-    const root = this.eventsRoot();
+  private stageEvents(): Staged[] {
     const t = this.t('event');
     let days = [...this.dirtyDays];
     if (!this.eventsParted) {
@@ -729,17 +748,12 @@ export class Rdb {
       days = [...new Set((ArrayBuffer.isView(v) ? Array.from(v as BigInt64Array, Number) : []).map(rayDay))];
     }
     this.dirtyDays.clear();
-    if (!days.length) return;
-    mkdirSync(root, { recursive: true, mode: 0o700 });
-    const sym = join(root, '.sym');
+    const sym = join(this.eventsRoot(), '.sym');
     const cols = TABLES.event!.cols.map((c) => `${c.name}: ${c.name}`).join(' ');
-    for (const day of days.sort((a, b) => a - b)) {
+    return days.sort((a, b) => a - b).map((day) => {
       const where = this.eventsParted ? `(== date ${dayName(day)})` : `(and (>= ts ${dayStartMs(day)}) (< ts ${dayStartMs(day + 1)}))`;
-      this.writeDay(day, `(select {from: ${t} where: ${where} ${cols}})`, sym);
-    }
-    syncDir(root);
-    this.ray.run(`(set ${t} (.db.parted.get "${root}" 'event))`);
-    this.eventsParted = true;
+      return this.stageDay(day, `(select {from: ${t} where: ${where} ${cols}})`, sym);
+    });
   }
 
   /** Writes every table into the next generation, then makes it current. */
@@ -751,12 +765,15 @@ export class Rdb {
     rmSync(stage, { recursive: true, force: true });
     mkdirSync(stage, { recursive: true });
     // An empty table is not written: opening makes a table it does not find, empty. The history is
-    // written by day, beside the generations.
-    this.writeEvents();
+    // written by day, beside the generations. Everything is staged without a sync per file, made
+    // durable at once, and only then put in place.
+    const days = this.stageEvents();
     const written = Object.values(TABLES).filter((spec) => spec.name !== 'event' && this.count(spec.name) > 0);
     for (const spec of written) {
-      this.ray.run(`(.db.splayed.set "${join(stage, spec.name)}/" ${this.t(spec.name)} "${join(stage, 'sym')}")`);
+      this.ray.run(`(.db.splayed.set "${join(stage, spec.name)}/" ${this.t(spec.name)} "${join(stage, 'sym')}" {durable: false})`);
     }
+    syncAll(this.dir);
+    this.publishDays(days);
     const genDir = join(this.dir, `gen-${next}`);
     renameSync(stage, genDir);
     syncDir(this.dir);
@@ -827,6 +844,39 @@ export class Rdb {
     if (this.scratch) rmSync(this.scratch, { recursive: true, force: true });
     for (const spec of Object.values(TABLES)) this.ray.run(`(set ${this.t(spec.name)} null)`);
   }
+}
+
+type Staged = { stage: string; at: string; old: string };
+
+/** libc's syncfs, where there is one (Linux): every file of a filesystem made durable in one call. */
+let syncfsFn: ((fd: number) => number) | null | undefined;
+function syncfs(): ((fd: number) => number) | null {
+  if (syncfsFn !== undefined) return syncfsFn;
+  syncfsFn = null;
+  if (process.platform === 'linux') {
+    for (const name of ['libc.so.6', 'libc.so']) {
+      try { const lib = dlopen(name, { syncfs: { args: ['i32'], returns: 'i32' } }); syncfsFn = (fd) => lib.symbols.syncfs(fd); break; } catch { /* the next name */ }
+    }
+  }
+  return syncfsFn;
+}
+
+/** Makes every file under `dir` durable: one syncfs of its filesystem, or an fsync of each file and directory. */
+function syncAll(dir: string): void {
+  const fs = syncfs();
+  if (fs) {
+    const fd = openSync(dir, 'r');
+    try { if (fs(fd) === 0) return; } finally { closeSync(fd); }
+  }
+  const walk = (p: string): void => {
+    for (const d of readdirSync(p, { withFileTypes: true })) {
+      const at = join(p, d.name);
+      if (d.isDirectory()) walk(at);
+      else if (d.isFile()) { const fd = openSync(at, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
+    }
+    syncDir(p);
+  };
+  walk(dir);
 }
 
 /** The first millisecond of a database day. */
