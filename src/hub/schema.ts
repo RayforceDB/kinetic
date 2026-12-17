@@ -757,6 +757,9 @@ CREATE INDEX IF NOT EXISTS task_item ON task (lower(repo), number);`);
  // operator or a maintainer held on the hub, who (a login or a token's name, and as what) and why; its row
  // goes when it is released. Nothing of it is written to GitHub. Idempotent, like 22.
  db=>db.exec(prHoldDdl),
+ // Version 29: auto-fill (1.6.0, HUB.md, Auto-fill; autofill.ts). projects.autofill: whether the hub fills free
+ // agents from the project's backlog by itself (on); tasks it opens have origin hub. Idempotent, like 22.
+ db=>{if(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='projects'").get()&&!columns(db,'projects').has('autofill'))db.run('ALTER TABLE projects ADD COLUMN autofill INTEGER NOT NULL DEFAULT 1')},
 ];
 // finding: a problem agents reported outside their task (FINDING lines), one per (project, key: its path and
 // normalized title); merged_into points at the finding a person merged it into. finding_report: which tasks

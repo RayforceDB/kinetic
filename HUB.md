@@ -246,6 +246,7 @@ silently.
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
 | `KINETIC_HUB_PROJECTS_DEFAULT` | `active` | Whether a repository the GitHub App newly reaches is worked on at once (`active`) or waits until an operator turns it on (`paused`); see [Projects on and off](#projects-on-and-off). Projects the hub already has keep their state |
+| `KINETIC_HUB_AUTOFILL` | `on` | `off`: the hub never fills free agents from the backlog by itself (each project may also turn it off); see [Auto-fill](#auto-fill) |
 | `KINETIC_HUB_RETRO` | `off` | `on`: a retrospective (role `retro`) of every draft that ends, once per draft; see [Retrospective](#retrospective) |
 | `KINETIC_HUB_DRAFT_ROUNDS` | `3` | Writer rounds an issue's draft gets after its first revision before a person must grant more (see [Drafts](#drafts)) |
 | `KINETIC_HUB_RELEASE_CHECK` | `true` | Ask GitHub for the newest Kinetic release (at start, then every 6 hours), which [nodes update to](#node-updates); the hub's own version is announced only once GitHub has published it. `false`: the hub's own version is the newest it announces |
@@ -266,7 +267,7 @@ same options.
 | `kinetic-hub backup FILE` | Write a consistent copy of the live database |
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE [--model=TIER\|none] [--effort=LEVEL\|none]`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
-| `kinetic-hub project list`, `project on OWNER/NAME`, `project off OWNER/NAME`, `project ci OWNER/NAME on\|off` | Every project with whether Kinetic works on it, and turning one on or off ([Projects on and off](#projects-on-and-off)); watching its default branch's checks ([Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
+| `kinetic-hub project list`, `project on OWNER/NAME`, `project off OWNER/NAME`, `project ci OWNER/NAME on\|off`, `project autofill OWNER/NAME on\|off` | Every project with whether Kinetic works on it, and turning one on or off ([Projects on and off](#projects-on-and-off)); watching its default branch's checks ([Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)); filling free agents from its backlog ([Auto-fill](#auto-fill)) |
 | `kinetic-hub token create NAME [--lead [--github LOGIN]]`, `token github NAME LOGIN\|--clear`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles and turning projects on or off for the operators to decide, and resumes only its own node holds. `--github` and `token github` set or clear a lead token's GitHub login, shown as its avatar on the board ([The lead's avatar](#the-leads-avatar)) |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
@@ -1468,7 +1469,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
 | `role_define {name, prompt, project?, requires?, model?, effort?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
 | `token_create {name, scope?, github?}`, `token_github {name, github}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running). `github` is a lead token's GitHub login (lead tokens only); `token_github` sets it, or clears it with `null`, on an existing lead token, operators only ([The lead's avatar](#the-leads-avatar)) |
-| `projects_list {}`, `project_set {repo, active?, watch_ci?, why?}` | Every project with whether Kinetic works on it (and its live and queued tasks); turn one on or off. From a lead token, `project_set` is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
+| `projects_list {}`, `project_set {repo, active?, watch_ci?, autofill?, why?}` | Every project with whether Kinetic works on it (and its live and queued tasks, `watch_ci`, `autofill`); turn one on or off; `autofill` (operator tokens only) turns [Auto-fill](#auto-fill) on or off for it. From a lead token, `project_set` is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
 | `project_items {repo, state?, kind?, live?}`, `item_get {repo, number}` | A project's issues and pull requests, and one item whole (see The lead) |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents on the hub (`why` required from the lead; see [Instructions and context](#instructions-and-context)), withdraw it (cancel its live tasks), comment on it through the App |
 | `labels_cleanup {repo, apply?}` | Operator tokens: take Kinetic's labels from before 1.5 off a repository; a dry run unless `apply` ([Labels from before 1.5](#labels-from-before-15)) |
@@ -1479,6 +1480,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 | `ask {who, text, room? \| task, options?, question?, wait_seconds?}` | Ask a person (a login, `operators` or `maintainers`): a question on their "Needs you". With `task`, in that task's room, and the task waits on the answer; `question` keeps waiting on an earlier one |
 | `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The lead) |
+| `backlog {repo?, limit?}` | The real backlog: items with a next step for agents and nothing in flight, matched to the free agents (see [Backlog](#backlog)) |
 | `node_cleanup {pin, preview?}` | Omit preview for count and estimated logical bytes. Pass the exact one-use preview ID within 60 seconds to apply. Never retry an uncertain result. On Linux the node owner must opt in with `KINETIC_ALLOW_CLEANUP=1` before running tasks. Only managed temp directories sealed on successful completion are eligible, never arbitrary paths or pre-upgrade files in /tmp. |
 | `node_hold {pin, hold}` | `true` stops new assignments without handing back running tasks; `false` resumes scheduling. Only the same lead token or an operator can lift a lead's hold. Repeating `true` as an operator protects the hold from leads. |
 | `node_resources {pin}` | Private live sample from one connected node, or `available:false` with a reason (including disconnected, unsupported, busy or timeout). No history. |
@@ -1661,6 +1663,7 @@ effort the task needs (see Roles, Model and effort), and its role exists.
 | `idle` | Agents are free and nothing open is theirs to take |
 | `deficit`, `replenish` | Free slots no open task can fill, why, and what would fill them (see Deficit) |
 | `overlaps [{repo, items, paths}]` | Pairs of live drafts or writers in one project whose paths touch, at most 20 (see Independence and evidence): merge or order them |
+| `backlog {total, takeable, fillable, excluded, entries}` | The [backlog](#backlog) matched to the free agents: its first ten entries (`backlog` gives up to 50); `null` on a hub without it |
 
 `node_resources {pin}` asks the authenticated node once (one outstanding per node,
 64 hub-wide, five seconds). `timestamp` is node epoch ms. `disk.workspace` and
@@ -1690,7 +1693,9 @@ toolchains (`tools`, `provides`), the tasks running, usage, updates (`latest`, `
 
 The lead need not ask over and over. On the bus topic `capacity` (tokens and
 operators signed in on the board) the hub writes `hub.idle` the moment agents
-become free with nothing they may take, and `hub.busy` when that stops: an
+become free with nothing they may take, in the queue or the [backlog](#backlog),
+and `hub.busy` when that stops (free agents beside takeable backlog are
+`hub.underused`, not idle): an
 event that may change it (a task ending or opening, a node ready, lost or let
 go, a role or project changing) schedules one check five seconds later,
 after the hub has handed out what it can, and a burst of events makes one
@@ -1701,8 +1706,88 @@ no sooner than a minute after the last. Both are private, subject `hub`:
 | --- | --- |
 | `hub.idle` | `free`, `nodes` (with a free agent), `queue_open` (open tasks none of them may take), `takeable: 0`, `agents {NAME: free}` (CLIs ready on those nodes), `any_project` (a free node takes every project), `projects_with_free_agents [repo]`, `free_nodes [{pin, name, free, projects, agents, provides}]`, and when open tasks require what no free node has, `notes` and `requirements` as in `capacity` |
 | `hub.busy` | `free`, `running`, `queue_open`, `takeable` |
+| `hub.underused` | `free`, `takeable_backlog`, `fillable`, `backlog_total`, `top` (see [Backlog](#backlog)) |
+| `hub.used` | `free`, `running`, `takeable_backlog`, `reason` (`no-free`, `queue` or `no-backlog`) |
 
 The topic also carries the public `hub.capacity`.
+
+### Backlog
+
+Free agents are filled from the backlog, never with work made for them.
+`backlog {repo?, limit?}` (and `backlog` in `capacity`) lists, for each
+active project, the items with a next step for agents and nothing in
+flight. It is computed from the hub's records and each project's open
+issues and pull requests, read from GitHub with the App (the same list as
+`project_items`, at most 500 per project) no more often than every five
+minutes, and no sooner than 30 seconds after a webhook said the list
+changed; webhooks keep the hub's item table current in between. Without the
+App it uses the items webhooks told it about.
+
+| Step | When | `next_role` |
+| --- | --- | --- |
+| `triage` | An open issue no Kinetic task ever touched (a person's pull request: its review) | `triage` (`fix` where the project has no triage role); `review` |
+| `fix` | An issue whose finished triage gave `PATHS` or `ACCEPT` lines, no writer since and no draft; a draft whose current revision a review asked changes on, with no writer | `fix` |
+| `review` | A draft revision lacks a role the project's rules require, and none runs (rules normally open it: the backlog lists only what is missing) | that role |
+| `round` | A draft's pull request whose checks fail at Kinetic's head with no round for that head, or a person asked for changes since the last round, with no writer: give it with `draft_round {from: checks \| review}` | `fix` |
+| `relook` | A person commented, edited, reviewed or reopened the item (on GitHub or in its room) after its last result | the last result's role (`triage` after a writer) |
+
+Left out, and counted in `excluded {in_flight, held, asked, out_of_rounds}`:
+items with a live task (on the issue or its draft's pull request), merges
+held on the hub (`pr_hold`), items whose room has a question to people
+nobody answered (the lead's `ask`, the hub's questions about rounds and
+checks), drafts out of writer rounds. Paused projects, closed items, GitHub
+draft pull requests and Kinetic's own pull requests are not listed.
+
+Each entry: `repo`, `number`, `kind`, `title`, `url`, `author`, `next_role`,
+`step`, `why` (one line from the records: "triage (task 912) finished with
+PATHS src/parser.ts, 1 ACCEPT; no writer since"), `since` and `age_ms` (how
+long it has waited for this step), `people` (a person waits on it), `requires`
+(the role's requirements in the project, else what its last task of the
+role required), `overlaps` (live drafts and writers whose paths the triage's
+`PATHS` touch), `paths` and `accept` (a fix after triage), `draft` and `round`
+where they apply, `takers` (free nodes that may take it: projects chosen,
+toolchains, model tier and effort, never the node of the item's author) and
+`assign`: one free slot for it, one per item, and only for independent
+work (`waits_for`: an entry placed first whose paths it touches). Entries a
+person waits on come first, oldest first; then the rest by project. At most
+50.
+
+`hub.underused` (private, topic `capacity`) says when free agents could take
+entries of the backlog while the queue has nothing for them, after
+[auto-fill](#auto-fill) took what it may: `top` lists what is left, up to ten
+entries each with its `assign` and `not_autofilled` (`autofill-off`,
+`project-autofill-off`, `lead-decides`, `no-accept`, `overlaps`,
+`no-free-slot`, `no-github`, `failed`) and `detail`. It is told when that
+starts and when it changes (free slots, takeable entries, those matched),
+like `hub.low` at most once every 30 seconds with the last change told
+after; `hub.used` says it stopped. Nothing polls: the checks that tell
+`hub.idle` and `hub.low` tell it, and a new or changed item checks too. While
+it lasts the hub is not idle; `hub.idle` is for free agents with nothing
+real to take, which is fine and quiet.
+
+### Auto-fill
+
+The mechanical part of filling free agents does not wait for the lead. On
+the same checks that tell `hub.underused`, the hub opens backlog entries
+itself, at most one per free slot they were matched to:
+
+- `triage` on an issue no Kinetic task ever touched;
+- `fix` on an issue whose finished triage gave `ACCEPT` lines, with no
+  writer since, no draft, and paths that touch no live work: an entry whose
+  triage `PATHS` touch a live draft or writer (or one placed first) is
+  skipped, not ordered by guesswork.
+
+Never on an item in flight, held, in a paused project, out of rounds or
+with a question to people unanswered (the backlog leaves those out). Reviews,
+rounds, re-looks and people's pull requests stay the lead's. A task it opens
+has origin `hub` and the backlog line as its why ("Auto-fill from the
+backlog: ..."), and `action.autofill {repo, number, kind, title, role, step,
+task, why, by: {token: hub}}` records it; the board shows it as done by the
+hub. A step that fails to open is not tried again for ten minutes.
+`KINETIC_HUB_AUTOFILL=off` turns it off for the hub; operators turn it off
+for one project with `project_set {repo, autofill: false}` or `kinetic-hub
+project autofill OWNER/NAME off` (event `project.autofill`). Schema version
+29 adds `projects.autofill` (on).
 
 ### Deficit
 
@@ -2446,7 +2531,8 @@ each project:
 | `outcomes.retro {tasks, tokens, cost_usd}` | Retrospectives opened in the window and what they cost, apart from the work (see [Retrospective](#retrospective)) |
 | `outcomes.discarded {superseded, stale, kept_off_draft, closed_unmerged, tasks, share, duplicate_refusals}` | The window's tasks whose work went nowhere: superseded, stale, kept off a draft (`draft.kept`), on a draft closed unmerged; `tasks` counts each once and `share` is of the tasks opened. `duplicate_refusals`: the lead's `item_give` answered `already` or refused for a live writer |
 | `activity.queue_wait` | From a task opening to its first agent, for the window's tasks |
-| `activity.tasks {opened, done}`, `activity.rework {revise_tasks, per_merged}` | Finished changes to pull requests (a patch on a pull request's task) are rounds of rework |
+| `activity.tasks {opened, done, by_origin}`, `activity.rework {revise_tasks, per_merged}` | `by_origin`: the window's top-level tasks by who opened them (`hub`: auto-fill; `lead`, `operator`, `maintainer`: a give; `rule`). Finished changes to pull requests (a patch on a pull request's task) are rounds of rework |
+| `utilization {last_24h, last_7d, nodes}` | Hub-wide only, whatever the window: the share of agent slots the online nodes offered (not held) that ran an attempt (`busy_share`, `offered_slot_hours`, `busy_slot_hours`), per node and overall, and `idle_while_backlog {minutes, slot_minutes}`: how long free agents sat beside takeable backlog (from `hub.underused` to `hub.used`), the number the lead is judged by for using every node |
 | `activity.wasted {stale, superseded, cancelled, abandoned}` | Tasks that ended that way |
 | `tokens`, `cost_usd` | `{total, per_merged}`: everything in the window, and what the merged changes' items cost each |
 
@@ -2456,7 +2542,8 @@ what ran; it is not a measure of the work (1.2.0 moved `queue_wait`,
 `draft.closed` said so or the task that opened its pull request was merged
 (the issue's close may close the draft first).
 The board shows them on a project's page to its maintainers and the
-operators, and hub-wide on Everything to the operators (bus method `metrics
+operators, and hub-wide on Everything to the operators (with utilization
+beside the outcomes) (bus method `metrics
 {repo?, since?}`).
 
 ## Routes

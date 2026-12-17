@@ -55,6 +55,39 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   now records the token's `scope`, and a lead's GitHub login, as the token's
   room messages do. Hub notes stay `{kind: "brain", name: "hub"}`, and older
   notes render as before (#54).
+- **The real backlog.** `backlog {repo?, limit?}` (MCP) and `backlog` in
+  `capacity` list, per active project, the items with a next step for
+  agents and nothing in flight: untriaged issues (`triage`; a person's pull
+  request: `review`), triaged issues with no writer (`fix`), draft
+  revisions missing a required review (`review`), drafts' pull requests
+  with a red pipeline or a person's change request since the last round
+  (`round`), and items a person updated after their last result (`relook`).
+  Each entry says why from the records, how long it waited, what it
+  requires, what live work its triage's paths overlap, and which free
+  nodes may take it, with one independent slot assigned. Items in flight,
+  held, waiting on a question to people or out of rounds are left out and
+  counted. Projects' open items are read from GitHub at most every five
+  minutes (sooner after a webhook, never within 30 seconds).
+- **Auto-fill.** The hub fills free agents from the backlog by itself:
+  `triage` on untriaged issues and `fix` after a triage with `ACCEPT` lines,
+  one per free slot, never on overlapping paths. Tasks it opens have origin
+  `hub` and the backlog line as their why; `action.autofill` records each
+  and the board shows it as done by the hub. On by default;
+  `KINETIC_HUB_AUTOFILL=off` for the hub, `project_set {repo, autofill}` or
+  `kinetic-hub project autofill OWNER/NAME on|off` per project (operators).
+  Schema version 29.
+- **`hub.underused` and `hub.used`** on the topic `capacity`: free agents
+  beside backlog they could take, after auto-fill, with up to ten entries
+  and why each was not auto-filled; spaced like `hub.low`. `hub.idle` now
+  means free with nothing real to take, in the queue or the backlog.
+- **Utilization.** `metrics.utilization` (hub-wide): the share of offered
+  agent slots that were busy over 24 hours and 7 days, per node and overall,
+  and the minutes free agents sat beside takeable backlog;
+  `activity.tasks.by_origin` counts auto-filled against given tasks. Both on
+  the board's metrics.
+- **The lead's playbook** opens with four rules: watch every new issue, pull
+  request and CI run; use every node; no work for work's sake; the best role
+  and instructions for each task.
 
 ## 1.5.2
 

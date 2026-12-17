@@ -168,6 +168,27 @@ const Stage = ({ label, s }: { label: string; s: Spread }) => (
   <div><dt>{label}</dt><dd>{dur(s.median_ms)}<span className="sub">{s.count ? `p90 ${dur(s.p90_ms)}, ${s.count}` : "none yet"}</span></dd></div>
 );
 
+const share = (x: number | null) => x === null ? "-" : `${Math.round(x * 100)}%`;
+/** Agent slots busy and idle beside takeable backlog: how well the hub uses its nodes (hub-wide metrics). */
+function Utilization({ u }: { u: NonNullable<Metrics["utilization"]> }) {
+  return (
+    <>
+      <p className="muted small">Nodes: agent slots busy of those offered, and free agents beside backlog they could take</p>
+      <dl className="stats metrics">
+        <div><dt>Busy, 24 h</dt><dd>{share(u.last_24h.busy_share)}<span className="sub">{u.last_24h.busy_slot_hours} of {u.last_24h.offered_slot_hours} slot hours</span></dd></div>
+        <div><dt>Busy, 7 days</dt><dd>{share(u.last_7d.busy_share)}<span className="sub">{u.last_7d.busy_slot_hours} of {u.last_7d.offered_slot_hours} slot hours</span></dd></div>
+        <div><dt>Idle beside backlog, 24 h</dt><dd>{Math.round(u.last_24h.idle_while_backlog.minutes)} min<span className="sub">{Math.round(u.last_24h.idle_while_backlog.slot_minutes)} slot minutes</span></dd></div>
+        <div><dt>Idle beside backlog, 7 days</dt><dd>{Math.round(u.last_7d.idle_while_backlog.minutes)} min<span className="sub">{Math.round(u.last_7d.idle_while_backlog.slot_minutes)} slot minutes</span></dd></div>
+      </dl>
+      {u.nodes.length > 0 && (
+        <ul className="plain-list small">
+          {u.nodes.map((n) => <li key={n.pin}><span className="mono">{n.name ?? n.pin.slice(0, 8)}</span> <span className="muted">{n.login ? `${n.login} · ` : ""}{share(n.last_24h.busy_share)} busy in 24 h, {share(n.last_7d.busy_share)} in 7 days ({n.last_7d.busy_slot_hours} of {n.last_7d.offered_slot_hours} slot hours)</span></li>)}
+        </ul>
+      )}
+    </>
+  );
+}
+
 /** Metrics for one project (its maintainers and the operators) or the whole hub (the operators). Nothing when not allowed. */
 export function MetricsPanel({ repo }: { repo?: string }) {
   const s = useHub();
@@ -192,12 +213,14 @@ export function MetricsPanel({ repo }: { repo?: string }) {
         <div><dt>Discarded</dt><dd>{pct(o.discarded.share)}<span className="sub">{o.discarded.superseded} superseded, {o.discarded.stale} stale, {o.discarded.kept_off_draft} kept off a draft, {o.discarded.closed_unmerged} closed unmerged; {o.discarded.duplicate_refusals} duplicates refused</span></dd></div>
         {o.retro && o.retro.tasks > 0 && <div><dt>Retrospectives</dt><dd>{o.retro.tasks}<span className="sub">{cost(o.retro.cost_usd)}, {tokens(o.retro.tokens)} tokens, apart from the work</span></dd></div>}
       </dl>
+      {m.utilization && <Utilization u={m.utilization} />}
       <p className="muted small">Activity: what ran, not a measure of the work</p>
       <dl className="stats metrics">
         <div><dt>Queue wait</dt><dd>{dur(m.activity.queue_wait.median_ms)}<span className="sub">p90 {dur(m.activity.queue_wait.p90_ms)}</span></dd></div>
         <div><dt>Rework</dt><dd>{m.activity.rework.revise_tasks}<span className="sub">{m.activity.rework.per_merged === null ? "revisions" : `${m.activity.rework.per_merged} per merged`}</span></dd></div>
         <div><dt>Thrown away</dt><dd>{w.stale + w.superseded + w.cancelled + w.abandoned}<span className="sub">{w.stale} stale, {w.superseded} superseded, {w.cancelled} cancelled, {w.abandoned} abandoned</span></dd></div>
         <div><dt>Spent</dt><dd>{cost(m.cost_usd.total)}<span className="sub">{tokens(m.tokens.total)} tokens, {m.activity.tasks.done}/{m.activity.tasks.opened} tasks done</span></dd></div>
+        {m.activity.tasks.by_origin && <div><dt>Opened by</dt><dd>{m.activity.tasks.by_origin.hub ?? 0}<span className="sub">by the hub (auto-fill), {(m.activity.tasks.by_origin.lead ?? 0) + (m.activity.tasks.by_origin.operator ?? 0) + (m.activity.tasks.by_origin.maintainer ?? 0)} given, {m.activity.tasks.by_origin.rule ?? 0} by rules</span></dd></div>}
       </dl>
       <dl className="stats metrics">{STAGES.map(([k, label]) => <Stage key={k} label={label} s={m.lead_times[k]} />)}</dl>
       {m.merged_to_default.prs.length + m.merged_intermediate.prs.length > 0 && (

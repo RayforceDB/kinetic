@@ -23,6 +23,7 @@ const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
        kinetic-hub token list | token revoke NAME
        kinetic-hub mute [LOGIN|TOKEN] | unmute LOGIN|TOKEN
        kinetic-hub project list | project on OWNER/NAME | project off OWNER/NAME | project ci OWNER/NAME on|off
+                         | project autofill OWNER/NAME on|off
        kinetic-hub waiting | approve SEQ [TEXT] | deny SEQ [TEXT]
        kinetic-hub labels clean OWNER/NAME [--apply]  (Kinetic's labels from before 1.5.0: dry run unless --apply)
        kinetic-hub version
@@ -184,7 +185,7 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
   migrate(db);
   const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};
   handle=createHub({db,updates:config.updaterDir?{dir:config.updaterDir}:undefined,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
-   drafts:{rounds:config.draftRounds},projects:{default:config.projectsDefault},retro:config.retro,...config.releaseCheck?{releases:{}}:{}});
+   drafts:{rounds:config.draftRounds},projects:{default:config.projectsDefault},retro:config.retro,autofill:config.autofill,...config.releaseCheck?{releases:{}}:{}});
  }catch(e){
   db.close();
   const m=(e as Error).message;

@@ -6,6 +6,8 @@ import {lastModelsOf} from './nodes';
 import {newer} from '../shared/version';
 import {overlaps} from './quality';
 import {pausedRepos} from './registry';
+import {backlogKey,type Backlog,type BacklogReport,type FreeNode} from './backlog';
+import type {Autofill} from './autofill';
 
 // What the agents online can take now (HUB.md, The lead: capacity): how many are free, on which
 // nodes, for which projects, and whether the queue holds anything they could take. The lead reads it
@@ -22,10 +24,10 @@ type AgentDetail={name:string,state:string,until?:number,running?:number,model?:
 type AgentKind={enabled_on:number,ready_on:number,quota_on:number,running:number,free:number,quota_until?:number,models:{configured:Record<string,number>,actual:Record<string,number>}};
 export type CapacityReport=ReturnType<ReturnType<typeof capacity>['report']>;
 
-// Events after which what is free, or what is open, may have changed. Not the busy ones (journal,
-// checkpoints, usage): they change neither.
+// Events after which what is free, what is open, or the backlog may have changed. Not the busy ones
+// (journal, checkpoints, usage): they change none of them.
 const quiet=new Set(['task.journal','task.checkpoint','task.usage','task.instructed']);
-const relevant=(e:HubEvent)=>!quiet.has(e.type)&&/^(task|node|role|project)\./.test(e.type);
+const relevant=(e:HubEvent)=>!quiet.has(e.type)&&/^(task|node|role|project|item|draft|pr)\./.test(e.type);
 
 type Online={pin:string,name:string|null,account:number|null,free:number,hold:number,chosen:'all'|string[],tools:ReturnType<typeof toolsOf>,drafts?:boolean};
 // Free slots against open tasks (those with a role): the most slots the open tasks can fill, each task
@@ -86,7 +88,11 @@ export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>
 }
 
 // latest: the newest Kinetic release the hub knows (releases.ts); a node older than it is outdated.
-export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()=>null){
+// backlog: the real backlog (backlog.ts); with it capacity lists what free agents could take there, and
+// the watcher tells hub.underused (HUB.md, Backlog).
+// autofill: the hub opens the backlog's routine steps itself on the same checks (autofill.ts); hub.underused
+// then lists only what it left.
+export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()=>null,o:{backlog?:Backlog|null,autofill?:Autofill|null}={}){
  const {db}=store;
  function nodes(){
   return db.query<NodeRow,[]>(`SELECT n.pin,n.account,n.login,n.agents,n.projects,n.hold,n.detail,
@@ -220,6 +226,23 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   r.idle=r.free>0&&takeable.length===0;
   return r;
  }
+ // The free nodes, as the backlog matches its entries to them.
+ const freeNodes=(r:CapacityReport):FreeNode[]=>{
+  const free=new Map(nodes().map(n=>[n.pin,n]));
+  return r.nodes.filter(n=>n.free>0&&!n.hold).map(n=>{const x=free.get(n.pin);return {pin:n.pin,name:n.name,login:n.login,account:x?.account??null,free:n.free,chosen:n.projects,
+   tools:n.tools as Record<string,unknown>|null,agents_detail:x?.agents_detail??[],drafts:x?.drafts}});
+ };
+ // The backlog matched to the free agents of a report (null without a backlog).
+ async function backlogFor(r:CapacityReport,opt:{repo?:string|null,limit?:number}={}):Promise<BacklogReport|null>{
+  if(!o.backlog)return null;
+  return o.backlog.report({...opt,free:freeNodes(r)});
+ }
+ // capacity with the backlog: what free agents could take there (the first ten entries; backlog gives up to 50).
+ async function full(){
+  const r=report();
+  const b=await backlogFor(r,{limit:10}).catch(()=>null);
+  return {...r,backlog:b?{total:b.total,takeable:b.takeable,fillable:b.fillable,excluded:b.excluded,entries:b.entries}:null};
+ }
  // What hub.idle says: who is free, and for which projects they may take work.
  function idleData(r:CapacityReport){
   const free=r.nodes.filter(n=>n.free>0);
@@ -232,44 +255,94 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    free_nodes:free.map(n=>({pin:n.pin,name:n.name,free:n.free,projects:n.projects,agents:n.agents_ready,models:n.models,provides:n.provides}))};
  }
 
- // hub.idle on the transition into "agents free and nothing in the queue they may take", hub.busy
- // when it stops. Nothing polls: an event that may change it schedules one check after delayMs, which
- // also lets the pump hand out what it can first and gathers a burst of events into one check. A
+ // hub.idle on the transition into "agents free and nothing they may take, in the queue or the backlog",
+ // hub.busy when that stops. Nothing polls: an event that may change it schedules one check after delayMs,
+ // which also lets the pump hand out what it can first and gathers a burst of events into one check. A
  // second hub.idle within quietMs of the last waits for the end of that time (one check, then).
  // hub.low, apart from it: when free slots have nothing they may take (the deficit) becomes more than
  // none, grows, or a slot frees while it lasts (a task finished and nothing waits for that agent), with
  // the numbers and what would fill them; at most one per lowMs, the last change told after it.
- function watch(o:{delayMs?:number,quietMs?:number,lowMs?:number}={}){
-  const delayMs=o.delayMs??5000,quietMs=o.quietMs??60_000,lowMs=o.lowMs??30_000;
+ // hub.underused: free agents and backlog entries they may take, while the queue has nothing for them;
+ // told when that starts and when what it says changes (the free slots, the entries matched to them), at
+ // most one per lowMs, the last change told after it; hub.used when it stops (once told).
+ function watch(w:{delayMs?:number,quietMs?:number,lowMs?:number}={}){
+  const delayMs=w.delayMs??5000,quietMs=w.quietMs??60_000,lowMs=w.lowMs??30_000;
   const last=db.query<{type:string,ts:number},[]>("SELECT type,ts FROM event WHERE type IN ('hub.idle','hub.busy') ORDER BY seq DESC LIMIT 1").get();
   let idle=last?.type==='hub.idle',lastIdle=db.query<{ts:number},[]>("SELECT ts FROM event WHERE type='hub.idle' ORDER BY seq DESC LIMIT 1").get()?.ts??-Infinity;
   const lastLowRow=db.query<{ts:number,data:string},[]>("SELECT ts,data FROM event WHERE type='hub.low' ORDER BY seq DESC LIMIT 1").get();
   let lastLow=lastLowRow?.ts??-Infinity;
   // The deficit and free slots last told, lowered as they fall, so growing again is told; null while there is no deficit.
   let low:{deficit:number,free:number}|null=lastLowRow?(()=>{const d=JSON.parse(lastLowRow.data);return {deficit:Number(d.deficit)||0,free:Number(d.free)||0}})():null;
-  let timer:ReturnType<typeof setTimeout>|null=null,due=Infinity,stopped=false;
+  // What hub.underused last said (free slots and the entries matched), null when not underused (or hub.used said it ended).
+  const signature=(free:number,takeable:number,top:{repo:string,number:number,next_role:string}[])=>JSON.stringify([free,takeable,top.map(backlogKey)]);
+  const lastUnderRow=db.query<{type:string,ts:number,data:string},[]>("SELECT type,ts,data FROM event WHERE type IN ('hub.underused','hub.used') ORDER BY seq DESC LIMIT 1").get();
+  let under:string|null=lastUnderRow?.type==='hub.underused'?(()=>{const d=JSON.parse(lastUnderRow.data);return signature(Number(d.free)||0,Number(d.takeable_backlog)||0,Array.isArray(d.top)?d.top:[])})():null;
+  let lastUnder=db.query<{ts:number},[]>("SELECT ts FROM event WHERE type='hub.underused' ORDER BY seq DESC LIMIT 1").get()?.ts??-Infinity;
+  let timer:ReturnType<typeof setTimeout>|null=null,due=Infinity,stopped=false,checking=false,again=false;
   // One check at a time, at the earliest any change asked for.
   const schedule=(ms:number)=>{
    if(stopped)return;
    const at=Date.now()+Math.max(0,ms);
    if(timer&&due<=at)return;
    if(timer)clearTimeout(timer);
-   due=at;timer=setTimeout(check,Math.max(0,ms));
+   due=at;timer=setTimeout(()=>void check(),Math.max(0,ms));
    (timer as {unref?:()=>void}).unref?.();
   };
-  function check(){
+  async function check(){
    if(timer)clearTimeout(timer);
    timer=null;due=Infinity;
    if(stopped)return;
-   const r=report();
+   // The backlog is read asynchronously: a change meanwhile checks again once this one is done.
+   if(checking){again=true;return}
+   checking=true;
+   try{await once()}
+   catch{/* the next change checks again */}
+   finally{checking=false;if(again&&!stopped){again=false;schedule(0)}}
+  }
+  async function once(){
+   let r=report();
+   // Free agents and nothing in the queue for them: what the backlog has for them.
+   let b:BacklogReport|null=null;
+   if(r.free>0&&r.queue.takeable===0&&o.backlog){
+    b=await backlogFor(r,{limit:10});
+    if(stopped)return;
+    r=report();
+   }
+   // Auto-fill first: what it opens is handed out by the pump, whose events check again; this check ends here.
+   let top=b?b.entries.filter(e=>e.assign):[];
+   if(b&&o.autofill&&top.length){
+    const f=await o.autofill.fill(b);
+    if(stopped)return;
+    if(f.opened.length)return;
+    top=f.left.filter(e=>e.assign);
+   }
+   top=top.slice(0,10);
    const now=store.now();
-   if(r.idle!==idle){
-    if(r.idle&&now-lastIdle<quietMs)schedule(lastIdle+quietMs-now);
+   const underused=!!b&&r.free>0&&r.queue.takeable===0&&top.length>0;
+   // Idle: free with nothing real to take. Free beside takeable backlog is underused, not idle.
+   const idleNow=r.idle&&!underused;
+   if(idleNow!==idle){
+    if(idleNow&&now-lastIdle<quietMs)schedule(lastIdle+quietMs-now);
     else{
-     idle=r.idle;
+     const was=idle;
+     idle=idleNow;
      if(idle)lastIdle=now;
-     store.write(emit=>emit(idle?'hub.idle':'hub.busy','hub',idle?idleData(r):{free:r.free,running:r.running,queue_open:r.queue.open,takeable:r.queue.takeable},false));
+     // Out of idle into underused: hub.underused says so; hub.busy is for agents taken up.
+     if(idle||!(was&&underused))store.write(emit=>emit(idle?'hub.idle':'hub.busy','hub',idle?idleData(r):{free:r.free,running:r.running,queue_open:r.queue.open,takeable:r.queue.takeable},false));
     }
+   }
+   if(underused){
+    const sig=signature(r.free,b!.takeable,top);
+    if(sig!==under){
+     if(now-lastUnder<lowMs)schedule(lastUnder+lowMs-now);
+     else{
+      lastUnder=now;under=sig;
+      store.write(emit=>emit('hub.underused','hub',{free:r.free,takeable_backlog:b!.takeable,fillable:b!.fillable,backlog_total:b!.total,top},false));
+     }
+    }
+   }else if(under!==null){
+    under=null;
+    store.write(emit=>emit('hub.used','hub',{free:r.free,running:r.running,takeable_backlog:b?.takeable??0,reason:r.free===0?'no-free':r.queue.takeable>0?'queue':'no-backlog'},false));
    }
    // hub.low is about open work that free agents cannot take (a requirement they lack, a project they did
    // not choose). Free agents with nothing open are idle, not short of work: hub.idle says so once.
@@ -287,6 +360,6 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   schedule(delayMs);
   return {check,stop(){stopped=true;off();if(timer)clearTimeout(timer);timer=null}};
  }
- return {report,watch};
+ return {report,watch,full,backlog:backlogFor};
 }
 export type Capacity=ReturnType<typeof capacity>;

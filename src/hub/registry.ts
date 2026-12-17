@@ -36,6 +36,18 @@ export function initProjects(db:Database){
  if(!db.query<{name:string},[]>('PRAGMA table_info(projects)').all().some(c=>c.name==='paused'))db.run('ALTER TABLE projects ADD COLUMN paused INTEGER NOT NULL DEFAULT 0');
  // watch_ci came in 1.3.0 (schema version 25) the same way: whether the default branch's checks are watched.
  if(!db.query<{name:string},[]>('PRAGMA table_info(projects)').all().some(c=>c.name==='watch_ci'))db.run('ALTER TABLE projects ADD COLUMN watch_ci INTEGER NOT NULL DEFAULT 0');
+ // autofill came in 1.6.0 (schema version 29) the same way: whether the hub fills free agents from the project's backlog (on).
+ if(!db.query<{name:string},[]>('PRAGMA table_info(projects)').all().some(c=>c.name==='autofill'))db.run('ALTER TABLE projects ADD COLUMN autofill INTEGER NOT NULL DEFAULT 1');
+}
+// Whether the hub fills free agents from a project's backlog by itself (HUB.md, Auto-fill): on unless an operator turned it off.
+export const autofills=(db:Database,repo:string)=>hasProjects(db)&&!!db.query('SELECT 1 FROM projects WHERE lower(full_name)=lower(?) AND active=1 AND autofill=1').get(repo);
+export function setAutofill(db:Database,repo:string,on:boolean):{repo:string,changed:boolean}|null{
+ initProjects(db);
+ const p=db.query<{repo_id:number,full_name:string,autofill:number},[string]>('SELECT repo_id,full_name,autofill FROM projects WHERE lower(full_name)=lower(?) AND active=1 ORDER BY repo_id LIMIT 1').get(repo);
+ if(!p)return null;
+ if((p.autofill===1)===on)return {repo:p.full_name,changed:false};
+ db.run('UPDATE projects SET autofill=? WHERE repo_id=?',[on?1:0,p.repo_id]);
+ return {repo:p.full_name,changed:true};
 }
 // Whether the operators asked the hub to watch a project's default branch's checks (HUB.md, Reviews and checks).
 export const watchesCi=(db:Database,repo:string)=>hasProjects(db)&&!!db.query('SELECT 1 FROM projects WHERE lower(full_name)=lower(?) AND active=1 AND watch_ci=1').get(repo);
@@ -56,11 +68,11 @@ export function pausedRepos(db:Database):Set<string>{
 }
 export const isPaused=(db:Database,repo:string)=>hasProjects(db)&&!!db.query('SELECT 1 FROM projects WHERE lower(full_name)=lower(?) AND active=1 AND paused=1').get(repo);
 // Every registered project with the operators' switch, by name.
-export type ProjectState={repo:string,active:boolean,installationId:number,watchCi:boolean};
+export type ProjectState={repo:string,active:boolean,installationId:number,watchCi:boolean,autofill:boolean};
 export function projectStates(db:Database):ProjectState[]{
  initProjects(db);
- return db.query<{repo:string,paused:number,watchCi:number,installationId:number},[]>('SELECT full_name AS repo,paused,watch_ci AS watchCi,installation_id AS installationId FROM projects WHERE active=1 ORDER BY lower(full_name),repo_id').all()
-  .map(r=>({repo:r.repo,active:r.paused===0,installationId:r.installationId,watchCi:r.watchCi===1}));
+ return db.query<{repo:string,paused:number,watchCi:number,autofill:number,installationId:number},[]>('SELECT full_name AS repo,paused,watch_ci AS watchCi,autofill,installation_id AS installationId FROM projects WHERE active=1 ORDER BY lower(full_name),repo_id').all()
+  .map(r=>({repo:r.repo,active:r.paused===0,installationId:r.installationId,watchCi:r.watchCi===1,autofill:r.autofill===1}));
 }
 // Sets the switch of a registered project: its name as registered and whether it changed; null when it is not one.
 export function setPaused(db:Database,repo:string,paused:boolean):{repo:string,changed:boolean}|null{

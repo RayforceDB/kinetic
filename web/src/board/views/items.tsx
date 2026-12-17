@@ -104,6 +104,7 @@ export function activityText(a: Activity): { icon: L.LucideIcon; text: string } 
     case "action.item_labels": return { icon: L.Tag, text: [a.added?.length ? `added ${list(a.added)}` : "", a.removed?.length ? `removed ${list(a.removed)}` : ""].filter(Boolean).join(", ") || "left the labels as they were" };
     case "action.item_update_branch": return { icon: L.GitBranch, text: "brought the branch up to date with its base" };
     case "action.item_give": return { icon: L.Bot, text: `gave it to agents${a.role ? ` as ${a.role}` : ""}${a.given ? ` (task ${a.given}, on the hub)` : ""}${a.github ? ", with a public comment" : ""}` };
+    case "action.autofill": return { icon: L.Bot, text: `done by the hub: gave it to agents as ${a.role ?? "triage"} from the backlog${a.given ? ` (task ${a.given})` : ""}` };
     case "action.item_withdraw": return { icon: Undo2, text: `withdrew it from agents${a.cancelled?.length ? ` (cancelled task ${a.cancelled.join(", ")})` : a.removed?.length ? ` (${list(a.removed)})` : ""}` };
     case "action.labels_cleanup": return { icon: L.Tag, text: "removed Kinetic's old labels" };
     case "action.item_comment": return { icon: L.MessageSquare, text: "commented as Kinetic's coordinator" };

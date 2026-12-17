@@ -26,6 +26,8 @@ import {githubEvents} from './github-events';
 import {publisher} from './publish';
 import {mcp as makeMcp} from './mcp';
 import {capacity as makeCapacity} from './capacity';
+import {backlog as makeBacklog} from './backlog';
+import {autofill as makeAutofill} from './autofill';
 import {rules as makeRules} from './rules';
 import {projectItems} from './project-items';
 import {prStatus} from './prs';
@@ -60,8 +62,11 @@ export type Options={
  webhookSecret?:string,
  pingMs?:number,
  // hub.idle and hub.busy: one check delayMs after a change, a second hub.idle no sooner than quietMs after the last;
- // hub.low no sooner than lowMs after the last.
+ // hub.low and hub.underused no sooner than lowMs after the last.
  idle?:{delayMs?:number,quietMs?:number,lowMs?:number},
+ // The backlog reads a project's open items from GitHub again at most every refreshMs, and no sooner
+ // than minMs after a webhook changed them (backlog.ts).
+ backlog?:{refreshMs?:number,minMs?:number},
  log?:(line:Record<string,unknown>)=>void,
  now?:()=>number,
  // Ask GitHub for the newest Kinetic release, to tell nodes to update (releases.ts). Without it the
@@ -79,6 +84,8 @@ export type Options={
  projects?:{default?:ProjectsDefault},
  // A retrospective (role retro) of every draft that ends (retro.ts; KINETIC_HUB_RETRO). Off by default.
  retro?:boolean,
+ // Fill free agents from the backlog by itself (autofill.ts; KINETIC_HUB_AUTOFILL). On by default; each project may turn it off.
+ autofill?:boolean,
 };
 
 // Requests per client address per minute.
@@ -132,8 +139,12 @@ export function createHub(options:Options){
   required:(d,last)=>pipeline.required({...pipeline.draftItem(d,last),kinetic:false}).then(r=>r.map(x=>x.role))});
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
- const capacity=makeCapacity(store,coord,()=>release.latest());
-  const items=projectItems(options.db,app,{now,log,coord});
+ const items=projectItems(options.db,app,{now,log,coord});
+ // The real backlog (backlog.ts): what free agents could take, read from the hub and the projects' cached item lists.
+ const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,rounds,log,...options.backlog});
+ // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
+ const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,log});
+ const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,log});
  const measure=makeMetrics(options.db,now);
@@ -156,7 +167,7 @@ export function createHub(options:Options){
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -217,7 +228,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,idleWatch,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
+  store,coord,rooms,bus,publish,prs,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();

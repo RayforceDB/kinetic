@@ -16,7 +16,7 @@ import type {ContextEntry} from '../shared/context';
 // itself, and GitHub sees nothing until the work is ready (design/room-first.md).
 // Labels ask for nothing since 1.5.0; labelsClean takes Kinetic's old ones away.
 
-export type Item={number:number,kind:'pr'|'issue',title:string,labels:string[],author:string|null,url:string,updated_at:string|null,draft:boolean,comments:number,state:'open'|'closed'};
+export type Item={number:number,kind:'pr'|'issue',title:string,labels:string[],author:string|null,url:string,updated_at:string|null,draft:boolean,comments:number,state:'open'|'closed',created_at?:string|null};
 export type ItemState='open'|'closed'|'all';
 const freshMs=60_000,maxPages=5,perPage=100;
 export class ItemsError extends Error{constructor(readonly code:'denied'|'invalid'|'not-found'|'unavailable',message:string){super(message)}}
@@ -69,7 +69,7 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
      labels:Array.isArray(i.labels)?i.labels.map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown):n is string=>typeof n==='string').slice(0,30):[],
      author:typeof i.user?.login==='string'?i.user.login:null,
      url:typeof i.html_url==='string'&&i.html_url.startsWith('https://github.com/')?i.html_url:`https://github.com/${full}/${i.pull_request?'pull':'issues'}/${i.number}`,
-     updated_at:typeof i.updated_at==='string'?i.updated_at:null,draft:i.draft===true,comments:Number.isSafeInteger(i.comments)?i.comments:0,state:i.state==='closed'?'closed':'open'});
+     updated_at:typeof i.updated_at==='string'?i.updated_at:null,created_at:typeof i.created_at==='string'?i.created_at:null,draft:i.draft===true,comments:Number.isSafeInteger(i.comments)?i.comments:0,state:i.state==='closed'?'closed':'open'});
    }
    if((r.body as unknown[]).length<perPage)break;
    if(page===pages)truncated=true;

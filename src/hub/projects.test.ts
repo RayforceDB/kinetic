@@ -175,7 +175,7 @@ test('only operators switch projects; the lead proposes and an operator decides'
   expect(isPaused(h.db,'octo/off')).toBe(true);
   expect(events(h,'project.proposal.decided').at(-1)).toMatchObject({subject:String(q.request),outcome:'denied'});
   // projects_list, for the lead and operators; the board's snapshot and the public API say paused too.
-  expect((await h.tool(lead,'projects_list')).projects).toEqual([{repo:'octo/off',active:false,watch_ci:false,open:2,live:2},{repo:'octo/on',active:true,watch_ci:false,open:2,live:2}]);
+  expect((await h.tool(lead,'projects_list')).projects).toEqual([{repo:'octo/off',active:false,watch_ci:false,autofill:true,open:2,live:2},{repo:'octo/on',active:true,watch_ci:false,autofill:true,open:2,live:2}]);
   expect((await boss.request('snapshot')).board.projects).toEqual([{repo:'octo/off',paused:true},{repo:'octo/on',paused:false}]);
   const api=await (await fetch(h.url+'/api/v1/projects')).json() as {items:{repo:string,paused:boolean}[]};
   expect(api.items.map(i=>[i.repo,i.paused])).toEqual([['octo/off',true],['octo/on',false]]);

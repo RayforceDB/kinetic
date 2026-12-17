@@ -54,7 +54,7 @@ test('GitHub, TLS, proxy and verifier settings resolve',()=>{
   '--github-app-id=123','--github-app-key=/k.pem','--tls-cert=/c','--tls-key=/k','--listen=[::1]:8443'],{KINETIC_HUB_OPERATOR_VERIFIER_FILE:'/v'},{'/v':verifier+'\n'});
  expect(errors).toEqual([]);
  expect(config).toEqual({db:'/x',origin:'https://x.test',hostname:'::1',port:8443,tls:{cert:'/c',key:'/k'},trustProxy:true,
-  github:{clientId:'Iv23liEXAMPLE',minAgeDays:30,allow:new Set(['alice','bob'])},operators:new Set(),githubApp:{appId:123,keyPath:'/k.pem'},verifier,verifierFile:'/v',releaseCheck:true,draftRounds:3,projectsDefault:'active',retro:false});
+  github:{clientId:'Iv23liEXAMPLE',minAgeDays:30,allow:new Set(['alice','bob'])},operators:new Set(),githubApp:{appId:123,keyPath:'/k.pem'},verifier,verifierFile:'/v',releaseCheck:true,draftRounds:3,projectsDefault:'active',retro:false,autofill:true});
  expect(load(['--db=/x','--origin=https://x.test'],{KINETIC_HUB_RETRO:'on'}).config?.retro).toBe(true);
  expect(load(['--db=/x','--origin=https://x.test','--retro=sometimes']).errors[0]).toContain('--retro must be on or off');
  expect(load(['--db=/x','--origin=https://x.test','--release-check=false']).config?.releaseCheck).toBe(false);

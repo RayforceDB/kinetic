@@ -72,7 +72,7 @@ function activityOf(r:Row):Activity{
   ...action?{...d.method?{method:d.method}:{},...d.event?{event:d.event}:{},...d.role?{role:d.role}:{},...Array.isArray(d.added)?{added:d.added}:{},
    ...Array.isArray(d.removed)?{removed:d.removed}:{},...d.forced?{forced:true}:{},
    // A give or a withdrawal on the hub (1.5.0): the task it opened or the tasks it cancelled; nothing went to GitHub.
-   ...r.type==='action.item_give'&&d.task?{given:String(d.task)}:{},...Array.isArray(d.cancelled)?{cancelled:d.cancelled}:{},...d.comment?{github:true}:{},...d.via?{via:d.via}:{}}:{},
+   ...(r.type==='action.item_give'||r.type==='action.autofill')&&d.task?{given:String(d.task)}:{},...d.step?{step:d.step}:{},...Array.isArray(d.cancelled)?{cancelled:d.cancelled}:{},...d.comment?{github:true}:{},...d.via?{via:d.via}:{}}:{},
   url:d.comment?.url??(typeof d.comment==='string'?d.comment:undefined)??d.review?.url??d.url??null};
 }
 
@@ -245,7 +245,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    if(access.operator(who)){
     const pr=typeof c.pull_url==='string'?/\/pull\/(\d+)$/.exec(c.pull_url)?.[1]:undefined;
     const subjects=[`${c.repo}#${c.number}`,...pr?[`${c.repo}#${pr}`]:[]];
-    actions=db.query<Row,string[]>(`SELECT seq,ts,type,subject,data FROM event WHERE type LIKE 'action.item_%' AND subject IN (${subjects.map(()=>'?').join(',')}) ORDER BY seq LIMIT 200`)
+    actions=db.query<Row,string[]>(`SELECT seq,ts,type,subject,data FROM event WHERE (type LIKE 'action.item_%' OR type='action.autofill') AND subject IN (${subjects.map(()=>'?').join(',')}) ORDER BY seq LIMIT 200`)
      .all(...subjects).map(activityOf);
    }
    return {task:{...c,column:column(c.state),body:t.body?clipText(t.body,8000):null,ref:t.ref,base:t.base,budget_tokens:t.budget_tokens,
@@ -312,7 +312,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   // its newest item.*, result.* and action.* events (what tokens did through the App), for operators (they are private).
   activity(repo:string,limit=40){
    return db.query<Row,[string,string,string,number]>(`SELECT seq,ts,type,subject,data FROM event
-    WHERE (subject>=?1 AND subject<?2 AND (type LIKE 'item.%' OR type LIKE 'action.item_%'))
+    WHERE (subject>=?1 AND subject<?2 AND (type LIKE 'item.%' OR type LIKE 'action.item_%' OR type='action.autofill'))
      OR (type LIKE 'result.%' AND subject IN (SELECT CAST(id AS TEXT) FROM task WHERE lower(repo)=lower(?3) AND pull_url IS NOT NULL))
     ORDER BY seq DESC LIMIT ?4`).all(`${repo}#`,`${repo}$`,repo,limit).map(activityOf);
   },

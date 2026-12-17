@@ -35,7 +35,8 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  // kinetic label before 1.5.0); null for tasks that ended before origins were kept. context: the
  // referenced work its coordinator attached (JSON, ContextEntry[]); scope_given: partial or fix, said with item_give.
  origin?:Origin|null,context?:string|null,scope_given?:'partial'|'fix'|null};
-export type Origin='lead'|'operator'|'maintainer'|'rule'|'label-legacy';
+// hub: auto-fill opened it from the backlog (autofill.ts).
+export type Origin='lead'|'operator'|'maintainer'|'rule'|'label-legacy'|'hub';
 export const parseContext=(v:string|null|undefined):ContextEntry[]=>{if(!v)return [];try{const c=JSON.parse(v);return isContext(c)?c:[]}catch{return []}};
 export type Verdict='approve'|'changes'|'comment';
 // A result's verdict: its last nonblank line when it reads exactly VERDICT: approve, changes or comment

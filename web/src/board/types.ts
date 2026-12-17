@@ -44,6 +44,8 @@ export type Activity = {
   scope?: "lead" | "brain" | "operator"; method?: string; event?: string; role?: string; added?: string[]; removed?: string[]; forced?: boolean;
   /** action.item_give from 1.5.0: the task it opened on the hub (nothing went to GitHub but a public note's comment: github); action.item_withdraw: the tasks it cancelled; via board: a person on the board. */
   given?: string; cancelled?: string[]; github?: boolean; via?: string;
+  /** action.autofill: the backlog step the hub opened by itself (triage, fix). */
+  step?: string;
 };
 /** kind "brain" is the lead (or an operator's token, or the hub itself: name "hub") on the wire in 1.2; "lead" is accepted too.
  *  A token's newer messages say which it was (scope) and, for a lead token with one, its GitHub login when it posted (github). */
@@ -228,14 +230,21 @@ type MetricsBody = {
   };
   /** How much ran: counters, not a measure of the work. */
   activity: {
-    queue_wait: Spread; tasks: { opened: number; done: number };
+    queue_wait: Spread; tasks: { opened: number; done: number; /** Who opened them: hub (auto-fill), lead, operator, maintainer, rule. Older hubs leave it out. */ by_origin?: Record<string, number> };
     rework: { revise_tasks: number; per_merged: number | null };
     wasted: { stale: number; superseded: number; cancelled: number; abandoned: number };
   };
   tokens: { total: number; per_merged: number | null }; cost_usd: { total: number; per_merged: number | null };
 };
 /** Merged work and the time between stages (metrics). */
-export type Metrics = MetricsBody & { since: number; until: number; repo: string | null; projects?: (MetricsBody & { repo: string })[] };
+export type Busy = { busy_share: number | null; offered_slot_hours: number; busy_slot_hours: number };
+/** Agent slots busy over the last 24 h and 7 d, and how long free agents sat beside takeable backlog (hub-wide only). */
+export type Utilization = {
+  last_24h: Busy & { idle_while_backlog: { minutes: number; slot_minutes: number } };
+  last_7d: Busy & { idle_while_backlog: { minutes: number; slot_minutes: number } };
+  nodes: { pin: string; name: string | null; login: string | null; last_24h: Busy; last_7d: Busy }[];
+};
+export type Metrics = MetricsBody & { since: number; until: number; repo: string | null; utilization?: Utilization; projects?: (MetricsBody & { repo: string })[] };
 
 /** A problem agents noticed outside their task (FINDING lines; HUB.md, Findings). */
 export type Finding = {

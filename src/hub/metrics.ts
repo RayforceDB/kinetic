@@ -21,9 +21,17 @@ export type Outcomes={drafts_merged:number,merged_as_published:{count:number,sha
  // Retrospectives (retro.ts) opened in the window and what they cost; not counted in the work above.
  retro:{tasks:number,tokens:number,cost_usd:number}};
 // Activity: how much ran. Counters, not a measure of the work: judge it by outcomes and merged fixes.
-export type Activity={queue_wait:Spread,tasks:{opened:number,done:number},rework:{revise_tasks:number,per_merged:number|null},
+// by_origin: the window's top-level tasks by who opened them (hub: auto-fill; lead, operator, maintainer: a give; rule: the pipeline).
+export type Activity={queue_wait:Spread,tasks:{opened:number,done:number,by_origin:Record<string,number>},rework:{revise_tasks:number,per_merged:number|null},
  wasted:{stale:number,superseded:number,cancelled:number,abandoned:number}};
-export type Metrics={since:number,until:number,repo:string|null,
+// Utilization (HUB.md, Metrics): how much of the agent slots the online nodes offered were busy, over the
+// last 24 hours and 7 days (whatever the window), per node and overall, and how long free agents sat while
+// the backlog had entries they could take (hub.underused to hub.used): the number the lead is judged by
+// for using every node. Hub-wide only.
+export type Busy={busy_share:number|null,offered_slot_hours:number,busy_slot_hours:number};
+export type Utilization={last_24h:Busy&{idle_while_backlog:{minutes:number,slot_minutes:number}},last_7d:Busy&{idle_while_backlog:{minutes:number,slot_minutes:number}},
+ nodes:{pin:string,name:string|null,login:string|null,last_24h:Busy,last_7d:Busy}[]};
+export type Metrics={since:number,until:number,repo:string|null,utilization?:Utilization,
  merged_to_default:{count:number,prs:MergedPr[]},merged_intermediate:{count:number,prs:MergedPr[]},issues_closed_by_merge:number,
  lead_times:{issue_to_assigned:Spread,assigned_to_pr:Spread,pr_to_reviewed:Spread,reviewed_to_merged:Spread,issue_to_merged:Spread},
  outcomes:Outcomes,activity:Activity,
@@ -148,7 +156,9 @@ export function metrics(db:Database,now:()=>number=Date.now){
    lead_times:{issue_to_assigned:spread(lead.issue_to_assigned),assigned_to_pr:spread(lead.assigned_to_pr),pr_to_reviewed:spread(lead.pr_to_reviewed),
     reviewed_to_merged:spread(lead.reviewed_to_merged),issue_to_merged:spread(lead.issue_to_merged)},
    outcomes:outcomes(repo,since,until,c.opened!),
-   activity:{queue_wait:spread(waits),tasks:{opened:c.opened!,done:c.done!},
+   activity:{queue_wait:spread(waits),tasks:{opened:c.opened!,done:c.done!,
+     by_origin:Object.fromEntries(db.query<{origin:string,n:number},[string|null,number,number]>(`SELECT coalesce(t.origin,'other') AS origin,COUNT(*) AS n FROM task t WHERE ${scope} AND t.parent IS NULL GROUP BY 1 ORDER BY 1`)
+      .all(repo,since,until).map(r=>[r.origin,r.n]))},
     // Revising: a finished change to a pull request (a patch on a pull request's task), each one a round of rework.
     rework:{revise_tasks:c.revise!,per_merged:n?round(c.revise!/n,2):null},
     wasted:{stale:c.stale!,superseded:c.superseded!,cancelled:c.cancelled!,abandoned:c.abandoned!}},
@@ -156,10 +166,63 @@ export function metrics(db:Database,now:()=>number=Date.now){
    tokens:{total:spent.tokens,per_merged:n?Math.round(tokens/n):null},cost_usd:{total:round(spent.cost),per_merged:n?round(cost/n):null}};
  }
 
+ // Each node's offered slots over time, from its events: ready (agents), lost, replaced or forgotten (none), held (none while held).
+ function utilization(at:number):Utilization{
+  const day=86400_000,from=at-7*day;
+  type Seg={from:number,to:number,slots:number};
+  const nodes=db.query<{pin:string,login:string|null,detail:string|null},[]>('SELECT pin,login,detail FROM node ORDER BY pin').all();
+  const segs=new Map<string,Seg[]>();
+  for(const n of nodes){
+   const before=db.query<{type:string,data:string},[string,number]>(`SELECT type,data FROM event WHERE subject=? AND ts<? AND type IN ('node.ready','node.lost','node.replaced','node.forgotten')
+    ORDER BY seq DESC LIMIT 1`).get(n.pin,from);
+   const heldBefore=db.query<{data:string},[string,number]>("SELECT data FROM event WHERE subject=? AND ts<? AND type='node.held' ORDER BY seq DESC LIMIT 1").get(n.pin,from);
+   let online=before?.type==='node.ready',agents=online?Number(JSON.parse(before!.data).agents)||0:0,hold=heldBefore?JSON.parse(heldBefore.data).hold===true:false;
+   let t=from;const out:Seg[]=[];
+   const push=(to:number)=>{if(to>t)out.push({from:t,to,slots:online&&!hold?agents:0});t=to};
+   for(const e of db.query<{ts:number,type:string,data:string},[string,number,number]>(`SELECT ts,type,data FROM event WHERE subject=? AND ts>=? AND ts<=?
+    AND type IN ('node.ready','node.lost','node.replaced','node.forgotten','node.held') ORDER BY seq`).all(n.pin,from,at)){
+    push(e.ts);
+    const d=JSON.parse(e.data);
+    if(e.type==='node.ready'){online=true;agents=Number(d.agents)||0}
+    else if(e.type==='node.held')hold=d.hold===true;
+    else online=false;
+   }
+   push(at);
+   segs.set(n.pin,out);
+  }
+  const offered=(pin:string,since:number)=>(segs.get(pin)??[]).reduce((s,g)=>s+Math.max(0,Math.min(g.to,at)-Math.max(g.from,since))*g.slots,0);
+  const busy=(pin:string,since:number)=>db.query<{ms:number|null},[number,number,string]>(`SELECT sum(min(coalesce(ended_at,?1),?1)-max(assigned_at,?2)) AS ms FROM attempt
+   WHERE node=?3 AND assigned_at<?1 AND coalesce(ended_at,?1)>?2`).get(at,since,pin)?.ms??0;
+  const hours=(ms:number)=>Math.round(ms/36e3)/100;
+  const share=(b:number,o:number)=>o>0?Math.round(Math.min(1,b/o)*1000)/1000:null;
+  const of=(pin:string,since:number):Busy=>{const o=offered(pin,since),b=busy(pin,since);return {busy_share:share(b,o),offered_slot_hours:hours(o),busy_slot_hours:hours(b)}};
+  // Spells of hub.underused (free agents beside takeable backlog) until hub.used, and the free slots they told.
+  function idleBacklog(since:number){
+   const start=db.query<{type:string,data:string},[number]>("SELECT type,data FROM event WHERE type IN ('hub.underused','hub.used') AND ts<? ORDER BY seq DESC LIMIT 1").get(since);
+   let open:number|null=start?.type==='hub.underused'?since:null,free=start?.type==='hub.underused'?Number(JSON.parse(start.data).free)||0:0,ms=0,slot=0;
+   const close=(to:number)=>{if(open!==null&&to>open){ms+=to-open;slot+=(to-open)*free}};
+   for(const e of db.query<{ts:number,type:string,data:string},[number,number]>("SELECT ts,type,data FROM event WHERE type IN ('hub.underused','hub.used') AND ts>=? AND ts<=? ORDER BY seq").all(since,at)){
+    close(e.ts);
+    if(e.type==='hub.underused'){open=e.ts;free=Number(JSON.parse(e.data).free)||0}else open=null;
+   }
+   close(at);
+   return {minutes:Math.round(ms/600)/100,slot_minutes:Math.round(slot/600)/100};
+  }
+  const total=(since:number)=>{
+   let o=0,b=0;for(const n of nodes){o+=offered(n.pin,since);b+=busy(n.pin,since)}
+   return {busy_share:share(b,o),offered_slot_hours:hours(o),busy_slot_hours:hours(b),idle_while_backlog:idleBacklog(since)};
+  };
+  const name=(d:string|null)=>{try{const x=JSON.parse(d||'{}');return typeof x.name==='string'?x.name:null}catch{return null}};
+  return {last_24h:total(at-day),last_7d:total(from),
+   nodes:nodes.map(n=>({pin:n.pin,name:name(n.detail),login:n.login,last_24h:of(n.pin,at-day),last_7d:of(n.pin,from)}))
+    .filter(n=>n.last_7d.offered_slot_hours>0||n.last_7d.busy_slot_hours>0)};
+ }
+
  return (o:{repo?:string|null,since?:number,until?:number}={}):Metrics&{projects?:(Omit<Metrics,'since'|'until'>)[]}=>{
   const until=o.until??now(),since=o.since??until-7*86400_000,repo=o.repo??null;
   const out={since,until,repo,...one(repo,since,until)};
   if(repo)return out;
+  Object.assign(out,{utilization:utilization(now())});
   const projects=db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1 ORDER BY full_name').all()
    .map(p=>({repo:p.full_name,...one(p.full_name,since,until)}));
   return {...out,projects};

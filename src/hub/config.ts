@@ -11,7 +11,7 @@ import {checkOrigin} from './origin';
 export const settings=['config','db','origin','listen','tls-cert','tls-key','trust-proxy',
  'github-client-id','github-min-age-days','github-allow','github-app-id','github-app-key','github-webhook-secret',
  'github-client-secret','github-client-secret-file','operators',
- 'operator-verifier','operator-verifier-file','release-check','updater-dir','draft-rounds','projects-default','retro'] as const;
+ 'operator-verifier','operator-verifier-file','release-check','updater-dir','draft-rounds','projects-default','retro','autofill'] as const;
 export type Setting=(typeof settings)[number];
 export const envName=(s:string)=>'KINETIC_HUB_'+s.toUpperCase().replace(/-/g,'_');
 const bySetting=new Map(settings.map(s=>[envName(s),s]));
@@ -114,6 +114,7 @@ export type HubConfig={
  draftRounds:number,                      // writer rounds a draft gets past its first revision before a person decides (drafts.ts)
  projectsDefault:'active'|'paused',       // whether a repository the GitHub App newly reaches starts active or paused (registry.ts)
  retro:boolean,                           // a retrospective of every draft that ends (retro.ts); off by default
+ autofill:boolean,                        // the hub fills free agents from the backlog by itself (autofill.ts); on by default
 };
 
 const truthy=new Set(['1','true','yes','on']),falsy=new Set(['','0','false','no','off']);
@@ -187,8 +188,10 @@ export function resolve(raw:Raw,read:(path:string)=>string=p=>readFileSync(p,'ut
  if(projectsDefault!=='active'&&projectsDefault!=='paused')errors.push(`${label(raw,'projects-default')} must be active or paused: whether a repository the GitHub App newly reaches is worked on at once (default active).`);
  const retro=(get('retro')??'').toLowerCase();
  if(!truthy.has(retro)&&!falsy.has(retro))errors.push(`${label(raw,'retro')} must be on or off: a retrospective of every draft that ends (default off).`);
+ const autofill=(get('autofill')||'on').toLowerCase();
+ if(!truthy.has(autofill)&&!falsy.has(autofill))errors.push(`${label(raw,'autofill')} must be on or off: whether the hub fills free agents from the projects' backlog by itself (default on).`);
  if(errors.length)return {config:null,errors};
- return {errors,config:{retro:truthy.has(retro),projectsDefault:projectsDefault as 'active'|'paused',updaterDir,db,origin,hostname:listen![1]!.replace(/^\[|\]$/g,''),port:Number(listen![2]),
+ return {errors,config:{retro:truthy.has(retro),autofill:truthy.has(autofill),projectsDefault:projectsDefault as 'active'|'paused',updaterDir,db,origin,hostname:listen![1]!.replace(/^\[|\]$/g,''),port:Number(listen![2]),
   tls:has('tls-cert')?{cert:get('tls-cert')!,key:get('tls-key')!}:undefined,
   trustProxy:truthy.has(proxy),github,operators,githubApp,webhookSecret,verifier,verifierFile,releaseCheck:releaseCheck===''||truthy.has(releaseCheck),draftRounds:Number(rounds)}};
 }
