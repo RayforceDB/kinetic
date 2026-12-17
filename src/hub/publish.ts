@@ -378,11 +378,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // Another of Kinetic's pull requests (open or merged) that fixes this issue: one issue, one pull request.
  // Partial work (task.scope, written when its pull request was opened) does not fix the issue; null is a
  // pull request from before scopes, a fix.
+ // The Kinetic pull requests a draft's first publication replaces (draft_publish supersedes), by the
+ // publishing task: they do not count as the issue's pull request while it opens, and close after.
+ const superseding=new Map<number,Set<number>>();
  function fixedByKinetic(t:Task):Skipped|null{
   const other=db.query<{id:number,pull_url:string,merged_at:number|null},[string,number,number]>(`SELECT id,pull_url,merged_at FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='issue'
    AND parent IS NULL AND id<>? AND pull_url IS NOT NULL AND closed_at IS NULL AND (scope IS NULL OR scope='fix') ORDER BY merged_at IS NULL,id DESC LIMIT 1`).get(t.repo,t.number,t.id);
   if(!other)return null;
   const n=/\/pull\/(\d+)$/.exec(other.pull_url)?.[1];
+  // A consolidation that replaces it (draft_publish supersedes) is not a second pull request.
+  if(n&&superseding.get(t.id)?.has(Number(n))&&!other.merged_at)return null;
   return new Skipped('fixed-elsewhere',`Task ${other.id}'s pull request ${other.pull_url} (${other.merged_at?'merged':'open'}) already fixes ${t.repo}#${t.number}`
    +(other.merged_at?'':`; further work on it is given on the pull request${n?` (#${n})`:''}, which takes it as a commit on its branch`));
  }
@@ -690,7 +695,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // its first publication opens the pull request of the task that wrote the current revision, with the
  // usual publication of that task (retries, credit, scope); a published draft's newer revision goes to
  // its branch as one commit. why is kept with the publication and said in the draft's room.
- async function publishDraft(repo:string,number:number,why:string,by:Record<string,unknown>){
+ async function publishDraft(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes:number[]=[]){
   if(!drafts)throw new Refused('invalid','Drafts are not available');
   const st=await drafts.status(repo,number);
   const d=liveDraft(db,repo,number);
@@ -703,6 +708,15 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(!t)createRoom(emit,store,room,false);
    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[],...itemOf(room)?{task:last.task}:{}},false);
   });
+  // Pull requests this consolidation replaces: Kinetic's own, open, in the same repository.
+  const replaced=[...new Set(supersedes)];
+  if(replaced.length&&d.state!=='open')throw new Refused('invalid',`supersedes applies to a draft's first publication; ${d.repo}#${number} is published as ${d.pull_url}`);
+  for(const n of replaced){
+   const own=db.query<{id:number,closed_at:number|null,merged_at:number|null},[string]>('SELECT id,closed_at,merged_at FROM task WHERE lower(pull_url)=lower(?) ORDER BY id DESC LIMIT 1')
+    .get(`https://github.com/${d.repo}/pull/${n}`);
+   if(!own)throw new Refused('invalid',`#${n} is not a pull request Kinetic opened in ${d.repo}: supersedes names Kinetic's own only`);
+   if(own.merged_at||own.closed_at)throw new Refused('invalid',`#${n} is already ${own.merged_at?'merged':'closed'}`);
+  }
   if(d.state==='open'){
    store.write(emit=>{
     db.run('UPDATE draft SET pull_task=?,updated_at=? WHERE id=?',[last.task,store.now(),d.id]);
@@ -713,11 +727,25 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    clearTimeout(retries.get(id));retries.delete(id);
    store.write(()=>db.run('UPDATE task SET publish_tries=0 WHERE id=?',[id]));
    for(let r=running.get(id);r;r=running.get(id))await r.p;
-   await publish(id,'explicit');
+   if(replaced.length)superseding.set(id,new Set(replaced));
+   try{await publish(id,'explicit')}finally{superseding.delete(id)}
    const n=coord.task(id)!;
    if(!n.pull_url)return {repo:d.repo,number,revision:last.n,published:false,task:String(id),...n.publish_error?{error:n.publish_error}:{},...retries.has(id)?{retrying:true}:{}};
-   say(`Draft revision ${last.n} published as ${n.pull_url}. Why: ${why}`);
-   return {repo:d.repo,number,revision:last.n,published:true,kind:'pull_request',pull_url:n.pull_url,task:String(last.task)};
+   // The replaced pull requests close, each with a word pointing at the consolidation.
+   const closed:number[]=[],failed:{number:number,error:string}[]=[];
+   const inst=replaced.length&&app?installation(d.repo):null;
+   for(const p of replaced){
+    if(inst===null){failed.push({number:p,error:'no GitHub App installation'});continue}
+    try{
+     await call(inst,'POST',`/repos/${d.repo}/issues/${p}/comments`,{body:`Superseded by ${n.pull_url}, which consolidates this work for ${d.repo}#${d.number}. Closed by Kinetic.`},[201]);
+     await call(inst,'PATCH',`/repos/${d.repo}/pulls/${p}`,{state:'closed'},[200]);
+     closed.push(p);
+    }catch(e){failed.push({number:p,error:String((e as Error)?.message??e).slice(0,200)})}
+   }
+   if(replaced.length)store.write(emit=>emit('draft.superseded',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,pull_url:n.pull_url,closed,failed,by},false));
+   say(`Draft revision ${last.n} published as ${n.pull_url}. Why: ${why}`+(closed.length?` It supersedes ${closed.map(x=>`#${x}`).join(', ')}, closed with a link to it.`:'')
+    +(failed.length?` Could not close ${failed.map(f=>`#${f.number} (${f.error})`).join(', ')}: close them by hand.`:''));
+   return {repo:d.repo,number,revision:last.n,published:true,kind:'pull_request',pull_url:n.pull_url,task:String(last.task),...replaced.length?{superseded:closed,...failed.length?{not_closed:failed}:{}}:{}};
   }
   if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
   const inst=installation(d.repo);
