@@ -22,6 +22,9 @@ export type Until={items:{repo:string,number:number,live:boolean}[],at:number|nu
 export type Was={decision:Decision,until:string[],why:string,by:string,at:number};
 type Row={repo:string,number:number,role:string,waiting_since:number,first_asked_at:number|null,asked_at:number|null,asked:number,
  decision:Decision|null,until:string|null,why:string|null,by:string|null,decided_at:number|null};
+const key=(repo:string,number:number,role:string)=>`${repo.toLowerCase()}#${number}:${role}`;
+// first_asked_at: since when its time to answer runs, null before it was asked.
+export type Turn={first_asked_at:number|null,asked:number,asked_at:number|null};
 type Keyed=Pick<BacklogEntry,'repo'|'number'|'next_role'|'since'>;
 
 export const longestDeferMs=7*86_400_000;
@@ -38,7 +41,9 @@ export function turns(store:Store,o:{
  const closed=(repo:string,number:number)=>{const s=db.query<{state:string},[string,number]>('SELECT state FROM item WHERE lower(repo)=lower(?) AND number=?').get(repo,number)?.state;return s!==undefined&&s!=='open'};
  // Work in flight on an item: a live task on it or on its draft's pull request, or a live draft (published ones too, until merged or closed).
  const inFlight=(repo:string,number:number)=>!!liveDraft(db,repo,number)||!!db.query(`SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND parent IS NULL AND ${live} LIMIT 1`).get(repo,number);
- const over=(i:Until['items'][number])=>closed(i.repo,i.number)||(i.live&&!inFlight(i.repo,i.number));
+ // Work in flight when it was named, or begun since, has ended; an item nobody works on yet is waited for until it closes.
+ const over=(i:Until['items'][number],since:number)=>closed(i.repo,i.number)||!inFlight(i.repo,i.number)
+  &&(i.live||!!db.query('SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND parent IS NULL AND created_at>=? LIMIT 1').get(i.repo,i.number,since));
  const said=(r:Row):Was=>({decision:r.decision!,until:r.until?untilSaid(JSON.parse(r.until)):[],why:r.why??'',by:r.by??'',at:r.decided_at!});
 
  // Whether a decision stands for this entry as it is now.
@@ -48,7 +53,7 @@ export function turns(store:Store,o:{
   if(r.decision==='skip')return true;
   const now=store.now(),u:Until=r.until?JSON.parse(r.until):{items:[],at:null};
   if(now-r.decided_at>=longestDeferMs||(u.at!==null&&now>=u.at))return false;
-  return u.at!==null&&!u.items.length||u.items.some(i=>!over(i));
+  return u.at!==null&&!u.items.length||u.items.some(i=>!over(i,r.decided_at!));
  }
 
  // What "until" may name: items (#N in the same project, OWNER/REPO#N) and one time (ISO).
@@ -95,24 +100,30 @@ export function turns(store:Store,o:{
   standing(e:Keyed):Was|null{const r=row(e);return r&&stands(e,r)?said(r):null},
   // What was decided on it before, when that is over.
   before(e:Keyed):Was|null{const r=row(e);return r?.decision&&!stands(e,r)?said(r):null},
-  // Entries free agents could take and nobody decided on: since when each waits for the lead. One whose
-  // decision ended, or whose step began anew, waits afresh.
+  // The undecided entries of the whole backlog, as just read: since when each waits for the lead. Those
+  // decided on while it was read are not in the answer. One that comes anew (its decision ended, its step
+  // began again, a person spoke on it) waits afresh; one that left the backlog (given, asked of a person,
+  // held) waits no longer, and afresh if it returns.
   waiting(list:Keyed[]){
-   const now=store.now(),out=new Map<Keyed,{since:number,asked:number,asked_at:number|null}>();
+   const now=store.now(),out=new Map<Keyed,Turn>(),here=new Set<string>();
    store.write(()=>{
     for(const e of list){
      let r=row(e);
-     const fresh=!r||(r.decided_at!==null&&r.waiting_since<=r.decided_at)||e.since>r.waiting_since;
-     if(fresh){
+     here.add(key(e.repo,e.number,e.next_role));
+     if(r&&stands(e,r))continue;
+     const from=r?Math.max(r.waiting_since,r.first_asked_at??0):0;
+     if(!r||(r.decided_at!==null&&r.waiting_since<=r.decided_at)||e.since>from||o.personAfter(e.repo,e.number,from)){
       // The decision that ended stays readable (before) until the next one.
       db.run(`INSERT INTO backlog_turn (repo,number,role,waiting_since,asked) VALUES (lower(?1),?2,?3,?4,0)
        ON CONFLICT (repo,number,role) DO UPDATE SET waiting_since=excluded.waiting_since,first_asked_at=NULL,asked_at=NULL,asked=0`,[e.repo,e.number,e.next_role,Math.max(now,(r?.decided_at??0)+1)]);
       r=row(e);
      }
-     out.set(e,{since:r!.first_asked_at??r!.waiting_since,asked:r!.asked,asked_at:r!.asked_at});
+     out.set(e,{first_asked_at:r!.first_asked_at,asked:r!.asked,asked_at:r!.asked_at});
     }
-    // Rows of entries long gone.
-    db.run('DELETE FROM backlog_turn WHERE max(waiting_since,coalesce(asked_at,0),coalesce(decided_at,0))<?',[now-30*86_400_000]);
+    for(const r of db.query<Row,[]>('SELECT * FROM backlog_turn WHERE decision IS NULL OR waiting_since>decided_at').all())
+     if(!here.has(key(r.repo,r.number,r.role)))db.run('DELETE FROM backlog_turn WHERE repo=? AND number=? AND role=?',[r.repo,r.number,r.role]);
+    // A deferral is long over after a month; a skip stands until a person speaks, so it goes only with its item.
+    db.run(`DELETE FROM backlog_turn WHERE decided_at<?1 AND (decision='defer' OR EXISTS (SELECT 1 FROM item i WHERE lower(i.repo)=backlog_turn.repo AND i.number=backlog_turn.number AND i.state<>'open'))`,[now-30*86_400_000]);
    });
    return out;
   },
@@ -122,7 +133,17 @@ export function turns(store:Store,o:{
    store.write(()=>{for(const e of list)db.run('UPDATE backlog_turn SET asked=asked+1,asked_at=?1,first_asked_at=coalesce(first_asked_at,?1) WHERE repo=lower(?2) AND number=?3 AND role=?4',[now,e.repo,e.number,e.next_role])});
   },
   lastAsked:()=>db.query<{at:number|null},[]>('SELECT max(asked_at) AS at FROM backlog_turn').get()?.at??-Infinity,
-  // Free agents ran out, or the backlog did: what was never asked waits afresh when they are free again.
-  ended(){db.run('DELETE FROM backlog_turn WHERE asked=0 AND decision IS NULL')}};
+  // No agent is free: the lead could give nothing, so its time to answer starts again with the next
+  // question. How often it was asked stays, so that an agent that comes and goes is not a question each time.
+  ended(){db.run('UPDATE backlog_turn SET first_asked_at=NULL WHERE first_asked_at IS NOT NULL AND (decision IS NULL OR waiting_since>decided_at)')},
+  // When the next deferral ends by its time or its week, whatever else happens; null without one.
+  nextEnd():number|null{
+   let at:number|null=null;
+   for(const r of db.query<Row,[]>("SELECT * FROM backlog_turn WHERE decision='defer' AND waiting_since<=decided_at").all()){
+    const u:Until|null=r.until?JSON.parse(r.until):null,end=Math.min(u?.at??Infinity,r.decided_at!+longestDeferMs);
+    if(end>store.now()&&(at===null||end<at))at=end;
+   }
+   return at;
+  }};
 }
 export type Turns=ReturnType<typeof turns>;

@@ -1765,8 +1765,10 @@ to answer, `detail` says when the hub gives it itself; `autofill-off`,
 `no-free-slot`, `no-github`, `failed`) and `detail`. It is told when that
 starts and when it changes (free slots, takeable entries, those matched),
 like `hub.low` at most once every 30 seconds with the last change told
-after; `hub.used` says it stopped. Nothing polls: the checks that tell
-`hub.idle` and `hub.low` tell it, and a new or changed item checks too. While
+after; `hub.used` says it stopped. The checks that tell
+`hub.idle` and `hub.low` tell it, and a new or changed item, a person's word
+in an item's room and a lead that comes or goes check too; only while entries
+wait for an answer or a deferral has a time does a timer look again. While
 it lasts the hub is not idle; `hub.idle` is for free agents with nothing
 real to take, which is fine and quiet.
 
@@ -1792,17 +1794,20 @@ ends a deferral too. An entry that comes back says what was decided before
 them in `decided`. Event `backlog.decided {repo, number, role, decision,
 until, why, by}` (private, topic `capacity`).
 
-An entry without an answer is asked again 10, 20, 40 and then every 60
-minutes after the last time; a question comes at most every five minutes, so
-what turns up together is asked together. Between questions `hub.underused`
+One question is about every entry without an answer (30 at most, those asked
+about least first), with a free slot for it or not. It is asked again 10, 20,
+40 and then every 60 minutes after the last time; a question comes at most
+every five minutes, so what turns up together is asked together. A lead that
+is away is asked when it is back. Between questions `hub.underused`
 is told with `ask` null, as news. Schema version 31 adds `backlog_turn`.
 
 ### Auto-fill
 
 The net under the lead. An entry the lead left unanswered for 30 minutes
 after it was first asked (`KINETIC_HUB_LEAD_WAIT`, minutes; `0`: the hub
-never waits) the hub gives itself if it is routine, at most one per free
-slot. A hub with no lead token, or whose lead has been off the bus for five
+gives it on the next check) the hub gives itself if it is routine, at most one
+per free slot. The time starts again when the entry left the backlog and came
+back, when a person spoke on it, and when no agent was free meanwhile. A hub with no lead token, or whose lead has been off the bus for five
 minutes, does not wait. Entries only the lead may give do not hold the slots
 of those the hub may. Routine is:
 

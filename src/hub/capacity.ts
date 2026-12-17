@@ -28,7 +28,11 @@ export type CapacityReport=ReturnType<ReturnType<typeof capacity>['report']>;
 // Events after which what is free, what is open, or the backlog may have changed. Not the busy ones
 // (journal, checkpoints, usage): they change none of them.
 const quiet=new Set(['task.journal','task.checkpoint','task.usage','task.instructed']);
-const relevant=(e:HubEvent)=>!quiet.has(e.type)&&/^(task|node|role|project|item|draft|pr|backlog)\./.test(e.type);
+// In a room only a question (it takes its item out of the backlog) and a person's word (it may bring one back).
+const relevant=(e:HubEvent)=>!quiet.has(e.type)&&(/^(task|node|role|project|item|draft|pr|backlog)\./.test(e.type)
+ ||e.type==='room.message'&&(e.data?.kind==='question'||e.data?.from?.kind==='person'));
+// The most entries one question is about.
+const askMost=30;
 
 type Online={pin:string,name:string|null,account:number|null,free:number,hold:number,chosen:'all'|string[],tools:ReturnType<typeof toolsOf>,drafts?:boolean};
 // Free slots against open tasks (those with a role): the most slots the open tasks can fill, each task
@@ -326,40 +330,47 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     if(stopped)return;
     r=report();
    }
-   const lead=leadThere(),fill=o.autofill,turns=o.backlog?.turns;
-   let top:(MatchedEntry|Left)[]=b?b.entries.filter(e=>e.assign):[];
-   // Every entry free agents may take waits for the lead from now on, shown to it yet or not.
-   const waits=b&&turns?turns.waiting(b.entries.filter(e=>e.takers.length)):null;
-   const opensAt=(e:MatchedEntry)=>lead?(waits?.get(e)?.since??store.now())+leadWaitMs:-Infinity;
-   if(b&&fill&&top.length){
+   const listens=!!o.lead?.(),lead=leadThere(),fill=o.autofill,turns=o.backlog?.turns;
+   if(r.free===0)turns?.ended();
+   const waits=b&&turns?turns.waiting(b.entries):null;
+   // What free agents could take and nobody has answered; decided on while it was read: answered.
+   const open=b?b.entries.filter(e=>e.takers.length&&(!waits||waits.has(e))):[];
+   const now=store.now();
+   // With a lead, its time runs from the first question about an entry, so nothing is given that it was not asked about.
+   const opensAt=(e:MatchedEntry)=>lead?(waits?.get(e)?.first_asked_at??Infinity)+leadWaitMs:-Infinity;
+   let left:(MatchedEntry|Left)[]=open;
+   if(fill&&open.length){
     // Auto-fill first, for what the lead's time has passed on: what it opens is handed out by the pump, whose
     // events check again; this check ends here. Matched to the free slots apart, so that entries only the
     // lead may give do not hold the slots of those the hub may.
-    const late=b.entries.filter(e=>e.takers.length&&opensAt(e)<=store.now()&&fill.routine(e));
+    const late=open.filter(e=>opensAt(e)<=now&&fill.routine(e));
     if(late.length){
-     const f=await fill.fill({entries:o.backlog!.match(late,freeNodes(r)).entries});
+     const f=await fill.fill({entries:o.backlog!.match(late,freeNodes(r)).entries},e=>!turns?.standing(e));
      if(stopped)return;
      if(f.opened.length)return;
     }
-    top=top.flatMap((e):Left[]=>{
+    left=open.flatMap((e):Left[]=>{
      const why=fill.reason(e);
      if(why)return [{...e,not_autofilled:why.not,...why.detail?{detail:why.detail}:{}}];
      // Neither opened nor refused: no longer there.
-     return opensAt(e)<=store.now()?[]:[{...e,not_autofilled:'lead-first',detail:`the hub gives it itself after ${new Date(opensAt(e)).toISOString().slice(0,16)}Z if the lead has not answered`}];
+     if(opensAt(e)<=now)return [];
+     return [{...e,not_autofilled:'lead-first',detail:`the hub gives it itself after ${new Date(Number.isFinite(opensAt(e))?opensAt(e):now+leadWaitMs).toISOString().slice(0,16)}Z if the lead has not answered`}];
     });
    }
-   top=top.slice(0,10);
-   const now=store.now();
    // Entries are told by what they are in the report: the copies above keep repo, number and role.
    const turnOf=(e:MatchedEntry)=>{for(const [k,v] of waits??[])if(k.repo===e.repo&&k.number===e.number&&k.next_role===e.next_role)return v;return null};
    const againAt=(e:MatchedEntry)=>{const t=turnOf(e);return !t||t.asked_at===null?-Infinity:t.asked_at+askAgainMs(t.asked,minuteMs)};
-   const soonest=top.length?Math.max(Math.min(...top.map(againAt)),(turns?.lastAsked()??-Infinity)+askMs):Infinity;
-   const ask=lead&&!!turns&&top.length>0&&soonest<=now;
-   // Nothing else may happen until then: look again when the next question or the lead's time comes.
-   const next=lead&&top.length?Math.min(ask?Infinity:soonest,...b!.entries.filter(e=>e.takers.length&&fill?.routine(e)).map(opensAt).filter(at=>at>now)):Infinity;
-   if(Number.isFinite(next))schedule(Math.max(next-now,delayMs));
-   // Whether the lead went away, and whether for good, shows only when looked at.
-   if(lead&&top.length)schedule(graceMs);
+   // A question is about every entry without an answer, those asked about least first when there are more than
+   // it can hold: one that had to wait for a free slot would be a question of its own later. A lead that is
+   // away is asked when it is back.
+   const soonest=left.length&&listens?Math.max(Math.min(...left.map(againAt)),(turns?.lastAsked()??-Infinity)+askMs):Infinity;
+   const ask=!!turns&&soonest<=now;
+   const top=ask?left.map((e,i)=>({e,i,n:turnOf(e)?.asked??0})).sort((a,b)=>a.n-b.n||a.i-b.i).slice(0,askMost).map(x=>x.e):left.filter(e=>e.assign).slice(0,10);
+   // Nothing else may happen until then: look again when the next question is due, the lead's time is over, a
+   // deferral ends by its time, or a lead that went away has been gone for good.
+   const next=Math.min(ask?Infinity:soonest,...lead?open.filter(e=>fill?.routine(e)).map(opensAt).filter(at=>at>now):[],turns?.nextEnd()??Infinity);
+   if(Number.isFinite(next))schedule(Math.min(Math.max(next-now,delayMs),86_400_000));
+   if(lead&&!listens&&open.length)schedule(Math.max(goneSince!+graceMs-now,delayMs));
    const underused=!!b&&r.free>0&&r.queue.takeable===0&&top.length>0;
    // Idle: free with nothing real to take. Free beside takeable backlog is underused, not idle.
    const idleNow=r.idle&&!underused;
@@ -384,13 +395,13 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
       store.write(emit=>emit('hub.underused','hub',{free:r.free,takeable_backlog:b!.takeable,fillable:b!.fillable,backlog_total:b!.total,...asks,top},false));
       if(ask){
        turns!.asked(top);
-       schedule(Math.min(askAgainMs(1,minuteMs),leadWaitMs||Infinity));
+       // The next question and the end of the lead's time are worked out from what was just asked.
+       schedule(delayMs);
       }
      }
     }
    }else if(under!==null){
     under=null;
-    turns?.ended();
     store.write(emit=>emit('hub.used','hub',{free:r.free,running:r.running,takeable_backlog:b?.takeable??0,reason:r.free===0?'no-free':r.queue.takeable>0?'queue':'no-backlog'},false));
    }
    // hub.low is about open work that free agents cannot take (a requirement they lack, a project they did
@@ -407,7 +418,8 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   const off=store.listen(e=>{if(relevant(e))schedule(delayMs)});
   // Whatever the log last said may be stale after a restart: look once.
   schedule(delayMs);
-  return {check,stop(){stopped=true;off();if(timer)clearTimeout(timer);timer=null}};
+  // look: something the log does not say may have changed (the lead came or went).
+  return {check,look:()=>schedule(delayMs),stop(){stopped=true;off();if(timer)clearTimeout(timer);timer=null}};
  }
  return {report,watch,full,backlog:backlogFor};
 }

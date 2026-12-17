@@ -124,6 +124,8 @@ test('the lead stays silent: after its wait the hub gives the routine entries, a
   issue(50,'Crash');
   await h.hub.start();await node(h,1);
   await until(()=>asks(h).length===1);
+  // One question about all of them, though one slot is free.
+  expect(asks(h)[0]).toMatchObject({free:1,ask:{entries:11}});
   expect(asks(h)[0].top[0].not_autofilled).toBe('lead-decides');
   await Bun.sleep(150);
   expect(events(h,'action.autofill')).toEqual([]);
@@ -155,4 +157,104 @@ test('without a lead the hub does not wait: no lead token, or one whose lead has
   await until(()=>events(none.h,'action.autofill').length===1);
   expect(asks(none.h)).toEqual([]);
  }finally{await none.h.stop()}
+});
+
+const person=(h:StartedHub,n:number,text:string)=>h.hub.store.write(emit=>emit('room.message',`#octo/project/${n}`,{from:{kind:'person',login:'erin'},kind:'message',text,mentions:[]},true));
+
+test('on a hub where nothing else happens: a deferral ends at its time, a person\'s word in the room is heard, and a lead that comes back is asked',async()=>{
+ const {gh,h,issue,decide,token,lead}=await world({graceMs:60});
+ try{
+  issue(1,'Crash');
+  await h.hub.start();h.hub.projects.autofill(repo,false);await node(h,1);
+  await until(()=>asks(h).length===1);
+  await decide({number:1,decision:'defer',until:[new Date(Date.now()+700).toISOString()],why:'In a moment.'});
+  await Bun.sleep(300);expect(asks(h).length).toBe(1);
+  await until(()=>asks(h).length===2,2000);
+  expect(asks(h)[1].top[0].was).toMatchObject({decision:'defer',why:'In a moment.'});
+  await decide({number:1,decision:'skip',why:'As documented.'});
+  await Bun.sleep(100);expect(asks(h).length).toBe(2);
+  person(h,1,'It is not documented.');
+  await until(()=>asks(h).length===3,2000);
+  // Away past its grace: nobody is asked; back: asked at once, about what came meanwhile too.
+  await lead!.close();
+  await Bun.sleep(200);
+  issue(2,'Other crash');
+  await h.webhook('issues',gh.payload('opened',repo,2,{sender:erin}));
+  await Bun.sleep(200);expect(asks(h).length).toBe(3);
+  const again=await h.connect(token);await again.request('subscribe',{topics:['capacity','rooms']});
+  await until(()=>asks(h).length===4,2000);
+  expect(numbers(asks(h)[3]).sort()).toEqual([1,2]);
+ }finally{await h.stop()}
+});
+
+test('a decision made while the hub reads the backlog stands',async()=>{
+ const other='octo/zeta';
+ const {gh,h,issue,decide,token}=await world();
+ try{
+  gh.addRepo(9,{id:101,full_name:other});
+  issue(1,'Crash');gh.items.get(other)!.push({number:5,title:'Elsewhere',labels:[],user:erin});
+  await h.hub.start();await node(h,2);
+  await until(()=>asks(h).length>=1);
+  // Read by hand as the watcher does: the list first, the decision, then what it does with the list.
+  const b=h.hub.store,l=(await import('./backlog')).backlog(b,h.hub.coord),read=await l.list();
+  await decide({number:1,decision:'skip',why:'Not ours.'});
+  const e=read.entries.find(e=>e.number===1);
+  const one=e??{repo,number:1,next_role:'triage',since:0};
+  expect(l.turns.waiting([one as any]).size).toBe(0);
+  expect((await h.tool(token,'backlog',{})).excluded.decided).toBe(1);
+ }finally{await h.stop()}
+});
+
+test('a person asked first: an untouched issue can be asked about, and their answer gives the lead its time again before the hub acts',async()=>{
+ const {h,issue,token}=await world({leadWaitMs:500});
+ try{
+  issue(1,'Crash');
+  await h.hub.start();await node(h,1);
+  await until(()=>asks(h).length===1);
+  const q=await h.tool(token,'ask',{room:'#octo/project/1',who:'erin',text:'Is this still wanted?'});
+  expect(q.room).toBe('#octo/project/1');
+  await Bun.sleep(900);
+  expect(events(h,'action.autofill')).toEqual([]);
+  expect((await h.tool(token,'backlog',{})).excluded.asked).toBe(1);
+  h.hub.store.write(emit=>emit('room.message','#octo/project/1',{from:{kind:'person',login:'erin'},kind:'answer',reply_to:q.question,text:'No, leave it as it is.',mentions:[]},true));
+  await until(()=>asks(h).length===2,2000);
+  expect(asks(h)[1].ask).toEqual({entries:1,again:0});
+  await Bun.sleep(200);
+  expect(events(h,'action.autofill')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('agents that were gone for long: the entry is a question again, not the hub\'s to give at once',async()=>{
+ const {h,issue}=await world({leadWaitMs:600,minuteMs:20});
+ try{
+  issue(1,'Crash');
+  await h.hub.start();const c=await node(h,1);
+  await until(()=>asks(h).length===1);
+  await c.request('ready',{agents:0,projects:'all'});
+  await Bun.sleep(900);
+  const n=asks(h).length;
+  await c.request('ready',{agents:1,projects:'all'});
+  await until(()=>asks(h).length>n,2000);
+  expect(events(h,'action.autofill')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('deferred until an item given right after: the end of that work brings it back; a skip outlives a month',async()=>{
+ const {h,issue,decide,token,pass}=await world();
+ try{
+  for(const n of [1,2,3])issue(n,`Crash ${n}`);
+  await h.hub.start();
+  await decide({number:2,decision:'defer',until:['#1'],why:'After #1.'},{number:3,decision:'skip',why:'Not ours.'});
+  const open=async()=>(await h.tool(token,'backlog',{})).entries.map((e:any)=>e.number);
+  expect(await open()).toEqual([1]);
+  const c=await node(h,1);
+  await h.tool(token,'item_give',{repo,number:1,role:'triage',why:'First.'});
+  expect(await open()).toEqual([]);
+  await finish(c,'Cannot reproduce.');
+  expect(await open()).toEqual([2]);
+  pass(40*86_400_000);
+  h.hub.store.write(emit=>emit('project.looked',repo,{},false));
+  await Bun.sleep(200);
+  expect(await open()).not.toContain(3);
+ }finally{await h.stop()}
 });

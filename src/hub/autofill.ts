@@ -51,7 +51,8 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
  const routine=(e:MatchedEntry)=>{const r=reason(e);return !r||r.not==='no-free-slot'||r.not==='overlaps'&&e.waits_for!==undefined&&!e.overlaps.length};
  // Opens what it may of a backlog report matched to free agents. Returns the tasks opened and the
  // entries with a free slot (or a taker) it left, each with why.
- async function fill(b:Pick<BacklogReport,'entries'>){
+ // open: whether an entry still waits for an answer; asked again before each, since what comes before takes time.
+ async function fill(b:Pick<BacklogReport,'entries'>,open:(e:MatchedEntry)=>boolean=()=>true){
   const opened:{repo:string,number:number,role:string,step:string,task:number}[]=[];
   const left:Left[]=[];
   for(const e of b.entries){
@@ -59,7 +60,7 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
    const r=reason(e);
    if(r){left.push({...e,not_autofilled:r.not,...r.detail?{detail:r.detail}:{}});continue}
    // Checked again right before it opens: a give or a rule may have come first.
-   if(isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length)continue;
+   if(isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||!open(e))continue;
    const why=`Auto-fill from the backlog: ${e.why}`.slice(0,500);
    try{
     coord.pendWhy(e.repo,e.number,e.next_role,why);

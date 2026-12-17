@@ -36,7 +36,10 @@ export type Peer={
  session?:{id:string,csrf:string,login:string,account:number},
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
 };
-export type BusOptions={pingMs?:number,proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
+export type BusOptions={pingMs?:number,
+ // A lead token began or stopped listening for what the hub asks it (capacity.ts).
+ onLead?:(listens:boolean)=>void,
+ proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
  access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,settings?:ProjectSettings,rules?:Rules,
@@ -146,8 +149,9 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  const leadOnline=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('rooms')||ws.data.topics.has('all')));
  // Whether a lead token itself listens, whatever operators' tools are connected: the one whose turn the backlog is (turns.ts).
  const leadListens=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('capacity')||ws.data.topics.has('all'))&&tokenScope(db,ws.data.name!)==='lead');
- let leadWas=false;
+ let leadWas=false,listened=false;
  function presence(){
+  if(leadListens()!==listened){listened=!listened;options.onLead?.(listened)}
   const now=leadOnline();
   if(now===leadWas)return;
   leadWas=now;

@@ -8,7 +8,7 @@ import {hashToken,parseContext as parseContextOf,parseRequires} from './coordina
 import {api as restApi} from './api';
 import {Refused,type Attempt,type Coordinator} from './coordinator';
 import {mediaType,readText} from './http';
-import {RoomError,roomOfTask,toMessage,type Message,type Rooms,type Speaker} from './rooms';
+import {createRoom,itemOf,itemRoom,RoomError,roomOfTask,toMessage,type Message,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {createTokenLogged,mute,revokeTokenLogged,scopeOf,setTokenGithubLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
 import {ItemsError,type ItemState,type ProjectItems} from './project-items';
@@ -701,6 +701,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      const task=a.task===undefined?undefined:id(a.task);
      const room=typeof a.room==='string'?a.room:task!==undefined?roomOfTask(db,task):null;
      if(!room)throw new ToolError('Give room, or task');
+     // The room of an item no task has touched yet is made with the first question about it: an untriaged issue may need a person's word first.
+     const item=itemOf(room.toLowerCase());
+     if(item&&c.kind==='brain'&&db.query('SELECT 1 FROM projects WHERE lower(full_name)=? AND active=1').get(item.repo))store.write(emit=>createRoom(emit,store,itemRoom(item.repo,item.number),false));
      const r=check['room.ask']({room,who:a.who,text:a.text,...a.options!==undefined?{options:a.options}:{}});
      if(!r)throw new ToolError('who is a login, operators or maintainers; text 1 to 16384 bytes; options 1 to 8, each a label of 1 to 200 characters or {label, detail?, recommended?} (detail at most 2000, at most one recommended), labels different');
      q=rooms.ask(speaker(c),room,r.who,r.text,{...r.options?{options:r.options}:{},...task!==undefined?{task}:{}});
