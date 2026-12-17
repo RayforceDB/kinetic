@@ -1196,9 +1196,12 @@ part of every handoff. Operators and the lead may create more rooms
   that is a person's, other than as its answer, leaves the question open.
 - **Who decides.** Whoever reads a room may reply in it. The hub's questions
   about a draft (rounds, trying again) are decided by the lead, an operator,
-  or a maintainer of the project; one the lead passed on also by the person
-  it names. Anyone else's reply is said in the room (`undecided`), decides
-  nothing and leaves the question open.
+  or a maintainer of the project, also when the lead passes them on: `ask
+  {passes}` refuses to put one to anybody else. An agent's question the lead
+  passed on is decided by the person it names too. Anyone else's reply is
+  said in the room (`undecided`), decides nothing and leaves the question
+  open; so does a maintainer's while GitHub cannot be asked who they are:
+  answer again.
 - **Choices.** When a decision is a choice between alternatives, the asker
   gives `options`: 1 to 8, each `{label, detail?, recommended?}` (a label
   of at most 200 characters, the button; a detail of at most 2000, what it

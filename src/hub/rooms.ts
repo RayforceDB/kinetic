@@ -4,7 +4,7 @@ import type {Emit,HubEvent,Store} from './store';
 import type {Access} from './access';
 import {tokenSender,type TokenScope} from './tokens';
 import {itemOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
-import {addressesPerson,settling} from './settle';
+import {addressesPerson,repliedSql,settling} from './settle';
 export {repliedSql} from './settle';
 import {deriveChoices,findChoice,isChoices,toChoices,type Choice} from '../shared/choices';
 export {itemOf,itemRoom,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
@@ -531,13 +531,20 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  const answered=(name:string,seq:number)=>!!db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.reply_to')=? AND json_extract(data,'$.kind')='answer' AND json_extract(data,'$.undecided') IS NULL").get(name,seq,seq);
  // A person answered what the lead passed on: the same answer, in their name, to the question it came from.
  store.listen(e=>{
-  if(e.type!=='room.message'||e.data.kind!=='answer'||e.data.undecided||typeof e.data.reply_to!=='number')return;
+  if(e.type!=='room.message'||!(e.data.kind==='answer'||e.data.kind==='message'&&e.data.from?.kind==='person')||e.data.undecided||typeof e.data.reply_to!=='number')return;
   const asked=message(e.data.reply_to),q=asked?.passes!==undefined?message(asked.passes):null;
   if(!q||answered(q.room,q.seq))return;
   const choice=typeof e.data.choice==='string'&&q.options?findChoice(q.options,e.data.choice)?.label:undefined,task=taskOfMessage(q);
   const m=toMessage(store.write(emit=>emit('room.message',q.room,{from:e.data.from,kind:'answer',text:e.data.text,mentions:[],reply_to:q.seq,...choice!==undefined?{choice}:{},...task!==null&&itemOf(q.room)?{task}:{}},room(q.room)?.public===1)));
   const to=recipients(m,undefined,q).agents;
   if(to.length)for(const f of deliverers)try{f(m,to)}catch{}
+ });
+
+ // A question is answered, so whatever else the lead made of it for people is over: their lists lose it too.
+ store.listen(e=>{
+  if(e.type!=='room.message'||e.data.kind!=='answer'||e.data.undecided||typeof e.data.reply_to!=='number')return;
+  const copies=db.query<{seq:number},[string,number]>(`SELECT q.seq FROM event q WHERE q.subject=? AND q.type='room.message' AND json_extract(q.data,'$.passes')=? AND NOT ${repliedSql('q')}`).all(e.subject,e.data.reply_to);
+  if(copies.length)store.write(emit=>{for(const c of copies)emit('room.message',e.subject,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',text:`No answer is needed any more: message ${e.seq} answered it.`,mentions:[],reply_to:c.seq},room(e.subject)?.public===1)});
  });
 
  // Who a message would reach if this speaker posted it now (the board's composer); nothing is posted.
@@ -645,6 +652,13 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return post(who,name,text,{kind:'question',mentions:[address],...o.options?{options:o.options}:{},...o.task!==undefined?{task:o.task}:{},...o.proposal?{proposal:o.proposal}:{},...o.passes!==undefined?{passes:o.passes}:{}});
  }
 
+ // Whether a person (a login, operators or maintainers) decides what the hub asks about a draft in this room; asks GitHub.
+ async function decides(to:string,name:string):Promise<boolean>{
+  const login=to.replace(/^@/,''),repo=itemOf(resolve(name))?.repo;
+  if(!access||['operators','maintainers'].includes(login.toLowerCase()))return true;
+  return access.operator({kind:'person',login,account:null})||!!repo&&access.maintainer(login,repo);
+ }
+
  // A topic a person or the lead posts into, in an item's room: a task on that item (its agent gets
  // the message as part of its conversation). Throws when it is not one.
  function topic(name:string,task:number){
@@ -653,7 +667,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return task;
  }
 
- return {canRead,post,read,list,answer,room,waiting,message,recipients,live,route,ask,resolve,settle,topic,
+ return {canRead,post,read,list,answer,room,waiting,message,recipients,live,route,ask,decides,resolve,settle,topic,
   /** Hears every message posted with the running attempts it goes to (the bus pushes it to their nodes). */
   onDeliver(f:(m:Message,to:Recipient[])=>void){deliverers.add(f);return ()=>{deliverers.delete(f)}},
   /** Pushes a message already in the log to running attempts (the coordinator's instructions to a working agent). */

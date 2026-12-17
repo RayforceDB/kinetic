@@ -714,6 +714,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      if(item&&c.kind==='brain'&&db.query('SELECT 1 FROM projects WHERE lower(full_name)=? AND active=1').get(item.repo))store.write(emit=>createRoom(emit,store,itemRoom(item.repo,item.number),false));
      const r=check['room.ask']({room,who:a.who,text:a.text,...a.options!==undefined?{options:a.options}:{}});
      if(!r)throw new ToolError('who is a login, operators or maintainers; text 1 to 16384 bytes; options 1 to 8, each a label of 1 to 200 characters or {label, detail?, recommended?} (detail at most 2000, at most one recommended), labels different');
+     // A question of the hub's about a draft goes only to somebody whose answer decides it: to anyone else it would stay open for good.
+     if(a.passes!==undefined&&rooms.message(Number(a.passes))?.about&&!await rooms.decides(r.who,room))
+      throw new ToolError(`${r.who} neither maintains this project nor operates the hub, so their answer would not decide message ${a.passes}: ask maintainers, operators or one of them by name; or ask ${r.who} what you need to know without passes, and answer it yourself`);
      q=rooms.ask(speaker(c),room,r.who,r.text,{...r.options?{options:r.options}:{},...task!==undefined?{task}:{},...a.passes!==undefined?{passes:Number(a.passes)}:{}});
      if(task!==undefined){const t=coord.task(task);if(t&&(t.state==='assigned'||t.state==='waiting'))coord.waiting(task,t.attempts,q.seq)}
     }
