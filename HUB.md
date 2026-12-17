@@ -812,8 +812,10 @@ or the MCP tool `labels_cleanup {repo, apply?}` (operator tokens only). It
 lists every `kinetic` and `kinetic:*` label the repository defines, each with
 the items, open and closed, that carry it (as far as GitHub lists them:
 `truncated` past 1000). With `apply` it deletes those label definitions,
-which takes each off every item with one call per label instead of an
-`unlabeled` event per item; a done run writes a private
+which takes each off every item with one call per label. GitHub still
+records the removal in each such item's timeline (an `unlabeled` event per
+label) and sends the hub an `unlabeled` webhook per label and item, which
+Kinetic only records: expect that once per repository. A done run writes a private
 `action.labels_cleanup {repo, deleted, items}`. The answer says exactly what
 was, or would be, done (`{repo, applied, labels: [{name, items, truncated,
 deleted}], items, note}`). No other label is touched.

@@ -219,7 +219,8 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
   // Kinetic's labels from before 1.5.0, taken away (HUB.md, Upgrading to 1.5): every `kinetic` and
   // `kinetic:*` label the repository defines, with the items (open and closed, as far as GitHub lists them)
   // that carry it. Dry run by default; apply deletes each label definition, which takes it off every item
-  // with one call per label rather than an unlabeled event per item. Other labels are never touched.
+  // with one call per label. GitHub still records an unlabeled event in each such item's timeline (and
+  // sends an unlabeled webhook per item). Other labels are never touched.
   async labelsClean(repo:string,apply=false){
    const p=project(repo);
    need();
