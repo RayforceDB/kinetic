@@ -1,4 +1,5 @@
 import {unavailableUpdates,type UpdateControl} from './update-control';
+import {graph,GraphError,KINDS as GRAPH_KINDS} from './graph';
 import type {RequestNode} from './node-requests';
 import {cleanupResult,validPlan} from '../shared/cleanup';
 import {isResources} from '../shared/resources';
@@ -79,6 +80,7 @@ const instructionsHelp='Plain sentences in three parts: Goal (what this task is 
 class Already{constructor(readonly value:Record<string,unknown>){}}
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
+ const kg=graph(store);
  const {db}=store,rest=restApi(db);
  const restJson=async(path:string)=>(await rest(new Request(options.origin+path))!.json());
  const id=(v:unknown)=>{const n=typeof v==='number'?v:typeof v==='string'&&/^\d{1,15}$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n))throw new ToolError('Give a task id');return n};
@@ -678,6 +680,23 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!Array.isArray(a.decisions)||!a.decisions.length||a.decisions.length>30)throw new ToolError('decisions is a list of 1 to 30');
     return options.backlog.decide(a.decisions.map((d:any)=>({repo:repoArg(d?.repo),number:numberArg(d?.number),decision:d.decision,until:d.until,why:d.why})),by(c)!);
    }},
+  'link':{description:'Draws an edge of the work graph between two items (owner/repo#12, any project) or tasks (task:345). kind: blocks (the second waits: the backlog gives no work on an item while an open item or a live task blocks it, and says so as reason blocked; a cycle of blocks edges is refused), part-of (a piece of a larger piece of work), fixes, supersedes, duplicates or relates. why in a sentence. Drawing an edge that is there updates its why. Answers the edge.',
+   inputSchema:obj({from:S,to:S,kind:{type:'string',enum:[...GRAPH_KINDS]},why:{type:'string',description:'In a sentence, at most 500 characters'}},['from','to','kind','why']),
+   run:(a,c)=>{
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators draw the work graph');
+    try{return {edge:kg.link({from:String(a.from),to:String(a.to),kind:String(a.kind),why:String(a.why??''),by:c.name})}}
+    catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}
+   }},
+  'unlink':{description:'Removes an edge of the work graph that link drew (from, to, kind). Answers removed: whether there was one.',
+   inputSchema:obj({from:S,to:S,kind:{type:'string',enum:[...GRAPH_KINDS]}},['from','to','kind']),
+   run:(a,c)=>{
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators draw the work graph');
+    try{return {removed:kg.unlink({from:String(a.from),to:String(a.to),kind:String(a.kind),by:c.name})}}
+    catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}
+   }},
+  'graph':{description:'The work graph around an item (owner/repo#12) or a task (task:345), to depth links (default 2, at most 5): every edge (drawn by link, and those the hub\'s own records say, marked derived: a subtask\'s parent, the tasks on an item, a draft\'s pull request fixing its issue), whether each vertex is open, held_by (open vertices whose blocks edges hold it back now) and waits_for (everything upstream of it by blocks edges, open or not).',
+   inputSchema:obj({ref:S,depth:I},['ref']),
+   run:a=>{try{return kg.around(String(a.ref),typeof a.depth==='number'?a.depth:2)}catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}}},
   'nodes_list':{description:'Every node, as the board\'s Nodes view shows it: owner, name, version, online, hold, agents offered and its limit, paused and why, chosen projects, each coding-agent CLI with its state, the model chosen for it and the one it last ran on, the tasks running (with their models), usage today and in total, the last week\'s outcomes, and updates: latest (the newest release), update_available, update (mode auto|off, updater attached, state current|available|draining|updating) and updated (from, at). Nodes replaced by a reinstall on the same machine (replaced_by: the node that took their place) or forgotten are left out unless replaced is true.',
    inputSchema:obj({replaced:B}),run:a=>{if(!options.nodes)throw new ToolError('Not available');return {nodes:options.nodes.list({kind:'lead'},{replaced:a.replaced===true})!.nodes}}},
   'node_cleanup':{description:'Preview one batch of completed managed scratch on a node. If more is true, request another preview after handling this batch, even for zero matches. Supply the returned preview ID only to apply that one plan. Never retry ambiguous deletion.',

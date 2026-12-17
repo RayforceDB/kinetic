@@ -1,4 +1,5 @@
 import {takes,type Coordinator} from './coordinator';
+import {graph,itemRef} from './graph';
 import {defaultRole} from './github-events';
 import {defaultRounds,latestRevision,liveDraft,parseCi,roundsUsed,type Draft,type Drafts} from './drafts';
 import type {Item,ProjectItems} from './project-items';
@@ -73,7 +74,7 @@ export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:nu
 // Why an open item of an active project has no entry (HUB.md, Backlog, Accounted for): every open item is
 // either an entry or accounted for with one of these, never silently missing.
 export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'github-draft'|'draft-pull'|'chain-link'|'fixed-by'
- |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'unclassified';
+ |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'blocked'|'unclassified';
 // ref: the item it is accounted to (the pull request that fixes an issue, the tip of a chain, a draft's issue).
 export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number};
 // The counts kept as excluded (before 1.8) for the reasons they named.
@@ -104,6 +105,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // A project's open items are read again from GitHub at most this often, and no sooner than minMs after a webhook said they changed.
  refreshMs?:number,minMs?:number,log?:(line:Record<string,unknown>)=>void}={}){
  const {db}=store,log=o.log??(()=>{});
+ const kg=graph(store);
  const refreshMs=o.refreshMs??5*60_000,minMs=o.minMs??30_000,rounds=o.rounds??defaultRounds,reads=o.reads??10;
  const snaps=new Map<string,{items:Item[],at:number,truncated:boolean}>();
  // When the hub first listed an item without GitHub's created_at (or an item.opened): its waiting starts there.
@@ -553,6 +555,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const decided:Decided[]=[];
   const all:BacklogEntry[]=[],accounted:Accounted[]=[];
   const per:BacklogReport['projects']=[];
+  // What the work graph holds back (graph.ts): an item with an open blocks edge into it gets no work.
+  const held=kg.holders();
   // pr_status reads from GitHub in this pass, for every project together.
   const budget={left:reads};
   for(const p of projects){
@@ -577,6 +581,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     const entries=x.filter(y=>y.entry).map(y=>y.entry!);
     const acct=x.find(y=>y.account)?.account;
     if(!entries.length){account(acct??{reason:'unclassified',detail:'no step and no reason found: a gap in the backlog to report'});continue}
+    const by=held.get(itemRef(repo,i.number));
+    if(by?.length){account({reason:'blocked',detail:`waits for ${by.map(r=>r.replace(/^item:/,'')).join(', ')} (graph: blocks), which ${by.length>1?'are':'is'} still open`});continue}
     let listed=0;const standing:Was[]=[];
     for(const e of entries){
      const st=turns.standing(e);
