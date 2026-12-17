@@ -1,7 +1,18 @@
 # Kinetic hub image. Build from the repository root:
 #   docker build -f packaging/hub/Dockerfile -t kinetic-hub .
 # Configuration lives in /etc/kinetic-hub/hub.env (mount it, see HUB.md);
-# the database in the /var/lib/kinetic-hub volume.
+# the database in the /var/lib/kinetic-hub volume (hub.rdb, beside a hub.db from before 1.10).
+
+# The database engine: Rayforce's shared library, built from the source rayforce.json pins
+# (scripts/rayforce.sh), for the platform being built, portable across that platform's CPUs.
+FROM mirror.gcr.io/library/debian:bookworm-slim AS rayforce
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git make gcc libc6-dev \
+ && rm -rf /var/lib/apt/lists/*
+ARG TARGETARCH
+COPY rayforce.json /build/rayforce.json
+COPY scripts/rayforce.sh /build/scripts/rayforce.sh
+RUN sh /build/scripts/rayforce.sh /out "$([ "$TARGETARCH" = arm64 ] && echo armv8-a || echo x86-64-v2)"
 
 FROM mirror.gcr.io/oven/bun:1.4.4 AS build
 WORKDIR /src
@@ -19,6 +30,7 @@ RUN bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfi
 # glibc and libstdc++, no shell, uid 65532.
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /out/kinetic-hub /usr/local/bin/kinetic-hub
+COPY --from=rayforce /out/librayforce.so /usr/local/lib/kinetic/librayforce.so
 COPY --from=build --chown=65532:65532 /out/state /var/lib/kinetic-hub
 COPY --from=build --chown=65532:65532 /out/config /etc/kinetic-hub
 USER 65532:65532

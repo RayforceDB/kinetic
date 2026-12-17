@@ -69,8 +69,19 @@ for target in linux-x64-baseline linux-arm64; do
     (cd "$build_dir" && checksum "$asset") >> "$build_dir/SHA256SUMS"
 done
 
+# The hub's database engine for a hub run from the binary (HUB.md, Quick start (systemd)): Rayforce's
+# library for each platform, built beforehand into KINETIC_RAYFORCE_LIBS (release.yml builds it with
+# the image's rayforce stage). Without it the release has no library files.
+if [ -n "${KINETIC_RAYFORCE_LIBS:-}" ]; then
+    for arch in x64 arm64; do
+        cp "$KINETIC_RAYFORCE_LIBS/librayforce-linux-$arch.so" "$build_dir/"
+        (cd "$build_dir" && checksum "librayforce-linux-$arch.so") >> "$build_dir/SHA256SUMS"
+    done
+fi
+
 mkdir -p "$output_dir"
 rm -f "$output_dir/SHA256SUMS"
 mv "$build_dir"/kinetic "$build_dir"/kinetic-* "$build_dir"/install.sh "$output_dir/"
+for lib in "$build_dir"/librayforce-*.so; do [ -f "$lib" ] && mv "$lib" "$output_dir/"; done
 mv "$build_dir/SHA256SUMS" "$output_dir/"
 printf 'Release files for %s are in %s\n' "$version" "$output_dir"
