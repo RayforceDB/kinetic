@@ -3,6 +3,37 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.9.0
+
+- **A draft is brought up to its base by a round that can succeed.** Its base
+  commit was fixed when the draft began: a round told to merge the current
+  base made a patch against the old commit that carried the base's own
+  changes, and so conflicted again. Now the hub merges the revision into the
+  newer commit itself, marks the conflicts, and the round starts there; the
+  draft's base moves with its revision, and on its pull request the revision
+  is a merge commit. A round that made no revision is asked about once (try
+  again, or leave it), the lead first. Nodes need no update.
+- **A conflict is what a three-way merge says.** The hub compared a patch to
+  the moved base line by line at fixed places, so any change above it in a
+  file counted as a conflict.
+- **Such rounds take none of the draft's writer rounds, and nobody is asked
+  for them.** Those given before are no longer counted, and the questions
+  about them are withdrawn as the hub starts.
+- **Questions to `@operators` and `@maintainers` are the lead's first.**
+  While a lead listens, an agent's question to them and the hub's about
+  rounds and checks go to the lead, and are on "Needs you" only after 30
+  minutes without an answer (`KINETIC_HUB_LEAD_WAIT`), or when the lead puts
+  them to a person: `ask` has `passes`, the question it passes on, and the
+  person's answer answers both. A question to someone by name is theirs at
+  once. A lead's plain reply to a question that came to it first is its
+  answer; what it says under a person's leaves that open (before, any reply
+  took a question off every list).
+- A patch that stops short of a file's end no longer adds a newline there.
+- **The lead may grant writer rounds**, as many again as a draft's budget;
+  past them people decide. The question offers *One more round* and *No more
+  rounds*; before, any answer granted one. It leaves every list when the
+  draft closes.
+
 ## 1.8.3
 
 - `draft_publish {supersedes: [N, ...]}`: a consolidation's first

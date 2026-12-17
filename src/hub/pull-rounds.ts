@@ -5,7 +5,7 @@ import type {GitHubApp} from './github-app';
 import {failing} from './item-events';
 import {coordinatorBody,type ProjectItems} from './project-items';
 import {isPaused} from './registry';
-import {createRoom,itemOf,projectRoom} from './rooms';
+import {createRoom,itemOf,leadFirst,projectRoom} from './rooms';
 import {isWriter,type Rules} from './rules';
 import type {Emit,Store} from './store';
 import {draftById,draftOfPull,draftRoom,latestRevision,liveDraft,parseCi,type Draft,type Drafts} from './drafts';
@@ -122,7 +122,7 @@ export function render(kind:'review'|'checks',f:Findings,budget:number,nonce=ran
  return {text,items};
 }
 
-export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,items:ProjectItems|null,rules:Rules,drafts:Drafts,log?:(line:Record<string,unknown>)=>void}){
+export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,items:ProjectItems|null,rules:Rules,drafts:Drafts,leadFirst?:()=>number,log?:(line:Record<string,unknown>)=>void}){
  const {db}=store,{rules,drafts}=o,log=o.log??(()=>{});
  const items=()=>{if(!o.items)throw new Refused('invalid','This hub does not act as a GitHub App');return o.items};
  const work=new Set<Promise<unknown>>(),chains=new Map<string,Promise<unknown>>();
@@ -140,7 +140,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
  const say=(emit:Emit,d:Draft,text:string,x:{kind?:'note'|'question',mentions?:string[],task?:number}={})=>{
   const room=draftRoom(db,d)!;
   createRoom(emit,store,room,false);
-  return emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:x.kind??'note',text,mentions:x.mentions??[],...x.task!==undefined&&itemOf(room)?{task:x.task}:{}},false);
+  return emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:x.kind??'note',text,mentions:x.mentions??[],...x.kind==='question'?leadFirst(o.leadFirst?.()??0,store.now()):{},...x.task!==undefined&&itemOf(room)?{task:x.task}:{}},false);
  };
  const setCi=(emit:Emit,d:Draft,ci:Ci)=>{
   db.run('UPDATE draft SET ci=?,updated_at=? WHERE id=?',[JSON.stringify(ci),store.now(),d.id]);
@@ -265,7 +265,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   });
  }
 
- // Asks the project's maintainers and the operators about the draft's checks, once per state of them.
+ // Asks the project's maintainers and the operators about the draft's checks, once per state of them; the lead first (rooms.ts).
  function askAboutChecks(emit:Emit,d:Draft,text:string){
   return say(emit,d,`@operators and the maintainers of ${d.repo}: ${text}`,{kind:'question',mentions:['operators','maintainers']}).seq;
  }
@@ -437,7 +437,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   store.write(emit=>{
    const room=projectRoom(repo);
    createRoom(emit,store,room,true);
-   const q=emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'question',mentions:['operators','maintainers'],
+   const q=emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'question',mentions:['operators','maintainers'],...leadFirst(o.leadFirst?.()??0,store.now()),
     text:`@operators and the maintainers of ${repo}: the checks of ${branch} fail at ${sha.slice(0,12)} (${failingNames.join(', ')||'checks'}). `+
      'Kinetic opens no work on the default branch by itself: open an issue for it (and give it to agents), fix it yourselves, re-run the checks, or leave it.'},false);
    emit('project.ci_failed',repo,{repo,branch,sha,failing:failingNames,question:q.seq},false);

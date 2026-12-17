@@ -138,9 +138,11 @@ export function createHub(options:Options){
   const installed=store.write(emit=>installRules(options.db,now(),(type,subject,data)=>{emit(type,subject,data,false)}));
   if(installed.length)log({level:'info',job:'rules',catalog:installed});
  }
+ // How long a question to people is the lead's first: while a lead hears its room, as long as a backlog entry is its own.
+ const leadWait=()=>bus.leadHears()?options.idle?.leadWaitMs??30*60_000:0;
  const operators=new Set([...options.operators??[]].map(o=>o.toLowerCase()));
  const acl=makeAccess(options.db,app,operators,{now,log});
- const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl);
+ const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl,{leadFirst:()=>leadWait()});
  // Which task and item rooms are active, worked out again as the hub starts (settle.ts).
  const swept=rooms.settle.sweep();
  if(swept.settled||swept.active)log({level:'info',job:'rooms',...swept});
@@ -152,7 +154,7 @@ export function createHub(options:Options){
   onLogout:id=>bus.dropSession(id)});
  const rounds=options.drafts?.rounds??defaultRounds;
  const pipeline=makeRules(store,coord,app,log,rounds);
- const draftsApi=makeDrafts(store,{rounds,access:acl,contributors:coord.contributors,
+ const draftsApi=makeDrafts(store,{rounds,leadFirst:leadWait,access:acl,contributors:coord.contributors,
   willPublish:(d,s)=>options.autopublish!==false&&willAutopublish(options.db,d.repo,s),
   required:(d,last)=>pipeline.required({...pipeline.draftItem(d,last),kinetic:false}).then(r=>r.map(x=>x.role))});
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
@@ -163,7 +165,7 @@ export function createHub(options:Options){
  // lists and, for Kinetic's own pull requests, pr_status.
  const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,rounds,log,...options.backlog});
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
- const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,log});
+ const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number)=>flow.refresh(repo,number),log});
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens()});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const measure=makeMetrics(options.db,now);
@@ -182,13 +184,13 @@ export function createHub(options:Options){
  // The built-in pipeline: rounds on drafts, auto-publish, reviews delivered, auto-merge (pipeline.ts).
  const flow=makePipeline(store,coord,{rules:pipeline,drafts:draftsApi,publish,prs,items:app?items:null,autopublish:options.autopublish!==false,delivery:options.reviewDelivery!==false,log});
  // Reviews and checks on a draft's pull request come back as fix rounds (pull-rounds.ts).
- const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,log});
+ const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,leadFirst:leadWait,log});
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active');
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);

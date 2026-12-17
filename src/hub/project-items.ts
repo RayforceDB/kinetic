@@ -33,7 +33,7 @@ export function quiet(text:string){
 export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Posted by Kinetic's coordinator for this hub.</sub>`;
 
 // How a give opens its task: who asks, and the context and scope it comes with (item_give).
-export type Giving={origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix'};
+export type Giving={origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
 export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
  // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
  coord?:Pick<Coordinator,'open'|'cancelItem'|'currentHead'>}={}){
@@ -189,7 +189,7 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    if(!o)throw new ItemsError('unavailable',`GitHub's answer for ${p.full_name}#${number} lacks its head or base`);
    const had=live(p.full_name,number,name);
    before?.(kind,name);
-   const opening:Opening={...o,role:name,origin:how.origin,...how.context?.length?{context:how.context}:{},...how.scope?{scope:how.scope}:{}};
+   const opening:Opening={...o,role:name,origin:how.origin,...how.context?.length?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
    let opened:{id:number,created:boolean};
    try{opened=coord.open(opening)}
    catch(e){

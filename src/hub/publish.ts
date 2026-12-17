@@ -7,7 +7,8 @@ import {references,scopeKey,scopeOf,type Scope} from './scope';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
-import {draftById,latestRevision,liveDraft,type Draft,type Drafts} from './drafts';
+import {draftById,latestRevision,liveDraft,oursLabel,revisionAt,type Draft,type Drafts} from './drafts';
+import {mergePatch,type Merged} from './merge3';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
 // non-empty final patch becomes a branch and a pull request opened by the App,
@@ -159,7 +160,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
 
  // The task's patch as one commit on parent (whose tree is baseTree), crediting every contributor.
  // subject: the first line of its message (references in scope.ts), never a closing keyword it did not mean.
- async function commit(t:Task,inst:number,people:{login:string,account:number}[],files:ReturnType<typeof reader>,parent:string,baseTree:string,subject:string){
+ // merged: a second parent, the commit of the base branch whose tree baseTree is (a merge commit).
+ async function commit(t:Task,inst:number,people:{login:string,account:number}[],files:ReturnType<typeof reader>,parent:string,baseTree:string,subject:string,merged?:string){
   const repo=t.repo;
   const changes=await applyPatch(t.patch,files(baseTree));
   if(!changes.length)throw new PatchError('The patch changes nothing');
@@ -174,7 +176,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const newTree=record((await call(inst,'POST',`/repos/${repo}/git/trees`,{base_tree:baseTree,tree:items})).body);
   const message=[subject.slice(0,200),'',
    `Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',...people.map(trailer)].join('\n');
-  const made=record((await call(inst,'POST',`/repos/${repo}/git/commits`,{message,tree:newTree?.sha,parents:[parent]})).body)?.sha;
+  const made=record((await call(inst,'POST',`/repos/${repo}/git/commits`,{message,tree:newTree?.sha,parents:[parent,...merged?[merged]:[]]})).body)?.sha;
   if(typeof made!=='string'||!/^[0-9a-f]{40}$/.test(made))throw Error('Invalid commit response');
   return made;
  }
@@ -673,15 +675,17 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }
   if(d.pushed_sha&&now!==d.pushed_sha){
    // Updated with its base (GitHub's "Update branch", item_update_branch): a merge on top of Kinetic's commit.
-   // A revision is the draft's base with its patch, so pushing it would undo that merge: said, not done.
+   // A revision is its own base with its patch, so pushing it would undo that merge: said, not done.
    const c=record((await call(inst,'GET',`/repos/${repo}/git/commits/${now}`,undefined,[200,404])).body);
    const parents=Array.isArray(c?.parents)?c.parents.map((p:any)=>p?.sha):[];
    if(parents.length===2&&parents[0]===d.pushed_sha)throw new Refused('stale',`Branch ${branch} of ${d.pull_url} was updated with its base (merge ${now.slice(0,12)} on top of ${d.pushed_sha.slice(0,12)} Kinetic last wrote). `+
-    `Drafts do not rebase: a revision is built on the draft's base, so pushing it would undo that merge. Move the branch back to ${d.pushed_sha.slice(0,12)}, then refresh the draft with a fix round whose instructions say to merge the current ${d.base??'base branch'} into its checkout, and publish that revision`);
+    `A revision is built on the draft's own base, so pushing it would undo that merge. Move the branch back to ${d.pushed_sha.slice(0,12)} and publish again: when the pull request conflicts with ${d.base??'its base branch'}, the hub brings the draft up to date itself`);
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} is at ${now.slice(0,12)}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: someone pushed meanwhile, and Kinetic does not overwrite it`);
   }
   const {tree}=await commitAt(inst,repo,d.base_ref);
-  const made=await commit({...t,patch:rev.patch},inst,coord.draftContributors(d.id,d.published_rev??0,n),reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`);
+  const made=await commit({...t,patch:rev.patch},inst,coord.draftContributors(d.id,d.published_rev??0,n),reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`,
+   // The draft moved to a newer commit of its base since the branch was last written: the commit merges it, as git merge would.
+   revisionAt(db,d.id,d.published_rev??0)?.base_ref===d.base_ref?undefined:d.base_ref);
   store.write(()=>db.run('UPDATE draft SET pending_sha=?,pending_rev=?,updated_at=? WHERE id=?',[made,n,store.now(),d.id]));
   const moved=await call(inst,'PATCH',`/repos/${repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422]);
   if(moved.status===200||moved.status===201||await at()===made)return landed(made);
@@ -759,20 +763,21 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return {repo:d.repo,number,revision:last.n,published:true,kind:'commit',pull_url:d.pull_url,sha:done.sha,url:done.url};
  }
 
- // Whether a draft's latest revision still applies to the current head of its base branch (pipeline.ts,
- // draft.conflict): its patch applied to that head's tree, reading only the files it touches. null when
- // the hub cannot tell (no App, no base branch, GitHub not answering).
- async function applies(d:Draft):Promise<{base_sha:string,ok:boolean,error?:string}|null>{
+ // A draft's latest revision merged into the current head of its base branch (pipeline.ts, draft.conflict),
+ // three ways, as GitHub merges a pull request: reading only the files it touches. conflicts: where both
+ // changed the same place; patch: the result against that head, with markers there. null when the hub
+ // cannot tell (no App, no base branch, GitHub not answering).
+ async function refreshed(d:Draft):Promise<({base_sha:string}&Merged)|null>{
   if(!app||!d.base)return null;
   const inst=installation(d.repo);
   const rev=latestRevision(db,d.id);
   if(inst===null||!rev||!rev.patch.trim())return null;
   try{
    const {sha,tree}=await commitAt(inst,d.repo,d.base);
-   if(sha===d.base_ref)return {base_sha:sha,ok:true};
-   try{await applyPatch(rev.patch,reader(inst,d.repo)(tree));return {base_sha:sha,ok:true}}
-   catch(e){if(e instanceof PatchError)return {base_sha:sha,ok:false,error:e.message.slice(0,300)};throw e}
-  }catch(e){log({level:'warn',job:'publish',draft:d.id,applies:String((e as Error)?.message??e).slice(0,200)});return null}
+   if(sha===d.base_ref)return {base_sha:sha,patch:rev.patch,conflicts:[]};
+   const from=await commitAt(inst,d.repo,d.base_ref),read=reader(inst,d.repo);
+   return {base_sha:sha,...await mergePatch(rev.patch,read(from.tree),read(tree),{ours:oursLabel(rev.n),theirs:d.base})};
+  }catch(e){log({level:'warn',job:'publish',draft:d.id,refreshed:String((e as Error)?.message??e).slice(0,200)});return null}
  }
 
  const publish=(id:number,mode:Mode='auto',force=false)=>{
@@ -787,7 +792,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  const api={
-  publish,publishDraft,applies,
+  publish,publishDraft,refreshed,
   // Resume unfinished publications and look for missing legacy receipts even after a comment.
   pending:()=>Promise.all(db.query<{id:number},[number,number]>(`SELECT id FROM task WHERE state='done' AND parent IS NULL AND
    CASE WHEN publish_tries<? AND ${explicitRetrySQL} THEN 1

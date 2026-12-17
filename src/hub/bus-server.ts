@@ -153,6 +153,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  const leadOnline=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('rooms')||ws.data.topics.has('all')));
  // Whether a lead token itself listens, whatever operators' tools are connected: the one whose turn the backlog is (turns.ts).
  const leadListens=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('capacity')||ws.data.topics.has('all'))&&tokenScope(db,ws.data.name!)==='lead');
+ // Whether a lead token hears what is said in rooms: a question to people is its first then (rooms.ts).
+ const leadHears=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('rooms')||ws.data.topics.has('all'))&&tokenScope(db,ws.data.name!)==='lead');
  let leadWas=false,listened=false;
  function presence(){
   if(leadListens()!==listened){listened=!listened;options.onLead?.(listened)}
@@ -727,7 +729,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // One ping round now, as the timer does: for tests, which cannot wait out a real interval.
   pingTick,
   // A newer release: every node hears it at once (hub.latest).
-  leadListens,
+  leadListens,leadHears,
   announce(latest:string){for(const ws of nodes.values())send(ws,notify('hub.latest',{latest}))},
   send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify('task.assign',assign))},
   stop(){

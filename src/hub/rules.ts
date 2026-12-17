@@ -4,7 +4,7 @@ import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {kindOf} from './catalog';
 import type {Emit,Store} from './store';
-import {latestRevision,liveDraft,draftOfPull,draftById,revisionCount,type Draft,type Revision} from './drafts';
+import {latestRevision,liveDraft,draftOfPull,draftById,roundsUsed,type Draft,type Revision} from './drafts';
 import {ruleOff,rulesOffHubWide} from './settings';
 import {catalogRule} from './rule-catalog';
 
@@ -111,7 +111,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  // Writer rounds a draft has (drafts.ts): a rule opens no writer on a draft that used them.
  draftRounds:number=3){
  const {db}=store;
- const roundsSpent=(d:Draft)=>Math.max(0,revisionCount(db,d.id)-1)>=draftRounds+d.granted;
+ const roundsSpent=(d:Draft)=>roundsUsed(db,d.id)>=draftRounds+d.granted;
  type Row={name:string,project:string,spec:string,version:number,updated_at:number,builtin?:string|null};
  const fromRow=(r:Row):Rule=>{const s=JSON.parse(r.spec) as RuleSpec;return {name:r.name,project:r.project||null,on:s.on,roles:s.roles,when:s.when??{},version:r.version,updated_at:r.updated_at,...r.builtin?{builtin:true}:{}}};
  const one=(name:string,project:string)=>db.query<Row,[string,string]>('SELECT * FROM rule WHERE name=? AND lower(project)=lower(?)').get(name,project);
@@ -179,13 +179,16 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const now=i.kind==='pr'?coord.currentHead(i.repo,i.number):null;
    if(now&&now!==head){skipped.push({role:r.role,reason:'older-head'});continue}
    // An issue with a draft: once per revision, the one it is at now (drafts.ts). A writer would
-   // continue the draft: never past its rounds.
+   // continue the draft: never past its rounds, unless it only brings the draft up to its base.
    const d=i.kind==='issue'?liveDraft(db,i.repo,i.number):null,rev=d?latestRevision(db,d.id):null;
    if(d&&rev){
-    if(isWriter(r.role)&&roundsSpent(d)){skipped.push({role:r.role,reason:'rounds'});continue}
-    const at=db.query<{id:number},[number,number,string]>("SELECT id FROM task WHERE draft=? AND draft_rev=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(d.id,rev.n,r.role);
+    if(isWriter(r.role)&&!i.opening.refresh?.only&&roundsSpent(d)){skipped.push({role:r.role,reason:'rounds'});continue}
+    // Bringing it up to its base is once per attempt, which the pipeline counts (pipeline.ts), not once per revision.
+    const refresh=isWriter(r.role)?i.opening.refresh:undefined;
+    if(refresh&&coord.liveTasks(i.repo,i.number).some(t=>isWriter(t.role))){skipped.push({role:r.role,reason:'exists'});continue}
+    const at=refresh?null:db.query<{id:number},[number,number,string]>("SELECT id FROM task WHERE draft=? AND draft_rev=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(d.id,rev.n,r.role);
     if(at){skipped.push({role:r.role,reason:'exists',task:String(at.id)});continue}
-    const key2=`draft:${d.id}:${rev.n}`;
+    const key2=`draft:${d.id}:${rev.n}`+(refresh?`:${refresh.ref}:${db.query<{n:number},[number]>('SELECT coalesce(max(id),0) AS n FROM task WHERE draft=?').get(d.id)!.n}`:'');
     if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND head=?').get(i.repo,i.number,r.role,key2)){skipped.push({role:r.role,reason:'exists'});continue}
     const t=coord.open({...i.opening,role:r.role});
     db.run('INSERT OR IGNORE INTO rule_task (repo,number,role,head,task,rule,created_at) VALUES (lower(?),?,?,?,?,?,?)',[i.repo,i.number,r.role,key2,t.id,key(rule),store.now()]);

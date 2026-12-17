@@ -2,6 +2,9 @@ import type {Database} from 'bun:sqlite';
 import type {HubEvent,Store} from './store';
 import {itemOf,itemRoom,roomsOfTask,taskOf} from './room-names';
 import {isLeadAddress,isLeadKind} from '../shared/bus';
+// SQL: message q has a reply. The lead's own word under a question, not given as its answer, is none: the question stays open.
+export const repliedSql=(q:string)=>`EXISTS (SELECT 1 FROM event rx WHERE rx.subject=${q}.subject AND rx.type='room.message' AND rx.seq>${q}.seq AND json_extract(rx.data,'$.reply_to')=${q}.seq
+ AND NOT (coalesce(json_extract(rx.data,'$.from.scope'),'')='lead' AND coalesce(json_extract(rx.data,'$.kind'),'message') NOT IN ('answer','approval.reply')))`;
 
 // Rooms settle by themselves (HUB.md, Rooms; design/room-first.md F). Only a task's thread and an
 // item's room do: #lobby, projects' rooms and rooms people made never settle. Such a room is active
@@ -46,7 +49,7 @@ export function activeReason(db:Database,name:string):string|null{
  const liveTask=(v:unknown)=>typeof v==='number'&&!!db.query(`SELECT 1 FROM task WHERE id=? AND ${live}`).get(v);
  const open=db.query<Row,[string]>(`SELECT e.seq,e.ts,e.data FROM event e WHERE e.subject=?1 AND e.type='room.message'
   AND json_extract(e.data,'$.kind') IN ('question','approval.request')
-  AND NOT EXISTS (SELECT 1 FROM event x WHERE x.subject=?1 AND x.type='room.message' AND x.seq>e.seq AND json_extract(x.data,'$.reply_to')=e.seq)
+  AND NOT ${repliedSql('e')}
   AND NOT EXISTS (SELECT 1 FROM need_dismissed d WHERE d.seq=e.seq)`).all(name);
  for(const r of open){
   const d=JSON.parse(r.data);

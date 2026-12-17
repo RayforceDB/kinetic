@@ -775,6 +775,19 @@ CREATE INDEX IF NOT EXISTS task_item ON task (lower(repo), number);`);
  // entry (item and next role): since when it waits for the lead, when and how often the lead was asked, and what
  // the lead decided (defer until something, or skip) and why. Idempotent, like 22.
  db=>db.exec(backlogTurnDdl),
+ // Version 32: a draft's base moves (1.9.0, HUB.md, Drafts). draft_revision.base_ref: the commit the revision's patch
+ // is against (draft.base_ref is the current revision's); refresh: it only brought the draft up to its base, so it is
+ // no writer round. draft.refresh_task: the task writing such a revision now. Before, every revision was against the
+ // commit the draft began at. Idempotent, like 22.
+ db=>{
+  const had=columns(db,'draft_revision').has('refresh');
+  if(!columns(db,'draft_revision').has('base_ref'))db.run('ALTER TABLE draft_revision ADD COLUMN base_ref TEXT');
+  if(!had)db.run('ALTER TABLE draft_revision ADD COLUMN refresh INTEGER NOT NULL DEFAULT 0');
+  if(!columns(db,'draft').has('refresh_task'))db.run('ALTER TABLE draft ADD COLUMN refresh_task INTEGER');
+  db.run('UPDATE draft_revision SET base_ref=(SELECT d.base_ref FROM draft d WHERE d.id=draft_revision.draft) WHERE base_ref IS NULL');
+  // Rounds the rule draft-conflict gave before count no more either: task.why says which they were.
+  if(!had)db.run("UPDATE draft_revision SET refresh=1 WHERE n>1 AND EXISTS (SELECT 1 FROM task t WHERE t.id=draft_revision.task AND t.why LIKE 'rule draft-conflict on draft.conflict%')");
+ },
 ];
 export const backlogTurnDdl=`
 CREATE TABLE IF NOT EXISTS backlog_turn (

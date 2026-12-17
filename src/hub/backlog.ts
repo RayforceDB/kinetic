@@ -1,6 +1,7 @@
 import {takes,type Coordinator} from './coordinator';
+import {repliedSql} from './rooms';
 import {defaultRole} from './github-events';
-import {defaultRounds,latestRevision,liveDraft,parseCi,revisionCount,type Draft,type Drafts} from './drafts';
+import {defaultRounds,latestRevision,liveDraft,parseCi,roundsUsed,type Draft,type Drafts} from './drafts';
 import type {Item,ProjectItems} from './project-items';
 import type {PrStatus,PrStatusApi} from './prs';
 import {acceptanceSaid,overlap,overlapsWith,pathsSaid,triageOf} from './quality';
@@ -180,7 +181,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // A question to people in the item's room that nobody answered or dismissed (the lead's ask, the hub's questions about rounds and checks).
  const asked=(repo:string,number:number)=>!!db.query<{seq:number},[string]>(`SELECT q.seq FROM event q WHERE q.subject=? AND q.type='room.message'
   AND json_extract(q.data,'$.kind')='question' AND EXISTS (SELECT 1 FROM json_each(q.data,'$.mentions') m WHERE m.value NOT IN ('lead','brain'))
-  AND NOT EXISTS (SELECT 1 FROM event a WHERE a.subject=q.subject AND a.type='room.message' AND a.seq>q.seq AND json_extract(a.data,'$.reply_to')=q.seq)
+  AND NOT ${repliedSql('q')}
   AND NOT EXISTS (SELECT 1 FROM need_dismissed n WHERE n.seq=q.seq)
   LIMIT 1`).get(itemRoom(repo,number));
  // The latest word of a person on the item after ts: on GitHub (not Kinetic's App, not a bot) or in its room.
@@ -207,7 +208,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const last=db.query<{requires:string},[string,string]>("SELECT requires FROM task WHERE lower(repo)=lower(?) AND role=? AND requires IS NOT NULL ORDER BY id DESC LIMIT 1").get(repo,role);
   return last?coord.needs({requires:last.requires,role,repo}):[];
  }
- const spent=(d:Draft)=>o.drafts?o.drafts.spent(d):Math.max(0,revisionCount(db,d.id)-1)>=rounds+d.granted;
+ const spent=(d:Draft)=>o.drafts?o.drafts.spent(d):roundsUsed(db,d.id)>=rounds+d.granted;
 
  type Known={number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,created:number|null,draft:boolean};
  type Account={reason:AccountReason,detail:string,ref?:number};
@@ -275,7 +276,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(liveOf(tasks).length)return [inFlight(tasks)];
   if(held(repo,i.number)||(pull&&held(repo,pull)))return [acc('held',`held on the hub${pull&&held(repo,pull)?` (its pull request #${pull})`:''}: released with pr_release or draft_release`)];
   if(asked(repo,i.number)||(pull&&asked(repo,pull)))return [acc('asked',askedWhy)];
-  if(d?.question!=null)return [acc('asked','the draft asked people for more writer rounds, and nobody answered yet')];
+  // The question about its rounds still open is asked() above; left on the draft, it was answered with no more rounds.
+  if(d?.question!=null)return [acc('out-of-rounds','the draft asked for more writer rounds and got none: it is published, closed or taken over as it is')];
   const people=!isBot(i.author);
   if(d){
    if(spent(d))return [acc('out-of-rounds',`the draft used its writer rounds (${rounds+d.granted}): people grant more, or it is published or closed as it is`)];
