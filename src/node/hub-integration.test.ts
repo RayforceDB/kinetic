@@ -24,7 +24,7 @@ async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>}={}
  device(db);db.run('INSERT INTO device(id,account,publicKey,approved,login,hub) VALUES(1,?,?,1,?,?)',['a',n.publicKey,'contributor',h.url]);
  writeSettings(db,{enabled:true,agents:1});
  const node=startNode({db,origin:h.url,publicKey:n.publicKey,key:n.privateKey,bins:{claude:fakeClaude(root)},state:root,work:join(root,'work'),gitBase,env:Object.assign(o.env??{},{FAKE_MODE:mode}),tools:async()=>({}),...o.now?{now:o.now}:{}});
- const events=(type:string):any[]=>h.db.query('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map((e:any)=>({subject:e.subject,...JSON.parse(e.data)}));
+ const events=(type:string):any[]=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
  const until=async(f:()=>boolean,ms=15000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(25)}};
  const open=()=>String(h.hub.coord.open({repo:'octo/demo',kind:'issue',number:3,ref:'main',role:'fix',title:'Fix the readme',authorId:1}).id);
  return {h,db,node,root,pin:n.pin,events,until,open,async close(){await node.stop(3000);await h.stop();rmSync(root,{recursive:true,force:true})}};
@@ -62,7 +62,7 @@ maybe('a message in the task thread reaches the running agent through its hook; 
   const brain=t.h.token('brain');
   const m=await t.h.tool(brain,'room_post',{room:`#task/${id}`,text:'Please also cover the empty input.'});
   await t.until(()=>t.events('task.done').some(e=>e.subject===id));
-  expect((t.h.db.query('SELECT output FROM task WHERE id=?').get(Number(id)) as any).output).toContain('Please also cover the empty input.');
+  expect((t.h.db.get('task',{id:Number(id)}) as any).output).toContain('Please also cover the empty input.');
   await t.until(()=>t.events('room.delivered').filter(e=>e.seq===m.seq).length===2);
   // Posted to #task/ID (as an older node names its room), it lands in the task's room: its issue's.
   const room=t.h.hub.rooms.resolve(`#task/${id}`);
@@ -77,7 +77,7 @@ maybe('after a usage limit the hub gives the task back only once the block ended
  let clock=new Date(2026,11,16,10);
  const env:Record<string,string>={};
  const t=await setup('quota',{now:()=>clock,env});
- const attempts=(id:string)=>(t.h.db.query('SELECT COUNT(*) AS n FROM attempt WHERE task=?').get(Number(id)) as {n:number}).n;
+ const attempts=(id:string)=>t.h.db.count('attempt',{task:Number(id)});
  const claude=async()=>(await t.h.tool(t.h.token('brain'),'capacity')).by_agent.claude;
  try{
   await t.until(()=>t.node.bus.online());
@@ -88,11 +88,11 @@ maybe('after a usage limit the hub gives the task back only once the block ended
   await t.until(()=>t.events('task.released').filter(e=>e.subject===id).length===2);
   await Bun.sleep(300);
   expect(attempts(id)).toBe(2);
-  expect(t.h.db.query('SELECT state FROM task WHERE id=?').get(Number(id))).toEqual({state:'open'});
+  expect(t.h.db.get('task',{id:Number(id)},{cols:['state']})).toEqual({state:'open'});
   // The brain sees what the scheduler does: that CLI is out of quota, with the bounded rest as its end.
   expect(await claude()).toMatchObject({ready_on:0,quota_on:1,quota_until:clock.getTime()+QUOTA_FALLBACK});
   // A held node takes nothing, even once the rest ended.
-  const pin=(t.h.db.query('SELECT pin FROM node').get() as {pin:string}).pin;
+  const pin=(t.h.db.get('node',{},{cols:['pin']}) as {pin:string}).pin;
   t.h.hub.coord.hold(pin,true,{token:'test'});
   clock=new Date(clock.getTime()+QUOTA_FALLBACK+1);env.FAKE_MODE='edit';t.node.refresh();
   await Bun.sleep(300);
