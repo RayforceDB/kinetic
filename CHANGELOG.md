@@ -3,6 +3,18 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **A draft credits all its writers.** The first publication of a draft
+  (`draft_publish`) credited only the writer of its last revision, although
+  its patch is the whole draft: earlier writers were missing from the
+  "Proposed by" line and the `Co-authored-by` trailers. It now credits,
+  once per account and in order, every writer of its revisions, and a later
+  revision's commit credits exactly the writers of the revisions it adds
+  since the last publication (several revisions pushed together credit all
+  of theirs). Reviewers stay on the "Reviewed inside Kinetic" line only.
+  Pull requests and commits already on GitHub are not rewritten (#90).
+
 ## 1.5.1
 
 - `kinetic-hub labels clean` waits up to 10 minutes for the hub: on a big
