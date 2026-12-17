@@ -11,7 +11,8 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   changes, and so conflicted again. Now the hub merges the revision into the
   newer commit itself, marks the conflicts, and the round starts there; the
   draft's base moves with its revision, and on its pull request the revision
-  is a merge commit. Nodes need no update.
+  is a merge commit. A round that made no revision is asked about once (try
+  again, or leave it), the lead first. Nodes need no update.
 - **A conflict is what a three-way merge says.** The hub compared a patch to
   the moved base line by line at fixed places, so any change above it in a
   file counted as a conflict.
@@ -24,7 +25,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   minutes without an answer (`KINETIC_HUB_LEAD_WAIT`), or when the lead puts
   them to a person: `ask` has `passes`, the question it passes on, and the
   person's answer answers both. A question to someone by name is theirs at
-  once. A lead's plain reply to a question is its answer.
+  once. A lead's plain reply to a question that came to it first is its
+  answer; what it says under a person's leaves that open (before, any reply
+  took a question off every list).
+- A patch that stops short of a file's end no longer adds a newline there.
 - **The lead may grant writer rounds**, as many again as a draft's budget;
   past them people decide. The question offers *One more round* and *No more
   rounds*; before, any answer granted one. It leaves every list when the

@@ -1,4 +1,4 @@
-import type {Coordinator} from './coordinator';
+import type {Coordinator,Task} from './coordinator';
 import {resolveContext} from './context';
 import type {PullRounds} from './pull-rounds';
 import type {BacklogReport,MatchedEntry} from './backlog';
@@ -43,7 +43,7 @@ const hub={token:'hub',scope:'hub'};
 
 export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendingWhy'|'liveTasks'|'instruct'>,o:{items?:ProjectItems|null,enabled?:boolean,
  // Rounds from GitHub on a draft's pull request (pull-rounds.ts): a checks round goes through it.
- rounds?:()=>Pick<PullRounds,'give'>|null,
+ refresh?:(repo:string,number:number)=>Promise<Task|null>,rounds?:()=>Pick<PullRounds,'give'>|null,
  // A step that failed to open is not tried again for this long.
  retryMs?:number,log?:(line:Record<string,unknown>)=>void}={}){
  const {db}=store,log=o.log??(()=>{});
@@ -100,6 +100,11 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
      // A red pipeline on a draft's pull request: draft_round from checks, with the failed jobs.
      const r=await o.rounds!()!.give(e.repo,e.round.pull,'checks',{why,who:{lead:false,operator:false,name:'hub'},by:hub});
      given={repo:r.repo,role:r.role,task:Number(r.task),created:true};
+    }else if(e.step==='round'&&e.draft&&e.round?.from==='conflict'){
+     // A draft in conflict: the pipeline's own round, on the base as it is now (pipeline.ts, refresh).
+     const t=await o.refresh?.(e.repo,e.draft.issue);
+     if(!t){left.push({...e,not_autofilled:'lead-decides',detail:'the hub gives no round now: its draft is held, a question about it waits, or someone withdrew the last one'});continue}
+     given={repo:t.repo,role:t.role,task:t.id,created:true};
     }else{
      // A round on a draft continues its issue (its next revision); before drafts, it is on the pull request.
      const at=e.step==='round'&&e.draft?e.draft.issue:e.number;

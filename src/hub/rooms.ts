@@ -5,6 +5,7 @@ import type {Access} from './access';
 import {tokenSender,type TokenScope} from './tokens';
 import {itemOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
 import {addressesPerson,settling} from './settle';
+export {repliedSql} from './settle';
 import {deriveChoices,findChoice,isChoices,toChoices,type Choice} from '../shared/choices';
 export {itemOf,itemRoom,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
 
@@ -43,8 +44,8 @@ export type Reader={kind:'anonymous'}|Speaker;
 // question offers to pick from; derived: the hub read them from the text (an agent on an older node
 // wrote them out in prose). choice: the option an answer picks, by its label.
 export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof LEAD_WIRE,task?:number,
- options?:Choice[],derived?:true,choice?:string,lead_until?:number,passes?:number};
-// lead_until: a question an agent or the hub puts to @operators or @maintainers is the lead's first, until then
+ options?:Choice[],derived?:true,choice?:string,lead_until?:number,passes?:number,about?:'rounds'|'refresh'};
+// about: what a question of the hub's about a draft asks (drafts.ts). lead_until: a question an agent or the hub puts to @operators or @maintainers is the lead's first, until then
 // (ms since the epoch): people get it on "Needs you" only when the lead has not answered it by then. passes: the
 // question of that kind the lead puts to a person instead (ask {passes}); the person's answer answers both.
 // A running attempt a message goes to: the task, the attempt and the node that runs it.
@@ -304,13 +305,15 @@ export const toMessage=(e:HubEvent):Message=>{
  return {seq:e.seq,ts:e.ts,room:e.subject,from:e.data.from,kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
  ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{},...isLeadKind(e.data.for)?{for:LEAD_WIRE}:{},
  ...typeof e.data.task==='number'?{task:e.data.task}:{},...own?{options:own,...e.data.derived===true?{derived:true as const}:{}}:derived?{options:derived,derived:true as const}:{},
- ...typeof e.data.choice==='string'?{choice:e.data.choice}:{},...typeof e.data.lead_until==='number'?{lead_until:e.data.lead_until}:{},...typeof e.data.passes==='number'?{passes:e.data.passes}:{}};
+ ...typeof e.data.choice==='string'?{choice:e.data.choice}:{},...typeof e.data.lead_until==='number'?{lead_until:e.data.lead_until}:{},...typeof e.data.passes==='number'?{passes:e.data.passes}:{},...e.data.about==='rounds'||e.data.about==='refresh'?{about:e.data.about}:{}};
 };
 // What a question of the hub's to people carries while a lead listens (waitMs, else 0): the lead's first.
 export const leadFirst=(waitMs:number,now:number)=>waitMs>0?{for:LEAD_WIRE,lead_until:now+waitMs}:{};
 // Whether a question is still with the lead: its time is not over, or the lead put it to a person in its own words.
+// One passed on that nobody answered for a day is people's again, as it was asked: whoever got the lead's may not be there.
+export const passedMs=24*3600_000;
 export const withLead=(db:Database,seq:number,room:string,until:unknown,now:number)=>typeof until==='number'&&(now<until
- ||!!db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.passes')=?").get(room,seq,seq));
+ ||!!db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND ts>? AND json_extract(data,'$.passes')=?").get(room,seq,now-passedMs,seq));
 // The task a message is about: its tag, the agent that wrote it, or its thread's task.
 export const taskOfMessage=(m:Pick<Message,'room'|'from'|'task'>):number|null=>m.task??(m.from.kind==='agent'&&typeof m.from.task==='number'?m.from.task:taskOf(m.room));
 
@@ -436,8 +439,12 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(muted(who))throw new RoomError('muted','Muted by the hub owner');
   const replied=opts.reply_to!==undefined?message(opts.reply_to):null;
   if(opts.reply_to!==undefined&&(!replied||replied.room!==name))throw new RoomError('invalid','reply_to is not a message in this room');
-  // The lead's reply to a question is its answer, also when it did not say so: whoever asked goes on.
-  if(who.kind==='lead'&&kind==='message'&&replied?.kind==='question')kind='answer';
+  if(who.kind==='lead'&&replied?.kind==='question'){
+   // The lead's reply to a question that came to it first is its answer, also when it did not say so: whoever asked goes
+   // on. Not once it passed the question on. About a draft's rounds it answers only what is its to decide (drafts.ts).
+   if(kind==='message'&&replied.lead_until!==undefined&&!db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.passes')=?").get(name,replied.seq,replied.seq))kind='answer';
+   else if(kind==='answer'&&replied.about==='rounds'&&replied.lead_until===undefined&&sender(who).scope==='lead'){kind='message';if(opts.choice!==undefined)opts={...opts,choice:undefined}}
+  }
   if((kind==='answer'||kind==='approval.reply')&&!replied)throw new RoomError('invalid',`An ${kind} needs reply_to`);
   // A choice is one of the question's options (its own, or those read from its text); the answer's
   // text says it too, for whoever reads only text (an agent on an older node).
@@ -495,7 +502,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    if(who.kind!=='lead'||kind!=='question')throw new RoomError('denied','Only the lead passes a question on, by asking a person');
    if(!q||q.room!==name||q.lead_until===undefined)throw new RoomError('invalid','passes is not a question to people in this room that came to you first');
    if(answered(name,q.seq))throw new RoomError('invalid','That question is answered');
-   Object.assign(data,{passes:q.seq},!options&&q.options?{options:q.options}:{});
+   // What the hub asks about a draft is decided by its own options, whoever words it.
+   Object.assign(data,{passes:q.seq},q.about?{about:q.about}:{},(q.about||!options)&&q.options?{options:q.options}:{});
   }
   const e=store.write(emit=>{
    const e=emit('room.message',name,data,room(name)!.public===1);

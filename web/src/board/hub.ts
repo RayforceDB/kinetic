@@ -258,7 +258,8 @@ function apply(e: HubEvent) {
       pulse.set(e.subject, Date.now());
       // "Needs you": an answer or a decision takes its entry off; what the viewer writes in a room takes care of the mentions there.
       let waiting = state.waiting;
-      if (m.reply_to !== undefined) waiting = waiting.filter((w) => w.request !== m.reply_to);
+      // The lead's word under a question, not given as its answer, leaves it open (the hub's list says the same).
+      if (m.reply_to !== undefined && !(e.data.from?.scope === "lead" && m.kind !== "answer" && m.kind !== "approval.reply")) waiting = waiting.filter((w) => w.request !== m.reply_to);
       if (mine) waiting = waiting.filter((w) => !(w.kind === "mention" && w.room === m.room && w.request < m.seq));
       const taskId = m.task ?? (m.from.kind === "agent" ? m.from.task ?? null : r.task);
       const task = taskId !== null && taskId !== undefined ? state.work.get(taskId) : undefined;

@@ -1,6 +1,7 @@
 import {Refused,type Coordinator,type Task} from './coordinator';
+import {repliedSql} from './rooms';
 import {resolveContext} from './context';
-import {draftById,draftOfPull,latestRevision,liveDraft,oursLabel,type Draft,type Drafts} from './drafts';
+import {draftById,draftOfPull,latestRevision,liveDraft,oursLabel,type Draft,type Drafts,type Refresh} from './drafts';
 import type {ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import {isPaused} from './registry';
@@ -58,6 +59,7 @@ export function refreshText(revision:number,base:string,m:{base_sha:string,confl
  const what:Record<Conflict['what'],string>={content:'both changed the same lines: marked in the file',
   'deleted-in-base':`${base} no longer has it: the draft's version is in your checkout; move its change to where the code went, or delete it`,
   'changed-in-base':`the draft deletes it and ${base} changed it since: it is there as ${base} has it; delete it if that is still right`,
+  'not-text':`it is not text to merge (a binary file or a link): it is there as ${base} has it; redo the draft's change to it if it is still needed`,
   'both-added':`both added it: ${base}'s and the draft's content differ`};
  const at=m.conflicts.slice(0,50).map(c=>`- ${c.path}: ${what[c.what]}`);
  return [`## Bring the draft up to its base`,'',
@@ -83,11 +85,12 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  const k=(repo:string,number:number)=>`${repo.toLowerCase()}#${number}`;
  const held=(repo:string,number:number)=>!!db.query('SELECT 1 FROM pr_hold WHERE repo=lower(?) AND number=?').get(repo,number);
  // A question to people in the item's room nobody answered (as backlog.ts reads it).
- // except: the question about the draft's rounds, which a round that takes none need not wait for.
- const asked=(repo:string,number:number,except=0)=>!!db.query(`SELECT q.seq FROM event q WHERE q.subject=? AND q.seq<>? AND q.type='room.message'
+ // except: the question about the draft's rounds; with it, none of the hub's about the draft count: a round that
+ // only brings it up to its base takes no writer round, and waits for its own question by itself (advance).
+ const asked=(repo:string,number:number,except?:number)=>!!db.query(`SELECT q.seq FROM event q WHERE q.subject=?1 AND (?2 IS NULL OR (q.seq<>?2 AND json_extract(q.data,'$.about') IS NULL)) AND q.type='room.message'
   AND json_extract(q.data,'$.kind')='question' AND EXISTS (SELECT 1 FROM json_each(q.data,'$.mentions') m WHERE m.value NOT IN ('lead','brain'))
-  AND NOT EXISTS (SELECT 1 FROM event a WHERE a.subject=q.subject AND a.type='room.message' AND a.seq>q.seq AND json_extract(a.data,'$.reply_to')=q.seq)
-  LIMIT 1`).get(itemRoom(repo,number),except);
+  AND NOT ${repliedSql('q')}
+  LIMIT 1`).get(itemRoom(repo,number),except??null);
  const say=(emit:Emit,repo:string,number:number,text:string)=>{
   const room=itemRoom(repo,number);
   createRoom(emit,store,room,false);
@@ -118,9 +121,11 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   if(!d||d.state==='closed')return;
   const rev=latestRevision(db,d.id);
   if(!rev)return;
-  // A writer from this revision already, whatever became of it (a person may have withdrawn it): the round was given.
-  if(db.query<{role:string},[number,number]>('SELECT role FROM task WHERE draft=? AND draft_rev=? AND parent IS NULL').all(d.id,rev.n).some(t=>isWriter(t.role)))return;
-  const changes=await changesAt(d),conflict=conflictAt(d);
+  // A writer from this revision already, whatever became of it (a person may have withdrawn it): the round for its
+  // reviews was given. One that started on a newer base was to bring it up to date (tried: the latest).
+  const writers=db.query<{id:number,role:string,ref:string,state:string},[number,number]>('SELECT id,role,ref,state FROM task WHERE draft=? AND draft_rev=? AND parent IS NULL ORDER BY id').all(d.id,rev.n).filter(t=>isWriter(t.role));
+  const tried=writers.filter(t=>t.ref!==d.base_ref).at(-1);
+  const changes=writers.length?null:await changesAt(d),conflict=conflictAt(d);
   if(!changes&&!conflict)return;
   const still=()=>{
    const now=draftById(db,d.id)!;
@@ -134,8 +139,17 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // against that commit and the draft moves there. No conflict there any more (or none but the older,
   // stricter check's): nothing to do, unless GitHub says the pull request has one.
   const merged=conflict?await o.publish.refreshed(d):null;
-  const refresh=merged&&merged.patch.trim()&&merged.base_sha!==d.base_ref&&(merged.conflicts.length||conflict!.source==='pull')?merged:null;
+  const refresh=merged&&merged.base_sha!==d.base_ref&&(merged.conflicts.length||merged.patch.trim()&&conflict!.source==='pull')?merged:null;
   if(!changes&&!refresh||!still())return;
+  if(refresh&&tried){
+   // Withdrawn by someone: not again at that base. Ended without a revision: again only on someone's word.
+   if(tried.state==='cancelled'||tried.state==='superseded'){if(tried.ref===refresh.base_sha)return}
+   else{
+    const again=drafts.refreshAgain(tried.id);
+    if(again===undefined)drafts.askRefresh(d,tried,conflict!.base);
+    if(!again)return;
+   }
+  }
   const triggers=[...changes?['draft.changes']:[],...refresh?['draft.conflict']:[]];
   if(!rules.wants(d.repo,triggers))return;
   const item=rules.draftItem(d,rev);
@@ -170,10 +184,10 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
     'The hub gives a round to bring it up to date as soon as nothing else runs on it; it is not one of the draft\'s writer rounds.');
   });
  }
- // An unpublished draft's base moved: does its revision still merge into it?
+ // A draft's base moved, or the draft has a new revision: does it merge into its base as that is now?
  async function checkBase(id:number){
   const d=draftById(db,id);
-  if(!d||d.state!=='open'||!d.base||!rules.wants(d.repo,['draft.conflict']))return;
+  if(!d||d.state==='closed'||!d.base||!rules.wants(d.repo,['draft.conflict']))return;
   const r=await o.publish.refreshed(d);
   if(r?.conflicts.length)conflicted(d,d.base,r.base_sha,'draft',r.conflicts.map(c=>c.path).join(', ').slice(0,300));
  }
@@ -185,6 +199,24 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const sha=record(record(r.body)?.object)?.sha;
   if(r.status!==200||typeof sha!=='string')return;
   conflicted(d,d.base,sha,'pull');
+ }
+ // Auto-fill's conflict step on a draft (backlog.ts): the same round, never one on the draft's old base. The task opened, or null.
+ async function refresh(repo:string,number:number):Promise<Task|null>{
+  const d=liveDraft(db,repo,number);
+  if(!d)return null;
+  let t:Task|null=null;
+  await serial(`draft:${d.id}`,async()=>{
+   await pullConflict(d.id);await advance(d.id);
+   t=coord.liveTasks(d.repo,d.number).find(x=>isWriter(x.role))??null;
+  });
+  return t;
+ }
+ // Where a writer someone gives on a draft in conflict starts: on the newer base too, so that its result can be published.
+ async function startOf(repo:string,number:number):Promise<{refresh:Refresh,text:string}|null>{
+  const d=liveDraft(db,repo,number)??draftOfPull(db,repo,number),rev=d&&latestRevision(db,d.id);
+  if(!d?.base||!rev||!conflictAt(d))return null;
+  const m=await o.publish.refreshed(d);
+  return m?.conflicts.length?{refresh:{revision:rev.n,ref:m.base_sha,patch:m.patch,only:false},text:refreshText(rev.n,d.base,m,true)}:null;
  }
 
  // ---- Auto-publish ----
@@ -302,6 +334,15 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const d=liveDraft(db,data.repo,data.number);
    if(d)void serial(`draft:${d.id}`,()=>advance(d.id));
   }
+  else if(e.type==='draft.revised'){
+   // The base may have moved while it was written; what was asked about the revision before is over.
+   const d=draftById(db,Number(data.draft));
+   if(d){drafts.withdraw(d,`No answer is needed any more: the draft is at revision ${data.revision}.`,'refresh');void serial(`draft:${d.id}`,()=>checkBase(d.id))}
+  }
+  else if(e.type==='room.message'&&data.kind==='answer'&&typeof data.reply_to==='number'){
+   const q=db.query<{draft:number|null},[number]>("SELECT json_extract(data,'$.draft') AS draft FROM event WHERE seq=? AND type='room.message' AND json_extract(data,'$.about')='refresh' AND json_extract(data,'$.passes') IS NULL").get(data.reply_to);
+   if(q?.draft)void serial(`draft:${q.draft}`,()=>advance(q.draft!));
+  }
   else if(e.type==='draft.granted'||e.type==='draft.conflict'){
    const id=Number(data.draft);
    if(Number.isSafeInteger(id))void serial(`draft:${id}`,()=>advance(id));
@@ -318,14 +359,14 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    if(data.ready_to_merge===true&&data.kinetic===true)void serial(`merge:${k(data.repo,data.number)}`,()=>automerge(data.repo,data.number));
   }
   else if(e.type==='item.closed'&&data.kind==='pr'&&data.merged===true&&typeof data.repo==='string'){
-   // The base branch moved: the project's unpublished drafts are checked against it.
-   for(const d of db.query<{id:number},[string]>("SELECT id FROM draft WHERE lower(repo)=lower(?) AND state='open' ORDER BY id LIMIT 20").all(data.repo))
+   // The base branch moved: the project's drafts are checked against it.
+   for(const d of db.query<{id:number},[string]>("SELECT id FROM draft WHERE lower(repo)=lower(?) AND state<>'closed' ORDER BY id LIMIT 50").all(data.repo))
     void serial(`draft:${d.id}`,()=>checkBase(d.id));
   }
  });
 
  return {
-  advance,autopublish,deliver,automerge,checkBase,pullConflict,
+  advance,autopublish,deliver,automerge,checkBase,pullConflict,refresh,startOf,
   // At start: drafts that became ready while the hub was down (or before it published by itself), and those
   // whose base moved meanwhile.
   sweep(){

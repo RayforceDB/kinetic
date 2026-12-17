@@ -1,6 +1,6 @@
 import type {Choice} from '../shared/choices';
 import {parseContext,redoneSQL} from './coordinator';
-import {itemOf,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,withLead,type Message,type Reader,type Rooms} from './rooms';
+import {itemOf,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,repliedSql,withLead,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
 import {redact,type Store} from './store';
 import {defaultRole} from './github-events';
@@ -132,7 +132,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   const unread=(room:string,since:number)=>{
    const a=addressing(who,room);
    return db.query<{n:number},[string,number,string,number,string,string,number]>(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM event e WHERE subject=?1 AND type='room.message' AND seq>?2 AND ${others}
-    AND coalesce(json_extract(data,'$.lead_until'),0)<=?7
+    AND coalesce(json_extract(data,'$.lead_until'),0)<=?7 AND (json_extract(data,'$.lead_until') IS NULL OR NOT EXISTS (SELECT 1 FROM event p WHERE p.subject=e.subject AND p.type='room.message' AND p.seq>e.seq AND json_extract(p.data,'$.passes')=e.seq))
     AND ((json_extract(data,'$.kind')='approval.request' AND ?4) OR ((coalesce(json_extract(data,'$.from.kind'),'')='person' OR json_extract(data,'$.kind')='question'
      OR json_array_length(coalesce(json_extract(data,'$.options'),'[]'))>0) AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value) IN (lower(?3),?5,?6)))) LIMIT 99)`)
     .get(room,since,a.login,a.decides,a.operators,a.maintainers,now())!.n;
@@ -166,7 +166,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    WHERE type='room.message' AND ts>?2 AND json_extract(data,'$.kind') IN ('message','question','note')
     AND NOT (coalesce(json_extract(data,'$.from.kind'),'')='person' AND lower(coalesce(json_extract(data,'$.from.login'),''))=lower(?1))
     AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value) IN (lower(?1),'operators','maintainers'))
-    AND NOT EXISTS (SELECT 1 FROM event x WHERE x.subject=e.subject AND x.type='room.message' AND x.seq>e.seq AND json_extract(x.data,'$.reply_to')=e.seq)
+    AND NOT ${repliedSql('e')}
    ORDER BY seq DESC LIMIT 500`).all(who.login,now()-needsMs);
   const out:Need[]=[];
   for(const r of rows){

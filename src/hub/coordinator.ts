@@ -363,12 +363,14 @@ export function coordinator(store:Store,origin?:string){
    return store.write(emit=>{
     // A writer on a draft's pull request continues the draft on its issue (drafts.ts).
     const onIssue=publishedWriter(db,o);
-    if(onIssue)o={...onIssue,role:o.role};
+    if(onIssue)o={...onIssue,role:o.role,...o.refresh?{refresh:o.refresh}:{}};
     // An issue with a draft (drafts.ts): a writer continues it from its latest revision, on its base
     // commit; any other role reviews that revision, so a live one for an older revision is superseded.
     const from=startFrom(db,o);
     if(from)o={...o,ref:from.ref};
     const old=db.query<Task,[string,number,string]>(`SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ${live} AND parent IS NULL`).get(o.repo,o.number,o.role);
+    // A writer at work on this revision is the one writer, also one that started on the newer base the draft moves to.
+    if(old&&from?.writer&&old.draft===from.draft&&old.draft_rev===from.rev)return {id:old.id,created:false};
     if(old&&old.ref===o.ref&&(!from||from.writer||(old.draft===from.draft&&old.draft_rev===from.rev)))return {id:old.id,created:false};
     // Heads only move forward (item-events.ts, keep): an opening for a head the pull request has moved
     // past never supersedes the live work, and opens nothing.

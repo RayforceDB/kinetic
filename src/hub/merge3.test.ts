@@ -3,6 +3,7 @@ import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync} from 'node:fs'
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {diffLines,filePatch,merge3,mergePatch} from './merge3';
+import {PatchError} from './patch';
 
 // The hub's three-way merge against git's own, on random texts: the same answer to "does it conflict", the
 // same text where it does not, and patches git applies.
@@ -90,4 +91,24 @@ test('a patch merged into a newer base: what the base did not touch is kept to t
  // Nothing in the way: clean. Already there: nothing left.
  expect((await mergePatch(ours('a.c','1','one'),reader(base),reader(next),labels)).conflicts).toEqual([]);
  expect(await mergePatch(ours('b.c','2','deux'),reader(base),reader(next),labels)).toEqual({patch:'',conflicts:[]});
+});
+
+test('what is no text on the base, a link both changed, a rename whose target is there, a last line without its end',async()=>{
+ const f=(content:string,mode='100644')=>({content,mode});
+ const at=(files:Record<string,{content:string,mode:string}|'binary'>)=>async(p:string)=>{const x=files[p];if(x==='binary')throw new PatchError(`${p} is not text`);return x??null};
+ // A binary at the path the draft adds: said, and the rest of the draft still merged.
+ const added=filePatch('logo.png',null,f('text\n')),edit=filePatch('a.c',f('1\n'),f('2\n'));
+ expect(await mergePatch(added+edit,at({'a.c':f('1\n')}),at({'a.c':f('1\n'),'logo.png':'binary'}),labels)).toEqual({patch:edit,conflicts:[{path:'logo.png',what:'not-text'}]});
+ expect(await mergePatch(filePatch('l',f('x','120000'),f('y','120000')),at({l:f('x','120000')}),at({l:f('z','120000')}),labels)).toEqual({patch:'',conflicts:[{path:'l',what:'not-text'}]});
+ const rename='diff --git a/o b/n\nsimilarity index 100%\nrename from o\nrename to n\n';
+ const r=await mergePatch(rename,at({o:f('1\n')}),at({o:f('1\n'),n:f('1\n')}),labels);
+ expect(r).toEqual({patch:filePatch('o',f('1\n'),null),conflicts:[]});
+ // The draft changes the first line of a file that ends without a newline; the base its last.
+ const long=Array.from({length:12},(_,k)=>`l${k}`).join('\n');
+ const m=await mergePatch(filePatch('t',f(long),f(long.replace('l0','first'))),at({t:f(long)}),at({t:f(long.replace('l11','last'))}),labels);
+ expect(m.conflicts).toEqual([]);
+ expect(m.patch).not.toContain('No newline');
+ // A bare CR before what looks like a file's header does not split the patch.
+ const cr=filePatch('c',f('1\n'),f('x\rdiff --git y\n'));
+ expect((await mergePatch(cr+edit,at({c:f('1\n'),'a.c':f('1\n')}),at({c:f('1\n'),'a.c':f('1\n')}),labels)).patch).toBe(cr+edit);
 });

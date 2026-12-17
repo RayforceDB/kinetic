@@ -487,3 +487,120 @@ test('at start a question left from before, about bringing a draft up to its bas
   expect(fixOn(h).why).toBe('rule draft-conflict on draft.conflict (revision 1)');
  }finally{await h.stop()}
 });
+
+const approve='Fine.\nRAN: bun test\nVERDICT: approve';
+const ask=(h:StartedHub)=>events(h,'room.message').filter(e=>e.about==='refresh'&&e.passes===undefined);
+async function conflicting(h:StartedHub,c:BusClient,op:string,gh:ReturnType<typeof fakeGitHub>,o:{autopublish?:boolean}={}){
+ if(!o.autopublish)await h.tool(op,'project_set',{repo,autopublish:'off'});
+ await give(h,repo,6,'fix');
+ await finish(h,c,'Bounded the input.',rev1,'fix');
+ await finish(h,c,approve,'','review');
+ const base=gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
+ await merged(h,gh,50);
+ return base;
+}
+
+test('a give of the same writer while the draft is brought up to its base is that round, not another on the old base',async()=>{
+ const {gh,h,lead,op,c}=await world();
+ try{
+  const base=await conflicting(h,c,op,gh),was=fixOn(h);
+  const r=await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'Finish it.'});
+  expect(r).toMatchObject({task:String(was.id),opened:false});
+  expect(fixOn(h)).toMatchObject({id:was.id,ref:base});
+ }finally{await h.stop()}
+});
+
+test('a round that made no revision is asked about, the lead or people say whether another follows, and a writer given meanwhile starts on the newer base',async()=>{
+ const {gh,h,lead,op,c}=await world();
+ try{
+  await conflicting(h,c,op,gh);
+  const first=fixOn(h);
+  await finish(h,c,'Could not.',first.patch,'fix');
+  expect(ask(h)).toEqual([expect.objectContaining({kind:'question',refresh:first.id,options:[expect.objectContaining({label:'Try again'}),expect.objectContaining({label:'Leave it'})]})]);
+  // The base moves on: no round and no second question until this one is answered.
+  const base=gh.push(repo,'main',{'src/a.ts':'export const a=4;\n'});
+  await merged(h,gh,51);
+  expect(fixOn(h)).toBeUndefined();
+  expect(ask(h)).toHaveLength(1);
+  await h.tool(op,'room_post',{room:'#octo/project/6',kind:'answer',reply_to:ask(h)[0]!.seq,choice:'Try again',text:''});
+  await settle(h);
+  expect(fixOn(h)).toMatchObject({ref:base});
+  // Withdrawn by a person: not again at this base, no question either.
+  await c.next('task.assign');
+  await h.tool(op,'task_cancel',{id:String(fixOn(h).id),reason:'Later.'});
+  await settle(h);
+  expect(fixOn(h)).toBeUndefined();
+  expect(ask(h)).toHaveLength(1);
+  // The lead gives a writer itself: on the newer base, told what conflicts; it is a writer round.
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'Go on.',instructions:'Goal: bound the input. Must not change: the rest. Done when: the tests pass.'});
+  expect(fixOn(h)).toMatchObject({ref:base});
+  expect(fixOn(h).instructions).toContain('Goal: bound the input.');
+  expect(fixOn(h).instructions).toContain('draft revision 1 already merged into it');
+  await finish(h,c,'Done.',diff('src/a.ts','export const a=4;','export const a=5;'),'fix');
+  expect(await h.tool(lead,'draft_status',{repo,number:6})).toMatchObject({revision:2,base_ref:base,rounds:{used:1}});
+ }finally{await h.stop()}
+ // "Leave it": no more from this revision.
+ const w=await world();
+ try{
+  await conflicting(w.h,w.c,w.op,w.gh);
+  await finish(w.h,w.c,'Could not.',fixOn(w.h).patch,'fix');
+  await w.h.tool(w.op,'room_post',{room:'#octo/project/6',kind:'answer',reply_to:ask(w.h)[0]!.seq,choice:'Leave it',text:''});
+  w.gh.push(repo,'main',{'src/a.ts':'export const a=4;\n'});
+  await merged(w.h,w.gh,51);
+  expect(fixOn(w.h)).toBeUndefined();
+  expect(ask(w.h)).toHaveLength(1);
+ }finally{await w.h.stop()}
+});
+
+test('a base that moves while the draft is brought up to it, published or not, gives the next round',async()=>{
+ for(const autopublish of [false,true]){
+  const {gh,h,op,c}=await world();
+  try{
+   if(autopublish){
+    await give(h,repo,6,'fix');
+    await finish(h,c,'Bounded the input.',rev1,'fix');
+    await finish(h,c,approve,'','review');
+    const pull=gh.pulls[0]!;
+    gh.items.get(repo)!.push({number:pull.number,title:pull.title,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:gh.refs.get(`${repo} ${pull.head}`)!,headRef:pull.head}});
+    gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
+    await merged(h,gh,50);
+   }else await conflicting(h,c,op,gh);
+   expect(fixOn(h)).toBeDefined();
+   const next=gh.push(repo,'main',{'src/a.ts':'export const a=4;\n'});
+   await merged(h,gh,51);
+   await finish(h,c,'Merged.',diff('src/a.ts','export const a=3;','export const a=5;'),'fix');
+   expect(events(h,'draft.conflict').at(-1)).toMatchObject({revision:2,base_sha:next});
+   await finish(h,c,approve,'','review');
+   expect(fixOn(h)).toMatchObject({ref:next,draft_rev:2});
+   expect(h.hub.drafts.live(repo,6)!.state).toBe(autopublish?'published':'open');
+  }finally{await h.stop()}
+ }
+});
+
+test('auto-fill\'s conflict step on a draft is the pipeline\'s round, on the newer base',async()=>{
+ const {gh,h,op,c}=await world();
+ try{
+  await h.tool(op,'project_set',{repo,autopublish:'off'});
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,approve,'','review');
+  const base=gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
+  h.db.run("UPDATE draft SET state='published',pull_url='https://github.com/octo/project/pull/70',published_rev=1");
+  expect(await h.hub.pipeline.refresh(repo,6)).toMatchObject({role:'fix',ref:base,draft_rev:1});
+  expect(h.hub.drafts.live(repo,6)!.refresh_task).toBe(fixOn(h).id);
+ }finally{await h.stop()}
+});
+
+test('a draft that deletes a file its base changed gets its round too',async()=>{
+ const {gh,h,op,c}=await world();
+ try{
+  await h.tool(op,'project_set',{repo,autopublish:'off'});
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Gone.','diff --git a/src/a.ts b/src/a.ts\ndeleted file mode 100644\n--- a/src/a.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-export const a=1;\n','fix');
+  await finish(h,c,approve,'','review');
+  const base=gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
+  await merged(h,gh,50);
+  expect(fixOn(h)).toMatchObject({ref:base,patch:''});
+  expect(fixOn(h).instructions).toContain('the draft deletes it and main changed it since');
+ }finally{await h.stop()}
+});

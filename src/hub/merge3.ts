@@ -1,4 +1,4 @@
-import {applyPatch,parsePatch} from './patch';
+import {applyPatch,parsePatch,PatchError} from './patch';
 
 // A three-way merge of a draft's patch into a newer commit of its base branch (publish.ts, refreshed), as
 // GitHub merges a pull request: what only one side changed is taken, what both changed the same way is taken
@@ -7,7 +7,7 @@ import {applyPatch,parsePatch} from './patch';
 // the rename): a conflict said where git may see none, never the other way round.
 
 type Read=(path:string)=>Promise<{content:string,mode:string}|null>;
-export type Conflict={path:string,what:'content'|'deleted-in-base'|'changed-in-base'|'both-added'};
+export type Conflict={path:string,what:'content'|'deleted-in-base'|'changed-in-base'|'both-added'|'not-text'};
 // The merged work as a patch against the newer commit. Files in conflict carry git's markers (ours: the
 // draft's revision, theirs: the base branch), so it applies there as it is.
 export type Merged={patch:string,conflicts:Conflict[]};
@@ -155,13 +155,20 @@ export function filePatch(path:string,was:{content:string,mode:string}|null,now:
 /** A patch written against `base`, merged into `next`, a newer commit of the same branch. Throws PatchError when it does not apply to base. */
 export async function mergePatch(patch:string,base:Read,next:Read,labels:{ours:string,theirs:string}):Promise<Merged>{
  // Each file's own piece of the patch, for those the base did not touch: kept to the byte (binaries, modes, renames).
- const pieces=patch.split(/^(?=diff --git )/m).filter(p=>p.startsWith('diff --git ')),files=parsePatch(patch);
+ const pieces=patch.split(/(?<=\n)(?=diff --git )/).filter(p=>p.startsWith('diff --git ')),files=parsePatch(patch);
  const out:string[]=[],conflicts:Conflict[]=[];
+ // What the base has at a path, also where it is no text: never merged then, only known to be there.
+ const look=async(path:string)=>next(path).catch(e=>{if(e instanceof PatchError)return 'binary' as const;throw e});
  const same=(x:{content:string,mode:string}|null,y:{content:string,mode:string}|null)=>x?.content===y?.content&&x?.mode===y?.mode;
  for(const [n,f] of files.entries()){
   const from=f.from,to=f.to,path=to??from!;
-  const was=from===null?null:await base(from),there=from===null?null:await next(from);
-  const target=to!==null&&to!==from?await next(to):null;
+  const was=from===null?null:await base(from),there=from===null?null:await look(from);
+  const target=to!==null&&to!==from?await look(to):null;
+  if(there==='binary'||target==='binary'||was&&there&&(was.mode==='120000'||there.mode==='120000')&&!same(was,there)){
+   // No text on the base's side (or a link both sides have): nothing to merge line by line. It stays as the base has it.
+   conflicts.push({path,what:'not-text'});
+   continue;
+  }
   if(same(was,there)&&!target){out.push(pieces[n]!);continue}
   if(to===null){
    // The draft deletes a file the base changed: kept as the base has it, for the round to decide.
@@ -177,7 +184,7 @@ export async function mergePatch(patch:string,base:Read,next:Read,labels:{ours:s
   }
   const ours={content:change.content!,mode:change.mode!};
   if(from===null||target){
-   if(target?.content===ours.content){out.push(filePatch(to,target,{...ours}));continue}
+   if(target?.content===ours.content){out.push(filePatch(to,target,{...ours}));if(from!==null&&there)out.push(filePatch(from,there,null));continue}
    const m=merge3('',ours.content,target!.content,labels);
    conflicts.push({path,what:'both-added'});
    out.push(filePatch(to,target,{content:m.text,mode:ours.mode}));

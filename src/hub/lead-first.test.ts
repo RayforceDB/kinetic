@@ -118,3 +118,49 @@ test('a question about rounds leaves the list when its issue closes',async()=>{
   expect(await needs()).toEqual([]);
  }finally{await h.stop()}
 });
+
+test('what the lead says under a question leaves it open where the answer is a person\'s: passed on, asked by name, rounds past its own',async()=>{
+ const {h,token,c,needs,pass,board}=await world({rounds:0});
+ try{
+  const {a,q}=await agentAsks(h,c),state=()=>h.hub.coord.task(Number(a.task))!.state;
+  const mine=(await h.tool(token,'ask',{who:'boss',text:'Yes?',room,passes:q})).question;
+  await h.tool(token,'room_post',{room,text:'More context: three users.',reply_to:mine});
+  await h.tool(token,'room_post',{room,text:'Passed on.',reply_to:q});
+  expect((await needs()).map(n=>n.request)).toEqual([mine]);
+  expect(state()).toBe('waiting');
+  // Nobody answers for a day: the question itself is people's again.
+  pass(25*3600_000);
+  expect((await needs()).map(n=>n.request).sort()).toEqual([q,mine].sort());
+  await board.request('room.post',{room,kind:'answer',reply_to:mine,text:'Yes.'});
+  expect(state()).toBe('assigned');
+  const named=(await h.tool(a.mcp.token,'room_ask',{room,question:'And you?',who:'boss',wait_seconds:0})).question;
+  await h.tool(token,'room_post',{room,text:'They are away until Monday.',reply_to:named});
+  expect((await needs()).map(n=>n.request)).toEqual([named]);
+  expect(state()).toBe('waiting');
+  await board.request('room.post',{room,kind:'answer',reply_to:named,text:'Yes.'});
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch:diff(1)});await h.hub.publish.idle();
+  // No rounds of its own to grant: the question is people's, and the lead's answer is only its word.
+  const rounds=h.hub.drafts.ask(h.hub.drafts.live(repo,6)!,'Changes.')!;
+  await h.tool(token,'room_post',{room,kind:'answer',choice:'One more round',text:'I would.',reply_to:rounds});
+  expect((await needs()).map(n=>n.request)).toEqual([rounds]);
+  expect(events(h,'draft.granted')).toEqual([]);
+  await board.request('room.post',{room,kind:'answer',reply_to:rounds,choice:'No more rounds'});
+  await expect(h.tool(token,'item_give',{repo,number:6,role:'fix',why:'Again.'})).rejects.toThrow('was no more rounds');
+ }finally{await h.stop()}
+});
+
+test('a question about rounds keeps its own options when passed on, and its copy leaves with it',async()=>{
+ const {gh,h,token,c,needs,board}=await world();
+ try{
+  const a=await c.next('task.assign');await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch:diff(1)});await h.hub.publish.idle();
+  const q=h.hub.drafts.ask(h.hub.drafts.live(repo,6)!,'Changes.')!;
+  await h.tool(token,'ask',{who:'boss',text:'Stop here?',room,passes:q,options:['Stop here, close it','Go on']});
+  expect((await needs())[0].options.map((o:any)=>o.label)).toEqual(['One more round','No more rounds']);
+  gh.items.get(repo)![0]!.state='closed';
+  await h.webhook('issues',gh.payload('closed',repo,6));
+  await Bun.sleep(30);
+  expect(await needs()).toEqual([]);
+  expect(events(h,'draft.granted')).toEqual([]);
+  void board;
+ }finally{await h.stop()}
+});

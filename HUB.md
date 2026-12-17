@@ -1190,8 +1190,10 @@ part of every handoff. Operators and the lead may create more rooms
   already or is technical (its reply resumes the task), or puts it to a
   person in its own words, with options and what it recommends: `ask {who,
   text, options?, passes: SEQ}`. People then see that question only, and
-  the answer answers both. What the lead leaves unanswered is on people's
-  lists when the time is over; without a lead, at once.
+  the answer answers both; one nobody answered for a day is shown as it was
+  asked, too. What the lead leaves unanswered is on people's lists when the
+  time is over; without a lead, at once. What the lead says under a question
+  that is a person's, other than as its answer, leaves the question open.
 - **Choices.** When a decision is a choice between alternatives, the asker
   gives `options`: 1 to 8, each `{label, detail?, recommended?}` (a label
   of at most 200 characters, the button; a detail of at most 2000, what it
@@ -2365,8 +2367,13 @@ pull request when the work is ready, and later only ready revisions of it.
   marked in the files; the revision it makes is against that commit, which is
   the draft's base from then on. Its instructions name each conflict. On the
   pull request it is a merge commit. Such a round is none of the draft's
-  writer rounds, and nobody is asked for it. A result that still has the
-  markers is kept on its task, not made a revision. The hub follows no
+  writer rounds, and nobody is asked for it. The hub checks when a pull
+  request merges in the project, when a draft has a new revision and as it
+  starts. A result that still has the markers is kept on its task, not made
+  a revision; after a round that made none, the hub asks whether to try
+  again (*Try again*, *Leave it*; the lead first) and gives no other until
+  it is answered. A writer the lead gives on a draft in conflict starts on
+  the newer commit too, and counts as a writer round. The hub follows no
   renames on the base branch: a file renamed there is a conflict.
   `item_update_branch` on a draft's pull request is refused: the next
   revision would undo the merge. When the branch was updated on GitHub anyway

@@ -165,7 +165,7 @@ export function createHub(options:Options){
  // lists and, for Kinetic's own pull requests, pr_status.
  const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,rounds,log,...options.backlog});
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
- const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,log});
+ const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number)=>flow.refresh(repo,number),log});
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens()});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const measure=makeMetrics(options.db,now);
@@ -190,7 +190,7 @@ export function createHub(options:Options){
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);

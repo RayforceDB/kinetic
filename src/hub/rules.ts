@@ -183,9 +183,12 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const d=i.kind==='issue'?liveDraft(db,i.repo,i.number):null,rev=d?latestRevision(db,d.id):null;
    if(d&&rev){
     if(isWriter(r.role)&&!i.opening.refresh?.only&&roundsSpent(d)){skipped.push({role:r.role,reason:'rounds'});continue}
-    const at=db.query<{id:number},[number,number,string]>("SELECT id FROM task WHERE draft=? AND draft_rev=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(d.id,rev.n,r.role);
+    // Bringing it up to its base is once per attempt, which the pipeline counts (pipeline.ts), not once per revision.
+    const refresh=isWriter(r.role)?i.opening.refresh:undefined;
+    if(refresh&&coord.liveTasks(i.repo,i.number).some(t=>isWriter(t.role))){skipped.push({role:r.role,reason:'exists'});continue}
+    const at=refresh?null:db.query<{id:number},[number,number,string]>("SELECT id FROM task WHERE draft=? AND draft_rev=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(d.id,rev.n,r.role);
     if(at){skipped.push({role:r.role,reason:'exists',task:String(at.id)});continue}
-    const key2=`draft:${d.id}:${rev.n}`;
+    const key2=`draft:${d.id}:${rev.n}`+(refresh?`:${refresh.ref}:${db.query<{n:number},[number]>('SELECT coalesce(max(id),0) AS n FROM task WHERE draft=?').get(d.id)!.n}`:'');
     if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND head=?').get(i.repo,i.number,r.role,key2)){skipped.push({role:r.role,reason:'exists'});continue}
     const t=coord.open({...i.opening,role:r.role});
     db.run('INSERT OR IGNORE INTO rule_task (repo,number,role,head,task,rule,created_at) VALUES (lower(?),?,?,?,?,?,?)',[i.repo,i.number,r.role,key2,t.id,key(rule),store.now()]);

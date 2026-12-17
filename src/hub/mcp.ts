@@ -35,6 +35,7 @@ import type {ProjectSwitch} from './projects';
 import type {Findings,FindingState} from './findings';
 import type {RecState,Retro} from './retro';
 import {RETRO} from './catalog';
+import type {Pipeline} from './pipeline';
 import type {PullRounds} from './pull-rounds';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
@@ -67,7 +68,7 @@ class ToolError extends Error{}
 
 export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,backlog?:Backlog,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
  publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[])=>Promise<Record<string,unknown>>},
- prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,pullRounds?:PullRounds,settings?:ProjectSettings};
+ prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,pullRounds?:PullRounds,startOf?:Pipeline['startOf'],settings?:ProjectSettings};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
 // item_give and task_instruct: referenced work, resolved into excerpts the agent gets with the task (context.ts).
@@ -350,6 +351,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     let live:number|undefined;
     let refused:GateRefusal|undefined;
     const origin=c.kind==='brain'&&c.scope==='operator'?'operator':'lead';
+    // A writer on a draft in conflict starts on the newer base with the draft merged into it, told what conflicts.
+    const start=isWriter(role)?await options.startOf?.(repo,number)??null:null;
     const given=await github(()=>items().give(repo,number,role,(kind,name)=>{
      // The draft's word first (drafts.ts): one writer per item, its rounds, one result per revision.
      if(options.drafts&&c.kind==='brain'){
@@ -378,7 +381,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
       else{coord.pendInstructions(repo,number,role,text);instructions={pending:true}}
      }
      if(t&&(context!==undefined||scope!==undefined))giveContext(t.id,context,scope,c);
-    },{origin,...context?.length?{context}:{},...scope?{scope}:{}})).catch(e=>{
+    },{origin,...context?.length?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
      if(e instanceof Already)return {already:e.value};
      // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
      if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused,...why?{why}:{}},c);
@@ -396,6 +399,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     // Anything still pending (a give that opened nothing new) is not for a later task.
     coord.dropPendingWhy(repo,number,role);coord.dropPendingPriority(repo,number,role);coord.dropPendingInstructions(repo,number,role);coord.dropPendingRequires(repo,number,role);
     const opened=given.task;
+    if(start&&given.created&&coord.task(opened)?.ref===start.refresh.ref)coord.instruct(opened,start.text,{append:!!coord.task(opened)?.instructions,by:by(c)});
     // A live task at an older head was superseded by the new one: what was given to it goes to the new one.
     if(live!==undefined&&live!==opened&&(context!==undefined||scope!==undefined))giveContext(opened,context,scope,c);
     const settled=(x:{task:string}|{pending:true}|undefined)=>x&&('pending' in x)?{task:String(opened)}:x;

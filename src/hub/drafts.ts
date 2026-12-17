@@ -1,6 +1,6 @@
 import type {Database} from 'bun:sqlite';
 import {isWriter} from './rules';
-import {createRoom,itemRoom,leadFirst,taskOf} from './rooms';
+import {createRoom,itemRoom,leadFirst,repliedSql,taskOf} from './rooms';
 import type {Emit,Store} from './store';
 import {isLeadKind} from '../shared/bus';
 import type {Access} from './access';
@@ -65,7 +65,7 @@ export function draftRoom(_db:Database,d:Draft):string|null{
 const note=(emit:Emit,room:string,text:string,o:{kind?:'note'|'question',mentions?:string[],reply_to?:number,[k:string]:unknown}={})=>
  emit('room.message',room,{from:{kind:'brain',name:'hub'},text,...o,kind:o.kind??'note',mentions:o.mentions??[]},false);
 // What the rounds question offers; an answer that says the second grants nothing.
-const noMore='No more rounds';
+const noMore='No more rounds',tryAgain='Try again',leaveIt='Leave it';
 const roundsOptions=[{label:'One more round',detail:'A writer continues the draft once more, with what is asked of it.'},{label:noMore,detail:'The draft stays as it is: publish it, close it, or take it over.'}];
 
 // A writer asked for on a draft's pull request (a give, a rule): the draft continues on its
@@ -111,7 +111,7 @@ export function revise(emit:Emit,db:Database,now:number,t:{id:number,repo:string
   if(last&&t.draft_rev!==last.n)return kept(`It started from revision ${t.draft_rev}, and the draft is at revision ${last.n} now: the result is kept on this task, not made a revision.`,d.id);
   if(last&&last.patch===t.patch&&t.ref===d.base_ref)return kept(`It changed nothing past revision ${last.n}.`,d.id);
   // Conflict markers the hub put into the files for this round (merge3.ts), still there: not a result.
-  if(t.ref!==d.base_ref&&t.patch.split('\n').some(l=>l==='+'+markerOurs(oursLabel(last?.n??0))))return kept('It left merge conflicts unresolved: the result is kept on this task, not made a revision.',d.id);
+  if(t.ref!==d.base_ref&&t.patch.split('\n').some(l=>l==='+'+markerOurs(oursLabel(last?.n??0))||l===`+>>>>>>> ${d!.base}`))return kept('It left merge conflicts unresolved: the result is kept on this task, not made a revision.',d.id);
  }else{
   if(t.draft!=null)return kept(`The draft it started from is closed: the result is kept on this task.`);
   const id=db.query<{id:number},[string,number,string,string|null,number,number]>(`INSERT INTO draft (repo,number,base_ref,base,state,created_at,updated_at)
@@ -212,14 +212,40 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
 
  // The rounds a lead may grant a draft by itself, as many as its budget; past them people decide.
  const leadMay=(d:Draft)=>db.query<{n:number},[string,number]>("SELECT COUNT(*) AS n FROM event WHERE type='draft.granted' AND subject=? AND json_extract(data,'$.draft')=? AND json_extract(data,'$.by.scope')='lead'").get(`${d.repo}#${d.number}`,d.id)!.n<rounds;
- // The question about rounds is over without an answer: said as a reply, so it leaves everyone's "Needs you".
- function withdraw(d:Draft,why:string){
+ const replied=(seq:number)=>!!db.query(`SELECT 1 FROM event q WHERE q.seq=? AND ${repliedSql('q')}`).get(seq);
+ // The hub's questions about a draft are over without an answer (about: only those): said as a reply to each, also
+ // to what the lead made of it for a person (passes), so they leave every "Needs you".
+ function withdraw(d:Draft,why:string,about?:'rounds'|'refresh'){
   store.write(emit=>{
    const now=draftById(db,d.id)!,room=draftRoom(db,now);
-   if(now.question===null)return;
-   if(room&&!db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.reply_to')=?").get(room,now.question,now.question))note(emit,room,why,{reply_to:now.question});
-   db.run('UPDATE draft SET question=NULL,updated_at=? WHERE id=?',[store.now(),now.id]);
+   const open=room===null?[]:db.query<{seq:number},[string,number,number]>(`SELECT q.seq FROM event q WHERE q.subject=? AND q.type='room.message' AND json_extract(q.data,'$.kind')='question'
+    AND (json_extract(q.data,'$.draft')=? OR q.seq=?) AND NOT ${repliedSql('q')}`).all(room,now.id,now.question??0).map(r=>r.seq)
+    .filter(seq=>!about||(seq===now.question?'rounds':'refresh')===about);
+   const copies=open.flatMap(seq=>db.query<{seq:number},[string,number]>(`SELECT q.seq FROM event q WHERE q.subject=? AND q.type='room.message' AND json_extract(q.data,'$.passes')=? AND NOT ${repliedSql('q')}`).all(room!,seq).map(r=>r.seq));
+   for(const seq of [...open,...copies])note(emit,room!,why,{reply_to:seq});
+   if(now.question!==null&&about!=='refresh')db.run('UPDATE draft SET question=NULL,updated_at=? WHERE id=?',[store.now(),now.id]);
   });
+ }
+ // A round that was to bring the draft up to its base ended without a revision: whether to try again is the lead's
+ // to say first, then people's. Until then, and after "Leave it", the hub gives no other from this revision.
+ function askRefresh(d:Draft,t:{id:number,state:string},base:string){
+  store.write(emit=>{
+   const now=draftById(db,d.id)!,room=draftRoom(db,now);
+   if(!room)return;
+   createRoom(emit,store,room,false,taskOf(room)??undefined);
+   note(emit,room,[`@operators and the maintainers of ${now.repo}: the draft for ${now.repo}#${now.number} conflicts with ${base}, and the round to bring it up to date (task ${t.id}) ended without a revision (${t.state==='done'?'its result was not usable: see the task':t.state}).`,'',
+    `Answer "${tryAgain}" for another such round (none of the draft's writer rounds), or "${leaveIt}".`].join('\n'),
+    {kind:'question',mentions:['operators','maintainers'],options:[{label:tryAgain,detail:'The hub gives another round, from the base branch as it is then.'},{label:leaveIt,detail:'The draft stays in conflict until someone gives a writer, publishes or closes it.'}],
+     about:'refresh',draft:now.id,refresh:t.id,...leadFirst(o.leadFirst?.()??0,store.now())});
+  });
+ }
+ // Whether another round may follow one (task t) that failed to bring the draft up to its base: undefined, nobody was asked yet.
+ function refreshAgain(t:number):boolean|undefined{
+  const q=db.query<{seq:number,subject:string},[number]>("SELECT seq,subject FROM event WHERE type='room.message' AND json_extract(data,'$.refresh')=? AND json_extract(data,'$.about')='refresh'").get(t);
+  if(!q)return undefined;
+  const a=db.query<{data:string},[string,number,number]>("SELECT data FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.reply_to')=? AND json_extract(data,'$.kind')='answer' ORDER BY seq LIMIT 1").get(q.subject,q.seq,q.seq);
+  const d=a?JSON.parse(a.data):null;
+  return !!d&&!String(d.choice??d.text??'').trim().toLowerCase().startsWith(leaveIt.toLowerCase());
  }
  // Asks for a decision on another writer round, once per spent budget: a question in the draft's room,
  // the lead's first while it may still grant one, else the project's maintainers' and the operators'.
@@ -235,7 +261,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
     `(revision ${last.n}${now.pull_url?`, published as ${now.pull_url}`:''}), so the hub gives no more writer tasks on it. ${why}`,'',
     `Answer this question (reply to it) to grant one more round, unless the answer is "${noMore}"; or give the item to agents yourself. draft_status shows the draft.`].join('\n');
    const first=leadFirst(leadMay(now)?o.leadFirst?.()??0:0,store.now());
-   const e=note(emit,room,text,{kind:'question',mentions:['operators','maintainers'],options:roundsOptions,...first});
+   const e=note(emit,room,text,{kind:'question',mentions:['operators','maintainers'],options:roundsOptions,about:'rounds',draft:now.id,...first});
    db.run('UPDATE draft SET question=?,updated_at=? WHERE id=?',[e.seq,store.now(),now.id]);
    emit('draft.asked',`${now.repo}#${now.number}`,{repo:now.repo,number:now.number,draft:now.id,question:e.seq,room,...'lead_until' in first?{lead:true}:{}},false);
    return e.seq;
@@ -243,6 +269,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  }
  function grant(d:Draft,who:Record<string,unknown>){
   return store.write(emit=>{
+   withdraw(d,`No answer is needed any more: ${String(who.login??who.token??'a person')} granted a round.`,'rounds');
    const now=draftById(db,d.id)!;
    db.run('UPDATE draft SET granted=granted+1,question=NULL,updated_at=? WHERE id=?',[store.now(),now.id]);
    emit('draft.granted',`${now.repo}#${now.number}`,{repo:now.repo,number:now.number,draft:now.id,granted:now.granted+1,by:who},false);
@@ -290,7 +317,8 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    if(leadMay(d)){grant(d,{token:who.name,scope:'lead'});return null}
    const q=ask(d,`The lead asked for another ${role}.`);
    return {kind:'rounds',refuse:`The draft of ${repo}#${number} has used its writer rounds (${used(d)} after the first revision; the budget is ${rounds+d.granted}). `+
-    `The hub asked the project's maintainers and the operators${q?` (question ${q} in ${draftRoom(db,d)})`:''}; an answer grants one more round. Publish what is approved (draft_status, draft_publish) or wait for them.`};
+    (q&&replied(q)?`The answer to question ${q} in ${draftRoom(db,d)} was no more rounds; an operator's give, or a maintainer's on the board, still opens one. Publish what is approved (draft_status, draft_publish), or leave it.`:
+    `The hub asked the project's maintainers and the operators${q?` (question ${q} in ${draftRoom(db,d)})`:''}; an answer grants one more round. Publish what is approved (draft_status, draft_publish) or wait for them.`)};
   }
   if(!who.lead||!d)return null;
   const last=latestRevision(db,d.id)!;
@@ -354,7 +382,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  });
 
  return {
-  status,gate,ask,grant,withdraw,spent,rounds,
+  status,gate,ask,grant,withdraw,askRefresh,refreshAgain,spent,rounds,
   live:(repo:string,number:number)=>liveDraft(db,repo,number),
   ofPull:(repo:string,number:number)=>draftOfPull(db,repo,number),
   // The draft whose first publication is this task's pull request (draft_publish chose it).
