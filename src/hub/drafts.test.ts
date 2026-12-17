@@ -508,6 +508,135 @@ test('a revision push whose answer was lost, or that was refused before the bran
  }finally{await h.stop()}
 });
 
+// #91: revision 2's push lands but its answer is lost, and revision 3 is written before anyone publishes again.
+// Publishing revision 3 first records revision 2 at its own revision (once), then goes on from it; work pushed
+// on top of revision 2, or instead of it, is never overwritten.
+async function lostThenNewer(){
+ const {gh,h:started,lead}=await world({rounds:9,rules:false});
+ await solo(started,'alice',7,'Fixed.',rev1);
+ expect(await started.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({published:true,kind:'pull_request',revision:1});
+ const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`,first=gh.refs.get(key)!;
+ gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:first,headRef:pull.head}});
+ await give(started,gh,lead,'fix');
+ await solo(started,'bob',8,'More.',revK(2));
+ gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/${pull.head}`,status:502,times:1};
+ await expect(started.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow();
+ const made=started.db.query<{pending_sha:string,pending_rev:number},[]>('SELECT pending_sha,pending_rev FROM draft').get()!;
+ expect(made.pending_sha).toMatch(/^[0-9a-f]{40}$/);
+ expect(made.pending_rev).toBe(2);
+ expect(gh.refs.get(key)).toBe(first);
+ await give(started,gh,lead,'fix');
+ await solo(started,'dave',10,'Even more.',revK(3));
+ return {gh,h:started,lead,pull,key,first,pending:made.pending_sha};
+}
+const draftRow=(h:StartedHub)=>h.db.query<{pushed_sha:string|null,pending_sha:string|null,pending_rev:number|null,published_rev:number|null},[]>('SELECT pushed_sha,pending_sha,pending_rev,published_rev FROM draft').get()!;
+const published=(h:StartedHub)=>events(h,'draft.published').map(e=>e.kind==='commit'&&e.revision===2?[e.kind,e.revision,e.sha]:[e.kind,e.revision]);
+const commitPosts=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>c===`POST /repos/${repo}/git/commits`).length;
+
+for(const restart of [false,true])test(`a lost revision push found at the head is recorded at its revision before a newer one goes on top of it${restart?' (after a restart)':''}`,async()=>{
+ const {gh,h:started,lead,key,pending}=await lostThenNewer();
+ let h=started;
+ try{
+  // The ref update did land; only its answer was lost.
+  gh.refs.set(key,pending);
+  if(restart){
+   const db=h.db;
+   await h.stop();
+   h=await startHub({fake:gh,operators:['boss'],db,drafts:{rounds:9}});
+   await h.hub.start();
+  }
+  const n=commitPosts(gh);
+  const out=await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'});
+  expect(out).toMatchObject({published:true,kind:'commit',revision:3});
+  expect(commitPosts(gh)).toBe(n+1);
+  const sha=gh.refs.get(key)!;
+  expect(out.sha).toBe(sha);
+  expect(gh.commits.get(sha)).toMatchObject({parents:[pending]});
+  expect(gh.commits.get(sha)!.message).toStartWith('Fix #6: Crash on empty input (revision 3)');
+  // Revision 3 credits only its own writer: bob was credited by revision 2's commit.
+  expect(trailers(gh.commits.get(sha)!.message)).toEqual([co('dave',10)]);
+  expect(trailers(gh.commits.get(pending)!.message)).toEqual([co('bob',8)]);
+  expect(published(h)).toEqual([['pull_request',1],['commit',2,pending],['commit',3]]);
+  expect(draftRow(h)).toEqual({pushed_sha:sha,pending_sha:null,pending_rev:null,published_rev:3});
+  // Again: already published (refused as such), nothing written or recorded twice.
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow('revision 3 is on https://github.com/octo/project/pull/1000 already');
+  expect(commitPosts(gh)).toBe(n+1);
+  expect(published(h)).toHaveLength(3);
+ }finally{await h.stop()}
+});
+
+test('a lost revision push under work pushed since is recorded once, and the newer revision is refused',async()=>{
+ const {gh,h,lead,pull,key,pending}=await lostThenNewer();
+ try{
+  gh.refs.set(key,pending);
+  const theirs=gh.push(repo,pull.head,{'NOTES.md':'mine\n'});
+  const n=commitPosts(gh);
+  for(let i=0;i<2;i++){
+   await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow('someone pushed meanwhile');
+   expect(gh.refs.get(key)).toBe(theirs);
+   expect(commitPosts(gh)).toBe(n);
+   expect(published(h)).toEqual([['pull_request',1],['commit',2,pending]]);
+   expect(draftRow(h)).toEqual({pushed_sha:pending,pending_sha:null,pending_rev:null,published_rev:2});
+  }
+  // Back at revision 2: revision 3 goes on, crediting only its own writer.
+  gh.refs.set(key,pending);
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({kind:'commit',revision:3});
+  expect(trailers(gh.commits.get(gh.refs.get(key)!)!.message)).toEqual([co('dave',10)]);
+  expect(published(h)).toEqual([['pull_request',1],['commit',2,pending],['commit',3]]);
+ }finally{await h.stop()}
+});
+
+test('a lost revision push not on a branch that moved elsewhere is not recorded, nor is the branch moved; nor when the comparison is unavailable',async()=>{
+ const {gh,h,lead,pull,key,first,pending}=await lostThenNewer();
+ try{
+  // Diverged: someone pushed on top of revision 1 instead; revision 2 never landed.
+  const theirs=gh.push(repo,pull.head,{'NOTES.md':'mine\n'});
+  expect(gh.commits.get(theirs)!.parents).toEqual([first]);
+  const n=commitPosts(gh);
+  for(let i=0;i<2;i++){
+   await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow('someone pushed meanwhile');
+   expect(gh.refs.get(key)).toBe(theirs);
+   expect(commitPosts(gh)).toBe(n);
+   expect(published(h)).toEqual([['pull_request',1]]);
+   expect(draftRow(h)).toEqual({pushed_sha:first,pending_sha:pending,pending_rev:2,published_rev:1});
+  }
+  // Revision 2 is on the branch under someone's commit, but GitHub cannot compare: nothing is recorded or moved.
+  gh.refs.set(key,pending);
+  const above=gh.push(repo,pull.head,{'NOTES.md':'mine\n'});
+  gh.limits.fail={call:`GET /repos/${repo}/compare/`,status:502,times:1};
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow('Revision 3 was not pushed');
+  expect(gh.refs.get(key)).toBe(above);
+  expect(commitPosts(gh)).toBe(n);
+  expect(published(h)).toEqual([['pull_request',1]]);
+  expect(draftRow(h)).toEqual({pushed_sha:first,pending_sha:pending,pending_rev:2,published_rev:1});
+  // Compared again: revision 2 is recorded once, and revision 3 refused over the commit on top of it.
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow('someone pushed meanwhile');
+  expect(gh.refs.get(key)).toBe(above);
+  expect(published(h)).toEqual([['pull_request',1],['commit',2,pending]]);
+  expect(draftRow(h)).toEqual({pushed_sha:pending,pending_sha:null,pending_rev:null,published_rev:2});
+ }finally{await h.stop()}
+});
+
+test('a newer revision whose own push answer is lost after an earlier one was reconciled is found on the branch, each recorded once',async()=>{
+ const {gh,h,lead,pull,key,pending}=await lostThenNewer();
+ try{
+  gh.refs.set(key,pending);
+  gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/${pull.head}`,status:502,times:1};
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow();
+  expect(published(h)).toEqual([['pull_request',1],['commit',2,pending]]);
+  const third=draftRow(h);
+  expect(third).toMatchObject({pushed_sha:pending,pending_rev:3,published_rev:2});
+  expect(gh.commits.get(third.pending_sha!)).toMatchObject({parents:[pending]});
+  expect(trailers(gh.commits.get(third.pending_sha!)!.message)).toEqual([co('dave',10)]);
+  gh.refs.set(key,third.pending_sha!);
+  const n=commitPosts(gh);
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({kind:'commit',revision:3,sha:third.pending_sha});
+  expect(commitPosts(gh)).toBe(n);
+  expect(published(h)).toEqual([['pull_request',1],['commit',2,pending],['commit',3]]);
+  expect(draftRow(h)).toEqual({pushed_sha:third.pending_sha,pending_sha:null,pending_rev:null,published_rev:3});
+ }finally{await h.stop()}
+});
+
 // A revision credits its task's subtasks, at any depth, that started before the revision was recorded;
 // a subtask started after it (at any depth) did not write it.
 test('a draft revision credits its task\'s nested subtasks started before it, not those started after',async()=>{

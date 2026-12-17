@@ -7,7 +7,7 @@ import {references,scopeKey,scopeOf,type Scope} from './scope';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
-import {latestRevision,liveDraft,type Draft,type Drafts} from './drafts';
+import {draftById,latestRevision,liveDraft,type Draft,type Drafts} from './drafts';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
 // non-empty final patch becomes a branch and a pull request opened by the App,
@@ -628,8 +628,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // base with the revision's whole patch (so a change dropped since an earlier revision is dropped there too),
  // on top of the head Kinetic last wrote. The branch moves only forward and only from that head: work pushed
  // meanwhile is never overwritten. The commit is kept on the draft (pending_sha) before the branch moves, so a
- // retry after a lost answer finds it on the branch instead of writing a second one. The commit credits the
- // writers of the revisions it adds (after published_rev, up to n), not those of revisions published before.
+ // retry after a lost answer finds it on the branch instead of writing a second one, even when a newer revision
+ // is published first: the earlier one is recorded at its own revision (once) and the newer one goes on top of it,
+ // or is refused when someone pushed on top of it meanwhile. The commit credits the writers of the revisions it
+ // adds (after published_rev, up to n), not those of revisions published before.
  async function pushRevision(d:Draft,n:number,inst:number):Promise<{sha:string,url:string}>{
   const rev=db.query<{task:number,patch:string},[number,number]>('SELECT task,patch FROM draft_revision WHERE draft=? AND n=?').get(d.id,n)!;
   const t=coord.task(rev.task)!,repo=d.repo,branch=branchName(d.pull_task!),number=Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1]);
@@ -641,17 +643,28 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const at=async()=>{const r=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);const v=record(record(r.body)?.object)?.sha;return typeof v==='string'?v:null};
   const now=await at();
   if(!now)throw new Refused('invalid',`Branch ${branch} of ${d.pull_url} is gone`);
-  const landed=(sha:string)=>store.write(emit=>{
-   db.run('UPDATE draft SET pushed_sha=?,pending_sha=NULL,pending_rev=NULL,published_rev=max(coalesce(published_rev,0),?),updated_at=? WHERE id=?',[sha,n,store.now(),d.id]);
+  const landed=(sha:string,r=n)=>store.write(emit=>{
+   db.run('UPDATE draft SET pushed_sha=?,pending_sha=NULL,pending_rev=NULL,published_rev=max(coalesce(published_rev,0),?),updated_at=? WHERE id=?',[sha,r,store.now(),d.id]);
    const url=`${d.pull_url}/commits/${sha}`;
-   emit('draft.published',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:n,url,kind:'commit',sha},false);
+   emit('draft.published',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:r,url,kind:'commit',sha},false);
    return {sha,url};
   });
+  // Whether the pending commit is on the branch: its head, or an ancestor of it. An unavailable comparison
+  // says no (the commit is then not recorded, and the branch not moved over it).
+  const onBranch=async(sha:string)=>{
+   if(now===sha)return true;
+   const cmp=await call(inst,'GET',`/repos/${repo}/compare/${sha}...${now}`,undefined,[200,404]);
+   return cmp.status===200&&['ahead','identical'].includes(String(record(cmp.body)?.status));
+  };
   // An earlier try of this revision whose answer was lost.
-  if(d.pending_sha&&d.pending_rev===n){
-   if(now===d.pending_sha)return landed(now);
-   const cmp=await call(inst,'GET',`/repos/${repo}/compare/${d.pending_sha}...${now}`,undefined,[200,404]);
-   if(cmp.status===200&&['ahead','identical'].includes(String(record(cmp.body)?.status)))return landed(d.pending_sha);
+  if(d.pending_sha&&d.pending_rev===n&&await onBranch(d.pending_sha))return landed(d.pending_sha);
+  // An earlier revision's try whose answer was lost before this newer one was asked for: that revision is
+  // published, recorded at its own revision, and this one continues from it (its head, its credit boundary).
+  // Recording it authorizes nothing: the check below still refuses unless the branch is exactly at that commit,
+  // so work someone pushed on top of it is left alone.
+  if(d.pending_sha&&d.pending_rev!==null&&d.pending_rev<n&&await onBranch(d.pending_sha)){
+   landed(d.pending_sha,d.pending_rev);
+   d=draftById(db,d.id)!;
   }
   if(d.pushed_sha&&now!==d.pushed_sha){
    // Updated with its base (GitHub's "Update branch", item_update_branch): a merge on top of Kinetic's commit.

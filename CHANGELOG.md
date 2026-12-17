@@ -14,6 +14,14 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   since the last publication (several revisions pushed together credit all
   of theirs). Reviewers stay on the "Reviewed inside Kinetic" line only.
   Pull requests and commits already on GitHub are not rewritten (#90).
+- **A lost revision push no longer blocks the next one.** When the answer
+  to a draft revision's push was lost and a newer revision was written
+  before it was tried again, publishing the newer one was refused with
+  "someone pushed meanwhile" even when the branch was exactly Kinetic's
+  commit. The earlier commit, found at the branch's head or under it, is
+  now recorded once as published at its own revision, and the newer
+  revision goes on top of it, crediting only its own writers; work pushed
+  on top of it or instead of it is still never overwritten (#91).
 
 ## 1.5.1
 
