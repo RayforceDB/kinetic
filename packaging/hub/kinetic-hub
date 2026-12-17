@@ -172,15 +172,20 @@ update() {
 
     status updating "$current" "$latest" "Updating from $current to $latest"
     backup=
-    # The backup, and the copy a schema migration makes at start, each take the database's size.
-    need=$(( $(du -k "$dir/data/hub.db" 2>/dev/null | cut -f1 || echo 0) * 2 + 1048576 ))
+    # Whether the database is Rayforce's already (hub.rdb, 1.10 on) before this update: a release that
+    # fails may leave one it made from the SQLite file (hub.db), which then goes with it.
+    had_rdb=; [ -e "$dir/data/hub.rdb" ] && had_rdb=1
+    # The backup, and the copy an import or a migration makes at start, each take the database's size.
+    size=$(du -sk "$dir/data/hub.db" "$dir/data/hub.rdb" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
+    need=$(( size * 2 + 1048576 ))
     free=$(df -Pk "$dir/data" | awk 'NR == 2 { print $4 }')
     if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
         status failed "$current" "$latest" "Not enough disk space to update: $((free / 1024)) MiB free in $dir/data, $((need / 1024)) MiB needed for the database backups"
         return 1
     fi
     if [ "$(health)" = healthy ]; then
-        name="before-$latest-$(date -u +%Y%m%dT%H%M%SZ).db"
+        # No extension: the running hub writes its kind of backup, a SQLite file or a Rayforce directory.
+        name="before-$latest-$(date -u +%Y%m%dT%H%M%SZ)"
         if compose exec -T hub kinetic-hub backup "/var/lib/kinetic-hub/backups/$name" >/dev/null; then
             backup="$dir/data/backups/$name"
         else
@@ -199,8 +204,8 @@ update() {
         status idle "$latest" '' "Updated from $current to $latest"
         docker image rm "ghcr.io/rayforcedb/kinetic-hub:$current" >/dev/null 2>&1 || true
         # Keep the two newest backups taken before an update and the three newest a migration took.
-        ls -1t "$dir"/data/backups/before-*.db 2>/dev/null | tail -n +3 | while read -r old; do rm -f "$old"; done
-        ls -1t "$dir"/data/backups/hub-v*.db 2>/dev/null | tail -n +4 | while read -r old; do rm -f "$old"; done
+        ls -1dt "$dir"/data/backups/before-* 2>/dev/null | tail -n +3 | while read -r old; do rm -rf "$old"; done
+        ls -1dt "$dir"/data/backups/hub-v*.db 2>/dev/null | tail -n +4 | while read -r old; do rm -rf "$old"; done
         return 0
     fi
 
@@ -210,13 +215,25 @@ update() {
     cp -p "$dir/.previous/docker-compose.yml" "$dir/.previous/Caddyfile" "$dir/"
     cp -p "$dir/.previous/.env" "$dir/.env"
     cp -p "$dir/.previous/kinetic-hub" "$bin.old" && mv -f "$bin.old" "$bin"
-    if [ -n "$backup" ] && [ -f "$backup" ]; then
+    if [ -n "$backup" ] && [ -d "$backup" ]; then
+        # A Rayforce database (hub.rdb): the directory as it was.
+        owner=$(stat -c %u:%g "$dir/data/hub.rdb")
+        rm -rf "$dir/data/hub.rdb.restore" "$dir/data/hub.rdb.failed"
+        cp -a "$backup" "$dir/data/hub.rdb.restore"
+        mv "$dir/data/hub.rdb" "$dir/data/hub.rdb.failed"
+        mv "$dir/data/hub.rdb.restore" "$dir/data/hub.rdb"
+        rm -rf "$dir/data/hub.rdb.failed"
+        chown -R "$owner" "$dir/data/hub.rdb"
+        chmod 700 "$dir/data/hub.rdb"
+    elif [ -n "$backup" ] && [ -f "$backup" ]; then
         owner=$(stat -c %u:%g "$dir/data/hub.db")
         cp "$backup" "$dir/data/hub.db.restore"
         rm -f "$dir/data/hub.db-wal" "$dir/data/hub.db-shm"
         mv -f "$dir/data/hub.db.restore" "$dir/data/hub.db"
         chown "$owner" "$dir/data/hub.db"
         chmod 600 "$dir/data/hub.db"
+        # A Rayforce database the failed release made from the file goes: the next update makes it again from the file.
+        [ -n "$had_rdb" ] || rm -rf "$dir/data/hub.rdb"
     fi
     env_set KINETIC_HUB_SKIP "$latest"
     compose up -d --remove-orphans >/dev/null 2>&1 || true
