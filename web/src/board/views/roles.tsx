@@ -501,7 +501,7 @@ function AgentPreview({ name, prompt }: { name: string; prompt: string }) {
     <div className="agent-preview" aria-label={`What an agent with the role ${name} receives`}>
       <pre className="prompt-view own">{prompt.trim() || "(your prompt)"}</pre>
       <pre className="prompt-view added-part">
-        {"## Instructions for this task from the coordinator\n\n"}{slot("when it gave some: scope, base, head, what to avoid, when it is done")}{"\n\n"}
+        {"## Instructions for this task\n\n"}{slot("when it gave some: scope, base, head, what to avoid, when it is done")}{"\n\n"}
         {"---\nTask: "}{slot("pull request|issue")}{" #"}{slot("number")}{" in "}{slot("owner/repo")}{": "}{slot("title")}
         {"\nLink: https://github.com/"}{slot("owner/repo")}{"/"}{slot("pull|issues")}{"/"}{slot("number")}
         {"\nThe repository is checked out in the current directory at "}{slot("commit")}{" (base "}{slot("branch")}{")."}

@@ -528,14 +528,19 @@ test('context and scope reach the agent: as fields for a node that renders them,
   expect(text.context).toBeUndefined();
   expect(text.scope).toBeUndefined();
   expect(text.instructions).toStartWith('Goal: the parser part.\n\nScope: partial.');
-  expect(text.instructions).toContain(`## Context`);
+  expect(text.instructions).toContain(`## Related work`);
+  expect(text.instructions).not.toContain('coordinator');
   expect(text.instructions).toContain(`### task ${earlier.id}: `);
   expect(text.instructions).toContain('> fix on octo/project#5, done.');
   // task_instruct with context replaces it, and the working agent hears of it at once.
   const told=await h.tool(brain,'task_instruct',{task:given.task,context:[{item:`${repo}#4`,note:'keep its API'}]});
   expect(told).toMatchObject({task:given.task,context:[{kind:'item',ref:`${repo}#4`}],delivered:true});
   const note=await c.next('room.message');
-  expect(note.text).toContain('## Context');
+  expect(note.text).toStartWith('Related work for this task:\n\nScope: partial.');
+  expect(note.text).toContain('\n\n## Related work\n\n');
+  expect(note.text).not.toContain('coordinator');
+  // From the lead token that gave it, with its scope, as its room posts are.
+  expect(note.from).toEqual({kind:'brain',name:'morsel',scope:'lead'});
   expect(note.text).toContain('keep its API');
   expect(JSON.parse(h.hub.coord.task(Number(given.task))!.context!)).toEqual([expect.objectContaining({kind:'item',ref:`${repo}#4`})]);
   // [] clears it.

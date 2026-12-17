@@ -1554,8 +1554,10 @@ No hub setting names the lead or its avatar.
 Each message a token posts records which kind of token it was and, for a
 lead with a login, the login it had then: `from: {kind: "brain", name,
 scope: "lead", github?}`, or `scope: "operator"` for an operator token and
-for `kinetic-hub approve`/`deny`. Hub notes stay `{kind: "brain", name:
-"hub"}`. Because the login is in the message, a change or a clear applies
+for `kinetic-hub approve`/`deny`. So does the note a token's
+`task_instruct` or context change pushes to a working agent. Hub notes stay
+`{kind: "brain", name: "hub"}`; a rule's or a retro's instructions carry
+`scope: "lead"` and no login. Because the login is in the message, a change or a clear applies
 to messages posted afterwards only, on boards already open too, and a board
 that reconnects or a hub that restarts shows each message as it was. The
 board shows the avatar beside "lead (NAME)", or the K mark when there is no
@@ -1827,7 +1829,7 @@ task it opens, or applies them at once to the live task. `task_instruct {task, i
 them on a live task (blank clears them) or, with `append`, adds to them. A
 pull request's task superseded by a new push passes them on. Every
 `task.assign` carries `instructions`, and the node puts them right after the
-role's prompt under "Instructions for this task from the coordinator". When
+role's prompt under "Instructions for this task". When
 an agent is working, the change also goes into the task's thread as a note
 from the token that made it and is pushed to that agent, like a room
 message. Each change writes a private `task.instructed` event (`instructions`,
@@ -1864,9 +1866,14 @@ else, and the work they refer to travels with them.
 - **Delivery.** `task.assign` carries `context: [{kind, ref, title, text,
   url?, note?}]` and `scope` to nodes that say `context: true` in `ready`
   (1.5 and later); the node renders them in the prompt after the
-  instructions, as a "Context" section whose excerpts are quoted as data. For
+  instructions, as a "Related work" section whose excerpts are quoted as data. For
   older nodes the hub appends the same text to `instructions`. A running
-  agent gets a change at once, as a note in its thread.
+  agent gets a change at once, as a note in its thread. The prompt's
+  headings and these notes are neutral ("Instructions for this task",
+  "Related work"): the note's `from` says who gave them, with the token's
+  `scope` and a lead's `github` as on its room messages, and the prompt
+  names the lead only as the reporting address, `@lead` (`@brain` on hubs
+  before 1.2).
 - **Notes.** `item_give` and `task_instruct` answer with `notes`, warnings
   that never refuse the work, when the instructions will be hard to use:
   numbers that look like references and are not in `context` ("task 1917",

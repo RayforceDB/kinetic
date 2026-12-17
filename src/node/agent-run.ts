@@ -108,7 +108,7 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  const what=a.kind==='pr'?'pull request':'issue',url=`https://github.com/${a.repo}/${a.kind==='pr'?'pull':'issues'}/${a.number}`;
  const lines=[a.role.prompt.trim()];
  // What the coordinator asks of this one task: right after the role, so it reads as part of the brief.
- if(a.instructions?.trim())lines.push('','## Instructions for this task from the coordinator','',a.instructions.trim(),'',
+ if(a.instructions?.trim())lines.push('','## Instructions for this task','',a.instructions.trim(),'',
   'These are for this task only and take precedence over general guidance above where they are more specific. They may be updated while you work: an update reaches you like a room message.');
  // The work the instructions refer to (other tasks, room messages, items) and the task's scope (1.5.0).
  if(a.context?.length||a.scope)lines.push('',renderContext(a.context??[],a.scope));
@@ -118,7 +118,7 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  if(a.body?.trim())lines.push('',`The ${what}'s description:`,a.body.trim());
  // Kinetic's draft for the issue: a writer continues it, a review reads one revision of it.
  if(a.draft&&a.draft.patch!==undefined)lines.push('',`This task reviews revision ${a.draft.revision} of Kinetic's draft for this issue: its changes are committed on top of ${a.ref} in this checkout (see them with git show HEAD). `+
-  'Review that change as a whole; do not change files: the draft is changed by a writer the coordinator gives it to, with what you found.');
+  'Review that change as a whole; do not change files: the draft is changed by a writer it is given to, with what you found.');
  else if(a.draft&&!a.journal.length)lines.push('',`This task continues Kinetic's draft for this issue from revision ${a.draft.revision}: its changes are already applied to this checkout (not committed). `+
   'Build on them, and leave the whole result in the working tree: it becomes the next revision, which is reviewed inside Kinetic before anything goes to GitHub.');
  if(a.journal.length||(a.patch&&!a.draft))lines.push('','Another agent was working on this task and stopped before it finished. '+

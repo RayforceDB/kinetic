@@ -1,10 +1,12 @@
 import {createHash,randomBytes} from 'node:crypto';
+import type {Database} from 'bun:sqlite';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
 import {latestRevision,publishedWriter,revise,reviewsDraft,revisionAt,startFrom} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {isPaused,pausedRepos} from './registry';
-import {REQUIREMENTS as REQ} from '../shared/bus';
+import {LEAD_WIRE,REQUIREMENTS as REQ} from '../shared/bus';
+import {tokenSender} from './tokens';
 import type {Emit,HubEvent,Store} from './store';
 import {isContext,renderContext,type ContextEntry} from '../shared/context';
 
@@ -70,6 +72,16 @@ export const clip=(text:string,max:number)=>{
 };
 const live="state IN ('open','assigned','waiting')";
 type By={login:string}|{token:string,scope:string};
+// Who a note to a working agent is from, as rooms.ts records a post: a person, the hub, or a token with its
+// scope and (a lead's) GitHub login as they are now. The hub's own changes (rules, retros) name no real token
+// and keep the scope they were given.
+function noteFrom(db:Database,by?:By):Record<string,unknown>{
+ if(!by)return {kind:LEAD_WIRE,name:'hub'};
+ if('login' in by)return {kind:'person',login:by.login};
+ const t=tokenSender(db,by.token);
+ const scope=t?.scope??(by.scope==='brain'||by.scope==='lead'?'lead':'operator');
+ return {kind:LEAD_WIRE,name:by.token,scope,...t?.github?{github:t.github}:{}};
+}
 // Instructions as the hub keeps them: trimmed, at most limits.instructions bytes; blank is none.
 function instructionsText(v:unknown):string{
  if(typeof v!=='string')throw new Refused('invalid','instructions are text');
@@ -495,11 +507,10 @@ export function coordinator(store:Store,origin?:string){
     emit('task.context',String(id),{context:parseContext(now.context),...now.scope_given?{scope:now.scope_given}:{},...by?{by}:{}},false);
     const running=db.query<{n:number,node:string},[number]>('SELECT n,node FROM attempt WHERE task=? AND outcome IS NULL').get(id);
     if(!running)return {task:String(id)};
-    const who=by&&'token' in by?by.token:by&&'login' in by?by.login:'hub';
     const rendered=renderContext(parseContext(now.context),now.scope_given);
-    const text=rendered?`The coordinator gave this task ${context!==undefined?'context':'a scope'}:\n\n${rendered}`:'The coordinator withdrew the context it gave this task.';
+    const text=rendered?`${context!==undefined?'Related work':'A scope'} for this task:\n\n${rendered}`:'The related work given to this task was withdrawn.';
     const room=roomOfTask(db,id);
-    const message=emit('room.message',room,{from:by&&'login' in by?{kind:'person',login:by.login}:{kind:'brain',name:who},kind:'note',text:clip(text,16*1024-64),mentions:[],...itemOf(room)?{task:id}:{}},false);
+    const message=emit('room.message',room,{from:noteFrom(db,by),kind:'note',text:clip(text,16*1024-64),mentions:[],...itemOf(room)?{task:id}:{}},false);
     return {task:String(id),to:{task:id,attempt:running.n,node:running.node},message};
    });
   },
@@ -520,12 +531,11 @@ export function coordinator(store:Store,origin?:string){
     const running=db.query<{n:number,node:string},[number]>('SELECT n,node FROM attempt WHERE task=? AND outcome IS NULL').get(id);
     let message:HubEvent|null=null;
     if(running){
-     const who=opts.by&&'token' in opts.by?opts.by.token:opts.by&&'login' in opts.by?opts.by.login:'hub';
-     const body=!next?'The coordinator withdrew its instructions for this task: follow your role\'s prompt and the task.'
-      :opts.append&&t.instructions?`The coordinator added to its instructions for this task:\n\n${add}`
-      :`${t.instructions?'The coordinator replaced its instructions for this task. They are now':'Instructions for this task from the coordinator'}:\n\n${next}`;
+     const body=!next?'The instructions for this task were withdrawn: follow your role\'s prompt and the task.'
+      :opts.append&&t.instructions?`Added to the instructions for this task:\n\n${add}`
+      :`${t.instructions?'The instructions for this task were replaced. They are now':'Instructions for this task'}:\n\n${next}`;
      const room=roomOfTask(db,id);
-     message=emit('room.message',room,{from:opts.by&&'login' in opts.by?{kind:'person',login:opts.by.login}:{kind:'brain',name:who},kind:'note',text:body,mentions:[],...itemOf(room)?{task:id}:{}},false);
+     message=emit('room.message',room,{from:noteFrom(db,opts.by),kind:'note',text:body,mentions:[],...itemOf(room)?{task:id}:{}},false);
     }
     emit('task.instructed',String(id),{instructions:next,length:Buffer.byteLength(next),append:!!opts.append&&!!t.instructions,...opts.append&&t.instructions?{added:add}:{},
      ...running?{attempt:running.n,message:message!.seq}:{},...opts.by?{by:opts.by}:{}});

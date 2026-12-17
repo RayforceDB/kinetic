@@ -1,6 +1,8 @@
 import {test,expect} from 'bun:test';
 import {codes} from '../shared/bus';
 import {fakeGitHub,startHub} from './testing';
+import {createToken,setTokenGithub} from './tokens';
+import {render} from '../node/harness/inbox';
 
 // Live delivery and "someone always answers" (ARCHITECTURE.md, Rooms): what the hub pushes to the
 // node of a running agent, which messages carry for:'brain', and the board's read cursors.
@@ -63,7 +65,7 @@ test('a message for a running agent is pushed to its node, which reports it deli
  }finally{await h.stop()}
 });
 
-test('the coordinator\'s instructions for a task: in every task.assign, pushed to a working agent when they change, private on the board',async()=>{
+test('a task\'s instructions: in every task.assign, pushed to a working agent when they change, private on the board',async()=>{
  const {h,node,id,assign,people,events}=await world();
  try{
   expect(assign.instructions).toBeUndefined();
@@ -72,13 +74,13 @@ test('the coordinator\'s instructions for a task: in every task.assign, pushed t
   const r=await h.tool(brain,'task_instruct',{task:String(id),instructions:'Base dev; only touch src/parser.'});
   expect(r).toMatchObject({task:String(id),delivered:true,message:expect.any(Number)});
   const pushed=await node.next('room.message');
-  expect(pushed).toMatchObject({task:String(id),attempt:1,seq:r.message,room:thread(id),from:{kind:'brain',name:'morsel'},kind:'note'});
-  expect(pushed.text).toContain('Base dev; only touch src/parser.');
+  expect(pushed).toMatchObject({task:String(id),attempt:1,seq:r.message,room:thread(id),from:{kind:'brain',name:'morsel',scope:'operator'},kind:'note'});
+  expect(pushed.text).toBe('Instructions for this task:\n\nBase dev; only touch src/parser.');
   expect(h.hub.coord.task(id)!.instructions).toBe('Base dev; only touch src/parser.');
   // append adds to them; the agent hears only what was added.
   const more=await h.tool(brain,'task_instruct',{task:String(id),instructions:'Done when spec/parser passes.',append:true});
   expect(more.delivered).toBe(true);
-  expect((await node.next('room.message')).text).toBe('The coordinator added to its instructions for this task:\n\nDone when spec/parser passes.');
+  expect((await node.next('room.message')).text).toBe('Added to the instructions for this task:\n\nDone when spec/parser passes.');
   expect(h.hub.coord.task(id)!.instructions).toBe('Base dev; only touch src/parser.\n\nDone when spec/parser passes.');
   expect(events('task.instructed').map(e=>[e.subject,e.append,e.attempt,e.by])).toEqual([[String(id),false,1,{token:'morsel',scope:'operator'}],[String(id),true,1,{token:'morsel',scope:'operator'}]]);
   // The next attempt gets them with the task, right after the role.
@@ -102,14 +104,72 @@ test('the coordinator\'s instructions for a task: in every task.assign, pushed t
   await expect(h.tool(brain,'task_instruct',{task:String(id),instructions:'x'.repeat(16*1024),append:true})).rejects.toThrow('at most 16384 bytes');
   await expect(h.tool(brain,'task_instruct',{task:String(id),instructions:' ',append:true})).rejects.toThrow('instructions are 1 to');
   await expect(h.tool(brain,'task_instruct',{task:'999',instructions:'x'})).rejects.toThrow('No such task');
+  // Replacing them: the agent hears the whole new text, from whoever gave it.
+  await h.tool(brain,'task_instruct',{task:String(id),instructions:'Base dev; only touch src/lexer.'});
+  const replaced=await node.next('room.message');
+  expect(replaced.text).toBe('The instructions for this task were replaced. They are now:\n\nBase dev; only touch src/lexer.');
+  expect(replaced.from).toEqual({kind:'brain',name:'morsel',scope:'operator'});
   // Blank clears them, and the agent is told.
   expect((await h.tool(brain,'task_instruct',{task:String(id),instructions:''})).length).toBe(0);
-  expect((await node.next('room.message')).text).toContain('withdrew its instructions');
+  expect((await node.next('room.message')).text).toBe('The instructions for this task were withdrawn: follow your role\'s prompt and the task.');
   expect(h.hub.coord.task(id)!.instructions).toBeNull();
   // An agent's token has no such tool.
   await expect(h.tool(again.mcp.token,'task_instruct',{task:String(id),instructions:'x'})).rejects.toThrow('Unknown tool task_instruct');
   h.hub.coord.cancel(id,'done here');
   await expect(h.tool(brain,'task_instruct',{task:String(id),instructions:'x'})).rejects.toThrow('instructions are for live tasks');
+ }finally{await h.stop()}
+});
+
+test('instruction and context notes name their sender as its room posts do: an operator, a lead with or without a login, the hub',async()=>{
+ const {h,node,id}=await world();
+ try{
+  const op=h.token('admin'),bare=createToken(h.db,'pilot',Date.now(),'lead'),chief=createToken(h.db,'chief',Date.now(),'lead','octo-lead');
+  // Who a note says it is from, as the agent's inbox renders it.
+  const heard=async()=>{const m=await node.next('room.message');return {from:m.from,line:render(m).split('\n')[0]}};
+  const posted=async(token:string)=>(await h.tool(token,'room_post',{room:'#lobby',text:'here'})).from;
+  for(const [token,name,from,says] of [
+   [op,'admin',{kind:'brain',name:'admin',scope:'operator'},'from an operator (admin), a note'],
+   [bare,'pilot',{kind:'brain',name:'pilot',scope:'lead'},'from the lead (pilot), a note'],
+   [chief,'chief',{kind:'brain',name:'chief',scope:'lead',github:'octo-lead'},'from the lead (chief), a note'],
+  ] as const){
+   // Instructions, set and then added to.
+   await h.tool(token,'task_instruct',{task:String(id),instructions:`Only touch src/${name}.`});
+   let n=await heard();
+   expect(n.from).toEqual(from);
+   expect(n.line).toEndWith(says+']');
+   await h.tool(token,'task_instruct',{task:String(id),instructions:'And its tests.',append:true});
+   expect((await heard()).from).toEqual(from);
+   // Related work.
+   await h.tool(token,'task_instruct',{task:String(id),context:[{task:id,note:'this one'}]});
+   n=await heard();
+   expect(n.from).toEqual(from);
+   expect(n.line).toEndWith(says+']');
+   // The same sender as the token's own post in a room.
+   expect(await posted(token)).toEqual(from);
+  }
+  // A changed login applies to later notes only; one already sent keeps the login it had.
+  const before=h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='room.message' AND json_extract(data,'$.from.name')='chief' ORDER BY seq LIMIT 1").get()!;
+  setTokenGithub(h.db,'chief',null);
+  await h.tool(chief,'task_instruct',{task:String(id),instructions:'Later.'});
+  expect((await heard()).from).toEqual({kind:'brain',name:'chief',scope:'lead'});
+  setTokenGithub(h.db,'chief','octo-next');
+  await h.tool(chief,'task_instruct',{task:String(id),instructions:'Later still.'});
+  expect((await heard()).from).toEqual({kind:'brain',name:'chief',scope:'lead',github:'octo-next'});
+  expect(JSON.parse(h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='room.message' AND json_extract(data,'$.from.name')='chief' ORDER BY seq LIMIT 1").get()!.data).from)
+   .toEqual(JSON.parse(before.data).from);
+  expect(JSON.parse(before.data).from.github).toBe('octo-lead');
+  // Changes the hub makes itself (not over MCP, so not pushed here): who their notes are from.
+  const noted=(r:{message?:{data:any}|null})=>({from:r.message!.data.from,line:render({task:String(id),attempt:1,seq:1,room:thread(id),...r.message!.data}).split('\n')[0]});
+  // The hub's own change names no token: its notes stay the hub's, and render as before.
+  const hub=noted(h.hub.coord.instruct(id,'From the hub.'));
+  expect(hub.from).toEqual({kind:'brain',name:'hub'});
+  expect(hub.line).toEndWith('from the hub, a note]');
+  // A rule's instructions (no real token) keep the scope the rule gave them.
+  expect(noted(h.hub.coord.instruct(id,'From a rule.',{by:{token:'rule fix-all',scope:'lead'}})).from).toEqual({kind:'brain',name:'rule fix-all',scope:'lead'});
+  // A person's change is the person's.
+  expect(noted(h.hub.coord.setContext(id,[],undefined,{login:'maint'}) as any).from).toEqual({kind:'person',login:'maint'});
+  // A note from before scopes were recorded renders as it always did.
+  expect(render({task:String(id),attempt:1,seq:1,room:thread(id),from:{kind:'brain',name:'old'},kind:'note',text:'x'} as any).split('\n')[0]).toEndWith('from the lead (old), a note]');
  }finally{await h.stop()}
 });
 
