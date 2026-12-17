@@ -645,7 +645,26 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     before it, which said "Fixes #N"), so it holds after retention empties
     the patch. Credit, the branch and the marker are
     the same as for a fix, and partial work does not make a later fix
-    `fixed-elsewhere`. A branch or pull request an earlier attempt left
+    `fixed-elsewhere`. A legacy pull request (null scope) keeps blocking
+    until an operator, who confirmed on GitHub that it is partial work,
+    records it with `task_scope_correct {task, pull_url, scope, why}`
+    (operator tokens only; scope `tests`, `docs`, `docs-tests` or `part`;
+    never inferred from a title). It is a compare-and-set on a null scope
+    and the pull request the operator names, refused with nothing written
+    when the scope is set (`fix` included), the pull request is another one
+    or closed, the task's patch (when retention kept it) reads as a fix,
+    corrections were pushed to the pull request or a writer is still
+    working on it, or another correction came first (`changed
+    meanwhile`). The scope, a private
+    `task.scope_corrected`, the `action.task_scope_correct` audit (`by`,
+    `why`, `from`, `to`, `pull_url`) and a note in the issue's room are one
+    write; nothing goes to GitHub, and the pull request, its merge or
+    close, credit, drafts and branches stay as they are. The answer lists
+    the pull requests that still fix the issue (`remaining`). When the
+    publication itself is skipped as `fixed-elsewhere` by several of them,
+    its `publish_error` and `task.publish_skipped` detail keep the whole
+    list (`#N (task T, open|merged, fix|legacy)` each), not cut to 300
+    characters like other skips. A branch or pull request an earlier attempt left
     with a closing subject or description is not rewritten: the hub logs a
     warning, a pull request it opens on such a branch says so in its
     description, and the task room report carries a note when it is written
@@ -1490,6 +1509,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `findings_list {repo?, state?, limit?}`, `finding_file {id, why?}`, `finding_dismiss {id, why}`, `finding_merge {id, into}` | Problems agents reported outside their task; file one as an issue (from a lead token, a proposal the operators decide), dismiss or merge one (see [Findings](#findings)) |
 | `recommendations {repo?, state?, limit?}`, `recommendation_decide {id, state, note?, into?}` | What retrospectives recommend, ranked by how many items said it; mark one adopted, dismissed, open or merged (see [Retrospective](#retrospective)) |
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
+| `task_scope_correct {task, pull_url, scope, why}` | Operator tokens: record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix (see Publishing) |
 
 **Manual temp removal (Linux).** Each `node_cleanup` preview scans one batch
 in local insertion order: at most 256 records and 4,096 filesystem entries
@@ -2069,7 +2089,11 @@ pull request when the work is ready, and later only ready revisions of it.
   the revisions (who wrote each, the files it changes), the roles the
   project's rules require on it (those on `draft.revised`, with their
   chains and filters; `paths` match the revision's files), their verdicts
-  at the current revision, what runs, `blockers` and `ready`, the
+  at the current revision, what runs, `blockers` and `ready` (until it is
+  first published, one `fixed-elsewhere` blocker for each other Kinetic
+  pull request, open or merged, that fixes the issue, with its `task`,
+  `pull_url`, `pull_state` and `scope`, `fix` or `legacy`: the same
+  check the publication makes again, see Publishing), the
   publication (`state` open, published or closed, `pull_url`,
   `published_rev`) and the rounds. `draft_publish {repo, number, why}`
   (lead and operator tokens) is refused, with the blockers, unless every

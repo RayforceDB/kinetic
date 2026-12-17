@@ -4,6 +4,7 @@ import {GitHubError,type GitHubApp} from './github-app';
 import {clip,redoneSQL,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,patchContained,PatchError} from './patch';
 import {references,scopeKey,scopeOf,type Scope} from './scope';
+import {describeFixing,fixingPulls,listFixing} from './fixed-elsewhere';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
@@ -31,7 +32,9 @@ export const autoMaxAgeMs=24*3600_000;
 // A correction is skipped as not-writer (role cannot push), not-kinetic (not a pull request Kinetic opened from this repository, as
 // its publication recorded), moved (its branch is not at the head the task was given) or item-closed.
 export type SkipReason='prior-correction'|'stale'|'superseded'|'item-closed'|'fixed-elsewhere'|'too-old'|'already-applied'|'not-kinetic'|'moved'|'not-writer';
-export class Skipped extends Error{constructor(readonly reason:SkipReason,detail:string){super(detail)}}
+// whole: the detail is stored and logged in full, not cut to 300 characters (the list of pull requests
+// that fix the issue, which an operator corrects one by one).
+export class Skipped extends Error{constructor(readonly reason:SkipReason,detail:string,readonly whole=false){super(detail)}}
 // first: the moment the task is done; auto: a retry after a failure, or the resumption at start;
 // explicit: task_republish (force: also publish a patch the target branch seems to have already).
 type Mode='first'|'auto'|'explicit';
@@ -374,15 +377,15 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // pull request that fixes it (open or merged), or it finished too long ago. Only task_republish
  // publishes such a task.
  // Another of Kinetic's pull requests (open or merged) that fixes this issue: one issue, one pull request.
- // Partial work (task.scope, written when its pull request was opened) does not fix the issue; null is a
- // pull request from before scopes, a fix.
+ // The predicate draft_status shares (fixed-elsewhere.ts): partial work does not fix the issue, a legacy
+ // pull request (no scope) does until an operator corrects it. Every match is named.
  function fixedByKinetic(t:Task):Skipped|null{
-  const other=db.query<{id:number,pull_url:string,merged_at:number|null},[string,number,number]>(`SELECT id,pull_url,merged_at FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='issue'
-   AND parent IS NULL AND id<>? AND pull_url IS NOT NULL AND closed_at IS NULL AND (scope IS NULL OR scope='fix') ORDER BY merged_at IS NULL,id DESC LIMIT 1`).get(t.repo,t.number,t.id);
-  if(!other)return null;
-  const n=/\/pull\/(\d+)$/.exec(other.pull_url)?.[1];
-  return new Skipped('fixed-elsewhere',`Task ${other.id}'s pull request ${other.pull_url} (${other.merged_at?'merged':'open'}) already fixes ${t.repo}#${t.number}`
-   +(other.merged_at?'':`; further work on it is given on the pull request${n?` (#${n})`:''}, which takes it as a commit on its branch`));
+  const all=fixingPulls(db,t.repo,t.number,[t.id]);
+  if(!all.length)return null;
+  const one=all.length===1?all[0]!:null,n=one?/\/pull\/(\d+)$/.exec(one.pull_url)?.[1]:null;
+  return new Skipped('fixed-elsewhere',one?`${describeFixing(one)} already fixes ${t.repo}#${t.number}`
+   +(one.state==='open'?`; further work on it is given on the pull request${n?` (#${n})`:''}, which takes it as a commit on its branch`:'')
+   :`${all.length} pull requests already fix ${t.repo}#${t.number}: ${listFixing(t.repo,all)}`,true);
  }
  async function stale(t:Task,inst:number):Promise<Skipped|null>{
   if(t.stale_at!==null)return new Skipped('stale',`Done for ${t.ref.slice(0,12)}; ${t.repo}#${t.number} has moved to a newer head since`);
@@ -421,13 +424,14 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // A skipped task is not tried again by itself (its tries are used up); task_republish starts it over.
  const skip=(t:Task,s:Skipped)=>{
   if(!currentResult(t))return;
+  const cut=(text:string)=>s.whole?text:text.slice(0,300);
   store.write(emit=>{
    report(t);
-   db.run('UPDATE task SET publish_tries=?,publish_error=? WHERE id=?',[maxTries,`Skipped (${s.reason}): ${s.message}`.slice(0,300),t.id]);
-   emit('task.publish_skipped',String(t.id),{reason:s.reason,detail:s.message.slice(0,300),
+   db.run('UPDATE task SET publish_tries=?,publish_error=? WHERE id=?',[maxTries,cut(`Skipped (${s.reason}): ${s.message}`),t.id]);
+   emit('task.publish_skipped',String(t.id),{reason:s.reason,detail:cut(s.message),
     ...s.reason==='prior-correction'?{step:'correction',sha:t.correction_sha,attempt:t.attempts}:{}},false);
   });
-  log({level:'info',job:'publish',task:t.id,skipped:s.reason,detail:s.message.slice(0,300)});
+  log({level:'info',job:'publish',task:t.id,skipped:s.reason,detail:cut(s.message)});
  };
  const prepared=(t:Task,sha:string)=>!!db.query(`SELECT 1 FROM event p
   WHERE p.subject=? AND p.type='task.correction_prepared'

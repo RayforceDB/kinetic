@@ -4,6 +4,7 @@ import {createRoom,itemRoom,taskOf} from './rooms';
 import type {Emit,Store} from './store';
 import type {Access} from './access';
 import {overlapsWith,triageOf} from './quality';
+import {describeFixing,fixingPulls,type FixingPull} from './fixed-elsewhere';
 
 // Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
 // writer's result on an issue is not published when it finishes: it becomes the next revision of the
@@ -117,7 +118,10 @@ export function revise(emit:Emit,db:Database,now:number,t:{id:number,repo:string
 // Why drafts.gate refused an item_give: a duplicate (a live writer, a writer on a draft's pull request),
 // no triage yet, or the writer rounds spent. Kept in the audit trail (metrics counts duplicates).
 export type GateRefusal='duplicate'|'triage'|'rounds';
-export type DraftBlocker={kind:'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed',detail:string};
+// fixed-elsewhere: one per other Kinetic pull request that fixes the issue (fixed-elsewhere.ts), with its task, pull
+// request, open or merged, and its stored scope (fix) or none (legacy); the first publication would be refused.
+export type DraftBlocker={kind:'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed',detail:string}
+ |{kind:'fixed-elsewhere',detail:string,task:string,pull_url:string,pull_state:FixingPull['state'],scope:FixingPull['scope']};
 export type DraftStatus={repo:string,number:number,draft:number,state:Draft['state'],base_ref:string,base:string|null,pull_url:string|null,published_rev:number|null,
  revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number,compacted?:boolean}[],
  required_roles:string[],verdicts:{role:string,task:string,state:string,verdict:string|null,by:string|null,current:boolean}[],
@@ -178,6 +182,10 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
   if(unclear.length)blockers.push({kind:'verdict-unclear',detail:`${unclear.join(', ')} could not tell at revision ${last.n} (VERDICT: comment)`});
   if(unread.length)blockers.push({kind:'verdict-missing',detail:`${unread.join(', ')} finished at revision ${last.n} without a VERDICT line`});
   if(missing.length)blockers.push({kind:'missing-role',detail:`the project's rules want ${missing.join(', ')} at revision ${last.n}, not done yet`});
+  // Not published yet: its first publication opens a pull request for the issue, which another fixing it refuses.
+  // Neither the latest revision's task nor the one publishing the draft (pull_task) is another.
+  if(d.state==='open')for(const p of fixingPulls(db,d.repo,d.number,[Number(last.task),...d.pull_task===null?[]:[d.pull_task]]))
+   blockers.push({kind:'fixed-elsewhere',detail:`${describeFixing(p)} already fixes ${d.repo}#${d.number}`,task:String(p.task),pull_url:p.pull_url,pull_state:p.state,scope:p.scope});
   const u=used(d);
   return {repo:d.repo,number:d.number,draft:d.id,state:d.state,base_ref:d.base_ref,base:d.base,pull_url:d.pull_url,published_rev:d.published_rev,
    revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
@@ -280,8 +288,9 @@ export function drafts(store:Store,o:{rounds?:number,access?:Access,required?:Re
   }).catch(()=>{});
  }
  store.listen(e=>{
-  if(e.type==='task.done'||e.type==='draft.revised'){
-   const id=e.type==='draft.revised'?Number(e.data?.draft):db.query<{draft:number|null},[number]>('SELECT draft FROM task WHERE id=?').get(Number(e.subject))?.draft;
+  if(e.type==='task.done'||e.type==='draft.revised'||e.type==='task.scope_corrected'){
+   const id=e.type==='draft.revised'?Number(e.data?.draft):e.type==='task.scope_corrected'?liveDraft(db,String(e.data?.repo),Number(e.data?.number))?.id
+    :db.query<{draft:number|null},[number]>('SELECT draft FROM task WHERE id=?').get(Number(e.subject))?.draft;
    const d=typeof id==='number'&&Number.isSafeInteger(id)?draftById(db,id):null;
    if(d&&d.state!=='closed')checkReady(d);
    return;
