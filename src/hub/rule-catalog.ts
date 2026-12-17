@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import pkg from '../../package.json';
 import {ruleSpec,type RuleSpec} from './rules';
 // Kinetic's default pipeline (rules/*.json), imported so a compiled kinetic-hub embeds it.
@@ -22,17 +22,16 @@ export const ruleCatalog=():readonly CatalogRule[]=>loaded??=Object.freeze([draf
 export const catalogRule=(name:string)=>ruleCatalog().find(r=>r.name===name)??null;
 
 // Installs or updates the catalog's rules hub-wide. Returns those it wrote, with their versions.
-export function installRules(db:Database,now:number,emit?:(type:string,subject:string,data:Record<string,unknown>)=>void):{name:string,version:number}[]{
+export function installRules(db:Rdb,now:number,emit?:(type:string,subject:string,data:Record<string,unknown>)=>void):{name:string,version:number}[]{
  const out:{name:string,version:number}[]=[];
  for(const r of ruleCatalog()){
-  const had=db.query<{spec:string,version:number,builtin:string|null},[string]>("SELECT spec,version,builtin FROM rule WHERE name=? AND project=''").get(r.name);
+  const had=db.get<{spec:string,version:number,builtin:string|null}>('rule',{name:r.name,project:''},{cols:['spec','version','builtin']});
   const spec=JSON.stringify(r.spec);
   // Someone's own rule of that name (defined before, or an operator's override) stays theirs.
   if(had&&had.builtin===null)continue;
-  if(had&&had.spec===spec){if(had.builtin!==pkg.version)db.run("UPDATE rule SET builtin=? WHERE name=? AND project=''",[pkg.version,r.name]);continue}
+  if(had&&had.spec===spec){if(had.builtin!==pkg.version)db.update('rule',{name:r.name,project:''},{builtin:pkg.version});continue}
   const version=(had?.version??0)+1;
-  db.run("INSERT INTO rule (name,project,spec,version,updated_at,builtin) VALUES (?,'',?,?,?,?) ON CONFLICT (name,project) DO UPDATE SET spec=excluded.spec,version=excluded.version,updated_at=excluded.updated_at,builtin=excluded.builtin",
-   [r.name,spec,version,now,pkg.version]);
+  db.upsert('rule',{name:r.name,project:'',spec,version,updated_at:now,builtin:pkg.version});
   emit?.('rule.defined',r.name,{...r.spec,version,builtin:true,by:{token:`catalog ${pkg.version}`,scope:'hub'}});
   out.push({name:r.name,version});
  }

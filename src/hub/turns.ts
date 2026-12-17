@@ -1,6 +1,7 @@
 import type {BacklogEntry} from './backlog';
 import {liveDraft} from './drafts';
 import type {Store} from './store';
+import {ci,ge,ne,notNull,oneOf} from './rdb';
 
 // Whose turn a backlog entry is (HUB.md, The lead's turn). Choosing what to do next is the lead's: an
 // entry free agents could take stays the lead's until it answers it, and the hub holds the question, not
@@ -28,7 +29,7 @@ export type Turn={first_asked_at:number|null,asked:number,asked_at:number|null};
 type Keyed=Pick<BacklogEntry,'repo'|'number'|'next_role'|'since'>;
 
 export const longestDeferMs=7*86_400_000;
-const live="state IN ('open','assigned','waiting')";
+const live=['open','assigned','waiting'];
 // How long after the nth asking the lead is asked again: 10, 20, 40, then every 60 minutes.
 export const askAgainMs=(asked:number,unit=60_000)=>Math.min(60,10*2**Math.max(0,asked-1))*unit;
 export const untilSaid=(u:Until)=>[...u.items.map(i=>`${i.repo}#${i.number}`),...u.at===null?[]:[new Date(u.at).toISOString().slice(0,16)+'Z']];
@@ -37,13 +38,15 @@ export function turns(store:Store,o:{
  // The latest word of a person on an item after a time (backlog.ts).
  personAfter:(repo:string,number:number,ts:number)=>{ts:number}|null}){
  const {db}=store;
- const row=(e:Pick<Keyed,'repo'|'number'|'next_role'>)=>db.query<Row,[string,number,string]>('SELECT * FROM backlog_turn WHERE repo=lower(?) AND number=? AND role=?').get(e.repo,e.number,e.next_role);
- const closed=(repo:string,number:number)=>{const s=db.query<{state:string},[string,number]>('SELECT state FROM item WHERE lower(repo)=lower(?) AND number=?').get(repo,number)?.state;return s!==undefined&&s!=='open'};
+ const row=(e:Pick<Keyed,'repo'|'number'|'next_role'>)=>db.get<Row>('backlog_turn',{repo:e.repo.toLowerCase(),number:e.number,role:e.next_role});
+ const closed=(repo:string,number:number)=>{const s=db.get<{state:string}>('item',{repo:ci(repo),number},{cols:['state']})?.state;return s!==undefined&&s!=='open'};
  // Work in flight on an item: a live task on it or on its draft's pull request, or a live draft (published ones too, until merged or closed).
- const inFlight=(repo:string,number:number)=>!!liveDraft(db,repo,number)||!!db.query(`SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND parent IS NULL AND ${live} LIMIT 1`).get(repo,number);
+ const inFlight=(repo:string,number:number)=>!!liveDraft(db,repo,number)||db.exists('task',{repo:ci(repo),number,parent:null,state:oneOf(live)});
  // Work in flight when it was named, or begun since, has ended; an item nobody works on yet is waited for until it closes.
  const over=(i:Until['items'][number],since:number)=>closed(i.repo,i.number)||!inFlight(i.repo,i.number)
-  &&(i.live||!!db.query('SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND parent IS NULL AND created_at>=? LIMIT 1').get(i.repo,i.number,since));
+  &&(i.live||db.exists('task',{repo:ci(i.repo),number:i.number,parent:null,created_at:ge(since)}));
+ // Waiting for the lead: no decision, or one the entry came back from.
+ const undecided=(r:Row)=>r.decision===null||r.decided_at!==null&&r.waiting_since>r.decided_at;
  const said=(r:Row):Was=>({decision:r.decision!,until:r.until?untilSaid(JSON.parse(r.until)):[],why:r.why??'',by:r.by??'',at:r.decided_at!});
 
  // Whether a decision stands for this entry as it is now.
@@ -87,9 +90,8 @@ export function turns(store:Store,o:{
   if(d.decision==='skip'&&d.until!==undefined)throw Error('skip takes no until: it ends when a person says something new; with until it is a defer');
   const until=d.decision==='defer'?parseUntil(e.repo,e.number,d.until):null,now=store.now();
   store.write(emit=>{
-   db.run(`INSERT INTO backlog_turn (repo,number,role,waiting_since,first_asked_at,asked_at,asked,decision,until,why,by,decided_at) VALUES (lower(?1),?2,?3,?4,NULL,NULL,0,?5,?6,?7,?8,?4)
-    ON CONFLICT (repo,number,role) DO UPDATE SET decision=excluded.decision,until=excluded.until,why=excluded.why,by=excluded.by,decided_at=excluded.decided_at`,
-    [e.repo,e.number,e.next_role,now,d.decision as string,until?JSON.stringify(until):null,why,by.token]);
+   db.upsert('backlog_turn',{repo:e.repo.toLowerCase(),number:e.number,role:e.next_role,waiting_since:now,first_asked_at:null,asked_at:null,asked:0,
+    decision:d.decision as string,until:until?JSON.stringify(until):null,why,by:by.token,decided_at:now},['decision','until','why','by','decided_at']);
    emit('backlog.decided',`${e.repo}#${e.number}`,{repo:e.repo,number:e.number,role:e.next_role,decision:d.decision,...until?{until:untilSaid(until)}:{},why,by},false);
   });
   return {repo:e.repo,number:e.number,next_role:e.next_role,decision:d.decision,...until?{until:untilSaid(until)}:{}};
@@ -114,32 +116,33 @@ export function turns(store:Store,o:{
      const from=r?Math.max(r.waiting_since,r.first_asked_at??0):0;
      if(!r||(r.decided_at!==null&&r.waiting_since<=r.decided_at)||e.since>from||o.personAfter(e.repo,e.number,from)){
       // The decision that ended stays readable (before) until the next one.
-      db.run(`INSERT INTO backlog_turn (repo,number,role,waiting_since,asked) VALUES (lower(?1),?2,?3,?4,0)
-       ON CONFLICT (repo,number,role) DO UPDATE SET waiting_since=excluded.waiting_since,first_asked_at=NULL,asked_at=NULL,asked=0`,[e.repo,e.number,e.next_role,Math.max(now,(r?.decided_at??0)+1)]);
+      db.upsert('backlog_turn',{repo:e.repo.toLowerCase(),number:e.number,role:e.next_role,waiting_since:Math.max(now,(r?.decided_at??0)+1),asked:0},
+       (_old,row)=>({waiting_since:row.waiting_since,first_asked_at:null,asked_at:null,asked:0}));
       r=row(e);
      }
      out.set(e,{first_asked_at:r!.first_asked_at,asked:r!.asked,asked_at:r!.asked_at});
     }
-    for(const r of db.query<Row,[]>('SELECT * FROM backlog_turn WHERE decision IS NULL OR waiting_since>decided_at').all())
-     if(!here.has(key(r.repo,r.number,r.role)))db.run('DELETE FROM backlog_turn WHERE repo=? AND number=? AND role=?',[r.repo,r.number,r.role]);
+    for(const r of db.find<Row>('backlog_turn'))
+     if(undecided(r)&&!here.has(key(r.repo,r.number,r.role)))db.delete('backlog_turn',{repo:r.repo,number:r.number,role:r.role});
     // A deferral is long over after a month; a skip stands until a person speaks, so it goes only with its item.
-    db.run(`DELETE FROM backlog_turn WHERE decided_at<?1 AND (decision='defer' OR EXISTS (SELECT 1 FROM item i WHERE lower(i.repo)=backlog_turn.repo AND i.number=backlog_turn.number AND i.state<>'open'))`,[now-30*86_400_000]);
+    for(const r of db.find<Row>('backlog_turn',{decided_at:notNull}))
+     if(r.decided_at!<now-30*86_400_000&&(r.decision==='defer'||db.exists('item',{repo:ci(r.repo),number:r.number,state:ne('open')})))db.delete('backlog_turn',{repo:r.repo,number:r.number,role:r.role});
    });
    return out;
   },
   // The lead was asked about these.
   asked(list:Keyed[]){
    const now=store.now();
-   store.write(()=>{for(const e of list)db.run('UPDATE backlog_turn SET asked=asked+1,asked_at=?1,first_asked_at=coalesce(first_asked_at,?1) WHERE repo=lower(?2) AND number=?3 AND role=?4',[now,e.repo,e.number,e.next_role])});
+   store.write(()=>{for(const e of list)db.update('backlog_turn',{repo:e.repo.toLowerCase(),number:e.number,role:e.next_role},r=>({asked:r.asked+1,asked_at:now,first_asked_at:r.first_asked_at??now}))});
   },
-  lastAsked:()=>db.query<{at:number|null},[]>('SELECT max(asked_at) AS at FROM backlog_turn').get()?.at??-Infinity,
+  lastAsked:()=>db.num("(max (at $backlog_turn 'asked_at))")??-Infinity,
   // No agent is free: the lead could give nothing, so its time to answer starts again with the next
   // question. How often it was asked stays, so that an agent that comes and goes is not a question each time.
-  ended(){db.run('UPDATE backlog_turn SET first_asked_at=NULL WHERE first_asked_at IS NOT NULL AND (decision IS NULL OR waiting_since>decided_at)')},
+  ended(){db.update('backlog_turn',{first_asked_at:notNull},r=>undecided(r as Row)?{first_asked_at:null}:null)},
   // When the next deferral ends by its time or its week, whatever else happens; null without one.
   nextEnd():number|null{
    let at:number|null=null;
-   for(const r of db.query<Row,[]>("SELECT * FROM backlog_turn WHERE decision='defer' AND waiting_since<=decided_at").all()){
+   for(const r of db.find<Row>('backlog_turn',{decision:'defer',decided_at:notNull}).filter(r=>r.waiting_since<=r.decided_at!)){
     const u:Until|null=r.until?JSON.parse(r.until):null,end=Math.min(u?.at??Infinity,r.decided_at!+longestDeferMs);
     if(end>store.now()&&(at===null||end<at))at=end;
    }

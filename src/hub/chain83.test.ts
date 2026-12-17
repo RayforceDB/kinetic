@@ -15,8 +15,7 @@ async function setup(syncBeforeReceipt=false){
   return res;
  }) as typeof globalThis.fetch;
  const h=await startHub({fake:{...gh,fetch}});
- h.db.run(`INSERT INTO task(id,repo,kind,number,ref,role,title,state,patch,pull_url,published_at,created_at,ended_at) VALUES
-  (1,?,'issue',6,?,'fix','Original','done','',?,1,1,1)`,[repo,head,`https://github.com/${repo}/pull/10`]);
+ h.db.insert('task',{id:1,repo,kind:'issue',number:6,ref:head,role:'fix',title:'Original',state:'done',patch:'',pull_url:`https://github.com/${repo}/pull/10`,published_at:1,created_at:1,ended_at:1});
  await h.hub.start();
  const c=await h.connect(h.pairNode({login:'alice',id:7}));
  await c.request('ready',{agents:1,projects:'all'});
@@ -31,7 +30,7 @@ async function setup(syncBeforeReceipt=false){
   return finish(output,diff);
  };
  const sync=()=>h.webhook('pull_request',gh.payload('synchronize',repo,10));
- const tasks=()=>h.db.query('SELECT role,ref FROM task WHERE number=10 ORDER BY id').all();
+ const tasks=()=>h.db.find('task',{number:10},{order:'id',cols:['role','ref']});
  return {h,head,fix,finish,sync,tasks};
 }
 

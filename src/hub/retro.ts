@@ -4,6 +4,7 @@ import {clip,Refused,type Coordinator} from './coordinator';
 import {draftById,latestRevision} from './drafts';
 import {normalized,recommendationsSaid} from './quality';
 import {itemRoom} from './rooms';
+import {ci,ne,oneOf,raw,type Where} from './rdb';
 import type {Store} from './store';
 import type {By} from './findings';
 
@@ -25,10 +26,12 @@ import type {By} from './findings';
 export type RecState='open'|'adopted'|'dismissed'|'merged';
 type Row={id:number,repo:string,about:string,key:string,text:string,state:RecState,merged_into:number|null,note:string|null,decided_by:string|null,created_at:number,updated_at:number};
 const recKey=(about:string,text:string)=>`${about}\n${normalized(text)}`;
+// state ('all': any) and lower(repo) in repos (null: any).
+const where=(state:string,repos:string[]|null):Where=>{const w:Where=repos?raw('(in (lower repo) @repos)',{repos}):{};if(state!=='all')w.state=state;return w};
 
 export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(line:Record<string,unknown>)=>void}={}){
  const {db}=store,log=o.log??(()=>{});
- const row=(id:number)=>db.query<Row,[number]>('SELECT * FROM recommendation WHERE id=?').get(id)??null;
+ const row=(id:number)=>db.get<Row>('recommendation',{id});
  const resolve=(r:Row)=>{let x=r;for(let i=0;i<8&&x.state==='merged'&&x.merged_into!==null;i++){const n=row(x.merged_into);if(!n)break;x=n}return x};
  const money=(n:number)=>`$${n.toFixed(2)}`;
  const pullNumber=(url:string|null)=>url?Number(/\/pull\/(\d+)$/.exec(url)?.[1]??0)||null:null;
@@ -37,13 +40,18 @@ export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(li
  function record(draft:number,why:string):string{
   const d=draftById(db,draft)!;
   const numbers=[d.number,...pullNumber(d.pull_url)?[pullNumber(d.pull_url)!]:[]];
-  const revs=db.query<{n:number,task:number,files:string,created_at:number},[number]>('SELECT n,task,files,created_at FROM draft_revision WHERE draft=? ORDER BY n').all(d.id);
-  const tasks=db.query<{id:number,number:number,kind:string,role:string,state:string,verdict:string|null,stale_at:number|null,attempts:number,why:string|null,parent:number|null,tokens:number|null,cost:number|null},any[]>(`SELECT t.id,t.number,t.kind,t.role,t.state,t.verdict,t.stale_at,t.attempts,t.why,t.parent,
-   (SELECT sum(input_tokens+output_tokens) FROM attempt WHERE task=t.id) AS tokens,(SELECT sum(cost_usd) FROM attempt WHERE task=t.id) AS cost
-   FROM task t WHERE lower(t.repo)=lower(?) AND t.number IN (${numbers.map(()=>'?').join(',')}) AND t.role<>? ORDER BY t.id`).all(d.repo,...numbers,RETRO);
+  const revs=db.find<{n:number,task:number,files:string,created_at:number}>('draft_revision',{draft:d.id},{order:'n',cols:['n','task','files','created_at']});
+  const rows=db.find<{id:number,number:number,kind:string,role:string,state:string,verdict:string|null,stale_at:number|null,attempts:number,why:string|null,parent:number|null}>('task',
+   {repo:ci(d.repo),number:oneOf(numbers),role:ne(RETRO)},{order:'id',cols:['id','number','kind','role','state','verdict','stale_at','attempts','why','parent']});
+  // Each task's attempts summed (null without any, as SQL's sum).
+  const used=new Map<number,{tokens:number,cost:number}>();
+  for(const a of db.find<{task:number,input_tokens:number,output_tokens:number,cost_usd:number}>('attempt',{task:oneOf(rows.map(t=>t.id))},{cols:['task','input_tokens','output_tokens','cost_usd']})){
+   const u=used.get(a.task)??{tokens:0,cost:0};u.tokens+=a.input_tokens+a.output_tokens;u.cost+=a.cost_usd;used.set(a.task,u);
+  }
+  const tasks=rows.map(t=>({...t,tokens:used.get(t.id)?.tokens??null,cost:used.get(t.id)?.cost??null}));
   const total=tasks.reduce((s,t)=>({tokens:s.tokens+(t.tokens??0),cost:s.cost+(t.cost??0)}),{tokens:0,cost:0});
   const rooms=numbers.map(n=>itemRoom(d.repo,n));
-  const messages=db.query<{data:string,subject:string},any[]>(`SELECT data,subject FROM event WHERE type='room.message' AND subject IN (${rooms.map(()=>'?').join(',')}) ORDER BY seq DESC LIMIT 60`).all(...rooms)
+  const messages=db.find<{data:string,subject:string}>('event',{type:'room.message',subject:oneOf(rooms)},{order:[['seq','desc']],limit:60,cols:['seq','data','subject']})
    .map(r=>({room:r.subject,...JSON.parse(r.data) as {from?:Record<string,unknown>,kind?:string,text?:string}})).reverse();
   const who=(f:Record<string,unknown>|undefined)=>!f?'?':f.kind==='person'?`@${f.login}`:f.kind==='agent'?`agent of @${f.login??'?'} (task ${f.task??'?'})`:f.name==='hub'?'hub':'lead';
   const text=[
@@ -64,10 +72,10 @@ export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(li
  function open(draft:number,why:string):number|null{
   const d=draftById(db,draft);
   if(!d||d.state!=='closed')return null;
-  if(db.query('SELECT 1 FROM task WHERE draft=? AND role=? AND parent IS NULL').get(d.id,RETRO))return null;
+  if(db.exists('task',{draft:d.id,role:RETRO,parent:null}))return null;
   if(!coord.role(RETRO,d.repo)){log({level:'warn',job:'retro',repo:d.repo,number:d.number,skipped:'no retro role'});return null}
   const last=latestRevision(db,d.id);
-  const t=last&&db.query<{title:string,body:string|null,base:string|null,target:string|null,author_id:number|null},[number]>('SELECT title,body,base,target,author_id FROM task WHERE id=?').get(last.task);
+  const t=last&&db.get<{title:string,body:string|null,base:string|null,target:string|null,author_id:number|null}>('task',{id:last.task},{cols:['title','body','base','target','author_id']});
   let id:number;
   try{
    const r=coord.open({repo:d.repo,kind:'issue',number:d.number,ref:d.base_ref,base:t?.base??null,target:t?.target??null,role:RETRO,title:t?.title??`${d.repo}#${d.number}`,body:t?.body??null,authorId:t?.author_id??null});
@@ -78,7 +86,7 @@ export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(li
    return null;
   }
   // The retro belongs to the ended draft (never to a later one), and reviews no revision.
-  db.run("UPDATE task SET draft=?,draft_rev=NULL,patch='' WHERE id=?",[d.id,id]);
+  db.update('task',{id},{draft:d.id,draft_rev:null,patch:''});
   const by={token:'retro',scope:'lead'};
   coord.instruct(id,record(d.id,why),{by});
   coord.explain(id,`the draft ended (${why}): a retrospective of its work, once (KINETIC_HUB_RETRO)`,by);
@@ -88,7 +96,7 @@ export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(li
 
  // A finished retro's RECOMMEND lines, each counted once per item.
  function collect(taskId:number){
-  const t=db.query<{id:number,repo:string,number:number,role:string,parent:number|null,output:string|null},[number]>('SELECT id,repo,number,role,parent,output FROM task WHERE id=?').get(taskId);
+  const t=db.get<{id:number,repo:string,number:number,role:string,parent:number|null,output:string|null}>('task',{id:taskId},{cols:['id','repo','number','role','parent','output']});
   if(!t||t.role!==RETRO||t.parent!==null)return [];
   const said=recommendationsSaid(t.output);
   if(!said.length)return [];
@@ -96,15 +104,15 @@ export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(li
    const out:number[]=[];
    for(const s of said){
     const key=recKey(s.about,s.text),now=store.now();
-    const had=db.query<Row,[string,string]>('SELECT * FROM recommendation WHERE lower(repo)=lower(?) AND key=?').get(t.repo,key);
+    const had=db.get<Row>('recommendation',{repo:ci(t.repo),key});
     let id:number,isNew=false;
     if(had)id=resolve(had).id;
     else{
-     id=db.query<{id:number},any[]>("INSERT INTO recommendation (repo,about,key,text,state,created_at,updated_at) VALUES (?,?,?,?,'open',?,?) RETURNING id").get(t.repo,s.about,key,s.text,now,now)!.id;
+     id=db.insert('recommendation',{repo:t.repo,about:s.about,key,text:s.text,state:'open',created_at:now,updated_at:now}).id;
      isNew=true;
     }
-    if(!db.run('INSERT OR IGNORE INTO recommendation_report (recommendation,task,number,at) VALUES (?,?,?,?)',[id,t.id,t.number,now]).changes)continue;
-    db.run('UPDATE recommendation SET updated_at=? WHERE id=?',[now,id]);
+    if(!db.insert('recommendation_report',{recommendation:id,task:t.id,number:t.number,at:now},{or:'ignore'}).changes)continue;
+    db.update('recommendation',{id},{updated_at:now});
     emit('recommendation.said',String(id),{repo:t.repo,recommendation:id,task:t.id,number:t.number,new:isNew,about:s.about});
     out.push(id);
    }
@@ -119,8 +127,12 @@ export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(li
 
  const need=(id:number)=>{const r=row(id);if(!r)throw new Refused('not-found',`No recommendation ${id}`);return r};
  // What the retros of an item cost.
- const costs=(repo:string,number:number)=>db.query<{tasks:number,tokens:number,cost_usd:number},[string,number,string]>(`SELECT COUNT(DISTINCT t.id) AS tasks,coalesce(sum(a.input_tokens+a.output_tokens),0) AS tokens,
-  round(coalesce(sum(a.cost_usd),0),6) AS cost_usd FROM task t LEFT JOIN attempt a ON a.task=t.id WHERE lower(t.repo)=lower(?) AND t.number=? AND t.role=?`).get(repo,number,RETRO)!;
+ const costs=(repo:string,number:number)=>{
+  const ids=db.find<{id:number}>('task',{repo:ci(repo),number,role:RETRO},{cols:['id']}).map(t=>t.id);
+  let tokens=0,cost=0;
+  for(const a of db.find<{input_tokens:number,output_tokens:number,cost_usd:number}>('attempt',{task:oneOf(ids)},{cols:['input_tokens','output_tokens','cost_usd']})){tokens+=a.input_tokens+a.output_tokens;cost+=a.cost_usd}
+  return {tasks:ids.length,tokens,cost_usd:Math.round(cost*1e6)/1e6};
+ };
 
  return {
   enabled:!!o.enabled,open,collect,record,costs,
@@ -130,11 +142,16 @@ export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(li
    const state=q.state??'open',limit=Math.min(500,Math.max(1,q.limit??100));
    if(q.repos&&!q.repos.length)return [];
    const repos=q.repos?.map(r=>r.toLowerCase())??null;
-   return db.query<Row&{items:number,last_at:number|null},[string,string|null,number]>(`SELECT r.*,(SELECT COUNT(DISTINCT number) FROM recommendation_report WHERE recommendation=r.id) AS items,
-    (SELECT max(at) FROM recommendation_report WHERE recommendation=r.id) AS last_at FROM recommendation r
-    WHERE (?1='all' OR r.state=?1) AND (?2 IS NULL OR lower(r.repo) IN (SELECT value FROM json_each(?2))) ORDER BY items DESC,last_at DESC LIMIT ?3`).all(state,repos?JSON.stringify(repos):null,limit)
-    .map(({key:_k,decided_by,...r})=>({...r,decided_by:decided_by?JSON.parse(decided_by):null,
-     said_on:db.query<{task:number,number:number},[number]>('SELECT task,number FROM recommendation_report WHERE recommendation=? ORDER BY at DESC LIMIT 10').all(r.id).map(x=>({...x,retro_cost:costs(r.repo,x.number)}))}));
+   const recs=db.find<Row>('recommendation',where(state,repos),{order:'id'});
+   // Each one's reports, newest first: how many items said it, and when last.
+   const reports=new Map<number,{task:number,number:number,at:number}[]>();
+   for(const x of db.find<{recommendation:number,task:number,number:number,at:number}>('recommendation_report',{recommendation:oneOf(recs.map(r=>r.id))}))
+    (reports.get(x.recommendation)??reports.set(x.recommendation,[]).get(x.recommendation)!).push(x);
+   for(const l of reports.values())l.sort((a,b)=>b.at-a.at);
+   const ranked=recs.map(r=>{const l=reports.get(r.id)??[];return {...r,items:new Set(l.map(x=>x.number)).size,last_at:l.length?l[0]!.at:null}})
+    .sort((a,b)=>b.items-a.items||(a.last_at===b.last_at?0:a.last_at===null?1:b.last_at===null?-1:b.last_at-a.last_at)).slice(0,limit);
+   return ranked.map(({key:_k,decided_by,...r})=>({...r,decided_by:decided_by?JSON.parse(decided_by):null,
+     said_on:(reports.get(r.id)??[]).slice(0,10).map(x=>({task:x.task,number:x.number,retro_cost:costs(r.repo,x.number)}))}));
   },
   // Adopted (turned into a role proposal, instructions or docs), dismissed, or open again; note says how or why.
   decide(id:number,state:'adopted'|'dismissed'|'open',note:unknown,by:By){
@@ -144,7 +161,7 @@ export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(li
    const text=typeof note==='string'&&note.trim()?note.trim():null;
    if(state==='dismissed'&&!text)throw new Refused('invalid','Say why it is dismissed (note)');
    store.write(emit=>{
-    db.run('UPDATE recommendation SET state=?,note=coalesce(?,note),decided_by=?,updated_at=? WHERE id=?',[state,text,JSON.stringify(by),store.now(),id]);
+    db.update('recommendation',{id},{state,...text!==null?{note:text}:{},decided_by:JSON.stringify(by),updated_at:store.now()});
     emit('recommendation.decided',String(id),{repo:r.repo,recommendation:id,state,...text?{note:text}:{},by});
    });
    return {recommendation:id,state};
@@ -156,8 +173,8 @@ export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(li
    if(r.repo.toLowerCase()!==t.repo.toLowerCase())throw new Refused('invalid',`Recommendations ${id} and ${into} are of different projects`);
    if(r.state==='merged')throw new Refused('invalid',`Recommendation ${id} is merged already`);
    store.write(emit=>{
-    db.run('INSERT OR IGNORE INTO recommendation_report (recommendation,task,number,at) SELECT ?,task,number,at FROM recommendation_report WHERE recommendation=?',[t.id,r.id]);
-    db.run("UPDATE recommendation SET state='merged',merged_into=?,decided_by=?,updated_at=? WHERE id=?",[t.id,JSON.stringify(by),store.now(),r.id]);
+    for(const x of db.find('recommendation_report',{recommendation:r.id}))db.insert('recommendation_report',{recommendation:t.id,task:x.task,number:x.number,at:x.at},{or:'ignore'});
+    db.update('recommendation',{id:r.id},{state:'merged',merged_into:t.id,decided_by:JSON.stringify(by),updated_at:store.now()});
     emit('recommendation.decided',String(r.id),{repo:r.repo,recommendation:r.id,state:'merged',into:t.id,by});
    });
    return {recommendation:r.id,into:t.id};

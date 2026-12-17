@@ -27,7 +27,7 @@ test(`lost PATCH recovery: ${role} correction ${position}`,async()=>{
    await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch});
    await h.hub.publish.idle();
    // The issue's draft is published, then closed: a Kinetic pull request as hubs made them before drafts.
-   if(await shipDraft(h,Number(a.task)))h.db.run("UPDATE draft SET state='closed'");
+   if(await shipDraft(h,Number(a.task)))h.db.update('draft',{},{state:'closed'});
    return Number(a.task);
   }
   const branch=`kinetic/task-${await finish(patch('a.ts','one','two'))}`,key=`${repo} ${branch}`;
@@ -41,9 +41,9 @@ test(`lost PATCH recovery: ${role} correction ${position}`,async()=>{
    const a=await c.next('task.assign'),now=Date.now();
    id=Number(a.task);
    pr.head=gh.push(repo,branch,{'README.md':'Hello!\n'});
-   h.db.run("UPDATE attempt SET outcome='done',ended_at=? WHERE task=? AND n=?",[now,id,a.attempt]);
-   h.db.run(`UPDATE task SET state='done',output='Done.',patch=?,ended_at=?,correction='pending',
-    correction_sha=?,publish_tries=1,publish_error='Bad Gateway' WHERE id=?`,[change,now,pr.head,id]);
+   h.db.update('attempt',{task:id,n:a.attempt},{outcome:'done',ended_at:now});
+   h.db.update('task',{id},{state:'done',output:'Done.',patch:change,ended_at:now,correction:'pending',
+    correction_sha:pr.head,publish_tries:1,publish_error:'Bad Gateway'});
   }else id=await finish(change);
   const sha=gh.refs.get(key)!;
   expect(h.hub.coord.task(id)).toMatchObject({correction:'pending',correction_sha:sha,corrected_at:null});
@@ -87,7 +87,7 @@ test(`lost PATCH recovery: ${role} correction ${position}`,async()=>{
   await h.hub.publish.pending();
   expect(gh.calls.slice(before).filter(c=>/^(POST|PATCH|DELETE) \/repos\//.test(c))).toEqual([]);
   if(closed)expect(gh.calls.slice(before).filter(c=>c.includes('/git/ref/'))).toEqual([]);
-  const receipts=h.db.query<{data:string},[string]>("SELECT data FROM event WHERE subject=? AND type='task.published'").all(String(id)).map(e=>JSON.parse(e.data));
+  const receipts=h.db.find<{data:string}>('event',{subject:String(id),type:'task.published'},{cols:['data']}).map(e=>JSON.parse(e.data));
   const t=h.hub.coord.task(id)!;
   if(position==='head'||position==='ancestor'||position==='closed-head'||position==='merged-ancestor'){
    expect(t.correction).toBe('pushed');

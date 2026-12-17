@@ -6,13 +6,18 @@ import {changedFiles,dependsOn,linkedIssues} from './prs';
 import {prune,DAY,JOURNAL_DAYS} from './retention';
 import {spread} from './metrics';
 import {Database} from 'bun:sqlite';
-import {migrations,schemaVersion,userVersion} from './schema';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {migrations} from './schema';
+import {importSqlite} from './import-sqlite';
+import {Rdb,oneOf} from './rdb';
 
 // A pull request's way to a merge (prs.ts) and the metrics of merged work (metrics.ts).
 
 const repo='octo/project',user={id:42,login:'maintainer'};
 const B='b'.repeat(40);
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string,public:number},[string]>('SELECT subject,data,public FROM event WHERE type=? ORDER BY seq').all(type)
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string,public:number}>('event',{type},{order:'seq',cols:['subject','data','public']})
  .map(e=>({subject:e.subject,public:e.public,...JSON.parse(e.data)}));
 const kinds=(s:any)=>s.blockers.map((b:any)=>b.kind).sort();
 // A bounded poll for events of a type: fails with an assertion, never hangs.
@@ -115,7 +120,7 @@ test('pr_status: roles and verdicts at the head, checks, reviews, dependencies, 
 });
 
 // The pr_state of a pull request as told, and the pr.status events of it.
-const toldState=(h:StartedHub,n:number)=>JSON.parse(h.db.query<{status:string},[number]>('SELECT status FROM pr_state WHERE number=?').get(n)?.status??'null');
+const toldState=(h:StartedHub,n:number)=>JSON.parse(h.db.get<{status:string}>('pr_state',{number:n},{cols:['status']})?.status??'null');
 const statusOf=(h:StartedHub,n:number)=>events(h,'pr.status').filter(e=>e.number===n);
 
 test('pr.status: a check that reads an older state and finishes after a newer one neither writes nor tells it (#95)',async()=>{
@@ -320,7 +325,7 @@ test('pr_status: a required review or audit passes only on an explicit, current 
   expect(s.blockers[0].detail).not.toContain('notes');
   // A legacy result (finished before the hub kept verdicts) is read from its stored output; a reopened
   // one that now says VERDICT: comment cannot tell, and one that says changes asks for changes.
-  h.db.run("UPDATE task SET output='Sound.\nVERDICT: approve',verdict=NULL WHERE id=?",[auditB]);
+  h.db.update('task',{id:auditB},{output:'Sound.\nVERDICT: approve',verdict:null});
   h.hub.coord.reopen(review);
   let a=await c.next('task.assign');
   await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Not sure the bench is fair.\nVERDICT: comment',patch:''});
@@ -406,7 +411,7 @@ test('pr_status: a review or audit that changed files still needs VERDICT: appro
   // Reopened tasks need private reports and write receipts for this attempt (#83).
   for(const id of [review,audit,gate,fix,polish]){
    const attempt=h.hub.coord.task(id)!.attempts;
-   h.db.run("UPDATE task SET corrected_at=ended_at,correction='pushed',publish_error=NULL WHERE id=?",[id]);
+   h.db.update('task',{id},t=>({corrected_at:t.ended_at,correction:'pushed',publish_error:null}));
    h.hub.store.write(emit=>{
     emit("room.message",`#task/${id}`,{report:id,attempt});
     emit("task.published",String(id),{kind:"correction",attempt});
@@ -418,7 +423,7 @@ test('pr_status: a review or audit that changed files still needs VERDICT: appro
   s=await h.hub.prs.get(repo,12,true);
   expect(s).toMatchObject({ready_to_merge:true,blockers:[],missing_roles:[]});
   // Compaction does not turn an unapproved review into a change either.
-  h.db.run("UPDATE task SET verdict=NULL,output='Fixed the loop while reviewing.' WHERE id=?",[review]);
+  h.db.update('task',{id:review},{verdict:null,output:'Fixed the loop while reviewing.'});
   s=await h.hub.prs.get(repo,12,true);
   expect(kinds(s)).toEqual(['verdict-missing']);
   expect(detail(s,'verdict-missing')).toContain(`review (task ${review})`);
@@ -426,12 +431,12 @@ test('pr_status: a review or audit that changed files still needs VERDICT: appro
   // The pull request a result was published as is no evidence by itself: the migration (schema.ts,
   // user_version 19) decides for results from before the hub kept changed; at run time only changed and the
   // patch count, so a compacted change whose changed is 0 is unknown, not passing.
-  h.db.run("UPDATE task SET verdict='approve' WHERE id=?",[review]);
-  h.db.run("UPDATE task SET changed=0,pull_url='https://github.com/octo/project/pull/99' WHERE id=?",[fix]);
+  h.db.update('task',{id:review},{verdict:'approve'});
+  h.db.update('task',{id:fix},{changed:0,pull_url:'https://github.com/octo/project/pull/99'});
   s=await h.hub.prs.get(repo,12,true);
   expect(kinds(s)).toEqual(['verdict-missing']);
   expect(detail(s,'verdict-missing')).toContain(`fix (task ${fix})`);
-  h.db.run('UPDATE task SET changed=1 WHERE id=?',[fix]);
+  h.db.update('task',{id:fix},{changed:1});
   s=await h.hub.prs.get(repo,12,true);
   expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
  }finally{await h.stop()}
@@ -454,7 +459,7 @@ test('pr_status: a published change reopened counts its latest attempt, not the 
   const review=await run('review','Fine.\nVERDICT: approve');
   const fix=await run('fix','Added the missing test.',patch);
   // Published as its own pull request, then compacted: still a change, ready.
-  h.db.run("UPDATE task SET pull_url='https://github.com/octo/project/pull/99',published_at=ended_at WHERE id IN (?,?)",[review,fix]);
+  h.db.update('task',{id:oneOf([review,fix])},t=>({pull_url:'https://github.com/octo/project/pull/99',published_at:t.ended_at}));
   const later=h.hub.coord.task(fix)!.ended_at!+JOURNAL_DAYS*DAY+1;
   expect(prune(h.db,later).compacted).toBeGreaterThanOrEqual(2);
   expect(h.hub.coord.task(fix)).toMatchObject({patch:'',compacted:1,changed:1});
@@ -526,7 +531,7 @@ test('metrics: merged fixes, lead times between stages, queue wait, rework and w
   const b=await c.next('task.assign');
   await c.request('task.done',{task:b.task,attempt:b.attempt,output:'Good.\nVERDICT: approve',patch:''});
   now+=200_000;
-  h.db.run('UPDATE task SET merged_at=? WHERE id=?',[now,t.id]);
+  h.db.update('task',{id:t.id},{merged_at:now});
   // The merge closes the issue ("Fixes #6").
   gh.items.get(repo)![0]!.state='closed';
   await h.webhook('issues',gh.payload('closed',repo,6));
@@ -546,7 +551,7 @@ test('metrics: merged fixes, lead times between stages, queue wait, rework and w
   // one whose base was moved to the default branch before its merge is.
   const stack=(number:number,target:string)=>{
    const o=h.hub.coord.open({repo,kind:'pr',number:5,ref:'e'.repeat(40),base:'main',target,role:`follow${number}`,title:'Follow-up'});
-   h.db.run("UPDATE task SET state='done',pull_url=? WHERE id=?",[`https://github.com/${repo}/pull/${number}`,o.id]);
+   h.db.update('task',{id:o.id},{state:'done',pull_url:`https://github.com/${repo}/pull/${number}`});
    gh.items.get(repo)!.push({number,title:'Follow-up',labels:[],user,pr:{head:String(number).repeat(40).slice(0,40),headRef:`kinetic/task-${o.id}`,base:target,merged:true},state:'closed'});
    return o.id;
   };
@@ -634,7 +639,9 @@ test("pr_status links a Kinetic fix's issue, not one its partial work leaves ope
 
 
 for(const from of [14,15,17,18])test(`pr_status on a hub upgraded from a populated user_version ${from} database: legacy, compacted, stale and reopened results`,async()=>{
- const db=new Database(':memory:');
+ // The SQLite database such a hub left, imported into Rayforce (import-sqlite.ts) as the hub starts.
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-prs-')),path=join(dir,'hub.db');
+ const db=new Database(path);
  for(let v=0;v<from;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
  db.run("INSERT INTO node (pin,login,agents,seen_at,detail) VALUES ('gone','alice',2,5,'{\"name\":\"old box\"}')");
  if(from>=15)db.run("UPDATE node SET replaced_by='newer',replaced_at=6 WHERE pin='gone'");
@@ -655,10 +662,12 @@ for(const from of [14,15,17,18])test(`pr_status on a hub upgraded from a populat
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo});
  gh.items.get(repo)!.push({number:12,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}});
- const h=await startHub({db,fake:gh,prStatus:{delayMs:0}});
+ db.close();
+ const rdb=new Rdb();
+ expect(importSqlite(path,rdb)).toMatchObject({version:from});
+ const h=await startHub({db:rdb,fake:gh,prStatus:{delayMs:0}});
  try{
-  expect(userVersion(db)).toBe(schemaVersion);
-  expect(db.query("SELECT login,agents,seen_at,detail,replaced_by,replaced_at,forgotten_at FROM node WHERE pin='gone'").get()).toEqual(
+  expect(rdb.get('node',{pin:'gone'},{cols:['login','agents','seen_at','detail','replaced_by','replaced_at','forgotten_at']})).toEqual(
    {login:'alice',agents:2,seen_at:5,detail:'{"name":"old box"}',replaced_by:from>=15?'newer':null,replaced_at:from>=15?6:null,forgotten_at:null});
   expect([review,auditA,legacy,fix,polish].map(id=>h.hub.coord.task(id)!.changed)).toEqual([0,0,0,1,0]);
   for(const r of ['audit-a','audit-b','audit-c','fix','polish'])h.hub.coord.defineRole(r,`Do ${r}.`);
@@ -695,7 +704,7 @@ for(const from of [14,15,17,18])test(`pr_status on a hub upgraded from a populat
   s=await h.hub.prs.get(repo,12,true);
   expect(kinds(s)).toEqual(['verdict-missing']);
   expect(detail(s,'verdict-missing')).toContain(`review (task ${review})`);
- }finally{await h.stop()}
+ }finally{await h.stop();rmSync(dir,{recursive:true,force:true})}
 });
 
 test('only a complete verdict on the last nonblank line counts, but a request for changes anywhere fails closed',()=>{

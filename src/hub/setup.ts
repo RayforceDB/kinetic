@@ -1,12 +1,14 @@
 import {ITEM_EVENTS} from './item-events';
-import {Database} from 'bun:sqlite';
 import {accessSync,constants,existsSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {createHash,randomBytes} from 'node:crypto';
 import {dirname,join} from 'node:path';
 import {appJwt,rsaKey,API,API_VERSION} from './github-app';
 import {envName,formatEnvFile,label,resolve,type Raw,type Setting} from './config';
 import {checkOrigin} from './origin';
-import {columns,schemaVersion,userVersion} from './schema';
+import {Database} from 'bun:sqlite';
+import {askHub,dataPaths,hasGeneration} from './database';
+import {schemaVersion,userVersion} from './schema';
+import {Rdb} from './rdb';
 import {extraRoles} from './catalog';
 
 // `kinetic-hub init` writes a hub's env file; `kinetic-hub check` validates
@@ -156,30 +158,38 @@ export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,o
   try{readFileSync(file!,'utf8');ok(`${what} ${file}`)}catch(e){fail(`Cannot read ${what} ${file} (${errno(e)}).`)}
  }
 
- // The database: writable, and a schema this hub can run.
- if(!existsSync(config.db)){
-  try{accessSync(dirname(config.db),constants.W_OK);ok(`database ${config.db} will be created at start`)}
-  catch(e){
+ // The database: a directory the hub can write, and not held by another process.
+ const paths=dataPaths(config.db);
+ const running=existsSync(paths.socket)&&!!(await askHub(paths.socket,{command:'waiting',rest:[],flags:[]},5000).catch(()=>null));
+ if(running)ok(`database ${paths.dir}, in use by the running hub`);
+ else if(!hasGeneration(paths.dir)){
+  const parent=dirname(paths.dir);
+  try{
+   accessSync(parent,constants.W_OK);
+   if(paths.legacy&&existsSync(paths.legacy)){
+    // A SQLite hub's file, imported at start: one this hub's importer knows.
+    const old=new Database(paths.legacy,{readonly:true});
+    try{
+     const v=userVersion(old);
+     if(v>schemaVersion)fail(`Database schema version ${v} is newer than this hub supports (${schemaVersion}); upgrade kinetic-hub.`);
+     else ok(`database ${paths.dir} will be made at start from ${paths.legacy}, schema version ${v} (the file is kept)`);
+    }finally{old.close()}
+   }else ok(`database ${paths.dir} will be created at start`);
+  }catch(e){
    // systemd's StateDirectory= creates the directory when the service first starts.
-   if(errno(e)==='ENOENT')warn(`${dirname(config.db)} does not exist yet. systemd creates it at first start; otherwise create it, writable by the hub's user.`);
-   else fail(`Cannot create the database: ${dirname(config.db)} is not writable (${errno(e)}).`);
+   if(errno(e)==='ENOENT')warn(`${parent} does not exist yet. systemd creates it at first start; otherwise create it, writable by the hub's user.`);
+   else fail(`Cannot create the database: ${parent} is not writable (${errno(e)}).`);
   }
  }else{
-  let db:Database|null=null;
+  let db:Rdb|null=null;
   try{
-   db=new Database(config.db,{readwrite:true,create:false});
-   db.run('PRAGMA busy_timeout=5000');
-   db.run('BEGIN IMMEDIATE');db.run('ROLLBACK');
-   const v=userVersion(db);
-   if(v>schemaVersion)fail(`Database schema version ${v} is newer than this hub supports (${schemaVersion}); upgrade kinetic-hub.`);
-   else ok(`database ${config.db}, schema version ${v}${v<schemaVersion?`; the hub upgrades it to ${schemaVersion} at start and keeps a backup`:''}`);
+   db=new Rdb({dir:paths.dir});
+   ok(`database ${paths.dir}`);
    // Hub-wide roles outside the catalog (catalog.ts): candidates to remove once their tasks ended.
-   if(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='role'").get()&&columns(db,'role').has('project')){
-    const extra=extraRoles(db);
-    for(const r of extra)warn(`role ${r.name} is not in Kinetic's catalog${r.superseded_by?`: superseded by ${r.superseded_by}`:''}. Roles are lasting ways of working; what one task needs goes in its instructions. Remove it once its tasks ended (kinetic-hub role rm ${r.name}).`);
-    if(!extra.length)ok('hub-wide roles: the catalog\'s');
-   }
-  }catch(e){fail(`Cannot write the database ${config.db} (${(e as Error).message}). Run check as the hub's user.`)}
+   const extra=extraRoles(db);
+   for(const r of extra)warn(`role ${r.name} is not in Kinetic's catalog${r.superseded_by?`: superseded by ${r.superseded_by}`:''}. Roles are lasting ways of working; what one task needs goes in its instructions. Remove it once its tasks ended (kinetic-hub role rm ${r.name}).`);
+   if(!extra.length)ok('hub-wide roles: the catalog\'s');
+  }catch(e){fail(`Cannot open the database ${paths.dir} (${(e as Error).message}). Run check as the hub's user.`)}
   finally{db?.close()}
  }
 

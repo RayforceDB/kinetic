@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {oneOf,Rdb} from './rdb';
 import {createToken} from './tokens';
 import {fakeGitHub,give,shipDraft,startHub,type BusClient,type StartedHub} from './testing';
 import {linkedIssues} from './prs';
@@ -10,7 +10,7 @@ import {linkedIssues} from './prs';
 
 const user={id:42,login:'maintainer'},bot={id:99,login:'kinetic[bot]'};
 const repo='octo/project';
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
 const fixA=diff('src/a.ts','export const a=1;','export const a=2;');
 const readme=diff('README.md','# Project','# Project!');
@@ -25,7 +25,7 @@ const commitsMade=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>c==='PO
 // before drafts: the draft it was published from is closed, so the pull request is an ordinary Kinetic one
 // (a draft's own pull request gets its later revisions with draft_publish, drafts.test.ts). hook sees every
 // GitHub call first (null: GitHub answers as usual).
-async function kineticPull(o:{db?:Database,hook?:{fn:Hook|null}}={}){
+async function kineticPull(o:{db?:Rdb,hook?:{fn:Hook|null}}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'README.md':'# Project\n','src/a.ts':'export const a=1;\n','NOTES.md':'notes\n'}});
  gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
@@ -39,7 +39,7 @@ async function kineticPull(o:{db?:Database,hook?:{fn:Hook|null}}={}){
  const a=await c.next('task.assign');
  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Fixed.',patch:fixA});
  await shipDraft(h,Number(a.task));
- h.db.run("UPDATE draft SET state='closed'");
+ h.db.update('draft',{},{state:'closed'});
  const origin=Number(a.task),branch=`kinetic/task-${origin}`,head=gh.refs.get(`${repo} ${branch}`)!;
  expect(gh.pulls).toEqual([expect.objectContaining({number:1000,head:branch,base:'main'})]);
  // GitHub's view of that pull request, as webhooks and the API show it.
@@ -57,7 +57,7 @@ async function finishNext(c:BusClient,output:string,patch=''){
  await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});
  return Number(a.task);
 }
-const openTasks=(h:StartedHub,role?:string)=>h.db.query<{id:number,role:string,ref:string},[]>("SELECT id,role,ref FROM task WHERE number=1000 AND state IN ('open','assigned','waiting') ORDER BY id").all().filter(t=>!role||t.role===role);
+const openTasks=(h:StartedHub,role?:string)=>h.db.find<{id:number,role:string,ref:string}>('task',{number:1000,state:oneOf(['open','assigned','waiting'])},{order:'id',cols:['id','role','ref']}).filter(t=>!role||t.role===role);
 
 test('a correction of a Kinetic pull request is one commit on its branch, credited; the new head invalidates old verdicts; a review given again runs once, never the writer',async()=>{
  const {gh,h,c,origin,branch,head}=await kineticPull();
@@ -167,7 +167,7 @@ test('a push before or during the correction is never overwritten, no pull reque
 });
 
 test('a lost answer, a crash before the branch moved and a restart never write a second commit; work pushed on top of the correction stays',async()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  const hook:{fn:Hook|null}={fn:null};
  const k=await kineticPull({db,hook});
  const {gh,c,branch}=k;let h=k.h;

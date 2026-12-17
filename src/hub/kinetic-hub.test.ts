@@ -1,11 +1,12 @@
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
-import {mkdtempSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import pkg from '../../package.json';
-import {pairing} from './device-pair';
+import {legacyPairing} from './legacy-sqlite';
 import {schemaVersion} from './schema';
+import {Rdb} from './rdb';
 
 const entry=join(import.meta.dir,'kinetic-hub.ts');
 const verifier='ab'.repeat(32);
@@ -23,11 +24,11 @@ test('prints its version and usage',()=>{
  expect(run(['serve'],{KINETIC_HUB_ORGIN:'x'})).toMatchObject({code:2,err:expect.stringContaining('Unknown variable KINETIC_HUB_ORGIN')});
 });
 
-test('serves from an env file, upgrades an old database after backing it up, and backs up on demand',async()=>{
+test('serves from an env file, imports a SQLite hub once, takes commands and backs up while it runs',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'kinetic-hub-'));
  try{
   // A database as a hub before 1.0 left it: tables, data, user_version 0.
-  const old=new Database(join(dir,'hub.db'));pairing(old);
+  const old=new Database(join(dir,'hub.db'));legacyPairing(old);
   old.run("INSERT INTO device_pair_keys (public_key,name,approved_at) VALUES ('k','laptop',1)");old.close();
   const config=join(dir,'hub.env');
   writeFileSync(config,`KINETIC_HUB_ORIGIN=https://hub.example.org\nKINETIC_HUB_DB=${join(dir,'hub.db')}\nKINETIC_HUB_LISTEN=127.0.0.1:0\nKINETIC_HUB_OPERATOR_VERIFIER=${verifier}\n`);
@@ -36,26 +37,35 @@ test('serves from an env file, upgrades an old database after backing it up, and
    const reader=child.stderr.getReader();let text='';
    while(!text.includes('\n')){const {value,done}=await reader.read();if(done)break;text+=new TextDecoder().decode(value)}
    const started=JSON.parse(text.split('\n')[0]!);
-   expect(started).toMatchObject({level:'info',version:pkg.version,schema:schemaVersion,origin:'https://hub.example.org'});
+   expect(started).toMatchObject({level:'info',version:pkg.version,database:join(dir,'hub.rdb'),origin:'https://hub.example.org'});
    expect(await (await fetch(new URL('/healthz',started.listening))).json()).toEqual({ok:true});
    const site=await fetch(new URL('/',started.listening));
    expect(site.headers.get('content-type')).toStartWith('text/html');
    expect(await site.text()).toContain('<html');
-   expect(readdirSync(join(dir,'backups'))).toEqual([expect.stringMatching(/^hub-v0-.*\.db$/)]);
-   const saved=new Database(join(dir,'backups',readdirSync(join(dir,'backups'))[0]!),{readonly:true});
+   // The SQLite file is as it was: the older hub still runs on it.
+   const saved=new Database(join(dir,'hub.db'),{readonly:true});
    expect(saved.query('PRAGMA user_version').get()).toEqual({user_version:0});
-   expect(saved.query('SELECT name FROM device_pair_keys').all()).toEqual([{name:'laptop'}]);
    saved.close();
-   // While the hub runs.
-   const copy=join(dir,'copy.db');
-   expect(run(['backup',copy,`--config=${config}`])).toMatchObject({code:0,err:expect.stringContaining(`schema version ${schemaVersion}`)});
+   // While the hub runs, commands go to it.
+   const token=run(['token','create','ci',`--config=${config}`]);
+   expect(token).toMatchObject({code:0});
+   expect(run(['token','list',`--config=${config}`]).out).toContain('ci');
+   const copy=join(dir,'copy.rdb');
+   expect(run(['backup',copy,`--config=${config}`])).toMatchObject({code:0,err:expect.stringContaining(`Backed up ${join(dir,'hub.rdb')} to ${copy}`)});
    expect(run(['backup',copy,`--db=${join(dir,'hub.db')}`])).toMatchObject({code:1,err:expect.stringContaining('already exists')});
    expect(run(['backup'])).toMatchObject({code:2});
+   // The backup is a database: the imported rows and the token made since.
+   const b=new Rdb({dir:copy});
+   try{
+    expect(b.find('device_pair_keys',{},{cols:['name']})).toEqual([{name:'laptop'}]);
+    expect(b.exists('token',{name:'ci'})).toBe(true);
+   }finally{b.close()}
   }finally{child.kill();await child.exited}
-  // The upgraded database starts without another backup.
-  expect(run(['check','--offline',`--config=${config}`])).toMatchObject({code:0,out:expect.stringContaining(`schema version ${schemaVersion}\n`)});
+  // Stopped, the commands open the database themselves; the import is not done again.
+  expect(run(['token','list',`--config=${config}`]).out).toContain('ci');
+  expect(run(['check','--offline',`--config=${config}`])).toMatchObject({code:0,out:expect.stringContaining(`ok    database ${join(dir,'hub.rdb')}\n`)});
  }finally{rmSync(dir,{recursive:true,force:true})}
-});
+},30_000);
 
 test('refuses to start on a database from a newer hub',()=>{
  const dir=mkdtempSync(join(tmpdir(),'kinetic-hub-'));

@@ -1,9 +1,12 @@
 import {test,expect} from 'bun:test';
 import {Database} from 'bun:sqlite';
-import {pairing} from './device-pair';
-import {githubPairing} from './github-pair';
-import {initProjects} from './registry';
+import {legacyGithubPairing,legacyPairing,legacyProjects} from './legacy-sqlite';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {createHub} from './server';
+import {Rdb} from './rdb';
+import {importSqlite} from './import-sqlite';
 import {defaultRoles,migrate,migrations,schemaVersion,userVersion} from './schema';
 
 // Everything the schema is: table, index and trigger definitions, ignoring
@@ -14,9 +17,9 @@ const shape=(db:Database)=>Object.fromEntries(db.query<{name:string,sql:string|n
 // What a hub before 1.0 left in its database: each module created its tables
 // on first use, and user_version stayed 0.
 function legacy(db:Database){
- pairing(db);
- githubPairing(db,{clientId:'Iv23liEXAMPLE'});
- initProjects(db);
+ legacyPairing(db);
+ legacyGithubPairing(db);
+ legacyProjects(db);
 }
 
 test('a new database is created at the current schema version',()=>{
@@ -38,19 +41,30 @@ test('the migrations and the modules agree on the schema',()=>{
  expect(shape(old)).toEqual(before);
 });
 
-test('a database written by a hub before versioning is adopted with its data',()=>{
- const db=new Database(':memory:');
- legacy(db);
- db.run("INSERT INTO device_pair_keys (public_key,name,approved_at,github_id,github_login) VALUES ('k','laptop',1,7,'octo')");
- db.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (1,'o/r',2,1,3)");
- const handle=createHub({db,origin:'https://kinetic.example.test',verifier:'0'.repeat(64),log:()=>{}});
- expect(handle).toBeFunction();
- expect(userVersion(db)).toBe(schemaVersion);
- expect(db.query('SELECT * FROM device_pair_keys').all()).toEqual([{public_key:'k',name:'laptop',approved_at:1,github_id:7,github_login:'octo'}]);
- expect(db.query('SELECT full_name FROM projects').all()).toEqual([{full_name:'o/r'}]);
- // Version 3 adds the lobby, a room per project and the default roles; the hub's start the catalog.
- expect(db.query('SELECT name,public FROM room ORDER BY name').all()).toEqual([{name:'#lobby',public:1},{name:'#o/r',public:1}]);
- expect(db.query('SELECT name FROM role ORDER BY name').all().map((r:any)=>r.name)).toEqual(['benchmark','design','docs','fix','retro','review','triage','verify']);
+test('a database written by a hub before versioning is imported with its data',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-import-'));
+ try{
+  const db=new Database(join(dir,'hub.db'));
+  legacy(db);
+  db.run("INSERT INTO device_pair_keys (public_key,name,approved_at,github_id,github_login) VALUES ('k','laptop',1,7,'octo')");
+  db.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (1,'o/r',2,1,3)");
+  db.close();
+  const rdb=new Rdb({dir:join(dir,'hub.rdb')});
+  try{
+   expect(importSqlite(join(dir,'hub.db'),rdb)).toMatchObject({version:0});
+   const handle=createHub({db:rdb,origin:'https://kinetic.example.test',verifier:'0'.repeat(64),log:()=>{}});
+   expect(handle).toBeFunction();
+   expect(rdb.find('device_pair_keys')).toEqual([{public_key:'k',name:'laptop',approved_at:1,github_id:7,github_login:'octo'}]);
+   expect(rdb.find('projects',{},{cols:['full_name']})).toEqual([{full_name:'o/r'}]);
+   // Version 3 adds the lobby, a room per project and the default roles; the hub's start the catalog.
+   expect(rdb.find('room',{},{order:'name',cols:['name','public']})).toEqual([{name:'#lobby',public:1},{name:'#o/r',public:1}]);
+   expect(rdb.find('role',{},{order:'name',cols:['name']}).map((r:any)=>r.name)).toEqual(['benchmark','design','docs','fix','retro','review','triage','verify']);
+  }finally{rdb.close()}
+  // The SQLite file is as it was.
+  const kept=new Database(join(dir,'hub.db'),{readonly:true});
+  expect(userVersion(kept)).toBe(0);
+  kept.close();
+ }finally{rmSync(dir,{recursive:true,force:true})}
 });
 
 test('columns added after a table first shipped are added on adoption',()=>{
@@ -70,7 +84,12 @@ test('a database from a newer hub is refused untouched',()=>{
  db.run(`PRAGMA user_version=${schemaVersion+1}`);
  expect(()=>migrate(db)).toThrow('newer than this hub supports');
  expect(db.query("SELECT count(*) AS n FROM sqlite_schema").get()).toEqual({n:0});
- expect(()=>createHub({db,origin:'https://kinetic.example.test',verifier:'0'.repeat(64)})).toThrow('upgrade kinetic-hub');
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-import-'));
+ try{
+  const file=new Database(join(dir,'hub.db'));file.run(`PRAGMA user_version=${schemaVersion+1}`);file.close();
+  const rdb=new Rdb({dir:join(dir,'hub.rdb')});
+  try{expect(()=>importSqlite(join(dir,'hub.db'),rdb)).toThrow('Upgrade kinetic-hub')}finally{rdb.close()}
+ }finally{rmSync(dir,{recursive:true,force:true})}
 });
 
 test('a failed migration leaves the database at its earlier version',()=>{
@@ -85,7 +104,7 @@ test('a failed migration leaves the database at its earlier version',()=>{
 test('a version 2 database keeps its history as tasks and drops the polling channel',()=>{
  const db=new Database(':memory:');
  migrations[0]!(db);migrations[1]!(db);db.run('PRAGMA user_version=2');
- githubPairing(db,{clientId:'Iv23liEXAMPLE'});
+ legacyGithubPairing(db);
  db.run("INSERT INTO device_pair_keys (public_key,name,approved_at,github_id,github_login) VALUES ('k','n',1,2002,'alice')");
  const pin='c'.repeat(64);
  const add=(key:number,state:string)=>db.run(`INSERT INTO work (key,repo,number,base,head,role,source,author_id,state,attempts,created_at,failures) VALUES (?,'o/r',?,?,?,'review','diff',1001,?,1,7,0)`,

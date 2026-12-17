@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Rdb, ci, oneOf, like, isNull, notNull, gt, ne, ConstraintError, likePattern } from './rdb';
+import { Rdb, ci, oneOf, noneOf, like, isNull, notNull, gt, lt, ne, raw, ConstraintError, likePattern } from './rdb';
 
 const task = (o: Record<string, unknown> = {}) => ({ repo: 'Ray/A', kind: 'issue', number: 1, ref: 'main', role: 'fix', title: 't', state: 'open', created_at: 1, ...o });
 
@@ -40,9 +40,17 @@ describe('rdb in memory', () => {
     expect(db.find('task', { pull_url: like('%/pull/%') }).map((r) => r.number)).toEqual([4]);
     expect(db.count('task', { pull_url: isNull })).toBe(4);
     expect(db.count('task', { pull_url: notNull })).toBe(1);
+    db.update('task', { number: 5 }, { ended_at: 50 });
+    expect(db.count('task', { ended_at: lt(100) })).toBe(1);
+    expect(db.count('task', { ended_at: ne(50) })).toBe(0);
+    expect(db.count('task', { ended_at: noneOf([1]) })).toBe(1);
+    expect(db.count('task', { ...raw('(> number @n)', { n: 3 }), state: 'open' })).toBe(2);
     expect(db.find('task', { number: gt(2) }, { order: [['number', 'desc']], limit: 2 }).map((r) => r.number)).toEqual([5, 4]);
     expect(db.find('task', {}, { limit: 50 }).length).toBe(5);
     expect(db.find('task', { state: ne('open') }, { cols: ['id', 'state'] })).toEqual([{ id: 1, state: 'done' }, { id: 2, state: 'done' }]);
+    expect(db.find('task', {}, { cols: ['id'], order: [['number', 'desc']], limit: 2 })).toEqual([{ id: 5 }, { id: 4 }]);
+    db.insert('pr_hold', { repo: 'a/b', number: 1, by: 'lead', by_kind: 'lead', why: 'w', at: 1 });
+    expect(db.find('pr_hold', {}, { cols: ['by', 'why'] })).toEqual([{ by: 'lead', why: 'w' }]);
     db.close();
   });
 
@@ -130,4 +138,29 @@ describe('rdb on disk', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('one process holds a database; a backup is a database; load replaces a table', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rdb-'));
+    try {
+      const db = new Rdb({ dir });
+      expect(() => new Rdb({ dir })).toThrow(/in use|locked/);
+      db.load('task', [task({ id: 5 }), task({ id: 9, number: 2 })]);
+      expect(db.insert('task', task({ number: 3 })).id).toBe(10);
+      const target = join(dir, '..', `${dir.split('/').pop()}-copy`);
+      try {
+        const { generation } = db.backup(target);
+        expect(generation).toBe(1);
+        expect(() => db.backup(target)).toThrow('already exists');
+        db.close();
+        const copy = new Rdb({ dir: target });
+        expect(copy.find('task', {}).map((r) => r.id)).toEqual([5, 9, 10]);
+        copy.close();
+      } finally {
+        rmSync(target, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
+

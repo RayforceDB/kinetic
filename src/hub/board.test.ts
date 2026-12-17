@@ -14,7 +14,7 @@ async function world(){
  fake.permissions.set(`${repo} admin`,'admin');
  fake.permissions.set(`${repo} reader`,'read');
  const h=await startHub({fake,operators:['Boss']});
- h.db.run('INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (100,?,7,1,0)',[repo]);
+ h.db.insert('projects',{repo_id:100,full_name:repo,installation_id:7,active:1,synced_at:0});
  h.hub.coord.addProject(repo);
  // The contributor's node runs the task and reports what its agent does.
  const n=h.pairNode({login:'worker',id:501});
@@ -286,20 +286,20 @@ test('project items: anyone lists them; maintainers and operators give and withd
   }
   expect(fake.calls.some(c=>c.startsWith('POST /repos/octo/project/issues/')||c.startsWith('DELETE /repos/octo/project/issues/'))).toBe(false);
   // A maintainer gives the pull request to agents: the hub opens the task itself, no label goes on.
-  const before=h.db.query('SELECT COUNT(*) AS n FROM task').get() as {n:number};
+  const before={n:h.db.count('task')};
   await boards.anon.request('subscribe',{topics:['public','tasks'],since:h.hub.store.head()});
   const given=await boards.maint.request('project.give',{repo,number:12});
   expect(given).toMatchObject({repo,number:12,kind:'pr',role:'review',created:true});
   const t12=Number(given.task);
   expect(h.hub.coord.task(t12)).toMatchObject({repo,number:12,kind:'pr',role:'review',ref:'c'.repeat(40),state:'open',origin:'maintainer'});
-  const audit=h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='action.item_give' ORDER BY seq DESC LIMIT 1").get()!;
+  const audit=h.db.get<{data:string}>('event',{type:'action.item_give'},{order:[['seq','desc']],cols:['data']})!;
   expect(JSON.parse(audit.data)).toMatchObject({repo,number:12,role:'review',task:String(t12),via:'board',origin:'maintainer',by:{login:'maint'}});
   for(let i=0;i<20;i++){const e=await boards.anon.next('project.items');if(e.repo===repo)break}
   await expect(boards.maint.request('project.give',{repo,number:12,role:'nope'})).rejects.toMatchObject({code:codes.params});
   // Given again while it is live: the same task, now an operator's ask.
   expect(await boards.boss.request('project.give',{repo,number:12,role:'review'})).toMatchObject({repo,number:12,kind:'pr',role:'review',task:String(t12),created:false});
   expect(fake.items.get(repo)![1]!.labels).toEqual(['bug']);
-  expect((h.db.query('SELECT COUNT(*) AS n FROM task').get() as {n:number}).n).toBe(before.n+1);
+  expect(h.db.count('task')).toBe(before.n+1);
   expect(fake.calls.some(c=>/^(POST|PUT|PATCH|DELETE) \/repos\//.test(c))).toBe(false);
   // The list shows the task (Kinetic's side is read from the hub; GitHub's is still cached).
   const again=(await boards.anon.request('project.items',{repo})).items[1];

@@ -6,7 +6,7 @@ import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
 // The lead's turn (turns.ts, capacity.ts; HUB.md, The lead's turn). Offline: a fake GitHub, a lead on the bus.
 
 const repo='octo/project',erin={id:5,login:'erin'},A='a'.repeat(40);
-const events=(h:StartedHub,type:string)=>h.db.query<{data:string},[string]>('SELECT data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>JSON.parse(e.data));
+const events=(h:StartedHub,type:string)=>h.db.find<{data:string}>('event',{type},{order:'seq',cols:['seq','data']}).map(e=>JSON.parse(e.data));
 const asks=(h:StartedHub)=>events(h,'hub.underused').filter(e=>e.ask);
 async function until(f:()=>boolean,ms=4000){const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(5)}}
 const numbers=(e:any)=>e.top.map((x:any)=>x.number);
@@ -38,7 +38,7 @@ test('with a lead there, the hub asks it for all that free agents could take at 
   expect(asks(h)[0].top.map((e:any)=>[e.number,e.next_role,e.not_autofilled])).toEqual([[1,'triage','lead-first'],[2,'triage','lead-first']]);
   expect(asks(h)[0].top[0].detail).toMatch(/^the hub gives it itself after \d{4}-\d\d-\d\dT\d\d:\d\dZ if the lead has not answered$/);
   expect(events(h,'action.autofill')).toEqual([]);
-  expect(h.db.query('SELECT 1 FROM task').all()).toEqual([]);
+  expect(h.db.count('task')).toBe(0);
  }finally{await h.stop()}
 });
 
@@ -122,7 +122,7 @@ test('the lead stays silent: after its wait the hub gives the routine entries, a
   // Ten issues of people whose triage gave PATHS but no ACCEPT come first and are the lead's; one agent is free.
   for(let n=10;n<20;n++){
    issue(n,`Crash ${n}`);
-   h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at,output) VALUES (?,'issue',?,'main','triage','t','done',1000,1000,'PATHS: src/x.ts')",[repo,n]);
+   h.db.insert('task',{repo,kind:'issue',number:n,ref:'main',role:'triage',title:'t',state:'done',created_at:1000,ended_at:1000,output:'PATHS: src/x.ts'});
   }
   issue(50,'Crash');
   await h.hub.start();await node(h,1);

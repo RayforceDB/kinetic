@@ -1,5 +1,4 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -7,13 +6,15 @@ import {fakeGitHub,give,startHub,type StartedHub} from './testing';
 import {createToken} from './tokens';
 import {isPaused} from './registry';
 import {rows,type Picker} from '../node/picker';
+import {openDatabase} from './database';
+import {like} from './rdb';
 
 // Projects on and off (HUB.md, Projects on and off): the App is installed on many repositories, the
 // operators choose the ones Kinetic works on, switching without touching GitHub.
 
 const user={id:42,login:'maintainer'};
-const tasks=(h:StartedHub)=>h.db.query<{id:number,repo:string,number:number,role:string,state:string},[]>('SELECT id,repo,number,role,state FROM task ORDER BY id').all();
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const tasks=(h:StartedHub)=>h.db.find<{id:number,repo:string,number:number,role:string,state:string}>('task',{},{order:'id',cols:['id','repo','number','role','state']});
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 async function until(fn:()=>boolean){for(let i=0;i<200&&!fn();i++)await Bun.sleep(10);return fn()}
 
 // Two repositories of one installation: octo/on and octo/off, each with a pull request and an issue (their old
@@ -101,7 +102,7 @@ test('a paused project takes in nothing; its live tasks finish; queued ones wait
   gh.items.get('octo/off')!.push({number:8,title:'Queued while paused',labels:['kinetic:fix'],user});
   // Queued as a task is when its node lets go of it while the project is paused, at the commit issues start from.
   const head=h.hub.coord.task(2)!.ref;
-  const queued=h.db.run("INSERT INTO task (repo,kind,number,ref,base,target,role,title,state,created_at) VALUES ('octo/off','issue',8,?,'main','main','fix','Queued','open',1)",[head]).lastInsertRowid;
+  const queued=h.db.insert('task',{repo:'octo/off',kind:'issue',number:8,ref:head,base:'main',target:'main',role:'fix',title:'Queued',state:'open',created_at:1}).id;
   await Bun.sleep(50);
   expect(node.seen('task.assign')).toEqual([]);
   expect(h.hub.coord.pump()).toEqual([]);
@@ -190,9 +191,9 @@ test('kinetic-hub project list, on and off',()=>{
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('KINETIC_HUB_')));
   const run=(...args:string[])=>{const r=Bun.spawnSync([process.execPath,entry,...args,`--db=${path}`],{env,stdin:'ignore',stdout:'pipe',stderr:'pipe'});return {code:r.exitCode,out:r.stdout.toString(),err:r.stderr.toString()}};
   expect(run('project','list')).toMatchObject({code:0,err:expect.stringContaining('No projects yet')});
-  const db=new Database(path);
-  db.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (1,'octo/a',2,1,3),(2,'octo/b',2,1,3),(3,'octo/gone',2,0,3)");
-  db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at) VALUES ('octo/b','issue',1,'main','fix','t','open',1)");
+  const {db}=openDatabase(path);
+  for(const [repo_id,full_name,active] of [[1,'octo/a',1],[2,'octo/b',1],[3,'octo/gone',0]] as const)db.insert('projects',{repo_id,full_name,installation_id:2,active,synced_at:3});
+  db.insert('task',{repo:'octo/b',kind:'issue',number:1,ref:'main',role:'fix',title:'t',state:'open',created_at:1});
   db.close();
   expect(run('project','list')).toMatchObject({code:0,out:'octo/a\ton\nocto/b\ton\t1 live, 1 queued\n'});
   expect(run('project','off','octo/b')).toMatchObject({code:0,err:expect.stringContaining('octo/b is paused')});
@@ -202,8 +203,8 @@ test('kinetic-hub project list, on and off',()=>{
   expect(run('project','off','octo/gone')).toMatchObject({code:1,err:expect.stringContaining('not a project')});
   expect(run('project','off','not a repo').code).toBe(2);
   expect(run('project','pause','octo/a').code).toBe(2);
-  const check=new Database(path);
-  expect(check.query("SELECT type,subject FROM event WHERE type LIKE 'project.%' ORDER BY seq").all()).toEqual([{type:'project.paused',subject:'octo/b'},{type:'project.resumed',subject:'octo/b'}]);
+  const check=openDatabase(path).db;
+  expect(check.find('event',{type:like('project.%')},{order:'seq',cols:['seq','type','subject']}).map(({type,subject})=>({type,subject}))).toEqual([{type:'project.paused',subject:'octo/b'},{type:'project.resumed',subject:'octo/b'}]);
   check.close();
  }finally{rmSync(dir,{recursive:true,force:true})}
 });

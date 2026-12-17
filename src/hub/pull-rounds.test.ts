@@ -8,7 +8,7 @@ import {logTail,outcomes,render,type Findings} from './pull-rounds';
 // round was given once its revision is on the pull request, and records whether the checks pass again.
 
 const repo='octo/project',user={id:42,login:'maintainer'};
-const events=(h:StartedHub,type:string)=>h.db.query<{seq:number,subject:string,data:string},[string]>('SELECT seq,subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
 const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
 const rev1=diff('src/a.ts','export const a=1;','export const a=2;');
 const rev2=rev1+diff('README.md','# Project','# Project!');

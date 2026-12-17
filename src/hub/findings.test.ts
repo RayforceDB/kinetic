@@ -2,12 +2,13 @@ import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
 import {findingsSaid,recommendationsSaid} from './quality';
+import {oneOf} from './rdb';
 
 // Findings (HUB.md, Findings): what agents notice outside their task is kept per project, deduplicated,
 // and filed as an issue only when a person decides (or an operator approves the lead's proposal).
 
 const repo='octo/project',user={id:42,login:'reporter'};
-const events=(h:StartedHub,type:string)=>h.db.query<{seq:number,subject:string,data:string},[string]>('SELECT seq,subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
 const until=async<T>(f:()=>T,ms=2000)=>{const end=Date.now()+ms;for(;;){const v=f();if(v||Date.now()>end)return v;await Bun.sleep(10)}};
 
 async function world(){
@@ -67,7 +68,7 @@ test('findings are kept per project and deduplicated; nothing is filed until a p
   expect(events(h,'finding.reported').map(e=>e.new)).toEqual([true,true,false]);
   // A finding is no work: no task opened, no issue filed.
   expect(gh.calls.filter(x=>x.startsWith(`POST /repos/${repo}/issues`)&&!x.includes('/labels')&&!x.includes('/comments'))).toEqual([]);
-  expect(h.db.query("SELECT COUNT(*) AS n FROM task WHERE state IN ('open','assigned')").get()).toEqual({n:0});
+  expect(h.db.count('task',{state:oneOf(['open','assigned'])})).toBe(0);
 
   // The lead proposes filing; the operators decide.
   const lead=createToken(h.db,'morsel',Date.now(),'lead');
@@ -123,7 +124,7 @@ test('findings are kept per project and deduplicated; nothing is filed until a p
   const r=await maint.request('finding.file',{id:typo});
   expect(r.url).toMatch(/\/issues\/\d+$/);
   await Bun.sleep(30);
-  expect(h.db.query("SELECT COUNT(*) AS n FROM task WHERE state IN ('open','assigned')").get()).toEqual({n:0});
+  expect(h.db.count('task',{state:oneOf(['open','assigned'])})).toBe(0);
   expect(await maint.request('finding.file',{id:typo})).toMatchObject({already:true,url:r.url});
   await c.close();
  }finally{await h.stop()}

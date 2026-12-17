@@ -1,6 +1,7 @@
 import {Refused} from './coordinator';
 import {projectStates,setAutofill,setPaused,setWatchCi} from './registry';
 import type {Store} from './store';
+import {oneOf} from './rdb';
 
 // Projects on and off (HUB.md, Projects on and off): the GitHub App may reach many repositories while
 // the operators want Kinetic to work on a few. Every registered project is active or paused; only
@@ -20,8 +21,12 @@ export function projectSwitch(store:Store,o:{reconcile?:(repo:string)=>Promise<u
  const api={
   // Every registered project with its switch and its tasks: open (queued) and live (open, assigned or waiting).
   list():ProjectView[]{
-   const counts=new Map(db.query<{repo:string,open:number,live:number},[]>(`SELECT lower(repo) AS repo,SUM(state='open') AS open,COUNT(*) AS live
-    FROM task WHERE parent IS NULL AND state IN ('open','assigned','waiting') GROUP BY lower(repo)`).all().map(r=>[r.repo,r]));
+   const counts=new Map<string,{open:number,live:number}>();
+   for(const t of db.find<{repo:string,state:string}>('task',{parent:null,state:oneOf(['open','assigned','waiting'])},{cols:['repo','state']})){
+    const c=counts.get(t.repo.toLowerCase())??{open:0,live:0};
+    c.live++;if(t.state==='open')c.open++;
+    counts.set(t.repo.toLowerCase(),c);
+   }
    return projectStates(db).map(p=>({repo:p.repo,active:p.active,watch_ci:p.watchCi,autofill:p.autofill,open:counts.get(p.repo.toLowerCase())?.open??0,live:counts.get(p.repo.toLowerCase())?.live??0}));
   },
   // Turns a project on or off. Unchanged when it already is; refused for a repository that is not a project here.

@@ -4,7 +4,7 @@ import {startHub,type StartedHub} from './testing';
 
 const open=(h:StartedHub,o:{repo?:string,number?:number,role?:string,authorId?:number|null,kind?:'pr'|'issue',ref?:string}={})=>
  h.hub.coord.open({repo:o.repo??'octo/project',kind:o.kind??'pr',number:o.number??1,ref:o.ref??'a'.repeat(40),base:'main',role:o.role??'review',title:'Fix the loop',authorId:o.authorId??42}).id;
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 
 test('nodes authenticate with their paired key; bad signatures and strangers are refused',async()=>{
  const h=await startHub();
@@ -134,8 +134,8 @@ test('journal, checkpoints and results are idempotent by task, attempt and n',as
   await expect(c.request('task.usage',{task,attempt,input_tokens:100,output_tokens:10,models:{'bad name':1}})).rejects.toMatchObject({code:codes.params});
   expect(await c.request('task.done',{task,attempt,output:'Looks good.',patch:'',usage:{input_tokens:150,output_tokens:20,cost_usd:0.75}})).toEqual({ok:true,duplicate:false});
   expect(await c.request('task.done',{task,attempt,output:'Looks good.',patch:''})).toEqual({ok:true,duplicate:true});
-  expect(h.db.query('SELECT COUNT(*) AS n FROM journal').get()).toEqual({n:2});
-  expect(h.db.query('SELECT outcome,entries,checkpoint,input_tokens,output_tokens,cost_usd,models FROM attempt').get()).toEqual({outcome:'done',entries:2,checkpoint:0,input_tokens:150,output_tokens:20,cost_usd:0.75,
+  expect(h.db.count('journal')).toBe(2);
+  expect(h.db.get('attempt',{},{cols:['outcome','entries','checkpoint','input_tokens','output_tokens','cost_usd','models']})).toEqual({outcome:'done',entries:2,checkpoint:0,input_tokens:150,output_tokens:20,cost_usd:0.75,
    models:JSON.stringify({'claude-opus-5-5':80,'claude-haiku-5-5':30})});
   expect(events(h,'task.usage').at(-1)).toMatchObject({models:{'claude-opus-5-5':80,'claude-haiku-5-5':30},model:'claude-opus-5-5'});
   expect(events(h,'task.done')).toEqual([{subject:String(id),attempt:1,contributors:[n.login]}]);
@@ -247,7 +247,7 @@ test('a hub restart releases what nodes held',async()=>{
   const id=open(h),n=h.pairNode(),c=await h.connect(n);
   await c.request('ready',{agents:1,projects:'all'});
   await c.next('task.assign');
-  h.db.run("UPDATE node SET online=1");
+  h.db.update('node',{},{online:1});
   // What a new hub process does first.
   expect(h.hub.coord.restart()).toBe(1);
   expect(h.hub.coord.task(id)!.state).toBe('open');

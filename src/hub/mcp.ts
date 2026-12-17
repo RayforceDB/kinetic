@@ -10,6 +10,7 @@ import {Refused,type Attempt,type Coordinator} from './coordinator';
 import {mediaType,readText} from './http';
 import {createRoom,itemOf,itemRoom,RoomError,roomOfTask,toMessage,type Message,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
+import {ci,lt,oneOf,type Where} from './rdb';
 import {createTokenLogged,mute,revokeTokenLogged,scopeOf,setTokenGithubLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
 import {ItemsError,type ItemState,type ProjectItems} from './project-items';
 import {checkInstructions,contextArg,ContextError,resolveContext} from './context';
@@ -90,8 +91,19 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const usageBy=(group:string)=>{
   const key={task:'t.id',contributor:'a.login',project:'t.repo',role:'t.role'}[group];
   if(!key)throw new ToolError('by is task, contributor, project or role');
-  return db.query<Record<string,unknown>,[]>(`SELECT ${key} AS key,sum(a.input_tokens) AS input_tokens,sum(a.output_tokens) AS output_tokens,round(sum(a.cost_usd),6) AS cost_usd,
-   COUNT(*) AS attempts FROM attempt a JOIN task t ON t.id=a.task GROUP BY 1 ORDER BY cost_usd DESC,input_tokens DESC LIMIT 500`).all();
+  // attempt JOIN task, grouped by the key, the most costly first.
+  const tasks=new Map(db.find('task',{},{cols:['id','repo','role']}).map(t=>[t.id as number,t]));
+  const groups=new Map<unknown,{key:unknown,input_tokens:number,output_tokens:number,cost_usd:number,attempts:number}>();
+  for(const a of db.find('attempt',{},{cols:['task','login','input_tokens','output_tokens','cost_usd']})){
+   const t=tasks.get(a.task);
+   if(!t)continue;
+   const k=key==='t.id'?t.id:key==='a.login'?a.login:key==='t.repo'?t.repo:t.role;
+   const g=groups.get(k)??{key:k,input_tokens:0,output_tokens:0,cost_usd:0,attempts:0};
+   g.input_tokens+=a.input_tokens;g.output_tokens+=a.output_tokens;g.cost_usd+=a.cost_usd;g.attempts++;
+   groups.set(k,g);
+  }
+  return [...groups.values()].map(g=>({...g,cost_usd:Number(g.cost_usd.toFixed(6))}))
+   .sort((x,y)=>y.cost_usd-x.cost_usd||y.input_tokens-x.input_tokens).slice(0,500) as Record<string,unknown>[];
  };
  // Who acted, for the events a token's change writes.
  const by=(c:Caller)=>c.kind==='brain'?{token:c.name,scope:c.scope}:undefined;
@@ -161,8 +173,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  function taskView(n:number,withJournal:boolean){
   const t=coord.task(n);
   if(!t)throw new ToolError('No such task');
-  const attempts=db.query<Record<string,unknown>,[number]>('SELECT n,node,login,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd FROM attempt WHERE task=? ORDER BY n').all(n);
-  const children=db.query<{id:number,role:string,title:string,state:string},[number]>('SELECT id,role,title,state FROM task WHERE parent=? ORDER BY id').all(n);
+  const attempts=db.find<Record<string,unknown>>('attempt',{task:n},{order:'n',cols:['n','node','login','assigned_at','ended_at','outcome','reason','entries','checkpoint','input_tokens','output_tokens','cost_usd']});
+  const children=db.find<{id:number,role:string,title:string,state:string}>('task',{parent:n},{order:'id',cols:['id','role','title','state']});
   return {...t,requires:parseRequires(t.requires),needs:coord.needs(t),run:coord.runNeeds(t),patch:t.patch.length>200_000?t.patch.slice(0,200_000)+'\n… (truncated)':t.patch,attempts,children,contributors:coord.contributors(n).map(c=>c.login),
    ...withJournal?{journal:coord.context(n)}:{}};
  }
@@ -179,10 +191,21 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   }},
   'tasks_list':{description:'List tasks, newest first. Filter by state (open, assigned, waiting, done, superseded, abandoned, cancelled) and repository.',
    inputSchema:obj({state:S,repo:S,limit:{...I,minimum:1,maximum:500},before:I}),
-   run:a=>db.query<Record<string,unknown>,any[]>(`SELECT t.id,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.failures,t.parent,t.created_at,t.ended_at,t.comment_url,t.pull_url,t.merged_at,t.closed_at,t.review_state,
-    (SELECT sum(input_tokens+output_tokens) FROM attempt WHERE task=t.id) AS tokens,(SELECT round(sum(cost_usd),6) FROM attempt WHERE task=t.id) AS cost_usd
-    FROM task t WHERE (?1 IS NULL OR t.state=?1) AND (?2 IS NULL OR lower(t.repo)=lower(?2)) AND (?3 IS NULL OR t.id<?3) ORDER BY t.id DESC LIMIT ?4`)
-    .all(a.state??null,a.repo??null,a.before??null,Math.min(500,Math.max(1,a.limit??100)))},
+   run:a=>{
+    const where:Where={};
+    if(a.state!=null)where.state=a.state;
+    if(a.repo!=null)where.repo=ci(a.repo);
+    if(a.before!=null)where.id=lt(a.before);
+    const ts=db.find('task',where,{order:[['id','desc']],limit:Math.min(500,Math.max(1,a.limit??100)),
+     cols:['id','repo','kind','number','role','title','state','priority','attempts','failures','parent','created_at','ended_at','comment_url','pull_url','merged_at','closed_at','review_state']});
+    // Each task's tokens and cost over its attempts (null: none).
+    const use=new Map<number,{tokens:number,cost_usd:number}>();
+    for(const x of db.find('attempt',{task:oneOf(ts.map(t=>t.id))},{cols:['task','input_tokens','output_tokens','cost_usd']})){
+     const u=use.get(x.task)??{tokens:0,cost_usd:0};
+     u.tokens+=x.input_tokens+x.output_tokens;u.cost_usd+=x.cost_usd;use.set(x.task,u);
+    }
+    return ts.map(t=>{const u=use.get(t.id);return {...t,tokens:u?u.tokens:null,cost_usd:u?Number(u.cost_usd.toFixed(6)):null}});
+   }},
   'task_get':{description:'One task with its attempts, subtasks, usage, latest patch and, unless journal is false, its whole journal and thread.',
    inputSchema:obj({id:taskId,journal:B},['id']),run:a=>taskView(id(a.id),a.journal!==false)},
   'events_since':{description:'Events after a sequence number, oldest first: the hub\'s whole history.',
@@ -711,7 +734,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      if(!room)throw new ToolError('Give room, or task');
      // The room of an item no task has touched yet is made with the first question about it: an untriaged issue may need a person's word first.
      const item=itemOf(room.toLowerCase());
-     if(item&&c.kind==='brain'&&db.query('SELECT 1 FROM projects WHERE lower(full_name)=? AND active=1').get(item.repo))store.write(emit=>createRoom(emit,store,itemRoom(item.repo,item.number),false));
+     if(item&&c.kind==='brain'&&db.exists('projects',{full_name:ci(item.repo),active:1}))store.write(emit=>createRoom(emit,store,itemRoom(item.repo,item.number),false));
      const r=check['room.ask']({room,who:a.who,text:a.text,...a.options!==undefined?{options:a.options}:{}});
      if(!r)throw new ToolError('who is a login, operators or maintainers; text 1 to 16384 bytes; options 1 to 8, each a label of 1 to 200 characters or {label, detail?, recommended?} (detail at most 2000, at most one recommended), labels different');
      q=rooms.ask(speaker(c),room,r.who,r.text,{...r.options?{options:r.options}:{},...task!==undefined?{task}:{},...a.passes!==undefined?{passes:Number(a.passes)}:{}});

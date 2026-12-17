@@ -11,7 +11,7 @@ import {quiet} from './project-items';
 
 const repo='octo/project',other='octo/other';
 const user={id:42,login:'maintainer'};
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string,public:number},[string]>('SELECT subject,data,public FROM event WHERE type=? ORDER BY seq').all(type)
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string,public:number}>('event',{type},{order:'seq',cols:['seq','subject','data','public']})
  .map(e=>({subject:e.subject,public:e.public,...JSON.parse(e.data)}));
 const result=async(r:Response)=>((await r.json()) as any).result;
 
@@ -107,9 +107,9 @@ test('outcome of Kinetic\'s own pull requests: merged, closed, reviewed and chec
   // Kinetic opened pull request 60 for task fix, and 61 for another.
   gh.items.get(repo)!.push({number:60,title:'Fix #5: Docs typo',labels:[],user:{id:1,login:'kinetic[bot]'},pr:{head:'a'.repeat(40),headRef:`kinetic/task-${fix.id}`}},
    {number:61,title:'Fix #3',labels:[],user:{id:1,login:'kinetic[bot]'},pr:{head:'b'.repeat(40)}});
-  h.db.run("UPDATE task SET state='done',pull_url=? WHERE id=?",[`https://github.com/${repo}/pull/60`,fix.id]);
+  h.db.update('task',{id:fix.id},{state:'done',pull_url:`https://github.com/${repo}/pull/60`});
   const second=h.hub.coord.open({repo,kind:'issue',number:3,ref:'c'.repeat(40),role:'fix',title:'Parser'}).id;
-  h.db.run("UPDATE task SET state='done',pull_url=? WHERE id=?",[`https://github.com/${repo}/pull/61`,second]);
+  h.db.update('task',{id:second},{state:'done',pull_url:`https://github.com/${repo}/pull/61`});
   const brain=await h.connect(h.token('brain'));
   await brain.request('subscribe',{topics:['results'],since:h.hub.store.head()});
   const pr=(gh.payload('opened',repo,60) as any).pull_request;
@@ -186,15 +186,15 @@ test('MCP: project_items, item_get, item_give with a pending priority and a note
   expect(note).toContain("Posted by Kinetic's coordinator");
   expect(note).not.toMatch(/@team\/core|@a\b/);
   expect(opened.priority).toBe(9);
-  expect(h.db.query('SELECT origin FROM task WHERE id=?').get(opened.id)).toEqual({origin:'lead'});
+  expect(h.db.get('task',{id:opened.id},{cols:['origin']})).toEqual({origin:'lead'});
   expect(events(h,'task.prioritized').at(-1)).toEqual({subject:String(opened.id),public:1,priority:9});
-  expect(h.db.query('SELECT * FROM pending_priority').all()).toEqual([]);
+  expect(h.db.find('pending_priority')).toEqual([]);
   expect(events(h,'action.item_give').at(-1)).toMatchObject({subject:`${repo}#3`,role:'fix',priority:9,task:String(opened.id),opened:true,origin:'lead',by:{token:'morsel',scope:'lead'}});
   // Giving it again while the task is live: the same task, the priority applies at once.
   expect(await h.tool(brain,'item_give',{why:'Asked for in #lobby.',repo,number:3,role:'fix',priority:2})).toMatchObject({task:String(opened.id),opened:false,priority:{value:2,task:String(opened.id)}});
   expect(h.hub.coord.task(opened.id)!.priority).toBe(2);
   // Work done: giving it again opens a new task, with no write to GitHub.
-  h.db.run("UPDATE task SET state='done' WHERE id=?",[opened.id]);
+  h.db.update('task',{id:opened.id},{state:'done'});
   before=writes().length;
   const again=await h.tool(brain,'item_give',{why:'Asked for in #lobby.',repo,number:3,role:'fix'});
   expect(again).toMatchObject({opened:true});
@@ -203,7 +203,7 @@ test('MCP: project_items, item_get, item_give with a pending priority and a note
   // An operator token's give is the operator's.
   const op=h.token('op');
   const byOp=await h.tool(op,'item_give',{repo,number:4,role:'review'});
-  expect(h.db.query('SELECT origin FROM task WHERE id=?').get(Number(byOp.task))).toEqual({origin:'operator'});
+  expect(h.db.get('task',{id:Number(byOp.task)},{cols:['origin']})).toEqual({origin:'operator'});
   // Useful errors.
   await expect(h.tool(brain,'item_give',{why:'Asked for in #lobby.',repo,number:3,role:'nope'})).rejects.toThrow(`No role nope for ${repo}`);
   await expect(h.tool(brain,'item_give',{why:'Asked for in #lobby.',repo,number:8,role:'fix'})).rejects.toThrow('is closed');
@@ -347,8 +347,8 @@ test('MCP: item_close, item_reopen, item_review, item_labels and item_update_bra
   expect(acts[0]).toMatchObject({type:'action.item_merge',number:6,by:'morsel',scope:'lead',method:'squash'});
   expect(acts.map((a:any)=>a.type)).toContain('action.item_labels');
   await h.webhook('issues',gh.payload('labeled',repo,5,{label:{name:'kinetic:fix'}}));
-  h.db.run('UPDATE task SET pull_url=? WHERE number=5',[`https://github.com/${repo}/pull/6`]);
-  const id=h.db.query<{id:number},[]>('SELECT id FROM task WHERE number=5').get()!.id;
+  h.db.update('task',{number:5},{pull_url:`https://github.com/${repo}/pull/6`});
+  const id=h.db.get<{id:number}>('task',{number:5})!.id;
   const page=await boss.request('task.get',{task:String(id)});
   expect(page.actions.map((a:any)=>[a.type,a.number])).toEqual([['action.item_review',6],['action.item_merge',6]]);
   const anon=await h.board();
@@ -367,13 +367,13 @@ test('MCP: item_give carries private instructions apart from the public note, pe
   const comments=gh.comments.get(`${repo}#3`)!.map(c=>c.body).join('\n');
   expect(comments).toContain('Small and reproducible.');
   expect(comments).not.toContain('storage/');
-  expect(h.db.query('SELECT * FROM pending_instructions').all()).toEqual([]);
+  expect(h.db.find('pending_instructions')).toEqual([]);
   expect((await h.tool(brain,'item_get',{repo,number:3})).pending_instructions).toBeUndefined();
   expect(events(h,'action.item_give').at(-1)).toMatchObject({instructions:71});
   const t=h.hub.coord.liveTasks(repo,3)[0]!;
   expect(t.instructions).toBe('Base dev. Do not touch storage/. Done when the empty-input test passes.');
   expect(events(h,'task.instructed').at(-1)).toMatchObject({subject:String(t.id),public:0,pending:true,append:false});
-  expect(h.db.query('SELECT * FROM pending_instructions').all()).toEqual([]);
+  expect(h.db.find('pending_instructions')).toEqual([]);
   expect(h.hub.coord.assignment(t.id,1,'tok').instructions).toBe(t.instructions!);
   // Given again while the task is live: they replace the task's at once (no agent works on it yet).
   expect((await h.tool(brain,'item_give',{why:'Asked for in #lobby.',repo,number:3,role:'fix',instructions:'Only the parser.'})).instructions).toEqual({task:String(t.id),delivered:false});
@@ -383,10 +383,10 @@ test('MCP: item_give carries private instructions apart from the public note, pe
   expect(h.hub.coord.task(Number(review.task))!.instructions).toBe('Check the API shape only.');
   await h.tool(brain,'item_withdraw',{repo,number:4});
   expect(h.hub.coord.task(Number(review.task))!.state).toBe('cancelled');
-  expect(h.db.query('SELECT COUNT(*) AS n FROM pending_instructions').get()).toEqual({n:0});
+  expect(h.db.count('pending_instructions')).toBe(0);
   // A refused give keeps nothing pending; bad instructions are refused before GitHub is asked.
   await expect(h.tool(brain,'item_give',{why:'Asked for in #lobby.',repo,number:99,role:'fix',instructions:'x'})).rejects.toThrow('No item #99');
-  expect(h.db.query('SELECT COUNT(*) AS n FROM pending_instructions').get()).toEqual({n:0});
+  expect(h.db.count('pending_instructions')).toBe(0);
   await expect(h.tool(brain,'item_give',{why:'Asked for in #lobby.',repo,number:4,role:'review',instructions:' '})).rejects.toThrow('instructions are 1 to');
   await expect(h.tool(brain,'item_give',{why:'Asked for in #lobby.',repo,number:4,role:'review',instructions:'x'.repeat(16*1024+1)})).rejects.toThrow('16384 bytes');
  }finally{await h.stop()}
@@ -479,8 +479,8 @@ test('item_give: context resolved into excerpts, scope as a field, notes on inst
  try{
   const brain=createToken(h.db,'morsel',Date.now(),'brain');
   const earlier=h.hub.coord.liveTasks(repo,5)[0]!;
-  h.db.run("UPDATE task SET state='done',output=? WHERE id=?",['Looked at the parser.\nVERDICT: changes',earlier.id]);
-  const seq=h.db.query<{seq:number},[]>("SELECT seq FROM event WHERE type='room.message' ORDER BY seq LIMIT 1").get()?.seq
+  h.db.update('task',{id:earlier.id},{state:'done',output:'Looked at the parser.\nVERDICT: changes'});
+  const seq=h.db.get<{seq:number}>('event',{type:'room.message'},{order:'seq'})?.seq
    ?? (await h.tool(brain,'room_post',{room:`#${repo}/5`,text:'Option A it is.'})).seq;
   const writes=()=>gh.calls.filter(c=>/^(POST|PATCH|PUT|DELETE) \/repos\//.test(c)).length;
   const before=writes();
@@ -518,7 +518,7 @@ test('context and scope reach the agent: as fields for a node that renders them,
  try{
   const brain=createToken(h.db,'morsel',Date.now(),'brain');
   const earlier=h.hub.coord.liveTasks(repo,5)[0]!;
-  h.db.run("UPDATE task SET state='done',output='Done half of it.' WHERE id=?",[earlier.id]);
+  h.db.update('task',{id:earlier.id},{state:'done',output:'Done half of it.'});
   const given=await h.tool(brain,'item_give',{why:'The maintainer asked.',repo,number:3,role:'fix',scope:'partial',trivial:true,instructions:'Goal: the parser part.',context:[{task:earlier.id}]});
   // A node from 1.5 says context in ready: fields.
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
@@ -529,7 +529,7 @@ test('context and scope reach the agent: as fields for a node that renders them,
   expect(a.role.kind).toBe('writes');
   expect(a).toMatchObject({scope:'partial',instructions:'Goal: the parser part.',context:[{kind:'task',ref:`task ${earlier.id}`}]});
   // An older node: the same as a section after the instructions.
-  h.db.run("UPDATE node SET detail='{}' WHERE pin=?",[n.pin]);
+  h.db.update('node',{pin:n.pin},{detail:'{}'});
   const text=h.hub.coord.assignment(Number(given.task),1,'tok');
   expect(text.context).toBeUndefined();
   expect(text.scope).toBeUndefined();

@@ -82,7 +82,7 @@ test('check passes a complete configuration and contacts GitHub',dir(async d=>{
  const {code,out,calls}=await runCheck(d,{});
  expect(code).toBe(0);
  expect(out.filter(l=>!l.startsWith('ok')&&!l.startsWith('warn'))).toEqual(['Configuration is valid.']);
- expect(out).toContain(`ok    database ${join(d,'hub.db')} will be created at start`);
+ expect(out).toContain(`ok    database ${join(d,'hub.rdb')} will be created at start`);
  expect(out).toContain('ok    GitHub App "Kinetic" (https://github.com/apps/kinetic), installed on 3 account(s)');
  expect(calls).toEqual(['GET https://api.github.com/app','POST https://github.com/login/device/code']);
  expect((await runCheck(d,{},goodApp,goodDevice,true)).calls).toEqual([]);

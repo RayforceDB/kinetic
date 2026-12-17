@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import {ci,oneOf,type Rdb} from './rdb';
 import type {GitHubApp} from './github-app';
 
 // Who may see the private side of a task (its item's room or its #task/ID thread, its journal and
@@ -22,14 +22,14 @@ export type Who=
 const positiveMs=5*60_000,negativeMs=60_000,errorMs=15_000;
 const loginPattern=/^[A-Za-z0-9-]{1,39}$/,repoPattern=/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 
-export function access(db:Database,app:GitHubApp|null,operators:ReadonlySet<string>=new Set(),options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void}={}){
+export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=new Set(),options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
  const cache=new Map<string,{ok:boolean,until:number}>();
  const pending=new Map<string,Promise<boolean>>();
  const key=(login:string,repo:string)=>`${login.toLowerCase()}\n${repo.toLowerCase()}`;
- const repoOf=(task:number)=>db.query<{repo:string},[number]>('SELECT repo FROM task WHERE id=?').get(task)?.repo??null;
- const worked=(task:number,account:number|null)=>account!==null&&!!db.query('SELECT 1 FROM attempt WHERE task=? AND account=?').get(task,account);
- const workedItem=(repo:string,number:number,account:number|null)=>account!==null&&!!db.query('SELECT 1 FROM attempt a JOIN task t ON t.id=a.task WHERE lower(t.repo)=lower(?) AND t.number=? AND a.account=?').get(repo,number,account);
+ const repoOf=(task:number)=>db.get<{repo:string}>('task',{id:task},{cols:['repo']})?.repo??null;
+ const worked=(task:number,account:number|null)=>account!==null&&db.exists('attempt',{task,account});
+ const workedItem=(repo:string,number:number,account:number|null)=>account!==null&&db.exists('attempt',{task:oneOf(db.find<{id:number}>('task',{repo:ci(repo),number},{cols:['id']}).map(t=>t.id)),account});
  const operator=(who:Who)=>who.kind==='lead'||(who.kind==='person'&&operators.has(who.login.toLowerCase()));
 
  // What GitHub said last, while it is fresh; false when unknown.
@@ -39,7 +39,7 @@ export function access(db:Database,app:GitHubApp|null,operators:ReadonlySet<stri
  }
  async function ask(login:string,repo:string):Promise<boolean>{
   if(!app||!loginPattern.test(login)||!repoPattern.test(repo))return false;
-  const inst=db.query<{installation_id:number},[string]>('SELECT installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.installation_id;
+  const inst=db.get<{installation_id:number}>('projects',{full_name:ci(repo),active:1})?.installation_id;
   if(!inst)return false;
   const r=await app.installationCall(inst,'GET',`/repos/${repo}/collaborators/${login}/permission`,undefined,64*1024);
   if(r.status===404)return false;
@@ -79,7 +79,7 @@ export function access(db:Database,app:GitHubApp|null,operators:ReadonlySet<stri
   // sees the room of its own task's item.
   seesItem(who:Who,repo:string,number:number):boolean{
    if(operator(who))return true;
-   if(who.kind==='agent'){const t=db.query<{repo:string,number:number},[number]>('SELECT repo,number FROM task WHERE id=?').get(who.task);return !!t&&t.repo.toLowerCase()===repo.toLowerCase()&&t.number===number}
+   if(who.kind==='agent'){const t=db.get<{repo:string,number:number}>('task',{id:who.task},{cols:['repo','number']});return !!t&&t.repo.toLowerCase()===repo.toLowerCase()&&t.number===number}
    if(who.kind!=='person')return false;
    if(workedItem(repo,number,who.account))return true;
    return known(who.login,repo);
@@ -96,7 +96,7 @@ export function access(db:Database,app:GitHubApp|null,operators:ReadonlySet<stri
   // Asks GitHub about the repositories given (or every active project) for this person.
   async prepare(who:Who,repos?:string[]){
    if(who.kind!=='person'||operator(who))return;
-   const list=repos??db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1 ORDER BY full_name LIMIT 100').all().map(r=>r.full_name);
+   const list=repos??db.find<{full_name:string}>('projects',{active:1},{order:'full_name',limit:100,cols:['full_name']}).map(r=>r.full_name);
    await Promise.all([...new Set(list)].map(r=>maintainer(who.login,r)));
   },
   prepareTask:(who:Who,task:number)=>{const repo=repoOf(task);return repo?api.prepare(who,[repo]):Promise.resolve()},

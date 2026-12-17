@@ -1,10 +1,23 @@
-import type {Database} from 'bun:sqlite';
+import {ci,ne,oneOf,type Rdb} from './rdb';
 import type {HubEvent,Store} from './store';
 import {itemOf,itemRoom,roomsOfTask,taskOf} from './room-names';
 import {isLeadAddress,isLeadKind} from '../shared/bus';
-// SQL: message q has a reply. The lead's own word under a question, not given as its answer, is none: the question stays open.
-export const repliedSql=(q:string)=>`EXISTS (SELECT 1 FROM event rx WHERE rx.subject=${q}.subject AND rx.type='room.message' AND rx.seq>${q}.seq AND json_extract(rx.data,'$.reply_to')=${q}.seq
- AND NOT (coalesce(json_extract(rx.data,'$.from.scope'),'')='lead' AND coalesce(json_extract(rx.data,'$.kind'),'message') NOT IN ('answer','approval.reply')))`;
+// Which of these messages have a reply: a later message in the same room that answers it. The lead's own word under a
+// question, not given as its answer, is none: the question stays open. Read in one query over the rooms' messages.
+export function repliedTo(db:Rdb,qs:readonly {seq:number,subject:string}[]):Set<number>{
+ const out=new Set<number>();
+ if(!qs.length)return out;
+ const room=new Map(qs.map(q=>[q.seq,q.subject]));
+ const replies=db.all<{seq:number,subject:string,reply_to:number,scope:string|null,kind:string|null}>(`(select {from: (select {from: $event where: (and (== type @type) (in subject @rooms))})
+  where: (in (.json.get data "reply_to") @seqs) seq: seq subject: subject reply_to: (.json.get data "reply_to") scope: (.json.get data "from.scope") kind: (.json.get data "kind")})`,
+  {type:'room.message',rooms:[...new Set(room.values())],seqs:[...room.keys()]},{nulls:['scope','kind']});
+ for(const r of replies){
+  if(room.get(r.reply_to)!==r.subject||r.seq<=r.reply_to)continue;
+  if((r.scope??'')==='lead'&&!['answer','approval.reply'].includes(r.kind??'message'))continue;
+  out.add(r.reply_to);
+ }
+ return out;
+}
 
 // Rooms settle by themselves (HUB.md, Rooms; design/room-first.md F). Only a task's thread and an
 // item's room do: #lobby, projects' rooms and rooms people made never settle. Such a room is active
@@ -14,26 +27,26 @@ export const repliedSql=(q:string)=>`EXISTS (SELECT 1 FROM event rx WHERE rx.sub
 // starting or ending, its item reopening) and for every room when the hub starts; a change is an
 // event, room.settled or room.active, so boards follow it. Nothing runs on a timer.
 
-const live="state IN ('open','assigned','waiting')";
+const live=['open','assigned','waiting'];
 export const settles=(name:string)=>taskOf(name)!==null||itemOf(name)!==null;
 type Row={seq:number,ts:number,data:string};
 
 // The tasks whose work a room holds: a thread's task, or every task on an item.
-function tasksOf(db:Database,name:string):{id:number,repo:string,state:string}[]{
- const task=taskOf(name),item=itemOf(name);
- if(task!==null)return db.query<{id:number,repo:string,state:string},[number]>('SELECT id,repo,state FROM task WHERE id=?').all(task);
- return item?db.query<{id:number,repo:string,state:string},[string,number]>('SELECT id,repo,state FROM task WHERE lower(repo)=? AND number=?').all(item.repo,item.number):[];
+function tasksOf(db:Rdb,name:string):{id:number,repo:string,state:string}[]{
+ const task=taskOf(name),item=itemOf(name),cols=['id','repo','state'];
+ if(task!==null)return db.find('task',{id:task},{cols});
+ return item?db.find('task',{repo:ci(item.repo),number:item.number},{cols}):[];
 }
 // Whether a message's mentions address a person: a login, @operators or @maintainers (not @lead,
 // @brain or an agent). A token's name is no address: it is shown, never written to.
-export function addressesPerson(_db:Database,mentions:unknown):boolean{
+export function addressesPerson(_db:Rdb,mentions:unknown):boolean{
  if(!Array.isArray(mentions)||!mentions.length)return false;
  return mentions.some(m=>typeof m==='string'&&!m.startsWith('agent:')&&!isLeadAddress(m));
 }
 
 // Why a room is active, or null when it has settled. The one place that decides it: a reason added
 // here keeps rooms active everywhere, as long as the events that change it also reach settling().
-export function activeReason(db:Database,name:string):string|null{
+export function activeReason(db:Rdb,name:string):string|null{
  if(!settles(name))return 'open';
  const addresses=(mentions:unknown)=>addressesPerson(db,mentions);
  const tasks=tasksOf(db,name);
@@ -41,16 +54,21 @@ export function activeReason(db:Database,name:string):string|null{
  if(tasks.some(t=>['open','assigned','waiting'].includes(t.state)))return 'task';
  // An item's draft that is not closed and has a revision not yet published (drafts.ts).
  const item0=itemOf(name);
- if(item0&&db.query(`SELECT 1 FROM draft d WHERE lower(d.repo)=? AND d.number=? AND d.state<>'closed'
-  AND (SELECT max(n) FROM draft_revision r WHERE r.draft=d.id)>coalesce(d.published_rev,0)`).get(item0.repo,item0.number))return 'draft';
+ if(item0){
+  const drafts=db.find<{id:number,published_rev:number|null}>('draft',{repo:ci(item0.repo),number:item0.number,state:ne('closed')},{cols:['id','published_rev']});
+  const newest=new Map<number,number>();
+  for(const r of db.find<{draft:number,n:number}>('draft_revision',{draft:oneOf(drafts.map(d=>d.id))},{cols:['draft','n']}))newest.set(r.draft,Math.max(newest.get(r.draft)??-Infinity,r.n));
+  if(drafts.some(d=>newest.has(d.id)&&newest.get(d.id)!>(d.published_rev??0)))return 'draft';
+ }
  // A question or approval request nobody answered (or dismissed) that still waits on someone: an
  // approval while its task is live, a question while the agent that asked is working, or one put
  // to a person.
- const liveTask=(v:unknown)=>typeof v==='number'&&!!db.query(`SELECT 1 FROM task WHERE id=? AND ${live}`).get(v);
- const open=db.query<Row,[string]>(`SELECT e.seq,e.ts,e.data FROM event e WHERE e.subject=?1 AND e.type='room.message'
-  AND json_extract(e.data,'$.kind') IN ('question','approval.request')
-  AND NOT ${repliedSql('e')}
-  AND NOT EXISTS (SELECT 1 FROM need_dismissed d WHERE d.seq=e.seq)`).all(name);
+ const liveTask=(v:unknown)=>typeof v==='number'&&db.exists('task',{id:v,state:oneOf(live)});
+ const asked=db.all<Row>(`(select {from: (select {from: $event where: (and (== subject @room) (== type @type))}) where: (in (.json.get data "kind") @kinds) seq: seq ts: ts data: data})`,
+  {room:name,type:'room.message',kinds:['question','approval.request']});
+ const replied=repliedTo(db,asked.map(r=>({seq:r.seq,subject:name})));
+ const dismissed=new Set(db.find<{seq:number}>('need_dismissed',{seq:oneOf(asked.map(r=>r.seq))},{cols:['seq']}).map(d=>d.seq));
+ const open=asked.filter(r=>!replied.has(r.seq)&&!dismissed.has(r.seq));
  for(const r of open){
   const d=JSON.parse(r.data);
   if(d.kind==='approval.request'){if(liveTask(d.task??d.from?.task??taskOf(name)))return 'approval';continue}
@@ -61,9 +79,8 @@ export function activeReason(db:Database,name:string):string|null{
  // person) with no later message by anyone else (the hub's own notes aside) and no task
  // opened after it; or its item
  // reopened after everything said and started there.
- const started=tasks.length?db.query<{seq:number|null},string[]>(`SELECT max(seq) AS seq FROM event WHERE type='task.opened' AND subject IN (${tasks.map(()=>'?').join(',')})`)
-  .get(...tasks.map(t=>String(t.id)))!.seq??0:0;
- const recent=db.query<{seq:number,data:string},[string]>("SELECT seq,data FROM event WHERE subject=? AND type='room.message' ORDER BY seq DESC LIMIT 200").all(name);
+ const started=tasks.length?db.num("(max (at (select {from: $event where: (and (== type @type) (in subject @ids))}) 'seq))",{type:'task.opened',ids:tasks.map(t=>String(t.id))})??0:0;
+ const recent=db.find<{seq:number,data:string}>('event',{subject:name,type:'room.message'},{order:[['seq','desc']],limit:200,cols:['seq','data']});
  const later=new Set<string>();
  for(const r of recent){
   const d=JSON.parse(r.data),f=d.from??{};
@@ -81,12 +98,9 @@ export function activeReason(db:Database,name:string):string|null{
  }
  const item=itemOf(name);
  if(item){
-  const spellings=[...new Set([...tasks.map(t=>t.repo),...db.query<{full_name:string},[string]>('SELECT full_name FROM projects WHERE lower(full_name)=?').all(item.repo).map(p=>p.full_name),item.repo])];
-  let reopened=0;
-  for(const sp of spellings){
-   const r=db.query<{seq:number|null},[string]>("SELECT max(seq) AS seq FROM event WHERE subject=? AND type='item.opened' AND json_extract(data,'$.action')='reopened'").get(`${sp}#${item.number}`);
-   reopened=Math.max(reopened,r?.seq??0);
-  }
+  const spellings=[...new Set([...tasks.map(t=>t.repo),...db.find<{full_name:string}>('projects',{full_name:ci(item.repo)},{cols:['full_name']}).map(p=>p.full_name),item.repo])];
+  const reopened=db.num(`(max (at (select {from: (select {from: $event where: (and (== type @type) (in subject @subjects))}) where: (== (.json.get data "action") @action)}) 'seq))`,
+   {type:'item.opened',subjects:spellings.map(sp=>`${sp}#${item.number}`),action:'reopened'})??0;
   if(reopened>Math.max(started,recent[0]?.seq??0))return 'reopened';
  }
  return null;
@@ -96,15 +110,15 @@ const taskEvents=new Set(['task.opened','task.started','task.released','task.wai
 
 export function settling(store:Store){
  const {db}=store;
- const row=(name:string)=>db.query<{public:number,settled_at:number|null},[string]>('SELECT public,settled_at FROM room WHERE name=?').get(name);
+ const row=(name:string)=>db.get<{public:number,settled_at:number|null}>('room',{name},{cols:['public','settled_at']});
  // Works out a room's state again; a change is written with its event.
  function update(name:string){
   if(!settles(name))return;
   const r=row(name);
   if(!r)return;
   const reason=activeReason(db,name);
-  if(reason===null&&r.settled_at===null)store.write(emit=>{db.run('UPDATE room SET settled_at=? WHERE name=?',[store.now(),name]);emit('room.settled',name,{},r.public===1)});
-  else if(reason!==null&&r.settled_at!==null)store.write(emit=>{db.run('UPDATE room SET settled_at=NULL WHERE name=?',[name]);emit('room.active',name,{reason},r.public===1)});
+  if(reason===null&&r.settled_at===null)store.write(emit=>{db.update('room',{name},{settled_at:store.now()});emit('room.settled',name,{},r.public===1)});
+  else if(reason!==null&&r.settled_at!==null)store.write(emit=>{db.update('room',{name},{settled_at:null});emit('room.active',name,{reason},r.public===1)});
  }
  function touched(e:HubEvent){
   if(e.type==='room.message'||e.type==='room.created')update(e.subject);
@@ -121,12 +135,12 @@ export function settling(store:Store){
   sweep(){
    const t=store.now();
    let settled=0,active=0;
-   db.transaction(()=>{for(const {name,settled_at} of db.query<{name:string,settled_at:number|null},[]>("SELECT name,settled_at FROM room WHERE public=0").all()){
+   db.tx(()=>{for(const {name,settled_at} of db.find<{name:string,settled_at:number|null}>('room',{public:0},{cols:['name','settled_at']})){
     if(!settles(name))continue;
     const now=activeReason(db,name)===null;
-    if(now&&settled_at===null){db.run('UPDATE room SET settled_at=? WHERE name=?',[t,name]);settled++}
-    else if(!now&&settled_at!==null){db.run('UPDATE room SET settled_at=NULL WHERE name=?',[name]);active++}
-   }})();
+    if(now&&settled_at===null){db.update('room',{name},{settled_at:t});settled++}
+    else if(!now&&settled_at!==null){db.update('room',{name},{settled_at:null});active++}
+   }});
    return {settled,active};
   },
  };

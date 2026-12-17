@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import {ci,ne,oneOf,raw,type Rdb} from './rdb';
 import {isRepo} from '../shared/bus';
 import {contextLimits,type ContextEntry} from '../shared/context';
 import {clip,verdictOf} from './coordinator';
@@ -48,13 +48,13 @@ export function contextArg(v:unknown):Ask[]{
 
 // Resolves what was asked into excerpts. Everything is on this hub (a task, a message of any room: the
 // lead sees all) or one of its projects (an item, read through the App). Unknown references are refused.
-export async function resolveContext(db:Database,items:ProjectItems|null,asked:Ask[]):Promise<ContextEntry[]>{
+export async function resolveContext(db:Rdb,items:ProjectItems|null,asked:Ask[]):Promise<ContextEntry[]>{
  const out:ContextEntry[]=[];
  for(const a of asked){
   const note=a.note?{note:a.note}:{};
   if(a.kind==='task'){
-   const t=db.query<{id:number,repo:string,number:number,kind:string,role:string,state:string,title:string,why:string|null,output:string|null,pull_url:string|null,comment_url:string|null,verdict:string|null},[number]>(
-    'SELECT id,repo,number,kind,role,state,title,why,output,pull_url,comment_url,verdict FROM task WHERE id=?').get(a.task);
+   const t=db.get<{id:number,repo:string,number:number,kind:string,role:string,state:string,title:string,why:string|null,output:string|null,pull_url:string|null,comment_url:string|null,verdict:string|null}>(
+    'task',{id:a.task},{cols:['id','repo','number','kind','role','state','title','why','output','pull_url','comment_url','verdict']});
    if(!t)throw new ContextError(`context: there is no task ${a.task} on this hub`);
    const verdict=t.verdict??verdictOf(t.output);
    const text=[`${t.role} on ${t.repo}#${t.number}, ${t.state}${verdict?`, verdict ${verdict}`:''}.`,t.why?`Why it was given: ${head(t.why,300)}`:'',
@@ -62,7 +62,7 @@ export async function resolveContext(db:Database,items:ProjectItems|null,asked:A
    const url=[t.pull_url,t.comment_url].find(u=>typeof u==='string'&&u.startsWith('https://'));
    out.push({kind:'task',ref:`task ${t.id}`,title:head(t.title,200),text:clip(text,contextLimits.text),...url?{url}:{},...note});
   }else if(a.kind==='message'){
-   const m=db.query<{subject:string,data:string},[number]>("SELECT subject,data FROM event WHERE seq=? AND type='room.message'").get(a.seq);
+   const m=db.get<{subject:string,data:string}>('event',{seq:a.seq,type:'room.message'},{cols:['subject','data']});
    if(!m)throw new ContextError(`context: there is no room message ${a.seq} on this hub`);
    const d=JSON.parse(m.data);
    out.push({kind:'message',ref:`message ${a.seq} in ${m.subject}`.slice(0,contextLimits.ref),title:`${speakerOf(d.from)}${d.kind&&d.kind!=='message'?` (${d.kind})`:''}`.slice(0,contextLimits.title),
@@ -115,15 +115,14 @@ export function checkInstructions(text:string|undefined,context:readonly Context
 // Briefs without context (HUB.md, Instructions and context): the item already has history (earlier tasks on
 // it, on its draft's pull request or, for a draft's pull request, on its issue) and the brief attaches none of
 // it, or the instructions are a line. Warnings only: they never refuse the work. exclude: the task just given.
-export function historyNotes(db:Database,repo:string,number:number,o:{instructions?:string,context:readonly unknown[],exclude?:number}):string[]{
+export function historyNotes(db:Rdb,repo:string,number:number,o:{instructions?:string,context:readonly unknown[],exclude?:number}):string[]{
  const notes:string[]=[];
  const numbers=new Set<number>([number]);
- const issue=db.query<{number:number,pull_url:string|null},[string,number,string]>("SELECT number,pull_url FROM draft WHERE lower(repo)=lower(?) AND (number=? OR lower(pull_url)=lower(?)) ORDER BY id DESC LIMIT 1")
-  .get(repo,number,`https://github.com/${repo}/pull/${number}`);
+ const issue=db.get<{number:number,pull_url:string|null}>('draft',Object.assign(raw('(or (== number @n) (== (lower pull_url) @u))',{n:number,u:`https://github.com/${repo}/pull/${number}`.toLowerCase()}),{repo:ci(repo)}),
+  {order:[['id','desc']]});
  if(issue){numbers.add(issue.number);const p=Number(/\/pull\/(\d+)$/.exec(issue.pull_url??'')?.[1]);if(Number.isSafeInteger(p)&&p>0)numbers.add(p)}
  const list=[...numbers];
- const earlier=db.query<{n:number},any[]>(`SELECT COUNT(*) AS n FROM task WHERE lower(repo)=lower(?) AND number IN (${list.map(()=>'?').join(',')}) AND parent IS NULL AND id<>?`)
-  .get(repo,...list,o.exclude??0)!.n;
+ const earlier=db.count('task',{repo:ci(repo),number:oneOf(list),parent:null,id:ne(o.exclude??0)});
  if(earlier>0&&!o.context.length)notes.push(`This item has ${earlier} earlier task${earlier===1?'':'s'}: give the relevant ones in context ({task: N} with a note on why each matters) and say why this step now. The agent sees none of them otherwise.`);
  const words=o.instructions?.trim()?o.instructions.trim().split(/\s+/).length:0;
  if(words>0&&words<25)notes.push(`The instructions are ${words} word${words===1?'':'s'}: say what this task is to achieve and why now, what must not change and when it is done (Goal, Must not change, Done when), with the work it continues in context.`);

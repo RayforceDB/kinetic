@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 
 // Rooms by name (ARCHITECTURE.md, Rooms). #lobby and #OWNER/REPO (a project's room) are public.
 // An issue or pull request has one room, #owner/repo/N (lowercase: GitHub's names are not case
@@ -15,18 +15,16 @@ export const reservedRoom=(room:string)=>/^#task\//.test(room)||/^#[^/]+\/[^/]+\
 
 export type TaskRef={id:number,repo:string,number:number,parent:number|null};
 // The room a task talks in: its own thread when it is a subtask or already has one, else its item's.
-export function roomFor(db:Database,t:TaskRef):string{
+export function roomFor(db:Rdb,t:TaskRef):string{
  const own=taskRoom(t.id);
- if(t.parent!==null||db.query('SELECT 1 FROM room WHERE name=?').get(own))return own;
+ if(t.parent!==null||db.exists('room',{name:own}))return own;
  return itemRoom(t.repo,t.number);
 }
-export const taskRef=(db:Database,id:number)=>db.query<TaskRef,[number]>('SELECT id,repo,number,parent FROM task WHERE id=?').get(id);
-export const roomOfTask=(db:Database,id:number)=>{const t=taskRef(db,id);return t?roomFor(db,t):taskRoom(id)};
+export const taskRef=(db:Rdb,id:number)=>db.get<TaskRef>('task',{id},{cols:['id','repo','number','parent']});
+export const roomOfTask=(db:Rdb,id:number)=>{const t=taskRef(db,id);return t?roomFor(db,t):taskRoom(id)};
 // The rooms a task's messages may be in: its own thread, if it has one, and its item's.
-export function roomsOfTask(db:Database,id:number):string[]{
+export function roomsOfTask(db:Rdb,id:number):string[]{
  const t=taskRef(db,id);
  if(!t)return [];
- return [taskRoom(id),itemRoom(t.repo,t.number)].filter(n=>db.query('SELECT 1 FROM room WHERE name=?').get(n));
+ return [taskRoom(id),itemRoom(t.repo,t.number)].filter(n=>db.exists('room',{name:n}));
 }
-// The same in SQL, for a task row named t: the subjects its messages (its report among them) may have.
-export const taskRoomsSql=(t:string)=>`('#task/'||${t}.id,'#'||lower(${t}.repo)||'/'||${t}.number)`;

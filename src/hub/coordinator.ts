@@ -1,5 +1,5 @@
 import {createHash,randomBytes} from 'node:crypto';
-import type {Database} from 'bun:sqlite';
+import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
 import {latestRevision,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
@@ -17,8 +17,10 @@ import {isContext,renderContext,type ContextEntry} from '../shared/context';
 // called whenever an event could have made an assignment possible.
 
 // GitHub receipts belong to the task, not to a later result after task_reopen.
-export const redoneSQL=`EXISTS (SELECT 1 FROM event WHERE subject=CAST(task.id AS TEXT)
- AND type='task.reopened' AND json_extract(data,'$.from')='done')`;
+const reopenedFromDone=(data:string)=>{try{return JSON.parse(data)?.from==='done'}catch{return false}};
+export const redone=(db:Rdb,id:number)=>db.find<{data:string}>('event',{subject:String(id),type:'task.reopened'},{cols:['data']}).some(e=>reopenedFromDone(e.data));
+// Every task reopened after it was done, by id.
+export const redoneTasks=(db:Rdb)=>new Set(db.find<{subject:string,data:string}>('event',{type:'task.reopened'},{cols:['subject','data']}).filter(e=>reopenedFromDone(e.data)).map(e=>Number(e.subject)));
 export const maxFailures=3;
 export type TaskState='open'|'assigned'|'waiting'|'done'|'superseded'|'abandoned'|'cancelled';
 export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:string|null,target:string|null,role:string,title:string,body:string|null,
@@ -74,12 +76,12 @@ export const clip=(text:string,max:number)=>{
  while(Buffer.byteLength(out)>max||out.endsWith('\uFFFD'))out=out.slice(0,-1);
  return out;
 };
-const live="state IN ('open','assigned','waiting')";
+const live=oneOf(['open','assigned','waiting']);
 type By={login:string}|{token:string,scope:string};
 // Who a note to a working agent is from, as rooms.ts records a post: a person, the hub, or a token with its
 // scope and (a lead's) GitHub login as they are now. The hub's own changes (rules, retros) name no real token
 // and keep the scope they were given.
-function noteFrom(db:Database,by?:By):Record<string,unknown>{
+function noteFrom(db:Rdb,by?:By):Record<string,unknown>{
  if(!by)return {kind:LEAD_WIRE,name:'hub'};
  if('login' in by)return {kind:'person',login:by.login};
  const t=tokenSender(db,by.token);
@@ -121,31 +123,44 @@ export const parseRequires=(v:string|null|undefined):string[]|null=>{if(!v)retur
 // The bytes of a task.assign frame.
 export const frameBytes=(assign:TaskAssign)=>Buffer.byteLength(JSON.stringify({jsonrpc:'2.0',method:'task.assign',params:assign}));
 // A task and every subtask under it.
-const subtree=(id:string)=>`WITH RECURSIVE sub(id) AS (SELECT ${id} UNION ALL SELECT t.id FROM task t JOIN sub ON t.parent=sub.id) SELECT id FROM sub`;
+function subtree(db:Rdb,id:number):number[]{
+ const out=[id];
+ for(let level=[id];level.length;out.push(...level))level=db.find<{id:number}>('task',{parent:oneOf(level)},{order:'id',cols:['id']}).map(t=>t.id);
+ return out;
+}
+// Whether an attempt did any work: a result, a journal entry or a checkpoint.
+const worked=(a:{outcome:string|null,entries:number,checkpoint:number})=>a.outcome==='done'||a.entries>0||a.checkpoint>=0;
+// The pending_* rows of an item (and role, when given): their repo is kept lowercase.
+const pendingOf=(repo:string,number:number,role?:string)=>({repo:repo.toLowerCase(),number,...role==null?{}:{role}});
+// The machine a node said it runs on (detail.machine), or null.
+const machineOf=(detail:string)=>{try{return JSON.parse(detail)?.machine??null}catch{return null}};
 
 export function coordinator(store:Store,origin?:string){
  const {db}=store;
- const task=(id:number)=>db.query<Task,[number]>('SELECT * FROM task WHERE id=?').get(id);
+ const task=(id:number)=>db.get<Task>('task',{id});
  // The head GitHub last said a pull request is at (item-events.ts), or null.
- const currentHead=(repo:string,number:number)=>db.query<{head:string|null},[string,number]>("SELECT head FROM item WHERE lower(repo)=lower(?) AND number=? AND kind='pr'").get(repo,number)?.head??null;
- const attempt=(id:number,n:number)=>db.query<Attempt,[number,number]>('SELECT * FROM attempt WHERE task=? AND n=?').get(id,n);
+ const currentHead=(repo:string,number:number)=>db.get<{head:string|null}>('item',{repo:ci(repo),number,kind:'pr'},{cols:['head']})?.head??null;
+ const attempt=(id:number,n:number)=>db.get<Attempt>('attempt',{task:id,n});
  // A role as a task in repo gets it: the project's own role of that name wins over the hub-wide one.
  // Without repo, only the hub-wide role.
  type RoleRow={name:string,project:string|null,prompt:string,version:number,updated_at:number,requires:string|null,model:string|null,effort:string|null};
- const roleCols="name,nullif(project,'') AS project,prompt,version,updated_at,requires,model,effort";
- const role=(name:string,repo?:string|null)=>db.query<RoleRow,[string,string]>(
-  `SELECT ${roleCols} FROM role WHERE name=? AND (project='' OR lower(project)=lower(?)) ORDER BY project='' LIMIT 1`).get(name,repo??'');
+ // A hub-wide role's project reads as null.
+ const roleRow=(r:RoleRow|null):RoleRow|null=>r&&{...r,project:r.project||null};
+ const role=(name:string,repo?:string|null)=>roleRow((repo?db.get<RoleRow>('role',{name,project:ci(repo)}):null)??db.get<RoleRow>('role',{name,project:''}));
  // Exactly the role of that scope ('' or null: hub-wide), without falling back.
- const roleIn=(name:string,project?:string|null)=>db.query<RoleRow,[string,string]>(`SELECT ${roleCols} FROM role WHERE name=? AND lower(project)=lower(?)`).get(name,project??'');
+ const roleIn=(name:string,project?:string|null)=>roleRow(db.get<RoleRow>('role',{name,project:project?ci(project):''}));
  // A project's name as the hub registered it, or null.
- const projectName=(repo:string)=>db.query<{full_name:string},[string]>('SELECT full_name FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.full_name??null;
+ const projectName=(repo:string)=>db.get<{full_name:string}>('projects',{full_name:ci(repo),active:1},{cols:['full_name']})?.full_name??null;
 
  // Who to credit: every account whose agent worked on the task, in the order they started.
  // Subtasks feed their parent, so whoever worked on one is credited on it as well.
  // Credit is per account: a handoff between agents of one owner adds none.
- const contributors=(id:number)=>db.query<{login:string,account:number},[number]>(`SELECT login,account FROM attempt
-  WHERE task IN (${subtree('?')}) AND login IS NOT NULL AND account IS NOT NULL AND (outcome='done' OR entries>0 OR checkpoint>=0)
-  GROUP BY account ORDER BY min(assigned_at)`).all(id);
+ const contributors=(id:number)=>{
+  const out=new Map<number,{login:string,account:number}>();
+  for(const a of db.find<Attempt&{login:string,account:number}>('attempt',{task:oneOf(subtree(db,id)),login:notNull,account:notNull},{order:[['assigned_at','asc'],['task','asc'],['n','asc']]}))
+   if(worked(a)&&!out.has(a.account))out.set(a.account,{login:a.login,account:a.account});
+  return [...out.values()];
+ };
  // Who to credit for a draft's revisions from < n <= to (publish.ts): a draft's patch is cumulative, so its
  // first publication credits every writer of revisions 1..n, and a later commit only those of the revisions
  // it adds since the last publication. A revision credits the attempts of its task up to the one that wrote
@@ -154,40 +169,42 @@ export function coordinator(store:Store,origin?:string){
  // credited here. One per account, in the order of the revisions, then of their start, then by login.
  const draftContributors=(draft:number,from:number,to:number)=>{
   const out=new Map<number,{login:string,account:number}>();
-  for(const r of db.query<{login:string,account:number},[number,number,number]>(`WITH RECURSIVE
-   rev AS (SELECT n,task,attempt,created_at FROM draft_revision WHERE draft=? AND n>? AND n<=?),
-   sub(rev,id) AS (SELECT n,task FROM rev UNION ALL SELECT sub.rev,t.id FROM task t JOIN sub ON t.parent=sub.id)
-   SELECT a.login,a.account FROM sub JOIN rev r ON r.n=sub.rev JOIN attempt a ON a.task=sub.id
-   WHERE a.login IS NOT NULL AND a.account IS NOT NULL AND (a.outcome='done' OR a.entries>0 OR a.checkpoint>=0)
-    AND CASE WHEN sub.id=r.task THEN a.n<=r.attempt ELSE a.assigned_at<=r.created_at END
-   ORDER BY r.n,a.assigned_at,a.login,a.task,a.n`).all(draft,from,to))if(!out.has(r.account))out.set(r.account,r);
+  const rows:{rev:number,a:Attempt&{login:string,account:number}}[]=[];
+  for(const r of db.find<{n:number,task:number,attempt:number,created_at:number}>('draft_revision',{draft,n:gt(from)},{cols:['n','task','attempt','created_at']})){
+   if(r.n>to)continue;
+   for(const a of db.find<Attempt&{login:string,account:number}>('attempt',{task:oneOf(subtree(db,r.task)),login:notNull,account:notNull}))
+    if(worked(a)&&(a.task===r.task?a.n<=r.attempt:a.assigned_at<=r.created_at))rows.push({rev:r.n,a});
+  }
+  const cmp=(x:string|number,y:string|number)=>x<y?-1:x>y?1:0;
+  rows.sort((x,y)=>cmp(x.rev,y.rev)||cmp(x.a.assigned_at,y.a.assigned_at)||cmp(x.a.login,y.a.login)||cmp(x.a.task,y.a.task)||cmp(x.a.n,y.a.n));
+  for(const {a} of rows)if(!out.has(a.account))out.set(a.account,{login:a.login,account:a.account});
   return [...out.values()];
  };
 
  function end(emit:Emit,t:Task,a:Attempt,outcome:Exclude<Attempt['outcome'],null>,reason:string|null){
-  db.run('UPDATE attempt SET outcome=?,reason=?,ended_at=? WHERE task=? AND n=?',[outcome,reason,store.now(),a.task,a.n]);
+  db.update('attempt',{task:a.task,n:a.n},{outcome,reason,ended_at:store.now()});
   if(outcome==='done')return;
   emit('task.released',String(t.id),{attempt:a.n,reason:outcome,...reason?{detail:reason.slice(0,500)}:{}},true);
   if(outcome==='cancelled')return;
   const failures=t.failures+(outcome==='failed'?1:0);
   if(failures>=maxFailures){
-   db.run("UPDATE task SET state='abandoned',failures=?,ended_at=? WHERE id=?",[failures,store.now(),t.id]);
+   db.update('task',{id:t.id},{state:'abandoned',failures,ended_at:store.now()});
    emit('task.abandoned',String(t.id),{failures},true);
-  }else db.run("UPDATE task SET state='open',failures=? WHERE id=?",[failures,t.id]);
+  }else db.update('task',{id:t.id},{state:'open',failures});
  }
 
  // Ends a live task: its running attempt is released as cancelled.
  function stop(emit:Emit,t:Task,state:'cancelled'|'superseded',reason:string){
   // Subtasks serve their parent: they end with it.
-  for(const c of db.query<Task,[number]>(`SELECT * FROM task WHERE parent=? AND ${live}`).all(t.id)){stop(emit,c,'cancelled',reason);emit('task.cancelled',String(c.id),{reason},true)}
-  const a=db.query<Attempt,[number]>('SELECT * FROM attempt WHERE task=? AND outcome IS NULL').get(t.id);
+  for(const c of db.find<Task>('task',{parent:t.id,state:live},{order:'id'})){stop(emit,c,'cancelled',reason);emit('task.cancelled',String(c.id),{reason},true)}
+  const a=db.get<Attempt>('attempt',{task:t.id,outcome:null});
   if(a)end(emit,t,a,'cancelled',reason);
-  db.run('UPDATE task SET state=?,ended_at=? WHERE id=?',[state,store.now(),t.id]);
+  db.update('task',{id:t.id},{state,ended_at:store.now()});
  }
 
  // The agent CLI an attempt ran with, the first time its node names it.
  function agentOf(a:Attempt,agent?:string){
-  if(agent&&!a.agent){db.run('UPDATE attempt SET agent=? WHERE task=? AND n=? AND agent IS NULL',[agent,a.task,a.n]);a.agent=agent}
+  if(agent&&!a.agent){db.update('attempt',{task:a.task,n:a.n,agent:null},{agent});a.agent=agent}
  }
  // The models an attempt ran on: cumulative like its usage, so each keeps the largest figure seen.
  function modelsOf(a:Attempt,m?:Record<string,number>):Record<string,number>|null{
@@ -206,7 +223,7 @@ export function coordinator(store:Store,origin?:string){
   const ut=isTier(u.tier)?u.tier:undefined,ue=isEffort(u.effort)?u.effort:undefined,uu=isEffort(u.effort_unsupported)?u.effort_unsupported:undefined;
   const tier=ut??a.tier??null,applied=ue??(uu?null:a.effort??null),unsupported=uu??(ue?null:a.effort_unsupported??null);
   if(input===a.input_tokens&&output===a.output_tokens&&cost===a.cost_usd&&json===(a.models??null)&&tier===(a.tier??null)&&applied===(a.effort??null)&&unsupported===(a.effort_unsupported??null))return {changed:false};
-  db.run('UPDATE attempt SET input_tokens=?,output_tokens=?,cost_usd=?,models=?,tier=?,effort=?,effort_unsupported=? WHERE task=? AND n=?',[input,output,cost,json,tier,applied,unsupported,t.id,a.n]);
+  db.update('attempt',{task:t.id,n:a.n},{input_tokens:input,output_tokens:output,cost_usd:cost,models:json,tier,effort:applied,effort_unsupported:unsupported});
   a.models=json;a.tier=tier;a.effort=applied;a.effort_unsupported=unsupported;
   emit('task.usage',String(t.id),{attempt:a.n,input_tokens:input,output_tokens:output,cost_usd:cost,...a.agent?{agent:a.agent}:{},...models?{models,model:mainModel(models)}:{},
    ...tier?{tier}:{},...applied?{effort:applied}:{},...unsupported?{effort_unsupported:unsupported}:{}},true);
@@ -214,12 +231,12 @@ export function coordinator(store:Store,origin?:string){
   for(const b of overBudget(t.id)){
    const node=task(b)!;
    if(['open','assigned','waiting'].includes(node.state)){stop(emit,node,'cancelled','over budget');emit('task.cancelled',String(b),{reason:'over budget'},true)}
-   else for(const c of db.query<Task,[number]>(`SELECT * FROM task WHERE parent=? AND ${live}`).all(b)){stop(emit,c,'cancelled','over budget');emit('task.cancelled',String(c.id),{reason:'over budget'},true)}
+   else for(const c of db.find<Task>('task',{parent:b,state:live},{order:'id'})){stop(emit,c,'cancelled','over budget');emit('task.cancelled',String(c.id),{reason:'over budget'},true)}
   }
   return {changed:true};
  }
 
- const tokens=(id:number)=>db.query<{n:number},[number]>(`SELECT coalesce(sum(input_tokens+output_tokens),0) AS n FROM attempt WHERE task IN (${subtree('?')})`).get(id)!.n;
+ const tokens=(id:number)=>db.find<{input_tokens:number,output_tokens:number}>('attempt',{task:oneOf(subtree(db,id))},{cols:['input_tokens','output_tokens']}).reduce((n,a)=>n+a.input_tokens+a.output_tokens,0);
  // Tasks with a budget, from this one up through its parents, whose subtree has used more than it.
  function overBudget(id:number):number[]{
   const out:number[]=[];
@@ -240,8 +257,8 @@ export function coordinator(store:Store,origin?:string){
    const fresh=task(id)!;
    if(fresh.state!=='open')return null;
    const k=fresh.attempts+1,token='kta_'+randomBytes(24).toString('base64url');
-   db.run('INSERT INTO attempt (task,n,node,account,login,assigned_at,token) VALUES (?,?,?,?,?,?,?)',[id,k,n.pin,n.account,n.login,store.now(),hashToken(token)]);
-   db.run("UPDATE task SET state='assigned',attempts=? WHERE id=?",[k,id]);
+   db.insert('attempt',{task:id,n:k,node:n.pin,account:n.account,login:n.login,assigned_at:store.now(),token:hashToken(token)});
+   db.update('task',{id},{state:'assigned',attempts:k});
    emit('task.assigned',String(id),{attempt:k,node:n.pin,account:n.account});
    // The public side of an assignment, for the board: whose agent took it, never which node.
    emit('task.started',String(id),{attempt:k,login:n.login},true);
@@ -255,19 +272,19 @@ export function coordinator(store:Store,origin?:string){
   store.write(emit=>{
    const t=task(id)!,a=attempt(id,made.k)!;
    const reason=`The task cannot be sent to a node: with ${assign.draft?.patch?`draft revision ${assign.draft.revision} and `:''}its work it is ${frameBytes(assign)} bytes, more than one bus frame (${limits.frame})`;
-   db.run("UPDATE attempt SET outcome='failed',reason=?,ended_at=? WHERE task=? AND n=?",[reason,store.now(),id,a.n]);
+   db.update('attempt',{task:id,n:a.n},{outcome:'failed',reason,ended_at:store.now()});
    emit('task.released',String(id),{attempt:a.n,reason:'failed',detail:reason},true);
-   db.run("UPDATE task SET state='abandoned',failures=?,ended_at=? WHERE id=?",[t.failures+1,store.now(),id]);
+   db.update('task',{id},{state:'abandoned',failures:t.failures+1,ended_at:store.now()});
    emit('task.abandoned',String(id),{failures:t.failures+1,reason:'too-large'},true);
    hubNote(emit,roomOfTask(db,id),reason+'.',id);
   });
   return null;
  }
- const nodeRow=(pin:string)=>db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,detail:string},[string]>('SELECT * FROM node WHERE pin=? AND hold=0').get(pin);
+ const nodeRow=(pin:string)=>db.get<{pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,detail:string}>('node',{pin,hold:0});
  // How many agents the online nodes offer, as a public event when it changes (node.* events are private).
  let capacity:{agents:number,nodes:number}|null=null;
  function capacityIn(emit:Emit){
-  const c=db.query<{agents:number,nodes:number},[]>('SELECT coalesce(sum(agents),0) AS agents,COUNT(*) AS nodes FROM node WHERE online=1').get()!;
+  const online=db.find<{agents:number}>('node',{online:1},{cols:['agents']}),c={agents:online.reduce((n,x)=>n+x.agents,0),nodes:online.length};
   if(capacity&&capacity.agents===c.agents&&capacity.nodes===c.nodes)return;
   capacity=c;
   emit('hub.capacity','hub',c,true);
@@ -277,7 +294,7 @@ export function coordinator(store:Store,origin?:string){
  // The attempt that wrote a draft revision: its node and agent CLI, or null.
  const writerOf=(draft:number,n:number)=>{
   const r=revisionAt(db,draft,n);
-  return r?db.query<{node:string,agent:string|null},[number,number]>('SELECT node,agent FROM attempt WHERE task=? AND n=?').get(r.task,r.attempt)??null:null;
+  return r?db.get<{node:string,agent:string|null}>('attempt',{task:r.task,n:r.attempt},{cols:['node','agent']}):null;
  };
  // A writer that continues a draft from its latest revision: who wrote that revision (continuity).
  const continues=(t:Task)=>{
@@ -287,7 +304,7 @@ export function coordinator(store:Store,origin?:string){
  };
  // Why a task exists (task.why): the lead's reason (item_give), or a rule's trigger. Shown in its room.
  function explainIn(emit:Emit,id:number,why:string,by?:By){
-  db.run('UPDATE task SET why=? WHERE id=?',[why,id]);
+  db.update('task',{id},{why});
   emit('task.why',String(id),{why,...by?{by}:{}},false);
   hubNote(emit,roomOfTask(db,id),`Why this task: ${why}`,id);
  }
@@ -308,7 +325,7 @@ export function coordinator(store:Store,origin?:string){
    return {...model?{model}:{},...effort?{effort}:{}};
   },
   // Every role, hub-wide first, then each project's; or those a project's tasks may use.
-  roles:(repo?:string)=>db.query<RoleRow,[string|null]>(`SELECT ${roleCols} FROM role WHERE ?1 IS NULL OR project='' OR lower(project)=lower(?1) ORDER BY name,project`).all(repo??null),
+  roles:(repo?:string)=>db.find<RoleRow>('role',{},{order:[['name','asc'],['project','asc']]}).filter(r=>repo==null||r.project===''||r.project!.toLowerCase()===repo.toLowerCase()).map(r=>roleRow(r)!),
   // by: who changed it (a person on the board, or a token), kept in the event for the role's history.
   // project: the repository the role belongs to; omitted, the role is the hub's.
   // requires: what its tasks need on a node by default; undefined keeps what it had, [] clears it.
@@ -330,7 +347,7 @@ export function coordinator(store:Store,origin?:string){
     const had=roleIn(name,scope),version=(had?.version??0)+1;
     const req=requires!==undefined?requiresJson(requires):had?.requires??null;
     const model=run.model!==undefined?run.model:had?.model??null,effort=run.effort!==undefined?run.effort:had?.effort??null;
-    db.run('INSERT INTO role (name,project,prompt,version,updated_at,requires,model,effort) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (name,project) DO UPDATE SET prompt=excluded.prompt,version=excluded.version,updated_at=excluded.updated_at,requires=excluded.requires,model=excluded.model,effort=excluded.effort',[name,scope,prompt,version,store.now(),req,model,effort]);
+    db.upsert('role',{name,project:scope,prompt,version,updated_at:store.now(),requires:req,model,effort});
     emit('role.defined',name,{prompt,version,...scope?{project:scope}:{},...req?{requires:JSON.parse(req)}:{},...model?{model}:{},...effort?{effort}:{},...by?{by}:{}});
     return version;
    });
@@ -341,18 +358,18 @@ export function coordinator(store:Store,origin?:string){
     if(!r)return false;
     const scope=r.project??'';
     // Live tasks that use this very role: in its project, or (hub-wide) in projects without their own.
-    const using=scope?db.query(`SELECT 1 FROM task WHERE role=? AND lower(repo)=lower(?) AND ${live}`).get(name,scope)
-     :db.query(`SELECT 1 FROM task t WHERE role=?1 AND ${live} AND NOT EXISTS (SELECT 1 FROM role r WHERE r.name=?1 AND r.project<>'' AND lower(r.project)=lower(t.repo))`).get(name);
+    const own=new Set(db.find<{project:string}>('role',{name,project:ne('')},{cols:['project']}).map(r=>r.project.toLowerCase()));
+    const using=scope?db.exists('task',{role:name,repo:ci(scope),state:live})
+     :db.find<{repo:string}>('task',{role:name,state:live},{cols:['repo']}).some(t=>!own.has(t.repo.toLowerCase()));
     if(using)throw new Refused('invalid',`Role ${name}${scope?` of ${scope}`:''} has open tasks; cancel them first`);
-    db.run('DELETE FROM role WHERE name=? AND project=?',[name,scope]);
+    db.delete('role',{name,project:scope});
     emit('role.removed',name,{...scope?{project:scope}:{},...by?{by}:{}});
     return true;
    });
   },
   // Pull requests Kinetic opened for its tasks: the tasks whose pull_url is repo's pull request number.
   currentHead,
-  tasksForPull:(repo:string,number:number)=>db.query<Task,[string,string]>("SELECT * FROM task WHERE lower(repo)=lower(?) AND parent IS NULL AND pull_url LIKE ? ORDER BY id").all(repo,`%/pull/${number}`)
-   .filter(t=>t.pull_url!.toLowerCase()===`https://github.com/${repo.toLowerCase()}/pull/${number}`),
+  tasksForPull:(repo:string,number:number)=>db.find<Task>('task',{repo:ci(repo),parent:null,pull_url:ci(`https://github.com/${repo}/pull/${number}`)},{order:'id'}),
 
   // Opens a task, or returns the live one for the same item, role and ref. A
   // pull request's live task at another head is superseded by the new one.
@@ -368,7 +385,7 @@ export function coordinator(store:Store,origin?:string){
     // commit; any other role reviews that revision, so a live one for an older revision is superseded.
     const from=startFrom(db,o);
     if(from)o={...o,ref:from.ref};
-    const old=db.query<Task,[string,number,string]>(`SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ${live} AND parent IS NULL`).get(o.repo,o.number,o.role);
+    const old=db.get<Task>('task',{repo:ci(o.repo),number:o.number,role:o.role,state:live,parent:null});
     // A writer at work on this revision is the one writer, also one that started on the newer base the draft moves to.
     if(old&&from?.writer&&old.draft===from.draft&&old.draft_rev===from.rev)return {id:old.id,created:false};
     if(old&&old.ref===o.ref&&(!from||from.writer||(old.draft===from.draft&&old.draft_rev===from.rev)))return {id:old.id,created:false};
@@ -381,40 +398,40 @@ export function coordinator(store:Store,origin?:string){
     }
     if(old)stop(emit,old,'superseded','superseded');
     const title=clip(o.title,1024)||`${o.repo}#${o.number}`,body=o.body==null?null:clip(o.body,60*1024);
-    const {id}=db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,base,target,role,title,body,author_id,state,created_at,origin,context,scope_given)
-     VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?) RETURNING id`).get(o.repo,o.kind,o.number,o.ref,o.base??null,o.target??null,o.role,title,body,o.authorId??null,store.now(),
-     o.origin??'rule',o.context?.length?JSON.stringify(o.context):null,o.scope??null)!;
-    if(from)db.run('UPDATE task SET draft=?,draft_rev=?,patch=? WHERE id=?',[from.draft,from.rev,from.writer?from.patch:'',id]);
-    if(from?.refresh)db.run('UPDATE draft SET refresh_task=? WHERE id=?',[id,from.draft]);
+    const {id}=db.insert('task',{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,base:o.base??null,target:o.target??null,role:o.role,title,body,author_id:o.authorId??null,state:'open',
+     created_at:store.now(),origin:o.origin??'rule',context:o.context?.length?JSON.stringify(o.context):null,scope_given:o.scope??null});
+    if(from)db.update('task',{id},{draft:from.draft,draft_rev:from.rev,patch:from.writer?from.patch:''});
+    if(from?.refresh)db.update('draft',{id:from.draft},{refresh_task:id});
     emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,origin:o.origin??'rule',...from?{draft:from.draft,revision:from.rev}:{}},true);
     if(o.context?.length||o.scope)emit('task.context',String(id),{context:o.context??[],...o.scope?{scope:o.scope}:{}},false);
     if(old)emit('task.superseded',String(old.id),{by:String(id)},true);
     ensureRoom(emit,store,{id,repo:o.repo,number:o.number,parent:null});
     // Why it was given (item_give from the lead), kept until the webhook opened it.
-    const why=db.query<{why:string},[string,number,string]>('SELECT why FROM pending_why WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role)?.why;
-    if(why){db.run('DELETE FROM pending_why WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);explainIn(emit,id,why)}
+    const pend={repo:o.repo.toLowerCase(),number:o.number,role:o.role};
+    const why=db.get<{why:string}>('pending_why',pend)?.why;
+    if(why){db.delete('pending_why',pend);explainIn(emit,id,why)}
     // A priority the lead asked for when it gave the item (item_give), or the one the superseded task had.
-    const pending=db.query<{priority:number},[string,number,string]>('SELECT priority FROM pending_priority WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role);
+    const pending=db.get<{priority:number}>('pending_priority',pend);
     const priority=pending?.priority??(old&&old.priority!==0?old.priority:null);
-    if(pending)db.run('DELETE FROM pending_priority WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);
+    if(pending)db.delete('pending_priority',pend);
     if(priority!==null){
-     db.run('UPDATE task SET priority=? WHERE id=?',[priority,id]);
+     db.update('task',{id},{priority});
      emit('task.prioritized',String(id),{priority},true);
     }
     // Requirements the lead gave with the item (item_give), or those the superseded task had.
-    const req=db.query<{requires:string},[string,number,string]>('SELECT requires FROM pending_requires WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role);
+    const req=db.get<{requires:string}>('pending_requires',pend);
     const requires=req?.requires??old?.requires??null;
-    if(req)db.run('DELETE FROM pending_requires WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);
+    if(req)db.delete('pending_requires',pend);
     if(requires){
-     db.run('UPDATE task SET requires=? WHERE id=?',[requires,id]);
+     db.update('task',{id},{requires});
      emit('task.required',String(id),{requires:JSON.parse(requires)},true);
     }
     // Instructions the lead gave with the item (item_give), or those the superseded task had.
-    const asked=db.query<{instructions:string},[string,number,string]>('SELECT instructions FROM pending_instructions WHERE repo=lower(?) AND number=? AND role=?').get(o.repo,o.number,o.role);
+    const asked=db.get<{instructions:string}>('pending_instructions',pend);
     const instructions=asked?.instructions??old?.instructions??null;
-    if(asked)db.run('DELETE FROM pending_instructions WHERE repo=lower(?) AND number=? AND role=?',[o.repo,o.number,o.role]);
+    if(asked)db.delete('pending_instructions',pend);
     if(instructions){
-     db.run('UPDATE task SET instructions=? WHERE id=?',[instructions,id]);
+     db.update('task',{id},{instructions});
      emit('task.instructed',String(id),{instructions,length:Buffer.byteLength(instructions),append:false,...asked?{pending:true}:{from:String(old!.id)}});
     }
     return {id,created:true};
@@ -424,12 +441,12 @@ export function coordinator(store:Store,origin?:string){
   // (retro.ts) looks back at an item that ended, so its closing leaves it running; only naming the role ends it.
   cancelItem(repo:string,number:number,reason:string,roleName?:string){
    return store.write(emit=>{
-    const rows=db.query<Task,[string,number]>(`SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND ${live}`).all(repo,number).filter(t=>roleName?t.role===roleName:t.role!=='retro');
+    const rows=db.find<Task>('task',{repo:ci(repo),number,state:live},{order:'id'}).filter(t=>roleName?t.role===roleName:t.role!=='retro');
     for(const t of rows){stop(emit,t,'cancelled',reason);emit('task.cancelled',String(t.id),{reason},true)}
     return rows.length;
    });
   },
-  liveTasks:(repo:string,number:number)=>db.query<Task,[string,number]>(`SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND ${live} AND parent IS NULL`).all(repo,number),
+  liveTasks:(repo:string,number:number)=>db.find<Task>('task',{repo:ci(repo),number,state:live,parent:null},{order:'id'}),
   cancel(id:number,reason:string){
    return store.write(emit=>{
     const t=task(id);
@@ -443,27 +460,25 @@ export function coordinator(store:Store,origin?:string){
     const t=task(id);
     if(!t)throw new Refused('not-found','No such task');
     if(['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is already ${t.state}`);
-    if(t.parent===null&&db.query(`SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ${live} AND parent IS NULL`).get(t.repo,t.number,t.role))
+    if(t.parent===null&&db.exists('task',{repo:ci(t.repo),number:t.number,role:t.role,state:live,parent:null}))
      throw new Refused('invalid',`${t.repo}#${t.number} already has a live ${t.role} task`);
     // The earlier result's verdict and changed are not the next one's (prs.ts); task.done sets them again.
-    db.run("UPDATE task SET state='open',failures=0,ended_at=NULL,verdict=NULL,changed=0 WHERE id=?",[id]);
+    db.update('task',{id},{state:'open',failures:0,ended_at:null,verdict:null,changed:0});
     emit('task.reopened',String(id),{from:t.state},true);
    });
   },
   // A priority for the task the item's next webhook opens with this role; replaces an earlier one.
   pendPriority(repo:string,number:number,roleName:string,priority:number){
    if(!Number.isSafeInteger(priority)||Math.abs(priority)>1_000_000)throw new Refused('invalid','Priority is a whole number');
-   db.run('INSERT INTO pending_priority (repo,number,role,priority,created_at) VALUES (lower(?),?,?,?,?) ON CONFLICT (repo,number,role) DO UPDATE SET priority=excluded.priority,created_at=excluded.created_at',
-    [repo,number,roleName,priority,store.now()]);
+   db.upsert('pending_priority',{repo:repo.toLowerCase(),number,role:roleName,priority,created_at:store.now()});
   },
   // What the task the item's next webhook opens with this role needs on a node; replaces earlier ones ([] drops them).
   pendRequires(repo:string,number:number,roleName:string,requires:string[]){
    requiresArg(requires);
    if(!requires.length){api.dropPendingRequires(repo,number,roleName);return}
-   db.run('INSERT INTO pending_requires (repo,number,role,requires,created_at) VALUES (lower(?),?,?,?,?) ON CONFLICT (repo,number,role) DO UPDATE SET requires=excluded.requires,created_at=excluded.created_at',
-    [repo,number,roleName,requiresJson(requires),store.now()]);
+   db.upsert('pending_requires',{repo:repo.toLowerCase(),number,role:roleName,requires:requiresJson(requires),created_at:store.now()});
   },
-  dropPendingRequires:(repo:string,number:number,roleName?:string)=>db.run('DELETE FROM pending_requires WHERE repo=lower(?) AND number=? AND (?3 IS NULL OR role=?3)',[repo,number,roleName??null]).changes,
+  dropPendingRequires:(repo:string,number:number,roleName?:string)=>db.delete('pending_requires',pendingOf(repo,number,roleName)),
   // What one live task needs on a node, replacing what it had ([] clears it: the role's default applies).
   // Only nodes with those toolchains get it from then on; a running attempt goes on.
   require(id:number,requires:string[],by?:By){
@@ -472,28 +487,26 @@ export function coordinator(store:Store,origin?:string){
     const t=task(id);
     if(!t)throw new Refused('not-found','No such task');
     if(!['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is ${t.state}; requires is for live tasks`);
-    db.run('UPDATE task SET requires=? WHERE id=?',[requiresJson(requires),id]);
+    db.update('task',{id},{requires:requiresJson(requires)});
     emit('task.required',String(id),{requires,...by?{by}:{}},true);
     return {task:String(id),requires,needs:api.needs({...t,requires:requiresJson(requires)})};
    });
   },
-  dropPendingPriority:(repo:string,number:number,roleName?:string)=>db.run('DELETE FROM pending_priority WHERE repo=lower(?) AND number=? AND (?3 IS NULL OR role=?3)',[repo,number,roleName??null]).changes,
+  dropPendingPriority:(repo:string,number:number,roleName?:string)=>db.delete('pending_priority',pendingOf(repo,number,roleName)),
   // Instructions for the task the item's next webhook opens with this role; replace earlier ones
   // (or, with append, add to them). Blank drops them.
   pendInstructions(repo:string,number:number,roleName:string,text:string,append=false){
    let next=instructionsText(text);
-   const had=db.query<{instructions:string},[string,number,string]>('SELECT instructions FROM pending_instructions WHERE repo=lower(?) AND number=? AND role=?').get(repo,number,roleName)?.instructions;
+   const had=db.get<{instructions:string}>('pending_instructions',pendingOf(repo,number,roleName))?.instructions;
    if(append&&had&&next)next=`${had}\n\n${next}`;
    if(Buffer.byteLength(next)>limits.instructions)throw new Refused('invalid',`Instructions are at most ${limits.instructions} bytes`);
    if(!next){api.dropPendingInstructions(repo,number,roleName);return}
-   db.run('INSERT INTO pending_instructions (repo,number,role,instructions,created_at) VALUES (lower(?),?,?,?,?) ON CONFLICT (repo,number,role) DO UPDATE SET instructions=excluded.instructions,created_at=excluded.created_at',
-    [repo,number,roleName,next,store.now()]);
+   db.upsert('pending_instructions',{repo:repo.toLowerCase(),number,role:roleName,instructions:next,created_at:store.now()});
   },
-  dropPendingInstructions:(repo:string,number:number,roleName?:string)=>db.run('DELETE FROM pending_instructions WHERE repo=lower(?) AND number=? AND (?3 IS NULL OR role=?3)',[repo,number,roleName??null]).changes,
+  dropPendingInstructions:(repo:string,number:number,roleName?:string)=>db.delete('pending_instructions',pendingOf(repo,number,roleName)),
   // Why the task the item's next webhook opens with this role is given (item_give's why); replaces an earlier one.
-  pendWhy:(repo:string,number:number,roleName:string,why:string)=>db.run('INSERT INTO pending_why (repo,number,role,why,created_at) VALUES (lower(?),?,?,?,?) ON CONFLICT (repo,number,role) DO UPDATE SET why=excluded.why,created_at=excluded.created_at',
-   [repo,number,roleName,why,store.now()]),
-  dropPendingWhy:(repo:string,number:number,roleName?:string)=>db.run('DELETE FROM pending_why WHERE repo=lower(?) AND number=? AND (?3 IS NULL OR role=?3)',[repo,number,roleName??null]).changes,
+  pendWhy:(repo:string,number:number,roleName:string,why:string)=>db.upsert('pending_why',{repo:repo.toLowerCase(),number,role:roleName,why,created_at:store.now()}),
+  dropPendingWhy:(repo:string,number:number,roleName?:string)=>db.delete('pending_why',pendingOf(repo,number,roleName)),
   // Why a task exists, set or replaced (a lead's item_give on a live task, a rule's trigger).
   explain(id:number,why:string,by?:By){
    return store.write(emit=>{
@@ -508,11 +521,11 @@ export function coordinator(store:Store,origin?:string){
     const t=task(id);
     if(!t)throw new Refused('not-found','No such task');
     if(!['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is ${t.state}; context is for live tasks`);
-    if(context!==undefined)db.run('UPDATE task SET context=? WHERE id=?',[context.length?JSON.stringify(context):null,id]);
-    if(scope!==undefined)db.run('UPDATE task SET scope_given=? WHERE id=?',[scope,id]);
+    if(context!==undefined)db.update('task',{id},{context:context.length?JSON.stringify(context):null});
+    if(scope!==undefined)db.update('task',{id},{scope_given:scope});
     const now=task(id)!;
     emit('task.context',String(id),{context:parseContext(now.context),...now.scope_given?{scope:now.scope_given}:{},...by?{by}:{}},false);
-    const running=db.query<{n:number,node:string},[number]>('SELECT n,node FROM attempt WHERE task=? AND outcome IS NULL').get(id);
+    const running=db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
     if(!running)return {task:String(id)};
     const rendered=renderContext(parseContext(now.context),now.scope_given);
     const text=rendered?`${context!==undefined?'Related work':'A scope'} for this task:\n\n${rendered}`:'The related work given to this task was withdrawn.';
@@ -534,8 +547,8 @@ export function coordinator(store:Store,origin?:string){
     if(!['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is ${t.state}; instructions are for live tasks`);
     const next=opts.append&&t.instructions?`${t.instructions}\n\n${add}`:add;
     if(Buffer.byteLength(next)>limits.instructions)throw new Refused('invalid',`Instructions are at most ${limits.instructions} bytes; these would be ${Buffer.byteLength(next)}`);
-    db.run('UPDATE task SET instructions=? WHERE id=?',[next||null,id]);
-    const running=db.query<{n:number,node:string},[number]>('SELECT n,node FROM attempt WHERE task=? AND outcome IS NULL').get(id);
+    db.update('task',{id},{instructions:next||null});
+    const running=db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
     let message:HubEvent|null=null;
     if(running){
      const body=!next?'The instructions for this task were withdrawn: follow your role\'s prompt and the task.'
@@ -552,7 +565,7 @@ export function coordinator(store:Store,origin?:string){
   prioritize(id:number,priority:number){
    if(!Number.isSafeInteger(priority)||Math.abs(priority)>1_000_000)throw new Refused('invalid','Priority is a whole number');
    return store.write(emit=>{
-    if(!db.run('UPDATE task SET priority=? WHERE id=?',[priority,id]).changes)throw new Refused('not-found','No such task');
+    if(!db.update('task',{id},{priority}))throw new Refused('not-found','No such task');
     emit('task.prioritized',String(id),{priority},true);
    });
   },
@@ -567,7 +580,7 @@ export function coordinator(store:Store,origin?:string){
    return store.write(emit=>{
     emit('project.removed',repo,{},true);
     if(emitOnly)return 0;
-    const rows=db.query<Task,[string]>(`SELECT * FROM task WHERE lower(repo)=lower(?) AND ${live}`).all(repo);
+    const rows=db.find<Task>('task',{repo:ci(repo),state:live},{order:'id'});
     for(const t of rows){stop(emit,t,'cancelled','project removed');emit('task.cancelled',String(t.id),{reason:'project removed'},true)}
     return rows.length;
    });
@@ -576,24 +589,24 @@ export function coordinator(store:Store,origin?:string){
   // detail: what the node says about itself (Ready past agents and projects), for the Nodes view.
   ready(pin:string,who:{account:number|null,login:string|null},agents:number,projects:'all'|string[],detail:Record<string,unknown>={}){
    return store.write(emit=>{
-    const was=db.query<{online:number},[string]>('SELECT online FROM node WHERE pin=?').get(pin);
+    const was=db.get<{online:number}>('node',{pin},{cols:['online']});
     const now=store.now();
-    db.run(`INSERT INTO node (pin,account,login,agents,projects,online,seen_at,detail,connected_at) VALUES (?,?,?,?,?,1,?,?,?)
-     ON CONFLICT (pin) DO UPDATE SET account=excluded.account,login=excluded.login,agents=excluded.agents,projects=excluded.projects,online=1,seen_at=excluded.seen_at,
-      detail=excluded.detail,connected_at=CASE WHEN node.online=1 AND node.connected_at IS NOT NULL THEN node.connected_at ELSE excluded.connected_at END`,
-     [pin,who.account,who.login,agents,JSON.stringify(projects==='all'?'all':projects.map(p=>p.toLowerCase())),now,JSON.stringify(detail),now]);
+    // A node already online keeps the time it connected.
+    db.upsert('node',{pin,account:who.account,login:who.login,agents,projects:JSON.stringify(projects==='all'?'all':projects.map(p=>p.toLowerCase())),online:1,seen_at:now,detail:JSON.stringify(detail),connected_at:now},
+     (old,row)=>({account:row.account,login:row.login,agents:row.agents,projects:row.projects,online:1,seen_at:row.seen_at,detail:row.detail,
+      connected_at:old.online===1&&old.connected_at!==null?old.connected_at:row.connected_at}));
     // Back after it was replaced or forgotten: it shows again.
-    db.run('UPDATE node SET replaced_by=NULL,replaced_at=NULL,forgotten_at=NULL WHERE pin=? AND (replaced_by IS NOT NULL OR forgotten_at IS NOT NULL)',[pin]);
+    db.update('node',{pin},r=>r.replaced_by!==null||r.forgotten_at!==null?{replaced_by:null,replaced_at:null,forgotten_at:null}:null);
     emit('node.ready',pin,{agents,projects,...detail,...!was?.online?{connected:true}:{}});
     // The same owner's offline nodes on the same machine are this one under an older key (a
     // reinstall): replaced by it, hidden from the Nodes view; their attempts and credit stay.
     const machine=typeof detail.machine==='string'?detail.machine:null;
     if(machine&&(who.account!==null||who.login))
-     for(const old of db.query<{pin:string},[string,string,number|null,string|null]>(`SELECT pin FROM node WHERE pin<>? AND online=0 AND replaced_by IS NULL
-      AND json_extract(detail,'$.machine')=? AND (account=?3 OR (?3 IS NULL AND account IS NULL AND lower(login)=lower(?4)))`).all(pin,machine,who.account,who.login)){
-      const running=db.query<Attempt,[string]>('SELECT * FROM attempt WHERE node=? AND outcome IS NULL').all(old.pin);
+     for(const old of db.find<{pin:string,account:number|null,login:string|null,detail:string}>('node',{pin:ne(pin),online:0,replaced_by:null},{cols:['pin','account','login','detail']})
+      .filter(n=>machineOf(n.detail)===machine&&(who.account!==null?n.account===who.account:n.account===null&&!!n.login&&!!who.login&&n.login.toLowerCase()===who.login.toLowerCase()))){
+      const running=db.find<Attempt>('attempt',{node:old.pin,outcome:null});
       for(const a of running)end(emit,task(a.task)!,a,'lost','replaced by a new node on the same machine');
-      db.run('UPDATE node SET replaced_by=?,replaced_at=? WHERE pin=?',[pin,now,old.pin]);
+      db.update('node',{pin:old.pin},{replaced_by:pin,replaced_at:now});
       emit('node.replaced',old.pin,{by:pin,released:running.map(a=>({task:a.task,attempt:a.n}))});
      }
     capacityIn(emit);
@@ -603,13 +616,13 @@ export function coordinator(store:Store,origin?:string){
   // attempts back to the queue, its history and credit kept. Refused while it is online.
   forget(pin:string,by:Record<string,unknown>){
    return store.write(emit=>{
-    const n=db.query<{online:number,forgotten_at:number|null},[string]>('SELECT online,forgotten_at FROM node WHERE pin=?').get(pin);
+    const n=db.get<{online:number,forgotten_at:number|null}>('node',{pin},{cols:['online','forgotten_at']});
     if(!n)throw new Refused('not-found','No such node');
     if(n.online)throw new Refused('invalid','The node is online: only an offline node can be forgotten');
-    const running=db.query<Attempt,[string]>('SELECT * FROM attempt WHERE node=? AND outcome IS NULL').all(pin);
+    const running=db.find<Attempt>('attempt',{node:pin,outcome:null});
     for(const a of running)end(emit,task(a.task)!,a,'lost','node forgotten');
     if(n.forgotten_at===null){
-     db.run('UPDATE node SET forgotten_at=? WHERE pin=?',[store.now(),pin]);
+     db.update('node',{pin},{forgotten_at:store.now()});
      emit('node.forgotten',pin,{by,released:running.map(a=>({task:a.task,attempt:a.n}))});
     }
     return running.map(a=>({task:a.task,attempt:a.n}));
@@ -622,20 +635,21 @@ export function coordinator(store:Store,origin?:string){
     let brain:string|null=null;
     let by:{login:string}|{token:string,scope?:string};
     if('tokenHash' in actor){
-     const token=db.query<{token:string,scope:string},[string]>('SELECT name AS token,scope FROM token WHERE hash=? AND revoked_at IS NULL').get(actor.tokenHash);
-     if(!token)throw new Refused('denied','Unknown token');
+     const row=db.get<{name:string,scope:string}>('token',{hash:actor.tokenHash,revoked_at:null},{cols:['name','scope']});
+     if(!row)throw new Refused('denied','Unknown token');
+     const token={token:row.name,scope:row.scope};
      // Stored as brain, the lead's name before 1.2.0 (tokens.ts).
      by={token:token.token,scope:token.scope==='brain'?'lead':token.scope};
      if(token.scope==='brain')brain=actor.tokenHash;
     }else by=actor;
-    const n=db.query<{hold:number,hold_brain:string|null},[string]>('SELECT hold,hold_brain FROM node WHERE pin=?').get(pin);
+    const n=db.get<{hold:number,hold_brain:string|null}>('node',{pin},{cols:['hold','hold_brain']});
     if(!n)throw new Refused('not-found','No such node');
     if(n.hold){
      // A repeated lead hold cannot claim a hold. An operator reasserting it protects it.
      if(on&&(brain!==null||n.hold_brain===null))return false;
      if(!on&&brain!==null&&brain!==n.hold_brain)throw new Refused('denied','A brain can only resume its own hold');
     }else if(!on)return false;
-    db.run('UPDATE node SET hold=?,hold_brain=? WHERE pin=?',[on?1:0,on?brain:null,pin]);
+    db.update('node',{pin},{hold:on?1:0,hold_brain:on?brain:null});
     emit('node.held',pin,{hold:on,by});
     return true;
    });
@@ -644,7 +658,7 @@ export function coordinator(store:Store,origin?:string){
   // (the node sends a last checkpoint when told). Returns the attempts released.
   release(pin:string,by:Record<string,unknown>){
    return store.write(emit=>{
-    const running=db.query<Attempt,[string]>('SELECT * FROM attempt WHERE node=? AND outcome IS NULL').all(pin);
+    const running=db.find<Attempt>('attempt',{node:pin,outcome:null});
     for(const a of running)end(emit,task(a.task)!,a,'yield','released by an operator');
     if(running.length)emit('node.released',pin,{attempts:running.map(a=>({task:a.task,attempt:a.n})),by});
     return running.map(a=>({task:a.task,attempt:a.n}));
@@ -653,30 +667,31 @@ export function coordinator(store:Store,origin?:string){
   // A closed socket, or a hub restart: every attempt of the node goes back at once.
   lost(pin:string){
    return store.write(emit=>{
-    const running=db.query<Attempt,[string]>('SELECT * FROM attempt WHERE node=? AND outcome IS NULL').all(pin);
+    const running=db.find<Attempt>('attempt',{node:pin,outcome:null});
     for(const a of running)end(emit,task(a.task)!,a,'lost','connection closed');
-    const known=db.run('UPDATE node SET online=0,seen_at=? WHERE pin=? AND online=1',[store.now(),pin]).changes;
+    const known=db.update('node',{pin,online:1},{online:0,seen_at:store.now()});
     if(known||running.length){emit('node.lost',pin,{});capacityIn(emit)}
     return running.length;
    });
   },
   // At start no node is connected: release what they held.
   restart(){
-   const pins=db.query<{pin:string},[]>('SELECT pin FROM node WHERE online=1 UNION SELECT node FROM attempt WHERE outcome IS NULL').all();
-   for(const {pin} of pins)api.lost(pin);
+   const pins=[...new Set([...db.find<{pin:string}>('node',{online:1},{cols:['pin']}).map(n=>n.pin),...db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}).map(a=>a.node)])].sort();
+   for(const pin of pins)api.lost(pin);
    return pins.length;
   },
 
   // Assigns open tasks to free, eligible agents. Returns what to send.
   pump():{pin:string,assign:TaskAssign}[]{
    const out:{pin:string,assign:TaskAssign}[]=[];
-   const nodes=db.query<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,running:number,detail:string},[]>(`
-    SELECT n.*,(SELECT COUNT(*) FROM attempt a WHERE a.node=n.pin AND a.outcome IS NULL) AS running FROM node n WHERE n.online=1 AND n.agents>0 AND n.hold=0`).all()
-    .map(n=>({...n,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)}));
+   const busy=new Map<string,number>();
+   for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))busy.set(a.node,(busy.get(a.node)??0)+1);
+   const nodes=db.find<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,detail:string}>('node',{online:1,agents:gt(0),hold:0})
+    .map(n=>({...n,running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)}));
    if(!nodes.some(n=>n.running<n.agents))return out;
    // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
    const paused=pausedRepos(db);
-   const open=db.query<Task,[]>("SELECT * FROM task WHERE state='open' ORDER BY priority DESC,id").all().filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
+   const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
    for(const t of open){
     const r=role(t.role,t.repo);
     if(!r)continue;
@@ -684,7 +699,7 @@ export function coordinator(store:Store,origin?:string){
     const eligible=nodes.filter(n=>takes(n,{...t,needs,run,reviews:reviewsDraft(t)}));
     if(!eligible.length)continue;
     // An account whose attempt failed or was handed back waits while someone else is eligible.
-    const tried=new Set(db.query<{who:string},[number]>("SELECT DISTINCT coalesce('a'||account,'n'||node) AS who FROM attempt WHERE task=? AND outcome IN ('failed','yield','handoff')").all(t.id).map(r=>r.who));
+    const tried=new Set(db.find<{account:number|null,node:string}>('attempt',{task:t.id,outcome:oneOf(['failed','yield','handoff'])},{cols:['account','node']}).map(a=>a.account!==null?'a'+a.account:'n'+a.node));
     const who=(n:typeof nodes[number])=>n.account!==null?'a'+n.account:'n'+n.pin;
     // Review independence (HUB.md, Independence and evidence): a review of a draft revision is not run on
     // the node that wrote the revision while any other eligible node is online, even a busy one (the
@@ -715,12 +730,14 @@ export function coordinator(store:Store,origin?:string){
   context(id:number):JournalEntry[]{
    const t=task(id);
    const item=t&&roomOfTask(db,id)!==taskRoom(id)?itemRoom(t.repo,t.number):'',since=t?.created_at??0;
-   const rows=db.query<{seq:number,type:string,data:string},[string,string,string,number,number]>(`SELECT seq,type,data FROM event WHERE
-    (subject=?1 AND type='task.journal') OR (subject=?2 AND type='room.message')
-    OR (subject=?3 AND type='room.message' AND (json_extract(data,'$.task')=?4 OR (json_extract(data,'$.task') IS NULL AND ts>=?5))) ORDER BY seq`).all(String(id),taskRoom(id),item,id,since);
+   // The events of its subjects in Rayforce, the conditions on their data here.
+   const rows=db.find<{seq:number,ts:number,type:string,subject:string,data:string}>('event',{subject:oneOf([String(id),taskRoom(id),...item?[item]:[]]),type:oneOf(['task.journal','room.message'])},
+    {order:'seq',cols:['seq','ts','type','subject','data']});
    const out:JournalEntry[]=[];
    for(const r of rows){
+    if(r.type==='task.journal'?r.subject!==String(id):r.subject!==taskRoom(id)&&r.subject!==item)continue;
     const d=JSON.parse(r.data);
+    if(r.type==='room.message'&&r.subject!==taskRoom(id)&&!(d.task===id||(d.task==null&&r.ts>=since)))continue;
     if(r.type==='task.journal')for(const e of d.entries??[])out.push(e);
     else out.push({type:'room.message',seq:r.seq,...d});
    }
@@ -747,7 +764,7 @@ export function coordinator(store:Store,origin?:string){
    const ctx=parseContext(t.context),scope=t.scope_given==='partial'||t.scope_given==='fix'?t.scope_given:null;
    if(ctx.length||scope){
     const node=attempt(id,n)?.node;
-    const detail=node?db.query<{detail:string},[string]>('SELECT detail FROM node WHERE pin=?').get(node)?.detail:null;
+    const detail=node?db.get<{detail:string}>('node',{pin:node},{cols:['detail']})?.detail:null;
     if(contextOf(detail)){if(ctx.length)assign.context=ctx;if(scope)assign.scope=scope}
     else{
      const text=renderContext(ctx,scope);
@@ -777,10 +794,10 @@ export function coordinator(store:Store,origin?:string){
    const {t,a}=owned(pin,p);
    return store.write(emit=>{
     agentOf(a,p.agent);
-    if(db.query('SELECT 1 FROM journal WHERE task=? AND attempt=? AND n=?').get(t.id,a.n,p.n))return {duplicate:true};
+    if(db.exists('journal',{task:t.id,attempt:a.n,n:p.n}))return {duplicate:true};
     const e=emit('task.journal',String(t.id),{attempt:a.n,n:p.n,entries:p.entries});
-    db.run('INSERT INTO journal (task,attempt,n,seq) VALUES (?,?,?,?)',[t.id,a.n,p.n,e.seq]);
-    db.run('UPDATE attempt SET entries=entries+? WHERE task=? AND n=?',[p.entries.length,t.id,a.n]);
+    db.insert('journal',{task:t.id,attempt:a.n,n:p.n,seq:e.seq});
+    db.update('attempt',{task:t.id,n:a.n},r=>({entries:r.entries+p.entries.length}));
     return {duplicate:false};
    });
   },
@@ -788,10 +805,10 @@ export function coordinator(store:Store,origin?:string){
    const {t,a}=owned(pin,p);
    return store.write(emit=>{
     if(p.n<=a.checkpoint)return {duplicate:true};
-    db.run('UPDATE attempt SET checkpoint=? WHERE task=? AND n=?',[p.n,t.id,a.n]);
+    db.update('attempt',{task:t.id,n:a.n},{checkpoint:p.n});
     // A late checkpoint of an attempt someone else has taken over is kept out of the workspace.
     const current=a.outcome===null||(a.outcome!=='done'&&t.state==='open'&&t.attempts===a.n);
-    if(current)db.run('UPDATE task SET patch=? WHERE id=?',[p.patch,t.id]);
+    if(current)db.update('task',{id:t.id},{patch:p.patch});
     emit('task.checkpoint',String(t.id),{attempt:a.n,n:p.n,patch_sha:sha(p.patch)});
     return {duplicate:false,applied:current};
    });
@@ -810,13 +827,13 @@ export function coordinator(store:Store,origin?:string){
     // A result that arrives after its connection dropped is still taken while nobody else has the task.
     const late=a.outcome==='lost'||a.outcome==='yield';
     if(a.outcome!==null&&!(late&&t.state==='open'&&t.attempts===a.n))throw new Refused('stale','The attempt has ended');
-    db.run("UPDATE attempt SET outcome='done',reason=NULL,ended_at=? WHERE task=? AND n=?",[store.now(),t.id,a.n]);
+    db.update('attempt',{task:t.id,n:a.n},{outcome:'done',reason:null,ended_at:store.now()});
     let verdict=verdictOf(p.output);
     // An approval of a draft revision says what it ran or checked (RAN:, CHECKED:), or it counts as comment.
     const unproven=verdict==='approve'&&reviewsDraft(t)&&!evidenceSaid(p.output);
     if(unproven)verdict='comment';
     // changed outlives the patch, which retention.ts compacts away (prs.ts reads it).
-    db.run("UPDATE task SET state='done',output=?,patch=?,ended_at=?,verdict=?,changed=? WHERE id=?",[p.output,p.patch,store.now(),verdict,p.patch.trim()?1:0,t.id]);
+    db.update('task',{id:t.id},{state:'done',output:p.output,patch:p.patch,ended_at:store.now(),verdict,changed:p.patch.trim()?1:0});
     emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{},...unproven?{unproven:true}:{}},true);
     if(unproven)hubNote(emit,roomOfTask(db,t.id),'VERDICT: approve without a line saying what was run or checked (RAN: or CHECKED:) counts as comment: the approval is not counted.',t.id);
     // An issue's result becomes its draft's next revision (drafts.ts), in this same write, so whatever
@@ -824,16 +841,16 @@ export function coordinator(store:Store,origin?:string){
     revise(emit,db,store.now(),{...t,patch:p.patch});
     // A review of a revision the draft has moved past is stale, as work for an older head is.
     if(reviewsDraft(t)&&t.stale_at===null){
-     const n=db.query<{n:number},[number]>('SELECT max(n) AS n FROM draft_revision WHERE draft=?').get(t.draft!)?.n??null;
+     const n=db.get<{n:number}>('draft_revision',{draft:t.draft!},{order:[['n','desc']],cols:['n']})?.n??null;
      if(n!==null&&n>t.draft_rev!){
-      db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);
+      db.update('task',{id:t.id},{stale_at:store.now()});
       emit('task.stale',String(t.id),{repo:t.repo,number:t.number,ref:t.ref,draft:t.draft,revision:t.draft_rev,now:n},true);
      }
     }
     // Work on a pull request that moved to a new head meanwhile is stale (rules.ts, headMoved).
-    const head=t.kind==='pr'&&t.parent===null?db.query<{head:string|null},[string,number]>("SELECT head FROM item WHERE lower(repo)=lower(?) AND number=? AND kind='pr'").get(t.repo,t.number)?.head:null;
+    const head=t.kind==='pr'&&t.parent===null?currentHead(t.repo,t.number):null;
     if(head&&head!==t.ref){
-     db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);
+     db.update('task',{id:t.id},{stale_at:store.now()});
      emit('task.stale',String(t.id),{repo:t.repo,number:t.number,ref:t.ref,head},true);
     }
     // The parent's thread hears the result, so it survives the parent's agent too.
@@ -860,7 +877,7 @@ export function coordinator(store:Store,origin?:string){
   // An agent waits for a person's approval: the task holds its place meanwhile.
   waiting(id:number,n:number,request:number){
    return store.write(emit=>{
-    if(!db.run("UPDATE task SET state='waiting' WHERE id=? AND attempts=? AND state IN ('assigned','waiting')",[id,n]).changes)return false;
+    if(!db.update('task',{id,attempts:n,state:oneOf(['assigned','waiting'])},{state:'waiting'}))return false;
     emit('task.waiting',String(id),{attempt:n,request},true);
     return true;
    });
@@ -869,7 +886,7 @@ export function coordinator(store:Store,origin?:string){
    return store.write(emit=>{
     const t=task(id);
     if(!t)return false;
-    if(t.state==='waiting')db.run("UPDATE task SET state='assigned' WHERE id=?",[id]);
+    if(t.state==='waiting')db.update('task',{id},{state:'assigned'});
     emit('task.resumed',String(id),{attempt:t.attempts,request,decision},true);
     return true;
    });
@@ -879,7 +896,7 @@ export function coordinator(store:Store,origin?:string){
    return store.write(emit=>{
     const t=task(a.task)!;
     if(t.depth+1>spawnLimits.depth)throw new Refused('invalid',`Subtasks nest at most ${spawnLimits.depth} deep`);
-    if(db.query<{n:number},[number]>('SELECT COUNT(*) AS n FROM task WHERE parent=?').get(t.id)!.n>=spawnLimits.children)throw new Refused('invalid',`A task spawns at most ${spawnLimits.children} subtasks`);
+    if(db.count('task',{parent:t.id})>=spawnLimits.children)throw new Refused('invalid',`A task spawns at most ${spawnLimits.children} subtasks`);
     if(!role(p.role,t.repo))throw new Refused('invalid',`No role ${p.role} for ${t.repo}`);
     if(overBudget(t.id).length||[...function*(){for(let x:Task|null=t;x;x=x.parent!==null?task(x.parent):null)if(x.budget_tokens!==null&&tokens(x.id)>=x.budget_tokens)yield x}()].length)
      throw new Refused('invalid','The token budget is spent');
@@ -890,8 +907,8 @@ export function coordinator(store:Store,origin?:string){
     const floor=runOf(role(p.role,t.repo));
     if(p.model&&floor.model&&tierRank(p.model)<tierRank(floor.model))throw new Refused('invalid',`Role ${p.role} runs on model ${floor.model} at least: a subtask may ask for more, not less (spawn it with a cheaper role)`);
     if(p.effort&&floor.effort&&effortRank(p.effort)<effortRank(floor.effort))throw new Refused('invalid',`Role ${p.role} runs at effort ${floor.effort} at least: a subtask may ask for more, not less (spawn it with a cheaper role)`);
-    const {id}=db.query<{id:number},any[]>(`INSERT INTO task (repo,kind,number,ref,base,target,role,title,body,author_id,state,created_at,parent,depth,prompt,budget_tokens,requires,model,effort)
-     VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?) RETURNING id`).get(t.repo,t.kind,t.number,t.ref,t.base,t.target,p.role,p.title,t.body,t.author_id,store.now(),t.id,t.depth+1,p.prompt,p.budget_tokens??null,requiresJson(p.requires),p.model??null,p.effort??null)!;
+    const {id}=db.insert('task',{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,base:t.base,target:t.target,role:p.role,title:p.title,body:t.body,author_id:t.author_id,state:'open',
+     created_at:store.now(),parent:t.id,depth:t.depth+1,prompt:p.prompt,budget_tokens:p.budget_tokens??null,requires:requiresJson(p.requires),model:p.model??null,effort:p.effort??null});
     emit('task.opened',String(id),{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,...t.base?{base:t.base}:{},role:p.role,title:p.title,parent:String(t.id),...p.requires?.length?{requires:p.requires}:{},...p.model?{model:p.model}:{},...p.effort?{effort:p.effort}:{}},true);
     emit('task.spawned',String(id),{parent:String(t.id),role:p.role,title:p.title,by:{login:a.login,task:String(t.id)}},true);
     createRoom(emit,store,taskRoom(id),false,id);
@@ -911,9 +928,9 @@ export function coordinator(store:Store,origin?:string){
    const t0=task(a.task)!;
    if(p.to!=='queue'){
     const other=Number(p.to.slice('agent:'.length));
-    const run=Number.isSafeInteger(other)?db.query<{node:string},[number]>('SELECT node FROM attempt WHERE task=? AND outcome IS NULL').get(other):null;
+    const run=Number.isSafeInteger(other)?db.get<{node:string}>('attempt',{task:other,outcome:null},{cols:['node']}):null;
     const n=run&&nodeRow(run.node);
-    const busy=n?db.query<{n:number},[string]>('SELECT COUNT(*) AS n FROM attempt WHERE node=? AND outcome IS NULL').get(n.pin)!.n:0;
+    const busy=n?db.count('attempt',{node:n.pin,outcome:null}):0;
     const chosen:'all'|string[]=n?JSON.parse(n.projects):[];
     if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&takes({chosen,account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)},{...t0,needs:api.needs(t0),run:api.runNeeds(t0),reviews:reviewsDraft(t0)}))target=n;
    }
@@ -930,7 +947,7 @@ export function coordinator(store:Store,origin?:string){
   },
   // The live attempt an MCP token belongs to.
   attemptByToken(token:string){
-   return db.query<Attempt,[string]>('SELECT * FROM attempt WHERE token=? AND outcome IS NULL').get(hashToken(token));
+   return db.get<Attempt>('attempt',{token:hashToken(token),outcome:null});
   },
  };
  return api;

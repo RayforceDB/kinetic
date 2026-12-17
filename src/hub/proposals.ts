@@ -7,6 +7,7 @@ import type {HubEvent,Store} from './store';
 import {tokenScope} from './tokens';
 import type {ProjectSwitch} from './projects';
 import type {Findings} from './findings';
+import {oneOf} from './rdb';
 
 // The lead proposes roles; operators decide (HUB.md, Roles; design/room-first.md E). A role is a
 // lasting way of working, so a lead token's role_define (MCP, or role.define on the bus) defines
@@ -26,14 +27,18 @@ export type RoleProposal={name:string,prompt:string,project?:string|null,require
 export type ProjectProposal={kind:'project',repo:string,active:boolean,why?:string};
 export type FindingProposal={kind:'finding',finding:number,repo:string,title:string,why?:string};
 const decidedType='role.proposal.decided',projectDecided='project.proposal.decided',findingDecided='finding.proposal.decided';
-const decidedTypes=`'${decidedType}','${projectDecided}','${findingDecided}'`;
+const decidedTypes=[decidedType,projectDecided,findingDecided];
 
 export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Access,switcher?:ProjectSwitch,filer?:Findings){
  const {db}=store;
  // The same proposal still open: the question that asks it.
- const open=(p:RoleProposal|ProjectProposal|FindingProposal)=>db.query<{seq:number},[string,string]>(`SELECT e.seq FROM event e WHERE e.subject=? AND e.type='room.message'
-  AND json_extract(e.data,'$.kind')='question' AND json_extract(e.data,'$.proposal') IS NOT NULL AND json_extract(e.data,'$.proposal')=?
-  AND NOT EXISTS (SELECT 1 FROM event d WHERE d.type IN (${decidedTypes}) AND d.subject=CAST(e.seq AS TEXT)) ORDER BY e.seq DESC LIMIT 1`).get(PROPOSALS_ROOM,JSON.stringify(p))?.seq??null;
+ const open=(p:RoleProposal|ProjectProposal|FindingProposal)=>{
+  const want=JSON.stringify(p);
+  const asks=db.all<{seq:number,data:string}>(`(select {from: (select {from: $event where: (and (== subject @room) (== type @type))}) where: (== (.json.get data "kind") @kind) seq: seq data: data})`,
+   {room:PROPOSALS_ROOM,type:'room.message',kind:'question'}).filter(e=>{const x=JSON.parse(e.data).proposal;return x!==undefined&&x!==null&&JSON.stringify(x)===want});
+  const decided=new Set(db.find<{subject:string}>('event',{type:oneOf(decidedTypes),subject:oneOf(asks.map(e=>String(e.seq)))},{cols:['subject']}).map(d=>d.subject));
+  return asks.filter(e=>!decided.has(String(e.seq))).reduce<number|null>((m,e)=>m===null||e.seq>m?e.seq:m,null);
+ };
 
  // The lead asks the operators to turn a project on or off. Nothing changes until one approves.
  function proposeProject(who:Speaker,p:{repo:string,active:boolean,why?:string}):{proposed:true,request:number,room:string,already?:true}|{repo:string,active:boolean,changed:false}{
@@ -80,7 +85,7 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
 
  // Whether whoever answered is an operator: a person the hub knows as one, or an operator's token.
  const operator=(from:Record<string,unknown>)=>from.kind==='person'&&typeof from.login==='string'?!!access?.operator({kind:'person',login:from.login,account:null})
-  :(from.kind==='lead'||from.kind==='brain')&&typeof from.name==='string'&&from.name!=='hub'&&!!db.query('SELECT 1 FROM token WHERE name=? AND revoked_at IS NULL').get(from.name)&&tokenScope(db,from.name)==='operator';
+  :(from.kind==='lead'||from.kind==='brain')&&typeof from.name==='string'&&from.name!=='hub'&&db.exists('token',{name:from.name,revoked_at:null})&&tokenScope(db,from.name)==='operator';
 
  function decide(e:HubEvent){
   if(e.type!=='room.message'||e.subject!==PROPOSALS_ROOM||e.data.kind!=='answer'||typeof e.data.reply_to!=='number')return;
@@ -89,7 +94,7 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   const q=rooms.message(e.data.reply_to);
   if(!q||q.kind!=='question')return;
   const asked=store.since(q.seq-1,1)[0]?.data?.proposal as RoleProposal|ProjectProposal|FindingProposal|undefined;
-  if(!asked||db.query(`SELECT 1 FROM event WHERE type IN (${decidedTypes}) AND subject=?`).get(String(q.seq)))return;
+  if(!asked||db.exists('event',{type:oneOf(decidedTypes),subject:String(q.seq)}))return;
   const approve=/^\s*approve\b/i.test(String(e.data.text??''));
   const by=from.kind==='person'?{login:String(from.login)}:{token:String(from.name),scope:'operator'};
   if((asked as FindingProposal).kind==='finding'){

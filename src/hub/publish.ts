@@ -1,13 +1,13 @@
 import {createRoom,ensureRoom,itemOf,itemRoom,textLimit} from './rooms';
-import {taskRoomsSql} from './room-names';
+import {ci,gt,like,ne,notNull,oneOf} from './rdb';
 import {GitHubError,type GitHubApp} from './github-app';
-import {clip,redoneSQL,Refused,type Coordinator,type Task} from './coordinator';
+import {clip,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,patchContained,PatchError} from './patch';
 import {references,scopeKey,scopeOf,type Scope} from './scope';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
-import {draftById,latestRevision,liveDraft,oursLabel,revisionAt,type Draft,type Drafts} from './drafts';
+import {draftById,eventsOf,latestRevision,liveDraft,oursLabel,revisionAt,type Draft,type Drafts} from './drafts';
 import {mergePatch,type Merged} from './merge3';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
@@ -63,17 +63,45 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   retries.set(id,timer);
   return store.now()+wait;
  };
- // The room event is its own durable receipt. published_at would expose the
- // output on the public board; a report is independent of any GitHub write.
- const reportedSQL=`EXISTS (SELECT 1 FROM event WHERE subject IN ${taskRoomsSql('task')} AND type='room.message' AND json_extract(data,'$.report')=task.id
-  AND (json_extract(data,'$.attempt')=task.attempts OR (json_extract(data,'$.attempt') IS NULL AND NOT ${redoneSQL})))`;
- // Errors and GitHub receipts survive reopen. Only a republish requested since
- // the last reopen authorizes retries for this result, including after restart.
- const explicitRetrySQL=`publish_error IS NOT NULL AND
-  (SELECT type FROM event WHERE subject=CAST(task.id AS TEXT) AND type IN ('task.reopened','task.republish')
-   ORDER BY seq DESC LIMIT 1)='task.republish'`;
- const redone=(id:number)=>!!db.query(`SELECT 1 FROM task WHERE id=? AND ${redoneSQL}`).get(id);
- const reported=(t:Task)=>(t.published_at!==null&&!redone(t.id))||!!db.query(`SELECT 1 FROM task WHERE id=? AND attempts=? AND ${reportedSQL}`).get(t.id,t.attempts);
+ // What the log says of tasks' results: of one task, or (none given) of every task at once (pending).
+ // redone: GitHub receipts belong to the task, not to a later result after task_reopen (reopened from done).
+ // retried: errors and GitHub receipts survive reopen. Only a republish requested since the last reopen
+ // authorizes retries for this result, including after restart (with a publish_error).
+ // reported: the room event is its own durable receipt. published_at would expose the output on the
+ // public board; a report is independent of any GitHub write. Its data says report (and attempt): read
+ // first by that text, then by the data itself.
+ type Row={id:number,repo:string,number:number,attempts:number,publish_error?:string|null};
+ const taskRooms=(t:Row)=>[`#task/${t.id}`,`#${t.repo.toLowerCase()}/${t.number}`];
+ function receipts(one?:Row){
+  const redone=new Set<string>(),last=new Map<string,string>();
+  for(const e of eventsOf(db,{...one?{subject:String(one.id)}:{},type:oneOf(['task.reopened','task.republish'])})){
+   if(e.type==='task.reopened'&&e.data?.from==='done')redone.add(e.subject);
+   last.set(e.subject,e.type);
+  }
+  let reports:Map<string,unknown[]>|null=null;
+  const reportsOf=()=>{
+   if(reports)return reports;
+   reports=new Map();
+   for(const e of eventsOf(db,{...one?{subject:oneOf(taskRooms(one))}:{},type:'room.message',data:like(one?`%"report":${one.id}%`:'%"report":%')})){
+    const k=`${e.subject}\n${e.data?.report}`;
+    if(typeof e.data?.report==='number')reports.set(k,[...reports.get(k)??[],e.data.attempt??null]);
+   }
+   return reports;
+  };
+  const r={
+   redone:(id:number)=>redone.has(String(id)),
+   retried:(t:Row)=>t.publish_error!=null&&last.get(String(t.id))==='task.republish',
+   reported:(t:Row)=>taskRooms(t).some(room=>(reportsOf().get(`${room}\n${t.id}`)??[]).some(a=>a===t.attempts||(a===null&&!r.redone(t.id)))),
+  };
+  return r;
+ }
+ const redone=(id:number)=>eventsOf(db,{subject:String(id),type:'task.reopened'}).some(e=>e.data?.from==='done');
+ const reportedRow=(t:Row)=>receipts(t).reported(t);
+ const reported=(t:Task)=>{
+  if(t.published_at!==null&&!redone(t.id))return true;
+  const row=db.get<Row>('task',{id:t.id,attempts:t.attempts},{cols:['id','repo','number','attempts']});
+  return !!row&&reportedRow(row);
+ };
  function report(t:Task,detail=''){
   store.write(emit=>{
    if(reported(t))return;
@@ -102,7 +130,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   void tail.then(()=>{if(branches.get(key)===tail)branches.delete(key)});
   return p;
  };
- const installation=(repo:string)=>db.query<{installation_id:number},[string]>('SELECT installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.installation_id??null;
+ const installation=(repo:string)=>db.get<{installation_id:number}>('projects',{full_name:ci(repo),active:1},{cols:['installation_id']})?.installation_id??null;
 
  async function call(inst:number,method:'GET'|'POST'|'PATCH'|'DELETE',path:string,body?:unknown,expect:number[]=[200,201],maxBytes?:number){
   const r=await app!.installationCall(inst,method,path,body,maxBytes);
@@ -205,7 +233,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const pr=got.status===200?record(got.body):null;
    if(!pr)throw new Skipped('not-kinetic',`${repo}#${t.number} is not a pull request GitHub knows.`);
    const head=record(pr.head),base=record(pr.base),branch=typeof head?.ref==='string'?head.ref:'';
-   const project=db.query<{repo_id:number},[string,number]>('SELECT repo_id FROM projects WHERE lower(full_name)=lower(?) AND installation_id=? AND active=1').get(repo,inst);
+   const project=db.get<{repo_id:number}>('projects',{full_name:ci(repo),installation_id:inst,active:1},{cols:['repo_id']});
    const sameRepo=project&&[head,base].every(side=>{
     const r=record(side?.repo);
     return r?.id===project.repo_id&&String(r?.full_name??'').toLowerCase()===repo.toLowerCase();
@@ -253,7 +281,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const created=await commit(t,inst,people,reader(inst,repo),t.ref,tree,references(t,{partial:false}).subject);
    current();
    store.write(emit=>{
-    db.run("UPDATE task SET correction_sha=?,correction='pending' WHERE id=?",[created,t.id]);
+    db.update('task',{id:t.id},{correction_sha:created,correction:'pending'});
     emit('task.correction_prepared',String(t.id),{sha:created,attempt:t.attempts},false);
    });
    sha=created;
@@ -297,12 +325,12 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // after 30 days (retention.ts), and a link saved without it would read as a fix.
  function savePull(t:Task,url:string,fresh=false,scope?:Scope,sha?:string|null){
   store.write(emit=>{
-   db.run('UPDATE task SET pull_url=?,scope=?,publish_error=NULL WHERE id=?',[url,t.kind==='issue'&&scope?scopeKey(scope):null,t.id]);
+   db.update('task',{id:t.id},{pull_url:url,scope:t.kind==='issue'&&scope?scopeKey(scope):null,publish_error:null});
    // The draft this pull request publishes (draft_publish chose the task): published at the revision the task wrote.
    const d=drafts?.publishing(t);
    if(d){
-    const rev=db.query<{n:number},[number,number]>('SELECT n FROM draft_revision WHERE draft=? AND task=? ORDER BY n DESC LIMIT 1').get(d.id,t.id)?.n??null;
-    db.run("UPDATE draft SET state='published',pull_url=?,published_rev=?,pushed_sha=coalesce(?,pushed_sha),updated_at=? WHERE id=?",[url,rev,sha??null,store.now(),d.id]);
+    const rev=db.get<{n:number}>('draft_revision',{draft:d.id,task:t.id},{order:[['n','desc']],cols:['n']})?.n??null;
+    db.update('draft',{id:d.id},r=>({state:'published',pull_url:url,published_rev:rev,pushed_sha:sha??r.pushed_sha,updated_at:store.now()}));
     emit('draft.published',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:rev,url,kind:'pull_request',...sha?{sha}:{}},false);
    }
    emit('task.published',String(t.id),{url,kind:'pull_request',...writeAttempt(t,fresh)},true);
@@ -382,8 +410,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // publishing task: they do not count as the issue's pull request while it opens, and close after.
  const superseding=new Map<number,Set<number>>();
  function fixedByKinetic(t:Task):Skipped|null{
-  const other=db.query<{id:number,pull_url:string,merged_at:number|null},[string,number,number]>(`SELECT id,pull_url,merged_at FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='issue'
-   AND parent IS NULL AND id<>? AND pull_url IS NOT NULL AND closed_at IS NULL AND (scope IS NULL OR scope='fix') ORDER BY merged_at IS NULL,id DESC LIMIT 1`).get(t.repo,t.number,t.id);
+  // Merged first, then the newest.
+  const other=db.find<{id:number,pull_url:string,merged_at:number|null,scope:string|null}>('task',{repo:ci(t.repo),number:t.number,kind:'issue',
+   parent:null,id:ne(t.id),pull_url:notNull,closed_at:null},{order:[['id','desc']],cols:['id','pull_url','merged_at','scope']})
+   .filter(o=>o.scope===null||o.scope==='fix').sort((a,b)=>Number(a.merged_at===null)-Number(b.merged_at===null))[0];
   if(!other)return null;
   const n=/\/pull\/(\d+)$/.exec(other.pull_url)?.[1];
   // A consolidation that replaces it (draft_publish supersedes) is not a second pull request.
@@ -393,10 +423,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
  async function stale(t:Task,inst:number):Promise<Skipped|null>{
   if(t.stale_at!==null)return new Skipped('stale',`Done for ${t.ref.slice(0,12)}; ${t.repo}#${t.number} has moved to a newer head since`);
-  const newer=db.query<{id:number,state:string},[string,number,string,number]>(`SELECT id,state FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND id>?
-   AND (state IN ('open','assigned','waiting') OR published_at IS NOT NULL OR (${reportedSQL} AND publish_error IS NULL)) ORDER BY id LIMIT 1`).get(t.repo,t.number,t.role,t.id);
+  const newer=db.find<Row&{state:string,published_at:number|null,publish_error:string|null}>('task',{repo:ci(t.repo),number:t.number,role:t.role,parent:null,id:gt(t.id)},
+   {order:'id',cols:['id','repo','number','attempts','state','published_at','publish_error']})
+   .find(n=>['open','assigned','waiting'].includes(n.state)||n.published_at!==null||(n.publish_error===null&&reportedRow(n)));
   if(newer)return new Skipped('superseded',`Task ${newer.id}, newer ${t.role} work on ${t.repo}#${t.number}, is ${newer.state==='done'?'published':newer.state}`);
-  const item=db.query<{state:string,merged:number},[string,number]>('SELECT state,merged FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number);
+  const item=db.get<{state:string,merged:number}>('item',{repo:ci(t.repo),number:t.number},{cols:['state','merged']});
   if(item?.state==='closed')return new Skipped('item-closed',`${t.repo}#${t.number} is ${item.merged?'merged':'closed'}`);
   if(t.ended_at!==null&&store.now()-t.ended_at>autoMaxAgeMs)return new Skipped('too-old',`Finished ${Math.round((store.now()-t.ended_at)/3600_000)} h ago; publish it with task_republish`);
   if(t.kind!=='issue'||!t.patch.trim())return null;
@@ -430,17 +461,17 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(!currentResult(t))return;
   store.write(emit=>{
    report(t);
-   db.run('UPDATE task SET publish_tries=?,publish_error=? WHERE id=?',[maxTries,`Skipped (${s.reason}): ${s.message}`.slice(0,300),t.id]);
+   db.update('task',{id:t.id},{publish_tries:maxTries,publish_error:`Skipped (${s.reason}): ${s.message}`.slice(0,300)});
    emit('task.publish_skipped',String(t.id),{reason:s.reason,detail:s.message.slice(0,300),
     ...s.reason==='prior-correction'?{step:'correction',sha:t.correction_sha,attempt:t.attempts}:{}},false);
   });
   log({level:'info',job:'publish',task:t.id,skipped:s.reason,detail:s.message.slice(0,300)});
  };
- const prepared=(t:Task,sha:string)=>!!db.query(`SELECT 1 FROM event p
-  WHERE p.subject=? AND p.type='task.correction_prepared'
-  AND json_extract(p.data,'$.attempt')=? AND json_extract(p.data,'$.sha')=?
-  AND NOT EXISTS (SELECT 1 FROM event r WHERE r.subject=p.subject AND r.type='task.reopened' AND r.seq>p.seq)`)
-  .get(String(t.id),t.attempts,sha);
+ // The commit was prepared for this attempt, with no reopen since.
+ const prepared=(t:Task,sha:string)=>{
+  const log=eventsOf(db,{subject:String(t.id),type:oneOf(['task.correction_prepared','task.reopened'])});
+  return log.some(p=>p.type==='task.correction_prepared'&&p.data?.attempt===t.attempts&&p.data.sha===sha&&!log.some(r=>r.type==='task.reopened'&&r.seq>p.seq));
+ };
  // A report for the replacement result is not a receipt for its patch.
  const priorCorrection=(t:Task)=>t.kind==='pr'&&isWriter(t.role)&&!t.pull_url&&t.patch.trim()&&
   t.correction_sha&&redone(t.id)&&!prepared(t,t.correction_sha)?t.correction_sha:null;
@@ -452,10 +483,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const url=`https://github.com/${t.repo}/pull/${t.number}`;
   const done={pushed:true as const,sha,url:`${url}/commits/${sha}`};
   store.write(emit=>{
-   const saved=db.run(`UPDATE task SET correction_sha=?,correction='pushed',corrected_at=?,
-    publish_error=CASE WHEN state='done' AND attempts=? THEN NULL ELSE publish_error END
-    WHERE id=? AND corrected_at IS NULL`,[sha,store.now(),t.attempts,id]);
-   if(!saved.changes)return;
+   const saved=db.update('task',{id,corrected_at:null},r=>({correction_sha:sha,correction:'pushed',corrected_at:store.now(),
+    publish_error:r.state==='done'&&r.attempts===t.attempts?null:r.publish_error}));
+   if(!saved)return;
    // The correction's receipt: the commit on the pull request. The pull request stays the result of the task that opened it.
    emit('task.published',String(id),{url:done.url,kind:'correction',pull:url,sha,...writeAttempt(t,prepared(t,sha))},true);
   });
@@ -466,7 +496,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // revisions up to the one this task wrote. null for any other task, credited as itself.
  function draftPeople(t:Task){
   const d=t.kind==='issue'?drafts?.publishing(t):null;
-  const rev=d&&db.query<{n:number},[number,number]>('SELECT n FROM draft_revision WHERE draft=? AND task=? ORDER BY n DESC LIMIT 1').get(d.id,t.id)?.n;
+  const rev=d&&db.get<{n:number}>('draft_revision',{draft:d.id,task:t.id},{order:[['n','desc']],cols:['n']})?.n;
   return d&&rev?coord.draftContributors(d.id,0,rev):null;
  }
  async function run(id:number,mode:Mode,force:boolean){
@@ -474,12 +504,12 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // Subtasks return to their parent; only the top-level result goes to GitHub.
   if(!t||t.parent!==null||t.state!=='done')return;
   // Reopening a completed task requests a new report, not another GitHub push.
-  const retry=mode==='auto'&&t.publish_error!==null&&!!db.query(`SELECT 1 FROM task WHERE id=? AND ${explicitRetrySQL}`).get(id);
+  const retry=mode==='auto'&&t.publish_error!==null&&receipts(t).retried(t);
   if(mode!=='explicit'&&!retry&&redone(id))return report(t);
   if(!t.patch.trim()&&!t.pull_url){
    store.write(()=>{
     report(t);
-    if(t.publish_error)db.run('UPDATE task SET publish_error=NULL,publish_tries=0 WHERE id=?',[id]);
+    if(t.publish_error)db.update('task',{id},{publish_error:null,publish_tries:0});
    });
    return;
   }
@@ -488,7 +518,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(drafts&&t.kind==='issue'&&!t.pull_url&&!drafts.publishing(t)){
    store.write(()=>{
     report(t,drafts.noteFor(t));
-    if(t.publish_error)db.run('UPDATE task SET publish_error=NULL,publish_tries=0 WHERE id=?',[id]);
+    if(t.publish_error)db.update('task',{id},{publish_error:null,publish_tries:0});
    });
    return;
   }
@@ -506,7 +536,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const tries=t.publish_tries+1,retry_at=later(id,tries);
    store.write(emit=>{
     report(t);
-    db.run('UPDATE task SET publish_tries=?,publish_error=? WHERE id=?',[tries,error.slice(0,300),id]);
+    db.update('task',{id},{publish_tries:tries,publish_error:error.slice(0,300)});
     emit('task.publish_failed',String(id),{error:error.slice(0,300),tries,...retry_at?{retry_at}:{}},false);
    });
    log({level:'error',job:'publish',task:id,error:error.slice(0,300),tries,...retry_at?{retry_at}:{}});
@@ -537,7 +567,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(legacy){
     pull=await legacyPull(t,inst);
     if(pull)savePull(t,pull);
-    else if(receiptOnly&&t.publish_error)store.write(()=>db.run('UPDATE task SET publish_error=NULL WHERE id=?',[id]));
+    else if(receiptOnly&&t.publish_error)store.write(()=>db.update('task',{id},{publish_error:null}));
     if(receiptOnly||(pull&&t.comment_url&&t.published_at!==null))return;
    }
    if(mode==='auto'&&!pull&&(!t.comment_url||retry)){
@@ -573,7 +603,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
       const kept=coord.task(id)?.correction_sha??null;
       detail=`The change was not pushed: ${e.message} Its patch is kept with Kinetic task ${id}${kept?` (commit ${kept.slice(0,12)}, on no branch)`:''}.`;
       store.write(emit=>{
-       db.run("UPDATE task SET correction='skipped' WHERE id=?",[id]);
+       db.update('task',{id},{correction:'skipped'});
        emit('task.publish_skipped',String(id),{reason:e instanceof Skipped?e.reason:'patch',detail:e.message.slice(0,300),step:'correction',...kept?{sha:kept}:{}},false);
       });
       log({level:'warn',job:'publish',task:id,correction:e instanceof Skipped?e.reason:'patch',detail:e.message.slice(0,300)});
@@ -604,12 +634,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
       // A transient failure or reopen may have delivered the output already.
       // In that case add only the rejection, once per attempt.
       if(!reported(t))report(t,notice);
-      else if(!db.query(`SELECT 1 FROM event WHERE subject=? AND type='task.patch_rejected'
-       AND json_extract(data,'$.attempt')=? AND json_extract(data,'$.error')=?`).get(String(id),t.attempts,error)){
+      else if(!eventsOf(db,{subject:String(id),type:'task.patch_rejected'}).some(e=>e.data?.attempt===t.attempts&&e.data.error===error)){
        const room=ensureRoom(emit,store,t);
        emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:notice,mentions:[],...itemOf(room)?{task:id}:{}},false);
       }
-      db.run('UPDATE task SET publish_error=? WHERE id=?',[reason,id]);
+      db.update('task',{id},{publish_error:reason});
       emit('task.patch_rejected',String(id),{error,step:'pull_request',attempt:t.attempts},false);
      });
      log({level:'warn',job:'publish',task:id,patch:error});
@@ -619,7 +648,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(!currentResult(t))return;
    store.write(()=>{
     report(t,[pull?`Proposed change: ${pull}`:'',detail].filter(Boolean).join('\n\n'));
-    db.run('UPDATE task SET publish_error=NULL WHERE id=?',[id]);
+    db.update('task',{id},{publish_error:null});
    });
   }catch(e){fail(String((e as Error)?.message??e))}
  }
@@ -640,7 +669,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // or is refused when someone pushed on top of it meanwhile. The commit credits the writers of the revisions it
  // adds (after published_rev, up to n), not those of revisions published before.
  async function pushRevision(d:Draft,n:number,inst:number):Promise<{sha:string,url:string}>{
-  const rev=db.query<{task:number,patch:string},[number,number]>('SELECT task,patch FROM draft_revision WHERE draft=? AND n=?').get(d.id,n)!;
+  const rev=db.get<{task:number,patch:string}>('draft_revision',{draft:d.id,n},{cols:['task','patch']})!;
   const t=coord.task(rev.task)!,repo=d.repo,branch=branchName(d.pull_task!),number=Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1]);
   if(!Number.isSafeInteger(number))throw new Refused('invalid','The draft has no pull request');
   const got=await call(inst,'GET',`/repos/${repo}/pulls/${number}`,undefined,[200,404]);
@@ -651,7 +680,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const now=await at();
   if(!now)throw new Refused('invalid',`Branch ${branch} of ${d.pull_url} is gone`);
   const landed=(sha:string,r=n)=>store.write(emit=>{
-   db.run('UPDATE draft SET pushed_sha=?,pending_sha=NULL,pending_rev=NULL,published_rev=max(coalesce(published_rev,0),?),updated_at=? WHERE id=?',[sha,r,store.now(),d.id]);
+   db.update('draft',{id:d.id},x=>({pushed_sha:sha,pending_sha:null,pending_rev:null,published_rev:Math.max(x.published_rev??0,r),updated_at:store.now()}));
    const url=`${d.pull_url}/commits/${sha}`;
    emit('draft.published',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:r,url,kind:'commit',sha},false);
    return {sha,url};
@@ -686,7 +715,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const made=await commit({...t,patch:rev.patch},inst,coord.draftContributors(d.id,d.published_rev??0,n),reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`,
    // The draft moved to a newer commit of its base since the branch was last written: the commit merges it, as git merge would.
    revisionAt(db,d.id,d.published_rev??0)?.base_ref===d.base_ref?undefined:d.base_ref);
-  store.write(()=>db.run('UPDATE draft SET pending_sha=?,pending_rev=?,updated_at=? WHERE id=?',[made,n,store.now(),d.id]));
+  store.write(()=>db.update('draft',{id:d.id},{pending_sha:made,pending_rev:n,updated_at:store.now()}));
   const moved=await call(inst,'PATCH',`/repos/${repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422]);
   if(moved.status===200||moved.status===201||await at()===made)return landed(made);
   throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while revision ${n} was written; Kinetic does not overwrite work pushed since`);
@@ -712,20 +741,20 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const replaced=[...new Set(supersedes)];
   if(replaced.length&&d.state!=='open')throw new Refused('invalid',`supersedes applies to a draft's first publication; ${d.repo}#${number} is published as ${d.pull_url}`);
   for(const n of replaced){
-   const own=db.query<{id:number,closed_at:number|null,merged_at:number|null},[string]>('SELECT id,closed_at,merged_at FROM task WHERE lower(pull_url)=lower(?) ORDER BY id DESC LIMIT 1')
-    .get(`https://github.com/${d.repo}/pull/${n}`);
+   const own=db.get<{id:number,closed_at:number|null,merged_at:number|null}>('task',{pull_url:ci(`https://github.com/${d.repo}/pull/${n}`)},
+    {order:[['id','desc']],cols:['id','closed_at','merged_at']});
    if(!own)throw new Refused('invalid',`#${n} is not a pull request Kinetic opened in ${d.repo}: supersedes names Kinetic's own only`);
    if(own.merged_at||own.closed_at)throw new Refused('invalid',`#${n} is already ${own.merged_at?'merged':'closed'}`);
   }
   if(d.state==='open'){
    store.write(emit=>{
-    db.run('UPDATE draft SET pull_task=?,updated_at=? WHERE id=?',[last.task,store.now(),d.id]);
+    db.update('draft',{id:d.id},{pull_task:last.task,updated_at:store.now()});
     emit('draft.publishing',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:last.n,task:last.task,why,by},false);
    });
    // The task's own publication, from the start: its tries reset, as task_republish does.
    const id=last.task;
    clearTimeout(retries.get(id));retries.delete(id);
-   store.write(()=>db.run('UPDATE task SET publish_tries=0 WHERE id=?',[id]));
+   store.write(()=>db.update('task',{id},{publish_tries:0}));
    for(let r=running.get(id);r;r=running.get(id))await r.p;
    if(replaced.length)superseding.set(id,new Set(replaced));
    try{await publish(id,'explicit')}finally{superseding.delete(id)}
@@ -794,11 +823,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  const api={
   publish,publishDraft,refreshed,
   // Resume unfinished publications and look for missing legacy receipts even after a comment.
-  pending:()=>Promise.all(db.query<{id:number},[number,number]>(`SELECT id FROM task WHERE state='done' AND parent IS NULL AND
-   CASE WHEN publish_tries<? AND ${explicitRetrySQL} THEN 1
-   WHEN ${redoneSQL} THEN NOT ${reportedSQL} ELSE (publish_tries<? OR (trim(patch)='' AND pull_url IS NULL))
-   AND ((published_at IS NULL AND (publish_error IS NOT NULL OR NOT ${reportedSQL})) OR (published_at IS NOT NULL AND kind='pr' AND pull_url IS NULL AND correction IS NULL AND correction_sha IS NULL
-    AND corrected_at IS NULL AND trim(patch)<>'')) END ORDER BY id`).all(maxTries,maxTries).map(r=>publish(r.id,'auto'))),
+  pending:()=>{
+   const log=receipts(),blank=(p:string)=>p.replace(/^ +| +$/g,'')==='';
+   return Promise.all(db.find<Task>('task',{state:'done',parent:null},{order:'id',cols:['id','repo','number','kind','attempts','patch','pull_url','published_at',
+    'publish_tries','publish_error','correction','correction_sha','corrected_at']}).filter(t=>
+    t.publish_tries<maxTries&&log.retried(t)?true
+    :log.redone(t.id)?!log.reported(t)
+    :(t.publish_tries<maxTries||(blank(t.patch)&&t.pull_url===null))
+     &&((t.published_at===null&&(t.publish_error!==null||!log.reported(t)))||(t.published_at!==null&&t.kind==='pr'&&t.pull_url===null&&t.correction==null&&t.correction_sha==null
+      &&t.corrected_at==null&&!blank(t.patch)))).map(r=>publish(r.id,'auto')));
+  },
   // Publishes a finished task again from the start (task_republish): reset tries but keep the error until the failed step succeeds.
   // Refused, with the reason, for a task that is not a finished top-level one, or (unless force) whose
   // pull request moved past the head it was done for.
@@ -815,7 +849,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     if(drafts&&t.kind==='issue'&&!t.pull_url&&t.patch.trim()&&!drafts.publishing(t))throw new Refused('invalid',`Task ${id} worked on the draft of ${t.repo}#${t.number}: publish the draft with draft_publish`);
     if(!app&&t.patch.trim())throw new Refused('invalid','This hub does not act as a GitHub App');
     if(t.stale_at!==null&&!force){
-     const head=db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number)?.head;
+     const head=db.get<{head:string|null}>('item',{repo:ci(t.repo),number:t.number},{cols:['head']})?.head;
      throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is under the usual correction checks`);
     }
     return t;
@@ -832,7 +866,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(!joined){
     clearTimeout(retries.get(id));retries.delete(id);
     if(!was||pullMissing(t))store.write(emit=>{
-     db.run('UPDATE task SET publish_tries=0 WHERE id=?',[id]);
+     db.update('task',{id},{publish_tries:0});
      emit('task.republish',String(id),{tries:t.publish_tries,...t.publish_error?{error:t.publish_error}:{}},false);
     });
     joined=publish(id,'explicit',force);

@@ -1,5 +1,4 @@
 import {Refused,type Coordinator,type Task} from './coordinator';
-import {repliedSql} from './rooms';
 import {resolveContext} from './context';
 import {draftById,draftOfPull,latestRevision,liveDraft,oursLabel,type Draft,type Drafts,type Refresh} from './drafts';
 import type {ProjectItems} from './project-items';
@@ -10,6 +9,7 @@ import {isWriter,type Rules} from './rules';
 import type {Conflict,Merged} from './merge3';
 import {settingsOf} from './settings';
 import type {Emit,Store} from './store';
+import {ci,ne,type Rdb} from './rdb';
 
 // The built-in pipeline (HUB.md, The pipeline): the mechanical steps between a result and the next one do
 // not wait for the lead. The lead keeps judgement (priorities, scope, people, exceptions, roles); the hub
@@ -49,7 +49,7 @@ type Publisher={publishDraft:(repo:string,number:number,why:string,by:Record<str
 // Whether the hub publishes a ready draft itself (the hub's own switch aside): the project's autopublish on, the
 // project active, and every role its rules require approved the current revision. draft.ready says it (autopublish),
 // so the lead knows the event needs nothing from it; otherwise the lead decides.
-export function willAutopublish(db:import('bun:sqlite').Database,repo:string,s:{ready:boolean,required_roles:string[],verdicts:{role:string,verdict:string|null,current:boolean}[]}){
+export function willAutopublish(db:Rdb,repo:string,s:{ready:boolean,required_roles:string[],verdicts:{role:string,verdict:string|null,current:boolean}[]}){
  if(!s.ready||!s.required_roles.length||isPaused(db,repo)||!settingsOf(db,repo).autopublish)return false;
  return s.required_roles.every(r=>s.verdicts.some(v=>v.current&&v.verdict==='approve'&&v.role===r));
 }
@@ -83,14 +83,20 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   return p;
  }
  const k=(repo:string,number:number)=>`${repo.toLowerCase()}#${number}`;
- const held=(repo:string,number:number)=>!!db.query('SELECT 1 FROM pr_hold WHERE repo=lower(?) AND number=?').get(repo,number);
+ const held=(repo:string,number:number)=>db.exists('pr_hold',{repo:repo.toLowerCase(),number});
+ // The events of a type (on a subject), their data read, newest first.
+ const eventsOf=(type:string,subject?:string)=>db.find<{seq:number,data:string}>('event',subject===undefined?{type}:{type,subject},{order:[['seq','desc']],cols:['seq','data']}).map(e=>({seq:e.seq,data:JSON.parse(e.data) as Record<string,any>}));
  // A question to people in the item's room nobody answered (as backlog.ts reads it).
  // except: the question about the draft's rounds; with it, none of the hub's about the draft count: a round that
  // only brings it up to its base takes no writer round, and waits for its own question by itself (advance).
- const asked=(repo:string,number:number,except?:number)=>!!db.query(`SELECT q.seq FROM event q WHERE q.subject=?1 AND (?2 IS NULL OR (q.seq<>?2 AND json_extract(q.data,'$.about') IS NULL)) AND q.type='room.message'
-  AND json_extract(q.data,'$.kind')='question' AND EXISTS (SELECT 1 FROM json_each(q.data,'$.mentions') m WHERE m.value NOT IN ('lead','brain'))
-  AND NOT ${repliedSql('q')}
-  LIMIT 1`).get(itemRoom(repo,number),except??null);
+ const asked=(repo:string,number:number,except?:number)=>{
+  const ms=eventsOf('room.message',itemRoom(repo,number));
+  // Messages with a reply (settle.ts, repliedTo): the lead's own word under a question, not given as its answer, is none.
+  const replied=new Set<number>();
+  for(const r of ms)if(typeof r.data.reply_to==='number'&&r.seq>r.data.reply_to&&!((r.data.from?.scope??'')==='lead'&&!['answer','approval.reply'].includes(r.data.kind??'message')))replied.add(r.data.reply_to);
+  return ms.some(q=>(except===undefined||(q.seq!==except&&q.data.about==null))&&q.data.kind==='question'
+   &&Array.isArray(q.data.mentions)&&q.data.mentions.some((m:unknown)=>m!=null&&m!=='lead'&&m!=='brain')&&!replied.has(q.seq));
+ };
  const say=(emit:Emit,repo:string,number:number,text:string)=>{
   const room=itemRoom(repo,number);
   createRoom(emit,store,room,false);
@@ -112,8 +118,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  function conflictAt(d:Draft){
   const rev=latestRevision(db,d.id);
   if(!rev)return null;
-  const e=db.query<{data:string},[number,number]>("SELECT data FROM event WHERE type='draft.conflict' AND json_extract(data,'$.draft')=? AND json_extract(data,'$.revision')=? ORDER BY seq DESC LIMIT 1").get(d.id,rev.n);
-  return e?JSON.parse(e.data) as {base:string,base_sha:string,source:string,detail?:string,revision:number}:null;
+  const e=eventsOf('draft.conflict').find(e=>e.data.draft===d.id&&e.data.revision===rev.n);
+  return e?e.data as {base:string,base_sha:string,source:string,detail?:string,revision:number}:null;
  }
  // Gives the draft its next round where one is due and nothing stands in the way.
  async function advance(id:number){
@@ -123,7 +129,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   if(!rev)return;
   // A writer from this revision already, whatever became of it (a person may have withdrawn it): the round for its
   // reviews was given. One that started on a newer base was to bring it up to date (tried: the latest).
-  const writers=db.query<{id:number,role:string,ref:string,state:string},[number,number]>('SELECT id,role,ref,state FROM task WHERE draft=? AND draft_rev=? AND parent IS NULL ORDER BY id').all(d.id,rev.n).filter(t=>isWriter(t.role));
+  const writers=db.find<{id:number,role:string,ref:string,state:string}>('task',{draft:d.id,draft_rev:rev.n,parent:null},{order:'id',cols:['id','role','ref','state']}).filter(t=>isWriter(t.role));
   const tried=writers.filter(t=>t.ref!==d.base_ref).at(-1);
   const changes=writers.length?null:await changesAt(d),conflict=conflictAt(d);
   if(!changes&&!conflict)return;
@@ -176,7 +182,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  function conflicted(d:Draft,base:string,base_sha:string,source:'pull'|'draft',detail?:string){
   const rev=latestRevision(db,d.id);
   if(!rev)return;
-  const seen=db.query("SELECT 1 FROM event WHERE type='draft.conflict' AND json_extract(data,'$.draft')=? AND json_extract(data,'$.revision')=? AND json_extract(data,'$.base_sha')=?").get(d.id,rev.n,base_sha);
+  const seen=eventsOf('draft.conflict').some(e=>e.data.draft===d.id&&e.data.revision===rev.n&&e.data.base_sha===base_sha);
   if(seen)return;
   store.write(emit=>{
    emit('draft.conflict',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:rev.n,base,base_sha,source,...detail?{detail}:{}},false);
@@ -268,11 +274,11 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   }
   // Once per head: claimed on the hub first, then GitHub's own reviews searched for the marker.
   const claim=store.write(()=>{
-   const was=db.query<{state:string,task:number},[string,number,string]>('SELECT state,task FROM review_post WHERE repo=lower(?) AND number=? AND head=?').get(t.repo,t.number,head);
+   const was=db.get<{state:string,task:number}>('review_post',{repo:t.repo.toLowerCase(),number:t.number,head},{cols:['state','task']});
    if(was?.state==='posted')return false;
    if(was&&was.task!==t.id&&was.state==='posting')return false;
-   db.run(`INSERT INTO review_post (repo,number,head,task,state,created_at,updated_at) VALUES (lower(?),?,?,?,'posting',?,?)
-    ON CONFLICT (repo,number,head) DO UPDATE SET task=excluded.task,state='posting',error=NULL,updated_at=excluded.updated_at`,[t.repo,t.number,head,t.id,store.now(),store.now()]);
+   db.upsert('review_post',{repo:t.repo.toLowerCase(),number:t.number,head,task:t.id,state:'posting',created_at:store.now(),updated_at:store.now()},
+    (_,row)=>({task:row.task,state:'posting',error:null,updated_at:row.updated_at}));
    return true;
   });
   if(!claim)return;
@@ -282,14 +288,13 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const verdict=t.verdict;
   const event=verdict==='changes'&&mode==='request_changes'?'REQUEST_CHANGES':'COMMENT';
   const done=(state:'posted'|'failed',x:{url?:string|null,review?:number|null,error?:string,already?:boolean})=>store.write(emit=>{
-   db.run('UPDATE review_post SET state=?,event=?,review_id=?,url=?,error=?,updated_at=? WHERE repo=lower(?) AND number=? AND head=?',
-    [state,event,x.review??null,x.url??null,x.error??null,store.now(),t.repo,t.number,head]);
+   db.update('review_post',{repo:t.repo.toLowerCase(),number:t.number,head},{state,event,review_id:x.review??null,url:x.url??null,error:x.error??null,updated_at:store.now()});
    emit('review.delivered',subject,{repo:t.repo,number:t.number,head,task:String(t.id),role:t.role,verdict,event,...x.url?{url:x.url}:{},...x.review?{review:x.review}:{},...x.error?{error:x.error}:{},...x.already?{already:true}:{}},false);
    if(state==='posted'&&!x.already)say(emit,t.repo,t.number,`The ${t.role} of task ${t.id} is posted on ${subject} as Kinetic's automated review (${event==='REQUEST_CHANGES'?'requesting changes':'a comment'}) at ${head.slice(0,12)}: ${x.url??''}`);
    if(state==='failed')say(emit,t.repo,t.number,`The hub could not post the ${t.role} of task ${t.id} on ${subject}: ${x.error}.`);
   });
   if(found){done('posted',{url:found.html_url??null,review:found.id??null,already:true});return}
-  const by=db.query<{login:string|null},[number]>('SELECT login FROM attempt WHERE task=? ORDER BY n DESC LIMIT 1').get(t.id)?.login??null;
+  const by=db.get<{login:string|null}>('attempt',{task:t.id},{order:[['n','desc']],cols:['login','n']})?.login??null;
   const v=verdict==='approve'?'approve':verdict==='changes'?'changes requested':verdict==='comment'?'comment (it could not tell)':'none given';
   const body=[`**Kinetic's automated review** of ${head.slice(0,12)}: role \`${t.role}\`, Kinetic task ${t.id}${by?`, run by ${by}'s volunteer agent`:''}.`,
    'This is not a maintainer\'s review: it is what a coding agent found on this head, with the evidence it reported (RAN and CHECKED lines). A maintainer decides.',
@@ -310,7 +315,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // Only Kinetic's own pull requests (opened by its App from a kinetic/task-N branch), ready, not held.
   if(!s.kinetic||!s.ready_to_merge||s.state!=='open'||s.held||!s.author?.endsWith('[bot]')||!s.head.sha)return;
   const subject=`${s.repo}#${number}`,head=s.head.sha;
-  if(db.query("SELECT 1 FROM event WHERE type='action.automerge' AND subject=? AND json_extract(data,'$.head')=?").get(subject,head))return;
+  if(eventsOf('action.automerge',subject).some(e=>e.data.head===head))return;
   try{
    const done=await o.items.merge(s.repo,number,{sha:head});
    store.write(emit=>{
@@ -340,7 +345,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    if(d){drafts.withdraw(d,`No answer is needed any more: the draft is at revision ${data.revision}.`,'refresh');void serial(`draft:${d.id}`,()=>checkBase(d.id))}
   }
   else if(e.type==='room.message'&&data.kind==='answer'&&typeof data.reply_to==='number'){
-   const q=db.query<{draft:number|null},[number]>("SELECT json_extract(data,'$.draft') AS draft FROM event WHERE seq=? AND type='room.message' AND json_extract(data,'$.about')='refresh' AND json_extract(data,'$.passes') IS NULL").get(data.reply_to);
+   const e=db.get<{data:string}>('event',{seq:data.reply_to,type:'room.message'},{cols:['data']}),m=e&&JSON.parse(e.data);
+   const q=m&&m.about==='refresh'&&m.passes==null?{draft:m.draft as number|null}:null;
    if(q?.draft)void serial(`draft:${q.draft}`,()=>advance(q.draft!));
   }
   else if(e.type==='draft.granted'||e.type==='draft.conflict'){
@@ -360,7 +366,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   }
   else if(e.type==='item.closed'&&data.kind==='pr'&&data.merged===true&&typeof data.repo==='string'){
    // The base branch moved: the project's drafts are checked against it.
-   for(const d of db.query<{id:number},[string]>("SELECT id FROM draft WHERE lower(repo)=lower(?) AND state<>'closed' ORDER BY id LIMIT 50").all(data.repo))
+   for(const d of db.find<{id:number}>('draft',{repo:ci(data.repo),state:ne('closed')},{order:'id',limit:50,cols:['id']}))
     void serial(`draft:${d.id}`,()=>checkBase(d.id));
   }
  });
@@ -370,13 +376,13 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // At start: drafts that became ready while the hub was down (or before it published by itself), and those
   // whose base moved meanwhile.
   sweep(){
-   for(const d of db.query<Draft,[]>("SELECT * FROM draft WHERE state<>'closed' ORDER BY id LIMIT 100").all()){
+   for(const d of db.find<Draft>('draft',{state:ne('closed')},{order:'id',limit:100})){
     // Before 1.9 such a round took one of the draft's and people were asked for it: no question any more.
-    const q=d.question===null?null:db.query<{text:string},[number]>("SELECT json_extract(data,'$.text') AS text FROM event WHERE seq=?").get(d.question);
-    if(q?.text.includes('the built-in pipeline wants a round to bring it up to date.'))drafts.withdraw(d,'No answer is needed any more: bringing a draft up to its base takes none of its writer rounds now, and the hub does it by itself.');
+    const q=d.question===null?null:db.get<{data:string}>('event',{seq:d.question},{cols:['data']}),text=q&&JSON.parse(q.data).text;
+    if(typeof text==='string'&&text.includes('the built-in pipeline wants a round to bring it up to date.'))drafts.withdraw(d,'No answer is needed any more: bringing a draft up to its base takes none of its writer rounds now, and the hub does it by itself.');
     void serial(`draft:${d.id}`,async()=>{await checkBase(d.id);await advance(d.id)});
    }
-   for(const d of db.query<{repo:string,number:number},[]>("SELECT repo,number FROM draft WHERE state<>'closed' ORDER BY id").all())
+   for(const d of db.find<{repo:string,number:number}>('draft',{state:ne('closed')},{order:'id',cols:['id','repo','number']}))
     void serial(`publish:${k(d.repo,d.number)}`,()=>autopublish(d.repo,d.number));
   },
   idle:async()=>{while(work.size)await Promise.all([...work])},

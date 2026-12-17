@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, openSync, fsyncSync, closeSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, openSync, fsyncSync, closeSync, cpSync, chmodSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { openRay, NAME, RayError, type Aof, type Column, type Ray, type Table, type Value } from './ray';
@@ -20,6 +20,8 @@ import { TABLES, type Col, type TableSpec } from './tables';
 // parameter as `@name`; parameters are bound as values, never written into source.
 
 const I64_NULL = -9223372036854775808n;
+/** Keys a `select` reads as its own: a column of that name cannot be projected by name. */
+const QUERY_WORDS = new Set(['by', 'from', 'where', 'take', 'asc', 'desc']);
 
 export type Param = number | string | boolean | null | bigint | readonly (number | string)[];
 export type Params = Record<string, Param>;
@@ -35,8 +37,10 @@ export type Cond =
   | { op: 'in'; v: readonly (number | string)[] }
   | { op: 'notin'; v: readonly (number | string)[] }
   | { op: 'gt' | 'ge' | 'lt' | 'le'; v: number | string }
-  | { op: 'like'; v: string };
-export type Where = Record<string, Cond> & { $raw?: { src: string; params?: Params } };
+  | { op: 'like'; v: string }
+  | { op: 'raw'; src: string; params?: Params };
+/** Column conditions, all of which hold; the key `$raw` holds a Rayfall condition (`raw`). */
+export type Where = Record<string, Cond>;
 
 export const ci = (v: string): Cond => ({ op: 'ci', v });
 export const ne = (v: Param): Cond => ({ op: 'ne', v });
@@ -50,8 +54,8 @@ export const lt = (v: number | string): Cond => ({ op: 'lt', v });
 export const le = (v: number | string): Cond => ({ op: 'le', v });
 /** SQL LIKE: `%` any run, `_` one character. Case-sensitive, as Rayforce's `like`. */
 export const like = (v: string): Cond => ({ op: 'like', v });
-/** A Rayfall condition over the table's columns, with its own parameters. */
-export const raw = (src: string, params?: Params): Where => ({ $raw: { src, params } } as Where);
+/** A Rayfall condition over the table's columns, with its own parameters: `{...raw(src,params), col:v}`. */
+export const raw = (src: string, params?: Params): Where => ({ $raw: { op: 'raw', src, params } });
 
 export type Order = string | readonly (readonly [string, 'asc' | 'desc'])[];
 export interface FindOptions { order?: Order; limit?: number; cols?: string[] }
@@ -65,6 +69,8 @@ export function rayLibrary(): string {
 
 let shared: Ray | null = null;
 let databases = 0;
+/** Directories this process has open: a LOCK with this process's pid and not here is a past process's (a container's pid 1 again). */
+const openDirs = new Set<string>();
 /** The process's runtime, started on first use. */
 export function runtime(): Ray {
   if (shared === null) shared = openRay({ library: rayLibrary(), cores: Number(process.env.KINETIC_RAYFORCE_CORES ?? 2) });
@@ -192,19 +198,25 @@ export class Rdb {
   /** The Rayfall selecting the rows of `table` that `where` admits. */
   select(table: string, where: Where = {}, cols?: string[]): { src: string; params: Params } {
     const { cond, params } = this.compileWhere(table, where);
-    const proj = cols && cols.length ? ' ' + cols.map((c) => `${c}: ${c}`).join(' ') : '';
+    const proj = cols && cols.length && !cols.some((c) => QUERY_WORDS.has(c)) ? ' ' + cols.map((c) => `${c}: ${c}`).join(' ') : '';
     const src = cond === null && !proj ? `$${table}` : `(select {from: $${table}${cond === null ? '' : ` where: ${cond}`}${proj}})`;
     return { src, params };
   }
 
   find<T = Row>(table: string, where: Where = {}, options: FindOptions = {}): T[] {
-    let { src, params } = this.select(table, where, options.cols);
+    // Filter, order and limit over whole rows; project last, so an order column need not be among the columns.
+    let { src, params } = this.select(table, where);
     if (options.order !== undefined) {
       const keys: (readonly [string, 'asc' | 'desc'])[] = typeof options.order === 'string' ? [[options.order, 'asc']] : [...options.order];
       for (let i = keys.length - 1; i >= 0; i--) src = `(${keys[i]![1] === 'asc' ? 'xasc' : 'xdesc'} ${src} '${keys[i]![0]})`;
     }
     if (options.limit !== undefined) src = `(do (let r ${src}) (take r (min ${Math.max(0, Math.trunc(options.limit))} (count r))))`;
-    return this.all<T>(src, params, { table });
+    const cols = options.cols ?? [];
+    // `by`, `from`, `where` and the like are the query's own words in a select: such a column is picked after reading.
+    if (cols.length && !cols.some((c) => QUERY_WORDS.has(c))) src = `(select {from: ${src} ${cols.map((c) => `${c}: ${c}`).join(' ')}})`;
+    const rows = this.all<Row>(src, params, { table });
+    if (cols.length && cols.some((c) => QUERY_WORDS.has(c))) return rows.map((r) => Object.fromEntries(cols.map((c) => [c, r[c] ?? null]))) as T[];
+    return rows as T[];
   }
   get<T = Row>(table: string, where: Where, options: Omit<FindOptions, 'limit'> = {}): T | null {
     return this.find<T>(table, where, { ...options, limit: 1 })[0] ?? null;
@@ -228,27 +240,32 @@ export class Rdb {
     };
     for (const [col, c] of Object.entries(where)) {
       if (col === '$raw') {
-        const r = c as unknown as { src: string; params?: Params };
+        const r = c as { op: 'raw'; src: string; params?: Params };
         Object.assign(params, r.params ?? {});
         parts.push(r.src);
         continue;
       }
-      if (!spec.cols.some((x) => x.name === col)) throw new Error(`no such column: ${table}.${col}`);
+      const spec_ = spec.cols.find((x) => x.name === col);
+      if (!spec_) throw new Error(`no such column: ${table}.${col}`);
+      // SQL compares nothing with NULL: <, >, <>, NOT IN and LIKE are false on a null. Rayforce's null
+      // integer is the least value and != holds on it, so a column that may be null is guarded.
+      const guard = (cond: string) => (spec_.notNull ? cond : `(and (not (nil? ${col})) ${cond})`);
       if (c === null || c === undefined) { parts.push(`(nil? ${col})`); continue; }
       if (typeof c !== 'object' || Array.isArray(c)) { parts.push(`(== ${col} ${p(c as Param)})`); continue; }
       const cond = c as Exclude<Cond, Param>;
       switch (cond.op) {
         case 'ci': parts.push(`(== (lower ${col}) ${p(cond.v.toLowerCase())})`); break;
-        case 'ne': parts.push(cond.v === null ? `(not (nil? ${col}))` : `(!= ${col} ${p(cond.v)})`); break;
+        case 'ne': parts.push(cond.v === null ? `(not (nil? ${col}))` : guard(`(!= ${col} ${p(cond.v)})`)); break;
         case 'null': parts.push(`(nil? ${col})`); break;
         case 'notnull': parts.push(`(not (nil? ${col}))`); break;
         case 'in': parts.push(cond.v.length === 0 ? '(== 0 1)' : `(in ${col} ${p(cond.v)})`); break;
-        case 'notin': parts.push(cond.v.length === 0 ? '(== 0 0)' : `(not (in ${col} ${p(cond.v)}))`); break;
-        case 'gt': parts.push(`(> ${col} ${p(cond.v)})`); break;
-        case 'ge': parts.push(`(>= ${col} ${p(cond.v)})`); break;
-        case 'lt': parts.push(`(< ${col} ${p(cond.v)})`); break;
-        case 'le': parts.push(`(<= ${col} ${p(cond.v)})`); break;
-        case 'like': parts.push(`(like ${col} ${p(likePattern(cond.v))})`); break;
+        case 'notin': parts.push(cond.v.length === 0 ? guard('(== 0 0)') : guard(`(not (in ${col} ${p(cond.v)}))`)); break;
+        case 'gt': parts.push(guard(`(> ${col} ${p(cond.v)})`)); break;
+        case 'ge': parts.push(guard(`(>= ${col} ${p(cond.v)})`)); break;
+        case 'lt': parts.push(guard(`(< ${col} ${p(cond.v)})`)); break;
+        case 'le': parts.push(guard(`(<= ${col} ${p(cond.v)})`)); break;
+        case 'like': parts.push(guard(`(like ${col} ${p(likePattern(cond.v))})`)); break;
+        case 'raw': throw new Error('a raw condition goes under the key $raw');
       }
     }
     const cond = parts.length === 0 ? null : parts.length === 1 ? parts[0]! : `(and ${parts.join(' ')})`;
@@ -500,10 +517,39 @@ export class Rdb {
     return typeof v === 'number' ? v : 0;
   }
 
+  /** One process writes a database: the LOCK file names it while it lives. */
+  private lock(dir: string): void {
+    const file = join(dir, 'LOCK');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        writeFileSync(file, `${process.pid}\n`, { flag: 'wx', mode: 0o600 });
+        openDirs.add(dir);
+        return;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        const pid = Number(readFileSync(file, 'utf8').trim());
+        let alive = false;
+        if (pid === process.pid) alive = openDirs.has(dir);
+        else if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 0); alive = true; } catch (e) { alive = (e as NodeJS.ErrnoException).code === 'EPERM'; } }
+        if (alive) throw new Error(`the database ${dir} is in use by process ${pid}`);
+        rmSync(file, { force: true });
+      }
+    }
+    throw new Error(`the database ${dir} could not be locked`);
+  }
+
   private openDir(dir: string): void {
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    this.lock(dir);
     const current = join(dir, 'CURRENT');
-    this.gen = existsSync(current) ? Number(readFileSync(current, 'utf8').trim()) : 0;
+    // A new database is generation 0: its tables, empty, live in memory and its AOF holds what comes;
+    // the first checkpoint writes them.
+    if (!existsSync(current)) {
+      mkdirSync(join(dir, 'gen-0'), { recursive: true });
+      writeFileSync(join(dir, 'CURRENT.tmp'), '0\n', { mode: 0o600 });
+      renameSync(join(dir, 'CURRENT.tmp'), current);
+    }
+    this.gen = Number(readFileSync(current, 'utf8').trim());
     const genDir = join(dir, `gen-${this.gen}`);
     for (const spec of Object.values(TABLES)) {
       const at = join(genDir, spec.name);
@@ -545,7 +591,9 @@ export class Rdb {
     const stage = join(this.dir, `.stage-${next}`);
     rmSync(stage, { recursive: true, force: true });
     mkdirSync(stage, { recursive: true });
-    for (const spec of Object.values(TABLES)) {
+    // An empty table is not written: opening makes a table it does not find, empty.
+    const written = Object.values(TABLES).filter((spec) => this.count(spec.name) > 0);
+    for (const spec of written) {
       this.ray.run(`(.db.splayed.set "${join(stage, spec.name)}/" ${this.t(spec.name)} "${join(stage, 'sym')}")`);
     }
     const genDir = join(this.dir, `gen-${next}`);
@@ -568,7 +616,7 @@ export class Rdb {
     this.sinceCheckpoint = 0;
     this.pendingCheckpoint = false;
     // Map the tables just written: memory goes back to the files.
-    for (const spec of Object.values(TABLES)) this.ray.run(`(set ${this.t(spec.name)} (.db.splayed.get "${join(genDir, spec.name)}/" "${join(genDir, 'sym')}"))`);
+    for (const spec of written) this.ray.run(`(set ${this.t(spec.name)} (.db.splayed.get "${join(genDir, spec.name)}/" "${join(genDir, 'sym')}"))`);
   }
 
   /** Checkpoints when enough has been written since the last one. Called between transactions. */
@@ -576,11 +624,44 @@ export class Rdb {
     if (this.pendingCheckpoint && this.depth === 0) this.checkpoint();
   }
 
+  /**
+   * Replaces a table's rows, outside any transaction and the AOF: for importing a database whole,
+   * followed by a checkpoint. The rows are checked as inserts are.
+   */
+  load(table: string, rows: Row[]): void {
+    if (this.depth > 0) throw new Error('load may not run inside a transaction');
+    const spec = this.spec(table);
+    const full = rows.map((r) => this.check(spec, Object.fromEntries(spec.cols.map((c) => [c.name, r[c.name] === undefined ? (c.default ?? null) : r[c.name]]))));
+    this.ray.bind(this.t(table), columnsOf(spec, full));
+    if (spec.autoinc) this.counters.set(spec.name, this.maxOf(spec.name, spec.autoinc));
+  }
+
+  /** A copy of the database as of now in `target` (a new directory), openable as a database. */
+  backup(target: string): { bytes: number; generation: number } {
+    if (this.dir === null) throw new Error('a database in memory has no files to back up');
+    if (existsSync(target)) throw new Error(`${target} already exists`);
+    this.checkpoint();
+    const partial = `${target}.partial-${process.pid}`;
+    rmSync(partial, { recursive: true, force: true });
+    mkdirSync(partial, { recursive: true, mode: 0o700 });
+    try {
+      cpSync(join(this.dir, `gen-${this.gen}`), join(partial, `gen-${this.gen}`), { recursive: true });
+      writeFileSync(join(partial, 'CURRENT'), `${this.gen}\n`, { mode: 0o600 });
+      chmodSync(partial, 0o700);
+      renameSync(partial, target);
+    } finally {
+      rmSync(partial, { recursive: true, force: true });
+    }
+    const size = (p: string): number => readdirSync(p, { withFileTypes: true }).reduce((n, d) => n + (d.isDirectory() ? size(join(p, d.name)) : Bun.file(join(p, d.name)).size), 0);
+    return { bytes: size(target), generation: this.gen };
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
     this.aof?.close();
     this.aof = null;
+    if (this.dir !== null) { rmSync(join(this.dir, 'LOCK'), { force: true }); openDirs.delete(this.dir); }
     for (const spec of Object.values(TABLES)) this.ray.run(`(set ${this.t(spec.name)} null)`);
   }
 }

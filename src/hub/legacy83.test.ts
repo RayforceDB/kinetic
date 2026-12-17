@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
-import {migrate} from './schema';
+import {oneOf,Rdb} from './rdb';
+import {seed} from './seed';
 import {DAY,JOURNAL_DAYS,prune} from './retention';
 import {store} from './store';
 import {coordinator} from './coordinator';
@@ -11,7 +11,7 @@ import {fakeGitHub} from './testing';
 const repo='octo/project',original=`https://github.com/${repo}/pull/10`,child=`https://github.com/${repo}/pull/11`;
 const patch='diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n';
 function fixture(afterCommit?:(gh:ReturnType<typeof fakeGitHub>)=>void){
- const db=new Database(':memory:');migrate(db);
+ const db=new Rdb();seed(db);
  const gh=fakeGitHub(),head=gh.addRepo(9,{id:100,full_name:repo,files:{a:'old\n'}});
  const fetch=(async(input:string,init:RequestInit={})=>{
   const r=await gh.fetch(input,init);
@@ -26,15 +26,16 @@ function fixture(afterCommit?:(gh:ReturnType<typeof fakeGitHub>)=>void){
  const follow={number:11,title:'Follow-up to #10',labels:[],user,body:`Follows up on #10.\n\n${marker(2)}`,
   pr:{head,headRef:branchName(2),base:branchName(1)}};
  items.push(follow);
- db.run('INSERT INTO projects(repo_id,full_name,installation_id,active,synced_at) VALUES(100,?,9,1,0)',[repo]);
- db.run(`INSERT INTO task(id,repo,kind,number,ref,target,role,title,state,patch,pull_url,published_at,created_at,ended_at) VALUES
-  (1,?,'issue',6,?,'main','fix','Original','done','',?,1,1,1),
-  (2,?,'pr',10,?,?,'fix','Correction','done',?,NULL,NULL,1,?)`,[repo,head,original,repo,head,branchName(1),patch,Date.now()]);
- db.run("INSERT INTO attempt(task,n,node,account,login,assigned_at,outcome) VALUES(2,1,'n',7,'alice',1,'done')");
+ db.insert('projects',{repo_id:100,full_name:repo,installation_id:9,active:1,synced_at:0});
+ db.insert('task',{id:1,repo,kind:'issue',number:6,ref:head,target:'main',role:'fix',title:'Original',state:'done',patch:'',pull_url:original,published_at:1,created_at:1,ended_at:1});
+ db.insert('task',{id:2,repo,kind:'pr',number:10,ref:head,target:branchName(1),role:'fix',title:'Correction',state:'done',patch,pull_url:null,published_at:null,created_at:1,ended_at:Date.now()});
+ db.insert('attempt',{task:2,n:1,node:'n',account:7,login:'alice',assigned_at:1,outcome:'done'});
  const restart=(delays:number[]=[])=>{const s=store(db),coord=coordinator(s);return {...publisher(s,coord,app,()=>{},{delays}),coord}};
- const receipts=()=>db.query<{data:string},[]>("SELECT data FROM event WHERE subject='2' AND type='task.published' ORDER BY seq").all().map(e=>JSON.parse(e.data));
+ const receipts=()=>db.find<{data:string}>('event',{subject:'2',type:'task.published'},{order:'seq',cols:['data']}).map(e=>JSON.parse(e.data));
+ // The room messages about task 2 (data.task).
+ const messages=()=>db.find<{seq:number,data:string}>('event',{type:'room.message'},{order:'seq',cols:['seq','data']}).map(e=>({seq:e.seq,...JSON.parse(e.data)})).filter(e=>e.task===2);
  const writes=()=>gh.calls.filter(c=>/^(POST|PATCH|DELETE) .*\/(git\/|pulls$)/.test(c));
- return {db,gh,items,follow,restart,receipts,writes};
+ return {db,gh,items,follow,restart,receipts,messages,writes};
 }
 
 for(const posted of [false,true])test(`legacy child: recover pull receipt with comment ${posted?'already published':'outstanding'}`,async()=>{
@@ -42,7 +43,7 @@ for(const posted of [false,true])test(`legacy child: recover pull receipt with c
  try{
   if(posted){
    items[1]={...follow,state:'closed'};
-   db.run("UPDATE task SET comment_url='saved',published_at=42 WHERE id=2");
+   db.update('task',{id:2},{comment_url:'saved',published_at:42});
   }
   const p=restart();await p.pending();
   expect(p.coord.task(2)).toMatchObject({pull_url:child,correction:null,correction_sha:null,corrected_at:null,publish_error:null});
@@ -93,7 +94,7 @@ test('empty lookup still allows one attributed correction, never a new child',as
 test('startup with a saved comment is receipt-only, even after a lookup failure',async()=>{
  const {db,gh,items,restart,writes,receipts}=fixture();
  try{
-  db.run("UPDATE task SET comment_url='saved',published_at=42 WHERE id=2");
+  db.update('task',{id:2},{comment_url:'saved',published_at:42});
   gh.limits.fail={call:`GET /repos/${repo}/pulls?`,status:502,times:1};
   await restart().pending();
   items.pop();const p=restart();await p.pending();
@@ -103,28 +104,28 @@ test('startup with a saved comment is receipt-only, even after a lookup failure'
 });
 
 test('a reopened writer reports its new patch without automatically pushing it',async()=>{
- const {db,items,restart,writes}=fixture();
+ const {db,items,restart,writes,messages}=fixture();
  try{
   items.pop(); // no existing follow-up pull request
   const p=restart();
   p.coord.reopen(2);
-  db.run("UPDATE task SET state='done',attempts=2,output='New output' WHERE id=2");
+  db.update('task',{id:2},{state:'done',attempts:2,output:'New output'});
   await p.pending();
   await p.publish(2,'first');
   expect(writes()).toEqual([]);
-  expect(db.query("SELECT json_extract(data,'$.text') AS text FROM event WHERE type='room.message' AND json_extract(data,'$.task')=2").all()).toEqual([{text:'New output'}]);
+  expect(messages().map(e=>({text:e.text??null}))).toEqual([{text:'New output'}]);
  }finally{db.close()}
 });
 
 for(const when of ['timer','restart','reopened again'] as const)test(`failed explicit correction on a reopened writer: ${when}`,async()=>{
- const {db,gh,items,restart,writes,receipts}=fixture();
+ const {db,gh,items,restart,writes,receipts,messages}=fixture();
  try{
   items.pop();
-  db.run("UPDATE task SET published_at=42,comment_url='saved' WHERE id=2");
+  db.update('task',{id:2},{published_at:42,comment_url:'saved'});
   const p=restart(when==='timer'?[20]:[]);
   const redo=async()=>{
    p.coord.reopen(2);
-   db.run("UPDATE task SET state='done',attempts=attempts+1,ended_at=? WHERE id=2",[Date.now()]);
+   db.update('task',{id:2},t=>({state:'done',attempts:t.attempts+1,ended_at:Date.now()}));
    await p.publish(2,'first');
   };
   await redo();
@@ -146,7 +147,7 @@ for(const when of ['timer','restart','reopened again'] as const)test(`failed exp
   await restart().pending();await p.republish(2);
   expect(receipts()).toHaveLength(1);
   expect(writes().filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
-  expect(db.query("SELECT seq FROM event WHERE type='room.message' AND json_extract(data,'$.task')=2").all()).toHaveLength(1);
+  expect(messages()).toHaveLength(1);
  }finally{db.close()}
 });
 
@@ -154,8 +155,8 @@ for(const receipt of ['legacy pull','pending correction','new correction','exist
  const {db,gh,items,restart,receipts}=fixture();
  try{
   const p=restart(),s=store(db),replacement=patch.replace('+new','+replacement');
-  db.run('UPDATE task SET attempts=1 WHERE id=2');
-  if(receipt.includes('issue'))db.run("UPDATE task SET kind='issue',target='main' WHERE id=2");
+  db.update('task',{id:2},{attempts:1});
+  if(receipt.includes('issue'))db.update('task',{id:2},{kind:'issue',target:'main'});
   if(!['legacy pull','existing issue pull'].includes(receipt))items.pop();
   if(receipt==='existing issue branch')gh.refs.set(`${repo} ${branchName(2)}`,p.coord.task(2)!.ref);
   if(receipt==='pending correction'){
@@ -168,7 +169,7 @@ for(const receipt of ['legacy pull','pending correction','new correction','exist
   p.coord.reopen(2);
   const now=Date.now();
   s.write(emit=>{
-   db.run("UPDATE task SET state='done',attempts=2,patch=?,ended_at=? WHERE id=2",[replacement,now]);
+   db.update('task',{id:2},{state:'done',attempts:2,patch:replacement,ended_at:now});
    emit('task.journal','2',{attempt:2,n:1,entries:['replacement']},false);
    emit('task.done','2',{attempt:2});
   });
@@ -179,7 +180,7 @@ for(const receipt of ['legacy pull','pending correction','new correction','exist
   else expect(p.coord.task(2)!.publish_error).toBeNull();
   prune(db,now+JOURNAL_DAYS*DAY);
   const fresh=receipt.startsWith('new');
-  expect(db.query('SELECT patch,compacted FROM task WHERE id=2').get()).toEqual({patch:fresh?'':replacement,compacted:fresh?1:0});
+  expect(db.get('task',{id:2},{cols:['patch','compacted']})).toEqual({patch:fresh?'':replacement,compacted:fresh?1:0});
   expect(s.since(0,1,{types:['task.journal']})[0]!.data.entries).toEqual(fresh?[]:['replacement']);
  }finally{db.close()}
 });
@@ -189,11 +190,11 @@ for(const same of [false,true])test(`pending correction after restart belongs to
  try{
   items.pop();
   const p=restart(),s=store(db),now=Date.now(),replacement=patch.replace('+new','+replacement');
-  db.run('UPDATE task SET attempts=1 WHERE id=2');
+  db.update('task',{id:2},{attempts:1});
   const redo=()=>{
    p.coord.reopen(2);
    s.write(emit=>{
-    db.run("UPDATE task SET state='done',attempts=2,patch=?,ended_at=? WHERE id=2",[replacement,now]);
+    db.update('task',{id:2},{state:'done',attempts:2,patch:replacement,ended_at:now});
     emit('task.done','2',{attempt:2});
    });
   };
@@ -235,7 +236,7 @@ for(const race of ['closed','push','head','branch','repository'])test(`correctio
 for(const failure of ['superseded','transport'])test(`a late ${failure} failure cannot report, skip or schedule a retry for the replacement`,async()=>{
  const {db,items,restart,writes}=fixture(()=>{
   p.coord.reopen(2);
-  db.run("UPDATE task SET state='done',attempts=2,patch='replacement' WHERE id=2");
+  db.update('task',{id:2},{state:'done',attempts:2,patch:'replacement'});
   if(failure==='transport')throw Error('response lost');
  });
  const p=restart([1000]);
@@ -243,7 +244,7 @@ for(const failure of ['superseded','transport'])test(`a late ${failure} failure 
   items.pop();
   await p.publish(2,'first');
   expect(p.coord.task(2)).toMatchObject({patch:'replacement',publish_error:null,publish_tries:0,correction:null,correction_sha:null});
-  expect(db.query("SELECT type FROM event WHERE type IN ('room.message','task.publish_skipped','task.publish_failed')").all()).toEqual([]);
+  expect(db.find('event',{type:oneOf(['room.message','task.publish_skipped','task.publish_failed'])},{cols:['type']})).toEqual([]);
   expect(writes().filter(c=>c.startsWith('PATCH '))).toEqual([]);
  }finally{p.stop();db.close()}
 });

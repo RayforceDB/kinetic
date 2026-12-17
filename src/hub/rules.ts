@@ -7,6 +7,7 @@ import type {Emit,Store} from './store';
 import {latestRevision,liveDraft,draftOfPull,draftById,roundsUsed,type Draft,type Revision} from './drafts';
 import {ruleOff,rulesOffHubWide} from './settings';
 import {catalogRule} from './rule-catalog';
+import {ci,ne,oneOf} from './rdb';
 
 // Only a writer can satisfy a rule with its own correction. Whether a role writes is its kind in
 // the catalog (catalog.ts), and for roles outside it the names that meant a writer before (revise,
@@ -114,11 +115,13 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  const roundsSpent=(d:Draft)=>roundsUsed(db,d.id)>=draftRounds+d.granted;
  type Row={name:string,project:string,spec:string,version:number,updated_at:number,builtin?:string|null};
  const fromRow=(r:Row):Rule=>{const s=JSON.parse(r.spec) as RuleSpec;return {name:r.name,project:r.project||null,on:s.on,roles:s.roles,when:s.when??{},version:r.version,updated_at:r.updated_at,...r.builtin?{builtin:true}:{}}};
- const one=(name:string,project:string)=>db.query<Row,[string,string]>('SELECT * FROM rule WHERE name=? AND lower(project)=lower(?)').get(name,project);
- const projectName=(repo:string)=>db.query<{full_name:string},[string]>('SELECT full_name FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.full_name??null;
+ const one=(name:string,project:string)=>db.get<Row>('rule',{name,project:ci(project)});
+ const projectName=(repo:string)=>db.get<{full_name:string}>('projects',{full_name:ci(repo),active:1},{cols:['full_name']})?.full_name??null;
+ // Rules by name, a project's own before the hub-wide one (ORDER BY name,project DESC), or (asc) the hub-wide first.
+ const sorted=(dir:'asc'|'desc')=>db.find<Row>('rule',{},{order:[['name','asc'],['project',dir]]});
  // The rules that apply in a repository: its own, and the hub-wide ones it has no rule of the same name for.
  function applying(repo:string):Rule[]{
-  const rows=db.query<Row,[string]>("SELECT * FROM rule WHERE project='' OR lower(project)=lower(?) ORDER BY name,project DESC").all(repo);
+  const rows=sorted('desc').filter(r=>r.project===''||r.project.toLowerCase()===repo.toLowerCase());
   const out=new Map<string,Rule>();
   for(const r of rows)if(!out.has(r.name))out.set(r.name,fromRow(r));
   // A rule turned off for the project or the hub (settings.ts) does not apply there.
@@ -126,12 +129,15 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  }
  // rule_task.rule: NAME, or NAME@owner/repo for a project's rule.
  const key=(r:{name:string,project:string|null})=>`${r.name}${r.project?'@'+r.project.toLowerCase():''}`;
- const stats=(r:{name:string,project:string|null})=>db.query<{fired:number,last:number|null},[string]>('SELECT COUNT(*) AS fired,max(created_at) AS last FROM rule_task WHERE rule=?').get(key(r))!;
+ const stats=(r:{name:string,project:string|null})=>{
+  const at=db.find<{created_at:number}>('rule_task',{rule:key(r)},{cols:['created_at']}).map(x=>x.created_at);
+  return {fired:at.length,last:at.length?Math.max(...at):null};
+ };
 
  // The files a pull request changes, for when.paths; null when GitHub cannot say.
  async function changedFiles(repo:string,number:number):Promise<string[]|null>{
   if(!app)return null;
-  const inst=db.query<{installation_id:number},[string]>('SELECT installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.installation_id;
+  const inst=db.get<{installation_id:number}>('projects',{full_name:ci(repo),active:1},{cols:['installation_id']})?.installation_id;
   if(!inst)return null;
   const out:string[]=[];
   try{
@@ -174,7 +180,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   for(const r of rule.roles){
    if(!coord.role(r.role,i.repo)){skipped.push({role:r.role,reason:'no-role'});continue}
    // A held draft (draft_hold): no writer opens on it by itself until a person releases it.
-   if(i.kind==='issue'&&isWriter(r.role)&&db.query('SELECT 1 FROM pr_hold WHERE repo=lower(?) AND number=?').get(i.repo,i.number)){skipped.push({role:r.role,reason:'held'});continue}
+   if(i.kind==='issue'&&isWriter(r.role)&&db.exists('pr_hold',{repo:i.repo.toLowerCase(),number:i.number})){skipped.push({role:r.role,reason:'held'});continue}
    // A head the pull request has moved past (a late webhook, a slow read): the newer head's work stands.
    const now=i.kind==='pr'?coord.currentHead(i.repo,i.number):null;
    if(now&&now!==head){skipped.push({role:r.role,reason:'older-head'});continue}
@@ -186,12 +192,12 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     // Bringing it up to its base is once per attempt, which the pipeline counts (pipeline.ts), not once per revision.
     const refresh=isWriter(r.role)?i.opening.refresh:undefined;
     if(refresh&&coord.liveTasks(i.repo,i.number).some(t=>isWriter(t.role))){skipped.push({role:r.role,reason:'exists'});continue}
-    const at=refresh?null:db.query<{id:number},[number,number,string]>("SELECT id FROM task WHERE draft=? AND draft_rev=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(d.id,rev.n,r.role);
+    const at=refresh?null:db.get<{id:number}>('task',{draft:d.id,draft_rev:rev.n,role:r.role,parent:null,state:oneOf(['open','assigned','waiting','done'])},{order:[['id','desc']],cols:['id']});
     if(at){skipped.push({role:r.role,reason:'exists',task:String(at.id)});continue}
-    const key2=`draft:${d.id}:${rev.n}`+(refresh?`:${refresh.ref}:${db.query<{n:number},[number]>('SELECT coalesce(max(id),0) AS n FROM task WHERE draft=?').get(d.id)!.n}`:'');
-    if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND head=?').get(i.repo,i.number,r.role,key2)){skipped.push({role:r.role,reason:'exists'});continue}
+    const key2=`draft:${d.id}:${rev.n}`+(refresh?`:${refresh.ref}:${db.get<{id:number}>('task',{draft:d.id},{order:[['id','desc']],cols:['id']})?.id??0}`:'');
+    if(db.exists('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head:key2})){skipped.push({role:r.role,reason:'exists'});continue}
     const t=coord.open({...i.opening,role:r.role});
-    db.run('INSERT OR IGNORE INTO rule_task (repo,number,role,head,task,rule,created_at) VALUES (lower(?),?,?,?,?,?,?)',[i.repo,i.number,r.role,key2,t.id,key(rule),store.now()]);
+    db.insert('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head:key2,task:t.id,rule:key(rule),created_at:store.now()},{or:'ignore'});
     configure(t,r,rule,trigger,rev.n);
     opened.push(String(t.id));
     continue;
@@ -199,13 +205,13 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    // Never the same work twice: a task for this item, role and head (for an issue, any live or finished one) is enough.
    // A writer's correction is its own work, but never a review of the resulting head.
    const had=i.kind==='pr'
-    ?db.query<WriterReceipt&Pick<Task,'id'|'ref'>,[string,number,string,string]>("SELECT id,role,ref,state,stale_at,correction_sha,correction FROM task WHERE lower(repo)=lower(?1) AND number=?2 AND kind='pr' AND role=?3 AND (ref=?4 OR correction_sha=?4) AND parent IS NULL ORDER BY id DESC").all(i.repo,i.number,r.role,head)
-      .find(t=>t.ref===head||writerAtHead(t,head))
-    :db.query<{id:number},[string,number,string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting','done') ORDER BY id DESC LIMIT 1").get(i.repo,i.number,r.role);
+    ?db.find<WriterReceipt&Pick<Task,'id'|'ref'>>('task',{repo:ci(i.repo),number:i.number,kind:'pr',role:r.role,parent:null},{order:[['id','desc']],cols:['id','role','ref','state','stale_at','correction_sha','correction']})
+      .filter(t=>t.ref===head||t.correction_sha===head).find(t=>t.ref===head||writerAtHead(t,head))
+    :db.get<{id:number}>('task',{repo:ci(i.repo),number:i.number,role:r.role,parent:null,state:oneOf(['open','assigned','waiting','done'])},{order:[['id','desc']],cols:['id']});
    if(had){skipped.push({role:r.role,reason:'exists',task:String(had.id)});continue}
-   if(db.query('SELECT 1 FROM rule_task WHERE repo=lower(?) AND number=? AND role=? AND head=?').get(i.repo,i.number,r.role,head)){skipped.push({role:r.role,reason:'exists'});continue}
+   if(db.exists('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head})){skipped.push({role:r.role,reason:'exists'});continue}
    const t=coord.open({...i.opening,role:r.role});
-   db.run('INSERT OR IGNORE INTO rule_task (repo,number,role,head,task,rule,created_at) VALUES (lower(?),?,?,?,?,?,?)',[i.repo,i.number,r.role,head,t.id,key(rule),store.now()]);
+   db.insert('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head,task:t.id,rule:key(rule),created_at:store.now()},{or:'ignore'});
    configure(t,r,rule,trigger,null);
    opened.push(String(t.id));
   }
@@ -219,7 +225,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  const api={
   // off: turned off for the hub, or (with project) for that project.
   list(project?:string|null):(Rule&{fired:number,last_fired_at:number|null,off:boolean})[]{
-   const rows=db.query<Row,[string|null]>("SELECT * FROM rule WHERE ?1 IS NULL OR project='' OR lower(project)=lower(?1) ORDER BY name,project").all(project??null);
+   const rows=sorted('asc').filter(r=>!project||r.project===''||r.project.toLowerCase()===project.toLowerCase());
    const hubOff=new Set(rulesOffHubWide(db));
    return rows.map(fromRow).map(r=>{const s=stats(r);return {...r,fired:s.fired,last_fired_at:s.last,off:project?ruleOff(db,project,r.name):hubOff.has(r.name)}});
   },
@@ -237,8 +243,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     const version=(one(name,scope)?.version??0)+1;
     // Defined by someone: theirs from now on, also over a built-in rule of the same name (an override the catalog leaves alone).
     const overrides=!scope&&!!one(name,'')?.builtin;
-    db.run('INSERT INTO rule (name,project,spec,version,updated_at,builtin) VALUES (?,?,?,?,?,NULL) ON CONFLICT (name,project) DO UPDATE SET spec=excluded.spec,version=excluded.version,updated_at=excluded.updated_at,builtin=NULL',
-     [name,scope,JSON.stringify(s),version,store.now()]);
+    db.upsert('rule',{name,project:scope,spec:JSON.stringify(s),version,updated_at:store.now(),builtin:null});
     emit('rule.defined',name,{...scope?{project:scope}:{},...s,version,...overrides?{overrides:'builtin'}:{},...by?{by}:{}});
     return api.get(name,scope)!;
    });
@@ -251,11 +256,11 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     if(c&&r.builtin)throw new Refused('invalid',`${name} is a built-in rule: the hub installs it at every start. Turn it off instead, for a project (project_set {repo, rules: {${name}: "off"}}) or for the hub (kinetic-hub rule off ${name}), or define a rule of the same name to override it`);
     if(c){
      // Removing an override brings the built-in rule back.
-     db.run("UPDATE rule SET spec=?,version=version+1,updated_at=?,builtin=? WHERE name=? AND project=''",[JSON.stringify(c.spec),store.now(),'restored',name]);
+     db.update('rule',{name,project:''},x=>({spec:JSON.stringify(c.spec),version:x.version+1,updated_at:store.now(),builtin:'restored'}));
      emit('rule.defined',name,{...c.spec,version:r.version+1,builtin:true,...by?{by}:{}});
      return true;
     }
-    db.run('DELETE FROM rule WHERE name=? AND project=?',[r.name,r.project]);
+    db.delete('rule',{name:r.name,project:r.project});
     emit('rule.removed',name,{...r.project?{project:r.project}:{},...by?{by}:{}});
     return true;
    });
@@ -318,15 +323,15 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     // Only the head the pull request is at now makes others stale, never an older one told late.
     const now=coord.currentHead(repo,number);
     if(now&&now!==head)return 0;
-    const rows=db.query<WriterReceipt&Pick<Task,'id'|'ref'>,[string,number,string]>("SELECT id,role,ref,state,stale_at,correction_sha,correction FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL AND state='done' AND ref<>?3 AND stale_at IS NULL").all(repo,number,head)
+    const rows=db.find<WriterReceipt&Pick<Task,'id'|'ref'>>('task',{repo:ci(repo),number,kind:'pr',parent:null,state:'done',ref:ne(head),stale_at:null},{cols:['id','role','ref','state','stale_at','correction_sha','correction']})
      .filter(t=>!writerAtHead(t,head));
     for(const t of rows){
-     db.run('UPDATE task SET stale_at=? WHERE id=?',[store.now(),t.id]);
+     db.update('task',{id:t.id},{stale_at:store.now()});
      emit('task.stale',String(t.id),{repo,number,ref:t.ref,head},true);
     }
     // Publication and synchronize can arrive in either order. If the receipt
     // came first, the corrected head is now current and can accept its chains.
-    for(const t of db.query<Task,[string,number,string]>("SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND correction_sha=? AND correction='pushed' AND stale_at IS NULL").all(repo,number,head))runChain(t);
+    for(const t of db.find<Task>('task',{repo:ci(repo),number,kind:'pr',correction_sha:head,correction:'pushed',stale_at:null}))runChain(t);
     return rows.length;
    });
   },
@@ -335,7 +340,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    if(t.parent!==null||t.state!=='done'||t.stale_at!==null)return [];
    const trigger=`task.done:${t.role}`;
    if(!api.wants(t.repo,[trigger]))return [];
-   const item=db.query<{kind:string,author:string|null,labels:string,state:string,draft:number,url:string,head:string|null},[string,number]>('SELECT * FROM item WHERE lower(repo)=lower(?) AND number=?').get(t.repo,t.number);
+   const item=db.get<{kind:string,author:string|null,labels:string,state:string,draft:number,url:string,head:string|null}>('item',{repo:ci(t.repo),number:t.number});
    if(item?.state==='closed')return [];
    let ref=t.ref;
    if(app&&t.kind==='pr'&&t.patch.trim()&&!t.pull_url&&t.correction!=='skipped'){
@@ -351,7 +356,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   },
   // What an issue's draft is: the item rules see for draft.revised and draft_status.
   draftItem(d:Draft,rev:Revision):Omit<RuleItem,'opening'>&{opening:Omit<Opening,'role'>|null}{
-   const item=db.query<{labels:string,url:string,author:string|null,title:string},[string,number]>('SELECT labels,url,author,title FROM item WHERE lower(repo)=lower(?) AND number=?').get(d.repo,d.number);
+   const item=db.get<{labels:string,url:string,author:string|null,title:string}>('item',{repo:ci(d.repo),number:d.number},{cols:['labels','url','author','title']});
    const t=coord.task(rev.task);
    return {repo:d.repo,kind:'issue',number:d.number,head:null,base:d.base,draft:false,bot:!!item?.author?.endsWith('[bot]'),labels:item?JSON.parse(item.labels):[],
     url:item?.url??`https://github.com/${d.repo}/issues/${d.number}`,files:JSON.parse(rev.files) as string[],

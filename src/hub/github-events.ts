@@ -6,6 +6,7 @@ import {readText} from './http';
 import {applyRepos,dropInstallation,isPaused,listProjects,syncProjects,type ProjectsDefault} from './registry';
 import {ITEM_EVENTS,itemEvents} from './item-events';
 import type {Store} from './store';
+import {ci,notNull,oneOf} from './rdb';
 import {isReview,type Rules,type RuleItem} from './rules';
 
 // What GitHub tells the hub: the GitHub App's webhooks, verified with the webhook
@@ -52,7 +53,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  const items=itemEvents(store,coord,app,log);
  const reply=(status:number,value:unknown={})=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
  const labelsOf=(item:Record<string,any>)=>Array.isArray(item.labels)?item.labels.map((l:any)=>typeof l==='string'?l:l?.name):[];
- const active=(repoId:unknown)=>posInt(repoId)&&!!db.query('SELECT 1 FROM projects WHERE repo_id=? AND active=1').get(repoId);
+ const active=(repoId:unknown)=>posInt(repoId)&&db.exists('projects',{repo_id:repoId,active:1});
 
  function changed({added,removed}:{added:string[],removed:string[]}){
   for(const r of removed)coord.removeProject(r);
@@ -253,21 +254,24 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   if(!project)return {opened:0,cancelled:0};
   const inst=project.installationId;
   // The live tasks as the scan starts: only these can be found stale by it.
-  const before=db.query<{id:number},[string]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND parent IS NULL AND state IN ('open','assigned','waiting')").all(project.fullName).map(t=>t.id);
+  const before=db.find<{id:number}>('task',{repo:ci(project.fullName),parent:null,state:oneOf(['open','assigned','waiting'])},{cols:['id']}).map(t=>t.id);
   // Open pull requests Kinetic finished work on, with no live task: a push missed on one makes that
   // work stale and fires the synchronize rules (missedPush). The newest 100 the hub knows the head of.
-  const finishedOn=paused(project.fullName)?[]:db.query<{number:number},[string]>(`SELECT i.number FROM item i WHERE lower(i.repo)=lower(?1) AND i.kind='pr' AND i.state='open' AND i.head IS NOT NULL
-   AND EXISTS (SELECT 1 FROM task t WHERE lower(t.repo)=lower(?1) AND t.number=i.number AND t.parent IS NULL)
-   AND NOT EXISTS (SELECT 1 FROM task t WHERE lower(t.repo)=lower(?1) AND t.number=i.number AND t.parent IS NULL AND t.state IN ('open','assigned','waiting'))
-   ORDER BY i.updated_at DESC LIMIT 100`).all(project.fullName).map(r=>r.number);
+  const finishedOn=paused(project.fullName)?[]:(()=>{
+   const worked=new Set<number>(),live=new Set<number>();
+   for(const t of db.find<{number:number,state:string}>('task',{repo:ci(project.fullName),parent:null},{cols:['number','state']})){worked.add(t.number);if(['open','assigned','waiting'].includes(t.state))live.add(t.number)}
+   return db.find<{number:number}>('item',{repo:ci(project.fullName),kind:'pr',state:'open',head:notNull},{order:[['updated_at','desc']],cols:['number','updated_at']})
+    .filter(i=>worked.has(i.number)&&!live.has(i.number)).slice(0,100).map(r=>r.number);
+  })();
   if(!before.length&&!finishedOn.length)return {opened:0,cancelled:0};
   // Only a webhook that can itself open or end work overtakes the scan: an edit, an assignment or a
   // review request does not, so it does not postpone a genuine closing to the next start-up (a head it
   // moves is caught by the head checks below).
-  const changedSince=db.query(`SELECT 1 FROM event WHERE seq>? AND subject=? COLLATE NOCASE
-   AND (type IN ('item.opened','item.closed') OR (type='item.updated' AND json_extract(data,'$.action')
-    IN ('labeled','unlabeled','synchronize','ready_for_review','converted_to_draft'))) LIMIT 1`);
-  const watch=(number:number,since=store.head())=>()=>!!changedSince.get(since,project.fullName+'#'+number);
+  const overtakes=['labeled','unlabeled','synchronize','ready_for_review','converted_to_draft'];
+  const changedSince=(since:number,subject:string)=>db.all<{type:string,data:string}>('(select {from: (select {from: $event where: (> seq @since)}) where: (and (== (lower subject) @subject) (in type @types)) type: type data: data})',
+   {since,subject:subject.toLowerCase(),types:['item.opened','item.closed','item.updated']})
+   .some(e=>e.type!=='item.updated'||overtakes.includes(JSON.parse(e.data)?.action));
+  const watch=(number:number,since=store.head())=>()=>changedSince(since,project.fullName+'#'+number);
   // Pull requests found at a new head (missedPush), each handled once.
   const moved=new Set<number>();
   let opened=0,cancelled=0;

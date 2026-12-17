@@ -1,4 +1,4 @@
-import type { Database } from 'bun:sqlite';
+import { gt, le, type Rdb } from './rdb';
 import { createHash, createPublicKey, randomBytes } from 'node:crypto';
 import { mediaType, readText } from './http';
 
@@ -93,67 +93,32 @@ function displayCode(value: unknown): string | null {
   return /^[a-fA-F0-9]{16}$/.test(code) ? code.toUpperCase() : null;
 }
 
-export function pairing(db: Database): (req: Request, operator: boolean) => Promise<Response> {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS device_pair_requests (
-      code TEXT PRIMARY KEY NOT NULL,
-      public_key TEXT NOT NULL,
-      expires_at INTEGER NOT NULL,
-      approved INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0, 1))
-    );
-    CREATE INDEX IF NOT EXISTS device_pair_requests_expiry ON device_pair_requests (expires_at);
-    CREATE TABLE IF NOT EXISTS device_pair_keys (
-      public_key TEXT PRIMARY KEY NOT NULL
-    );
-  `);
-  // Columns added after the first release. Older rows have no name or time.
-  const columns = (table: string) =>
-    new Set(db.query<{ name: string }, []>(`SELECT name FROM pragma_table_info('${table}')`).all().map(c => c.name));
-  if (!columns('device_pair_requests').has('name')) db.run('ALTER TABLE device_pair_requests ADD COLUMN name TEXT');
-  const keyColumns = columns('device_pair_keys');
-  if (!keyColumns.has('name')) db.run('ALTER TABLE device_pair_keys ADD COLUMN name TEXT');
-  if (!keyColumns.has('approved_at')) db.run('ALTER TABLE device_pair_keys ADD COLUMN approved_at INTEGER');
+export function pairing(db: Rdb): (req: Request, operator: boolean) => Promise<Response> {
+  const live = () => db.count('device_pair_requests', { approved: 0 });
+  const findRequest = (code: string, now: number) =>
+    db.get<{ public_key: string; name: string | null; expires_at: number }>('device_pair_requests',
+      { code, expires_at: gt(now), approved: 0 }, { cols: ['public_key', 'name', 'expires_at'] });
+  const isApproved = (key: string) => db.exists('device_pair_keys', { public_key: key });
+  const getRequest = (code: string, key: string) =>
+    db.get<{ expires_at: number; approved: number }>('device_pair_requests', { code, public_key: key }, { cols: ['expires_at', 'approved'] });
 
-  const deleteExpired = db.query('DELETE FROM device_pair_requests WHERE expires_at <= ?');
-  const addRequest = db.query(`
-    INSERT INTO device_pair_requests (code, public_key, expires_at, name) VALUES (?, ?, ?, ?)
-    ON CONFLICT (code) DO NOTHING
-  `);
-  const replaceRequest = db.query('DELETE FROM device_pair_requests WHERE public_key = ? AND approved = 0');
-  const countLive = db.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM device_pair_requests WHERE approved = 0');
-  const findRequest = db.query<{ public_key: string; name: string | null; expires_at: number }, [string, number]>(`
-    SELECT public_key, name, expires_at FROM device_pair_requests WHERE code = ? AND expires_at > ? AND approved = 0
-  `);
-  const isApproved = db.query<{ one: number }, [string]>('SELECT 1 AS one FROM device_pair_keys WHERE public_key = ?');
-  const getRequest = db.query<{ expires_at: number; approved: number }, [string, string]>(`
-    SELECT expires_at, approved FROM device_pair_requests WHERE code = ? AND public_key = ?
-  `);
-  const approveRequest = db.query<{ public_key: string; name: string | null }, [string, number]>(`
-    UPDATE device_pair_requests SET approved = 1
-    WHERE code = ? AND expires_at > ? AND approved = 0
-    RETURNING public_key, name
-  `);
-  const addKey = db.query(`
-    INSERT INTO device_pair_keys (public_key, name, approved_at) VALUES (?, ?, ?)
-    ON CONFLICT (public_key) DO UPDATE SET name = excluded.name, approved_at = excluded.approved_at
-  `);
-
-  const issue = db.transaction((key: string, name: string) => {
+  const issue = (key: string, name: string) => db.tx(() => {
     const now = Date.now();
-    deleteExpired.run(now);
+    db.delete('device_pair_requests', { expires_at: le(now) });
     // A new request replaces the key's earlier one, so one key holds one code.
-    replaceRequest.run(key);
-    if (countLive.get()!.n >= liveLimit) return null;
+    db.delete('device_pair_requests', { public_key: key, approved: 0 });
+    if (live() >= liveLimit) return null;
     for (let attempt = 0; attempt < 5; attempt++) {
       const code = randomBytes(8).toString('hex').toUpperCase();
-      if (addRequest.run(code, key, now + lifetimeMs, name).changes === 1) return code;
+      if (db.insert('device_pair_requests', { code, public_key: key, expires_at: now + lifetimeMs, name }, { or: 'ignore' }).changes === 1) return code;
     }
     return null;
   });
-  const approve = db.transaction((code: string) => {
-    const row = approveRequest.get(code, Date.now());
+  const approve = (code: string) => db.tx(() => {
+    const row = findRequest(code, Date.now());
     if (!row) return false;
-    addKey.run(row.public_key, row.name, Date.now());
+    db.update('device_pair_requests', { code }, { approved: 1 });
+    db.upsert('device_pair_keys', { public_key: row.public_key, name: row.name, approved_at: Date.now() }, ['name', 'approved_at']);
     return true;
   });
 
@@ -176,12 +141,12 @@ export function pairing(db: Database): (req: Request, operator: boolean) => Prom
       if (!code) return reply('Invalid pairing code', 400);
       // First show what is being approved; only an explicit confirmation approves.
       if (new URLSearchParams(body!).get('confirm') !== '1') {
-        const row = findRequest.get(code, Date.now());
+        const row = findRequest(code, Date.now());
         if (!row) return reply('Pairing code unavailable', 404);
         return reply(review(code, row.name ?? 'unnamed device', row.public_key, row.expires_at), 200,
           { 'Content-Type': 'text/html; charset=utf-8' });
       }
-      return approve.immediate(code) ? reply('Pairing approved') : reply('Pairing code unavailable', 404);
+      return approve(code) ? reply('Pairing approved') : reply('Pairing code unavailable', 404);
     }
 
     if (url.pathname !== '/pair/request' && url.pathname !== '/pair/status') return reply('Not found', 404);
@@ -194,16 +159,16 @@ export function pairing(db: Database): (req: Request, operator: boolean) => Prom
     if (url.pathname === '/pair/request') {
       const name = typeof data.name === 'string' ? data.name.trim() : '';
       if (!name || name.length > 100 || /[\u0000-\u001f\u007f]/.test(name)) return reply('Invalid device name', 400);
-      const code = issue.immediate(key, name);
+      const code = issue(key, name);
       return code ? Response.json({ code }, { headers }) : reply('Pairing code unavailable', 503);
     }
 
     const code = displayCode(data.code);
     if (!code) return reply('Invalid pairing code', 400);
-    const row = getRequest.get(code, key);
+    const row = getRequest(code, key);
     // An approved key stays approved after its request lapses, so a device
     // that was offline at approval time can still finish pairing.
-    const state = isApproved.get(key) ? 'approved'
+    const state = isApproved(key) ? 'approved'
       : !row || row.expires_at <= Date.now() ? 'expired' : row.approved ? 'approved' : 'pending';
     return Response.json({ state }, { headers });
   };

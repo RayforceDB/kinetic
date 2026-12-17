@@ -4,7 +4,7 @@ import {startHub,type StartedHub} from './testing';
 
 const open=(h:StartedHub,o:{number?:number,role?:string,authorId?:number}={})=>
  h.hub.coord.open({repo:'octo/project',kind:'issue',number:o.number??1,ref:'a'.repeat(40),base:'main',role:o.role??'fix',title:'Crash on empty input',authorId:o.authorId??42}).id;
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 // A node with one agent working on a fresh task; returns its assignment.
 async function working(h:StartedHub,login:string,id:number,agents=1){
  const n=h.pairNode({login,id}),c=await h.connect(n);
@@ -98,7 +98,7 @@ test('rooms: public rooms for everyone, task threads for the task, mentions rout
   await h.tool(op,'room_post',{room:'#lobby',text:'Yes.',kind:'answer',reply_to:q.seq});
   expect(await asking).toMatchObject({question:q.seq,answer:{text:'Yes.',kind:'answer'}});
   // Muted logins and rate limits.
-  h.db.run("INSERT INTO mute (who,at) VALUES ('bob',1)");
+  h.db.insert('mute',{who:'bob',at:1});
   await expect(h.tool(tb.assign.mcp.token,'room_post',{room:'#lobby',text:'spam'})).rejects.toThrow('Muted');
   await expect(h.tool(op,'room_post',{room:'#lobby',text:'x'.repeat(17*1024)})).rejects.toThrow('Invalid message');
   for(let i=0;i<18;i++)await h.tool(op,'room_post',{room:'#lobby',text:`m${i}`});
@@ -191,7 +191,7 @@ test('spawn limits: depth, count and token budgets',async()=>{
   expect(h.hub.coord.task(Number(budgeted))!.state).toBe('cancelled');
   expect(await e.c.next('task.cancel')).toMatchObject({task:budgeted,reason:'over budget'});
   // Depth: a task already three deep spawns nothing.
-  h.db.run('UPDATE task SET depth=3 WHERE id=?',[id]);
+  h.db.update('task',{id},{depth:3});
   await expect(h.tool(p.assign.mcp.token,'task_spawn',{role:'review',title:'deep',prompt:'x'})).rejects.toThrow('3 deep');
  }finally{await h.stop()}
 });

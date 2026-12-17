@@ -2,6 +2,7 @@ import {test,expect} from 'bun:test';
 import {codes} from '../shared/bus';
 import {fakeGitHub,startHub,type StartedHub} from './testing';
 import {RoomError} from './rooms';
+import {like} from './rdb';
 
 // Rooms and attention (HUB.md, Rooms and approvals; design/room-first.md F): one room per item,
 // rooms that settle when their work is over, unread counts and "Needs you" that hold only what
@@ -13,7 +14,7 @@ async function world(agents=1){
  fake.addRepo(7,{id:100,full_name:repo});
  fake.permissions.set(`${repo} maint`,'maintain');
  const h=await startHub({fake,operators:['Boss']});
- h.db.run('INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (100,?,7,1,0)',[repo]);
+ h.db.insert('projects',{repo_id:100,full_name:repo,installation_id:7,active:1,synced_at:0});
  h.hub.coord.addProject(repo);
  const n=h.pairNode({login:'worker',id:501});
  const node=await h.connect(n);
@@ -21,17 +22,17 @@ async function world(agents=1){
  const id=h.hub.coord.open({repo,kind:'issue',number:9,ref:'a'.repeat(40),base:'main',role:'fix',title:'Fix the parser',authorId:42}).id;
  const assign=await node.next('task.assign');
  const people={maint:h.signIn('maint',601),boss:h.signIn('boss',602)};
- const events=(type:string)=>h.db.query<{seq:number,subject:string,data:string},[string]>('SELECT seq,subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
+ const events=(type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
  return {h,node,id,assign,people,events};
 }
 async function until(fn:()=>boolean){for(let i=0;i<200&&!fn();i++)await Bun.sleep(10);expect(fn()).toBe(true)}
-const settledOf=(h:StartedHub,name:string)=>h.db.query<{settled_at:number|null},[string]>('SELECT settled_at FROM room WHERE name=?').get(name)?.settled_at??null;
+const settledOf=(h:StartedHub,name:string)=>h.db.get<{settled_at:number|null}>('room',{name})?.settled_at??null;
 
 test('an issue\'s tasks talk in its one room, each message tagged with its task; a subtask keeps its own thread; #task/ID still reaches the room',async()=>{
  const {h,node,id,assign,people,events}=await world();
  try{
   expect(assign.room).toBe(room);
-  expect(h.db.query("SELECT name FROM room WHERE name LIKE '#task/%'").all()).toEqual([]);
+  expect(h.db.find('room',{name:like('#task/%')},{cols:['name']})).toEqual([]);
   // The agent's note and a person's message written to #task/ID (as an older node or link names it).
   await h.tool(assign.mcp.token,'task_note',{text:'Started with the tokenizer.'});
   const maint=await h.board(people.maint);
@@ -47,10 +48,10 @@ test('an issue\'s tasks talk in its one room, each message tagged with its task;
   expect((await h.tool(assign.mcp.token,'room_read',{room})).map((x:any)=>x.text)).toEqual(['Started with the tokenizer.','Please also cover the empty input.']);
   // A subtask: its own thread; the parent's room hears of it.
   const child=Number((await h.tool(assign.mcp.token,'task_spawn',{role:'review',title:'Check the tokenizer',prompt:'Look at it.'})).task);
-  expect(h.db.query('SELECT name,task FROM room WHERE name=?').get(`#task/${child}`)).toEqual({name:`#task/${child}`,task:child});
+  expect(h.db.get('room',{name:`#task/${child}`},{cols:['name','task']})).toEqual({name:`#task/${child}`,task:child});
   expect(events('room.message').at(-1)).toMatchObject({subject:room,task:id,text:`Spawned subtask #task/${child} (review): Check the tokenizer`});
   // A task that had its own thread before keeps it.
-  h.db.run('INSERT INTO room (name,public,task,created_at) VALUES (?,0,?,0)',[`#task/${review}`,review]);
+  h.db.insert('room',{name:`#task/${review}`,public:0,task:review,created_at:0});
   expect(h.hub.rooms.resolve(`#task/${review}`)).toBe(`#task/${review}`);
   // Nobody makes a room that looks like an item's.
   await expect(h.tool(h.token(),'room_create',{room:'#octo/project/12'})).rejects.toThrow('made with their task');
@@ -95,7 +96,7 @@ test('a room settles when its work is over: out of the list, closed to agents; a
   h.hub.coord.cancel(again,'not needed');
   expect(settledOf(h,room)).not.toBeNull();
   // A restart works every room out again, from what is in the log.
-  h.db.run('UPDATE room SET settled_at=NULL WHERE name=?',[room]);
+  h.db.update('room',{name:room},{settled_at:null});
   expect(h.hub.rooms.settle.sweep()).toEqual({settled:1,active:0});
   expect(h.hub.rooms.settle.sweep()).toEqual({settled:0,active:0});
  }finally{await h.stop()}
@@ -239,7 +240,7 @@ test('choices read from prose: an older node\'s agent writes the options out; th
   expect(a.text).toBe('(a) only for a GUID column that uses the new encoding');
   expect((await maint.request('needs.list')).needs).toEqual([]);
   // An old message (options not stored) still gets them when read.
-  h.db.run("UPDATE event SET data=json_remove(data,'$.options','$.derived') WHERE seq=?",[n.request]);
+  h.db.update('event',{seq:n.request},r=>{const d=JSON.parse(r.data);delete d.options;delete d.derived;return {data:JSON.stringify(d)}});
   const read=(await maint.request('room.read',{room})).messages.find((m:any)=>m.seq===n.request);
   expect(read).toMatchObject({derived:true,options:[{recommended:true},{}]});
   // Messages to the lead or other agents only, and prose without a list, get none.

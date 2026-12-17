@@ -1,13 +1,12 @@
-import {Database} from 'bun:sqlite';
-import {mkdirSync,readFileSync} from 'node:fs';
-import {dirname,join} from 'node:path';
+import {existsSync,readFileSync} from 'node:fs';
 import pkg from '../../package.json';
 import {bodyLimit,createHub,type Options} from './server';
 import {gather,label,parseFlags,resolve,type Raw} from './config';
-import {backup} from './backup';
-import {hasTables,migrate,schemaVersion,userVersion} from './schema';
+import {adminSocket,askHub,dataPaths,hasGeneration,openDatabase,type AdminReply,type AdminRequest} from './database';
+import {Rdb} from './rdb';
 import {check,DEFAULT_CONFIG,init} from './setup';
 import {admin} from './admin';
+import {seed} from './seed';
 
 // The kinetic-hub binary: serve, set up, check and back up a hub, and manage
 // its roles, tokens, mutes and approvals.
@@ -15,7 +14,7 @@ import {admin} from './admin';
 const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
        kinetic-hub init [--config=FILE] [--force] [--origin=... --github-client-id=... --github-app-id=... --github-app-key=...]
        kinetic-hub check [--config=FILE] [--offline]
-       kinetic-hub backup FILE [--config=FILE | --db=PATH]
+       kinetic-hub backup DIR [--config=FILE | --db=PATH]
        kinetic-hub health [--config=FILE]
        kinetic-hub role list | role show NAME | role set NAME --prompt-file=FILE [--model=fast|standard|strong|none] [--effort=low|medium|high|xhigh|max|none] | role rm NAME  (each with --project=OWNER/NAME for a project's role)
        kinetic-hub rule list | rule show NAME | rule set NAME --file=RULE.json | rule rm NAME | rule on|off NAME  (each with --project=OWNER/NAME for a project's rule)
@@ -35,7 +34,8 @@ Options (each also read from KINETIC_HUB_<NAME>, for example --github-app-id
 from KINETIC_HUB_GITHUB_APP_ID; flags win over the environment, which wins
 over the --config env file):
   --config=FILE                 env file of KINETIC_HUB_* lines
-  --db=PATH                     SQLite database ($STATE_DIRECTORY/hub.db under systemd)
+  --db=PATH                     the database: hub.db names the directory hub.rdb beside it, and a
+                                SQLite hub.db from before is imported into it once ($STATE_DIRECTORY/hub.db under systemd)
   --origin=https://HOST         public origin nodes and browsers use
   --listen=ADDRESS:PORT         default 127.0.0.1:8080
   --trust-proxy[=true|false]    rate limit by the proxy's X-Forwarded-For
@@ -97,15 +97,16 @@ export async function main(argv:string[]):Promise<number>{
  if(command==='backup'){
   const path=raw.values.get('db');
   if(!path){say('Give the database with --db, KINETIC_HUB_DB or --config.');return 2}
-  let db:Database;
-  try{db=new Database(path,{readwrite:true,create:false})}catch(e){say(`Cannot open ${path}: ${(e as Error).message}`);return 1}
+  const target=rest[0]!;
+  const paths=dataPaths(path);
   try{
-   db.run('PRAGMA busy_timeout=5000');
-   const {bytes,version}=backup(db,rest[0]!);
-   say(`Backed up ${path} to ${rest[0]} (${bytes} bytes, schema version ${version}).`);
-   return 0;
+   const reply=await askHub(paths.socket,{backup:target});
+   if(reply){for(const l of reply.out)say(l);for(const l of reply.err)say(l);return reply.code}
+   if(!hasGeneration(paths.dir)){say(`No database at ${paths.dir}: start the hub once to create it${paths.legacy?' (or to import '+paths.legacy+')':''}.`);return 1}
+   const db=new Rdb({dir:paths.dir});
+   try{const {bytes,generation}=db.backup(target);say(`Backed up ${paths.dir} to ${target} (${bytes} bytes, generation ${generation}).`);return 0}
+   finally{db.close()}
   }catch(e){say(`Backup failed: ${(e as Error).message}`);return 1}
-  finally{db.close()}
  }
  if(adminCommands.includes(command))return adminCommand(command,rest,flags,raw);
  const {config,errors:problems}=resolve(raw);
@@ -125,34 +126,16 @@ function local(config:NonNullable<ReturnType<typeof resolve>['config']>){
 async function adminCommand(command:string,rest:string[],flags:Map<string,string>,raw:Raw):Promise<number>{
  const path=raw.values.get('db');
  if(!path){say('Give the database with --db, KINETIC_HUB_DB or --config.');return 2}
- let db:Database;
- try{db=new Database(path,{create:true})}catch(e){say(`Cannot open ${path}: ${(e as Error).message}`);return 1}
+ const paths=dataPaths(path);
+ // The running hub carries the command out: it is the database's one writer.
+ const reply=await askHub(paths.socket,{command,rest,flags:[...flags]});
+ if(reply){for(const l of reply.out)console.log(l);for(const l of reply.err)say(l);return reply.code}
+ if(!hasGeneration(paths.dir)&&paths.legacy&&existsSync(paths.legacy)){say('The database is from an older hub: start the hub once to move it to this version (the old file is kept), then run this again.');return 2}
+ let db:Rdb;
+ try{db=openDatabase(path).db}catch(e){say(`Cannot open ${paths.dir}: ${(e as Error).message}`);return 1}
  try{
-  db.run('PRAGMA busy_timeout=5000');
-  const v=userVersion(db);
-  if(v>schemaVersion){say(`The database has schema version ${v}, newer than this kinetic-hub (${schemaVersion}).`);return 2}
-  if(v<schemaVersion&&hasTables(db)){say('The database is from an older hub: start the hub once to upgrade it (it keeps a backup), then run this again.');return 2}
-  migrate(db);
-  const {config}=resolve(raw);
-  // Most commands answer at once; labels_cleanup reads every label's items from GitHub, which takes a
-  // while on a big repository.
-  const slow=new Set(['labels_cleanup']);
-  const reach=config?async(tool:string,args:Record<string,unknown>,token:string)=>{
-   const ms=slow.has(tool)?600_000:10_000;
-   try{
-    const r=await fetch(local(config)+'/mcp',{method:'POST',signal:AbortSignal.timeout(ms),
-     headers:{'content-type':'application/json',authorization:`Bearer ${token}`,origin:config.origin},
-     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:tool,arguments:args}})});
-    if(!r.ok)return null;
-    const body=await r.json() as any;
-    return {ok:!body?.result?.isError,text:String(body?.result?.content?.[0]?.text??'')};
-   }catch(e){
-    // A hub that answered nothing in time is running, not down: say so rather than "start it".
-    if((e as Error)?.name==='TimeoutError')return {ok:false,text:`The hub did not answer ${tool} within ${ms/1000} s. It may still be at work: look at its log, then run this again.`};
-    return null;
-   }
-  }:undefined;
-  return await admin(db,command,rest,flags,{out:line=>console.log(line),err:say},reach);
+  seed(db);
+  return await admin(db,command,rest,flags,{out:line=>console.log(line),err:say});
  }finally{db.close()}
 }
 
@@ -172,20 +155,10 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
  let tls:{cert:string,key:string}|undefined;
  try{tls=config.tls&&{cert:readFileSync(config.tls.cert,'utf8'),key:readFileSync(config.tls.key,'utf8')}}
  catch(e){say(`Cannot read the TLS certificate or key: ${(e as NodeJS.ErrnoException).code??(e as Error).message}`);return 2}
- let db:Database;
- try{db=new Database(config.db,{create:true})}catch(e){say(`Cannot open the database ${config.db}: ${(e as Error).message}`);return 2}
- db.run('PRAGMA journal_mode=WAL');db.run('PRAGMA busy_timeout=5000');
- const from=userVersion(db);
- if(from>schemaVersion){db.close();say(`The database ${config.db} has schema version ${from}, newer than this hub supports (${schemaVersion}). Upgrade kinetic-hub, or restore a backup taken before the upgrade.`);return 2}
- if(from<schemaVersion&&hasTables(db)){
-  // Keep the database as it was before changing its schema.
-  const target=join(dirname(config.db),'backups',`hub-v${from}-${new Date().toISOString().replace(/[:.]/g,'-')}.db`);
-  try{mkdirSync(dirname(target),{recursive:true,mode:0o700});backup(db,target);log({level:'info',backup:target,schema:from})}
-  catch(e){db.close();say(`Not upgrading the database: the backup before the upgrade failed (${(e as Error).message}).`);return 1}
- }
+ let db:Rdb;
+ try{db=openDatabase(config.db,log).db}catch(e){say(`Cannot open the database ${dataPaths(config.db).dir}: ${(e as Error).message}`);return 2}
  let handle:ReturnType<typeof createHub>;
  try{
-  migrate(db);
   const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};
   handle=createHub({db,updates:config.updaterDir?{dir:config.updaterDir}:undefined,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
    drafts:{rounds:config.draftRounds},projects:{default:config.projectsDefault},retro:config.retro,autofill:config.autofill,idle:{leadWaitMs:config.leadWaitMs},autopublish:config.autopublish,...config.releaseCheck?{releases:{}}:{}});
@@ -200,11 +173,28 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
   websocket:handle.websocket,
   error:()=>new Response(null,{status:500})});
  // On stderr, apart from the request log.
- say(JSON.stringify({level:'info',version:pkg.version,schema:userVersion(db),listening:server.url.href,origin:config.origin,
+ say(JSON.stringify({level:'info',version:pkg.version,database:dataPaths(config.db).dir,listening:server.url.href,origin:config.origin,
   github:!!config.github,webSignIn:!!config.github?.clientSecret,operators:config.operators.size,githubApp:config.githubApp?.appId??null,webhooks:!!config.webhookSecret,
   updater:!!config.updaterDir}));
+ // kinetic-hub commands on this machine reach the hub here (database.ts).
+ const reach=async(tool:string,args:Record<string,unknown>,token:string)=>{
+  const r=await handle(new Request(`${config.origin}/mcp`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`,origin:config.origin},
+   body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:tool,arguments:args}})}),'127.0.0.1',server);
+  if(!r?.ok)return null;
+  const body=await r.json() as any;
+  return {ok:!body?.result?.isError,text:String(body?.result?.content?.[0]?.text??'')};
+ };
+ const door=adminSocket(dataPaths(config.db).socket,async(req:AdminRequest):Promise<AdminReply>=>{
+  const out:string[]=[],err:string[]=[];
+  if('backup' in req){
+   try{const {bytes,generation}=db.backup(req.backup);out.push(`Backed up ${dataPaths(config.db).dir} to ${req.backup} (${bytes} bytes, generation ${generation}).`);return {code:0,out,err}}
+   catch(e){return {code:1,out,err:[`Backup failed: ${(e as Error).message}`]}}
+  }
+  const code=await admin(db,req.command,req.rest,new Map(req.flags),{out:l=>out.push(l),err:l=>err.push(l)},reach);
+  return {code,out,err};
+ });
  void handle.start();
- const stop=async()=>{await handle.stop();await server.stop(true);db.close();process.exit(0)};
+ const stop=async()=>{door.stop();await handle.stop();await server.stop(true);db.close();process.exit(0)};
  process.once('SIGINT',stop);process.once('SIGTERM',stop);
  return 0;
 }

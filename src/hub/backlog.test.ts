@@ -7,7 +7,7 @@ import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing
 
 const repo='octo/project',A='a'.repeat(40),B='b'.repeat(40);
 const erin={id:5,login:'erin'},bob={id:8,login:'bob'};
-const events=(h:StartedHub,type:string)=>h.db.query<{data:string},[string]>('SELECT data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>JSON.parse(e.data));
+const events=(h:StartedHub,type:string)=>h.db.find<{data:string}>('event',{type},{order:'seq',cols:['data']}).map(e=>JSON.parse(e.data));
 async function until(f:()=>boolean,ms=3000){const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(10)}}
 const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>/^(POST|PUT|PATCH|DELETE) \/repos\//.test(c));
 
@@ -45,7 +45,7 @@ test('backlog: each item with its next step and why; in flight, held and asked l
   await give(h,repo,6,'triage');await finish(c,'Cannot reproduce on main.');
   // A writer on #3 keeps alice's only agent.
   await give(h,repo,3,'fix');await c.next('task.assign');
-  h.db.run("INSERT INTO pr_hold (repo,number,by,by_kind,why,at) VALUES (lower(?),4,'lead','lead','wait for the release',?)",[repo,Date.now()]);
+  h.db.insert('pr_hold',{repo:repo.toLowerCase(),number:4,by:'lead',by_kind:'lead',why:'wait for the release',at:Date.now()});
   h.hub.store.write(emit=>emit('room.message','#octo/project/5',{from:{kind:'brain',name:'lead'},kind:'question',text:'Which version?',mentions:['erin']},false));
   // A person's word after the triage of #6.
   await h.webhook('issue_comment',{action:'created',repository:{id:100,full_name:repo,private:false},installation:{id:9},sender:erin,
@@ -74,8 +74,8 @@ test('backlog: each item with its next step and why; in flight, held and asked l
   // Nothing was written to GitHub.
   expect(writes(gh)).toEqual([]);
   // The question on #5, dismissed by the one it asked, no longer holds the item back.
-  const q=h.db.query<{seq:number},[]>("SELECT seq FROM event WHERE subject='#octo/project/5' AND type='room.message' ORDER BY seq DESC LIMIT 1").get()!.seq;
-  h.db.run('INSERT INTO need_dismissed (account,seq,at) VALUES (?,?,?)',[42,q,Date.now()]);
+  const q=h.db.get<{seq:number}>('event',{subject:'#octo/project/5',type:'room.message'},{order:[['seq','desc']],cols:['seq']})!.seq;
+  h.db.insert('need_dismissed',{account:42,seq:q,at:Date.now()});
   const after=await h.tool(lead,'backlog',{});
   expect(after.excluded.asked).toBe(0);
   expect(after.entries.map((e:any)=>e.number)).toContain(5);
@@ -96,7 +96,7 @@ test('auto-fill opens triage and fix-after-triage itself, one per free slot, ori
   // Three slots: two triages and the courtesy review of the person's pull request #7, all auto-filled.
   await until(()=>events(h,'action.autofill').length===3);
   expect(events(h,'action.autofill').map(e=>[e.number,e.role,e.step,e.by]).sort((a,b)=>a[0]-b[0])).toEqual([[1,'triage','triage',{token:'hub',scope:'hub'}],[2,'triage','triage',{token:'hub',scope:'hub'}],[7,'review','triage',{token:'hub',scope:'hub'}]]);
-  const opened=h.db.query<{id:number,number:number,origin:string,why:string|null},[]>("SELECT id,number,origin,why FROM task WHERE role='triage' ORDER BY id").all();
+  const opened=h.db.find<{id:number,number:number,origin:string,why:string|null}>('task',{role:'triage'},{order:'id',cols:['id','number','origin','why']});
   expect(opened.map(t=>[t.number,t.origin])).toEqual([[1,'hub'],[2,'hub']]);
   expect(opened[0]!.why).toMatch(/^Auto-fill from the backlog: open .*no Kinetic task yet$/);
   const got=[await c.next('task.assign'),await c.next('task.assign'),await c.next('task.assign')];
@@ -163,7 +163,7 @@ test('hub-wide auto-fill off: nothing opens by itself',async()=>{
   await c.request('ready',{agents:1,projects:'all'});
   await until(()=>events(h,'hub.underused').length===1);
   expect(events(h,'hub.underused')[0].top[0]).toMatchObject({number:1,not_autofilled:'autofill-off'});
-  expect(h.db.query('SELECT COUNT(*) AS n FROM task').get()).toEqual({n:0});
+  expect(h.db.count('task')).toBe(0);
  }finally{await h.stop()}
 });
 
@@ -171,15 +171,15 @@ test('utilization: busy share of the slots nodes offered, per node and overall, 
  const h=await startHub();
  try{
   const now=Date.now(),hour=3600_000,t0=now-12*hour;
-  h.db.run("INSERT INTO node (pin,account,login,agents,projects,online,seen_at,detail) VALUES ('p1',1,'alice',2,'\"all\"',0,?,'{\"name\":\"atlas\"}')",[now]);
-  const ev=(ts:number,type:string,subject:string,data:unknown)=>h.db.run('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,0)',[ts,type,subject,JSON.stringify(data)]);
+  h.db.insert('node',{pin:'p1',account:1,login:'alice',agents:2,projects:'"all"',online:0,seen_at:now,detail:'{"name":"atlas"}'});
+  const ev=(ts:number,type:string,subject:string,data:unknown)=>h.db.insert('event',{ts,type,subject,data:JSON.stringify(data),public:0});
   // Online with two agents for ten hours, held for one of them; one agent busy five hours.
   ev(t0,'node.ready','p1',{agents:2,projects:'all'});
   ev(t0+4*hour,'node.held','p1',{hold:true});
   ev(t0+5*hour,'node.held','p1',{hold:false});
   ev(t0+10*hour,'node.lost','p1',{});
-  h.db.run("INSERT INTO task (id,repo,kind,number,ref,role,title,state,created_at) VALUES (1,'octo/a','issue',1,'r','fix','t','done',?)",[t0]);
-  h.db.run("INSERT INTO attempt (task,n,node,assigned_at,ended_at,outcome) VALUES (1,1,'p1',?,?,'done')",[t0+hour,t0+6*hour]);
+  h.db.insert('task',{id:1,repo:'octo/a',kind:'issue',number:1,ref:'r',role:'fix',title:'t',state:'done',created_at:t0});
+  h.db.insert('attempt',{task:1,n:1,node:'p1',assigned_at:t0+hour,ended_at:t0+6*hour,outcome:'done'});
   // Underused for an hour with two free, then thirty minutes with one.
   ev(t0+hour,'hub.underused','hub',{free:2,takeable_backlog:3,top:[]});
   ev(t0+2*hour,'hub.underused','hub',{free:1,takeable_backlog:2,top:[]});

@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {createHash} from 'node:crypto';
 import {createHub} from './server';
 import {safeReturn} from './web-auth';
@@ -29,7 +29,7 @@ function fakeGitHub(user:Record<string,unknown>={id:42,login:'octo',type:'User',
 }
 
 function setup(o:{secret?:string|null,user?:Record<string,unknown>,now?:()=>number,operators?:string[]}={}){
- const db=new Database(':memory:');
+ const db=new Rdb();
  const gh=fakeGitHub(o.user);
  const hub=createHub({db,origin,verifier:'0'.repeat(64),log:()=>{},now:o.now,operators:o.operators,
   github:{clientId,...o.secret===null?{}:{clientSecret:o.secret??clientSecret},fetch:gh.fetch,policy:{minAgeDays:30}}});
@@ -64,9 +64,9 @@ test('signing in: GitHub authorize with state and PKCE, the code exchanged with 
  expect(cookieOf(back,'__Host-kinetic-login')).toContain('Max-Age=0');
  // Only a hash of the session id is stored, and no GitHub token at all.
  const sid=session.split(';')[0]!.split('=')[1]!;
- const row=s.db.query<{id:string,login:string,account:number},[]>('SELECT id,login,account FROM web_session').get()!;
+ const row=s.db.get<{id:string,login:string,account:number}>('web_session',{},{cols:['id','login','account']})!;
  expect(row).toMatchObject({id:createHash('sha256').update(sid).digest('hex'),login:'octo',account:42});
- expect(JSON.stringify(s.db.query('SELECT * FROM web_session').all())).not.toContain('ghu_usertoken');
+ expect(JSON.stringify(s.db.find('web_session'))).not.toContain('ghu_usertoken');
  // The user's token was revoked once the hub knew who they are.
  const revoke=s.gh.calls.find(c=>c.method==='DELETE')!;
  expect(revoke.url).toBe(`https://api.github.com/applications/${clientId}/token`);
@@ -108,7 +108,7 @@ test('a state works once, only in the browser that started it, and only for ten 
  expect((await s.send(`/auth/github/callback?error=access_denied&state=${(await start()).state}`)).headers.get('location')).toBe('/?signin=failed');
  const g=await start();
  expect((await s.send(`/auth/github/callback?error=access_denied&state=${g.state}`,{headers:{cookie:g.cookie}})).headers.get('location')).toBe('/?signin=denied');
- expect(s.db.query('SELECT COUNT(*) AS n FROM web_session').get()).toEqual({n:1});
+ expect(s.db.count('web_session')).toBe(1);
 });
 
 test('the return path stays on the hub',()=>{
@@ -144,7 +144,7 @@ test('signing out needs the same origin and the session\'s CSRF token, and ends 
  expect(done.status).toBe(204);
  expect(cookieOf(done,'__Host-kinetic-session')).toContain('Max-Age=0');
  expect(await (await s.send('/auth/session',{headers:{cookie}})).json()).toEqual({signIn:true,user:null});
- expect(s.db.query('SELECT COUNT(*) AS n FROM web_session').get()).toEqual({n:0});
+ expect(s.db.count('web_session')).toBe(0);
 });
 
 test('sessions expire',async()=>{

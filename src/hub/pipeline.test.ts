@@ -1,17 +1,17 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
 import {createToken} from './tokens';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
 import {ruleCatalog} from './rule-catalog';
 import {admin} from './admin';
-import {migrate} from './schema';
+import {Rdb} from './rdb';
+import {seed} from './seed';
 
 // The built-in pipeline (HUB.md, The pipeline; pipeline.ts, rule-catalog.ts, settings.ts): Kinetic's default
 // rules, rounds on drafts (changes, conflicts), auto-publish, reviews of people's pull requests delivered on
 // GitHub, auto-merge, the settings that turn each off, and the guard on what a lead merges.
 
 const repo='octo/project',user={id:42,login:'maintainer'};
-const events=(h:StartedHub,type:string)=>h.db.query<{seq:number,subject:string,data:string},[string]>('SELECT seq,subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
 const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
 const rev1=diff('src/a.ts','export const a=1;','export const a=2;');
 const rev2=rev1+diff('README.md','# Project','# Project!');
@@ -62,14 +62,14 @@ test('the rule catalog is installed hub-wide on start, updated, overridden only 
   expect(events(h,'project.setting').map(e=>[e.subject,e.key,e.value])).toEqual([[repo,'rule:draft-changes','off'],['hub','rule:checks-failed','off']]);
  }finally{await h.stop()}
  // A restart changes nothing that is already the catalog's, and keeps an operator's override.
- const db=new Database(':memory:');
- migrate(db);
+ const db=new Rdb();
+ seed(db);
  const {installRules}=await import('./rule-catalog');
  expect(installRules(db,1).map(r=>r.name).sort()).toEqual(ruleCatalog().map(r=>r.name).sort());
  expect(installRules(db,2)).toEqual([]);
- db.run("UPDATE rule SET spec=?,builtin=NULL WHERE name='draft-review' AND project=''",[JSON.stringify({on:['draft.revised'],roles:[{role:'verify'}],when:{}})]);
+ db.update('rule',{name:'draft-review',project:''},{spec:JSON.stringify({on:['draft.revised'],roles:[{role:'verify'}],when:{}}),builtin:null});
  expect(installRules(db,3)).toEqual([]);
- db.run("UPDATE rule SET spec=? WHERE name='draft-changes' AND project=''",[JSON.stringify({on:['draft.changes'],roles:[{role:'docs'}],when:{}})]);
+ db.update('rule',{name:'draft-changes',project:''},{spec:JSON.stringify({on:['draft.changes'],roles:[{role:'docs'}],when:{}})});
  expect(installRules(db,4)).toEqual([{name:'draft-changes',version:2}]);
 });
 
@@ -372,10 +372,9 @@ test('settings: operators set them through project_set, the CLI and the board; m
   await boss.close();await stranger.close();
  }finally{await h.stop()}
  // The CLI, with no hub running: written to the database.
- const db=new Database(':memory:');
- migrate(db);
- db.run("CREATE TABLE IF NOT EXISTS projects (repo_id INTEGER PRIMARY KEY,full_name TEXT NOT NULL,installation_id INTEGER NOT NULL,active INTEGER NOT NULL,synced_at INTEGER NOT NULL) STRICT");
- db.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (1,'octo/project',9,1,0)");
+ const db=new Rdb();
+ seed(db);
+ db.insert('projects',{repo_id:1,full_name:'octo/project',installation_id:9,active:1,synced_at:0});
  const out:string[]=[],err:string[]=[],io={out:(l:string)=>out.push(l),err:(l:string)=>err.push(l)};
  expect(await admin(db,'project',['automerge','octo/project','kinetic'],new Map(),io)).toBe(0);
  expect(await admin(db,'project',['rule','octo/project','draft-conflict','off'],new Map(),io)).toBe(0);
@@ -585,7 +584,7 @@ test('auto-fill\'s conflict step on a draft is the pipeline\'s round, on the new
   await finish(h,c,'Bounded the input.',rev1,'fix');
   await finish(h,c,approve,'','review');
   const base=gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
-  h.db.run("UPDATE draft SET state='published',pull_url='https://github.com/octo/project/pull/70',published_rev=1");
+  h.db.update('draft',{},{state:'published',pull_url:'https://github.com/octo/project/pull/70',published_rev:1});
   expect(await h.hub.pipeline.refresh(repo,6)).toMatchObject({role:'fix',ref:base,draft_rev:1});
   expect(h.hub.drafts.live(repo,6)!.refresh_task).toBe(fixOn(h).id);
  }finally{await h.stop()}

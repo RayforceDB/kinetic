@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import {ci,ne,oneOf,type Rdb} from './rdb';
 import {isRepo,isRoleName} from '../shared/bus';
 import type {GitHubApp} from './github-app';
 import {defaultRole,pullOpening} from './github-events';
@@ -34,16 +34,16 @@ export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Poste
 
 // How a give opens its task: who asks, and the context and scope it comes with (item_give).
 export type Giving={origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
-export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
+export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
  // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
  coord?:Pick<Coordinator,'open'|'cancelItem'|'currentHead'>}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
  const cache=new Map<string,{items:Item[],at:number,truncated:boolean}>();
  const pending=new Map<string,Promise<{items:Item[],at:number,truncated:boolean}>>();
  const key=(repo:string,state:ItemState='open')=>`${state} ${repo.toLowerCase()}`;
- const roleExists=(name:string,repo:string)=>!!db.query("SELECT 1 FROM role WHERE name=? AND (project='' OR lower(project)=lower(?))").get(name,repo);
- const live=(repo:string,number:number,role:string)=>db.query<{id:number},[string,number,string]>(
-  "SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND parent IS NULL AND state IN ('open','assigned','waiting')").get(repo,number,role)?.id??null;
+ const roleExists=(name:string,repo:string)=>db.exists('role',{name,project:''})||db.exists('role',{name,project:ci(repo)});
+ const live=(repo:string,number:number,role:string)=>db.get<{id:number}>(
+  'task',{repo:ci(repo),number,role,parent:null,state:oneOf(['open','assigned','waiting'])},{cols:['id']})?.id??null;
  const need=()=>{if(!app)throw new ItemsError('unavailable','This hub does not act as a GitHub App');return app};
  const call=async(inst:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,max=4*1024*1024)=>{
   try{return await need().installationCall(inst,method,path,body,max)}
@@ -51,7 +51,7 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
  };
  function project(repo:string){
   if(!isRepo(repo))throw new ItemsError('invalid','Not a repository name');
-  const p=db.query<{full_name:string,installation_id:number},[string]>('SELECT full_name,installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo);
+  const p=db.get<{full_name:string,installation_id:number}>('projects',{full_name:ci(repo),active:1},{cols:['full_name','installation_id']});
   if(!p)throw new ItemsError('not-found',`${repo} is not a project on this hub`);
   return p;
  }
@@ -80,8 +80,8 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
  // A pull request Kinetic opened points back at the item and task it came from (result_of).
  function tasksOf(full:string){
   const out=new Map<number,{id:number,role:string,state:string,pull_url:string|null}[]>(),results=new Map<number,{task:number,number:number}>();
-  for(const t of db.query<{id:number,number:number,role:string,state:string,pull_url:string|null},[string]>(`SELECT id,number,role,state,pull_url FROM task
-   WHERE lower(repo)=lower(?) AND parent IS NULL ORDER BY id DESC LIMIT 5000`).all(full)){
+  for(const t of db.find<{id:number,number:number,role:string,state:string,pull_url:string|null}>('task',{repo:ci(full),parent:null},
+   {order:[['id','desc']],limit:5000,cols:['id','number','role','state','pull_url']})){
    out.set(t.number,[...out.get(t.number)??[],{id:t.id,role:t.role,state:t.state,pull_url:t.pull_url}]);
    const pr=t.pull_url?/\/pull\/(\d+)$/.exec(t.pull_url):null;
    if(pr&&!results.has(Number(pr[1])))results.set(Number(pr[1]),{task:t.id,number:t.number});
@@ -209,7 +209,7 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
    if(!coord)throw new ItemsError('unavailable','Withdrawing work is not available here');
    if(role!==undefined&&!isRoleName(role))throw new ItemsError('invalid','role is a role name');
    // A retro is left to end by itself unless named (coordinator.cancelItem).
-   const ids=(r:string,n:number)=>db.query<{id:number},[string,number,string|null]>("SELECT id FROM task WHERE lower(repo)=lower(?) AND number=? AND (?3 IS NULL OR role=?3) AND (?3 IS NOT NULL OR role<>'retro') AND state IN ('open','assigned','waiting') ORDER BY id").all(r,n,role??null).map(t=>t.id);
+   const ids=(r:string,n:number)=>db.find<{id:number}>('task',{repo:ci(r),number:n,role:role??ne('retro'),state:oneOf(['open','assigned','waiting'])},{order:'id',cols:['id']}).map(t=>t.id);
    const cancelled=ids(p.full_name,number);
    coord.cancelItem(p.full_name,number,'withdrawn',role);
    const onIssue=role?publishedWriter(db,{repo:p.full_name,kind:'pr',number,role}):null;
@@ -306,14 +306,14 @@ export function projectItems(db:Database,app:GitHubApp|null,options:{now?:()=>nu
     }
    }
    // Kinetic's tasks for this item, and the task a pull request of Kinetic's came from.
-   out.tasks=db.query<Record<string,unknown>,[string,number]>(`SELECT id,role,state,priority,parent,pull_url,comment_url,created_at,ended_at,merged_at,closed_at,review_state FROM task
-    WHERE lower(repo)=lower(?) AND number=? ORDER BY id DESC LIMIT 50`).all(full,number);
-   const origin=db.query<{id:number,number:number,kind:string,role:string,state:string},[string,string]>(`SELECT id,number,kind,role,state FROM task WHERE lower(repo)=lower(?) AND parent IS NULL
-    AND lower(pull_url)=lower(?) LIMIT 1`).get(full,`https://github.com/${full}/pull/${number}`);
+   out.tasks=db.find<Record<string,unknown>>('task',{repo:ci(full),number},
+    {order:[['id','desc']],limit:50,cols:['id','role','state','priority','parent','pull_url','comment_url','created_at','ended_at','merged_at','closed_at','review_state']});
+   const origin=db.get<{id:number,number:number,kind:string,role:string,state:string}>('task',{repo:ci(full),parent:null,
+    pull_url:ci(`https://github.com/${full}/pull/${number}`)},{cols:['id','number','kind','role','state']});
    if(kind==='pr'&&origin)out.result_of={task:origin.id,number:origin.number,kind:origin.kind,role:origin.role,state:origin.state};
-   const pend=db.query<{role:string,priority:number},[string,number]>('SELECT role,priority FROM pending_priority WHERE repo=lower(?) AND number=?').all(full,number);
+   const pend=db.find<{role:string,priority:number}>('pending_priority',{repo:full.toLowerCase(),number},{order:'role',cols:['role','priority']});
    if(pend.length)out.pending_priority=pend;
-   const told=db.query<{role:string,instructions:string},[string,number]>('SELECT role,instructions FROM pending_instructions WHERE repo=lower(?) AND number=?').all(full,number);
+   const told=db.find<{role:string,instructions:string}>('pending_instructions',{repo:full.toLowerCase(),number},{order:'role',cols:['role','instructions']});
    if(told.length)out.pending_instructions=told;
    return out;
   },

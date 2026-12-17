@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import {ci,like,oneOf,type Rdb} from './rdb';
 import {Refused} from './coordinator';
 import type {Store} from './store';
 
@@ -19,10 +19,10 @@ export const defaults:Settings={autopublish:true,automerge:'off',review_delivery
 const allowed:Record<string,readonly string[]>={autopublish:['on','off'],automerge:['off','kinetic'],review_delivery:['comment','request_changes','off'],lead_merges_people_prs:['on','off']};
 export const settingKeys=Object.keys(allowed);
 
-const rows=(db:Database,repo:string)=>db.query<{key:string,value:string},[string]>('SELECT key,value FROM project_setting WHERE repo=lower(?)').all(repo);
+const rows=(db:Rdb,repo:string)=>db.find<{key:string,value:string}>('project_setting',{repo:repo.toLowerCase()},{cols:['key','value']});
 
 // A project's settings, the defaults where nothing was set.
-export function settingsOf(db:Database,repo:string):Settings{
+export function settingsOf(db:Rdb,repo:string):Settings{
  const s:Settings={...defaults,rules_off:[]};
  for(const r of rows(db,repo)){
   if(r.key==='autopublish')s.autopublish=r.value!=='off';
@@ -35,14 +35,14 @@ export function settingsOf(db:Database,repo:string):Settings{
  return s;
 }
 // Whether a rule is off in a repository: turned off for the project, or for the whole hub.
-export function ruleOff(db:Database,repo:string,name:string):boolean{
- return !!db.query("SELECT 1 FROM project_setting WHERE repo IN (lower(?),'') AND key=? AND value='off'").get(repo,`rule:${name}`);
+export function ruleOff(db:Rdb,repo:string,name:string):boolean{
+ return db.exists('project_setting',{repo:oneOf([repo.toLowerCase(),'']),key:`rule:${name}`,value:'off'});
 }
-export const rulesOffHubWide=(db:Database)=>db.query<{key:string},[]>("SELECT key FROM project_setting WHERE repo='' AND key LIKE 'rule:%' AND value='off' ORDER BY key").all().map(r=>r.key.slice(5));
+export const rulesOffHubWide=(db:Rdb)=>db.find<{key:string}>('project_setting',{repo:'',key:like('rule:%'),value:'off'},{order:'key',cols:['key']}).map(r=>r.key.slice(5));
 
 export function settings(store:Store){
  const {db}=store;
- const projectName=(repo:string)=>db.query<{full_name:string},[string]>('SELECT full_name FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.full_name??null;
+ const projectName=(repo:string)=>db.get<{full_name:string}>('projects',{full_name:ci(repo),active:1})?.full_name??null;
  // Sets one value (key: a setting, or rule:NAME); repo null is the hub (rules only). Unchanged values change nothing.
  function set(repo:string|null,key:string,value:string,by?:Record<string,unknown>):{repo:string|null,key:string,value:string,changed:boolean}{
   const name=repo===null?'':projectName(repo);
@@ -57,10 +57,10 @@ export function settings(store:Store){
    if(!ok.includes(value))throw new Refused('invalid',`${key} is ${ok.join(' or ')}`);
   }
   return store.write(emit=>{
-   const was=db.query<{value:string},[string,string]>('SELECT value FROM project_setting WHERE repo=lower(?) AND key=?').get(name,key)?.value??null;
+   const was=db.get<{value:string}>('project_setting',{repo:name.toLowerCase(),key})?.value??null;
    const before=was??(key.startsWith('rule:')?'on':String(fmt(key,(defaults as any)[key])));
    if(before===value)return {repo:name||null,key,value,changed:false};
-   db.run('INSERT INTO project_setting (repo,key,value,updated_at) VALUES (lower(?),?,?,?) ON CONFLICT (repo,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[name,key,value,store.now()]);
+   db.upsert('project_setting',{repo:name.toLowerCase(),key,value,updated_at:store.now()},['value','updated_at']);
    emit('project.setting',name||'hub',{key,value,was:before,...by?{by}:{}},false);
    return {repo:name||null,key,value,changed:true};
   });

@@ -7,8 +7,8 @@ import {startHub,type StartedHub} from './testing';
 
 const open=(h:StartedHub,repo:string,number:number,authorId=42)=>
  h.hub.coord.open({repo,kind:'issue',number,ref:'a'.repeat(40),base:'main',role:'fix',title:`Fix ${number}`,authorId}).id;
-const project=(h:StartedHub,id:number,repo:string)=>h.db.run('INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (?,?,7,1,0)',[id,repo]);
-const events=(h:StartedHub,type:string)=>h.db.query<{data:string},[string]>('SELECT data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>JSON.parse(e.data));
+const project=(h:StartedHub,id:number,repo:string)=>h.db.insert('projects',{repo_id:id,full_name:repo,installation_id:7,active:1,synced_at:0});
+const events=(h:StartedHub,type:string)=>h.db.find<{data:string}>('event',{type},{order:'seq',cols:['seq','data']}).map(e=>JSON.parse(e.data));
 async function until(f:()=>boolean,ms=2000){const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(10)}}
 
 test('capacity counts free agents per node, CLI and project, respecting chosen projects, holds, authors and quotas',async()=>{
@@ -160,7 +160,7 @@ test('a task that requires toolchains goes only to a node that has them, and cap
   expect(a1.task).toBe(String(t1));
   const t2=open(h,'octo/a',2);
   expect((await p.next('task.assign')).task).toBe(String(t2));
-  expect(h.db.query('SELECT 1 FROM pending_requires').all()).toEqual([]);
+  expect(h.db.count('pending_requires')).toBe(0);
   // Rust: no node has it. It waits, and capacity says why, though the old node is free.
   const t3=open(h,'octo/a',3);
   expect((await h.tool(op,'task_instruct',{task:String(t3),requires:['rust']})).requires).toEqual(['rust']);
@@ -186,7 +186,7 @@ test('a task that requires toolchains goes only to a node that has them, and cap
   // Once the C node is free, it takes it.
   await c.request('task.done',{task:a1.task,attempt:a1.attempt,output:'done',patch:''});
   expect((await c.next('task.assign')).task).toBe(String(t3));
-  expect(h.db.query<{type:string},[]>("SELECT type FROM event WHERE type='task.required'").all().length).toBeGreaterThanOrEqual(3);
+  expect(h.db.count('event',{type:'task.required'})).toBeGreaterThanOrEqual(3);
  }finally{await h.stop()}
 });
 
