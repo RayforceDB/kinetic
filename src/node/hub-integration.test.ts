@@ -24,7 +24,7 @@ async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>}={}
  device(db);db.run('INSERT INTO device(id,account,publicKey,approved,login,hub) VALUES(1,?,?,1,?,?)',['a',n.publicKey,'contributor',h.url]);
  writeSettings(db,{enabled:true,agents:1});
  const node=startNode({db,origin:h.url,publicKey:n.publicKey,key:n.privateKey,bins:{claude:fakeClaude(root)},state:root,work:join(root,'work'),gitBase,env:Object.assign(o.env??{},{FAKE_MODE:mode}),tools:async()=>({}),...o.now?{now:o.now}:{}});
- const events=(type:string):any[]=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+ const events=(type:string):any[]=>h.db.find('event',{type},{order:'seq',cols:['subject','data']}).map((e:any)=>({subject:e.subject,...JSON.parse(e.data)}));
  const until=async(f:()=>boolean,ms=15000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(25)}};
  const open=()=>String(h.hub.coord.open({repo:'octo/demo',kind:'issue',number:3,ref:'main',role:'fix',title:'Fix the readme',authorId:1}).id);
  return {h,db,node,root,pin:n.pin,events,until,open,async close(){await node.stop(3000);await h.stop();rmSync(root,{recursive:true,force:true})}};
