@@ -1664,7 +1664,7 @@ effort the task needs (see Roles, Model and effort), and its role exists.
 | `latest`, `nodes_outdated` | The newest Kinetic release the hub knows, and how many nodes online are older ([Node updates](#node-updates)) |
 | `idle` | Agents are free and nothing open is theirs to take |
 | `deficit`, `replenish` | Free slots no open task can fill, why, and what would fill them (see Deficit) |
-| `overlaps [{repo, items, paths}]` | Pairs of live drafts or writers in one project whose paths touch, at most 20 (see Independence and evidence): merge or order them |
+| `overlaps [{repo, items, paths, live}]` | Pairs of live drafts or writers in one project whose paths touch, at most 20 (see Independence and evidence); `live`: a writer works on one of them now. Merge or order live ones |
 | `backlog {total, takeable, fillable, excluded, entries}` | The [backlog](#backlog) matched to the free agents: its first ten entries (`backlog` gives up to 50); `null` on a hub without it |
 
 `node_resources {pin}` asks the authenticated node once (one outstanding per node,
@@ -1729,16 +1729,43 @@ App it uses the items webhooks told it about.
 | --- | --- | --- |
 | `triage` | An open issue no Kinetic task ever touched (a person's pull request: its review) | `triage` (`fix` where the project has no triage role); `review` |
 | `fix` | An issue whose finished triage gave `PATHS` or `ACCEPT` lines, no writer since and no draft; a draft whose current revision a review asked changes on, with no writer | `fix` |
-| `review` | A draft revision lacks a role the project's rules require, and none runs (rules normally open it: the backlog lists only what is missing) | that role |
-| `round` | A draft's pull request whose checks fail at Kinetic's head with no round for that head, or a person asked for changes since the last round, with no writer: give it with `draft_round {from: checks \| review}` | `fix` |
+| `review` | A draft revision lacks a role the project's rules require, and none runs (rules normally open it: the backlog lists only what is missing); a Kinetic pull request whose head lacks a role the rules want (`missing-role`), or, from before drafts, any Kinetic review at its head | that role; `review` |
+| `round` | A draft's pull request whose checks fail at Kinetic's head with no round for that head, or a person asked for changes since the last round, with no writer: give it with `draft_round {from: checks \| review}`. A Kinetic pull request (below) that conflicts with its base (`from: conflict`), whose checks fail (`checks`) or whose Kinetic reviews asked for changes (`verdict-changes`, `findings-unresolved`: `findings`, with those reviews in `round.tasks`) | `fix` |
 | `relook` | A person commented, edited, reviewed or reopened the item (on GitHub or in its room) after its last result | the last result's role (`triage` after a writer) |
 
 Left out, and counted in `excluded {in_flight, held, asked, out_of_rounds}`:
 items with a live task (on the issue or its draft's pull request), merges
 held on the hub (`pr_hold`), items whose room has a question to people
 nobody answered (the lead's `ask`, the hub's questions about rounds and
-checks), drafts out of writer rounds. Paused projects, closed items, GitHub
-draft pull requests and Kinetic's own pull requests are not listed.
+checks), drafts out of writer rounds (and Kinetic pull requests from before
+drafts whose writer rounds on the pull request reached the same budget).
+Paused projects, closed items and GitHub draft pull requests are not listed.
+
+**Kinetic's own pull requests.** Each open pull request the App opened
+(published from a draft, or from before drafts: a task's result, or a
+`kinetic/task-N` branch), not held, with no live task on it or on its issue
+(the issue it came from and those it closes), gets the next step from its
+[`pr_status`](#pull-request-status), read at most every 30 minutes and
+again soon after a `pr.status`, a webhook or a task on it said it changed:
+conflicts → `round` from `conflict` (bring it up to its base); checks
+failing → `round` from `checks`; `verdict-changes` or `findings-unresolved`
+→ `round` from `findings`; `missing-role`, or for one from before drafts no
+Kinetic review at its head at all → `review`. Ready to merge (and read by
+Kinetic at its head) is no entry: the merge is a person's or the lead's call
+(or auto-merge's), and `pr.status` says so. Checks pending, something
+running at its head, a person's change request or a dependency alone are no
+entry either. On a draft's pull request a round is a writer on its issue
+(the draft's next revision; the checks round through `draft_round`) and is
+not listed once a writer went from the current revision; on one from before
+drafts it is a `fix` task on the pull request, its result pushed as a
+correction to its branch, at most one per head and as many in all as a
+draft's writer rounds. A chain of Kinetic pull requests stacked on each
+other (one's base branch is another's head branch) is listed by its tip
+alone, its `why` saying "it stacks on #N ← #M"; no work opens on the links
+below it. These entries carry `kinetic {pull, blocker, legacy, chain?}` and
+`round {from, pull, tasks?, base?}`; their `why` names the blocker
+("Kinetic's pull request from before drafts: conflicts with its base
+branch: ...").
 
 Each entry: `repo`, `number`, `kind`, `title`, `url`, `author`, `next_role`,
 `step`, `why` (one line from the records: "triage (task 912) finished with
@@ -1746,8 +1773,9 @@ PATHS src/parser.ts, 1 ACCEPT; no writer since"), `since` and `age_ms` (how
 long it has waited for this step), `people` (a person waits on it), `requires`
 (the role's requirements in the project, else what its last task of the
 role required), `overlaps` (live drafts and writers whose paths the triage's
-`PATHS` touch), `paths` and `accept` (a fix after triage), `draft` and `round`
-where they apply, `takers` (free nodes that may take it: projects chosen,
+`PATHS` touch, each `{number, paths, live}`: `live` when a writer works on
+it now), `paths` and `accept` (a fix after triage), `draft`, `round` and
+`kinetic` where they apply, `takers` (free nodes that may take it: projects chosen,
 toolchains, model tier and effort, never the node of the item's author) and
 `assign`: one free slot for it, one per item, and only for independent
 work (`waits_for`: an entry placed first whose paths it touches). Entries a
@@ -1775,13 +1803,24 @@ itself, at most one per free slot they were matched to:
 
 - `triage` on an issue no Kinetic task ever touched;
 - `fix` on an issue whose finished triage gave `ACCEPT` lines, with no
-  writer since, no draft, and paths that touch no live work: an entry whose
-  triage `PATHS` touch a live draft or writer (or one placed first) is
-  skipped, not ordered by guesswork.
+  writer since, no draft, and paths that touch no live writer: an entry
+  whose triage `PATHS` touch an item a writer works on now (or an entry
+  placed first) is skipped, not ordered by guesswork (`not_autofilled:
+  overlaps`, its `detail` naming only the live ones). Open drafts with no
+  live writer do not hold it back; the second to land gets a conflict
+  round from the pipeline;
+- on Kinetic's own pull requests (see [Backlog](#backlog)): the `review`
+  its head lacks, and the rounds from `conflict`, `checks` and `findings`.
+  The task's instructions say what the round is for (merge the base in and
+  change nothing else; make the failing checks pass; address the findings,
+  whose reviews are its related work). On a draft it is a writer on the
+  issue (a checks round through `draft_round`); before drafts, a `fix` on
+  the pull request whose result is pushed as a correction.
 
 Never on an item in flight, held, in a paused project, out of rounds or
-with a question to people unanswered (the backlog leaves those out). Reviews
-and rounds come from [the pipeline](#the-pipeline); re-looks stay the lead's. A task it opens
+with a question to people unanswered (the backlog leaves those out). Other
+reviews and rounds come from [the pipeline](#the-pipeline); re-looks and
+rounds from a person's change request stay the lead's. A task it opens
 has origin `hub` and the backlog line as its why ("Auto-fill from the
 backlog: ..."), and `action.autofill {repo, number, kind, title, role, step,
 task, why, by: {token: hub}}` records it; the board shows it as done by the
@@ -2369,11 +2408,16 @@ few lines in final messages, one per line, plain or in Markdown
   triage's `PATHS`. Two paths touch when they are the same or one is a
   directory holding the other. `draft_status` lists `overlaps` (other live
   work whose paths touch the draft's latest files: `{number, draft,
-  revision, writer, source, paths}`), `capacity` lists `overlaps` (pairs in
-  one project, `{repo, items, paths}`, at most 20), and the lead's
+  revision, writer, live, source, paths}`), `capacity` lists `overlaps` (pairs in
+  one project, `{repo, items, paths, live}`, at most 20), and the lead's
   `item_give` of a writer on an issue answers `overlaps {paths, source,
-  with, note}` when the writer's expected paths touch other live work. The
-  hub does not block: the lead merges the items or orders them. Refusals
+  with, note}` when the writer's expected paths touch other live work. An
+  overlap is `live` when a writer task is live (open, assigned or waiting)
+  on the other item (on either side, for a pair); an open draft with no
+  live writer is information only: two drafts touching the same file both
+  proceed, and the second to land gets a conflict round from the pipeline
+  (`draft-conflict`). The hub does not block: the lead merges the items or
+  orders them, and [auto-fill](#auto-fill) skips only live overlaps. Refusals
   of the lead's `item_give` are audited (`action.item_give {refused:
   duplicate | triage | rounds}`), the kind carried with the refusal.
 - **Reviews on another node.** A task that reviews a draft revision is not

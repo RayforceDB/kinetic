@@ -156,13 +156,14 @@ export function createHub(options:Options){
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
  const items=projectItems(options.db,app,{now,log,coord});
- // The real backlog (backlog.ts): what free agents could take, read from the hub and the projects' cached item lists.
- const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,rounds,log,...options.backlog});
+ const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,log});
+ // The real backlog (backlog.ts): what free agents could take, read from the hub, the projects' cached item
+ // lists and, for Kinetic's own pull requests, pr_status.
+ const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,rounds,log,...options.backlog});
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
- const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,log});
+ const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,log});
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
- const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,log});
  const measure=makeMetrics(options.db,now);
  const updates=options.updates&&'dir' in options.updates
   ?hostUpdater({dir:options.updates.dir,current:pkg.version,latest:()=>release.latest(),now})

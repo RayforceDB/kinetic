@@ -1,4 +1,6 @@
 import type {Coordinator} from './coordinator';
+import {resolveContext} from './context';
+import type {PullRounds} from './pull-rounds';
 import type {BacklogReport,MatchedEntry} from './backlog';
 import type {ProjectItems} from './project-items';
 import {autofills,isPaused} from './registry';
@@ -9,10 +11,16 @@ import type {Store} from './store';
 // routine steps itself, at most one per free slot the backlog matched them to:
 //   - triage on an issue no Kinetic task ever touched;
 //   - fix on an issue whose finished triage gave ACCEPT lines, with no writer since, no draft, and no
-//     overlap with live work (by its triage's PATHS): overlapping entries are skipped, never ordered by guesswork.
+//     overlap with a live writer (by its triage's PATHS): those entries are skipped, never ordered by
+//     guesswork. Open drafts with no live writer do not hold it back (the second to land gets a conflict round);
+//   - on Kinetic's own pull requests (a draft's, or one from before drafts): the review the rules want at
+//     its head (or, from before drafts, any Kinetic review there), and the rounds that bring it to a merge:
+//     from conflict (merge its base in), checks (the failures) or findings (Kinetic's reviews that asked
+//     for changes, as context). On a draft the round is a writer on its issue (its next revision; a checks
+//     round through draft_round); before drafts, a writer on the pull request whose result is pushed as a correction.
 // Never on an item in flight, held, in a paused project, out of rounds or with a question to people
-// unanswered (the backlog leaves those out), and never past a slot. Everything else (reviews of drafts,
-// rounds from GitHub, re-looks, people's pull requests) stays the lead's: hub.underused lists what
+// unanswered (the backlog leaves those out), and never past a slot. Everything else (re-looks, rounds
+// from people's change requests, people's pull requests) stays the lead's: hub.underused lists what
 // auto-fill left and why. Each task it opens has origin hub, the backlog line as its why, and an
 // action.autofill event (the board shows it as done by the hub).
 //
@@ -21,7 +29,11 @@ import type {Store} from './store';
 export type NotAutofilled='autofill-off'|'project-autofill-off'|'lead-decides'|'no-accept'|'overlaps'|'no-free-slot'|'no-github'|'failed';
 export type Left=MatchedEntry&{not_autofilled:NotAutofilled,detail?:string};
 
-export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendingWhy'|'liveTasks'>,o:{items?:ProjectItems|null,enabled?:boolean,
+const hub={token:'hub',scope:'hub'};
+
+export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendingWhy'|'liveTasks'|'instruct'>,o:{items?:ProjectItems|null,enabled?:boolean,
+ // Rounds from GitHub on a draft's pull request (pull-rounds.ts): a checks round goes through it.
+ rounds?:()=>Pick<PullRounds,'give'>|null,
  // A step that failed to open is not tried again for this long.
  retryMs?:number,log?:(line:Record<string,unknown>)=>void}={}){
  const {db}=store,log=o.log??(()=>{});
@@ -35,9 +47,13 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
   if(!autofills(db,e.repo))return {not:'project-autofill-off'};
   const triage=e.kind==='issue'&&e.step==='triage'&&e.next_role==='triage';
   const fix=e.kind==='issue'&&e.step==='fix'&&!e.draft;
-  if(!triage&&!fix)return {not:'lead-decides',detail:`${e.step} is the lead's to give`};
+  // Kinetic's own pull requests: the review its head lacks, and the rounds toward a merge (not a person's change request).
+  const ours=!!e.kinetic&&(e.step==='review'||(e.step==='round'&&['conflict','checks','findings'].includes(e.round?.from??'')));
+  if(!triage&&!fix&&!ours)return {not:'lead-decides',detail:`${e.step} is the lead's to give`};
+  if(ours&&e.draft&&e.round?.from==='checks'&&!o.rounds?.())return {not:'lead-decides',detail:'a checks round on a draft is given with draft_round'};
   if(fix&&!(e.accept&&e.accept>0))return {not:'no-accept',detail:'its triage gave no ACCEPT lines'};
-  if(fix&&e.overlaps.length)return {not:'overlaps',detail:`its PATHS touch live work on ${e.overlaps.map(w=>`#${w.number}`).join(', ')}`};
+  const live=e.overlaps.filter(w=>w.live);
+  if(fix&&live.length)return {not:'overlaps',detail:`its PATHS touch work a writer is on now: ${live.map(w=>`#${w.number}`).join(', ')}`};
   if(e.waits_for!==undefined)return {not:'overlaps',detail:`its PATHS touch #${e.waits_for}, placed first`};
   if(!e.assign)return {not:'no-free-slot'};
   if(!o.items)return {not:'no-github'};
@@ -56,18 +72,33 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
    const r=reason(e);
    if(r){left.push({...e,not_autofilled:r.not,...r.detail?{detail:r.detail}:{}});continue}
    // Checked again right before it opens: a give or a rule may have come first.
-   if(isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length)continue;
+   if(isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length))continue;
    const why=`Auto-fill from the backlog: ${e.why}`.slice(0,500);
    try{
-    coord.pendWhy(e.repo,e.number,e.next_role,why);
-    const given=await o.items!.give(e.repo,e.number,e.next_role,undefined,{origin:'hub'});
-    coord.dropPendingWhy(e.repo,e.number,e.next_role);
+    let given:{repo:string,role:string,task:number,created:boolean};
+    if(e.step==='round'&&e.draft&&e.round?.from==='checks'){
+     // A red pipeline on a draft's pull request: draft_round from checks, with the failed jobs.
+     const r=await o.rounds!()!.give(e.repo,e.round.pull,'checks',{why,who:{lead:false,operator:false,name:'hub'},by:hub});
+     given={repo:r.repo,role:r.role,task:Number(r.task),created:true};
+    }else{
+     // A round on a draft continues its issue (its next revision); before drafts, it is on the pull request.
+     const at=e.step==='round'&&e.draft?e.draft.issue:e.number;
+     const context=e.step==='round'&&e.round?.from==='findings'&&e.round.tasks?.length
+      ?await resolveContext(db,null,e.round.tasks.map(t=>({kind:'task' as const,task:Number(t),note:'a Kinetic review that asked for changes'})) as any).catch(()=>undefined):undefined;
+     coord.pendWhy(e.repo,at,e.next_role,why);
+     given=await o.items!.give(e.repo,at,e.next_role,undefined,{origin:'hub',...context?.length?{context}:{}});
+     coord.dropPendingWhy(e.repo,at,e.next_role);
+     if(given.created&&e.step==='round'&&e.round){
+      const text=roundText(e);
+      if(text)try{coord.instruct(given.task,text,{by:hub})}catch(err){log({level:'warn',job:'autofill',task:given.task,instruct:String((err as Error)?.message??err).slice(0,200)})}
+     }
+    }
     if(!given.created)continue;
     opened.push({repo:given.repo,number:e.number,role:given.role,step:e.step,task:given.task});
     store.write(emit=>emit('action.autofill',`${given.repo}#${e.number}`,{repo:given.repo,number:e.number,kind:e.kind,title:e.title,role:given.role,step:e.step,task:String(given.task),
      why:e.why,by:{token:'hub',scope:'hub'}},false));
    }catch(err){
-    coord.dropPendingWhy(e.repo,e.number,e.next_role);
+    coord.dropPendingWhy(e.repo,e.step==='round'&&e.draft?e.draft.issue:e.number,e.next_role);
     const msg=String((err as Error)?.message??err).slice(0,200);
     failed.set(key(e),{at:store.now(),why:msg});
     log({level:'warn',job:'autofill',repo:e.repo,number:e.number,role:e.next_role,error:msg});
@@ -75,6 +106,18 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
    }
   }
   return {opened,left};
+ }
+ // What a round on a Kinetic pull request is for, as its instructions.
+ function roundText(e:MatchedEntry):string|null{
+  const r=e.round!,pr=`#${r.pull}`,where=e.draft?`the draft of #${e.draft.issue} (its pull request ${pr})`:`pull request ${pr}`;
+  const push=e.draft?'Your result is the draft\'s next revision.':'Your result is pushed to the pull request\'s branch as one correction commit.';
+  if(r.from==='conflict')return `## Bring it up to its base\n\n${where} conflicts with its base branch${r.base?` ${r.base}`:''}. Merge ${r.base??'the base branch'} as it is now into your checkout, `+
+   `resolve the conflicts keeping what the change does, and run the tests. Change nothing else: this round only brings it up to its base. ${push}`;
+  if(r.from==='checks')return `## Make its checks pass\n\nThe checks of ${where} fail at its head: ${e.why}. Reproduce the failures, fix what the change broke `+
+   `(or say in your report why the failure is not in the code), and run the tests. ${push}`;
+  if(r.from==='findings')return `## Address the review findings\n\nKinetic's reviews of ${where} asked for changes that stand at its head${r.tasks?.length?` (tasks ${r.tasks.join(', ')}, in this task's related work)`:''}. `+
+   `Address each finding, or say in your report why it does not apply; keep the change's earlier fixes. ${push}`;
+  return null;
  }
  return {fill,reason,enabled};
 }

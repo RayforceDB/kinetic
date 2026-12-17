@@ -110,8 +110,10 @@ test('independence: overlaps between live drafts and writers in draft_status, ca
   await done(h,c,await c.next('task.assign'),'PATHS: README.md');
   expect((await give(h,gh,lead,8,'fix')).overlaps).toBeUndefined();
   const status=await h.tool(lead,'draft_status',{repo,number:6});
-  expect(status.overlaps).toEqual([{number:7,draft:null,revision:null,writer:expect.stringMatching(/^fix \(task \d+\)$/),source:'triage',paths:['src/a.ts']}]);
-  expect((await h.tool(lead,'capacity',{})).overlaps).toEqual([{repo,items:[6,7],paths:['src/a.ts']}]);
+  expect(status.overlaps).toEqual([{number:7,draft:null,revision:null,writer:expect.stringMatching(/^fix \(task \d+\)$/),live:true,source:'triage',paths:['src/a.ts']}]);
+  expect((await h.tool(lead,'capacity',{})).overlaps).toEqual([{repo,items:[6,7],paths:['src/a.ts'],live:true}]);
+  // From #7's side, #6 is an open draft with no writer now: an overlap to know of, not live.
+  expect(given.overlaps.with[0].live).toBe(false);
  }finally{await h.stop()}
 });
 

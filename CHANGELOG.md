@@ -3,6 +3,27 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **Overlaps hold work back only against a live writer.** An open draft
+  with no writer no longer keeps auto-fill from a triaged fix that touches
+  the same files: both proceed, and the second to land gets a conflict
+  round from the pipeline. `overlaps` stay in backlog entries, `draft_status`,
+  `capacity` and `item_give` as information, each now with `live` (a writer
+  works on that item now); auto-fill skips (`not_autofilled: overlaps`)
+  only live ones.
+- **Kinetic's own pull requests are in the backlog.** Each open pull
+  request the App opened (a draft's, or one from before drafts), not held
+  and with nothing running on it or its issue, is listed with the step
+  `pr_status` calls for: a `round` from `conflict`, `checks` or `findings`
+  (Kinetic's reviews asked for changes), or a `review` its head lacks (from
+  before drafts: any Kinetic review there). Ready to merge is no entry. A
+  chain of pull requests stacked on each other is listed by its tip, its
+  `why` naming what it stacks on. Auto-fill opens these steps within free
+  slots: before drafts a round is a `fix` on the pull request whose result
+  is pushed as a correction (one per head, at most the draft rounds'
+  budget); on a draft, a writer on its issue.
+
 ## 1.7.0
 
 - The hub image copies `rules/` (the built-in rule catalog); a test now
