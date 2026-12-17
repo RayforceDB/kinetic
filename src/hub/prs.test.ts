@@ -113,6 +113,98 @@ test('pr_status: roles and verdicts at the head, checks, reviews, dependencies, 
  }finally{await h.stop()}
 });
 
+// The pr_state of a pull request as told, and the pr.status events of it.
+const toldState=(h:StartedHub,n:number)=>JSON.parse(h.db.query<{status:string},[number]>('SELECT status FROM pr_state WHERE number=?').get(n)?.status??'null');
+const statusOf=(h:StartedHub,n:number)=>events(h,'pr.status').filter(e=>e.number===n);
+
+test('pr.status: a check that reads an older state and finishes after a newer one neither writes nor tells it (#95)',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push({number:5,title:'Speed up parsing',labels:[],user,pr:{head:B,headRef:'speed'}},
+  {number:8,title:'Other work',labels:[],user,pr:{head:'8'.repeat(40),headRef:'other'}});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  await give(h,repo,5,'review');
+  await eventsAtLeast(h,'pr.status',1);
+  await h.hub.prs.idle();
+  expect(toldState(h,5).blockers).toEqual(['running']);
+  // The check the task's start causes is held while it reads the reviews: it has read the task running.
+  const held=gh.hold(`GET /repos/${repo}/pulls/5/reviews`);
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:1,projects:'all'});
+  const a=await c.next('task.assign');
+  await held.reached;
+  // Meanwhile another pull request's change is written and told: it does not wait for #5.
+  await give(h,repo,8,'review');
+  const other=await eventsAtLeast(h,'pr.status',2);
+  expect(other.at(-1)).toMatchObject({subject:`${repo}#8`,number:8,was:null,added:['running']});
+  expect(toldState(h,8).blockers).toEqual(['running']);
+  // The review finishes asking for changes; a newer check tells it.
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'The loop is wrong.\nVERDICT: changes',patch:''});
+  for(let i=0;i<300&&statusOf(h,5).length<2;i++)await Bun.sleep(10);
+  expect(statusOf(h,5).at(-1)).toMatchObject({added:['verdict-changes'],removed:['running']});
+  const told=statusOf(h,5).length;
+  // The held check reads on and finishes: what it read is older than what was told, so nothing changes.
+  held.release();
+  await h.hub.prs.idle();
+  expect(toldState(h,5).blockers).toEqual(['verdict-changes']);
+  expect(statusOf(h,5)).toHaveLength(told);
+  expect(statusOf(h,5).some(e=>e.removed.includes('verdict-changes'))).toBe(false);
+  // A newer check that finds nothing changed also outdates an older one still reading.
+  gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'failure'}]);
+  const again=gh.hold(`GET /repos/${repo}/pulls/5/reviews`);
+  const older=h.hub.prs.check(repo,5);
+  await again.reached;
+  gh.checkRuns.delete(B);
+  expect(await h.hub.prs.check(repo,5)).toBeNull();
+  again.release();
+  expect(await older).toBeNull();
+  expect(toldState(h,5).blockers).toEqual(['verdict-changes']);
+  expect(statusOf(h,5)).toHaveLength(told);
+  // A newer check that fails outdates nothing: the older one's result is still newer than what was told.
+  gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'failure'}]);
+  const before=gh.hold(`GET /repos/${repo}/pulls/5/reviews`);
+  const first=h.hub.prs.check(repo,5);
+  await before.reached;
+  gh.limits.fail={call:`GET /repos/${repo}/pulls/5`,status:500,times:1};
+  await expect(h.hub.prs.check(repo,5)).rejects.toThrow();
+  before.release();
+  await first;
+  expect(toldState(h,5).blockers).toEqual(['checks-failing','verdict-changes']);
+  expect(statusOf(h,5).at(-1)).toMatchObject({added:['checks-failing'],removed:[]});
+ }finally{await h.stop()}
+});
+
+test('pr.status: overlapping checks that finish in the order they started each write and tell, in order (#95)',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push({number:5,title:'Speed up parsing',labels:[],user,pr:{head:B,headRef:'speed'}});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  // Two checks read different states, each held at the reviews; the older is let go first.
+  gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'failure'}]);
+  const one=gh.hold(`GET /repos/${repo}/pulls/5/reviews`),two=gh.hold(`GET /repos/${repo}/pulls/5/reviews`);
+  const first=h.hub.prs.check(repo,5);
+  await one.reached;
+  gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'success'}]);
+  const second=h.hub.prs.check(repo,5);
+  await two.reached;
+  one.release();
+  await first;
+  expect(toldState(h,5).blockers).toContain('checks-failing');
+  two.release();
+  await second;
+  expect(toldState(h,5).blockers).not.toContain('checks-failing');
+  const told=statusOf(h,5);
+  expect(told).toHaveLength(2);
+  expect(told[0]).toMatchObject({was:null});
+  expect(told[0].added).toContain('checks-failing');
+  expect(told[1]).toMatchObject({added:[],removed:['checks-failing']});
+ }finally{await h.stop()}
+});
+
 test("pr_status: GitHub's verdict, required reviews, a branch behind its base and protection, counts toward ready_to_merge",async()=>{
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,required:['ci']});
