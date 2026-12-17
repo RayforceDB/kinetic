@@ -254,7 +254,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // Why a Kinetic pull request with no step for agents waits: what stands between it and a merge.
  function waiting(s:PrStatus):Account{
   if(s.state!=='open')return {reason:'closed',detail:`${s.state} on GitHub since the project's list was read`};
-  if(s.draft)return {reason:'github-draft',detail:'a draft on GitHub: nothing is done on it until it is marked ready for review'};
+  // Kinetic's own pull request turned into a draft (a hold from before pr_hold): never someone else's
+  // unfinished work, so it is the lead's to decide, not left to wait for ever.
+  if(s.draft)return {reason:'lead-decides',detail:'Kinetic\'s own pull request is a draft on GitHub (turned so to hold it): the lead decides: mark it ready for review so the pipeline finishes it, fold it into a consolidation, or close it as superseded'};
   if(s.ready_to_merge)return {reason:'ready-to-merge',detail:'ready to merge: a person\'s or the lead\'s call (or auto-merge\'s)'};
   const b=s.blockers;
   const asked=b.find(x=>x.kind==='changes-requested');
@@ -389,7 +391,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  }
  // asked: its pr_status was read and says it is not Kinetic's: classified as anyone's.
  function classifyPull(repo:string,i:Known,pass:Pass,asked0=false):Out[]{
-  if(i.draft)return [acc('github-draft','a draft on GitHub: nothing is done on it until its author marks it ready for review')];
+  if(i.draft)return [(taskPull(repo,i.number)||isBot(i.author))&&!/dependabot|renovate/i.test(i.author??'')
+   ?acc('lead-decides','Kinetic\'s own pull request is a draft on GitHub (turned so to hold it): the lead decides: mark it ready for review so the pipeline finishes it, fold it into a consolidation, or close it as superseded')
+   :acc('github-draft','a draft on GitHub: nothing is done on it until its author marks it ready for review')];
   const base={repo,number:i.number,kind:'pr' as const,title:i.title,url:i.url,author:i.author};
   // Kinetic's own pull requests: a draft's continues on its issue; one a task opened (or an app's) is read
   // from its pr_status with the project's others (kineticPulls).

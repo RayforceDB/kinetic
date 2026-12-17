@@ -69,6 +69,8 @@ async function fixtures(gh:ReturnType<typeof fakeGitHub>,h:StartedHub,c:BusClien
  kinetic(gh,25,6,sha('e'));kinetic(gh,26,7,sha('f'),{base:'kinetic/task-6'});kinetic(gh,27,8,sha('6'),{base:'kinetic/task-7'});
  // Another app's.
  list(gh).push({number:28,title:'Bump deps',labels:[],user:{id:99,login:'dependabot[bot]'},pr:{head:sha('7'),headRef:'dependabot/x'}});
+ // Kinetic's own from before drafts, turned into a GitHub draft to hold it: the lead decides, never left waiting.
+ list(gh).push({number:29,title:'Follow-up 29',labels:[],user:app,pr:{head:sha('9'),headRef:'kinetic/task-90',draft:true}});
  await h.hub.start();
  await review(h,c,10);
  list(gh).find(i=>i.number===10)!.pr!.head=sha('8');
@@ -123,6 +125,8 @@ test('every open item is an entry or accounted for with its reason: the gaps of 
   expect(e[27]).toMatchObject({step:'review',kinetic:{chain:[26,25]}});
   expect(e[30]).toMatchObject({step:'review',kinetic:{legacy:true}});
   expect(a[28]).toMatchObject({reason:'bot'});
+  expect(a[29]).toMatchObject({reason:'lead-decides'});
+  expect(a[29].detail).toContain("Kinetic's own pull request is a draft on GitHub");
   // The counts, and excluded as before.
   expect(r.accounted_counts).toMatchObject({'fixed-by':2,'chain-link':2,'in-flight':1,held:1});
   expect(r.excluded).toMatchObject({in_flight:1,held:1,asked:0,decided:0});

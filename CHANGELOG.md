@@ -3,6 +3,15 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.8.2
+
+- Kinetic's own pull request turned into a draft on GitHub (how holds were
+  made before `pr_hold`) is the lead's to decide, `lead-decides` in the
+  backlog, instead of waiting as someone else's unfinished draft for ever:
+  mark it ready for review so the pipeline finishes it, fold it into a
+  consolidation, or close it as superseded. People's drafts still wait for
+  their authors.
+
 ## 1.8.1
 
 - **Every open item of an active project is accounted for.** `backlog`
