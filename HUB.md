@@ -1043,7 +1043,7 @@ Code `--effort`, Codex `model_reasoning_effort`). Both are **floors**:
 
 Every `task.assign` carries the role's setting as it is at that moment
 (`role: {name, prompt, kind?, model?, effort?}`; `kind`, `reads` or
-`writes` as the hub decides it, from 1.5.3, words the end of the node's
+`writes` as the hub decides it, from 1.6.0, words the end of the node's
 prompt), so a resumed attempt gets the
 current one; a running attempt is not moved. `task_spawn {model?, effort?}`
 may ask more of a subtask than its role does, never less: a cheap search under
@@ -2275,7 +2275,7 @@ few lines in final messages, one per line, plain or in Markdown
   `CHECKED:` line with something after it: `task.verdict` is `comment`,
   `task.done` says `unproven: true`, and a hub note in the item's room (with
   the task) says why. Nodes from 1.2.0 ask reviews of drafts for these lines (only they
-  review drafts); from 1.5.3 they ask every read on a pull request too,
+  review drafts); from 1.6.0 they ask every read on a pull request too,
   where they are not enforced.
 - **Continuity.** A writer that continues a draft from its latest revision
   goes first to the node whose attempt wrote that revision when it is free
@@ -2289,7 +2289,7 @@ few lines in final messages, one per line, plain or in Markdown
 Agents notice problems outside their task: a bug in another module, a
 flaky test, a stale page. They report them instead of fixing them on the
 side, one line each in the final message (the node's prompt asks every task
-for it from 1.5.3; before, the catalog's `fix`, `docs`, `review`, `triage`,
+for it from 1.6.0; before, the catalog's `fix`, `docs`, `review`, `triage`,
 `verify` and `benchmark` did):
 
 ```

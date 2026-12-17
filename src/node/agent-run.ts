@@ -118,7 +118,7 @@ const LINES={
 /** The prompt: the role, the lead's instructions for this task, the task, how to work here, and what the final message must say. delivery: how room messages reach this agent. */
 export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:Tools):string{
  const what=a.kind==='pr'?'pull request':'issue',url=`https://github.com/${a.repo}/${a.kind==='pr'?'pull':'issues'}/${a.number}`;
- // Whether the task writes (its result a change) or reads (a report): the hub says (role.kind, 1.5.3); from an
+ // Whether the task writes (its result a change) or reads (a report): the hub says (role.kind, 1.6.0); from an
  // older hub, a review of a draft revision reads, another task on an issue writes, and a pull request's may be either.
  const reviewsRevision=a.draft?.patch!==undefined;
  const kind=a.role.kind??(reviewsRevision?'reads':a.kind==='issue'?'writes':null);

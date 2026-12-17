@@ -38,7 +38,7 @@ export const isEffort = (v: unknown): v is Effort => typeof v === 'string' && (E
 export const tierRank = (t: Tier) => TIERS.indexOf(t);
 export const effortRank = (e: Effort) => EFFORTS.indexOf(e);
 export type RunNeeds = { model?: Tier; effort?: Effort };
-// kind (1.5.3): whether the role's tasks change the code (writes) or only report (reads), as the hub
+// kind (1.6.0): whether the role's tasks change the code (writes) or only report (reads), as the hub
 // decides it (catalog.ts, kindOf); the node words the end of the prompt by it. Older hubs leave it out.
 export type Role = { name: string; prompt: string; kind?: 'reads' | 'writes' } & RunNeeds;
 export type JournalEntry = Record<string, unknown>; // one stream-json event from the agent

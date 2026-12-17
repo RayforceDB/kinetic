@@ -33,7 +33,7 @@ const cases:{name:string,a:TaskAssign,keys:Key[]}[]=[
  {name:'verify of a claim on an issue',a:assignment({role:role('verify'),instructions:'Claim: the bug exists on main.'}),keys:['FINDING']},
  {name:'benchmark of a draft revision',a:assignment({role:role('benchmark'),draft:revision}),keys:['FINDING','RAN','CHECKED','VERDICT']},
  {name:'retro of an ended draft',a:assignment({role:role('retro'),instructions:'## The record of octo/demo#3 (draft 4)\n\nEnded: merged.'}),keys:['FINDING','RECOMMEND','VERDICT']},
- // From a hub before 1.5.3 (no role.kind): a writer on an issue, a read on a draft revision.
+ // From a hub before 1.6.0 (no role.kind): a writer on an issue, a read on a draft revision.
  {name:'an older hub\'s writer',a:assignment(),keys:['FINDING','SCOPE']},
  {name:'an older hub\'s review of a draft revision',a:assignment({role:{name:'audit-quality',prompt:'Audit it.'},draft:revision}),keys:['FINDING','RAN','CHECKED','VERDICT']},
  {name:'an older hub\'s task on a pull request',a:assignment({kind:'pr',number:9}),keys:['FINDING','RAN','CHECKED','VERDICT']},

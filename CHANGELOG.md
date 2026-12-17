@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.6.0
 
 - **Executors get one clear brief, each report line defined once.** The
   prompt an agent received said the verdict, the RAN/CHECKED evidence and

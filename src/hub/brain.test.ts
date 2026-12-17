@@ -521,7 +521,7 @@ test('context and scope reach the agent: as fields for a node that renders them,
   await c.request('ready',{agents:1,projects:'all',context:true});
   const a=await c.next('task.assign');
   expect(a.task).toBe(given.task);
-  // The role's kind goes with it (1.5.3): the node words the prompt's end by it.
+  // The role's kind goes with it (1.6.0): the node words the prompt's end by it.
   expect(a.role.kind).toBe('writes');
   expect(a).toMatchObject({scope:'partial',instructions:'Goal: the parser part.',context:[{kind:'task',ref:`task ${earlier.id}`}]});
   // An older node: the same as a section after the instructions.
