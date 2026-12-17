@@ -52,7 +52,7 @@ printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$asset" > "$outfile"
 chmod 755 "$outfile"
 STUB
 chmod +x "$build_tools/bun"
-PATH="$build_tools:$PATH" sh "$fixture_repo/packaging/build.sh" > /dev/null
+PATH="$build_tools:$PATH" env -u KINETIC_RAYFORCE_LIBS sh "$fixture_repo/packaging/build.sh" > /dev/null
 release_dir="$fixture_repo/packaging/dist"
 check [ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d '[:space:]')" = 6 ]
 for asset in kinetic kinetic-node.tar.gz install.sh kinetic-hub-docker.tar.gz kinetic-hub-linux-x64 kinetic-hub-linux-arm64; do
