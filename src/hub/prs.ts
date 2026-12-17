@@ -432,7 +432,9 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const p=need().project(repo);
   return {repo:p.full_name,held:heldRow(p.full_name,number)};
  }
- function hold(repo0:string,number:number,why:string,who:{by:string,by_kind:Hold['by_kind']}){
+ // draft: a hold on an issue's draft (draft_hold): kept the same way under the issue's number, it stops the
+ // draft's publication (drafts.ts, a held blocker) and the hub's automatic rounds on it; draft.held / draft.released.
+ function hold(repo0:string,number:number,why:string,who:{by:string,by_kind:Hold['by_kind']},o:{draft?:boolean}={}){
   const repo=need().project(repo0).full_name;
   const text=typeof why==='string'?why.trim():'';
   if(!text||text.length>holdWhyLimit)throw new ItemsError('invalid',`why is 1 to ${holdWhyLimit} characters saying what has to be settled before it may be merged`);
@@ -442,14 +444,16 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
     [repo,number,h.by,h.by_kind,h.why,h.at]);
    const room=itemRoom(repo,number);
    createRoom(emit,store,room,false);
-   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:`${was?'Hold changed':'Merge held'} by ${h.by} (${h.by_kind}): ${h.why}\n\nNothing merges this pull request through Kinetic until it is released (pr_release, or Release on the board).`,mentions:[]},false);
-   emit('pr.held',`${repo}#${number}`,{repo,number,...h,...was?{was}:{}},false);
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:o.draft
+    ?`${was?'Hold changed':'Draft held'} by ${h.by} (${h.by_kind}): ${h.why}\n\nThe hub neither publishes this draft nor opens rounds on it until it is released (draft_release, or Release on the board).`
+    :`${was?'Hold changed':'Merge held'} by ${h.by} (${h.by_kind}): ${h.why}\n\nNothing merges this pull request through Kinetic until it is released (pr_release, or Release on the board).`,mentions:[]},false);
+   emit(o.draft?'draft.held':'pr.held',`${repo}#${number}`,{repo,number,...h,...was?{was}:{}},false);
   });
   soon(repo,number);
   return {repo,number,held:h};
  }
  // Releases a hold. onlyLead: the caller is a lead token, which releases only what a lead held.
- function release(repo0:string,number:number,who:{by:string,by_kind:Hold['by_kind']},o:{onlyLead?:boolean,merged?:boolean}={}){
+ function release(repo0:string,number:number,who:{by:string,by_kind:Hold['by_kind']},o:{onlyLead?:boolean,merged?:boolean,draft?:boolean}={}){
   const repo=need().project(repo0).full_name,h=heldRow(repo,number);
   if(!h)throw new ItemsError('invalid',`${repo}#${number} is not held`);
   if(o.onlyLead&&h.by_kind!=='lead')throw new ItemsError('denied',`${repo}#${number} is held by ${h.by} (${h.by_kind}): only an operator or a maintainer of ${repo} releases it`);
@@ -458,7 +462,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    const room=itemRoom(repo,number);
    createRoom(emit,store,room,false);
    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:o.merged?`Merged past the hold of ${h.by} (${h.by_kind}: ${h.why}) by ${who.by} (${who.by_kind}); the hold is gone.`:`Hold released by ${who.by} (${who.by_kind}). It was: ${h.why}`,mentions:[]},false);
-   emit('pr.released',`${repo}#${number}`,{repo,number,by:who.by,by_kind:who.by_kind,held:h,...o.merged?{merged:true}:{}},false);
+   emit(o.draft?'draft.released':'pr.released',`${repo}#${number}`,{repo,number,by:who.by,by_kind:who.by_kind,held:h,...o.merged?{merged:true}:{}},false);
   });
   soon(repo,number);
   return {repo,number,released:h};

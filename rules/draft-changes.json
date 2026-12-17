@@ -1,0 +1,6 @@
+{
+ "name": "draft-changes",
+ "about": "When a required review asked for changes on a draft's current revision (and no other required review still runs there), the next fix round opens with those reviews as context, within the draft's writer rounds.",
+ "on": "draft.changes",
+ "roles": [{"role": "fix"}]
+}

@@ -10,6 +10,9 @@ import {githubApp as makeApp,type GitHubApp} from './github-app';
 import {checkOrigin} from './origin';
 import {migrate} from './schema';
 import {installCatalog} from './catalog';
+import {installRules} from './rule-catalog';
+import {pipeline as makePipeline,willAutopublish} from './pipeline';
+import {settings as makeSettings} from './settings';
 import {proposals} from './proposals';
 import {projectSwitch} from './projects';
 import {pullRounds} from './pull-rounds';
@@ -63,7 +66,9 @@ export type Options={
  pingMs?:number,
  // hub.idle and hub.busy: one check delayMs after a change, a second hub.idle no sooner than quietMs after the last;
  // hub.low and hub.underused no sooner than lowMs after the last.
- idle?:{delayMs?:number,quietMs?:number,lowMs?:number},
+ // The lead's turn on the backlog: leadWaitMs before auto-fill takes what it left unanswered (KINETIC_HUB_LEAD_WAIT), askMs
+ // between two questions, graceMs until a lead that went away counts as gone, minuteMs the unit of asking again (capacity.ts).
+ idle?:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,askMs?:number,graceMs?:number,minuteMs?:number},
  // The backlog reads a project's open items from GitHub again at most every refreshMs, and no sooner
  // than minMs after a webhook changed them (backlog.ts).
  backlog?:{refreshMs?:number,minMs?:number},
@@ -84,8 +89,14 @@ export type Options={
  projects?:{default?:ProjectsDefault},
  // A retrospective (role retro) of every draft that ends (retro.ts; KINETIC_HUB_RETRO). Off by default.
  retro?:boolean,
- // Fill free agents from the backlog by itself (autofill.ts; KINETIC_HUB_AUTOFILL). On by default; each project may turn it off.
+ // Fill free agents from the backlog by itself when the lead does not (autofill.ts; KINETIC_HUB_AUTOFILL). On by default; each project may turn it off.
  autofill?:boolean,
+ // The built-in pipeline (pipeline.ts, rule-catalog.ts): install Kinetic's default rules hub-wide on start (rules:
+ // false leaves the rules as they are); publish ready drafts by itself (KINETIC_HUB_AUTOPUBLISH, on; each project
+ // may turn it off); post reviews of people's pull requests on GitHub (each project's review_delivery).
+ rules?:boolean,
+ autopublish?:boolean,
+ reviewDelivery?:boolean,
 };
 
 // Requests per client address per minute.
@@ -116,14 +127,22 @@ export function createHub(options:Options){
  const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal});
  const store=makeStore(options.db,now,log);
  const coord=coordinator(store,origin);
+ // Each project's pipeline settings (settings.ts).
+ const projectSettings=makeSettings(store);
  // The role catalog this release ships: missing or changed roles get a new version (catalog.ts).
  if(options.catalog!==false){
   const installed=installCatalog(options.db,coord.defineRole);
   if(installed.length)log({level:'info',job:'roles',catalog:installed});
  }
+ if(options.rules!==false){
+  const installed=store.write(emit=>installRules(options.db,now(),(type,subject,data)=>{emit(type,subject,data,false)}));
+  if(installed.length)log({level:'info',job:'rules',catalog:installed});
+ }
+ // How long a question to people is the lead's first: while a lead hears its room, as long as a backlog entry is its own.
+ const leadWait=()=>bus.leadHears()?options.idle?.leadWaitMs??30*60_000:0;
  const operators=new Set([...options.operators??[]].map(o=>o.toLowerCase()));
  const acl=makeAccess(options.db,app,operators,{now,log});
- const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl);
+ const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl,{leadFirst:()=>leadWait()});
  // Which task and item rooms are active, worked out again as the hub starts (settle.ts).
  const swept=rooms.settle.sweep();
  if(swept.settled||swept.active)log({level:'info',job:'rooms',...swept});
@@ -135,18 +154,20 @@ export function createHub(options:Options){
   onLogout:id=>bus.dropSession(id)});
  const rounds=options.drafts?.rounds??defaultRounds;
  const pipeline=makeRules(store,coord,app,log,rounds);
- const draftsApi=makeDrafts(store,{rounds,access:acl,contributors:coord.contributors,
+ const draftsApi=makeDrafts(store,{rounds,leadFirst:leadWait,access:acl,contributors:coord.contributors,
+  willPublish:(d,s)=>options.autopublish!==false&&willAutopublish(options.db,d.repo,s),
   required:(d,last)=>pipeline.required({...pipeline.draftItem(d,last),kinetic:false}).then(r=>r.map(x=>x.role))});
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
  const items=projectItems(options.db,app,{now,log,coord});
- // The real backlog (backlog.ts): what free agents could take, read from the hub and the projects' cached item lists.
- const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,rounds,log,...options.backlog});
- // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
- const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,log});
- const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler});
- const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,log});
+ // The real backlog (backlog.ts): what free agents could take, read from the hub, the projects' cached item
+ // lists and, for Kinetic's own pull requests, pr_status.
+ const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,rounds,log,...options.backlog});
+ // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
+ const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number)=>flow.refresh(repo,number),log});
+ const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens()});
+ const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  const measure=makeMetrics(options.db,now);
  const updates=options.updates&&'dir' in options.updates
   ?hostUpdater({dir:options.updates.dir,current:pkg.version,latest:()=>release.latest(),now})
@@ -158,16 +179,18 @@ export function createHub(options:Options){
  const found=makeFindings(store,{items:app?items:null});
  const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
  const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
- const bus=makeBus(store,coord,rooms,{proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros});
+ const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity});
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
+ // The built-in pipeline: rounds on drafts, auto-publish, reviews delivered, auto-merge (pipeline.ts).
+ const flow=makePipeline(store,coord,{rules:pipeline,drafts:draftsApi,publish,prs,items:app?items:null,autopublish:options.autopublish!==false,delivery:options.reviewDelivery!==false,log});
  // Reviews and checks on a draft's pull request come back as fix rounds (pull-rounds.ts).
- const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,log});
+ const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,leadFirst:leadWait,log});
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active');
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -228,13 +251,14 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
+  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}
    catch(e){log({level:'error',job:'reconcile',error:String((e as Error)?.message??e).slice(0,500)})}
    if(!shutdown.signal.aborted)await publish.pending();
+   if(!shutdown.signal.aborted)flow.sweep();
   },
   async stop(){
    bus.stop();idleWatch.stop();stopRetention();release.stop();publish.stop();prs.stop();shutdown.abort();

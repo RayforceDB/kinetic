@@ -1,6 +1,7 @@
 // A stand-in for `claude -p --output-format stream-json --verbose` in tests. It records how it was
 // called, edits the workspace like an agent would, and prints events shaped like the real CLI's.
 // FAKE_MODE (or FAKE_MODE_<AGENT> for one agent): edit (default) · slow (edits, then waits to be stopped) · quota · fail · approval · handoff
+// · notify, notify-long, notify-correction, notify-error, notify-subtype, two-results (two results, see below)
 // · review-long (a review report longer than the hub takes, ending in VERDICT: changes) · inbox (after its first tool, runs the PostToolUse hook from --settings until it prints a room message, and says what it heard)
 import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -59,6 +60,32 @@ if(mode==='review-long'){
  const report='The loop is wrong.\n'+'Details of the problem, line after line.\n'.repeat(10_000)+'VERDICT: changes\n';
  // Written whole before the exit: a pipe takes a line this long in parts.
  await Bun.write(Bun.stdout,JSON.stringify({type:'result',subtype:'success',is_error:false,result:report,total_cost_usd:0.01,num_turns:3,usage:usage(5,40),session_id:session})+'\n');
+ process.exit(0);
+}
+// A background job that ends after the report (#100): result, task_notification, a new init and turn, another result.
+// notify (a plain reply) · notify-long (the report longer than the hub takes) · notify-correction (a short report of its own)
+// · notify-error (is_error) · notify-subtype (a non-success subtype) · two-results (no notification between them).
+// Each result's usage is its own turn (212, then 117 output tokens); modelUsage and total_cost_usd are cumulative.
+if(mode.startsWith('notify')||mode==='two-results'){
+ const report=(mode==='notify-long'?'Integration plan.\n'+'Step and its evidence, line after line.\n'.repeat(10_000):'Integration plan: wire the parser into the runner.\nEvidence: replayed the stream, two finals.\n')+
+  '\nFINDING: low src/a.ts:1 — a stale comment\nSeen at line 1.\n\nRAN: bun test, 12 pass 0 fail\nCHECKED: selection against the parser\nVERDICT: approve';
+ const model=(o:number)=>({'claude-fable-5':{inputTokens:20,outputTokens:o,cacheReadInputTokens:2000,cacheCreationInputTokens:200}});
+ assistant([{type:'tool_use',id:'toolu_6',name:'Bash',input:{command:'sleep 8',run_in_background:true}}],usage(1,5));
+ toolResult('toolu_6','Command running in background with ID: b1');
+ out({type:'system',subtype:'task_started',task_id:'b1',tool_use_id:'toolu_6'});
+ assistant([{type:'text',text:'Report.'}],usage(2,7));
+ const first={type:'result',subtype:'success',is_error:false,result:report,total_cost_usd:0.02,num_turns:2,usage:usage(10,212),modelUsage:model(212)};
+ if(mode==='notify-long')await Bun.write(Bun.stdout,JSON.stringify({...first,session_id:session})+'\n');else out(first);
+ if(mode!=='two-results'){
+  out({type:'system',subtype:'task_updated',task_id:'b1'});
+  out({type:'system',subtype:'task_notification',task_id:'b1',tool_use_id:'toolu_6',status:'completed',summary:'Background command "sleep 8" completed (exit code 0)'});
+  out({type:'system',subtype:'background_tasks_changed'});
+  out({type:'system',subtype:'init',cwd:process.cwd(),tools:['Bash'],mcp_servers:[],model:'claude-fable-5',permissionMode:'bypassPermissions',apiKeySource:'none'});
+ }
+ const late=mode==='notify-correction'?'Correction: the background check failed, the plan does not hold.\nRAN: sleep 8, exit 1\nVERDICT: changes'
+  :mode==='two-results'?'Second answer.':'The background check finished and changed nothing: the report stands.';
+ assistant([{type:'text',text:late}],usage(4,9));
+ out({type:'result',subtype:mode==='notify-subtype'?'error_during_execution':'success',is_error:mode==='notify-error',result:mode==='notify-subtype'?'':late,total_cost_usd:0.03,num_turns:1,usage:usage(6,117),modelUsage:model(329)});
  process.exit(0);
 }
 if(mode==='slow'){

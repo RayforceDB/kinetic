@@ -2,7 +2,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import type {Database} from 'bun:sqlite';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
-import {latestRevision,publishedWriter,revise,reviewsDraft,revisionAt,startFrom} from './drafts';
+import {latestRevision,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {kindOf} from './catalog';
 import {isPaused,pausedRepos} from './registry';
@@ -58,7 +58,9 @@ export type Attempt={task:number,n:number,node:string,account:number|null,login:
  tier?:string|null,effort?:string|null,effort_unsupported?:string|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null,
  // Who asks (default rule), and what the task is given with when it opens: context and scope (item_give).
- origin?:Origin,context?:ContextEntry[],scope?:'partial'|'fix'};
+ origin?:Origin,context?:ContextEntry[],scope?:'partial'|'fix',
+ // A round that brings an issue's draft up to its base branch (pipeline.ts): where its writer starts.
+ refresh?:Refresh};
 // Why a paused project refuses new work.
 export const pausedText=(repo:string)=>`${repo} is paused on this hub: Kinetic takes in no new work there until an operator turns it on`;
 export class Refused extends Error{constructor(readonly code:'denied'|'stale'|'invalid'|'not-found',message:string){super(message)}}
@@ -361,12 +363,14 @@ export function coordinator(store:Store,origin?:string){
    return store.write(emit=>{
     // A writer on a draft's pull request continues the draft on its issue (drafts.ts).
     const onIssue=publishedWriter(db,o);
-    if(onIssue)o={...onIssue,role:o.role};
+    if(onIssue)o={...onIssue,role:o.role,...o.refresh?{refresh:o.refresh}:{}};
     // An issue with a draft (drafts.ts): a writer continues it from its latest revision, on its base
     // commit; any other role reviews that revision, so a live one for an older revision is superseded.
     const from=startFrom(db,o);
     if(from)o={...o,ref:from.ref};
     const old=db.query<Task,[string,number,string]>(`SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND role=? AND ${live} AND parent IS NULL`).get(o.repo,o.number,o.role);
+    // A writer at work on this revision is the one writer, also one that started on the newer base the draft moves to.
+    if(old&&from?.writer&&old.draft===from.draft&&old.draft_rev===from.rev)return {id:old.id,created:false};
     if(old&&old.ref===o.ref&&(!from||from.writer||(old.draft===from.draft&&old.draft_rev===from.rev)))return {id:old.id,created:false};
     // Heads only move forward (item-events.ts, keep): an opening for a head the pull request has moved
     // past never supersedes the live work, and opens nothing.
@@ -381,6 +385,7 @@ export function coordinator(store:Store,origin?:string){
      VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?) RETURNING id`).get(o.repo,o.kind,o.number,o.ref,o.base??null,o.target??null,o.role,title,body,o.authorId??null,store.now(),
      o.origin??'rule',o.context?.length?JSON.stringify(o.context):null,o.scope??null)!;
     if(from)db.run('UPDATE task SET draft=?,draft_rev=?,patch=? WHERE id=?',[from.draft,from.rev,from.writer?from.patch:'',id]);
+    if(from?.refresh)db.run('UPDATE draft SET refresh_task=? WHERE id=?',[id,from.draft]);
     emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,origin:o.origin??'rule',...from?{draft:from.draft,revision:from.rev}:{}},true);
     if(o.context?.length||o.scope)emit('task.context',String(id),{context:o.context??[],...o.scope?{scope:o.scope}:{}},false);
     if(old)emit('task.superseded',String(old.id),{by:String(id)},true);

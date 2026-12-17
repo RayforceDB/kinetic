@@ -1,0 +1,7 @@
+{
+ "name": "people-pr-review",
+ "about": "A pull request a person opens in an active project gets one review; the hub posts it on the pull request as Kinetic's automated review (the project's review_delivery).",
+ "on": "pull_request.opened",
+ "when": {"bots": false},
+ "roles": [{"role": "review"}]
+}

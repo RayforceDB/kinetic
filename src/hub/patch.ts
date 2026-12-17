@@ -189,9 +189,11 @@ function applyHunks(original:string,f:FilePatch):string{
    pos++;
   }
  }
+ const toEnd=pos===src.length;
  for(;pos<src.length;pos++)out.push(src[pos]!);
  if(!out.length)return '';
- const newline=f.noNewline.new?false:f.hunks.length?true:hadNewline;
+ // Only a patch that reaches the file's end says how it ends.
+ const newline=f.noNewline.new?false:f.hunks.length&&toEnd?true:hadNewline;
  return out.join('\n')+(newline?'\n':'');
 }
 

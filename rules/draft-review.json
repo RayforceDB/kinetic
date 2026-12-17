@@ -1,0 +1,6 @@
+{
+ "name": "draft-review",
+ "about": "Every new revision of an issue's draft gets one complete review inside Kinetic. Its verdict is what the draft waits for before the hub publishes it.",
+ "on": "draft.revised",
+ "roles": [{"role": "review"}]
+}

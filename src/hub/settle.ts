@@ -2,6 +2,9 @@ import type {Database} from 'bun:sqlite';
 import type {HubEvent,Store} from './store';
 import {itemOf,itemRoom,roomsOfTask,taskOf} from './room-names';
 import {isLeadAddress,isLeadKind} from '../shared/bus';
+// SQL: message q has a reply. The lead's own word under a question, not given as its answer, is none: the question stays open.
+export const repliedSql=(q:string)=>`EXISTS (SELECT 1 FROM event rx WHERE rx.subject=${q}.subject AND rx.type='room.message' AND rx.seq>${q}.seq AND json_extract(rx.data,'$.reply_to')=${q}.seq
+ AND NOT (coalesce(json_extract(rx.data,'$.from.scope'),'')='lead' AND coalesce(json_extract(rx.data,'$.kind'),'message') NOT IN ('answer','approval.reply')))`;
 
 // Rooms settle by themselves (HUB.md, Rooms; design/room-first.md F). Only a task's thread and an
 // item's room do: #lobby, projects' rooms and rooms people made never settle. Such a room is active
@@ -46,7 +49,7 @@ export function activeReason(db:Database,name:string):string|null{
  const liveTask=(v:unknown)=>typeof v==='number'&&!!db.query(`SELECT 1 FROM task WHERE id=? AND ${live}`).get(v);
  const open=db.query<Row,[string]>(`SELECT e.seq,e.ts,e.data FROM event e WHERE e.subject=?1 AND e.type='room.message'
   AND json_extract(e.data,'$.kind') IN ('question','approval.request')
-  AND NOT EXISTS (SELECT 1 FROM event x WHERE x.subject=?1 AND x.type='room.message' AND x.seq>e.seq AND json_extract(x.data,'$.reply_to')=e.seq)
+  AND NOT ${repliedSql('e')}
   AND NOT EXISTS (SELECT 1 FROM need_dismissed d WHERE d.seq=e.seq)`).all(name);
  for(const r of open){
   const d=JSON.parse(r.data);
@@ -54,8 +57,8 @@ export function activeReason(db:Database,name:string):string|null{
   if((d.from?.kind==='agent'&&liveTask(d.from.task))||liveTask(d.task)||addresses(d.mentions))return 'question';
  }
  // Someone spoke to it since its work ended, and nobody else has answered yet: the newest message
- // that addresses someone (a person's message or question, which the lead answers, or anyone's that
- // mentions a person) with no later message by anyone else (the hub's own notes aside) and no task
+ // that addresses someone (a person's message or question, which the lead answers, or a question to a
+ // person) with no later message by anyone else (the hub's own notes aside) and no task
  // opened after it; or its item
  // reopened after everything said and started there.
  const started=tasks.length?db.query<{seq:number|null},string[]>(`SELECT max(seq) AS seq FROM event WHERE type='task.opened' AND subject IN (${tasks.map(()=>'?').join(',')})`)
@@ -65,7 +68,10 @@ export function activeReason(db:Database,name:string):string|null{
  for(const r of recent){
   const d=JSON.parse(r.data),f=d.from??{};
   const who=f.kind==='agent'?`a${f.task}`:f.kind==='person'?`p${String(f.login).toLowerCase()}`:`b${f.name}`;
-  const wakes=(f.kind==='person'&&['message','question'].includes(d.kind??'message'))||(d.kind!=='answer'&&d.kind!=='approval.reply'&&addresses(d.mentions));
+  // An agent's or the lead's note that mentions someone is information and keeps nothing awake; their
+  // question (or a message with options to pick) to a person does, as a person's message does.
+  const asks=d.kind==='question'||(Array.isArray(d.options)&&d.options.length>0);
+  const wakes=(f.kind==='person'&&['message','question'].includes(d.kind??'message'))||(d.kind!=='answer'&&d.kind!=='approval.reply'&&addresses(d.mentions)&&(f.kind==='person'||asks));
   if(wakes){
    if(r.seq>started&&![...later].some(x=>x!==who))return 'woken';
    break;

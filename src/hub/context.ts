@@ -111,3 +111,21 @@ export function checkInstructions(text:string|undefined,context:readonly Context
  if(loud.length>=2)notes.push(`The instructions shout (${loud.slice(0,5).join(', ')}): capitals do not make a rule clearer to an agent. Write plain sentences, and put what must not change under "Must not change".`);
  return notes;
 }
+
+// Briefs without context (HUB.md, Instructions and context): the item already has history (earlier tasks on
+// it, on its draft's pull request or, for a draft's pull request, on its issue) and the brief attaches none of
+// it, or the instructions are a line. Warnings only: they never refuse the work. exclude: the task just given.
+export function historyNotes(db:Database,repo:string,number:number,o:{instructions?:string,context:readonly unknown[],exclude?:number}):string[]{
+ const notes:string[]=[];
+ const numbers=new Set<number>([number]);
+ const issue=db.query<{number:number,pull_url:string|null},[string,number,string]>("SELECT number,pull_url FROM draft WHERE lower(repo)=lower(?) AND (number=? OR lower(pull_url)=lower(?)) ORDER BY id DESC LIMIT 1")
+  .get(repo,number,`https://github.com/${repo}/pull/${number}`);
+ if(issue){numbers.add(issue.number);const p=Number(/\/pull\/(\d+)$/.exec(issue.pull_url??'')?.[1]);if(Number.isSafeInteger(p)&&p>0)numbers.add(p)}
+ const list=[...numbers];
+ const earlier=db.query<{n:number},any[]>(`SELECT COUNT(*) AS n FROM task WHERE lower(repo)=lower(?) AND number IN (${list.map(()=>'?').join(',')}) AND parent IS NULL AND id<>?`)
+  .get(repo,...list,o.exclude??0)!.n;
+ if(earlier>0&&!o.context.length)notes.push(`This item has ${earlier} earlier task${earlier===1?'':'s'}: give the relevant ones in context ({task: N} with a note on why each matters) and say why this step now. The agent sees none of them otherwise.`);
+ const words=o.instructions?.trim()?o.instructions.trim().split(/\s+/).length:0;
+ if(words>0&&words<25)notes.push(`The instructions are ${words} word${words===1?'':'s'}: say what this task is to achieve and why now, what must not change and when it is done (Goal, Must not change, Done when), with the work it continues in context.`);
+ return notes;
+}

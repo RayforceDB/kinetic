@@ -1,0 +1,104 @@
+import type {Database} from 'bun:sqlite';
+import {Refused} from './coordinator';
+import type {Store} from './store';
+
+// A project's pipeline settings (HUB.md, The pipeline): what the hub does by itself in it, apart from
+// the lead. Kept in project_setting (schema version 30), one row per changed value; a project without
+// a row has the default. Only operators change them (project_set, kinetic-hub project, the board).
+//
+// autopublish             on | off      a ready draft is published by the hub (draft.ready); default on
+// automerge               off | kinetic a Kinetic pull request ready to merge is merged by the hub; default off
+// review_delivery         comment | request_changes | off   a review of a person's pull request is posted on it; default comment
+// lead_merges_people_prs  on | off      a lead token may merge, approve and close pull requests people opened; default off
+// rule:NAME               on | off      a rule (built in or not) applies in the project; default on. repo '' is the hub.
+//
+// project.setting  subject OWNER/REPO, data {key, value, was, by}
+
+export type Settings={autopublish:boolean,automerge:'off'|'kinetic',review_delivery:'comment'|'request_changes'|'off',lead_merges_people_prs:boolean,rules_off:string[]};
+export const defaults:Settings={autopublish:true,automerge:'off',review_delivery:'comment',lead_merges_people_prs:false,rules_off:[]};
+const allowed:Record<string,readonly string[]>={autopublish:['on','off'],automerge:['off','kinetic'],review_delivery:['comment','request_changes','off'],lead_merges_people_prs:['on','off']};
+export const settingKeys=Object.keys(allowed);
+
+const rows=(db:Database,repo:string)=>db.query<{key:string,value:string},[string]>('SELECT key,value FROM project_setting WHERE repo=lower(?)').all(repo);
+
+// A project's settings, the defaults where nothing was set.
+export function settingsOf(db:Database,repo:string):Settings{
+ const s:Settings={...defaults,rules_off:[]};
+ for(const r of rows(db,repo)){
+  if(r.key==='autopublish')s.autopublish=r.value!=='off';
+  else if(r.key==='automerge')s.automerge=r.value==='kinetic'?'kinetic':'off';
+  else if(r.key==='review_delivery')s.review_delivery=(allowed.review_delivery!.includes(r.value)?r.value:'comment') as Settings['review_delivery'];
+  else if(r.key==='lead_merges_people_prs')s.lead_merges_people_prs=r.value==='on';
+  else if(r.key.startsWith('rule:')&&r.value==='off')s.rules_off.push(r.key.slice(5));
+ }
+ s.rules_off.sort();
+ return s;
+}
+// Whether a rule is off in a repository: turned off for the project, or for the whole hub.
+export function ruleOff(db:Database,repo:string,name:string):boolean{
+ return !!db.query("SELECT 1 FROM project_setting WHERE repo IN (lower(?),'') AND key=? AND value='off'").get(repo,`rule:${name}`);
+}
+export const rulesOffHubWide=(db:Database)=>db.query<{key:string},[]>("SELECT key FROM project_setting WHERE repo='' AND key LIKE 'rule:%' AND value='off' ORDER BY key").all().map(r=>r.key.slice(5));
+
+export function settings(store:Store){
+ const {db}=store;
+ const projectName=(repo:string)=>db.query<{full_name:string},[string]>('SELECT full_name FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.full_name??null;
+ // Sets one value (key: a setting, or rule:NAME); repo null is the hub (rules only). Unchanged values change nothing.
+ function set(repo:string|null,key:string,value:string,by?:Record<string,unknown>):{repo:string|null,key:string,value:string,changed:boolean}{
+  const name=repo===null?'':projectName(repo);
+  if(name===null)throw new Refused('not-found',`${repo} is not a project on this hub (the GitHub App is not installed on it)`);
+  if(key.startsWith('rule:')){
+   if(!/^rule:[a-z][a-z0-9-]{0,31}$/.test(key))throw new Refused('invalid','A rule is named with lowercase letters, digits and dashes');
+   if(value!=='on'&&value!=='off')throw new Refused('invalid',`A rule is on or off, not ${value}`);
+  }else{
+   if(repo===null)throw new Refused('invalid',`${key} is a project's setting: give the project`);
+   const ok=allowed[key];
+   if(!ok)throw new Refused('invalid',`No setting ${key}: the settings are ${settingKeys.join(', ')} and rules`);
+   if(!ok.includes(value))throw new Refused('invalid',`${key} is ${ok.join(' or ')}`);
+  }
+  return store.write(emit=>{
+   const was=db.query<{value:string},[string,string]>('SELECT value FROM project_setting WHERE repo=lower(?) AND key=?').get(name,key)?.value??null;
+   const before=was??(key.startsWith('rule:')?'on':String(fmt(key,(defaults as any)[key])));
+   if(before===value)return {repo:name||null,key,value,changed:false};
+   db.run('INSERT INTO project_setting (repo,key,value,updated_at) VALUES (lower(?),?,?,?) ON CONFLICT (repo,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',[name,key,value,store.now()]);
+   emit('project.setting',name||'hub',{key,value,was:before,...by?{by}:{}},false);
+   return {repo:name||null,key,value,changed:true};
+  });
+ }
+ return {
+  get:(repo:string)=>settingsOf(db,repo),
+  set,
+  // project_set's settings at once: each one given, in order; the answer lists what changed.
+  apply(repo:string,a:{autopublish?:unknown,automerge?:unknown,review_delivery?:unknown,lead_merges_people_prs?:unknown,rules?:unknown},by?:Record<string,unknown>){
+   const out:Record<string,unknown>={};
+   const onOff=(k:string,v:unknown)=>{
+    if(typeof v==='boolean')return v?'on':'off';
+    if(v==='on'||v==='off')return v;
+    throw new Refused('invalid',`${k} is on or off`);
+   };
+   const todo:[string,string][]=[];
+   if(a.autopublish!==undefined)todo.push(['autopublish',onOff('autopublish',a.autopublish)]);
+   if(a.lead_merges_people_prs!==undefined)todo.push(['lead_merges_people_prs',onOff('lead_merges_people_prs',a.lead_merges_people_prs)]);
+   if(a.automerge!==undefined){if(typeof a.automerge!=='string')throw new Refused('invalid','automerge is off or kinetic');todo.push(['automerge',a.automerge])}
+   if(a.review_delivery!==undefined){if(typeof a.review_delivery!=='string')throw new Refused('invalid','review_delivery is comment, request_changes or off');todo.push(['review_delivery',a.review_delivery])}
+   if(a.rules!==undefined){
+    if(!a.rules||typeof a.rules!=='object'||Array.isArray(a.rules))throw new Refused('invalid','rules is {NAME: "on" | "off"}');
+    const entries=Object.entries(a.rules as Record<string,unknown>);
+    if(entries.length>32)throw new Refused('invalid','rules names at most 32 rules');
+    for(const [k,v] of entries)todo.push([`rule:${k}`,onOff(`rules.${k}`,v)]);
+   }
+   // Every value is checked before any is written.
+   for(const [k,v] of todo)check(k,v);
+   let name=projectName(repo)??repo;
+   for(const [k,v] of todo){const r=set(repo,k,v,by);out[k]={value:v,changed:r.changed};name=r.repo??name}
+   return {repo:name,set:out,settings:settingsOf(db,repo)};
+  },
+ };
+}
+const fmt=(key:string,v:unknown)=>typeof v==='boolean'?(v?'on':'off'):String(v);
+function check(key:string,value:string){
+ if(key.startsWith('rule:')){if(!/^rule:[a-z][a-z0-9-]{0,31}$/.test(key))throw new Refused('invalid',`${key.slice(5)} is not a rule name`);return}
+ const ok=allowed[key];
+ if(!ok||!ok.includes(value))throw new Refused('invalid',`${key} is ${ok?.join(' or ')??'not a setting'}`);
+}
+export type ProjectSettings=ReturnType<typeof settings>;

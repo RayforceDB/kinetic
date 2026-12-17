@@ -11,13 +11,14 @@ import {addModel} from './ask';
 // Claude Code: `claude -p --output-format stream-json --verbose --dangerously-skip-permissions`,
 // the prompt on stdin, the hub's MCP server from a per-run --mcp-config. Events: system init,
 // assistant messages (text and tool_use blocks, usage per message), user messages (tool_result
-// blocks), rate_limit_event, and one result with the final text, totals and cost.
+// blocks), rate_limit_event, and a result with the final text, totals and cost; another system init,
+// turn and result follow when a background job ends after it (task_notification, finalPicker).
 // Room messages: --settings adds PostToolUse and Stop hooks that run the inbox hook (inbox.ts); its
 // hookSpecificOutput.additionalContext reaches the model after the tool result, also in -p mode
 // (checked against Claude Code 2.1.347).
 /** Usage from stream-json: per assistant message (deduplicated by message id), then the result's totals. */
 export function usageTracker(){
- const byMessage=new Map<string,{i:number,o:number}>();let total:Usage={input_tokens:0,output_tokens:0},last=JSON.stringify(total);
+ const byMessage=new Map<string,{i:number,o:number}>(),results={i:0,o:0};let total:Usage={input_tokens:0,output_tokens:0},last=JSON.stringify(total);
  const inTokens=(u:Record<string,unknown>)=>['input_tokens','cache_creation_input_tokens','cache_read_input_tokens'].reduce((n,k)=>n+(Number.isSafeInteger(u[k])?u[k] as number:0),0);
  const outTokens=(u:Record<string,unknown>)=>Number.isSafeInteger(u.output_tokens)?u.output_tokens as number:0;
  return {
@@ -32,8 +33,11 @@ export function usageTracker(){
     total={...total,input_tokens:i,output_tokens:o};
    }
    if(e.type==='result'){
+    // A result's usage is its own turns only: after a background job's notification the CLI runs
+    // another turn and ends it with a second result (#100), so the results add up, each counted once.
     const u=e.usage as Record<string,unknown>|undefined;
-    if(u&&typeof u==='object')total={...total,input_tokens:Math.max(total.input_tokens,inTokens(u)),output_tokens:Math.max(total.output_tokens,outTokens(u))};
+    if(u&&typeof u==='object'){results.i+=inTokens(u);results.o+=outTokens(u)}
+    total={...total,input_tokens:Math.max(total.input_tokens,results.i),output_tokens:Math.max(total.output_tokens,results.o)};
     if(typeof e.total_cost_usd==='number'&&Number.isFinite(e.total_cost_usd)&&e.total_cost_usd>=0)total={...total,cost_usd:e.total_cost_usd};
    }
    const now=JSON.stringify(total);if(now===last)return false;last=now;return true;
@@ -70,6 +74,55 @@ export function modelTracker(){
   },
  };
 }
+// The lines the hub reads in a final message (agent-run.ts LINES, a role's own PATHS, ACCEPT and RECOMMEND),
+// at the start of a line, Markdown emphasis or a list marker around the key allowed as verdictOf allows it.
+const hubLine=/^[\s>*_`-]*(?:VERDICT|SCOPE|RAN|CHECKED|PATHS|ACCEPT|FINDING|RECOMMEND)[*_`]*[ \t]*:/i;
+const findingLine=/^[\s>*_`-]*FINDING[*_`]*[ \t]*:/i;
+/** Whether a final message says anything the hub reads: a structured report, as against a plain reply. */
+export const hasHubLines=(text:string)=>text.split('\n').some(l=>hubLine.test(l));
+/**
+ * The report with a later plain reply put in before its closing lines (the run of hub-read lines it
+ * ends with, a FINDING's evidence lines included), so they stay its last lines: the verdict the hub
+ * reads stays the last line, also when the output is cut to fit (agent-run.ts clip). A report with no
+ * closing lines gets the reply at its end.
+ */
+export function withAddendum(report:string,addendum:string):string{
+ const add=addendum.trim();
+ if(!add)return report;
+ const lines=report.trimEnd().split('\n');
+ let start=-1,evidence=false;
+ for(let i=0;i<lines.length;i++){
+  const l=lines[i]!;
+  if(hubLine.test(l)){if(start<0)start=i;evidence=findingLine.test(l)}
+  else if(!l.trim())evidence=false;
+  else if(!evidence)start=-1;
+ }
+ if(start<0)return `${report.trimEnd()}\n\n${add}`;
+ const body=lines.slice(0,start).join('\n').trimEnd();
+ return `${body?body+'\n\n':''}${add}\n\n${lines.slice(start).join('\n')}`;
+}
+/**
+ * Which result is the run's answer. Each result is a final, the last one wins, except one case (#100):
+ * a background job the agent started finishes after its report, the CLI tells the agent
+ * (system task_notification) and the agent answers again in a new result. When that answer is a plain
+ * reply (no line the hub reads), it adds to the report rather than replacing it (withAddendum); one with
+ * its own hub-read lines is a new report and replaces it; one that failed fails the run, as any failure does.
+ */
+export function finalPicker(){
+ let report:string|null=null,notified=false;
+ return {
+  see(e:JournalEntry):{text:string,error:boolean}|null{
+   if(e.type==='system'&&e.subtype==='task_notification'){notified=true;return null}
+   if(e.type!=='result')return null;
+   const text=typeof e.result==='string'?e.result:'',error=!!e.is_error||e.subtype!=='success';
+   const late=notified&&report!==null&&!error&&!hasHubLines(text);
+   notified=false;
+   if(error){report=null;return {text,error}}
+   report=late?withAddendum(report!,text):text;
+   return {text:report,error:false};
+  },
+ };
+}
 // A kinetic MCP tool, whatever separator the CLI puts in its name: mcp__kinetic__room_post.
 const kinetic=(name:string)=>name.startsWith('mcp__kinetic__')?name.slice(14):undefined;
 
@@ -85,7 +138,7 @@ export const claude:Harness={
   return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[],...model?['--model',model]:[],...effort&&claude.efforts!.includes(effort)?['--effort',effort]:[],...settings],env:{}};
  },
  parser(now){
-  const usage=usageTracker(),models=modelTracker();
+  const usage=usageTracker(),models=modelTracker(),pick=finalPicker();
   return {
    usage:usage.total,models:models.models,
    see(e){
@@ -101,10 +154,10 @@ export const claude:Harness={
     usage.see(e);models.see(e);
     const info=e.rate_limit_info as {status?:string,resetsAt?:number}|undefined;
     if(e.type==='rate_limit_event'&&info?.status==='rejected')out.push({kind:'quota',until:typeof info.resetsAt==='number'?(info.resetsAt<1e12?info.resetsAt*1000:info.resetsAt):0});
-    if(e.type==='result'){
-     const text=typeof e.result==='string'?e.result:'',error=!!e.is_error||e.subtype!=='success';
-     out.push({kind:'final',text,error});
-     if(error&&isQuota(text))out.push({kind:'quota',until:quotaReset(text,now())});
+    const f=pick.see(e);
+    if(f){
+     out.push({kind:'final',...f});
+     if(f.error&&isQuota(f.text))out.push({kind:'quota',until:quotaReset(f.text,now())});
     }
     return out;
    },

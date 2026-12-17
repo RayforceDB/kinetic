@@ -2,6 +2,10 @@ import {unavailableUpdates,type UpdateControl} from './update-control';
 import {builtinRefusal} from './catalog';
 import type {Proposals} from './proposals';
 import type {ProjectSwitch} from './projects';
+import type {ProjectSettings} from './settings';
+import type {Rules} from './rules';
+import type {Backlog} from './backlog';
+import type {Capacity} from './capacity';
 import {nodeRequests} from './node-requests';
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
 import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
@@ -34,10 +38,15 @@ export type Peer={
  session?:{id:string,csrf:string,login:string,account:number},
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
 };
-export type BusOptions={pingMs?:number,proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
+export type BusOptions={pingMs?:number,
+ // A lead token began or stopped listening for what the hub asks it (capacity.ts).
+ onLead?:(listens:boolean)=>void,
+ proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
- access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,
+ access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,settings?:ProjectSettings,rules?:Rules,
+ // The backlog (backlog.ts) and what free agents could take of it (capacity.ts): the board's Backlog panel.
+ backlog?:Backlog,capacity?:Capacity,
  sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
 type Socket=ServerWebSocket<Peer>;
 
@@ -51,7 +60,7 @@ const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
 // Pipeline rules, defined, removed and fired (rules.ts): topic rules.
 const leadTopics=['items','results','capacity','rules'];
 const allTopics=new Set([...nodeTopics,...leadTopics,'all']);
-const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',draft:'items',hub:'capacity',rule:'rules'};
+const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',draft:'items',hub:'capacity',backlog:'capacity',rule:'rules'};
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
 // Events after which an assignment may have become possible.
@@ -142,8 +151,13 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  // Whether the lead is listening: a token client subscribed to rooms. Boards hear when that changes
  // (presence {lead}; brain, the same, for boards of 1.1).
  const leadOnline=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('rooms')||ws.data.topics.has('all')));
- let leadWas=false;
+ // Whether a lead token itself listens, whatever operators' tools are connected: the one whose turn the backlog is (turns.ts).
+ const leadListens=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('capacity')||ws.data.topics.has('all'))&&tokenScope(db,ws.data.name!)==='lead');
+ // Whether a lead token hears what is said in rooms: a question to people is its first then (rooms.ts).
+ const leadHears=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('rooms')||ws.data.topics.has('all'))&&tokenScope(db,ws.data.name!)==='lead');
+ let leadWas=false,listened=false;
  function presence(){
+  if(leadListens()!==listened){listened=!listened;options.onLead?.(listened)}
   const now=leadOnline();
   if(now===leadWas)return;
   leadWas=now;
@@ -403,6 +417,39 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     return options.proposals.proposeProject(person(p)!,{repo:r.repo,active:r.active});
    }
    return options.projects.set(r.repo,r.active,p.kind==='person'?{login:p.login!}:{token:p.name!,scope:tokenScope(db,p.name!)});
+  }
+  // The built-in pipeline's settings (settings.ts): the project's maintainers and the operators read them
+  // (with the rules that apply there); operators change them, signed in or with an operator token.
+  if(method==='project.settings'||method==='project.configure'){
+   const r=check[method](params) as {repo:string}&Record<string,unknown>|null;
+   if(!r||!options.settings)throw new Refused('invalid',method==='project.settings'?'project.settings takes {repo}':'project.configure takes {repo, autopublish?, automerge?, review_delivery?, lead_merges_people_prs?, rules?}');
+   const w=who(p),access=options.access;
+   const operator=p.kind==='token'?tokenScope(db,p.name!)==='operator':p.kind==='person'&&!!access?.operator(w);
+   if(method==='project.configure'){
+    if(!operator)throw new Refused('denied','Only the hub\'s operators change a project\'s pipeline settings');
+    const {repo,...rest}=r;
+    return options.settings.apply(repo,rest,p.kind==='person'?{login:p.login!}:{token:p.name!,scope:tokenScope(db,p.name!)});
+   }
+   const may=async()=>operator||p.kind==='token'||(p.kind==='person'&&!!access&&(await access.prepare(w,[r.repo]),access.maintains(w,r.repo)));
+   return may().then(ok=>{
+    if(!ok)throw new Refused('denied',`Only maintainers of ${r.repo} and the hub's operators see its pipeline settings`);
+    return {repo:r.repo,settings:options.settings!.get(r.repo),can_change:operator,
+     rules:(options.rules?.list(r.repo)??[]).filter(x=>!x.project||x.project.toLowerCase()===r.repo.toLowerCase()).map(x=>({name:x.name,project:x.project,on:x.on,roles:x.roles.map(y=>y.role),builtin:!!x.builtin,off:x.off}))};
+   });
+  }
+  // A project's backlog (backlog.ts), with every open item accounted for: its maintainers and the operators read it.
+  if(method==='project.backlog'){
+   const r=check['project.backlog'](params);
+   if(!r||!options.backlog)throw new Refused('invalid','project.backlog takes {repo}');
+   const w=who(p),access=options.access;
+   const operator=p.kind==='token'||(p.kind==='person'&&!!access?.operator(w));
+   const may=async()=>operator||(p.kind==='person'&&!!access&&(await access.prepare(w,[r.repo]),access.maintains(w,r.repo)));
+   return may().then(async ok=>{
+    if(!ok)throw new Refused('denied',`Only maintainers of ${r.repo} and the hub's operators see its backlog`);
+    const opt={repo:r.repo,accounted:true};
+    const b=options.capacity?await options.capacity.backlog(options.capacity.report(),opt):await options.backlog!.report(opt);
+    return {repo:r.repo,...b};
+   });
   }
   // Findings (findings.ts): the hub's operators see every project's, maintainers their projects'. They and
   // operator tokens file, dismiss, reopen and merge; the lead's token proposes filing (an operator approves)
@@ -682,6 +729,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // One ping round now, as the timer does: for tests, which cannot wait out a real interval.
   pingTick,
   // A newer release: every node hears it at once (hub.latest).
+  leadListens,leadHears,
   announce(latest:string){for(const ws of nodes.values())send(ws,notify('hub.latest',{latest}))},
   send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify('task.assign',assign))},
   stop(){

@@ -1,0 +1,6 @@
+{
+ "name": "checks-failed",
+ "about": "When the checks of a draft's pull request fail at the head Kinetic pushed, one fix round with the failed jobs as findings, once per head.",
+ "on": "checks.failed",
+ "roles": [{"role": "fix"}]
+}

@@ -55,9 +55,16 @@ export const githubItem = (repo: string, kind: "pr" | "issue", n: number) => `ht
 export const roomTitle = (room: string) => {
   if (room === "#lobby") return "Lobby";
   if (/^#task\/\d+$/.test(room)) return `Task ${room.slice(6)} thread`;
-  const item = /^#([^/]+\/[^/]+)\/(\d+)$/.exec(room);
-  return item ? `${item[1]}#${item[2]}` : room.slice(1);
+  // An item's room is named by its repository and number, a project's room by its repository: the owner
+  // is the same for nearly every room and would push the number out of a narrow list.
+  const item = /^#[^/]+\/([^/]+)\/(\d+)$/.exec(room);
+  if (item) return `${item[1]}#${item[2]}`;
+  const project = /^#[^/]+\/([^/]+)$/.exec(room);
+  return project ? project[1]! : room.slice(1);
 };
+/** A room's full name, for a tooltip: OWNER/REPO#N and the item's title when known. */
+export const roomFull = (room: string, item?: { repo: string; number: number; title?: string | null } | null) =>
+  item ? `${item.repo}#${item.number}${item.title ? ` · ${item.title}` : ""}` : room.slice(1);
 
 /** The model that did most of the work: the one with the most tokens. */
 export function mainModel(m: Record<string, number> | null | undefined): string | null {

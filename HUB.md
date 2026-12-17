@@ -246,9 +246,11 @@ silently.
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
 | `KINETIC_HUB_PROJECTS_DEFAULT` | `active` | Whether a repository the GitHub App newly reaches is worked on at once (`active`) or waits until an operator turns it on (`paused`); see [Projects on and off](#projects-on-and-off). Projects the hub already has keep their state |
+| `KINETIC_HUB_LEAD_WAIT` | `30` | Minutes the lead has to answer a backlog entry before [auto-fill](#auto-fill) gives it, and a question to `@operators` or `@maintainers` before it is on their "Needs you", 0 to 1440; `0`: the hub never waits |
 | `KINETIC_HUB_AUTOFILL` | `on` | `off`: the hub never fills free agents from the backlog by itself (each project may also turn it off); see [Auto-fill](#auto-fill) |
+| `KINETIC_HUB_AUTOPUBLISH` | `on` | `off`: the hub never publishes a ready draft by itself; the lead does (each project may also turn it off); see [The pipeline](#the-pipeline) |
 | `KINETIC_HUB_RETRO` | `off` | `on`: a retrospective (role `retro`) of every draft that ends, once per draft; see [Retrospective](#retrospective) |
-| `KINETIC_HUB_DRAFT_ROUNDS` | `3` | Writer rounds an issue's draft gets after its first revision before a person must grant more (see [Drafts](#drafts)) |
+| `KINETIC_HUB_DRAFT_ROUNDS` | `3` | Writer rounds an issue's draft gets after its first revision before the lead, and past as many again a person, must grant more (see [Drafts](#drafts)) |
 | `KINETIC_HUB_RELEASE_CHECK` | `true` | Ask GitHub for the newest Kinetic release (at start, then every 6 hours), which [nodes update to](#node-updates); the hub's own version is announced only once GitHub has published it. `false`: the hub's own version is the newest it announces |
 
 Without either verifier setting, `kinetic-hub serve` reads the verifier on
@@ -268,6 +270,7 @@ same options.
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE [--model=TIER\|none] [--effort=LEVEL\|none]`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
 | `kinetic-hub project list`, `project on OWNER/NAME`, `project off OWNER/NAME`, `project ci OWNER/NAME on\|off`, `project autofill OWNER/NAME on\|off` | Every project with whether Kinetic works on it, and turning one on or off ([Projects on and off](#projects-on-and-off)); watching its default branch's checks ([Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)); filling free agents from its backlog ([Auto-fill](#auto-fill)) |
+| `kinetic-hub project show OWNER/NAME`, `project autopublish\|automerge\|reviews\|lead-merges OWNER/NAME VALUE`, `project rule OWNER/NAME RULE on\|off`, `rule on\|off NAME [--project=OWNER/NAME]` | The project's [pipeline](#the-pipeline) settings, and rules on or off for a project or the hub |
 | `kinetic-hub token create NAME [--lead [--github LOGIN]]`, `token github NAME LOGIN\|--clear`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles and turning projects on or off for the operators to decide, and resumes only its own node holds. `--github` and `token github` set or clear a lead token's GitHub login, shown as its avatar on the board ([The lead's avatar](#the-leads-avatar)) |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
@@ -1198,6 +1201,18 @@ part of every handoff. Operators and the lead may create more rooms
   as on an approval (`task.waiting`), and the answer (`kind: answer`,
   replying to it) resumes it (`task.resumed {decision: 'answered'}`) and
   returns to the agent. A plain message is never an escalation.
+- **The lead answers first.** A question an agent puts to `operators` or
+  `maintainers` (not to someone by name), and the hub's own questions about
+  rounds and checks, go to the lead while one listens to rooms: the message
+  has `for` and `lead_until`, and it is on nobody's "Needs you" until then
+  (`KINETIC_HUB_LEAD_WAIT`, 30 minutes). The lead answers what is settled
+  already or is technical (its reply resumes the task), or puts it to a
+  person in its own words, with options and what it recommends: `ask {who,
+  text, options?, passes: SEQ}`. People then see that question only, and
+  the answer answers both; one nobody answered for a day is shown as it was
+  asked, too. What the lead leaves unanswered is on people's lists when the
+  time is over; without a lead, at once. What the lead says under a question
+  that is a person's, other than as its answer, leaves the question open.
 - **Choices.** When a decision is a choice between alternatives, the asker
   gives `options`: 1 to 8, each `{label, detail?, recommended?}` (a label
   of at most 200 characters, the button; a detail of at most 2000, what it
@@ -1492,12 +1507,12 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `project_items {repo, state?, kind?, live?}`, `item_get {repo, number}` | A project's issues and pull requests, and one item whole (see The lead) |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents on the hub (`why` required from the lead; see [Instructions and context](#instructions-and-context)), withdraw it (cancel its live tasks), comment on it through the App |
 | `labels_cleanup {repo, apply?}` | Operator tokens: take Kinetic's labels from before 1.5 off a repository; a dry run unless `apply` ([Labels from before 1.5](#labels-from-before-15)) |
-| `draft_status {repo, number}`, `draft_publish {repo, number, why}`, `draft_round {repo, number, from, threads?, role?, why}` | An issue's draft, publishing it once it is ready (see Drafts), and a fix round from its pull request's reviews or failed checks (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
+| `draft_status {repo, number}`, `draft_publish {repo, number, why, supersedes?}`, `draft_round {repo, number, from, threads?, role?, why}` | An issue's draft, publishing it once it is ready (see Drafts; `supersedes` names Kinetic's own open pull requests a consolidation replaces: they stop counting as the issue's pull request and close after it opens, with a link), and a fix round from its pull request's reviews or failed checks (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The lead) |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
 | `task_instruct {task, instructions?, append?, requires?, context?}` | What one live task needs past its role's reusable prompt and the work it refers to (see [Instructions and context](#instructions-and-context)), and on a node (see What a task requires) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
-| `ask {who, text, room? \| task, options?, question?, wait_seconds?}` | Ask a person (a login, `operators` or `maintainers`): a question on their "Needs you". With `task`, in that task's room, and the task waits on the answer; `question` keeps waiting on an earlier one |
+| `ask {who, text, room? \| task, options?, passes?, question?, wait_seconds?}` | Ask a person (a login, `operators` or `maintainers`): a question on their "Needs you". With `task`, in that task's room, and the task waits on the answer; `question` keeps waiting on an earlier one |
 | `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The lead) |
 | `backlog {repo?, limit?}` | The real backlog: items with a next step for agents and nothing in flight, matched to the free agents (see [Backlog](#backlog)) |
 | `node_cleanup {pin, preview?}` | Omit preview for count and estimated logical bytes. Pass the exact one-use preview ID within 60 seconds to apply. Never retry an uncertain result. On Linux the node owner must opt in with `KINETIC_ALLOW_CLEANUP=1` before running tasks. Only managed temp directories sealed on successful completion are eligible, never arbitrary paths or pre-upgrade files in /tmp. |
@@ -1682,7 +1697,7 @@ effort the task needs (see Roles, Model and effort), and its role exists.
 | `latest`, `nodes_outdated` | The newest Kinetic release the hub knows, and how many nodes online are older ([Node updates](#node-updates)) |
 | `idle` | Agents are free and nothing open is theirs to take |
 | `deficit`, `replenish` | Free slots no open task can fill, why, and what would fill them (see Deficit) |
-| `overlaps [{repo, items, paths}]` | Pairs of live drafts or writers in one project whose paths touch, at most 20 (see Independence and evidence): merge or order them |
+| `overlaps [{repo, items, paths, live}]` | Pairs of live drafts or writers in one project whose paths touch, at most 20 (see Independence and evidence); `live`: a writer works on one of them now. Merge or order live ones |
 | `backlog {total, takeable, fillable, excluded, entries}` | The [backlog](#backlog) matched to the free agents: its first ten entries (`backlog` gives up to 50); `null` on a hub without it |
 
 `node_resources {pin}` asks the authenticated node once (one outstanding per node,
@@ -1734,7 +1749,7 @@ The topic also carries the public `hub.capacity`.
 ### Backlog
 
 Free agents are filled from the backlog, never with work made for them.
-`backlog {repo?, limit?}` (and `backlog` in `capacity`) lists, for each
+`backlog {repo?, limit?, accounted?}` (and `backlog` in `capacity`) lists, for each
 active project, the items with a next step for agents and nothing in
 flight. It is computed from the hub's records and each project's open
 issues and pull requests, read from GitHub with the App (the same list as
@@ -1745,18 +1760,77 @@ App it uses the items webhooks told it about.
 
 | Step | When | `next_role` |
 | --- | --- | --- |
-| `triage` | An open issue no Kinetic task ever touched (a person's pull request: its review) | `triage` (`fix` where the project has no triage role); `review` |
+| `triage` | An open issue no Kinetic task ever touched (a person's pull request: its review, `courtesy`); an issue worked on only without a triage (before the catalog: review, audit, benchmark and the like), which no open Kinetic pull request fixes (`untriaged`; why "worked before the catalog: last audit-memory on 2026-09-20; no triage with acceptance criteria") | `triage` (`fix` where the project has no triage role); `review` |
 | `fix` | An issue whose finished triage gave `PATHS` or `ACCEPT` lines, no writer since and no draft; a draft whose current revision a review asked changes on, with no writer | `fix` |
-| `review` | A draft revision lacks a role the project's rules require, and none runs (rules normally open it: the backlog lists only what is missing) | that role |
-| `round` | A draft's pull request whose checks fail at Kinetic's head with no round for that head, or a person asked for changes since the last round, with no writer: give it with `draft_round {from: checks \| review}` | `fix` |
+| `review` | A draft revision lacks a role the project's rules require, and none runs (rules normally open it: the backlog lists only what is missing); a Kinetic pull request whose head lacks a role the rules want (`missing-role`), or, from before drafts, any Kinetic review at its head; a person's pull request Kinetic worked on before (opened before `people-pr-review`, or pushed to since) with no Kinetic review at its current head (`courtesy`), where `people-pr-review` is on | that role; `review` |
+| `round` | A draft's pull request whose checks fail at Kinetic's head with no round for that head, or a person asked for changes since the last round, with no writer: give it with `draft_round {from: checks \| review}`. A Kinetic pull request (below) that conflicts with its base (`from: conflict`), whose checks fail (`checks`) or whose Kinetic reviews asked for changes (`verdict-changes`, `findings-unresolved`: `findings`, with those reviews in `round.tasks`) | `fix` |
 | `relook` | A person commented, edited, reviewed or reopened the item (on GitHub or in its room) after its last result | the last result's role (`triage` after a writer) |
 
-Left out, and counted in `excluded {in_flight, held, asked, out_of_rounds}`:
-items with a live task (on the issue or its draft's pull request), merges
-held on the hub (`pr_hold`), items whose room has a question to people
-nobody answered (the lead's `ask`, the hub's questions about rounds and
-checks), drafts out of writer rounds. Paused projects, closed items, GitHub
-draft pull requests and Kinetic's own pull requests are not listed.
+**Accounted for.** Every other open item of the active projects has no
+entry for a named reason, so nothing is silently missing. `backlog` gives
+`accounted_total` and `accounted_counts` (by reason; also in `capacity`'s
+`backlog`), and with `accounted: true` the list `accounted` (at most 200),
+each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
+
+| `reason` | The item |
+| --- | --- |
+| `in-flight` | A live task on it (on the issue, its draft's pull request, or a Kinetic pull request's issues); `detail` names them |
+| `held` | Its merge or its draft is held on the hub (`pr_hold`, `draft_hold`) |
+| `asked` | A question to people in its room nobody answered (the lead's `ask`, the hub's questions about rounds and checks) |
+| `out-of-rounds` | Its draft used its writer rounds; or a Kinetic pull request from before drafts whose writer rounds reached the same budget |
+| `decided` | The lead decided on its entry ([The lead's turn](#the-leads-turn)): `decided` lists them |
+| `github-draft` | A draft pull request on GitHub |
+| `draft-pull` | A draft's pull request: its steps are listed on the issue (`ref`) |
+| `chain-link` | An inner link of a chain of Kinetic pull requests stacked on each other: it waits for the tip (`ref`) |
+| `fixed-by` | An issue one of Kinetic's open pull requests fixes (a task's result on it, or one that closes it): `ref`, accounted there |
+| `ready-to-merge` | A Kinetic pull request ready to merge: a person's or the lead's call (or auto-merge's) |
+| `ready-to-publish` | A draft ready to publish: auto-publish or the lead publishes it |
+| `waits` | A Kinetic pull request whose blockers are not agents' work: checks pending, an approval the base branch requires, a dependency, behind its base; `detail` names them |
+| `reviewed` | A person's pull request Kinetic reviewed at its head (with the verdict) |
+| `own` | A pull request by the lead's account (a lead token's GitHub login): people merge it; it still gets its courtesy review |
+| `bot` | A bot's pull request (not the App's) |
+| `status-pending` | Its `pr_status` is not read yet (or GitHub could not be read for it): read on a coming pass |
+| `closed` | Closed on GitHub since the list was read |
+| `rule-off` | A person's pull request where `people-pr-review` is off, for the project or the hub |
+| `no-role` | Its step needs a role the project does not have |
+| `lead-decides` | The lead's to decide: a triage that gave neither `PATHS` nor `ACCEPT`, a writer after triage with no pull request open, a triage or a review at the head that ended without a result (never reopened by itself), a round that already ran at this head, a person's change request on a Kinetic pull request |
+| `draft` | A draft that waits on something else (its blockers in `detail`) |
+
+`excluded {in_flight, held, asked, out_of_rounds, decided}` keeps the counts
+of the first five, as before 1.8. Paused projects are not listed. Each pass
+reads at most ten pull requests' `pr_status` from GitHub (`reads`), those
+never read first, then the oldest; the others keep the status read before,
+or are `status-pending`. On the board, a project's page has a **Backlog**
+panel for its maintainers and the operators: each next step with why, the
+counts, and why every other open item waits (bus method `project.backlog
+{repo}`, read by the project's maintainers and the operators).
+
+**Kinetic's own pull requests.** Each open pull request the App opened
+(published from a draft, or from before drafts: a task's result, or a
+`kinetic/task-N` branch), not held, with no live task on it or on its issue
+(the issue it came from and those it closes), gets the next step from its
+[`pr_status`](#pull-request-status), read at most every 30 minutes and
+again soon after a `pr.status`, a webhook or a task on it said it changed:
+conflicts → `round` from `conflict` (bring it up to its base); checks
+failing → `round` from `checks`; `verdict-changes` or `findings-unresolved`
+→ `round` from `findings`; `missing-role`, or for one from before drafts no
+Kinetic review at its head at all → `review` (a draft's pull request wants
+no role at its head: its reviews ran on the draft). Ready to merge (and read by
+Kinetic at its head) is no entry but `ready-to-merge`: the merge is a person's or the lead's call
+(or auto-merge's), and `pr.status` says so. Checks pending, a required
+approval or a dependency alone are `waits`, something running at its head
+`in-flight`, a person's change request `lead-decides`. On a draft's pull request a round is a writer on its issue
+(the draft's next revision; the checks round through `draft_round`) and is
+not listed once a writer went from the current revision; on one from before
+drafts it is a `fix` task on the pull request, its result pushed as a
+correction to its branch, at most one per head and as many in all as a
+draft's writer rounds. A chain of Kinetic pull requests stacked on each
+other (one's base branch is another's head branch) is listed by its tip
+alone, its `why` saying "it stacks on #N ← #M"; no work opens on the links
+below it, each accounted as `chain-link` of the tip. These entries carry `kinetic {pull, blocker, legacy, chain?}` and
+`round {from, pull, tasks?, base?}`; their `why` names the blocker
+("Kinetic's pull request from before drafts: conflicts with its base
+branch: ...").
 
 Each entry: `repo`, `number`, `kind`, `title`, `url`, `author`, `next_role`,
 `step`, `why` (one line from the records: "triage (task 912) finished with
@@ -1764,8 +1838,9 @@ PATHS src/parser.ts, 1 ACCEPT; no writer since"), `since` and `age_ms` (how
 long it has waited for this step), `people` (a person waits on it), `requires`
 (the role's requirements in the project, else what its last task of the
 role required), `overlaps` (live drafts and writers whose paths the triage's
-`PATHS` touch), `paths` and `accept` (a fix after triage), `draft` and `round`
-where they apply, `takers` (free nodes that may take it: projects chosen,
+`PATHS` touch, each `{number, paths, live}`: `live` when a writer works on
+it now), `paths` and `accept` (a fix after triage), `draft`, `round` and
+`kinetic` where they apply, `takers` (free nodes that may take it: projects chosen,
 toolchains, model tier and effort, never the node of the item's author) and
 `assign`: one free slot for it, one per item, and only for independent
 work (`waits_for`: an entry placed first whose paths it touches). Entries a
@@ -1775,31 +1850,93 @@ person waits on come first, oldest first; then the rest by project. At most
 `hub.underused` (private, topic `capacity`) says when free agents could take
 entries of the backlog while the queue has nothing for them, after
 [auto-fill](#auto-fill) took what it may: `top` lists what is left, up to ten
-entries each with its `assign` and `not_autofilled` (`autofill-off`,
+entries each with its `assign` and `not_autofilled` (`lead-first`: the lead's
+to answer, `detail` says when the hub gives it itself; `autofill-off`,
 `project-autofill-off`, `lead-decides`, `no-accept`, `overlaps`,
-`no-free-slot`, `no-github`, `failed`) and `detail`. It is told when that
+`rule-off`, `no-free-slot`, `no-github`, `failed`) and `detail`. It is told when that
 starts and when it changes (free slots, takeable entries, those matched),
 like `hub.low` at most once every 30 seconds with the last change told
-after; `hub.used` says it stopped. Nothing polls: the checks that tell
-`hub.idle` and `hub.low` tell it, and a new or changed item checks too. While
+after; `hub.used` says it stopped. The checks that tell
+`hub.idle` and `hub.low` tell it, and a new or changed item, a person's word
+in an item's room and a lead that comes or goes check too; only while entries
+wait for an answer or a deferral has a time does a timer look again. While
 it lasts the hub is not idle; `hub.idle` is for free agents with nothing
 real to take, which is fine and quiet.
 
+### The lead's turn
+
+What to do next is the lead's to choose. While agents are free and the
+backlog has entries they may take, the hub asks the lead for all of them at
+once: `hub.underused` with `ask {entries, again}` (`again`: how many of them
+it was asked about before). The hub holds the question, so nothing depends
+on the lead remembering it. Each entry has four answers:
+
+| Answer | With | The entry |
+| --- | --- | --- |
+| give it | `item_give`, or `draft_round` for a round | is in flight |
+| let a person decide | `ask` | is left out until they answer |
+| not yet | `backlog_decide` `defer` with `until` | comes back when every item `until` names is closed or the work in flight on it ended, at its time (at most seven days ahead), and after a week at the latest |
+| not to be done | `backlog_decide` `skip` | comes back when a person says something new on the item |
+
+`backlog_decide {decisions: [{repo, number, decision, until?, why}]}` takes
+up to 30 at once and answers each on its own. A person's word on the item
+ends a deferral too. An entry that comes back says what was decided before
+(`was`); `backlog` counts the decided ones in `excluded.decided` and lists
+them in `decided`. Event `backlog.decided {repo, number, role, decision,
+until, why, by}` (private, topic `capacity`).
+
+One question is about every entry without an answer (30 at most, those asked
+about least first), with a free slot for it or not. It is asked again 10, 20,
+40 and then every 60 minutes after the last time; a question comes at most
+every five minutes, so what turns up together is asked together. A lead that
+is away is asked when it is back. Between questions `hub.underused`
+is told with `ask` null, as news. Schema version 31 adds `backlog_turn`.
+
 ### Auto-fill
 
-The mechanical part of filling free agents does not wait for the lead. On
-the same checks that tell `hub.underused`, the hub opens backlog entries
-itself, at most one per free slot they were matched to:
+The net under the lead. An entry the lead left unanswered for 30 minutes
+after it was first asked (`KINETIC_HUB_LEAD_WAIT`, minutes; `0`: the hub
+gives it on the next check) the hub gives itself if it is routine, at most one
+per free slot. The time starts again when the entry left the backlog and came
+back, when a person spoke on it, and when no agent was free meanwhile. A hub
+with no lead token, or whose lead has been off the bus for five minutes, does
+not wait. Nor do the steps of Kinetic's own pull requests, the last kind
+below: they finish what was begun, and the lead is not asked about them.
+Entries only the lead may give do not hold the slots of those the hub may.
+Routine is:
 
-- `triage` on an issue no Kinetic task ever touched;
+- `triage` on an issue no Kinetic task ever touched, or worked on only
+  without a triage (`untriaged`);
+- the courtesy `review` of a person's pull request (`courtesy`): none yet,
+  or none at its current head, only where `people-pr-review` is on (else
+  `not_autofilled: rule-off`); it is posted on GitHub as the project's
+  `review_delivery` says;
 - `fix` on an issue whose finished triage gave `ACCEPT` lines, with no
-  writer since, no draft, and paths that touch no live work: an entry whose
-  triage `PATHS` touch a live draft or writer (or one placed first) is
-  skipped, not ordered by guesswork.
+  writer since, no draft, and paths that touch no live writer: an entry
+  whose triage `PATHS` touch an item a writer works on now (or an entry
+  placed first) is skipped, not ordered by guesswork (`not_autofilled:
+  overlaps`, its `detail` naming only the live ones). Open drafts with no
+  live writer do not hold it back; the second to land gets a conflict
+  round from the pipeline;
+- on Kinetic's own pull requests (see [Backlog](#backlog)): the `review`
+  its head lacks, and the rounds from `conflict`, `checks` and `findings`.
+  The task's instructions say what the round is for (merge the base in and
+  change nothing else; make the failing checks pass; address the findings,
+  whose reviews are its related work). On a draft it is a writer on the
+  issue (a checks round through `draft_round`); before drafts, a `fix` on
+  the pull request whose result is pushed as a correction. Each kind of
+  round follows its built-in rule's switch: a checks round only where
+  `checks-failed` is on, a conflict round only where `draft-conflict` is
+  on, a findings round only where `draft-changes` is on (for the project
+  and the hub). Where the rule is off the backlog still lists the round,
+  and auto-fill leaves it to the lead (`not_autofilled: rule-off`, its
+  `detail` naming the rule and whether it is off for the project or the hub).
 
 Never on an item in flight, held, in a paused project, out of rounds or
-with a question to people unanswered (the backlog leaves those out). Reviews,
-rounds, re-looks and people's pull requests stay the lead's. A task it opens
+with a question to people unanswered (the backlog accounts for those). Other
+reviews and rounds come from [the pipeline](#the-pipeline); re-looks and
+rounds from a person's change request stay the lead's. A triage or a review
+that ended without a result is not given again by itself (`lead-decides`). A task it opens
 has origin `hub` and the backlog line as its why ("Auto-fill from the
 backlog: ..."), and `action.autofill {repo, number, kind, title, role, step,
 task, why, by: {token: hub}}` records it; the board shows it as done by the
@@ -1873,6 +2010,8 @@ name. The board lists them under Roles, for everyone.
 | `pull_request.kinetic` | A pull request Kinetic opened before drafts (its `kinetic/task-N` branch, or a task's `pull_url`) is opened, and each time it gets a new head. A draft's pull request fires no `pull_request.*` trigger but `labeled:LABEL`: its reviews ran on the draft. Hubs upgraded to 1.2.0 moved their `pull_request.kinetic` rules to `draft.revised` |
 | `pull_request.synchronize` | Any pull request gets a new head |
 | `pull_request.reviewed` | A person (not Kinetic, not a bot) reviewed a draft's pull request asking for changes or commenting. The roles open on the draft's issue, once per revision; a writer among them gets the review threads waiting on Kinetic as findings (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
+| `draft.changes` | A required review asked for changes on a draft's current revision and no required review still runs there (see [The pipeline](#the-pipeline)). Once per revision; never while anything runs on the item |
+| `draft.conflict` | A draft conflicts with the head of its base branch (unpublished: checked when a pull request merges in the project, and as the hub starts; `detail` names the files), or its pull request conflicts with its base. Once per revision and base head |
 | `checks.failed` | The checks of a draft's pull request failed at the head Kinetic pushed, once per head (never at the head a fix round made). The roles open on the draft's issue; a writer gets the failed jobs as findings |
 | `pull_request.labeled:LABEL`, `issue.labeled:LABEL` | The label is added to a pull request, or to an issue |
 | `task.done:ROLE` | A chain: a task of ROLE (not a subtask) finished; the rule's roles open on the same item at the same head. A task done for a head the pull request has moved past chains nothing |
@@ -1998,7 +2137,10 @@ else, and the work they refer to travels with them.
   meant for agents' reports (`SCOPE:`, `VERDICT:`, `RAN:`, `PATHS:`,
   `ACCEPT:`, `FINDING:`, `RECOMMEND:`); more than about 150 words; and
   shouting (two or more words of three or more capitals that are not common
-  acronyms).
+  acronyms); a brief without context on an item that has history (earlier
+  tasks on it, its draft or its draft's pull request: "This item has N
+  earlier tasks: give the relevant ones in context ... and say why this step
+  now"); and instructions under 25 words.
 
 For example, a lead sent an agent:
 
@@ -2045,6 +2187,110 @@ App. Gives and withdrawals from the board are there too (`via: board`, `by
 {login}`). The webhooks GitHub then sends (`item.closed` with `merged`,
 `result.merged`, ...) follow as for a change made on GitHub.
 
+### The pipeline
+
+The mechanical steps between one result and the next do not depend on the
+lead. The lead keeps judgement: priorities, scope, people, exceptions and
+roles; the hub does the rest itself, on events.
+
+**Built-in rules.** Kinetic ships a rule catalog (`rules/*.json`, embedded
+in the binary) and installs it hub-wide on start, as it does the role
+catalog. A built-in rule is updated with each release (`rule_list` shows
+`builtin: true`); `rule_remove` refuses it. An operator overrides one by
+defining a hub-wide rule of the same name (it is then theirs, and the
+catalog leaves it alone; removing the override brings the built-in rule
+back), or a project's own rule of that name, and turns any rule off for one
+project (`project_set {repo, rules: {NAME: "off"}}`, `kinetic-hub project
+rule OWNER/NAME NAME off`) or for the hub (`rule_switch {name, on: false}`,
+`kinetic-hub rule off NAME`). A lead token may not override a built-in
+rule hub-wide.
+
+| Rule | On | Opens |
+| --- | --- | --- |
+| `draft-review` | `draft.revised` | `review` on every new revision of a draft; its verdict is what publication waits for |
+| `draft-changes` | `draft.changes` | The next `fix` round on the draft: the reviews that asked for changes in its context, and an instruction to address each finding |
+| `draft-conflict` | `draft.conflict` | A `fix` round to merge the base branch's head (named, with its sha) into the draft and change nothing else; never the lead's own work |
+| `checks-failed` | `checks.failed` | One `fix` round per red head of a draft's pull request, the failed jobs as findings |
+| `people-pr-review` | `pull_request.opened`, `when.bots: false` | `review` of every pull request a person opens in an active project, once (its result is delivered, below). A courtesy review, not a merge gate: built-in rules never make a role required in `pr_status`, and a later push gets a review only when someone gives one or a project's own rule says so |
+
+Rounds respect what holds work back: none opens while any task runs on the
+item (it opens when they end), on a held draft, in a paused project, past
+the draft's writer rounds (the hub asks people, as for any writer), while a
+question to people waits unanswered in the item's room, or where a writer
+was already given from the current revision (also one a person withdrew).
+Auto-fill keeps triage and fix after triage; the pipeline does not repeat
+them. A conflict is recorded as a private `draft.conflict {repo, number,
+draft, revision, base, base_sha, source: pull | draft, detail?}` and said in
+the item's room. An unpublished draft is checked against its base branch's
+head when a pull request merges in its project: its latest revision's patch
+is applied to that head's tree, reading only the files it touches. A
+published draft's pull request is in conflict when `pr.status` adds the
+`conflicts` blocker.
+
+**Auto-publish.** On `draft.ready` the hub publishes the revision itself,
+as `draft_publish` would, with why "every required review approved revision
+N: review (task T)", and later revisions of a published draft the same way.
+`action.autopublish {repo, number, draft, revision, why, published,
+pull_url?, kind?, sha?, error?, by: {token: hub}}` records it; a publication
+GitHub refuses is said in the room to `@lead`. It does not publish a draft
+that is held (`draft_hold {repo, number, why}`, `draft_release {repo,
+number}`: number is the issue or its draft's pull request; kept on the hub
+like `pr_hold`, events `draft.held` and `draft.released`; a lead releases
+only a lead's hold), a draft whose rules require no review, in a paused
+project, or where the project sets `autopublish: off` or the hub runs with
+`KINETIC_HUB_AUTOPUBLISH=off`. `draft.ready` says which: `autopublish: true`
+when the hub publishes that revision. On start the hub publishes the drafts
+that became ready meanwhile.
+
+**Reviews of people's pull requests delivered.** When a read role's task on
+a person's pull request (not opened by the App or a bot, not a Kinetic
+branch) finishes at the pull request's current head, the hub posts it there
+as one review from the App: "Kinetic's automated review" of the head, the
+role, the task and whose agent ran it, the verdict, and the report with its
+evidence. The event is `COMMENT`, or `REQUEST_CHANGES` when the verdict is
+`changes` and the project sets `review_delivery: request_changes`; `off`
+posts nothing. Once per head: the hub keeps each posting (`review_post`) and
+looks for its marker (`<!-- kinetic:review:SHA ... -->`) among the pull
+request's reviews before posting, so a second read at the same head, a
+retry or a restart never posts twice. A result for an older head is not
+posted (said in the room). Event `review.delivered {repo, number, head, task,
+role, verdict, event, url?, already?, error?}`.
+
+**Auto-merge.** Off by default; `automerge: kinetic` for a project: when
+`pr.status` says a Kinetic pull request (the App's, from a `kinetic/task-N`
+branch) is `ready_to_merge`, the hub reads its status again and merges it as
+`item_merge` would (squash where allowed, pinned to the head it checked),
+recorded as `action.automerge {repo, number, head, method, sha, by: {token:
+hub}}`, once per head; an `error` is said in the room to `@lead`. A held pull
+request, one with any blocker, or a person's pull request is never merged by
+the hub.
+
+**The lead's merges.** A lead token's `item_merge`, `item_review {event:
+APPROVE}` and `item_close` are refused on a pull request opened by the
+token's own GitHub login (`token_github`), always, and on any pull request
+the Kinetic App did not open unless the project sets
+`lead_merges_people_prs: on`. Issues, comments and `COMMENT` reviews are not
+affected; operator tokens and people are not held to it.
+
+**Settings.** Per project, by operators: `project_set {repo, autopublish?:
+on|off, automerge?: off|kinetic, review_delivery?:
+comment|request_changes|off, lead_merges_people_prs?: on|off, rules?:
+{NAME: on|off}}`; from the shell `kinetic-hub project show OWNER/NAME`,
+`project autopublish|automerge|reviews|lead-merges OWNER/NAME VALUE` and
+`project rule OWNER/NAME RULE on|off`; on the board, the Pipeline panel of a
+project's page (operators change it, the project's maintainers read it; bus
+methods `project.settings {repo}` and `project.configure {repo, ...}`). Each
+change is a private `project.setting {key, value, was, by}`. Schema version
+30 adds `rule.builtin`, `project_setting` and `review_post`.
+
+| Setting | Default |
+| --- | --- |
+| `autopublish` | `on` (hub-wide `KINETIC_HUB_AUTOPUBLISH`, on) |
+| `automerge` | `off` |
+| `review_delivery` | `comment` |
+| `lead_merges_people_prs` | `off` |
+| `rules` | every rule on |
+
 ### Drafts
 
 Work on an issue is iterated inside Kinetic, not on GitHub. GitHub sees one
@@ -2085,7 +2331,7 @@ pull request when the work is ready, and later only ready revisions of it.
   review's own earlier work would not fit one bus frame, the review starts
   afresh without its own work, and a revision too large for a frame alone
   ends the task (`task.abandoned {reason: too-large}`, said in its room).
-- **Ready and published by the lead.** `draft_status {repo, number}` gives
+- **Ready, and published by the hub.** `draft_status {repo, number}` gives
   the revisions (who wrote each, the files it changes), the roles the
   project's rules require on it (those on `draft.revised`, with their
   chains and filters; `paths` match the revision's files), their verdicts
@@ -2095,11 +2341,13 @@ pull request when the work is ready, and later only ready revisions of it.
   `pull_url`, `pull_state` and `scope`, `fix` or `legacy`: the same
   check the publication makes again, see Publishing), the
   publication (`state` open, published or closed, `pull_url`,
-  `published_rev`) and the rounds. `draft_publish {repo, number, why}`
-  (lead and operator tokens) is refused, with the blockers, unless every
+  `published_rev`) and the rounds. A held draft (`draft_hold`) has a `held` blocker. The hub publishes
+  a ready draft itself (see [The pipeline](#the-pipeline)); `draft_publish {repo, number, why}`
+  (lead and operator tokens), for a draft it does not publish, is refused, with the blockers, unless every
   required role's result at the current revision says `VERDICT: approve`,
   no writer runs, no required review runs at it, and GitHub does not have
-  it yet. The first time it publishes the task that wrote the current
+  it yet (a `fixed-elsewhere` blocker for an open pull request it names in
+  `supersedes` does not count; every other one does). The first time it publishes the task that wrote the current
   revision (see Publishing: credit, scope, retries), its pull request's
   description listing the verdicts. After that each newer revision goes to
   that pull request's branch as one commit whose tree is the base with the
@@ -2135,26 +2383,40 @@ pull request when the work is ready, and later only ready revisions of it.
   they are named on the "Reviewed inside Kinetic" line. Retries, a restart
   and a lost answer give the same credit: it is read from the stored
   revisions and attempts.
-- **Drafts do not rebase.** Every revision is the draft's base commit (the
-  default branch when the draft began) with the revision's whole patch, and
-  so is every commit `draft_publish` pushes. To bring a draft up to date,
-  give a fix round on the issue whose instructions say to merge the current
-  base branch into its checkout: its revision then carries the base's
-  changes, and its commit on the pull request is the merged state.
-  `item_update_branch` on a draft's pull request is refused for that
-  reason: the next revision would undo the merge. When the branch was
-  updated on GitHub anyway (a merge on top of Kinetic's last commit),
-  `draft_publish` says so and pushes nothing; move the branch back to the
-  commit it names, then refresh the draft as above.
+- **A draft's base moves with it.** Every revision is a commit of the
+  default branch (`draft_status` `base_ref`, the one the draft began at)
+  with the revision's whole patch, and so is every commit `draft_publish`
+  pushes. When the base branch moved and the revision conflicts with it, by
+  a three-way merge as GitHub does it, the hub gives a round that starts on
+  the newer commit with the revision already merged into it, the conflicts
+  marked in the files; the revision it makes is against that commit, which is
+  the draft's base from then on. Its instructions name each conflict. On the
+  pull request it is a merge commit. Such a round is none of the draft's
+  writer rounds, and nobody is asked for it. The hub checks when a pull
+  request merges in the project, when a draft has a new revision and as it
+  starts. A result that still has the markers is kept on its task, not made
+  a revision; after a round that made none, the hub asks whether to try
+  again (*Try again*, *Leave it*; the lead first) and gives no other until
+  it is answered. A writer the lead gives on a draft in conflict starts on
+  the newer commit too, and counts as a writer round. The hub follows no
+  renames on the base branch: a file renamed there is a conflict.
+  `item_update_branch` on a draft's pull request is refused: the next
+  revision would undo the merge. When the branch was updated on GitHub anyway
+  (a merge on top of Kinetic's last commit), `draft_publish` says so and
+  pushes nothing; move the branch back to the commit it names.
 - **Rounds.** A draft gets `KINETIC_HUB_DRAFT_ROUNDS` (default 3) writer
-  revisions after its first. Then the lead's `item_give` of a writer is
-  refused, rules open no writer on it, and the hub asks once, with a
-  `question` in the draft's room to `@operators` and `@maintainers`
-  (`draft.asked`). A person who may decide approvals there
-  (a maintainer or an operator) answering it (`reply_to`) grants one more
-  round, as does an operator token's `item_give` of a writer
-  (`draft.granted {granted, by}`). A maintainer's give on the board opens
-  the writer anyway.
+  revisions after its first. Then rules open no writer on it, and the hub
+  asks once, with a `question` in the draft's room (`draft.asked`), offering
+  *One more round* and *No more rounds*. The lead may grant as many rounds
+  again as the budget, by answering it or by its own `item_give` of a writer;
+  the question is the lead's first while it may (`draft.asked {lead: true}`;
+  see [Rooms and approvals](#rooms-and-approvals)). Past that its
+  `item_give` is refused and the question is people's: one who may decide
+  approvals there (a maintainer or an operator) answering it (`reply_to`)
+  grants one more round, unless the answer is *No more rounds*, as does an
+  operator token's `item_give` of a writer (`draft.granted {granted, by}`).
+  A maintainer's give on the board opens the writer anyway. The question
+  leaves every list when the draft closes.
 - **Why.** The lead's `item_give` needs `why`; a rule's task gets its rule
   and trigger. `task_get` shows `why`, `draft` and `draft_rev`.
 - **Events.** `draft.revised`, `draft.ready`, `draft.kept`, `draft.asked`,
@@ -2162,8 +2424,10 @@ pull request when the work is ready, and later only ready revisions of it.
   (private, subject `OWNER/REPO#N`) go to the bus topic `items`, which lead
   tokens and operators may subscribe to. `draft.ready {repo, number, draft,
   revision, verdicts, pull_url?}` comes once per revision, the moment nothing
-  blocks its publication: the lead publishes on it instead of asking
-  `draft_status` again and again.
+  blocks its publication, with `autopublish: true` when the hub publishes
+  that revision itself (the lead has nothing to do) and `false` when the
+  lead decides (the project's autopublish off, `KINETIC_HUB_AUTOPUBLISH=off`,
+  or rules that require no review).
 
 The draft's room is its issue's room, `#owner/repo/N` (see [Rooms and
 approvals](#rooms-and-approvals)): an open draft with a revision not yet
@@ -2279,11 +2543,16 @@ few lines in final messages, one per line, plain or in Markdown
   triage's `PATHS`. Two paths touch when they are the same or one is a
   directory holding the other. `draft_status` lists `overlaps` (other live
   work whose paths touch the draft's latest files: `{number, draft,
-  revision, writer, source, paths}`), `capacity` lists `overlaps` (pairs in
-  one project, `{repo, items, paths}`, at most 20), and the lead's
+  revision, writer, live, source, paths}`), `capacity` lists `overlaps` (pairs in
+  one project, `{repo, items, paths, live}`, at most 20), and the lead's
   `item_give` of a writer on an issue answers `overlaps {paths, source,
-  with, note}` when the writer's expected paths touch other live work. The
-  hub does not block: the lead merges the items or orders them. Refusals
+  with, note}` when the writer's expected paths touch other live work. An
+  overlap is `live` when a writer task is live (open, assigned or waiting)
+  on the other item (on either side, for a pair); an open draft with no
+  live writer is information only: two drafts touching the same file both
+  proceed, and the second to land gets a conflict round from the pipeline
+  (`draft-conflict`). The hub does not block: the lead merges the items or
+  orders them, and [auto-fill](#auto-fill) skips only live overlaps. Refusals
   of the lead's `item_give` are audited (`action.item_give {refused:
   duplicate | triage | rounds}`), the kind carried with the refusal.
 - **Reviews on another node.** A task that reviews a draft revision is not
@@ -2502,6 +2771,9 @@ the operators (others get `held {by: null, by_kind: null, why: null, at}` and
 the `held` blocker without its reason).
 
 ### Holding a merge
+
+A draft is held the same way before it goes to GitHub, with `draft_hold`
+(see [The pipeline](#the-pipeline)).
 
 To stop a pull request from being merged while something is settled (a
 reviewer reproduced a bug, a person asked a question), the lead holds it on

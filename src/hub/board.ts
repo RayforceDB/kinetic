@@ -1,6 +1,6 @@
 import type {Choice} from '../shared/choices';
 import {parseContext,redoneSQL} from './coordinator';
-import {itemOf,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,type Message,type Reader,type Rooms} from './rooms';
+import {itemOf,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,repliedSql,withLead,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
 import {redact,type Store} from './store';
 import {defaultRole} from './github-events';
@@ -106,11 +106,12 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  function addressing(who:Who,room:string){
   const login=who.kind==='person'?who.login:'',repo=repoOf(room);
   const operator=access.operator(who),maintains=!!repo&&access.isMaintainer(who,repo);
-  return {login,decides:operator||maintains?1:0,operators:operator?'operators':'',maintainers:maintains?'maintainers':''};
+  return {login,decides:operator||maintains?1:0,operators:operator?'operators':'',maintainers:maintains||operator?'maintainers':''};
  }
  // Rooms the viewer may read, newest activity first, with their last messages; settled ones (their
  // work is over) marked so, without them. A signed-in person also gets how far they read each room
- // (seen, a seq), how many messages since address them (unread, at most 99: a mention of their login,
+ // (seen, a seq), how many messages since address them (unread, at most 99: a person's mention of their login
+ // (an agent's or the lead's only in a question or a message with options),
  // of @operators for an operator or @maintainers for a maintainer, an approval request they decide)
  // and whether others wrote anything else since (new). Their first look starts with everything read.
  // Of the settled rooms only the settledMax most recently active come.
@@ -130,9 +131,11 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   const others=`NOT (coalesce(json_extract(data,'$.from.kind'),'')='person' AND lower(coalesce(json_extract(data,'$.from.login'),''))=lower(?3))`;
   const unread=(room:string,since:number)=>{
    const a=addressing(who,room);
-   return db.query<{n:number},[string,number,string,number,string,string]>(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM event e WHERE subject=?1 AND type='room.message' AND seq>?2 AND ${others}
-    AND ((json_extract(data,'$.kind')='approval.request' AND ?4) OR EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value) IN (lower(?3),?5,?6))) LIMIT 99)`)
-    .get(room,since,a.login,a.decides,a.operators,a.maintainers)!.n;
+   return db.query<{n:number},[string,number,string,number,string,string,number]>(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM event e WHERE subject=?1 AND type='room.message' AND seq>?2 AND ${others}
+    AND coalesce(json_extract(data,'$.lead_until'),0)<=?7 AND (json_extract(data,'$.lead_until') IS NULL OR NOT EXISTS (SELECT 1 FROM event p WHERE p.subject=e.subject AND p.type='room.message' AND p.seq>e.seq AND json_extract(p.data,'$.passes')=e.seq))
+    AND ((json_extract(data,'$.kind')='approval.request' AND ?4) OR ((coalesce(json_extract(data,'$.from.kind'),'')='person' OR json_extract(data,'$.kind')='question'
+     OR json_array_length(coalesce(json_extract(data,'$.options'),'[]'))>0) AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value) IN (lower(?3),?5,?6)))) LIMIT 99)`)
+    .get(room,since,a.login,a.decides,a.operators,a.maintainers,now())!.n;
   };
   const fresh=(room:string,since:number,login:string)=>!!db.query(`SELECT 1 FROM event WHERE subject=?1 AND type='room.message' AND seq>?2 AND ${others} LIMIT 1`).get(room,since,login);
   const login=who.kind==='person'?who.login:'';
@@ -163,17 +166,24 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    WHERE type='room.message' AND ts>?2 AND json_extract(data,'$.kind') IN ('message','question','note')
     AND NOT (coalesce(json_extract(data,'$.from.kind'),'')='person' AND lower(coalesce(json_extract(data,'$.from.login'),''))=lower(?1))
     AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value) IN (lower(?1),'operators','maintainers'))
-    AND NOT EXISTS (SELECT 1 FROM event x WHERE x.subject=e.subject AND x.type='room.message' AND x.seq>e.seq AND json_extract(x.data,'$.reply_to')=e.seq)
+    AND NOT ${repliedSql('e')}
    ORDER BY seq DESC LIMIT 500`).all(who.login,now()-needsMs);
   const out:Need[]=[];
   for(const r of rows){
    if(dismissed.has(r.seq))continue;
    const d=JSON.parse(r.data),mentions=(d.mentions??[]).map((m:string)=>m.toLowerCase());
    const repo=repoOf(r.subject);
-   const to=mentions.includes(who.login.toLowerCase())?'you':operator&&mentions.includes('operators')?'operators':repo&&mentions.includes('maintainers')&&access.isMaintainer(who,repo)?'maintainers':null;
+   // Operators decide everything on the hub: what asks a project's maintainers reaches them too.
+   const to=mentions.includes(who.login.toLowerCase())?'you':operator&&mentions.includes('operators')?'operators'
+    :mentions.includes('maintainers')&&(operator||(repo&&access.isMaintainer(who,repo)))?'maintainers':null;
    if(!to||!rooms.canRead(who as Reader,r.subject))continue;
+   // The lead's first: here only once its time is over, unless it passed the question on in its own words.
+   if(withLead(db,r.seq,r.subject,d.lead_until,now()))continue;
    const m=toMessage({seq:r.seq,ts:r.ts,type:'room.message',subject:r.subject,data:d,public:false});
    const kind=m.kind==='question'?'question':'mention';
+   // An agent's or the lead's note that mentions someone is information, not a request: it shows in its room,
+   // not here. Only a question (or a message with options to pick) from them waits on a person.
+   if(kind==='mention'&&m.from.kind!=='person'&&!m.options?.length)continue;
    // A mention is taken care of once they wrote in the room after it.
    if(kind==='mention'&&db.query(`SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.from.kind')='person'
     AND lower(json_extract(data,'$.from.login'))=lower(?) LIMIT 1`).get(r.subject,r.seq,who.login))continue;

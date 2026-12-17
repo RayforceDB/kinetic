@@ -760,7 +760,75 @@ CREATE INDEX IF NOT EXISTS task_item ON task (lower(repo), number);`);
  // Version 29: auto-fill (1.6.0, HUB.md, Auto-fill; autofill.ts). projects.autofill: whether the hub fills free
  // agents from the project's backlog by itself (on); tasks it opens have origin hub. Idempotent, like 22.
  db=>{if(db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='projects'").get()&&!columns(db,'projects').has('autofill'))db.run('ALTER TABLE projects ADD COLUMN autofill INTEGER NOT NULL DEFAULT 1')},
+ // Version 30: the built-in pipeline (1.7.0, HUB.md, The pipeline; pipeline.ts, settings.ts). rule.builtin: the
+ // Kinetic release whose rule catalog (rules/*.json) wrote a hub-wide rule, NULL for one people defined (an
+ // operator's override of a built-in name too). project_setting: a project's pipeline settings (autopublish,
+ // automerge, review_delivery, lead_merges_people_prs) and rules turned on or off ('rule:NAME'); repo '' is
+ // the hub. review_post: the review of a person's pull request the hub posted on GitHub, one per head.
+ // Idempotent, like 22.
+ db=>{
+  db.exec(rulesDdl);
+  if(!columns(db,'rule').has('builtin'))db.run('ALTER TABLE rule ADD COLUMN builtin TEXT');
+  db.exec(pipelineDdl);
+ },
+ // Version 31: the lead's turn (1.8.0, HUB.md, The lead's turn; turns.ts). backlog_turn: one row per backlog
+ // entry (item and next role): since when it waits for the lead, when and how often the lead was asked, and what
+ // the lead decided (defer until something, or skip) and why. Idempotent, like 22.
+ db=>db.exec(backlogTurnDdl),
+ // Version 32: a draft's base moves (1.9.0, HUB.md, Drafts). draft_revision.base_ref: the commit the revision's patch
+ // is against (draft.base_ref is the current revision's); refresh: it only brought the draft up to its base, so it is
+ // no writer round. draft.refresh_task: the task writing such a revision now. Before, every revision was against the
+ // commit the draft began at. Idempotent, like 22.
+ db=>{
+  const had=columns(db,'draft_revision').has('refresh');
+  if(!columns(db,'draft_revision').has('base_ref'))db.run('ALTER TABLE draft_revision ADD COLUMN base_ref TEXT');
+  if(!had)db.run('ALTER TABLE draft_revision ADD COLUMN refresh INTEGER NOT NULL DEFAULT 0');
+  if(!columns(db,'draft').has('refresh_task'))db.run('ALTER TABLE draft ADD COLUMN refresh_task INTEGER');
+  db.run('UPDATE draft_revision SET base_ref=(SELECT d.base_ref FROM draft d WHERE d.id=draft_revision.draft) WHERE base_ref IS NULL');
+  // Rounds the rule draft-conflict gave before count no more either: task.why says which they were.
+  if(!had)db.run("UPDATE draft_revision SET refresh=1 WHERE n>1 AND EXISTS (SELECT 1 FROM task t WHERE t.id=draft_revision.task AND t.why LIKE 'rule draft-conflict on draft.conflict%')");
+ },
 ];
+export const backlogTurnDdl=`
+CREATE TABLE IF NOT EXISTS backlog_turn (
+ repo TEXT NOT NULL,
+ number INTEGER NOT NULL,
+ role TEXT NOT NULL,
+ waiting_since INTEGER NOT NULL,
+ first_asked_at INTEGER,
+ asked_at INTEGER,
+ asked INTEGER NOT NULL DEFAULT 0,
+ decision TEXT CHECK (decision IN ('defer','skip')),
+ until TEXT,
+ why TEXT,
+ by TEXT,
+ decided_at INTEGER,
+ PRIMARY KEY (repo, number, role)
+) STRICT;
+`;
+export const pipelineDdl=`
+CREATE TABLE IF NOT EXISTS project_setting (
+ repo TEXT NOT NULL,
+ key TEXT NOT NULL,
+ value TEXT NOT NULL,
+ updated_at INTEGER NOT NULL,
+ PRIMARY KEY (repo, key)
+) STRICT;
+CREATE TABLE IF NOT EXISTS review_post (
+ repo TEXT NOT NULL,
+ number INTEGER NOT NULL,
+ head TEXT NOT NULL,
+ task INTEGER NOT NULL,
+ state TEXT NOT NULL CHECK (state IN ('posting','posted','failed')),
+ event TEXT,
+ review_id INTEGER,
+ url TEXT,
+ error TEXT,
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL,
+ PRIMARY KEY (repo, number, head)
+) STRICT;
+`;
 // finding: a problem agents reported outside their task (FINDING lines), one per (project, key: its path and
 // normalized title); merged_into points at the finding a person merged it into. finding_report: which tasks
 // reported it. recommendation: a retrospective's RECOMMEND line, one per (project, key: what it is about and

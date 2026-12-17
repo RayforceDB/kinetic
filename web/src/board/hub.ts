@@ -62,11 +62,14 @@ export function addressing(m: Message, repo: string | null, s: State = state): W
   const me = s.viewer.login?.toLowerCase();
   if (!me || (m.from.kind === "person" && m.from.login?.toLowerCase() === me)) return null;
   const maintains = !!repo && s.viewer.maintains.some((x) => x.toLowerCase() === repo.toLowerCase());
+  if (m.kind === "approval.request") return s.viewer.operator || maintains ? "decide" : null;
+  // An agent's or the lead's note that mentions someone is information, not a request: only a question
+  // (or a message with options to pick) from them addresses a person. A person's mention always does.
+  if (m.from.kind !== "person" && m.kind !== "question" && !m.options?.length) return null;
   const mentions = m.mentions.map((x) => x.toLowerCase());
   if (mentions.includes(me)) return "you";
   if (s.viewer.operator && mentions.includes("operators")) return "operators";
-  if (maintains && mentions.includes("maintainers")) return "maintainers";
-  if (m.kind === "approval.request" && (s.viewer.operator || maintains)) return "decide";
+  if ((maintains || s.viewer.operator) && mentions.includes("maintainers")) return "maintainers";
   return null;
 }
 
@@ -255,13 +258,16 @@ function apply(e: HubEvent) {
       pulse.set(e.subject, Date.now());
       // "Needs you": an answer or a decision takes its entry off; what the viewer writes in a room takes care of the mentions there.
       let waiting = state.waiting;
-      if (m.reply_to !== undefined) waiting = waiting.filter((w) => w.request !== m.reply_to);
+      // The lead's word under a question, not given as its answer, leaves it open (the hub's list says the same).
+      if (m.reply_to !== undefined && !(e.data.from?.scope === "lead" && m.kind !== "answer" && m.kind !== "approval.reply")) waiting = waiting.filter((w) => w.request !== m.reply_to);
       if (mine) waiting = waiting.filter((w) => !(w.kind === "mention" && w.room === m.room && w.request < m.seq));
       const taskId = m.task ?? (m.from.kind === "agent" ? m.from.task ?? null : r.task);
       const task = taskId !== null && taskId !== undefined ? state.work.get(taskId) : undefined;
       const where = { room: m.room, task: taskId ?? null, repo: task?.repo ?? r.item?.repo, number: task?.number ?? r.item?.number };
       if (m.kind === "approval.request" && to)
         waiting = [...waiting, { kind: "approval", request: m.seq, ts: m.ts, ...where, from: m.from, text: m.text }];
+      // The lead's first until then: it comes with the list itself, should the lead not answer (needs.list, below).
+      else if (typeof e.data.lead_until === "number" && e.data.lead_until > Date.now()) void 0;
       else if ((m.kind === "question" || m.kind === "message" || m.kind === "note") && to && to !== "decide")
         waiting = [...waiting, { kind: m.kind === "question" ? "question" : "mention", request: m.seq, ts: m.ts, ...where, from: m.from, text: m.text, ...(m.options ? { options: m.options, ...(m.derived ? { derived: true as const } : {}) } : {}), to }];
       Object.assign(changed, { rooms, pulse, waiting });
@@ -287,6 +293,16 @@ export function choicesOf(v: unknown, derived = false): { options?: Choice[]; de
     : o && typeof o === "object" && typeof o.label === "string" ? [{ label: o.label, ...(typeof o.detail === "string" && o.detail ? { detail: o.detail } : {}), ...(o.recommended === true ? { recommended: true } : {}) }] : []);
   return options.length ? { options, ...(derived ? { derived: true as const } : {}) } : {};
 }
+
+// A question the lead left unanswered joins the list when its time is over, with no event: read again now and then.
+setInterval(() => {
+  if (!state.ready || state.viewer.kind !== "person") return;
+  const asked = Date.now();
+  call<{ needs: Waiting[] }>("needs.list").then(({ needs }) => {
+    // What came while the hub was answering is kept.
+    set({ waiting: [...needs, ...state.waiting.filter((w) => w.ts >= asked && !needs.some((n) => n.request === w.request))] });
+  }).catch(() => {});
+}, 5 * 60_000);
 
 /** Takes an entry off the viewer's "Needs you" (the hub keeps it so, for all their boards). */
 export async function dismiss(seq: number) {

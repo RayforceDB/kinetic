@@ -6,8 +6,9 @@ import {lastModelsOf} from './nodes';
 import {newer} from '../shared/version';
 import {overlaps} from './quality';
 import {pausedRepos} from './registry';
-import {backlogKey,type Backlog,type BacklogReport,type FreeNode} from './backlog';
-import type {Autofill} from './autofill';
+import {backlogKey,type Backlog,type BacklogReport,type FreeNode,type MatchedEntry} from './backlog';
+import type {Autofill,Left} from './autofill';
+import {askAgainMs} from './turns';
 
 // What the agents online can take now (HUB.md, The lead: capacity): how many are free, on which
 // nodes, for which projects, and whether the queue holds anything they could take. The lead reads it
@@ -27,7 +28,11 @@ export type CapacityReport=ReturnType<ReturnType<typeof capacity>['report']>;
 // Events after which what is free, what is open, or the backlog may have changed. Not the busy ones
 // (journal, checkpoints, usage): they change none of them.
 const quiet=new Set(['task.journal','task.checkpoint','task.usage','task.instructed']);
-const relevant=(e:HubEvent)=>!quiet.has(e.type)&&/^(task|node|role|project|item|draft|pr)\./.test(e.type);
+// In a room only a question (it takes its item out of the backlog) and a person's word (it may bring one back).
+const relevant=(e:HubEvent)=>!quiet.has(e.type)&&(/^(task|node|role|project|item|draft|pr|backlog)\./.test(e.type)
+ ||e.type==='room.message'&&(e.data?.kind==='question'||e.data?.from?.kind==='person'));
+// The most entries one question is about.
+const askMost=30;
 
 type Online={pin:string,name:string|null,account:number|null,free:number,hold:number,chosen:'all'|string[],tools:ReturnType<typeof toolsOf>,drafts?:boolean};
 // Free slots against open tasks (those with a role): the most slots the open tasks can fill, each task
@@ -90,9 +95,10 @@ export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>
 // latest: the newest Kinetic release the hub knows (releases.ts); a node older than it is outdated.
 // backlog: the real backlog (backlog.ts); with it capacity lists what free agents could take there, and
 // the watcher tells hub.underused (HUB.md, Backlog).
-// autofill: the hub opens the backlog's routine steps itself on the same checks (autofill.ts); hub.underused
+// autofill: the hub opens the backlog's routine steps the lead left unanswered, on the same checks (autofill.ts); hub.underused
 // then lists only what it left.
-export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()=>null,o:{backlog?:Backlog|null,autofill?:Autofill|null}={}){
+// lead: whether a lead is connected now; without one nothing waits for it.
+export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()=>null,o:{backlog?:Backlog|null,autofill?:Autofill|null,lead?:()=>boolean}={}){
  const {db}=store;
  function nodes(){
   return db.query<NodeRow,[]>(`SELECT n.pin,n.account,n.login,n.agents,n.projects,n.hold,n.detail,
@@ -233,7 +239,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    tools:n.tools as Record<string,unknown>|null,agents_detail:x?.agents_detail??[],drafts:x?.drafts}});
  };
  // The backlog matched to the free agents of a report (null without a backlog).
- async function backlogFor(r:CapacityReport,opt:{repo?:string|null,limit?:number}={}):Promise<BacklogReport|null>{
+ async function backlogFor(r:CapacityReport,opt:{repo?:string|null,limit?:number,all?:boolean,accounted?:boolean}={}):Promise<BacklogReport|null>{
   if(!o.backlog)return null;
   return o.backlog.report({...opt,free:freeNodes(r)});
  }
@@ -241,7 +247,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
  async function full(){
   const r=report();
   const b=await backlogFor(r,{limit:10}).catch(()=>null);
-  return {...r,backlog:b?{total:b.total,takeable:b.takeable,fillable:b.fillable,excluded:b.excluded,entries:b.entries}:null};
+  return {...r,backlog:b?{total:b.total,takeable:b.takeable,fillable:b.fillable,excluded:b.excluded,accounted_total:b.accounted_total,accounted_counts:b.accounted_counts,entries:b.entries}:null};
  }
  // What hub.idle says: who is free, and for which projects they may take work.
  function idleData(r:CapacityReport){
@@ -265,8 +271,24 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
  // hub.underused: free agents and backlog entries they may take, while the queue has nothing for them;
  // told when that starts and when what it says changes (the free slots, the entries matched to them), at
  // most one per lowMs, the last change told after it; hub.used when it stops (once told).
- function watch(w:{delayMs?:number,quietMs?:number,lowMs?:number}={}){
+ // The lead's turn (turns.ts): what hub.underused lists waits for the lead's answer. With ask in it, it is
+ // a question: an entry the lead was not asked about yet, or one still unanswered 10, 20, 40, then every 60
+ // minutes after; at most one question per askMs, so that what comes up together is asked together. The
+ // routine ones nobody answered for leadWaitMs after the lead was first asked go to auto-fill. Without a lead
+ // (none connected for graceMs, or no lead token at all) auto-fill does not wait.
+ function watch(w:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,askMs?:number,graceMs?:number,
+  // A minute of the spacing between questions (tests make it short).
+  minuteMs?:number}={}){
   const delayMs=w.delayMs??5000,quietMs=w.quietMs??60_000,lowMs=w.lowMs??30_000;
+  const minuteMs=w.minuteMs??60_000,leadWaitMs=w.leadWaitMs??30*60_000,askMs=w.askMs??5*60_000,graceMs=w.graceMs??5*60_000;
+  // A lead that reconnects, or a hub that just started, is no hub without a lead.
+  let goneSince:number|null=null;
+  const leadThere=()=>{
+   if(!o.lead)return false;
+   if(o.lead()){goneSince=null;return true}
+   goneSince??=store.now();
+   return store.now()-goneSince<graceMs&&!!db.query("SELECT 1 FROM token WHERE scope='brain' AND revoked_at IS NULL LIMIT 1").get();
+  };
   const last=db.query<{type:string,ts:number},[]>("SELECT type,ts FROM event WHERE type IN ('hub.idle','hub.busy') ORDER BY seq DESC LIMIT 1").get();
   let idle=last?.type==='hub.idle',lastIdle=db.query<{ts:number},[]>("SELECT ts FROM event WHERE type='hub.idle' ORDER BY seq DESC LIMIT 1").get()?.ts??-Infinity;
   const lastLowRow=db.query<{ts:number,data:string},[]>("SELECT ts,data FROM event WHERE type='hub.low' ORDER BY seq DESC LIMIT 1").get();
@@ -304,20 +326,53 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    // Free agents and nothing in the queue for them: what the backlog has for them.
    let b:BacklogReport|null=null;
    if(r.free>0&&r.queue.takeable===0&&o.backlog){
-    b=await backlogFor(r,{limit:10});
+    b=await backlogFor(r,{all:true});
     if(stopped)return;
     r=report();
    }
-   // Auto-fill first: what it opens is handed out by the pump, whose events check again; this check ends here.
-   let top=b?b.entries.filter(e=>e.assign):[];
-   if(b&&o.autofill&&top.length){
-    const f=await o.autofill.fill(b);
-    if(stopped)return;
-    if(f.opened.length)return;
-    top=f.left.filter(e=>e.assign);
-   }
-   top=top.slice(0,10);
+   const listens=!!o.lead?.(),lead=leadThere(),fill=o.autofill,turns=o.backlog?.turns;
+   if(r.free===0)turns?.ended();
+   const waits=b&&turns?turns.waiting(b.entries):null;
+   // What free agents could take and nobody has answered; decided on while it was read: answered.
+   const open=b?b.entries.filter(e=>e.takers.length&&(!waits||waits.has(e))):[];
    const now=store.now();
+   // With a lead, its time runs from the first question about an entry, so nothing is given that it was not asked about.
+   // Finishing what is begun (Kinetic's own pull requests) is the hub's, lead or not.
+   const opensAt=(e:MatchedEntry)=>lead&&!fill?.finishing(e)?(waits?.get(e)?.first_asked_at??Infinity)+leadWaitMs:-Infinity;
+   let left:(MatchedEntry|Left)[]=open;
+   if(fill&&open.length){
+    // Auto-fill first, for what the lead's time has passed on: what it opens is handed out by the pump, whose
+    // events check again; this check ends here. Matched to the free slots apart, so that entries only the
+    // lead may give do not hold the slots of those the hub may.
+    const late=open.filter(e=>opensAt(e)<=now&&fill.routine(e));
+    if(late.length){
+     const f=await fill.fill({entries:o.backlog!.match(late,freeNodes(r)).entries},e=>!turns?.standing(e));
+     if(stopped)return;
+     if(f.opened.length)return;
+    }
+    left=open.flatMap((e):Left[]=>{
+     if(lead&&fill.finishing(e))return [];
+     const why=fill.reason(e);
+     if(why)return [{...e,not_autofilled:why.not,...why.detail?{detail:why.detail}:{}}];
+     // Neither opened nor refused: no longer there.
+     if(opensAt(e)<=now)return [];
+     return [{...e,not_autofilled:'lead-first',detail:`the hub gives it itself after ${new Date(Number.isFinite(opensAt(e))?opensAt(e):now+leadWaitMs).toISOString().slice(0,16)}Z if the lead has not answered`}];
+    });
+   }
+   // Entries are told by what they are in the report: the copies above keep repo, number and role.
+   const turnOf=(e:MatchedEntry)=>{for(const [k,v] of waits??[])if(k.repo===e.repo&&k.number===e.number&&k.next_role===e.next_role)return v;return null};
+   const againAt=(e:MatchedEntry)=>{const t=turnOf(e);return !t||t.asked_at===null?-Infinity:t.asked_at+askAgainMs(t.asked,minuteMs)};
+   // A question is about every entry without an answer, those asked about least first when there are more than
+   // it can hold: one that had to wait for a free slot would be a question of its own later. A lead that is
+   // away is asked when it is back.
+   const soonest=left.length&&listens?Math.max(Math.min(...left.map(againAt)),(turns?.lastAsked()??-Infinity)+askMs):Infinity;
+   const ask=!!turns&&soonest<=now;
+   const top=ask?left.map((e,i)=>({e,i,n:turnOf(e)?.asked??0})).sort((a,b)=>a.n-b.n||a.i-b.i).slice(0,askMost).map(x=>x.e):left.filter(e=>e.assign).slice(0,10);
+   // Nothing else may happen until then: look again when the next question is due, the lead's time is over, a
+   // deferral ends by its time, or a lead that went away has been gone for good.
+   const next=Math.min(ask?Infinity:soonest,...lead?open.filter(e=>fill?.routine(e)).map(opensAt).filter(at=>at>now):[],turns?.nextEnd()??Infinity);
+   if(Number.isFinite(next))schedule(Math.min(Math.max(next-now,delayMs),86_400_000));
+   if(lead&&!listens&&open.length)schedule(Math.max(goneSince!+graceMs-now,delayMs));
    const underused=!!b&&r.free>0&&r.queue.takeable===0&&top.length>0;
    // Idle: free with nothing real to take. Free beside takeable backlog is underused, not idle.
    const idleNow=r.idle&&!underused;
@@ -333,11 +388,18 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    }
    if(underused){
     const sig=signature(r.free,b!.takeable,top);
-    if(sig!==under){
+    if(sig!==under||ask){
      if(now-lastUnder<lowMs)schedule(lastUnder+lowMs-now);
      else{
       lastUnder=now;under=sig;
-      store.write(emit=>emit('hub.underused','hub',{free:r.free,takeable_backlog:b!.takeable,fillable:b!.fillable,backlog_total:b!.total,top},false));
+      // ask: the lead is to answer these entries; again: how many of them it was asked about before. null: news, not a question.
+      const asks={ask:ask?{entries:top.length,again:top.filter(e=>(turnOf(e)?.asked??0)>0).length}:null};
+      store.write(emit=>emit('hub.underused','hub',{free:r.free,takeable_backlog:b!.takeable,fillable:b!.fillable,backlog_total:b!.total,...asks,top},false));
+      if(ask){
+       turns!.asked(top);
+       // The next question and the end of the lead's time are worked out from what was just asked.
+       schedule(delayMs);
+      }
      }
     }
    }else if(under!==null){
@@ -358,7 +420,8 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   const off=store.listen(e=>{if(relevant(e))schedule(delayMs)});
   // Whatever the log last said may be stale after a restart: look once.
   schedule(delayMs);
-  return {check,stop(){stopped=true;off();if(timer)clearTimeout(timer);timer=null}};
+  // look: something the log does not say may have changed (the lead came or went).
+  return {check,look:()=>schedule(delayMs),stop(){stopped=true;off();if(timer)clearTimeout(timer);timer=null}};
  }
  return {report,watch,full,backlog:backlogFor};
 }

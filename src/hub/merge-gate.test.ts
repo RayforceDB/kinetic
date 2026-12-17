@@ -170,6 +170,7 @@ test('a hold on the hub: pr_status shows it, item_merge refuses it, an operator 
  const {gh,h,c}=await world({operators:['boss']});
  try{
   const lead=createToken(h.db,'morsel',Date.now(),'lead'),op=createToken(h.db,'ops',Date.now(),'operator');
+  h.hub.settings.set(repo,'lead_merges_people_prs','on');
   // Kinetic takes part in it (a review approved at its head), so its readiness is told.
   await run(h,c,'review',A,'Sound.\nVERDICT: approve');
   expect((await h.tool(lead,'pr_status',{repo,number:27})).ready_to_merge).toBe(true);
