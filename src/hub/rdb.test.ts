@@ -206,5 +206,28 @@ describe('rdb on disk', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('a strict table never gives an id twice, across a restart', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rdb-'));
+    const tables = { box: { name: 'box', key: ['id'], autoinc: 'id', strict: true, cols: [{ name: 'id', type: 'int' as const, notNull: true }, { name: 'v', type: 'text' as const, notNull: true }] } };
+    try {
+      let db = new Rdb({ dir, tables });
+      expect([db.insert('box', { v: 'a' }).id, db.insert('box', { v: 'b' }).id]).toEqual([1, 2]);
+      db.delete('box', { id: 2 });
+      expect(db.insert('box', { v: 'c' }).id).toBe(3);
+      db.delete('box', { id: 3 });
+      db.close();
+      db = new Rdb({ dir, tables });
+      expect(db.insert('box', { v: 'd' }).id).toBe(4);
+      db.checkpoint();
+      db.delete('box', { id: 4 });
+      db.close();
+      db = new Rdb({ dir, tables });
+      expect(db.insert('box', { v: 'e' }).id).toBe(5);
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
