@@ -924,19 +924,22 @@ body { background: var(--bg); color: var(--ink); }
    "Needs you" entries can be dismissed; an item's room lists its older task threads; a message in an
    item's room says which task it belongs to. */
 .dot.new { background: var(--ink2); animation: none; }
-.choices { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 0; }
+/* One column: every button as wide as the widest one (options, Other answer, Open the room), within the container. */
+.choices { display: inline-flex; flex-direction: column; align-items: stretch; gap: 6px; margin: 8px 0 0; width: max-content; min-width: min(100%, 320px); max-width: min(100%, 760px); }
+.choices > .btn, .choices > a.btn { justify-content: center; text-align: center; }
 .wait-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.wait-actions .choices { margin: 0; flex: 1 1 100%; }
+.wait-actions .choices { margin: 0; flex: 0 1 auto; }
 .msg .choices { margin-left: 31px; }
 
 /* A question's options (1.4): one click answers; the recommended one stands out; each with its detail. */
-.choice-list { display: flex; flex-direction: column; gap: 6px; }
-.choice { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; max-width: 720px; padding: 8px 12px; text-align: left;
+.choice-list { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.choice { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; padding: 8px 12px; text-align: left;
   border: 1px solid var(--line3); border-radius: 6px; background: var(--panel2); color: var(--ink); font: inherit; }
 button.choice { cursor: pointer; transition: border-color 0.15s var(--ease), background 0.15s var(--ease); }
 button.choice:hover:not(:disabled), button.choice:focus-visible { border-color: var(--accent); background: var(--panel3); outline: none; }
 button.choice:disabled { opacity: 0.6; cursor: default; }
-.choice.is-rec { border-color: color-mix(in srgb, var(--accent) 55%, var(--line3)); background: color-mix(in srgb, var(--accent) 7%, var(--panel2)); }
+.choice.is-rec { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--panel2)); }
+.choice-label svg.rec-icon { color: var(--accent); }
 .choice-label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 600; font-size: 0.875rem; }
 .choice-label svg { width: 14px; height: 14px; color: var(--ok); }
 .choice-detail { font-size: 0.8125rem; color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -944,8 +947,8 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .choices.answered .choice { opacity: 0.55; }
 .choices.answered .choice.is-chosen { opacity: 1; border-color: var(--ok); }
 .choice-hint { margin: 0; font-size: 0.75rem; color: var(--mute); }
-.choice-more { align-self: flex-start; }
-.choice-other { display: flex; flex-direction: column; gap: 6px; max-width: 720px; }
+.choice-more { align-self: stretch; }
+.choice-other { display: flex; flex-direction: column; gap: 6px; }
 .choice-other textarea { width: 100%; font: inherit; font-size: 0.8125rem; padding: 7px 10px; resize: vertical; }
 .choice-other-actions { display: flex; gap: 6px; }
 .choice-badge { text-transform: none; }

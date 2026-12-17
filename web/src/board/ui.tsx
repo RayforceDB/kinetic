@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AtSign, Check, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, Gavel, Reply, X, type LucideIcon } from "lucide-react";
+import { AtSign, Check, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, ThumbsUp, Gavel, Reply, X, type LucideIcon } from "lucide-react";
 import { BRANDS } from "../site/brands";
 import { KindIcon, StateIcon } from "./icons";
 import { call, dismiss, HubError, useHub } from "./hub";
@@ -200,7 +200,7 @@ export function Decide({ request, room, onDone }: { request: number; room: strin
 /** A question's choices: one click answers with one (the recommended one marked); "Other answer..." writes
  * one of your own in place, when other is set. picked: the question is answered (with that choice, if any):
  * the options are shown, not offered. */
-export function Choices({ m, other = false, picked, onDone }: { m: Pick<Message, "seq" | "room" | "options" | "derived">; other?: boolean; picked?: string | null; onDone?: () => void }) {
+export function Choices({ m, other = false, picked, onDone, after }: { m: Pick<Message, "seq" | "room" | "options" | "derived">; other?: boolean; picked?: string | null; onDone?: () => void; after?: ReactNode }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [writing, setWriting] = useState(false);
@@ -230,6 +230,7 @@ export function Choices({ m, other = false, picked, onDone }: { m: Pick<Message,
             <>
               <span className="choice-label">
                 {chosen && <Check aria-hidden="true" />}
+                {o.recommended && !chosen && <ThumbsUp aria-hidden="true" className="rec-icon" />}
                 {busy === o.label ? "Answering..." : o.label}
                 {o.recommended && <span className="tag rec">Recommended</span>}
               </span>
@@ -242,7 +243,9 @@ export function Choices({ m, other = false, picked, onDone }: { m: Pick<Message,
             : <button key={o.label} type="button" className={cls} disabled={busy !== null} onClick={() => void send(o.label, { choice: o.label })}>{body}</button>;
         })}
       </div>
-      {m.derived && <p className="choice-hint">Options read from the message.</p>}
+      {(m.derived || (!answered && !m.options.some((o) => o.recommended))) && <p className="choice-hint">
+        {m.derived ? "Options read from the message." : ""}{m.derived && !m.options.some((o) => o.recommended) ? " " : ""}
+        {!m.options.some((o) => o.recommended) ? "The asker did not mark one as recommended." : ""}</p>}
       {!answered && other && (writing ? (
         <form className="choice-other" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void send("other", { text: text.trim() }); }}>
           <label className="sr-only" htmlFor={`other-${m.seq}`}>Your answer</label>
@@ -257,6 +260,7 @@ export function Choices({ m, other = false, picked, onDone }: { m: Pick<Message,
       ) : (
         <button type="button" className="btn small choice-more" disabled={busy !== null} onClick={() => setWriting(true)}>Other answer…</button>
       ))}
+      {after}
       {error && <p className="error" role="alert">{error}</p>}
     </div>
   );
@@ -361,8 +365,9 @@ export function WaitingItem({ w }: { w: Waiting }) {
       {w.kind === "approval" ? <Decide request={w.request} room={w.room} />
         : (
           <div className="wait-actions">
-            {w.options?.length ? <Choices m={{ seq: w.request, room: w.room, options: w.options, derived: w.derived }} other /> : null}
-            <Link className="btn small" to={`${roomPath(w.room)}#m${w.request}`}>{w.options?.length ? "Open the room" : w.kind === "question" ? "Answer in the room" : "Open the room"}</Link>
+            {w.options?.length
+              ? <Choices m={{ seq: w.request, room: w.room, options: w.options, derived: w.derived }} other after={<Link className="btn small" to={`${roomPath(w.room)}#m${w.request}`}>Open the room</Link>} />
+              : <Link className="btn small" to={`${roomPath(w.room)}#m${w.request}`}>{w.kind === "question" ? "Answer in the room" : "Open the room"}</Link>}
           </div>
         )}
       {error && <p className="error" role="alert">{error}</p>}

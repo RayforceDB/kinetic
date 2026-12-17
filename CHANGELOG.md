@@ -3,7 +3,12 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.4.1
+
+- Board: a question's buttons (its options, "Other answer…", "Open the
+  room") form one column as wide as the widest, within the container. The
+  recommended option has a mark, its tag and an accent edge; a question with
+  none recommended says so.
 
 - The lead's avatar: a lead token may carry a GitHub login
   (`kinetic-hub token create NAME --lead --github LOGIN`, `token github NAME
