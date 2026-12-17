@@ -1,0 +1,214 @@
+import {test,expect} from 'bun:test';
+import {createToken} from './tokens';
+import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
+
+// Every open item accounted for (backlog.ts, autofill.ts; HUB.md, Backlog, Accounted for): each open
+// issue and pull request of an active project is an entry or accounted for with a named reason. The
+// fixtures follow the gaps seen on a live hub: issues worked only before the catalog's triage, a triage
+// without ACCEPT whose fix is a Kinetic pull request, people's pull requests from before people-pr-review,
+// one by the lead's account, and Kinetic's pull requests from before drafts (a chain among them). Offline.
+
+const repo='octo/project';
+const erin={id:5,login:'erin'},frank={id:9,login:'frank'},lead0={id:11,login:'morsel-ray'},app={id:77,login:'kinetic-hub[bot]'};
+const sha=(c:string)=>c.repeat(40);
+const events=(h:StartedHub,type:string)=>h.db.query<{data:string},[string]>('SELECT data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>JSON.parse(e.data));
+async function until(f:()=>boolean,ms=3000){const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(10)}}
+const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>/^(POST|PUT|PATCH|DELETE) \/repos\//.test(c));
+
+async function world(o:{autofill?:boolean,reads?:number}={}){
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n'}});
+ const h=await startHub({fake:gh,autofill:o.autofill??false,backlog:{refreshMs:0,minMs:0,...o.reads!==undefined?{reads:o.reads}:{}},idle:{delayMs:10,quietMs:0,lowMs:50,graceMs:0}});
+ for(const r of ['triage','fix','review'])h.hub.coord.defineRole(r,`The ${r} role.`);
+ return {gh,h,lead:createToken(h.db,'lead',Date.now(),'lead','morsel-ray')};
+}
+const list=(gh:ReturnType<typeof fakeGitHub>)=>gh.items.get(repo)!;
+const issue=(gh:ReturnType<typeof fakeGitHub>,number:number,title:string)=>list(gh).push({number,title,labels:[],user:erin});
+const person=(gh:ReturnType<typeof fakeGitHub>,number:number,user:{id:number,login:string},head:string,o:{draft?:boolean}={})=>
+ list(gh).push({number,title:`Change ${number}`,labels:[],user,pr:{head,headRef:`feature-${number}`,...o.draft?{draft:true}:{}}});
+// A pull request the App opened from a kinetic/task-N branch (before drafts).
+const kinetic=(gh:ReturnType<typeof fakeGitHub>,number:number,task:number,head:string,o:{base?:string,body?:string}={})=>
+ list(gh).push({number,title:`Follow-up ${number}`,...o.body?{body:o.body}:{},labels:[],user:app,pr:{head,headRef:`kinetic/task-${task}`,...o.base?{base:o.base}:{}}});
+// A task from before the catalog (or any finished task), straight into the records.
+const done=(h:StartedHub,number:number,role:string,o:{kind?:'issue'|'pr',output?:string,ended?:number,pull?:number,ref?:string}={})=>
+ h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at,output,pull_url) VALUES (?,?,?,?,?,'t','done',?,?,?,?)",
+  [repo,o.kind??'issue',number,o.ref??'main',role,o.ended??Date.parse('2026-10-01T00:00:00Z'),o.ended??Date.parse('2026-10-01T00:00:00Z'),o.output??'Done.',
+   o.pull?`https://github.com/${repo}/pull/${o.pull}`:null]);
+async function finish(c:BusClient,output:string){
+ const a=await c.next('task.assign');
+ await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch:''});
+ return a;
+}
+async function review(h:StartedHub,c:BusClient,number:number,verdict='approve'){await give(h,repo,number,'review');await finish(c,`Read it.\nRAN: bun test\nVERDICT: ${verdict}`)}
+
+// The project of the live hub's gaps, in small.
+async function fixtures(gh:ReturnType<typeof fakeGitHub>,h:StartedHub,c:BusClient){
+ // Issues worked only before the catalog: a review and an audit, never a triage.
+ issue(gh,1,'Crash in the parser');
+ done(h,1,'review',{ended:Date.parse('2026-09-01T00:00:00Z')});done(h,1,'audit-memory',{ended:Date.parse('2026-09-20T00:00:00Z')});
+ // Worked before the catalog, its fix a Kinetic pull request (#30, a task's result).
+ issue(gh,2,'Leak in the cache');
+ done(h,2,'revise',{pull:30});
+ kinetic(gh,30,90,sha('a'));
+ // A triage without ACCEPT, and a Kinetic pull request that closes it (#31).
+ issue(gh,3,'Slow join');
+ done(h,3,'triage',{output:'Looked at it. It is the hash join.'});
+ kinetic(gh,31,91,sha('b'),{body:'Fixes #3'});
+ // A triage without ACCEPT and nothing else: the lead's to decide.
+ issue(gh,4,'Odd output');
+ done(h,4,'triage',{output:'Cannot tell what is wanted.'});
+ // In flight, and held.
+ issue(gh,5,'Busy');issue(gh,6,'Held');
+ h.db.run("INSERT INTO pr_hold (repo,number,by,by_kind,why,at) VALUES (lower(?),6,'lead','lead','after the release',?)",[repo,Date.now()]);
+ // People's pull requests from before people-pr-review: reviewed at an older head, at their head, the lead's
+ // account's, a GitHub draft and one never touched.
+ person(gh,10,frank,sha('1'));person(gh,11,frank,sha('2'));person(gh,12,lead0,sha('3'));person(gh,13,frank,sha('4'),{draft:true});person(gh,14,frank,sha('5'));
+ // Kinetic's from before drafts: checks pending at a reviewed head, ready to merge, and a chain #25 ← #26 ← #27.
+ kinetic(gh,21,81,sha('c'));kinetic(gh,22,82,sha('d'));
+ gh.checkRuns.set(sha('c'),[{name:'ci',status:'in_progress',conclusion:null}]);
+ kinetic(gh,25,6,sha('e'));kinetic(gh,26,7,sha('f'),{base:'kinetic/task-6'});kinetic(gh,27,8,sha('6'),{base:'kinetic/task-7'});
+ // Another app's.
+ list(gh).push({number:28,title:'Bump deps',labels:[],user:{id:99,login:'dependabot[bot]'},pr:{head:sha('7'),headRef:'dependabot/x'}});
+ await h.hub.start();
+ await review(h,c,10);
+ list(gh).find(i=>i.number===10)!.pr!.head=sha('8');
+ await review(h,c,11);await review(h,c,12);await review(h,c,21);await review(h,c,22);
+ await give(h,repo,5,'triage');
+ await c.next('task.assign');
+}
+
+test('every open item is an entry or accounted for with its reason: the gaps of a live hub, offline',async()=>{
+ const {gh,h,lead}=await world({reads:50});
+ try{
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all'});
+  await fixtures(gh,h,c);
+  const r=await h.tool(lead,'backlog',{accounted:true});
+  const open=list(gh).length;
+  // entries + accounted = the open items, each once.
+  const numbers=[...new Set<number>(r.entries.map((e:any)=>e.number)),...r.accounted.map((a:any)=>a.number)];
+  expect(numbers.length).toBe(open);
+  expect(new Set(numbers).size).toBe(open);
+  expect(r.accounted_total).toBe(r.accounted.length);
+  expect(r.projects[0]).toMatchObject({repo,open,entries:r.total,accounted:r.accounted_total});
+  expect(r.accounted.filter((a:any)=>a.reason==='unclassified')).toEqual([]);
+  const e=Object.fromEntries(r.entries.map((x:any)=>[x.number,x])),a=Object.fromEntries(r.accounted.map((x:any)=>[x.number,x]));
+  expect(Object.keys(e).map(Number).sort((x,y)=>x-y)).toEqual([1,10,14,27,30,31]);
+  // Worked before the catalog: a triage, with why.
+  expect(e[1]).toMatchObject({kind:'issue',step:'triage',next_role:'triage',untriaged:true,people:true});
+  expect(e[1].why).toBe('worked before the catalog: last audit-memory on 2026-09-20; no triage with acceptance criteria');
+  // Accounted to the pull request that fixes it: a task's result, and one that closes it.
+  expect(a[2]).toMatchObject({kind:'issue',reason:'fixed-by',ref:30});
+  expect(a[3]).toMatchObject({reason:'fixed-by',ref:31});
+  expect(a[4]).toMatchObject({reason:'lead-decides'});
+  expect(a[4].detail).toContain('without PATHS or ACCEPT');
+  expect(a[5]).toMatchObject({reason:'in-flight'});
+  expect(a[5].detail).toContain('triage (task');
+  expect(a[6]).toMatchObject({reason:'held'});
+  // People's pull requests: a courtesy review at the new head and for the untouched one; reviewed, the lead's own, a GitHub draft.
+  expect(e[10]).toMatchObject({kind:'pr',step:'review',next_role:'review',courtesy:true,people:true});
+  expect(e[10].why).toMatch(new RegExp(`^a pull request by frank: Kinetic's last review \\(task \\d+\\) was at ${sha('1').slice(0,12)}, its head is ${sha('8').slice(0,12)} now$`));
+  expect(e[14]).toMatchObject({step:'triage',next_role:'review',courtesy:true});
+  expect(a[11]).toMatchObject({reason:'reviewed'});
+  expect(a[11].detail).toContain('(approve)');
+  expect(a[12]).toMatchObject({reason:'own'});
+  expect(a[12].detail).toContain("the lead's account (morsel-ray)");
+  expect(a[13]).toMatchObject({reason:'github-draft'});
+  // Kinetic's from before drafts: what each waits for; a chain by its tip.
+  expect(a[21]).toMatchObject({reason:'waits'});
+  expect(a[21].detail).toContain('checks pending: ci');
+  expect(a[22]).toMatchObject({reason:'ready-to-merge'});
+  expect(a[25]).toMatchObject({reason:'chain-link',ref:27});
+  expect(a[26]).toMatchObject({reason:'chain-link',ref:27});
+  expect(e[27]).toMatchObject({step:'review',kinetic:{chain:[26,25]}});
+  expect(e[30]).toMatchObject({step:'review',kinetic:{legacy:true}});
+  expect(a[28]).toMatchObject({reason:'bot'});
+  // The counts, and excluded as before.
+  expect(r.accounted_counts).toMatchObject({'fixed-by':2,'chain-link':2,'in-flight':1,held:1});
+  expect(r.excluded).toMatchObject({in_flight:1,held:1,asked:0,decided:0});
+  // Without accounted: true, the counts only; capacity keeps the counts.
+  const plain=await h.tool(lead,'backlog',{});
+  expect(plain.accounted).toBeUndefined();
+  expect(plain.accounted_total).toBe(r.accounted_total);
+  expect((await h.tool(lead,'capacity',{})).backlog).toMatchObject({accounted_total:r.accounted_total,accounted_counts:r.accounted_counts});
+  // A decision on an entry accounts for it as decided.
+  await h.tool(lead,'backlog_decide',{decisions:[{repo,number:1,decision:'skip',why:'A duplicate of #4.'}]});
+  const after=await h.tool(lead,'backlog',{accounted:true});
+  expect(after.accounted.find((x:any)=>x.number===1)).toMatchObject({reason:'decided'});
+  expect(after.accounted.find((x:any)=>x.number===1).detail).toContain('A duplicate of #4.');
+  // The rule off: people's pull requests are not reviewed, and say so.
+  h.hub.settings.set(repo,'rule:people-pr-review','off');
+  const off=await h.tool(lead,'backlog',{accounted:true});
+  for(const n of [10,14])expect(off.accounted.find((x:any)=>x.number===n)).toMatchObject({reason:'rule-off'});
+  expect(writes(gh).filter(w=>!w.includes('/git/'))).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('pr_status is read at most reads per pass, never read first; the rest are status-pending and read on the next passes',async()=>{
+ const {gh,h,lead}=await world({reads:2});
+ try{
+  for(let n=20;n<25;n++)kinetic(gh,n,n,sha(String(n%10)));
+  await h.hub.start();
+  const counts:number[]=[];
+  for(let pass=0;pass<4;pass++){
+   const r=await h.tool(lead,'backlog',{accounted:true});
+   expect(r.total+r.accounted_total).toBe(5);
+   const pending=r.accounted.filter((x:any)=>x.reason==='status-pending');
+   counts.push(pending.length);
+   for(const p of pending)expect(p.detail).toMatch(/at most 2 pull requests from GitHub per pass/);
+  }
+  expect(counts).toEqual([3,1,0,0]);
+ }finally{await h.stop()}
+});
+
+test('auto-fill: the triage of an issue worked before the catalog and the courtesy review of a person\'s pull request at its new head',async()=>{
+ const {gh,h}=await world({autofill:true});
+ try{
+  issue(gh,1,'Crash in the parser');
+  done(h,1,'audit-memory');
+  person(gh,10,frank,sha('1'));
+  done(h,10,'review',{kind:'pr',ref:sha('9')});
+  await h.hub.start();
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:2,projects:'all'});
+  await until(()=>events(h,'action.autofill').length===2);
+  expect(events(h,'action.autofill').map(e=>[e.number,e.role,e.step]).sort((x,y)=>x[0]-y[0])).toEqual([[1,'triage','triage'],[10,'review','review']]);
+  const r10=h.hub.coord.liveTasks(repo,10)[0]!;
+  expect(r10).toMatchObject({kind:'pr',role:'review',origin:'hub',ref:sha('1')});
+  expect(r10.why).toContain('its head is');
+ }finally{await h.stop()}
+});
+
+test('the board: a project\'s backlog for its maintainers and the operators, every open item with its next step or why',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ const h=await startHub({fake:gh,operators:['boss'],backlog:{refreshMs:0,minMs:0}});
+ try{
+  for(const r of ['triage','fix','review'])h.hub.coord.defineRole(r,`The ${r} role.`);
+  issue(gh,1,'Crash');issue(gh,2,'Busy');
+  await h.hub.start();
+  await give(h,repo,2,'triage');
+  const boss=await h.board(h.signIn('boss',1));
+  const b=await boss.request('project.backlog',{repo});
+  expect(b).toMatchObject({repo,total:1,accounted_total:1,entries:[{number:1,step:'triage'}],accounted:[{number:2,reason:'in-flight'}]});
+  const stranger=await h.board(h.signIn('mallory',2));
+  await expect(stranger.request('project.backlog',{repo})).rejects.toThrow('see its backlog');
+  await boss.close();await stranger.close();
+ }finally{await h.stop()}
+});
+
+test('a triage or a review that ended without a result is the lead\'s to try again, never reopened by itself',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  issue(gh,1,'Crash');
+  h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at) VALUES (?,'issue',1,'main','triage','t','abandoned',?,?)",[repo,Date.now(),Date.now()]);
+  person(gh,10,frank,sha('1'));
+  h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at) VALUES (?,'pr',10,?,'review','t','cancelled',?,?)",[repo,sha('1'),Date.now(),Date.now()]);
+  await h.hub.start();
+  const r=await h.tool(lead,'backlog',{accounted:true});
+  expect(r.entries).toEqual([]);
+  expect(r.accounted.map((x:any)=>[x.number,x.reason])).toEqual([[1,'lead-decides'],[10,'lead-decides']]);
+  expect(r.accounted[0].detail).toContain('ended abandoned');
+  expect(r.accounted[1].detail).toContain('ended cancelled');
+ }finally{await h.stop()}
+});

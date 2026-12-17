@@ -4,6 +4,8 @@ import type {Proposals} from './proposals';
 import type {ProjectSwitch} from './projects';
 import type {ProjectSettings} from './settings';
 import type {Rules} from './rules';
+import type {Backlog} from './backlog';
+import type {Capacity} from './capacity';
 import {nodeRequests} from './node-requests';
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
 import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
@@ -43,6 +45,8 @@ export type BusOptions={pingMs?:number,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
  access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,settings?:ProjectSettings,rules?:Rules,
+ // The backlog (backlog.ts) and what free agents could take of it (capacity.ts): the board's Backlog panel.
+ backlog?:Backlog,capacity?:Capacity,
  sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
 type Socket=ServerWebSocket<Peer>;
 
@@ -429,6 +433,20 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     if(!ok)throw new Refused('denied',`Only maintainers of ${r.repo} and the hub's operators see its pipeline settings`);
     return {repo:r.repo,settings:options.settings!.get(r.repo),can_change:operator,
      rules:(options.rules?.list(r.repo)??[]).filter(x=>!x.project||x.project.toLowerCase()===r.repo.toLowerCase()).map(x=>({name:x.name,project:x.project,on:x.on,roles:x.roles.map(y=>y.role),builtin:!!x.builtin,off:x.off}))};
+   });
+  }
+  // A project's backlog (backlog.ts), with every open item accounted for: its maintainers and the operators read it.
+  if(method==='project.backlog'){
+   const r=check['project.backlog'](params);
+   if(!r||!options.backlog)throw new Refused('invalid','project.backlog takes {repo}');
+   const w=who(p),access=options.access;
+   const operator=p.kind==='token'||(p.kind==='person'&&!!access?.operator(w));
+   const may=async()=>operator||(p.kind==='person'&&!!access&&(await access.prepare(w,[r.repo]),access.maintains(w,r.repo)));
+   return may().then(async ok=>{
+    if(!ok)throw new Refused('denied',`Only maintainers of ${r.repo} and the hub's operators see its backlog`);
+    const opt={repo:r.repo,accounted:true};
+    const b=options.capacity?await options.capacity.backlog(options.capacity.report(),opt):await options.backlog!.report(opt);
+    return {repo:r.repo,...b};
    });
   }
   // Findings (findings.ts): the hub's operators see every project's, maintainers their projects'. They and

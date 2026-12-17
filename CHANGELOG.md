@@ -3,6 +3,44 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **Every open item of an active project is accounted for.** `backlog`
+  lists the items with a next step, as before, and now accounts for every
+  other open issue and pull request with a named reason and a line of
+  detail: in flight, held, asked, out of rounds, decided by the lead, a
+  GitHub draft, a draft's pull request, an inner link of a chain (with its
+  tip), an issue one of Kinetic's open pull requests fixes, ready to merge
+  or to publish, waiting on what is not agents' work (pending checks, a
+  required approval, a dependency), reviewed at its head, the lead's
+  account's own, a bot's, its status still being read, the rule or the role
+  off, or the lead's to decide. `backlog {accounted: true}` lists them (at
+  most 200); `accounted_counts` and `capacity` give the counts; `excluded`
+  stays for compatibility. Before, Kinetic's pull requests waiting for a
+  person's approval or their checks, people's reviewed pull requests and
+  issues worked before the catalog were simply missing.
+- **Issues worked before the catalog get a triage.** An open issue Kinetic
+  worked on only with review, audit, benchmark and the like, never with a
+  triage that gave `PATHS` or `ACCEPT`, and that no open Kinetic pull
+  request fixes, is a `triage` entry ("worked before the catalog: last
+  audit-memory on 2026-09-20; no triage with acceptance criteria"), which
+  auto-fill gives. A triage without `PATHS` or `ACCEPT`, a writer after
+  triage with no pull request open, or a triage that ended without a result
+  is the lead's to decide.
+- **People's pull requests get their courtesy review at their head.** A
+  person's pull request Kinetic worked on before (opened before
+  `people-pr-review`, or pushed to since) with no Kinetic review at its
+  current head is a `review` entry (`courtesy: true`), like an untouched
+  one; auto-fill gives both where `people-pr-review` is on, and the review
+  is posted as the project's `review_delivery` says. One reviewed at its
+  head is accounted as `reviewed`, the lead's account's as `own`.
+- **Pull request statuses are read in bounded passes.** The backlog reads at
+  most ten pull requests' `pr_status` from GitHub per pass, those never read
+  first; the rest are `status-pending` until a coming pass reads them.
+- **The board's project page has a Backlog panel** for the project's
+  maintainers and the operators: each next step with why, and why every
+  other open item waits (bus method `project.backlog {repo}`).
+
 ## 1.8.0
 
 - **What free agents do next is the lead's to choose again, and the hub

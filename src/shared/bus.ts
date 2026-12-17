@@ -274,7 +274,7 @@ export type NodeToHub = {
   'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail;
   'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
   'task.get': TaskGet; 'messages.by': MessagesBy;
-  'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw; 'project.set': ProjectSet; 'project.settings': PrRepo; 'project.configure': ProjectConfigure;
+  'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw; 'project.set': ProjectSet; 'project.settings': PrRepo; 'project.configure': ProjectConfigure; 'project.backlog': PrRepo;
   'project.prs': ProjectPrs; 'pr.status': PrRef; 'pr.held': PrRef; 'pr.hold': PrHold; 'pr.release': PrRef; metrics: MetricsQuery;
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
@@ -383,6 +383,7 @@ export const check = {
   metrics: (p: unknown): MetricsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.since === undefined || nat(p.since)) ? p as MetricsQuery : null,
   'project.withdraw': (p: unknown): ProjectWithdraw | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as ProjectWithdraw : null,
   'project.settings': (p: unknown): PrRepo | null => isObj(p) && isRepo(p.repo) && Object.keys(p).length === 1 ? p as PrRepo : null,
+  'project.backlog': (p: unknown): PrRepo | null => isObj(p) && isRepo(p.repo) && Object.keys(p).length === 1 ? p as PrRepo : null,
   'project.configure': (p: unknown): ProjectConfigure | null => isObj(p) && isRepo(p.repo) && Object.keys(p).length >= 2
    && Object.keys(p).every(k => ['repo', 'autopublish', 'automerge', 'review_delivery', 'lead_merges_people_prs', 'rules'].includes(k))
    && (p.rules === undefined || (isObj(p.rules) && Object.values(p.rules).every(v => v === 'on' || v === 'off'))) ? p as ProjectConfigure : null,

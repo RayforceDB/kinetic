@@ -239,7 +239,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    tools:n.tools as Record<string,unknown>|null,agents_detail:x?.agents_detail??[],drafts:x?.drafts}});
  };
  // The backlog matched to the free agents of a report (null without a backlog).
- async function backlogFor(r:CapacityReport,opt:{repo?:string|null,limit?:number,all?:boolean}={}):Promise<BacklogReport|null>{
+ async function backlogFor(r:CapacityReport,opt:{repo?:string|null,limit?:number,all?:boolean,accounted?:boolean}={}):Promise<BacklogReport|null>{
   if(!o.backlog)return null;
   return o.backlog.report({...opt,free:freeNodes(r)});
  }
@@ -247,7 +247,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
  async function full(){
   const r=report();
   const b=await backlogFor(r,{limit:10}).catch(()=>null);
-  return {...r,backlog:b?{total:b.total,takeable:b.takeable,fillable:b.fillable,excluded:b.excluded,entries:b.entries}:null};
+  return {...r,backlog:b?{total:b.total,takeable:b.takeable,fillable:b.fillable,excluded:b.excluded,accounted_total:b.accounted_total,accounted_counts:b.accounted_counts,entries:b.entries}:null};
  }
  // What hub.idle says: who is free, and for which projects they may take work.
  function idleData(r:CapacityReport){

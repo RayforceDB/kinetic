@@ -119,14 +119,17 @@ test('an answer that decides nothing is refused with why, and the others of the 
 test('the lead stays silent: after its wait the hub gives the routine entries, and those only the lead may give do not hold their slots',async()=>{
  const {gh,h,issue}=await world({leadWaitMs:400,minuteMs:1000});
  try{
-  // Ten pull requests of people come first and are the lead's; one agent is free.
-  for(let n=10;n<20;n++)gh.items.get(repo)!.push({number:n,title:`Change ${n}`,labels:[],user:{id:9,login:'frank'},pr:{head:A}});
+  // Ten issues of people whose triage gave PATHS but no ACCEPT come first and are the lead's; one agent is free.
+  for(let n=10;n<20;n++){
+   issue(n,`Crash ${n}`);
+   h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at,output) VALUES (?,'issue',?,'main','triage','t','done',1000,1000,'PATHS: src/x.ts')",[repo,n]);
+  }
   issue(50,'Crash');
   await h.hub.start();await node(h,1);
   await until(()=>asks(h).length===1);
   // One question about all of them, though one slot is free.
   expect(asks(h)[0]).toMatchObject({free:1,ask:{entries:11}});
-  expect(asks(h)[0].top[0].not_autofilled).toBe('lead-decides');
+  expect(asks(h)[0].top[0].not_autofilled).toBe('no-accept');
   await Bun.sleep(150);
   expect(events(h,'action.autofill')).toEqual([]);
   await until(()=>events(h,'action.autofill').length===1);

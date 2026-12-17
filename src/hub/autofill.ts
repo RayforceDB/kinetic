@@ -12,7 +12,9 @@ import type {Store} from './store';
 // lead is there, is opened by the hub, on the same coalesced checks that tell hub.underused (capacity.ts).
 // Kinetic's own pull requests on their way to a merge are no such choice: their steps wait for nobody.
 // Only the backlog's routine steps, at most one per free slot:
-//   - triage on an issue no Kinetic task ever touched;
+//   - triage on an issue no Kinetic task ever touched, or worked on only without a triage (before the catalog);
+//   - the courtesy review of a person's pull request (people-pr-review's): none yet, or none at its current head,
+//     only where that rule is on; delivered on GitHub as the project's review_delivery says;
 //   - fix on an issue whose finished triage gave ACCEPT lines, with no writer since, no draft, and no
 //     overlap with a live writer (by its triage's PATHS): those entries are skipped, never ordered by
 //     guesswork. Open drafts with no live writer do not hold it back (the second to land gets a conflict round);
@@ -25,7 +27,7 @@ import type {Store} from './store';
 //     to the lead (rule-off).
 // Never on an item in flight, held, in a paused project, out of rounds or with a question to people
 // unanswered (the backlog leaves those out), and never past a slot. Everything else (re-looks, rounds
-// from people's change requests, people's pull requests) stays the lead's: hub.underused lists what
+// from people's change requests) stays the lead's: hub.underused lists what
 // auto-fill left and why. Each task it opens has origin hub, the backlog line as its why, and an
 // action.autofill event (the board shows it as done by the hub).
 //
@@ -55,9 +57,12 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
   if(!autofills(db,e.repo))return {not:'project-autofill-off'};
   const triage=e.kind==='issue'&&e.step==='triage'&&e.next_role==='triage';
   const fix=e.kind==='issue'&&e.step==='fix'&&!e.draft;
+  // The courtesy review of a person's pull request (none yet, or none at its head): as people-pr-review gives it.
+  const courtesy=e.kind==='pr'&&!!e.courtesy&&!e.kinetic&&(e.step==='triage'||e.step==='review');
+  if(courtesy&&ruleOff(db,e.repo,'people-pr-review'))return {not:'rule-off',detail:`the rule people-pr-review is off: the lead decides this review`};
   // Kinetic's own pull requests: the review its head lacks, and the rounds toward a merge (not a person's change request).
   const ours=!!e.kinetic&&(e.step==='review'||(e.step==='round'&&['conflict','checks','findings'].includes(e.round?.from??'')));
-  if(!triage&&!fix&&!ours)return {not:'lead-decides',detail:`${e.step} is the lead's to give`};
+  if(!triage&&!fix&&!ours&&!courtesy)return {not:'lead-decides',detail:`${e.step} is the lead's to give`};
   const rule=ours&&e.step==='round'?roundRule[e.round!.from as keyof typeof roundRule]:undefined;
   if(rule&&ruleOff(db,e.repo,rule))return {not:'rule-off',detail:`the rule ${rule} is off ${db.query("SELECT 1 FROM project_setting WHERE repo='' AND key=? AND value='off'").get(`rule:${rule}`)?'for the hub':`for ${e.repo}`}: the lead decides this round`};
   if(ours&&e.draft&&e.round?.from==='checks'&&!o.rounds?.())return {not:'lead-decides',detail:'a checks round on a draft is given with draft_round'};

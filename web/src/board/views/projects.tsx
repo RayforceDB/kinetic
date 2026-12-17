@@ -99,6 +99,74 @@ export function PipelinePanel({ repo }: { repo: string }) {
   );
 }
 
+type BacklogItem = { repo: string; number: number; kind: "issue" | "pr"; title: string; url: string; author: string | null };
+type BacklogView = {
+  repo: string; total: number; takeable: number; fillable: number; free: number;
+  entries: (BacklogItem & { next_role: string; step: string; why: string; people: boolean; assign?: { name: string | null; pin: string } })[];
+  accounted?: (BacklogItem & { reason: string; detail: string; ref?: number })[];
+  accounted_total: number; accounted_counts: Record<string, number>;
+  projects: { repo: string; open: number; entries: number; accounted: number }[];
+};
+
+/** Reasons an open item has no backlog entry, in plain words (HUB.md, Backlog, Accounted for). */
+const reasonText: Record<string, string> = {
+  "in-flight": "In flight", held: "Held", asked: "Asked people", "out-of-rounds": "Out of rounds", decided: "The lead decided",
+  "github-draft": "Draft on GitHub", "draft-pull": "A draft's pull request", "chain-link": "Inner link of a chain", "fixed-by": "Fixed by a pull request",
+  "ready-to-merge": "Ready to merge", "ready-to-publish": "Ready to publish", waits: "Waits", reviewed: "Reviewed at its head", own: "The lead's account's",
+  bot: "A bot's", "status-pending": "Status being read", closed: "Closed", "rule-off": "Rule off", "no-role": "No role", "lead-decides": "The lead decides",
+  draft: "Draft", unclassified: "Unclassified",
+};
+
+/** The project's backlog (HUB.md, Backlog): each open item's next step, or why it has none. Maintainers and operators. */
+export function BacklogPanel({ repo }: { repo: string }) {
+  const s = useHub();
+  const [b, setB] = useState<BacklogView | null>(null);
+  const [error, setError] = useState("");
+  const allowed = s.viewer.operator || s.viewer.maintains.some((x) => x.toLowerCase() === repo.toLowerCase());
+  const load = () => callWhenLive<BacklogView>("project.backlog", { repo }).then((x) => { setB(x); setError(""); }, (e) => setError((e as Error).message));
+  useEffect(() => { if (allowed) void load(); }, [repo, allowed]);
+  if (!allowed) return null;
+  const open = b?.projects.find((p) => p.repo.toLowerCase() === repo.toLowerCase())?.open;
+  const counts = Object.entries(b?.accounted_counts ?? {}).sort((x, y) => y[1] - x[1]);
+  const link = (i: BacklogItem) => <a href={i.url} rel="noopener noreferrer">#{i.number}</a>;
+  return (
+    <Section title={b ? `Backlog · ${b.total} next of ${open ?? b.total + b.accounted_total} open` : "Backlog"} id="p-backlog" icon={L.ListTodo}
+      action={<button type="button" className="small" onClick={() => void load()}>Refresh</button>}>
+      <p className="muted small">Every open issue and pull request: its next step for agents, or why it waits.</p>
+      {error && <span className="error inline small" role="alert">{error}</span>}
+      {!b ? <p className="quiet">Reading…</p> : (
+        <>
+          {b.entries.length ? (
+            <ul className="plain-list small">
+              {b.entries.map((e) => (
+                <li key={`${e.number}:${e.next_role}`}>
+                  {link(e)} <span className="badge">{e.step}</span> <span className="mono">{e.next_role}</span> {e.title}
+                  {e.assign ? <span className="muted"> · fits {e.assign.name ?? e.assign.pin}</span> : null}
+                  <div className="muted">{e.why}</div>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="quiet">No next step for agents right now.</p>}
+          {counts.length > 0 && <p className="muted small">{counts.map(([r, n]) => `${reasonText[r] ?? r} ${n}`).join(" · ")}</p>}
+          {b.accounted && b.accounted.length > 0 && (
+            <details>
+              <summary className="small">Why the other {b.accounted_total} wait</summary>
+              <ul className="plain-list small">
+                {b.accounted.map((a) => (
+                  <li key={a.number}>
+                    {link(a)} <span className="badge">{reasonText[a.reason] ?? a.reason}</span> {a.title}
+                    <div className="muted">{a.detail}</div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </>
+      )}
+    </Section>
+  );
+}
+
 export function Projects() {
   const { projects, work, ready, paused, viewer } = useHub();
   const totals = useTotals();
@@ -200,6 +268,8 @@ export function Project({ repo }: { repo: string }) {
       <ProjectPrsSection repo={known ?? repo} />
 
       <MetricsPanel repo={known ?? repo} />
+
+      {known && <BacklogPanel repo={known} />}
 
       {known && <PipelinePanel repo={known} />}
 

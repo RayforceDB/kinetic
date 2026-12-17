@@ -1717,7 +1717,7 @@ The topic also carries the public `hub.capacity`.
 ### Backlog
 
 Free agents are filled from the backlog, never with work made for them.
-`backlog {repo?, limit?}` (and `backlog` in `capacity`) lists, for each
+`backlog {repo?, limit?, accounted?}` (and `backlog` in `capacity`) lists, for each
 active project, the items with a next step for agents and nothing in
 flight. It is computed from the hub's records and each project's open
 issues and pull requests, read from GitHub with the App (the same list as
@@ -1728,20 +1728,50 @@ App it uses the items webhooks told it about.
 
 | Step | When | `next_role` |
 | --- | --- | --- |
-| `triage` | An open issue no Kinetic task ever touched (a person's pull request: its review) | `triage` (`fix` where the project has no triage role); `review` |
+| `triage` | An open issue no Kinetic task ever touched (a person's pull request: its review, `courtesy`); an issue worked on only without a triage (before the catalog: review, audit, benchmark and the like), which no open Kinetic pull request fixes (`untriaged`; why "worked before the catalog: last audit-memory on 2026-09-20; no triage with acceptance criteria") | `triage` (`fix` where the project has no triage role); `review` |
 | `fix` | An issue whose finished triage gave `PATHS` or `ACCEPT` lines, no writer since and no draft; a draft whose current revision a review asked changes on, with no writer | `fix` |
-| `review` | A draft revision lacks a role the project's rules require, and none runs (rules normally open it: the backlog lists only what is missing); a Kinetic pull request whose head lacks a role the rules want (`missing-role`), or, from before drafts, any Kinetic review at its head | that role; `review` |
+| `review` | A draft revision lacks a role the project's rules require, and none runs (rules normally open it: the backlog lists only what is missing); a Kinetic pull request whose head lacks a role the rules want (`missing-role`), or, from before drafts, any Kinetic review at its head; a person's pull request Kinetic worked on before (opened before `people-pr-review`, or pushed to since) with no Kinetic review at its current head (`courtesy`), where `people-pr-review` is on | that role; `review` |
 | `round` | A draft's pull request whose checks fail at Kinetic's head with no round for that head, or a person asked for changes since the last round, with no writer: give it with `draft_round {from: checks \| review}`. A Kinetic pull request (below) that conflicts with its base (`from: conflict`), whose checks fail (`checks`) or whose Kinetic reviews asked for changes (`verdict-changes`, `findings-unresolved`: `findings`, with those reviews in `round.tasks`) | `fix` |
 | `relook` | A person commented, edited, reviewed or reopened the item (on GitHub or in its room) after its last result | the last result's role (`triage` after a writer) |
 
-Left out, and counted in `excluded {in_flight, held, asked, out_of_rounds, decided}`:
-items with a live task (on the issue or its draft's pull request), merges
-held on the hub (`pr_hold`), items whose room has a question to people
-nobody answered (the lead's `ask`, the hub's questions about rounds and
-checks), drafts out of writer rounds (and Kinetic pull requests from before
-drafts whose writer rounds on the pull request reached the same budget), entries the
-lead decided on ([The lead's turn](#the-leads-turn)).
-Paused projects, closed items and GitHub draft pull requests are not listed.
+**Accounted for.** Every other open item of the active projects has no
+entry for a named reason, so nothing is silently missing. `backlog` gives
+`accounted_total` and `accounted_counts` (by reason; also in `capacity`'s
+`backlog`), and with `accounted: true` the list `accounted` (at most 200),
+each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
+
+| `reason` | The item |
+| --- | --- |
+| `in-flight` | A live task on it (on the issue, its draft's pull request, or a Kinetic pull request's issues); `detail` names them |
+| `held` | Its merge or its draft is held on the hub (`pr_hold`, `draft_hold`) |
+| `asked` | A question to people in its room nobody answered (the lead's `ask`, the hub's questions about rounds and checks) |
+| `out-of-rounds` | Its draft used its writer rounds; or a Kinetic pull request from before drafts whose writer rounds reached the same budget |
+| `decided` | The lead decided on its entry ([The lead's turn](#the-leads-turn)): `decided` lists them |
+| `github-draft` | A draft pull request on GitHub |
+| `draft-pull` | A draft's pull request: its steps are listed on the issue (`ref`) |
+| `chain-link` | An inner link of a chain of Kinetic pull requests stacked on each other: it waits for the tip (`ref`) |
+| `fixed-by` | An issue one of Kinetic's open pull requests fixes (a task's result on it, or one that closes it): `ref`, accounted there |
+| `ready-to-merge` | A Kinetic pull request ready to merge: a person's or the lead's call (or auto-merge's) |
+| `ready-to-publish` | A draft ready to publish: auto-publish or the lead publishes it |
+| `waits` | A Kinetic pull request whose blockers are not agents' work: checks pending, an approval the base branch requires, a dependency, behind its base; `detail` names them |
+| `reviewed` | A person's pull request Kinetic reviewed at its head (with the verdict) |
+| `own` | A pull request by the lead's account (a lead token's GitHub login): people merge it; it still gets its courtesy review |
+| `bot` | A bot's pull request (not the App's) |
+| `status-pending` | Its `pr_status` is not read yet (or GitHub could not be read for it): read on a coming pass |
+| `closed` | Closed on GitHub since the list was read |
+| `rule-off` | A person's pull request where `people-pr-review` is off, for the project or the hub |
+| `no-role` | Its step needs a role the project does not have |
+| `lead-decides` | The lead's to decide: a triage that gave neither `PATHS` nor `ACCEPT`, a writer after triage with no pull request open, a triage or a review at the head that ended without a result (never reopened by itself), a round that already ran at this head, a person's change request on a Kinetic pull request |
+| `draft` | A draft that waits on something else (its blockers in `detail`) |
+
+`excluded {in_flight, held, asked, out_of_rounds, decided}` keeps the counts
+of the first five, as before 1.8. Paused projects are not listed. Each pass
+reads at most ten pull requests' `pr_status` from GitHub (`reads`), those
+never read first, then the oldest; the others keep the status read before,
+or are `status-pending`. On the board, a project's page has a **Backlog**
+panel for its maintainers and the operators: each next step with why, the
+counts, and why every other open item waits (bus method `project.backlog
+{repo}`, read by the project's maintainers and the operators).
 
 **Kinetic's own pull requests.** Each open pull request the App opened
 (published from a draft, or from before drafts: a task's result, or a
@@ -1754,10 +1784,10 @@ failing → `round` from `checks`; `verdict-changes` or `findings-unresolved`
 → `round` from `findings`; `missing-role`, or for one from before drafts no
 Kinetic review at its head at all → `review` (a draft's pull request wants
 no role at its head: its reviews ran on the draft). Ready to merge (and read by
-Kinetic at its head) is no entry: the merge is a person's or the lead's call
-(or auto-merge's), and `pr.status` says so. Checks pending, something
-running at its head, a person's change request or a dependency alone are no
-entry either. On a draft's pull request a round is a writer on its issue
+Kinetic at its head) is no entry but `ready-to-merge`: the merge is a person's or the lead's call
+(or auto-merge's), and `pr.status` says so. Checks pending, a required
+approval or a dependency alone are `waits`, something running at its head
+`in-flight`, a person's change request `lead-decides`. On a draft's pull request a round is a writer on its issue
 (the draft's next revision; the checks round through `draft_round`) and is
 not listed once a writer went from the current revision; on one from before
 drafts it is a `fix` task on the pull request, its result pushed as a
@@ -1765,7 +1795,7 @@ correction to its branch, at most one per head and as many in all as a
 draft's writer rounds. A chain of Kinetic pull requests stacked on each
 other (one's base branch is another's head branch) is listed by its tip
 alone, its `why` saying "it stacks on #N ← #M"; no work opens on the links
-below it. These entries carry `kinetic {pull, blocker, legacy, chain?}` and
+below it, each accounted as `chain-link` of the tip. These entries carry `kinetic {pull, blocker, legacy, chain?}` and
 `round {from, pull, tasks?, base?}`; their `why` names the blocker
 ("Kinetic's pull request from before drafts: conflicts with its base
 branch: ...").
@@ -1843,7 +1873,12 @@ below: they finish what was begun, and the lead is not asked about them.
 Entries only the lead may give do not hold the slots of those the hub may.
 Routine is:
 
-- `triage` on an issue no Kinetic task ever touched;
+- `triage` on an issue no Kinetic task ever touched, or worked on only
+  without a triage (`untriaged`);
+- the courtesy `review` of a person's pull request (`courtesy`): none yet,
+  or none at its current head, only where `people-pr-review` is on (else
+  `not_autofilled: rule-off`); it is posted on GitHub as the project's
+  `review_delivery` says;
 - `fix` on an issue whose finished triage gave `ACCEPT` lines, with no
   writer since, no draft, and paths that touch no live writer: an entry
   whose triage `PATHS` touch an item a writer works on now (or an entry
@@ -1866,9 +1901,10 @@ Routine is:
   `detail` naming the rule and whether it is off for the project or the hub).
 
 Never on an item in flight, held, in a paused project, out of rounds or
-with a question to people unanswered (the backlog leaves those out). Other
+with a question to people unanswered (the backlog accounts for those). Other
 reviews and rounds come from [the pipeline](#the-pipeline); re-looks and
-rounds from a person's change request stay the lead's. A task it opens
+rounds from a person's change request stay the lead's. A triage or a review
+that ended without a result is not given again by itself (`lead-decides`). A task it opens
 has origin `hub` and the backlog line as its why ("Auto-fill from the
 backlog: ..."), and `action.autofill {repo, number, kind, title, role, step,
 task, why, by: {token: hub}}` records it; the board shows it as done by the

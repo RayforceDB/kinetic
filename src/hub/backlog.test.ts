@@ -93,30 +93,34 @@ test('auto-fill opens triage and fix-after-triage itself, one per free slot, ori
   await h.hub.start();
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
   await c.request('ready',{agents:3,projects:'all'});
-  // Three slots: two triages auto-filled, the review of #7 left to the lead.
-  await until(()=>events(h,'action.autofill').length===2);
-  expect(events(h,'action.autofill').map(e=>[e.number,e.role,e.step,e.by])).toEqual([[1,'triage','triage',{token:'hub',scope:'hub'}],[2,'triage','triage',{token:'hub',scope:'hub'}]]);
+  // Three slots: two triages and the courtesy review of the person's pull request #7, all auto-filled.
+  await until(()=>events(h,'action.autofill').length===3);
+  expect(events(h,'action.autofill').map(e=>[e.number,e.role,e.step,e.by]).sort((a,b)=>a[0]-b[0])).toEqual([[1,'triage','triage',{token:'hub',scope:'hub'}],[2,'triage','triage',{token:'hub',scope:'hub'}],[7,'review','triage',{token:'hub',scope:'hub'}]]);
   const opened=h.db.query<{id:number,number:number,origin:string,why:string|null},[]>("SELECT id,number,origin,why FROM task WHERE role='triage' ORDER BY id").all();
   expect(opened.map(t=>[t.number,t.origin])).toEqual([[1,'hub'],[2,'hub']]);
   expect(opened[0]!.why).toMatch(/^Auto-fill from the backlog: open .*no Kinetic task yet$/);
-  const a1=await c.next('task.assign'),a2=await c.next('task.assign');
-  await until(()=>events(h,'hub.underused').length===1);
-  expect(events(h,'hub.underused')[0]).toMatchObject({free:1,takeable_backlog:1,top:[{number:7,next_role:'review',not_autofilled:'lead-decides'}]});
-  expect(events(h,'hub.idle')).toEqual([]);
+  const got=[await c.next('task.assign'),await c.next('task.assign'),await c.next('task.assign')];
+  const a1=got.find(a=>a.number===1)!,a2=got.find(a=>a.number===2)!,r7=got.find(a=>a.number===7)!;
+  expect(r7).toMatchObject({kind:'pr',role:{name:'review'}});
+  // Reviewed at its head: #7 is accounted for, not listed.
+  await c.request('task.done',{task:r7.task,attempt:r7.attempt,output:'Fine.\nVERDICT: approve',patch:''});
+  const b=await h.hub.backlog.report({accounted:true});
+  expect(b.accounted!.find(x=>x.number===7)).toMatchObject({kind:'pr',reason:'reviewed'});
+  expect(b.accounted!.find(x=>x.number===7)!.detail).toContain('read it at its head');
   // Triage of #1 agrees ACCEPT: its fix is auto-filled. #2's touches the same paths as #1's fix in flight: left, overlaps.
-  const t1=a1.number===1?a1:a2,t2=a1.number===1?a2:a1;
+  const t1=a1,t2=a2;
   await c.request('task.done',{task:t1.task,attempt:t1.attempt,output:'PATHS: src/a.ts\nACCEPT: no crash',patch:''});
-  await until(()=>events(h,'action.autofill').length===3);
-  expect(events(h,'action.autofill')[2]).toMatchObject({number:1,role:'fix',step:'fix'});
+  await until(()=>events(h,'action.autofill').length===4);
+  expect(events(h,'action.autofill')[3]).toMatchObject({number:1,role:'fix',step:'fix'});
   await c.next('task.assign');
   await c.request('task.done',{task:t2.task,attempt:t2.attempt,output:'PATHS: src/a.ts\nACCEPT: no crash either',patch:''});
   await until(()=>events(h,'hub.underused').some(e=>e.top.some((x:any)=>x.number===2)));
   const last=events(h,'hub.underused').at(-1);
   expect(last.top.find((x:any)=>x.number===2)).toMatchObject({next_role:'fix',not_autofilled:'overlaps'});
-  expect(events(h,'action.autofill').length).toBe(3);
+  expect(events(h,'action.autofill').length).toBe(4);
   // A triage without ACCEPT is not auto-filled further; the metrics count who opened what.
   const m=await h.tool(createToken(h.db,'op',Date.now(),'operator'),'metrics',{});
-  expect(m.activity.tasks.by_origin).toMatchObject({hub:3});
+  expect(m.activity.tasks.by_origin).toMatchObject({hub:4});
   expect(writes(gh)).toEqual([]);
  }finally{await h.stop()}
 });
