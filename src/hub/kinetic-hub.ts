@@ -130,15 +130,23 @@ async function adminCommand(command:string,rest:string[],flags:Map<string,string
   if(v<schemaVersion&&hasTables(db)){say('The database is from an older hub: start the hub once to upgrade it (it keeps a backup), then run this again.');return 2}
   migrate(db);
   const {config}=resolve(raw);
+  // Most commands answer at once; labels_cleanup reads every label's items from GitHub, which takes a
+  // while on a big repository.
+  const slow=new Set(['labels_cleanup']);
   const reach=config?async(tool:string,args:Record<string,unknown>,token:string)=>{
+   const ms=slow.has(tool)?600_000:10_000;
    try{
-    const r=await fetch(local(config)+'/mcp',{method:'POST',signal:AbortSignal.timeout(10000),
+    const r=await fetch(local(config)+'/mcp',{method:'POST',signal:AbortSignal.timeout(ms),
      headers:{'content-type':'application/json',authorization:`Bearer ${token}`,origin:config.origin},
      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:tool,arguments:args}})});
     if(!r.ok)return null;
     const body=await r.json() as any;
     return {ok:!body?.result?.isError,text:String(body?.result?.content?.[0]?.text??'')};
-   }catch{return null}
+   }catch(e){
+    // A hub that answered nothing in time is running, not down: say so rather than "start it".
+    if((e as Error)?.name==='TimeoutError')return {ok:false,text:`The hub did not answer ${tool} within ${ms/1000} s. It may still be at work: look at its log, then run this again.`};
+    return null;
+   }
   }:undefined;
   return await admin(db,command,rest,flags,{out:line=>console.log(line),err:say},reach);
  }finally{db.close()}
