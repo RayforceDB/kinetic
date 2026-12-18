@@ -146,6 +146,14 @@ jobs:
         with:
           ref: ${{ env.TAG }}
           persist-credentials: false
+      # Rayforce's libraries the rayforce job built natively: the images copy them instead of
+      # compiling Rayforce (arm64 under QEMU). Without them (workflow_dispatch) the images build it.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: github.event_name == 'push'
+        with:
+          pattern: librayforce-linux-*
+          merge-multiple: true
+          path: packaging/rayforce-libs
       - name: Version
         id: version
         run: |

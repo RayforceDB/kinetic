@@ -3,15 +3,13 @@
 # Configuration lives in /etc/kinetic-hub/hub.env (mount it, see HUB.md);
 # the database in the /var/lib/kinetic-hub volume (hub.rdb, beside a hub.db from before 1.10).
 
-# The database engine: Rayforce's shared library, built from the source rayforce.json pins
-# (scripts/rayforce.sh), for the platform being built, portable across that platform's CPUs.
+# The database engine: Rayforce's shared library for the platform being built, portable across its
+# CPUs: the release's, built natively, or built here from the source rayforce.json pins (scripts/rayforce-image.sh).
 FROM mirror.gcr.io/library/debian:bookworm-slim AS rayforce
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git make gcc libc6-dev \
- && rm -rf /var/lib/apt/lists/*
 COPY rayforce.json /build/rayforce.json
-COPY scripts/rayforce.sh /build/scripts/rayforce.sh
-RUN sh /build/scripts/rayforce.sh /out "$(case "$(uname -m)" in aarch64|arm64) echo armv8-a ;; *) echo x86-64-v2 ;; esac)"
+COPY scripts/rayforce.sh scripts/rayforce-image.sh /build/scripts/
+COPY packaging/rayforce-libs/ /build/prebuilt/
+RUN sh /build/scripts/rayforce-image.sh /out /build/prebuilt
 
 FROM mirror.gcr.io/oven/bun:1.4.4 AS build
 WORKDIR /src

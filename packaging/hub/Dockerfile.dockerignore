@@ -7,4 +7,6 @@
 !rules/
 !rayforce.json
 !scripts/rayforce.sh
+!scripts/rayforce-image.sh
+!packaging/rayforce-libs/
 src/**/*.test.ts

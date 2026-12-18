@@ -3,6 +3,8 @@
 !tsconfig.json
 !rayforce.json
 !scripts/rayforce.sh
+!scripts/rayforce-image.sh
+!packaging/rayforce-libs/
 !src/shared/
 !src/node/
 !Dockerfile
