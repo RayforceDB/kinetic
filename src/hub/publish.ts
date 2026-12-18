@@ -1,9 +1,10 @@
 import {createRoom,ensureRoom,itemOf,itemRoom,textLimit} from './rooms';
-import {ci,gt,like,ne,notNull,oneOf} from './rdb';
+import {ci,gt,like,oneOf} from './rdb';
 import {GitHubError,type GitHubApp} from './github-app';
 import {clip,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,patchContained,PatchError} from './patch';
 import {references,scopeKey,scopeOf,type Scope} from './scope';
+import {describeFixing,fixingPulls,listFixing} from './fixed-elsewhere';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
@@ -32,7 +33,9 @@ export const autoMaxAgeMs=24*3600_000;
 // A correction is skipped as not-writer (role cannot push), not-kinetic (not a pull request Kinetic opened from this repository, as
 // its publication recorded), moved (its branch is not at the head the task was given) or item-closed.
 export type SkipReason='prior-correction'|'stale'|'superseded'|'item-closed'|'fixed-elsewhere'|'too-old'|'already-applied'|'not-kinetic'|'moved'|'not-writer';
-export class Skipped extends Error{constructor(readonly reason:SkipReason,detail:string){super(detail)}}
+// whole: the detail is stored and logged in full, not cut to 300 characters (the list of pull requests
+// that fix the issue, which an operator corrects one by one).
+export class Skipped extends Error{constructor(readonly reason:SkipReason,detail:string,readonly whole=false){super(detail)}}
 // first: the moment the task is done; auto: a retry after a failure, or the resumption at start;
 // explicit: task_republish (force: also publish a patch the target branch seems to have already).
 type Mode='first'|'auto'|'explicit';
@@ -404,22 +407,23 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // pull request that fixes it (open or merged), or it finished too long ago. Only task_republish
  // publishes such a task.
  // Another of Kinetic's pull requests (open or merged) that fixes this issue: one issue, one pull request.
- // Partial work (task.scope, written when its pull request was opened) does not fix the issue; null is a
- // pull request from before scopes, a fix.
+ // The predicate draft_status shares (fixed-elsewhere.ts): partial work does not fix the issue, a legacy
+ // pull request (no scope) does until an operator corrects it. Every match is named.
  // The Kinetic pull requests a draft's first publication replaces (draft_publish supersedes), by the
  // publishing task: they do not count as the issue's pull request while it opens, and close after.
  const superseding=new Map<number,Set<number>>();
  function fixedByKinetic(t:Task):Skipped|null{
-  // Merged first, then the newest.
-  const other=db.find<{id:number,pull_url:string,merged_at:number|null,scope:string|null}>('task',{repo:ci(t.repo),number:t.number,kind:'issue',
-   parent:null,id:ne(t.id),pull_url:notNull,closed_at:null},{order:[['id','desc']],cols:['id','pull_url','merged_at','scope']})
-   .filter(o=>o.scope===null||o.scope==='fix').sort((a,b)=>Number(a.merged_at===null)-Number(b.merged_at===null))[0];
-  if(!other)return null;
-  const n=/\/pull\/(\d+)$/.exec(other.pull_url)?.[1];
-  // A consolidation that replaces it (draft_publish supersedes) is not a second pull request.
-  if(n&&superseding.get(t.id)?.has(Number(n))&&!other.merged_at)return null;
-  return new Skipped('fixed-elsewhere',`Task ${other.id}'s pull request ${other.pull_url} (${other.merged_at?'merged':'open'}) already fixes ${t.repo}#${t.number}`
-   +(other.merged_at?'':`; further work on it is given on the pull request${n?` (#${n})`:''}, which takes it as a commit on its branch`));
+  // A consolidation that replaces an open one (draft_publish supersedes) is not a second pull request.
+  const replaced=superseding.get(t.id);
+  const all=fixingPulls(db,t.repo,t.number,[t.id]).filter(p=>{
+   const n=/\/pull\/(\d+)$/.exec(p.pull_url)?.[1];
+   return !(p.state==='open'&&n&&replaced?.has(Number(n)));
+  });
+  if(!all.length)return null;
+  const one=all.length===1?all[0]!:null,n=one?/\/pull\/(\d+)$/.exec(one.pull_url)?.[1]:null;
+  return new Skipped('fixed-elsewhere',one?`${describeFixing(one)} already fixes ${t.repo}#${t.number}`
+   +(one.state==='open'?`; further work on it is given on the pull request${n?` (#${n})`:''}, which takes it as a commit on its branch`:'')
+   :`${all.length} pull requests already fix ${t.repo}#${t.number}: ${listFixing(t.repo,all)}`,true);
  }
  async function stale(t:Task,inst:number):Promise<Skipped|null>{
   if(t.stale_at!==null)return new Skipped('stale',`Done for ${t.ref.slice(0,12)}; ${t.repo}#${t.number} has moved to a newer head since`);
@@ -459,13 +463,14 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // A skipped task is not tried again by itself (its tries are used up); task_republish starts it over.
  const skip=(t:Task,s:Skipped)=>{
   if(!currentResult(t))return;
+  const cut=(text:string)=>s.whole?text:text.slice(0,300);
   store.write(emit=>{
    report(t);
-   db.update('task',{id:t.id},{publish_tries:maxTries,publish_error:`Skipped (${s.reason}): ${s.message}`.slice(0,300)});
-   emit('task.publish_skipped',String(t.id),{reason:s.reason,detail:s.message.slice(0,300),
+   db.update('task',{id:t.id},{publish_tries:maxTries,publish_error:cut(`Skipped (${s.reason}): ${s.message}`)});
+   emit('task.publish_skipped',String(t.id),{reason:s.reason,detail:cut(s.message),
     ...s.reason==='prior-correction'?{step:'correction',sha:t.correction_sha,attempt:t.attempts}:{}},false);
   });
-  log({level:'info',job:'publish',task:t.id,skipped:s.reason,detail:s.message.slice(0,300)});
+  log({level:'info',job:'publish',task:t.id,skipped:s.reason,detail:cut(s.message)});
  };
  // The commit was prepared for this attempt, with no reopen since.
  const prepared=(t:Task,sha:string)=>{
@@ -729,7 +734,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const st=await drafts.status(repo,number);
   const d=liveDraft(db,repo,number);
   if(!st||!d)throw new Refused('not-found',`${repo}#${number} has no draft`);
-  if(!st.ready)throw new Refused('invalid',`The draft of ${d.repo}#${number} is not ready at revision ${st.revision}: ${st.blockers.map(b=>b.detail).join('; ')}`);
+  // Pull requests this consolidation replaces: Kinetic's own, open, in the same repository. They do not
+  // block it as fixed-elsewhere; every other blocker does.
+  const replaced=[...new Set(supersedes)];
+  const blocking=st.blockers.filter(b=>!(b.kind==='fixed-elsewhere'&&b.pull_state==='open'&&d.state==='open'
+   &&replaced.some(n=>b.pull_url.toLowerCase()===`https://github.com/${d.repo}/pull/${n}`.toLowerCase())));
   const last=latestRevision(db,d.id)!;
   const say=(text:string)=>store.write(emit=>{
    const t=coord.task(last.task);
@@ -737,8 +746,6 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(!t)createRoom(emit,store,room,false);
    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[],...itemOf(room)?{task:last.task}:{}},false);
   });
-  // Pull requests this consolidation replaces: Kinetic's own, open, in the same repository.
-  const replaced=[...new Set(supersedes)];
   if(replaced.length&&d.state!=='open')throw new Refused('invalid',`supersedes applies to a draft's first publication; ${d.repo}#${number} is published as ${d.pull_url}`);
   for(const n of replaced){
    const own=db.get<{id:number,closed_at:number|null,merged_at:number|null}>('task',{pull_url:ci(`https://github.com/${d.repo}/pull/${n}`)},
@@ -746,6 +753,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(!own)throw new Refused('invalid',`#${n} is not a pull request Kinetic opened in ${d.repo}: supersedes names Kinetic's own only`);
    if(own.merged_at||own.closed_at)throw new Refused('invalid',`#${n} is already ${own.merged_at?'merged':'closed'}`);
   }
+  if(blocking.length)throw new Refused('invalid',`The draft of ${d.repo}#${number} is not ready at revision ${st.revision}: ${blocking.map(b=>b.detail).join('; ')}`);
   if(d.state==='open'){
    store.write(emit=>{
     db.update('draft',{id:d.id},{pull_task:last.task,updated_at:store.now()});

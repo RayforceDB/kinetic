@@ -3,6 +3,32 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **A draft blocked by another fix says so, and a confirmed partial legacy
+  pull request can be corrected.** `draft_status` answered `ready: true`
+  for a draft whose publication was then refused as `fixed-elsewhere`,
+  because another Kinetic pull request on the issue, often one opened
+  before scopes existed (no stored scope, so taken as a fix), already
+  fixed it, and the refusal named only one of several. `draft_status` now
+  lists one `fixed-elsewhere` blocker for each such pull request (task,
+  pull request, open or merged, scope `fix` or `legacy`) from the same
+  check the publication makes, which stays and names every one: its
+  `publish_error` and `task.publish_skipped` detail keep the whole list
+  rather than the first 300 characters. A draft's own publishing task is
+  never listed as a blocker of the draft. `draft_publish` with `supersedes`
+  is not blocked by the open pull requests it replaces, only by the others.
+  `task_scope_correct {task, pull_url, scope, why}` (operator tokens only)
+  records a legacy pull request a person confirmed is partial work as
+  `tests`, `docs`, `docs-tests` or `part`: a compare-and-set on a null
+  scope and the named pull request, refused for a stored scope, a patch
+  that reads as a fix, a closed pull request, one with pushed
+  corrections or one a writer is still working on, with a private
+  `task.scope_corrected`, an audit and a note
+  in the issue's room in the same write. Nothing goes to GitHub; real
+  fixes keep blocking until they are gone, and nothing forces a
+  publication.
+
 ## 1.10.0
 
 - **The hub and the node keep their data in Rayforce, not SQLite.**

@@ -55,7 +55,8 @@ Event types (the `data` field is JSON):
 | `task.patch_rejected` | task id | `{error, step:'pull_request', attempt}` (private): an issue task's patch could not become a pull request; nothing reached GitHub, `publish_error` starts `Patch rejected: `, and only `task_republish` tries again (one event per try) |
 | `task.republish` | task id | `{tries, error?}` (private): `task_republish` started publishing over |
 | `task.published` | task id | `{url, kind:'comment'\|'pull_request'\|'correction', pull?, sha?}` (correction: a pull request task's commit appended to that Kinetic pull request's branch; url is the commit on it) |
-| `task.publish_skipped` | task id | `{reason, detail, step?, sha?}` (private): publishing skipped what nobody wants or what may not be written (step `correction`: not-writer, not-kinetic, moved, item-closed, patch, superseded, prior-correction) |
+| `task.publish_skipped` | task id | `{reason, detail, step?, sha?}` (private): publishing skipped what nobody wants or what may not be written (step `correction`: not-writer, not-kinetic, moved, item-closed, patch, superseded, prior-correction); `fixed-elsewhere` from Kinetic's own pull requests keeps its whole list in `detail` and `publish_error`, other skips are cut to 300 characters |
+| `task.scope_corrected` | task id | `{task, repo, number, pull_url, from:null, to, why, by}` (private): an operator recorded a legacy pull request (no stored scope, taken as a fix) as partial work (`task_scope_correct`); the same data is written as `action.task_scope_correct` in the same write |
 | `task.abandoned` | task id | `{failures}` |
 | `node.ready` | node pin | `{agents, projects}` (private) |
 | `node.lost` | node pin | `{}` (private) |

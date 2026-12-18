@@ -668,6 +668,21 @@ test('a draft revision credits its task\'s nested subtasks started before it, no
  }finally{await h.stop()}
 });
 
+test('supersedes clears only the open pull requests it replaces: another fix of the issue still blocks draft_publish',async()=>{
+ const {gh,h,lead}=await world({rules:false});
+ try{
+  gh.items.get(repo)!.push({number:900,title:'Fix #6: older attempt',labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:'f'.repeat(40),headRef:'kinetic/task-77'}});
+  const at=Date.now()-86_400_000;
+  h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'fix',title:'older',state:'done',created_at:at,ended_at:at,output:'Fixed.',pull_url:`https://github.com/${repo}/pull/900`});
+  h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'fix',title:'merged',state:'done',created_at:at,ended_at:at,output:'Fixed.',pull_url:`https://github.com/${repo}/pull/899`,merged_at:at});
+  const c=await node(h,'alice',7,true);
+  await finish(h,c,'Consolidated.',rev1);
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'x',supersedes:[900]})).rejects.toThrow(`pull request https://github.com/${repo}/pull/899 (merged, legacy, no scope) already fixes`);
+  expect(gh.pulls).toEqual([]);
+  expect(gh.items.get(repo)!.find(i=>i.number===900)!.state).not.toBe('closed');
+ }finally{await h.stop()}
+});
+
 test('a consolidation supersedes Kinetic\'s older pull requests for the issue: it is published, and they close with a link to it',async()=>{
  const {gh,h,lead}=await world({rules:false});
  try{
@@ -676,8 +691,9 @@ test('a consolidation supersedes Kinetic\'s older pull requests for the issue: i
   h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'fix',title:'older',state:'done',created_at:Date.now()-86_400_000,ended_at:Date.now()-86_400_000,output:'Fixed.',pull_url:`https://github.com/${repo}/pull/900`});
   const c=await node(h,'alice',7,true);
   await finish(h,c,'Consolidated.',rev1);
-  // Without supersedes the older pull request counts as the issue's: nothing opens.
-  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Consolidation reviewed.'})).toMatchObject({published:false});
+  // Without supersedes the older pull request counts as the issue's: draft_status names it, nothing opens.
+  expect((await h.tool(lead,'draft_status',{repo,number:6})).blockers).toEqual([expect.objectContaining({kind:'fixed-elsewhere',task:expect.any(String),pull_url:`https://github.com/${repo}/pull/900`,pull_state:'open',scope:'legacy'})]);
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Consolidation reviewed.'})).rejects.toThrow(`pull request https://github.com/${repo}/pull/900 (open, legacy, no scope) already fixes`);
   expect(gh.pulls).toEqual([]);
   // Naming something that is not Kinetic's, or not open, is refused.
   await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'x',supersedes:[901]})).rejects.toThrow("not a pull request Kinetic opened");
