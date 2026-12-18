@@ -63,7 +63,8 @@ export type BacklogEntry={repo:string,number:number,kind:'issue'|'pr',title:stri
  round?:{from:'checks'|'review'|'conflict'|'findings',pull:number,tasks?:string[],base?:string|null},
  // A Kinetic pull request (a draft's, or one from before drafts): the blocker its step answers, and for
  // the tip of a chain stacked on other Kinetic pull requests, those below it (nearest first).
- kinetic?:{pull:number,blocker:string,legacy:boolean,chain?:number[]},
+ // tasks: findings of roles that no longer exist that its review (blocker findings-unresolved) is to dispose of.
+ kinetic?:{pull:number,blocker:string,legacy:boolean,chain?:number[],tasks?:string[]},
  // A review of a person's pull request (the courtesy review of people-pr-review): none yet, or none at its current head.
  courtesy?:boolean,
  // A triage of an issue worked only without one (before the catalog's triage, or never with PATHS or ACCEPT).
@@ -241,7 +242,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // checks pending, something running at its head, a person's change request, only a dependency).
  // legacy: from before drafts, where no review inside Kinetic came first, so no Kinetic review at its
  // head is a review to give.
- type PullStep={step:'round',from:'conflict'|'checks'|'findings',detail:string,tasks?:string[]}|{step:'review',role:string,detail:string};
+ type PullStep={step:'round',from:'conflict'|'checks'|'findings',detail:string,tasks?:string[]}|{step:'review',role:string,detail:string,tasks?:string[]}|{step:'lead',detail:string};
  function pullStep(s:PrStatus,legacy:boolean):PullStep|null{
   if(s.state!=='open'||s.draft)return null;
   // Read by Kinetic at its head: a role that reads (not a writer, not retro) finished there.
@@ -254,6 +255,20 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const checks=b('checks-failing');
   if(checks)return {step:'round',from:'checks',detail:checks.detail};
   const found=[b('verdict-changes'),b('findings-unresolved')].filter(x=>!!x);
+  // Only findings of roles that no longer exist (carried.ts): no writer round answers them, a result of the
+  // role they are carried to at this head does, by its disposition of each.
+  // Once a result of that role at this head was asked about one and did not clear it, another one would be
+  // asked the same again: outstanding is a writer round's (the findings' round below), saying nothing the lead's.
+  const carried=s.carried??[];
+  if(carried.length&&found.every(x=>x.kind==='findings-unresolved'&&(x.tasks??[]).every(t=>carried.some(c=>c.task===t)))){
+   const fresh=carried.filter(c=>!c.asked);
+   if(fresh.length){
+    const to=fresh[0]!.to,mine=fresh.filter(c=>c.to===to);
+    return {step:'review',role:to,detail:`${mine.map(c=>`${c.role} (task ${c.task})`).join(', ')} asked for changes and no longer ${new Set(mine.map(c=>c.role)).size===1?'exists':'exist'}: its findings are carried to ${to}, which disposes of ${mine.map(c=>`task ${c.task}`).join(', ')} at this head`,tasks:mine.map(c=>c.task)};
+   }
+   if(!carried.some(c=>c.asked?.outcome==='outstanding'))
+    return {step:'lead',detail:`${carried.map(c=>`${c.to} (task ${c.asked!.task}) was asked to dispose of ${c.role}'s task ${c.task} at this head and said nothing of it`).join('; ')}: the lead decides (a round from the findings, or ${carried[0]!.to} again)`};
+  }
   if(found.length)return {step:'round',from:'findings',detail:found.map(x=>x.detail).join('; '),tasks:[...new Set(found.flatMap(x=>x.tasks??[]))]};
   if(b('running'))return null;
   const miss=s.missing_roles.find(r=>!s.running.some(x=>x.current&&x.role===r));
@@ -315,6 +330,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     const s=p.s;
     if(!s)return [acc('status-pending',`GitHub could not be read for its draft's pull request #${pull} (${p.error??'unknown'}); read again on a coming pass`,pull)];
     const step=pullStep(s,false);
+    if(step?.step==='review'&&step.tasks?.length){
+     if(!hasRole(step.role,repo))return [acc('no-role',`#${pull}: ${shortWhy(step.detail)}, and the project has no ${step.role} role`,pull)];
+     return [{entry:{...base,next_role:step.role,step:'review',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,kinetic:{pull,blocker:'findings-unresolved',legacy:false,tasks:step.tasks},
+      why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`}}];
+    }
+    if(step?.step==='lead')return [acc('lead-decides',`#${pull}: ${shortWhy(step.detail)}`,pull)];
     if(!step||step.step!=='round'){const w=waiting(s);return [acc(w.reason,`its draft's pull request #${pull}: ${w.detail}`,pull)]}
     if(step.from==='checks')return [acc(ci?.state==='failing'?'lead-decides':'waits',ci?.state==='failing'
      ?`#${pull}: a checks round already ran for ${sha12(ci.head)} and its checks still fail: the lead decides`
@@ -503,9 +524,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(!step){const w=waiting(s);put(acc(w.reason,w.detail));continue}
    const stacks=chain.length?`; it stacks on ${chain.map(n=>`#${n}`).join(' ← ')} (Kinetic's, not merged), which wait for it`:'';
    const base={repo,number:i.number,kind:'pr' as const,title:s.title||i.title,url:s.url,author:s.author,people:false,since:headSince(repo,i.number,s.head_at)??i.created??seen(repo,i.number)};
+   if(step.step==='lead'){put(acc('lead-decides',shortWhy(step.detail)));continue}
    if(step.step==='review'){
     if(!hasRole(step.role,repo)){put(acc('no-role',`${shortWhy(step.detail)}, and the project has no ${step.role} role`));continue}
-    put({entry:{...base,next_role:step.role,step:'review',kinetic:{pull:i.number,blocker:'missing-role',legacy:true,...chain.length?{chain}:{}},
+    put({entry:{...base,next_role:step.role,step:'review',kinetic:{pull:i.number,blocker:step.tasks?.length?'findings-unresolved':'missing-role',legacy:true,...step.tasks?.length?{tasks:step.tasks}:{},...chain.length?{chain}:{}},
      why:`Kinetic's pull request from before drafts: ${shortWhy(step.detail)}${stacks}`}});
     continue;
    }

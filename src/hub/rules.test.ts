@@ -527,3 +527,28 @@ test('issue.labeled opens once per issue and role; a chain on task.done opens th
   expect(view.reserve).toBeUndefined();
  }finally{await h.stop()}
 });
+
+test('#106: a review a rule opens at a new head is handed a retired role\'s carried findings and asked to dispose of each',async()=>{
+ const gh=world();
+ const {h,op}=await setup(gh);
+ try{
+  await h.tool(op,'rule_define',{name:'pr-checks',on:'pull_request.kinetic',roles:[{role:'review',instructions:'Review at this head only.'},{role:'audit-a'}]});
+  await h.webhook('pull_request',gh.payload('opened',repo,20));
+  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
+  await c.request('ready',{agents:2,projects:'all'});
+  const got=[await c.next('task.assign'),await c.next('task.assign')];
+  const audit=got.find(a=>a.role.name==='audit-a')!,review=got.find(a=>a.role.name==='review')!;
+  await c.request('task.done',{task:audit.task,attempt:1,output:'The temp file is world-writable.\nVERDICT: changes',patch:''});
+  await c.request('task.done',{task:review.task,attempt:1,output:'Looks right.\nRAN: bun test\nVERDICT: approve',patch:''});
+  // audit-a is retired; the next head opens review only, with audit-a's finding handed to it.
+  h.hub.coord.removeRole('audit-a');
+  item(gh,20).pr!.head=head2;
+  await h.webhook('pull_request',gh.payload('synchronize',repo,20));
+  const t=tasks(h).filter(t=>t.ref===head2);
+  expect(t.map(t=>t.role)).toEqual(['review']);
+  const opened=h.hub.coord.task(t[0].id)!;
+  expect(opened.instructions).toStartWith('Review at this head only.');
+  expect(opened.instructions).toContain(`DISPOSITION: ${audit.task} addressed|obsolete|outstanding — why`);
+  expect(JSON.parse(opened.context!).map((x:any)=>x.ref)).toEqual([`task ${audit.task}`]);
+ }finally{await h.stop()}
+});

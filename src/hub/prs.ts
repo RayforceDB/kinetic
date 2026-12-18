@@ -3,11 +3,11 @@ import {ItemsError,type ProjectItems} from './project-items';
 import {isWriter,writerAtHead,type Rules} from './rules';
 import type {Emit,HubEvent,Store} from './store';
 import {scopeStored} from './scope';
-import {draftOfPull} from './drafts';
 import {createRoom} from './rooms';
 import {itemRoom} from './room-names';
 import {LEAD_WIRE} from '../shared/bus';
 import {RETRO} from './catalog';
+import {findingsOf,readsOf,roleExists,type Carried} from './carried';
 import {ci,notNull,raw as rawWhere,type Where} from './rdb';
 
 // One pull request's way to a merge, at its current head (HUB.md, Pull request status): which of
@@ -42,7 +42,9 @@ export type PrStatus={repo:string,number:number,url:string,title:string,state:'o
  checks:{state:string,failing:string[],pending:string[],required:string[]|null},
  reviews:{state:'approved'|'changes_requested'|'commented'|'none',reviews:{author:string|null,state:string,commit_id:string|null,current:boolean}[]},
  roles:RoleResult[],running:{role:string,task:string,state:string,by:string|null,current:boolean}[],stale:{role:string,task:string,ref:string}[],
- required_roles:string[],missing_roles:string[],held:Hold|null,attention:Attention[],head_at:number|null,blockers:Blocker[],ready_to_merge:boolean,computed_at:number};
+ required_roles:string[],missing_roles:string[],
+ // Change requests of roles that no longer exist, carried to the role that answers them now and not yet disposed of at this head (carried.ts).
+ carried:Carried[],held:Hold|null,attention:Attention[],head_at:number|null,blockers:Blocker[],ready_to_merge:boolean,computed_at:number};
 
 const live=['open','assigned','waiting'];
 // GitHub's verdict on a merge (GraphQL): the review the base branch's protection requires, and the merge state.
@@ -251,36 +253,21 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    if(ghState===null||!['clean','has_hooks','unstable','blocked','behind','dirty','draft'].includes(ghState))
     blockers.push({kind:'mergeability-unknown',detail:`GitHub has not worked out whether it can be merged yet (${ghState??'unknown'}); ask again in a moment`});
   }
-  const against=roles.filter(x=>x.current&&!x.stale&&x.state==='done'&&x.verdict==='changes');
+  // A role that reads and no longer exists for the repository asks for changes through its carried findings (carried.ts).
+  const exists=(role:string)=>isWriter(role)||role===RETRO||roleExists(db,role,repo);
+  const against=roles.filter(x=>x.current&&!x.stale&&x.state==='done'&&x.verdict==='changes'&&exists(x.role));
   // Kinetic's read results (every role that does not write) that speak for this pull request: those on it,
-  // and those on the revisions of the draft it publishes. At this head: on the pull request at its head, or
-  // on the draft's published revision when Kinetic's push of it is the head.
-  const draft=draftOfPull(db,repo,number);
-  const reads:{t:Task,atHead:boolean,where:string}[]=[];
-  const reads0=(r:string)=>!isWriter(r)&&r!==RETRO;
-  for(const t of tasks)if(t.state==='done'&&reads0(t.role))reads.push({t,atHead:t.ref===head&&t.stale_at===null,where:t.ref.slice(0,10)});
-  if(draft&&draft.published_rev!==null)
-   for(const t of db.find<Task>('task',Object.assign(rawWhere('(and (not (nil? draft_rev)) (<= draft_rev @rev))',{rev:draft.published_rev}),{draft:draft.id,kind:'issue',parent:null,state:'done'}),{order:'id'}))
-    if(reads0(t.role))reads.push({t,atHead:!!head&&draft.pushed_sha===head&&t.draft_rev===draft.published_rev,where:`draft revision ${t.draft_rev}`});
+  // and those on the revisions of the draft it publishes (carried.ts, readsOf).
+  const reads=readsOf(db,repo,number,head,tasks);
   // A draft review at the published head asking for changes blocks as one on the pull request does.
-  for(const r of reads)if(r.atHead&&r.t.kind==='issue'&&verdict(r.t)==='changes'&&!against.some(x=>x.task===String(r.t.id)))
+  for(const r of reads)if(r.atHead&&r.t.kind==='issue'&&verdict(r.t)==='changes'&&exists(r.t.role)&&!against.some(x=>x.task===String(r.t.id)))
    against.push({role:r.t.role,task:String(r.t.id),state:'done',verdict:'changes',by:by(r.t.id),ref:r.t.ref,current:true,stale:false,url:r.t.comment_url});
   // Findings that do not go away with the head: per role, its latest result that decided (approve or
-  // changes); when that asked for changes at an earlier head, nothing of the role approved since.
-  // A role that no longer exists for the repository (removed, or a project's role gone) cannot be given
-  // again, so its findings would stand for good: an approval at this head, ended after them, by a role
-  // that reads and exists takes them over (the lead gives it with those findings as context).
-  const unresolved:{role:string,task:string,where:string,retired:boolean}[]=[];
-  const exists=(role:string)=>!!coord.role(role,repo);
-  for(const role of new Set(reads.map(r=>r.t.role))){
-   const last=reads.filter(r=>r.t.role===role&&['approve','changes'].includes(verdict(r.t)??''))
-    .sort((a,b)=>(a.t.ended_at??0)-(b.t.ended_at??0)||a.t.id-b.t.id).at(-1);
-   if(!last||last.atHead||verdict(last.t)!=='changes')continue;
-   const retired=!exists(role);
-   if(retired&&reads.some(r=>r.atHead&&r.t.role!==role&&verdict(r.t)==='approve'&&exists(r.t.role)
-    &&((r.t.ended_at??0)>(last.t.ended_at??0)||((r.t.ended_at??0)===(last.t.ended_at??0)&&r.t.id>last.t.id))))continue;
-   unresolved.push({role,task:String(last.t.id),where:last.where,retired});
-  }
+  // changes); when that asked for changes at an earlier head, nothing of the role approved since. A role
+  // that no longer exists cannot be given again: its change request is carried to the role that supersedes
+  // it (review), and stands until a result of that role at this head disposes of it by its task
+  // (DISPOSITION: <task> addressed|obsolete); an approval that does not name it clears nothing.
+  const {unresolved,carried}=findingsOf(db,repo,reads);
   // A required role's current result passes on an explicit VERDICT: approve; changes asks for changes and
   // comment cannot tell, whatever the role. Without a VERDICT line it passes only as a change: a result
   // that changed files (durably, past compaction) of a named writer role (rules.ts, isWriter). Every other
@@ -298,10 +285,17 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    else if(v!=='approve'&&!write)unread.push(name);
   }
   if(against.length)blockers.push({kind:'verdict-changes',detail:`Kinetic ${against.map(x=>`${x.role} (task ${x.task})`).join(', ')} asked for changes at this head`,tasks:against.map(x=>x.task)});
-  if(unresolved.length){
-   const gone=unresolved.filter(x=>x.retired).map(x=>x.role);
-   blockers.push({kind:'findings-unresolved',detail:`Kinetic ${unresolved.map(x=>`${x.role} (task ${x.task}, at ${x.where})`).join(', ')} asked for changes at an earlier head, and no result of ${unresolved.length===1?'that role':'those roles'} approved since: the findings stand until a review at this head approves (item_give the role again with the findings as context)`
-    +(gone.length?`. ${gone.join(', ')} no longer ${gone.length===1?'exists':'exist'} for ${repo}: an approval at this head by a role that exists (review, given with ${gone.length===1?'its':'their'} findings as context) takes ${gone.length===1?'its':'their'} findings over`:''),tasks:unresolved.map(x=>x.task)});
+  if(unresolved.length||carried.length){
+   const parts:string[]=[];
+   if(unresolved.length)parts.push(`Kinetic ${unresolved.map(x=>`${x.role} (task ${x.task}, at ${x.where})`).join(', ')} asked for changes at an earlier head, and no result of ${unresolved.length===1?'that role':'those roles'} approved since: the findings stand until a review at this head approves (item_give the role again with the findings as context)`);
+   for(const to of new Set(carried.map(x=>x.to))){
+    const mine=carried.filter(x=>x.to===to),ids=mine.map(x=>x.task),gone=[...new Set(mine.map(x=>x.role))];
+    parts.push(`Kinetic ${mine.map(x=>`${x.role} (task ${x.task}, at ${x.where})`).join(', ')} asked for changes, and ${gone.join(', ')} no longer ${gone.length===1?'exists':'exist'} for ${repo}: `
+     +`${mine.length===1?'its findings are':'their findings are'} carried to ${to} and stand until a result of ${to} at this head disposes of ${mine.length===1?'that task':'each task'}`
+     +(mine.some(x=>!x.asked)?` (${roleExists(db,to,repo)?`item_give ${to}: the hub attaches ${ids.map(t=>`task ${t}`).join(', ')} and asks for DISPOSITION: ${ids.length===1?ids[0]:'<task>'} addressed|obsolete|outstanding`:`the project has no ${to} role`})`:'')
+     +mine.filter(x=>x.asked).map(x=>`; ${to} (task ${x.asked!.task}) was asked about task ${x.task} at this head and ${x.asked!.outcome==='outstanding'?'says it is outstanding: a writer round from the findings answers it':'said nothing of it: the lead decides'}`).join(''));
+   }
+   blockers.push({kind:'findings-unresolved',detail:parts.join('; '),tasks:[...unresolved.map(x=>x.task),...carried.map(x=>x.task)]});
   }
   if(unclear.length)blockers.push({kind:'verdict-unclear',detail:`Kinetic ${unclear.join(', ')} could not tell at this head (VERDICT: comment); the rules want an approval`});
   if(unread.length)blockers.push({kind:'verdict-missing',detail:`Kinetic ${unread.join(', ')} finished at this head without a VERDICT line, so whether it approves is unknown: run the role again (task_reopen), and if it keeps happening make its role prompt ask for VERDICT: approve, changes or comment as the last line`});
@@ -319,7 +313,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    merge_state_status:mergeStateStatus,review_decision:reviewDecision,
    checks:gate?{state:gate.failing.length?'failure':gate.pending.length?'pending':gate.checks.runs.length?'success':'none',failing:gate.failing,pending:gate.pending,required:gate.required}
     :{state:'none',failing:[],pending:[],required:null},
-   reviews:{state:reviewState,reviews},roles,running,stale,required_roles:required,missing_roles:missing,held:state==='open'?held:null,
+   reviews:{state:reviewState,reviews},roles,running,stale,required_roles:required,missing_roles:missing,carried,held:state==='open'?held:null,
    attention:attention.sort((a,b)=>Number(!!b.note)-Number(!!a.note)||(b.at??0)-(a.at??0)).slice(0,5),head_at:headAt,blockers,
    // Kinetic's gates and GitHub's: nothing blocks, and GitHub's merge state lets it merge.
    ready_to_merge:state==='open'&&blockers.length===0&&ghState!==null&&mergeableStates.includes(ghState),computed_at:store.now()};

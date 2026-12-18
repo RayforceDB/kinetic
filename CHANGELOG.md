@@ -3,6 +3,36 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **Findings of a role that no longer exists are carried to review, and
+  only an explicit disposition clears them** (#106). Since 1.10.1 any
+  approval at the current head by a role that exists, ended after a
+  retired role's change request, took it over, whether or not it looked at
+  it (RayforceDB/rayforce#2995: a review told to check five empty files
+  cleared a `design-review` finding); and `review` could not be given for
+  it once a review had finished at that head (`already`), while the
+  retired role itself was refused (RayforceDB/rayforce#2905). Now a retired
+  role's change request is carried to `review` (pr_status `carried`;
+  `findings-unresolved` keeps the original task ids) and stands until a
+  result of `review` at this head writes `DISPOSITION: <task>
+  addressed|obsolete` for it; `outstanding`, no line, the template
+  repeated back (or quoted in a code fence), or a disposition at an older
+  head keeps it. `item_give review` then opens a new review with the
+  source tasks as context and asks for a disposition of each, even after
+  a review at this head; a review already running, or one a rule opens at
+  a new head, is handed the same; `item_give` of the retired role names
+  `review` and the tasks; the backlog's step is that review. Each
+  disposition is recorded as a `task.dispositions` event (`counts` false
+  for a role the findings are not carried to); the source tasks are not
+  touched. Once a review at this head was asked about a finding and left it
+  standing, no further review is opened there (auto-fill opened one after
+  another): `outstanding` makes the backlog's step a round from the
+  findings, saying nothing makes it the lead's, and `item_give review`
+  answers `already` until a new head. Roles that exist work as before. Open pull requests the
+  1.10.1 rule cleared are blocked again until a review disposes of each
+  finding.
+
 ## 1.10.2
 
 - **A pull request held by the lead wakes it when only the hold stands.**

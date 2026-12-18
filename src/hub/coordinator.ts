@@ -5,6 +5,7 @@ import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} f
 import {latestRevision,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {kindOf} from './catalog';
+import {carriedTo,dispositionsOf,roleExists} from './carried';
 import {isPaused,pausedRepos} from './registry';
 import {LEAD_WIRE,REQUIREMENTS as REQ} from '../shared/bus';
 import {tokenSender} from './tokens';
@@ -836,6 +837,18 @@ export function coordinator(store:Store,origin?:string){
     db.update('task',{id:t.id},{state:'done',output:p.output,patch:p.patch,ended_at:store.now(),verdict,changed:p.patch.trim()?1:0});
     emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{},...unproven?{unproven:true}:{}},true);
     if(unproven)hubNote(emit,roomOfTask(db,t.id),'VERDICT: approve without a line saying what was run or checked (RAN: or CHECKED:) counts as comment: the approval is not counted.',t.id);
+    // Its dispositions of carried findings (carried.ts), on the record: the head they were given at and each source task's outcome.
+    // counts: the source task is a retired role's on this repository, carried to this task's role, so the gate
+    // reads it (at the head it was given); another role's line is kept on the record and counts for nothing.
+    const items=dispositionsOf(p.output).map(x=>{
+     const src=db.get<{role:string,repo:string}>('task',{id:Number(x.source)},{cols:['role','repo']});
+     return {...x,counts:!!src&&src.repo.toLowerCase()===t.repo.toLowerCase()&&!roleExists(db,src.role,t.repo)&&carriedTo(src.role)===t.role};
+    });
+    if(items.length){
+     const d=t.draft!=null?db.get<{published_rev:number|null,pushed_sha:string|null}>('draft',{id:t.draft},{cols:['published_rev','pushed_sha']}):null;
+     const head=t.kind==='pr'?t.ref:d&&d.published_rev===t.draft_rev?d.pushed_sha:null;
+     emit('task.dispositions',String(t.id),{task:String(t.id),role:t.role,repo:t.repo,number:t.number,head,...t.draft!=null?{draft:t.draft,revision:t.draft_rev}:{},items},false);
+    }
     // An issue's result becomes its draft's next revision (drafts.ts), in this same write, so whatever
     // hears task.done sees the revision.
     revise(emit,db,store.now(),{...t,patch:p.patch});

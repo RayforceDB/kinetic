@@ -7,6 +7,7 @@ import type {Access} from './access';
 import {overlapsWith,triageOf} from './quality';
 import {describeFixing,fixingPulls,type FixingPull} from './fixed-elsewhere';
 import {markerOurs} from './merge3';
+import {carriedFor,unasked} from './carried';
 
 // Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
 // writer's result on an issue is not published when it finishes: it becomes the next revision of the
@@ -293,8 +294,9 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  }
 
  // What an item_give for (item, role) does about the draft, before anything opens: null goes on;
- // already, a read role whose result at the current revision (or head) stands, opens nothing; refuse
- // says why nothing may open. lead: the caller is a lead token (the round budget, already and triage
+ // already, a read role whose result at the current revision (or head) stands, opens nothing, unless findings
+ // of a retired role carried to it wait there that no result of it there was asked about (carried.ts);
+ // refuse says why nothing may open. lead: the caller is a lead token (the round budget, already and triage
  // first apply to it); operator: an operator token, whose writer past the budget grants one more round.
  // trivial: the lead says the issue needs no triage before a writer (item_give trivial, with its why).
  function gate(repo:string,number:number,kind:'pr'|'issue',role:string,who:{lead:boolean,operator:boolean,name:string,trivial?:boolean}):
@@ -308,7 +310,9 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    if(!head)return null;
    const t=db.get<{id:number,verdict:string|null}>('task',{repo:ci(repo),number,kind:'pr',role,
     ref:head,parent:null,state:'done',stale_at:null},{order:[['id','desc']],cols:['id','verdict']});
-   return t?{already:{task:String(t.id),verdict:t.verdict,head}}:null;
+   // Carried findings of a role that no longer exists, not disposed of at this head and no result of the role
+   // they go to asked about here, want a new result of it (carried.ts); once asked, a writer round answers them.
+   return t&&!unasked(carriedFor(db,repo,number,role)).length?{already:{task:String(t.id),verdict:t.verdict,head}}:null;
   }
   const d=liveDraft(db,repo,number);
   if(writer){
@@ -338,7 +342,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   const last=latestRevision(db,d.id)!;
   const t=db.get<{id:number,verdict:string|null}>('task',{draft:d.id,draft_rev:last.n,role,kind:'issue',parent:null,
    state:'done',stale_at:null},{order:[['id','desc']],cols:['id','verdict']});
-  return t?{already:{task:String(t.id),verdict:t.verdict,revision:last.n}}:null;
+  return t&&!unasked(carriedFor(db,repo,number,role)).length?{already:{task:String(t.id),verdict:t.verdict,revision:last.n}}:null;
  }
 
  // A person's answer to the question about rounds grants one more, when that person may decide (a
