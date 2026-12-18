@@ -139,7 +139,7 @@ export class Rdb {
       scratches.add(this.scratch);
     }
     this.dir = options.dir ?? this.scratch;
-    this.checkpointEvery = options.checkpointEvery ?? (this.scratch ? Number(process.env.KINETIC_RDB_TEST_CHECKPOINT ?? 5) : 20_000);
+    this.checkpointEvery = options.checkpointEvery ?? (this.scratch ? Number(process.env.KINETIC_RDB_TEST_CHECKPOINT ?? 25) : 20_000);
     if (this.dir === null) {
       for (const spec of Object.values(this.tables)) this.create(spec);
     } else {
@@ -304,6 +304,17 @@ export class Rdb {
   /** Runs `fn` as one transaction: all of its writes, or none. Nested calls join the outer one. */
   tx<T>(fn: () => T): T {
     if (this.depth > 0) return fn();
+    const result = this.txOnce(fn);
+    // Every checkpointEvery transactions, a checkpoint (the hub's and the node's alike), so the AOF a
+    // start applies stays short. A checkpoint that fails leaves the commit as it is, durable in the
+    // AOF, and is tried again after the next transaction.
+    if (this.pendingCheckpoint) {
+      try { this.checkpoint(); } catch (err) { console.error(`rdb: checkpoint failed, tried again later: ${(err as Error)?.message ?? err}`); }
+    }
+    return result;
+  }
+
+  private txOnce<T>(fn: () => T): T {
     this.depth++;
     this.ops = [];
     this.undo = [];
@@ -763,7 +774,10 @@ export class Rdb {
     }
     this.loadCounters();
     const aofDir = join(genDir, 'aof');
-    this.ray.scan(aofDir, 0, (_lsn, payload) => this.replay(JSON.parse(this.decoder.decode(payload)) as Op[]));
+    // The transactions in the AOF count toward the next checkpoint, so a database that is opened and
+    // closed often still checkpoints.
+    this.ray.scan(aofDir, 0, (_lsn, payload) => { this.replay(JSON.parse(this.decoder.decode(payload)) as Op[]); this.sinceCheckpoint++; });
+    if (this.sinceCheckpoint >= this.checkpointEvery) this.pendingCheckpoint = true;
     this.loadCounters();
     this.aof = this.ray.aof(aofDir);
     // Generations before this one are done with.
