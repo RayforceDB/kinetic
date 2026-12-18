@@ -3,7 +3,11 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.0
+
+The lead's tools for the work graph, planned steps and decisions are in
+kinetic-brain 1.14.0 (RayforceDB/teneral-kits#61); with an older kit the
+lead reads decisions in its playbook and people's conversations wake it.
 
 - **Planned steps in the work graph.** The lead keeps the next steps in the
   graph instead of in its head: `item_plan` keeps an `item_give` as the
