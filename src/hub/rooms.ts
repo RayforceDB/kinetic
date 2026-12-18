@@ -491,13 +491,10 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    if(Buffer.byteLength(text)>textLimit)throw new RoomError('invalid',`Messages are 1 to ${textLimit} bytes`);
   }
   const mentions=[...new Set([...opts.mentions??[],...mentionsIn(text)])].slice(0,16);
-  // A settled room is history: agents no longer post there, and the lead only to ask or answer a
-  // person (which wakes it). A person's message wakes it too.
-  if(room(name)!.settled_at!==null){
-   if(who.kind==='agent')throw new RoomError('denied',`${name} has settled: the work there is over. Post in your own task's room (${roomOfTask(db,who.task)}), or in the project's room.`);
-   if(who.kind==='lead'&&kind!=='answer'&&kind!=='approval.reply'&&!addressesPerson(db,mentions))
-    throw new RoomError('denied',`${name} has settled: the work there is over. Mention a person (@LOGIN, @operators, @maintainers) or ask one to wake it.`);
-  }
+  // A settled room is history: agents no longer post there. The lead coordinates and may: its note stays
+  // history (the room stays settled), its question to a person wakes it, as a person's message does (settle.ts).
+  if(room(name)!.settled_at!==null&&who.kind==='agent')
+   throw new RoomError('denied',`${name} has settled: the work there is over. Post in your own task's room (${roomOfTask(db,who.task)}), or in the project's room.`);
   if(kind==='approval.reply'){
    const task=replied?taskOfMessage(replied):taskOf(name);
    if(who.kind!=='lead'&&!(who.kind==='person'&&task!==null&&access?.approves(who,task)))throw new RoomError('denied','Only maintainers of the project, operators and the lead decide approvals');

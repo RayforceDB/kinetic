@@ -691,8 +691,11 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     `fixed-elsewhere`. A legacy pull request (null scope) keeps blocking
     until an operator, who confirmed on GitHub that it is partial work,
     records it with `task_scope_correct {task, pull_url, scope, why}`
-    (operator tokens only; scope `tests`, `docs`, `docs-tests` or `part`;
-    never inferred from a title). It is a compare-and-set on a null scope
+    (scope `tests`, `docs`, `docs-tests` or `part`; never inferred from a
+    title). From an operator token it is recorded at once; from the lead's
+    it is a proposal in `#operators` (approve or deny, on every operator's
+    "Needs you", checked when asked and again when approved), recorded as
+    the approving operator's change (`scope.proposal.decided`). It is a compare-and-set on a null scope
     and the pull request the operator names, refused with nothing written
     when the scope is set (`fix` included), the pull request is another one
     or closed, the task's patch (when retention kept it) reads as a fix,
@@ -1190,8 +1193,8 @@ part of every handoff. Operators and the lead may create more rooms
   (`room.settled`; `room.active {reason}` when it wakes): out of the board's
   room list (a "Settled" filter shows it) and out of `rooms_list` unless asked
   (`settled: true`), closed to agents, its history kept and linkable. The lead
-  may post there only to address a person (or answer), which wakes it; a
-  person's message wakes it too. Nothing is deleted. The hub works out every
+  posts there as anywhere: its note stays history (the room stays settled),
+  its question to a person wakes it; a person's message wakes it too. Nothing is deleted. The hub works out every
   room's state when it starts and again on each event that may change it.
 - **Live delivery.** A message for an agent that is working now reaches it at
   its next step, without the agent asking: what mentions `@agent:TASK`, what
@@ -1615,7 +1618,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `findings_list {repo?, state?, limit?}`, `finding_file {id, why?}`, `finding_dismiss {id, why}`, `finding_merge {id, into}` | Problems agents reported outside their task; file one as an issue (from a lead token, a proposal the operators decide), dismiss or merge one (see [Findings](#findings)) |
 | `recommendations {repo?, state?, limit?}`, `recommendation_decide {id, state, note?, into?}` | What retrospectives recommend, ranked by how many items said it; mark one adopted, dismissed, open or merged (see [Retrospective](#retrospective)) |
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
-| `task_scope_correct {task, pull_url, scope, why}` | Operator tokens: record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix (see Publishing) |
+| `task_scope_correct {task, pull_url, scope, why}` | Record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix: at once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
 
 **Manual temp removal (Linux).** Each `node_cleanup` preview scans one batch
 in local insertion order: at most 256 records and 4,096 filesystem entries
@@ -1986,7 +1989,9 @@ later, as the vertex `plan:N`, with a `blocks` edge from each thing in
 `after` (an item, a task, another planned step). The hub gives it itself,
 through `item_give` with all its checks and as the token that planned it,
 as soon as nothing it waits for is open: an item until it closes, a task
-until it ends, a planned step until the task it opened is done. Without
+until it ends, a planned step until the task it opened is done. A pull
+request it waits for has to merge: one closed without merging lets it go
+nowhere, the step is kept `refused` and the lead is told. Without
 `after` it is given at once. A step whose item closes first is cancelled
 (`plan.cancelled`); one `item_give` refuses when it is due is kept,
 `refused` with why, and the lead is told in the item's room. The backlog
