@@ -364,31 +364,35 @@ export function useRoom(room: string, enabled = true) {
 
 /** Under a message the viewer sent: whether it reached the agent it was for, and whether anyone answered. */
 function Fate({ m, deliveries, answer, leadOnline }: { m: Message; deliveries: Delivery[]; answer?: Message; leadOnline: boolean }) {
-  const { leadActivity } = useHub();
+  const { leadActivity, leadWho } = useHub();
   useTick(5000);
   const mine = deliveries.filter((d) => d.seq === m.seq);
   const tasks = [...new Set(mine.map((d) => d.task))];
   const read = tasks.filter((t) => mine.some((d) => d.task === t && d.state === "read"));
-  const steps: { on: boolean; label: string }[] = [{ on: true, label: "Sent" }];
-  if (tasks.length) {
-    steps.push({ on: true, label: `delivered to ${tasks.map((t) => `@agent:${t}`).join(", ")}` });
-    steps.push({ on: read.length > 0, label: read.length ? "read" : "not read yet" });
-  } else if (m.for) {
-    steps.push({ on: leadOnline, label: leadOnline ? "for the lead" : "for the lead, which is not connected" });
-    // What the lead does since: its tool calls (lead.activity), so a quiet minute reads as work, not as nothing.
-    if (!answer && leadOnline) steps.push(leadActivity && leadActivity.at > m.ts
-      ? { on: true, label: `the lead is at work: ${leadActivity.tool.replace(/_/g, " ")}, ${ago(leadActivity.at)}` }
-      : { on: false, label: "waiting for the lead to take it up" });
-  }
-  if (answer) steps.push({ on: true, label: `answered by ${answer.from.kind === "agent" ? `@agent:${answer.from.task}` : answer.from.kind === "person" ? `@${answer.from.login}` : answer.from.scope === "operator" ? "an operator" : "the lead"}` });
-  else if (tasks.length) steps.push({ on: false, label: "no answer yet" });
-  if (steps.length === 1) return null;
-  const done = answer ? L.MessageSquareReply : read.length ? L.CheckCheck : tasks.length ? L.Check : L.Send;
-  const I = done;
+  if (!tasks.length && !m.for && !answer) return null;
+  const by = (a: Message) => a.from.kind === "agent" ? `@agent:${a.from.task}` : a.from.kind === "person" ? `@${a.from.login}` : a.from.scope === "operator" ? "an operator" : "the lead";
+  // Where it went: the agents it was delivered to, or the lead.
+  const to = tasks.length
+    ? <span className="fate-chip"><L.Bot aria-hidden="true" />{tasks.map((t) => `@agent:${t}`).join(", ")}</span>
+    : m.for ? <span className="fate-chip">{leadWho.github ? <Avatar login={leadWho.github} size={14} /> : <L.BrainCircuit aria-hidden="true" />}the lead</span> : null;
+  // What became of it now: one state, in its colour.
+  const working = !answer && !tasks.length && !!m.for && leadOnline && !!leadActivity && leadActivity.at > m.ts;
+  const state = answer
+    ? <span className="fate-state is-done"><L.MessageSquareReply aria-hidden="true" />Answered by {by(answer)}</span>
+    : tasks.length
+      ? read.length
+        ? <span className="fate-state is-done"><L.CheckCheck aria-hidden="true" />Read{tasks.length > 1 ? ` by ${read.length} of ${tasks.length}` : ""}</span>
+        : <span className="fate-state is-wait"><L.Check aria-hidden="true" />Delivered, not read yet</span>
+      : !leadOnline
+        ? <span className="fate-state is-off"><L.PlugZap aria-hidden="true" />The lead is not connected</span>
+        : working
+          ? <span className="fate-state is-work"><span className="fate-pulse" aria-hidden="true" />The lead is at work<span className="fate-tool">{leadActivity!.tool.replace(/_/g, " ")}</span><span className="fate-ago">{ago(leadActivity!.at)}</span></span>
+          : <span className="fate-state is-wait"><L.Hourglass aria-hidden="true" />Waiting for the lead</span>;
   return (
     <p className="fate" aria-label="What became of this message">
-      <I aria-hidden="true" />
-      {steps.map((s, i) => <span key={i} className={s.on ? "on" : undefined}>{s.label}</span>)}
+      <span className="fate-chip is-sent"><L.Send aria-hidden="true" />Sent</span>
+      {to && <><L.ChevronRight className="fate-sep" aria-hidden="true" />{to}</>}
+      <L.ChevronRight className="fate-sep" aria-hidden="true" />{state}
     </p>
   );
 }
