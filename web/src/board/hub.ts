@@ -27,6 +27,8 @@ export type State = {
   lead: boolean;
   /** Who the lead is: its token's name, and its GitHub login for the avatar when it has one. */
   leadWho: { name?: string; github?: string };
+  /** The lead's last tool call (lead.activity): when, and which tool. */
+  leadActivity: { at: number; tool: string } | null;
   error: string | null;
 };
 
@@ -45,6 +47,7 @@ const empty = (): State => ({
   pulse: new Map(),
   lead: false,
   leadWho: {},
+  leadActivity: null,
   error: null,
 });
 
@@ -373,6 +376,7 @@ function load(s: Snapshot) {
     ready: true,
     lead: !!s.lead?.online,
     leadWho: { ...(s.lead?.name ? { name: s.lead.name } : {}), ...(s.lead?.github ? { github: s.lead.github } : {}) },
+    leadActivity: s.lead?.activity ?? null,
     viewer: b.viewer,
     agents: b.agents,
     today: b.today,
@@ -413,6 +417,7 @@ async function open() {
     }
     // Whether the lead listens; how far this person read a room (on another of their boards).
     if (m.method === "presence") return set({ lead: !!(m.params?.lead ?? m.params?.brain) });
+    if (m.method === "lead.activity" && typeof m.params?.at === "number") return set({ leadActivity: { at: m.params.at, tool: String(m.params.tool ?? "") } });
     if (m.method === "room.seen") {
       const r = state.rooms.get(m.params?.room);
       if (r && m.params.seq >= (r.seen ?? 0)) setRoom(r.room, { seen: m.params.seq, unread: 0, new: false });

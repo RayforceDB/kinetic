@@ -6,7 +6,7 @@ import { call, callWhenLive, HubError, itemOfRoom, markRead, onEvent, signInUrl,
 import { ago, roomTitle } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { Card, Delivery, Message, MessageKind, RoomInfo, Route } from "../types";
-import { AgentMark, Avatar, Empty, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
+import { AgentMark, Avatar, Empty, PICTURE, plainText, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
 import { RoomTile } from "./everything";
 import { TopicBrief } from "../brief";
 import { HoldBar } from "./prs";
@@ -213,9 +213,31 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
     const pos = start + o.value.length + 2;
     requestAnimationFrame(() => { area.current?.focus(); area.current?.setSelectionRange(pos, pos); setCaret(pos); });
   };
+  // Pictures (attachments.ts): pasted, dropped or picked, sent to the hub at once, and written into the
+  // message as ![image WxH](address) where the caret is.
+  const [sending, setSending] = useState(0);
+  const file = useRef<HTMLInputElement>(null);
+  const attach = async (files: File[]) => {
+    const pics = files.filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
+    if (!pics.length) { if (files.length) setError("Pictures only: PNG, JPEG, GIF or WebP."); return; }
+    setError("");
+    for (const f of pics) {
+      if (f.size > 10 * 1024 * 1024) { setError(`${f.name || "The picture"} is larger than 10 MB.`); continue; }
+      setSending((n) => n + 1);
+      try {
+        const r = await fetch("/files", { method: "POST", credentials: "same-origin", headers: { "x-kinetic-csrf": session.user?.csrf ?? "" }, body: f });
+        const a = await r.json().catch(() => ({})) as { url?: string; width?: number | null; height?: number | null; error?: string };
+        if (!r.ok || !a.url) { setError(a.error ?? `Could not send the picture (${r.status}).`); continue; }
+        const md = `![image${a.width && a.height ? ` ${a.width}x${a.height}` : ""}](${a.url})`;
+        const el = area.current, at = el ? el.selectionStart : text.length;
+        setText((t) => { const pos = Math.min(at, t.length); const pre = t.slice(0, pos), post = t.slice(pos); return `${pre}${pre && !pre.endsWith("\n") ? "\n" : ""}${md}\n${post}`; });
+      } catch { setError("Could not reach the hub to send the picture."); }
+      finally { setSending((n) => n - 1); }
+    }
+  };
   const send = async () => {
     const t = text.trim();
-    if (!t || busy) return;
+    if (!t || busy || sending) return;
     setBusy(true);
     setError("");
     try {
@@ -233,7 +255,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
     <form className="compose" onSubmit={(e) => { e.preventDefault(); void send(); }}>
       {replyTo && (
         <p className="compose-reply">
-          <L.Reply aria-hidden="true" /> Answering: {replyTo.text.slice(0, 100)}{replyTo.text.length > 100 ? "…" : ""}
+          <L.Reply aria-hidden="true" /> Answering: {plainText(replyTo.text).slice(0, 100)}{plainText(replyTo.text).length > 100 ? "…" : ""}
           {onCancel && <button type="button" className="link-btn" onClick={onCancel}>Cancel</button>}
         </p>
       )}
@@ -253,6 +275,9 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
           placeholder="Write to the room. Type @ to mention the lead, a working agent or a person."
           onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); setPick(0); }}
           onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
+          onPaste={(e) => { const fs = [...e.clipboardData.files]; if (fs.some((f) => f.type.startsWith("image/"))) { e.preventDefault(); void attach(fs); } }}
+          onDragOver={(e) => { if ([...e.dataTransfer.items].some((i) => i.kind === "file")) e.preventDefault(); }}
+          onDrop={(e) => { const fs = [...e.dataTransfer.files]; if (fs.length) { e.preventDefault(); void attach(fs); } }}
           onKeyDown={(e) => {
             if (options.length) {
               if (e.key === "ArrowDown") { e.preventDefault(); setPick((pick + 1) % options.length); return; }
@@ -279,7 +304,12 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
         )}
       </div>
       <RouteHint route={route} room={room} />
+      {text.includes("](") && <Pictures text={text} />}
       <div className="compose-bar">
+        <input ref={file} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { void attach([...(e.target.files ?? [])]); e.target.value = ""; }} />
+        <button type="button" className="icon-btn" onClick={() => file.current?.click()} aria-label="Attach a picture" title="Attach a picture (or paste or drop one)" disabled={sending > 0}>
+          {sending > 0 ? <L.Loader2 className="spin" aria-hidden="true" /> : <L.ImagePlus aria-hidden="true" />}
+        </button>
         {!replyTo && (
           <div className="seg" role="radiogroup" aria-label="Kind of message">
             {KINDS.map((k) => (
@@ -288,7 +318,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
           </div>
         )}
         <span className="muted small">Enter sends, Shift+Enter adds a line</span>
-        <button type="submit" className="btn primary" disabled={busy || !text.trim()}>
+        <button type="submit" className="btn primary" disabled={busy || sending > 0 || !text.trim()}>
           Send <Send aria-hidden="true" />
         </button>
       </div>
@@ -334,6 +364,8 @@ export function useRoom(room: string, enabled = true) {
 
 /** Under a message the viewer sent: whether it reached the agent it was for, and whether anyone answered. */
 function Fate({ m, deliveries, answer, leadOnline }: { m: Message; deliveries: Delivery[]; answer?: Message; leadOnline: boolean }) {
+  const { leadActivity } = useHub();
+  useTick(5000);
   const mine = deliveries.filter((d) => d.seq === m.seq);
   const tasks = [...new Set(mine.map((d) => d.task))];
   const read = tasks.filter((t) => mine.some((d) => d.task === t && d.state === "read"));
@@ -341,9 +373,15 @@ function Fate({ m, deliveries, answer, leadOnline }: { m: Message; deliveries: D
   if (tasks.length) {
     steps.push({ on: true, label: `delivered to ${tasks.map((t) => `@agent:${t}`).join(", ")}` });
     steps.push({ on: read.length > 0, label: read.length ? "read" : "not read yet" });
-  } else if (m.for) steps.push({ on: leadOnline, label: leadOnline ? "for the lead" : "for the lead, which is not connected" });
+  } else if (m.for) {
+    steps.push({ on: leadOnline, label: leadOnline ? "for the lead" : "for the lead, which is not connected" });
+    // What the lead does since: its tool calls (lead.activity), so a quiet minute reads as work, not as nothing.
+    if (!answer && leadOnline) steps.push(leadActivity && leadActivity.at > m.ts
+      ? { on: true, label: `the lead is at work: ${leadActivity.tool.replace(/_/g, " ")}, ${ago(leadActivity.at)}` }
+      : { on: false, label: "waiting for the lead to take it up" });
+  }
   if (answer) steps.push({ on: true, label: `answered by ${answer.from.kind === "agent" ? `@agent:${answer.from.task}` : answer.from.kind === "person" ? `@${answer.from.login}` : answer.from.scope === "operator" ? "an operator" : "the lead"}` });
-  else if (tasks.length || m.for) steps.push({ on: false, label: "no answer yet" });
+  else if (tasks.length) steps.push({ on: false, label: "no answer yet" });
   if (steps.length === 1) return null;
   const done = answer ? L.MessageSquareReply : read.length ? L.CheckCheck : tasks.length ? L.Check : L.Send;
   const I = done;
@@ -377,6 +415,8 @@ export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], s
     return a;
   }, [messages]);
   if (!messages.length) return <p className="quiet">No messages in {roomTitle(room)} yet.</p>;
+  // The lead's next word in the room after a message for it: its answer, whether or not it replied to it.
+  const leadAfter = (m: Message) => messages.find((x) => x.seq > m.seq && (x.from.kind === "brain" || x.from.kind === "lead") && x.from.scope !== "operator" && x.from.name !== "hub");
   // An agent's, the lead's or the hub's question nobody answered, whose task has ended (HUB.md, Needs you).
   const unanswered = (m: Message) => {
     if (m.kind !== "question" || m.from.kind === "person" || answers.has(m.seq)) return false;
@@ -396,7 +436,7 @@ export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], s
             about={<>{tags && inItem && m.task !== undefined ? <TaskTag id={m.task} /> : null}{unanswered(m) ? <span className="tag unanswered-tag" title="Nobody answered, and the task that asked has ended: the work went on without it. It is no longer on anyone's Needs you.">unanswered · its task ended</span> : null}</>}
             answer={m.options?.length ? answers.get(m.seq) : undefined}
             onAnswer={onAnswer && !answers.has(m.seq) ? onAnswer : undefined}
-            status={isMine(m) ? <Fate m={m} deliveries={deliveries} answer={answers.get(m.seq)} leadOnline={lead} /> : undefined} />
+            status={isMine(m) ? <Fate m={m} deliveries={deliveries} answer={answers.get(m.seq) ?? (m.for ? leadAfter(m) : undefined)} leadOnline={lead} /> : undefined} />
         </MessageRow>
       ))}
     </ol>
@@ -491,7 +531,7 @@ function TopicHead({ t, open, onToggle, onOpen, waits = 0 }: { t: Topic; open: b
         {waits > 0 && <span className="tag waits-tag"><L.HelpCircle aria-hidden="true" /> waits on you{waits > 1 ? ` · ${waits}` : ""}</span>}
         <span className="topic-meta muted">{t.messages.length} message{t.messages.length === 1 ? "" : "s"}{t.messages.length ? ` · ${ago(t.last)}` : ""}</span>
       </button>
-      {!open && last && <p className="topic-preview"><Speaker from={last.from} compact /> <span>{last.text.slice(0, 140)}{last.text.length > 140 ? "…" : ""}</span></p>}
+      {!open && last && <p className="topic-preview"><Speaker from={last.from} compact /> <span>{plainText(last.text).slice(0, 140)}{plainText(last.text).length > 140 ? "…" : ""}</span></p>}
       {typeof t.key === "number" && <span className="topic-links"><button type="button" className="link-btn" aria-expanded={brief} onClick={() => setBrief(!brief)} title="The task's instructions, why it was given and the work it refers to">{brief ? "Hide the brief" : "Brief"}</button>{onOpen && <button type="button" className="link-btn" onClick={onOpen}>Only this topic</button>}<Link to={taskPath(t.key)}>Task</Link></span>}
       {typeof t.key === "number" && brief && <TopicBrief task={t.key} />}
     </div>
@@ -524,6 +564,10 @@ export function Room({ room }: { room: string }) {
   // Signed in, the hub has the cursor; signed out, this browser. Before the read, the room info's.
   const divider = since ?? (info?.seen ?? null);
   const scrolled = useRef(false);
+  // The newest message stays above the composer, which sticks to the bottom of the screen: the page's very
+  // bottom, not the end of the list (that put the last message behind the composer, to be scrolled to again).
+  const toBottom = () => requestAnimationFrame(() => { const el = document.scrollingElement; if (el) el.scrollTo({ top: el.scrollHeight }); });
+  const posted = useRef(false);
   useEffect(() => {
     // First open: to the first new message, if any; then follow new messages when the reader is at the bottom.
     const el = document.scrollingElement;
@@ -532,10 +576,11 @@ export function Room({ room }: { room: string }) {
       scrolled.current = true;
       const mark = document.getElementById("new");
       if (mark) { mark.scrollIntoView({ block: "center" }); return; }
-      end.current?.scrollIntoView({ block: "end" });
+      toBottom();
       return;
     }
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 400 || count < 30) end.current?.scrollIntoView({ block: "end" });
+    // After one's own message always; otherwise only for a reader already at the bottom.
+    if (posted.current || el.scrollHeight - el.scrollTop - el.clientHeight < 600 || count < 30) { posted.current = false; toBottom(); }
   }, [count]);
   // What is on screen counts as read.
   useEffect(() => { if (visible && lastSeq) markRead(room, Math.max(lastSeq, info?.last ?? 0)); }, [room, visible, lastSeq, info?.last]);
@@ -619,7 +664,7 @@ export function Room({ room }: { room: string }) {
                     const m = messages.find((x) => x.seq === w.request);
                     return (
                       <li key={w.request} className="room-wait">
-                        <Speaker from={w.from} compact /> <span className="room-wait-text">{w.text.slice(0, 220)}{w.text.length > 220 ? "…" : ""}</span>
+                        <Speaker from={w.from} compact /> <span className="room-wait-text">{plainText(w.text).slice(0, 220)}{plainText(w.text).length > 220 ? "…" : ""}</span>
                         <span className="room-wait-actions">
                           <button type="button" className="link-btn" onClick={() => show(w)}>Show{w.task !== null ? ` in task ${w.task}` : ""}</button>
                           {m && w.kind !== "approval" && <button type="button" className="btn small" onClick={() => { setAnswering(m); show(w); }}><L.Reply aria-hidden="true" /> Answer</button>}
@@ -660,7 +705,7 @@ export function Room({ room }: { room: string }) {
                   ? <>Posting in the topic of task {topic}{isLive(s.work.get(topic)) ? ": its agent gets it at its next step." : "."}</>
                   : <>Posting in General. Pick a topic above to write to one task's agent.</>}</p>
               )}
-              <Composer key={`${answering?.seq ?? 0} ${topic}`} room={room} replyTo={answering} people={logins} task={postTask} onPosted={() => setAnswering(null)} onCancel={() => setAnswering(null)} />
+              <Composer key={`${answering?.seq ?? 0} ${topic}`} room={room} replyTo={answering} people={logins} task={postTask} onPosted={() => { posted.current = true; setAnswering(null); toBottom(); }} onCancel={() => setAnswering(null)} />
             </div>
           </>
         )}
@@ -770,4 +815,11 @@ function Planned({ repo, number, last }: { repo: string; number: number; last: n
       </ul>
     </Section>
   );
+}
+
+/** The pictures a message being written holds, small, so the writer sees what goes with it. */
+function Pictures({ text }: { text: string }) {
+  const pics = [...text.matchAll(PICTURE)].map((m) => m[2]!);
+  if (!pics.length) return null;
+  return <div className="compose-pics">{pics.map((u) => <img key={u} src={u} alt="" loading="lazy" decoding="async" />)}</div>;
 }

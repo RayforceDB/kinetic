@@ -1246,6 +1246,21 @@ part of every handoff. Operators and the lead may create more rooms
   write there goes to the lead, which answers there: what stands now, new
   work, a project's direction. The board shows the lead on "Agents &
   people", with whether it listens now.
+- **Pictures.** A signed-in person pastes, drops or picks a picture in a
+  message on the board: it goes to the hub (`POST /files`, with the board's
+  session and CSRF token; PNG, JPEG, GIF or WebP by their first bytes, at
+  most 10 MB) and the message holds `![image WxH](ORIGIN/f/NAME)`. The hub
+  keeps it as it came, never recompressed, under a random name, as a file of
+  its database (`files/`, synced before the message can name it, and in
+  every backup), and serves it at `/f/NAME` (cached for good, nothing but the
+  picture). Who has the address sees it, as with a picture on GitHub; agents
+  get the address in the message. The board shows it as large as it is up to
+  the column, and whole on a click.
+- **The lead at work.** Each tool call of the lead's token over MCP is told
+  to boards (`lead.activity {at, tool}`, at most every two seconds, and in
+  the snapshot's `lead.activity`): under a person's message for the lead the
+  board says whether the lead is at work since, and on what, until it
+  answers.
 - **Decisions.** A message of kind `decision` (people and the lead; never
   delivered to agents), or a line `DECISION: ...` in the lead's message,
   records what was settled: `decision.recorded {text, by, message}`, private,

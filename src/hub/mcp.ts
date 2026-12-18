@@ -71,7 +71,10 @@ const modelSchema={type:'string',enum:[...TIERS],description:'The model tier its
 const effortSchema={type:'string',enum:[...EFFORTS],description:'The effort its tasks run with at least: low, medium, high, xhigh or max, passed to the agent CLI\'s own option (an agent CLI without one runs it as it would, and the attempt says so). Only a node with an agent whose cap allows it gets the task.'};
 class ToolError extends Error{}
 
-export type McpOptions={origin:string,deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,backlog?:Backlog,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
+export type McpOptions={origin:string,
+ // The lead's token called a tool: what the boards show of the lead at work (bus-server.ts, leadActed).
+ onLead?:(tool:string)=>void,
+ deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,backlog?:Backlog,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
  publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[])=>Promise<Record<string,unknown>>},
  prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,pullRounds?:PullRounds,startOf?:Pipeline['startOf'],settings?:ProjectSettings};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
@@ -950,6 +953,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    case 'tools/call':{
     const tool=tools[m.params?.name];
     if(!tool)return err(-32602,`Unknown tool ${String(m.params?.name).slice(0,64)}`);
+    if(c.kind==='brain'&&c.scope==='lead')options.onLead?.(String(m.params?.name));
     try{
      const value=await tool.run(m.params?.arguments??{},c);
      return ok({content:[{type:'text',text:JSON.stringify(value)}],structuredContent:Array.isArray(value)?{items:value}:value??{}});

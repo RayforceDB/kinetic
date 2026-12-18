@@ -5,6 +5,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Pictures in messages.** Paste, drop or pick a picture in a message on
+  the board: the hub keeps it as it came (PNG, JPEG, GIF, WebP, up to 10 MB,
+  in its database's files and its backups) and the board shows it at its own
+  size up to the column's width, and whole on a click.
+- **You see the lead at work.** Under your message for the lead the board
+  says whether the lead is at work since (its tool calls, as they happen),
+  waiting for it, or not connected, until it answers; the lead's next word
+  in the room counts as its answer. With kinetic-brain 1.14.1 a person's
+  message wakes the lead within seconds (RayforceDB/teneral-kits#62).
+- **Sending no longer hides your message.** After you send, the room shows
+  your message above the composer, which sticks to the bottom of the screen;
+  it used to scroll the last message behind it.
 - **The Nodes page no longer says there are none while it loads.** Before
   the hub's first snapshot it showed zero nodes and asked to sign in; it
   now says it is loading, and asks for the nodes the moment the snapshot

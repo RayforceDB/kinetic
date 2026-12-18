@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { AtSign, BookmarkCheck, Check, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, ThumbsUp, Gavel, Reply, X, type LucideIcon } from "lucide-react";
 import { BRANDS } from "../site/brands";
 import { KindIcon, StateIcon } from "./icons";
@@ -137,7 +138,56 @@ function LeadAvatar({ login, size }: { login: string; size: number }) {
 }
 
 /** Text with @mentions picked out; @agent:12 links to the task, @login to the person. */
+/** A picture the hub keeps (attachments.ts), as a message holds it: ![image WxH](ORIGIN/f/NAME). */
+export const PICTURE = /!\[([^\]\n]{0,200})\]\(((?:https?:\/\/[A-Za-z0-9.:-]{1,253})?\/f\/[A-Za-z0-9_-]{22}\.(?:png|jpg|gif|webp))\)/g;
+
+/** A message's text in one line of a preview or a quote: its pictures as [picture]. */
+export const plainText = (text: string) => text.replace(PICTURE, "[picture]");
+
+/** A message's text: its pictures shown, the rest with its mentions. Only pictures this hub keeps are shown. */
 export function Rich({ text, me }: { text: string; me?: string }) {
+  const out: ReactNode[] = [];
+  let at = 0;
+  for (const m of text.matchAll(PICTURE)) {
+    const url = m[2]!;
+    let own = url.startsWith("/");
+    try { own = own || new URL(url).origin === location.origin; } catch { /* not a URL */ }
+    if (!own) continue;
+    if (m.index! > at) out.push(<Mentions key={`t${at}`} text={text.slice(at, m.index).replace(/\n$/, "")} me={me} />);
+    const size = /(\d{1,5})x(\d{1,5})/.exec(m[1]!);
+    out.push(<Picture key={`p${m.index}`} src={url} width={size ? Number(size[1]) : undefined} height={size ? Number(size[2]) : undefined} />);
+    at = m.index! + m[0].length;
+    if (text[at] === "\n") at++;
+  }
+  if (at < text.length) out.push(<Mentions key={`t${at}`} text={text.slice(at)} me={me} />);
+  return <>{out}</>;
+}
+
+/** A picture in a message: as large as it is up to the column's width, never stretched; opened whole on a click. */
+function Picture({ src, width, height }: { src: string; width?: number; height?: number }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    addEventListener("keydown", esc);
+    return () => removeEventListener("keydown", esc);
+  }, [open]);
+  return (
+    <>
+      <button type="button" className="msg-pic" onClick={() => setOpen(true)} aria-label="Open the picture whole">
+        <img src={src} alt="" loading="lazy" decoding="async" {...width && height ? { width, height } : {}} />
+      </button>
+      {/* On the page itself: a message's animation makes it the box a fixed element is placed in. */}
+      {open && createPortal(
+        <div className="pic-view" role="dialog" aria-label="Picture" onClick={() => setOpen(false)}>
+          <img src={src} alt="" />
+          <a className="pic-full" href={src} target="_blank" rel="noopener" onClick={(e) => e.stopPropagation()}>Open in a new tab</a>
+        </div>, document.body)}
+    </>
+  );
+}
+
+function Mentions({ text, me }: { text: string; me?: string }) {
   const parts: ReactNode[] = [];
   const re = /(?<![\w@/])@(agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/g;
   let last = 0;
@@ -282,7 +332,7 @@ export function MessageItem({ m, decided, canDecide, replyTo, answer, onAnswer, 
       </div>
       {replyTo && (
         <a className="msg-reply" href={`#m${replyTo.seq}`}>
-          <CornerDownRight aria-hidden="true" />{replyTo.text.slice(0, 90)}{replyTo.text.length > 90 ? "…" : ""}
+          <CornerDownRight aria-hidden="true" />{plainText(replyTo.text).slice(0, 90)}{plainText(replyTo.text).length > 90 ? "…" : ""}
         </a>
       )}
       <div className="msg-text"><Rich text={m.text} me={me} /></div>

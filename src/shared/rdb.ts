@@ -896,6 +896,33 @@ export class Rdb {
   }
 
   /** A copy of the database as of now in `target` (a new directory), openable as a database. */
+  /** Files kept beside the tables (in memory: a map), named once and never changed: pictures people attached. */
+  private readonly memFiles = new Map<string, Uint8Array>();
+  private filesDir(): string { return join(this.dir!, 'files'); }
+  private static readonly FILE_NAME = /^[A-Za-z0-9_-]{1,64}\.[a-z0-9]{1,8}$/;
+  /**
+   * Keeps a file under a name that is new (a file is never replaced): written and synced to disk before it
+   * returns, so a row that names it afterwards never names a file the disk lost. Goes into backups.
+   */
+  putFile(name: string, bytes: Uint8Array): void {
+    if (!Rdb.FILE_NAME.test(name)) throw new Error(`not a file name: ${name}`);
+    if (this.dir === null) { if (this.memFiles.has(name)) throw new Error(`${name} exists`); this.memFiles.set(name, bytes.slice()); return; }
+    const dir = this.filesDir(), path = join(dir, name), tmp = join(dir, `.${name}.${process.pid}.tmp`);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (existsSync(path)) throw new Error(`${name} exists`);
+    writeFileSync(tmp, bytes, { mode: 0o600 });
+    const fd = openSync(tmp, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(tmp, path);
+    const d = openSync(dir, 'r'); try { fsyncSync(d); } finally { closeSync(d); }
+  }
+  /** A file kept with putFile: on disk its path (to serve it as it is), in memory its bytes; null if there is none. */
+  file(name: string): { path: string } | { bytes: Uint8Array } | null {
+    if (!Rdb.FILE_NAME.test(name)) return null;
+    if (this.dir === null) { const b = this.memFiles.get(name); return b ? { bytes: b } : null; }
+    const path = join(this.filesDir(), name);
+    return existsSync(path) ? { path } : null;
+  }
+
   backup(target: string): { bytes: number; generation: number } {
     if (this.dir === null) throw new Error('a database in memory has no files to back up');
     if (existsSync(target)) throw new Error(`${target} already exists`);
@@ -906,6 +933,7 @@ export class Rdb {
     try {
       cpSync(join(this.dir, `gen-${this.gen}`), join(partial, `gen-${this.gen}`), { recursive: true });
       if (existsSync(this.eventsRoot())) cpSync(this.eventsRoot(), join(partial, 'events'), { recursive: true, filter: (src) => !/\/\.(stage|old)-/.test(src) });
+      if (existsSync(this.filesDir())) cpSync(this.filesDir(), join(partial, 'files'), { recursive: true, filter: (src) => !/\/\.[^/]*\.tmp$/.test(src) });
       writeFileSync(join(partial, 'CURRENT'), `${this.gen}\n`, { mode: 0o600 });
       chmodSync(partial, 0o700);
       renameSync(partial, target);
