@@ -3,6 +3,30 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **A consolidation credits the work it replaces.** A draft published with
+  `supersedes` credited only its own writers, so RayforceDB/rayforce#3032,
+  #3033 and #3034 dropped the writers of the pull requests they replaced,
+  and the merge queue takes the commit message (#110). Its commit now
+  carries, after the draft's writers, the `Co-authored-by` trailers of the
+  replaced pull requests' commits, once per account, read from GitHub and
+  verified first: each commit written by Kinetic's App and verified by
+  GitHub, each trailer's login and account those of an attempt on the hub;
+  anything else (or a commit list GitHub does not give whole) refuses the
+  publication, naming the commit, with nothing written. The replaced list
+  is kept with the publication, so a first publication that failed and is
+  retried (by its timer, `draft_publish` again or a restart) still opens
+  its one pull request and closes the replaced ones, where it used to be
+  skipped as `fixed-elsewhere`.
+- **`draft_credit` repairs a consolidation already published.** The lead or
+  an operator adds the missing trailers to its open pull request as one
+  commit that changes no file and closes nothing, on the head Kinetic last
+  wrote: audited (`action.draft_credit`, `draft.credited`), refused as
+  stale when the pull request moved, closed or merged, and `already` when
+  run again, even after a lost answer. Its checks run again at the new head
+  before automerge merges it.
+
 ## 1.11.5
 
 - **A reopened issue's new draft can be published.** When an issue was

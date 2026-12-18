@@ -75,7 +75,8 @@ export type McpOptions={origin:string,
  // The lead's token called a tool: what the boards show of the lead at work (bus-server.ts, leadActed).
  onLead?:(tool:string)=>void,
  deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,backlog?:Backlog,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
- publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[])=>Promise<Record<string,unknown>>},
+ publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[])=>Promise<Record<string,unknown>>,
+  creditDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>},
  prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,pullRounds?:PullRounds,startOf?:Pipeline['startOf'],settings?:ProjectSettings};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
@@ -678,6 +679,17 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!options.publish?.publishDraft||!options.drafts)throw new ToolError('Not available');
     const r=await options.publish.publishDraft(repo,number,a.why.trim(),by(c)??{},(a.supersedes as number[]|undefined)??[]);
     audit('action.draft_publish',`${repo}#${number}`,{repo,number,why:a.why.trim(),revision:r.revision,published:r.published,...r.pull_url?{pull_url:r.pull_url}:{},...Array.isArray(r.superseded)?{superseded:r.superseded}:{}},c);
+    return r;
+   }},
+  'draft_credit':{description:'For a consolidation already published (draft_publish supersedes, before the hub credited the pull requests it replaces) whose commits lack the co-author trailers of the pull requests it replaced: add them as one commit on its pull request\'s branch that changes no file (its tree is its parent\'s, its parent the head Kinetic last wrote) and closes nothing, carrying only the missing trailers. The merge queue credits from commit messages, so this is the credit that counts. The writers come from the replaced pull requests\' own commits, each written by Kinetic\'s App and verified by GitHub, each trailer\'s login and account an attempt on the hub in that project; anything else is refused, naming the commit, with nothing written. Refused as stale, nothing written, when the pull request is closed or merged, or its branch or head is not where Kinetic last wrote it (someone pushed, or updated it with its base). Nothing missing, or run again after it was added (even when the answer was lost): already, no second commit. The title, description and scope stay as they are; the pull request\'s checks run again at the new head before the hub merges it. number is the issue. why (required) says what was checked. Recorded as draft.credited and the action.draft_credit audit, with a note in the issue\'s room.',
+   inputSchema:obj({repo:S,number:I,why:{type:'string',maxLength:whyLimit}},['repo','number','why']),
+   run:async(a,c)=>{
+    const repo=repoArg(a.repo),number=numberArg(a.number);
+    if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only the lead and operators add credit to a draft\'s pull request');
+    if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: what was checked`);
+    if(!options.publish?.creditDraft||!options.drafts)throw new ToolError('Not available');
+    const r=await options.publish.creditDraft(repo,number,a.why.trim(),by(c)??{});
+    audit('action.draft_credit',`${repo}#${number}`,{repo,number,why:a.why.trim(),pull_url:r.pull_url,sha:r.sha,credited:r.credited,...r.already?{already:true}:{}},c);
     return r;
    }},
   'draft_round':{description:'Give a fix round on a draft\'s pull request from GitHub: from review, the review threads that wait on Kinetic (unresolved, last word a person\'s; or only those named in threads, by thread id, comment id or URL) and the bodies of people\'s reviews at its head; from checks, the checks that failed at its head (the last lines of each failed Actions job\'s log where the App has actions: read, else each check\'s summary). The round is a writer (role, default fix) on the draft\'s issue whose instructions carry those findings, labelled T1, R1, C1 and quoted as data; its revision is published with draft_publish as usual. After that the hub replies in each thread it was given with what was done and the commit, resolving those addressed, and never in others; a checks round is then verified or fix-failed by the checks at the new head (draft_status ci). Rules can give the same rounds by themselves (triggers pull_request.reviewed and checks.failed). Refused while the draft has no pull request, a writer is live on the issue, its writer rounds are spent and you may grant no more (a person does), the project is paused, or nothing waits. number is the issue or its pull request. why says what the round answers.',

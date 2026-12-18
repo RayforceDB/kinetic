@@ -753,6 +753,54 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     description, and the task room report carries a note when it is written
     with the link (if GitHub fails to show the branch's commit, the hub logs
     that and keeps the pull request).
+  - a consolidation (`draft_publish {supersedes}`: Kinetic's own open pull
+    requests whose work the draft carries) credits, after the draft's own
+    writers, the writers of the pull requests it replaces, once per account:
+    the `Co-authored-by` trailers of their commits, in their order. The merge
+    queue takes the commit messages, so the trailers are the credit that
+    counts (the description's "Proposed by" line names the same people). A
+    reviewer is never credited. The credit is read from GitHub and verified
+    before anything is recorded or written: each replaced pull request must
+    be the one Kinetic's task opened, from `kinetic/task-ID` of the same
+    repository, by the App (its author a bot); each of its commits written by
+    that same bot account and verified by GitHub; each trailer in Kinetic's
+    form (`login <ID+login@users.noreply.github.com>`), its login and account
+    those of an attempt on the hub in that project, both, never a name
+    alone. The commit list must be whole: GitHub lists at most 250 commits
+    of a pull request, a list shorter than the count the pull request
+    reports, or that does not end at its head, is refused. Anything else
+    refuses `draft_publish` with the commit named, and nothing is recorded
+    or written. The list is recorded with the publication
+    (`draft.publishing` `supersedes`), so a first publication that fails
+    (GitHub refuses the pull request) keeps it through its retry timer,
+    `draft_publish` again (which need not name it, and may not name another
+    list while that publication is in progress) and a restart: the retry
+    checks the credit again, finds the commit the failed try wrote, opens
+    one pull request, closes the replaced ones with a comment linking it and
+    records `draft.superseded` once, whichever try opened it.
+  - a consolidation published before this (1.11.5 and earlier) lacks that
+    credit. `draft_credit {repo, number, why}` (the lead or an operator;
+    `number` is the issue) adds it to the open pull request: one commit
+    whose tree is its parent's (no file changes), whose parent is the head
+    Kinetic last wrote (`pushed_sha`), whose message closes nothing and
+    carries only the trailers its pull request's commits lack, of the pull
+    requests `draft.superseded` recorded, verified as above. The branch
+    moves forward only (`force: false`); the title, description, scope and
+    every earlier commit stay as they are. It is recorded as `pushed_sha`, a
+    private `draft.credited` (`sha`, `parent`, `sources`, `credited`, `why`,
+    `by`), the `action.draft_credit` audit and a note in the issue's room.
+    It is refused as stale, with nothing written, when the pull request is
+    closed or merged, or its branch or head is not at `pushed_sha` (someone
+    pushed, or updated it with its base: move it back, or let the draft's
+    next revision carry on); refused when the credit cannot be verified
+    (the commit is named), or when nothing was superseded. The commit is
+    recorded (`draft.credit_prepared`) before the branch moves: run again
+    after a lost answer, it finds it on the branch and answers `already`
+    without a second commit; run after the credit is there, `already` too.
+    It is a new head: `pr_status` keeps the checks that ran at its parent
+    pending until they run on it, so automerge waits for them to pass
+    there. The App needs nothing more than publishing does (contents and
+    pull requests: write).
   - only the reference Kinetic writes closes anything: a closing keyword in
     the title an issue or pull request already has ("Fixes #6 regression",
     a corrected pull request's "Fix #5: ...") is broken with a zero-width
@@ -1686,6 +1734,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `recommendations {repo?, state?, limit?}`, `recommendation_decide {id, state, note?, into?}` | What retrospectives recommend, ranked by how many items said it; mark one adopted, dismissed, open or merged (see [Retrospective](#retrospective)) |
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
 | `task_scope_correct {task, pull_url, scope, why}` | Record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix: at once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
+| `draft_credit {repo, number, why}` | Add the verified co-author trailers of the pull requests a published consolidation replaced, missing from its commits, as one commit that changes no file (see Publishing); `already` when nothing is missing. The lead or an operator |
 | `draft_waive {task, pull_url, why}` | For an issue reopened after Kinetic's fix of it merged: waive that merged pull request for the issue's new draft, until the issue is closed or reopened again; every other blocker stays. At once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
 
 **Manual temp removal (Linux).** Each `node_cleanup` preview scans one batch
