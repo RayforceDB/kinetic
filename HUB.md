@@ -1237,7 +1237,11 @@ part of every handoff. Operators and the lead may create more rooms
   only); a mention also once they wrote in its room after it. Whoever asked a
   question withdraws it, or says it is settled, by answering it themselves
   (`kind: answer`, `reply_to` it): the lead's plain message under a question
-  is more context, and the question stays. Questions and
+  is more context, and the question stays. An agent's, the lead's or the
+  hub's question for a task that has ended unanswered leaves the list: the
+  work went on without it; it stays in its room, marked unanswered. In an
+  item's room the board shows what waits on the viewer above the topics, and
+  marks and opens the topics that hold it. Questions and
   mentions of the last 30 days are listed. Operators get the same list, not
   every room.
 - **Asking a person** is explicit: `room.ask {room, who, text, options?}` on

@@ -5,6 +5,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A question nobody waits on leaves "Needs you", and a room shows what
+  waits on you.** An agent's (or the lead's, or the hub's) question for a
+  task stayed on the list after the task ended, though the work had gone
+  on without the answer (RayforceDB/rayforce#2729). It now leaves the list
+  and stays in its room marked "unanswered · its task ended"; a person's
+  question stays until answered. In an item's room the board shows
+  "Waiting on you here" above the topics, with Show and Answer, and marks
+  and opens the topics that hold it, instead of leaving the question in a
+  folded topic.
 - **Findings of a role that no longer exists no longer block a merge for
   good.** A role that asked for changes at an earlier head kept the pull
   request from merging (`findings-unresolved`) until a result of that same

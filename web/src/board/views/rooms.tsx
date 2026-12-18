@@ -360,7 +360,7 @@ function TaskTag({ id }: { id: number }) {
 }
 
 export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], since = null, tags = true }: { room: string; messages: Message[]; canDecide: boolean; onAnswer?: (m: Message) => void; deliveries?: Delivery[]; since?: number | null; tags?: boolean }) {
-  const { session, lead } = useHub();
+  const { session, lead, work } = useHub();
   const inItem = !!itemOfRoom(room);
   const me = session.user?.login.toLowerCase();
   const bySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
@@ -375,6 +375,13 @@ export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], s
     return a;
   }, [messages]);
   if (!messages.length) return <p className="quiet">No messages in {roomTitle(room)} yet.</p>;
+  // An agent's, the lead's or the hub's question nobody answered, whose task has ended (HUB.md, Needs you).
+  const unanswered = (m: Message) => {
+    if (m.kind !== "question" || m.from.kind === "person" || answers.has(m.seq)) return false;
+    const id = typeof m.task === "number" ? m.task : m.from.kind === "agent" && typeof m.from.task === "number" ? m.from.task : null;
+    const c = id === null ? undefined : work.get(id);
+    return !!c && !c.live && !["open", "assigned", "waiting"].includes(c.state);
+  };
   const isMine = (m: Message) => !!me && m.from.kind === "person" && m.from.login?.toLowerCase() === me;
   // The first message from someone else the viewer had not seen when the room opened.
   const first = since === null ? undefined : messages.find((m) => m.seq > since && !isMine(m));
@@ -384,7 +391,7 @@ export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], s
       {messages.map((m) => (
         <MessageRow key={m.seq} divider={m === first ? fresh : 0}>
           <MessageItem m={m} decided={decided.get(m.seq)} canDecide={canDecide} replyTo={m.reply_to !== undefined ? bySeq.get(m.reply_to) : undefined}
-            about={tags && inItem && m.task !== undefined ? <TaskTag id={m.task} /> : undefined}
+            about={<>{tags && inItem && m.task !== undefined ? <TaskTag id={m.task} /> : null}{unanswered(m) ? <span className="tag unanswered-tag" title="Nobody answered, and the task that asked has ended: the work went on without it. It is no longer on anyone's Needs you.">unanswered · its task ended</span> : null}</>}
             answer={m.options?.length ? answers.get(m.seq) : undefined}
             onAnswer={onAnswer && !answers.has(m.seq) ? onAnswer : undefined}
             status={isMine(m) ? <Fate m={m} deliveries={deliveries} answer={answers.get(m.seq)} leadOnline={lead} /> : undefined} />
@@ -458,7 +465,7 @@ function useTopics(messages: Message[], tasks: Card[]): Topic[] {
   }, [messages, tasks, work]);
 }
 
-function TopicHead({ t, open, onToggle, onOpen }: { t: Topic; open: boolean; onToggle: () => void; onOpen?: () => void }) {
+function TopicHead({ t, open, onToggle, onOpen, waits = 0 }: { t: Topic; open: boolean; onToggle: () => void; onOpen?: () => void; waits?: number }) {
   const c = t.task;
   const [brief, setBrief] = useState(false);
   const st = c ? topicState(c) : null;
@@ -479,6 +486,7 @@ function TopicHead({ t, open, onToggle, onOpen }: { t: Topic; open: boolean; onT
             {who && <span className="muted">{who}</span>}
           </>
         )}
+        {waits > 0 && <span className="tag waits-tag"><L.HelpCircle aria-hidden="true" /> waits on you{waits > 1 ? ` · ${waits}` : ""}</span>}
         <span className="topic-meta muted">{t.messages.length} message{t.messages.length === 1 ? "" : "s"}{t.messages.length ? ` · ${ago(t.last)}` : ""}</span>
       </button>
       {!open && last && <p className="topic-preview"><Speaker from={last.from} compact /> <span>{last.text.slice(0, 140)}{last.text.length > 140 ? "…" : ""}</span></p>}
@@ -540,7 +548,16 @@ export function Room({ room }: { room: string }) {
   const byTopic = item && !taskId && topics.some((t) => t.key !== "general");
   const shown = topic === "all" ? topics : topics.filter((t) => t.key === topic);
   const firstNew = divider === null ? undefined : messages?.find((m) => m.seq > divider && !(m.from.kind === "person" && m.from.login?.toLowerCase() === s.session.user?.login.toLowerCase()));
-  const isOpen = (t: Topic) => topic !== "all" || (folds.get(t.key) ?? (t.key === "general" ? t.messages.length > 0 : t.live));
+  // What waits on the viewer in this room (their "Needs you" entries here), and the topics that hold it.
+  const here = s.waiting.filter((w) => w.room === room);
+  const waitsIn = (t: Topic) => here.filter((w) => t.messages.some((m) => m.seq === w.request)).length;
+  const isOpen = (t: Topic) => topic !== "all" || (folds.get(t.key) ?? (t.key === "general" ? t.messages.length > 0 : t.live || waitsIn(t) > 0));
+  const show = (w: (typeof here)[number]) => {
+    const t = topics.find((x) => x.messages.some((m) => m.seq === w.request));
+    if (t && topic !== "all" && topic !== t.key) setTopic(t.key);
+    if (t && topic === "all" && !isOpen(t)) setFolds((f) => new Map(f).set(t.key, true));
+    setTimeout(() => document.getElementById(`m${w.request}`)?.scrollIntoView({ block: "center" }), 50);
+  };
   const fold = (t: Topic) => setFolds((f) => new Map(f).set(t.key, !isOpen(t)));
   const postTask = typeof topic === "number" ? topic : undefined;
   const isPr = !!item && !taskId && kind === "pr";
@@ -588,6 +605,25 @@ export function Room({ room }: { room: string }) {
           <p className="quiet" aria-busy="true">Loading the room...</p>
         ) : (
           <>
+            {here.length > 0 && (
+              <section className="room-waits" aria-label="Waiting on you here">
+                <p className="label accent"><L.HelpCircle aria-hidden="true" /> Waiting on you here · {here.length}</p>
+                <ul className="plain-list">
+                  {here.map((w) => {
+                    const m = messages.find((x) => x.seq === w.request);
+                    return (
+                      <li key={w.request} className="room-wait">
+                        <Speaker from={w.from} compact /> <span className="room-wait-text">{w.text.slice(0, 220)}{w.text.length > 220 ? "…" : ""}</span>
+                        <span className="room-wait-actions">
+                          <button type="button" className="link-btn" onClick={() => show(w)}>Show{w.task !== null ? ` in task ${w.task}` : ""}</button>
+                          {m && w.kind !== "approval" && <button type="button" className="btn small" onClick={() => { setAnswering(m); show(w); }}><L.Reply aria-hidden="true" /> Answer</button>}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
             {byTopic ? (
               <>
                 <nav className="topic-strip" aria-label="Topics">
@@ -595,6 +631,7 @@ export function Room({ room }: { room: string }) {
                   {topics.map((t) => (
                     <button key={t.key} type="button" className={`chip ${topic === t.key ? "on" : ""}`} aria-pressed={topic === t.key} onClick={() => setTopic(t.key)}>
                       {t.live && <span className="dot live" aria-hidden="true" />}
+                      {waitsIn(t) > 0 && <L.HelpCircle className="chip-wait" aria-label="waits on you" />}
                       {t.key === "general" ? "General" : `${t.task?.role ?? "task"} · ${t.key}`}
                       <span className="chip-n">{t.messages.length}</span>
                     </button>
@@ -602,7 +639,7 @@ export function Room({ room }: { room: string }) {
                 </nav>
                 {shown.map((t) => (
                   <section key={t.key} className={`topic ${t.live ? "is-live" : ""}`} aria-label={t.key === "general" ? "General" : `Task ${t.key}`}>
-                    <TopicHead t={t} open={isOpen(t)} onToggle={() => fold(t)} onOpen={topic === "all" ? () => setTopic(t.key) : undefined} />
+                    <TopicHead t={t} open={isOpen(t)} onToggle={() => fold(t)} onOpen={topic === "all" ? () => setTopic(t.key) : undefined} waits={waitsIn(t)} />
                     {isOpen(t) && (t.messages.length
                       ? <Thread room={room} messages={t.messages} canDecide={canDecide} onAnswer={setAnswering} deliveries={deliveries} since={firstNew && t.messages.includes(firstNew) ? divider : null} tags={false} />
                       : <p className="quiet topic-empty">Nothing said in this topic yet.</p>)}

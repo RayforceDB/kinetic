@@ -1015,3 +1015,15 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .topic .msgs { border-top: 1px solid var(--line2); }
 .topic-empty { margin: 0; padding: 8px 12px 12px; border-top: 1px solid var(--line2); }
 .topic-target { margin: 0 0 6px; }
+
+/* What waits on the viewer in a room: a panel above the topics, a mark on the topics that hold it. */
+.room-waits { border: 1px solid var(--c-waiting); border-radius: 8px; padding: 10px 14px; margin: 0 0 16px; }
+.room-waits .label { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.room-waits .label svg { width: 14px; height: 14px; }
+.room-wait { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 6px 0; }
+.room-wait + .room-wait { border-top: 1px solid var(--line); }
+.room-wait-text { flex: 1 1 320px; }
+.room-wait-actions { display: flex; gap: 10px; align-items: center; }
+.waits-tag { color: var(--c-waiting); border-color: var(--c-waiting); }
+.waits-tag svg, .chip-wait { width: 12px; height: 12px; color: var(--c-waiting); }
+.unanswered-tag { color: var(--ink2); }

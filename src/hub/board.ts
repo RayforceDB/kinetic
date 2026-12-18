@@ -9,7 +9,7 @@ import {outcome} from './item-events';
 import {mainModel} from '../shared/bus';
 import type {Rules} from './rules';
 import type {Capacity} from './capacity';
-import {ci,gt,ge,notNull,oneOf,raw,likePattern,type FindOptions,type Where} from './rdb';
+import {ci,gt,ge,noneOf,notNull,oneOf,raw,likePattern,type FindOptions,type Where} from './rdb';
 
 // What the board reads over the bus (ARCHITECTURE.md, The board): one snapshot
 // for the first paint, one task at a time and a person's recent messages, each
@@ -246,9 +246,12 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    if(kind==='mention'&&(wrote.get(r.subject)??0)>r.seq)continue;
    const about=aboutOf(r.subject);
    out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options,...m.derived?{derived:true as const}:{}}:{},to});
-   if(out.length>=100)break;
   }
-  return [...approvals,...out];
+  // An agent's, the lead's or the hub's question for a task that has ended: nobody waits on the answer any more
+  // (the work went on without it), so it stays in its room, marked unanswered, and leaves the list. A person's stays.
+  const ended=new Set(db.find<{id:number}>('task',{id:oneOf([...new Set(out.flatMap(n=>n.kind==='question'&&n.from.kind!=='person'&&n.task!==null?[n.task]:[]))]),
+   state:noneOf(['open','assigned','waiting'])},{cols:['id']}).map(t=>t.id));
+  return [...approvals,...out.filter(n=>!(n.kind==='question'&&n.from.kind!=='person'&&n.task!==null&&ended.has(n.task))).slice(0,100)];
  }
  // A task's messages: its own thread, and in its item's room those about it and those about no task
  // in particular while it was live.

@@ -298,3 +298,19 @@ test('Needs you: whoever asked withdraws their question by answering it; the lea
   expect(await needs()).toEqual([]);
  }finally{await h.stop()}
 });
+
+test('Needs you: an agent\'s question leaves the list when its task ends unanswered; it stays in the room; a person\'s question stays',async()=>{
+ const {h,node,id,assign,people}=await world();
+ try{
+  const boss=await h.board(people.boss),maint=await h.board(people.maint);
+  const needs=async()=>(await boss.request('needs.list')).needs.map((n:any)=>n.text);
+  // As RayforceDB/rayforce#2729: the agent asks the maintainers, then the work goes on without an answer.
+  await h.tool(assign.mcp.token,'room_post',{room,kind:'question',text:'@maintainers may the L=10 answer change?'});
+  await maint.request('room.post',{room,kind:'question',text:'@operators should this wait for the release?'});
+  expect(await needs()).toEqual(['@operators should this wait for the release?','@maintainers may the L=10 answer change?']);
+  await node.request('task.done',{task:String(id),attempt:assign.attempt,output:'Partial fix.',patch:''});
+  await until(()=>h.hub.coord.task(id)!.state==='done');
+  expect(await needs()).toEqual(['@operators should this wait for the release?']);
+  expect((await boss.request('room.read',{room})).messages.some((m:any)=>m.text==='@maintainers may the L=10 answer change?')).toBe(true);
+ }finally{await h.stop()}
+});
