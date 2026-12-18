@@ -110,6 +110,28 @@ describe('rdb in memory', () => {
 });
 
 describe('rdb on disk', () => {
+  test('every checkpointEvery transactions a checkpoint by itself, counting those a reopen applies from the AOF', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rdb-'));
+    const gen = () => readFileSync(join(dir, 'CURRENT'), 'utf8').trim();
+    try {
+      // The node never called maybeCheckpoint: its AOF grew for good. Now each transaction counts.
+      let db = new Rdb({ dir, checkpointEvery: 5 });
+      for (let i = 1; i <= 4; i++) db.insert('task', task({ number: i }));
+      db.close();
+      expect(existsSync(join(dir, 'CURRENT')) ? gen() : '0').toBe('0');
+      // Reopened, the four in the AOF count: the next one makes five.
+      db = new Rdb({ dir, checkpointEvery: 5 });
+      db.insert('task', task({ number: 5 }));
+      expect(gen()).toBe('1');
+      for (let i = 6; i <= 10; i++) db.insert('task', task({ number: i }));
+      expect(gen()).toBe('2');
+      db.close();
+      db = new Rdb({ dir, checkpointEvery: 5 });
+      expect(db.count('task')).toBe(10);
+      db.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('a reopened database has what was committed, through the AOF and through a checkpoint', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rdb-'));
     try {
