@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, ArrowUpRight, CircleCheck, Coins, Hand, LogOut, Bot } from "lucide-react";
+import { Activity, ArrowUpRight, Bell, BellOff, CircleCheck, Coins, Hand, LogOut, Bot } from "lucide-react";
+import { disableNotify, enableNotify, setBaseTitle, useNotifyState } from "./notify";
 import { SideNav } from "./nav";
 import { Nodes, NodeView, UpdatesIndicator } from "./views/nodes";
 import { Logo } from "../site/logo";
@@ -90,6 +91,23 @@ function Account() {
   );
 }
 
+/** Turns the system's notifications on or off for this browser (a click: browsers ask only then). */
+function NotifyBell() {
+  const { session } = useHub();
+  const n = useNotifyState();
+  if (!session.user || n === "unsupported") return null;
+  const title = n === "on" ? "Notifications are on: click to turn them off"
+    : n === "blocked" ? "Notifications are blocked for this site in the browser: allow them in its site settings"
+    : "Get a notification when the lead answers you or something waits on you";
+  return (
+    <button type="button" className={`bell-btn${n === "on" ? " on" : ""}`} title={title} aria-pressed={n === "on"} disabled={n === "blocked"}
+      onClick={() => (n === "on" ? disableNotify() : void enableNotify())}>
+      {n === "on" ? <Bell aria-hidden="true" /> : <BellOff aria-hidden="true" />}
+      <span className="sr-only">{title}</span>
+    </button>
+  );
+}
+
 export function App() {
   const path = usePath();
   const route = parse(path);
@@ -124,7 +142,7 @@ export function App() {
       roles: "Roles", role: `Role ${(route as { name?: string }).name}`, nodes: "Nodes", node: "Node", findings: "Findings", recommendations: "Recommendations",
     };
     const n = names[route.view];
-    document.title = n ? `${n} - Kinetic board` : `Kinetic board - ${location.host}`;
+    setBaseTitle(n ? `${n} - Kinetic board` : `Kinetic board - ${location.host}`);
   }, [path]);
   return (
     <>
@@ -148,6 +166,7 @@ export function App() {
             <a className="site-link" href={SITE} rel="noopener">
               <span className="long">Project </span>site <ArrowUpRight aria-hidden="true" />
             </a>
+            <NotifyBell />
             <Account />
           </div>
         </div>
