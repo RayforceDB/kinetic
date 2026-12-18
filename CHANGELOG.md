@@ -3,6 +3,17 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **The board loads in a fraction of the time over a slow link.** The hub
+  sent the board's script (470 KB), style (200 KB) and snapshot (over
+  700 KB) whole, and again every five minutes, when the proxy in front of
+  it does not compress (the one-command install's Caddy does; a hand-made
+  nginx often does not). The hub now compresses them itself: the script and
+  style once, with brotli or gzip (470 KB to 120 KB), with an ETag, so a
+  board loaded before gets 304 and nothing more, and every bus message with
+  WebSocket's permessage-deflate.
+
 ## 1.11.1
 
 - **Pictures in messages.** Paste, drop or pick a picture in a message on

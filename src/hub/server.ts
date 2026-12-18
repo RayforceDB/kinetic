@@ -28,6 +28,8 @@ import {bus as makeBus,type Peer} from './bus-server';
 import {githubEvents} from './github-events';
 import {publisher} from './publish';
 import {mcp as makeMcp} from './mcp';
+import {createHash} from 'node:crypto';
+import {brotliCompressSync,constants as zlibConstants,gzipSync} from 'node:zlib';
 import {attachments,AttachmentError,fileLimit} from './attachments';
 import {capacity as makeCapacity} from './capacity';
 import {backlog as makeBacklog} from './backlog';
@@ -107,6 +109,24 @@ const limits:Record<string,number>={'/api':240,'/pair/request':5,'/pair/status':
 export const bodyLimit=12*1024*1024;
 // The board's policy: its own script, style and images, GitHub avatars, and the bus on this origin.
 export const boardCsp=(origin:string)=>`default-src 'none'; font-src data:; script-src 'self'; style-src 'self'; connect-src 'self' ${origin.replace(/^https:/,'wss:')}; img-src 'self' data: https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
+
+// A board file as it is served: whole, and compressed once (brotli and gzip) for text, with an ETag of
+// its content. Read on first use and kept: the files are the hub's own and never change while it runs.
+const assets=new Map<string,Promise<{raw:Uint8Array,br:Uint8Array|null,gzip:Uint8Array|null,etag:string}>>();
+function boardAsset(path:string,type:string){
+ let a=assets.get(path);
+ if(!a){
+  a=(async()=>{
+   const raw=new Uint8Array(await Bun.file(path).arrayBuffer());
+   const text=/^(text\/|application\/json)/.test(type)&&raw.length>1024;
+   const br=text?new Uint8Array(brotliCompressSync(raw,{params:{[zlibConstants.BROTLI_PARAM_QUALITY]:11}})):null;
+   const gzip=text?new Uint8Array(gzipSync(raw,{level:9})):null;
+   return {raw,br,gzip,etag:`"${createHash('sha256').update(raw).digest('base64url').slice(0,27)}"`};
+  })();
+  assets.set(path,a);
+ }
+ return a;
+}
 
 function rateLimiter(now:()=>number){
  const windows=new Map<string,{start:number,count:number}>();
@@ -200,6 +220,8 @@ export function createHub(options:Options){
  const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;
  const limited=rateLimiter(now);
  const plain=(status:number,headers:Record<string,string>={})=>new Response(null,{status,headers:{'cache-control':'no-store',...headers}});
+ // The board's script and style, compressed as the hub starts rather than on the first page asked for.
+ for(const f of ['/app.js','/style.css','/index.html'])if(boardFiles[f])void boardAsset(boardFiles[f]![0],boardFiles[f]![1]);
  const boardHeaders={'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':boardCsp(origin)};
 
  async function route(req:Request,path:string,address:string,server?:Server<Peer>):Promise<Response|undefined>{
@@ -237,7 +259,14 @@ export function createHub(options:Options){
    if(req.method!=='GET'&&req.method!=='HEAD')return plain(405);
    // The page itself is never cached: a new hub version brings a new board at once.
    const cache=file[1].startsWith('text/html')?'no-cache':'public, max-age=300';
-   return new Response(Bun.file(file[0]),{headers:{...boardHeaders,'Cache-Control':cache,'Content-Type':file[1]}});
+   // Compressed here, whatever proxy is in front (a proxy that does not compress sent the board's
+   // 470 KB of script whole), and with an ETag, so a board loaded before is not sent again (304).
+   const a=await boardAsset(file[0],file[1]);
+   const headers={...boardHeaders,'Cache-Control':cache,'Content-Type':file[1],ETag:a.etag,Vary:'Accept-Encoding'};
+   if(req.headers.get('if-none-match')?.split(',').map(x=>x.trim()).includes(a.etag))return new Response(null,{status:304,headers});
+   const accept=req.headers.get('accept-encoding')??'';
+   const body=a.br&&/\bbr\b/.test(accept)?{bytes:a.br,enc:'br'}:a.gzip&&/\bgzip\b/.test(accept)?{bytes:a.gzip,enc:'gzip'}:null;
+   return body?new Response(body.bytes,{headers:{...headers,'Content-Encoding':body.enc}}):new Response(a.raw,{headers});
   }
   const target=new URL(path+new URL(req.url).search,origin);
   const forwarded=new Request(target.href,{method:req.method,headers:req.headers,body:req.method==='GET'||req.method==='HEAD'?null:req.body,signal:req.signal});
