@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 import { homedir } from 'node:os';
 import { dlopen } from 'bun:ffi';
 import { lockFile, Locked } from './lock';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { openRay, NAME, RayError, rayDay, dayName, type Aof, type Column, type Ray, type Table, type Value } from './ray';
 import type { Col, TableSpec } from './tables';
 
@@ -74,6 +74,16 @@ let shared: Ray | null = null;
 let databases = 0;
 /** The test mode's directories (KINETIC_RDB_TEST_DIR), removed when the process exits. */
 const scratches = new Set<string>();
+/**
+ * The test mode's directory (KINETIC_RDB_TEST_DIR), or null when it is not set. It must be absolute:
+ * a relative one (`1`, set as if it were a switch) would put the databases in the working directory.
+ */
+export function rdbTestDir(): string | null {
+  const dir = process.env.KINETIC_RDB_TEST_DIR;
+  if (!dir) return null;
+  if (!isAbsolute(dir)) throw new Error(`KINETIC_RDB_TEST_DIR must be an absolute directory, such as one from mktemp -d, not ${JSON.stringify(dir)}`);
+  return dir;
+}
 /** The process's runtime, started on first use. */
 export function runtime(): Ray {
   if (shared === null) shared = openRay({ library: rayLibrary(), cores: Number(process.env.KINETIC_RAYFORCE_CORES ?? 2) });
@@ -130,8 +140,9 @@ export class Rdb {
     this.history = Object.values(this.tables).find((t) => t.history)?.name ?? null;
     // KINETIC_RDB_TEST_DIR (tests only): every database without a directory gets one there, with a
     // checkpoint every KINETIC_RDB_TEST_CHECKPOINT transactions, so the whole suite runs through the
-    // AOF, checkpoints and the partitioned history.
-    const testDir = options.dir === undefined ? process.env.KINETIC_RDB_TEST_DIR : undefined;
+    // AOF, checkpoints and the partitioned history. Under `bun test` the run's directory inside it is
+    // removed when the tests end (rdb-test-run.ts): that runner does not run the 'exit' handlers.
+    const testDir = options.dir === undefined ? rdbTestDir() : null;
     if (testDir) {
       mkdirSync(testDir, { recursive: true });
       this.scratch = mkdtempSync(join(testDir, 'rdb-'));

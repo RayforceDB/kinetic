@@ -1,0 +1,3 @@
+[test]
+# KINETIC_RDB_TEST_DIR: the run's databases in a directory of its own, removed when the tests end.
+preload = ["./src/shared/rdb-test-run.ts"]
