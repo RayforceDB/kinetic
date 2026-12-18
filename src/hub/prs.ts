@@ -6,6 +6,7 @@ import {scopeStored} from './scope';
 import {draftOfPull} from './drafts';
 import {createRoom} from './rooms';
 import {itemRoom} from './room-names';
+import {LEAD_WIRE} from '../shared/bus';
 import {RETRO} from './catalog';
 import {ci,notNull,raw as rawWhere,type Where} from './rdb';
 
@@ -407,9 +408,21 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const number=s.number;
   const e=store.write((emit:Emit)=>{
    db.upsert('pr_state',{repo:s.repo.toLowerCase(),number,status:JSON.stringify(now),updated_at:store.now()},['status','updated_at']);
-   return emit('pr.status',`${s.repo}#${number}`,{repo:s.repo,number,url:s.url,title:s.title,head:s.head.sha,kinetic:s.kinetic,...s.result_of?{task:s.result_of.task}:{},
+   const told=emit('pr.status',`${s.repo}#${number}`,{repo:s.repo,number,url:s.url,title:s.title,head:s.head.sha,kinetic:s.kinetic,...s.result_of?{task:s.result_of.task}:{},
     ready_to_merge:s.ready_to_merge,blockers:s.blockers,was:was?{ready_to_merge:was.ready_to_merge,blockers:was.blockers}:null,
     added:now.blockers.filter(k=>!was?.blockers.includes(k)),removed:(was?.blockers??[]).filter(k=>!now.blockers.includes(k))},false);
+   // The lead's own hold is all that stands now, the rest gone while it held (its checks went green, its reviews approved): the lead waits for
+   // just this, and a pr.status that is not ready to merge would not wake it (RayforceDB/rayforce#3014 stood for
+   // two and a half hours). A message for the lead does: release it and merge, or say why it still holds.
+   const heldOnly=(b:readonly string[]|undefined)=>!!b&&b.length===1&&b[0]==='held';
+   if(s.state==='open'&&s.held?.by_kind==='lead'&&heldOnly(now.blockers)&&!!was?.blockers.includes('held')&&was.blockers.length>1){
+    const room=itemRoom(s.repo,number);
+    createRoom(emit,store,room,false);
+    emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,
+     text:`@lead Only your hold stands on ${s.repo}#${number} now: checks, reviews and roles pass at ${s.head.sha?.slice(0,12)??'its head'}. `
+      +`You held it because: ${s.held!.why}\nIf that is settled, release it (pr_release) and merge (item_merge); if not, say what it still waits for.`},false);
+   }
+   return told;
   });
   o.settled=seq;
   return e;

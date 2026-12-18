@@ -2877,7 +2877,12 @@ While it is held:
 - the board shows "Held by LOGIN (kind): why" with a Release button on the
   pull request's card (a project's "Pull requests", a task's page) and in the
   pull request's room's header, to the project's maintainers and the operators.
-  They may hold one there too (Hold merge, with a reason).
+  They may hold one there too (Hold merge, with a reason);
+- when the lead's hold is all that stands, the rest gone while it held (its
+  checks went green, its reviews approved), the hub writes to the lead in the
+  pull request's room (`for` the lead, so it wakes): release it and merge, or
+  say what it still waits for. A `pr.status` that is not ready to merge would
+  not wake it.
 
 Holding again replaces the reason. `pr_release {repo, number}` releases it: a
 lead token releases only a hold a lead gave; an operator, or a maintainer of

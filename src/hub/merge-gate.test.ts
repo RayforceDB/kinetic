@@ -257,3 +257,26 @@ test('#2995: findings of a role that no longer exists are taken over by an appro
   expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
  }finally{await h.stop()}
 });
+
+test('#3014: the lead holds a pull request until its checks pass; when they do and only the hold stands, a message for the lead wakes it',async()=>{
+ const {gh,h,c}=await world();
+ try{
+  const lead=createToken(h.db,'morsel',Date.now(),'lead');
+  await run(h,c,'review',A,'Sound.\nVERDICT: approve');
+  gh.checkRuns.set(A,[{name:'ci',status:'in_progress',conclusion:null} as any]);
+  await h.tool(lead,'pr_hold',{repo,number:27,why:'Waiting for the macOS checks.'});
+  const told=()=>events(h,'pr.status').filter(e=>e.number===27);
+  for(let i=0;i<300&&!told().some(e=>e.blockers.map((b:any)=>b.kind).includes('held')&&e.blockers.length>1);i++){await Bun.sleep(10);await h.hub.prs.get(repo,27,true);await h.hub.prs.idle()}
+  const notes=()=>events(h,'room.message').filter(e=>e.subject==='#octo/project/27'&&e.for==='brain'&&String(e.text).startsWith('@lead Only your hold'));
+  expect(notes()).toEqual([]);
+  // The checks go green: only the hold stands.
+  gh.checkRuns.set(A,[{name:'ci',status:'completed',conclusion:'success'}]);
+  await h.webhook('check_suite',{action:'completed',repository:{full_name:repo,id:100},installation:{id:9},check_suite:{head_sha:A,pull_requests:[{number:27}],conclusion:'success'}});
+  for(let i=0;i<300&&!notes().length;i++){await Bun.sleep(10);await h.hub.prs.get(repo,27,true);await h.hub.prs.idle()}
+  expect(notes()).toHaveLength(1);
+  expect(notes()[0].text).toContain('Waiting for the macOS checks.');
+  // Told once: the same picture again says nothing more.
+  await h.hub.prs.get(repo,27,true);await h.hub.prs.idle();
+  expect(notes()).toHaveLength(1);
+ }finally{await h.stop()}
+});

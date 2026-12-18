@@ -3,6 +3,16 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **A pull request held by the lead wakes it when only the hold stands.**
+  The lead held RayforceDB/rayforce#3014 until its checks passed; they went
+  green, but a `pr.status` that is not ready to merge (the hold is a
+  blocker) does not wake the lead, and it stood for two and a half hours.
+  When the lead's hold is all that stands, the rest gone while it held, the
+  hub now writes to the lead in the pull request's room: release it and
+  merge, or say what it still waits for.
+
 ## 1.10.1
 
 - **A new head brings back a pull request the lead skipped.** The step of a
