@@ -35,7 +35,8 @@ export function listFixing(repo:string,all:FixingPull[]){
 // person confirmed is partial work gets the partial scope it has, so it no longer blocks the issue's
 // draft. Compare-and-set on scope null and the pull request the operator names; refused, with nothing
 // written, for a task whose scope is set (fix included), whose patch reads as a fix (scopeOf), whose pull
-// request is closed, has corrections pushed to it or a writer still working on it. The scope, a private task.scope_corrected, the action
+// request is closed, has corrections pushed to it or a writer still working on it. A patch that changes code
+// (scopeOf reads it as a fix) is recorded only as part, which a person confirmed: never as tests or docs. The scope, a private task.scope_corrected, the action
 // audit and a note in the issue's room are one write; nothing goes to GitHub, and the task's pull request,
 // credit, draft and branch stay as they are. The publication's checks run as usual afterwards.
 export const correctableScopes=['tests','docs','docs-tests','part'] as const;
@@ -43,7 +44,7 @@ export type CorrectableScope=typeof correctableScopes[number];
 const eventsOf=(db:Rdb,type:string,subject?:string)=>db.find<{data:string}>('event',subject===undefined?{type}:{type,subject},{order:'seq',cols:['data']})
  .map(e=>JSON.parse(e.data) as Record<string,any>);
 /** The task whose scope may be corrected, or Refused with why: what correctScope checks, also before a lead's proposal (proposals.ts). */
-export function scopeCorrectable(db:Rdb,a:{task:number,pull_url:string}):Task{
+export function scopeCorrectable(db:Rdb,a:{task:number,pull_url:string,scope:CorrectableScope}):Task{
   const t=db.get<Task>('task',{id:a.task});
   if(!t)throw new Refused('not-found',`No task ${a.task}`);
   if(t.kind!=='issue'||t.parent!==null)throw new Refused('invalid',`Task ${t.id} is not a top-level task on an issue: only an issue's pull request has a scope`);
@@ -57,7 +58,8 @@ export function scopeCorrectable(db:Rdb,a:{task:number,pull_url:string}):Task{
    throw new Refused('invalid',`Task ${t.id}'s scope is ${t.scope}, stored when its pull request was opened: only a legacy pull request (no scope) is corrected; nothing written`);
   }
   if(t.closed_at!==null)throw new Refused('invalid',`${t.pull_url} is closed: it fixes nothing and blocks nothing; nothing written`);
-  if(t.patch.trim()&&!scopeOf(t).partial)throw new Refused('invalid',`Task ${t.id}'s patch reads as a fix (it changes more than documentation or tests, and its report does not say SCOPE: partial); nothing written`);
+  // A person confirmed it does part of what the issue asks; the paths cannot say so, but they do say it is not tests or docs alone.
+  if(a.scope!=='part'&&t.patch.trim()&&!scopeOf(t).partial)throw new Refused('invalid',`Task ${t.id}'s patch reads as a fix (it changes more than documentation or tests, and its report does not say SCOPE: partial): it is recorded as part, not ${a.scope}; nothing written`);
   const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/i.exec(t.pull_url);
   const pull=m?Number(m[2]):null;
   const corrected=pull!==null&&db.find<{correction_sha:string|null,corrected_at:number|null,correction:string|null}>('task',{repo:ci(m![1]!),number:pull,kind:'pr'},

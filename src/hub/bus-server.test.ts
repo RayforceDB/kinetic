@@ -267,8 +267,9 @@ test('the lead\'s kit tells whether its model answers (lead.status): boards hear
   await expect(op.request('lead.status',{state:'unavailable'})).rejects.toMatchObject({code:codes.denied});
   await expect(kit.request('lead.status',{state:'gone'})).rejects.toMatchObject({code:codes.params});
   const retry=Date.now()+60_000;
+  // What the provider said (a 1.16.0 kit sends it as detail) is dropped: it may name an account or part of a key.
   expect(await kit.request('lead.status',{state:'unavailable',reason:'rate limit',detail:'429: usage limit reached',retry_at:retry,since:1})).toEqual({ok:true});
-  expect(await board.next('lead.status')).toEqual({state:'unavailable',reason:'rate limit',detail:'429: usage limit reached',retry_at:retry,since:1});
+  expect(await board.next('lead.status')).toEqual({state:'unavailable',reason:'rate limit',retry_at:retry,since:1});
   expect((await board.request('snapshot',{})).lead.status).toMatchObject({state:'unavailable',reason:'rate limit'});
   // The lead calls a tool: its model answers again.
   await h.tool(lead,'capacity',{});

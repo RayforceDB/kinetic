@@ -268,4 +268,4 @@ export type Counts = CountRow & { by_repo: Record<string, CountRow> };
 export type WorkQuery = { live?: boolean; recent?: boolean; repo?: string; number?: number; ids?: number[]; limit?: number };
 
 /** Whether the lead's model answers, as its kit tells (lead.status): unavailable with why (a limit, a key, an outage), what the provider said and the next try. */
-export type LeadStatus = { state: "ok" | "unavailable"; reason?: string; detail?: string; retry_at?: number | null; since?: number };
+export type LeadStatus = { state: "ok" | "unavailable"; reason?: string; retry_at?: number | null; since?: number };

@@ -197,7 +197,7 @@ test('a pull request with pushed corrections, or a merged real fix, is not corre
   const p2=h.hub.coord.open({repo,kind:'pr',number:2930,ref:'abc',role:'fix',title:'Tests'});
   h.db.update('task',{id:p2.id},{state:'done',correction:'pushed',correction_sha:'abc123',corrected_at:1});
   h.db.update('task',{id:real},{merged_at:9});
-  await expect(h.tool(operator,'task_scope_correct',{task:String(real),pull_url:pull(2931),scope:'part',why:'part'})).rejects.toThrow('reads as a fix');
+  await expect(h.tool(operator,'task_scope_correct',{task:String(real),pull_url:pull(2931),scope:'tests',why:'tests'})).rejects.toThrow('reads as a fix');
   expect([tests,real].map(id=>row(h,id).scope)).toEqual([null,null]);
   expect(events(h,'task.scope_corrected')).toEqual([]);
   // A merged legacy partial pull request is corrected; the merged real fix still blocks.
@@ -230,5 +230,21 @@ test('the lead proposes a scope correction: nothing changes until an operator ap
   expect(events(h,'task.scope_corrected')).toEqual([expect.objectContaining({subject:String(tests),to:'tests',by:{login:'boss',proposed:'morsel-lead'}})]);
   expect(events(h,'scope.proposal.decided')).toEqual([expect.objectContaining({subject:String(p.request),outcome:'corrected'})]);
   expect(events(h,'room.message').some(m=>m.subject==='#octo/project/6'&&m.text.includes('corrected by boss, as the lead (morsel-lead) proposed'))).toBe(true);
+ }finally{await h.stop()}
+});
+
+test('a patch that changes code is recorded as part when a person confirms it, never as tests or docs',async()=>{
+ const {h,real,lead,operator}=await world();
+ try{
+  const ask=(token:string,scope:string)=>h.tool(token,'task_scope_correct',{task:String(real),pull_url:pull(2931),scope,why:'Review 2160: #2931 fixes one of the two crashes the issue reports.'});
+  for(const scope of ['tests','docs','docs-tests'])await expect(ask(operator,scope)).rejects.toThrow(`it is recorded as part, not ${scope}`);
+  expect(row(h,real).scope).toBeNull();
+  // The lead proposes it; an operator's approve records it.
+  const p=await ask(lead,'part');
+  expect(p).toMatchObject({proposed:true,room:'#operators'});
+  const boss=await h.board(h.signIn('boss',9));
+  await boss.request('room.post',{room:'#operators',kind:'answer',reply_to:p.request,text:'approve'});
+  expect(row(h,real).scope).toBe('part');
+  expect(events(h,'task.scope_corrected')).toEqual([expect.objectContaining({subject:String(real),to:'part',by:{login:'boss',proposed:'morsel'}})]);
  }finally{await h.stop()}
 });
