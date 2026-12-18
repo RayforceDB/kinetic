@@ -144,7 +144,7 @@ export function busClient(address:string,headers?:Record<string,string>):BusClie
 // commit, issues and pull requests with labels, comments, and the git data API.
 // allow: the merge methods the repository allows (all by default); required: its default branch's required checks.
 export type FakeRepo={id:number,full_name:string,private?:boolean,default_branch?:string,files?:Record<string,string>,head?:string,allow?:{merge?:boolean,squash?:boolean,rebase?:boolean},required?:string[]};
-export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string,updatedAt?:string},state?:'open'|'closed'};
+export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string,type?:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string,updatedAt?:string,commits?:number},state?:'open'|'closed'};
 export type FakeFile={filename:string,status:string,additions:number,deletions:number};
 export type FakeThread={id:string,isResolved:boolean,isOutdated:boolean,path:string|null,line:number|null,comments:{databaseId:number,body:string,url:string,author:{login:string,__typename:string}|null}[]};
 export type FakeGitHub=ReturnType<typeof fakeGitHub>;
@@ -158,7 +158,7 @@ export function fakeGitHub(){
  const comments=new Map<string,{id:number,body:string,html_url:string}[]>();
  const pulls:{repo:string,number:number,title:string,head:string,base:string,body:string,html_url:string}[]=[];
  const refs=new Map<string,string>();     // repo branch -> commit sha
- const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string,date?:string}>();
+ const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string,date?:string,author?:{login:string,type:string,id?:number}|null,verified?:boolean}>();
  const binaries=new Map<string,Buffer>();   // blobs posted as base64: sha -> bytes
  const calls:string[]=[];
  // Directories of a commit's tree, as non-recursive tree reads name them: sha -> the root tree and the directory's path.
@@ -345,6 +345,14 @@ export function fakeGitHub(){
    if(!jobLogs.has(Number(m[1])))return json({message:'Not Found'},404);
    return new Response(null,{status:302,headers:{location:`https://logs.test/jobs/${m[1]}`}});
   }
+  // A pull request's commits, oldest first: those of its head not on its base (first parents), as GitHub lists them
+  // (author: the account that wrote it; verification: whether GitHub verified its signature).
+  if((m=/^\/pulls\/(\d+)\/commits$/.exec(rest))&&method==='GET'){
+   const i=list.find(i=>i.number===Number(m![1])&&i.pr);
+   if(!i)return json({message:'Not Found'},404);
+   return json(page(pullCommits(repo,i).map(sha=>{const c=commits.get(sha)!;return {sha,parents:c.parents.map(sha=>({sha})),author:c.author??null,
+    commit:{message:c.message,author:{name:c.author?.login??'someone',email:'x@example.com'},verification:{verified:c.verified===true,reason:c.verified?'valid':'unsigned'}}}}),url));
+  }
   if((m=/^\/pulls\/(\d+)\/(files|reviews)$/.exec(rest))){
    const all=(m[2]==='files'?files:reviews).get(`${name}#${m[1]}`)??[];
    return json(page(all,url));
@@ -407,7 +415,7 @@ export function fakeGitHub(){
    const entries=[...base.values()],s=sha1('tree '+JSON.stringify(entries));trees.set(s,entries);
    return json({sha:s},201);
   }
-  if(rest==='/git/commits'&&method==='POST'){const s=sha1('commit '+JSON.stringify(body));commits.set(s,{tree:body.tree,parents:body.parents,message:body.message});return json({sha:s},201)}
+  if(rest==='/git/commits'&&method==='POST'){const s=sha1('commit '+JSON.stringify(body));commits.set(s,{tree:body.tree,parents:body.parents,message:body.message,author:{login:'kinetic[bot]',type:'Bot',id:99},verified:true});return json({sha:s},201)}
   if(rest==='/git/refs'&&method==='POST'){refs.set(`${name} ${String(body.ref).replace('refs/heads/','')}`,body.sha);return json({ref:body.ref},201)}
   // Moving a branch: only forward unless forced (GitHub: 422 "Update is not a fast forward"); a pull
   // request on that branch moves with it.
@@ -434,9 +442,15 @@ export function fakeGitHub(){
   }
   return json({message:'Not Found'},404);
  }) as unknown as typeof fetch;
+ // The commits of a pull request, oldest first: from its head back along first parents to the first on its base branch.
+ function pullCommits(repo:FakeRepo,i:FakeItem){
+  const base=refs.get(`${repo.full_name} ${i.pr!.base??repo.default_branch??'main'}`)??repo.head??'',out:string[]=[];
+  for(let c:string|undefined=i.pr!.head;c&&commits.has(c)&&!ancestor(c,base);c=commits.get(c)!.parents[0])out.push(c);
+  return out.reverse();
+ }
  function pullJson(repo:FakeRepo,i:FakeItem){
   return {number:i.number,state:i.state??'open',...i.pr!.updatedAt?{updated_at:i.pr!.updatedAt}:{},draft:!!i.pr!.draft,merged:!!i.pr!.merged,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
-   html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:1,
+   html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:i.pr!.commits??(commits.has(i.pr!.head)?pullCommits(repo,i).length:1),
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private}}};
  }
  return {key,fetch:fetcher,calls,limits,hold,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,timelines,graphql,threads,jobLogs,actions,
@@ -451,6 +465,20 @@ export function fakeGitHub(){
    const sha=sha1('commit '+tree+parent);commits.set(sha,{tree,parents:[parent],message:'push'});
    refs.set(`${repoName} ${branch}`,sha);
    return sha;
+  },
+  // A pull request Kinetic's App opened from branch (kinetic/task-N): one commit per message on top of the base
+  // branch, changing no file, written by the App and verified unless an entry says otherwise. Returns its head.
+  kineticPull(repoName:string,number:number,branch:string,made:{message:string,author?:{login:string,type:string}|null,verified?:boolean}[],o:{title?:string,state?:'open'|'closed'}={}){
+   let parent=refs.get(`${repoName} main`)!;
+   const tree=commits.get(parent)!.tree;
+   for(const c of made){
+    const sha=sha1(`commit ${repoName} ${branch} ${parent} ${c.message}`);
+    commits.set(sha,{tree,parents:[parent],message:c.message,author:c.author===undefined?{login:'kinetic[bot]',type:'Bot',id:99}:c.author,verified:c.verified??true});
+    parent=sha;
+   }
+   refs.set(`${repoName} ${branch}`,parent);
+   items.get(repoName)!.push({number,title:o.title??`Fix: ${branch}`,labels:[],user:{id:99,login:'kinetic[bot]',type:'Bot'},pr:{head:parent,headRef:branch},...o.state?{state:o.state}:{}});
+   return parent;
   },
   // What GitHub would send for an item: a webhook payload.
   payload(action:string,repoName:string,number:number,extra:Record<string,unknown>={}){

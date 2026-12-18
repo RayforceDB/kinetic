@@ -49,6 +49,20 @@ const profile=(login:string)=>`[${login}](https://github.com/${login})`;
 const credit=(people:{login:string}[])=>people.length?people.map(p=>profile(p.login)).join(', '):'Kinetic contributors';
 export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
+// Why inherited credit (the co-authors of the pull requests a consolidation replaces) cannot be verified: a
+// commit Kinetic's App did not write or GitHub did not verify, a trailer no attempt on the hub accounts for,
+// a list of commits GitHub does not give whole, a head that moved while it was read. Nothing is written then.
+export class Provenance extends Error{}
+// A co-author trailer as trailer() writes it: the login, and the account in GitHub's noreply address.
+const coAuthor=/^Co-authored-by:\s*([A-Za-z0-9-]{1,39})\s*<(\d{1,15})\+([A-Za-z0-9-]{1,39})@users\.noreply\.github\.com>\s*$/i;
+// GitHub lists at most this many commits of a pull request (GET /pulls/N/commits).
+export const pullCommitsMax=250;
+// Adds people to a credit list, once per account, after those already in it.
+const plus=(list:{login:string,account:number}[],more:{login:string,account:number}[])=>{
+ const out=[...list],seen=new Set(list.map(p=>p.account));
+ for(const p of more)if(!seen.has(p.account)){seen.add(p.account);out.push(p)}
+ return out;
+};
 
 export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
  options:{delays?:number[],drafts?:Drafts}={}){
@@ -411,7 +425,15 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // pull request (no scope) does until an operator corrects it. Every match is named.
  // The Kinetic pull requests a draft's first publication replaces (draft_publish supersedes), by the
  // publishing task: they do not count as the issue's pull request while it opens, and close after.
- const superseding=new Map<number,Set<number>>();
+ // They are recorded with the publication (draft.publishing supersedes), so a retry after a failure (its timer,
+ // draft_publish again, the resumption at start) still replaces them, credits their writers and closes them.
+ function supersededBy(t:Task):number[]{
+  const d=t.kind==='issue'?drafts?.publishing(t):null;
+  if(!d)return [];
+  const e=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.publishing'}).filter(e=>e.data?.draft===d.id&&e.data?.task===t.id&&e.data?.sha===undefined).at(-1);
+  const list=e?.data?.supersedes;
+  return Array.isArray(list)?list.filter((n:unknown)=>Number.isSafeInteger(n)&&(n as number)>0):[];
+ }
  // The merged pull request an operator waived for the draft this task publishes, after the issue was reopened
  // (fixed-elsewhere.ts, draft_waive): checked again at each publication and retry, so a waiver that no longer
  // holds (another close or reopen, the draft published or closed) waives nothing.
@@ -421,11 +443,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  };
  function fixedByKinetic(t:Task):Skipped|null{
   // A consolidation that replaces an open one (draft_publish supersedes) is not a second pull request.
-  const replaced=superseding.get(t.id),w=waivedFor(t);
+  const replaced=new Set(supersededBy(t)),w=waivedFor(t);
   const all=fixingPulls(db,t.repo,t.number,[t.id]).filter(p=>{
    const n=/\/pull\/(\d+)$/.exec(p.pull_url)?.[1];
    if(w&&String(p.task)===w.task&&p.pull_url.toLowerCase()===w.pull_url.toLowerCase())return false;
-   return !(p.state==='open'&&n&&replaced?.has(Number(n)));
+   return !(p.state==='open'&&n&&replaced.has(Number(n)));
   });
   if(!all.length)return null;
   const one=all.length===1?all[0]!:null,n=one?/\/pull\/(\d+)$/.exec(one.pull_url)?.[1]:null;
@@ -450,8 +472,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // A pull request by anyone that says it fixes the issue: GitHub's timeline names those that mention it. The
   // one waived for this task's draft after a reopen is not another (the waiver is checked again here).
   try{
-   const w=waivedFor(t);
-   const one=(await timelineFixes(t.repo,t.number,[t.id],inst)??[]).find(p=>!(w&&p.url.toLowerCase()===w.pull_url.toLowerCase()));
+   const w=waivedFor(t),replaced=supersededBy(t).map(n=>`https://github.com/${t.repo}/pull/${n}`.toLowerCase());
+   const one=(await timelineFixes(t.repo,t.number,[t.id],inst)??[]).find(p=>!(w&&p.url.toLowerCase()===w.pull_url.toLowerCase())&&!replaced.includes(p.url.toLowerCase()));
    if(one)return new Skipped('fixed-elsewhere',`${one.url} (${one.state}) already fixes ${t.repo}#${t.number}`);
   }catch(e){log({level:'warn',job:'publish',task:t.id,timeline:String((e as Error)?.message??e).slice(0,200)})}
   return null;
@@ -524,6 +546,171 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const rev=d&&db.get<{n:number}>('draft_revision',{draft:d.id,task:t.id},{order:[['n','desc']],cols:['n']})?.n;
   return d&&rev?coord.draftContributors(d.id,0,rev):null;
  }
+ // The commits of a pull request, oldest first, as GitHub lists them: all of them or none. GitHub gives at most
+ // pullCommitsMax, 100 a page; a list shorter than the count the pull request reports, or that does not end at
+ // the head read with it, is refused (Provenance) rather than read as the whole.
+ async function pullCommits(inst:number,repo:string,number:number,pr:Record<string,any>):Promise<Record<string,any>[]>{
+  const total=pr.commits,head=record(pr.head)?.sha;
+  if(!Number.isSafeInteger(total)||total<1)throw new Provenance(`GitHub did not say how many commits ${repo}#${number} has`);
+  if(total>pullCommitsMax)throw new Provenance(`${repo}#${number} has ${total} commits, more than the ${pullCommitsMax} GitHub lists: its credit cannot be read whole`);
+  const out:Record<string,any>[]=[];
+  for(let page=1;out.length<total&&page<=Math.ceil(pullCommitsMax/100);page++){
+   const r=await call(inst,'GET',`/repos/${repo}/pulls/${number}/commits?per_page=100&page=${page}`,undefined,[200],bigBytes);
+   if(!Array.isArray(r.body))throw Error('Invalid commits response');
+   if(!r.body.length)break;
+   out.push(...r.body.map(c=>record(c)??{}));
+  }
+  if(out.length!==total)throw new Provenance(`GitHub listed ${out.length} of the ${total} commits of ${repo}#${number}: its credit cannot be read whole`);
+  if(typeof head!=='string'||out.at(-1)?.sha!==head)throw new Provenance(`${repo}#${number} moved while its commits were read (its head is not ${String(head).slice(0,12)} any more)`);
+  return out;
+ }
+ // The co-author trailers of a commit message: every Co-authored-by line, each as trailer() writes it, or (bad)
+ // the first line that is not.
+ const trailersOf=(message:unknown)=>{
+  const out:{login:string,account:number}[]=[];
+  for(const line of String(message??'').split('\n')){
+   if(!/^\s*co-authored-by\s*:/i.test(line))continue;
+   const m=coAuthor.exec(line.trim());
+   if(!m||m[1]!.toLowerCase()!==m[3]!.toLowerCase()||!Number.isSafeInteger(Number(m[2])))return {bad:line.trim().slice(0,200)};
+   out.push({login:m[1]!,account:Number(m[2])});
+  }
+  return {people:out};
+ };
+ // The credit a consolidation inherits (#110): the co-authors of the commits of the Kinetic pull requests it
+ // replaces, in their order, once per account. Each pull request must be the one Kinetic's task opened from this
+ // repository (on kinetic/task-N, with that task's pull_url); each of its commits written by the App that opened
+ // it (the pull request's author, a bot) and verified by GitHub; each trailer's login and account those of an
+ // attempt on the hub in this repository, both, not a name alone. Anything else is refused (Provenance), naming the
+ // commit: read only, nothing is written.
+ async function inherited(inst:number,repo:string,numbers:number[]):Promise<{login:string,account:number}[]>{
+  let out:{login:string,account:number}[]=[];
+  const project=db.get<{repo_id:number}>('projects',{full_name:ci(repo),installation_id:inst,active:1},{cols:['repo_id']});
+  const tasks=new Set(db.find<{id:number}>('task',{repo:ci(repo)},{cols:['id']}).map(t=>t.id));
+  for(const n of numbers){
+   const own=db.get<{id:number}>('task',{pull_url:ci(`https://github.com/${repo}/pull/${n}`)},{order:[['id','desc']],cols:['id']});
+   if(!own)throw new Provenance(`#${n} is not a pull request Kinetic opened in ${repo}`);
+   const got=await call(inst,'GET',`/repos/${repo}/pulls/${n}`,undefined,[200,404]);
+   const pr=got.status===200?record(got.body):null;
+   if(!pr)throw new Provenance(`${repo}#${n} is not a pull request GitHub knows`);
+   const head=record(pr.head),bot=record(pr.user);
+   const sameRepo=!!project&&[head,record(pr.base)].every(side=>record(side?.repo)?.id===project.repo_id&&String(record(side?.repo)?.full_name??'').toLowerCase()===repo.toLowerCase());
+   if(!sameRepo||head?.ref!==branchName(own.id))throw new Provenance(`${repo}#${n} is not on ${branchName(own.id)} of ${repo}, the branch Kinetic's task ${own.id} opened it from`);
+   if(typeof bot?.login!=='string'||!bot.login.endsWith('[bot]')||bot.type!=='Bot')throw new Provenance(`${repo}#${n} was not opened by Kinetic's App`);
+   for(const c of await pullCommits(inst,repo,n,pr)){
+    const sha=String(c.sha??'?'),author=record(c.author),verified=record(record(c.commit)?.verification)?.verified===true;
+    if(author?.type!=='Bot'||author.login!==bot.login||!verified)
+     throw new Provenance(`Commit ${sha} of ${repo}#${n} is not ${verified?'':'verified and '}written by Kinetic's App (${bot.login}): its credit cannot be verified`);
+    const t=trailersOf(record(c.commit)?.message);
+    if('bad' in t)throw new Provenance(`Commit ${sha} of ${repo}#${n} has a co-author trailer Kinetic did not write: ${t.bad}`);
+    for(const p of t.people){
+     const ok=db.find<{task:number,login:string}>('attempt',{account:p.account},{cols:['task','login']}).some(a=>tasks.has(a.task)&&a.login.toLowerCase()===p.login.toLowerCase());
+     if(!ok)throw new Provenance(`Commit ${sha} of ${repo}#${n} credits ${p.login} (account ${p.account}), whom no attempt on the hub in ${repo} matches`);
+    }
+    out=plus(out,t.people);
+   }
+  }
+  return out;
+ }
+ // The pull requests a draft's first publication replaced, closed after it opened, as draft.superseded recorded.
+ function supersession(draft:number){
+  const e=eventsOf(db,{type:'draft.superseded',data:like(`%"draft":${draft}%`)}).filter(e=>e.data?.draft===draft).at(-1);
+  return e?{closed:(e.data.closed??[]) as number[],failed:(e.data.failed??[]) as {number:number,error:string}[]}:null;
+ }
+ // After a consolidation's pull request opened (whichever try opened it): the pull requests it replaces close, each
+ // with a comment linking it, and draft.superseded records it, once.
+ async function retire(d:Draft,t:Task,url:string,replaced:number[],inst:number){
+  if(supersession(d.id))return;
+  const closed:number[]=[],failed:{number:number,error:string}[]=[];
+  for(const p of replaced){
+   try{
+    await call(inst,'POST',`/repos/${d.repo}/issues/${p}/comments`,{body:`Superseded by ${url}, which consolidates this work for ${d.repo}#${d.number}. Closed by Kinetic.`},[201]);
+    await call(inst,'PATCH',`/repos/${d.repo}/pulls/${p}`,{state:'closed'},[200]);
+    closed.push(p);
+   }catch(e){failed.push({number:p,error:String((e as Error)?.message??e).slice(0,200)})}
+  }
+  const by=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.publishing'}).filter(e=>e.data?.draft===d.id&&e.data?.task===t.id).at(-1)?.data?.by??{};
+  store.write(emit=>emit('draft.superseded',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,pull_url:url,closed,failed,by},false));
+ }
+
+ // draft_credit (#110): the co-authors of the pull requests a published consolidation replaced (draft.superseded)
+ // that its pull request's commits do not carry yet, added as one commit on its branch that changes no file: its
+ // tree is its parent's, its parent the head Kinetic last wrote (pushed_sha), its message closes nothing and
+ // carries only the missing trailers. The title, description, scope and every earlier commit stay as they are;
+ // checks run again at the new head, as on any push, before automerge can merge it. Refused as stale, nothing
+ // written, when the pull request is closed or merged or its branch or head is not pushed_sha; refused when the
+ // credit cannot be verified (inherited). The commit is recorded (draft.credit_prepared) before the branch
+ // moves: a retry after a lost answer finds it there and writes no second one. Nothing missing: already.
+ async function creditDraft(repo:string,number:number,why:string,by:Record<string,unknown>){
+  if(!drafts)throw new Refused('invalid','Drafts are not available');
+  if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+  const d0=liveDraft(db,repo,number);
+  if(!d0)throw new Refused('not-found',`${repo}#${number} has no draft`);
+  const inst=installation(d0.repo);
+  if(inst===null)throw new Refused('invalid','The project is not registered');
+  return serial(`${d0.repo.toLowerCase()}#${d0.number}`,async()=>{
+   const d=draftById(db,d0.id);
+   if(!d||d.state!=='published'||!d.pull_url||!d.pull_task||!d.pushed_sha)throw new Refused('invalid',`The draft of ${d0.repo}#${d0.number} has no pull request Kinetic wrote yet`);
+   const sources=[...new Set([...supersession(d.id)?.closed??[],...(supersession(d.id)?.failed??[]).map(f=>f.number)])];
+   if(!sources.length)throw new Refused('invalid',`${d.pull_url} replaced no pull requests (no draft.superseded): there is no inherited credit to add`);
+   const pullNo=Number(/\/pull\/(\d+)$/.exec(d.pull_url)?.[1]),branch=branchName(d.pull_task),base={repo:d.repo,number:d.number,draft:d.id,pull_url:d.pull_url};
+   const read=async()=>{
+    const got=await call(inst,'GET',`/repos/${d.repo}/pulls/${pullNo}`,undefined,[200,404]);
+    const pr=got.status===200?record(got.body):null;
+    if(!pr||pr.state!=='open'||pr.merged===true)throw new Refused('stale',`${d.pull_url} is ${pr?.merged===true?'merged':pr?'closed':'gone'}: Kinetic adds credit only to an open pull request`);
+    if(record(pr.head)?.ref!==branch)throw new Refused('stale',`${d.pull_url} is not on ${branch}`);
+    const at=await call(inst,'GET',`/repos/${d.repo}/git/ref/heads/${branch}`,undefined,[200,404]);
+    const live=record(record(at.body)?.object)?.sha;
+    return {pr,live:typeof live==='string'?live:null,head:String(record(pr.head)?.sha??'')};
+   };
+   const landed=(sha:string,credited:{login:string,account:number}[],already:boolean)=>store.write(emit=>{
+    db.update('draft',{id:d.id},{pushed_sha:sha,updated_at:store.now()});
+    emit('draft.credited',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,sources,credited,why,by},false);
+    const t=coord.task(d.pull_task!);
+    if(t){
+     const room=ensureRoom(emit,store,t);
+     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:`Credit added to ${d.pull_url} as ${sha.slice(0,12)} (no file changed): ${credited.map(p=>profile(p.login)).join(', ')}, writers of ${sources.map(n=>`#${n}`).join(', ')} it replaced. Its checks run again at the new head. Why: ${why}`,mentions:[],...itemOf(room)?{task:t.id}:{}},false);
+    }
+    return {...base,credited:credited.map(p=>p.login),sha,url:`${d.pull_url}/commits/${sha}`,...already?{already:true}:{}};
+   });
+   const prepared=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.credit_prepared'}).filter(e=>e.data?.draft===d.id&&e.data?.parent===d.pushed_sha).at(-1)?.data as {sha:string,credited:{login:string,account:number}[]}|undefined;
+   let now=await read();
+   // An earlier try whose ref update landed but whose answer was lost: recorded, nothing written.
+   if(prepared&&now.live===prepared.sha&&now.head===prepared.sha)return landed(prepared.sha,prepared.credited,true);
+   if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)
+    throw new Refused('stale',`${d.pull_url} is at ${(now.live??now.head??'nothing').slice(0,12)}${now.live!==now.head?` (its pull request at ${now.head.slice(0,12)})`:''}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: nothing was written`);
+   let credit:{login:string,account:number}[];
+   try{
+    const want=await inherited(inst,d.repo,sources);
+    const have=new Set<number>();
+    for(const c of await pullCommits(inst,d.repo,pullNo,now.pr)){
+     const t=trailersOf(record(c.commit)?.message);
+     if('bad' in t)throw new Provenance(`Commit ${String(c.sha)} of ${d.pull_url} has a co-author trailer Kinetic did not write: ${t.bad}`);
+     for(const p of t.people)have.add(p.account);
+    }
+    credit=want.filter(p=>!have.has(p.account));
+   }catch(e){if(e instanceof Provenance)throw new Refused('invalid',e.message);throw e}
+   if(!credit.length)return {...base,already:true,credited:[],sha:d.pushed_sha};
+   const same=(a:{account:number}[],b:{account:number}[])=>a.map(p=>p.account).join()===b.map(p=>p.account).join();
+   let made=prepared&&same(prepared.credited,credit)?prepared.sha:null;
+   if(!made){
+    const parent=record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${d.pushed_sha}`,undefined,[200])).body);
+    const tree=record(parent?.tree)?.sha;
+    if(typeof tree!=='string')throw Error('Invalid commit response');
+    const message=[`Credit the writers of ${sources.map(n=>`#${n}`).join(', ')}, which this replaces (follow-up to #${d.number})`,'',
+     `Kinetic adds the co-authors of the pull requests this consolidation replaced, task ${d.pull_task}. No file changes.`,'',...credit.map(trailer)].join('\n');
+    const sha=record((await call(inst,'POST',`/repos/${d.repo}/git/commits`,{message,tree,parents:[d.pushed_sha]})).body)?.sha;
+    if(typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))throw Error('Invalid commit response');
+    made=sha;
+    store.write(emit=>emit('draft.credit_prepared',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,credited:credit},false));
+    // Preparing it took time: the branch must still be where Kinetic left it.
+    now=await read();
+    if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)throw new Refused('stale',`${d.pull_url} moved while the credit was written; nothing was pushed (commit ${sha.slice(0,12)} is on no branch)`);
+   }
+   const moved=await call(inst,'PATCH',`/repos/${d.repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422]);
+   if(moved.status===200||moved.status===201||(await read()).live===made)return landed(made,credit,false);
+   throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while the credit was written; Kinetic does not overwrite work pushed since`);
+  });
+ }
  async function run(id:number,mode:Mode,force:boolean){
   const t=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
@@ -571,7 +758,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(inst===null)return fail('The project is not registered');
   // A draft's first publication proposes its whole patch (every revision so far): it credits every
   // writer of the revisions it publishes, not only the one that wrote the last (drafts.ts).
-  const people=draftPeople(t)??coord.contributors(id);
+  let people=draftPeople(t)??coord.contributors(id);
   try{
    if(prior){
     // Recover a lost response for the old commit, never retry its ref update
@@ -640,11 +827,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     // while its pull request is open); task_republish with force overrides.
     const dup=force?null:fixedByKinetic(t);
     if(dup)return skip(t,dup);
+    // A consolidation (draft_publish supersedes) also credits the writers of the pull requests it replaces,
+    // after its own, once per account: read from their commits and verified before anything is written.
+    const replaced=supersededBy(t);
+    if(replaced.length)people=plus(people,await inherited(inst,t.repo,replaced));
     try{
      const d=drafts?.publishing(t);
      const scope=scopeOf(t),opened=await openPull(t,inst,people,force,scope,d?await draftLines(d):[]);
      pull=opened.url;
      savePull(t,pull,opened.fresh,scope,opened.sha);
+     if(d&&replaced.length)await retire(d,t,pull,replaced,inst);
      if(opened.residual){
       detail='**Note:** this is partial work, but its pull request (opened by an earlier attempt) or its branch\'s commit still has a closing keyword for the issue. Reword it before merging, or the issue will close.';
       log({level:'warn',job:'publish',task:id,residual:'partial work, but its pull request or commit from an earlier attempt still closes the issue'});
@@ -757,9 +949,17 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // Pull requests this consolidation replaces: Kinetic's own, open, in the same repository. They do not
   // block it as fixed-elsewhere; every other blocker does.
   const replaced=[...new Set(supersedes)];
+  const last=latestRevision(db,d.id)!;
+  // A first publication that failed is retried with the pull requests it was recorded to replace: draft_publish
+  // again need not name them, and may not name others (its branch's commit already carries their credit).
+  if(d.state==='open'&&d.pull_task===last.task){
+   const t=coord.task(last.task),was=t&&!t.pull_url?supersededBy(t):[];
+   if(was.length&&!replaced.length)replaced.push(...was);
+   else if(was.length&&[...was].sort().join()!==[...replaced].sort().join())
+    throw new Refused('invalid',`The publication of task ${last.task} in progress replaces ${was.map(n=>`#${n}`).join(', ')}; supersedes cannot change before it opens its pull request`);
+  }
   const blocking=st.blockers.filter(b=>!(b.kind==='fixed-elsewhere'&&b.pull_state==='open'&&d.state==='open'
    &&replaced.some(n=>b.pull_url.toLowerCase()===`https://github.com/${d.repo}/pull/${n}`.toLowerCase())));
-  const last=latestRevision(db,d.id)!;
   const say=(text:string)=>store.write(emit=>{
    const t=coord.task(last.task);
    const room=t?ensureRoom(emit,store,t):itemRoom(d.repo,d.number);
@@ -775,31 +975,27 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }
   if(blocking.length)throw new Refused('invalid',`The draft of ${d.repo}#${number} is not ready at revision ${st.revision}: ${blocking.map(b=>b.detail).join('; ')}`);
   if(d.state==='open'){
+   // The replaced pull requests' credit is verified before anything is recorded or written.
+   if(replaced.length){
+    const inst=app?installation(d.repo):null;
+    if(inst===null)throw new Refused('invalid',app?'The project is not registered':'This hub does not act as a GitHub App');
+    try{await inherited(inst,d.repo,replaced)}
+    catch(e){if(e instanceof Provenance||e instanceof GitHubError)throw new Refused('invalid',e.message);throw e}
+   }
    store.write(emit=>{
     db.update('draft',{id:d.id},{pull_task:last.task,updated_at:store.now()});
-    emit('draft.publishing',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:last.n,task:last.task,why,by},false);
+    emit('draft.publishing',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:last.n,task:last.task,why,by,...replaced.length?{supersedes:replaced}:{}},false);
    });
    // The task's own publication, from the start: its tries reset, as task_republish does.
    const id=last.task;
    clearTimeout(retries.get(id));retries.delete(id);
    store.write(()=>db.update('task',{id},{publish_tries:0}));
    for(let r=running.get(id);r;r=running.get(id))await r.p;
-   if(replaced.length)superseding.set(id,new Set(replaced));
-   try{await publish(id,'explicit')}finally{superseding.delete(id)}
+   await publish(id,'explicit');
    const n=coord.task(id)!;
    if(!n.pull_url)return {repo:d.repo,number,revision:last.n,published:false,task:String(id),...n.publish_error?{error:n.publish_error}:{},...retries.has(id)?{retrying:true}:{}};
-   // The replaced pull requests close, each with a word pointing at the consolidation.
-   const closed:number[]=[],failed:{number:number,error:string}[]=[];
-   const inst=replaced.length&&app?installation(d.repo):null;
-   for(const p of replaced){
-    if(inst===null){failed.push({number:p,error:'no GitHub App installation'});continue}
-    try{
-     await call(inst,'POST',`/repos/${d.repo}/issues/${p}/comments`,{body:`Superseded by ${n.pull_url}, which consolidates this work for ${d.repo}#${d.number}. Closed by Kinetic.`},[201]);
-     await call(inst,'PATCH',`/repos/${d.repo}/pulls/${p}`,{state:'closed'},[200]);
-     closed.push(p);
-    }catch(e){failed.push({number:p,error:String((e as Error)?.message??e).slice(0,200)})}
-   }
-   if(replaced.length)store.write(emit=>emit('draft.superseded',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,pull_url:n.pull_url,closed,failed,by},false));
+   // The replaced pull requests closed after it opened (retire), each with a word pointing at the consolidation.
+   const sup=replaced.length?supersession(d.id):null,closed:number[]=sup?.closed??[],failed:{number:number,error:string}[]=sup?.failed??[];
    say(`Draft revision ${last.n} published as ${n.pull_url}. Why: ${why}`+(closed.length?` It supersedes ${closed.map(x=>`#${x}`).join(', ')}, closed with a link to it.`:'')
     +(failed.length?` Could not close ${failed.map(f=>`#${f.number} (${f.error})`).join(', ')}: close them by hand.`:''));
    return {repo:d.repo,number,revision:last.n,published:true,kind:'pull_request',pull_url:n.pull_url,task:String(last.task),...replaced.length?{superseded:closed,...failed.length?{not_closed:failed}:{}}:{}};
@@ -849,7 +1045,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  const api={
-  publish,publishDraft,refreshed,
+  publish,publishDraft,creditDraft,refreshed,
   // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
   async timelineFixes(repo:string,number:number,own:number[]){
    if(!app)throw Error('This hub does not act as a GitHub App');
