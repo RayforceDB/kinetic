@@ -14,8 +14,37 @@ concurrency:
   group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 jobs:
+  # Rayforce's library for a hub run from the binary, built from the source rayforce.json pins
+  # (scripts/rayforce.sh) on each platform natively, in Debian 12 so it asks no newer glibc.
+  rayforce:
+    name: Rayforce ${{ matrix.arch }}
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.runner }}
+    container: mirror.gcr.io/library/debian:bookworm
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - {arch: x64, runner: ubuntu-24.04, march: x86-64-v2}
+          - {arch: arm64, runner: ubuntu-24.04-arm, march: armv8-a}
+    steps:
+      - name: Build tools
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git make gcc libc6-dev
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          sh scripts/rayforce.sh "$RUNNER_TEMP/rayforce" ${{ matrix.march }}
+          mkdir -p out && cp "$RUNNER_TEMP/rayforce/librayforce.so" "out/librayforce-linux-${{ matrix.arch }}.so"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: librayforce-linux-${{ matrix.arch }}
+          path: out/librayforce-linux-${{ matrix.arch }}.so
+          if-no-files-found: error
   release:
     name: Build and publish
+    needs: rayforce
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -36,20 +65,14 @@ jobs:
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match package.json $version"; exit 1; }
       - name: Rayforce
         run: sh scripts/rayforce.sh "$HOME/.cache/kinetic/rayforce" x86-64-v2
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          platforms: arm64
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-      # Rayforce's library for a hub run from the binary, by the image's own rayforce stage.
+          pattern: librayforce-linux-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/rayforce-libs
       - name: Rayforce libraries
         run: |
-          docker buildx build --platform linux/amd64,linux/arm64 -f packaging/hub/Dockerfile --target rayforce \
-            --output type=local,dest="$RUNNER_TEMP/rayforce" .
-          mkdir -p "$RUNNER_TEMP/rayforce-libs"
-          cp "$RUNNER_TEMP/rayforce/linux_amd64/out/librayforce.so" "$RUNNER_TEMP/rayforce-libs/librayforce-linux-x64.so"
-          cp "$RUNNER_TEMP/rayforce/linux_arm64/out/librayforce.so" "$RUNNER_TEMP/rayforce-libs/librayforce-linux-arm64.so"
+          ls -l "$RUNNER_TEMP/rayforce-libs"
           echo "KINETIC_RAYFORCE_LIBS=$RUNNER_TEMP/rayforce-libs" >> "$GITHUB_ENV"
       - name: Check
         run: |
