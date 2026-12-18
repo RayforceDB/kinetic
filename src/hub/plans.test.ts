@@ -68,5 +68,16 @@ test('a planned step is given once what it waits for is done or closed; the back
   await h.webhook('issues',gh.payload('closed',repo,2,{sender:erin}));
   await until(()=>h.db.get<{state:string}>('plan',{id:Number(gone.plan.slice(5))})?.state==='cancelled');
   expect(live(4)).toEqual([]);
+  // "After #10 merges": a pull request closed without merging lets nothing go; the step is refused and the lead told.
+  for(const [n,merged] of [[10,0],[11,1]] as const)h.db.insert('item',{repo,number:n,kind:'pr',title:`PR ${n}`,labels:'[]',state:'closed',merged,draft:0,url:`https://github.com/${repo}/pull/${n}`,updated_at:Date.now()});
+  items.push({number:5,title:'After the PRs',labels:[],user:erin});
+  await h.webhook('issues',gh.payload('opened',repo,5,{sender:erin}));
+  const unmerged=await h.tool(lead,'item_plan',{repo,number:5,role:'triage',why:'After #10 merges.',after:[`${repo}#10`]});
+  await until(()=>h.db.get<{state:string}>('plan',{id:Number(unmerged.plan.slice(5))})?.state==='refused');
+  expect(h.db.get<{detail:string}>('plan',{id:Number(unmerged.plan.slice(5))})!.detail).toContain(`item:${repo}#10 closed without merging`);
+  expect(live(5)).toEqual([]);
+  const merged=await h.tool(lead,'item_plan',{repo,number:5,role:'triage',why:'After #11 merges.',after:[`${repo}#11`]});
+  await until(()=>live(5).length===1);
+  expect(h.db.get<{state:string}>('plan',{id:Number(merged.plan.slice(5))})!.state).toBe('opened');
  }finally{await h.stop()}
 });

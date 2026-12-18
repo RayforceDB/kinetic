@@ -8,6 +8,7 @@ import {tokenScope} from './tokens';
 import type {ProjectSwitch} from './projects';
 import type {Findings} from './findings';
 import {oneOf} from './rdb';
+import {correctScope,scopeCorrectable,type CorrectableScope} from './fixed-elsewhere';
 
 // The lead proposes roles; operators decide (HUB.md, Roles; design/room-first.md E). A role is a
 // lasting way of working, so a lead token's role_define (MCP, or role.define on the bus) defines
@@ -22,17 +23,22 @@ import {oneOf} from './rdb';
 // The lead proposes filing a finding as an issue the same way (HUB.md, Findings): approve files it, as the
 // operator's change; nothing is filed without that answer.
 
+// The lead proposes correcting a legacy pull request's scope the same way (HUB.md, Fixed elsewhere): approve
+// records it (task_scope_correct, with all its checks again) as the operator's change.
+
 export const PROPOSALS_ROOM='#operators';
 export type RoleProposal={name:string,prompt:string,project?:string|null,requires?:string[],model?:Tier|null,effort?:Effort|null,why?:string};
 export type ProjectProposal={kind:'project',repo:string,active:boolean,why?:string};
 export type FindingProposal={kind:'finding',finding:number,repo:string,title:string,why?:string};
-const decidedType='role.proposal.decided',projectDecided='project.proposal.decided',findingDecided='finding.proposal.decided';
-const decidedTypes=[decidedType,projectDecided,findingDecided];
+export type ScopeProposal={kind:'scope',task:number,repo:string,number:number,pull_url:string,scope:CorrectableScope,why:string};
+const decidedType='role.proposal.decided',projectDecided='project.proposal.decided',findingDecided='finding.proposal.decided',scopeDecided='scope.proposal.decided';
+const decidedTypes=[decidedType,projectDecided,findingDecided,scopeDecided];
+type Proposal=RoleProposal|ProjectProposal|FindingProposal|ScopeProposal;
 
 export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Access,switcher?:ProjectSwitch,filer?:Findings){
  const {db}=store;
  // The same proposal still open: the question that asks it.
- const open=(p:RoleProposal|ProjectProposal|FindingProposal)=>{
+ const open=(p:Proposal)=>{
   const want=JSON.stringify(p);
   const asks=db.all<{seq:number,data:string}>(`(select {from: (select {from: $event where: (and (== subject @room) (== type @type))}) where: (== (.json.get data "kind") @kind) seq: seq data: data})`,
    {room:PROPOSALS_ROOM,type:'room.message',kind:'question'}).filter(e=>{const x=JSON.parse(e.data).proposal;return x!==undefined&&x!==null&&JSON.stringify(x)===want});
@@ -93,10 +99,22 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   if(!operator(from))return;
   const q=rooms.message(e.data.reply_to);
   if(!q||q.kind!=='question')return;
-  const asked=store.since(q.seq-1,1)[0]?.data?.proposal as RoleProposal|ProjectProposal|FindingProposal|undefined;
+  const asked=store.since(q.seq-1,1)[0]?.data?.proposal as Proposal|undefined;
   if(!asked||db.exists('event',{type:oneOf(decidedTypes),subject:String(q.seq)}))return;
   const approve=/^\s*approve\b/i.test(String(e.data.text??''));
   const by=from.kind==='person'?{login:String(from.login)}:{token:String(from.name),scope:'operator'};
+  if((asked as ScopeProposal).kind==='scope'){
+   const proposal=asked as ScopeProposal;
+   const say=(text:string)=>store.write(emit=>{emit('room.message',PROPOSALS_ROOM,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',text,mentions:[]},false)});
+   let outcome:string;
+   if(!approve)outcome='denied';
+   else try{correctScope(store,{task:proposal.task,pull_url:proposal.pull_url,scope:proposal.scope,why:proposal.why,by:{...by,proposed:String(q.from.name??'the lead')}});outcome='corrected'}
+   catch(err){outcome=`refused: ${(err as Error).message}`.slice(0,500)}
+   store.write(emit=>{emit(scopeDecided,String(q.seq),{task:proposal.task,pull_url:proposal.pull_url,scope:proposal.scope,outcome,by},false)});
+   say(outcome==='corrected'?`Task ${proposal.task}'s pull request ${proposal.pull_url} is recorded as partial work (${proposal.scope}), as approved.`
+    :outcome==='denied'?`Task ${proposal.task}'s scope stays as it is: denied.`:`Task ${proposal.task}'s scope could not be corrected (${outcome}).`);
+   return;
+  }
   if((asked as FindingProposal).kind==='finding'){
    const proposal=asked as FindingProposal;
    const say=(text:string)=>store.write(emit=>{emit('room.message',PROPOSALS_ROOM,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',text,mentions:[]},false)});
@@ -162,7 +180,19 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   const q=rooms.ask(who,PROPOSALS_ROOM,'operators',text,{options:['approve','deny'],proposal});
   return {proposed:true,request:q.seq,room:PROPOSALS_ROOM};
  }
+ // The lead asks the operators to record a legacy pull request as partial work. Nothing changes until one approves.
+ function proposeScope(who:Speaker,p:{task:number,pull_url:string,scope:CorrectableScope,why:string}):{proposed:true,request:number,room:string,already?:true}{
+  const t=scopeCorrectable(db,p);
+  const proposal:ScopeProposal={kind:'scope',task:t.id,repo:t.repo,number:t.number,pull_url:t.pull_url!,scope:p.scope,why:p.why.slice(0,500)};
+  const had=open(proposal);
+  if(had!==null)return {proposed:true,request:had,room:PROPOSALS_ROOM,already:true};
+  store.write(emit=>createRoom(emit,store,PROPOSALS_ROOM,false));
+  const text=[`The lead (${who.kind==='lead'?who.name:'a token'}) proposes recording ${t.pull_url} (task ${t.id}) as partial work (${p.scope}), not a fix of ${t.repo}#${t.number}: it then no longer blocks publishing a fix of the issue. Nothing changes on GitHub.`,
+   `Why: ${p.why.slice(0,500)}`,'','Answer approve to record it, or deny.'].join('\n');
+  const q=rooms.ask(who,PROPOSALS_ROOM,'operators',text,{options:['approve','deny'],proposal});
+  return {proposed:true,request:q.seq,room:PROPOSALS_ROOM};
+ }
  store.listen(e=>{try{decide(e)}catch{}});
- return {propose,proposeProject,proposeFinding};
+ return {propose,proposeProject,proposeFinding,proposeScope};
 }
 export type Proposals=ReturnType<typeof proposals>;

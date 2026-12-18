@@ -1,6 +1,6 @@
 import {ci,oneOf,type Rdb} from './rdb';
 import type {Store} from './store';
-import {GraphError,itemRef,parseRef,planRef,type Graph} from './graph';
+import {GraphError,itemOf,itemRef,parseRef,planRef,type Graph} from './graph';
 import {createRoom,itemRoom} from './rooms';
 import {LEAD_WIRE} from '../shared/bus';
 
@@ -9,7 +9,8 @@ import {LEAD_WIRE} from '../shared/bus';
 // for (items, tasks, other planned steps). The hub gives it itself, through item_give with all its checks,
 // as soon as nothing open blocks it: "the fix for #12 after #10 merges", "docs once task:345 is done",
 // "a review of #7 after the fix of #6". What waits for a planned step waits until the task it opened is
-// done. A step whose item closes is cancelled; one item_give refuses is kept, refused, with why, and the
+// done. A step that waits for a pull request waits for it to merge: one closed without merging lets
+// nothing go, the step is kept refused and the lead is told. A step whose item closes is cancelled; one item_give refuses is kept, refused, with why, and the
 // lead is told in the item's room. Only the frontier is planned: never chains made up to fill capacity.
 
 export type Plan={id:number,repo:string,number:number,role:string,args:Record<string,unknown>,why:string,by:string,created_at:number,
@@ -72,8 +73,15 @@ export function plans(store:Store,kg:Graph,give:Give,log:(line:Record<string,unk
   for(const p of ready){
    const item=db.get<{state:string}>('item',{repo:ci(p.repo),number:p.number},{cols:['state']});
    if(item&&item.state!=='open'){cancelNow(p.id,`${p.repo}#${p.number} is ${item.state}`,'hub');continue}
+   // "After #10 merges": a pull request it waited for that closed without merging lets it go nowhere.
+   const unmerged=db.find<{src:string}>('edge',{dst:planRef(p.id),kind:'blocks'},{cols:['src']}).flatMap(x=>{
+    const i=itemOf(x.src);if(!i)return [];
+    const pr=db.get<{kind:string,state:string,merged:number}>('item',{repo:ci(i.repo),number:i.number},{cols:['kind','state','merged']});
+    return pr&&pr.kind==='pr'&&pr.state!=='open'&&!pr.merged?[x.src]:[];
+   });
    let r:{task:number}|{refused:string};
-   try{r=await give(p)}catch(e){r={refused:String((e as Error)?.message??e).slice(0,500)}}
+   if(unmerged.length)r={refused:`${unmerged.join(', ')} closed without merging, and the step waited for ${unmerged.length===1?'it':'them'} to merge`};
+   else try{r=await give(p)}catch(e){r={refused:String((e as Error)?.message??e).slice(0,500)}}
    store.write(emit=>{
     if(!db.exists('plan',{id:p.id,state:'planned'}))return;
     if('task' in r){

@@ -76,8 +76,9 @@ test('a room settles when its work is over: out of the list, closed to agents; a
   // Its agent's speaker no longer posts there.
   const agent={kind:'agent' as const,login:'worker',account:501,task:id,attempt:1,key:'a'};
   expect(()=>h.hub.rooms.post(agent,room,'one more thing')).toThrow(RoomError);
-  // The lead only to address a person, which wakes it; the person's answer keeps it awake until the lead answers.
-  await expect(h.tool(lead,'room_post',{room,text:'Status: all done.'})).rejects.toThrow('has settled');
+  // The lead posts there: a note stays history (the room stays settled); a question to a person wakes it.
+  await h.tool(lead,'room_post',{room,text:'Status: all done.'});
+  expect(settledOf(h,room)).not.toBeNull();
   // The lead's note that only mentions someone wakes nothing; its question to a person does.
   await h.tool(lead,'room_post',{room,text:'@maint fyi: the release notes are drafted.'});
   expect(settledOf(h,room)).not.toBeNull();

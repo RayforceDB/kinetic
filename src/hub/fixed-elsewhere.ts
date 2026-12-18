@@ -42,9 +42,8 @@ export const correctableScopes=['tests','docs','docs-tests','part'] as const;
 export type CorrectableScope=typeof correctableScopes[number];
 const eventsOf=(db:Rdb,type:string,subject?:string)=>db.find<{data:string}>('event',subject===undefined?{type}:{type,subject},{order:'seq',cols:['data']})
  .map(e=>JSON.parse(e.data) as Record<string,any>);
-export function correctScope(store:Store,a:{task:number,pull_url:string,scope:CorrectableScope,why:string,by:Record<string,unknown>}){
- const {db}=store;
- return store.write(emit=>{
+/** The task whose scope may be corrected, or Refused with why: what correctScope checks, also before a lead's proposal (proposals.ts). */
+export function scopeCorrectable(db:Rdb,a:{task:number,pull_url:string}):Task{
   const t=db.get<Task>('task',{id:a.task});
   if(!t)throw new Refused('not-found',`No task ${a.task}`);
   if(t.kind!=='issue'||t.parent!==null)throw new Refused('invalid',`Task ${t.id} is not a top-level task on an issue: only an issue's pull request has a scope`);
@@ -70,6 +69,12 @@ export function correctScope(store:Store,a:{task:number,pull_url:string,scope:Co
   const writing=pull===null?undefined:db.find<{id:number,role:string}>('task',{repo:ci(m![1]!),number:pull,kind:'pr',state:oneOf(['open','assigned','waiting'])},
    {order:'id',cols:['id','role']}).find(w=>isWriter(w.role));
   if(writing)throw new Refused('invalid',`Task ${writing.id}, a writer on ${t.pull_url}, is still working and may push a correction: try again once it is done; nothing written`);
+  return t;
+}
+export function correctScope(store:Store,a:{task:number,pull_url:string,scope:CorrectableScope,why:string,by:Record<string,unknown>}){
+ const {db}=store;
+ return store.write(emit=>{
+  const t=scopeCorrectable(db,a);
   const set=db.update('task',{id:t.id,scope:null,pull_url:t.pull_url,closed_at:null},{scope:a.scope});
   if(set!==1)throw new Refused('stale',`Task ${t.id} changed meanwhile; nothing written`);
   const data={task:String(t.id),repo:t.repo,number:t.number,pull_url:t.pull_url,from:null,to:a.scope,why:a.why,by:a.by};
@@ -78,7 +83,7 @@ export function correctScope(store:Store,a:{task:number,pull_url:string,scope:Co
   const room=itemRoom(t.repo,t.number);
   createRoom(emit,store,room,false);
   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:[],task:t.id,
-   text:`Task ${t.id}'s pull request ${t.pull_url} is recorded as partial work (${a.scope}), not a fix of ${t.repo}#${t.number}, corrected by ${String(a.by.token??'an operator')}. `+
+   text:`Task ${t.id}'s pull request ${t.pull_url} is recorded as partial work (${a.scope}), not a fix of ${t.repo}#${t.number}, corrected by ${String(a.by.login??a.by.token??'an operator')}${a.by.proposed?`, as the lead (${String(a.by.proposed)}) proposed`:''}. `+
     `Nothing changed on GitHub; it no longer blocks publishing a fix of the issue.\n\nWhy: ${a.why}`},false);
   return {task:String(t.id),pull_url:t.pull_url,from:null,to:a.scope,remaining:fixingPulls(db,t.repo,t.number,[]).map(p=>({...p,task:String(p.task)}))};
  });

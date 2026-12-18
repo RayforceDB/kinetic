@@ -32,7 +32,7 @@ export function parseRef(text:string):Ref|null{
  const p=planRe.exec(s);if(p)return planRef(Number(p[1]));
  return null;
 }
-const itemOf=(ref:Ref)=>{const m=itemRe.exec(ref);return m?{repo:m[1]!,number:Number(m[2])}:null};
+export const itemOf=(ref:Ref)=>{const m=itemRe.exec(ref);return m?{repo:m[1]!,number:Number(m[2])}:null};
 const taskOf=(ref:Ref)=>{const m=taskRe.exec(ref);return m?Number(m[1]):null};
 export const planOf=(ref:Ref)=>{const m=planRe.exec(ref);return m?Number(m[1]):null};
 

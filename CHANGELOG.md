@@ -3,6 +3,19 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **The lead proposes scope corrections.** A legacy pull request a person
+  confirmed is partial work used to need an operator's token to record
+  (`task_scope_correct`): a lead that found one could only ask, and the
+  operator's "yes" changed nothing. From the lead it is now a proposal on
+  the operators' "Needs you"; approve records it, as theirs.
+- **"After #10 merges" means merges.** A planned step that waits for a
+  pull request no longer goes when the pull request is closed without
+  merging: it is kept refused and the lead is told.
+- **The lead posts in settled rooms.** Its notes there stay history (the
+  room stays settled); only agents of ended work are kept out.
+
 ## 1.11.3
 
 - **The board loads what it shows, not everything.** Every page used to
