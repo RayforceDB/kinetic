@@ -20,6 +20,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   verdicts, running writers and approvals given before the reopen keep
   `draft_status` not ready and `draft_publish` refused. The publication and
   its retries check the waiver again.
+- **Notifications.** The board's tab shows how many things are for you in
+  its title, with a dot on its icon, and the bell beside your avatar turns
+  on the system's notifications: the lead's reply, a mention, a question or
+  an approval for you, the lead's model failing. You hear of them while the
+  board is in another tab, and a click opens the room. The lead's replies
+  in your conversation with it now count as unread.
+- **When the lead's model fails, you see why.** The lead's kit
+  (kinetic-brain 1.16.0) reads its body's journal and tells the hub when its
+  model's provider fails (a usage or rate limit, a refused key, an outage)
+  and when it answers again (`lead.status`). The conversation with the lead
+  and the state under your message say the lead cannot answer now, why, and
+  when it tries next, instead of "Waiting for the lead".
 
 ## 1.11.4
 

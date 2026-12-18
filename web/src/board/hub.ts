@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import type { Card, Choice, Column, Counts, HubEvent, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting, WorkQuery } from "./types";
+import type { Card, Choice, Column, Counts, HubEvent, LeadStatus, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting, WorkQuery } from "./types";
 
 // The board's one connection to its hub: the bus on this origin. The first
 // paint comes from `snapshot`; after that every change arrives as an event, so
@@ -34,6 +34,8 @@ export type State = {
   leadWho: { name?: string; github?: string };
   /** The lead's last tool call (lead.activity): when, and which tool. */
   leadActivity: { at: number; tool: string } | null;
+  /** Whether the lead's model answers now (lead.status), as its kit tells; null when it never said. */
+  leadStatus: LeadStatus | null;
   error: string | null;
 };
 
@@ -55,6 +57,7 @@ const empty = (): State => ({
   lead: false,
   leadWho: {},
   leadActivity: null,
+  leadStatus: null,
   error: null,
 });
 
@@ -112,6 +115,13 @@ export function useHub(): State {
     },
     () => state,
   );
+}
+
+/** The board's state now, and a call after each change (notify.ts: outside React). */
+export const currentState = (): State => state;
+export function watchState(fn: () => void) {
+  watchers.add(fn);
+  return () => watchers.delete(fn);
 }
 
 /** Hear every event the hub sends this board (views use it for their own detail). */
@@ -309,8 +319,10 @@ function apply(e: HubEvent) {
       // Unread counts what addresses the viewer; anything else by others is only new.
       const repo = repoOfRoom(r);
       const to = addressing(m, repo);
+      // A person's own conversation with the lead: whatever comes there is for them (unread; not "Needs you").
+      const own = !!state.viewer.login && e.subject === `#lead/${state.viewer.login.toLowerCase()}`;
       const ahead = e.seq > (r.seen ?? 0);
-      const read = mine ? { seen: e.seq, unread: 0, new: false } : ahead ? { unread: (r.unread ?? 0) + (to ? 1 : 0), new: true } : {};
+      const read = mine ? { seen: e.seq, unread: 0, new: false } : ahead ? { unread: (r.unread ?? 0) + (to || own ? 1 : 0), new: true } : {};
       rooms.set(e.subject, { ...r, ...read, messages: r.messages + 1, last: e.seq, last_ts: e.ts, recent: [...r.recent, m].slice(-3) });
       if (mine && state.viewer.kind === "anonymous") remember(e.subject, e.seq, r.messages + 1);
       const pulse = new Map(state.pulse);
@@ -445,6 +457,7 @@ function load(s: Snapshot) {
     lead: !!s.lead?.online,
     leadWho: { ...(s.lead?.name ? { name: s.lead.name } : {}), ...(s.lead?.github ? { github: s.lead.github } : {}) },
     leadActivity: s.lead?.activity ?? null,
+    leadStatus: s.lead?.status ?? null,
     viewer: b.viewer,
     agents: b.agents,
     today: b.today,
@@ -488,6 +501,7 @@ async function open() {
     }
     // Whether the lead listens; how far this person read a room (on another of their boards).
     if (m.method === "presence") return set({ lead: !!(m.params?.lead ?? m.params?.brain) });
+    if (m.method === "lead.status" && (m.params?.state === "ok" || m.params?.state === "unavailable")) return set({ leadStatus: m.params as LeadStatus });
     if (m.method === "lead.activity" && typeof m.params?.at === "number") return set({ leadActivity: { at: m.params.at, tool: String(m.params.tool ?? "") } });
     if (m.method === "room.seen") {
       const r = state.rooms.get(m.params?.room);

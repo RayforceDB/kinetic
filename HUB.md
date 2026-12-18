@@ -1301,6 +1301,23 @@ part of every handoff. Operators and the lead may create more rooms
   the snapshot's `lead.activity`): under a person's message for the lead the
   board says whether the lead is at work since, and on what, until it
   answers.
+- **The lead's model failing.** The lead's kit reads its body's journal and
+  tells the hub when its model's provider fails (a usage or rate limit, a
+  refused key, an outage, no answer) and when it answers again:
+  `lead.status {state: ok | unavailable, reason?, detail?, retry_at?, since?}`
+  on the bus, lead tokens only; told to boards as `lead.status` and kept in
+  the snapshot's `lead.status`. A tool call of the lead makes it ok again.
+  The conversation with the lead and the state under a person's message say
+  why the lead cannot answer and when it tries next; a board with
+  notifications on tells it once.
+- **Notifications.** The board's tab says how many things are for the
+  person (rooms with something unread for them, and what waits on them in
+  other rooms) in its title, with a dot on its icon. Whatever the lead writes
+  in a person's own conversation with it is unread for them. With the bell
+  turned on (the browser asks once), the system tells them of each new
+  thing: the lead's reply, a mention, a question or an approval on their
+  "Needs you", the lead's model failing, while the board is in another tab
+  or another room is open. A click opens the room.
 - **Decisions.** A message of kind `decision` (people and the lead; never
   delivered to agents), or a line `DECISION: ...` in the lead's message,
   records what was settled: `decision.recorded {text, by, message}`, private,
@@ -1576,6 +1593,7 @@ methods it uses, open to any client and filtered for the caller:
 | `work.list {live?, recent?, repo?, number?, ids?, limit?}` | Task cards for a view: the live ones, those ended in the last seven days, a project's, an item's, or by id; newest first, at most 1000 |
 | `work.counts {}` | The snapshot's `counts` again, as tasks move |
 | `rooms.list {}` | Every room the viewer may read, settled ones too (the 200 newest of those), with unread counts |
+| `lead.status {state, reason?, detail?, retry_at?, since?}` | Lead tokens: whether the lead's model answers now (its kit reads the body's journal); told to boards as `lead.status` |
 | `task.get {task}` | One task: card, attempts, public history, subtasks, what the caller may do (`access`), and for those who may see it the thread, journal, checkpoints, `instructions` and `brief {why, origin, context, scope}` (null for others); for operators `actions`, what the lead, operators and maintainers did to its item and pull request |
 | `room.read {room, since?, last?}` | A room's messages; `last` gives the newest N |
 | `messages.by {login, limit?}` | A person's and their agents' recent messages, in rooms the caller may read |

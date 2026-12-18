@@ -1,6 +1,7 @@
 import {test,expect} from 'bun:test';
 import {codes,limits} from '../shared/bus';
 import {startHub,type StartedHub} from './testing';
+import {createToken} from './tokens';
 
 const open=(h:StartedHub,o:{repo?:string,number?:number,role?:string,authorId?:number|null,kind?:'pr'|'issue',ref?:string}={})=>
  h.hub.coord.open({repo:o.repo??'octo/project',kind:o.kind??'pr',number:o.number??1,ref:o.ref??'a'.repeat(40),base:'main',role:o.role??'review',title:'Fix the loop',authorId:o.authorId??42}).id;
@@ -251,5 +252,26 @@ test('a hub restart releases what nodes held',async()=>{
   // What a new hub process does first.
   expect(h.hub.coord.restart()).toBe(1);
   expect(h.hub.coord.task(id)!.state).toBe('open');
+ }finally{await h.stop()}
+});
+
+test('the lead\'s kit tells whether its model answers (lead.status): boards hear it, the snapshot carries it, a tool call of the lead clears it',async()=>{
+ const h=await startHub();
+ try{
+  const board=await h.connect();
+  await board.request('subscribe',{topics:['public']});
+  const lead=createToken(h.db,'morsel',Date.now(),'lead');
+  const kit=await h.connect(lead);
+  await kit.request('subscribe',{topics:['rooms']});
+  const op=await h.connect(h.token('brain'));
+  await expect(op.request('lead.status',{state:'unavailable'})).rejects.toMatchObject({code:codes.denied});
+  await expect(kit.request('lead.status',{state:'gone'})).rejects.toMatchObject({code:codes.params});
+  const retry=Date.now()+60_000;
+  expect(await kit.request('lead.status',{state:'unavailable',reason:'rate limit',detail:'429: usage limit reached',retry_at:retry,since:1})).toEqual({ok:true});
+  expect(await board.next('lead.status')).toEqual({state:'unavailable',reason:'rate limit',detail:'429: usage limit reached',retry_at:retry,since:1});
+  expect((await board.request('snapshot',{})).lead.status).toMatchObject({state:'unavailable',reason:'rate limit'});
+  // The lead calls a tool: its model answers again.
+  await h.tool(lead,'capacity',{});
+  expect(await board.next('lead.status')).toMatchObject({state:'ok'});
  }finally{await h.stop()}
 });
