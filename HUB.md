@@ -698,7 +698,9 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     the approving operator's change (`scope.proposal.decided`). It is a compare-and-set on a null scope
     and the pull request the operator names, refused with nothing written
     when the scope is set (`fix` included), the pull request is another one
-    or closed, the task's patch (when retention kept it) reads as a fix,
+    or closed, the task's patch (when retention kept it) reads as a fix
+    and the scope is not `part` (a patch that changes code does part of
+    what the issue asks when a person says so, never only tests or docs),
     corrections were pushed to the pull request or a writer is still
     working on it, or another correction came first (`changed
     meanwhile`). The scope, a private
@@ -778,7 +780,7 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     checks the credit again, finds the commit the failed try wrote, opens
     one pull request, closes the replaced ones with a comment linking it and
     records `draft.superseded` once, whichever try opened it.
-  - a consolidation published before this (1.11.5 and earlier) lacks that
+  - a consolidation published before this (1.11.6 and earlier) lacks that
     credit. `draft_credit {repo, number, why}` (the lead or an operator;
     `number` is the issue) adds it to the open pull request: one commit
     whose tree is its parent's (no file changes), whose parent is the head
@@ -1352,8 +1354,9 @@ part of every handoff. Operators and the lead may create more rooms
 - **The lead's model failing.** The lead's kit reads its body's journal and
   tells the hub when its model's provider fails (a usage or rate limit, a
   refused key, an outage, no answer) and when it answers again:
-  `lead.status {state: ok | unavailable, reason?, detail?, retry_at?, since?}`
-  on the bus, lead tokens only; told to boards as `lead.status` and kept in
+  `lead.status {state: ok | unavailable, reason?, retry_at?, since?}`
+  on the bus, lead tokens only; never what the provider said (it may name
+  an account or part of a key: another field is dropped); told to boards as `lead.status` and kept in
   the snapshot's `lead.status`. A tool call of the lead makes it ok again.
   The conversation with the lead and the state under a person's message say
   why the lead cannot answer and when it tries next; a board with
@@ -1653,7 +1656,7 @@ methods it uses, open to any client and filtered for the caller:
 | `work.counts {}` | The snapshot's `counts` again, as tasks move |
 | `rooms.list {}` | Every room the viewer may read, settled ones too (the 200 newest of those), with unread counts |
 | `push.key {}`, `push.subscribe {endpoint, keys}`, `push.unsubscribe {endpoint}` | Signed-in people: the hub's VAPID key, and this browser's push subscription given to the hub or taken back (Web Push) |
-| `lead.status {state, reason?, detail?, retry_at?, since?}` | Lead tokens: whether the lead's model answers now (its kit reads the body's journal); told to boards as `lead.status` |
+| `lead.status {state, reason?, retry_at?, since?}` | Lead tokens: whether the lead's model answers now (its kit reads the body's journal); told to boards as `lead.status` |
 | `task.get {task}` | One task: card, attempts, public history, subtasks, what the caller may do (`access`), and for those who may see it the thread, journal, checkpoints, `instructions` and `brief {why, origin, context, scope}` (null for others); for operators `actions`, what the lead, operators and maintainers did to its item and pull request |
 | `room.read {room, since?, last?}` | A room's messages; `last` gives the newest N |
 | `messages.by {login, limit?}` | A person's and their agents' recent messages, in rooms the caller may read |

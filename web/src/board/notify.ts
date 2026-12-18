@@ -184,7 +184,7 @@ function check(s: State) {
   const st = s.leadStatus;
   if (st?.state === "unavailable" && was.leadStatus?.state !== "unavailable") {
     const next = typeof st.retry_at === "number" && st.retry_at > Date.now() ? ` Next try in ${Math.max(1, Math.round((st.retry_at - Date.now()) / 60_000))} min.` : "";
-    tell(`lead-down-${st.since ?? Date.now()}`, "The lead cannot answer now", `${st.reason ?? "Its model does not answer"}.${next}${st.detail ? ` ${clip(st.detail, 120)}` : ""}`, "/lead");
+    tell(`lead-down-${st.since ?? Date.now()}`, "The lead cannot answer now", `${st.reason ?? "Its model does not answer"}.${next}`, "/lead");
   }
   if (was.waiting === s.waiting && was.rooms === s.rooms) return;
   const me = s.viewer.login?.toLowerCase();

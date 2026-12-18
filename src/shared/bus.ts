@@ -176,8 +176,9 @@ export type Event = { seq: number; ts: number; type: string; subject: string; da
 export type MessageKind = 'message' | 'question' | 'answer' | 'note' | 'approval.request' | 'approval.reply' | 'decision';
 /** Which task cards a board view asks for (work.list): live ones, those ended in the last week, a project's, an item's, or by id. */
 /** Whether the lead can think now, as its kit sees it (lead.status): unavailable when its model's provider fails
- * (a limit, a key, an outage), with why in a few words, what the provider said, and when it is tried again. */
-export type LeadStatus = { state: 'ok' | 'unavailable'; reason?: string; detail?: string; retry_at?: number | null; since?: number };
+ * (a limit, a key, an outage), with why in a few words and when it is tried again. Never what the provider said:
+ * it may name an account or part of a key; a field the kit adds beyond these is dropped (bus-server.ts). */
+export type LeadStatus = { state: 'ok' | 'unavailable'; reason?: string; retry_at?: number | null; since?: number };
 export type WorkQuery = { live?: boolean; recent?: boolean; repo?: string; number?: number; ids?: number[]; limit?: number };
 export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'answer', 'note', 'approval.request', 'approval.reply', 'decision'];
 // @lead (the coordinating agent: a role any lead token fills; its token's name is display only, never
@@ -404,7 +405,6 @@ export const check = {
   'needs.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'lead.status': (p: unknown): LeadStatus | null => isObj(p) && (p.state === 'ok' || p.state === 'unavailable')
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 64))
-    && (p.detail === undefined || (typeof p.detail === 'string' && p.detail.length <= 600))
     && (p.retry_at === undefined || p.retry_at === null || (typeof p.retry_at === 'number' && Number.isFinite(p.retry_at)))
     && (p.since === undefined || (typeof p.since === 'number' && Number.isFinite(p.since))) ? p as LeadStatus : null,
   'push.key': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
