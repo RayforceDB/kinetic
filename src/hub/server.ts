@@ -182,7 +182,9 @@ export function createHub(options:Options){
  const pipeline=makeRules(store,coord,app,log,rounds);
  const draftsApi=makeDrafts(store,{rounds,leadFirst:leadWait,access:acl,contributors:coord.contributors,
   willPublish:(d,s)=>options.autopublish!==false&&willAutopublish(options.db,d.repo,s),
-  required:(d,last)=>pipeline.required({...pipeline.draftItem(d,last),kinetic:false}).then(r=>r.map(x=>x.role))});
+  required:(d,last)=>pipeline.required({...pipeline.draftItem(d,last),kinetic:false}).then(r=>r.map(x=>x.role)),
+  // A waived draft (draft_waive) is also checked against GitHub's timeline, as its publication is (publish.ts).
+  timeline:(repo,number,own)=>publish.timelineFixes(repo,number,own)});
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
  const items=projectItems(options.db,app,{now,log,coord});

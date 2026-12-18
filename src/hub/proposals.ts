@@ -8,7 +8,7 @@ import {tokenScope} from './tokens';
 import type {ProjectSwitch} from './projects';
 import type {Findings} from './findings';
 import {oneOf} from './rdb';
-import {correctScope,scopeCorrectable,type CorrectableScope} from './fixed-elsewhere';
+import {correctScope,draftWaive,scopeCorrectable,waivable,type CorrectableScope} from './fixed-elsewhere';
 
 // The lead proposes roles; operators decide (HUB.md, Roles; design/room-first.md E). A role is a
 // lasting way of working, so a lead token's role_define (MCP, or role.define on the bus) defines
@@ -26,14 +26,19 @@ import {correctScope,scopeCorrectable,type CorrectableScope} from './fixed-elsew
 // The lead proposes correcting a legacy pull request's scope the same way (HUB.md, Fixed elsewhere): approve
 // records it (task_scope_correct, with all its checks again) as the operator's change.
 
+// The lead proposes waiving a merged pull request for a reopened issue's draft the same way (HUB.md, Fixed
+// elsewhere): approve records it (draft_waive, with all its checks again) as the operator's change.
+
 export const PROPOSALS_ROOM='#operators';
 export type RoleProposal={name:string,prompt:string,project?:string|null,requires?:string[],model?:Tier|null,effort?:Effort|null,why?:string};
 export type ProjectProposal={kind:'project',repo:string,active:boolean,why?:string};
 export type FindingProposal={kind:'finding',finding:number,repo:string,title:string,why?:string};
 export type ScopeProposal={kind:'scope',task:number,repo:string,number:number,pull_url:string,scope:CorrectableScope,why:string};
-const decidedType='role.proposal.decided',projectDecided='project.proposal.decided',findingDecided='finding.proposal.decided',scopeDecided='scope.proposal.decided';
-const decidedTypes=[decidedType,projectDecided,findingDecided,scopeDecided];
-type Proposal=RoleProposal|ProjectProposal|FindingProposal|ScopeProposal;
+// draft and reopened: the draft and the reopen (its event's seq) it was asked for; approved later, it is checked again.
+export type WaiverProposal={kind:'waiver',task:number,repo:string,number:number,pull_url:string,draft:number,reopened:number,why:string};
+const decidedType='role.proposal.decided',projectDecided='project.proposal.decided',findingDecided='finding.proposal.decided',scopeDecided='scope.proposal.decided',waiverDecided='waiver.proposal.decided';
+const decidedTypes=[decidedType,projectDecided,findingDecided,scopeDecided,waiverDecided];
+type Proposal=RoleProposal|ProjectProposal|FindingProposal|ScopeProposal|WaiverProposal;
 
 export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Access,switcher?:ProjectSwitch,filer?:Findings){
  const {db}=store;
@@ -103,6 +108,25 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   if(!asked||db.exists('event',{type:oneOf(decidedTypes),subject:String(q.seq)}))return;
   const approve=/^\s*approve\b/i.test(String(e.data.text??''));
   const by=from.kind==='person'?{login:String(from.login)}:{token:String(from.name),scope:'operator'};
+  if((asked as WaiverProposal).kind==='waiver'){
+   const proposal=asked as WaiverProposal;
+   let outcome:string;
+   if(!approve)outcome='denied';
+   else try{
+    // Approved for the draft and the reopen it was asked about: a later draft or reopen needs its own.
+    const now=waivable(db,proposal);
+    if(now.d.id!==proposal.draft||now.reopened.seq!==proposal.reopened)throw new Refused('stale',`The draft or the reopen of ${proposal.repo}#${proposal.number} changed since it was proposed; nothing written`);
+    draftWaive(store,{task:proposal.task,pull_url:proposal.pull_url,why:proposal.why,by:{...by,proposed:String(q.from.name??'the lead')}});
+    outcome='waived';
+   }catch(err){outcome=`refused: ${(err as Error).message}`.slice(0,500)}
+   store.write(emit=>{
+    emit(waiverDecided,String(q.seq),{task:proposal.task,pull_url:proposal.pull_url,draft:proposal.draft,outcome,by},false);
+    const text=outcome==='waived'?`${proposal.pull_url} (task ${proposal.task}) is waived for the draft of ${proposal.repo}#${proposal.number}, as approved.`
+     :outcome==='denied'?`${proposal.pull_url} keeps blocking the draft of ${proposal.repo}#${proposal.number}: denied.`:`${proposal.pull_url} could not be waived (${outcome}).`;
+    emit('room.message',PROPOSALS_ROOM,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',text,mentions:[]},false);
+   });
+   return;
+  }
   if((asked as ScopeProposal).kind==='scope'){
    const proposal=asked as ScopeProposal;
    const say=(text:string)=>store.write(emit=>{emit('room.message',PROPOSALS_ROOM,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',text,mentions:[]},false)});
@@ -192,7 +216,20 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   const q=rooms.ask(who,PROPOSALS_ROOM,'operators',text,{options:['approve','deny'],proposal});
   return {proposed:true,request:q.seq,room:PROPOSALS_ROOM};
  }
+ // The lead asks the operators to waive a merged pull request for a reopened issue's draft. Nothing changes until one approves.
+ function proposeWaiver(who:Speaker,p:{task:number,pull_url:string,why:string}):{proposed:true,request:number,room:string,already?:true}{
+  const {t,d,reopened}=waivable(db,p);
+  const proposal:WaiverProposal={kind:'waiver',task:t.id,repo:d.repo,number:d.number,pull_url:t.pull_url!,draft:d.id,reopened:reopened.seq,why:p.why.slice(0,500)};
+  const had=open(proposal);
+  if(had!==null)return {proposed:true,request:had,room:PROPOSALS_ROOM,already:true};
+  store.write(emit=>createRoom(emit,store,PROPOSALS_ROOM,false));
+  const text=[`The lead (${who.kind==='lead'?who.name:'a token'}) proposes waiving ${t.pull_url} (task ${t.id}, merged) for the draft of ${d.repo}#${d.number}: the issue was reopened after it merged${reopened.by?` (by ${reopened.by})`:''}, `+
+   `and the new draft would then be published as the issue's next pull request once nothing else blocks it and its approvals came after the reopen. The merged pull request stays a fix on record; nothing changes on GitHub.`,
+   `Why: ${p.why.slice(0,500)}`,'','Answer approve to waive it for this draft, or deny.'].join('\n');
+  const q=rooms.ask(who,PROPOSALS_ROOM,'operators',text,{options:['approve','deny'],proposal});
+  return {proposed:true,request:q.seq,room:PROPOSALS_ROOM};
+ }
  store.listen(e=>{try{decide(e)}catch{}});
- return {propose,proposeProject,proposeFinding,proposeScope};
+ return {propose,proposeProject,proposeFinding,proposeScope,proposeWaiver};
 }
 export type Proposals=ReturnType<typeof proposals>;

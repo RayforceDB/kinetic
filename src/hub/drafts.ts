@@ -5,7 +5,7 @@ import type {Emit,Store} from './store';
 import {isLeadKind} from '../shared/bus';
 import type {Access} from './access';
 import {overlapsWith,triageOf} from './quality';
-import {describeFixing,fixingPulls,type FixingPull} from './fixed-elsewhere';
+import {describeFixing,fixingPulls,reopenWaiver,type FixingPull,type ReopenWaiver} from './fixed-elsewhere';
 import {markerOurs} from './merge3';
 import {carriedFor,unasked} from './carried';
 
@@ -146,12 +146,22 @@ export function revise(emit:Emit,db:Rdb,now:number,t:{id:number,repo:string,kind
 export type GateRefusal='duplicate'|'triage'|'rounds';
 // fixed-elsewhere: one per other Kinetic pull request that fixes the issue (fixed-elsewhere.ts), with its task, pull
 // request, open or merged, and its stored scope (fix) or none (legacy); the first publication would be refused.
-export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed',detail:string}
- |{kind:'fixed-elsewhere',detail:string,task:string,pull_url:string,pull_state:FixingPull['state'],scope:FixingPull['scope']};
+// With a waiver after a reopen (fixed-elsewhere.ts, draft_waive) the waived pull request is not one, and three more
+// are checked: fixed-elsewhere-github, another pull request GitHub's timeline names as fixing the issue (open or
+// merged); timeline-unread, the timeline could not be read to tell; approval-before-reopen, a required role's
+// approval of the current revision that ended before the reopen the waiver names.
+export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed'|'approval-before-reopen'|'timeline-unread',detail:string}
+ |{kind:'fixed-elsewhere',detail:string,task:string,pull_url:string,pull_state:FixingPull['state'],scope:FixingPull['scope']}
+ |{kind:'fixed-elsewhere-github',detail:string,pull_url:string,pull_state:FixingPull['state']};
+// Pull requests by anyone that GitHub's timeline of an issue names as fixing it, open or merged, but those of the
+// tasks given (their marker); throws when the timeline cannot be read (publish.ts, timelineFixes).
+export type TimelineFixes=(repo:string,number:number,own:number[])=>Promise<{url:string,state:FixingPull['state']}[]>;
 export type DraftStatus={repo:string,number:number,draft:number,state:Draft['state'],base_ref:string,base:string|null,pull_url:string|null,published_rev:number|null,
  revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number,compacted?:boolean}[],
  required_roles:string[],verdicts:{role:string,task:string,state:string,verdict:string|null,by:string|null,current:boolean}[],
  running:{role:string,task:string,state:string,revision:number|null}[],blockers:DraftBlocker[],ready:boolean,
+ // The waiver in force after a reopen (draft_waive), when there is one.
+ waiver?:Pick<ReopenWaiver,'task'|'pull_url'|'reopened'|'merged'|'why'|'by'>,
  rounds:{budget:number,granted:number,used:number,left:number,question:number|null},
  // Other live work in the project whose paths touch this draft's (quality.ts): the lead merges or orders them.
  overlaps:ReturnType<typeof overlapsWith>,
@@ -161,7 +171,7 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
 type Required=(d:Draft,last:Revision)=>Promise<string[]>;
 
 // willPublish: whether the hub publishes this ready draft itself (pipeline.ts, auto-publish), said in draft.ready as autopublish.
-export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,access?:Access,required?:Required,contributors?:(task:number)=>{login:string}[],willPublish?:(d:Draft,s:DraftStatus)=>boolean}={}){
+export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,access?:Access,required?:Required,contributors?:(task:number)=>{login:string}[],willPublish?:(d:Draft,s:DraftStatus)=>boolean,timeline?:TimelineFixes}={}){
  const {db}=store;
  const rounds=o.rounds??defaultRounds;
  const by=(task:number)=>db.get<{login:string|null}>('attempt',{task},{order:[['n','desc']],cols:['login']})?.login??null;
@@ -195,7 +205,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   if(writing.length)blockers.push({kind:'running',detail:`${writing.map(w=>`${w.role} (task ${w.task})`).join(', ')} is writing the next revision`});
   const reading=running.filter(r=>!isWriter(r.role)&&r.revision===last.n);
   if(reading.length)blockers.push({kind:'running',detail:`${reading.map(w=>`${w.role} (task ${w.task}) ${w.state}`).join(', ')} at revision ${last.n}`});
-  const against:string[]=[],unclear:string[]=[],unread:string[]=[],missing:string[]=[];
+  const against:string[]=[],unclear:string[]=[],unread:string[]=[],missing:string[]=[],approved:{role:string,id:number}[]=[];
   for(const role of [...new Set([...tasks.filter(t=>!isWriter(t.role)).map(t=>t.role),...required])]){
    const mine=tasks.filter(t=>t.role===role);
    const atRev=mine.filter(t=>t.draft_rev===last.n&&t.state==='done'&&t.stale_at===null).at(-1);
@@ -207,6 +217,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    if(atRev.verdict==='changes')against.push(name);
    else if(atRev.verdict==='comment')unclear.push(name);
    else if(atRev.verdict!=='approve')unread.push(name);
+   else approved.push({role,id:atRev.id});
   }
   if(against.length)blockers.push({kind:'verdict-changes',detail:`${against.join(', ')} asked for changes at revision ${last.n}`});
   if(unclear.length)blockers.push({kind:'verdict-unclear',detail:`${unclear.join(', ')} could not tell at revision ${last.n} (VERDICT: comment)`});
@@ -214,11 +225,29 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   if(missing.length)blockers.push({kind:'missing-role',detail:`the project's rules want ${missing.join(', ')} at revision ${last.n}, not done yet`});
   // Not published yet: its first publication opens a pull request for the issue, which another fixing it refuses.
   // Neither the latest revision's task nor the one publishing the draft (pull_task) is another.
-  if(d.state==='open')for(const p of fixingPulls(db,d.repo,d.number,[Number(last.task),...d.pull_task===null?[]:[d.pull_task]]))
+  // A waiver after a reopen (draft_waive) takes out the one pull request it names, and only while it holds.
+  const w=reopenWaiver(db,d);
+  const own=[Number(last.task),...d.pull_task===null?[]:[d.pull_task]];
+  const fixing=d.state==='open'?fixingPulls(db,d.repo,d.number,own):[];
+  const waived=(url:string)=>!!w&&url.toLowerCase()===w.pull_url.toLowerCase();
+  for(const p of fixing)if(!(waived(p.pull_url)&&String(p.task)===w!.task))
    blockers.push({kind:'fixed-elsewhere',detail:`${describeFixing(p)} already fixes ${d.repo}#${d.number}`,task:String(p.task),pull_url:p.pull_url,pull_state:p.state,scope:p.scope});
+  if(w){
+   // Approvals count from the reopen on: one that ended before it was given for the issue as it was then.
+   const early=approved.filter(a=>(eventsOf(db,{type:'task.done',subject:String(a.id)}).at(-1)?.seq??0)<w.reopened.seq);
+   if(early.length)blockers.push({kind:'approval-before-reopen',detail:`${early.map(a=>`${a.role} (task ${a.id})`).join(', ')} approved revision ${last.n} before ${d.repo}#${d.number} was reopened: the waiver of ${w.pull_url} needs approvals given since`});
+   // Anyone's pull request that says it fixes the issue, as the publication checks on a retry: only the waived one is not.
+   if(!o.timeline)blockers.push({kind:'timeline-unread',detail:`GitHub's timeline of ${d.repo}#${d.number} cannot be read here to check for another pull request fixing it`});
+   else try{
+    for(const p of await o.timeline(d.repo,d.number,own))
+     if(!waived(p.url)&&!fixing.some(f=>f.pull_url.toLowerCase()===p.url.toLowerCase()))
+      blockers.push({kind:'fixed-elsewhere-github',detail:`${p.url} (${p.state}) already fixes ${d.repo}#${d.number}, as GitHub's timeline shows`,pull_url:p.url,pull_state:p.state});
+   }catch(e){blockers.push({kind:'timeline-unread',detail:`GitHub's timeline of ${d.repo}#${d.number} could not be read to check for another pull request fixing it: ${String((e as Error)?.message??e).slice(0,200)}`})}
+  }
   const u=used(d);
   return {repo:d.repo,number:d.number,draft:d.id,state:d.state,base_ref:d.base_ref,base:d.base,pull_url:d.pull_url,published_rev:d.published_rev,
    revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
+   ...w?{waiver:{task:w.task,pull_url:w.pull_url,merged:w.merged,reopened:w.reopened,why:w.why,by:w.by}}:{},
    rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question},
    overlaps:d.state==='closed'?[]:overlapsWith(db,d.repo,d.number,JSON.parse(last.files) as string[]),
    ci:parseCi(d.ci),github_rounds:githubRounds(d.id)};
@@ -368,8 +397,8 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    if(d)checkReady(d);
    return;
   }
-  if(e.type==='task.done'||e.type==='draft.revised'||e.type==='task.scope_corrected'){
-   const id=e.type==='draft.revised'?Number(e.data?.draft):e.type==='task.scope_corrected'?liveDraft(db,String(e.data?.repo),Number(e.data?.number))?.id
+  if(e.type==='task.done'||e.type==='draft.revised'||e.type==='task.scope_corrected'||e.type==='draft.waived'){
+   const id=e.type==='draft.revised'||e.type==='draft.waived'?Number(e.data?.draft):e.type==='task.scope_corrected'?liveDraft(db,String(e.data?.repo),Number(e.data?.number))?.id
     :db.get<{draft:number|null}>('task',{id:Number(e.subject)},{cols:['draft']})?.draft;
    const d=typeof id==='number'&&Number.isSafeInteger(id)?draftById(db,id):null;
    if(d&&d.state!=='closed')checkReady(d);

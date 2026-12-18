@@ -4,7 +4,7 @@ import {GitHubError,type GitHubApp} from './github-app';
 import {clip,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,patchContained,PatchError} from './patch';
 import {references,scopeKey,scopeOf,type Scope} from './scope';
-import {describeFixing,fixingPulls,listFixing} from './fixed-elsewhere';
+import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewhere';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
@@ -412,11 +412,19 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // The Kinetic pull requests a draft's first publication replaces (draft_publish supersedes), by the
  // publishing task: they do not count as the issue's pull request while it opens, and close after.
  const superseding=new Map<number,Set<number>>();
+ // The merged pull request an operator waived for the draft this task publishes, after the issue was reopened
+ // (fixed-elsewhere.ts, draft_waive): checked again at each publication and retry, so a waiver that no longer
+ // holds (another close or reopen, the draft published or closed) waives nothing.
+ const waivedFor=(t:Task)=>{
+  const d=t.kind==='issue'?drafts?.publishing(t):null;
+  return d?reopenWaiver(db,d):null;
+ };
  function fixedByKinetic(t:Task):Skipped|null{
   // A consolidation that replaces an open one (draft_publish supersedes) is not a second pull request.
-  const replaced=superseding.get(t.id);
+  const replaced=superseding.get(t.id),w=waivedFor(t);
   const all=fixingPulls(db,t.repo,t.number,[t.id]).filter(p=>{
    const n=/\/pull\/(\d+)$/.exec(p.pull_url)?.[1];
+   if(w&&String(p.task)===w.task&&p.pull_url.toLowerCase()===w.pull_url.toLowerCase())return false;
    return !(p.state==='open'&&n&&replaced?.has(Number(n)));
   });
   if(!all.length)return null;
@@ -439,22 +447,34 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // still wanted after it. Kept when the patch is compacted; null is a pull request from before it, a fix.
   const other=fixedByKinetic(t);
   if(other)return other;
-  // A pull request by anyone that says it fixes the issue: GitHub's timeline names those that mention it.
+  // A pull request by anyone that says it fixes the issue: GitHub's timeline names those that mention it. The
+  // one waived for this task's draft after a reopen is not another (the waiver is checked again here).
   try{
-   const r=await app!.installationCall(inst,'GET',`/repos/${t.repo}/issues/${t.number}/timeline?per_page=100`);
-   for(const e of r.status===200&&Array.isArray(r.body)?r.body as any[]:[]){
-    const i=record(record(e?.source)?.issue);
-    if(e?.event!=='cross-referenced'||!i?.pull_request||typeof i.body!=='string'&&i.body!==null)continue;
-    const from=record(i.repository)?.full_name;
-    if(typeof from==='string'&&from.toLowerCase()!==t.repo.toLowerCase())continue;
-    if(String(i.body??'').includes(marker(t.id)))continue;
-    const merged=!!record(i.pull_request)?.merged_at;
-    if(!merged&&i.state!=='open')continue;
-    if(!linkedIssues(i.body,0).includes(t.number))continue;
-    return new Skipped('fixed-elsewhere',`${String(i.html_url??`#${i.number}`)} (${merged?'merged':'open'}) already fixes ${t.repo}#${t.number}`);
-   }
+   const w=waivedFor(t);
+   const one=(await timelineFixes(t.repo,t.number,[t.id],inst)??[]).find(p=>!(w&&p.url.toLowerCase()===w.pull_url.toLowerCase()));
+   if(one)return new Skipped('fixed-elsewhere',`${one.url} (${one.state}) already fixes ${t.repo}#${t.number}`);
   }catch(e){log({level:'warn',job:'publish',task:t.id,timeline:String((e as Error)?.message??e).slice(0,200)})}
   return null;
+ }
+ // Pull requests by anyone that GitHub's timeline of an issue names as fixing it (cross-referenced, saying so
+ // in their description), open or merged, in the issue's repository, but those of the tasks given (own: their
+ // marker). null when GitHub does not answer 200; throws when it cannot be asked.
+ async function timelineFixes(repo:string,number:number,own:number[],inst:number):Promise<{url:string,state:'open'|'merged'}[]|null>{
+  const r=await app!.installationCall(inst,'GET',`/repos/${repo}/issues/${number}/timeline?per_page=100`);
+  if(r.status!==200||!Array.isArray(r.body))return null;
+  const out:{url:string,state:'open'|'merged'}[]=[];
+  for(const e of r.body as any[]){
+   const i=record(record(e?.source)?.issue);
+   if(e?.event!=='cross-referenced'||!i?.pull_request||typeof i.body!=='string'&&i.body!==null)continue;
+   const from=record(i.repository)?.full_name;
+   if(typeof from==='string'&&from.toLowerCase()!==repo.toLowerCase())continue;
+   if(own.some(id=>String(i.body??'').includes(marker(id))))continue;
+   const merged=!!record(i.pull_request)?.merged_at;
+   if(!merged&&i.state!=='open')continue;
+   if(!linkedIssues(i.body,0).includes(number))continue;
+   out.push({url:String(i.html_url??`#${i.number}`),state:merged?'merged':'open'});
+  }
+  return out;
  }
  const currentResult=(t:Task)=>{
   const now=coord.task(t.id);
@@ -830,6 +850,15 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  const api={
   publish,publishDraft,refreshed,
+  // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
+  async timelineFixes(repo:string,number:number,own:number[]){
+   if(!app)throw Error('This hub does not act as a GitHub App');
+   const inst=installation(repo);
+   if(inst===null)throw Error('The project is not registered');
+   const all=await timelineFixes(repo,number,own,inst);
+   if(!all)throw Error('GitHub did not answer');
+   return all;
+  },
   // Resume unfinished publications and look for missing legacy receipts even after a comment.
   pending:()=>{
    const log=receipts(),blank=(p:string)=>p.replace(/^ +| +$/g,'')==='';

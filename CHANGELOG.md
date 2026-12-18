@@ -3,6 +3,24 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **A reopened issue's new draft can be published.** When an issue was
+  reopened after Kinetic's pull request fixing it merged (a new goal, as
+  RayforceDB/rayforce#3029 after #3030 documented the old answer), the new
+  reviewed draft was blocked for good as `fixed-elsewhere`. An operator now
+  waives that one merged pull request for that draft with
+  `draft_waive {task, pull_url, why}` (from the lead, a proposal the
+  operators approve), once the hub recorded the issue's reopen after the
+  merge: a private `draft.waived`, an `action.draft_waive` audit and a note
+  in the issue's room, in one write; the merged pull request's record and
+  GitHub stay as they are. It holds across the draft's revisions until the
+  issue is closed or reopened again, and waives nothing else: open fixes,
+  other fixing pull requests (Kinetic's or on GitHub's timeline), holds,
+  verdicts, running writers and approvals given before the reopen keep
+  `draft_status` not ready and `draft_publish` refused. The publication and
+  its retries check the waiver again.
+
 ## 1.11.4
 
 - **The lead proposes scope corrections.** A legacy pull request a person

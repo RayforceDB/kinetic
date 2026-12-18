@@ -706,7 +706,44 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     `why`, `from`, `to`, `pull_url`) and a note in the issue's room are one
     write; nothing goes to GitHub, and the pull request, its merge or
     close, credit, drafts and branches stay as they are. The answer lists
-    the pull requests that still fix the issue (`remaining`). When the
+    the pull requests that still fix the issue (`remaining`).
+  - an issue reopened after Kinetic's fix of it merged (a new goal: the
+    merged pull request did what was asked then, and a new draft does what
+    is asked now) keeps that merged pull request as a fix on record; an
+    operator waives it for the new draft with `draft_waive {task,
+    pull_url, why}`: `task` and `pull_url` are the merged pull request's,
+    as `draft_status` lists it (`fixed-elsewhere`, `merged`), `why` what
+    confirmed the issue was reopened for something it did not do. From an
+    operator token it is recorded at once; from the lead's it is a
+    proposal in `#operators` (approve or deny, checked when asked and again
+    when approved, for the draft and the reopen it was asked about),
+    recorded as the approving operator's (`waiver.proposal.decided`). The
+    evidence is the hub's own: the task's `result.merged`, then the issue's
+    `item.opened` with action `reopened`, and no `item.closed` since. It is
+    refused, with nothing written, for a pull request that is open (an open
+    fix is never waived: work goes to it), closed unmerged, partial work or
+    not the task's; an issue with no draft, or whose draft is published or
+    closed; no reopen recorded after the merge (one before it does not
+    count), or no merge on record; and a draft that already has a waiver
+    since this reopen (one per draft and reopen; two at once write one). A
+    private `draft.waived` (subject `OWNER/REPO#N`), the
+    `action.draft_waive` audit (`why`, `by`, `pull_url`, `task`, `draft`,
+    `merged {seq, ts, at}`, `reopened {seq, ts, by}`) and a note in the
+    issue's room are one write; nothing goes to GitHub, and the merged
+    pull request's task (scope, `merged_at`, `pull_url`, credit) stays as
+    it is. The waiver holds for that draft across its revisions while that
+    reopen is the issue's latest: another close (which closes the draft)
+    or reopen ends it, and a new one is needed. It waives that one pull
+    request, nothing else: `draft_status` (which shows it as `waiver`)
+    still lists every other Kinetic pull request fixing the issue, reads
+    GitHub's timeline for anyone's pull request that says it fixes the
+    issue (`fixed-elsewhere-github`, open or merged; `timeline-unread` when
+    GitHub does not answer), and wants each required approval of the
+    current revision given after the reopen (`approval-before-reopen`), as
+    well as the usual holds, verdicts and running work. `draft_publish` is
+    refused with the same blockers; the publication checks the waiver again
+    itself, and so does a retry after a GitHub failure, which skips the
+    waived pull request on the timeline and no other. When the
     publication itself is skipped as `fixed-elsewhere` by several of them,
     its `publish_error` and `task.publish_skipped` detail keep the whole
     list (`#N (task T, open|merged, fix|legacy)` each), not cut to 300
@@ -1619,6 +1656,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `recommendations {repo?, state?, limit?}`, `recommendation_decide {id, state, note?, into?}` | What retrospectives recommend, ranked by how many items said it; mark one adopted, dismissed, open or merged (see [Retrospective](#retrospective)) |
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
 | `task_scope_correct {task, pull_url, scope, why}` | Record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix: at once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
+| `draft_waive {task, pull_url, why}` | For an issue reopened after Kinetic's fix of it merged: waive that merged pull request for the issue's new draft, until the issue is closed or reopened again; every other blocker stays. At once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
 
 **Manual temp removal (Linux).** Each `node_cleanup` preview scans one batch
 in local insertion order: at most 256 records and 4,096 filesystem entries
@@ -2478,7 +2516,10 @@ pull request when the work is ready, and later only ready revisions of it.
   first published, one `fixed-elsewhere` blocker for each other Kinetic
   pull request, open or merged, that fixes the issue, with its `task`,
   `pull_url`, `pull_state` and `scope`, `fix` or `legacy`: the same
-  check the publication makes again, see Publishing), the
+  check the publication makes again, see Publishing; a merged one waived
+  after a reopen, `draft_waive`, is not listed, and the draft then also
+  has the `fixed-elsewhere-github`, `timeline-unread` and
+  `approval-before-reopen` blockers described there), the
   publication (`state` open, published or closed, `pull_url`,
   `published_rev`) and the rounds. A held draft (`draft_hold`) has a `held` blocker. The hub publishes
   a ready draft itself (see [The pipeline](#the-pipeline)); `draft_publish {repo, number, why}`
