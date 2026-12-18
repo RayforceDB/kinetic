@@ -191,16 +191,17 @@ export function Nodes() {
         <div>
           <p className="label accent">Nodes</p>
           <h1>The computers running agents</h1>
-          <p className="lede">Each node is a contributor's computer that runs coding agents for this hub. {data?.operator ? "As an operator you see every node and may hold one or hand back what it runs." : signedIn ? "You see your own nodes here." : "Sign in to see your own."}</p>
+          <p className="lede">Each node is a contributor's computer that runs coding agents for this hub. {data?.operator ? "As an operator you see every node and may hold one or hand back what it runs." : signedIn ? "You see your own nodes here." : s.ready ? "Sign in to see your own." : ""}</p>
         </div>
         <dl className="stats">
-          <div><dt><L.Server aria-hidden="true" /> Online</dt><dd>{s.agents.nodes}<span className="sub">nodes</span></dd></div>
-          <div><dt><L.Bot aria-hidden="true" /> Agents</dt><dd>{s.agents.agents}<span className="sub">may run now</span></dd></div>
+          {/* Before the hub's first snapshot the counts are not known yet, not zero. */}
+          <div><dt><L.Server aria-hidden="true" /> Online</dt><dd>{s.ready ? s.agents.nodes : "…"}<span className="sub">nodes</span></dd></div>
+          <div><dt><L.Bot aria-hidden="true" /> Agents</dt><dd>{s.ready ? s.agents.agents : "…"}<span className="sub">may run now</span></dd></div>
           {signedIn && data ? <div className={outdated ? "upd-stat" : undefined}><dt><L.ArrowUpCircle aria-hidden="true" /> Can update</dt><dd>{outdated}<span className="sub">{list.find((n) => n.latest)?.latest ? `to ${list.find((n) => n.latest)!.latest}` : "nodes"}</span></dd></div> : null}
         </dl>
       </div>
       {signedIn && s.viewer.operator && (s.status === "live" ? <HubUpdate /> : <p className="quiet">Hub update status will refresh when the board reconnects.</p>)}
-      {!signedIn ? (
+      {!s.ready ? <p className="quiet" aria-busy="true">Loading the nodes...</p> : !signedIn ? (
         <Empty pic="hand" title={`${s.agents.nodes} node${s.agents.nodes === 1 ? "" : "s"} online, ${s.agents.agents} agent${s.agents.agents === 1 ? "" : "s"} ready.`}>
           <p>Who runs which node is shown only to its owner and the hub's operators. {s.session.signIn ? <><a href={signInUrl()}>Sign in with GitHub</a> to see yours.</> : null}</p>
         </Empty>

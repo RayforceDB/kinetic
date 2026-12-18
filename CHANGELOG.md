@@ -3,6 +3,13 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **The Nodes page no longer says there are none while it loads.** Before
+  the hub's first snapshot it showed zero nodes and asked to sign in; it
+  now says it is loading, and asks for the nodes the moment the snapshot
+  comes, not on the next quarter-second poll.
+
 ## 1.11.0
 
 The lead's tools for the work graph, planned steps and decisions are in
