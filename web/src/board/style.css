@@ -1037,3 +1037,15 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 /* What was recorded as decided, beside the conversation with the lead. */
 .decisions li { padding: 6px 0; line-height: 1.4; }
 .decisions li + li { border-top: 1px solid var(--line); }
+
+/* Pictures in messages: the file as it came, as large as it is up to the column, never stretched, its shape kept
+   (width and height from the message, so nothing jumps as it loads); a click shows it whole. */
+.msg-pic { display: block; padding: 0; margin: 8px 0; border: 0; background: none; cursor: zoom-in; max-width: 100%; }
+.msg-pic img { display: block; width: auto; height: auto; max-width: min(100%, 760px); max-height: 560px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); }
+.pic-view { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.9); cursor: zoom-out; }
+.pic-view img { max-width: 96vw; max-height: 92vh; object-fit: contain; image-rendering: auto; }
+.pic-full { position: absolute; bottom: 16px; right: 20px; color: #ddd; font-size: 0.8125rem; }
+.compose-pics { display: flex; gap: 8px; flex-wrap: wrap; padding: 6px 4px 0; }
+.compose-pics img { height: 64px; width: auto; border-radius: 4px; border: 1px solid var(--line); }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }

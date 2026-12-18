@@ -167,6 +167,16 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    :db.find<{name:string,github:string|null,scope:string}>('token',{revoked_at:null},{order:[['created_at','desc']],cols:['name','github','scope']}).find(x=>x.scope==='lead'||x.scope==='brain');
   return t?{name:t.name,...t.github?{github:t.github}:{}}:{};
  };
+ // What the lead does now: its token's last tool call over MCP (mcp.ts, onLead), told to boards so a person
+ // who wrote to it sees it at work, not silence. At most every two seconds, the last one always.
+ let leadActivity:{at:number,tool:string}|null=null,activityTimer:ReturnType<typeof setTimeout>|null=null,activitySent=0;
+ function leadActed(tool:string){
+  leadActivity={at:Date.now(),tool:tool.slice(0,64)};
+  if(activityTimer)return;
+  const flush=()=>{activityTimer=null;activitySent=Date.now();for(const ws of sockets)if(ws.data.kind!=='node'&&ws.data.kind!=='token'&&ws.data.topics)send(ws,notify('lead.activity',leadActivity!))};
+  const wait=Math.max(0,2000-(Date.now()-activitySent));
+  if(wait===0)flush();else activityTimer=setTimeout(flush,wait);
+ }
  let leadWas=false,listened=false;
  function presence(){
   if(leadListens()!==listened){listened=!listened;options.onLead?.(listened)}
@@ -261,7 +271,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const roles=coord.roles().map(r=>p.kind==='token'?r:{name:r.name,version:r.version});
   const seq=store.head();
   const extra=options.board?{board:await options.board.snapshot(who(p))}:{};
-  return {seq,stats:stats(db),tasks,roles,lead:{online:leadOnline(),...leadWho()},brain:{online:leadOnline()},...extra};
+  return {seq,stats:stats(db),tasks,roles,lead:{online:leadOnline(),...leadWho(),...leadActivity?{activity:leadActivity}:{}},brain:{online:leadOnline()},...extra};
  }
 
  // Before a person posts: what GitHub says about the task of the room and the tasks of mentioned agents.
@@ -738,6 +748,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
 
  return {
   websocket,
+  /** The lead's token called a tool (mcp.ts): boards see it at work. */
+  leadActed,
   requestNode:queries.requestNode,
   pump,
   // The Nodes view (nodes.ts), for MCP's nodes_list and node_get.
@@ -764,6 +776,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   announce(latest:string){for(const ws of nodes.values())send(ws,notify('hub.latest',{latest}))},
   send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify('task.assign',assign))},
   stop(){
+   if(activityTimer){clearTimeout(activityTimer);activityTimer=null}
    clearInterval(timer);
    for(const ws of sockets){queries.drop(ws);ws.close(1001,'shutdown')}
   },

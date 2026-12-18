@@ -95,7 +95,7 @@ test('the server process starts, answers health checks and refuses oversized bod
   while(!text.includes('\n')){const {value,done}=await reader.read();if(done)break;text+=new TextDecoder().decode(value)}
   const {listening}=JSON.parse(text.split('\n')[0]!);
   expect((await fetch(new URL('/healthz',listening))).status).toBe(200);
-  const big=await fetch(new URL('/github/webhook',listening),{method:'POST',headers:{'content-type':'application/json'},body:'x'.repeat(7<<20)}).catch(()=>null);
+  const big=await fetch(new URL('/github/webhook',listening),{method:'POST',headers:{'content-type':'application/json'},body:'x'.repeat(13<<20)}).catch(()=>null);
   expect(big===null||big.status===413).toBe(true);
   expect((await fetch(new URL('/healthz',listening))).status).toBe(200);
  }finally{child.kill();await child.exited;rmSync(dir,{recursive:true,force:true})}

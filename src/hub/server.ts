@@ -28,6 +28,7 @@ import {bus as makeBus,type Peer} from './bus-server';
 import {githubEvents} from './github-events';
 import {publisher} from './publish';
 import {mcp as makeMcp} from './mcp';
+import {attachments,AttachmentError,fileLimit} from './attachments';
 import {capacity as makeCapacity} from './capacity';
 import {backlog as makeBacklog} from './backlog';
 import {autofill as makeAutofill} from './autofill';
@@ -101,8 +102,9 @@ export type Options={
 
 // Requests per client address per minute.
 const limits:Record<string,number>={'/api':240,'/pair/request':5,'/pair/status':60,'/pair':60,[BUS_PATH]:60,'/github/webhook':3000,'/mcp':1200,
- '/auth/github':20,'/auth/github/callback':20,'/auth/session':240,'/auth/logout':20,board:600,other:60};
-export const bodyLimit=6*1024*1024;
+ '/auth/github':20,'/auth/github/callback':20,'/auth/session':240,'/auth/logout':20,'/files':30,'/f':600,board:600,other:60};
+// The largest request body: a picture sent to /files (attachments.ts, fileLimit); every route limits its own below it.
+export const bodyLimit=12*1024*1024;
 // The board's policy: its own script, style and images, GitHub avatars, and the bus on this origin.
 export const boardCsp=(origin:string)=>`default-src 'none'; font-src data:; script-src 'self'; style-src 'self'; connect-src 'self' ${origin.replace(/^https:/,'wss:')}; img-src 'self' data: https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
 
@@ -152,6 +154,7 @@ export function createHub(options:Options){
  const web=webAuth(options.db,{origin,clientId:options.github?.clientId,clientSecret:options.github?.clientSecret,fetch:options.github?.fetch,now,log,
   admit:user=>admits(user,{minAgeDays:options.github?.policy?.minAgeDays},now()),operator:login=>operators.has(login.toLowerCase()),
   onLogout:id=>bus.dropSession(id)});
+ const files=attachments(options.db,origin,now);
  const rounds=options.drafts?.rounds??defaultRounds;
  const pipeline=makeRules(store,coord,app,log,rounds);
  const draftsApi=makeDrafts(store,{rounds,leadFirst:leadWait,access:acl,contributors:coord.contributors,
@@ -190,7 +193,7 @@ export function createHub(options:Options){
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,onLead:bus.leadActed,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -209,6 +212,26 @@ export function createHub(options:Options){
   if(path==='/mcp')return agentMcp(req,server?()=>server.timeout(req,0):undefined);
   if(path==='/github/webhook')return github.handle(req);
   if(path.startsWith('/auth/'))return web.handle(req,path);
+  // Pictures in messages (attachments.ts): sent by a signed-in person from the board, served as they came.
+  if(path==='/files'){
+   if(req.method!=='POST')return plain(405);
+   const s=web.verify(req);
+   if(!s)return Response.json({error:'sign in on the board to attach pictures'},{status:403,headers:{'cache-control':'no-store'}});
+   const length=Number(req.headers.get('content-length')??'0');
+   if(length>fileLimit)return Response.json({error:`at most ${fileLimit/1024/1024} MB`},{status:413,headers:{'cache-control':'no-store'}});
+   const bytes=new Uint8Array(await req.arrayBuffer());
+   try{return Response.json(files.put(bytes,{account:s.account,login:s.login}),{headers:{'cache-control':'no-store'}})}
+   catch(e){if(e instanceof AttachmentError)return Response.json({error:`a picture: ${e.message}`},{status:400,headers:{'cache-control':'no-store'}});throw e}
+  }
+  const pic=/^\/f\/([A-Za-z0-9_-]{22}\.(?:png|jpg|gif|webp))$/.exec(path);
+  if(pic){
+   if(req.method!=='GET'&&req.method!=='HEAD')return plain(405);
+   const f=files.get(pic[1]!);
+   if(!f)return plain(404);
+   // Never anything but the picture: no script runs in it, and it is the same forever.
+   return new Response('path' in f.file?Bun.file(f.file.path):f.file.bytes,{headers:{'Content-Type':f.mime,'Cache-Control':'public, max-age=31536000, immutable',
+    'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox",'Content-Disposition':'inline','Cross-Origin-Resource-Policy':'same-site'}});
+  }
   const file=boardFiles[path]??(isBoardRoute(path)?[boardIndex,'text/html; charset=utf-8'] as [string,string]:null);
   if(file){
    if(req.method!=='GET'&&req.method!=='HEAD')return plain(405);
@@ -236,7 +259,7 @@ export function createHub(options:Options){
    if(hops?.length)client=hops.at(-1)!;
   }
   let response:Response|undefined;
-  const bucket=path.startsWith('/api/')?'/api':path in limits?path:path in boardFiles||isBoardRoute(path)?'board':'other';
+  const bucket=path.startsWith('/api/')?'/api':path.startsWith('/f/')?'/f':path in limits?path:path in boardFiles||isBoardRoute(path)?'board':'other';
   const wait=limited(`${client} ${bucket}`,limits[bucket]!);
   if(wait)response=plain(429,{'retry-after':String(wait)});
   else{

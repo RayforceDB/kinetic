@@ -7,7 +7,7 @@ import { callWhenLive, useHub } from "../hub";
 import { ago, cost, span, tokens, mainModel, modelShares } from "../format";
 import { taskPath } from "../route";
 import type { Message, Usage } from "../types";
-import { AgentMark, Avatar, Empty, Link, Rich, Section, StateBadge, useTick, RoleTag } from "../ui";
+import { AgentMark, Avatar, Empty, Link, Rich, Section, StateBadge, useTick, RoleTag , plainText } from "../ui";
 import { roomTitle } from "../format";
 import { roomPath } from "../route";
 
@@ -165,7 +165,7 @@ export function Person({ login }: { login: string }) {
                   {m.from.kind === "agent" && <span className="muted small">their agent on #{m.from.task}</span>}
                   <span className="msg-time">{ago(m.ts)}</span>
                 </div>
-                <div className="msg-text"><Rich text={m.text.length > 400 ? m.text.slice(0, 400) + "…" : m.text} /></div>
+                <div className="msg-text"><Rich text={plainText(m.text).length > 400 ? plainText(m.text).slice(0, 400) + "…" : plainText(m.text)} /></div>
               </li>
             ))}
           </ol>

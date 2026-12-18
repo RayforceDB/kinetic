@@ -103,7 +103,7 @@ export type Waiting = {
 export type Viewer = { kind: "anonymous" | "person" | "lead" | "agent"; login?: string; operator: boolean; maintains: string[] };
 export type Snapshot = {
   seq: number;
-  lead?: { online: boolean; name?: string; github?: string };
+  lead?: { online: boolean; name?: string; github?: string; activity?: { at: number; tool: string } };
   board: {
     viewer: Viewer;
     agents: { agents: number; nodes: number };
