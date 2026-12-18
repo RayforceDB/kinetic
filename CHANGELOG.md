@@ -3,6 +3,17 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **Test databases stay out of the checkout.** `KINETIC_RDB_TEST_DIR` must
+  be an absolute directory (`KINETIC_RDB_TEST_DIR=$(mktemp -d) bun test`): a
+  relative one, such as `1` set as if it were a switch, is refused before
+  anything is created, where it used to put every test database under the
+  working directory. Under `bun test` the run's databases are removed when
+  the tests end, including those a test left open and those of children it
+  stopped with a signal, and `.gitignore` ignores `rdb-*/`. Production
+  storage is unchanged.
+
 ## 1.11.7
 
 - **A held merge no longer stops the work that settles it.** `pr_hold`

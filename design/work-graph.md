@@ -295,7 +295,11 @@ Done on the branch `rayforce-store` (2026-12-17):
    `kinetic` commands beside a running node on a copy, packaging building
    Rayforce from the pinned source. A test kills a writing process and checks
    the database holds exactly what was committed; the whole suite also runs
-   with every database on disk (`KINETIC_RDB_TEST_DIR`).
+   with every database on disk (`KINETIC_RDB_TEST_DIR`, an absolute directory
+   such as `KINETIC_RDB_TEST_DIR=$(mktemp -d) bun test`; a relative one is
+   refused, so the databases never land in the checkout). `bun test` keeps the
+   run's databases in an `rdb-*` directory of its own there and removes it when
+   the tests end, with those left open and those of children it stopped.
 2. **The lead links**: `link`/`unlink`/`graph`, cross-repo `blocks`, cycles
    refused, the backlog accounting for a held item as `blocked`; the edges the
    hub's tables already say are read as derived edges, not written twice.
