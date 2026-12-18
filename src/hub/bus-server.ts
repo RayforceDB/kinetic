@@ -17,7 +17,8 @@ import {redact,type HubEvent,type Store} from './store';
 import {tokenName,tokenScope} from './tokens';
 import {decisions} from './decisions';
 import {stats} from './api';
-import {oneOf} from './rdb';
+import {ci,oneOf} from './rdb';
+import {graph} from './graph';
 import type {Access,Who} from './access';
 import type {Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
@@ -25,7 +26,7 @@ import type {PrStatus,PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
 import type {Findings} from './findings';
 import type {Retro} from './retro';
-import {itemOf,mentionsIn,taskOf} from './rooms';
+import {itemOf,itemRoom,mentionsIn,taskOf} from './rooms';
 import {nodes as nodeViews} from './nodes';
 
 // The bus (ARCHITECTURE.md, Bus): JSON-RPC 2.0 over one WebSocket per client.
@@ -70,6 +71,7 @@ const triggers=new Set(['task.opened','task.released','task.reopened','task.prio
 
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
+ const kg=graph(store);
  const sockets=new Set<Socket>(),nodes=new Map<string,Socket>();
  const views=options.access?nodeViews(store,options.access,()=>new Set(nodes.keys()),()=>options.releases?.latest()??null):null;
  let ids=0,scheduled=false;
@@ -603,6 +605,16 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     return q;
    };
    return speaker.kind==='person'?prepareFor(p,r.room,r.text).then(ask):ask();
+  }
+  // An item's planned steps (plans.ts) and what each waits for, for those who may read the item's room.
+  if(method==='plans.list'){
+   const r=check['plans.list'](params);
+   if(!r)throw new Refused('invalid','plans.list takes {repo, number}');
+   const room=itemRoom(r.repo,r.number);
+   if(!rooms.canRead(person(p)??{kind:'anonymous'},room))return {plans:[]};
+   const held=kg.holders();
+   return {plans:db.find<{id:number,role:string,why:string,by:string,state:string,task:number|null,detail:string|null,created_at:number}>('plan',{repo:ci(r.repo),number:r.number},{order:'id',cols:['id','role','why','by','state','task','detail','created_at']})
+    .filter(x=>x.state==='planned'||x.state==='refused').map(x=>({...x,ref:`plan:${x.id}`,waits_for:held.get(`plan:${x.id}`)??[]}))};
   }
   // What was recorded as decided (decisions.ts), in the rooms this viewer may read: the board's conversation with the lead.
   if(method==='decisions.list'){

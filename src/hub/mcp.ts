@@ -34,6 +34,7 @@ import {expectedPaths,overlapsWith} from './quality';
 import {builtinRefusal} from './catalog';
 import {catalogLines,playbook} from './playbook';
 import {decisionLines,decisions} from './decisions';
+import {plans as makePlans} from './plans';
 import type {Proposals} from './proposals';
 import type {ProjectSwitch} from './projects';
 import type {Findings,FindingState} from './findings';
@@ -84,6 +85,14 @@ class Already{constructor(readonly value:Record<string,unknown>){}}
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
  const kg=graph(store);
  const {db}=store,rest=restApi(db);
+ // Planned steps (plans.ts): an item_give kept until nothing blocks it, then given through item_give itself,
+ // as the token that planned it, with all its checks.
+ const plansApi=makePlans(store,kg,async p=>{
+  const c:Caller={kind:'brain',name:p.by,scope:tokenScope(db,p.by)==='operator'?'operator':'lead',tokenHash:''};
+  const r=await operatorTools['item_give']!.run({...p.args,repo:p.repo,number:p.number,role:p.role},c) as Record<string,any>;
+  const task=Number(r?.task??r?.already?.task);
+  return Number.isSafeInteger(task)&&task>0?{task}:{refused:`item_give answered ${JSON.stringify(r).slice(0,300)}`};
+ });
  // The playbook, and what was decided with people (decisions.ts), so a lead that starts again knows it.
  const leadPlaybook=()=>[playbook(),decisionLines(db)].filter(Boolean).join('\n\n');
  const restJson=async(path:string)=>(await rest(new Request(options.origin+path))!.json());
@@ -219,6 +228,30 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:a=>store.since(Math.max(0,a.since??0),Math.min(1000,a.limit??200),{types:Array.isArray(a.types)?a.types:undefined})},
   'contributors_list':{description:'Contributors with what they did, credits and usage.',inputSchema:obj({}),run:()=>restJson('/api/v1/contributors?limit=100')},
   'usage_summary':{description:'Tokens and cost summed by task, contributor, project or role.',inputSchema:obj({by:{type:'string',enum:['task','contributor','project','role']}},['by']),run:a=>usageBy(a.by)},
+  'item_plan':{description:'Plan a step ahead in the work graph: an item_give kept as the planned step plan:N, given by the hub itself (through item_give, with all its checks) as soon as nothing it waits for is open. after: what it waits for: items (owner/repo#12, open until closed or merged), tasks (task:345, open until ended) or other planned steps (plan:7, open until the task they opened is done). "The fix of #12 after #10 merges", "docs once task:345 is done", "the review of #7 after plan:3". Without after it is given at once, as item_give. The other fields are item_give\'s (why required). Plan only the next steps that follow from what is decided, never chains to fill capacity. A step whose item closes is cancelled; one item_give refuses when it is due is kept refused, and you are told in the item\'s room. graph shows the steps and what they wait for; plans lists them; plan_cancel takes one back.',
+   inputSchema:obj({repo:S,number:I,role:S,why:{type:'string',maxLength:whyLimit},after:{type:'array',items:S,maxItems:20,description:'What the step waits for: owner/repo#12, task:345, plan:7'},priority:I,requires:requiresSchema,
+    instructions:{type:'string',description:'Private, for the agent, as item_give\'s'},context:contextSchema,scope:{type:'string',enum:['partial','fix']},trivial:B},['repo','number','role','why']),
+   run:(a,c)=>{
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators plan');
+    const repo=repoArg(a.repo),number=numberArg(a.number),role=String(a.role??'');
+    if(!coord.role(role,repo))throw new ToolError(`No role ${role} for ${repo}`);
+    const args:Record<string,unknown>={why:a.why};
+    for(const k of ['priority','requires','instructions','context','scope','trivial'])if(a[k]!==undefined)args[k]=a[k];
+    try{
+     const p=plansApi.plan({repo,number,role,args,why:String(a.why??''),by:c.name,after:Array.isArray(a.after)?a.after.map(String):[]});
+     return {plan:`plan:${p.id}`,state:p.state,waits_for:plansApi.list({repo,number}).find(x=>x.id===p.id)?.waits_for??[]};
+    }catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}
+   }},
+  'plan_cancel':{description:'Take back a planned step not given yet (item_plan), with why.',
+   inputSchema:obj({plan:S,why:S},['plan','why']),
+   run:(a,c)=>{
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators plan');
+    try{return {plan:String(a.plan),cancelled:plansApi.cancel(String(a.plan),String(a.why??'').slice(0,500)||'cancelled',c.name)}}
+    catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}
+   }},
+  'plans':{description:'Planned steps (item_plan), oldest first: each with its item, role, why, who planned it, state (planned, opened with its task, cancelled, refused with why) and waits_for (the open things that hold it back now). repo, number: one project\'s or item\'s; state: planned (default) or all.',
+   inputSchema:obj({repo:S,number:I,state:{type:'string',enum:['planned','opened','cancelled','refused','all']}}),
+   run:a=>({plans:plansApi.list({...typeof a.repo==='string'?{repo:repoArg(a.repo)}:{},...a.number!==undefined?{number:numberArg(a.number)}:{},state:(a.state as any)??'planned'}).map(p=>({plan:p.ref,repo:p.repo,number:p.number,role:p.role,why:p.why,by:p.by,state:p.state,...p.task!==null?{task:String(p.task)}:{},...p.detail?{detail:p.detail}:{},waits_for:p.waits_for}))})},
   'decisions':{description:'What people and the lead recorded as decided, newest first: a decision message (kind decision) or a DECISION: line in your message, in any room, a person\'s conversation with you (#lead/LOGIN) most of all. They stand until a newer one says otherwise; the playbook (guide) carries the newest 30. room: one room\'s only. To record one, write a line DECISION: what was decided, in the room where it was settled.',
    inputSchema:obj({room:S,limit:{type:'integer',minimum:1,maximum:200}}),
    run:(a,c)=>{if(c.kind!=='brain')throw new ToolError('Only the lead reads every decision; people see theirs on the board');return {decisions:decisions(db,{...typeof a.room==='string'?{rooms:[a.room]}:{},limit:typeof a.limit==='number'?a.limit:50})}}},

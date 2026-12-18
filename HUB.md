@@ -1519,6 +1519,7 @@ methods it uses, open to any client and filtered for the caller:
 | `room.read {room, since?, last?}` | A room's messages; `last` gives the newest N |
 | `messages.by {login, limit?}` | A person's and their agents' recent messages, in rooms the caller may read |
 | `room.post {room, text, kind?, reply_to?, decision?}` | Post as the signed-in person; `approval.reply` with a decision for maintainers and operators |
+| `plans.list {repo, number}` | An item's planned steps not given yet, or refused, with what each waits for, to those who may read its room |
 | `decisions.list {room?}` | What was recorded as decided in the rooms this viewer may read, newest first (at most 100) |
 | `room.ask {room, who, text, options?, task?}` | Ask a person (`who`: a login, `operators` or `maintainers`): a `question` on their "Needs you". `task`, for the lead only: the live task that waits on the answer |
 | `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`) |
@@ -1957,6 +1958,23 @@ by `blocks` edges). Which items are held, and through how many links,
 Rayforce's Datalog works out from the edges at each backlog pass. Each change
 is an event, `graph.linked {from, to, kind, why, by}` or `graph.unlinked`
 (private). The edges are the table `edge`; schema `design/work-graph.md`.
+
+**Planned steps.** `item_plan {repo, number, role, why, after?, instructions?,
+context?, requires?, scope?, priority?, trivial?}` keeps an `item_give` for
+later, as the vertex `plan:N`, with a `blocks` edge from each thing in
+`after` (an item, a task, another planned step). The hub gives it itself,
+through `item_give` with all its checks and as the token that planned it,
+as soon as nothing it waits for is open: an item until it closes, a task
+until it ends, a planned step until the task it opened is done. Without
+`after` it is given at once. A step whose item closes first is cancelled
+(`plan.cancelled`); one `item_give` refuses when it is due is kept,
+`refused` with why, and the lead is told in the item's room. The backlog
+accounts for an item with a planned step as `planned`. `plans {repo?,
+number?, state?}` lists them with what holds each back (`waits_for`),
+`plan_cancel {plan, why}` takes one back, and `graph` shows them (`part-of`
+their item, `produces` the task they opened). The board shows an item's
+steps beside its room. Events: `plan.created`, `plan.opened {task}`,
+`plan.refused {why}`, `plan.cancelled` (private); the table `plan`.
 
 ### The lead's turn
 

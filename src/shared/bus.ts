@@ -280,7 +280,7 @@ export type NodeToHub = {
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute; 'room.ask': RoomAsk;
-  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string };
+  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string }; 'plans.list': { repo: string; number: number };
   'findings.list': FindingsQuery; 'finding.file': FindingAct; 'finding.dismiss': FindingAct; 'finding.reopen': FindingAct; 'finding.merge': FindingMerge;
   'recommendations.list': RecommendationsQuery; 'recommendation.decide': RecommendationDecide;
   'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
@@ -397,6 +397,7 @@ export const check = {
     && (p.options === undefined || isChoices(p.options))
     && (p.task === undefined || (typeof p.task === 'string' && /^\d{1,15}$/.test(p.task))) ? p as RoomAsk : null,
   'needs.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
+  'plans.list': (p: unknown): { repo: string; number: number } | null => isObj(p) && Object.keys(p).every((k) => k === 'repo' || k === 'number') && isRepo(p.repo) && pos(p.number) ? p as { repo: string; number: number } : null,
   'decisions.list': (p: unknown): { room?: string } | null => p === undefined || p === null ? {} : isObj(p) && Object.keys(p).every((k) => k === 'room') && (p.room === undefined || isRoom(p.room)) ? p as { room?: string } : null,
   'needs.dismiss': (p: unknown): NeedsDismiss | null => isObj(p) && pos(p.seq) ? p as NeedsDismiss : null,
   'findings.list': (p: unknown): FindingsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.state === undefined || ['open', 'filed', 'dismissed', 'merged', 'all'].includes(p.state as string)) ? p as FindingsQuery : null,
