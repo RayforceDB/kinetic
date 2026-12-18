@@ -4,7 +4,7 @@ import {catalog,extraRoles,kindOf,parseRole,supersededBy} from './catalog';
 import {isWriter} from './rules';
 import {createToken} from './tokens';
 import {startHub} from './testing';
-import {defaultRoles} from './schema';
+import {defaultRoles} from './default-roles';
 
 // Kinetic's role catalog (roles/*.md): embedded, installed hub-wide on start, built in, and the
 // kind of a role deciding writer or reader. And the lead's role_define as the operators' decision.

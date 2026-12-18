@@ -3,6 +3,16 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **SQLite is gone.** The importer of a hub's or a node's database from
+  before 1.10 (`hub.db`, `node.db`), the SQLite schema and its migrations,
+  and the SQLite backup are removed. A hub or a node beside such a file with
+  no Rayforce database made from it does not start, and says to run 1.10.2 on
+  it once, which imports it. **Upgrade a hub or a node from before 1.10
+  through 1.10.2.** After an update, the hub's updater removes what a hub
+  before 1.10 left: `hub.db`, its `-wal` and `-shm`, and the `*.db` backups.
+
 ## 1.10.2
 
 - **A pull request held by the lead wakes it when only the hold stands.**

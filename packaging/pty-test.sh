@@ -2,7 +2,10 @@
 # Linux: drive the node's full-screen setup and dashboard in a real terminal, as the container runs
 # them, with a signed-in stand-in for claude and a hub that cannot be reached.
 set -eu
-src=$(cd "$(dirname "$0")/.." && pwd)/src/node/kinetic.ts
+repo=$(cd "$(dirname "$0")/.." && pwd)
+src=$repo/src/node/kinetic.ts
+# The node's database (src/node/rdb.ts), written here as a paired node would have it.
+rdb="$repo/src/node/rdb.ts"
 root=$(mktemp -d)
 node_pid=
 trap '[ -z "$node_pid" ] || kill "$node_pid" 2>/dev/null || true; rm -rf "$root"' EXIT
@@ -10,6 +13,9 @@ mkdir -p "$root/bin" "$root/home/.kinetic"
 printf '#!/bin/sh\n[ "$*" = "auth status --json" ] && echo "{\\"loggedIn\\":true}"\n' > "$root/bin/claude"
 chmod +x "$root/bin/claude"
 bun=$(command -v bun)
+# Rayforce's library, found before HOME moves (src/shared/rdb.ts, rayLibrary).
+KINETIC_RAYFORCE_LIB=${KINETIC_RAYFORCE_LIB:-$("$bun" -e "console.log(require('$repo/src/shared/rdb.ts').rayLibrary())")}
+export KINETIC_RAYFORCE_LIB
 env="HOME='$root/home' KINETIC_HUB=http://127.0.0.1:9 KINETIC_CLAUDE='$root/bin/claude' KINETIC_SOCKET='$root/node.sock' COLORTERM=truecolor TERM=xterm-256color"
 # Keys go in slowly, as typed: the screen reads them in raw mode.
 tui() { keys=$1; shift; (for k in $keys; do sleep 1.5; printf "$k"; done; sleep 1.5) | timeout 40 script -qec "stty rows 32 cols 110; $env '$bun' '$src' $*" /dev/null > "$root/raw" || true
@@ -24,12 +30,12 @@ grep -q 'Setup stopped' "$root/screen"
 
 # 2. Paired already: the agents step, where Space turns the signed-in stand-in Claude Code on.
 HOME="$root/home" "$bun" -e "
- const {Database}=require('bun:sqlite');const {generateKeyPairSync}=require('node:crypto');const {writeFileSync}=require('node:fs');
- const db=new Database(process.env.HOME+'/.kinetic/node.db',{create:true});
+ const {Rdb}=require('$rdb');const {generateKeyPairSync}=require('node:crypto');const {writeFileSync}=require('node:fs');
+ const db=new Rdb({dir:process.env.HOME+'/.kinetic/node.rdb'});
  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
  writeFileSync(process.env.HOME+'/.kinetic/node.key',privateKey.export({format:'pem',type:'pkcs8'}).toString(),{mode:0o600});
- db.run('CREATE TABLE IF NOT EXISTS device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL,login TEXT,hub TEXT)');
- db.run('INSERT OR REPLACE INTO device VALUES(1,?,?,1,?,?)',['a',publicKey.export({format:'der',type:'spki'}).toString('base64'),'octocat','http://127.0.0.1:9']);"
+ db.insert('device',{id:1,account:'a',publicKey:publicKey.export({format:'der',type:'spki'}).toString('base64'),approved:1,login:'octocat',hub:'http://127.0.0.1:9'},{or:'replace'});
+ db.checkpoint();db.close();"
 tui '\r \x20 q' first-run
 grep -q 'YOUR AGENTS' "$root/screen"
 grep -q 'Claude Code' "$root/screen"
@@ -38,10 +44,10 @@ grep -q '■ Claude Code' "$root/screen"
 
 # 3. The dashboard of a background node is interactive: + and P reach the node, which applies them.
 HOME="$root/home" "$bun" -e "
- const {Database}=require('bun:sqlite');const db=new Database(process.env.HOME+'/.kinetic/node.db');
- db.run('CREATE TABLE IF NOT EXISTS node_settings(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL DEFAULT 0,agents INTEGER NOT NULL DEFAULT 1,paused INTEGER NOT NULL DEFAULT 0,quota_until INTEGER,background INTEGER NOT NULL DEFAULT 1)');
- db.run('INSERT OR REPLACE INTO node_settings(id,enabled,agents) VALUES(1,1,1)');"
-eval "$env '$bun' '$src' run" > "$root/node.log" 2>&1 &
+ const {Rdb}=require('$rdb');const db=new Rdb({dir:process.env.HOME+'/.kinetic/node.rdb'});
+ db.upsert('node_settings',{id:1,enabled:1,agents:1},['enabled','agents']);db.checkpoint();db.close();"
+# exec: the pid is the node's own, so kill stops it and it lets go of its database.
+eval "$env exec '$bun' '$src' run" > "$root/node.log" 2>&1 &
 node_pid=$!
 for _ in $(seq 50); do [ -S "$root/node.sock" ] && break; sleep 0.2; done
 tui '+ p q' dashboard
@@ -53,7 +59,8 @@ kill "$node_pid"; wait "$node_pid" 2>/dev/null || true; node_pid=
 
 # 4. kinetic agents login: a sign-in that worked turns the agent on, unless it was turned off on purpose.
 HOME="$root/home" "$bun" -e "
- const {Database}=require('bun:sqlite');new Database(process.env.HOME+'/.kinetic/node.db').run(\"UPDATE node_agents SET enabled=0 WHERE name='claude'\");"
+ const {Rdb}=require('$rdb');const db=new Rdb({dir:process.env.HOME+'/.kinetic/node.rdb'});
+ db.update('node_agents',{name:'claude'},{enabled:0});db.checkpoint();db.close();"
 tui '' agents login claude
 grep -q 'Claude Code is signed in and on' "$root/screen"
 HOME="$root/home" "$bun" "$src" agents | grep -q '● claude'

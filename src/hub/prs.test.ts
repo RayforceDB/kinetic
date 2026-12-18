@@ -5,12 +5,9 @@ import {fakeGitHub,give,shipDraft,startHub,type StartedHub} from './testing';
 import {changedFiles,dependsOn,linkedIssues} from './prs';
 import {prune,DAY,JOURNAL_DAYS} from './retention';
 import {spread} from './metrics';
-import {Database} from 'bun:sqlite';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {migrations} from './schema';
-import {importSqlite} from './import-sqlite';
 import {Rdb,oneOf} from './rdb';
 
 // A pull request's way to a merge (prs.ts) and the metrics of merged work (metrics.ts).
@@ -637,76 +634,6 @@ test("pr_status links a Kinetic fix's issue, not one its partial work leaves ope
  }finally{await h.stop()}
 });
 
-
-for(const from of [14,15,17,18])test(`pr_status on a hub upgraded from a populated user_version ${from} database: legacy, compacted, stale and reopened results`,async()=>{
- // The SQLite database such a hub left, imported into Rayforce (import-sqlite.ts) as the hub starts.
- const dir=mkdtempSync(join(tmpdir(),'kinetic-prs-')),path=join(dir,'hub.db');
- const db=new Database(path);
- for(let v=0;v<from;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
- db.run("INSERT INTO node (pin,login,agents,seen_at,detail) VALUES ('gone','alice',2,5,'{\"name\":\"old box\"}')");
- if(from>=15)db.run("UPDATE node SET replaced_by='newer',replaced_at=6 WHERE pin='gone'");
- const pull='https://github.com/octo/project/pull/99',old='a'.repeat(40);
- const add=(role:string,o:{ref?:string,verdict?:string,output?:string,pull?:string,ended:number,published?:number,attempts:number[]})=>{
-  const id=Number(db.run(`INSERT INTO task (repo,kind,number,ref,role,title,state,attempts,created_at,patch,output,verdict,pull_url,compacted,ended_at,published_at)
-   VALUES (?,'pr',12,?,?,'Faster joins','done',?,1,'',?,?,?,1,?,?)`,[repo,o.ref??B,role,o.attempts.length,o.output??null,o.verdict??null,o.pull??null,o.ended,o.published??null]).lastInsertRowid);
-  o.attempts.forEach((at,i)=>db.run("INSERT INTO attempt (task,n,node,assigned_at,ended_at,outcome) VALUES (?,?,'gone',?,?,'done')",[id,i+1,at-1,at]));
-  return id;
- };
- // All compacted, as retention leaves results older than thirty days.
- const review=add('review',{verdict:'approve',output:'Sound.\nVERDICT: approve',ended:10,attempts:[10]});            // approved
- const auditA=add('audit-a',{output:'**Verdict:** FAIL\n\nThe bound check is missing.',ended:10,attempts:[10]});   // prose only
- const legacy=add('audit-c',{output:'Fine.\nVERDICT: approve',ended:10,attempts:[10]});                              // before task.verdict: read from output
- const fix=add('fix',{pull,ended:10,published:20,attempts:[10]});                                          // published change
- const polish=add('polish',{pull,ended:30,published:20,attempts:[10,30]});                                           // reopened after publishing, redone with nothing
- add('audit-b',{ref:old,verdict:'approve',output:'VERDICT: approve',ended:10,attempts:[10]});                        // approved an older head
- const gh=fakeGitHub();
- gh.addRepo(9,{id:100,full_name:repo});
- gh.items.get(repo)!.push({number:12,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins'}});
- db.close();
- const rdb=new Rdb();
- expect(importSqlite(path,rdb)).toMatchObject({version:from});
- const h=await startHub({db:rdb,fake:gh,prStatus:{delayMs:0}});
- try{
-  expect(rdb.get('node',{pin:'gone'},{cols:['login','agents','seen_at','detail','replaced_by','replaced_at','forgotten_at']})).toEqual(
-   {login:'alice',agents:2,seen_at:5,detail:'{"name":"old box"}',replaced_by:from>=15?'newer':null,replaced_at:from>=15?6:null,forgotten_at:null});
-  expect([review,auditA,legacy,fix,polish].map(id=>h.hub.coord.task(id)!.changed)).toEqual([0,0,0,1,0]);
-  for(const r of ['audit-a','audit-b','audit-c','fix','polish'])h.hub.coord.defineRole(r,`Do ${r}.`);
-  h.hub.rules.define('gate',{on:['pull_request.opened'],roles:['review','audit-a','audit-b','audit-c','fix','polish'].map(role=>({role}))});
-  await h.hub.start();
-  const detail=(s:any,kind:string)=>s.blockers.find((b:any)=>b.kind===kind)?.detail??'';
-  let s=await h.hub.prs.get(repo,12,true);
-  expect(s.ready_to_merge).toBe(false);
-  expect(kinds(s)).toEqual(['missing-role','verdict-missing']);
-  expect(s.missing_roles).toEqual(['audit-b']);
-  expect(detail(s,'verdict-missing')).toContain(`audit-a (task ${auditA})`);
-  expect(detail(s,'verdict-missing')).toContain(`polish (task ${polish})`);
-  for(const x of ['review','audit-c','fix'])expect(detail(s,'verdict-missing')).not.toContain(x);
-  expect(s.roles.find((r:any)=>r.role==='audit-c')?.verdict).toBe('approve');
-  // Agents redo them through task.done.
-  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
-  await c.request('ready',{agents:1,projects:'all'});
-  const finish=async(output:string,patch='')=>{const a=await c.next('task.assign');await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});return Number(a.task)};
-  h.hub.coord.open({repo,kind:'pr',number:12,ref:B,role:'audit-b',title:'Faster joins'});
-  await finish('VERDICT: approve');
-  h.hub.coord.reopen(auditA);
-  await finish('Bound check added.\nVERDICT: approve');
-  h.hub.coord.reopen(polish);
-  await finish('Tidied.\nVERDICT: approve','diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n');
-  s=await h.hub.prs.get(repo,12,true);
-  expect(s).toMatchObject({ready_to_merge:true,blockers:[],missing_roles:[]});
-  // A reopened review loses its approval at once; redone without a verdict line it is unknown, not passing.
-  h.hub.coord.reopen(review);
-  expect(h.hub.coord.task(review)).toMatchObject({verdict:null,changed:0});
-  s=await h.hub.prs.get(repo,12,true);
-  expect(s.ready_to_merge).toBe(false);
-  expect(s.roles.find((r:any)=>r.role==='review')?.verdict).toBeNull();
-  await finish('LGTM, approved.');
-  s=await h.hub.prs.get(repo,12,true);
-  expect(kinds(s)).toEqual(['verdict-missing']);
-  expect(detail(s,'verdict-missing')).toContain(`review (task ${review})`);
- }finally{await h.stop();rmSync(dir,{recursive:true,force:true})}
-// A whole legacy database is made, migrated and imported: seconds, more on a busy machine.
-},30_000);
 
 test('only a complete verdict on the last nonblank line counts, but a request for changes anywhere fails closed',()=>{
  expect(verdictOf('VERDICT: approve\nVERDICT: changes\r\n  ')).toBe('changes');

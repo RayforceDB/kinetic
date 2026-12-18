@@ -1,10 +1,8 @@
 import {test,expect} from 'bun:test';
 import {activeReason} from './settle';
 import {roomOfTask} from './room-names';
-import {Database} from 'bun:sqlite';
 import {createToken} from './tokens';
 import {fakeGitHub,give as giveItem,startHub,type BusClient,type StartedHub} from './testing';
-import {migrations,schemaVersion,userVersion} from './schema';
 import {patchFiles} from './drafts';
 import {DAY,prune} from './retention';
 
@@ -246,22 +244,6 @@ test('a result that does not continue the latest revision is kept on its task, n
   expect(events(h,'room.message').find(e=>e.report===r.id)!.text).toContain('**Not a draft revision:**');
   await expect(h.hub.publish.republish(r.id)).rejects.toThrow('publish the draft with draft_publish');
  }finally{await h.stop()}
-});
-
-test('migration 21 moves pull_request.kinetic rules to draft.revised and adds the draft tables',()=>{
- const db=new Database(':memory:');
- for(let v=0;v<20;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
- db.run("INSERT INTO rule (name,project,spec,version,updated_at) VALUES ('gate','',?,2,1),('people','',?,1,1)",[
-  JSON.stringify({on:['pull_request.kinetic','pull_request.synchronize'],roles:[{role:'review'}],when:{}}),JSON.stringify({on:['pull_request.opened'],roles:[{role:'review'}],when:{}})]);
- migrations[20]!(db);db.run('PRAGMA user_version=21');
- expect(userVersion(db)).toBe(21);
- expect(db.query('SELECT name,spec,version FROM rule ORDER BY name').all().map((r:any)=>[r.name,JSON.parse(r.spec).on,r.version])).toEqual([
-  ['gate',['draft.revised','pull_request.synchronize'],3],['people',['pull_request.opened'],1]]);
- expect(db.query("SELECT json_extract(data,'$.on') AS on_ FROM event WHERE type='rule.defined'").all()).toEqual([{on_:'["draft.revised","pull_request.synchronize"]'}]);
- for(const c of ['draft','draft_rev','why'])expect(db.query("SELECT 1 FROM pragma_table_info('task') WHERE name=?").get(c)).not.toBeNull();
- // Again changes nothing.
- migrations[20]!(db);
- expect(db.query("SELECT version FROM rule WHERE name='gate'").get()).toEqual({version:3});
 });
 
 test('the files a patch changes, for when.paths',()=>{

@@ -290,7 +290,8 @@ Done on the branch `rayforce-store` (2026-12-17):
    (transactions with undo, AOF synced per transaction, checkpoints staged and
    made durable with one syncfs, the event log kept by day, flock on the
    database), the whole hub and node ported (design/rdb-guide.md), SQLite files
-   imported once at first start, `kinetic-hub` commands through the running hub,
+   imported once at first start by 1.10.x (the importer and every SQLite remnant
+   removed after 1.10.2), `kinetic-hub` commands through the running hub,
    `kinetic` commands beside a running node on a copy, packaging building
    Rayforce from the pinned source. A test kills a writing process and checks
    the database holds exactly what was committed; the whole suite also runs

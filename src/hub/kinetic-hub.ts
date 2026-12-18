@@ -2,7 +2,7 @@ import {existsSync,readFileSync} from 'node:fs';
 import pkg from '../../package.json';
 import {bodyLimit,createHub,type Options} from './server';
 import {gather,label,parseFlags,resolve,type Raw} from './config';
-import {adminSocket,askHub,dataPaths,hasGeneration,openDatabase,type AdminReply,type AdminRequest} from './database';
+import {adminSocket,askHub,dataPaths,hasGeneration,legacyOnly,openDatabase,type AdminReply,type AdminRequest} from './database';
 import {Rdb} from './rdb';
 import {check,DEFAULT_CONFIG,init} from './setup';
 import {admin} from './admin';
@@ -34,8 +34,8 @@ Options (each also read from KINETIC_HUB_<NAME>, for example --github-app-id
 from KINETIC_HUB_GITHUB_APP_ID; flags win over the environment, which wins
 over the --config env file):
   --config=FILE                 env file of KINETIC_HUB_* lines
-  --db=PATH                     the database: hub.db names the directory hub.rdb beside it, and a
-                                SQLite hub.db from before is imported into it once ($STATE_DIRECTORY/hub.db under systemd)
+  --db=PATH                     the database: hub.db names the directory hub.rdb beside it ($STATE_DIRECTORY/hub.db
+                                under systemd); a hub.db file of a hub before 1.10 is imported by 1.10.2, not by this version
   --origin=https://HOST         public origin nodes and browsers use
   --listen=ADDRESS:PORT         default 127.0.0.1:8080
   --trust-proxy[=true|false]    rate limit by the proxy's X-Forwarded-For
@@ -102,7 +102,7 @@ export async function main(argv:string[]):Promise<number>{
   try{
    const reply=await askHub(paths.socket,{backup:target});
    if(reply){for(const l of reply.out)say(l);for(const l of reply.err)say(l);return reply.code}
-   if(!hasGeneration(paths.dir)){say(`No database at ${paths.dir}: start the hub once to create it${paths.legacy?' (or to import '+paths.legacy+')':''}.`);return 1}
+   if(!hasGeneration(paths.dir)){say(legacyOnly(paths)??`No database at ${paths.dir}: start the hub once to create it.`);return 1}
    const db=new Rdb({dir:paths.dir});
    try{const {bytes,generation}=db.backup(target);say(`Backed up ${paths.dir} to ${target} (${bytes} bytes, generation ${generation}).`);return 0}
    finally{db.close()}
@@ -130,9 +130,9 @@ async function adminCommand(command:string,rest:string[],flags:Map<string,string
  // The running hub carries the command out: it is the database's one writer.
  const reply=await askHub(paths.socket,{command,rest,flags:[...flags]});
  if(reply){for(const l of reply.out)console.log(l);for(const l of reply.err)say(l);return reply.code}
- if(!hasGeneration(paths.dir)&&paths.legacy&&existsSync(paths.legacy)){say('The database is from an older hub: start the hub once to move it to this version (the old file is kept), then run this again.');return 2}
+ if(legacyOnly(paths)){say(legacyOnly(paths)!);return 2}
  let db:Rdb;
- try{db=openDatabase(path).db}catch(e){say(`Cannot open ${paths.dir}: ${(e as Error).message}`);return 1}
+ try{db=openDatabase(path)}catch(e){say(`Cannot open ${paths.dir}: ${(e as Error).message}`);return 1}
  try{
   seed(db);
   return await admin(db,command,rest,flags,{out:line=>console.log(line),err:say});
@@ -156,7 +156,7 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
  try{tls=config.tls&&{cert:readFileSync(config.tls.cert,'utf8'),key:readFileSync(config.tls.key,'utf8')}}
  catch(e){say(`Cannot read the TLS certificate or key: ${(e as NodeJS.ErrnoException).code??(e as Error).message}`);return 2}
  let db:Rdb;
- try{db=openDatabase(config.db,log).db}catch(e){say(`Cannot open the database ${dataPaths(config.db).dir}: ${(e as Error).message}`);return 2}
+ try{db=openDatabase(config.db)}catch(e){say(`Cannot open the database ${dataPaths(config.db).dir}: ${(e as Error).message}`);return 2}
  let handle:ReturnType<typeof createHub>;
  try{
   const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};

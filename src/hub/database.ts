@@ -1,12 +1,11 @@
-import {chmodSync,existsSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {Rdb} from './rdb';
-import {importSqlite} from './import-sqlite';
 
 // Where a hub's database is, and how one is opened. The hub's setting `db` (KINETIC_HUB_DB) names
-// it as it always did, `/var/lib/kinetic-hub/hub.db`: a name ending in `.db` is the SQLite file
-// of a hub from before Rayforce, and the database is the directory beside it, `hub.rdb`. A hub
-// that finds the directory without a generation and the file present imports the file once.
+// it as it always did, `/var/lib/kinetic-hub/hub.db`: a name ending in `.db` means the directory
+// beside it, `hub.rdb`. A file of that name is a hub's from before 1.10 (SQLite), which 1.10.x
+// imported: this hub refuses to start beside one it has no database for (legacyOnly).
 
 export type DataPaths={dir:string,legacy:string|null,socket:string};
 
@@ -18,25 +17,18 @@ export function dataPaths(db:string):DataPaths{
 /** Whether a database directory holds a generation already. */
 export const hasGeneration=(dir:string)=>existsSync(join(dir,'CURRENT'));
 
-/** Opens the database for this process alone, importing a SQLite hub's file the first time. */
-export function openDatabase(db:string,log:(line:Record<string,unknown>)=>void=()=>{}):{db:Rdb,imported:ReturnType<typeof importSqlite>|null}{
- const paths=dataPaths(db);
- // An import that did not finish (the hub stopped during it) is begun again from nothing.
- const marker=join(paths.dir,'IMPORTING');
- if(existsSync(marker)){log({level:'warn',job:'import',restart:true});rmSync(paths.dir,{recursive:true,force:true})}
- const importing=!hasGeneration(paths.dir)&&!!paths.legacy&&existsSync(paths.legacy);
- if(importing){mkdirSync(paths.dir,{recursive:true,mode:0o700});writeFileSync(marker,'')}
- const rdb=new Rdb({dir:paths.dir});
- let imported:ReturnType<typeof importSqlite>|null=null;
- try{
-  if(importing){
-   log({level:'info',job:'import',from:paths.legacy,to:paths.dir});
-   imported=importSqlite(paths.legacy!,rdb,log);
-   rmSync(marker,{force:true});
-   log({level:'info',job:'import',done:true,...imported});
-  }
- }catch(e){rdb.close();throw e}
- return {db:rdb,imported};
+/** A hub's database from before 1.10 with no Rayforce database made from it (or one 1.10.x began to import and did not finish): why this hub does not start on it, or null. */
+export function legacyOnly(paths:DataPaths):string|null{
+ const half=existsSync(join(paths.dir,'IMPORTING'));
+ if(!half&&(hasGeneration(paths.dir)||!paths.legacy||!existsSync(paths.legacy)))return null;
+ return `${paths.legacy??paths.dir} is the database of a hub before 1.10, not imported${half?' (the import did not finish)':''}: run kinetic-hub 1.10.2 on it once, which imports it, then this version`;
+}
+
+/** Opens the database for this process alone. */
+export function openDatabase(db:string):Rdb{
+ const paths=dataPaths(db),old=legacyOnly(paths);
+ if(old)throw Error(old);
+ return new Rdb({dir:paths.dir});
 }
 
 export type AdminRequest={command:string,rest:string[],flags:[string,string][]}|{backup:string};

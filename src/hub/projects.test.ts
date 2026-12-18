@@ -191,7 +191,7 @@ test('kinetic-hub project list, on and off',()=>{
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('KINETIC_HUB_')));
   const run=(...args:string[])=>{const r=Bun.spawnSync([process.execPath,entry,...args,`--db=${path}`],{env,stdin:'ignore',stdout:'pipe',stderr:'pipe'});return {code:r.exitCode,out:r.stdout.toString(),err:r.stderr.toString()}};
   expect(run('project','list')).toMatchObject({code:0,err:expect.stringContaining('No projects yet')});
-  const {db}=openDatabase(path);
+  const db=openDatabase(path);
   for(const [repo_id,full_name,active] of [[1,'octo/a',1],[2,'octo/b',1],[3,'octo/gone',0]] as const)db.insert('projects',{repo_id,full_name,installation_id:2,active,synced_at:3});
   db.insert('task',{repo:'octo/b',kind:'issue',number:1,ref:'main',role:'fix',title:'t',state:'open',created_at:1});
   db.close();
@@ -203,7 +203,7 @@ test('kinetic-hub project list, on and off',()=>{
   expect(run('project','off','octo/gone')).toMatchObject({code:1,err:expect.stringContaining('not a project')});
   expect(run('project','off','not a repo').code).toBe(2);
   expect(run('project','pause','octo/a').code).toBe(2);
-  const check=openDatabase(path).db;
+  const check=openDatabase(path);
   expect(check.find('event',{type:like('project.%')},{order:'seq',cols:['seq','type','subject']}).map(({type,subject})=>({type,subject}))).toEqual([{type:'project.paused',subject:'octo/b'},{type:'project.resumed',subject:'octo/b'}]);
   check.close();
  }finally{rmSync(dir,{recursive:true,force:true})}

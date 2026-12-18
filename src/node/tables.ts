@@ -1,8 +1,6 @@
 import type {TableSpec} from '../shared/tables';
 
-// The node's tables, as Rayforce holds them (src/shared/rdb.ts): those its modules made in SQLite's
-// node.db, each with the columns it gained since, so a database of any age imports whole
-// (import-sqlite.ts). Key columns first.
+// The node's tables, as Rayforce holds them (src/shared/rdb.ts). Key columns first.
 
 const int=(name:string,notNull=false,dflt?:number)=>({name,type:'int' as const,notNull,...dflt===undefined?{}:{default:dflt}});
 const real=(name:string,notNull=false)=>({name,type:'real' as const,notNull});

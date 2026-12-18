@@ -602,3 +602,15 @@ test('kinetic run says why it stops and keeps it in ~/.kinetic/exits.log; status
  expect(require('node:fs').readFileSync(join(h,'.kinetic','exits.log'),'utf8').trimEnd().split('\n').length).toBeLessThan(300);
  expect(lastExit(join(h,'.kinetic'))).toContain('stop 299');
 });
+
+test('a node.db of a node before 1.10 that no node.rdb was made from: the node does not start on it, and says how to import it',()=>{
+ const h=home('legacy');
+ mkdirSync(join(h,'.kinetic'),{mode:0o700});
+ writeFileSync(join(h,'.kinetic','node.db'),'SQLite format 3\0');
+ for(const args of [['status'],['start']]){
+  const r=cli(h,args);
+  expect(r.code).not.toBe(0);
+  expect(r.err).toContain('is the database of a node before 1.10, not imported: run kinetic update 1.10.2');
+ }
+ expect(existsSync(join(h,'.kinetic','node.rdb','CURRENT'))).toBe(false);
+});

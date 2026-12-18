@@ -1,12 +1,10 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
 import {createHash,generateKeyPairSync} from 'node:crypto';
 import {mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {gather,parseEnvFile} from './config';
 import {check,init,type Ask} from './setup';
-import {schemaVersion} from './schema';
 
 const rsa=()=>generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({type:'pkcs1',format:'pem'}) as string;
 function dir(run:(d:string)=>Promise<void>){
@@ -112,10 +110,10 @@ test('check names each problem',dir(async d=>{
  expect(await fails({KINETIC_HUB_GITHUB_WEBHOOK_SECRET:'short'})).toEqual([expect.stringContaining('must be 16 to 256 characters')]);
 }));
 
-test('check reports the database schema and an unreachable GitHub',dir(async d=>{
- const db=new Database(join(d,'hub.db'));db.run('PRAGMA user_version=99');db.close();
+test('check reports a database of a hub before 1.10 left unimported, and an unreachable GitHub',dir(async d=>{
+ writeFileSync(join(d,'hub.db'),'SQLite format 3\0');
  const r=await runCheck(d,{},{status:0,body:null});
- expect(r.out).toContain(`FAIL  Database schema version 99 is newer than this hub supports (${schemaVersion}); upgrade kinetic-hub.`);
+ expect(r.out.join('\n')).toContain('is the database of a hub before 1.10, not imported: run kinetic-hub 1.10.2 on it once, which imports it, then this version.');
  const raw=gather(new Map(),{KINETIC_HUB_ORIGIN:'https://h.test',KINETIC_HUB_DB:join(d,'other.db'),KINETIC_HUB_OPERATOR_VERIFIER:'ab'.repeat(32),KINETIC_HUB_GITHUB_CLIENT_ID:'Iv23liEXAMPLE'});
  const out:string[]=[];
  const offline=(async()=>{throw Error('getaddrinfo ENOTFOUND')}) as unknown as typeof fetch;
