@@ -127,7 +127,13 @@ export function call<T = any>(method: string, params: unknown = {}): Promise<T> 
 
 /** Waits for the connection (or gives up after a while), then calls. */
 export async function callWhenLive<T = any>(method: string, params: unknown = {}): Promise<T> {
-  for (let i = 0; i < 40 && !(state.ready && ws?.readyState === WebSocket.OPEN); i++) await new Promise((r) => setTimeout(r, 250));
+  // At once when the snapshot came: not on the next poll, which kept a view a quarter second behind it.
+  const live = () => state.ready && ws?.readyState === WebSocket.OPEN;
+  if (!live()) await new Promise<void>((resolve) => {
+    const done = () => { if (!live()) return; watchers.delete(done); clearTimeout(t); resolve(); };
+    const t = setTimeout(() => { watchers.delete(done); resolve(); }, 10_000);
+    watchers.add(done);
+  });
   return call<T>(method, params);
 }
 
