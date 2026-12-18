@@ -692,6 +692,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
 
  const websocket:WebSocketHandler<Peer>={
   maxPayloadLength:limits.frame,
+  // The board's snapshot runs to hundreds of KB of JSON, sent whole through a proxy that does not compress it.
+  perMessageDeflate:true,
   idleTimeout:0,
   sendPings:false,
   open(ws){
