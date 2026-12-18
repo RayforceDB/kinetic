@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.4
 
 - **The lead proposes scope corrections.** A legacy pull request a person
   confirmed is partial work used to need an operator's token to record
