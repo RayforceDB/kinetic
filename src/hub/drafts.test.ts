@@ -668,9 +668,9 @@ test('supersedes clears only the open pull requests it replaces: another fix of 
 test('a consolidation supersedes Kinetic\'s older pull requests for the issue: it is published, and they close with a link to it',async()=>{
  const {gh,h,lead}=await world({rules:false});
  try{
-  // An older pull request of Kinetic's for the same issue, from before drafts: open on GitHub.
-  gh.items.get(repo)!.push({number:900,title:'Fix #6: older attempt',labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:'f'.repeat(40),headRef:'kinetic/task-77'}});
-  h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'fix',title:'older',state:'done',created_at:Date.now()-86_400_000,ended_at:Date.now()-86_400_000,output:'Fixed.',pull_url:`https://github.com/${repo}/pull/900`});
+  // An older pull request of Kinetic's for the same issue, from before drafts: open on GitHub, its commit the App's, crediting nobody.
+  const older=h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'fix',title:'older',state:'done',created_at:Date.now()-86_400_000,ended_at:Date.now()-86_400_000,output:'Fixed.',pull_url:`https://github.com/${repo}/pull/900`}).id;
+  gh.kineticPull(repo,900,`kinetic/task-${older}`,[{message:'Fix #6: older attempt'}],{title:'Fix #6: older attempt'});
   const c=await node(h,'alice',7,true);
   await finish(h,c,'Consolidated.',rev1);
   // Without supersedes the older pull request counts as the issue's: draft_status names it, nothing opens.
