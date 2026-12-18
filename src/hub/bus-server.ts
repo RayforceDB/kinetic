@@ -512,6 +512,16 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
      rules:(options.rules?.list(r.repo)??[]).filter(x=>!x.project||x.project.toLowerCase()===r.repo.toLowerCase()).map(x=>({name:x.name,project:x.project,on:x.on,roles:x.roles.map(y=>y.role),builtin:!!x.builtin,off:x.off}))};
    });
   }
+  // Why agents are free (the board's "Agents and work"): the free and running slots, and every active project's
+  // backlog with each open item accounted for. The hub's operators read it; a project's maintainers read theirs (project.backlog).
+  if(method==='hub.backlog'){
+   if(!check['hub.backlog'](params)||!options.backlog||!options.capacity)throw new Refused('invalid','hub.backlog takes {}');
+   const w=who(p),access=options.access;
+   if(!(p.kind==='token'||(p.kind==='person'&&!!access?.operator(w))))throw new Refused('denied','Only the hub\'s operators see the whole backlog');
+   const r=options.capacity.report();
+   return options.capacity.backlog(r,{accounted:true}).then(b=>({free:r.free,running:r.running,queue:{open:r.queue.open,takeable:r.queue.takeable},
+    nodes:r.nodes.length,...b}));
+  }
   // A project's backlog (backlog.ts), with every open item accounted for: its maintainers and the operators read it.
   if(method==='project.backlog'){
    const r=check['project.backlog'](params);

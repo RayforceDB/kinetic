@@ -1989,7 +1989,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `reason` | The item |
 | --- | --- |
 | `in-flight` | A live task on it (on the issue, its draft's pull request, or a Kinetic pull request's issues); `detail` names them |
-| `held` | Its merge or its draft is held on the hub (`pr_hold`, `draft_hold`) |
+| `held` | Its draft is held on the hub (`draft_hold`): no rounds by itself. A held merge (`pr_hold`) stops the merge only, so its pull request and issue are classified as usual: the rounds and reviews that settle what the hold waits for go on |
 | `asked` | A question to people in its room nobody answered (the lead's `ask`, the hub's questions about rounds and checks) |
 | `out-of-rounds` | Its draft used its writer rounds; or a Kinetic pull request from before drafts whose writer rounds reached the same budget |
 | `decided` | The lead decided on its entry ([The lead's turn](#the-leads-turn)): `decided` lists them |
@@ -2018,7 +2018,11 @@ never read first, then the oldest; the others keep the status read before,
 or are `status-pending`. On the board, a project's page has a **Backlog**
 panel for its maintainers and the operators: each next step with why, the
 counts, and why every other open item waits (bus method `project.backlog
-{repo}`, read by the project's maintainers and the operators).
+{repo}`, read by the project's maintainers and the operators). The
+Projects page has **Agents and work** for the operators: the free and
+running agents, the next steps of every active project, and every other
+open item grouped by whom it waits on (people, the lead, work in flight,
+nothing to do), with why (bus method `hub.backlog {}`, operators only).
 
 **Kinetic's own pull requests.** Each open pull request the App opened
 (published from a draft, or from before drafts: a task's result, or a
@@ -2204,6 +2208,40 @@ hub. A step that fails to open is not tried again for ten minutes.
 for one project with `project_set {repo, autofill: false}` or `kinetic-hub
 project autofill OWNER/NAME off` (event `project.autofill`). Schema version
 29 adds `projects.autofill` (on).
+
+### Nudges
+
+What waits on someone while agents are free is asked about, so nothing waits
+on someone remembering. Each question is the hub's in the item's room, to
+`operators` and the project's maintainers, and goes to the lead first (as
+[the lead answers first](#rooms) says: `for` it, with `lead_until`), so it is
+on people's "Needs you" only once the lead leaves it:
+
+- **What only the lead takes further** (backlog `lead-decides`: a writer that
+  ended without a pull request, a person's change request, findings nobody
+  disposed of, Kinetic's pull request turned into a GitHub draft) once agents
+  are free and it has waited 30 minutes, once for each reason it waits. These
+  are not backlog entries, so [the lead's turn](#the-leads-turn) never asked
+  about them.
+- **A hold that has stood for a day** (`pr_hold`, `draft_hold`): `Release
+  it` or `Keep it held`. Released when an operator, a maintainer of the
+  project, or the lead for a lead's hold, answers release; kept, it is asked
+  about again a day after the answer. A question about a hold holds back no
+  work on its item (`about: hold`).
+
+Each question is a private `hub.nudged {repo, number, about: lead-decides |
+hold, key, question}`.
+
+### Drafts behind a merge
+
+A pull request merged into a project's default branch may change what an
+open draft of another issue was written against, with no conflict at all:
+the same files, changed underneath it. The hub reads the merged pull
+request's files and tells the lead in each such draft's issue room (`for`
+the lead), once per merge, with the files both change: nothing, or a round
+that brings the draft up to the new base (`draft_round`), is the lead's to
+decide. Nothing is rewritten by itself. Event `draft.behind {repo, number,
+draft, revision, merged: {repo, number}, files}` (private).
 
 ### Deficit
 
@@ -3075,6 +3113,11 @@ While it is held:
 
 - `pr_status` has `held {by, by_kind, why, at}` and a `held` blocker, so it is
   not `ready_to_merge`;
+- nothing else stops: the backlog, auto-fill and the pipeline give its
+  rounds (checks, conflicts, findings) and reviews as for any pull request,
+  since they are what settles most holds (a fix for a reproduced bug, green
+  checks, a fresh review). To keep work off it, draw a `blocks` edge from
+  what it waits for ([The work graph](#the-work-graph));
 - `item_merge` refuses it, with who held it and why. An operator token may
   pass `force: true` to merge past it: the merge's `action.item_merge` event
   records `past_hold`, and the hold goes (`pr.released {merged: true}`). A lead

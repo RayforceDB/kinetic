@@ -102,8 +102,10 @@ test('Kinetic\'s own pull requests from before drafts: conflicts, failing checks
   h.db.insert('pr_hold',{repo:repo.toLowerCase(),number:27,by:'lead',by_kind:'lead',why:'wait for the release',at:Date.now()});
   const r=await h.tool(lead,'backlog',{});
   const by=Object.fromEntries(r.entries.map((e:any)=>[e.number,e]));
-  expect(Object.keys(by).map(Number).sort((a,b)=>a-b)).toEqual([20,21,22,23,26]);
-  expect(r.excluded).toMatchObject({held:1,in_flight:0});
+  // #27's merge is held: its conflict round is still what it needs (a hold stops the merge only).
+  expect(Object.keys(by).map(Number).sort((a,b)=>a-b)).toEqual([20,21,22,23,26,27]);
+  expect(r.excluded).toMatchObject({held:0,in_flight:0});
+  expect(by[27]).toMatchObject({step:'round',round:{from:'conflict',pull:27}});
   expect(by[20]).toMatchObject({kind:'pr',step:'round',next_role:'fix',people:false,round:{from:'conflict',pull:20,base:'main'},kinetic:{pull:20,blocker:'conflicts',legacy:true}});
   expect(by[20].why).toMatch(/^Kinetic's pull request from before drafts: conflicts with its base branch/);
   expect(by[21]).toMatchObject({step:'round',next_role:'fix',round:{from:'checks',pull:21},kinetic:{blocker:'checks-failing'}});

@@ -25,7 +25,7 @@ async function finish(c:BusClient,output:string){
  return a;
 }
 
-test('backlog: each item with its next step and why; in flight, held and asked left out; matched to free nodes, never their owners\' own',async()=>{
+test('backlog: each item with its next step and why; in flight and asked left out, a held merge listed; matched to free nodes, never their owners\' own',async()=>{
  const {gh,h}=await world();
  try{
   issue(gh,1,'Untriaged crash',bob);
@@ -56,8 +56,10 @@ test('backlog: each item with its next step and why; in flight, held and asked l
   const lead=createToken(h.db,'lead',Date.now(),'lead');
   const r=await h.tool(lead,'backlog',{});
   const by=Object.fromEntries(r.entries.map((e:any)=>[e.number,e]));
-  expect(Object.keys(by).map(Number).sort((a,b)=>a-b)).toEqual([1,2,6,7]);
-  expect(r.excluded).toEqual({in_flight:1,held:1,asked:1,out_of_rounds:0,decided:0});
+  // #4's merge is held: that stops its merge only, and its review is listed as for any other.
+  expect(Object.keys(by).map(Number).sort((a,b)=>a-b)).toEqual([1,2,4,6,7]);
+  expect(r.excluded).toEqual({in_flight:1,held:0,asked:1,out_of_rounds:0,decided:0});
+  expect(by[4]).toMatchObject({kind:'pr',author:'erin'});
   expect(by[1]).toMatchObject({kind:'issue',step:'triage',next_role:'triage',people:true,author:'bob',takers:[]});
   expect(by[1].why).toContain('no Kinetic task yet');
   expect(by[2]).toMatchObject({step:'fix',next_role:'fix',paths:['src/parser.ts'],accept:1,overlaps:[{number:3,paths:['src/parser.ts']}],takers:[{pin:m.pin}],assign:{pin:m.pin}});
@@ -66,11 +68,11 @@ test('backlog: each item with its next step and why; in flight, held and asked l
   expect(by[6].why).toMatch(/^erin commented on \d{4}-\d\d-\d\d, after the last result: triage \(task \d+\)$/);
   expect(by[7]).toMatchObject({kind:'pr',step:'triage',next_role:'review',author:'frank',takers:[{pin:m.pin}]});
   // One free slot: the first takeable entry gets it.
-  expect(r).toMatchObject({total:4,free:1,fillable:1});
+  expect(r).toMatchObject({total:5,free:1,fillable:1});
   expect(r.entries.filter((e:any)=>e.assign).length).toBe(1);
   // capacity carries it too.
   const cap=await h.tool(lead,'capacity',{});
-  expect(cap.backlog).toMatchObject({total:4,fillable:1});
+  expect(cap.backlog).toMatchObject({total:5,fillable:1});
   // Nothing was written to GitHub.
   expect(writes(gh)).toEqual([]);
   // The question on #5, dismissed by the one it asked, no longer holds the item back.

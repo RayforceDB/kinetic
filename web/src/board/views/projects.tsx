@@ -167,6 +167,64 @@ export function BacklogPanel({ repo }: { repo: string }) {
   );
 }
 
+/** Who an open item with no next step waits on: the board's "Agents and work" groups them so. */
+const waitsOn: Record<string, "people" | "lead" | "work" | "nothing"> = {
+  held: "people", asked: "people", "github-draft": "people", "ready-to-merge": "people", "ready-to-publish": "people", "out-of-rounds": "people", own: "people",
+  "lead-decides": "lead", decided: "lead", "rule-off": "lead", "no-role": "lead",
+  "in-flight": "work", "draft-pull": "work", "chain-link": "work", "status-pending": "work", draft: "work", waits: "work", "fixed-by": "work",
+  reviewed: "nothing", bot: "nothing", closed: "nothing", unclassified: "nothing",
+};
+const waitsOnText = { people: "Wait on people", lead: "Wait on the lead", work: "In work or waiting on it", nothing: "Nothing to do" } as const;
+type HubBacklog = BacklogView & { running: number; nodes: number; queue: { open: number; takeable: number } };
+
+/** Why agents are free (HUB.md, Backlog): the free and running slots, and what every open item waits on. Operators. */
+export function AgentsAndWork() {
+  const s = useHub();
+  const [b, setB] = useState<HubBacklog | null>(null);
+  const [error, setError] = useState("");
+  const load = () => callWhenLive<HubBacklog>("hub.backlog", {}).then((x) => { setB(x); setError(""); }, (e) => setError((e as Error).message));
+  useEffect(() => { if (s.viewer.operator) void load(); }, [s.viewer.operator]);
+  if (!s.viewer.operator) return null;
+  const open = (b?.projects ?? []).reduce((n, p) => n + p.open, 0);
+  const groups = (["people", "lead", "work", "nothing"] as const).map((g) => ({ g, items: (b?.accounted ?? []).filter((a) => (waitsOn[a.reason] ?? "nothing") === g) }));
+  const link = (i: BacklogItem) => <a href={i.url} rel="noopener noreferrer">{i.repo.split("/")[1]}#{i.number}</a>;
+  return (
+    <Section title="Agents and work" id="hub-backlog" icon={L.Gauge} action={<button type="button" className="small" onClick={() => void load()}>Refresh</button>}>
+      {error && <span className="error inline small" role="alert">{error}</span>}
+      {!b ? <p className="quiet">Reading…</p> : (
+        <>
+          <p className="small">
+            <b>{b.free}</b> agent{b.free === 1 ? "" : "s"} free, <b>{b.running}</b> running, on {b.nodes} node{b.nodes === 1 ? "" : "s"}.{" "}
+            {b.queue.takeable ? `${b.queue.takeable} queued for them. ` : ""}
+            {b.total ? `${b.total} next step${b.total === 1 ? "" : "s"} in the backlog, ${b.takeable} of them for the free agents. ` : "No next step for agents in the backlog. "}
+            {open ? `Of ${open} open issues and pull requests, the others wait:` : ""}
+          </p>
+          {b.entries.length > 0 && (
+            <ul className="plain-list small">
+              {b.entries.slice(0, 10).map((e) => (
+                <li key={`${e.repo}#${e.number}:${e.next_role}`}>{link(e)} <span className="badge">{e.step}</span> {e.title}<div className="muted">{e.why}</div></li>
+              ))}
+            </ul>
+          )}
+          {groups.filter((x) => x.items.length).map(({ g, items }) => (
+            <details key={g} open={g === "people" || g === "lead"}>
+              <summary className="small"><b>{waitsOnText[g]}</b> · {items.length}</summary>
+              <ul className="plain-list small">
+                {items.map((a) => (
+                  <li key={`${a.repo}#${a.number}`}>
+                    {link(a)} <span className="badge">{reasonText[a.reason] ?? a.reason}</span> {a.title}
+                    <div className="muted">{a.detail}</div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </>
+      )}
+    </Section>
+  );
+}
+
 export function Projects() {
   const { projects, counts, ready, paused, viewer } = useHub();
   const totals = useTotals();
@@ -180,6 +238,7 @@ export function Projects() {
           {!viewer.operator && paused.size > 0 && <p className="lede">{paused.size} of them paused by the hub's operators.</p>}
         </div>
       </div>
+      <AgentsAndWork />
       {ready && projects.length === 0 ? (
         <Empty pic="badge" title="No projects yet.">
           <p>A project joins when a maintainer installs the <a href={APP_URL} rel="noopener noreferrer">Kinetic GitHub App</a> on a public repository. It gets a room here; its maintainers give issues and pull requests to agents from its page, and the lead and its rules give work too.</p>

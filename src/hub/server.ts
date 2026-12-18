@@ -34,6 +34,8 @@ import {createHash} from 'node:crypto';
 import {brotliCompressSync,constants as zlibConstants,gzipSync} from 'node:zlib';
 import {attachments,AttachmentError,fileLimit} from './attachments';
 import {capacity as makeCapacity} from './capacity';
+import {nudges as makeNudges} from './nudges';
+import {staleDrafts} from './stale-drafts';
 import {backlog as makeBacklog} from './backlog';
 import {autofill as makeAutofill} from './autofill';
 import {rules as makeRules} from './rules';
@@ -76,6 +78,8 @@ export type Options={
  // The lead's turn on the backlog: leadWaitMs before auto-fill takes what it left unanswered (KINETIC_HUB_LEAD_WAIT), askMs
  // between two questions, graceMs until a lead that went away counts as gone, minuteMs the unit of asking again (capacity.ts).
  idle?:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,askMs?:number,graceMs?:number,minuteMs?:number},
+ // What waits on someone while agents are free, asked about (nudges.ts): tests make the times short.
+ nudges?:{holdMs?:number,waitMs?:number,everyMs?:number},
  // The backlog reads a project's open items from GitHub again at most every refreshMs, and no sooner
  // than minMs after a webhook changed them (backlog.ts).
  backlog?:{refreshMs?:number,minMs?:number},
@@ -197,7 +201,11 @@ export function createHub(options:Options){
  const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,rounds,log,...options.backlog});
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
  const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number)=>flow.refresh(repo,number),log});
- const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens()});
+ // What waits on the lead or on a hold while agents are free, asked about (nudges.ts).
+ const nudger=makeNudges(store,{leadFirst:leadWait,access:acl,release:(repo,number,who,o)=>prs.release(repo,number,who,o),log,...options.nudges});
+ // A merge into the default branch that changes what an open draft changes too, told to the lead (stale-drafts.ts).
+ const behind=staleDrafts(store,{app,log});
+ const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens(),nudges:nudger});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  // Web Push: what is for a person, to their browsers, with no board open (push.ts).
  const push=makePushes(store,boardData,{origin,log,...options.push?{fetch:options.push.fetch,allowed:options.push.allowed}:{}});
@@ -313,7 +321,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
+  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,nudges:nudger,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();
@@ -323,7 +331,7 @@ export function createHub(options:Options){
    if(!shutdown.signal.aborted)flow.sweep();
   },
   async stop(){
-   bus.stop();idleWatch.stop();stopRetention();release.stop();publish.stop();prs.stop();shutdown.abort();
+   bus.stop();idleWatch.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

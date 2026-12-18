@@ -12,6 +12,7 @@ import {ruleOff} from './settings';
 import {RETRO} from './catalog';
 import type {Store} from './store';
 import {turns as makeTurns,type Was} from './turns';
+import {nonBlocking} from './nudges';
 import type {Offer} from '../shared/bus';
 import {ci,gt,ne,noneOf,notNull,oneOf} from './rdb';
 
@@ -186,11 +187,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // A question to people in the item's room that nobody answered or dismissed (the lead's ask, the hub's questions about rounds and checks).
  // A reply to a question answers it, apart from the lead's own word under it not given as its answer.
  function asked(repo:string,number:number){
-  const rows=db.all<{seq:number,kind:string,scope:string,reply:unknown,m:unknown}>(`(select {from: (select {from: $event where: (and (== subject @room) (== type @type))})
-   seq: seq kind: (.json.get data "kind") scope: (.json.get data "from.scope") reply: (.json.get data "reply_to") m: (.json.get data "mentions")})`,{room:itemRoom(repo,number),type:'room.message'});
+  const rows=db.all<{seq:number,kind:string,scope:string,reply:unknown,m:unknown,about:unknown}>(`(select {from: (select {from: $event where: (and (== subject @room) (== type @type))})
+   seq: seq kind: (.json.get data "kind") scope: (.json.get data "from.scope") reply: (.json.get data "reply_to") m: (.json.get data "mentions") about: (.json.get data "about")})`,{room:itemRoom(repo,number),type:'room.message'});
   const replied=new Map<number,number>();
   for(const r of rows)if(typeof r.reply==='number'&&!(r.scope==='lead'&&!['answer','approval.reply'].includes(r.kind||'message')))replied.set(r.reply,Math.max(replied.get(r.reply)??0,r.seq));
-  const open=rows.filter(r=>r.kind==='question'&&mentionsOf(r.m).some(m=>m!=='lead'&&m!=='brain')&&!((replied.get(r.seq)??0)>r.seq)).map(r=>r.seq);
+  // A question about a hold (nudges.ts) waits on nobody's work: the item's work goes on meanwhile.
+  const open=rows.filter(r=>r.kind==='question'&&!(typeof r.about==='string'&&nonBlocking.has(r.about))&&mentionsOf(r.m).some(m=>m!=='lead'&&m!=='brain')&&!((replied.get(r.seq)??0)>r.seq)).map(r=>r.seq);
   if(!open.length)return false;
   const dismissed=new Set(db.find<{seq:number}>('need_dismissed',{seq:oneOf(open)},{cols:['seq']}).map(r=>r.seq));
   return open.some(s=>!dismissed.has(s));
@@ -300,7 +302,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const pull=d?.pull_url?Number(/\/pull\/(\d+)$/.exec(d.pull_url)?.[1]??0)||null:null;
   const tasks=tasksOn(repo,pull?[i.number,pull]:[i.number]);
   if(liveOf(tasks).length)return [inFlight(tasks)];
-  if(held(repo,i.number)||(pull&&held(repo,pull)))return [acc('held',`held on the hub${pull&&held(repo,pull)?` (its pull request #${pull})`:''}: released with pr_release or draft_release`)];
+  // A held draft (draft_hold, kept under the issue's number) gets no rounds by itself. A hold on its pull request's
+  // merge (pr_hold) stops the merge only: the rounds and reviews that settle what it waits for go on.
+  if(held(repo,i.number))return [acc('held','its draft is held on the hub: released with draft_release')];
   if(asked(repo,i.number)||(pull&&asked(repo,pull)))return [acc('asked',askedWhy)];
   // The question about its rounds still open is asked() above; left on the draft, it was answered with no more rounds.
   if(d?.question!=null)return [acc('out-of-rounds','the draft asked for more writer rounds and got none: it is published, closed or taken over as it is')];
@@ -445,7 +449,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(o.prs&&!asked0&&isBot(i.author))return [{kinetic:i}];
   const tasks=tasksOn(repo,[i.number]);
   if(liveOf(tasks).length)return [inFlight(tasks)];
-  if(held(repo,i.number))return [acc('held','its merge is held on the hub: released with pr_release')];
+  // A hold on its merge (pr_hold) stops the merge only: its review goes on.
   if(asked(repo,i.number))return [acc('asked',askedWhy)];
   const people=!isBot(i.author);
   if(!people)return [acc('bot',`a pull request by ${i.author??'an app'}: Kinetic reviews people's pull requests, not bots'`)];
@@ -518,8 +522,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const issues=[...new Set([...s.result_of?.kind==='issue'?[s.result_of.number]:[],...s.linked_issues])].filter(n=>n!==i.number);
    const tasks=tasksOn(repo,[i.number,...issues]);
    if(liveOf(tasks).length){put(inFlight(tasks));continue}
-   const heldAt=[i.number,...issues].find(n=>held(repo,n));
-   if(heldAt!==undefined){put(acc('held',`held on the hub${heldAt!==i.number?` (its issue #${heldAt})`:''}: released with pr_release`));continue}
+   // A held draft of its issue (draft_hold): no rounds by itself. A hold on this pull request's merge stops the merge
+   // only: its rounds (checks, conflicts, findings) and reviews are what settles it.
+   const heldAt=issues.find(n=>held(repo,n));
+   if(heldAt!==undefined){put(acc('held',`its issue #${heldAt}'s draft is held on the hub: released with draft_release`));continue}
    if(asked(repo,i.number)){put(acc('asked',askedWhy));continue}
    const step=pullStep(s,true);
    if(!step){const w=waiting(s);put(acc(w.reason,w.detail));continue}
