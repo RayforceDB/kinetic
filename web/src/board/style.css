@@ -699,10 +699,22 @@ svg.lucide { stroke-width: 1.75; }
 .new-divider { display: flex; align-items: center; gap: 12px; margin: 6px 0; color: var(--accent); font: 600 0.6875rem/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; scroll-margin-top: calc(var(--head) + 80px); }
 .new-divider::before, .new-divider::after { content: ""; flex: 1; height: 1px; background: var(--accent); opacity: 0.5; }
 .msg.is-reply { padding-left: 34px; }
-.fate { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 8px 0 0 31px; font: 500 0.6875rem/1.4 var(--mono); color: var(--mute); }
-.fate svg { width: 13px; height: 13px; }
-.fate span + span::before { content: "\2192"; margin-right: 10px; color: var(--line); }
-.fate span.on { color: var(--ink2); }
+.fate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0 31px; font: 500 0.75rem/1.4 var(--sans, inherit); color: var(--ink2); }
+.fate svg { width: 13px; height: 13px; flex: none; }
+.fate .fate-sep { width: 12px; height: 12px; color: var(--mute); }
+/* Where a message went, and what became of it: chips, the state in its own colour. */
+.fate-chip, .fate-state { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); white-space: nowrap; }
+.fate-chip .av { width: 14px; height: 14px; border-radius: 50%; }
+.fate-chip.is-sent { color: var(--mute); }
+.fate-state { font-weight: 600; }
+.fate-state.is-work { color: var(--c-doing); border-color: color-mix(in srgb, var(--c-doing) 45%, var(--line)); background: color-mix(in srgb, var(--c-doing) 12%, var(--panel)); }
+.fate-state.is-wait { color: var(--c-waiting); border-color: color-mix(in srgb, var(--c-waiting) 40%, var(--line)); background: color-mix(in srgb, var(--c-waiting) 10%, var(--panel)); }
+.fate-state.is-done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); background: color-mix(in srgb, var(--ok) 10%, var(--panel)); }
+.fate-state.is-off { color: var(--mute); border-style: dashed; }
+.fate-tool { font: 500 0.6875rem var(--mono); padding: 0 6px; border-radius: 4px; background: color-mix(in srgb, var(--c-doing) 18%, transparent); color: var(--ink); }
+.fate-ago { font-weight: 400; color: var(--ink2); }
+.fate-pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--c-doing); box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-doing) 60%, transparent); animation: fate-pulse 1.4s ease-out infinite; }
+@keyframes fate-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-doing) 60%, transparent); } 80% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
 .route-hint { display: flex; align-items: flex-start; gap: 8px; margin: 6px 4px 0; font-size: 0.8125rem; color: var(--ink2); }
 .route-hint svg { width: 15px; height: 15px; flex: none; margin-top: 2px; }
 .route-hint.tone-agent svg { color: var(--accent); }

@@ -5,6 +5,11 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **What became of your message reads at a glance.** Under it: chips for
+  where it went (the lead with its avatar, or the agents) and its state in
+  its own colour: waiting for the lead, the lead at work (a pulsing dot, the
+  tool it uses and when), delivered or read by agents, answered, or the
+  lead not connected.
 - **The board loads in a fraction of the time over a slow link.** The hub
   sent the board's script (470 KB), style (200 KB) and snapshot (over
   700 KB) whole, and again every five minutes, when the proxy in front of
