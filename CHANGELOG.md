@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.2
 
 - **What became of your message reads at a glance.** Under it: chips for
   where it went (the lead with its avatar, or the agents) and its state in
