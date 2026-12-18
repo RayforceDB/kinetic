@@ -12,6 +12,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   When the lead's hold is all that stands, the rest gone while it held, the
   hub now writes to the lead in the pull request's room: release it and
   merge, or say what it still waits for.
+- **A command beside a running node no longer hangs, and the node's
+  database checkpoints.** `kinetic status` (and every command beside a
+  running node) waited for good once the node's tables ran to megabytes:
+  the control socket wrote them in one write and lost the rest. It now
+  waits for the socket to drain. The node's database never checkpointed,
+  so its log grew for good and every start applied all of it; it now
+  checkpoints every 20,000 changes, as the hub does.
+- **The stepping stone from before 1.10.** 1.10.2 is the last release that
+  imports a hub's or a node's SQLite database (`hub.db`, `node.db`); the
+  next does not. Upgrade a hub or a node from before 1.10 through it.
 - Release images copy Rayforce's libraries the release built natively
   instead of compiling Rayforce in the image (arm64 under QEMU took most of
   a release's time); a plain `docker build` still builds it from source.
