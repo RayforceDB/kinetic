@@ -679,6 +679,7 @@ export function Room({ room }: { room: string }) {
             <p className="small"><StateBadge state={task.state} /> <Link to={taskPath(task.id)}>Journal, handoffs and usage</Link></p>
           </Section>
         )}
+        {item && !taskId && <Planned repo={item.repo} number={item.number} last={lastSeq} />}
         {leadOf !== null && <Decisions room={room} last={lastSeq} />}
         {leadOf === null && <Section title={`In this room · ${people.length}`} id="r-people" icon={L.Users}>
           {people.length ? <ul className="plain-list">{people.map((f, i) => <li key={i}><Speaker from={f} compact /></li>)}</ul> : <p className="quiet">Nobody has spoken yet.</p>}
@@ -744,4 +745,29 @@ export function LeadView() {
       </div>
     );
   return <Room room={`#lead/${s.session.user.login.toLowerCase()}`} />;
+}
+
+/** An item's planned steps (plans.list): work the lead put in the graph ahead, given by the hub once nothing it waits for is open. */
+function Planned({ repo, number, last }: { repo: string; number: number; last: number }) {
+  const [list, setList] = useState<{ ref: string; role: string; why: string; by: string; state: string; detail: string | null; waits_for: string[] }[]>([]);
+  useEffect(() => {
+    let off = false;
+    call<{ plans: typeof list }>("plans.list", { repo, number }).then((r) => !off && setList(r.plans)).catch(() => {});
+    return () => { off = true; };
+  }, [repo, number, last]);
+  if (!list.length) return null;
+  const short = (r: string) => r.replace(/^item:/, "");
+  return (
+    <Section title={`Planned · ${list.length}`} id="r-planned" icon={L.Route}>
+      <ul className="plain-list decisions">
+        {list.map((p) => (
+          <li key={p.ref}>
+            <RoleTag role={p.role} /> <span className="muted small">{p.ref}</span>
+            <p className="small">{p.state === "refused" ? <>Refused when due: {p.detail}</> : p.waits_for.length ? <>Waits for {p.waits_for.map(short).join(", ")}</> : "Ready: the hub gives it now"}</p>
+            <p className="muted small">{p.why}</p>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
 }

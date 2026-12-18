@@ -5,6 +5,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Planned steps in the work graph.** The lead keeps the next steps in the
+  graph instead of in its head: `item_plan` keeps an `item_give` as the
+  vertex `plan:N`, after items, tasks or other steps, and the hub gives it
+  (through `item_give`, with all its checks) once nothing it waits for is
+  open; a step is done when the task it opened is done, so steps chain. A
+  step whose item closes is cancelled; one refused when due is kept with
+  why and the lead is told. The backlog accounts for such an item as
+  `planned`; `plans`, `plan_cancel` and `graph` show and change them, and
+  an item's room on the board shows its planned steps.
 - **The lead is always there to talk to.** Each signed-in person has their
   own conversation with the lead (the board's "The lead", `/lead`; the room
   `#lead/LOGIN`), private to them, the lead and the operators: whatever they

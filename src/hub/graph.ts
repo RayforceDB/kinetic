@@ -9,28 +9,32 @@ import type {Store} from './store';
 // (backlog.ts, reason blocked). Which items are held, and by what through how many links, Rayforce's
 // Datalog works out from the edges as facts.
 
-/** A vertex: `item:owner/repo#12` (the repository in lower case), `task:345`. */
+/** A vertex: `item:owner/repo#12` (the repository in lower case), `task:345`, `plan:7` (a planned step, plans.ts). */
 export type Ref=string;
-export const KINDS=['blocks','part-of','fixes','supersedes','duplicates','relates'] as const;
+export const KINDS=['blocks','part-of','fixes','supersedes','duplicates','relates','produces'] as const;
 export type Kind=typeof KINDS[number];
 export type Edge={from:Ref,to:Ref,kind:Kind,why:string,by:string|null,at:number|null,derived?:string};
 
 const live=new Set(['open','assigned','waiting']);
 const itemRe=/^(?:item:)?([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})#(\d{1,9})$/;
 const taskRe=/^task:(\d{1,12})$/;
+const planRe=/^plan:(\d{1,12})$/;
 
 export const itemRef=(repo:string,number:number):Ref=>`item:${repo.toLowerCase()}#${number}`;
 export const taskRef=(id:number):Ref=>`task:${id}`;
+export const planRef=(id:number):Ref=>`plan:${id}`;
 
-/** A ref as written by a person or the lead: `owner/repo#12`, `item:owner/repo#12`, `task:345`; null if it is none. */
+/** A ref as written by a person or the lead: `owner/repo#12`, `item:owner/repo#12`, `task:345`, `plan:7`; null if it is none. */
 export function parseRef(text:string):Ref|null{
  const s=String(text??'').trim();
  const i=itemRe.exec(s);if(i)return itemRef(i[1]!,Number(i[2]));
  const t=taskRe.exec(s);if(t)return taskRef(Number(t[1]));
+ const p=planRe.exec(s);if(p)return planRef(Number(p[1]));
  return null;
 }
 const itemOf=(ref:Ref)=>{const m=itemRe.exec(ref);return m?{repo:m[1]!,number:Number(m[2])}:null};
 const taskOf=(ref:Ref)=>{const m=taskRe.exec(ref);return m?Number(m[1]):null};
+export const planOf=(ref:Ref)=>{const m=planRe.exec(ref);return m?Number(m[1]):null};
 
 export class GraphError extends Error{}
 
@@ -55,9 +59,18 @@ export function graph(store:Store){
   if(i){const r=db.get<{state:string}>('item',{repo:ci(i.repo),number:i.number},{cols:['state']});return !r||r.state==='open'}
   const t=taskOf(ref);
   if(t!==null){const r=db.get<{state:string}>('task',{id:t},{cols:['state']});return !!r&&live.has(r.state)}
+  // A planned step is open until the task it opened is done (plans.ts): what waits for it waits for that work
+  // to be finished, not for a task that was abandoned or cancelled (the lead plans again). A cancelled step is closed.
+  const p=planOf(ref);
+  if(p!==null){
+   const r=db.get<{state:string,task:number|null}>('plan',{id:p},{cols:['state','task']});
+   if(!r||r.state==='cancelled')return false;
+   if(r.state!=='opened'||r.task===null)return true;
+   return db.get<{state:string}>('task',{id:r.task},{cols:['state']})?.state!=='done';
+  }
   return false;
  }
- const exists=(ref:Ref)=>{const t=taskOf(ref);return t===null||db.exists('task',{id:t})};
+ const exists=(ref:Ref)=>{const t=taskOf(ref),p=planOf(ref);return t!==null?db.exists('task',{id:t}):p!==null?db.exists('plan',{id:p}):true};
 
  const stored=(where:Record<string,any>={})=>db.find<{src:string,dst:string,kind:Kind,why:string,by:string|null,at:number}>('edge',where)
   .map(e=>({from:e.src,to:e.dst,kind:e.kind,why:e.why,by:e.by,at:e.at} as Edge));
@@ -66,6 +79,7 @@ export function graph(store:Store){
  function derived(refs:Ref[]):Edge[]{
   const out:Edge[]=[];
   const tasks=refs.map(taskOf).filter((t):t is number=>t!==null);
+  const plans=refs.map(planOf).filter((p):p is number=>p!==null);
   const items=refs.map(itemOf).filter(Boolean) as {repo:string,number:number}[];
   const said=(from:Ref,to:Ref,kind:Kind,why:string,source:string)=>out.push({from,to,kind,why,by:null,at:null,derived:source});
   for(const t of tasks.length?db.find<{id:number,repo:string,number:number,parent:number|null}>('task',{id:oneOf(tasks)},{cols:['id','repo','number','parent']}):[]){
@@ -74,7 +88,16 @@ export function graph(store:Store){
   }
   for(const c of tasks.length?db.find<{id:number,parent:number}>('task',{parent:oneOf(tasks)},{cols:['id','parent'],order:'id'}):[])
    said(taskRef(c.id),taskRef(c.parent),'part-of','a subtask','task.parent');
+  // A planned step is part of its item; once opened, it produced its task.
+  for(const p of plans.length?db.find<{id:number,repo:string,number:number,task:number|null}>('plan',{id:oneOf(plans)},{cols:['id','repo','number','task']}):[]){
+   said(planRef(p.id),itemRef(p.repo,p.number),'part-of','a planned step on the item','plan');
+   if(p.task!==null)said(planRef(p.id),taskRef(p.task),'produces','the task it opened','plan.task');
+  }
+  for(const p of tasks.length?db.find<{id:number,task:number}>('plan',{task:oneOf(tasks)},{cols:['id','task']}):[])
+   said(planRef(p.id),taskRef(p.task),'produces','the task it opened','plan.task');
   for(const i of items){
+   for(const p of db.find<{id:number}>('plan',{repo:ci(i.repo),number:i.number},{cols:['id'],order:'id'}))
+    said(planRef(p.id),itemRef(i.repo,i.number),'part-of','a planned step on the item','plan');
    for(const t of db.find<{id:number,parent:number|null}>('task',{repo:ci(i.repo),number:i.number},{cols:['id','parent'],order:'id'}))
     if(t.parent===null)said(taskRef(t.id),itemRef(i.repo,i.number),'part-of','work on the item','task');
    for(const d of db.find<{repo:string,number:number,pull_url:string|null}>('draft',{repo:ci(i.repo),number:i.number},{cols:['repo','number','pull_url']})){
@@ -119,10 +142,10 @@ export function graph(store:Store){
   /** Draws an edge. A `blocks` edge that would close a cycle is refused. */
   link(o:{from:string,to:string,kind:string,why:string,by:string}):Edge{
    const from=parseRef(o.from),to=parseRef(o.to);
-   if(!from||!to)throw new GraphError('from and to are items (owner/repo#12) or tasks (task:345)');
+   if(!from||!to)throw new GraphError('from and to are items (owner/repo#12), tasks (task:345) or planned steps (plan:7)');
    if(from===to)throw new GraphError('An edge joins two different things');
    if(!(KINDS as readonly string[]).includes(o.kind))throw new GraphError(`kind is one of ${KINDS.join(', ')}`);
-   if(!exists(from)||!exists(to))throw new GraphError('No such task');
+   if(!exists(from)||!exists(to))throw new GraphError('No such task or planned step');
    const why=String(o.why??'').trim().slice(0,500);
    if(!why)throw new GraphError('why: in a sentence');
    const edge:Edge={from,to,kind:o.kind as Kind,why,by:o.by,at:store.now()};
@@ -152,7 +175,7 @@ export function graph(store:Store){
    */
   around(text:string,depth=2){
    const ref=parseRef(text);
-   if(!ref)throw new GraphError('An item (owner/repo#12) or a task (task:345)');
+   if(!ref)throw new GraphError('An item (owner/repo#12), a task (task:345) or a planned step (plan:7)');
    const seen=new Set<Ref>([ref]);let frontier=[ref];const edges:Edge[]=[];const key=(e:Edge)=>`${e.from}|${e.to}|${e.kind}`;const have=new Set<string>();
    for(let d=0;d<Math.max(1,Math.min(5,depth))&&frontier.length;d++){
     const next:Ref[]=[];
