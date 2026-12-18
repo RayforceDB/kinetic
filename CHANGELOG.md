@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.3
 
 - **The board loads what it shows, not everything.** Every page used to
   load the whole board first: the week's 1000 task cards, every room with
