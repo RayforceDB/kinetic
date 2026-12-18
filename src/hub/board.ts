@@ -189,9 +189,12 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    for(const r of rows)if(r.passes!=null)passed.set(r.passes,Math.max(passed.get(r.passes)??0,r.seq));
    const to=[me,a.operators,a.maintainers].filter(Boolean).map(x=>` ${String(x).toLowerCase()} `);
    let unread=0,fresh=false;
+   // A person's own conversation with the lead: whatever comes there is for them.
+   const own=!!me&&room===`#lead/${me}`;
    for(const r of rows){
     if(r.from_kind==='person'&&(r.from_login??'').toLowerCase()===me)continue;
     fresh=true;
+    if(own){if(unread<99)unread++;continue}
     if(unread>=99||!leadOver(r.lead_until,t)||(r.lead_until!=null&&(passed.get(r.seq)??0)>r.seq))continue;
     if((r.kind==='approval.request'&&a.decides)||((r.from_kind==='person'||r.kind==='question'||r.options===1)&&to.some(x=>r.mentions.includes(x))))unread++;
    }

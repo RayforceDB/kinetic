@@ -1061,3 +1061,14 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .compose-pics img { height: 64px; width: auto; border-radius: 4px; border: 1px solid var(--line); }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* The notifications bell beside the account (App.tsx, NotifyBell). */
+.bell-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; margin-right: 6px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--mute); cursor: pointer; }
+.bell-btn:hover { color: var(--ink); }
+.bell-btn.on { color: var(--accent); }
+.bell-btn:disabled { opacity: .5; cursor: not-allowed; }
+.bell-btn svg { width: 16px; height: 16px; }
+/* The lead connected but its model not answering (lead.status: a limit, a key, an outage). */
+.fate-state.is-down { color: var(--c-failed); border-color: color-mix(in srgb, var(--c-failed) 45%, transparent); }
+.room-status.is-down { color: var(--c-failed); }
+.room-status.is-down .muted { display: block; margin-top: 2px; color: var(--mute); }

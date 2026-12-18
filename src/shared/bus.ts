@@ -175,6 +175,9 @@ export type Event = { seq: number; ts: number; type: string; subject: string; da
 // decision: a decision a person or the lead recorded (rooms.ts); it is kept, and the lead reads them in its playbook.
 export type MessageKind = 'message' | 'question' | 'answer' | 'note' | 'approval.request' | 'approval.reply' | 'decision';
 /** Which task cards a board view asks for (work.list): live ones, those ended in the last week, a project's, an item's, or by id. */
+/** Whether the lead can think now, as its kit sees it (lead.status): unavailable when its model's provider fails
+ * (a limit, a key, an outage), with why in a few words, what the provider said, and when it is tried again. */
+export type LeadStatus = { state: 'ok' | 'unavailable'; reason?: string; detail?: string; retry_at?: number | null; since?: number };
 export type WorkQuery = { live?: boolean; recent?: boolean; repo?: string; number?: number; ids?: number[]; limit?: number };
 export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'answer', 'note', 'approval.request', 'approval.reply', 'decision'];
 // @lead (the coordinating agent: a role any lead token fills; its token's name is display only, never
@@ -282,7 +285,7 @@ export type NodeToHub = {
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute; 'room.ask': RoomAsk;
-  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string }; 'plans.list': { repo: string; number: number }; 'work.list': WorkQuery; 'work.counts': Record<string, never>; 'rooms.list': Record<string, never>;
+  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string }; 'plans.list': { repo: string; number: number }; 'work.list': WorkQuery; 'work.counts': Record<string, never>; 'rooms.list': Record<string, never>; 'lead.status': LeadStatus;
   'findings.list': FindingsQuery; 'finding.file': FindingAct; 'finding.dismiss': FindingAct; 'finding.reopen': FindingAct; 'finding.merge': FindingMerge;
   'recommendations.list': RecommendationsQuery; 'recommendation.decide': RecommendationDecide;
   'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
@@ -399,6 +402,11 @@ export const check = {
     && (p.options === undefined || isChoices(p.options))
     && (p.task === undefined || (typeof p.task === 'string' && /^\d{1,15}$/.test(p.task))) ? p as RoomAsk : null,
   'needs.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
+  'lead.status': (p: unknown): LeadStatus | null => isObj(p) && (p.state === 'ok' || p.state === 'unavailable')
+    && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 64))
+    && (p.detail === undefined || (typeof p.detail === 'string' && p.detail.length <= 600))
+    && (p.retry_at === undefined || p.retry_at === null || (typeof p.retry_at === 'number' && Number.isFinite(p.retry_at)))
+    && (p.since === undefined || (typeof p.since === 'number' && Number.isFinite(p.since))) ? p as LeadStatus : null,
   'rooms.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'work.counts': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'work.list': (p: unknown): WorkQuery | null => {

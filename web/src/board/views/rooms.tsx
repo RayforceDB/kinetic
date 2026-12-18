@@ -5,7 +5,7 @@ import { Lock, Send } from "lucide-react";
 import { call, callWhenLive, HubError, itemOfRoom, markRead, onEvent, signInUrl, toMessage, useAllRooms, useCards, useHub } from "../hub";
 import { ago, roomTitle } from "../format";
 import { roomPath, taskPath } from "../route";
-import type { Card, Delivery, Message, MessageKind, RoomInfo, Route } from "../types";
+import type { Card, Delivery, LeadStatus, Message, MessageKind, RoomInfo, Route } from "../types";
 import { AgentMark, Avatar, Empty, PICTURE, plainText, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
 import { RoomTile } from "./everything";
 import { TopicBrief } from "../brief";
@@ -366,8 +366,9 @@ export function useRoom(room: string, enabled = true) {
 
 /** Under a message the viewer sent: whether it reached the agent it was for, and whether anyone answered. */
 function Fate({ m, deliveries, answer, leadOnline }: { m: Message; deliveries: Delivery[]; answer?: Message; leadOnline: boolean }) {
-  const { leadActivity, leadWho } = useHub();
+  const { leadActivity, leadWho, leadStatus } = useHub();
   useTick(5000);
+  const down = leadDown(leadStatus);
   const mine = deliveries.filter((d) => d.seq === m.seq);
   const tasks = [...new Set(mine.map((d) => d.task))];
   const read = tasks.filter((t) => mine.some((d) => d.task === t && d.state === "read"));
@@ -387,6 +388,8 @@ function Fate({ m, deliveries, answer, leadOnline }: { m: Message; deliveries: D
         : <span className="fate-state is-wait"><L.Check aria-hidden="true" />Delivered, not read yet</span>
       : !leadOnline
         ? <span className="fate-state is-off"><L.PlugZap aria-hidden="true" />The lead is not connected</span>
+        : down && !working
+          ? <span className="fate-state is-down" title={leadStatus?.detail}><L.TriangleAlert aria-hidden="true" />The lead cannot answer now: {down}</span>
         : working
           ? <span className="fate-state is-work"><span className="fate-pulse" aria-hidden="true" />The lead is at work<span className="fate-tool">{leadActivity!.tool.replace(/_/g, " ")}</span><span className="fate-ago">{ago(leadActivity!.at)}</span></span>
           : <span className="fate-state is-wait"><L.Hourglass aria-hidden="true" />Waiting for the lead</span>;
@@ -748,9 +751,26 @@ export function Room({ room }: { room: string }) {
 }
 
 /** Who the lead is and whether it listens now, at the top of a conversation with it. */
+/** Why the lead cannot answer now (lead.status), in a few words, with the next try. */
+export function leadDown(st: LeadStatus | null): string | null {
+  if (st?.state !== "unavailable") return null;
+  const next = typeof st.retry_at === "number" && st.retry_at > Date.now() ? `, next try in ${Math.max(1, Math.round((st.retry_at - Date.now()) / 60_000))} min` : "";
+  return `${st.reason ?? "its model does not answer"}${next}`;
+}
+
 function LeadHead() {
   const s = useHub();
+  useTick(30_000);
   const who = s.leadWho;
+  const down = leadDown(s.leadStatus);
+  if (s.lead && down)
+    return (
+      <p className="room-status is-down" title={s.leadStatus?.detail}>
+        {who.github ? <Avatar login={who.github} size={20} /> : <L.BrainCircuit aria-hidden="true" />}
+        <L.TriangleAlert aria-hidden="true" />
+        <span>The lead{who.name ? ` (${who.name})` : ""} is connected but cannot answer now: {down}. What you write here waits for it.{s.leadStatus?.detail ? <span className="muted small"> The provider said: {s.leadStatus.detail}</span> : null}</span>
+      </p>
+    );
   return (
     <p className={`room-status ${s.lead ? "on" : ""}`}>
       {who.github ? <Avatar login={who.github} size={20} /> : <L.BrainCircuit aria-hidden="true" />}

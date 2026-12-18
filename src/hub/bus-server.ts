@@ -9,7 +9,7 @@ import type {Capacity} from './capacity';
 import {nodeRequests} from './node-requests';
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
 import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
-import {authMessage,check,codes,fail,limits,notify,parseMessage,PROTOCOL,reply,type Message,type TaskAssign} from '../shared/bus';
+import {authMessage,check,codes,fail,limits,notify,parseMessage,PROTOCOL,reply,type LeadStatus,type Message,type TaskAssign} from '../shared/bus';
 import {hashToken,Refused,type Coordinator} from './coordinator';
 import {keyFingerprint} from './device-pair';
 import {RoomError,type Rooms,type Speaker,type Message as RoomMessage,type Recipient} from './rooms';
@@ -169,9 +169,15 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  };
  // What the lead does now: its token's last tool call over MCP (mcp.ts, onLead), told to boards so a person
  // who wrote to it sees it at work, not silence. At most every two seconds, the last one always.
+ let leadStatus:LeadStatus|null=null;
  let leadActivity:{at:number,tool:string}|null=null,activityTimer:ReturnType<typeof setTimeout>|null=null,activitySent=0;
  function leadActed(tool:string){
   leadActivity={at:Date.now(),tool:tool.slice(0,64)};
+  // A tool call is the model answering: whatever its kit said of a failing provider is over.
+  if(leadStatus?.state==='unavailable'){
+   leadStatus={state:'ok',since:Date.now()};
+   for(const w of sockets)if(w.data.kind!=='node'&&w.data.kind!=='token'&&w.data.topics)send(w,notify('lead.status',leadStatus));
+  }
   if(activityTimer)return;
   const flush=()=>{activityTimer=null;activitySent=Date.now();for(const ws of sockets)if(ws.data.kind!=='node'&&ws.data.kind!=='token'&&ws.data.topics)send(ws,notify('lead.activity',leadActivity!))};
   const wait=Math.max(0,2000-(Date.now()-activitySent));
@@ -271,7 +277,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const roles=coord.roles().map(r=>p.kind==='token'?r:{name:r.name,version:r.version});
   const seq=store.head();
   const extra=options.board?{board:await options.board.snapshot(who(p))}:{};
-  return {seq,stats:stats(db),tasks,roles,lead:{online:leadOnline(),...leadWho(),...leadActivity?{activity:leadActivity}:{}},brain:{online:leadOnline()},...extra};
+  return {seq,stats:stats(db),tasks,roles,lead:{online:leadOnline(),...leadWho(),...leadActivity?{activity:leadActivity}:{},...leadStatus?{status:leadStatus}:{}},brain:{online:leadOnline()},...extra};
  }
 
  // Before a person posts: what GitHub says about the task of the room and the tasks of mentioned agents.
@@ -299,6 +305,15 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(method==='auth')return authenticate(ws,params);
   if(method==='subscribe')return subscribe(ws,params);
   if(method==='snapshot')return snapshot(p);
+  // The lead's kit says whether its model answers (a limit, a key, an outage): told to the boards.
+  if(method==='lead.status'){
+   const st=check['lead.status'](params);
+   if(!st)throw new Refused('invalid','lead.status is {state: ok | unavailable, reason?, detail?, retry_at?, since?}');
+   if(p.kind!=='token'||tokenScope(db,p.name!)!=='lead')throw new Refused('denied','Only the lead tells its status');
+   leadStatus={state:st.state,...st.reason?{reason:st.reason}:{},...st.detail?{detail:st.detail}:{},...typeof st.retry_at==='number'?{retry_at:st.retry_at}:{},since:st.since??Date.now()};
+   for(const w of sockets)if(w.data.kind!=='node'&&w.data.kind!=='token'&&w.data.topics)send(w,notify('lead.status',leadStatus));
+   return {ok:true};
+  }
   // Task cards for one view of the board (board.ts, work): the snapshot carries none.
   // Every room the viewer may read (the Rooms view): the snapshot carries the live ones only.
   if(method==='rooms.list'){

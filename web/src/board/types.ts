@@ -103,7 +103,7 @@ export type Waiting = {
 export type Viewer = { kind: "anonymous" | "person" | "lead" | "agent"; login?: string; operator: boolean; maintains: string[] };
 export type Snapshot = {
   seq: number;
-  lead?: { online: boolean; name?: string; github?: string; activity?: { at: number; tool: string } };
+  lead?: { online: boolean; name?: string; github?: string; activity?: { at: number; tool: string }; status?: LeadStatus };
   board: {
     viewer: Viewer;
     agents: { agents: number; nodes: number };
@@ -266,3 +266,6 @@ export type CountRow = { todo: number; doing: number; waiting: number; done: num
 export type Counts = CountRow & { by_repo: Record<string, CountRow> };
 /** Which task cards a view asks for (work.list). */
 export type WorkQuery = { live?: boolean; recent?: boolean; repo?: string; number?: number; ids?: number[]; limit?: number };
+
+/** Whether the lead's model answers, as its kit tells (lead.status): unavailable with why (a limit, a key, an outage), what the provider said and the next try. */
+export type LeadStatus = { state: "ok" | "unavailable"; reason?: string; detail?: string; retry_at?: number | null; since?: number };
