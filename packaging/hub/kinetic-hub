@@ -172,11 +172,8 @@ update() {
 
     status updating "$current" "$latest" "Updating from $current to $latest"
     backup=
-    # Whether the database is Rayforce's already (hub.rdb, 1.10 on) before this update: a release that
-    # fails may leave one it made from the SQLite file (hub.db), which then goes with it.
-    had_rdb=; [ -e "$dir/data/hub.rdb" ] && had_rdb=1
-    # The backup, and the copy an import or a migration makes at start, each take the database's size.
-    size=$(du -sk "$dir/data/hub.db" "$dir/data/hub.rdb" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
+    # The backup, and a checkpoint the new hub writes at start, each take the database's size.
+    size=$(du -sk "$dir/data/hub.rdb" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
     need=$(( size * 2 + 1048576 ))
     free=$(df -Pk "$dir/data" | awk 'NR == 2 { print $4 }')
     if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
@@ -184,7 +181,7 @@ update() {
         return 1
     fi
     if [ "$(health)" = healthy ]; then
-        # No extension: the running hub writes its kind of backup, a SQLite file or a Rayforce directory.
+        # A Rayforce database: a directory (kinetic-hub backup).
         name="before-$latest-$(date -u +%Y%m%dT%H%M%SZ)"
         if compose exec -T hub kinetic-hub backup "/var/lib/kinetic-hub/backups/$name" >/dev/null; then
             backup="$dir/data/backups/$name"
@@ -203,9 +200,13 @@ update() {
         env_set KINETIC_HUB_SKIP ''
         status idle "$latest" '' "Updated from $current to $latest"
         docker image rm "ghcr.io/rayforcedb/kinetic-hub:$current" >/dev/null 2>&1 || true
-        # Keep the two newest backups taken before an update and the three newest a migration took.
+        # Keep the two newest backups taken before an update.
         ls -1dt "$dir"/data/backups/before-* 2>/dev/null | tail -n +3 | while read -r old; do rm -rf "$old"; done
-        ls -1dt "$dir"/data/backups/hub-v*.db 2>/dev/null | tail -n +4 | while read -r old; do rm -rf "$old"; done
+        # What a hub before 1.10 kept in SQLite, which 1.10 imported into hub.rdb: the file, its journal and its backups.
+        if [ -e "$dir/data/hub.rdb/CURRENT" ]; then
+            rm -f "$dir/data/hub.db" "$dir/data/hub.db-wal" "$dir/data/hub.db-shm"
+            find "$dir/data/backups" -maxdepth 1 -type f -name '*.db' -exec rm -f {} + 2>/dev/null || true
+        fi
         return 0
     fi
 
@@ -216,7 +217,7 @@ update() {
     cp -p "$dir/.previous/.env" "$dir/.env"
     cp -p "$dir/.previous/kinetic-hub" "$bin.old" && mv -f "$bin.old" "$bin"
     if [ -n "$backup" ] && [ -d "$backup" ]; then
-        # A Rayforce database (hub.rdb): the directory as it was.
+        # The database (hub.rdb): the directory as it was.
         owner=$(stat -c %u:%g "$dir/data/hub.rdb")
         rm -rf "$dir/data/hub.rdb.restore" "$dir/data/hub.rdb.failed"
         cp -a "$backup" "$dir/data/hub.rdb.restore"
@@ -225,15 +226,6 @@ update() {
         rm -rf "$dir/data/hub.rdb.failed"
         chown -R "$owner" "$dir/data/hub.rdb"
         chmod 700 "$dir/data/hub.rdb"
-    elif [ -n "$backup" ] && [ -f "$backup" ]; then
-        owner=$(stat -c %u:%g "$dir/data/hub.db")
-        cp "$backup" "$dir/data/hub.db.restore"
-        rm -f "$dir/data/hub.db-wal" "$dir/data/hub.db-shm"
-        mv -f "$dir/data/hub.db.restore" "$dir/data/hub.db"
-        chown "$owner" "$dir/data/hub.db"
-        chmod 600 "$dir/data/hub.db"
-        # A Rayforce database the failed release made from the file goes: the next update makes it again from the file.
-        [ -n "$had_rdb" ] || rm -rf "$dir/data/hub.rdb"
     fi
     env_set KINETIC_HUB_SKIP "$latest"
     compose up -d --remove-orphans >/dev/null 2>&1 || true

@@ -76,7 +76,7 @@ export function api(db:Rdb){
    credited:new Set(as.filter(a=>done.has(a.task)&&worked(a)).map(a=>a.task)).size,usage:usageOf(as),agents:agentsOf(as),models:modelsOf(as)};
  }
  type K={github_id:number,github_login:string|null,approved_at:number|null};
- // A contributor's devices, by GitHub account: its login from the device approved first (the row SQLite's MIN(approved_at) picked).
+ // A contributor's devices, by GitHub account: its login from the device approved first.
  function who(keys:K[]){
   const at=keys.filter(k=>k.approved_at!==null);
   const first=at.length?at.reduce((x,k)=>k.approved_at!<x.approved_at!?k:x):keys[0]!;
@@ -105,7 +105,7 @@ export function api(db:Rdb){
   const {login:l,id,devices,since}=who(keys);
   const as=attempts({account:id});
   const tasks=new Map(db.find<{id:number,repo:string,number:number,role:string,ref:string,kind:string}>('task',{id:oneOf([...new Set(as.map(a=>a.task))])},{cols:['id','repo','number','role','ref','kind']}).map(t=>[t.id,t]));
-  // Newest first; at the same time the later attempt first, as SQLite read attempt_account (account, assigned_at) backwards.
+  // Newest first; at the same time the later attempt first.
   const recent=as.filter(a=>tasks.has(a.task)).sort((x,y)=>y.assigned_at-x.assigned_at||y.task-x.task||y.n-x.n).slice(0,50).map(a=>{const t=tasks.get(a.task)!;return {
    repo:t.repo,number:t.number,role:t.role,head:t.ref.slice(0,64),outcome:outcomeName(a.outcome),assigned_at:a.assigned_at,settled_at:a.ended_at,
    steps:a.checkpoint+1,reason:a.reason,task:t.id,kind:t.kind,ended:a.outcome,agent:a.agent,models:JSON.parse(a.models??'{}'),tier:a.tier,effort:a.effort,effort_unsupported:a.effort_unsupported,

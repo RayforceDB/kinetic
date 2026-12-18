@@ -23,7 +23,7 @@ function lastModelsOf(db:Store['db'],pin:string){
   if(!out.has(a.agent)){const m=mainModel(modelsField(a.models).models);if(m)out.set(a.agent,m)}
  return out;
 }
-// SQLite's lower(): ASCII only.
+// Lower case, ASCII only (as Rayfall's lower folds it).
 const lower=(s:string)=>s.replace(/[A-Z]/g,c=>c.toLowerCase());
 // json_extract(data,'$.connected')=1: true reads as 1.
 const connectedEvent=(d:Record<string,unknown>)=>d.connected===1||d.connected===true;

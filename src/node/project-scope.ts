@@ -9,7 +9,7 @@ export type Scope={mode:'all'}|{mode:'list',repos:string[]};
 export function projectScope(db:Rdb):Scope{
  const mode=db.get<{mode:'all'|'list'}>('project_scope_mode',{},{cols:['mode']})?.mode??'all';
  if(mode==='all')return {mode};
- // Ordered as SQLite's ORDER BY on a NOCASE column: by the name in lower case.
+ // Ordered by the name in lower case.
  const repos=db.find<{repo:string}>('project_scope',{},{cols:['repo']}).map(r=>r.repo);
  return {mode,repos:repos.sort((a,b)=>{const x=a.toLowerCase(),y=b.toLowerCase();return x<y?-1:x>y?1:0})};
 }

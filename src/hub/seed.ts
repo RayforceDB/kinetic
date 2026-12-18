@@ -1,8 +1,8 @@
 import type {Rdb} from './rdb';
-import {defaultRoles} from './schema';
+import {defaultRoles} from './default-roles';
 
-// What a new hub's database starts with, as the SQLite hub's migrations left it: the lobby and the
-// two first roles, and the events that say so. A database that has events is left alone.
+// What a new hub's database starts with: the lobby and the two first roles, and the events that
+// say so. A database that has events is left alone.
 export function seed(db:Rdb,now=Date.now()):boolean{
  if(db.count('event')>0)return false;
  db.tx(()=>{

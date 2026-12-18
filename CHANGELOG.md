@@ -5,6 +5,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **SQLite is gone.** The importer of a hub's or a node's database from
+  before 1.10 (`hub.db`, `node.db`), the SQLite schema and its migrations,
+  and the SQLite backup are removed. A hub or a node beside such a file with
+  no Rayforce database made from it does not start, and says to run 1.10.2 on
+  it once, which imports it. **Upgrade a hub or a node from before 1.10
+  through 1.10.2.** After an update, the hub's updater removes what a hub
+  before 1.10 left: `hub.db`, its `-wal` and `-shm`, and the `*.db` backups.
 - **Findings of a role that no longer exists are carried to review, and
   only an explicit disposition clears them** (#106). Since 1.10.1 any
   approval at the current head by a role that exists, ended after a
@@ -29,9 +36,9 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   standing, no further review is opened there (auto-fill opened one after
   another): `outstanding` makes the backlog's step a round from the
   findings, saying nothing makes it the lead's, and `item_give review`
-  answers `already` until a new head. Roles that exist work as before. Open pull requests the
-  1.10.1 rule cleared are blocked again until a review disposes of each
-  finding.
+  answers `already` until a new head. Roles that exist work as before.
+  Open pull requests the 1.10.1 rule cleared are blocked again until a
+  review disposes of each finding.
 
 ## 1.10.2
 

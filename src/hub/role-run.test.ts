@@ -1,11 +1,9 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {startHub,type StartedHub} from './testing';
 import {admin} from './admin';
-import {migrate,migrations,schemaVersion} from './schema';
 
 // #84: a role's model tier and effort. The hub gives a task only to a node with a ready agent that
 // runs them (within its contributor's caps), carries them in task.assign on every attempt, and keeps
@@ -176,19 +174,4 @@ test('kinetic-hub role set takes --model and --effort, keeps them when omitted a
   // The coordinator refuses an unknown tier whoever asks.
   expect(()=>h.hub.coord.defineRole('deep','Review.',undefined,null,undefined,{model:'huge' as never})).toThrow('model is a tier');
  }finally{rmSync(dir,{recursive:true,force:true});await h.stop()}
-});
-
-test('migration 20 adds the columns in place; roles and tasks from before keep none',()=>{
- const db=new Database(':memory:');
- for(let v=0;v<19;v++){migrations[v]!(db);db.run(`PRAGMA user_version=${v+1}`)}
- db.run("INSERT INTO role (name,project,prompt,version,updated_at) VALUES ('old','','Old.',1,0) ON CONFLICT DO NOTHING");
- expect(migrate(db)).toEqual({from:19,to:migrations.length});
- const cols=(t:string)=>db.query<{name:string},[]>(`SELECT name FROM pragma_table_info('${t}')`).all().map(c=>c.name);
- expect(cols('role')).toEqual(expect.arrayContaining(['model','effort']));
- expect(cols('task')).toEqual(expect.arrayContaining(['model','effort']));
- expect(cols('attempt')).toEqual(expect.arrayContaining(['tier','effort','effort_unsupported']));
- expect(db.query("SELECT model,effort FROM role WHERE name='old'").get()).toEqual({model:null,effort:null});
- // Applying it again changes nothing (the modules may have added a column first).
- migrations[19]!(db);
- db.close();
 });

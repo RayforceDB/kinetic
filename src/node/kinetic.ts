@@ -3,7 +3,6 @@ import {join} from 'node:path';
 import {chmodSync,existsSync,lstatSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {Rdb} from './rdb';
 import {NODE_TABLES} from './tables';
-import {importNodeSqlite} from './import-sqlite';
 import {acquireInstance} from './instance';
 import {deviceKey,hub,HubMismatch,login,pair,poster,reset,device} from './pair';
 import {lineReader,remaining,explain} from './first-run';
@@ -52,7 +51,6 @@ const COMMANDS:[string,string][]=[
 // How this process reaches the node's database (src/shared/rdb.ts), which one process writes: the node
 // that runs holds it. A command beside it works on a copy the node hands over (control.ts, snapshot)
 // and hands each change back (apply); without a running node the command opens the database itself.
-// A node from before keeps ~/.kinetic/node.db, imported into ~/.kinetic/node.rdb once.
 let flush:()=>Promise<void>=async()=>{};
 async function openNodeDb(owns:boolean):Promise<{db:Rdb,flush:()=>Promise<void>,remote:boolean}>{
  if(!owns){
@@ -65,13 +63,12 @@ async function openNodeDb(owns:boolean):Promise<{db:Rdb,flush:()=>Promise<void>,
    return {db,flush:()=>chain,remote:true};
   }
  }
- const at=join(dir,'node.rdb'),legacy=join(dir,'node.db'),marker=join(at,'IMPORTING');
- if(existsSync(marker))rmSync(at,{recursive:true,force:true});
- const importing=!existsSync(join(at,'CURRENT'))&&existsSync(legacy);
- if(importing){mkdirSync(at,{recursive:true,mode:0o700});writeFileSync(marker,'')}
+ const at=join(dir,'node.rdb'),legacy=join(dir,'node.db');
+ // A node before 1.10 kept node.db (SQLite), which 1.10.x imported; this version does not, so it leaves it be.
+ if(existsSync(join(at,'IMPORTING'))||!existsSync(join(at,'CURRENT'))&&existsSync(legacy))
+  throw Error(`${legacy} is the database of a node before 1.10, not imported: run kinetic update 1.10.2 and start the node once, which imports it, then kinetic update`);
  let db:Rdb;
  try{db=new Rdb({dir:at})}catch(e){if(/in use/.test(String((e as Error)?.message)))throw Error('running');throw e}
- if(importing){try{importNodeSqlite(legacy,db);rmSync(marker,{force:true})}catch(e){db.close();throw e}}
  return {db,flush:async()=>{},remote:false};
 }
 const usage=()=>['Usage: kinetic [command]','',...COMMANDS.map(([c,d])=>`  ${c.padEnd(10)} ${d}`)].join('\n');

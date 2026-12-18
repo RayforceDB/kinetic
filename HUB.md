@@ -109,8 +109,7 @@ The installer:
 
 Everything lives in `/opt/kinetic-hub`: `docker-compose.yml`, its `.env`
 (domain, pinned version, port, automatic updates), `config/hub.env` with the
-key, and `data/` with the database `hub.rdb` (a directory; a hub from before
-1.10 also keeps the SQLite file `hub.db` it was imported from), its `backups/`
+key, and `data/` with the database `hub.rdb` (a directory), its `backups/`
 and the updater's `update/` directory. The hub runs as uid 65532 from
 `ghcr.io/rayforcedb/kinetic-hub`.
 
@@ -125,8 +124,8 @@ Flags: `--domain=hub.example.org` (instead of asking), `--proxy[=PORT]`,
 `--dir=/opt/kinetic-hub`. `KINETIC_VERSION=1.2.3` installs that release
 instead of the latest. Running the installer again repairs an install and
 keeps `config/hub.env`; it also adopts one you prepared by hand: put
-`config/hub.env`, the key and `data/hub.rdb`, or a `data/hub.db` from before
-1.10 that the hub imports at start (owned by 65532), in the directory first.
+`config/hub.env`, the key and `data/hub.rdb` (owned by 65532) in the directory
+first.
 
 Then manage the hub with `kinetic-hub` on the host:
 
@@ -239,7 +238,7 @@ silently.
 | --- | --- | --- |
 | `KINETIC_HUB_CONFIG` | | Env file to read (the Docker image sets `/etc/kinetic-hub/hub.env`) |
 | `KINETIC_HUB_ORIGIN` | required | Public `https://` origin. Request URLs are built from it, never from `Host` |
-| `KINETIC_HUB_DB` | `$STATE_DIRECTORY/hub.db` | The database: a name ending in `.db` means the directory beside it ending in `.rdb` (`hub.rdb`), and the SQLite file of that name, from a hub before 1.10, is imported into it once ([The database](#the-database)) |
+| `KINETIC_HUB_DB` | `$STATE_DIRECTORY/hub.db` | The database: a name ending in `.db` means the directory beside it ending in `.rdb` (`hub.rdb`) ([The database](#the-database)) |
 | `KINETIC_HUB_LISTEN` | `127.0.0.1:8080` | Listen address |
 | `KINETIC_HUB_TRUST_PROXY` | `false` | Rate limit by the last `X-Forwarded-For` entry, the address the proxy appends. Set only when the proxy is the sole route to the listener |
 | `KINETIC_HUB_TLS_CERT`, `KINETIC_HUB_TLS_KEY` | | Terminate TLS in the hub instead of a proxy (PEM files); listen publicly and leave trust-proxy off |
@@ -330,13 +329,11 @@ starts the updater, which:
 The updater writes its progress to `data/update/status.json`, which the board
 and `hub_update_status` show. `journalctl -u kinetic-hub-update` has its log.
 
-Before an update the updater backs up the database the running hub has (a
-directory, or the SQLite file of a hub before 1.10) into `backups/`, and a
-release that does not become healthy gets it back. The first release on
-Rayforce imports `hub.db` into `hub.rdb` at its first start and leaves the
-file as it was, so the release before it still runs on that file; a failed
-first start removes the half-made `hub.rdb` with the rollback. To go back by
-hand, stop the hub, restore the backup taken before the update, set
+Before an update the updater backs up the database (`hub.rdb`, a directory)
+into `backups/`, and a release that does not become healthy gets it back. It
+keeps the two newest such backups. After an update it removes what a hub
+before 1.10 kept in SQLite (`hub.db`, its `-wal` and `-shm`, and `*.db`
+backups), which 1.10 imported into `hub.rdb`. To go back by hand, stop the hub, restore the backup taken before the update, set
 `KINETIC_HUB_VERSION` in `.env` and `sudo kinetic-hub up`.
 
 **Without the installer** there is no updater, and the board says so:
@@ -447,16 +444,15 @@ go through the running hub.
 - **History.** The event log is kept by day in `events/YYYY.MM.DD/`; the days
   before today stay on disk and only today's is in memory.
 - **Durability.** Every change is one record of the generation's append-only
-  log (`gen-N/aof`), written and synced to disk before the change answers, as
-  SQLite's commit was. A checkpoint writes the tables and the changed days anew,
+  log (`gen-N/aof`), written and synced to disk before the change answers. A checkpoint writes the tables and the changed days anew,
   makes them durable at once, then makes the new generation current
   (`CURRENT`); the hub checkpoints every 20,000 changes and when it backs up.
   At start it maps the current generation and applies its log. A hub killed at
   any moment opens with exactly what it had committed.
-- **From SQLite.** A hub before 1.10 kept one SQLite file, `hub.db`. The first
-  start of 1.10 copies it, brings the copy to the last SQLite schema with the
-  migrations it always had, and loads every table into `hub.rdb`; the file
-  itself is left as it was. An import cut short starts again from nothing.
+- **From a hub before 1.10.** Such a hub kept its data in a SQLite file,
+  `hub.db`, which 1.10.x imports into `hub.rdb` at its first start. This
+  version does not: beside such a file and no `hub.rdb` made from it, it does
+  not start, and says to run 1.10.2 on it once first.
 
 ## Monitoring## Monitoring
 

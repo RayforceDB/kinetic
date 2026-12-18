@@ -83,7 +83,7 @@ export function runtime(): Ray {
 /** One table's change in a transaction: rows put (by key) or keys deleted; what the AOF holds, and what applyOps takes. */
 export type Op = { t: string; put?: Row[]; del?: unknown[][] };
 
-/** SQLite's constraint errors, which the hub's code and tests know by their text. */
+/** Constraint errors, which the hub's code and tests know by their text (UNIQUE constraint failed: table.col, NOT NULL constraint failed: ...). */
 export class ConstraintError extends Error {
   constructor(message: string) { super(message); this.name = 'ConstraintError'; }
 }
@@ -97,7 +97,7 @@ export interface RdbOptions {
   tables: Record<string, TableSpec>;
 }
 
-/** Where a database keeps the counters of its `strict` autoincrement columns (SQLite's AUTOINCREMENT: an id is never given twice). */
+/** Where a database keeps the counters of its `strict` autoincrement columns (an id is never given twice, even after its row is deleted). */
 export const SEQ_TABLE: TableSpec = { name: 'rdb_seq', key: ['name'], cols: [{ name: 'name', type: 'text', notNull: true }, { name: 'seq', type: 'int', notNull: true }] };
 
 export class Rdb {
@@ -473,7 +473,7 @@ export class Rdb {
     });
   }
 
-  /** The next value of a table's autoincrement column, as SQLite would give it; a strict table's is kept in rdb_seq. */
+  /** The next value of a table's autoincrement column: one more than the largest; a strict table's is kept in rdb_seq. */
   private nextId(spec: TableSpec): number {
     const n = (this.counters.get(spec.name) ?? 0) + 1;
     this.counters.set(spec.name, n);
@@ -995,7 +995,7 @@ function nullableText(spec?: TableSpec, extra?: string[]): Set<string> {
   return out;
 }
 
-/** A table's rows as objects: numbers, strings and nulls, as SQLite gave them. */
+/** A table's rows as objects: numbers, strings and nulls. */
 export function toRows(t: Table, nulls: Set<string>): Row[] {
   const out: Row[] = Array.from({ length: t.rows }, () => ({}));
   for (const name of t.names) {

@@ -13,7 +13,10 @@ hub="$fx/hub" stubs="$fx/stubs" rel="$fx/releases"
 mkdir -p "$hub/data/update" "$hub/data/backups" "$hub/config" "$stubs" "$fx/units" "$fx/bin" "$rel"
 cp "$packaging_dir/hub/docker-compose.yml" "$packaging_dir/hub/Caddyfile" "$hub/"
 printf 'KINETIC_HUB_DOMAIN=hub.example.org\nKINETIC_HUB_VERSION=1.1.0\nKINETIC_HUB_PORT=8080\nCOMPOSE_PROFILES=caddy\nKINETIC_HUB_AUTO_UPDATE=true\n' > "$hub/.env"
-printf 'db written by 1.1.0\n' > "$hub/data/hub.db"
+mkdir -p "$hub/data/hub.rdb"; printf 'rdb written by 1.1.0\n' > "$hub/data/hub.rdb/CURRENT"
+# What a hub before 1.10 left beside it: its SQLite file, journal and backups.
+printf 'sqlite\n' > "$hub/data/hub.db"; : > "$hub/data/hub.db-wal"; : > "$hub/data/hub.db-shm"
+printf 'sqlite\n' > "$hub/data/backups/before-1.10.0-20261218T012045Z.db"
 sed "s#@DIR@#$hub#g" "$packaging_dir/hub/kinetic-hub" > "$fx/bin/kinetic-hub"
 chmod 755 "$fx/bin/kinetic-hub"
 : > "$fx/running"
@@ -57,13 +60,10 @@ case "\$1 \$2" in
     'compose pull') [ ! -e "$fx/pull-fail" ] ;;
     'compose ps') [ -s "$fx/running" ] && echo cid; true ;;
     'compose up') v=\${KINETIC_HUB_VERSION:-\$(version)}; printf '%s\n' "\$v" > "$fx/running"
-        if grep -qx "\$v" "$fx/bad" 2>/dev/null; then
-            if [ -d data/hub.rdb ]; then printf 'rdb written by %s\n' "\$v" > data/hub.rdb/CURRENT
-            else printf 'db written by %s\n' "\$v" > data/hub.db; mkdir -p data/hub.rdb; printf 'imported by %s\n' "\$v" > data/hub.rdb/CURRENT; fi
-        fi ;;
+        if grep -qx "\$v" "$fx/bad" 2>/dev/null; then printf 'rdb written by %s\n' "\$v" > data/hub.rdb/CURRENT; fi ;;
     'compose stop') : > "$fx/running" ;;
     'compose exec') shift 2; [ "\$1" = -T ] && shift; [ "\$1 \$2 \$3" = 'hub kinetic-hub backup' ] || exit 1
-        if [ -d data/hub.rdb ]; then cp -a data/hub.rdb "data/backups/\${4##*/}"; else cp data/hub.db "data/backups/\${4##*/}"; fi ;;
+        cp -a data/hub.rdb "data/backups/\${4##*/}" ;;
     'compose logs') echo 'hub | error: it broke' ;;
     'manifest inspect') v=\${3##*:}; [ ! -e "$fx/pull-fail" ] || [ -e "$fx/published" ] ;;
     'inspect -f') v=\$(cat "$fx/running"); if grep -qx "\$v" "$fx/bad" 2>/dev/null; then echo unhealthy; else echo healthy; fi ;;
@@ -85,11 +85,12 @@ env_is() { check [ "$(sed -n "s/^$1=//p" "$hub/.env" | tail -n 1)" = "$2" ]; }
 st="$hub/data/update/status.json"
 printf '1.1.0\n' > "$fx/running"
 
-# Up to date.
+# Up to date: nothing changes, the SQLite leftovers included.
 latest 1.1.0
 run update > "$fx/out"
 contains 'Up to date: 1.1.0' "$fx/out"
 contains '"phase":"idle"' "$st"
+check [ -e "$hub/data/hub.db" ]
 
 # A new release: pulled first, database backed up, files and pin replaced, the old image removed.
 release 1.1.1; latest 1.1.1
@@ -100,20 +101,25 @@ contains '# kinetic-hub 1.1.1: runs' "$fx/bin/kinetic-hub"
 check [ -f "$fx/units/kinetic-hub-update.path" ]
 contains "PathExists=$hub/data/update/request" "$fx/units/kinetic-hub-update.path"
 check ls -d "$hub"/data/backups/before-1.1.1-*
+check [ -d "$(ls -d "$hub"/data/backups/before-1.1.1-* | head -n 1)" ]
 contains 'image rm ghcr.io/rayforcedb/kinetic-hub:1.1.0' "$fx/docker.log"
 check [ "$(cat "$fx/running")" = 1.1.1 ]
+# Updated on Rayforce, the SQLite leftovers of a hub before 1.10 go.
+check [ ! -e "$hub/data/hub.db" ]
+check [ ! -e "$hub/data/hub.db-wal" ]
+check [ ! -e "$hub/data/hub.db-shm" ]
+check [ ! -e "$hub/data/backups/before-1.10.0-20261218T012045Z.db" ]
 
-# A release that never gets healthy: back to the previous one, its files and its database.
+# A release that never gets healthy: back to the previous one, its files and its database as they were.
 release 1.1.2; latest 1.1.2; printf '1.1.2\n' > "$fx/bad"
-printf 'db written by 1.1.1\n' > "$hub/data/hub.db"
+printf 'rdb written by 1.1.1\n' > "$hub/data/hub.rdb/CURRENT"
 if run update > "$fx/out" 2>&1; then echo 'a failed update must exit non-zero' >&2; exit 1; fi
 env_is KINETIC_HUB_VERSION 1.1.1
 env_is KINETIC_HUB_SKIP 1.1.2
 contains '"phase":"rolled-back"' "$st"
 contains 'it broke' "$st"
-check [ "$(cat "$hub/data/hub.db")" = 'db written by 1.1.1' ]
-# The Rayforce database the failed release imported from the file is gone with it.
-check [ ! -e "$hub/data/hub.rdb" ]
+check [ "$(cat "$hub/data/hub.rdb/CURRENT")" = 'rdb written by 1.1.1' ]
+check [ ! -e "$hub/data/hub.rdb.failed" ]
 check [ "$(cat "$fx/running")" = 1.1.1 ]
 contains '# kinetic-hub 1.1.1: runs' "$fx/bin/kinetic-hub"
 
@@ -154,14 +160,4 @@ env_is KINETIC_HUB_SKIP ''
 : > "$fx/docker.log"
 run token list > /dev/null 2>&1 || true
 contains 'compose exec -T hub kinetic-hub token list' "$fx/docker.log"
-# A hub on Rayforce (hub.rdb): its backup is the directory, and a release that fails gets it back as it was.
-mkdir -p "$hub/data/hub.rdb"; printf 'rdb written by 2.0.0\n' > "$hub/data/hub.rdb/CURRENT"
-release 2.0.1; latest 2.0.1; printf '2.0.1\n' > "$fx/bad"
-if run update > "$fx/out" 2>&1; then echo 'a failed update must exit non-zero' >&2; exit 1; fi
-env_is KINETIC_HUB_VERSION 2.0.0
-contains '"phase":"rolled-back"' "$st"
-check ls -d "$hub"/data/backups/before-2.0.1-*
-check [ -d "$(ls -d "$hub"/data/backups/before-2.0.1-* | head -n 1)" ]
-check [ "$(cat "$hub/data/hub.rdb/CURRENT")" = 'rdb written by 2.0.0' ]
-check [ ! -e "$hub/data/hub.rdb.failed" ]
 printf '%s\n' 'Hub updater fixtures passed.'

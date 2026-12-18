@@ -1,5 +1,4 @@
-// The hub's tables, as Rayforce holds them (src/hub/rdb.ts). Generated from schema version 31 of the
-// SQLite hub, then kept by hand. Each table's key columns come first: Rayforce's `upsert` keys on a
+// The hub's tables, as Rayforce holds them (src/hub/rdb.ts), kept by hand. Each table's key columns come first: Rayforce's `upsert` keys on a
 // table's leading columns. `int` is i64 (null: 0Nl), `real` f64 (null: NaN), `text` a string,
 // where a null and '' are one value (Rayforce's string null), read back as null when the column may
 // be null and as '' when it may not.

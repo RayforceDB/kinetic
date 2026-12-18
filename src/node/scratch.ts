@@ -10,7 +10,7 @@ import {join,resolve} from 'node:path';
 // KINETIC_ALLOW_CLEANUP=1 opts this node into managed agent temp and permits
 // apply. Immediate removal additionally requires KINETIC_AUTO_CLEANUP=1.
 // Estimates count logical bytes, not allocated blocks. Same-UID code with
-// access to node.db and the private staging area is not a security boundary.
+// access to the node's database and the private staging area is not a security boundary.
 const ROOT='task-temp-v1',TTL=60_000;
 const enabled=()=>process.env.KINETIC_ALLOW_CLEANUP==='1';
 const automatic=()=>enabled()&&process.env.KINETIC_AUTO_CLEANUP==='1';
@@ -164,7 +164,7 @@ function* discard(budget:Budget,dir:string,tree:Entry,mnt:string){
 }
 
 type RecordRow={id:string,seal:string,finished:number};
-// SQLite's rowid of completed_scratch, which the paging below is keyed on: a number per record in
+// A row number of completed_scratch, which the paging below is keyed on: a number per record in
 // the order records were made (the table's order), never given twice while the process runs.
 // Records new since the last look get the next numbers; numbers of records gone are forgotten.
 const rowids=new WeakMap<Rdb,{last:number,of:Map<string,number>}>();

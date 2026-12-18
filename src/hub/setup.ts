@@ -5,9 +5,7 @@ import {dirname,join} from 'node:path';
 import {appJwt,rsaKey,API,API_VERSION} from './github-app';
 import {envName,formatEnvFile,label,resolve,type Raw,type Setting} from './config';
 import {checkOrigin} from './origin';
-import {Database} from 'bun:sqlite';
-import {askHub,dataPaths,hasGeneration} from './database';
-import {schemaVersion,userVersion} from './schema';
+import {askHub,dataPaths,hasGeneration,legacyOnly} from './database';
 import {Rdb} from './rdb';
 import {extraRoles} from './catalog';
 
@@ -166,15 +164,9 @@ export async function check(raw:Raw,gatherErrors:string[],{fetch:fetcher=fetch,o
   const parent=dirname(paths.dir);
   try{
    accessSync(parent,constants.W_OK);
-   if(paths.legacy&&existsSync(paths.legacy)){
-    // A SQLite hub's file, imported at start: one this hub's importer knows.
-    const old=new Database(paths.legacy,{readonly:true});
-    try{
-     const v=userVersion(old);
-     if(v>schemaVersion)fail(`Database schema version ${v} is newer than this hub supports (${schemaVersion}); upgrade kinetic-hub.`);
-     else ok(`database ${paths.dir} will be made at start from ${paths.legacy}, schema version ${v} (the file is kept)`);
-    }finally{old.close()}
-   }else ok(`database ${paths.dir} will be created at start`);
+   const old=legacyOnly(paths);
+   if(old)fail(`${old}.`);
+   else ok(`database ${paths.dir} will be created at start`);
   }catch(e){
    // systemd's StateDirectory= creates the directory when the service first starts.
    if(errno(e)==='ENOENT')warn(`${parent} does not exist yet. systemd creates it at first start; otherwise create it, writable by the hub's user.`);
