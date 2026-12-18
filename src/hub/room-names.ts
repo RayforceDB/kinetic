@@ -5,13 +5,17 @@ import type {Rdb} from './rdb';
 // sensitive), where the reports, notes and agents' messages of every task on it go, each tagged with
 // its task. A subtask keeps its own thread, #task/ID, as do the tasks that had one before 1.2.0.
 export const taskRoom=(task:number)=>`#task/${task}`;
+// A person's own conversation with the lead, #lead/LOGIN (lowercase): private to them, the lead and the
+// operators; made when its person first opens it; whatever they say there is for the lead.
+export const leadRoom=(login:string)=>`#lead/${login.toLowerCase()}`;
+export const leadRoomOf=(room:string)=>{const m=/^#lead\/([a-z0-9-]{1,39})$/.exec(room);return m?m[1]!:null};
 export const projectRoom=(repo:string)=>`#${repo}`;
 export const taskOf=(room:string)=>{const m=/^#task\/(\d+)$/.exec(room);return m?Number(m[1]):null};
 export const itemRoom=(repo:string,number:number)=>`#${repo.toLowerCase()}/${number}`;
 const itemPattern=/^#([a-z0-9-]{1,39}\/[a-z0-9._-]{1,100})\/(\d{1,15})$/;
 export const itemOf=(room:string)=>{const m=itemPattern.exec(room);return m?{repo:m[1]!,number:Number(m[2])}:null};
 // What a person may not name a room they create: a task's or an item's.
-export const reservedRoom=(room:string)=>/^#task\//.test(room)||/^#[^/]+\/[^/]+\/\d+$/.test(room);
+export const reservedRoom=(room:string)=>/^#(task|lead)\//.test(room)||/^#[^/]+\/[^/]+\/\d+$/.test(room);
 
 export type TaskRef={id:number,repo:string,number:number,parent:number|null};
 // The room a task talks in: its own thread when it is a subtask or already has one, else its item's.

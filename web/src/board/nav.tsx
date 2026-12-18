@@ -28,6 +28,8 @@ export function SideNav({ route }: { route: Route }) {
   const groups: { label: string; items: Item[] }[] = [
     { label: "Overview", items: [
       ...(s.session.user ? [{ to: "/needs", label: "Needs you", icon: NavIcon.waiting, views: ["waiting"] as Route["view"][], count: s.waiting.length || undefined, hot: true }] : []),
+      // The lead, always there to talk to: the signed-in person's own conversation with it.
+      ...(s.session.user ? [{ to: "/lead", label: "The lead", icon: NavIcon.lead, views: ["lead"] as Route["view"][], count: s.rooms.get(`#lead/${s.session.user.login.toLowerCase()}`)?.unread || undefined, hot: true }] : []),
       { to: "/", label: "Everything", icon: NavIcon.everything, views: ["everything"] },
       { to: "/tasks", label: "Tasks", icon: NavIcon.tasks, views: ["tasks", "task"], count: doing || undefined },
     ] },

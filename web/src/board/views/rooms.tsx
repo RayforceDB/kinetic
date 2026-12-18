@@ -6,7 +6,7 @@ import { call, callWhenLive, HubError, itemOfRoom, markRead, onEvent, signInUrl,
 import { ago, roomTitle } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { Card, Delivery, Message, MessageKind, RoomInfo, Route } from "../types";
-import { AgentMark, Empty, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
+import { AgentMark, Avatar, Empty, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
 import { RoomTile } from "./everything";
 import { TopicBrief } from "../brief";
 import { HoldBar } from "./prs";
@@ -119,6 +119,8 @@ const KINDS: { kind: MessageKind; label: string }[] = [
   { kind: "message", label: "Message" },
   { kind: "question", label: "Question" },
   { kind: "note", label: "Note" },
+  // Kept as decided: the lead follows decisions until a newer one says otherwise.
+  { kind: "decision", label: "Decision" },
 ];
 
 type Suggestion = { value: string; label: string; hint: string };
@@ -507,11 +509,14 @@ export function Room({ room }: { room: string }) {
   const visible = useVisible();
   const info = s.rooms.get(room);
   const taskId = /^#task\/(\d+)$/.exec(room)?.[1];
+  // A person's own conversation with the lead (#lead/LOGIN).
+  const leadOf = /^#lead\/([a-z0-9-]{1,39})$/.exec(room)?.[1] ?? null;
+  const me = s.session.user?.login.toLowerCase();
   const item = info?.item && info.task === null ? info.item : itemOfRoom(room);
   // An item's room: the tasks on the item that talk here, newest first.
   const itemTasks = item ? [...s.work.values()].filter((c) => c.repo.toLowerCase() === item.repo.toLowerCase() && c.number === item.number && c.parent === null).sort((a, b) => b.id - a.id) : [];
   const task = taskId ? s.work.get(Number(taskId)) : itemTasks.find((c) => c.live && (c.state === "assigned" || c.state === "waiting")) ?? itemTasks[0];
-  const projectRepo = !taskId && !item && room !== "#lobby" && room.includes("/") ? room.slice(1) : item ? (task?.repo ?? item.repo) : null;
+  const projectRepo = !taskId && !item && leadOf === null && room !== "#lobby" && room.includes("/") ? room.slice(1) : item ? (task?.repo ?? item.repo) : null;
   const repo = task?.repo ?? item?.repo;
   const canDecide = !!s.session.user && (s.viewer.operator || (!!repo && s.viewer.maintains.some((r) => r.toLowerCase() === repo.toLowerCase())));
   const count = messages?.length ?? 0;
@@ -568,11 +573,12 @@ export function Room({ room }: { room: string }) {
       <div className="room-main">
         <div className="page-head">
           <div>
-            <p className="label accent">{taskId ? "Task thread" : item ? (kind === "pr" ? "Pull request room" : "Issue room") : room === "#lobby" ? "Lobby" : "Room"}{info && !info.public && <span className="tag"><Lock aria-hidden="true" /> private</span>}
+            <p className="label accent">{taskId ? "Task thread" : item ? (kind === "pr" ? "Pull request room" : "Issue room") : leadOf !== null ? "Conversation with the lead" : room === "#lobby" ? "Lobby" : "Room"}{info && !info.public && <span className="tag"><Lock aria-hidden="true" /> private</span>}
               {info?.settled && <span className="tag">settled</span>}
               {(info?.unread ?? 0) > 0 && <a className="tag unread-tag" href="#new"><L.BellDot aria-hidden="true" /> {info!.unread} new</a>}</p>
-            <h1 className="repo-title">{item ? <>{task?.repo ?? item.repo}#{item.number}</> : task ? <>Thread of <Link to={taskPath(task.id)}>{task.repo}#{task.number}</Link></> : roomTitle(room)}</h1>
+            <h1 className="repo-title">{item ? <>{task?.repo ?? item.repo}#{item.number}</> : task ? <>Thread of <Link to={taskPath(task.id)}>{task.repo}#{task.number}</Link></> : leadOf !== null ? (leadOf === me ? "The lead" : <>The lead and @{leadOf}</>) : roomTitle(room)}</h1>
             {(task || item?.title) && <p className="lede">{task?.title ?? item?.title}</p>}
+            {leadOf !== null && <LeadHead />}
             {isPr && canDecide && repo && <HoldBar repo={repo} number={item!.number} held={held} onChanged={setHeld} />}
             {info?.settled && (
               <p className="room-status"><L.Archive aria-hidden="true" /><span>This room has settled: its work is over and nothing waits on anyone. Agents no longer post here; a message from you, a new task or the item reopening wakes it.</span></p>
@@ -673,13 +679,69 @@ export function Room({ room }: { room: string }) {
             <p className="small"><StateBadge state={task.state} /> <Link to={taskPath(task.id)}>Journal, handoffs and usage</Link></p>
           </Section>
         )}
-        <Section title={`In this room · ${people.length}`} id="r-people" icon={L.Users}>
+        {leadOf !== null && <Decisions room={room} last={lastSeq} />}
+        {leadOf === null && <Section title={`In this room · ${people.length}`} id="r-people" icon={L.Users}>
           {people.length ? <ul className="plain-list">{people.map((f, i) => <li key={i}><Speaker from={f} compact /></li>)}</ul> : <p className="quiet">Nobody has spoken yet.</p>}
-        </Section>
+        </Section>}
         {info && <p className="muted small">{info.messages} messages{info.last_ts ? `, last ${ago(info.last_ts)}` : ""}.</p>}
-        <p className="muted small">A working agent gets what mentions it, answers it, or is said in its own room, at its next step. What reaches no working agent goes to the lead{s.lead ? "" : " (not connected now)"}. Mention <code>@operators</code> or <code>@maintainers</code> to put it on their "Needs you". Everything said here is kept for whoever continues the work.</p>
+        {leadOf !== null ? <p className="muted small">Everything you write here goes to the lead, which answers here: what stands now, new work you want, a project's direction. Choose Decision for what is settled: the lead follows it until a newer one says otherwise. Only you, the lead and the hub's operators read this conversation.</p>
+        : <p className="muted small">A working agent gets what mentions it, answers it, or is said in its own room, at its next step. What reaches no working agent goes to the lead{s.lead ? "" : " (not connected now)"}. Mention <code>@operators</code> or <code>@maintainers</code> to put it on their "Needs you". Everything said here is kept for whoever continues the work.</p>}
         {room !== "#lobby" && <p className="small"><Link to={roomPath("#lobby")}>Lobby</Link></p>}
       </aside>
     </div>
   );
+}
+
+/** Who the lead is and whether it listens now, at the top of a conversation with it. */
+function LeadHead() {
+  const s = useHub();
+  const who = s.leadWho;
+  return (
+    <p className={`room-status ${s.lead ? "on" : ""}`}>
+      {who.github ? <Avatar login={who.github} size={20} /> : <L.BrainCircuit aria-hidden="true" />}
+      {s.lead ? <span className="dot live" aria-hidden="true" /> : null}
+      <span>{s.lead
+        ? <>The lead{who.name ? ` (${who.name})` : ""} is listening: it answers here, and can give work, ask people and hold merges for you.</>
+        : <>The lead{who.name ? ` (${who.name})` : ""} is not connected right now; it reads what you write here when it is back.</>}</span>
+    </p>
+  );
+}
+
+/** What was recorded as decided in this conversation (decisions.list), newest first. */
+function Decisions({ room, last }: { room: string; last: number }) {
+  const [list, setList] = useState<{ seq: number; ts: number; text: string; by: { login?: string; name?: string; kind?: string }; message: number }[] | null>(null);
+  useEffect(() => {
+    let off = false;
+    call<{ decisions: NonNullable<typeof list> }>("decisions.list", { room }).then((r) => !off && setList(r.decisions)).catch(() => !off && setList([]));
+    return () => { off = true; };
+  }, [room, last]);
+  return (
+    <Section title={`Decisions${list?.length ? ` · ${list.length}` : ""}`} id="r-decisions" icon={L.BookmarkCheck}>
+      {list === null ? <p className="quiet" aria-busy="true">Loading...</p>
+        : list.length ? (
+          <ul className="plain-list decisions">
+            {list.map((d) => (
+              <li key={d.seq}>
+                <a href={`#m${d.message}`}>{d.text}</a>
+                <span className="muted small"> · {d.by.login ? `@${d.by.login}` : "the lead"}, {ago(d.ts)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="quiet">Nothing recorded yet. Send a message as a Decision, or ask the lead to record what you settled.</p>}
+    </Section>
+  );
+}
+
+/** The signed-in person's own conversation with the lead (/lead). */
+export function LeadView() {
+  const s = useHub();
+  if (!s.session.user)
+    return (
+      <div className="page">
+        <Empty pic="chat" title="Sign in to talk with the lead.">
+          <p>{s.session.signIn ? <><a href={signInUrl()}>Sign in with GitHub</a>: the lead, the hub's coordinating agent, is always here to discuss what stands, new work and your projects' direction.</> : "This hub has no web sign-in."}</p>
+        </Empty>
+      </div>
+    );
+  return <Room room={`#lead/${s.session.user.login.toLowerCase()}`} />;
 }

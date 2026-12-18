@@ -10,7 +10,7 @@ import { Avatar, GithubMark, Link } from "./ui";
 import { Everything } from "./views/everything";
 import { TaskBoard } from "./views/tasks";
 import { Project, Projects } from "./views/projects";
-import { Room, Rooms } from "./views/rooms";
+import { LeadView, Room, Rooms } from "./views/rooms";
 import { TaskView } from "./views/task";
 import { People, Person } from "./views/people";
 import { WaitingView } from "./views/waiting";
@@ -124,7 +124,7 @@ export function App() {
     const names: Record<Route["view"], string> = {
       everything: "", tasks: "Tasks", projects: "Projects", project: (route as { repo?: string }).repo ?? "",
       rooms: "Rooms", room: (route as { room?: string }).room ?? "", task: `Task ${(route as { id?: number }).id}`,
-      people: "Agents and people", person: `@${(route as { login?: string }).login}`, waiting: "Needs you", missing: "Not found",
+      people: "Agents and people", person: `@${(route as { login?: string }).login}`, waiting: "Needs you", lead: "The lead", missing: "Not found",
       roles: "Roles", role: `Role ${(route as { name?: string }).name}`, nodes: "Nodes", node: "Node", findings: "Findings", recommendations: "Recommendations",
     };
     const n = names[route.view];
@@ -174,6 +174,7 @@ export function App() {
           {route.view === "people" && <People />}
           {route.view === "person" && <Person login={route.login} />}
           {route.view === "waiting" && <WaitingView />}
+          {route.view === "lead" && <LeadView />}
           {route.view === "roles" && <Roles />}
           {route.view === "role" && <RoleView name={route.name} project={route.project} />}
           {route.view === "findings" && <FindingsView />}

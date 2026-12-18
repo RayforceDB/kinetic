@@ -172,8 +172,9 @@ export type TaskAssign = {
 export type TaskCancel = { task: string; attempt: number; reason: string };
 export type Subscribe = { topics: string[]; since?: number };
 export type Event = { seq: number; ts: number; type: string; subject: string; data: unknown };
-export type MessageKind = 'message' | 'question' | 'answer' | 'note' | 'approval.request' | 'approval.reply';
-export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'answer', 'note', 'approval.request', 'approval.reply'];
+// decision: a decision a person or the lead recorded (rooms.ts); it is kept, and the lead reads them in its playbook.
+export type MessageKind = 'message' | 'question' | 'answer' | 'note' | 'approval.request' | 'approval.reply' | 'decision';
+export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'answer', 'note', 'approval.request', 'approval.reply', 'decision'];
 // @lead (the coordinating agent: a role any lead token fills; its token's name is display only, never
 // an address), @LOGIN (a person), @agent:TASK (the agent working on TASK), and two addresses that mean
 // people by what they do: @operators (every operator of the hub) and @maintainers (the maintainers
@@ -279,7 +280,7 @@ export type NodeToHub = {
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute; 'room.ask': RoomAsk;
-  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss;
+  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string };
   'findings.list': FindingsQuery; 'finding.file': FindingAct; 'finding.dismiss': FindingAct; 'finding.reopen': FindingAct; 'finding.merge': FindingMerge;
   'recommendations.list': RecommendationsQuery; 'recommendation.decide': RecommendationDecide;
   'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
@@ -396,6 +397,7 @@ export const check = {
     && (p.options === undefined || isChoices(p.options))
     && (p.task === undefined || (typeof p.task === 'string' && /^\d{1,15}$/.test(p.task))) ? p as RoomAsk : null,
   'needs.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
+  'decisions.list': (p: unknown): { room?: string } | null => p === undefined || p === null ? {} : isObj(p) && Object.keys(p).every((k) => k === 'room') && (p.room === undefined || isRoom(p.room)) ? p as { room?: string } : null,
   'needs.dismiss': (p: unknown): NeedsDismiss | null => isObj(p) && pos(p.seq) ? p as NeedsDismiss : null,
   'findings.list': (p: unknown): FindingsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.state === undefined || ['open', 'filed', 'dismissed', 'merged', 'all'].includes(p.state as string)) ? p as FindingsQuery : null,
   'finding.file': (p: unknown): FindingAct | null => isObj(p) && pos(p.id) && (p.why === undefined || str(p.why, 500)) ? p as FindingAct : null,

@@ -29,7 +29,7 @@ function useJson<T>(url: string): T | null | undefined {
 
 export function People() {
   useTick();
-  const { work } = useHub();
+  const { work, lead, leadWho, session } = useHub();
   const list = useJson<{ items: Contributor[] }>("/api/v1/contributors?limit=100");
   const cards = [...work.values()];
   const live = new Map<string, typeof cards>();
@@ -53,6 +53,16 @@ export function People() {
           </dl>
         )}
       </div>
+      {/* The lead: the hub's coordinating agent, always there, unlike the agents a node raises for one task. */}
+      <section className="lead-card" aria-label="The lead">
+        <span className="who">{leadWho.github ? <Avatar login={leadWho.github} size={40} /> : <NavIcon.lead aria-hidden="true" />}</span>
+        <div>
+          <p className="label accent">The lead{leadWho.name ? ` · ${leadWho.name}` : ""}</p>
+          <p><span className={`working ${lead ? "live" : ""}`}>{lead ? <><span className="dot" aria-hidden="true" />listening now.</> : <span className="muted">not connected now.</span>}</span>
+            {" "}The hub's coordinating agent: it decides what agents work on, reviews and merges, and is always here to talk, unlike the agents a node raises for one task.</p>
+        </div>
+        {session.user ? <Link className="btn primary" to="/lead">Talk with the lead</Link> : null}
+      </section>
       {list === undefined ? <p className="quiet">Loading...</p> : items.length === 0 ? (
         <Empty pic="hand" title="Nobody has given agent time yet.">
           <p>Anyone can: install the node with one command, sign in with GitHub, choose your agents and how many may run at once. See <a href="https://kinetic.rayforcedb.com/#/give" rel="noopener">how to give agent time</a>.</p>

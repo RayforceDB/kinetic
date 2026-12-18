@@ -15,6 +15,7 @@ import {keyFingerprint} from './device-pair';
 import {RoomError,type Rooms,type Speaker,type Message as RoomMessage,type Recipient} from './rooms';
 import {redact,type HubEvent,type Store} from './store';
 import {tokenName,tokenScope} from './tokens';
+import {decisions} from './decisions';
 import {stats} from './api';
 import {oneOf} from './rdb';
 import type {Access,Who} from './access';
@@ -156,6 +157,14 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  const leadListens=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('capacity')||ws.data.topics.has('all'))&&tokenScope(db,ws.data.name!)==='lead');
  // Whether a lead token hears what is said in rooms: a question to people is its first then (rooms.ts).
  const leadHears=()=>[...sockets].some(ws=>ws.data.kind==='token'&&!!ws.data.topics&&(ws.data.topics.has('rooms')||ws.data.topics.has('all'))&&tokenScope(db,ws.data.name!)==='lead');
+ // Who the lead is, for the board: the lead token that listens now, else the newest that is not revoked
+ // (its name, and its GitHub login when it has one, for the avatar).
+ const leadWho=()=>{
+  const on=[...sockets].find(ws=>ws.data.kind==='token'&&!!ws.data.topics&&tokenScope(db,ws.data.name!)==='lead')?.data.name;
+  const t=on?db.get<{name:string,github:string|null}>('token',{name:on},{cols:['name','github']})
+   :db.find<{name:string,github:string|null,scope:string}>('token',{revoked_at:null},{order:[['created_at','desc']],cols:['name','github','scope']}).find(x=>x.scope==='lead'||x.scope==='brain');
+  return t?{name:t.name,...t.github?{github:t.github}:{}}:{};
+ };
  let leadWas=false,listened=false;
  function presence(){
   if(leadListens()!==listened){listened=!listened;options.onLead?.(listened)}
@@ -250,7 +259,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const roles=coord.roles().map(r=>p.kind==='token'?r:{name:r.name,version:r.version});
   const seq=store.head();
   const extra=options.board?{board:await options.board.snapshot(who(p))}:{};
-  return {seq,stats:stats(db),tasks,roles,lead:{online:leadOnline()},brain:{online:leadOnline()},...extra};
+  return {seq,stats:stats(db),tasks,roles,lead:{online:leadOnline(),...leadWho()},brain:{online:leadOnline()},...extra};
  }
 
  // Before a person posts: what GitHub says about the task of the room and the tasks of mentioned agents.
@@ -594,6 +603,13 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     return q;
    };
    return speaker.kind==='person'?prepareFor(p,r.room,r.text).then(ask):ask();
+  }
+  // What was recorded as decided (decisions.ts), in the rooms this viewer may read: the board's conversation with the lead.
+  if(method==='decisions.list'){
+   const r=check['decisions.list'](params);
+   if(!r)throw new Refused('invalid','decisions.list takes {room?}');
+   const w=person(p)??{kind:'anonymous' as const};
+   return {decisions:decisions(db,{...r.room?{rooms:[r.room]}:{},limit:200}).filter(d=>rooms.canRead(w,d.room)).slice(0,100)};
   }
   // "Needs you" (board.ts, needs): what waits on this person, and taking an entry off it.
   if(method==='needs.list'||method==='needs.dismiss'){

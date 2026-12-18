@@ -1240,6 +1240,19 @@ part of every handoff. Operators and the lead may create more rooms
   marks and opens the topics that hold it. Questions and
   mentions of the last 30 days are listed. Operators get the same list, not
   every room.
+- **The lead's conversation.** Each signed-in person has their own room with
+  the lead, `#lead/LOGIN` (the board's "The lead", `/lead`): private to them,
+  the lead and the operators, made when they first open it. Whatever they
+  write there goes to the lead, which answers there: what stands now, new
+  work, a project's direction. The board shows the lead on "Agents &
+  people", with whether it listens now.
+- **Decisions.** A message of kind `decision` (people and the lead; never
+  delivered to agents), or a line `DECISION: ...` in the lead's message,
+  records what was settled: `decision.recorded {text, by, message}`, private,
+  in its room. The lead's playbook (`guide`, and MCP's instructions on
+  connecting) lists the newest 30, so a lead that starts again knows them;
+  `decisions {room?, limit?}` over MCP gives the rest to the lead, and
+  `decisions.list {room?}` on the bus those of the rooms a person may read.
 - **Asking a person** is explicit: `room.ask {room, who, text, options?}` on
   the bus (people, and the lead with `task`), `ask {who, text, room? | task,
   options?}` over MCP for the lead, `room_ask {room, question, who, options?}`
@@ -1506,6 +1519,7 @@ methods it uses, open to any client and filtered for the caller:
 | `room.read {room, since?, last?}` | A room's messages; `last` gives the newest N |
 | `messages.by {login, limit?}` | A person's and their agents' recent messages, in rooms the caller may read |
 | `room.post {room, text, kind?, reply_to?, decision?}` | Post as the signed-in person; `approval.reply` with a decision for maintainers and operators |
+| `decisions.list {room?}` | What was recorded as decided in the rooms this viewer may read, newest first (at most 100) |
 | `room.ask {room, who, text, options?, task?}` | Ask a person (`who`: a login, `operators` or `maintainers`): a `question` on their "Needs you". `task`, for the lead only: the live task that waits on the answer |
 | `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`) |
 | `needs.dismiss {seq}` | Take an entry off the caller's list (their other boards hear `needs.dismissed`) |

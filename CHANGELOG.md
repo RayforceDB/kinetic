@@ -5,6 +5,17 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **The lead is always there to talk to.** Each signed-in person has their
+  own conversation with the lead (the board's "The lead", `/lead`; the room
+  `#lead/LOGIN`), private to them, the lead and the operators: whatever they
+  write there goes to the lead, which answers there, gives work, asks people
+  and holds merges for them. "Agents & people" shows the lead, whether it
+  listens, and a way to talk with it.
+- **Decisions are recorded and kept.** A message of kind Decision, or a
+  `DECISION:` line in the lead's message, records what was settled. They
+  show beside the conversation with the lead, and the lead's playbook lists
+  the newest, so they stand across its restarts until a newer one says
+  otherwise (`decisions` over MCP, `decisions.list` on the bus).
 - **SQLite is gone.** The importer of a hub's or a node's database from
   before 1.10 (`hub.db`, `node.db`), the SQLite schema and its migrations,
   and the SQLite backup are removed. A hub or a node beside such a file with

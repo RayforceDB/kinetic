@@ -3,10 +3,10 @@ import {isAddress,isLeadAddress,isLeadKind,isMention,isRoom,LEAD_WIRE,MESSAGE_KI
 import {toEvent,type Emit,type HubEvent,type Store} from './store';
 import type {Access} from './access';
 import {tokenSender,type TokenScope} from './tokens';
-import {itemOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
+import {itemOf,leadRoomOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
 import {addressesPerson,repliedTo,settling} from './settle';
 import {deriveChoices,findChoice,isChoices,toChoices,type Choice} from '../shared/choices';
-export {itemOf,itemRoom,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
+export {itemOf,itemRoom,leadRoom,leadRoomOf,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
 
 // Chat rooms (ARCHITECTURE.md, Rooms). A message is a room.message event; its
 // seq is its id. #lobby and one room per project are public. An issue or pull
@@ -388,6 +388,10 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
     else if(!r)for(const t of itemTasks(item))add(t);
    }
   }
+  // A decision is kept, not work for an agent; one a person records is for the lead to hear.
+  if(m.kind==='decision')return {agents:[],lead:!isLeadKind(from.kind)};
+  // A person's own conversation with the lead: everything they say there is for the lead.
+  if(leadRoomOf(m.room)!==null&&from.kind==='person')return {agents:[],lead:true};
   const agents=[...out.values()];
   if(isLeadKind(from.kind))return {agents,lead:false};
   if(m.mentions.some(isLeadAddress))return {agents,lead:true};
@@ -397,11 +401,18 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return {agents,lead:true};
  }
 
+ // A person's conversation with the lead is made when they first open it or write in it.
+ function ownLeadRoom(who:Reader,name:string){
+  if(who.kind!=='person'||leadRoomOf(name)!==who.login.toLowerCase()||room(name))return;
+  store.write(emit=>{createRoom(emit,store,name,false)});
+ }
  function canRead(who:Reader,name:string):boolean{
   const r=room(name);
   if(!r)return false;
   if(r.public)return true;
   if(who.kind==='lead'||access?.operator(who))return true;
+  const lead=leadRoomOf(name);
+  if(lead!==null)return who.kind==='person'&&who.login.toLowerCase()===lead;
   const item=itemOf(name);
   if(item){
    if(who.kind==='agent')return sameItem(itemOfTask(who.task),item);
@@ -452,6 +463,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const alias=taskOf(name);
   name=resolve(name);
   if(alias!==null&&taskOf(name)===null&&opts.task===undefined)opts={...opts,task:alias};
+  ownLeadRoom(who,name);
+  if(kind==='decision'&&who.kind!=='person'&&who.kind!=='lead')throw new RoomError('denied','Decisions are recorded by people and the lead');
   if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
   if(muted(who))throw new RoomError('muted','Muted by the hub owner');
   const replied=opts.reply_to!==undefined?message(opts.reply_to):null;
@@ -530,6 +543,10 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   }
   const e=store.write(emit=>{
    const e=emit('room.message',name,data,room(name)!.public===1);
+   // What is recorded as decided: a decision message, and each DECISION: line of the lead's (its kit
+   // posts no decision kind of its own). Kept for the lead's playbook and the board (decisions.ts).
+   const decided=kind==='decision'?[text.trim()]:who.kind==='lead'?[...text.matchAll(/^DECISION:[ \t]*(\S.*)$/gm)].map(x=>x[1]!.trim()):[];
+   for(const d of decided)emit('decision.recorded',name,{text:d.slice(0,2000),by:speaker,message:e.seq},false);
    // @brain reaches the lead in 1.2; the hub says once per room and speaker that it is @lead now.
    if(who.kind!=='lead'&&mentions.some(x=>x.toLowerCase()==='brain')&&!hinted.has(`${name} ${who.key}`)){
     hinted.add(`${name} ${who.key}`);
@@ -573,6 +590,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  function read(who:Reader,name:string,since=0,limit=200,newest?:number):Message[]{
   if(!isRoom(name))throw new RoomError('invalid','Invalid room name');
   name=resolve(name);
+  ownLeadRoom(who,name);
   if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
   // An agent reads all of its own task's item room.
   const item=itemOf(name),home=who.kind==='agent'&&!!item&&sameItem(itemOfTask(who.task),item);
