@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {catalog,extraRoles,kindOf,parseRole,supersededBy} from './catalog';
 import {isWriter} from './rules';
 import {createToken} from './tokens';
@@ -9,7 +9,7 @@ import {defaultRoles} from './schema';
 // Kinetic's role catalog (roles/*.md): embedded, installed hub-wide on start, built in, and the
 // kind of a role deciding writer or reader. And the lead's role_define as the operators' decision.
 
-const events=(db:Database,type:string)=>db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const events=(db:Rdb,type:string)=>db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 
 test('the catalog: eight roles from roles/*.md with their kind, parsed from front matter',()=>{
  expect(catalog.map(r=>[r.name,r.kind])).toEqual([['triage','reads'],['design','reads'],['fix','writes'],['docs','writes'],['review','reads'],['verify','reads'],['benchmark','reads'],['retro','reads']]);
@@ -35,11 +35,11 @@ test('a role writes by its kind; roles from before the catalog keep what they we
 });
 
 test('the hub installs the catalog on start: missing roles, a new version where the prompt changed, nothing when it is the same',async()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  let h=await startHub({db,catalog:true});
  try{
   // review and fix came with the schema; the catalog replaced their prompts, keeping the old in history.
-  const roles=db.query<{name:string,version:number,prompt:string},[]>("SELECT name,version,prompt FROM role WHERE project='' ORDER BY name").all();
+  const roles=db.find<{name:string,version:number,prompt:string}>('role',{project:''},{order:'name',cols:['name','version','prompt']});
   expect(roles.map(r=>r.name)).toEqual(['benchmark','design','docs','fix','retro','review','triage','verify']);
   for(const r of roles)expect(r.prompt).toBe(catalog.find(c=>c.name===r.name)!.prompt);
   expect(roles.find(r=>r.name==='review')!.version).toBeGreaterThan(1);
@@ -47,18 +47,18 @@ test('the hub installs the catalog on start: missing roles, a new version where 
   expect(history.some(e=>e.prompt===defaultRoles.review)).toBe(true);
   expect(history.at(-1)).toMatchObject({prompt:catalog.find(c=>c.name==='review')!.prompt,by:{token:expect.stringMatching(/^catalog /),scope:'hub'}});
   // Requires, model and effort operators set stay.
-  db.run("UPDATE role SET model='strong' WHERE name='fix' AND project=''");
+  db.update('role',{name:'fix',project:''},{model:'strong'});
  }finally{await h.stop()}
  const before=events(db,'role.defined').length;
  h=await startHub({db,catalog:true});
  try{expect(events(db,'role.defined').length).toBe(before)}finally{await h.stop()}
  // A release whose triage prompt differs: a new version, model kept.
- db.run("UPDATE role SET prompt='Old triage.' WHERE name='triage' AND project=''");
- const v=db.query<{version:number},[]>("SELECT version FROM role WHERE name='triage' AND project=''").get()!.version;
+ db.update('role',{name:'triage',project:''},{prompt:'Old triage.'});
+ const v=db.get<{version:number}>('role',{name:'triage',project:''})!.version;
  h=await startHub({db,catalog:true});
  try{
-  expect(db.query("SELECT version,prompt FROM role WHERE name='triage' AND project=''").get()).toEqual({version:v+1,prompt:catalog.find(c=>c.name==='triage')!.prompt});
-  expect(db.query("SELECT model FROM role WHERE name='fix' AND project=''").get()).toEqual({model:'strong'});
+  expect(db.get('role',{name:'triage',project:''},{cols:['version','prompt']})).toEqual({version:v+1,prompt:catalog.find(c=>c.name==='triage')!.prompt});
+  expect(db.get('role',{name:'fix',project:''},{cols:['model']})).toEqual({model:'strong'});
  }finally{await h.stop()}
 });
 
@@ -86,7 +86,7 @@ test('the lead proposes a role; an operator decides it in "Needs you"; operators
   const lead=createToken(h.db,'morsel',Date.now(),'lead'),op=createToken(h.db,'anna');
   const p=await h.tool(lead,'role_define',{name:'parser-expert',prompt:'You know the parser.',why:'Half the backlog is in the parser.'});
   expect(p).toMatchObject({proposed:true,room:'#operators'});
-  expect(h.db.query("SELECT 1 FROM role WHERE name='parser-expert'").get()).toBeNull();
+  expect(h.db.exists('role',{name:'parser-expert'})).toBe(false);
   // The same proposal again: the open question.
   expect(await h.tool(lead,'role_define',{name:'parser-expert',prompt:'You know the parser.',why:'Half the backlog is in the parser.'})).toEqual({...p,already:true});
   // It waits on every operator.
@@ -98,18 +98,18 @@ test('the lead proposes a role; an operator decides it in "Needs you"; operators
   // The lead's own answer decides nothing.
   await h.tool(lead,'room_post',{room:'#operators',text:'approve',kind:'answer',reply_to:p.request});
   await Bun.sleep(20);
-  expect(h.db.query("SELECT 1 FROM role WHERE name='parser-expert'").get()).toBeNull();
+  expect(h.db.exists('role',{name:'parser-expert'})).toBe(false);
   // An operator's approve defines it, as theirs.
   await boss.request('room.post',{room:'#operators',kind:'answer',reply_to:p.request,text:'approve'});
   await Bun.sleep(20);
-  expect(h.db.query("SELECT prompt,version FROM role WHERE name='parser-expert' AND project=''").get()).toEqual({prompt:'You know the parser.',version:1});
+  expect(h.db.get('role',{name:'parser-expert',project:''},{cols:['prompt','version']})).toEqual({prompt:'You know the parser.',version:1});
   expect(events(h.db,'role.defined').at(-1)).toMatchObject({subject:'parser-expert',by:{login:'boss'}});
   expect(events(h.db,'role.proposal.decided')).toEqual([expect.objectContaining({subject:String(p.request),outcome:'defined',version:1})]);
   // A deny by an operator token: nothing defined.
   const q=await h.tool(lead,'role_define',{name:'one-off',prompt:'Fix #12 only.'});
   await h.tool(op,'room_post',{room:'#operators',text:'deny',kind:'answer',reply_to:q.request});
   await Bun.sleep(20);
-  expect(h.db.query("SELECT 1 FROM role WHERE name='one-off'").get()).toBeNull();
+  expect(h.db.exists('role',{name:'one-off'})).toBe(false);
   expect(events(h.db,'role.proposal.decided').at(-1)).toMatchObject({subject:String(q.request),outcome:'denied'});
   // A lead cannot propose a catalog role's prompt away either.
   await expect(h.tool(lead,'role_define',{name:'review',prompt:'Look.'})).rejects.toThrow('built-in role');
@@ -119,9 +119,8 @@ test('the lead proposes a role; an operator decides it in "Needs you"; operators
 });
 
 test('kinetic-hub check lists hub-wide roles outside the catalog',()=>{
- const db=new Database(':memory:');
- db.run("CREATE TABLE role (name TEXT, project TEXT, prompt TEXT)");
- for(const n of ['fix','review','revise','audit-quality','core-api'])db.run("INSERT INTO role VALUES (?,'','p')",[n]);
- db.run("INSERT INTO role VALUES ('build','o/r','p')");
+ const db=new Rdb();
+ for(const n of ['fix','review','revise','audit-quality','core-api'])db.insert('role',{name:n,project:'',prompt:'p',version:1,updated_at:0});
+ db.insert('role',{name:'build',project:'o/r',prompt:'p',version:1,updated_at:0});
  expect(extraRoles(db)).toEqual([{name:'audit-quality',superseded_by:'review'},{name:'core-api',superseded_by:null},{name:'revise',superseded_by:'fix'}]);
 });

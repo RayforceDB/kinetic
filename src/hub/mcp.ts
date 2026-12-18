@@ -1,4 +1,5 @@
 import {unavailableUpdates,type UpdateControl} from './update-control';
+import {graph,GraphError,KINDS as GRAPH_KINDS} from './graph';
 import type {RequestNode} from './node-requests';
 import {cleanupResult,validPlan} from '../shared/cleanup';
 import {isResources} from '../shared/resources';
@@ -11,6 +12,7 @@ import {correctableScopes,correctScope} from './fixed-elsewhere';
 import {mediaType,readText} from './http';
 import {createRoom,itemOf,itemRoom,RoomError,roomOfTask,toMessage,type Message,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
+import {ci,lt,oneOf,type Where} from './rdb';
 import {createTokenLogged,mute,revokeTokenLogged,scopeOf,setTokenGithubLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
 import {ItemsError,type ItemState,type ProjectItems} from './project-items';
 import {checkInstructions,contextArg,ContextError,resolveContext} from './context';
@@ -79,6 +81,7 @@ const instructionsHelp='Plain sentences in three parts: Goal (what this task is 
 class Already{constructor(readonly value:Record<string,unknown>){}}
 
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
+ const kg=graph(store);
  const {db}=store,rest=restApi(db);
  const restJson=async(path:string)=>(await rest(new Request(options.origin+path))!.json());
  const id=(v:unknown)=>{const n=typeof v==='number'?v:typeof v==='string'&&/^\d{1,15}$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n))throw new ToolError('Give a task id');return n};
@@ -91,8 +94,19 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const usageBy=(group:string)=>{
   const key={task:'t.id',contributor:'a.login',project:'t.repo',role:'t.role'}[group];
   if(!key)throw new ToolError('by is task, contributor, project or role');
-  return db.query<Record<string,unknown>,[]>(`SELECT ${key} AS key,sum(a.input_tokens) AS input_tokens,sum(a.output_tokens) AS output_tokens,round(sum(a.cost_usd),6) AS cost_usd,
-   COUNT(*) AS attempts FROM attempt a JOIN task t ON t.id=a.task GROUP BY 1 ORDER BY cost_usd DESC,input_tokens DESC LIMIT 500`).all();
+  // attempt JOIN task, grouped by the key, the most costly first.
+  const tasks=new Map(db.find('task',{},{cols:['id','repo','role']}).map(t=>[t.id as number,t]));
+  const groups=new Map<unknown,{key:unknown,input_tokens:number,output_tokens:number,cost_usd:number,attempts:number}>();
+  for(const a of db.find('attempt',{},{cols:['task','login','input_tokens','output_tokens','cost_usd']})){
+   const t=tasks.get(a.task);
+   if(!t)continue;
+   const k=key==='t.id'?t.id:key==='a.login'?a.login:key==='t.repo'?t.repo:t.role;
+   const g=groups.get(k)??{key:k,input_tokens:0,output_tokens:0,cost_usd:0,attempts:0};
+   g.input_tokens+=a.input_tokens;g.output_tokens+=a.output_tokens;g.cost_usd+=a.cost_usd;g.attempts++;
+   groups.set(k,g);
+  }
+  return [...groups.values()].map(g=>({...g,cost_usd:Number(g.cost_usd.toFixed(6))}))
+   .sort((x,y)=>y.cost_usd-x.cost_usd||y.input_tokens-x.input_tokens).slice(0,500) as Record<string,unknown>[];
  };
  // Who acted, for the events a token's change writes.
  const by=(c:Caller)=>c.kind==='brain'?{token:c.name,scope:c.scope}:undefined;
@@ -162,8 +176,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  function taskView(n:number,withJournal:boolean){
   const t=coord.task(n);
   if(!t)throw new ToolError('No such task');
-  const attempts=db.query<Record<string,unknown>,[number]>('SELECT n,node,login,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd FROM attempt WHERE task=? ORDER BY n').all(n);
-  const children=db.query<{id:number,role:string,title:string,state:string},[number]>('SELECT id,role,title,state FROM task WHERE parent=? ORDER BY id').all(n);
+  const attempts=db.find<Record<string,unknown>>('attempt',{task:n},{order:'n',cols:['n','node','login','assigned_at','ended_at','outcome','reason','entries','checkpoint','input_tokens','output_tokens','cost_usd']});
+  const children=db.find<{id:number,role:string,title:string,state:string}>('task',{parent:n},{order:'id',cols:['id','role','title','state']});
   return {...t,requires:parseRequires(t.requires),needs:coord.needs(t),run:coord.runNeeds(t),patch:t.patch.length>200_000?t.patch.slice(0,200_000)+'\n… (truncated)':t.patch,attempts,children,contributors:coord.contributors(n).map(c=>c.login),
    ...withJournal?{journal:coord.context(n)}:{}};
  }
@@ -180,10 +194,21 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   }},
   'tasks_list':{description:'List tasks, newest first. Filter by state (open, assigned, waiting, done, superseded, abandoned, cancelled) and repository.',
    inputSchema:obj({state:S,repo:S,limit:{...I,minimum:1,maximum:500},before:I}),
-   run:a=>db.query<Record<string,unknown>,any[]>(`SELECT t.id,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.failures,t.parent,t.created_at,t.ended_at,t.comment_url,t.pull_url,t.merged_at,t.closed_at,t.review_state,
-    (SELECT sum(input_tokens+output_tokens) FROM attempt WHERE task=t.id) AS tokens,(SELECT round(sum(cost_usd),6) FROM attempt WHERE task=t.id) AS cost_usd
-    FROM task t WHERE (?1 IS NULL OR t.state=?1) AND (?2 IS NULL OR lower(t.repo)=lower(?2)) AND (?3 IS NULL OR t.id<?3) ORDER BY t.id DESC LIMIT ?4`)
-    .all(a.state??null,a.repo??null,a.before??null,Math.min(500,Math.max(1,a.limit??100)))},
+   run:a=>{
+    const where:Where={};
+    if(a.state!=null)where.state=a.state;
+    if(a.repo!=null)where.repo=ci(a.repo);
+    if(a.before!=null)where.id=lt(a.before);
+    const ts=db.find('task',where,{order:[['id','desc']],limit:Math.min(500,Math.max(1,a.limit??100)),
+     cols:['id','repo','kind','number','role','title','state','priority','attempts','failures','parent','created_at','ended_at','comment_url','pull_url','merged_at','closed_at','review_state']});
+    // Each task's tokens and cost over its attempts (null: none).
+    const use=new Map<number,{tokens:number,cost_usd:number}>();
+    for(const x of db.find('attempt',{task:oneOf(ts.map(t=>t.id))},{cols:['task','input_tokens','output_tokens','cost_usd']})){
+     const u=use.get(x.task)??{tokens:0,cost_usd:0};
+     u.tokens+=x.input_tokens+x.output_tokens;u.cost_usd+=x.cost_usd;use.set(x.task,u);
+    }
+    return ts.map(t=>{const u=use.get(t.id);return {...t,tokens:u?u.tokens:null,cost_usd:u?Number(u.cost_usd.toFixed(6)):null}});
+   }},
   'task_get':{description:'One task with its attempts, subtasks, usage, latest patch and, unless journal is false, its whole journal and thread.',
    inputSchema:obj({id:taskId,journal:B},['id']),run:a=>taskView(id(a.id),a.journal!==false)},
   'events_since':{description:'Events after a sequence number, oldest first: the hub\'s whole history.',
@@ -665,6 +690,23 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!Array.isArray(a.decisions)||!a.decisions.length||a.decisions.length>30)throw new ToolError('decisions is a list of 1 to 30');
     return options.backlog.decide(a.decisions.map((d:any)=>({repo:repoArg(d?.repo),number:numberArg(d?.number),decision:d.decision,until:d.until,why:d.why})),by(c)!);
    }},
+  'link':{description:'Draws an edge of the work graph between two items (owner/repo#12, any project) or tasks (task:345). kind: blocks (the second waits: the backlog gives no work on an item while an open item or a live task blocks it, and says so as reason blocked; a cycle of blocks edges is refused), part-of (a piece of a larger piece of work), fixes, supersedes, duplicates or relates. why in a sentence. Drawing an edge that is there updates its why. Answers the edge.',
+   inputSchema:obj({from:S,to:S,kind:{type:'string',enum:[...GRAPH_KINDS]},why:{type:'string',description:'In a sentence, at most 500 characters'}},['from','to','kind','why']),
+   run:(a,c)=>{
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators draw the work graph');
+    try{return {edge:kg.link({from:String(a.from),to:String(a.to),kind:String(a.kind),why:String(a.why??''),by:c.name})}}
+    catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}
+   }},
+  'unlink':{description:'Removes an edge of the work graph that link drew (from, to, kind). Answers removed: whether there was one.',
+   inputSchema:obj({from:S,to:S,kind:{type:'string',enum:[...GRAPH_KINDS]}},['from','to','kind']),
+   run:(a,c)=>{
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators draw the work graph');
+    try{return {removed:kg.unlink({from:String(a.from),to:String(a.to),kind:String(a.kind),by:c.name})}}
+    catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}
+   }},
+  'graph':{description:'The work graph around an item (owner/repo#12) or a task (task:345), to depth links (default 2, at most 5): every edge (drawn by link, and those the hub\'s own records say, marked derived: a subtask\'s parent, the tasks on an item, a draft\'s pull request fixing its issue), whether each vertex is open, held_by (open vertices whose blocks edges hold it back now) and waits_for (everything upstream of it by blocks edges, open or not).',
+   inputSchema:obj({ref:S,depth:I},['ref']),
+   run:a=>{try{return kg.around(String(a.ref),typeof a.depth==='number'?a.depth:2)}catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}}},
   'nodes_list':{description:'Every node, as the board\'s Nodes view shows it: owner, name, version, online, hold, agents offered and its limit, paused and why, chosen projects, each coding-agent CLI with its state, the model chosen for it and the one it last ran on, the tasks running (with their models), usage today and in total, the last week\'s outcomes, and updates: latest (the newest release), update_available, update (mode auto|off, updater attached, state current|available|draining|updating) and updated (from, at). Nodes replaced by a reinstall on the same machine (replaced_by: the node that took their place) or forgotten are left out unless replaced is true.',
    inputSchema:obj({replaced:B}),run:a=>{if(!options.nodes)throw new ToolError('Not available');return {nodes:options.nodes.list({kind:'lead'},{replaced:a.replaced===true})!.nodes}}},
   'node_cleanup':{description:'Preview one batch of completed managed scratch on a node. If more is true, request another preview after handling this batch, even for zero matches. Supply the returned preview ID only to apply that one plan. Never retry ambiguous deletion.',
@@ -721,7 +763,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      if(!room)throw new ToolError('Give room, or task');
      // The room of an item no task has touched yet is made with the first question about it: an untriaged issue may need a person's word first.
      const item=itemOf(room.toLowerCase());
-     if(item&&c.kind==='brain'&&db.query('SELECT 1 FROM projects WHERE lower(full_name)=? AND active=1').get(item.repo))store.write(emit=>createRoom(emit,store,itemRoom(item.repo,item.number),false));
+     if(item&&c.kind==='brain'&&db.exists('projects',{full_name:ci(item.repo),active:1}))store.write(emit=>createRoom(emit,store,itemRoom(item.repo,item.number),false));
      const r=check['room.ask']({room,who:a.who,text:a.text,...a.options!==undefined?{options:a.options}:{}});
      if(!r)throw new ToolError('who is a login, operators or maintainers; text 1 to 16384 bytes; options 1 to 8, each a label of 1 to 200 characters or {label, detail?, recommended?} (detail at most 2000, at most one recommended), labels different');
      q=rooms.ask(speaker(c),room,r.who,r.text,{...r.options?{options:r.options}:{},...task!==undefined?{task}:{},...a.passes!==undefined?{passes:Number(a.passes)}:{}});

@@ -104,6 +104,14 @@ RUN case "$(dpkg --print-architecture)" in \
  && echo "$misesum  /usr/local/bin/mise" | sha256sum -c - && chmod 755 /usr/local/bin/mise && strip /usr/local/bin/mise \
  && uv --version && mise --version
 
+# The node's database engine (src/shared/rdb.ts): Rayforce's library, built from the source
+# rayforce.json pins (scripts/rayforce.sh), portable across this platform's CPUs.
+COPY rayforce.json /opt/kinetic-rayforce/rayforce.json
+COPY scripts/rayforce.sh /opt/kinetic-rayforce/scripts/rayforce.sh
+RUN sh /opt/kinetic-rayforce/scripts/rayforce.sh /usr/local/lib/kinetic \
+      "$(case "$(uname -m)" in aarch64|arm64) echo armv8-a ;; *) echo x86-64-v2 ;; esac)" \
+ && rm -rf /opt/kinetic-rayforce
+
 # Run as the contributor's uid, so files in the mounted state directory stay theirs; with
 # passwordless sudo, so agents install what is missing (kinetic-install keeps it for later tasks).
 ARG UID=1000

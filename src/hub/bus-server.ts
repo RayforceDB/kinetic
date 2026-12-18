@@ -16,6 +16,7 @@ import {RoomError,type Rooms,type Speaker,type Message as RoomMessage,type Recip
 import {redact,type HubEvent,type Store} from './store';
 import {tokenName,tokenScope} from './tokens';
 import {stats} from './api';
+import {oneOf} from './rdb';
 import type {Access,Who} from './access';
 import type {Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
@@ -166,8 +167,12 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  // Delivery and read states of the messages a reader got, for the board's "delivered to the agent".
  function deliveries(name:string,messages:{seq:number}[]){
   if(!messages.length)return [];
-  return db.query<{data:string},[string,number,number]>("SELECT data FROM event WHERE subject=? AND type='room.delivered' AND json_extract(data,'$.seq') BETWEEN ? AND ? ORDER BY seq")
-   .all(name,messages[0]!.seq,messages.at(-1)!.seq).map(r=>JSON.parse(r.data));
+  const from=messages[0]!.seq,to=messages.at(-1)!.seq;
+  return deliveredIn(name).filter(d=>typeof d.seq==='number'&&d.seq>=from&&d.seq<=to);
+ }
+ // The room.delivered events of a room, their data read, in order.
+ function deliveredIn(room:string){
+  return db.find<{data:string}>('event',{subject:room,type:'room.delivered'},{order:'seq',cols:['seq','data']}).map(r=>JSON.parse(r.data) as Record<string,any>);
  }
 
  function authenticate(ws:Socket,params:unknown):unknown{
@@ -207,10 +212,9 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  }
  function findDevice(device:string){
   type Row={public_key:string,github_id:number|null,github_login:string|null};
-  const cols=db.query<{name:string},[]>("SELECT name FROM pragma_table_info('device_pair_keys')").all().map(c=>c.name);
-  const sel=`SELECT public_key,${cols.includes('github_id')?'github_id':'NULL AS github_id'},${cols.includes('github_login')?'github_login':'NULL AS github_login'} FROM device_pair_keys`;
-  if(/^[0-9a-f]{64}$/.test(device))return db.query<Row,[]>(sel).all().find(r=>keyFingerprint(r.public_key)===device)??null;
-  return db.query<Row,[string]>(sel+' WHERE public_key=?').get(device)??null;
+  const cols=['public_key','github_id','github_login'];
+  if(/^[0-9a-f]{64}$/.test(device))return db.find<Row>('device_pair_keys',{},{cols}).find(r=>keyFingerprint(r.public_key)===device)??null;
+  return db.get<Row>('device_pair_keys',{public_key:device},{cols});
  }
 
  function subscribe(ws:Socket,params:unknown){
@@ -241,8 +245,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  }
 
  async function snapshot(p:Peer){
-  const tasks=db.query<Record<string,unknown>,[]>(`SELECT id,repo,kind,number,role,title,state,priority,attempts,created_at FROM task
-   WHERE state IN ('open','assigned') ORDER BY priority DESC,id LIMIT 500`).all();
+  const tasks=db.find<Record<string,unknown>>('task',{state:oneOf(['open','assigned'])},{order:[['priority','desc'],['id','asc']],limit:500,
+   cols:['id','repo','kind','number','role','title','state','priority','attempts','created_at']});
   const roles=coord.roles().map(r=>p.kind==='token'?r:{name:r.name,version:r.version});
   const seq=store.head();
   const extra=options.board?{board:await options.board.snapshot(who(p))}:{};
@@ -263,8 +267,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  function seen(p:Peer,room:string,seq:number){
   const head=store.head();
   const at=Math.min(seq,head);
-  db.run('INSERT INTO room_read (account,room,seq,at) VALUES (?,?,?,?) ON CONFLICT (account,room) DO UPDATE SET seq=max(seq,excluded.seq),at=excluded.at',[p.account!,room,at,store.now()]);
-  const now=db.query<{seq:number},[number,string]>('SELECT seq FROM room_read WHERE account=? AND room=?').get(p.account!,room)!.seq;
+  db.upsert('room_read',{account:p.account!,room,seq:at,at:store.now()},(old,row)=>({seq:Math.max(old.seq,row.seq),at:row.at}));
+  const now=db.get<{seq:number}>('room_read',{account:p.account!,room},{cols:['seq']})!.seq;
   for(const ws of sockets)if(ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics)send(ws,notify('room.seen',{room,seq:now}));
   return now;
  }
@@ -467,7 +471,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     if(q.repo)return mayIn(q.repo).then(ok=>{if(!ok)throw new Refused('denied',`Only maintainers of ${q.repo} and the hub's operators see its findings`);return {findings:f.list({repos:[q.repo!],state:q.state})}});
     if(p.kind==='token'||access!.operator(w))return {findings:f.list({state:q.state})};
     return access!.prepare(w).then(()=>{
-     const mine=db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1').all().map(x=>x.full_name).filter(x=>access!.maintains(w,x));
+     const mine=db.find<{full_name:string}>('projects',{active:1},{cols:['full_name']}).map(x=>x.full_name).filter(x=>access!.maintains(w,x));
      return {findings:f.list({repos:mine,state:q.state})};
     });
    }
@@ -505,7 +509,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     const read=()=>{
      const messages=rooms.read(speaker??{kind:'anonymous'},r.room,r.since,200,r.last);
      if(!speaker||p.kind==='node')return {messages};
-     const seen=p.kind==='person'?db.query<{seq:number},[number,string]>('SELECT seq FROM room_read WHERE account=? AND room=?').get(p.account??-1,r.room)?.seq??null:null;
+     const seen=p.kind==='person'?db.get<{seq:number}>('room_read',{account:p.account??-1,room:r.room},{cols:['seq']})?.seq??null:null;
      return {messages,deliveries:deliveries(r.room,messages),...p.kind==='person'?{seen}:{},lead:{online:leadOnline()},brain:{online:leadOnline()}};
     };
     if(options.access&&speaker?.kind==='person'&&(task!==null||item))return (item?options.access.prepare(who(p),[item.repo]):options.access.prepareTask(who(p),task!)).then(read);
@@ -637,8 +641,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     const m=rooms.message(r.seq);
     if(!m)throw new Refused('invalid','No such message');
     // Once per message, attempt and state: a node sends again after a reconnect.
-    const known=db.query("SELECT 1 FROM event WHERE subject=? AND type='room.delivered' AND json_extract(data,'$.seq')=? AND json_extract(data,'$.task')=? AND json_extract(data,'$.attempt')=? AND json_extract(data,'$.state')=?")
-     .get(m.room,r.seq,Number(r.task),r.attempt,r.state);
+    const known=deliveredIn(m.room).some(d=>d.seq===r.seq&&d.task===Number(r.task)&&d.attempt===r.attempt&&d.state===r.state);
     if(!known)store.write(emit=>emit('room.delivered',m.room,{seq:r.seq,task:Number(r.task),attempt:r.attempt,state:r.state},false));
     return {ok:true};
    }

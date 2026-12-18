@@ -1,6 +1,8 @@
 *
 !package.json
 !tsconfig.json
+!rayforce.json
+!scripts/rayforce.sh
 !src/shared/
 !src/node/
 !Dockerfile

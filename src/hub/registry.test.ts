@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {GitHubError,type GitHubApp} from './github-app';
 import {listProjects,syncProjects} from './registry';
 
@@ -31,10 +31,10 @@ function fakeApp(state:{installations:{id:number,suspended_at?:string|null}[],re
  return {app,calls,state};
 }
 
-const rows=(db:Database)=>db.query('SELECT repo_id,full_name,installation_id,active,synced_at FROM projects ORDER BY repo_id').all();
+const rows=(db:Rdb)=>db.find('projects',{},{order:'repo_id',cols:['repo_id','full_name','installation_id','active','synced_at']});
 
 test('sync registers public, unarchived repositories of every installation as active',async()=>{
- using db=new Database(':memory:');
+ const db=new Rdb();
  const many=Array.from({length:150},(_,i)=>repo(1000+i,`big/r${i}`));
  const {app,calls}=fakeApp({installations:[{id:1},{id:2},{id:3,suspended_at:'2026-01-01T00:00:00Z'}],repos:{
   1:[repo(10,'octo/public'),repo(11,'octo/secret',{private:true}),repo(12,'octo/old',{archived:true})],
@@ -57,7 +57,7 @@ test('sync registers public, unarchived repositories of every installation as ac
 });
 
 test('renames update in place, and unreachable repositories become inactive but stay',async()=>{
- using db=new Database(':memory:');
+ const db=new Rdb();
  const fake=fakeApp({installations:[{id:1},{id:2}],repos:{1:[repo(10,'octo/a'),repo(11,'octo/b')],2:[repo(20,'other/c')]}});
  await syncProjects(db,fake.app,100);
  expect(listProjects(db).map(p=>p.fullName)).toEqual(['octo/a','octo/b','other/c']);
@@ -78,7 +78,7 @@ test('renames update in place, and unreachable repositories become inactive but 
 });
 
 test('a failed or malformed listing changes nothing',async()=>{
- using db=new Database(':memory:');
+ const db=new Rdb();
  const fake=fakeApp({installations:[{id:1}],repos:{1:[repo(10,'octo/a')]}});
  await syncProjects(db,fake.app,100);
  const before=rows(db);

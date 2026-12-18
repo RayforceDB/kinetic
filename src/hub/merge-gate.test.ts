@@ -8,7 +8,7 @@ import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing
 const repo='octo/project',user={id:42,login:'maintainer'};
 const A='a'.repeat(40),B='b'.repeat(40);
 const kinds=(s:any)=>s.blockers.map((b:any)=>b.kind).sort();
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string,public:number},[string]>('SELECT subject,data,public FROM event WHERE type=? ORDER BY seq').all(type)
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string,public:number}>('event',{type},{order:'seq',cols:['subject','data','public']})
  .map(e=>({subject:e.subject,public:e.public,...JSON.parse(e.data)}));
 // Calls that would write to GitHub.
 const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>/^(POST|PUT|PATCH|DELETE) \/repos\//.test(c));
@@ -154,7 +154,7 @@ test('a draft review at the revision published as the head asks for changes: it 
   let s=await h.tool(lead,'pr_status',{repo,number:pull.number});
   expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
   // Had the review of the published revision asked for changes, the pull request would not be ready.
-  h.db.run("UPDATE task SET verdict='changes' WHERE id=?",[review]);
+  h.db.update('task',{id:review},{verdict:'changes'});
   s=await h.hub.prs.get(repo,pull.number,true);
   expect(kinds(s)).toEqual(['verdict-changes']);
   expect(s.blockers[0].tasks).toEqual([String(review)]);
@@ -219,7 +219,7 @@ test('a hold on the hub: pr_status shows it, item_merge refuses it, an operator 
   expect(done).toMatchObject({merged:true,past_hold:{by:'mia',by_kind:'maintainer',why:'One more look.'}});
   expect(events(h,'action.item_merge').at(-1)).toMatchObject({repo,number:27,forced:true,past_hold:{by:'mia',why:'One more look.'},by:{token:'ops',scope:'operator'}});
   expect(events(h,'pr.released').at(-1)).toMatchObject({by:'ops',by_kind:'operator',merged:true});
-  expect(h.db.query('SELECT count(*) AS n FROM pr_hold').get()).toEqual({n:0});
+  expect(h.db.count('pr_hold')).toBe(0);
   // Only the merge itself went to GitHub: no comment, label or review about the hold.
   expect(writes(gh)).toEqual([`PUT /repos/${repo}/pulls/27/merge`]);
  }finally{await h.stop()}

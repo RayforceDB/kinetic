@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import type {KeyObject} from 'node:crypto';
 import {codes,type Ready,type TaskAssign,type TaskCancel,type Tools,type YieldReason} from '../shared/bus';
 import {hostname} from 'node:os';
@@ -39,7 +39,7 @@ export type Snapshot={hub:string,login?:string,connection:BusState,want:Want,off
  activity:Activity[],scope:Scope,limits:{hours:string|null,inside:boolean,today:number,cap:number|null},contribution:Contribution,usage:UsageTotals,agents:AgentView[],
  network?:{mode:NetworkMode,chosen:NetworkMode,pending:boolean},tools?:Tools|null,update?:UpdateView};
 export type NodeOptions={
- db:Database,origin:string,publicKey:string,key:KeyObject,
+ db:Rdb,origin:string,publicKey:string,key:KeyObject,
  // The command of each agent; one not given is looked up on PATH and in ~/.kinetic/tools/bin.
  bins?:Partial<Record<AgentName,string>>,
  state?:string, // ~/.kinetic: each agent's login and config
@@ -263,6 +263,8 @@ export function startNode(o:NodeOptions){
  const control=o.socket?serve(o.socket,{changed:note=>{record(db,'settings',note||'Settings changed');upd.refresh();refresh()},state:snapshot,
   // The host's updater (kinetic await-update), and the owner asking to update now (U, kinetic update).
   attach:send=>upd.attach(send),none:installed=>upd.none(installed),
+  // A kinetic command beside the node works on a copy of the database and hands its changes back (kinetic.ts).
+  snapshot:()=>db.snapshot(),apply:ops=>db.applyOps(ops),
   update:force=>!force&&upd.ready().state==='current'?{ok:false,text:`Kinetic ${version} is the latest release the hub knows`}:upd.request('asked by the owner')}):null;
  bus.start();refresh();void lookForTools();
  return {

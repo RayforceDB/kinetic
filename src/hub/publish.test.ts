@@ -1,5 +1,6 @@
 import {test,expect} from 'bun:test';
 import {roomOfTask} from './room-names';
+import {ci,oneOf,Rdb} from './rdb';
 import {createToken} from './tokens';
 import {fakeGitHub,fixtureBytes,give,gitBlobId,newBinaryDiff,shipDraft,startHub,type StartedHub} from './testing';
 import {isDocPath,isTestPath,neutralTitle,references,scopeOf,scopeSaid} from './scope';
@@ -9,7 +10,7 @@ import {DAY,prune} from './retention';
 // Publishing on a large repository, retries after a failure, and task_republish.
 
 const user={id:42,login:'maintainer'};
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 // The latest report of a task in its private room (publish.ts, report).
 const reportOf=(h:StartedHub,id:number)=>String(events(h,'room.message').filter(e=>e.report===id).at(-1)?.text??'');
 // Everything said in a task's room.
@@ -32,7 +33,7 @@ async function begin(h:StartedHub,gh:ReturnType<typeof fakeGitHub>){
    const role=l==='kinetic'?undefined:/^kinetic:(.+)$/.exec(l)?.[1];
    if(role===undefined&&l!=='kinetic')continue;
    const name=role??(i.pr?'review':'fix');
-   if(h.db.query('SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND role=?').get(repo,i.number,name))continue;
+   if(h.db.exists('task',{repo:ci(repo),number:i.number,role:name}))continue;
    await give(h,repo,i.number,role).catch(()=>{});
   }
  }
@@ -92,7 +93,7 @@ test('a failed publication is retried once per failure, and task_republish start
 
   // A task that ran out of tries waits for task_republish.
   const token=createToken(h.db,'brain');
-  h.db.run("UPDATE task SET published_at=NULL,comment_url=NULL,publish_tries=5,publish_error='Oversize GitHub response' WHERE id=?",[id]);
+  h.db.update('task',{id},{published_at:null,comment_url:null,publish_tries:5,publish_error:'Oversize GitHub response'});
   await h.hub.publish.pending();
   expect(h.hub.coord.task(id)!.published_at).toBeNull();
   const r=await h.tool(token,'task_republish',{task:String(id)});
@@ -101,10 +102,10 @@ test('a failed publication is retried once per failure, and task_republish start
   expect(gh.pulls).toHaveLength(1);
   expect(events(h,'task.republish')).toEqual([{subject:String(id),tries:5,error:'Oversize GitHub response'}]);
   // A stale result is refused with the reason, unless forced; a task that is not done is refused.
-  h.db.run('UPDATE task SET published_at=NULL,stale_at=1 WHERE id=?',[id]);
+  h.db.update('task',{id},{published_at:null,stale_at:1});
   await expect(h.tool(token,'task_republish',{task:String(id)})).rejects.toThrow('is stale');
   expect(await h.tool(token,'task_republish',{task:String(id),force:true})).toMatchObject({published:true,stale:true});
-  h.db.run("UPDATE task SET state='superseded' WHERE id=?",[id]);
+  h.db.update('task',{id},{state:'superseded'});
   await expect(h.tool(token,'task_republish',{task:String(id)})).rejects.toThrow('superseded');
  }finally{await h.stop()}
 });
@@ -120,7 +121,7 @@ test('a retry does not publish a stale result, and resumption at start skips wor
   gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
   const id=await finish(h,readme);
   await h.hub.publish.idle();
-  h.db.run('UPDATE task SET stale_at=1 WHERE id=?',[id]);
+  h.db.update('task',{id},{stale_at:1});
   for(let i=0;i<50&&!events(h,'task.publish_skipped').length;i++)await Bun.sleep(10);
   await h.hub.publish.idle();
   expect(events(h,'task.publish_skipped')).toEqual([{subject:String(id),reason:'stale',detail:expect.stringContaining('newer head')}]);
@@ -128,22 +129,22 @@ test('a retry does not publish a stale result, and resumption at start skips wor
   expect(gh.pulls).toHaveLength(0);
   expect(gh.comments.get('octo/project#6')??[]).toHaveLength(0);
   // Resumption at start: each reason in turn.
-  const reset=(sql='')=>h.db.run(`UPDATE task SET stale_at=NULL,publish_tries=1,publish_error='GitHub response 502',ended_at=?${sql} WHERE id=?`,[h.hub.store.now(),id]);
+  const reset=(set:Record<string,unknown>={})=>h.db.update('task',{id},{stale_at:null,publish_tries:1,publish_error:'GitHub response 502',ended_at:h.hub.store.now(),...set});
   const reason=async()=>{await h.hub.publish.pending();return events(h,'task.publish_skipped').at(-1)?.reason};
-  reset(',ended_at=1');
+  reset({ended_at:1});
   expect(await reason()).toBe('too-old');
   reset();
-  h.db.run("INSERT INTO item (repo,number,kind,title,labels,state,url,updated_at) VALUES ('octo/project',6,'issue','x','[]','closed','u',1) ON CONFLICT DO UPDATE SET state='closed'");
+  h.db.upsert('item',{repo:'octo/project',number:6,kind:'issue',title:'x',labels:'[]',state:'closed',url:'u',updated_at:1},['state']);
   expect(await reason()).toBe('item-closed');
-  h.db.run("UPDATE item SET state='open' WHERE number=6");
+  h.db.update('item',{number:6},{state:'open'});
   // Another of Kinetic's tasks already has a pull request for the issue.
   const other=h.hub.coord.open({repo:'octo/project',kind:'issue',number:6,ref:'main',role:'fix',title:'again'});
-  h.db.run("UPDATE task SET pull_url='https://github.com/octo/project/pull/77',merged_at=5,role='fix2' WHERE id=?",[other.id]);
+  h.db.update('task',{id:other.id},{pull_url:'https://github.com/octo/project/pull/77',merged_at:5,role:'fix2'});
   reset();
   expect(await reason()).toBe('fixed-elsewhere');
-  h.db.run("UPDATE task SET pull_url=NULL WHERE id=?",[other.id]);
+  h.db.update('task',{id:other.id},{pull_url:null});
   // A newer task for the same role is live.
-  h.db.run("UPDATE task SET role=(SELECT role FROM task WHERE id=?) WHERE id=?",[id,other.id]);
+  h.db.update('task',{id:other.id},{role:h.db.get('task',{id})!.role});
   reset();
   expect(await reason()).toBe('superseded');
   h.hub.coord.cancel(other.id,'no');
@@ -228,7 +229,7 @@ const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>/^POST \/rep
 test('new binary files beside text reach GitHub with their exact bytes and blob ids; a crash before the pull request resumes without writing twice',async()=>{
  const {gh}=world();
  gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
- const db=new (await import('bun:sqlite')).Database(':memory:');
+ const db=new Rdb();
  let h=await startHub({fake:gh,db});
  try{
   await begin(h,gh);
@@ -318,7 +319,7 @@ test('a patch with a corrupt binary is refused whole; task_republish later opens
   expect(gh.comments.size).toBe(0);
   // The patch can be applied now (as when a hub that refused it is upgraded); the first try at the pull
   // request fails, the retry it schedules opens it.
-  h.db.run('UPDATE task SET patch=? WHERE id=?',[mixed,id]);
+  h.db.update('task',{id},{patch:mixed});
   gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
   expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:false,pull_url:null,error:expect.stringContaining('502'),retrying:true});
   for(let i=0;i<50&&!h.hub.coord.task(id)!.pull_url;i++)await Bun.sleep(10);
@@ -372,8 +373,8 @@ for(const legacy of [false,true])test(`reopened review reports each attempt priv
   };
   const id=await finish('First review');
   if(legacy){
-   h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[roomOfTask(h.db,id)]);
-   h.db.run("UPDATE task SET published_at=ended_at,comment_url='saved' WHERE id=?",[id]);
+   h.db.delete('event',{type:'room.message',subject:roomOfTask(h.db,id)});
+   h.db.update('task',{id},t=>({published_at:t.ended_at,comment_url:'saved'}));
   }
   h.hub.coord.reopen(id);
   expect(await finish('Private second review')).toBe(id);
@@ -382,7 +383,7 @@ for(const legacy of [false,true])test(`reopened review reports each attempt priv
   expect(notes()).toEqual(expected);
   const board=await h.board();
   expect(JSON.stringify(await board.request('task.get',{task:String(id)}))).not.toContain('Private second review');
-  h.db.run("DELETE FROM event WHERE type='room.message' AND json_extract(data,'$.attempt')=2");
+  h.db.delete('event',{seq:oneOf(h.db.find<{seq:number,data:string}>('event',{type:'room.message'}).filter(e=>JSON.parse(e.data).attempt===2).map(e=>e.seq))});
   await h.hub.publish.pending();
   await h.hub.publish.republish(id);
   expect(notes()).toEqual(expected);
@@ -395,11 +396,11 @@ test('a report and pull receipt do not mask a failed explicit retry of the remai
   await begin(h,gh);
   const id=await finish(h,readme);
   await h.hub.publish.idle();
-  h.db.run("UPDATE task SET publish_error='Interrupted removing label',publish_tries=5 WHERE id=?",[id]);
-  h.db.run('UPDATE projects SET active=0');
+  h.db.update('task',{id},{publish_error:'Interrupted removing label',publish_tries:5});
+  h.db.update('projects',{},{active:0});
   expect(await h.hub.publish.republish(id)).toMatchObject({published:false,already:false,error:'The project is not registered'});
   expect(h.hub.coord.task(id)!.publish_tries).toBe(1);
-  h.db.run('UPDATE projects SET active=1');
+  h.db.update('projects',{},{active:1});
   const before=gh.calls.length;
   await h.hub.publish.pending();
   expect(h.hub.coord.task(id)!.publish_error).toBeNull();
@@ -558,8 +559,8 @@ test('partial work on a branch an earlier attempt left with a closing commit is 
   expect(gh.comments.get('octo/project#6')??[]).toEqual([]);
 
   // Existing pull request (its link and report lost): found again, not opened twice, and still reported.
-  h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[roomOfTask(h.db,id)]);
-  h.db.run('UPDATE task SET published_at=NULL,pull_url=NULL,comment_url=NULL WHERE id=?',[id]);
+  h.db.delete('event',{type:'room.message',subject:roomOfTask(h.db,id)});
+  h.db.update('task',{id},{published_at:null,pull_url:null,comment_url:null});
   expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:pull.html_url});
   expect(gh.pulls).toHaveLength(1);
   expect(gh.refs.get(`octo/project ${branch}`)).toBe(sha);
@@ -721,8 +722,8 @@ test('a GitHub error while checking an earlier attempt\'s commit does not lose t
  try{
   await begin(h,gh);
   const {id,branch,pull}=await publishWith(h,gh,readme);
-  h.db.run("DELETE FROM event WHERE type='room.message' AND subject=?",[roomOfTask(h.db,id)]);
-  h.db.run('UPDATE task SET published_at=NULL,pull_url=NULL,comment_url=NULL WHERE id=?',[id]);
+  h.db.delete('event',{type:'room.message',subject:roomOfTask(h.db,id)});
+  h.db.update('task',{id},{published_at:null,pull_url:null,comment_url:null});
   gh.limits.fail={call:`GET /repos/octo/project/git/ref/heads/${branch}`,status:502,times:1};
   const token=createToken(h.db,'brain');
   expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:true,pull_url:pull!.html_url});
@@ -743,7 +744,7 @@ test('a force waiter cannot publish a replacement attempt; joined callers also r
   const plain=h.hub.publish.republish(id);
   await gate.reached;
   const joined=h.hub.publish.republish(id),forced=h.hub.publish.republish(id,{force:true});
-  h.db.run('UPDATE task SET attempts=attempts+1,patch=?,publish_error=NULL WHERE id=?',[readme,id]);
+  h.db.update('task',{id},t=>({attempts:t.attempts+1,patch:readme,publish_error:null}));
   gate.release();
   const results=await Promise.allSettled([plain,joined,forced]);
   for(const r of results){

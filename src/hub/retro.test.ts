@@ -7,7 +7,7 @@ import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing
 
 const repo='octo/project',user={id:42,login:'reporter'};
 const diff=(path:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-# Project\n+# Project!\n`;
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 
 async function world(retro:boolean){
  const gh=fakeGitHub();
@@ -57,7 +57,7 @@ test('a draft that ends gets one retrospective with its record; closing the item
   // Once per draft: the closing of its pull request or a second webhook opens no other.
   await h.webhook('issues',gh.payload('closed',repo,6));
   await Bun.sleep(20);
-  expect(h.db.query("SELECT COUNT(*) AS n FROM task WHERE role='retro'").get()).toEqual({n:1});
+  expect(h.db.count('task',{role:'retro'})).toBe(1);
 
   // A second item says one of the same things: it ranks first.
   await give(h,repo,7,'fix');
@@ -94,7 +94,7 @@ test('off by default: a draft that ends opens nothing',async()=>{
   await finish(h,c,'Fixed.',diff('README.md'));
   await close(h,gh,6);
   expect(events(h,'draft.closed')).toHaveLength(1);
-  expect(h.db.query("SELECT COUNT(*) AS n FROM task WHERE role='retro'").get()).toEqual({n:0});
+  expect(h.db.count('task',{role:'retro'})).toBe(0);
   expect((await h.tool(createToken(h.db,'anna'),'recommendations',{})).enabled).toBe(false);
   await c.close();
  }finally{await h.stop()}

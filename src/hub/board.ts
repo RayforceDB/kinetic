@@ -1,6 +1,6 @@
 import type {Choice} from '../shared/choices';
-import {parseContext,redoneSQL} from './coordinator';
-import {itemOf,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,repliedSql,withLead,type Message,type Reader,type Rooms} from './rooms';
+import {parseContext} from './coordinator';
+import {itemOf,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,passedMs,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
 import {redact,type Store} from './store';
 import {defaultRole} from './github-events';
@@ -9,6 +9,7 @@ import {outcome} from './item-events';
 import {mainModel} from '../shared/bus';
 import type {Rules} from './rules';
 import type {Capacity} from './capacity';
+import {ci,gt,ge,notNull,oneOf,raw,likePattern,type FindOptions,type Where} from './rdb';
 
 // What the board reads over the bus (ARCHITECTURE.md, The board): one snapshot
 // for the first paint, one task at a time and a person's recent messages, each
@@ -25,24 +26,37 @@ const needsMs=30*24*3600_000;
 // project). to: how it addresses them. request: the message's seq.
 export type Need={kind:'approval'|'question'|'mention',request:number,ts:number,room:string,task:number|null,repo?:string,number?:number,role?:string,
  from:Record<string,unknown>,text:string,options?:Choice[],derived?:true,to?:'you'|'operators'|'maintainers'};
-const worked="(a.outcome='done' OR a.entries>0 OR a.checkpoint>=0)";
-const cardSql=`SELECT t.id,t.parent,t.repo,t.kind,t.number,t.role,t.title,t.state,t.priority,t.attempts,t.created_at,t.ended_at,t.comment_url,t.pull_url,
- t.merged_at,t.closed_at,t.review_state,t.checks,t.stale_at,t.verdict,t.draft_rev,
- (SELECT json_object('login',a.login,'agent',a.agent,'models',json(a.models),'tier',a.tier,'effort',a.effort,'effort_unsupported',a.effort_unsupported,'since',a.assigned_at,'attempt',a.n,'input_tokens',a.input_tokens,'output_tokens',a.output_tokens,'cost_usd',a.cost_usd) FROM attempt a WHERE a.task=t.id AND a.outcome IS NULL) AS live,
- (SELECT json_group_array(login) FROM (SELECT a.login,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.login IS NOT NULL AND ${worked} GROUP BY a.account ORDER BY first)) AS contributors,
- (SELECT json_group_array(agent) FROM (SELECT a.agent,min(a.n) AS first FROM attempt a WHERE a.task=t.id AND a.agent IS NOT NULL GROUP BY a.agent ORDER BY first)) AS agents,
- (SELECT COUNT(*) FROM attempt a WHERE a.task=t.id AND a.outcome IN ('yield','lost','failed','handoff')) AS handoffs,
- (SELECT json_object('input_tokens',coalesce(sum(u.input_tokens),0),'output_tokens',coalesce(sum(u.output_tokens),0),'cost_usd',round(coalesce(sum(u.cost_usd),0),6)) FROM attempt u WHERE u.task=t.id) AS usage
- FROM task t`;
+// A card: the task's columns, and from its attempts the live one, who and which agents worked on it, its handoffs and usage.
+const cardCols=['id','parent','repo','kind','number','role','title','state','priority','attempts','created_at','ended_at','comment_url','pull_url',
+ 'merged_at','closed_at','review_state','checks','stale_at','verdict','draft_rev'];
+type Att={task:number,n:number,account:number|null,login:string|null,agent:string|null,models:string|null,tier:string|null,effort:string|null,effort_unsupported:string|null,
+ assigned_at:number,outcome:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number};
+const attCols=['task','n','account','login','agent','models','tier','effort','effort_unsupported','assigned_at','outcome','entries','checkpoint','input_tokens','output_tokens','cost_usd'];
+const worked=(a:Att)=>a.outcome==='done'||a.entries>0||a.checkpoint>=0;
+const handoffs=new Set(['yield','lost','failed','handoff']);
+const round6=(n:number)=>Math.round(n*1e6)/1e6;
+const json=(v:string|null)=>{if(v===null)return null;try{return JSON.parse(v)}catch{return null}};
 export type Card=Record<string,unknown>&{id:number,repo:string,state:string};
 // An attempt's models column as the views show it: models {name: tokens} and model, the main one (both null when unknown).
-const liveOf=(v:string)=>{const l=JSON.parse(v);return {...l,model:mainModel(l.models)}};
 export const modelsField=(v:unknown)=>{let m:Record<string,number>|null=null;try{m=typeof v==='string'?JSON.parse(v):null}catch{}return {models:m,model:mainModel(m)}};
-const card=(r:Record<string,unknown>):Card=>{
+// as: the task's attempts, by n.
+const card=(r:Record<string,unknown>,as:Att[]):Card=>{
  const {merged_at:_m,closed_at:_c,review_state:_r,checks:_k,...rest}=r;
- return {...rest,outcome:outcome(r),live:r.live?liveOf(String(r.live)):null,contributors:JSON.parse(String(r.contributors)),
-  agents:JSON.parse(String(r.agents)),usage:JSON.parse(String(r.usage))} as unknown as Card;
+ const a=as.find(x=>x.outcome===null);
+ const live=a?{login:a.login,agent:a.agent,models:json(a.models),tier:a.tier,effort:a.effort,effort_unsupported:a.effort_unsupported,since:a.assigned_at,attempt:a.n,
+  input_tokens:a.input_tokens,output_tokens:a.output_tokens,cost_usd:a.cost_usd}:null;
+ // Who worked on it, each account once in the order they first did; the agents likewise.
+ const accounts=new Map<number|null,string>(),agents=new Set<string>();
+ for(const x of as){if(x.login!==null&&worked(x)&&!accounts.has(x.account))accounts.set(x.account,x.login);if(x.agent!==null)agents.add(x.agent)}
+ const sum=(f:(x:Att)=>number)=>as.reduce((s,x)=>s+f(x),0);
+ return {...rest,live:live?{...live,model:mainModel(live.models)}:null,contributors:[...accounts.values()],agents:[...agents],
+  handoffs:as.filter(x=>x.outcome!==null&&handoffs.has(x.outcome)).length,
+  usage:{input_tokens:sum(x=>x.input_tokens),output_tokens:sum(x=>x.output_tokens),cost_usd:round6(sum(x=>x.cost_usd))},outcome:outcome(r)} as unknown as Card;
 };
+// A message's mentions as text (json_each: an array's elements, an object's values, a single value as itself).
+const mentionsOf=(d:any):string[]=>{const m=d.mentions;return (Array.isArray(m)?m:m!==null&&typeof m==='object'?Object.values(m):m==null?[]:[m]).filter(x=>x!=null).map(x=>typeof x==='object'?JSON.stringify(x):String(x))};
+// A message's lead_until is over (or it has none).
+const leadOver=(until:unknown,now:number)=>until==null||(typeof until==='number'||typeof until==='boolean'?Number(until)<=now:false);
 // The board's columns.
 export const column=(state:string)=>state==='open'?'todo':state==='assigned'?'doing':state==='waiting'?'waiting':state==='done'?'done':'closed';
 // Public task events, in the order they happened: the task's history as anyone may see it.
@@ -78,11 +92,22 @@ function activityOf(r:Row):Activity{
 
 export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,capacity?:Capacity}={}){
  const {db}=store;
+ // Active projects, by name case-folded.
+ const activeProjects=()=>db.find<{full_name:string,paused:number}>('projects',{active:1},{cols:['full_name','paused']})
+  .sort((a,b)=>{const x=a.full_name.toLowerCase(),y=b.full_name.toLowerCase();return x<y?-1:x>y?1:0});
+ // What tokens did on GitHub to an item (action.item_*) and auto-fill's gives.
+ const actionTypes=()=>raw('(or (like type @item_action) (== type @autofill))',{item_action:likePattern('action.item_%'),autofill:'action.autofill'});
  const now=()=>store.now();
  const dayStart=()=>{const d=new Date(now());d.setUTCHours(0,0,0,0);return d.getTime()};
 
- function cards(where:string,...args:(string|number)[]):Card[]{
-  return db.query<Record<string,unknown>,(string|number)[]>(`${cardSql} ${where}`).all(...args).map(card);
+ function cards(where:Where,o:FindOptions={}):Card[]{
+  const rows=db.find<Record<string,unknown>&{id:number}>('task',where,{...o,cols:cardCols});
+  if(!rows.length)return [];
+  const as=new Map<number,Att[]>();
+  for(const a of db.find<Att>('attempt',{task:oneOf(rows.map(r=>r.id))},{order:[['task','asc'],['n','asc']],cols:attCols})){
+   let l=as.get(a.task);if(!l)as.set(a.task,l=[]);l.push(a);
+  }
+  return rows.map(r=>card(r,as.get(r.id)??[]));
  }
  // Who the board is showing things to, and which projects they decide approvals on.
  function viewer(who:Who,projects:{repo:string}[]){
@@ -92,17 +117,20 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  // The repository a room belongs to: an item's, a task thread's task's, or a project's.
  function repoOf(room:string):string|null{
   const item=itemOf(room);if(item)return item.repo;
-  const t=taskOf(room);if(t!==null)return db.query<{repo:string},[number]>('SELECT repo FROM task WHERE id=?').get(t)?.repo??null;
+  const t=taskOf(room);if(t!==null)return db.get<{repo:string}>('task',{id:t},{cols:['repo']})?.repo??null;
   const m=/^#([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})$/.exec(room);return m?m[1]!:null;
  }
  // What a task's or an item's room is about: the item (its repository as the task has it) and its title.
  function aboutOf(room:string):{repo:string,number:number,kind:string,title:string}|null{
   const item=itemOf(room),t=taskOf(room);
-  const r=item?db.query<{repo:string,number:number,kind:string,title:string},[string,number]>('SELECT repo,number,kind,title FROM task WHERE lower(repo)=? AND number=? AND parent IS NULL ORDER BY id DESC LIMIT 1').get(item.repo,item.number)
-   :t!==null?db.query<{repo:string,number:number,kind:string,title:string},[number]>('SELECT repo,number,kind,title FROM task WHERE id=?').get(t):null;
+  type About={repo:string,number:number,kind:string,title:string};
+  const cols=['repo','number','kind','title'];
+  // The item's repository as the room names it, against the task's lowercased.
+  const r=item?db.get<About>('task',Object.assign(raw('(== (lower repo) @about_repo)',{about_repo:item.repo}),{number:item.number,parent:null}),{order:[['id','desc']],cols})
+   :t!==null?db.get<About>('task',{id:t},{cols}):null;
   return r??(item?{repo:item.repo,number:item.number,kind:'issue',title:''}:null);
  }
- // How a message addresses the viewer: who they are, what they decide, as SQL parameters.
+ // How a message addresses the viewer: who they are, what they decide (operators, maintainers: the mentions that reach them, else '').
  function addressing(who:Who,room:string){
   const login=who.kind==='person'?who.login:'',repo=repoOf(room);
   const operator=access.operator(who),maintains=!!repo&&access.isMaintainer(who,repo);
@@ -122,33 +150,46 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   const account=who.kind==='person'&&who.account!==null?who.account:null;
   let cursors=new Map<string,number>();
   if(account!==null){
-   cursors=new Map(db.query<{room:string,seq:number},[number]>('SELECT room,seq FROM room_read WHERE account=?').all(account).map(r=>[r.room,r.seq]));
+   cursors=new Map(db.find<{room:string,seq:number}>('room_read',{account},{cols:['room','seq']}).map(r=>[r.room,r.seq]));
    if(!cursors.size&&visible.length){
     const t=now();
-    db.transaction(()=>{for(const r of visible){const seq=r.last??0;db.run('INSERT OR IGNORE INTO room_read (account,room,seq,at) VALUES (?,?,?,?)',[account,r.room,seq,t]);cursors.set(r.room,seq)}})();
+    db.tx(()=>{for(const r of visible){const seq=r.last??0;db.insert('room_read',{account,room:r.room,seq,at:t},{or:'ignore'});cursors.set(r.room,seq)}});
    }
   }
-  const others=`NOT (coalesce(json_extract(data,'$.from.kind'),'')='person' AND lower(coalesce(json_extract(data,'$.from.login'),''))=lower(?3))`;
-  const unread=(room:string,since:number)=>{
-   const a=addressing(who,room);
-   return db.query<{n:number},[string,number,string,number,string,string,number]>(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM event e WHERE subject=?1 AND type='room.message' AND seq>?2 AND ${others}
-    AND coalesce(json_extract(data,'$.lead_until'),0)<=?7 AND (json_extract(data,'$.lead_until') IS NULL OR NOT EXISTS (SELECT 1 FROM event p WHERE p.subject=e.subject AND p.type='room.message' AND p.seq>e.seq AND json_extract(p.data,'$.passes')=e.seq))
-    AND ((json_extract(data,'$.kind')='approval.request' AND ?4) OR ((coalesce(json_extract(data,'$.from.kind'),'')='person' OR json_extract(data,'$.kind')='question'
-     OR json_array_length(coalesce(json_extract(data,'$.options'),'[]'))>0) AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value) IN (lower(?3),?5,?6)))) LIMIT 99)`)
-    .get(room,since,a.login,a.decides,a.operators,a.maintainers,now())!.n;
+  const login=who.kind==='person'?who.login:'',me=login.toLowerCase();
+  // Not the viewer's own word.
+  const others=(d:any)=>!(String(d.from?.kind??'')==='person'&&String(d.from?.login??'').toLowerCase()===me);
+  // A room's messages since seen: how many address the viewer (unread, at most 99) and whether others wrote any (new).
+  // The lead's first counts once its time is over, unless the lead passed it on (a later message passes it).
+  const since=(room:string,seen:number)=>{
+   const a=addressing(who,room),t=now();
+   const rows=db.find<{seq:number,data:string}>('event',{subject:room,type:'room.message',seq:gt(seen)},{cols:['seq','data']}).map(r=>({seq:r.seq,d:JSON.parse(r.data)}));
+   const passed=new Map<unknown,number>();
+   for(const r of rows)if(r.d.passes!=null)passed.set(r.d.passes,Math.max(passed.get(r.d.passes)??0,r.seq));
+   const to=new Set([me,a.operators,a.maintainers]);
+   let unread=0,fresh=false;
+   for(const {seq,d} of rows){
+    if(!others(d))continue;
+    fresh=true;
+    if(unread>=99||!leadOver(d.lead_until,t)||(d.lead_until!=null&&(passed.get(seq)??0)>seq))continue;
+    if((d.kind==='approval.request'&&a.decides)||((String(d.from?.kind??'')==='person'||d.kind==='question'||(Array.isArray(d.options)&&d.options.length>0))
+     &&mentionsOf(d).some(m=>to.has(m.toLowerCase()))))unread++;
+   }
+   return {unread,fresh};
   };
-  const fresh=(room:string,since:number,login:string)=>!!db.query(`SELECT 1 FROM event WHERE subject=?1 AND type='room.message' AND seq>?2 AND ${others} LIMIT 1`).get(room,since,login);
-  const login=who.kind==='person'?who.login:'';
+  // When each room's last message was, for the rooms not read from the log below.
+  const lastTs=new Map(db.find<{seq:number,ts:number}>('event',{seq:oneOf(visible.filter(r=>r.last).map(r=>r.last!))},{cols:['seq','ts']}).map(r=>[r.seq,r.ts]));
   let shown=0;
   return visible.map(r=>{
    const task=taskOf(r.room),about=aboutOf(r.room);
    const full=!r.settled&&shown++<max;
    const last=full&&r.last?store.since(r.last-1,1)[0]:undefined;
-   const lastTs=last?.ts??(r.last?db.query<{ts:number},[number]>('SELECT ts FROM event WHERE seq=?').get(r.last)?.ts??null:null);
+   const lastAt=last?.ts??(r.last?lastTs.get(r.last)??null:null);
    const messages=full&&r.messages?rooms.read(who as Reader,r.room,0,recent,recent).map(m=>({...m,text:clipText(m.text,600)})):[];
    const seen=cursors.get(r.room)??0,ahead=!!r.last&&r.last>seen;
-   const read=account!==null?{seen,unread:ahead?unread(r.room,seen):0,new:ahead&&fresh(r.room,seen,login)}:{};
-   return {room:r.room,public:r.public,task,item:about,settled:r.settled,messages:r.messages,last:r.last,last_ts:lastTs,recent:messages,...read};
+   const s=account!==null&&ahead?since(r.room,seen):null;
+   const read=account!==null?{seen,unread:s?.unread??0,new:s?.fresh??false}:{};
+   return {room:r.room,public:r.public,task,item:about,settled:r.settled,messages:r.messages,last:r.last,last_ts:lastAt,recent:messages,...read};
   });
  }
  // What waits on this viewer ("Needs you"): approvals they may decide, questions put to them and
@@ -157,36 +198,52 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  // not every room. Questions and mentions of the last 30 days.
  function needs(who:Who):Need[]{
   const account=who.kind==='person'?who.account:null;
-  const dismissed=new Set(account!==null?db.query<{seq:number},[number]>('SELECT seq FROM need_dismissed WHERE account=?').all(account).map(r=>r.seq):[]);
+  const dismissed=new Set(account!==null?db.find<{seq:number}>('need_dismissed',{account},{cols:['seq']}).map(r=>r.seq):[]);
   const approvals:Need[]=who.kind==='anonymous'?[]:rooms.waiting().filter(w=>!dismissed.has(w.request)&&(who.kind==='lead'||access.approves(who,w.task)))
    .map(w=>({kind:'approval',request:w.request,ts:w.ts,room:w.room,task:w.task,repo:w.repo,number:w.number,role:w.role,from:w.from,text:w.text}));
   if(who.kind!=='person')return approvals;
-  const operator=access.operator(who);
-  const rows=db.query<{seq:number,ts:number,subject:string,data:string},[string,number]>(`SELECT seq,ts,subject,data FROM event e
-   WHERE type='room.message' AND ts>?2 AND json_extract(data,'$.kind') IN ('message','question','note')
-    AND NOT (coalesce(json_extract(data,'$.from.kind'),'')='person' AND lower(coalesce(json_extract(data,'$.from.login'),''))=lower(?1))
-    AND EXISTS (SELECT 1 FROM json_each(e.data,'$.mentions') m WHERE lower(m.value) IN (lower(?1),'operators','maintainers'))
-    AND NOT ${repliedSql('e')}
-   ORDER BY seq DESC LIMIT 500`).all(who.login,now()-needsMs);
+  const operator=access.operator(who),me=who.login.toLowerCase(),t=now();
+  // The last 30 days' messages that mention the viewer (or operators, maintainers), not their own, unanswered: newest first, at most 500.
+  type M={seq:number,ts:number,subject:string,kind:string,fk:string,fl:string,m:unknown};
+  const msgs=db.all<M>(`(select {from: (select {from: $event where: (and (== type @type) (> ts @since))}) seq: seq ts: ts subject: subject
+   kind: (.json.get data "kind") fk: (.json.get data "from.kind") fl: (.json.get data "from.login") m: (.json.get data "mentions")})`,{type:'room.message',since:t-needsMs})
+   .filter(r=>['message','question','note'].includes(r.kind)&&!(r.fk==='person'&&r.fl.toLowerCase()===me)
+    &&mentionsOf({mentions:r.m}).some(m=>{const l=m.toLowerCase();return l===me||l==='operators'||l==='maintainers'}));
+  // What came after the oldest of them in their rooms: replies, the lead passing a question on, the viewer's own words.
+  const after=msgs.length?db.all<{seq:number,ts:number,subject:string,kind:string,fk:string,fl:string,scope:string,reply:unknown,passes:unknown}>(
+   `(select {from: (select {from: $event where: (and (== type @type) (> seq @seq))}) seq: seq ts: ts subject: subject kind: (.json.get data "kind")
+    fk: (.json.get data "from.kind") fl: (.json.get data "from.login") scope: (.json.get data "from.scope") reply: (.json.get data "reply_to") passes: (.json.get data "passes")})`,
+   {type:'room.message',seq:msgs.reduce((a,r)=>Math.min(a,r.seq),Infinity)}):[];
+  const later=(m:Map<string,number[]>,room:string,seq:unknown)=>m.get(`${room} ${seq}`)??[];
+  const add=(m:Map<string,number[]>,room:string,seq:unknown,v:number)=>{const k=`${room} ${seq}`;const l=m.get(k);if(l)l.push(v);else m.set(k,[v])};
+  // replies: a reply to a message (the lead's own word under it, not given as its answer, is none); passes: the lead put it to a person
+  // (in the last passedMs); wrote: the viewer's last word in a room.
+  const replies=new Map<string,number[]>(),passes=new Map<string,number[]>(),wrote=new Map<string,number>();
+  for(const x of after){
+   if(typeof x.reply==='number'&&!(x.scope==='lead'&&!['answer','approval.reply'].includes(x.kind||'message')))add(replies,x.subject,x.reply,x.seq);
+   if(typeof x.passes==='number'&&x.ts>t-passedMs)add(passes,x.subject,x.passes,x.seq);
+   if(x.fk==='person'&&x.fl.toLowerCase()===me)wrote.set(x.subject,Math.max(wrote.get(x.subject)??0,x.seq));
+  }
+  const rows=msgs.filter(r=>!later(replies,r.subject,r.seq).some(s=>s>r.seq)).sort((a,b)=>b.seq-a.seq).slice(0,500);
+  const data=new Map(db.find<{seq:number,data:string}>('event',{seq:oneOf(rows.map(r=>r.seq))},{cols:['seq','data']}).map(r=>[r.seq,r.data]));
   const out:Need[]=[];
   for(const r of rows){
    if(dismissed.has(r.seq))continue;
-   const d=JSON.parse(r.data),mentions=(d.mentions??[]).map((m:string)=>m.toLowerCase());
+   const d=JSON.parse(data.get(r.seq)!),mentions=mentionsOf(d).map(m=>m.toLowerCase());
    const repo=repoOf(r.subject);
    // Operators decide everything on the hub: what asks a project's maintainers reaches them too.
-   const to=mentions.includes(who.login.toLowerCase())?'you':operator&&mentions.includes('operators')?'operators'
+   const to=mentions.includes(me)?'you':operator&&mentions.includes('operators')?'operators'
     :mentions.includes('maintainers')&&(operator||(repo&&access.isMaintainer(who,repo)))?'maintainers':null;
    if(!to||!rooms.canRead(who as Reader,r.subject))continue;
-   // The lead's first: here only once its time is over, unless it passed the question on in its own words.
-   if(withLead(db,r.seq,r.subject,d.lead_until,now()))continue;
+   // The lead's first: here only once its time is over, unless it passed the question on in its own words (rooms.ts, withLead).
+   if(typeof d.lead_until==='number'&&(t<d.lead_until||later(passes,r.subject,r.seq).some(s=>s>r.seq)))continue;
    const m=toMessage({seq:r.seq,ts:r.ts,type:'room.message',subject:r.subject,data:d,public:false});
    const kind=m.kind==='question'?'question':'mention';
    // An agent's or the lead's note that mentions someone is information, not a request: it shows in its room,
    // not here. Only a question (or a message with options to pick) from them waits on a person.
    if(kind==='mention'&&m.from.kind!=='person'&&!m.options?.length)continue;
    // A mention is taken care of once they wrote in the room after it.
-   if(kind==='mention'&&db.query(`SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.from.kind')='person'
-    AND lower(json_extract(data,'$.from.login'))=lower(?) LIMIT 1`).get(r.subject,r.seq,who.login))continue;
+   if(kind==='mention'&&(wrote.get(r.subject)??0)>r.seq)continue;
    const about=aboutOf(r.subject);
    out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options,...m.derived?{derived:true as const}:{}}:{},to});
    if(out.length>=100)break;
@@ -197,11 +254,12 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  // in particular while it was live.
  function threadOf(id:number){
   const own=taskRoom(id),room=rooms.room(own)?own:roomOfTask(db,id);
-  const t=db.query<{created_at:number,ended_at:number|null},[number]>('SELECT created_at,ended_at FROM task WHERE id=?').get(id);
-  const rows=db.query<{seq:number,ts:number,type:string,subject:string,data:string,public:number},[string,string,number,number,number]>(`SELECT * FROM event WHERE type='room.message'
-   AND (subject=?1 OR (subject=?2 AND (json_extract(data,'$.task')=?3 OR (json_extract(data,'$.task') IS NULL AND ts>=?4 AND ts<=?5)))) ORDER BY seq DESC LIMIT 500`)
-   .all(own,room,id,t?.created_at??0,t?.ended_at??Number.MAX_SAFE_INTEGER).reverse();
-  return {room,messages:rows.map(r=>toMessage({seq:r.seq,ts:r.ts,type:r.type,subject:r.subject,data:JSON.parse(r.data),public:r.public===1}))};
+  const t=db.get<{created_at:number,ended_at:number|null}>('task',{id},{cols:['created_at','ended_at']});
+  const from=t?.created_at??0,to=t?.ended_at??Number.MAX_SAFE_INTEGER;
+  const rows=db.find<{seq:number,ts:number,type:string,subject:string,data:string,public:number}>('event',{type:'room.message',subject:oneOf([own,room])},
+   {order:'seq',cols:['seq','ts','type','subject','data','public']}).map(r=>({...r,d:JSON.parse(r.data)}))
+   .filter(r=>r.subject===own||(r.subject===room&&(r.d.task===id||(r.d.task==null&&r.ts>=from&&r.ts<=to)))).slice(-500);
+  return {room,messages:rows.map(r=>toMessage({seq:r.seq,ts:r.ts,type:r.type,subject:r.subject,data:r.d,public:r.public===1}))};
  }
 
  return {
@@ -209,13 +267,15 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   async snapshot(who:Who){
    if(who.kind==='person')await Promise.race([access.prepare(who),new Promise(r=>setTimeout(r,2500))]);
    const day=dayStart();
-   const work=cards(`WHERE t.state IN ('open','assigned','waiting') OR t.ended_at>? ORDER BY t.id DESC LIMIT 1000`,now()-recentMs);
+   const work=cards(raw('(or (in state @live) (> ended_at @recent))',{live:['open','assigned','waiting'],recent:now()-recentMs}),{order:[['id','desc']],limit:1000});
    // paused: an operator turned the project off (HUB.md, Projects on and off).
-   const projects=db.query<{repo:string,paused:number},[]>('SELECT full_name AS repo,paused FROM projects WHERE active=1 ORDER BY lower(full_name)').all().map(p=>({repo:p.repo,paused:p.paused===1}));
-   const agents=db.query<{agents:number,nodes:number},[]>('SELECT coalesce(sum(agents),0) AS agents,COUNT(*) AS nodes FROM node WHERE online=1').get()!;
-   const today=db.query<{done:number},[number]>("SELECT COUNT(*) AS done FROM task WHERE state='done' AND ended_at>=?").get(day)!;
-   const usage=db.query<{input_tokens:number,output_tokens:number,cost_usd:number},[number,number]>(`SELECT coalesce(sum(input_tokens),0) AS input_tokens,
-    coalesce(sum(output_tokens),0) AS output_tokens,round(coalesce(sum(cost_usd),0),6) AS cost_usd FROM attempt WHERE assigned_at>=? OR ended_at>=? OR ended_at IS NULL`).get(day,day)!;
+   const projects=activeProjects().map(p=>({repo:p.full_name,paused:p.paused===1}));
+   const online=db.find<{agents:number}>('node',{online:1},{cols:['agents']});
+   const agents={agents:online.reduce((s,n)=>s+n.agents,0),nodes:online.length};
+   const today={done:db.count('task',{state:'done',ended_at:ge(day)})};
+   const used=db.find<{input_tokens:number,output_tokens:number,cost_usd:number}>('attempt',raw('(or (>= assigned_at @day) (>= ended_at @day) (nil? ended_at))',{day}),
+    {cols:['input_tokens','output_tokens','cost_usd']});
+   const usage={input_tokens:used.reduce((s,a)=>s+a.input_tokens,0),output_tokens:used.reduce((s,a)=>s+a.output_tokens,0),cost_usd:round6(used.reduce((s,a)=>s+a.cost_usd,0))};
    return {viewer:viewer(who,projects),agents,today:{since:day,done:today.done,...usage},work:work.map(c=>({...c,column:column(c.state)})),
     projects,rooms:roomList(who),waiting:needs(who)};
   },
@@ -224,29 +284,31 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   // journal, checkpoints and output for those who may see them.
   async task(who:Who,id:number){
    await access.prepareTask(who,id);
-   const [c]=cards('WHERE t.id=?',id);
+   const [c]=cards({id});
    if(!c)return null;
    const sees=access.seesTask(who,id),approves=access.approves(who,id);
-   const t=db.query<{body:string|null,ref:string,base:string|null,output:string|null,published_at:number|null,prompt:string|null,budget_tokens:number|null,instructions:string|null,
-    why:string|null,context:string|null,scope_given:string|null,origin:string|null},[number]>(
-    `SELECT body,ref,base,output,CASE WHEN NOT ${redoneSQL} THEN published_at END AS published_at,prompt,budget_tokens,instructions,why,context,scope_given,origin FROM task WHERE id=?`).get(id)!;
-   const attempts=db.query<Record<string,unknown>,[number]>(`SELECT n,login,agent,models,tier,effort,effort_unsupported,assigned_at,ended_at,outcome,reason,entries,checkpoint,input_tokens,output_tokens,cost_usd
-    FROM attempt WHERE task=? ORDER BY n`).all(id)
+   const t=db.get<{body:string|null,ref:string,base:string|null,output:string|null,published_at:number|null,prompt:string|null,budget_tokens:number|null,instructions:string|null,
+    why:string|null,context:string|null,scope_given:string|null,origin:string|null}>('task',{id},
+    {cols:['body','ref','base','output','published_at','prompt','budget_tokens','instructions','why','context','scope_given','origin']})!;
+   // GitHub receipts belong to the task, not to a later result after task_reopen (as coordinator.ts has it).
+   if(db.find<{data:string}>('event',{subject:String(id),type:'task.reopened'},{cols:['data']}).some(e=>JSON.parse(e.data).from==='done'))t.published_at=null;
+   const attempts=db.find<Record<string,unknown>>('attempt',{task:id},{order:'n',cols:['n','login','agent','models','tier','effort','effort_unsupported','assigned_at','ended_at',
+    'outcome','reason','entries','checkpoint','input_tokens','output_tokens','cost_usd']})
     // Why an agent failed may quote its workspace: only for those who see the task.
     // models: what its agent ran on, by tokens; model: the one that did most of it.
     .map(a=>({...a,...modelsField(a.models),reason:sees||a.outcome==='yield'||a.outcome==='lost'||a.outcome==='cancelled'?a.reason:null}));
    // result.* and task.instructed events are private: only those who see the task get them in its history.
    const timeline=store.since(0,2000,{types:sees?timelineTypes:timelineTypes.filter(t=>!privateTimeline(t)),subject:String(id)}).map(e=>sees?e:redact(e)).map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:e.data}));
-   const parent=c.parent!==null?cards('WHERE t.id=?',Number(c.parent))[0]??null:null;
-   const subtasks=cards('WHERE t.parent=? ORDER BY t.id',id).map(s=>({...s,column:column(s.state)}));
+   const parent=c.parent!==null?cards({id:Number(c.parent)})[0]??null:null;
+   const subtasks=cards({parent:id},{order:'id'}).map(s=>({...s,column:column(s.state)}));
    const own=sees?threadOf(id):null;
    const room=own?.room??roomOfTask(db,id);
    const thread=own&&rooms.room(room)?own.messages:null;
    let journal:unknown[]|null=null,checkpoints:unknown[]|null=null;
    if(sees){
-    const rows=db.query<{seq:number,ts:number,data:string},[string]>("SELECT seq,ts,data FROM event WHERE subject=? AND type='task.journal' ORDER BY seq DESC LIMIT 400").all(String(id)).reverse();
+    const rows=db.find<{seq:number,ts:number,data:string}>('event',{subject:String(id),type:'task.journal'},{order:[['seq','desc']],limit:400,cols:['seq','ts','data']}).reverse();
     journal=rows.map(r=>{const d=JSON.parse(r.data);return {seq:r.seq,ts:r.ts,attempt:d.attempt,n:d.n,entries:clipEntry(d.entries)}});
-    checkpoints=db.query<{seq:number,ts:number,data:string},[string]>("SELECT seq,ts,data FROM event WHERE subject=? AND type='task.checkpoint' ORDER BY seq").all(String(id))
+    checkpoints=db.find<{seq:number,ts:number,data:string}>('event',{subject:String(id),type:'task.checkpoint'},{order:'seq',cols:['seq','ts','data']})
      .map(r=>({seq:r.seq,ts:r.ts,...JSON.parse(r.data)}));
    }
    const pending=thread?rooms.waiting().filter(w=>w.task===id):[];
@@ -255,8 +317,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    if(access.operator(who)){
     const pr=typeof c.pull_url==='string'?/\/pull\/(\d+)$/.exec(c.pull_url)?.[1]:undefined;
     const subjects=[`${c.repo}#${c.number}`,...pr?[`${c.repo}#${pr}`]:[]];
-    actions=db.query<Row,string[]>(`SELECT seq,ts,type,subject,data FROM event WHERE (type LIKE 'action.item_%' OR type='action.autofill') AND subject IN (${subjects.map(()=>'?').join(',')}) ORDER BY seq LIMIT 200`)
-     .all(...subjects).map(activityOf);
+    actions=db.find<Row>('event',Object.assign(actionTypes(),{subject:oneOf(subjects)}),{order:'seq',limit:200,cols:['seq','ts','type','subject','data']}).map(activityOf);
    }
    return {task:{...c,column:column(c.state),body:t.body?clipText(t.body,8000):null,ref:t.ref,base:t.base,budget_tokens:t.budget_tokens,
      // The result is public once it is posted on GitHub.
@@ -271,8 +332,8 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   // Recent messages by one person or their agents, in rooms the viewer may read.
   messagesBy(who:Who,login:string,limit=50):Message[]{
    const out:Message[]=[];
-   const rows=db.query<{seq:number,ts:number,type:string,subject:string,data:string,public:number},[string]>(`SELECT * FROM event WHERE type='room.message'
-    AND lower(json_extract(data,'$.from.login'))=lower(?) ORDER BY seq DESC LIMIT 1000`).all(login);
+   const rows=db.all<{seq:number,ts:number,type:string,subject:string,data:string,public:number}>(`(do (let r (xdesc (select {from: (select {from: $event where: (== type @type)})
+    where: (== (lower (.json.get data "from.login")) @login)}) 'seq)) (take r (min 1000 (count r))))`,{type:'room.message',login:login.toLowerCase()});
    const readable=new Map<string,boolean>();
    for(const r of rows){
     let ok=readable.get(r.subject);
@@ -285,16 +346,17 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   },
   needs,
   // Takes an entry off a person's "Needs you" (bus-server.ts checks it is on it).
-  dismiss(account:number,seq:number){db.run('INSERT OR IGNORE INTO need_dismissed (account,seq,at) VALUES (?,?,?)',[account,seq,now()])},
+  dismiss(account:number,seq:number){db.insert('need_dismissed',{account,seq,at:now()},{or:'ignore'})},
 
   // Roles as anyone may see them (prompts are not secret): how many tasks used each, how many are
   // live. A project's role (project set) serves that project only and
   // wins over the hub-wide role of the same name there. Operators may change them (HUB.md, Roles on the board).
   roles(who:Who){
-   const rows=db.query<{name:string,project:string,prompt:string,version:number,updated_at:number,model:string|null,effort:string|null},[]>('SELECT name,project,prompt,version,updated_at,model,effort FROM role ORDER BY name,project').all();
+   const rows=db.find<{name:string,project:string,prompt:string,version:number,updated_at:number,model:string|null,effort:string|null}>('role',{},
+    {order:[['name','asc'],['project','asc']],cols:['name','project','prompt','version','updated_at','model','effort']});
    const own=new Set(rows.filter(r=>r.project).map(r=>`${r.name} ${r.project.toLowerCase()}`));
-   const used=db.query<{role:string,repo:string,total:number,live:number},[]>(`SELECT role,lower(repo) AS repo,COUNT(*) AS total,
-    SUM(state IN ('open','assigned','waiting')) AS live FROM task GROUP BY role,lower(repo)`).all();
+   const used=db.all<{role:string,repo:string,total:number,live:number}>('(select {from: $task by: {role_: role repo_: (lower repo)} total: (count id) live: (sum (in state @live))})',
+    {live:['open','assigned','waiting']}).map(u=>({role:(u as any).role_ as string,repo:(u as any).repo_ as string,total:u.total,live:u.live}));
    const roles=rows.map(r=>{
     const mine=used.filter(u=>u.role===r.name&&(r.project?u.repo===r.project.toLowerCase():!own.has(`${r.name} ${u.repo}`)));
     // model, effort: the tier and effort its tasks run with at least (null: none set).
@@ -302,7 +364,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
      builtin:!r.project&&catalogRole(r.name)?.prompt===r.prompt,kind:kindOf(r.name),default_for:r.project?[]:(['pr','issue'] as const).filter(k=>defaultRole[k]===r.name),
      tasks:{total:mine.reduce((n,u)=>n+u.total,0),live:mine.reduce((n,u)=>n+u.live,0)}};
    });
-   const projects=db.query<{repo:string},[]>('SELECT full_name AS repo FROM projects WHERE active=1 ORDER BY lower(full_name)').all().map(p=>p.repo);
+   const projects=activeProjects().map(p=>p.full_name);
    // Pipeline rules (rules.ts) are no secret either; the deficit names nodes, so only operators get it.
    const rules=more.rules?.list()??[];
    const operator=access.operator(who);
@@ -312,19 +374,22 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   },
   // A role's versions, newest first, from its role.defined and role.removed events (of one project's role, or the hub-wide one).
   roleHistory(name:string,project?:string,limit=100){
-   return db.query<{seq:number,ts:number,type:string,data:string},[string,string,number]>(`SELECT seq,ts,type,data FROM event
-    WHERE subject=? AND type IN ('role.defined','role.removed') AND lower(coalesce(json_extract(data,'$.project'),''))=lower(?) ORDER BY seq DESC LIMIT ?`).all(name,project??'',limit).map(r=>{
-     const d=JSON.parse(r.data) as {prompt?:string,version?:number,by?:{login?:string,token?:string}};
+   const of=(project??'').toLowerCase();
+   const rows=db.find<{seq:number,ts:number,type:string,data:string}>('event',{subject:name,type:oneOf(['role.defined','role.removed'])},{order:[['seq','desc']],cols:['seq','ts','type','data']})
+    .map(r=>({...r,d:JSON.parse(r.data) as {project?:unknown,prompt?:string,version?:number,by?:{login?:string,token?:string}}})).filter(r=>String(r.d.project??'').toLowerCase()===of);
+   return (limit<0?rows:rows.slice(0,limit)).map(({d,...r})=>{
      return {seq:r.seq,ts:r.ts,type:r.type,...r.type==='role.defined'?{version:d.version??null,prompt:d.prompt??''}:{},by:d.by?.login??(d.by?.token?`token ${d.by.token}`:null)};
     });
   },
   // What happened lately on a project's issues and pull requests, and to Kinetic's pull requests there:
   // its newest item.*, result.* and action.* events (what tokens did through the App), for operators (they are private).
   activity(repo:string,limit=40){
-   return db.query<Row,[string,string,string,number]>(`SELECT seq,ts,type,subject,data FROM event
-    WHERE (subject>=?1 AND subject<?2 AND (type LIKE 'item.%' OR type LIKE 'action.item_%' OR type='action.autofill'))
-     OR (type LIKE 'result.%' AND subject IN (SELECT CAST(id AS TEXT) FROM task WHERE lower(repo)=lower(?3) AND pull_url IS NOT NULL))
-    ORDER BY seq DESC LIMIT ?4`).all(`${repo}#`,`${repo}$`,repo,limit).map(activityOf);
+   // The project's items' events (subjects OWNER/REPO#N), and result.* of its tasks that opened pull requests.
+   const tasks=db.find<{id:number}>('task',{repo:ci(repo),pull_url:notNull},{cols:['id']}).map(t=>String(t.id));
+   const items='(and (>= subject @lo) (< subject @hi) (or (like type @item) (like type @action) (== type @autofill)))';
+   const where=raw(tasks.length?`(or ${items} (and (like type @result) (in subject @tasks)))`:items,
+    {lo:`${repo}#`,hi:`${repo}$`,item:likePattern('item.%'),action:likePattern('action.item_%'),autofill:'action.autofill',...tasks.length?{result:likePattern('result.%'),tasks}:{}});
+   return db.find<Row>('event',where,{order:[['seq','desc']],...limit<0?{}:{limit},cols:['seq','ts','type','subject','data']}).map(activityOf);
   },
  };
 }

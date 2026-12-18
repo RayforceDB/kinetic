@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import {gt,oneOf,type Rdb,type Where} from './rdb';
 
 // The event log (ARCHITECTURE.md). Every state change runs in write(), which
 // records its events in the same transaction as the change (outbox pattern);
@@ -19,7 +19,7 @@ export function redact(e:HubEvent):HubEvent{
 export type Emit=(type:string,subject:string,data:unknown,isPublic?:boolean)=>HubEvent;
 
 export type Store={
- db:Database,
+ db:Rdb,
  now:()=>number,
  write<T>(fn:(emit:Emit)=>T):T,
  listen(fn:Listener):()=>void,
@@ -30,9 +30,8 @@ export type Store={
 type Row={seq:number,ts:number,type:string,subject:string,data:string,public:number};
 export const toEvent=(r:Row):HubEvent=>({seq:r.seq,ts:r.ts,type:r.type,subject:r.subject,data:JSON.parse(r.data),public:r.public===1});
 
-export function store(db:Database,now:()=>number=Date.now,log:(line:Record<string,unknown>)=>void=()=>{}):Store{
+export function store(db:Rdb,now:()=>number=Date.now,log:(line:Record<string,unknown>)=>void=()=>{}):Store{
  const listeners=new Set<Listener>();
- const insert=db.prepare<{seq:number},[number,string,string,string,number]>('INSERT INTO event (ts,type,subject,data,public) VALUES (?,?,?,?,?) RETURNING seq');
  const queue:HubEvent[]=[];let delivering=false,depth=0,pending:HubEvent[]=[];
  const deliver=()=>{
   if(delivering)return;
@@ -54,26 +53,27 @@ export function store(db:Database,now:()=>number=Date.now,log:(line:Record<strin
    depth++;
    const mine:HubEvent[]=[];pending=mine;
    let result:T;
-   try{result=db.transaction(()=>fn(emitter)).immediate()}
+   try{result=db.tx(()=>fn(emitter))}
    catch(e){pending=[];throw e}
    finally{depth--}
    pending=[];
    queue.push(...mine);
    deliver();
+   db.maybeCheckpoint();
    return result;
   },
   listen(fn){listeners.add(fn);return ()=>listeners.delete(fn)},
   since(seq,limit=1000,filter={}){
-   const types=filter.types?.length?` AND type IN (${filter.types.map(()=>'?').join(',')})`:'';
-   const subject=filter.subject!==undefined?' AND subject=?':'';
-   const args:(string|number)[]=[seq,...filter.types??[],...filter.subject!==undefined?[filter.subject]:[],limit];
-   return db.query<Row,(string|number)[]>(`SELECT * FROM event WHERE seq>?${types}${subject} ORDER BY seq LIMIT ?`).all(...args).map(toEvent);
+   const where:Where={seq:gt(seq)};
+   if(filter.types?.length)where.type=oneOf(filter.types);
+   if(filter.subject!==undefined)where.subject=filter.subject;
+   return db.find<Row>('event',where,{order:'seq',limit}).map(toEvent);
   },
-  head:()=>db.query<{seq:number|null},[]>('SELECT max(seq) AS seq FROM event').get()!.seq??0,
+  head:()=>db.num('(max (at $event \'seq))')??0,
  };
  function emitter(type:string,subject:string,data:unknown,isPublic=false):HubEvent{
   const ts=now(),text=JSON.stringify(data??{});
-  const {seq}=insert.get(ts,type,subject,text,isPublic?1:0)!;
+  const seq=db.insert('event',{ts,type,subject,data:text,public:isPublic?1:0}).id;
   const e={seq,ts,type,subject,data:JSON.parse(text),public:isPublic};
   pending.push(e);
   return e;

@@ -14,7 +14,7 @@ import {migrate,migrations,schemaVersion} from './schema';
 const open=(h:StartedHub,role:string,number=1)=>h.hub.coord.open({repo:'octo/project',kind:'issue',number,ref:'a'.repeat(40),base:'main',role,title:`Item ${number}`,authorId:42}).id;
 const all={tiers:['fast','standard','strong'],effort:'max'};
 const ready=(agents:Record<string,unknown>[],n=1)=>({agents:n,projects:'all',agents_detail:agents.map(a=>({name:'claude',state:'ready',running:0,...a}))});
-const events=(h:StartedHub,type:string)=>h.db.query<{data:string},[string]>('SELECT data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>JSON.parse(e.data));
+const events=(h:StartedHub,type:string)=>h.db.find<{data:string}>('event',{type},{order:'seq',cols:['seq','data']}).map(e=>JSON.parse(e.data));
 
 test('a role\'s tier and effort reach only nodes whose agents run them; older and capped nodes do not get it',async()=>{
  const h=await startHub();

@@ -14,8 +14,37 @@ concurrency:
   group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 jobs:
+  # Rayforce's library for a hub run from the binary, built from the source rayforce.json pins
+  # (scripts/rayforce.sh) on each platform natively, in Debian 12 so it asks no newer glibc.
+  rayforce:
+    name: Rayforce ${{ matrix.arch }}
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.runner }}
+    container: mirror.gcr.io/library/debian:bookworm
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - {arch: x64, runner: ubuntu-24.04, march: x86-64-v2}
+          - {arch: arm64, runner: ubuntu-24.04-arm, march: armv8-a}
+    steps:
+      - name: Build tools
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git make gcc libc6-dev
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          sh scripts/rayforce.sh "$RUNNER_TEMP/rayforce" ${{ matrix.march }}
+          mkdir -p out && cp "$RUNNER_TEMP/rayforce/librayforce.so" "out/librayforce-linux-${{ matrix.arch }}.so"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: librayforce-linux-${{ matrix.arch }}
+          path: out/librayforce-linux-${{ matrix.arch }}.so
+          if-no-files-found: error
   release:
     name: Build and publish
+    needs: rayforce
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -34,6 +63,17 @@ jobs:
         run: |
           version=$(bun -e 'console.log((await Bun.file("package.json").json()).version)')
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match package.json $version"; exit 1; }
+      - name: Rayforce
+        run: sh scripts/rayforce.sh "$HOME/.cache/kinetic/rayforce" x86-64-v2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: librayforce-linux-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/rayforce-libs
+      - name: Rayforce libraries
+        run: |
+          ls -l "$RUNNER_TEMP/rayforce-libs"
+          echo "KINETIC_RAYFORCE_LIBS=$RUNNER_TEMP/rayforce-libs" >> "$GITHUB_ENV"
       - name: Check
         run: |
           bun install --frozen-lockfile --ignore-scripts
@@ -62,6 +102,7 @@ jobs:
           subject-path: |
             packaging/dist/kinetic
             packaging/dist/kinetic-*
+            packaging/dist/librayforce-*
             packaging/dist/install.sh
             packaging/dist/SHA256SUMS
       - name: Publish
@@ -70,7 +111,7 @@ jobs:
         run: |
           notes=$(awk -v v="${GITHUB_REF_NAME#v}" '/^## /{p=($2==v)} p' CHANGELOG.md | tail -n +2)
           [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
-          gh release create "$GITHUB_REF_NAME" packaging/dist/kinetic packaging/dist/kinetic-* packaging/dist/install.sh packaging/dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" packaging/dist/kinetic packaging/dist/kinetic-* packaging/dist/librayforce-* packaging/dist/install.sh packaging/dist/SHA256SUMS \
             --title "Kinetic ${GITHUB_REF_NAME#v}" --notes "$notes" --verify-tag
   # The hub and node images, for linux/amd64 and linux/arm64, on GitHub Container Registry. They run
   # once the release is out, so a failure here never holds back the binaries; until an image is

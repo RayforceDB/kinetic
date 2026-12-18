@@ -18,15 +18,14 @@ async function setup(role:string,every=true){
  const finish=(ref:string,patch:string,correction:string|null=null,sha:string|null=null,verdict:string|null=null)=>{
   const {id}=h.hub.coord.open({repo,kind:'pr',number:5,role,ref,title:'Feature'});
   // A pushed receipt lands after the result it publishes (publish.ts), as a real one does.
-  h.db.run("UPDATE task SET state='done',patch=?,correction=?,correction_sha=?,verdict=?,ended_at=1,corrected_at=CASE WHEN ?='pushed' THEN 2 END WHERE id=?",
-   [patch,correction,sha,verdict,correction,id]);
+  h.db.update('task',{id},{state:'done',patch,correction,correction_sha:sha,verdict,ended_at:1,corrected_at:correction==='pushed'?2:null});
   return id;
  };
  const sync=async(head:string)=>{
   pr.head=head;
   expect((await h.webhook('pull_request',gh.payload('synchronize',repo,5))).status).toBe(200);
  };
- const heads=()=>h.db.query('SELECT ref FROM task WHERE number=5 ORDER BY id').all().map(row=>(row as {ref:string}).ref);
+ const heads=()=>h.db.find<{ref:string}>('task',{number:5},{order:'id',cols:['ref']}).map(row=>row.ref);
  // Asked for again by a person (the board's give), at the pull request's head.
  const reassign=()=>give(h,repo,5,role);
  return {h,pr,finish,sync,heads,reassign};
@@ -106,7 +105,7 @@ test(`${role}: ${verdict} does not replay a correction or become a current verdi
  const {h,finish,sync,heads,reassign}=await setup(role);
  try{
   const id=finish(a,'patch','pushed',b,verdict);
-  h.db.run("UPDATE task SET changed=1,patch='',compacted=1 WHERE id=?",[id]);
+  h.db.update('task',{id},{changed:1,patch:'',compacted:1});
   await sync(b); // the every-head rule alone
   expect(heads()).toEqual([a]);
   h.hub.rules.define('gate',{on:'pull_request.synchronize',roles:[{role}]});
@@ -146,7 +145,7 @@ test(`writer rule: matching SHA with ${receipt} receipt`,async()=>{
  try{
   h.hub.rules.define('gate',{on:'pull_request.synchronize',roles:[{role:'fix'}]});
   const id=finish(a,'patch',receipt==='stale'?'pushed':receipt,b,'approve');
-  if(receipt==='stale')h.db.run('UPDATE task SET stale_at=1 WHERE id=?',[id]);
+  if(receipt==='stale')h.db.update('task',{id},{stale_at:1});
   await sync(b);await sync(b);
   const reserved=receipt==='pending'||receipt==='pushed';
   expect(heads()).toEqual(reserved?[a]:[a,b]);
@@ -156,7 +155,7 @@ test(`writer rule: matching SHA with ${receipt} receipt`,async()=>{
   expect(before.missing_roles).toEqual(receipt==='pushed'?[]:['fix']);
   expect(before.roles[0]!.writer_credit_at).toBe(receipt==='pushed'?b:undefined);
   if(receipt==='pending'){
-   h.db.run("UPDATE task SET correction='pushed',corrected_at=2 WHERE id=?",[id]);
+   h.db.update('task',{id},{correction:'pushed',corrected_at:2});
    await sync(b);
    expect(heads()).toEqual([a]);
    expect((await status()).missing_roles).toEqual([]);
@@ -174,7 +173,7 @@ test(`a reopened writer whose new attempt ends with ${outcome} loses its earlier
   h.hub.rules.define('gate',{on:'pull_request.synchronize',roles:[{role:'fix'}]});
   const id=finish(a,'patch','pushed',b);
   // Reopened and finished again before synchronize arrives: attempt 1's receipt is kept, but it is not this result's.
-  h.db.run("UPDATE task SET ended_at=3,verdict=?,patch='',changed=0 WHERE id=?",[outcome==='no verdict'?null:'changes',id]);
+  h.db.update('task',{id},{ended_at:3,verdict:outcome==='no verdict'?null:'changes',patch:'',changed:0});
   pr.head=b;
   const s=await h.hub.prs.get(repo,5,true);
   expect(heads()).toEqual([a]);

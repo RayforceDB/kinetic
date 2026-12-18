@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import {gt,le,type Rdb} from './rdb';
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 
 // Signing in to the board with GitHub (HUB.md, The board). The GitHub App's
@@ -46,7 +46,7 @@ const cookie=(name:string,value:string,maxAge:number)=>`${name}=${value}; Path=/
 // Where to go after signing in: a path on this hub, never another site.
 export const safeReturn=(v:string|null)=>v&&v.length<=300&&/^\/(?![/\\])[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/.test(v)?v:'/';
 
-export function webAuth(db:Database,options:WebAuthOptions){
+export function webAuth(db:Rdb,options:WebAuthOptions){
  const now=options.now??Date.now,fetcher=options.fetch??fetch,log=options.log??(()=>{});
  const enabled=!!(options.clientId&&options.clientSecret);
  const plain=(status:number,headers:Record<string,string>={})=>new Response(null,{status,headers:{'cache-control':'no-store',...headers}});
@@ -59,7 +59,7 @@ export function webAuth(db:Database,options:WebAuthOptions){
  function lookup(req:Request):Session|null{
   const id=cookies(req).get(SESSION_COOKIE);
   if(!id||!/^[A-Za-z0-9_-]{43}$/.test(id))return null;
-  const row=db.query<Session,[string,number]>('SELECT id,account,login,csrf,expires_at FROM web_session WHERE id=? AND expires_at>?').get(sha(id),now());
+  const row=db.get<Session>('web_session',{id:sha(id),expires_at:gt(now())},{cols:['id','account','login','csrf','expires_at']});
   return row??null;
  }
  // A state-changing request from the board: same origin, a live session and its CSRF token.
@@ -78,10 +78,10 @@ export function webAuth(db:Database,options:WebAuthOptions){
 
  function start(url:URL):Response{
   if(!enabled)return Response.json({error:'web-sign-in-off'},{status:404,headers:{'cache-control':'no-store'}});
-  db.run('DELETE FROM web_login WHERE expires_at<=?',[now()]);
-  if(db.query<{n:number},[]>('SELECT COUNT(*) AS n FROM web_login').get()!.n>=liveLogins)return plain(503,{'retry-after':'60'});
+  db.delete('web_login',{expires_at:le(now())});
+  if(db.count('web_login')>=liveLogins)return plain(503,{'retry-after':'60'});
   const state=b64(32),verifier=b64(48);
-  db.run('INSERT INTO web_login (state,verifier,return_to,expires_at) VALUES (?,?,?,?)',[state,verifier,safeReturn(url.searchParams.get('return')),now()+loginMs]);
+  db.insert('web_login',{state,verifier,return_to:safeReturn(url.searchParams.get('return')),expires_at:now()+loginMs});
   const challenge=createHash('sha256').update(verifier).digest('base64url');
   const q=new URLSearchParams({client_id:options.clientId!,redirect_uri:options.origin+CALLBACK_PATH,state,code_challenge:challenge,code_challenge_method:'S256',allow_signup:'false'});
   return redirect(`${AUTHORIZE}?${q}`,[cookie(LOGIN_COOKIE,state,loginMs/1000)]);
@@ -94,9 +94,9 @@ export function webAuth(db:Database,options:WebAuthOptions){
   const state=url.searchParams.get('state')??'',code=url.searchParams.get('code')??'';
   const bound=cookies(req).get(LOGIN_COOKIE)??'';
   if(!/^[A-Za-z0-9_-]{43}$/.test(state))return back('failed');
-  const row=db.query<{verifier:string,return_to:string,expires_at:number},[string]>('SELECT verifier,return_to,expires_at FROM web_login WHERE state=?').get(state);
+  const row=db.get<{verifier:string,return_to:string,expires_at:number}>('web_login',{state},{cols:['verifier','return_to','expires_at']});
   // A state is used once, by the browser that started it, within ten minutes.
-  db.run('DELETE FROM web_login WHERE state=?',[state]);
+  db.delete('web_login',{state});
   if(!row||row.expires_at<=now()||!same(bound,state))return back('failed');
   if(url.searchParams.get('error'))return back('denied');
   if(!/^[A-Za-z0-9_-]{1,512}$/.test(code))return back('failed');
@@ -115,8 +115,8 @@ export function webAuth(db:Database,options:WebAuthOptions){
   const verdict=options.operator?.(login)?true:options.admit?.({id:id as number,login,type,created_at})??true;
   if(verdict!==true){log({level:'info',job:'web-sign-in',refused:verdict});return back('refused')}
   const sid=b64(32);
-  db.run('DELETE FROM web_session WHERE expires_at<=?',[now()]);
-  db.run('INSERT INTO web_session (id,account,login,csrf,created_at,expires_at) VALUES (?,?,?,?,?,?)',[sha(sid),id as number,login,b64(32),now(),now()+sessionMs]);
+  db.delete('web_session',{expires_at:le(now())});
+  db.insert('web_session',{id:sha(sid),account:id as number,login,csrf:b64(32),created_at:now(),expires_at:now()+sessionMs});
   return redirect(row.return_to,[clear,cookie(SESSION_COOKIE,sid,sessionMs/1000)]);
  }
 
@@ -138,7 +138,7 @@ export function webAuth(db:Database,options:WebAuthOptions){
  function logout(req:Request):Response{
   const s=verify(req);
   if(!s)return plain(403);
-  db.run('DELETE FROM web_session WHERE id=?',[s.id]);
+  db.delete('web_session',{id:s.id});
   options.onLogout?.(s.id);
   const h=new Headers({'cache-control':'no-store'});
   h.append('set-cookie',cookie(SESSION_COOKIE,'',0));
@@ -149,7 +149,7 @@ export function webAuth(db:Database,options:WebAuthOptions){
   enabled,lookup,verify,
   // Sessions of the board's WebSocket: only from a page on the hub's own origin.
   fromUpgrade:(req:Request)=>req.headers.get('origin')===options.origin?lookup(req):null,
-  alive:(id:string)=>!!db.query('SELECT 1 FROM web_session WHERE id=? AND expires_at>?').get(id,now()),
+  alive:(id:string)=>db.exists('web_session',{id,expires_at:gt(now())}),
   async handle(req:Request,path:string):Promise<Response|undefined>{
    const url=new URL(req.url);
    if(path==='/auth/github')return req.method==='GET'?start(url):plain(405);

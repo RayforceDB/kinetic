@@ -1,6 +1,6 @@
 import {check,codes} from '../shared/bus';
 import {test,expect,afterAll} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {generateKeyPairSync} from 'node:crypto';
 import {mkdtempSync,readdirSync,readFileSync,rmSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
@@ -10,8 +10,7 @@ import {fixtureRepo,fakeAgents,assignment,hangingGit} from './fixtures';
 import {startNode} from './node';
 import {busClient} from './bus-client';
 import {outbox} from './outbox';
-import {device} from './pair';
-import {writeSettings,pause,recordStart,recordEnd} from './settings';
+import {writeSettings,pause,recordStart,recordEnd,readSettings} from './settings';
 import {agentChoice,setAgent,QUOTA_FALLBACK,QUOTA_MAX} from './agents';
 import {changeScope} from './project-scope';
 import {notify,watch} from './control';
@@ -28,12 +27,11 @@ let count=0;
 // home: the node's state in HOME/.kinetic, where the kinetic CLI (status --json) reads it.
 function paired(home=false){
  const dir=home?join(root,`home-${++count}`,'.kinetic'):join(root,`state-${++count}`);mkdirSync(dir,{recursive:true});
- const db=new Database(join(dir,'node.db'),{create:true});
- // As kinetic opens it, so the CLI can read it beside the running node.
- if(home)db.run('PRAGMA journal_mode=WAL');
+ // home: on disk where kinetic keeps it, for the CLI beside the running node; else in memory.
+ const db=home?new Rdb({dir:join(dir,'node.rdb')}):new Rdb();
  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
  const pub=publicKey.export({format:'der',type:'spki'}).toString('base64');
- device(db);db.run('INSERT INTO device(id,account,publicKey,approved,login,hub) VALUES(1,?,?,1,?,?)',['a',pub,'octocat','http://localhost']);
+ db.insert('device',{id:1,account:'a',publicKey:pub,approved:1,login:'octocat',hub:'http://localhost'});
  writeSettings(db,{enabled:true,agents:2});
  return {dir,db,key:privateKey,publicKey:pub};
 }
@@ -266,13 +264,13 @@ test('every end closes the attempt in the node\'s ledger, and a new process clos
  const a=(task:string,attempt=1)=>({...assignment({task,attempt}),continued:false});
  recordStart(s.db,a('535',2));recordEnd(s.db,'535',2,'cancelled');
  recordStart(s.db,a('525',2));
- const open=()=>s.db.query('SELECT id FROM task_ledger WHERE finished IS NULL ORDER BY id').all().map((r:any)=>r.id);
+ const open=()=>s.db.find('task_ledger',{finished:null},{order:'id',cols:['id']}).map(r=>r.id);
  expect(open()).toEqual(['525#2']);
  const bus=fakeBus({devices:[s.publicKey]});
  const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins,state:s.dir,work:join(s.dir,'work'),gitBase,tools:async()=>({})});
  try{
   expect(open()).toEqual([]);
-  expect(s.db.query("SELECT outcome FROM attempt_log WHERE task='525'").get()).toEqual({outcome:'yielded'});
+  expect(s.db.get('attempt_log',{task:'525'},{cols:['outcome']})).toEqual({outcome:'yielded'});
  }finally{await n.stop(1000);bus.stop()}
 });
 
@@ -450,7 +448,7 @@ test('a provider\'s fractional, overflowing or far retry-after blocks only that 
    expect(r.got[r.y]!.params.reason).toBe('quota');
    const until=want(clock.getTime());
    expect(agentChoice(t.db,'opencode').quotaUntil).toBe(until);
-   expect((t.db.query("SELECT typeof(quota_until) AS k FROM node_agents WHERE name='opencode'").get() as {k:string}).k).toBe('integer');
+   expect(Number.isInteger(t.db.get('node_agents',{name:'opencode'})!.quota_until)).toBe(true);
    // Provider separation: codex, turned on now, is not blocked and gives the node capacity again.
    setAgent(t.db,'codex',{enabled:true});
    expect(agentChoice(t.db,'codex').quotaUntil).toBeNull();
@@ -478,8 +476,8 @@ test('a block until kinetic resume, left by an older node, rests QUOTA_FALLBACK 
 test('the dashboard of a background node: its keys reach the node through the control socket, and the node applies each at once',async()=>{
  const t=node();
  await t.bus.waitFor(g=>g.method==='ready');
- // The dashboard's own process: its own connection to the database, the node's socket, and the state it streams.
- const db=new Database(join(t.dir,'node.db'));
+ // The dashboard: the node's database (one process holds it), the node's socket, and the state it streams.
+ const db=t.db;
  let last:any=null;const subs=new Set<()=>void>();
  const stop=await watch(t.socket,s=>{last=s;for(const f of subs)f()});
  const source={snapshot:()=>last,subscribe:(f:()=>void)=>{subs.add(f);return ()=>{subs.delete(f)}}};
@@ -531,14 +529,14 @@ test('the dashboard of a background node: its keys reach the node through the co
  // The screen draws it: all four agents, on and off.
  const screen=render(d.view(),120,40).replace(/\x1b\[[0-9;]*m/g,'');
  for(const s of ['Claude Code','Codex','Gemini CLI','OpenCode','○ Off','Paused · P resumes'])expect(screen).toContain(s);
- stop!();db.close();
+ stop!();
  await t.close();
 });
 
 test('the dashboard chooses each agent\'s model: the node says it to the hub, the next task runs on it, and the task shows the model it ran on',async()=>{
  const t=node('slow');
  await t.bus.waitFor(g=>g.method==='ready');
- const db=new Database(join(t.dir,'node.db'));
+ const db=t.db;
  let last:any=null;const subs=new Set<()=>void>();
  const stop=await watch(t.socket,s=>{last=s;for(const f of subs)f()});
  const source={snapshot:()=>last,subscribe:(f:()=>void)=>{subs.add(f);return ()=>{subs.delete(f)}}};
@@ -579,7 +577,7 @@ test('the dashboard chooses each agent\'s model: the node says it to the hub, th
  await until(()=>last.agents.find((a:any)=>a.name==='claude').model===null);
  await press('m\x1b[D\x1b[D\x1b[D\r');
  expect(agentChoice(db,'claude')).toMatchObject({model:null,effort:null});
- stop!();db.close();
+ stop!();
  await t.close();
 });
 
@@ -736,3 +734,26 @@ test('a CLI without an effort option runs a role\'s effort as it would and says 
  expect(done.params.usage.effort).toBeUndefined();
  await t.close();
 });
+
+// The node alone writes its database: kinetic commands beside it work on a copy it hands over and hand
+// their changes back, which it applies and acts on (kinetic.ts, control.ts snapshot and apply).
+test('kinetic commands beside a running node change the node\'s own database, and the node acts on them',async()=>{
+ const t=node('edit',{home:true});
+ try{
+  await t.bus.waitFor(g=>g.method==='ready');
+  const kinetic=async(...args:string[])=>{
+   const p=Bun.spawn([process.execPath,join(import.meta.dir,'kinetic.ts'),...args],{env:{...process.env,HOME:join(t.dir,'..'),KINETIC_HUB:'',KINETIC_SOCKET:t.socket,KINETIC_NETWORK:''},stdout:'pipe',stderr:'pipe',stdin:'ignore'});
+   const [out,err,code]=await Promise.all([new Response(p.stdout).text(),new Response(p.stderr).text(),p.exited]);
+   return {out,err,code};
+  };
+  expect(await kinetic('limits','agents','3')).toMatchObject({code:0,out:expect.stringContaining('The running node took the change.')});
+  expect(readSettings(t.db).agents).toBe(3);
+  await offered(t,3);
+  expect(await kinetic('pause')).toMatchObject({code:0});
+  expect(readSettings(t.db).paused).toBe(true);
+  expect(await kinetic('resume')).toMatchObject({code:0});
+  expect(readSettings(t.db).paused).toBe(false);
+  expect((await status(t)).agents).toMatchObject({limit:3});
+ }finally{await t.close()}
+});
+

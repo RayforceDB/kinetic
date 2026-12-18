@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {generateKeyPairSync} from 'node:crypto';
 import {DEVICE_URL,githubPairing,type Policy} from './github-pair';
 
@@ -32,7 +32,7 @@ function fakeGitHub(){
 }
 
 function setup(policy?:Policy){
- const db=new Database(':memory:');let t=1_000_000_000_000;
+ const db=new Rdb();let t=1_000_000_000_000;
  const gh=fakeGitHub();
  const handle=githubPairing(db,{clientId:'Iv1.0123456789abcdef',fetch:gh.fetch,now:()=>t,policy});
  const post=async(path:string,body:object)=>{
@@ -59,13 +59,13 @@ test('a contributor pairs by signing in with GitHub, and the token is never kept
  expect((await status()).body).toEqual({state:'pending'});
  advance(5000);
  expect(await status()).toEqual({status:200,body:{state:'approved',login:'octo-cat'}});
- expect(db.query('SELECT name,github_id,github_login FROM device_pair_keys WHERE public_key=?').get(key))
+ expect(db.get('device_pair_keys',{public_key:key},{cols:['name','github_id','github_login']}))
   .toEqual({name:'laptop',github_id:42,github_login:'octo-cat'});
  // Approved keys answer from the database alone.
  const before=gh.calls.length;
  expect((await status()).body).toEqual({state:'approved',login:'octo-cat'});
  expect(gh.calls.length).toBe(before);
- const dump=JSON.stringify(db.query("SELECT * FROM github_pair_requests").all())+JSON.stringify(db.query('SELECT * FROM device_pair_keys').all());
+ const dump=JSON.stringify(db.find('github_pair_requests'))+JSON.stringify(db.find('device_pair_keys'));
  expect(dump).not.toContain(TOKEN);
  expect(dump).not.toContain(DEVICE);
 });
@@ -82,7 +82,7 @@ test('denied, expired and policy-refused sign-ins do not pair',async()=>{
   gh.grant=grant;if(user)gh.user=user;
   await post('/pair/request',{publicKey:key,name:'n'});advance(5000);
   expect((await post('/pair/status',{publicKey:key,code:'WDJB-MJHT'})).body).toEqual(expected);
-  expect(db.query('SELECT COUNT(*) AS n FROM device_pair_keys').get()).toEqual({n:0});
+  expect(db.count('device_pair_keys')).toBe(0);
   // The spent request is gone, so later polls read expired.
   advance(10000);
   expect((await post('/pair/status',{publicKey:key,code:'WDJB-MJHT'})).body).toEqual({state:'expired'});
@@ -103,7 +103,7 @@ test('a key holds one sign-in at a time and other keys cannot read it',async()=>
  const {db,post,advance}=setup();const key=newKey(),other=newKey();
  await post('/pair/request',{publicKey:key,name:'a'});
  await post('/pair/request',{publicKey:key,name:'b'});
- expect(db.query('SELECT name FROM github_pair_requests').all()).toEqual([{name:'b'}]);
+ expect(db.find('github_pair_requests',{},{cols:['name']})).toEqual([{name:'b'}]);
  advance(5000);
  expect((await post('/pair/status',{publicKey:other,code:'WDJB-MJHT'})).body).toEqual({state:'expired'});
  for(const bad of [{publicKey:'x',code:'WDJB-MJHT'},{publicKey:key,code:'lower-case'},{publicKey:key}])

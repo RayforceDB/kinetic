@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
 import {codes} from '../shared/bus';
-import {fakeGitHub,startHub} from './testing';
+import {fakeGitHub,startHub,type StartedHub} from './testing';
 import {createToken,setTokenGithub} from './tokens';
 import {render} from '../node/harness/inbox';
 
@@ -14,7 +14,7 @@ async function world(){
  fake.permissions.set(`${repo} maint`,'maintain');
  fake.permissions.set(`${repo} reader`,'read');
  const h=await startHub({fake,operators:['Boss']});
- h.db.run('INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (100,?,7,1,0)',[repo]);
+ h.db.insert('projects',{repo_id:100,full_name:repo,installation_id:7,active:1,synced_at:0});
  h.hub.coord.addProject(repo);
  const n=h.pairNode({login:'worker',id:501});
  const node=await h.connect(n);
@@ -22,9 +22,11 @@ async function world(){
  const id=h.hub.coord.open({repo,kind:'issue',number:9,ref:'a'.repeat(40),base:'main',role:'fix',title:'Fix the parser',authorId:42}).id;
  const assign=await node.next('task.assign');
  const people={maint:h.signIn('maint',601),stranger:h.signIn('reader',603),boss:h.signIn('boss',602)};
- const events=(type:string)=>h.db.query<{seq:number,subject:string,data:string},[string]>('SELECT seq,subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
+ const events=(type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
  return {h,node,id,assign,people,events};
 }
+// The room messages from a sender, in order.
+const sentBy=(h:StartedHub,name:string,subject?:string)=>h.db.find<{data:string}>('event',subject===undefined?{type:'room.message'}:{type:'room.message',subject},{order:'seq',cols:['seq','data']}).filter(r=>JSON.parse(r.data).from?.name===name);
 // Every task here is on issue 9: its room is the issue's.
 const thread=(_id:number)=>`#${repo}/9`;
 
@@ -148,14 +150,14 @@ test('instruction and context notes name their sender as its room posts do: an o
    expect(await posted(token)).toEqual(from);
   }
   // A changed login applies to later notes only; one already sent keeps the login it had.
-  const before=h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='room.message' AND json_extract(data,'$.from.name')='chief' ORDER BY seq LIMIT 1").get()!;
+  const before=sentBy(h,'chief')[0]!;
   setTokenGithub(h.db,'chief',null);
   await h.tool(chief,'task_instruct',{task:String(id),instructions:'Later.'});
   expect((await heard()).from).toEqual({kind:'brain',name:'chief',scope:'lead'});
   setTokenGithub(h.db,'chief','octo-next');
   await h.tool(chief,'task_instruct',{task:String(id),instructions:'Later still.'});
   expect((await heard()).from).toEqual({kind:'brain',name:'chief',scope:'lead',github:'octo-next'});
-  expect(JSON.parse(h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='room.message' AND json_extract(data,'$.from.name')='chief' ORDER BY seq LIMIT 1").get()!.data).from)
+  expect(JSON.parse(sentBy(h,'chief')[0]!.data).from)
    .toEqual(JSON.parse(before.data).from);
   expect(JSON.parse(before.data).from.github).toBe('octo-lead');
   // Changes the hub makes itself (not over MCP, so not pushed here): who their notes are from.
@@ -205,7 +207,7 @@ test('for:\'brain\': a person\'s message that reaches no working agent and names
   expect((await post(maint,'#lobby','@boss and @lead, thoughts?')).for).toBe('brain');
   expect((await post(maint,'#lobby','@boss and @brain, thoughts?')).for).toBe('brain');
   expect((await post(maint,'#lobby','@brain again')).for).toBe('brain');
-  const hints=h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='room.message' AND subject='#lobby' AND json_extract(data,'$.from.name')='hub'").all().map(r=>JSON.parse(r.data));
+  const hints=sentBy(h,'hub','#lobby').map(r=>JSON.parse(r.data));
   expect(hints).toEqual([expect.objectContaining({kind:'note',text:expect.stringContaining('@brain is now @lead')})]);
   expect((await post(maint,thread(id),'@MorrowTeneral ping')).for).toBeUndefined();
   // Notes are for the record.
@@ -225,7 +227,7 @@ test('for:\'brain\': a person\'s message that reaches no working agent and names
   // While it worked, the agent got what was said in its thread, @MorrowTeneral's ping too; nothing after.
   expect(node.seen('room.message').map(m=>m.text)).toEqual(['how is it going?','@MorrowTeneral ping']);
   // The event carries it, for whoever subscribes (the brain wakes on it).
-  const e=h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='room.message' ORDER BY seq DESC LIMIT 1").get()!;
+  const e=h.db.get<{data:string}>('event',{type:'room.message'},{order:[['seq','desc']],cols:['seq','data']})!;
   expect(JSON.parse(e.data).for).toBe('brain');
  }finally{await h.stop()}
 });

@@ -1,9 +1,8 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {Setup,needed,type SetupIO} from './setup';
 import {renderSetup} from './setup-view';
 import {remaining,explain} from './first-run';
-import {device} from './pair';
 import {readSettings} from './settings';
 import {projectScope} from './project-scope';
 import {readLimits} from './limits';
@@ -17,7 +16,7 @@ const plain=(f:string)=>f.split('\n').map(l=>l.replace(SGR,''));
 const S=styles('truecolor');
 // Injected IO: each agent's sign-in states in turn (the last one stays); what was installed and signed in.
 function harness(o:{status?:Partial<Record<AgentName,AuthState[]>>,pairOk?:boolean,installOk?:boolean,projects?:string[]}={}){
- const db=new Database(':memory:');
+ const db=new Rdb();
  const states:Record<string,AuthState[]>={claude:['signed-out'],codex:['missing'],gemini:['signed-out'],opencode:['signed-out'],...o.status};
  const installs:string[]=[],logins:string[]=[],keys:string[]=[];
  const io:SetupIO={
@@ -29,7 +28,7 @@ function harness(o:{status?:Partial<Record<AgentName,AuthState[]>>,pairOk?:boole
   pair:async say=>{
    say('Sign in with GitHub at https://github.com/login/device · ABCD-1234');
    if(o.pairOk===false)throw Error('pair');
-   device(db);db.run("INSERT INTO device(id,account,publicKey,approved,login,hub) VALUES(1,'a','k',1,'octocat','https://hub')");
+   db.insert('device',{id:1,account:'a',publicKey:'k',approved:1,login:'octocat',hub:'https://hub'});
   },
   projects:async()=>(o.projects??['RayforceDB/rayforce','RayforceDB/kinetic','octo/demo']).map(repo=>({repo,open:2})),
  };
@@ -152,7 +151,7 @@ test('every setup screen fills exactly width × height at many sizes, without co
 });
 
 test('without a terminal, setup says what is left',()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  expect(explain(remaining(db))).toContain('sign in with GitHub');
  setAgent(db,'claude',{enabled:false});
 });

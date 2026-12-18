@@ -1,5 +1,5 @@
 import {test,expect,afterAll} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {mkdtempSync,rmSync,existsSync,writeFileSync,statSync,mkdirSync,renameSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -69,8 +69,8 @@ test('settings commands write the database, and a running node is told',async()=
  for(const bad of [['--json','--json'],['--yaml'],['--json','x']])expect(cli(h,['status',...bad]).code).toBe(2);
  expect(statSync(join(h,'.kinetic')).mode&0o777).toBe(0o700);
  expect(cli(h,['resume']).out).toContain('Resumed');
- const db=new Database(join(h,'.kinetic','node.db'));
- expect(db.query('SELECT enabled,agents,paused FROM node_settings').get()).toEqual({enabled:1,agents:3,paused:0});
+ const db=new Rdb({dir:join(h,'.kinetic','node.rdb')});
+ expect(db.get('node_settings',{},{cols:['enabled','agents','paused']})).toEqual({enabled:1,agents:3,paused:0});
  db.close();
 });
 
@@ -94,7 +94,7 @@ test('agents model and effort: stored per agent, checked before writing, and a r
   expect((await cliAsync(h,['agents','effort','nope','high'])).code).not.toBe(0);
   for(const args of [['agents','effort','claude'],['agents','effort','claude','high','x']])expect((await cliAsync(h,args)).code).toBe(2);
   expect(told).toBe(3);
-  const db=new Database(join(h,'.kinetic','node.db'));
+  const db=new Rdb({dir:join(h,'.kinetic','node.rdb')});
   expect(agentChoice(db,'claude')).toMatchObject({model:'opus',effort:'high'});
   expect(agentChoice(db,'codex').effort).toBe('max');
   expect(agentChoice(db,'gemini').effort).toBeNull();
@@ -104,22 +104,21 @@ test('agents model and effort: stored per agent, checked before writing, and a r
   expect(status.out).toContain('claude    Claude Code · opus · effort high');
   // default: back to the CLI's own.
   expect((await cliAsync(h,['agents','effort','claude','default'])).out).toContain('Claude Code runs at its default effort.');
-  const db2=new Database(join(h,'.kinetic','node.db'));
+  const db2=new Rdb({dir:join(h,'.kinetic','node.rdb')});
   expect(agentChoice(db2,'claude')).toMatchObject({model:'opus',effort:null});
   db2.close();
  }finally{server.stop()}
 });
 
-test('the effort column comes to an older database on first use; a level this node does not know reads as unset',()=>{
- const db=new Database(':memory:');
- db.run('CREATE TABLE node_agents(name TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,quota_until INTEGER,model TEXT,off INTEGER NOT NULL DEFAULT 0)');
- db.run("INSERT INTO node_agents(name,enabled,model) VALUES('claude',1,'opus')");
+test('a row from a database before effort reads as unset, and so does a level this node does not know',()=>{
+ const db=new Rdb();
+ db.insert('node_agents',{name:'claude',enabled:1,model:'opus'});
  expect(agentChoice(db,'claude')).toMatchObject({enabled:true,model:'opus',effort:null});
  expect(setAgent(db,'claude',{effort:'low'})).toMatchObject({model:'opus',effort:'low'});
  // Other changes keep it; null clears it.
  expect(setAgent(db,'claude',{model:'sonnet'})).toMatchObject({model:'sonnet',effort:'low'});
  expect(setAgent(db,'claude',{effort:null}).effort).toBeNull();
- db.run("UPDATE node_agents SET effort='ultra' WHERE name='claude'");
+ db.update('node_agents',{name:'claude'},{effort:'ultra'});
  expect(agentChoice(db,'claude').effort).toBeNull();
  // setAgent refuses what the CLI would not take, and writes nothing.
  expect(()=>setAgent(db,'opencode',{effort:'high'})).toThrow('OpenCode has no effort option');
@@ -132,10 +131,9 @@ test('setup without a terminal says what is left; reset forgets the key',()=>{
  const r=cli(h,['first-run']);
  expect(r.code).toBe(1);expect(r.err).toContain('sign in with GitHub');
  const dir=join(h,'.kinetic');
- const db=new Database(join(dir,'node.db'));
+ const db=new Rdb({dir:join(dir,'node.rdb')});
  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
- db.run('CREATE TABLE IF NOT EXISTS device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL,login TEXT,hub TEXT)');
- db.run("INSERT INTO device VALUES(1,'a',?,1,'octocat','https://hub.rayforcedb.com')",[publicKey.export({format:'der',type:'spki'}).toString('base64')]);
+ db.insert('device',{id:1,account:'a',publicKey:publicKey.export({format:'der',type:'spki'}).toString('base64'),approved:1,login:'octocat',hub:'https://hub.rayforcedb.com'});
  writeFileSync(join(dir,'node.key'),privateKey.export({format:'pem',type:'pkcs8'}).toString(),{mode:0o600});
  db.close();
  expect(cli(h,['status','--check']).code).toBe(0);
@@ -158,7 +156,7 @@ test('setup without a terminal says what is left; reset forgets the key',()=>{
 });
 
 test('want: paused, hours, daily cap and quota, each with the moment it changes by itself',()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  const at=(h:number,m=0)=>new Date(2026,11,15,h,m);
  expect(want(db,0,at(10))).toEqual({agents:0,projects:'all',usable:['claude'],reason:'disabled'});
  writeSettings(db,{enabled:true,agents:3});
@@ -191,7 +189,7 @@ test('want: paused, hours, daily cap and quota, each with the moment it changes 
 });
 
 test('quotaBlock: a reset ahead, none or one past (a bounded rest), an ended block, a later reset, a block until resume; boundQuotas',()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  const t=new Date(2026,11,16,10),ms=t.getTime(),claude=()=>agentChoice(db,'claude');
  expect(quotaBlock(claude(),ms+3600e3,t)).toBe(ms+3600e3);
  expect(quotaBlock(claude(),0,t)).toBe(ms+QUOTA_FALLBACK);
@@ -213,7 +211,7 @@ test('quotaBlock: a reset ahead, none or one past (a bounded rest), an ended blo
 });
 
 test('quotaBlock takes only a finite reset, as a whole ms no further than QUOTA_MAX ahead; anything else rests QUOTA_FALLBACK',()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  const t=new Date(2026,11,16,10),ms=t.getTime(),claude=()=>agentChoice(db,'claude');
  const fallback=ms+QUOTA_FALLBACK,safe=(v:number|null)=>v===null||Number.isSafeInteger(v);
  // Valid and expired controls.
@@ -236,16 +234,17 @@ test('quotaBlock takes only a finite reset, as a whole ms no further than QUOTA_
  expect(quotaBlock(claude(),1e300,t)).toBe(ms+QUOTA_MAX);
  setAgent(db,'claude',{quotaUntil:ms+QUOTA_MAX});
  expect(quotaBlock(claude(),1e300,t)).toBeNull();
- for(const v of [ms+3600e3,ms+1500.4,NaN,Infinity,1e300,0,ms-1])expect(safe(quotaBlock(agentChoice(new Database(':memory:'),'codex'),v,t))).toBe(true);
+ for(const v of [ms+3600e3,ms+1500.4,NaN,Infinity,1e300,0,ms-1])expect(safe(quotaBlock(agentChoice(new Rdb(),'codex'),v,t))).toBe(true);
 });
 
 test('boundQuotas and readAgents keep stored blocks valid: whole, bounded, and ready accepts them; other agents are untouched',()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  const t=new Date(2026,11,16,10),ms=t.getTime();
  readAgents(db);
- const raw=(name:string,sql:string)=>db.run(`INSERT OR REPLACE INTO node_agents(name,enabled,quota_until) VALUES(?,1,${sql})`,[name]);
- // What older nodes or a hand-edited database may hold.
- raw('claude','9e999');raw('codex',String(ms+1500.5));raw('gemini',"'soon'");raw('opencode',String(ms+40*86400e3));
+ const raw=(name:string,quota_until:number)=>db.insert('node_agents',{name,enabled:1,quota_until},{or:'replace'});
+ // What older nodes or a hand-edited database may hold, as an integer column keeps it: a time past the last
+ // a Date holds, a negative, a block too far ahead.
+ raw('claude',9e15);raw('codex',ms+1501);raw('gemini',-1);raw('opencode',ms+40*86400e3);
  // Before the start bound, reads are already safe integers or no block, so ready stays valid.
  const before=readAgents(db);
  expect(before.map(a=>a.quotaUntil)).toEqual([8.64e15,ms+1501,null,ms+40*86400e3]);
@@ -254,10 +253,9 @@ test('boundQuotas and readAgents keep stored blocks valid: whole, bounded, and r
  expect(new Date(before[0].quotaUntil!).toISOString()).toBe('+275760-09-13T00:00:00.000Z'); // status --json can show it
  boundQuotas(db,t);
  expect(readAgents(db).map(a=>a.quotaUntil)).toEqual([ms+QUOTA_MAX,ms+1501,null,ms+QUOTA_MAX]);
- expect((db.query("SELECT typeof(quota_until) AS k FROM node_agents WHERE name='codex'").get() as {k:string}).k).toBe('integer');
  expect(ready(readAgents(db))).not.toBeNull();
  // Negative and expired: a negative is no block, an expired one stays (it is simply not blocked), a valid one stays.
- raw('claude','-5');raw('codex',String(ms-1));raw('opencode',String(ms+3600e3));
+ raw('claude',-5);raw('codex',ms-1);raw('opencode',ms+3600e3);
  boundQuotas(db,t);
  expect(readAgents(db).map(a=>a.quotaUntil)).toEqual([null,ms-1,null,ms+3600e3]);
 });
@@ -265,18 +263,18 @@ test('boundQuotas and readAgents keep stored blocks valid: whole, bounded, and r
 test('status and status --json show blocks an older node stored, before the node bounds them at start',()=>{
  const h=home('quota-old');
  expect(cli(h,['status']).code).toBe(0);
- const db=new Database(join(h,'.kinetic','node.db'));
+ const db=new Rdb({dir:join(h,'.kinetic','node.rdb')});
  for(const a of ['codex','gemini'] as const)setAgent(db,a,{enabled:true});
- // An infinite reset (JSON 1e999), until kinetic resume, and a fraction of a millisecond.
- const later=Date.now()+3600e3+0.5;
- db.run("UPDATE node_agents SET quota_until=9e999 WHERE name='claude'");
- db.run("UPDATE node_agents SET quota_until=0 WHERE name='codex'");
- db.run("UPDATE node_agents SET quota_until=? WHERE name='gemini'",[later]);
+ // A reset past the last time a Date holds, until kinetic resume, and an hour ahead.
+ const later=Date.now()+3600e3;
+ db.update('node_agents',{name:'claude'},{quota_until:9e15});
+ db.update('node_agents',{name:'codex'},{quota_until:0});
+ db.update('node_agents',{name:'gemini'},{quota_until:later});
  db.close();
  const json=cli(h,['status','--json']);
  expect(json.err).toBe('');expect(json.code).toBe(0);
  const list=JSON.parse(json.out).agents.list as {name:string,quota:{until:string|null}|null}[];
- expect(Object.fromEntries(list.map(a=>[a.name,a.quota]))).toEqual({claude:{until:'+275760-09-13T00:00:00.000Z'},codex:{until:null},gemini:{until:new Date(Math.ceil(later)).toISOString()}});
+ expect(Object.fromEntries(list.map(a=>[a.name,a.quota]))).toEqual({claude:{until:'+275760-09-13T00:00:00.000Z'},codex:{until:null},gemini:{until:new Date(later).toISOString()}});
  const text=cli(h,['status']);
  expect(text.code).toBe(0);
  expect(text.out).not.toContain('Invalid Date');
@@ -315,7 +313,7 @@ test('status --json mirrors the running node: capacity, quotas, limits, network,
  const h=home('json-running'),dir=join(h,'.kinetic');
  // Settings through the CLI itself, as a contributor would set them.
  for(const args of [['limits','agents','2'],['limits','daily','5'],['resume']])expect(cli(h,args).code).toBe(0);
- const db=new Database(join(dir,'node.db'));
+ const db=new Rdb({dir:join(dir,'node.rdb')});
  const until=Date.UTC(2099,0,2,3,4,5);
  setAgent(db,'claude',{quotaUntil:until});setAgent(db,'codex',{enabled:true,model:'gpt-x'});
  db.close();
@@ -352,7 +350,7 @@ test('status --json mirrors the running node: capacity, quotas, limits, network,
   expect(text.out).toContain('codex     '+HARNESSES.codex.label+' · gpt-x');
   expect(text.out).toContain('claude    '+HARNESSES.claude.label+' · out of quota until '); // an agent out of quota used to stop the text
   // Every agent out of quota: the reason says so and nothing is usable.
-  const db2=new Database(join(dir,'node.db'));setAgent(db2,'codex',{quotaUntil:0});db2.close();
+  const db2=new Rdb({dir:join(dir,'node.rdb')});setAgent(db2,'codex',{quotaUntil:0});db2.close();
   const all=JSON.parse((await cliAsync(h,['status','--json'])).out);
   expect(all.reason).toBe('every agent is out of quota');
   expect(all.agents.usable).toEqual([]);
@@ -408,10 +406,9 @@ test('the contract checker finds a missing or retyped key and allows added ones'
 // A paired computer, offline: the device row and key a finished setup leaves (no hub, no account).
 function pair(h:string,login='octocat'){
  const dir=join(h,'.kinetic');mkdirSync(dir,{recursive:true,mode:0o700});
- const db=new Database(join(dir,'node.db'));
+ const db=new Rdb({dir:join(dir,'node.rdb')});
  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
- db.run('CREATE TABLE IF NOT EXISTS device(id INTEGER PRIMARY KEY CHECK(id=1),account TEXT NOT NULL,publicKey TEXT NOT NULL,approved INTEGER NOT NULL,login TEXT,hub TEXT)');
- db.run("INSERT INTO device VALUES(1,'a',?,1,?,'https://hub.example.test')",[publicKey.export({format:'der',type:'spki'}).toString('base64'),login]);
+ db.insert('device',{id:1,account:'a',publicKey:publicKey.export({format:'der',type:'spki'}).toString('base64'),approved:1,login,hub:'https://hub.example.test'});
  writeFileSync(join(dir,'node.key'),privateKey.export({format:'pem',type:'pkcs8'}).toString(),{mode:0o600});
  db.close();
  return dir;
@@ -444,7 +441,7 @@ test('status --json contract: paired, with a running node snapshot (no update vi
  const hours=hoursOutsideNow();
  for(const args of [['limits','agents','4'],['limits','daily','9'],['limits','hours',hours],['projects','add','octo/one','octo/two'],['resume']])
   expect(cli(h,args,env).code).toBe(0);
- const db=new Database(join(dir,'node.db'));
+ const db=new Rdb({dir:join(dir,'node.rdb')});
  const until=Date.UTC(2098,5,7,8,9,10);
  setAgent(db,'claude',{quotaUntil:until,model:'opus-x'});setAgent(db,'gemini',{enabled:true,quotaUntil:0});setAgent(db,'codex',{enabled:true,effort:'xhigh'});
  db.close();
@@ -562,7 +559,7 @@ test('kinetic agents cap sets an agent\'s ceilings, refuses one that conflicts w
  expect(cli(h,['agents','model','claude','opus']).err).toContain('above the standard cap');
  expect(cli(h,['agents','cap','claude','any']).out).toContain('any model tier and effort up to medium');
  for(const bad of [['agents','cap','claude','opus'],['agents','cap','claude','fast','ultra'],['agents','cap','nope','fast'],['agents','cap','claude'],['agents','cap','gemini','any','low']])expect(cli(h,bad).code).toBe(2);
- const db=new Database(join(h,'.kinetic','node.db'));
+ const db=new Rdb({dir:join(h,'.kinetic','node.rdb')});
  expect(agentChoice(db,'claude')).toMatchObject({model:null,maxTier:null,maxEffort:'medium'});
  db.close();
  expect(JSON.parse(cli(h,['status','--json']).out).agents.list[0]).toMatchObject({name:'claude',max_tier:null,max_effort:'medium'});

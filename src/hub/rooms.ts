@@ -1,11 +1,10 @@
-import type {Database} from 'bun:sqlite';
+import {ci,gt,oneOf,type Params,type Rdb} from './rdb';
 import {isAddress,isLeadAddress,isLeadKind,isMention,isRoom,LEAD_WIRE,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
-import type {Emit,HubEvent,Store} from './store';
+import {toEvent,type Emit,type HubEvent,type Store} from './store';
 import type {Access} from './access';
 import {tokenSender,type TokenScope} from './tokens';
 import {itemOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
 import {addressesPerson,settling} from './settle';
-export {repliedSql} from './settle';
 import {deriveChoices,findChoice,isChoices,toChoices,type Choice} from '../shared/choices';
 export {itemOf,itemRoom,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
 
@@ -282,7 +281,7 @@ export const mentionsIn=(text:string)=>{
 };
 
 export function createRoom(emit:Emit,store:Store,name:string,isPublic:boolean,task?:number){
- const r=store.db.run('INSERT INTO room (name,public,task,created_at) VALUES (?,?,?,?) ON CONFLICT DO NOTHING',[name,isPublic?1:0,task??null,store.now()]);
+ const r=store.db.insert('room',{name,public:isPublic?1:0,task:task??null,created_at:store.now()},{or:'ignore'});
  if(r.changes)emit('room.created',name,{public:isPublic},isPublic);
  return r.changes>0;
 }
@@ -312,8 +311,21 @@ export const leadFirst=(waitMs:number,now:number)=>waitMs>0?{for:LEAD_WIRE,lead_
 // Whether a question is still with the lead: its time is not over, or the lead put it to a person in its own words.
 // One passed on that nobody answered for a day is people's again, as it was asked: whoever got the lead's may not be there.
 export const passedMs=24*3600_000;
-export const withLead=(db:Database,seq:number,room:string,until:unknown,now:number)=>typeof until==='number'&&(now<until
- ||!!db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND ts>? AND json_extract(data,'$.passes')=?").get(room,seq,now-passedMs,seq));
+export const withLead=(db:Rdb,seq:number,room:string,until:unknown,now:number)=>typeof until==='number'&&(now<until
+ ||roomMessages(db,room,{after:seq,since:now-passedMs,match:{passes:seq}}).length>0);
+type EventRow={seq:number,ts:number,type:string,subject:string,data:string,public:number};
+// A room's messages after a seq (and a time) whose data has these fields (dotted paths) with these values: the room's
+// messages are picked first, their data read only then.
+export function roomMessages(db:Rdb,room:string,o:{after?:number,since?:number,match:Record<string,string|number>}):EventRow[]{
+ const params:Params={room,type:'room.message',after:o.after??0,since:o.since??Number.MIN_SAFE_INTEGER};
+ const conds=Object.entries(o.match).map(([path,v],i)=>{
+  if(!/^[a-z_]+(\.[a-z_]+)*$/.test(path))throw Error(`not a field path: ${path}`);
+  params[`v${i}`]=v;
+  return `(== (.json.get data "${path}") @v${i})`;
+ });
+ return db.all<EventRow>(`(select {from: (select {from: $event where: (and (== subject @room) (== type @type) (> seq @after) (> ts @since))})
+  where: ${conds.length===1?conds[0]:`(and ${conds.join(' ')})`} seq: seq ts: ts type: type subject: subject data: data public: public})`,params);
+}
 // The task a message is about: its tag, the agent that wrote it, or its thread's task.
 export const taskOfMessage=(m:Pick<Message,'room'|'from'|'task'>):number|null=>m.task??(m.from.kind==='agent'&&typeof m.from.task==='number'?m.from.task:taskOf(m.room));
 
@@ -324,20 +336,24 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  // Rooms and speakers told that @brain is @lead now.
  const hinted=new Set<string>();
  const deliverers=new Set<(m:Message,to:Recipient[])=>void>();
- const room=(name:string)=>db.query<{name:string,public:number,task:number|null,settled_at:number|null},[string]>('SELECT name,public,task,settled_at FROM room WHERE name=?').get(name);
+ const room=(name:string)=>db.get<{name:string,public:number,task:number|null,settled_at:number|null}>('room',{name},{cols:['name','public','task','settled_at']});
  // #task/ID of a task that talks in its item's room (an older node names its room so) is that room.
- const resolve=(name:string)=>{const t=taskOf(name);return t!==null&&!room(name)&&db.query('SELECT 1 FROM task WHERE id=?').get(t)?roomOfTask(db,t):name};
- const workedItem=(item:{repo:string,number:number},account:number|null)=>account!==null&&!!db.query('SELECT 1 FROM attempt a JOIN task t ON t.id=a.task WHERE lower(t.repo)=? AND t.number=? AND a.account=?').get(item.repo,item.number,account);
+ const resolve=(name:string)=>{const t=taskOf(name);return t!==null&&!room(name)&&db.exists('task',{id:t})?roomOfTask(db,t):name};
+ const workedItem=(item:{repo:string,number:number},account:number|null)=>account!==null
+  &&db.exists('attempt',{task:oneOf(db.find<{id:number}>('task',{repo:ci(item.repo),number:item.number},{cols:['id']}).map(t=>t.id)),account});
  // The item an agent's task is on.
- const itemOfTask=(task:number)=>{const t=db.query<{repo:string,number:number},[number]>('SELECT repo,number FROM task WHERE id=?').get(task);return t?{repo:t.repo.toLowerCase(),number:t.number}:null};
+ const itemOfTask=(task:number)=>{const t=db.get<{repo:string,number:number}>('task',{id:task},{cols:['repo','number']});return t?{repo:t.repo.toLowerCase(),number:t.number}:null};
  const sameItem=(a:{repo:string,number:number}|null,b:{repo:string,number:number}|null)=>!!a&&!!b&&a.repo===b.repo&&a.number===b.number;
  // The live tasks that talk in an item's room (not subtasks, not tasks with their own thread).
- const itemTasks=(item:{repo:string,number:number})=>db.query<{id:number},[string,number]>(`SELECT t.id FROM task t WHERE lower(t.repo)=? AND t.number=? AND t.parent IS NULL
-  AND t.state IN ('open','assigned','waiting') AND NOT EXISTS (SELECT 1 FROM room r WHERE r.name='#task/'||t.id) ORDER BY t.id`).all(item.repo,item.number).map(r=>r.id);
- const worked=(task:number,account:number|null)=>account!==null&&!!db.query('SELECT 1 FROM attempt WHERE task=? AND account=?').get(task,account);
+ const itemTasks=(item:{repo:string,number:number})=>{
+  const ids=db.find<{id:number}>('task',{repo:ci(item.repo),number:item.number,parent:null,state:oneOf(['open','assigned','waiting'])},{order:'id',cols:['id']}).map(r=>r.id);
+  const own=new Set(db.find<{name:string}>('room',{name:oneOf(ids.map(taskRoom))},{cols:['name']}).map(r=>r.name));
+  return ids.filter(id=>!own.has(taskRoom(id)));
+ };
+ const worked=(task:number,account:number|null)=>account!==null&&db.exists('attempt',{task,account});
  const message=(seq:number)=>{const e=store.since(seq-1,1)[0];return e&&e.seq===seq&&e.type==='room.message'?toMessage(e):null};
  // The attempt running a task now, if one is.
- const live=(task:number):Recipient|null=>db.query<Recipient,[number]>('SELECT task,n AS attempt,node FROM attempt WHERE task=? AND outcome IS NULL').get(task)??null;
+ const live=(task:number):Recipient|null=>{const a=db.get<{task:number,n:number,node:string}>('attempt',{task,outcome:null},{cols:['task','n','node']});return a?{task:a.task,attempt:a.n,node:a.node}:null};
  // Who a message is for. agents: the running attempts it goes to now (the bus pushes it to their
  // nodes); lead: whether the lead is the one to answer it (its event has for, LEAD_WIRE).
  // - An agent gets what mentions @agent:TASK, what answers something it said, and what a person or
@@ -401,11 +417,10 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(who.kind!=='agent'||home||taskOf(m.room)===who.task)return true;
   return m.mentions.includes(`agent:${who.task}`)||(m.reply_to!==undefined&&own.has(m.reply_to))||(m.from.kind==='agent'&&m.from.task===who.task);
  }
- const ownSeqs=(who:Reader,name:string)=>new Set(who.kind!=='agent'?[]:db.query<{seq:number},[string,number]>(
-  "SELECT seq FROM event WHERE subject=? AND type='room.message' AND json_extract(data,'$.from.task')=?").all(name,who.task).map(r=>r.seq));
+ const ownSeqs=(who:Reader,name:string)=>new Set(who.kind!=='agent'?[]:roomMessages(db,name,{match:{'from.task':who.task}}).map(r=>r.seq));
  const muted=(who:Speaker)=>{
   const names=who.kind==='lead'?[who.name]:who.login?[who.login.toLowerCase()]:[];
-  return names.some(n=>db.query('SELECT 1 FROM mute WHERE lower(who)=lower(?)').get(n));
+  return names.some(n=>db.exists('mute',{who:ci(n)}));
  };
  const from=(who:Speaker):Record<string,unknown>=>who.kind==='agent'?{kind:'agent',...who.login?{login:who.login}:{},task:who.task}
   :who.kind==='person'?{kind:'person',login:who.login}:{kind:LEAD_WIRE,name:who.name,...sender(who)};
@@ -442,7 +457,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(who.kind==='lead'&&replied?.kind==='question'){
    // The lead's reply to a question that came to it first is its answer, also when it did not say so: whoever asked goes
    // on. Not once it passed the question on. About a draft's rounds it answers only what is its to decide (drafts.ts).
-   if(kind==='message'&&replied.lead_until!==undefined&&!db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.passes')=?").get(name,replied.seq,replied.seq))kind='answer';
+   if(kind==='message'&&replied.lead_until!==undefined&&!roomMessages(db,name,{after:replied.seq,match:{passes:replied.seq}}).length)kind='answer';
    else if(kind==='answer'&&replied.about==='rounds'&&replied.lead_until===undefined&&sender(who).scope==='lead'){kind='message';if(opts.choice!==undefined)opts={...opts,choice:undefined}}
   }
   if((kind==='answer'||kind==='approval.reply')&&!replied)throw new RoomError('invalid',`An ${kind} needs reply_to`);
@@ -470,7 +485,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    if(who.kind!=='lead'&&!(who.kind==='person'&&task!==null&&access?.approves(who,task)))throw new RoomError('denied','Only maintainers of the project, operators and the lead decide approvals');
    if(replied!.kind!=='approval.request')throw new RoomError('invalid','reply_to is not an approval request');
    if(opts.decision!=='approve'&&opts.decision!=='deny')throw new RoomError('invalid','An approval reply has decision approve or deny');
-   if(db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND json_extract(data,'$.kind')='approval.reply' AND json_extract(data,'$.reply_to')=?").get(name,replied!.seq))
+   if(roomMessages(db,name,{match:{kind:'approval.reply',reply_to:replied!.seq}}).length)
     throw new RoomError('invalid','That request is already decided');
   }else if(opts.decision!==undefined)throw new RoomError('invalid','Only approval replies have a decision');
   if(kind==='approval.request'&&(who.kind!=='agent'||roomOfTask(db,who.task)!==name))throw new RoomError('denied','Agents ask for approval in their own task\'s room');
@@ -520,7 +535,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return m;
  }
 
- const answered=(name:string,seq:number)=>!!db.query("SELECT 1 FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.reply_to')=? AND json_extract(data,'$.kind')='answer'").get(name,seq,seq);
+ const answered=(name:string,seq:number)=>roomMessages(db,name,{after:seq,match:{reply_to:seq,kind:'answer'}}).length>0;
  // A person answered what the lead passed on: the same answer, in their name, to the question it came from.
  store.listen(e=>{
   if(e.type!=='room.message'||e.data.kind!=='answer'||typeof e.data.reply_to!=='number')return;
@@ -554,7 +569,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   // An agent reads all of its own task's item room.
   const item=itemOf(name),home=who.kind==='agent'&&!!item&&sameItem(itemOfTask(who.task),item);
   if(newest!==undefined&&who.kind!=='agent'){
-   const cut=db.query<{seq:number},[string,number,number]>("SELECT seq FROM event WHERE subject=? AND type='room.message' AND seq>? ORDER BY seq DESC LIMIT 1 OFFSET ?").get(name,since,newest-1);
+   const cut=db.find<{seq:number}>('event',{subject:name,type:'room.message',seq:gt(since)},{order:[['seq','desc']],limit:Math.max(1,newest),cols:['seq']})[Math.max(0,newest-1)];
    if(cut)since=cut.seq-1;
    limit=newest;
   }
@@ -570,10 +585,11 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
 
  // Rooms this reader may read; settled ones only when asked (settled: true adds them).
  function list(who:Reader,opts:{settled?:boolean}={}){
-  const all=db.query<{name:string,public:number,task:number|null,settled_at:number|null,messages:number,last:number|null},[]>(`SELECT r.name,r.public,r.task,r.settled_at,
-   (SELECT COUNT(*) FROM event e WHERE e.subject=r.name AND e.type='room.message') AS messages,
-   (SELECT max(seq) FROM event e WHERE e.subject=r.name AND e.type='room.message') AS last
-   FROM room r ORDER BY r.name`).all();
+  // Each room's messages: how many, and the newest.
+  const counts=new Map(db.all<{subject:string,messages:number,last:number}>('(select {from: $event where: (== type @type) by: {subject: subject} messages: (count seq) last: (max seq)})',{type:'room.message'})
+   .map(c=>[c.subject,c]));
+  const all=db.find<{name:string,public:number,task:number|null,settled_at:number|null}>('room',{},{order:'name',cols:['name','public','task','settled_at']})
+   .map(r=>({...r,messages:counts.get(r.name)?.messages??0,last:counts.get(r.name)?.last??null}));
   const mine=who.kind==='agent'?itemOfTask(who.task):null;
   const sees=(r:{name:string,public:number,task:number|null})=>{
    if(r.public||who.kind==='lead'||access?.operator(who))return true;
@@ -597,22 +613,27 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    });
    const timer=setTimeout(()=>finish(null),waitMs);
    // A reply may already be in the log.
-   for(const r of db.query<{seq:number},[string,number,number]>("SELECT seq FROM event WHERE subject=? AND type='room.message' AND seq>? AND json_extract(data,'$.reply_to')=?").all(name,question,question)){
-    const m=message(r.seq);
-    if(m&&fits(m)){finish(m);break}
+   for(const r of roomMessages(db,name,{after:question,match:{reply_to:question}})){
+    const m=toMessage(toEvent(r));
+    if(fits(m)){finish(m);break}
    }
   });
  }
 
  // Approval requests nobody has answered yet, on tasks that are still live: the "waiting on you" list.
  function waiting(){
-  return db.query<{seq:number,ts:number,room:string,data:string,task:number,repo:string,number:number,role:string,state:string},[]>(`
-   SELECT e.seq,e.ts,e.subject AS room,e.data,t.id AS task,t.repo,t.number,t.role,t.state FROM event e JOIN room r ON r.name=e.subject
-    JOIN task t ON t.id=coalesce(r.task,json_extract(e.data,'$.task'),json_extract(e.data,'$.from.task'))
-   WHERE e.type='room.message' AND json_extract(e.data,'$.kind')='approval.request' AND t.state IN ('open','assigned','waiting') AND r.public=0
-    AND NOT EXISTS (SELECT 1 FROM event x WHERE x.subject=e.subject AND x.type='room.message' AND x.seq>e.seq
-     AND json_extract(x.data,'$.kind')='approval.reply' AND json_extract(x.data,'$.reply_to')=e.seq)
-   ORDER BY e.seq`).all().map(r=>{const d=JSON.parse(r.data);return {request:r.seq,ts:r.ts,room:r.room,task:r.task,repo:r.repo,number:r.number,role:r.role,state:r.state,from:d.from,text:d.text}});
+  // The requests in rooms that are not public, then the replies to them, then their tasks.
+  const rooms=new Map(db.find<{name:string,task:number|null}>('room',{public:0},{cols:['name','task']}).map(r=>[r.name,r]));
+  const requests=db.all<{seq:number,ts:number,room:string,data:string}>(`(select {from: (select {from: $event where: (and (== type @type) (in subject @rooms))})
+   where: (== (.json.get data "kind") @kind) seq: seq ts: ts room: subject data: data})`,{type:'room.message',rooms:[...rooms.keys()],kind:'approval.request'});
+  const replies=db.all<{seq:number,room:string,reply_to:number}>(`(select {from: (select {from: $event where: (and (== type @type) (in subject @rooms))})
+   where: (and (== (.json.get data "kind") @kind) (in (.json.get data "reply_to") @seqs)) seq: seq room: subject reply_to: (.json.get data "reply_to")})`,
+   {type:'room.message',rooms:[...new Set(requests.map(r=>r.room))],kind:'approval.reply',seqs:requests.map(r=>r.seq)});
+  const decided=new Set(replies.filter(x=>requests.some(r=>r.seq===x.reply_to&&r.room===x.room&&x.seq>r.seq)).map(x=>x.reply_to));
+  const open=requests.filter(r=>!decided.has(r.seq)).map(r=>{const d=JSON.parse(r.data);return {...r,d,task:rooms.get(r.room)?.task??d.task??d.from?.task??null}});
+  const tasks=new Map(db.find<{id:number,repo:string,number:number,role:string,state:string}>('task',
+   {id:oneOf(open.flatMap(r=>typeof r.task==='number'?[r.task]:[])),state:oneOf(['open','assigned','waiting'])},{cols:['id','repo','number','role','state']}).map(t=>[t.id,t]));
+  return open.flatMap(r=>{const t=tasks.get(r.task);return t?[{request:r.seq,ts:r.ts,room:r.room,task:t.id,repo:t.repo,number:t.number,role:t.role,state:t.state,from:r.d.from,text:r.d.text}]:[]});
  }
 
  // A decision resumes the task that asked; so does an answer to a question a task waits on (ask).
@@ -622,8 +643,11 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    const task=typeof e.data.task==='number'?e.data.task:taskOf(e.subject);
    if(task!==null)onApproval(task,e.data.reply_to,e.data.decision);
   }else if(e.data.kind==='answer'){
-   const w=db.query<{id:number},[number]>(`SELECT t.id FROM event w JOIN task t ON t.id=CAST(w.subject AS INTEGER) WHERE w.type='task.waiting'
-    AND json_extract(w.data,'$.request')=? AND t.state='waiting' ORDER BY w.seq DESC LIMIT 1`).get(e.data.reply_to);
+   // The newest task.waiting on that request whose task still waits.
+   const waits=db.all<{seq:number,subject:string}>(`(select {from: (select {from: $event where: (== type @type)}) where: (== (.json.get data "request") @request) seq: seq subject: subject})`,
+    {type:'task.waiting',request:e.data.reply_to}).map(w=>({seq:w.seq,id:Number(w.subject)})).filter(w=>Number.isSafeInteger(w.id));
+   const still=new Set(db.find<{id:number}>('task',{id:oneOf(waits.map(w=>w.id)),state:'waiting'},{cols:['id']}).map(t=>t.id));
+   const w=waits.filter(x=>still.has(x.id)).sort((a,b)=>b.seq-a.seq)[0];
    if(w)onApproval(w.id,e.data.reply_to,'answered');
   }
  });

@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {colorLevel,nearest256,fg,styles,PALETTE} from './theme';
 import {decode} from './keys';
 import {markPixels,markCells,bigText} from './logo';
@@ -70,7 +70,7 @@ test('the mark: white upper slab, amber lower slab, at any size; the block font 
 });
 
 test('a sign-in that worked turns the agent on, unless it was turned off on purpose',()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  expect(agentChoice(db,'codex')).toMatchObject({enabled:false,off:false});
  expect(signedIn(db,'codex')).toBe(true);
  expect(agentChoice(db,'codex').enabled).toBe(true);
@@ -81,10 +81,9 @@ test('a sign-in that worked turns the agent on, unless it was turned off on purp
  setAgent(db,'gemini',{enabled:true});setAgent(db,'gemini',{enabled:false});
  expect(signedIn(db,'gemini')).toBe(true);
  expect(readAgents(db).filter(a=>a.enabled).map(a=>a.name)).toEqual(['claude','codex','gemini']);
- // A database from before the off column gains it.
- const old=new Database(':memory:');
- old.run('CREATE TABLE node_agents(name TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,quota_until INTEGER,model TEXT)');
- old.run("INSERT INTO node_agents VALUES('codex',1,NULL,NULL)");
+ // A row from a database before the off column reads as not turned off.
+ const old=new Rdb();
+ old.insert('node_agents',{name:'codex',enabled:1});
  expect(agentChoice(old,'codex')).toMatchObject({enabled:true,off:false});
 });
 

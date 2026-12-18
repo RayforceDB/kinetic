@@ -11,7 +11,7 @@ import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing
 const repo='octo/project';
 const erin={id:5,login:'erin'},frank={id:9,login:'frank'},lead0={id:11,login:'morsel-ray'},app={id:77,login:'kinetic-hub[bot]'};
 const sha=(c:string)=>c.repeat(40);
-const events=(h:StartedHub,type:string)=>h.db.query<{data:string},[string]>('SELECT data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>JSON.parse(e.data));
+const events=(h:StartedHub,type:string)=>h.db.find<{data:string}>('event',{type},{order:'seq',cols:['data']}).map(e=>JSON.parse(e.data));
 async function until(f:()=>boolean,ms=3000){const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(10)}}
 const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>/^(POST|PUT|PATCH|DELETE) \/repos\//.test(c));
 
@@ -31,9 +31,8 @@ const kinetic=(gh:ReturnType<typeof fakeGitHub>,number:number,task:number,head:s
  list(gh).push({number,title:`Follow-up ${number}`,...o.body?{body:o.body}:{},labels:[],user:app,pr:{head,headRef:`kinetic/task-${task}`,...o.base?{base:o.base}:{}}});
 // A task from before the catalog (or any finished task), straight into the records.
 const done=(h:StartedHub,number:number,role:string,o:{kind?:'issue'|'pr',output?:string,ended?:number,pull?:number,ref?:string}={})=>
- h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at,output,pull_url) VALUES (?,?,?,?,?,'t','done',?,?,?,?)",
-  [repo,o.kind??'issue',number,o.ref??'main',role,o.ended??Date.parse('2026-10-01T00:00:00Z'),o.ended??Date.parse('2026-10-01T00:00:00Z'),o.output??'Done.',
-   o.pull?`https://github.com/${repo}/pull/${o.pull}`:null]);
+ h.db.insert('task',{repo,kind:o.kind??'issue',number,ref:o.ref??'main',role,title:'t',state:'done',created_at:o.ended??Date.parse('2026-10-01T00:00:00Z'),
+  ended_at:o.ended??Date.parse('2026-10-01T00:00:00Z'),output:o.output??'Done.',pull_url:o.pull?`https://github.com/${repo}/pull/${o.pull}`:null});
 async function finish(c:BusClient,output:string){
  const a=await c.next('task.assign');
  await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch:''});
@@ -59,7 +58,7 @@ async function fixtures(gh:ReturnType<typeof fakeGitHub>,h:StartedHub,c:BusClien
  done(h,4,'triage',{output:'Cannot tell what is wanted.'});
  // In flight, and held.
  issue(gh,5,'Busy');issue(gh,6,'Held');
- h.db.run("INSERT INTO pr_hold (repo,number,by,by_kind,why,at) VALUES (lower(?),6,'lead','lead','after the release',?)",[repo,Date.now()]);
+ h.db.insert('pr_hold',{repo:repo.toLowerCase(),number:6,by:'lead',by_kind:'lead',why:'after the release',at:Date.now()});
  // People's pull requests from before people-pr-review: reviewed at an older head, at their head, the lead's
  // account's, a GitHub draft and one never touched.
  person(gh,10,frank,sha('1'));person(gh,11,frank,sha('2'));person(gh,12,lead0,sha('3'));person(gh,13,frank,sha('4'),{draft:true});person(gh,14,frank,sha('5'));
@@ -205,9 +204,9 @@ test('a triage or a review that ended without a result is the lead\'s to try aga
  const {gh,h,lead}=await world();
  try{
   issue(gh,1,'Crash');
-  h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at) VALUES (?,'issue',1,'main','triage','t','abandoned',?,?)",[repo,Date.now(),Date.now()]);
+  h.db.insert('task',{repo,kind:'issue',number:1,ref:'main',role:'triage',title:'t',state:'abandoned',created_at:Date.now(),ended_at:Date.now()});
   person(gh,10,frank,sha('1'));
-  h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at) VALUES (?,'pr',10,?,'review','t','cancelled',?,?)",[repo,sha('1'),Date.now(),Date.now()]);
+  h.db.insert('task',{repo,kind:'pr',number:10,ref:sha('1'),role:'review',title:'t',state:'cancelled',created_at:Date.now(),ended_at:Date.now()});
   await h.hub.start();
   const r=await h.tool(lead,'backlog',{accounted:true});
   expect(r.entries).toEqual([]);

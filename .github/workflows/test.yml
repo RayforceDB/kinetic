@@ -21,6 +21,14 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+      # The hub's database engine, built from the source rayforce.json pins (scripts/rayforce.sh):
+      # portable code, since the cache moves between runners.
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cache/kinetic/rayforce
+          key: rayforce-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rayforce.json', 'scripts/rayforce.sh') }}-x86-64-v2
+      - name: Rayforce
+        run: sh scripts/rayforce.sh "$HOME/.cache/kinetic/rayforce" x86-64-v2
       - name: Install type checker
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Typecheck

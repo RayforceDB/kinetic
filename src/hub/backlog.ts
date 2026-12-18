@@ -1,5 +1,5 @@
 import {takes,type Coordinator} from './coordinator';
-import {repliedSql} from './rooms';
+import {graph,itemRef} from './graph';
 import {defaultRole} from './github-events';
 import {defaultRounds,latestRevision,liveDraft,parseCi,roundsUsed,type Draft,type Drafts} from './drafts';
 import type {Item,ProjectItems} from './project-items';
@@ -12,6 +12,7 @@ import {RETRO} from './catalog';
 import type {Store} from './store';
 import {turns as makeTurns,type Was} from './turns';
 import type {Offer} from '../shared/bus';
+import {ci,gt,ne,noneOf,notNull,oneOf} from './rdb';
 
 // The real backlog (HUB.md, Backlog; design/room-first.md C and G): per active project, the items that
 // have a next step for agents and nothing in flight, with that step and why, from the hub's records
@@ -73,7 +74,7 @@ export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:nu
 // Why an open item of an active project has no entry (HUB.md, Backlog, Accounted for): every open item is
 // either an entry or accounted for with one of these, never silently missing.
 export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'github-draft'|'draft-pull'|'chain-link'|'fixed-by'
- |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'unclassified';
+ |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'blocked'|'unclassified';
 // ref: the item it is accounted to (the pull request that fixes an issue, the tip of a chain, a draft's issue).
 export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number};
 // The counts kept as excluded (before 1.8) for the reasons they named.
@@ -90,7 +91,8 @@ export type BacklogReport={entries:MatchedEntry[],total:number,takeable:number,f
  accounted?:Accounted[],accounted_total:number,accounted_counts:Partial<Record<AccountReason,number>>,
  decided:Decided[],computed_at:number};
 
-const live="state IN ('open','assigned','waiting')";
+// A message's mentions (json_each: an array's elements, an object's values, a single value as itself).
+const mentionsOf=(m:unknown):unknown[]=>(Array.isArray(m)?m:m!==null&&typeof m==='object'?Object.values(m):m==null||m===''?[]:[m]).filter(x=>x!=null);
 const maxEntries=50,maxAccounted=200;
 const isBot=(login:string|null|undefined)=>!login||/\[bot\]$/i.test(login);
 const day=(ms:number)=>new Date(ms).toISOString().slice(0,10);
@@ -103,6 +105,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // A project's open items are read again from GitHub at most this often, and no sooner than minMs after a webhook said they changed.
  refreshMs?:number,minMs?:number,log?:(line:Record<string,unknown>)=>void}={}){
  const {db}=store,log=o.log??(()=>{});
+ const kg=graph(store);
  const refreshMs=o.refreshMs??5*60_000,minMs=o.minMs??30_000,rounds=o.rounds??defaultRounds,reads=o.reads??10;
  const snaps=new Map<string,{items:Item[],at:number,truncated:boolean}>();
  // When the hub first listed an item without GitHub's created_at (or an item.opened): its waiting starts there.
@@ -123,7 +126,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const d=e.data??{};
   if((e.type==='pr.status'||(e.type.startsWith('item.')&&d.kind==='pr'))&&typeof d.repo==='string'&&Number.isSafeInteger(d.number))pullsDirty.add(pk(d.repo,d.number));
   else if(e.type.startsWith('task.')&&/^\d+$/.test(e.subject)){
-   const t=db.query<{repo:string,number:number,kind:string,pull_url:string|null},[number]>('SELECT repo,number,kind,pull_url FROM task WHERE id=?').get(Number(e.subject));
+   const t=db.get<{repo:string,number:number,kind:string,pull_url:string|null}>('task',{id:Number(e.subject)},{cols:['repo','number','kind','pull_url']});
    if(t?.kind==='pr')pullsDirty.add(pk(t.repo,t.number));
    const m=t?.pull_url?/\/pull\/(\d+)$/.exec(t.pull_url):null;
    if(t&&m)pullsDirty.add(pk(t.repo,Number(m[1])));
@@ -175,19 +178,25 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
 
  // ---- what the hub's records say about an item
  type T={id:number,role:string,state:string,ended_at:number|null,created_at:number,requires:string|null};
- const tasksOn=(repo:string,numbers:number[])=>db.query<T&{number:number},any[]>(`SELECT id,number,role,state,ended_at,created_at,requires FROM task
-  WHERE lower(repo)=lower(?) AND number IN (${numbers.map(()=>'?').join(',')}) AND parent IS NULL ORDER BY id`).all(repo,...numbers);
- const held=(repo:string,number:number)=>!!db.query('SELECT 1 FROM pr_hold WHERE lower(repo)=lower(?) AND number=?').get(repo,number);
+ const tasksOn=(repo:string,numbers:number[])=>db.find<T&{number:number}>('task',{repo:ci(repo),number:oneOf(numbers),parent:null},
+  {order:'id',cols:['id','number','role','state','ended_at','created_at','requires']});
+ const held=(repo:string,number:number)=>db.exists('pr_hold',{repo:ci(repo),number});
  // A question to people in the item's room that nobody answered or dismissed (the lead's ask, the hub's questions about rounds and checks).
- const asked=(repo:string,number:number)=>!!db.query<{seq:number},[string]>(`SELECT q.seq FROM event q WHERE q.subject=? AND q.type='room.message'
-  AND json_extract(q.data,'$.kind')='question' AND EXISTS (SELECT 1 FROM json_each(q.data,'$.mentions') m WHERE m.value NOT IN ('lead','brain'))
-  AND NOT ${repliedSql('q')}
-  AND NOT EXISTS (SELECT 1 FROM need_dismissed n WHERE n.seq=q.seq)
-  LIMIT 1`).get(itemRoom(repo,number));
+ // A reply to a question answers it, apart from the lead's own word under it not given as its answer.
+ function asked(repo:string,number:number){
+  const rows=db.all<{seq:number,kind:string,scope:string,reply:unknown,m:unknown}>(`(select {from: (select {from: $event where: (and (== subject @room) (== type @type))})
+   seq: seq kind: (.json.get data "kind") scope: (.json.get data "from.scope") reply: (.json.get data "reply_to") m: (.json.get data "mentions")})`,{room:itemRoom(repo,number),type:'room.message'});
+  const replied=new Map<number,number>();
+  for(const r of rows)if(typeof r.reply==='number'&&!(r.scope==='lead'&&!['answer','approval.reply'].includes(r.kind||'message')))replied.set(r.reply,Math.max(replied.get(r.reply)??0,r.seq));
+  const open=rows.filter(r=>r.kind==='question'&&mentionsOf(r.m).some(m=>m!=='lead'&&m!=='brain')&&!((replied.get(r.seq)??0)>r.seq)).map(r=>r.seq);
+  if(!open.length)return false;
+  const dismissed=new Set(db.find<{seq:number}>('need_dismissed',{seq:oneOf(open)},{cols:['seq']}).map(r=>r.seq));
+  return open.some(s=>!dismissed.has(s));
+ }
  // The latest word of a person on the item after ts: on GitHub (not Kinetic's App, not a bot) or in its room.
  function personAfter(repo:string,number:number,ts:number):{ts:number,who:string,what:string}|null{
-  const rows=db.query<{ts:number,type:string,data:string},[string,number]>(`SELECT ts,type,data FROM event WHERE subject=? AND ts>?
-   AND type IN ('item.opened','item.commented','item.updated','item.reviewed') ORDER BY seq DESC LIMIT 50`).all(`${repo}#${number}`,ts);
+  const rows=db.find<{ts:number,type:string,data:string}>('event',{subject:`${repo}#${number}`,ts:gt(ts),type:oneOf(['item.opened','item.commented','item.updated','item.reviewed'])},
+   {order:[['seq','desc']],limit:50,cols:['ts','type','data']});
   for(const r of rows){
    const d=JSON.parse(r.data);
    const who=r.type==='item.commented'?d.comment?.author??d.by:r.type==='item.reviewed'?d.review?.author??d.by:d.by;
@@ -196,8 +205,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const what=r.type==='item.commented'?'commented':r.type==='item.reviewed'?`reviewed (${d.review?.state??'commented'})`:r.type==='item.opened'?(d.action==='reopened'?'reopened it':'opened it'):'edited it';
    return {ts:r.ts,who,what};
   }
-  const m=db.query<{ts:number,login:string|null},[string,number]>(`SELECT ts,json_extract(data,'$.from.login') AS login FROM event WHERE subject=? AND type='room.message' AND ts>?
-   AND json_extract(data,'$.from.kind')='person' ORDER BY seq DESC LIMIT 1`).get(itemRoom(repo,number),ts);
+  const m=db.one<{ts:number,login:string|null}>(`(do (let r (xdesc (select {from: (select {from: $event where: (and (== subject @room) (== type @type) (> ts @ts))})
+   where: (== (.json.get data "from.kind") @person) seq: seq ts: ts login: (.json.get data "from.login")}) 'seq)) (take r (min 1 (count r))))`,
+   {room:itemRoom(repo,number),type:'room.message',ts,person:'person'},{nulls:['login']});
   return m?{ts:m.ts,who:m.login??'a person',what:'wrote in its room'}:null;
  }
  const turns=makeTurns(store,{personAfter});
@@ -205,7 +215,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  function requires(role:string,repo:string):string[]{
   const own=coord.needs({requires:null,role,repo});
   if(own.length)return own;
-  const last=db.query<{requires:string},[string,string]>("SELECT requires FROM task WHERE lower(repo)=lower(?) AND role=? AND requires IS NOT NULL ORDER BY id DESC LIMIT 1").get(repo,role);
+  const last=db.get<{requires:string}>('task',{repo:ci(repo),role,requires:notNull},{order:[['id','desc']],cols:['requires']});
   return last?coord.needs({requires:last.requires,role,repo}):[];
  }
  const spent=(d:Draft)=>o.drafts?o.drafts.spent(d):roundsUsed(db,d.id)>=rounds+d.granted;
@@ -225,7 +235,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const askedWhy='a question to people in its room waits for an answer';
  const pendingWhy=(p:Pass)=>`its pr_status is not read yet: the backlog reads at most ${reads} pull requests from GitHub per pass and reads it on a coming pass (${p.pending} waiting)`;
  // The GitHub logins of the lead's tokens: their pull requests are people's to merge.
- const leadLogins=()=>new Set(db.query<{github:string},[]>("SELECT github FROM token WHERE scope='brain' AND revoked_at IS NULL AND github IS NOT NULL").all().map(r=>r.github.toLowerCase()));
+ const leadLogins=()=>new Set(db.find<{github:string}>('token',{scope:'brain',revoked_at:null,github:notNull},{cols:['github']}).map(r=>r.github.toLowerCase()));
 
  // The next step on a Kinetic pull request from its pr_status, or null: nothing for agents (ready to merge,
  // checks pending, something running at its head, a person's change request, only a dependency).
@@ -287,15 +297,14 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(d.state==='published'&&pull){
     const ci=parseCi(d.ci) as {head?:string,state?:string,since?:number,failing?:string[],question?:number}|null;
     if(ci?.state==='fix-failed')return [acc('asked',`a checks round on #${pull} could not fix its checks: a question to people waits`)];
-    if(ci?.state==='failing'&&ci.head&&!db.query("SELECT 1 FROM draft_round WHERE draft=? AND kind='checks' AND head=?").get(d.id,ci.head))
+    if(ci?.state==='failing'&&ci.head&&!db.exists('draft_round',{draft:d.id,kind:'checks',head:ci.head}))
      return [{entry:{...base,next_role:'fix',step:'round',people:false,since:ci.since??d.updated_at,draft,round:{from:'checks',pull},kinetic:{pull,blocker:'checks-failing',legacy:false},
       why:`the checks of #${pull} fail at ${ci.head.slice(0,12)} (${(ci.failing??[]).slice(0,3).join(', ')||'failing'}) and no fix round ran for that head`}}];
     // A person's change request on the pull request since the last review round (and since the revision on it).
-    const lastRound=db.query<{at:number|null},[number]>("SELECT max(created_at) AS at FROM draft_round WHERE draft=? AND kind='review'").get(d.id)?.at??0;
+    const lastRound=db.find<{created_at:number}>('draft_round',{draft:d.id,kind:'review'},{cols:['created_at']}).reduce((m,r)=>Math.max(m,r.created_at),0);
     const after=Math.max(lastRound,last.created_at);
-    const req=db.query<{ts:number,data:string},[string,number]>(`SELECT ts,data FROM event WHERE subject=? AND type='item.reviewed' AND ts>?
-     AND json_extract(data,'$.review.state')='changes_requested' ORDER BY seq DESC LIMIT 10`).all(`${repo}#${pull}`,after)
-     .map(r=>({ts:r.ts,d:JSON.parse(r.data)})).find(r=>!isBot(r.d.review?.author)&&!r.d.review?.bot);
+    const req=db.find<{ts:number,data:string}>('event',{subject:`${repo}#${pull}`,type:'item.reviewed',ts:gt(after)},{order:[['seq','desc']],cols:['ts','data']})
+     .map(r=>({ts:r.ts,d:JSON.parse(r.data)})).filter(r=>r.d.review?.state==='changes_requested').slice(0,10).find(r=>!isBot(r.d.review?.author)&&!r.d.review?.bot);
     if(req)return [{entry:{...base,next_role:'fix',step:'round',people:true,since:req.ts,draft,round:{from:'review',pull},
      why:`${req.d.review.author} asked for changes on #${pull} on ${day(req.ts)}, after the last round`}}];
     // What pr_status says stands between it and a merge: a conflict with its base or Kinetic's findings
@@ -310,7 +319,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     if(step.from==='checks')return [acc(ci?.state==='failing'?'lead-decides':'waits',ci?.state==='failing'
      ?`#${pull}: a checks round already ran for ${sha12(ci.head)} and its checks still fail: the lead decides`
      :`#${pull}: ${shortWhy(step.detail)}; a checks round follows once its pipeline reports them`,pull)];
-    const w=db.query<{id:number,role:string},[number,number]>('SELECT id,role FROM task WHERE draft=? AND draft_rev=? AND parent IS NULL').all(d.id,last.n).find(t=>isWriter(t.role));
+    const w=db.find<{id:number,role:string}>('task',{draft:d.id,draft_rev:last.n,parent:null},{order:'id',cols:['id','role']}).find(t=>isWriter(t.role));
     if(w)return [acc('lead-decides',`a writer, ${w.role} (task ${w.id}), went from revision ${last.n} and #${pull} still: ${shortWhy(step.detail)}`,pull)];
     if(!hasRole('fix',repo))return [acc('no-role',`#${pull} wants a round (${step.from}), and the project has no fix role`,pull)];
     return [{entry:{...base,next_role:'fix',step:'round',people:false,since:s.head_at??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
@@ -323,7 +332,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const out:Out[]=[];
    const changes=s.blockers.find(b=>b.kind==='verdict-changes');
    if(changes){
-    const at=db.query<{at:number|null},[number,number]>("SELECT max(ended_at) AS at FROM task WHERE draft=? AND draft_rev=? AND verdict='changes'").get(d.id,last.n)?.at??last.created_at;
+    const ends=db.find<{ended_at:number}>('task',{draft:d.id,draft_rev:last.n,verdict:'changes',ended_at:notNull},{cols:['ended_at']}).map(t=>t.ended_at);
+    const at=ends.length?Math.max(...ends):last.created_at;
     out.push({entry:{...base,next_role:'fix',step:'fix',people:false,since:at,draft,why:`${changes.detail}; no writer took it up`}});
    }
    else for(const role of s.required_roles)
@@ -334,7 +344,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    return out;
   }
   // One of Kinetic's open pull requests fixes it (a task's result on it, or one that closes it): accounted there.
-  const fx=pass.fixers.get(i.number)??db.query<{pull_url:string},[string,number]>("SELECT pull_url FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='issue' AND parent IS NULL AND pull_url IS NOT NULL ORDER BY id DESC").all(repo,i.number)
+  const fx=pass.fixers.get(i.number)??db.find<{pull_url:string}>('task',{repo:ci(repo),number:i.number,kind:'issue',parent:null,pull_url:notNull},{order:[['id','desc']],cols:['pull_url']})
    .map(t=>Number(/\/pull\/(\d+)$/.exec(t.pull_url)?.[1]??0)).find(n=>pass.openPulls.has(n));
   if(fx)return [acc('fixed-by',`Kinetic's open pull request #${fx} fixes it: its steps are accounted there`,fx)];
   if(!tasks.length){
@@ -346,7 +356,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const tr=triageOf(db,repo,i.number);
   const writer=tr?tasks.filter(t=>isWriter(t.role)&&t.id>tr.id).at(-1):undefined;
   if(tr&&!writer){
-   const output=db.query<{output:string|null,ended_at:number|null},[number]>('SELECT output,ended_at FROM task WHERE id=?').get(tr.id)!;
+   const output=db.get<{output:string|null,ended_at:number|null}>('task',{id:tr.id},{cols:['output','ended_at']})!;
    const paths=pathsSaid(output.output)??[],accept=acceptanceSaid(output.output);
    if(paths.length||accept.length){
     if(!hasRole(defaultRole.issue,repo))return [acc('no-role',`triage (task ${tr.id}) planned a fix, and the project has no ${defaultRole.issue} role`)];
@@ -378,8 +388,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   return {entry:{...base,next_role:role,step:'relook',people:true,since:p.ts,why:`${p.who} ${p.what} on ${day(p.ts)}, after the last result: ${done.role} (task ${done.id})`}};
  }
  // Whether a pull request is Kinetic's to look at through its pr_status: a task's result, or an app's.
- const taskPull=(repo:string,n:number)=>!!db.query('SELECT 1 FROM task WHERE lower(pull_url)=lower(?)').get(`https://github.com/${repo}/pull/${n}`);
- const draftOf=(repo:string,n:number)=>db.query<{number:number},[string]>("SELECT number FROM draft WHERE state<>'closed' AND lower(pull_url)=lower(?)").get(`https://github.com/${repo}/pull/${n}`)?.number??null;
+ const taskPull=(repo:string,n:number)=>db.exists('task',{pull_url:ci(`https://github.com/${repo}/pull/${n}`)});
+ const draftOf=(repo:string,n:number)=>db.get<{number:number}>('draft',{state:ne('closed'),pull_url:ci(`https://github.com/${repo}/pull/${n}`)},{cols:['number']})?.number??null;
  // The pull requests whose pr_status a pass needs: Kinetic's (a task's result, an app's), people's that Kinetic
  // worked on (is there a review at their head?), and the published drafts' of the open issues.
  function pullsToRead(repo:string,items:Known[]):number[]{
@@ -414,7 +424,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const by=`a pull request by ${i.author}${own?' (the lead\'s account: people merge it)':''}`;
   const role=defaultRole.pr;
   // The courtesy review people-pr-review gives a person's pull request: only where the rule is on.
-  const noReview=()=>ruleOff(db,repo,'people-pr-review')?acc('rule-off',`${by}: the rule people-pr-review is off ${db.query("SELECT 1 FROM project_setting WHERE repo='' AND key='rule:people-pr-review' AND value='off'").get()?'for the hub':`for ${repo}`}, so Kinetic does not review it`)
+  const noReview=()=>ruleOff(db,repo,'people-pr-review')?acc('rule-off',`${by}: the rule people-pr-review is off ${db.exists('project_setting',{repo:'',key:'rule:people-pr-review',value:'off'})?'for the hub':`for ${repo}`}, so Kinetic does not review it`)
    :!hasRole(role,repo)?acc('no-role',`${by}: the project has no ${role} role`):null;
   if(!tasks.length)return [noReview()??{entry:{...base,next_role:role,step:'triage',people,courtesy:true,since:i.created??seen(repo,i.number),
    why:`${by}${i.created?`, open since ${day(i.created)}`:''}; no Kinetic task yet`}}];
@@ -431,8 +441,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const no=noReview();
    if(no)return [no];
    // A review at this head that ended without a result (failed, cancelled): not opened again by itself.
-   const ended=db.query<{id:number,role:string,state:string},[string,number,string]>(`SELECT id,role,state FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL
-    AND ref=? AND state NOT IN ('done','open','assigned','waiting') ORDER BY id DESC`).all(repo,i.number,s.head.sha??'').find(t=>!isWriter(t.role)&&t.role!==RETRO);
+   const ended=db.find<{id:number,role:string,state:string}>('task',{repo:ci(repo),number:i.number,kind:'pr',parent:null,ref:s.head.sha??'',state:noneOf(['done','open','assigned','waiting'])},
+    {order:[['id','desc']],cols:['id','role','state']}).find(t=>!isWriter(t.role)&&t.role!==RETRO);
    if(ended)return [acc('lead-decides',`${by}: its ${ended.role} (task ${ended.id}) at this head ended ${ended.state} without a result: the lead decides whether to try again`)];
    const last=reads.at(-1);
    return [{entry:{...base,next_role:role,step:'review',people,courtesy:true,since:s.head_at??i.created??seen(repo,i.number),
@@ -494,7 +504,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    }
    // A round is a writer on the pull request, its result pushed as a correction: one per head, and at
    // most the draft rounds' budget on one pull request.
-   const writers=db.query<{id:number,role:string,ref:string},[string,number]>("SELECT id,role,ref FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL ORDER BY id").all(repo,i.number).filter(t=>isWriter(t.role));
+   const writers=db.find<{id:number,role:string,ref:string}>('task',{repo:ci(repo),number:i.number,kind:'pr',parent:null},{order:'id',cols:['id','role','ref']}).filter(t=>isWriter(t.role));
    const ran=writers.find(t=>t.ref===s.head.sha);
    if(ran){put(acc('lead-decides',`a round, ${ran.role} (task ${ran.id}), ran at this head ${sha12(s.head.sha)} and it still: ${shortWhy(step.detail)}`));continue}
    if(writers.length>=rounds){put(acc('out-of-rounds',`${writers.length} writer rounds ran on it (the budget is ${rounds}): ${shortWhy(step.detail)}`));continue}
@@ -513,18 +523,23 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const ts=(s:string|null|undefined)=>{const t=s?Date.parse(s):NaN;return Number.isFinite(t)?t:null};
   for(const i of snap?.items??[])if(i.state==='open')out.set(i.number,{number:i.number,kind:i.kind,title:i.title,url:i.url,author:i.author,created:ts(i.created_at),draft:i.kind==='pr'&&i.draft});
   const since=snap&&snap.items.length?snap.at:0;
-  for(const r of db.query<{number:number,kind:'pr'|'issue',title:string,author:string|null,url:string,state:string,draft:number,updated_at:number},[string]>(
-   'SELECT number,kind,title,author,url,state,draft,updated_at FROM item WHERE lower(repo)=lower(?) ORDER BY number DESC LIMIT 2000').all(repo)){
+  const rows=db.find<{number:number,kind:'pr'|'issue',title:string,author:string|null,url:string,state:string,draft:number,updated_at:number}>('item',{repo:ci(repo)},
+   {order:[['number','desc']],limit:2000,cols:['number','kind','title','author','url','state','draft','updated_at']});
+  // When the hub first heard of the open ones the list lacks (item.opened).
+  const subjects=rows.filter(r=>r.state==='open'&&!out.has(r.number)).map(r=>`${repo}#${r.number}`);
+  const openedAt=new Map(subjects.length?db.all<{subject_:string,ts:number}>('(select {from: $event where: (and (== type @type) (in subject @subjects)) by: {subject_: subject} ts: (min ts)})',
+   {type:'item.opened',subjects}).map(r=>[r.subject_,r.ts]):[]);
+  for(const r of rows){
    if(r.state!=='open'){if(r.updated_at>=since)out.delete(r.number);continue}
    if(!out.has(r.number)){
-    const opened=db.query<{ts:number|null},[string]>("SELECT min(ts) AS ts FROM event WHERE type='item.opened' AND subject=?").get(`${repo}#${r.number}`)?.ts??null;
+    const opened=openedAt.get(`${repo}#${r.number}`)??null;
     out.set(r.number,{number:r.number,kind:r.kind,title:r.title,url:r.url,author:r.author,created:opened,draft:r.draft===1});
    }
   }
   // A live draft's issue is open (closing the issue closes the draft), whatever list missed it.
-  for(const d of db.query<{number:number},[string]>("SELECT number FROM draft WHERE lower(repo)=lower(?) AND state<>'closed'").all(repo))
+  for(const d of db.find<{number:number}>('draft',{repo:ci(repo),state:ne('closed')},{cols:['number']}))
    if(!out.has(d.number)){
-    const t=db.query<{title:string},[string,number]>('SELECT title FROM task WHERE lower(repo)=lower(?) AND number=? ORDER BY id LIMIT 1').get(repo,d.number);
+    const t=db.get<{title:string}>('task',{repo:ci(repo),number:d.number},{order:'id',cols:['title']});
     out.set(d.number,{number:d.number,kind:'issue',title:t?.title??`${repo}#${d.number}`,url:`https://github.com/${repo}/issues/${d.number}`,author:null,created:null,draft:false});
    }
   return {items:[...out.values()],source:snap&&snap.items.length?'github' as const:'hub' as const,fetched_at:snap&&snap.items.length?snap.at:null,truncated:snap?.truncated??false};
@@ -535,11 +550,13 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // for, with why it has no entry.
  async function list(opt:{repo?:string|null,limit?:number}={}){
   const now=store.now();
-  const projects=db.query<{full_name:string},[string|null]>(`SELECT full_name FROM projects WHERE active=1 AND paused=0 AND (?1 IS NULL OR lower(full_name)=lower(?1))
-   ORDER BY lower(full_name)`).all(opt.repo??null);
+  const projects=db.find<{full_name:string}>('projects',{active:1,paused:0,...opt.repo!=null?{full_name:ci(opt.repo)}:{}},{cols:['full_name']})
+   .sort((a,b)=>{const x=a.full_name.toLowerCase(),y=b.full_name.toLowerCase();return x<y?-1:x>y?1:0});
   const decided:Decided[]=[];
   const all:BacklogEntry[]=[],accounted:Accounted[]=[];
   const per:BacklogReport['projects']=[];
+  // What the work graph holds back (graph.ts): an item with an open blocks edge into it gets no work.
+  const held=kg.holders();
   // pr_status reads from GitHub in this pass, for every project together.
   const budget={left:reads};
   for(const p of projects){
@@ -564,6 +581,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     const entries=x.filter(y=>y.entry).map(y=>y.entry!);
     const acct=x.find(y=>y.account)?.account;
     if(!entries.length){account(acct??{reason:'unclassified',detail:'no step and no reason found: a gap in the backlog to report'});continue}
+    const by=held.get(itemRef(repo,i.number));
+    if(by?.length){account({reason:'blocked',detail:`waits for ${by.map(r=>r.replace(/^item:/,'')).join(', ')} (graph: blocks), which ${by.length>1?'are':'is'} still open`});continue}
     let listed=0;const standing:Was[]=[];
     for(const e of entries){
      const st=turns.standing(e);

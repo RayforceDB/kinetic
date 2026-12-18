@@ -1,20 +1,9 @@
-import {Database} from 'bun:sqlite';
+import {lockFile,Locked} from '../shared/lock';
 
-// One running node per database. The lock is an exclusive SQLite transaction
-// on a separate file, so the operating system releases it when the process
-// exits for any reason, including SIGKILL. Read-only commands such as
-// `kinetic status` do not take it.
-export function acquireInstance(path:string):Database{
- const lock=new Database(path,{create:true});
- try{
-  lock.run('PRAGMA busy_timeout=0');
-  lock.run('PRAGMA locking_mode=EXCLUSIVE');
-  lock.run('BEGIN EXCLUSIVE');
-  lock.run('CREATE TABLE IF NOT EXISTS instance(pid INTEGER)');
- }catch(e){
-  lock.close();
-  if(/locked|busy/i.test(String((e as Error)?.message)))throw Error('running');
-  throw e;
- }
- return lock;
+// One running node per state directory: an exclusive lock on instance.lock (flock, lock.ts), which the
+// operating system releases when the process exits for any reason, SIGKILL included, and which holds
+// across containers sharing the directory. Commands beside a running node do not take it.
+export function acquireInstance(path:string):Disposable{
+ try{const l=lockFile(path);return {[Symbol.dispose]:()=>l.release()}}
+ catch(e){if(e instanceof Locked)throw Error('running');throw e}
 }

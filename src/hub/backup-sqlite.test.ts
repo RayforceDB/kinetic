@@ -3,7 +3,7 @@ import {Database} from 'bun:sqlite';
 import {mkdtempSync,readdirSync,rmSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {backup} from './backup';
+import {backup} from './backup-sqlite';
 import {migrate,schemaVersion} from './schema';
 
 test('backs up a live WAL database to a complete private copy',()=>{

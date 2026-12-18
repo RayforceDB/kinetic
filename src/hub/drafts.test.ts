@@ -12,7 +12,7 @@ import {DAY,prune} from './retention';
 // to GitHub once, when the lead publishes it; then each later revision as one commit on its branch.
 
 const repo='octo/project',user={id:42,login:'maintainer'};
-const events=(h:StartedHub,type:string)=>h.db.query<{seq:number,subject:string,data:string},[string]>('SELECT seq,subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
 const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
 const rev1=diff('src/a.ts','export const a=1;','export const a=2;');
 const rev2=rev1+diff('README.md','# Project','# Project!');
@@ -174,7 +174,7 @@ test('a lost answer to the push is found on the branch: no second commit',async(
   // GitHub moved the branch but the answer was lost (the fake fails before moving it: move it as GitHub would).
   const commits=()=>gh.calls.filter(x=>x===`POST /repos/${repo}/git/commits`).length;
   await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow();
-  const made=h.db.query<{pending_sha:string},[]>('SELECT pending_sha FROM draft').get()!.pending_sha;
+  const made=h.db.get<{pending_sha:string}>('draft',{})!.pending_sha;
   expect(made).toMatch(/^[0-9a-f]{40}$/);
   gh.refs.set(key,made);
   const n=commits();
@@ -214,7 +214,7 @@ test('writer rounds: past the budget the lead grants as many again, then it is r
   expect(asked[0]!.room).toBe('#octo/project/6');
   expect((await board.request('needs.list')).needs).toEqual([expect.objectContaining({kind:'question',request:question.seq,room:'#octo/project/6',to:'operators'})]);
   expect(activeReason(h.db,'#octo/project/6')).toBe('draft');
-  expect(h.db.query("SELECT settled_at FROM room WHERE name='#octo/project/6'").get()).toEqual({settled_at:null});
+  expect(h.db.get('room',{name:'#octo/project/6'},{cols:['settled_at']})).toEqual({settled_at:null});
   await board.request('room.post',{room:asked[0]!.room,text:'Go on, one more.',kind:'answer',reply_to:question.seq});
   await Bun.sleep(20);
   expect(events(h,'draft.granted').at(-1)).toMatchObject({granted:2,by:{login:'boss'}});
@@ -276,16 +276,16 @@ test('a review whose draft revision and own work exceed a bus frame starts afres
   await finish(h,c,'Fixed.',rev1);
   await c.close();
   // Quotes double in JSON: a revision of 1.5 MB is a 3 MB frame, the review's earlier work 2 MB more.
-  h.db.run('UPDATE draft_revision SET patch=?',['"'.repeat(1_500_000)]);
+  h.db.update('draft_revision',{},{patch:'"'.repeat(1_500_000)});
   const r=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'review',title:'Crash on empty input'});
-  h.db.run('UPDATE task SET patch=? WHERE id=?',['"'.repeat(1_000_000),r.id]);
+  h.db.update('task',{id:r.id},{patch:'"'.repeat(1_000_000)});
   const b=await node(h,'bob',8,true);
   const a=await b.next('task.assign');
   expect(a).toMatchObject({task:String(r.id),patch:''});
   expect(a.draft.patch).toHaveLength(1_500_000);
   await b.request('task.done',{task:a.task,attempt:a.attempt,output:'Fine.\nCHECKED: the new bound against the issue\nVERDICT: approve',patch:''});
   // A revision that alone is more than a frame can never be sent: the task ends, said in its room.
-  h.db.run('UPDATE draft_revision SET patch=?',['"'.repeat(2_100_000)]);
+  h.db.update('draft_revision',{},{patch:'"'.repeat(2_100_000)});
   const v=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'verify',title:'Crash on empty input'});
   h.hub.coord.defineRole('verify','Check one claim.');
   await b.request('ready',{agents:2,projects:'all',drafts:true});
@@ -307,14 +307,14 @@ test('retention compacts the patches of revisions nothing needs any more, keepin
   const later=h.hub.store.now()+31*DAY;
   // Revision 1 is replaced and old: its patch goes, and its task's; revision 2 continues the draft and stays.
   expect(prune(h.db,later)).toMatchObject({revisions:1});
-  const rows=()=>h.db.query<{n:number,patch:string,files:string,compacted:number},[]>('SELECT n,patch,files,compacted FROM draft_revision ORDER BY n').all();
+  const rows=()=>h.db.find<{n:number,patch:string,files:string,compacted:number}>('draft_revision',{},{order:'n',cols:['n','patch','files','compacted']});
   expect(rows()).toEqual([{n:1,patch:'',files:'["src/a.ts"]',compacted:1},{n:2,patch:rev2,files:'["src/a.ts","README.md"]',compacted:0}]);
   expect(h.hub.coord.task(Number(one.task))).toMatchObject({patch:'',compacted:1});
   expect(h.hub.coord.task(Number(two.task))).toMatchObject({patch:rev2,compacted:0});
   expect((await h.tool(lead,'draft_status',{repo,number:6})).revisions).toEqual([
    expect.objectContaining({n:1,files:['src/a.ts'],compacted:true}),expect.objectContaining({n:2,files:['src/a.ts','README.md']})]);
   // A closed draft needs none.
-  h.db.run("UPDATE draft SET state='closed'");
+  h.db.update('draft',{},{state:'closed'});
   expect(prune(h.db,later)).toMatchObject({revisions:1});
   expect(rows().map(r=>r.compacted)).toEqual([1,1]);
   expect(h.hub.coord.task(Number(two.task))).toMatchObject({patch:'',compacted:1});
@@ -347,7 +347,7 @@ test('a writer given on a draft\'s pull request continues the draft on its issue
   expect(a).toMatchObject({kind:'issue',number:6,draft:{revision:1}});
   await c.request('task.done',{task:a.task,attempt:a.attempt,output:'More.',patch:rev2});
   await h.hub.publish.idle();
-  expect(h.db.query("SELECT COUNT(*) AS n FROM task WHERE kind='pr'").get()).toEqual({n:0});
+  expect(h.db.count('task',{kind:'pr'})).toBe(0);
   expect(gh.refs.get(key)).toBe(pr.pr.head);   // nothing pushed until the lead publishes
   expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'The maintainer asked.'})).toMatchObject({kind:'commit',revision:2});
   // Updating the branch with its base would be undone by the next revision: refused, and said if done on GitHub.
@@ -404,10 +404,10 @@ test('a draft\'s first publication credits every writer of its revisions once, i
   const last=await written(h,gh,lead);
   const d=h.hub.drafts.live(repo,6)!;
   expect((await h.tool(lead,'draft_status',{repo,number:6})).revisions.map((r:any)=>r.by)).toEqual([['alice'],['alice','bob'],['bob']]);
-  expect(h.db.query<{login:string,outcome:string|null},[number]>('SELECT login,outcome FROM attempt WHERE task=? ORDER BY n').all(last)).toEqual([{login:'zed',outcome:'lost'},{login:'bob',outcome:'done'}]);
+  expect(h.db.find<{login:string,outcome:string|null}>('attempt',{task:last},{order:'n',cols:['login','outcome']})).toEqual([{login:'zed',outcome:'lost'},{login:'bob',outcome:'done'}]);
   // An attempt after the one a revision recorded did not write it.
-  const r1=h.db.query<{task:number,attempt:number},[number]>('SELECT task,attempt FROM draft_revision WHERE draft=? AND n=1').get(d.id)!;
-  h.db.run("INSERT INTO attempt (task,n,node,account,login,assigned_at,outcome,entries) VALUES (?,?,'later',14,'mallory',?,'done',3)",[r1.task,r1.attempt+1,Date.now()]);
+  const r1=h.db.get<{task:number,attempt:number}>('draft_revision',{draft:d.id,n:1},{cols:['task','attempt']})!;
+  h.db.insert('attempt',{task:r1.task,n:r1.attempt+1,node:'later',account:14,login:'mallory',assigned_at:Date.now(),outcome:'done',entries:3});
   expect(h.hub.coord.draftContributors(d.id,0,3)).toEqual([{login:'alice',account:7},{login:'bob',account:8}]);
   expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Approved.'})).toMatchObject({published:true,kind:'pull_request',revision:3,task:String(last)});
   const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`;
@@ -493,7 +493,7 @@ test('a revision push whose answer was lost, or that was refused before the bran
   await solo(h,'erin',11,'Even more.',revK(5));
   gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/${pull.head}`,status:502,times:1};
   await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow();
-  const made=h.db.query<{pending_sha:string},[]>('SELECT pending_sha FROM draft').get()!.pending_sha;
+  const made=h.db.get<{pending_sha:string}>('draft',{})!.pending_sha;
   expect(gh.refs.get(key)).not.toBe(made);
   // The ref update did land; only its answer was lost.
   gh.refs.set(key,made);
@@ -525,7 +525,7 @@ async function lostThenNewer(){
  await solo(started,'bob',8,'More.',revK(2));
  gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/${pull.head}`,status:502,times:1};
  await expect(started.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow();
- const made=started.db.query<{pending_sha:string,pending_rev:number},[]>('SELECT pending_sha,pending_rev FROM draft').get()!;
+ const made=started.db.get<{pending_sha:string,pending_rev:number}>('draft',{},{cols:['pending_sha','pending_rev']})!;
  expect(made.pending_sha).toMatch(/^[0-9a-f]{40}$/);
  expect(made.pending_rev).toBe(2);
  expect(gh.refs.get(key)).toBe(first);
@@ -533,7 +533,7 @@ async function lostThenNewer(){
  await solo(started,'dave',10,'Even more.',revK(3));
  return {gh,h:started,lead,pull,key,first,pending:made.pending_sha};
 }
-const draftRow=(h:StartedHub)=>h.db.query<{pushed_sha:string|null,pending_sha:string|null,pending_rev:number|null,published_rev:number|null},[]>('SELECT pushed_sha,pending_sha,pending_rev,published_rev FROM draft').get()!;
+const draftRow=(h:StartedHub)=>h.db.get<{pushed_sha:string|null,pending_sha:string|null,pending_rev:number|null,published_rev:number|null}>('draft',{},{cols:['pushed_sha','pending_sha','pending_rev','published_rev']})!;
 const published=(h:StartedHub)=>events(h,'draft.published').map(e=>e.kind==='commit'&&e.revision===2?[e.kind,e.revision,e.sha]:[e.kind,e.revision]);
 const commitPosts=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>c===`POST /repos/${repo}/git/commits`).length;
 
@@ -648,14 +648,12 @@ test('a draft revision credits its task\'s nested subtasks started before it, no
  try{
   await solo(h,'alice',7,'Fixed.',rev1);
   const d=h.hub.drafts.live(repo,6)!;
-  const r1=h.db.query<{task:number,created_at:number},[number]>('SELECT task,created_at FROM draft_revision WHERE draft=? AND n=1').get(d.id)!;
+  const r1=h.db.get<{task:number,created_at:number}>('draft_revision',{draft:d.id,n:1},{cols:['task','created_at']})!;
   // alice's attempt started at or before the revision was recorded: the subtasks start between the two.
-  const at=h.db.query<{assigned_at:number},[number]>('SELECT assigned_at FROM attempt WHERE task=? AND n=1').get(r1.task)!.assigned_at;
+  const at=h.db.get<{assigned_at:number}>('attempt',{task:r1.task,n:1})!.assigned_at;
   expect(at).toBeLessThanOrEqual(r1.created_at);
-  const sub=(parent:number,depth:number)=>Number(h.db.query<{id:number},[string,string,number,number,number]>(`INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,parent,depth)
-   VALUES (?,'issue',6,'',?,'part','done',?,?,?) RETURNING id`).get(repo,'review',at,parent,depth)!.id);
-  const ran=(task:number,login:string,account:number,at:number,work:boolean)=>h.db.run(`INSERT INTO attempt (task,n,node,account,login,assigned_at,outcome,entries)
-   VALUES (?,1,'n',?,?,?,?,?)`,[task,account,login,at,work?'done':'lost',work?2:0]);
+  const sub=(parent:number,depth:number)=>h.db.insert('task',{repo,kind:'issue',number:6,ref:'',role:'review',title:'part',state:'done',created_at:at,parent,depth}).id;
+  const ran=(task:number,login:string,account:number,at:number,work:boolean)=>h.db.insert('attempt',{task,n:1,node:'n',account,login,assigned_at:at,outcome:work?'done':'lost',entries:work?2:0});
   // A child that did no work itself, with a grandchild that did, both before revision 1: the grandchild is credited.
   const child=sub(r1.task,1),grandchild=sub(child,2);
   ran(child,'idle',20,at,false);
@@ -675,8 +673,8 @@ test('supersedes clears only the open pull requests it replaces: another fix of 
  try{
   gh.items.get(repo)!.push({number:900,title:'Fix #6: older attempt',labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:'f'.repeat(40),headRef:'kinetic/task-77'}});
   const at=Date.now()-86_400_000;
-  h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at,output,pull_url) VALUES (?,'issue',6,'main','fix','older','done',?,?,'Fixed.',?)",[repo,at,at,`https://github.com/${repo}/pull/900`]);
-  h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at,output,pull_url,merged_at) VALUES (?,'issue',6,'main','fix','merged','done',?,?,'Fixed.',?,?)",[repo,at,at,`https://github.com/${repo}/pull/899`,at]);
+  h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'fix',title:'older',state:'done',created_at:at,ended_at:at,output:'Fixed.',pull_url:`https://github.com/${repo}/pull/900`});
+  h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'fix',title:'merged',state:'done',created_at:at,ended_at:at,output:'Fixed.',pull_url:`https://github.com/${repo}/pull/899`,merged_at:at});
   const c=await node(h,'alice',7,true);
   await finish(h,c,'Consolidated.',rev1);
   await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'x',supersedes:[900]})).rejects.toThrow(`pull request https://github.com/${repo}/pull/899 (merged, legacy, no scope) already fixes`);
@@ -690,8 +688,7 @@ test('a consolidation supersedes Kinetic\'s older pull requests for the issue: i
  try{
   // An older pull request of Kinetic's for the same issue, from before drafts: open on GitHub.
   gh.items.get(repo)!.push({number:900,title:'Fix #6: older attempt',labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:'f'.repeat(40),headRef:'kinetic/task-77'}});
-  h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at,output,pull_url) VALUES (?,'issue',6,'main','fix','older','done',?,?,'Fixed.',?)",
-   [repo,Date.now()-86_400_000,Date.now()-86_400_000,`https://github.com/${repo}/pull/900`]);
+  h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'fix',title:'older',state:'done',created_at:Date.now()-86_400_000,ended_at:Date.now()-86_400_000,output:'Fixed.',pull_url:`https://github.com/${repo}/pull/900`});
   const c=await node(h,'alice',7,true);
   await finish(h,c,'Consolidated.',rev1);
   // Without supersedes the older pull request counts as the issue's: draft_status names it, nothing opens.

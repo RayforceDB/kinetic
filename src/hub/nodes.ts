@@ -7,6 +7,7 @@ import {modelsField} from './board';
 import {toolsOf} from './coordinator';
 import {provides} from '../shared/bus';
 import {isVersion,newer} from '../shared/version';
+import {ge,isNull,notNull,oneOf,type Where} from './rdb';
 
 // The board's Nodes view (HUB.md, The board): the computers that run agents for this hub. Operators
 // see every node; a signed-in person sees their own (by GitHub account); nobody else sees any, only
@@ -18,10 +19,14 @@ export {lastModelsOf};
 // The main model of each agent's latest attempt on a node that said which.
 function lastModelsOf(db:Store['db'],pin:string){
  const out=new Map<string,string>();
- for(const a of db.query<{agent:string,models:string},[string]>(`SELECT agent,models FROM attempt WHERE node=? AND agent IS NOT NULL AND models IS NOT NULL ORDER BY assigned_at DESC LIMIT 200`).all(pin))
+ for(const a of db.find<{agent:string,models:string}>('attempt',{node:pin,agent:notNull,models:notNull},{order:[['assigned_at','desc']],limit:200,cols:['agent','models','assigned_at']}))
   if(!out.has(a.agent)){const m=mainModel(modelsField(a.models).models);if(m)out.set(a.agent,m)}
  return out;
 }
+// SQLite's lower(): ASCII only.
+const lower=(s:string)=>s.replace(/[A-Z]/g,c=>c.toLowerCase());
+// json_extract(data,'$.connected')=1: true reads as 1.
+const connectedEvent=(d:Record<string,unknown>)=>d.connected===1||d.connected===true;
 // What a node said of its updates (ready's update), or null when its kinetic is too old to say.
 const updateOf=(detail:Record<string,unknown>)=>{const u=detail.update as Record<string,unknown>|undefined;return u&&typeof u==='object'&&!Array.isArray(u)?u:null};
 export function nodes(store:Store,access:Access,online:()=>Set<string>,latest:()=>string|null=()=>null){
@@ -29,20 +34,34 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>,latest:()
  type Row={pin:string,account:number|null,login:string|null,agents:number,projects:string,online:number,seen_at:number,detail:string,connected_at:number|null,hold:number,device:string|null,
   replaced_by:string|null,replaced_at:number|null,forgotten_at:number|null};
  // The name the node was paired with, by its key's fingerprint.
- const devices=()=>new Map(db.query<{public_key:string,name:string|null},[]>('SELECT public_key,name FROM device_pair_keys').all().map(d=>[keyFingerprint(d.public_key),d.name]));
- const rows=(where:string,...args:(string|number)[])=>{const names=devices();return db.query<Row,(string|number)[]>(`SELECT n.* FROM node n ${where}`).all(...args).map(r=>({...r,device:names.get(r.pin)??null}))};
+ const devices=()=>new Map(db.find<{public_key:string,name:string|null}>('device_pair_keys',{},{cols:['public_key','name']}).map(d=>[keyFingerprint(d.public_key),d.name]));
  // A stable order, so cards do not jump as nodes report in: online ones by owner and name (their
  // seen_at moves with every message), then offline ones by when they were last seen.
- const ORDER="ORDER BY n.online DESC, CASE WHEN n.online=1 THEN lower(coalesce(n.login,'')) END, CASE WHEN n.online=1 THEN lower(coalesce(json_extract(n.detail,'$.name'),'')) END, CASE WHEN n.online=0 THEN n.seen_at END DESC, n.pin LIMIT 500";
+ const nameOf=(detail:string)=>{let v:unknown;try{v=JSON.parse(detail)?.name}catch{v=null}return v==null?'':typeof v==='string'?v:JSON.stringify(v)};
+ const cmp=(a:string|number|null,b:string|number|null)=>a===b?0:a===null?-1:b===null?1:a<b?-1:1;
+ function ordered(rs:Row[]){
+  const key=(r:Row)=>({online:r.online,login:r.online===1?lower(r.login??''):null,name:r.online===1?lower(nameOf(r.detail)):null,seen:r.online===0?r.seen_at:null});
+  const keys=new Map(rs.map(r=>[r,key(r)]));
+  return rs.sort((x,y)=>{const a=keys.get(x)!,b=keys.get(y)!;return cmp(b.online,a.online)||cmp(a.login,b.login)||cmp(a.name,b.name)||cmp(b.seen,a.seen)||cmp(x.pin,y.pin)}).slice(0,500);
+ }
+ const rows=(where:Where,order=false)=>{const names=devices(),rs=db.find<Row>('node',where);return (order?ordered(rs):rs).map(r=>({...r,device:names.get(r.pin)??null}))};
+ // attempt JOIN task: each attempt with the columns of its task (an attempt without one is left out).
+ const withTasks=(as:Record<string,any>[],cols:string[])=>{
+  const ts=new Map(db.find('task',{id:oneOf([...new Set(as.map(a=>a.task as number))])},{cols:['id',...cols]}).map(t=>[t.id,Object.fromEntries(cols.map(c=>[c,t[c]]))]));
+  return as.filter(a=>ts.has(a.task)).map(a=>({a,t:ts.get(a.task)!}));
+ };
  const may=(who:Who,r:{account:number|null})=>access.operator(who)||(who.kind==='person'&&who.account!==null&&r.account===who.account);
- const usage=(pin:string,since:number)=>db.query<{input_tokens:number,output_tokens:number,cost_usd:number,attempts:number},[string,number]>(`SELECT coalesce(sum(input_tokens),0) AS input_tokens,
-  coalesce(sum(output_tokens),0) AS output_tokens,round(coalesce(sum(cost_usd),0),6) AS cost_usd,COUNT(*) AS attempts FROM attempt WHERE node=? AND assigned_at>=?`).get(pin,since)!;
+ const usage=(pin:string,since:number)=>{
+  const u=db.one<{input_tokens:number,output_tokens:number,cost_usd:number,attempts:number}>(`(select {from: $attempt where: (and (== node @pin) (>= assigned_at @since))
+   input_tokens: (sum input_tokens) output_tokens: (sum output_tokens) cost_usd: (sum cost_usd) attempts: (count node)})`,{pin,since})!;
+  return {...u,cost_usd:Number(u.cost_usd.toFixed(6))};
+ };
  const lastModels=(pin:string)=>lastModelsOf(db,pin);
  // The version it ran before this one, and when it came back on this one: the last week's connections.
  function lastUpdate(pin:string,version:string|null){
   if(!isVersion(version))return null;
-  const seen=db.query<{ts:number,v:string|null},[string,number]>(`SELECT ts,json_extract(data,'$.version') AS v FROM event WHERE subject=? AND type='node.ready'
-   AND json_extract(data,'$.connected')=1 AND ts>=? ORDER BY seq DESC LIMIT 50`).all(pin,store.now()-7*day);
+  const seen=db.find<{ts:number,data:string}>('event',{subject:pin,type:'node.ready',ts:ge(store.now()-7*day)},{order:[['seq','desc']],cols:['seq','ts','data']})
+   .map(e=>({ts:e.ts,d:JSON.parse(e.data) as Record<string,unknown>})).filter(e=>connectedEvent(e.d)).slice(0,50).map(e=>({ts:e.ts,v:(e.d.version??null) as string|null}));
   let at:number|null=null;
   for(const e of seen){
    if(e.v===version){at=e.ts;continue}
@@ -52,14 +71,15 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>,latest:()
  }
  function card(r:Row){
   const now=store.now(),detail=JSON.parse(r.detail||'{}') as Record<string,unknown>;
-  const running=db.query<Record<string,unknown>,[string]>(`SELECT a.task,a.n AS attempt,a.agent,a.models,a.tier,a.effort,a.effort_unsupported,a.assigned_at AS since,t.repo,t.number,t.kind,t.title,t.role,t.state,
-   a.input_tokens,a.output_tokens,a.cost_usd FROM attempt a JOIN task t ON t.id=a.task WHERE a.node=? AND a.outcome IS NULL ORDER BY a.assigned_at`).all(r.pin).map(a=>({...a,...modelsField(a.models)}));
+  const running=withTasks(db.find('attempt',{node:r.pin,outcome:isNull},{order:'assigned_at'}),['repo','number','kind','title','role','state'])
+   .map(({a,t})=>({task:a.task,attempt:a.n,agent:a.agent,models:a.models,tier:a.tier,effort:a.effort,effort_unsupported:a.effort_unsupported,since:a.assigned_at,...t,
+    input_tokens:a.input_tokens,output_tokens:a.output_tokens,cost_usd:a.cost_usd})).map(a=>({...a,...modelsField(a.models)}));
   // Each agent CLI as the node reports it (model: the one its owner chose, 'default' when the CLI
   // decides), with last_model: what its latest attempt here actually ran on.
   const last=lastModels(r.pin);
   const agents_detail=(Array.isArray(detail.agents_detail)?detail.agents_detail:[]).map((a:Record<string,unknown>)=>({...a,last_model:typeof a?.name==='string'?last.get(a.name)??null:null}));
-  const outcomes=Object.fromEntries(db.query<{outcome:string,n:number},[string,number]>(`SELECT outcome,COUNT(*) AS n FROM attempt WHERE node=? AND ended_at>=? AND outcome IS NOT NULL GROUP BY outcome`)
-   .all(r.pin,now-7*day).map(x=>[x.outcome,x.n]));
+  const outcomes:Record<string,number>={};
+  for(const x of db.find<{outcome:string}>('attempt',{node:r.pin,ended_at:ge(now-7*day),outcome:notNull},{cols:['outcome']}))outcomes[x.outcome]=(outcomes[x.outcome]??0)+1;
   const d=new Date(now);d.setUTCHours(0,0,0,0);
   // Connected: its socket is open now (the table can lag a hub restart).
   const connected=online().has(r.pin);
@@ -83,24 +103,25 @@ export function nodes(store:Store,access:Access,online:()=>Set<string>,latest:()
   // replaced: also the nodes replaced by a reinstall or forgotten (hidden by default).
   list(who:Who,opts:{replaced?:boolean}={}){
    if(who.kind==='anonymous')return null;
-   const all=rows(opts.replaced?ORDER:`WHERE n.replaced_by IS NULL AND n.forgotten_at IS NULL ${ORDER}`).filter(r=>may(who,r)).map(card);
+   const all=rows(opts.replaced?{}:{replaced_by:null,forgotten_at:null},true).filter(r=>may(who,r)).map(card);
    return {nodes:all,operator:access.operator(who)};
   },
   // One node with its history: attempts it ran and what happened to it (connected, lost, held).
   get(who:Who,pin:string){
-   const r=rows('WHERE n.pin=?',pin)[0];
+   const r=rows({pin})[0];
    if(!r||!may(who,r))return null;
-   const attempts=db.query<Record<string,unknown>,[string]>(`SELECT a.task,a.n AS attempt,a.agent,a.models,a.tier,a.effort,a.effort_unsupported,a.assigned_at,a.ended_at,a.outcome,a.reason,a.input_tokens,a.output_tokens,a.cost_usd,
-    t.repo,t.number,t.kind,t.title,t.role FROM attempt a JOIN task t ON t.id=a.task WHERE a.node=? ORDER BY a.assigned_at DESC LIMIT 100`).all(pin)
+   const attempts=withTasks(db.find('attempt',{node:pin},{order:[['assigned_at','desc']]}),['repo','number','kind','title','role']).slice(0,100)
+    .map(({a,t})=>({task:a.task,attempt:a.n,agent:a.agent,models:a.models,tier:a.tier,effort:a.effort,effort_unsupported:a.effort_unsupported,assigned_at:a.assigned_at,ended_at:a.ended_at,
+     outcome:a.outcome,reason:a.reason,input_tokens:a.input_tokens,output_tokens:a.output_tokens,cost_usd:a.cost_usd,...t}) as Record<string,unknown>)
     // Why an attempt failed may quote the workspace: only for those who see the task.
     .map(a=>({...a,...modelsField(a.models),reason:a.outcome==='failed'&&!access.seesTask(who,Number(a.task))?null:a.reason}));
-   const history=db.query<{seq:number,ts:number,type:string,data:string},[string]>(`SELECT seq,ts,type,data FROM event WHERE subject=?1
-    AND (type IN ('node.lost','node.held','node.released','node.update','node.replaced','node.forgotten') OR (type='node.ready' AND json_extract(data,'$.connected')=1)) ORDER BY seq DESC LIMIT 100`).all(pin)
-    .map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:JSON.parse(e.data)}));
+   const history=db.find<{seq:number,ts:number,type:string,data:string}>('event',{subject:pin,type:oneOf(['node.lost','node.held','node.released','node.update','node.replaced','node.forgotten','node.ready'])},
+    {order:[['seq','desc']],cols:['seq','ts','type','data']})
+    .map(e=>({seq:e.seq,ts:e.ts,type:e.type,data:JSON.parse(e.data)})).filter(e=>e.type!=='node.ready'||connectedEvent(e.data)).slice(0,100);
    // mine: the viewer owns it (they may forget it, as operators may).
    return {node:card(r),attempts,history,operator:access.operator(who),mine:who.kind==='person'&&who.account!==null&&r.account===who.account};
   },
-  owner:(pin:string)=>db.query<{account:number|null},[string]>('SELECT account FROM node WHERE pin=?').get(pin)?.account??null,
+  owner:(pin:string)=>db.get<{account:number|null}>('node',{pin},{cols:['account']})?.account??null,
  };
 }
 export type Nodes=ReturnType<typeof nodes>;

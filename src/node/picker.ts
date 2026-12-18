@@ -1,7 +1,7 @@
 // Choosing projects, the same in the setup and the dashboard: every project on the hub, or the ones
 // ticked in a list the hub serves (/api/v1/projects), filtered as you type. A name that is not on
 // the list yet (owner/name) can be added. Pure state, keys and drawing; the caller fetches and saves.
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import {changeScope,isRepo,projectScope,type Scope} from './project-scope';
 import {clean,fit,type Seg} from './screen';
 import type {Styles} from './theme';
@@ -69,7 +69,7 @@ export function pickerKey(p:Picker,k:Key):{p:Picker,action?:'done'|'cancel'}{
  }
 }
 /** Saves the choice and returns the scope now in force. */
-export function applyPicker(db:Database,p:Picker):Scope{
+export function applyPicker(db:Rdb,p:Picker):Scope{
  if(p.all||!p.chosen.length)return changeScope(db,'all');
  changeScope(db,'all');return changeScope(db,'add',p.chosen);
 }

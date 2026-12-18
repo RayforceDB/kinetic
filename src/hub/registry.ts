@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import {ci,noneOf,type Rdb} from './rdb';
 import type {GitHubApp} from './github-app';
 
 // The projects registry: every repository the Kinetic GitHub App is installed
@@ -21,66 +21,47 @@ export type SyncSummary={installations:number,repositories:number,active:number,
 const PAGE=100,MAX_PAGES=100;
 export const repoName=/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 
-export function initProjects(db:Database){
- db.exec(`
-  CREATE TABLE IF NOT EXISTS projects (
-   repo_id INTEGER PRIMARY KEY,
-   full_name TEXT NOT NULL,
-   installation_id INTEGER NOT NULL,
-   active INTEGER NOT NULL,
-   synced_at INTEGER NOT NULL
-  ) STRICT;
-  CREATE INDEX IF NOT EXISTS projects_active ON projects (active, full_name);
- `);
- // paused came in 1.3.0 (schema version 23), added the same way here, so both make the same table.
- if(!db.query<{name:string},[]>('PRAGMA table_info(projects)').all().some(c=>c.name==='paused'))db.run('ALTER TABLE projects ADD COLUMN paused INTEGER NOT NULL DEFAULT 0');
- // watch_ci came in 1.3.0 (schema version 25) the same way: whether the default branch's checks are watched.
- if(!db.query<{name:string},[]>('PRAGMA table_info(projects)').all().some(c=>c.name==='watch_ci'))db.run('ALTER TABLE projects ADD COLUMN watch_ci INTEGER NOT NULL DEFAULT 0');
- // autofill came in 1.6.0 (schema version 29) the same way: whether the hub fills free agents from the project's backlog (on).
- if(!db.query<{name:string},[]>('PRAGMA table_info(projects)').all().some(c=>c.name==='autofill'))db.run('ALTER TABLE projects ADD COLUMN autofill INTEGER NOT NULL DEFAULT 1');
-}
 // Whether the hub fills free agents from a project's backlog by itself (HUB.md, Auto-fill): on unless an operator turned it off.
-export const autofills=(db:Database,repo:string)=>hasProjects(db)&&!!db.query('SELECT 1 FROM projects WHERE lower(full_name)=lower(?) AND active=1 AND autofill=1').get(repo);
-export function setAutofill(db:Database,repo:string,on:boolean):{repo:string,changed:boolean}|null{
- initProjects(db);
- const p=db.query<{repo_id:number,full_name:string,autofill:number},[string]>('SELECT repo_id,full_name,autofill FROM projects WHERE lower(full_name)=lower(?) AND active=1 ORDER BY repo_id LIMIT 1').get(repo);
+export const autofills=(db:Rdb,repo:string)=>db.exists('projects',{full_name:ci(repo),active:1,autofill:1});
+// The active project of that name (the lowest repo_id, should two share it).
+const named=<T>(db:Rdb,repo:string,cols:string[])=>db.get<T>('projects',{full_name:ci(repo),active:1},{order:'repo_id',cols});
+export function setAutofill(db:Rdb,repo:string,on:boolean):{repo:string,changed:boolean}|null{
+ const p=named<{repo_id:number,full_name:string,autofill:number}>(db,repo,['repo_id','full_name','autofill']);
  if(!p)return null;
  if((p.autofill===1)===on)return {repo:p.full_name,changed:false};
- db.run('UPDATE projects SET autofill=? WHERE repo_id=?',[on?1:0,p.repo_id]);
+ db.update('projects',{repo_id:p.repo_id},{autofill:on?1:0});
  return {repo:p.full_name,changed:true};
 }
 // Whether the operators asked the hub to watch a project's default branch's checks (HUB.md, Reviews and checks).
-export const watchesCi=(db:Database,repo:string)=>hasProjects(db)&&!!db.query('SELECT 1 FROM projects WHERE lower(full_name)=lower(?) AND active=1 AND watch_ci=1').get(repo);
-export function setWatchCi(db:Database,repo:string,on:boolean):{repo:string,changed:boolean}|null{
- initProjects(db);
- const p=db.query<{repo_id:number,full_name:string,watch_ci:number},[string]>('SELECT repo_id,full_name,watch_ci FROM projects WHERE lower(full_name)=lower(?) AND active=1 ORDER BY repo_id LIMIT 1').get(repo);
+export const watchesCi=(db:Rdb,repo:string)=>db.exists('projects',{full_name:ci(repo),active:1,watch_ci:1});
+export function setWatchCi(db:Rdb,repo:string,on:boolean):{repo:string,changed:boolean}|null{
+ const p=named<{repo_id:number,full_name:string,watch_ci:number}>(db,repo,['repo_id','full_name','watch_ci']);
  if(!p)return null;
  if((p.watch_ci===1)===on)return {repo:p.full_name,changed:false};
- db.run('UPDATE projects SET watch_ci=? WHERE repo_id=?',[on?1:0,p.repo_id]);
+ db.update('projects',{repo_id:p.repo_id},{watch_ci:on?1:0});
  return {repo:p.full_name,changed:true};
 }
 export type ProjectsDefault='active'|'paused';
-const hasProjects=(db:Database)=>!!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projects'").get();
-// The registered projects an operator paused, lowercase. Empty before the registry exists.
-export function pausedRepos(db:Database):Set<string>{
- if(!hasProjects(db))return new Set();
- return new Set(db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1 AND paused=1').all().map(r=>r.full_name.toLowerCase()));
+// The registered projects an operator paused, lowercase.
+export function pausedRepos(db:Rdb):Set<string>{
+ return new Set(db.find<{full_name:string}>('projects',{active:1,paused:1},{cols:['full_name']}).map(r=>r.full_name.toLowerCase()));
 }
-export const isPaused=(db:Database,repo:string)=>hasProjects(db)&&!!db.query('SELECT 1 FROM projects WHERE lower(full_name)=lower(?) AND active=1 AND paused=1').get(repo);
+export const isPaused=(db:Rdb,repo:string)=>db.exists('projects',{full_name:ci(repo),active:1,paused:1});
 // Every registered project with the operators' switch, by name.
 export type ProjectState={repo:string,active:boolean,installationId:number,watchCi:boolean,autofill:boolean};
-export function projectStates(db:Database):ProjectState[]{
- initProjects(db);
- return db.query<{repo:string,paused:number,watchCi:number,autofill:number,installationId:number},[]>('SELECT full_name AS repo,paused,watch_ci AS watchCi,autofill,installation_id AS installationId FROM projects WHERE active=1 ORDER BY lower(full_name),repo_id').all()
-  .map(r=>({repo:r.repo,active:r.paused===0,installationId:r.installationId,watchCi:r.watchCi===1,autofill:r.autofill===1}));
+export function projectStates(db:Rdb):ProjectState[]{
+ // By lower(full_name), then repo_id.
+ const cmp=(a:string,b:string)=>a<b?-1:a>b?1:0;
+ return db.find<{repo_id:number,full_name:string,paused:number,watch_ci:number,autofill:number,installation_id:number}>('projects',{active:1},{order:'repo_id'})
+  .sort((a,b)=>cmp(a.full_name.toLowerCase(),b.full_name.toLowerCase()))
+  .map(r=>({repo:r.full_name,active:r.paused===0,installationId:r.installation_id,watchCi:r.watch_ci===1,autofill:r.autofill===1}));
 }
 // Sets the switch of a registered project: its name as registered and whether it changed; null when it is not one.
-export function setPaused(db:Database,repo:string,paused:boolean):{repo:string,changed:boolean}|null{
- initProjects(db);
- const p=db.query<{repo_id:number,full_name:string,paused:number},[string]>('SELECT repo_id,full_name,paused FROM projects WHERE lower(full_name)=lower(?) AND active=1 ORDER BY repo_id LIMIT 1').get(repo);
+export function setPaused(db:Rdb,repo:string,paused:boolean):{repo:string,changed:boolean}|null{
+ const p=named<{repo_id:number,full_name:string,paused:number}>(db,repo,['repo_id','full_name','paused']);
  if(!p)return null;
  if((p.paused===1)===paused)return {repo:p.full_name,changed:false};
- db.run('UPDATE projects SET paused=? WHERE repo_id=?',[paused?1:0,p.repo_id]);
+ db.update('projects',{repo_id:p.repo_id},{paused:paused?1:0});
  return {repo:p.full_name,changed:true};
 }
 
@@ -88,6 +69,8 @@ const id=(v:unknown):v is number=>Number.isSafeInteger(v)&&(v as number)>0;
 const record=(v:unknown):Record<string,unknown>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:null;
 
 type Seen={repoId:number,fullName:string,installationId:number,active:boolean};
+// What GitHub's listing changes in a registered repository; paused stays the operators'.
+const changed=['full_name','installation_id','active','synced_at'];
 
 // Pages through a list endpoint until a short page, or the stated total.
 async function pages<T>(fetchPage:(page:number)=>Promise<{items:unknown[],total?:number}>,check:(item:unknown)=>T):Promise<T[]>{
@@ -130,56 +113,50 @@ async function reachable(app:GitHubApp):Promise<{installations:number,repos:Seen
 // Reads everything first, so a failed listing changes nothing rather than
 // deactivating the repositories it did not reach.
 // paused: whether a repository registered for the first time starts paused (the hub's default).
-export async function syncProjects(db:Database,app:GitHubApp,now=Date.now(),paused=false):Promise<SyncSummary&{added:string[],removed:string[]}>{
- initProjects(db);
+export async function syncProjects(db:Rdb,app:GitHubApp,now=Date.now(),paused=false):Promise<SyncSummary&{added:string[],removed:string[]}>{
  const {installations,repos}=await reachable(app);
- const active=()=>new Set(db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1').all().map(r=>r.full_name));
+ const active=()=>new Set(db.find<{full_name:string}>('projects',{active:1},{cols:['full_name']}).map(r=>r.full_name));
  const before=active();
- const summary=db.transaction(()=>{
-  const upsert=db.prepare(`INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at,paused) VALUES (?,?,?,?,?,${paused?1:0})
-   ON CONFLICT (repo_id) DO UPDATE SET full_name=excluded.full_name,installation_id=excluded.installation_id,
-   active=excluded.active,synced_at=excluded.synced_at`);
+ const summary=db.tx(()=>{
   const seen=new Set<number>();
   for(const r of repos){
    // Should GitHub list one repository twice, any inactive listing wins.
-   if(seen.has(r.repoId)&&!r.active)db.run('UPDATE projects SET active=0 WHERE repo_id=?',[r.repoId]);
+   if(seen.has(r.repoId)&&!r.active)db.update('projects',{repo_id:r.repoId},{active:0});
    if(seen.has(r.repoId))continue;
    seen.add(r.repoId);
-   upsert.run(r.repoId,r.fullName,r.installationId,r.active?1:0,now);
+   db.upsert('projects',{repo_id:r.repoId,full_name:r.fullName,installation_id:r.installationId,active:r.active?1:0,synced_at:now,paused:paused?1:0},changed);
   }
   // Unreachable repositories keep their row, and synced_at stays the time they were last seen.
-  let deactivated=0;
-  for(const {repo_id} of db.query<{repo_id:number},[]>('SELECT repo_id FROM projects WHERE active=1').all())
-   if(!seen.has(repo_id))deactivated+=db.run('UPDATE projects SET active=0 WHERE repo_id=?',[repo_id]).changes;
-  const active=db.query<{n:number},[]>('SELECT COUNT(*) AS n FROM projects WHERE active=1').get()!.n;
+  const deactivated=db.update('projects',{active:1,repo_id:noneOf([...seen])},{active:0});
+  const active=db.count('projects',{active:1});
   return {installations,repositories:seen.size,active,deactivated};
- }).immediate();
+ });
  const after=active();
  return {...summary,added:[...after].filter(r=>!before.has(r)),removed:[...before].filter(r=>!after.has(r))};
 }
 
 // Applies what an installation webhook says about repositories; returns the ones whose activity changed.
-export function applyRepos(db:Database,installationId:number,repos:{id:number,full_name:string,private?:boolean}[],present:boolean,now=Date.now(),paused=false){
- initProjects(db);
+export function applyRepos(db:Rdb,installationId:number,repos:{id:number,full_name:string,private?:boolean}[],present:boolean,now=Date.now(),paused=false){
  const added:string[]=[],removed:string[]=[];
  for(const r of repos){
   if(!id(r.id)||!repoName.test(r.full_name))continue;
-  const was=db.query<{active:number},[number]>('SELECT active FROM projects WHERE repo_id=?').get(r.id)?.active===1;
+  const was=db.get<{active:number}>('projects',{repo_id:r.id},{cols:['active']})?.active===1;
   const active=present&&r.private===false;
-  db.run(`INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at,paused) VALUES (?,?,?,?,?,?)
-   ON CONFLICT (repo_id) DO UPDATE SET full_name=excluded.full_name,installation_id=excluded.installation_id,active=excluded.active,synced_at=excluded.synced_at`,
-   [r.id,r.full_name,installationId,active?1:0,now,paused?1:0]);
+  db.upsert('projects',{repo_id:r.id,full_name:r.full_name,installation_id:installationId,active:active?1:0,synced_at:now,paused:paused?1:0},changed);
   if(active&&!was)added.push(r.full_name);
   if(!active&&was)removed.push(r.full_name);
  }
  return {added,removed};
 }
-export function dropInstallation(db:Database,installationId:number){
- initProjects(db);
- return db.query<{full_name:string},[number]>('UPDATE projects SET active=0 WHERE installation_id=? AND active=1 RETURNING full_name').all(installationId).map(r=>r.full_name);
+export function dropInstallation(db:Rdb,installationId:number){
+ return db.tx(()=>{
+  const names=db.find<{full_name:string}>('projects',{installation_id:installationId,active:1},{order:'repo_id',cols:['repo_id','full_name']}).map(r=>r.full_name);
+  db.update('projects',{installation_id:installationId,active:1},{active:0});
+  return names;
+ });
 }
 
-export function listProjects(db:Database):Project[]{
- initProjects(db);
- return db.query<Project,[]>('SELECT repo_id AS repoId,full_name AS fullName,installation_id AS installationId FROM projects WHERE active=1 ORDER BY full_name,repo_id').all();
+export function listProjects(db:Rdb):Project[]{
+ return db.find<{repo_id:number,full_name:string,installation_id:number}>('projects',{active:1},{order:[['full_name','asc'],['repo_id','asc']],cols:['repo_id','full_name','installation_id']})
+  .map(r=>({repoId:r.repo_id,fullName:r.full_name,installationId:r.installation_id}));
 }

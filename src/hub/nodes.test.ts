@@ -10,7 +10,7 @@ async function world(){
  const fake=fakeGitHub();
  fake.addRepo(7,{id:100,full_name:repo});
  const h=await startHub({fake,operators:['Boss']});
- h.db.run('INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (100,?,7,1,0)',[repo]);
+ h.db.insert('projects',{repo_id:100,full_name:repo,installation_id:7,active:1,synced_at:0});
  h.hub.coord.addProject(repo);
  const mine=h.pairNode({login:'worker',id:501,name:'laptop'}),theirs=h.pairNode({login:'other',id:502});
  const a=await h.connect(mine),b=await h.connect(theirs);
@@ -82,7 +82,7 @@ test('operators hold a node (no new work) and release what it runs back to the q
   await boss.request('node.hold',{pin:mine.pin,hold:true});
   expect(await boss.request('node.release',{pin:mine.pin})).toEqual({pin:mine.pin,released:[{task:id2,attempt:1}]});
   expect(await a.next('task.cancel')).toEqual({task:String(id2),attempt:1,reason:'handoff: released by an operator'});
-  expect(h.db.query('SELECT state FROM task WHERE id=?').get(id2)).toMatchObject({state:expect.stringMatching(/open|assigned/)});
+  expect(h.db.get('task',{id:id2},{cols:['state']})).toMatchObject({state:expect.stringMatching(/open|assigned/)});
   const detail=await boss.request('node.get',{pin:mine.pin});
   expect(detail.history.map((e:any)=>e.type)).toContain('node.released');
   expect(detail.attempts[0]).toMatchObject({task:id2,outcome:'yield',reason:'released by an operator'});

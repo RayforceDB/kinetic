@@ -214,6 +214,58 @@ feedback for Rayforce.
 - Thread and memory model of an embedded Rayforce inside Bun: one context,
   owned by the hub's event loop.
 
+## Spike results (2026-12-17, local stand, prod copy)
+
+Prod copy: 881 MB, schema 31; `event` 375,107 rows (832 MB, of which
+`task.journal` 692 MB), `journal` 281k, `task` 2,064, `attempt` 2,571,
+`room` 1,972, `item` 419; the rest tiny. Peak write rate on prod: 119 events
+in one second, 1,256 in one minute. Rayforce 3.6.0 built from source
+(the published Linux archive needs glibc 2.38; the hub image is Debian 12,
+2.36), in process through Bun FFI (`src/hub/ray.ts`, from teneral).
+
+| Measure | Result |
+| --- | --- |
+| One-time import of every table from SQLite (migration only) | 1.4 s |
+| Task by id / attempts of a task | 0.03 / 0.02 ms |
+| Events after a seq (100) | 0.25 ms |
+| Events grouped by type (375k rows) | 3.2 ms |
+| `.json.get` one field over every event (832 MB JSON) | 1.15 s |
+| Bind one row and upsert it into `task` in place | 0.025 ms |
+| AOF append + commit (fsync), one per write | 5.1 ms |
+| SQLite WAL commit as the hub runs it today (`synchronous=FULL`) | 5.3 ms |
+| AOF, one commit per 10 writes | 0.5 ms per write |
+| Checkpoint every table splayed to disk | 3.8 s, 803 MB |
+| Open the saved tables (mapped): the hub's start | 9 ms |
+
+Durability costs what it costs SQLite now: the disk's fsync. Group commit
+(one fsync per event-loop turn) is available if the write rate needs it.
+
+**Layout on disk.** The database is Rayforce's own on-disk tables under one
+root with one `.sym`; nothing is loaded at start, tables are mapped.
+
+- **State** (task, attempt, item, draft, room, node, token, rule, edge, gate
+  and the rest): splayed tables. Mapped at start; an `upsert`, `update` or
+  `delete` moves the table to memory and leaves the files as they were
+  (checked: a mapped splayed table takes in-place upserts); a checkpoint
+  writes it back with `.db.splayed.set`, atomic per table.
+- **History** (`event`, `journal`): parted by day. Past days are immutable
+  partitions on disk; the current day is the live tail in memory (`insert
+  'event day rows`); at the day's end the tail is written as its partition
+  and the table is reopened. `task.journal` (692 of 832 MB of events) is
+  never held in memory beyond its day.
+
+**Durability: AOF, not `.log`.** Rayforce's `.log` journal treats a torn
+tail as fatal (`badtail`, manual recovery), which a hub that loses power
+mid-write must not need. The AOF C API (`ray_aof_*`) is made for embedders:
+explicit commit barriers with fsync, a torn uncommitted tail truncated on
+open, CRC on committed data. The hub appends one record per `write()` (its
+row operations, as data) and commits. The AOF covers what is not on disk
+yet: state changed since the last checkpoint and the current day's history.
+A checkpoint (state tables saved) and a day's rollover record the AOF
+position they include; at start the hub maps the tables and applies the AOF
+after that position. A new AOF directory starts at each checkpoint, so old
+ones are deleted whole.
+
 ## What it costs, and the risks
 
 - It touches the core: backlog, auto-fill, pipeline, drafts, `pr_status`.
@@ -231,30 +283,33 @@ feedback for Rayforce.
 
 ## Rollout
 
-0. **Spike.** Pin Rayforce as teneral does (`brain/engines.json`, sha256 of a
-   release) and load it in the hub with FFI. Copy the prod database into
-   Rayforce tables, then measure: a sync journal entry per hub write (the
-   hub's write rate at its busiest), upsert by key, snapshot and replay time,
-   `ready` per event, memory. Check that snapshot load and replay work in an
-   embedded runtime, not only behind the server's `-L`. Go or no-go on
-   numbers.
-1. **Tables and the journal beside SQLite.** Every `write()` also writes its
-   rows as one journal entry into Rayforce; tests and prod compare the two
-   after each write and after a restart's replay. Reads move module by
-   module, the graph first (`edge`, `gate`, MCP `graph`, the board's item
-   graph).
-2. **The switch.** One-time import of the prod database, a snapshot, then
-   SQLite is removed from the hub; later from the node.
-3. **The lead links.** `link`/`unlink`, cross-repo `blocks`, epics with
-   `part-of`.
-4. **Readiness from rules.** Datalog `ready` and `accounted` beside the
-   backlog, the difference logged until it is empty on prod for a week.
-5. **Planned tasks.** Rules expand the graph; auto-fill assigns ready tasks;
-   the backlog becomes a view of the frontier. Then delete the per-case
-   derivation in `backlog.ts` and the bookkeeping (`rule_task`, `pending_*`,
-   `backlog_turn`) the graph replaces.
+Done on the branch `rayforce-store` (2026-12-17):
 
-Steps 3 to 5 need only step 1's graph tables, not the whole switch.
+0. **Spike**: above.
+1. **Storage on Rayforce, SQLite gone** (the hub and the node): `src/shared/rdb.ts`
+   (transactions with undo, AOF synced per transaction, checkpoints staged and
+   made durable with one syncfs, the event log kept by day, flock on the
+   database), the whole hub and node ported (design/rdb-guide.md), SQLite files
+   imported once at first start, `kinetic-hub` commands through the running hub,
+   `kinetic` commands beside a running node on a copy, packaging building
+   Rayforce from the pinned source. A test kills a writing process and checks
+   the database holds exactly what was committed; the whole suite also runs
+   with every database on disk (`KINETIC_RDB_TEST_DIR`).
+2. **The lead links**: `link`/`unlink`/`graph`, cross-repo `blocks`, cycles
+   refused, the backlog accounting for a held item as `blocked`; the edges the
+   hub's tables already say are read as derived edges, not written twice.
+
+Next:
+
+3. **Gates** as vertices: a person's answer, checks at a head, a hold, a time,
+   so `held_by` names everything an item waits on, not only `blocks` edges
+   (the backlog already accounts for these itself: `held`, `asked`, `decided`).
+4. **Readiness from rules**: Datalog `ready` and `accounted` beside the
+   backlog's own derivation, the difference logged until it is empty on prod
+   for a week.
+5. **Planned tasks**: rules expand the graph one step ahead; auto-fill assigns
+   ready tasks; the backlog becomes a view of the frontier; then the per-case
+   derivation in `backlog.ts` goes.
 
 ## Open questions
 

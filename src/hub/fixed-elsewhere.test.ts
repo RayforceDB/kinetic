@@ -1,4 +1,5 @@
 import {test,expect} from 'bun:test';
+import {oneOf} from './rdb';
 import {createToken} from './tokens';
 import {fakeGitHub,give,startHub,type StartedHub} from './testing';
 
@@ -7,20 +8,20 @@ import {fakeGitHub,give,startHub,type StartedHub} from './testing';
 // so taken as a fix) that a person confirmed is partial work, with a reason, by compare-and-set (issue #99).
 
 const repo='octo/project',user={id:42,login:'maintainer'};
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
 const fix=diff('src/a.ts','export const a=1;','export const a=2;');
 const testsOnly=diff('test/a.test.ts','old','new');
 const pull=(n:number,at=repo)=>`https://github.com/${at}/pull/${n}`;
 type Row={id:number,scope:string|null,pull_url:string|null,merged_at:number|null,closed_at:number|null,draft:number|null,state:string};
-const row=(h:StartedHub,id:number)=>h.db.query<Row,[number]>('SELECT id,scope,pull_url,merged_at,closed_at,draft,state FROM task WHERE id=?').get(id)!;
+const row=(h:StartedHub,id:number)=>h.db.get<Row>('task',{id},{cols:['id','scope','pull_url','merged_at','closed_at','draft','state']})!;
 
 // A finished task on issue #6 with a pull request opened before scopes existed (task.scope null), recent
 // enough that retention kept its patch.
 function legacy(h:StartedHub,patch:string,n:number,o:{merged?:boolean,closed?:boolean,scope?:string,repo?:string,number?:number}={}){
  const t=h.hub.coord.open({repo:o.repo??repo,kind:'issue',number:o.number??6,ref:'main',role:'fix',title:'Crash on empty input'});
- h.db.run(`UPDATE task SET state='done',patch=?,output='Done.',pull_url=?,scope=?,merged_at=?,closed_at=?,published_at=?,ended_at=? WHERE id=?`,
-  [patch,pull(n,o.repo),o.scope??null,o.merged?5:null,o.closed?6:null,h.hub.store.now(),h.hub.store.now(),t.id]);
+ h.db.update('task',{id:t.id},{state:'done',patch,output:'Done.',pull_url:pull(n,o.repo),scope:o.scope??null,merged_at:o.merged?5:null,closed_at:o.closed?6:null,
+  published_at:h.hub.store.now(),ended_at:h.hub.store.now()});
  return t.id;
 }
 
@@ -80,7 +81,7 @@ test('draft_status lists every Kinetic pull request that fixes the issue; a corr
   const audit={task:String(tests),repo,number:6,pull_url:pull(2930),from:null,to,why:'Confirmed on GitHub: #2930 adds tests only.',by:{token:'boss-token',scope:'operator'}};
   expect(events(h,'task.scope_corrected')).toEqual([{subject:String(tests),...audit}]);
   expect(events(h,'action.task_scope_correct')).toEqual([{subject:String(tests),...audit}]);
-  expect(h.db.query("SELECT public FROM event WHERE type IN ('task.scope_corrected','action.task_scope_correct')").all()).toEqual([{public:0},{public:0}]);
+  expect(h.db.find('event',{type:oneOf(['task.scope_corrected','action.task_scope_correct'])},{cols:['public']}).map(e=>Number(e.public))).toEqual([0,0]);
   expect(events(h,'room.message').filter(m=>m.subject==='#octo/project/6'&&m.text.includes('recorded as partial work'))).toHaveLength(1);
   // Only the scope changed; nothing went to GitHub.
   expect(gh.calls.length).toBe(calls);
@@ -88,7 +89,7 @@ test('draft_status lists every Kinetic pull request that fixes the issue; a corr
   expect([real,closed].map(id=>row(h,id))).toEqual(rows.slice(1));
   // Again, or on a stored scope: refused, nothing written.
   await expect(ask(operator,{})).rejects.toThrow('changed meanwhile');
-  h.db.run("UPDATE task SET scope='fix' WHERE id=?",[closed]);
+  h.db.update('task',{id:closed},{scope:'fix'});
   await expect(ask(operator,{task:String(closed),pull_url:pull(2932)})).rejects.toThrow('only a legacy pull request');
   expect(events(h,'task.scope_corrected')).toHaveLength(1);
 
@@ -100,7 +101,7 @@ test('draft_status lists every Kinetic pull request that fixes the issue; a corr
   expect(gh.pulls).toEqual([]);
 
   // Its pull request closed on GitHub: nothing blocks any more, and the guarded publication opens one pull request.
-  h.db.run('UPDATE task SET closed_at=7 WHERE id=?',[real]);
+  h.db.update('task',{id:real},{closed_at:7});
   const after=await h.tool(lead,'draft_status',{repo,number:6});
   expect(after).toMatchObject({ready:true,blockers:[]});
   const r=await h.tool(lead,'draft_publish',{repo,number:6,why:'approved'});
@@ -117,7 +118,7 @@ test('the publication\'s own check stays and names every Kinetic pull request th
  const {gh,h,tests,real,draft}=await world();
  try{
   // As if draft_status had been read before both appeared: the publication itself refuses.
-  h.db.run("UPDATE draft SET pull_task=? WHERE state='open'",[draft]);
+  h.db.update('draft',{state:'open'},{pull_task:draft});
   await h.hub.publish.publish(draft,'explicit');
   const e=h.hub.coord.task(draft)!.publish_error!;
   expect(e).toStartWith('Skipped (fixed-elsewhere)');
@@ -133,11 +134,11 @@ test('the publication\'s skip keeps every blocker in publish_error and task.publ
  // As on the hub: legacy pull requests 2930 (tests only), 2931 (a fix) and, closed, 2932 on one issue.
  const {gh,h,tests,real,draft}=await world(at,issue);
  try{
-  h.db.run("UPDATE draft SET pull_task=? WHERE state='open'",[draft]);
+  h.db.update('draft',{state:'open'},{pull_task:draft});
   const third=legacy(h,testsOnly,2933,on);
   const blockers=[{id:tests,n:2930,state:'open',scope:'legacy'},{id:real,n:2931,state:'open',scope:'legacy'},{id:third,n:2933,state:'open',scope:'legacy'}];
   const check=async(want:typeof blockers)=>{
-   h.db.run('UPDATE task SET publish_error=NULL,publish_tries=0 WHERE id=?',[draft]);
+   h.db.update('task',{id:draft},{publish_error:null,publish_tries:0});
    await h.hub.publish.publish(draft,'explicit');
    const stored=h.hub.coord.task(draft)!.publish_error!;
    const sorted=[...want].sort((a,b)=>(a.state==='merged'?0:1)-(b.state==='merged'?0:1)||b.id-a.id);
@@ -163,11 +164,12 @@ test('draft_status does not list the task publishing the draft as a blocker of i
   // The draft's first pull request was just opened by its publishing task, and a newer revision came in before
   // the draft turned published: its own pull request is not another one fixing the issue.
   const newer=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'fix',title:'Crash on empty input'});
-  h.db.run("UPDATE task SET state='done',patch=?,output='Fixed.',draft=(SELECT draft FROM task WHERE id=?) WHERE id=?",[fix,draft,newer.id]);
-  const d=h.db.query<{id:number},[number]>('SELECT draft AS id FROM task WHERE id=?').get(draft)!.id;
-  h.db.run('INSERT INTO draft_revision (draft,n,task,attempt,patch,created_at) SELECT ?,max(n)+1,?,1,?,0 FROM draft_revision WHERE draft=?',[d,newer.id,fix,d]);
-  h.db.run("UPDATE task SET pull_url=?,scope='fix' WHERE id=?",[pull(2999),draft]);
-  h.db.run("UPDATE draft SET pull_task=? WHERE id=?",[draft,d]);
+  const d=h.db.get<{draft:number}>('task',{id:draft},{cols:['draft']})!.draft;
+  h.db.update('task',{id:newer.id},{state:'done',patch:fix,output:'Fixed.',draft:d});
+  const n=Math.max(...h.db.find<{n:number}>('draft_revision',{draft:d},{cols:['n']}).map(r=>r.n))+1;
+  h.db.insert('draft_revision',{draft:d,n,task:newer.id,attempt:1,patch:fix,created_at:0});
+  h.db.update('task',{id:draft},{pull_url:pull(2999),scope:'fix'});
+  h.db.update('draft',{id:d},{pull_task:draft});
   const s=await h.tool(lead,'draft_status',{repo,number:6});
   expect(s.revision).toBeGreaterThan(1);
   expect(s.blockers.filter((b:any)=>b.kind==='fixed-elsewhere').map((b:any)=>b.task)).toEqual([String(real),String(tests)]);
@@ -179,27 +181,27 @@ test('a pull request with pushed corrections, or a merged real fix, is not corre
  try{
   // A correction pushed to #2930 by a writer on the pull request.
   const p=h.hub.coord.open({repo,kind:'pr',number:2930,ref:'abc',role:'fix',title:'Tests'});
-  h.db.run("UPDATE task SET state='done',correction='pushed',correction_sha='abc123',corrected_at=1 WHERE id=?",[p.id]);
+  h.db.update('task',{id:p.id},{state:'done',correction:'pushed',correction_sha:'abc123',corrected_at:1});
   await expect(h.tool(operator,'task_scope_correct',{task:String(tests),pull_url:pull(2930),scope:'tests',why:'tests only'})).rejects.toThrow('corrections pushed');
   // A commit a draft prepared or pushed on it.
-  h.db.run("DELETE FROM task WHERE id=?",[p.id]);
-  const d=h.db.query<{id:number},[]>("SELECT id FROM draft WHERE state='open'").get()!.id;
-  h.db.run('UPDATE draft SET pull_url=?,pending_sha=? WHERE id=?',[pull(2930),'def456',d]);
+  h.db.delete('task',{id:p.id});
+  const d=h.db.get<{id:number}>('draft',{state:'open'},{cols:['id']})!.id;
+  h.db.update('draft',{id:d},{pull_url:pull(2930),pending_sha:'def456'});
   await expect(h.tool(operator,'task_scope_correct',{task:String(tests),pull_url:pull(2930),scope:'tests',why:'tests only'})).rejects.toThrow('corrections pushed');
-  h.db.run('UPDATE draft SET pull_url=NULL,pending_sha=NULL WHERE id=?',[d]);
+  h.db.update('draft',{id:d},{pull_url:null,pending_sha:null});
   // A writer still working on it may push one later; a review on it changes nothing.
   const w=h.hub.coord.open({repo,kind:'pr',number:2930,ref:'abc',role:'fix',title:'Tests'});
   await expect(h.tool(operator,'task_scope_correct',{task:String(tests),pull_url:pull(2930),scope:'tests',why:'tests only'})).rejects.toThrow(`Task ${w.id}, a writer on ${pull(2930)}, is still working`);
-  h.db.run("UPDATE task SET role='review' WHERE id=?",[w.id]);
+  h.db.update('task',{id:w.id},{role:'review'});
   const p2=h.hub.coord.open({repo,kind:'pr',number:2930,ref:'abc',role:'fix',title:'Tests'});
-  h.db.run("UPDATE task SET state='done',correction='pushed',correction_sha='abc123',corrected_at=1 WHERE id=?",[p2.id]);
-  h.db.run('UPDATE task SET merged_at=9 WHERE id=?',[real]);
+  h.db.update('task',{id:p2.id},{state:'done',correction:'pushed',correction_sha:'abc123',corrected_at:1});
+  h.db.update('task',{id:real},{merged_at:9});
   await expect(h.tool(operator,'task_scope_correct',{task:String(real),pull_url:pull(2931),scope:'part',why:'part'})).rejects.toThrow('reads as a fix');
-  expect(h.db.query<{scope:string|null},[]>(`SELECT scope FROM task WHERE id IN (${tests},${real})`).all()).toEqual([{scope:null},{scope:null}]);
+  expect([tests,real].map(id=>row(h,id).scope)).toEqual([null,null]);
   expect(events(h,'task.scope_corrected')).toEqual([]);
   // A merged legacy partial pull request is corrected; the merged real fix still blocks.
-  h.db.run('UPDATE task SET merged_at=9 WHERE id=?',[tests]);
-  h.db.run('DELETE FROM task WHERE id=?',[p2.id]);
+  h.db.update('task',{id:tests},{merged_at:9});
+  h.db.delete('task',{id:p2.id});
   await h.tool(operator,'task_scope_correct',{task:String(tests),pull_url:pull(2930),scope:'tests',why:'tests only'});
   const s=await h.tool(operator,'draft_status',{repo,number:6});
   expect(s.blockers).toEqual([expect.objectContaining({kind:'fixed-elsewhere',task:String(real),pull_state:'merged'})]);

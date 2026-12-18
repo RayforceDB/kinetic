@@ -29,6 +29,35 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   fixes keep blocking until they are gone, and nothing forces a
   publication.
 
+## 1.10.0
+
+- **The hub and the node keep their data in Rayforce, not SQLite.**
+  [Rayforce](https://github.com/RayforceDB/rayforce) runs inside each process
+  (a shared library built from the release `rayforce.json` pins; the images
+  build it, and a release carries it beside the hub binaries as
+  `librayforce-linux-x64.so` and `-arm64.so`). Tables are mapped from a
+  generation on disk, so the hub starts in milliseconds; every change is a
+  record of an append-only log synced before it answers; the event log is kept
+  by day. A hub killed at any moment opens with exactly what it committed.
+- **Nothing to do to move.** The first start imports the hub's `hub.db` into
+  `hub.rdb` and the node's `~/.kinetic/node.db` into `node.rdb`, and leaves the
+  SQLite files as they were, so the release before still runs on them. The
+  updater backs up whichever database the running hub has and gives it back
+  when a release fails, removing a half-made import with it.
+- **One process writes a database.** `kinetic-hub` commands go through the
+  running hub (a socket in the database's directory) and open the database
+  themselves only when it is stopped; `kinetic` commands beside a running node
+  work on a copy it hands over and hand their changes back. `kinetic-hub
+  backup DIR` writes a directory, a database of its own.
+- **The work graph.** The lead and operators draw edges between items and
+  tasks of any project (`link`, `unlink`): `blocks`, `part-of`, `fixes`,
+  `supersedes`, `duplicates`, `relates`. An item an open item or a live task
+  blocks gets no work and is accounted for as `blocked` until it closes; a
+  cycle of `blocks` edges is refused. `graph` shows an item's or a task's
+  neighbourhood, with the edges the hub's own records say. Rayforce's Datalog
+  works out what is held back.
+- **Journal compaction goes in batches**, at most once an hour.
+
 ## 1.9.0
 
 - **A draft is brought up to its base by a round that can succeed.** Its base

@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import {ci,ne,oneOf,type Cond,type Rdb} from './rdb';
 import {isWriter} from './rules';
 
 // Quality over quantity (HUB.md, Independence and evidence; design/room-first.md G): what the hub reads
@@ -55,27 +55,32 @@ export function overlap(a:readonly string[],b:readonly string[]):string[]{
 }
 
 // The latest finished triage of an issue (a top-level task of role triage), or null.
-export const triageOf=(db:Database,repo:string,number:number)=>db.query<{id:number,output:string|null},[string,number]>(`SELECT id,output FROM task
- WHERE lower(repo)=lower(?) AND number=? AND kind='issue' AND role='triage' AND parent IS NULL AND state='done' ORDER BY id DESC LIMIT 1`).get(repo,number)??null;
+export const triageOf=(db:Rdb,repo:string,number:number)=>db.get<{id:number,output:string|null}>('task',
+ {repo:ci(repo),number,kind:'issue',role:'triage',parent:null,state:'done'},{order:[['id','desc']],cols:['id','output']});
 
 // Live work on a project's issues and the paths it touches: each draft not closed (its latest revision's
 // files; before a revision, the triage plan's paths), and each issue a writer works on without a draft
 // yet (the triage plan's paths). source says where the paths come from; paths [] means none known.
 // live: a writer task is live (open, assigned or waiting) on the item now.
 export type Work={repo:string,number:number,draft:number|null,revision:number|null,writer:string|null,live:boolean,source:'revision'|'triage'|'none',paths:string[]};
-export function liveWork(db:Database,repo?:string|null):Work[]{
+export function liveWork(db:Rdb,repo?:string|null):Work[]{
  const out=new Map<string,Work>();
  const key=(r:string,n:number)=>`${r.toLowerCase()}#${n}`;
  const plan=(r:string,n:number)=>pathsSaid(triageOf(db,r,n)?.output);
- for(const d of db.query<{id:number,repo:string,number:number,n:number|null,files:string|null},[string|null]>(`SELECT d.id,d.repo,d.number,r.n,r.files FROM draft d
-  LEFT JOIN draft_revision r ON r.draft=d.id AND r.n=(SELECT max(n) FROM draft_revision WHERE draft=d.id)
-  WHERE d.state<>'closed' AND (?1 IS NULL OR lower(d.repo)=lower(?1)) ORDER BY d.id`).all(repo??null)){
+ const inRepo:Record<string,Cond>=repo!=null?{repo:ci(repo)}:{};
+ const open=db.find<{id:number,repo:string,number:number}>('draft',{state:ne('closed'),...inRepo},{order:'id',cols:['id','repo','number']});
+ // Each draft's latest revision.
+ const latest=new Map<number,{n:number,files:string}>();
+ for(const r of db.find<{draft:number,n:number,files:string}>('draft_revision',{draft:oneOf(open.map(d=>d.id))},{cols:['draft','n','files']}))
+  if((latest.get(r.draft)?.n??-Infinity)<r.n)latest.set(r.draft,r);
+ for(const o of open){
+  const r=latest.get(o.id),d={...o,n:r?.n??null,files:r?.files??null};
   const files=d.files?(JSON.parse(d.files) as string[]):[];
   const p=files.length?null:plan(d.repo,d.number);
   out.set(key(d.repo,d.number),{repo:d.repo,number:d.number,draft:d.id,revision:d.n,writer:null,live:false,source:files.length?'revision':p?.length?'triage':'none',paths:files.length?files:p??[]});
  }
- for(const t of db.query<{id:number,repo:string,number:number,role:string},[string|null]>(`SELECT id,repo,number,role FROM task WHERE kind='issue' AND parent IS NULL
-  AND state IN ('open','assigned','waiting') AND (?1 IS NULL OR lower(repo)=lower(?1)) ORDER BY id`).all(repo??null)){
+ for(const t of db.find<{id:number,repo:string,number:number,role:string}>('task',{kind:'issue',parent:null,state:oneOf(['open','assigned','waiting']),...inRepo},
+  {order:'id',cols:['id','repo','number','role']})){
   if(!isWriter(t.role))continue;
   const k=key(t.repo,t.number),w=out.get(k);
   if(w){w.writer??=`${t.role} (task ${t.id})`;w.live=true;continue}
@@ -85,7 +90,7 @@ export function liveWork(db:Database,repo?:string|null):Work[]{
  return [...out.values()];
 }
 // What an issue's work is expected to touch: its live draft's latest files, else its triage plan's paths.
-export function expectedPaths(db:Database,repo:string,number:number):Pick<Work,'source'|'paths'>{
+export function expectedPaths(db:Rdb,repo:string,number:number):Pick<Work,'source'|'paths'>{
  const w=liveWork(db,repo).find(w=>w.number===number);
  if(w&&w.paths.length)return {source:w.source,paths:w.paths};
  const p=pathsSaid(triageOf(db,repo,number)?.output)??[];
@@ -94,7 +99,7 @@ export function expectedPaths(db:Database,repo:string,number:number):Pick<Work,'
 export type Overlap={repo:string,items:[number,number],paths:string[],live:boolean};
 // Pairs of live work in the same project whose paths touch, at most limit; live: a writer works on either
 // side now (pairs of open drafts with no writer are information only).
-export function overlaps(db:Database,repo?:string|null,limit=50):Overlap[]{
+export function overlaps(db:Rdb,repo?:string|null,limit=50):Overlap[]{
  const work=liveWork(db,repo).filter(w=>w.paths.length);
  const out:Overlap[]=[];
  for(let i=0;i<work.length;i++)for(let j=i+1;j<work.length;j++){
@@ -108,7 +113,7 @@ export function overlaps(db:Database,repo?:string|null,limit=50):Overlap[]{
 }
 // The live work of other issues in the project that the paths touch, for one item; live: a writer works
 // on that issue now (only that may hold work back: auto-fill).
-export function overlapsWith(db:Database,repo:string,number:number,paths:readonly string[]){
+export function overlapsWith(db:Rdb,repo:string,number:number,paths:readonly string[]){
  if(!paths.length)return [];
  return liveWork(db,repo).filter(w=>w.number!==number&&w.paths.length).map(w=>({number:w.number,draft:w.draft,revision:w.revision,writer:w.writer,live:w.live,source:w.source,paths:overlap(paths,w.paths)}))
   .filter(w=>w.paths.length);

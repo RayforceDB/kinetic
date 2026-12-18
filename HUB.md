@@ -1,7 +1,8 @@
 # Running a hub
 
-The hub is Kinetic's server. One `kinetic-hub` process with one SQLite
-database pairs contributors' nodes and pushes them work over the bus, a
+The hub is Kinetic's server. One `kinetic-hub` process with its database in
+[Rayforce](https://github.com/RayforceDB/rayforce), inside the process (see
+[The database](#the-database)), pairs contributors' nodes and pushes them work over the bus, a
 WebSocket at `/bus/v1`. Work is given on the hub: by maintainers and
 operators on the board, by the lead and operator tokens over MCP, and by the
 projects' rules. GitHub webhooks tell the hub what happens to issues and pull
@@ -108,8 +109,9 @@ The installer:
 
 Everything lives in `/opt/kinetic-hub`: `docker-compose.yml`, its `.env`
 (domain, pinned version, port, automatic updates), `config/hub.env` with the
-key, and `data/` with the database `hub.db`, its `backups/` and the updater's
-`update/` directory. The hub runs as uid 65532 from
+key, and `data/` with the database `hub.rdb` (a directory; a hub from before
+1.10 also keeps the SQLite file `hub.db` it was imported from), its `backups/`
+and the updater's `update/` directory. The hub runs as uid 65532 from
 `ghcr.io/rayforcedb/kinetic-hub`.
 
 **TLS.** When ports 80 and 443 are free, [Caddy](https://caddyserver.com)
@@ -123,8 +125,8 @@ Flags: `--domain=hub.example.org` (instead of asking), `--proxy[=PORT]`,
 `--dir=/opt/kinetic-hub`. `KINETIC_VERSION=1.2.3` installs that release
 instead of the latest. Running the installer again repairs an install and
 keeps `config/hub.env`; it also adopts one you prepared by hand: put
-`config/hub.env`, the key and `data/hub.db` (owned by 65532) in the directory
-first.
+`config/hub.env`, the key and `data/hub.rdb`, or a `data/hub.db` from before
+1.10 that the hub imports at start (owned by 65532), in the directory first.
 
 Then manage the hub with `kinetic-hub` on the host:
 
@@ -154,9 +156,15 @@ see [Updates](#updates).
    arch=$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/')
    base=https://github.com/RayforceDB/kinetic/releases/latest/download
    curl -fsSLO "$base/kinetic-hub-linux-$arch" -O "$base/SHA256SUMS"
+   curl -fsSLO "$base/librayforce-linux-$arch.so"
    sha256sum --check --ignore-missing SHA256SUMS
    sudo install -m 755 "kinetic-hub-linux-$arch" /usr/local/bin/kinetic-hub
+   sudo install -D -m 644 "librayforce-linux-$arch.so" /usr/local/lib/kinetic/librayforce.so
    ```
+
+   The second file is the database engine ([The database](#the-database)),
+   built from the Rayforce release `rayforce.json` pins; the hub finds it in
+   `/usr/local/lib/kinetic` (or where `KINETIC_RAYFORCE_LIB` says).
 
    Releases also carry signed build provenance:
    `gh attestation verify kinetic-hub-linux-$arch --repo RayforceDB/kinetic`.
@@ -188,8 +196,8 @@ see [Updates](#updates).
    ```
 
    The unit runs the hub as `kinetic-hub` with a read-only system, no
-   capabilities and a syscall filter. Its database is
-   `/var/lib/kinetic-hub/hub.db` (systemd's `StateDirectory`).
+   capabilities and a syscall filter. Its database is the directory
+   `/var/lib/kinetic-hub/hub.rdb` (systemd's `StateDirectory`).
 
 5. Put a TLS-terminating proxy in front. With Caddy, `/etc/caddy/Caddyfile`:
 
@@ -231,7 +239,7 @@ silently.
 | --- | --- | --- |
 | `KINETIC_HUB_CONFIG` | | Env file to read (the Docker image sets `/etc/kinetic-hub/hub.env`) |
 | `KINETIC_HUB_ORIGIN` | required | Public `https://` origin. Request URLs are built from it, never from `Host` |
-| `KINETIC_HUB_DB` | `$STATE_DIRECTORY/hub.db` | SQLite database path |
+| `KINETIC_HUB_DB` | `$STATE_DIRECTORY/hub.db` | The database: a name ending in `.db` means the directory beside it ending in `.rdb` (`hub.rdb`), and the SQLite file of that name, from a hub before 1.10, is imported into it once ([The database](#the-database)) |
 | `KINETIC_HUB_LISTEN` | `127.0.0.1:8080` | Listen address |
 | `KINETIC_HUB_TRUST_PROXY` | `false` | Rate limit by the last `X-Forwarded-For` entry, the address the proxy appends. Set only when the proxy is the sole route to the listener |
 | `KINETIC_HUB_TLS_CERT`, `KINETIC_HUB_TLS_KEY` | | Terminate TLS in the hub instead of a proxy (PEM files); listen publicly and leave trust-proxy off |
@@ -266,7 +274,7 @@ same options.
 | `kinetic-hub` or `kinetic-hub serve` | Run the hub |
 | `kinetic-hub init [--config=FILE] [--force]` | Write the env file (default `/etc/kinetic-hub/hub.env`) and a new operator password. Flags such as `--origin=` answer questions up front |
 | `kinetic-hub check [--offline]` | Validate settings, key, TLS files and database; unless `--offline`, confirm the GitHub App and Device Flow with GitHub. Exits 1 on any `FAIL` |
-| `kinetic-hub backup FILE` | Write a consistent copy of the live database |
+| `kinetic-hub backup DIR` | Write a consistent copy of the live database into a new directory ([Backups](#backups)) |
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE [--model=TIER\|none] [--effort=LEVEL\|none]`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
 | `kinetic-hub project list`, `project on OWNER/NAME`, `project off OWNER/NAME`, `project ci OWNER/NAME on\|off`, `project autofill OWNER/NAME on\|off` | Every project with whether Kinetic works on it, and turning one on or off ([Projects on and off](#projects-on-and-off)); watching its default branch's checks ([Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)); filling free agents from its backlog ([Auto-fill](#auto-fill)) |
@@ -276,6 +284,12 @@ same options.
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
 | `kinetic-hub labels clean OWNER/NAME [--apply]` | Kinetic's labels from before 1.5 (`kinetic`, `kinetic:*`): lists each label the repository defines with the items carrying it; `--apply` deletes those labels. Dry run without `--apply`. It works through the running hub, which reaches GitHub through the App ([Labels from before 1.5](#labels-from-before-15)) |
 | `kinetic-hub version` | Print the version |
+
+While the hub runs, the commands that read or change its database (roles,
+rules, projects, tokens, mutes, approvals, backups) are carried out by the
+running hub, its database's one writer: the command reaches it through a
+socket in the database's directory (`admin.sock`, readable by the hub's user
+alone). With the hub stopped, the command opens the database itself.
 
 ## Updates
 
@@ -316,13 +330,14 @@ starts the updater, which:
 The updater writes its progress to `data/update/status.json`, which the board
 and `hub_update_status` show. `journalctl -u kinetic-hub-update` has its log.
 
-The database schema is versioned (`PRAGMA user_version`). At start the hub
-applies any pending migrations, each in one transaction, after writing a
-backup to `backups/hub-vN-TIME.db` next to the database, where N is the old
-schema version. A hub refuses to start on a database from a newer version, so
-a downgrade cannot damage it. To go back by hand, stop the hub, restore the
-backup taken before the upgrade, set `KINETIC_HUB_VERSION` in `.env` and
-`sudo kinetic-hub up`.
+Before an update the updater backs up the database the running hub has (a
+directory, or the SQLite file of a hub before 1.10) into `backups/`, and a
+release that does not become healthy gets it back. The first release on
+Rayforce imports `hub.db` into `hub.rdb` at its first start and leaves the
+file as it was, so the release before it still runs on that file; a failed
+first start removes the half-made `hub.rdb` with the rollback. To go back by
+hand, stop the hub, restore the backup taken before the update, set
+`KINETIC_HUB_VERSION` in `.env` and `sudo kinetic-hub up`.
 
 **Without the installer** there is no updater, and the board says so:
 
@@ -376,39 +391,39 @@ ahead only when its owner left updates automatic and its updater runs.
 ```sh
 # systemd
 sudo -u kinetic-hub kinetic-hub backup --config=/etc/kinetic-hub/hub.env \
-  /var/lib/kinetic-hub/backups/hub-$(date +%F).db
+  /var/lib/kinetic-hub/backups/hub-$(date +%F)
 # Docker
-docker compose exec hub kinetic-hub backup /var/lib/kinetic-hub/backups/hub-$(date +%F).db
-docker compose cp hub:/var/lib/kinetic-hub/backups/hub-$(date +%F).db .
+docker compose exec hub kinetic-hub backup /var/lib/kinetic-hub/backups/hub-$(date +%F)
+docker compose cp hub:/var/lib/kinetic-hub/backups/hub-$(date +%F) .
 ```
 
-`backup` copies the database with SQLite's `VACUUM INTO` while the hub keeps
-running. The copy is compact, mode 600, integrity-checked and has no `-wal`
-file. It never overwrites an existing file. Copy backups off the server. For
-a daily backup, a crontab line for the `kinetic-hub` user (`sudo crontab -u
+`backup` writes a checkpoint of the live database ([The database](#the-database))
+and copies it, with the history's days, into a new directory: a database of
+its own, which `kinetic-hub` opens with `--db=DIR`. The running hub writes it
+(the command reaches it through its socket) and keeps working. It never
+overwrites an existing directory; copy backups off the server. For a daily
+backup, a crontab line for the `kinetic-hub` user (`sudo crontab -u
 kinetic-hub -e`):
 
 ```
-17 3 * * * /usr/local/bin/kinetic-hub backup --config=/etc/kinetic-hub/hub.env /var/lib/kinetic-hub/backups/hub-$(date +\%F).db
+17 3 * * * /usr/local/bin/kinetic-hub backup --config=/etc/kinetic-hub/hub.env /var/lib/kinetic-hub/backups/hub-$(date +\%F)
 ```
 
-To restore:
+To restore, stop the hub and put the backup in the database's place:
 
 ```sh
 sudo systemctl stop kinetic-hub
-sudo -u kinetic-hub rm -f /var/lib/kinetic-hub/hub.db-wal /var/lib/kinetic-hub/hub.db-shm
-sudo install -o kinetic-hub -g kinetic-hub -m 600 hub-2026-12-15.db /var/lib/kinetic-hub/hub.db
+sudo mv /var/lib/kinetic-hub/hub.rdb /var/lib/kinetic-hub/hub.rdb.old
+sudo cp -a hub-2026-12-15 /var/lib/kinetic-hub/hub.rdb
+sudo chown -R kinetic-hub:kinetic-hub /var/lib/kinetic-hub/hub.rdb
 sudo systemctl start kinetic-hub
 ```
 
-With Docker, from the directory with `docker-compose.yml`, with the backup in the current directory:
+With Docker, from the directory with `docker-compose.yml`, with the backup in `data/backups/`:
 
 ```sh
 docker compose stop hub
-docker run --rm --volumes-from "$(docker compose ps -aq hub)" -v "$PWD":/backup busybox \
-  sh -c 'rm -f /var/lib/kinetic-hub/hub.db-wal /var/lib/kinetic-hub/hub.db-shm &&
-         cp /backup/hub-2026-12-15.db /var/lib/kinetic-hub/hub.db &&
-         chown 65532:65532 /var/lib/kinetic-hub/hub.db && chmod 600 /var/lib/kinetic-hub/hub.db'
+sudo mv data/hub.rdb data/hub.rdb.old && sudo cp -a data/backups/hub-2026-12-15 data/hub.rdb && sudo chown -R 65532:65532 data/hub.rdb
 docker compose start hub
 ```
 
@@ -417,7 +432,33 @@ event log, tasks, journals, rooms and results, and only hashes of tokens; it
 holds no secrets. The env file and the app
 private key are secrets; back them up separately.
 
-## Monitoring
+## The database
+
+The hub keeps its tables in [Rayforce](https://github.com/RayforceDB/rayforce),
+a columnar database it runs inside its own process (a shared library, built
+from the release `rayforce.json` pins). Nothing else writes it: one process
+holds the database's directory (a lock on `LOCK`), and `kinetic-hub` commands
+go through the running hub.
+
+- **Tables.** The current state (tasks, attempts, items, drafts, rooms, nodes,
+  tokens, rules, roles, the work graph's edges) is one generation of tables
+  saved in `gen-N/`, which the hub maps into memory at start: it starts in
+  milliseconds, whatever the size.
+- **History.** The event log is kept by day in `events/YYYY.MM.DD/`; the days
+  before today stay on disk and only today's is in memory.
+- **Durability.** Every change is one record of the generation's append-only
+  log (`gen-N/aof`), written and synced to disk before the change answers, as
+  SQLite's commit was. A checkpoint writes the tables and the changed days anew,
+  makes them durable at once, then makes the new generation current
+  (`CURRENT`); the hub checkpoints every 20,000 changes and when it backs up.
+  At start it maps the current generation and applies its log. A hub killed at
+  any moment opens with exactly what it had committed.
+- **From SQLite.** A hub before 1.10 kept one SQLite file, `hub.db`. The first
+  start of 1.10 copies it, brings the copy to the last SQLite schema with the
+  migrations it always had, and loads every table into `hub.rdb`; the file
+  itself is left as it was. An import cut short starts again from nothing.
+
+## Monitoring## Monitoring
 
 - `GET /healthz` answers `{"ok":true}` while the process serves requests.
   Point an uptime check at `https://kinetic.example.org/healthz`.
@@ -429,7 +470,7 @@ private key are secrets; back them up separately.
   - the start-up reconciliation (`job: reconcile`), publishing failures
     (`job: publish`) and housekeeping (`job: retention`).
   - failures carry `level: error`; alert on those.
-- The startup line (on stderr) gives the version, schema version, listen
+- The startup line (on stderr) gives the version, the database directory, listen
   address and whether GitHub sign-in, the app and webhooks are configured.
 - For a live view, subscribe to the bus with an operator token (topic `all`)
   or read `events_since` over MCP.
@@ -446,7 +487,10 @@ runs on a clock.
 | a draft revision's patch (and the patch of the issue task that wrote it, or whose result was kept off the draft) | 30 days after the revision was made, once its draft is closed or a newer revision replaced it; the files it changes stay. The latest revision of an open draft is kept |
 
 Compacting keeps each journal event (who, which attempt, when, how many
-entries) and drops only what the agent wrote. The event log otherwise, tasks,
+entries) and drops only what the agent wrote. It rewrites the days of the
+event log those journals lie in ([The database](#the-database)), so once it
+compacted something it waits an hour before compacting again, and the tasks
+that fell due meanwhile go together. The event log otherwise, tasks,
 attempts, credits, usage, room messages, device keys and projects are never
 pruned: they are the public record of who did what.
 
@@ -1795,6 +1839,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `no-role` | Its step needs a role the project does not have |
 | `lead-decides` | The lead's to decide: a triage that gave neither `PATHS` nor `ACCEPT`, a writer after triage with no pull request open, a triage or a review at the head that ended without a result (never reopened by itself), a round that already ran at this head, a person's change request on a Kinetic pull request |
 | `draft` | A draft that waits on something else (its blockers in `detail`) |
+| `blocked` | An open item or a live task holds it back by a `blocks` edge of [the work graph](#the-work-graph) (`detail` names them): it comes back when they close |
 
 `excluded {in_flight, held, asked, out_of_rounds, decided}` keeps the counts
 of the first five, as before 1.8. Paused projects are not listed. Each pass
@@ -1862,6 +1907,29 @@ in an item's room and a lead that comes or goes check too; only while entries
 wait for an answer or a deferral has a time does a timer look again. While
 it lasts the hub is not idle; `hub.idle` is for free agents with nothing
 real to take, which is fine and quiet.
+
+### The work graph
+
+What waits for what, across projects. The lead and operators draw edges
+between items (`owner/repo#12`, of any project) and tasks (`task:345`) with
+the MCP tool `link {from, to, kind, why}`, and remove them with `unlink
+{from, to, kind}`:
+
+| Kind | Means |
+| --- | --- |
+| `blocks` | The second waits for the first: while the first is open (an item not closed, a task not ended) the backlog gives no work on the second and accounts for it as `blocked`. A `blocks` edge that would close a cycle is refused |
+| `part-of` | A piece of a larger piece of work |
+| `fixes`, `supersedes`, `duplicates`, `relates` | What they say; for people and the lead to read |
+
+`graph {ref, depth}` shows an item or a task with what is around it to
+`depth` links (default 2, at most 5): the edges drawn, and those the hub's
+own records say (`derived`: a subtask's parent, the tasks on an item, a
+draft's pull request fixing its issue), whether each vertex is open,
+`held_by` (what holds it back now) and `waits_for` (everything upstream of it
+by `blocks` edges). Which items are held, and through how many links,
+Rayforce's Datalog works out from the edges at each backlog pass. Each change
+is an event, `graph.linked {from, to, kind, why, by}` or `graph.unlinked`
+(private). The edges are the table `edge`; schema `design/work-graph.md`.
 
 ### The lead's turn
 

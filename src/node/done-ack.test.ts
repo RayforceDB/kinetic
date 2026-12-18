@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {generateKeyPairSync} from 'node:crypto';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -11,7 +11,7 @@ import {outbox} from './outbox';
 
 // No server or network. Drive the real outbox and response parser by hand.
 function fixture(){
- const db=new Database(':memory:'),box=outbox(db);
+ const db=new Rdb(),box=outbox(db);
  let socket!:Socket;
  class Socket{
   constructor(){socket=this}

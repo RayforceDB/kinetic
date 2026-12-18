@@ -7,7 +7,7 @@ import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing
 
 const repo='octo/project',room='#octo/project/6';
 const diff=(n:number)=>`diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+${n}\n`;
-const events=(h:StartedHub,type:string)=>h.db.query<{seq:number,data:string},[string]>('SELECT seq,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({seq:e.seq,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,data:string}>('event',{type},{order:'seq',cols:['seq','data']}).map(e=>({seq:e.seq,...JSON.parse(e.data)}));
 async function world(o:{lead?:boolean,rounds?:number}={}){
  const gh=fakeGitHub();let ahead=0;
  gh.addRepo(9,{id:100,full_name:repo,files:{'a.ts':'a\n'}});

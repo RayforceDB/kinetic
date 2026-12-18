@@ -3,6 +3,7 @@ import type {Coordinator,Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
 import {watchesCi} from './registry';
+import {ci} from './rdb';
 
 // Every issue and pull request of a project, labelled or not, as the lead
 // sees it (HUB.md, The lead). The App's webhooks become private events on the
@@ -53,7 +54,7 @@ const htmlUrl=(repo:string,kind:'pr'|'issue',number:number,given:unknown)=>typeo
 export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{}){
  const {db}=store;
  type Row={repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string,state:string,merged:number,draft:number,url:string,head:string|null,head_at:number|null,checks:string|null};
- const known=(repo:string,number:number)=>db.query<Row,[string,number]>('SELECT * FROM item WHERE lower(repo)=lower(?) AND number=?').get(repo,number);
+ const known=(repo:string,number:number)=>db.get<Row>('item',{repo:ci(repo),number});
  const fromRow=(r:Row):ItemSummary=>({repo:r.repo,number:r.number,kind:r.kind,title:r.title,author:r.author,labels:JSON.parse(r.labels),state:r.state==='closed'?'closed':'open',
   ...r.kind==='pr'?{merged:r.merged===1,draft:r.draft===1}:{},url:r.url});
 
@@ -77,10 +78,8 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   const next=older?before!.head:head??before?.head??null;
   const nextAt=older?before!.head_at:head&&head!==before?.head?t:Math.max(t??0,before?.head_at??0)||null;
   const checks=next&&before?.head&&before.head!==next?null:before?.checks??null;   // a new head starts its checks afresh
-  db.run(`INSERT INTO item (repo,number,kind,title,author,labels,state,merged,draft,url,head,head_at,checks,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-   ON CONFLICT (repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,author=excluded.author,labels=excluded.labels,state=excluded.state,merged=excluded.merged,
-    draft=excluded.draft,url=excluded.url,head=excluded.head,head_at=excluded.head_at,checks=excluded.checks,updated_at=excluded.updated_at`,
-   [before?.repo??s.repo,s.number,s.kind,s.title,s.author,JSON.stringify(s.labels),s.state,s.merged?1:0,s.draft?1:0,s.url,next,nextAt,checks,store.now()]);
+  db.upsert('item',{repo:before?.repo??s.repo,number:s.number,kind:s.kind,title:s.title,author:s.author,labels:JSON.stringify(s.labels),state:s.state,merged:s.merged?1:0,draft:s.draft?1:0,
+   url:s.url,head:next,head_at:nextAt,checks,updated_at:store.now()});
   return next;
  }
  const updatedAt=(i:Record<string,any>)=>typeof i.updated_at==='string'?Date.parse(i.updated_at):null;
@@ -99,14 +98,14 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   const pr=kind==='pr'?{head,base:typeof i.base?.ref==='string'?i.base.ref:null,...older?{older_head:given}:{}}:{};
   if(action==='opened'||action==='reopened'){
    emit('item.opened',subject(s),{...s,action,by,...pr,body:excerpt(i.body)});
-   if(kind==='pr'&&action==='reopened')for(const t of coord.tasksForPull(repo,s.number))db.run('UPDATE task SET closed_at=NULL WHERE id=?',[t.id]);
+   if(kind==='pr'&&action==='reopened')for(const t of coord.tasksForPull(repo,s.number))db.update('task',{id:t.id},{closed_at:null});
    return 'opened';
   }
   if(action==='closed'){
    emit('item.closed',subject(s),{...s,action,by,...kind==='issue'&&typeof i.state_reason==='string'?{reason:i.state_reason}:{}});
    if(kind==='pr')for(const t of coord.tasksForPull(repo,s.number)){
     const merged=s.merged===true;
-    db.run(`UPDATE task SET ${merged?'merged_at':'closed_at'}=? WHERE id=?`,[store.now(),t.id]);
+    db.update('task',{id:t.id},{[merged?'merged_at':'closed_at']:store.now()});
     // Where it was merged, so metrics tell a fix on the default branch from a step of a stack.
     const into=merged&&typeof i.base?.ref==='string'?{base:i.base.ref,...typeof record(p.repository)?.default_branch==='string'?{default_branch:p.repository.default_branch}:{}}:{};
     emit(merged?'result.merged':'result.closed',String(t.id),{...resultBase(t,s),by,...into});
@@ -125,10 +124,10 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  async function pullsAt(repo:string,sha:string,given:unknown[]):Promise<number[]>{
   const numbers=new Set<number>();
   for(const pr of given)if(posInt(record(pr)?.number)&&(record(record(pr)!.base)?.repo?.full_name??repo).toLowerCase()===repo.toLowerCase())numbers.add(record(pr)!.number);
-  for(const r of db.query<{number:number},[string,string]>("SELECT number FROM item WHERE lower(repo)=lower(?) AND head=? AND kind='pr'").all(repo,sha))numbers.add(r.number);
+  for(const r of db.find<{number:number}>('item',{repo:ci(repo),head:sha,kind:'pr'},{cols:['number']}))numbers.add(r.number);
   if(!numbers.size&&app){
    // A fork's pull request is not in the payload: ask GitHub which pull requests have this commit.
-   const inst=db.query<{installation_id:number},[string]>('SELECT installation_id FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(repo)?.installation_id;
+   const inst=db.get<{installation_id:number}>('projects',{full_name:ci(repo),active:1})?.installation_id;
    if(inst)try{
     const r=await app.installationCall(inst,'GET',`/repos/${repo}/commits/${sha}/pulls`,undefined,2*1024*1024);
     if(r.status===200&&Array.isArray(r.body))for(const pr of r.body as any[])if(posInt(pr?.number)&&pr.state==='open')numbers.add(pr.number);
@@ -157,7 +156,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    const check={name:run,conclusion,sha,...url?{url}:{},source:name};
    return store.write(emit=>{
     const key=`${repo}@${main}`;
-    const before=db.query<{data:string},[string]>("SELECT data FROM event WHERE type='item.branch_checks' AND subject=? ORDER BY seq DESC LIMIT 1").get(key);
+    const before=db.get<{data:string}>('event',{type:'item.branch_checks',subject:key},{order:[['seq','desc']]});
     let runs:Record<string,string>={};
     try{const b=before?JSON.parse(before.data):null;if(b?.sha===sha&&b.runs&&typeof b.runs==='object')runs=b.runs}catch{}
     runs[run]=conclusion;
@@ -181,14 +180,14 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
     // A late result for a head the pull request has moved past is told, but not kept.
     const current=!row?.head||row.head===sha;
     const c=merge(row?.head===sha?row.checks:null);
-    if(row&&current)db.run('UPDATE item SET checks=?,head=?,updated_at=? WHERE repo=? AND number=?',[JSON.stringify(c),sha,store.now(),row.repo,number]);
+    if(row&&current)db.update('item',{repo:row.repo,number},{checks:JSON.stringify(c),head:sha,updated_at:store.now()});
     const s:ItemSummary=row?fromRow(row):{repo,number,kind:'pr',title:'',author:null,labels:[],state:'open',url:htmlUrl(repo,'pr',number,null)};
     const state=checksState(c)!;
     const check={name:run,conclusion,sha,...url?{url}:{},source:name};
     emit('item.checks',subject(s),{...s,action:'completed',check,checks:state.state,failing:state.failing});
     for(const t of coord.tasksForPull(repo,number)){
      const tc=current?merge(t.checks):c;
-     if(current)db.run('UPDATE task SET checks=? WHERE id=?',[JSON.stringify(tc),t.id]);
+     if(current)db.update('task',{id:t.id},{checks:JSON.stringify(tc)});
      const ts=checksState(tc)!;
      emit('result.checks',String(t.id),{...resultBase(t,s),check,checks:ts.state,failing:ts.failing});
     }
@@ -231,7 +230,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
      emit('item.reviewed',subject(s),{...s,action,by:login(p.sender),review});
      for(const t of coord.tasksForPull(repo,s.number)){
       // A plain comment does not change where a review stands.
-      if(review.state==='approved'||review.state==='changes_requested'||review.state==='dismissed'||!t.review_state)db.run('UPDATE task SET review_state=? WHERE id=?',[review.state,t.id]);
+      if(review.state==='approved'||review.state==='changes_requested'||review.state==='dismissed'||!t.review_state)db.update('task',{id:t.id},{review_state:review.state});
       emit('result.reviewed',String(t.id),{...resultBase(t,s),review});
      }
      return 'reviewed';

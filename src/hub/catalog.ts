@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import {isEffort,isRequires,isRoleName,isTier,type Effort,type Tier} from '../shared/bus';
 import pkg from '../../package.json';
 // Kinetic's roles (roles/*.md), imported as text so a compiled kinetic-hub embeds them.
@@ -79,10 +79,10 @@ export function kindOf(role:string):RoleKind{
 // Why a change to a role is refused because it is built in, or null: a hub-wide catalog role keeps
 // the catalog's prompt and stays. prompt undefined: a removal. Only where the catalog is in force
 // (the hub-wide role has the catalog's prompt, as the hub's start makes it).
-export function builtinRefusal(db:Database,name:string,project:string|null|undefined,prompt?:string):string|null{
+export function builtinRefusal(db:Rdb,name:string,project:string|null|undefined,prompt?:string):string|null{
  const c=byName.get(name);
  if(!c||project)return null;
- if(db.query<{prompt:string},[string]>("SELECT prompt FROM role WHERE name=? AND project=''").get(name)?.prompt!==c.prompt)return null;
+ if(db.get<{prompt:string}>('role',{name,project:''},{cols:['prompt']})?.prompt!==c.prompt)return null;
  if(prompt===undefined)return `${name} is a built-in role: the hub installs it from its catalog at every start. Define a project role of the same name to change it for one project.`;
  if(prompt.trim()!==c.prompt)return `${name} is a built-in role: its prompt is the catalog's, updated with each release. Give one task what it needs past the role in its instructions, or define a project role of the same name (project) to change it for one project. Its requires, model and effort may be set with the catalog's prompt.`;
  return null;
@@ -92,11 +92,11 @@ type Define=(name:string,prompt:string,by:{token:string,scope:string},project:nu
 type Row={prompt:string,requires:string|null,model:string|null,effort:string|null};
 // Installs or updates the catalog hub-wide (the hub's start). Returns the roles it defined, with
 // their new versions. Front matter fields a role lacks keep what operators set.
-export function installCatalog(db:Database,define:Define):{name:string,version:number}[]{
+export function installCatalog(db:Rdb,define:Define):{name:string,version:number}[]{
  const out:{name:string,version:number}[]=[];
  const by={token:`catalog ${pkg.version}`,scope:'hub'};
  for(const r of catalog){
-  const had=db.query<Row,[string]>("SELECT prompt,requires,model,effort FROM role WHERE name=? AND project=''").get(r.name);
+  const had=db.get<Row>('role',{name:r.name,project:''},{cols:['prompt','requires','model','effort']});
   const same=had&&had.prompt===r.prompt
    &&(r.requires===undefined||had.requires===JSON.stringify(r.requires))
    &&(r.model===undefined||had.model===r.model)&&(r.effort===undefined||had.effort===r.effort);
@@ -108,7 +108,7 @@ export function installCatalog(db:Database,define:Define):{name:string,version:n
 }
 
 // Hub-wide roles that are not in the catalog (kinetic-hub check): each with what supersedes it.
-export function extraRoles(db:Database):{name:string,superseded_by:string|null}[]{
- return db.query<{name:string},[]>("SELECT name FROM role WHERE project='' ORDER BY name").all()
+export function extraRoles(db:Rdb):{name:string,superseded_by:string|null}[]{
+ return db.find<{name:string}>('role',{project:''},{order:'name',cols:['name']})
   .filter(r=>!byName.has(r.name)).map(r=>({name:r.name,superseded_by:supersededBy(r.name)}));
 }

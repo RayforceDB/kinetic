@@ -2,10 +2,11 @@ import {test,expect} from 'bun:test';
 import {roomOfTask} from './room-names';
 import {fakeGitHub,give,shipDraft,startHub,type StartedHub} from './testing';
 import {sign} from './github-events';
+import {oneOf} from './rdb';
 
 const user={id:42,login:'maintainer'};
-const tasks=(h:StartedHub)=>h.db.query('SELECT id,repo,kind,number,ref,role,state FROM task ORDER BY id').all() as any[];
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const tasks=(h:StartedHub)=>h.db.find('task',{},{order:'id',cols:['id','repo','kind','number','ref','role','state']}) as any[];
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['subject','data','seq']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 // Work is given on the hub (1.5.0): #5 to review and #6 to fix, as an operator does on the board.
 const giveBoth=async(h:StartedHub)=>{await give(h,'octo/project',5);await give(h,'octo/project',6)};
 const writes=(calls:string[])=>calls.filter(c=>/^(POST|PATCH|PUT|DELETE) \/repos\//.test(c));
@@ -44,7 +45,7 @@ test('labels open and cancel nothing; given work runs until its item closes',asy
   // Installing the app registers the project and its room; its labelled items open nothing.
   expect((await h.webhook('installation',{action:'created',installation:{id:9},repositories:[{id:100,full_name:'octo/project',private:false}]})).status).toBe(200);
   expect(events(h,'project.added').map(e=>e.subject)).toContain('octo/project');
-  expect(h.db.query("SELECT public FROM room WHERE name='#octo/project'").get()).toEqual({public:1});
+  expect(h.db.get('room',{name:'#octo/project'},{cols:['public']})).toEqual({public:1});
   await Bun.sleep(30);
   expect(tasks(h)).toEqual([]);
   // A label added on GitHub is recorded like any other, and asks for nothing.
@@ -62,7 +63,7 @@ test('labels open and cancel nothing; given work runs until its item closes',asy
    {id:1,repo:'octo/project',kind:'pr',number:5,ref:'b'.repeat(40),role:'review',state:'open'},
    {id:2,repo:'octo/project',kind:'issue',number:6,ref:head,role:'fix',state:'open'},
   ]);
-  expect(h.db.query('SELECT origin FROM task ORDER BY id').all()).toEqual([{origin:'operator'},{origin:'operator'}]);
+  expect(h.db.find('task',{},{order:'id',cols:['id','origin']}).map(t=>({origin:t.origin}))).toEqual([{origin:'operator'},{origin:'operator'}]);
   // Given again while live: the same task.
   expect(await give(h,'octo/project',5)).toMatchObject({task:1,created:false});
   // A node is working on the review when a new head is pushed: without a rule nothing replaces it.
@@ -101,7 +102,7 @@ test('start-up opens nothing for labels, creates none, and never cancels for a m
   // A task from before 1.5.0 a label opened (label-legacy), and #7's label gone too while the hub was down.
   gh.items.get('octo/project')![2]!.labels.push('kinetic:fix');
   await give(h,'octo/project',7);
-  h.db.run("UPDATE task SET origin='label-legacy' WHERE number=7");
+  h.db.update('task',{number:7},{origin:'label-legacy'});
   for(const i of gh.items.get('octo/project')!)i.labels=[];
   // A draft pull request is no reason either.
   gh.items.get('octo/project')![0]!.pr!.draft=true;
@@ -299,7 +300,7 @@ test('a finished task is published: a pull request with co-author trailers, then
   expect(gh.calls.filter(c=>/\/labels/.test(c)&&!c.startsWith('GET'))).toEqual([]);
   expect(h.hub.coord.task(issue.id)).toMatchObject({pull_url:pr.html_url,comment_url:null,published_at:null});
   // Publishing again changes nothing; a lost database row is recovered from the marker and branch.
-  h.db.run('UPDATE task SET published_at=NULL,comment_url=NULL,pull_url=NULL WHERE id=?',[issue.id]);
+  h.db.update('task',{id:issue.id},{published_at:null,comment_url:null,pull_url:null});
   await h.hub.publish.republish(issue.id);
   expect(gh.pulls).toHaveLength(1);
   expect(gh.comments.size).toBe(0);
@@ -342,11 +343,11 @@ test('reviews and inapplicable patches leave private notes',async()=>{
    const room=roomOfTask(h.db,Number(id));
    expect(reports.find(e=>e.report===Number(id))).toMatchObject({subject:room,task:Number(id),kind:'note',attempt:1,text,mentions:[]});
    // The issue's room: no task of its own.
-   expect(h.db.query('SELECT public,task FROM room WHERE name=?').get(room)).toEqual({public:0,task:null});
+   expect(h.db.get('room',{name:room},{cols:['public','task']})).toEqual({public:0,task:null});
    expect(h.hub.coord.task(Number(id))).toMatchObject({state:'done',pull_url:null,comment_url:null,published_at:null,publish_error});
   }
   expect(events(h,'room.message').filter(e=>(e.subject===roomOfTask(h.db,Number(fix.task))&&(e.task===undefined||e.task===Number(fix.task)))).at(-1)).toMatchObject({text:`**No pull request:** ${reason}`});
-  expect(h.db.query("SELECT seq FROM event WHERE public=1 AND type IN ('room.message','task.patch_rejected')").all()).toEqual([]);
+  expect(h.db.find('event',{public:1,type:oneOf(['room.message','task.patch_rejected'])},{cols:['seq']})).toEqual([]);
   // Labels are never touched.
   expect(gh.items.get('octo/project')!.find(i=>i.number===6)!.labels).toEqual(['kinetic:fix']);
  }finally{await h.stop()}
@@ -372,7 +373,7 @@ test('finished work is not redone by a restart, a new push to the default branch
   await give(h,'octo/project',6);
   const issue=()=>tasks(h).filter(t=>t.number===6);
   expect(issue().length).toBe(1);
-  h.db.run("UPDATE task SET state='done' WHERE number=6");   // as if an agent finished it
+  h.db.update('task',{number:6},{state:'done'});   // as if an agent finished it
   // A restart after the default branch moved on: the issue stays done.
   gh.refs.set('octo/project main','c'.repeat(40));
   await h.hub.github.reconcile();
@@ -411,7 +412,7 @@ test('heads only move forward: a late webhook or a slow read of GitHub never sup
   expect(r.result).toContain('older head');
   expect(h.hub.coord.task(atC.id)!.state).toBe('open');
   expect(tasks(h).filter(t=>t.number===5&&t.state==='open')).toEqual([expect.objectContaining({ref:C})]);
-  expect(h.db.query("SELECT head FROM item WHERE number=5").get()).toEqual({head:C});
+  expect(h.db.get('item',{number:5},{cols:['head']})).toEqual({head:C});
   // A give whose read of GitHub is older than what the hub knows works at the head the hub knows.
   pr().head=B;
   await give(h,'octo/project',5,'fix');
@@ -422,7 +423,7 @@ test('heads only move forward: a late webhook or a slow read of GitHub never sup
   await h.hub.github.reconcileProject('octo/project');
   expect(h.hub.coord.task(atC.id)!.state).toBe('open');
   expect(tasks(h).filter(t=>t.number===5&&t.ref===B&&t.state==='open')).toEqual([]);
-  expect(h.db.query("SELECT head FROM item WHERE number=5").get()).toEqual({head:C});
+  expect(h.db.get('item',{number:5},{cols:['head']})).toEqual({head:C});
   // A newer head read from GitHub (a webhook that never came) does move it forward.
   pr().head=D;pr().updatedAt='2026-12-01T10:09:00Z';
   await h.hub.github.reconcileProject('octo/project');

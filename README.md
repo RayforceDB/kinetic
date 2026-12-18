@@ -370,7 +370,7 @@ reports its tokens and cost. See [ARCHITECTURE.md](ARCHITECTURE.md) and the
 
 ## Run a hub
 
-A hub is one `kinetic-hub` process and one SQLite file. On a Linux server
+A hub is one `kinetic-hub` process with its database in Rayforce, inside it. On a Linux server
 (x64 or arm64) with systemd, one command installs it with Docker, TLS by
 Caddy (or behind your own proxy) and automatic updates:
 

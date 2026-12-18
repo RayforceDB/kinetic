@@ -1,10 +1,10 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
 import {createHash,generateKeyPairSync,randomBytes} from 'node:crypto';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {checkOrigin,createHub} from './server';
+import {Rdb} from './rdb';
 
 const origin='https://kinetic.example.test';
 const password=randomBytes(32).toString('hex');
@@ -12,7 +12,7 @@ const verifier=createHash('sha256').update(password).digest('hex');
 const basic='Basic '+Buffer.from('kinetic:'+password).toString('base64');
 
 function setup(options:{trustProxy?:boolean,now?:()=>number}={}){
- const db=new Database(':memory:');const lines:Record<string,unknown>[]=[];
+ const db=new Rdb();const lines:Record<string,unknown>[]=[];
  const handle=createHub({db,origin,verifier,log:l=>lines.push(l),...options});
  // What a TLS-terminating proxy forwards: plain HTTP on loopback, any Host.
  const send=async(path:string,init:RequestInit={},address='203.0.113.7')=>(await handle(new Request('http://127.0.0.1:8080'+path,init),address))!;
@@ -44,7 +44,7 @@ test('pairs end to end behind a TLS-terminating proxy',async()=>{
  expect((await form({code,confirm:'1'})).status).toBe(200);
  expect(await (await send('/pair/status',json({publicKey:n.key,code}))).json()).toEqual({state:'approved'});
 
- expect(db.query('SELECT name FROM device_pair_keys').all()).toEqual([{name:'laptop'}]);
+ expect(db.find('device_pair_keys',{},{cols:['name']})).toEqual([{name:'laptop'}]);
  // The bus needs a WebSocket upgrade, which a plain request is not.
  expect((await send('/bus/v1')).status).toBe(426);
  expect((await send('/healthz')).status).toBe(200);
@@ -70,7 +70,7 @@ test('rate limits each client and route, honouring only the proxy-appended addre
 test('internal errors become 503 and logs carry no bodies or credentials',async()=>{
  const {send,lines,db}=setup();const n=node();
  const {code}=await (await send('/pair/request',json({publicKey:n.key,name:'secret-name'}))).json() as {code:string};
- db.run('DROP TABLE device_pair_requests');
+ db.run('(set $device_pair_requests null)');   // the table gone
  const failed=await send('/pair/status',json({publicKey:n.key,code}));
  expect(failed.status).toBe(503);
  expect(await send('/pair',{headers:{authorization:basic}}).then(r=>r.status)).toBe(200);
@@ -84,7 +84,7 @@ test('the public origin must be a bare https origin',()=>{
  expect(checkOrigin('https://kinetic.example.test')).toBe('https://kinetic.example.test');
  expect(checkOrigin('https://kinetic.example.test/')).toBe('https://kinetic.example.test');
  for(const bad of ['http://kinetic.example.test','https://kinetic.example.test/base','kinetic.example.test',''])expect(()=>checkOrigin(bad)).toThrow('origin');
- expect(()=>createHub({db:new Database(':memory:'),origin,verifier:'weak'})).toThrow();
+ expect(()=>createHub({db:new Rdb(),origin,verifier:'weak'})).toThrow();
 });
 
 test('the server process starts, answers health checks and refuses oversized bodies',async()=>{
@@ -109,7 +109,7 @@ test('the server refuses to start without required options',()=>{
 });
 
 test('with a GitHub client ID, nodes pair by signing in with GitHub',async()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  const fetch=(async(url:string)=>url.endsWith('/device/code')
   ?Response.json({device_code:'d',user_code:'ABCD-EFGH',expires_in:900,interval:0})
   :url.endsWith('/access_token')?Response.json({access_token:'t'})
@@ -119,7 +119,7 @@ test('with a GitHub client ID, nodes pair by signing in with GitHub',async()=>{
  const n=node();
  expect(await (await send('/pair/request',{publicKey:n.key,name:'box'})).json()).toEqual({code:'ABCD-EFGH',method:'github',verify:'https://github.com/login/device'});
  expect(await (await send('/pair/status',{publicKey:n.key,code:'ABCD-EFGH'})).json()).toEqual({state:'approved',login:'octo'});
- expect(db.query('SELECT github_id,github_login FROM device_pair_keys').all()).toEqual([{github_id:1,github_login:'octo'}]);
+ expect(db.find('device_pair_keys',{},{cols:['github_id','github_login']})).toEqual([{github_id:1,github_login:'octo'}]);
 });
 
 test('the GitHub App options are required together and a bad key fails clearly',()=>{

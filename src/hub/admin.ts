@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import {builtinRefusal,catalogRole} from './catalog';
 import {readFileSync} from 'node:fs';
 import {coordinator,Refused} from './coordinator';
@@ -21,7 +21,7 @@ export type Reach=(tool:string,args:Record<string,unknown>,token:string)=>Promis
 
 const when=(ms:number)=>new Date(ms).toISOString().replace('T',' ').slice(0,16);
 
-export async function admin(db:Database,command:string,args:string[],flags:Map<string,string>,io:Io,reach?:Reach):Promise<number>{
+export async function admin(db:Rdb,command:string,args:string[],flags:Map<string,string>,io:Io,reach?:Reach):Promise<number>{
  const s=store(db),coord=coordinator(s),r=rooms(s,(task,request,decision)=>coord.resumed(task,request,decision));
  const usage=(text:string)=>{io.err(`Usage: kinetic-hub ${text}`);return 2};
  // The tool's result through the running hub; null when no hub answers.
@@ -226,7 +226,7 @@ export async function admin(db:Database,command:string,args:string[],flags:Map<s
   if(command==='mute'||command==='unmute'){
    const [who]=args;
    if(!who||args.length>1){
-    if(command==='mute'&&!who){for(const m of db.query<{who:string,at:number},[]>('SELECT who,at FROM mute ORDER BY who').all())io.out(`${m.who}\tsince ${when(m.at)}`);return 0}
+    if(command==='mute'&&!who){for(const m of db.find<{who:string,at:number}>('mute',{},{order:'who'}))io.out(`${m.who}\tsince ${when(m.at)}`);return 0}
     return usage(`${command} LOGIN|TOKEN`);
    }
    const name=who.replace(/^@/,'');

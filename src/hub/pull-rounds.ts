@@ -8,7 +8,8 @@ import {isPaused} from './registry';
 import {createRoom,itemOf,leadFirst,projectRoom} from './rooms';
 import {isWriter,type Rules} from './rules';
 import type {Emit,Store} from './store';
-import {draftById,draftOfPull,draftRoom,latestRevision,liveDraft,parseCi,type Draft,type Drafts} from './drafts';
+import {draftById,draftOfPull,draftRoom,eventsOf,latestRevision,liveDraft,parseCi,type Draft,type Drafts} from './drafts';
+import {ci as caseless,ne,oneOf,raw} from './rdb';
 
 // Rounds from GitHub (HUB.md, Reviews and checks on a draft's pull request): what people and the
 // pipeline say about a draft's pull request comes back into the draft as a fix round.
@@ -134,16 +135,16 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   return p;
  }
  const pullOf=(d:Draft)=>Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1]);
- const headOf=(repo:string,number:number)=>db.query<{head:string|null},[string,number]>("SELECT head FROM item WHERE lower(repo)=lower(?) AND number=? AND kind='pr'").get(repo,number)?.head??null;
+ const headOf=(repo:string,number:number)=>db.get<{head:string|null}>('item',{repo:caseless(repo),number,kind:'pr'},{cols:['head']})?.head??null;
  const liveWriter=(d:Draft)=>coord.liveTasks(d.repo,d.number).find(t=>isWriter(t.role))??null;
- const roundOf=(task:number)=>db.query<RoundRow,[number]>('SELECT * FROM draft_round WHERE task=?').get(task)??null;
+ const roundOf=(task:number)=>db.get<RoundRow>('draft_round',{task});
  const say=(emit:Emit,d:Draft,text:string,x:{kind?:'note'|'question',mentions?:string[],task?:number}={})=>{
   const room=draftRoom(db,d)!;
   createRoom(emit,store,room,false);
   return emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:x.kind??'note',text,mentions:x.mentions??[],...x.kind==='question'?leadFirst(o.leadFirst?.()??0,store.now()):{},...x.task!==undefined&&itemOf(room)?{task:x.task}:{}},false);
  };
  const setCi=(emit:Emit,d:Draft,ci:Ci)=>{
-  db.run('UPDATE draft SET ci=?,updated_at=? WHERE id=?',[JSON.stringify(ci),store.now(),d.id]);
+  db.update('draft',{id:d.id},{ci:JSON.stringify(ci),updated_at:store.now()});
   emit('draft.ci',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,...ci},false);
  };
  // The draft's pull request's head: as the hub knows it, else as GitHub says.
@@ -164,7 +165,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   const data=await items().graphql(d.repo,THREADS,{owner,name,number:pull});
   const nodes=data?.repository?.pullRequest?.reviewThreads?.nodes;
   if(!Array.isArray(nodes))throw new Refused('invalid',`GitHub did not give the review threads of ${d.pull_url}`);
-  const given=db.query<{findings:string,state:string},[number]>("SELECT findings,state FROM draft_round WHERE draft=? AND kind='review' AND state<>'dropped'").all(d.id);
+  const given=db.find<{findings:string,state:string}>('draft_round',{draft:d.id,kind:'review',state:ne('dropped')},{cols:['findings','state']});
   const busyThreads=new Set<string>(),seenReviews=new Set<number>();
   for(const r of given)for(const x of (JSON.parse(r.findings) as Findings).items){
    if(x.kind==='thread'&&(r.state==='open'||r.state==='made'))busyThreads.add(x.id);
@@ -250,8 +251,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   coord.instruct(task,text,{append:!!t.instructions,by});
   const findings:Findings={...f,items:kept,...kept.length<f.items.length?{omitted:f.items.length-kept.length}:{}};
   return store.write(emit=>{
-   const id=db.query<{id:number},any[]>(`INSERT INTO draft_round (draft,task,kind,pull,head,findings,state,created_at,updated_at) VALUES (?,?,?,?,?,?,'open',?,?) RETURNING id`)
-    .get(d.id,task,kind,f.pull,f.head,JSON.stringify(findings),store.now(),store.now())!.id;
+   const id=db.insert('draft_round',{draft:d.id,task,kind,pull:f.pull,head:f.head,findings:JSON.stringify(findings),state:'open',created_at:store.now(),updated_at:store.now()}).id;
    const labels=kept.map(x=>x.label);
    emit('draft.round',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,round:id,kind,task:String(task),pull:f.pull,head:f.head,findings:labels,...f.logs?{logs:f.logs}:{}},false);
    const what=kind==='review'
@@ -316,7 +316,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   if(state==='failure'){
    if(ci?.head===sha)return;
    // A fix round runs and its revision is not on the pull request yet: the head it makes is what is checked.
-   if(ci?.state==='fixing'&&!ci.fix_head&&db.query("SELECT 1 FROM draft_round WHERE id=? AND state IN ('open','made')").get(ci.round??0))return;
+   if(ci?.state==='fixing'&&!ci.fix_head&&db.exists('draft_round',{id:ci.round??0,state:oneOf(['open','made'])}))return;
    if(ci?.state==='fixing'&&ci.fix_head===sha){
     store.write(emit=>{
      const q=askAboutChecks(emit,d,`the checks of ${d.pull_url} still fail (${failingNames.join(', ')}) at ${sha.slice(0,12)}, the revision fix round ${ci.round} pushed for the failure at ${ci.head.slice(0,12)}. `+
@@ -354,12 +354,12 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   const d=draftById(db,r.draft);
   if(!d)return;
   store.write(emit=>{
-   const rev=how==='done'?db.query<{n:number},[number,number]>('SELECT n FROM draft_revision WHERE draft=? AND task=? ORDER BY n DESC LIMIT 1').get(d.id,task)?.n??null:null;
+   const rev=how==='done'?db.get<{n:number}>('draft_revision',{draft:d.id,task},{order:[['n','desc']],cols:['n']})?.n??null:null;
    if(rev!==null){
-    db.run("UPDATE draft_round SET state='made',revision=?,updated_at=? WHERE id=?",[rev,store.now(),r.id]);
+    db.update('draft_round',{id:r.id},{state:'made',revision:rev,updated_at:store.now()});
     return;
    }
-   db.run("UPDATE draft_round SET state='dropped',updated_at=? WHERE id=?",[store.now(),r.id]);
+   db.update('draft_round',{id:r.id},{state:'dropped',updated_at:store.now()});
    if(r.kind==='review')say(emit,d,`Round ${r.id} (task ${task}) ${how==='done'?'made no revision':`ended (${how})`}: the hub replies in none of its review threads. Its report says what the agent found; the lead or a maintainer answers on ${d.pull_url}.`,{task});
    else{
     const ci=parseCi(d.ci) as Ci|null;
@@ -373,12 +373,12 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
  // The draft's revision rev is on its pull request as sha: every round whose revision it carries replies
  // in its threads (a review round) or waits for the checks at sha (a checks round).
  async function published(id:number,rev:number,sha:string){
-  const rounds=db.query<RoundRow,[number,number]>("SELECT * FROM draft_round WHERE draft=? AND state='made' AND revision<=? ORDER BY id").all(id,rev);
+  const rounds=db.find<RoundRow>('draft_round',Object.assign(raw('(and (not (nil? revision)) (<= revision @rev))',{rev}),{draft:id,state:'made'}),{order:'id'});
   for(const r of rounds){
    const d=draftById(db,id)!;
    if(r.kind==='checks'){
     store.write(emit=>{
-     db.run("UPDATE draft_round SET state='pushed',sha=?,updated_at=? WHERE id=?",[sha,store.now(),r.id]);
+     db.update('draft_round',{id:r.id},{state:'pushed',sha,updated_at:store.now()});
      const ci=parseCi(d.ci) as Ci|null;
      if(ci&&ci.round===r.id&&ci.state==='fixing')setCi(emit,d,{...ci,fix_head:sha});
     });
@@ -420,7 +420,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   }
   store.write(emit=>{
    const result={threads,reviews:reviews.map(({x,o})=>({label:x.label,review:x.id,state:o.state})),...reviewUrl?{comment:reviewUrl}:{},...reviewError?{comment_error:reviewError}:{}};
-   db.run("UPDATE draft_round SET state='pushed',sha=?,result=?,updated_at=? WHERE id=?",[sha,JSON.stringify(result),store.now(),r.id]);
+   db.update('draft_round',{id:r.id},{state:'pushed',sha,result:JSON.stringify(result),updated_at:store.now()});
    emit('draft.replied',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,round:r.id,revision:rev,sha,...result},false);
    const n=(s:string)=>threads.filter(t=>t.state===s).length;
    const failed=threads.filter(t=>t.error).length+(reviewError?1:0);
@@ -433,7 +433,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
  // The default branch's checks failed at a commit, in a project that watches them: a question, once per commit.
  function branchFailed(repo:string,branch:string,sha:string,failingNames:string[]){
   if(isPaused(db,repo))return;
-  if(db.query("SELECT 1 FROM event WHERE type='project.ci_failed' AND subject=? AND json_extract(data,'$.sha')=?").get(repo,sha))return;
+  if(eventsOf(db,{type:'project.ci_failed',subject:repo}).some(e=>e.data?.sha===sha))return;
   store.write(emit=>{
    const room=projectRoom(repo);
    createRoom(emit,store,room,true);
@@ -461,7 +461,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    if(Number.isSafeInteger(task)&&roundOf(task))ended(task,e.type.slice('task.'.length));
   }else if(e.type==='draft.published'&&data.kind==='commit'&&typeof data.sha==='string'&&Number.isSafeInteger(data.revision)){
    const id=Number(data.draft);
-   if(db.query("SELECT 1 FROM draft_round WHERE draft=? AND state='made'").get(id))void serial(`draft:${id}`,()=>published(id,data.revision,data.sha));
+   if(db.exists('draft_round',{draft:id,state:'made'}))void serial(`draft:${id}`,()=>published(id,data.revision,data.sha));
   }
  });
 

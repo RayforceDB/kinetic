@@ -5,4 +5,6 @@
 !board/
 !roles/
 !rules/
+!rayforce.json
+!scripts/rayforce.sh
 src/**/*.test.ts

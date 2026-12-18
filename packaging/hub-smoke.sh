@@ -80,8 +80,9 @@ token=$(KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" token create smoke --config
 curl -fsS -X POST -H 'content-type: application/json' -H "authorization: Bearer $token" \
     --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "${url}mcp" | grep -q '"tasks_list"'
 KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" waiting --config="$work/hub.env" 2>&1 | grep -q 'Nothing is waiting'
-"$binary" backup "$work/backup.db" --config="$work/hub.env" 2> "$work/backup.log"
-grep -q 'schema version' "$work/backup.log"
+"$binary" backup "$work/backup" --config="$work/hub.env" 2> "$work/backup.log"
+grep -q '^Backed up .*generation' "$work/backup.log"
+[ -f "$work/backup/CURRENT" ]
 kill "$pid"
 wait "$pid" || true
 pid=

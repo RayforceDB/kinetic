@@ -64,7 +64,7 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
   const ours=!!e.kinetic&&(e.step==='review'||(e.step==='round'&&['conflict','checks','findings'].includes(e.round?.from??'')));
   if(!triage&&!fix&&!ours&&!courtesy)return {not:'lead-decides',detail:`${e.step} is the lead's to give`};
   const rule=ours&&e.step==='round'?roundRule[e.round!.from as keyof typeof roundRule]:undefined;
-  if(rule&&ruleOff(db,e.repo,rule))return {not:'rule-off',detail:`the rule ${rule} is off ${db.query("SELECT 1 FROM project_setting WHERE repo='' AND key=? AND value='off'").get(`rule:${rule}`)?'for the hub':`for ${e.repo}`}: the lead decides this round`};
+  if(rule&&ruleOff(db,e.repo,rule))return {not:'rule-off',detail:`the rule ${rule} is off ${db.exists('project_setting',{repo:'',key:`rule:${rule}`,value:'off'})?'for the hub':`for ${e.repo}`}: the lead decides this round`};
   if(ours&&e.draft&&e.round?.from==='checks'&&!o.rounds?.())return {not:'lead-decides',detail:'a checks round on a draft is given with draft_round'};
   if(fix&&!(e.accept&&e.accept>0))return {not:'no-accept',detail:'its triage gave no ACCEPT lines'};
   const live=e.overlaps.filter(w=>w.live);

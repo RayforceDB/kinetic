@@ -1,5 +1,5 @@
 import {test,expect,afterAll} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {generateKeyPairSync} from 'node:crypto';
 import {mkdirSync,mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -8,7 +8,6 @@ import {check} from '../shared/bus';
 import {fakeBus} from './fake-bus';
 import {fixtureRepo,fakeAgents,assignment} from './fixtures';
 import {startNode} from './node';
-import {device} from './pair';
 import {writeSettings} from './settings';
 import {askUpdate,awaitUpdate} from './control';
 import {recent} from './activity';
@@ -161,10 +160,10 @@ const {gitBase}=fixtureRepo(root);
 const bins=fakeAgents(root);
 function node(mode:string,drainMs:number){
  const dir=join(root,`state-${Math.random().toString(36).slice(2)}`);mkdirSync(dir);
- const db=new Database(join(dir,'node.db'),{create:true});
+ const db=new Rdb({dir:join(dir,'node.rdb')});
  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
  const pub=publicKey.export({format:'der',type:'spki'}).toString('base64');
- device(db);db.run('INSERT INTO device(id,account,publicKey,approved,login,hub) VALUES(1,?,?,1,?,?)',['a',pub,'octocat','http://localhost']);
+ db.insert('device',{id:1,account:'a',publicKey:pub,approved:1,login:'octocat',hub:'http://localhost'});
  writeSettings(db,{enabled:true,agents:2});
  const bus=fakeBus({devices:[pub]}),socket=join(dir,'node.sock'),log=mkdtempSync(join(root,'calls-'));
  const n=startNode({db,origin:bus.origin,publicKey:pub,key:privateKey,bins,state:dir,work:join(dir,'work'),gitBase,socket,version:'1.0.3',drainMs,

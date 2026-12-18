@@ -2,6 +2,7 @@ import {Refused} from './coordinator';
 import {findingsSaid,normalized,SEVERITIES,type Severity} from './quality';
 import type {ProjectItems} from './project-items';
 import type {Store} from './store';
+import {ci,oneOf,raw,type Where} from './rdb';
 
 // Findings (HUB.md, Findings; design/1.3.0-plan.md Q4): problems agents notice outside their task and
 // report on FINDING lines (quality.ts, findingsSaid) instead of fixing them on the side. The hub keeps
@@ -28,17 +29,19 @@ const rank=(s:string)=>SEVERITIES.indexOf(s as Severity);
 const view=(r:Row):Finding=>{const {key:_k,decided_by,...rest}=r;return {...rest,decided_by:decided_by?JSON.parse(decided_by):null}};
 // What makes two reports the same finding: where (without the line, which moves) and the normalized title.
 export const findingKey=(path:string|null,title:string)=>`${path??''}\n${normalized(title)}`;
+// state ('all': any) and lower(repo) in repos (null: any).
+const where=(state:string,repos:string[]|null):Where=>{const w:Where=repos?raw('(in (lower repo) @repos)',{repos}):{};if(state!=='all')w.state=state;return w};
 
 export function findings(store:Store,o:{items?:ProjectItems|null}={}){
  const {db}=store;
- const row=(id:number)=>db.query<Row,[number]>('SELECT * FROM finding WHERE id=?').get(id)??null;
+ const row=(id:number)=>db.get<Row>('finding',{id});
  // A finding merged into another stands for that one (at most a few hops).
  const resolve=(r:Row)=>{let x=r;for(let i=0;i<8&&x.state==='merged'&&x.merged_into!==null;i++){const n=row(x.merged_into);if(!n)break;x=n}return x};
  const filing=new Set<number>();
 
  // A finished task's FINDING lines, recorded on its project's findings (in their own write, after task.done).
  function record(taskId:number):number[]{
-  const t=db.query<{id:number,repo:string,output:string|null},[number]>('SELECT id,repo,output FROM task WHERE id=?').get(taskId);
+  const t=db.get<{id:number,repo:string,output:string|null}>('task',{id:taskId},{cols:['id','repo','output']});
   if(!t)return [];
   const said=findingsSaid(t.output);
   if(!said.length)return [];
@@ -46,20 +49,21 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
    const out:number[]=[];
    for(const f of said){
     const key=findingKey(f.path,f.title),now=store.now();
-    const had=db.query<Row,[string,string]>('SELECT * FROM finding WHERE lower(repo)=lower(?) AND key=?').get(t.repo,key);
+    const had=db.get<Row>('finding',{repo:ci(t.repo),key});
     if(had){
      const r=resolve(had);
-     if(db.query('SELECT 1 FROM finding_report WHERE finding=? AND task=?').get(r.id,t.id)){out.push(r.id);continue}
-     db.run('INSERT INTO finding_report (finding,task,at) VALUES (?,?,?)',[r.id,t.id,now]);
-     db.run(`UPDATE finding SET reports=(SELECT COUNT(*) FROM finding_report WHERE finding=?1),severity=?2,last_task=?3,updated_at=?4,
-      evidence=coalesce(evidence,?5),line=coalesce(line,?6) WHERE id=?1`,[r.id,rank(f.severity)>rank(r.severity)?f.severity:r.severity,t.id,now,f.evidence,f.line]);
+     if(db.exists('finding_report',{finding:r.id,task:t.id})){out.push(r.id);continue}
+     db.insert('finding_report',{finding:r.id,task:t.id,at:now});
+     const reports=db.count('finding_report',{finding:r.id});
+     db.update('finding',{id:r.id},x=>({reports,severity:rank(f.severity)>rank(r.severity)?f.severity:r.severity,last_task:t.id,updated_at:now,
+      evidence:x.evidence??f.evidence??null,line:x.line??f.line??null}));
      emit('finding.reported',String(r.id),{repo:r.repo,finding:r.id,task:t.id,new:false,severity:f.severity,path:r.path,title:r.title});
      out.push(r.id);
      continue;
     }
-    const id=db.query<{id:number},any[]>(`INSERT INTO finding (repo,key,path,line,severity,title,evidence,state,reports,first_task,last_task,created_at,updated_at)
-     VALUES (?,?,?,?,?,?,?,'open',1,?,?,?,?) RETURNING id`).get(t.repo,key,f.path,f.line,f.severity,f.title,f.evidence,t.id,t.id,now,now)!.id;
-    db.run('INSERT INTO finding_report (finding,task,at) VALUES (?,?,?)',[id,t.id,now]);
+    const id=db.insert('finding',{repo:t.repo,key,path:f.path,line:f.line,severity:f.severity,title:f.title,evidence:f.evidence,state:'open',reports:1,
+     first_task:t.id,last_task:t.id,created_at:now,updated_at:now}).id;
+    db.insert('finding_report',{finding:id,task:t.id,at:now});
     emit('finding.reported',String(id),{repo:t.repo,finding:id,task:t.id,new:true,severity:f.severity,path:f.path,title:f.title});
     out.push(id);
    }
@@ -83,8 +87,12 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
   return v.trim();
  };
  // Where the finding was reported from: the tasks, newest first, with their item and role.
- const reportsOf=(id:number)=>db.query<{task:number,number:number,kind:string,role:string,at:number},[number]>(`SELECT r.task,t.number,t.kind,t.role,r.at
-  FROM finding_report r JOIN task t ON t.id=r.task WHERE r.finding=? ORDER BY r.at DESC LIMIT 20`).all(id);
+ const reportsOf=(id:number)=>{
+  const reports=db.find<{task:number,at:number}>('finding_report',{finding:id},{order:[['at','desc']],cols:['task','at']});
+  const tasks=new Map(db.find<{id:number,number:number,kind:string,role:string}>('task',{id:oneOf(reports.map(r=>r.task))},{cols:['id','number','kind','role']}).map(t=>[t.id,t]));
+  return reports.flatMap(r=>{const t=tasks.get(r.task);return t?[{task:r.task,number:t.number,kind:t.kind,role:t.role,at:r.at}]:[]}).slice(0,20);
+ };
+ const severityOrder=(s:string)=>s==='high'?0:s==='medium'?1:2;
 
  const api={
   record,
@@ -95,8 +103,9 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
    const state=o.state??'open',limit=Math.min(500,Math.max(1,o.limit??200));
    if(o.repos&&!o.repos.length)return [];
    const repos=o.repos?.map(r=>r.toLowerCase())??null;
-   const rows=db.query<Row,[string,string|null,number]>(`SELECT * FROM finding WHERE (?1='all' OR state=?1) AND (?2 IS NULL OR lower(repo) IN (SELECT value FROM json_each(?2)))
-    ORDER BY state='open' DESC,CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,reports DESC,updated_at DESC LIMIT ?3`).all(state,repos?JSON.stringify(repos):null,limit);
+   // Open ones first, then by severity, reports and recency.
+   const rows=db.find<Row>('finding',where(state,repos),{order:'id'})
+    .sort((a,b)=>Number(b.state==='open')-Number(a.state==='open')||severityOrder(a.severity)-severityOrder(b.severity)||b.reports-a.reports||b.updated_at-a.updated_at).slice(0,limit);
    return rows.map(r=>({...view(r),reported_by:reportsOf(r.id).slice(0,5)}));
   },
   // Files an open finding as a GitHub issue of its project, through the App. The caller decided it may.
@@ -118,7 +127,7 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
     ].join('\n');
     const made=await o.items.createIssue(r.repo,r.title,body);
     store.write(emit=>{
-     db.run("UPDATE finding SET state='filed',issue_url=?,why=coalesce(?,why),decided_by=?,updated_at=? WHERE id=?",[made.url,reason,JSON.stringify(by),store.now(),id]);
+     db.update('finding',{id},{state:'filed',issue_url:made.url,...reason!==null?{why:reason}:{},decided_by:JSON.stringify(by),updated_at:store.now()});
      emit('finding.filed',String(id),{repo:r.repo,finding:id,url:made.url,number:made.number,...reason?{why:reason}:{},by});
     });
     return {finding:id,url:made.url,number:made.number};
@@ -128,7 +137,7 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
    const r=need(id),reason=whyText(why,true)!;
    if(r.state!=='open')throw new Refused('invalid',`Finding ${id} is ${r.state}: only an open finding is dismissed`);
    store.write(emit=>{
-    db.run("UPDATE finding SET state='dismissed',why=?,decided_by=?,updated_at=? WHERE id=?",[reason,JSON.stringify(by),store.now(),id]);
+    db.update('finding',{id},{state:'dismissed',why:reason,decided_by:JSON.stringify(by),updated_at:store.now()});
     emit('finding.dismissed',String(id),{repo:r.repo,finding:id,why:reason,by});
    });
    return {finding:id,state:'dismissed' as const};
@@ -138,7 +147,7 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
    const r=need(id);
    if(r.state!=='dismissed')throw new Refused('invalid',`Finding ${id} is ${r.state}: only a dismissed finding is reopened`);
    store.write(emit=>{
-    db.run("UPDATE finding SET state='open',decided_by=?,updated_at=? WHERE id=?",[JSON.stringify(by),store.now(),id]);
+    db.update('finding',{id},{state:'open',decided_by:JSON.stringify(by),updated_at:store.now()});
     emit('finding.reopened',String(id),{repo:r.repo,finding:id,by});
    });
    return {finding:id,state:'open' as const};
@@ -152,17 +161,17 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
    if(r.state!=='open')throw new Refused('invalid',`Finding ${id} is ${r.state}: only an open finding is merged into another`);
    store.write(emit=>{
     const now=store.now();
-    db.run('INSERT OR IGNORE INTO finding_report (finding,task,at) SELECT ?,task,at FROM finding_report WHERE finding=?',[t.id,r.id]);
-    db.run(`UPDATE finding SET reports=(SELECT COUNT(*) FROM finding_report WHERE finding=?1),severity=?2,evidence=coalesce(evidence,?3),updated_at=?4 WHERE id=?1`,
-     [t.id,rank(r.severity)>rank(t.severity)?r.severity:t.severity,r.evidence,now]);
-    db.run("UPDATE finding SET state='merged',merged_into=?,decided_by=?,updated_at=? WHERE id=?",[t.id,JSON.stringify(by),now,r.id]);
+    for(const x of db.find('finding_report',{finding:r.id}))db.insert('finding_report',{finding:t.id,task:x.task,at:x.at},{or:'ignore'});
+    const reports=db.count('finding_report',{finding:t.id});
+    db.update('finding',{id:t.id},x=>({reports,severity:rank(r.severity)>rank(t.severity)?r.severity:t.severity,evidence:x.evidence??r.evidence,updated_at:now}));
+    db.update('finding',{id:r.id},{state:'merged',merged_into:t.id,decided_by:JSON.stringify(by),updated_at:now});
     emit('finding.merged',String(r.id),{repo:r.repo,finding:r.id,into:t.id,by});
    });
    return {finding:r.id,into:t.id};
   },
   // The repository of a finding, for permissions.
   repoOf:(id:number)=>row(id)?.repo??null,
-  counts:(repo?:string|null)=>db.query<{open:number},[string|null]>("SELECT COUNT(*) AS open FROM finding WHERE state='open' AND (?1 IS NULL OR lower(repo)=lower(?1))").get(repo??null)!.open,
+  counts:(repo?:string|null)=>db.count('finding',{state:'open',...repo!=null?{repo:ci(repo)}:{}}),
  };
  return api;
 }

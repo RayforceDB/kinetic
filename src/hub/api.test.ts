@@ -1,9 +1,8 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
 import {parseContributors,parseProfile,parseProjects,parseStats,parseWork} from '../../web/src/site/api';
 import {api} from './api';
 import {DAY,JOURNAL_DAYS,prune} from './retention';
-import {migrate} from './schema';
+import {Rdb} from './rdb';
 import {startHub} from './testing';
 
 const SECRET_OUTPUT='secret output',SECRET_PATCH='diff --git a/secret b/secret\n';
@@ -11,7 +10,8 @@ const SECRET_OUTPUT='secret output',SECRET_PATCH='diff --git a/secret b/secret\n
 async function world(){
  let t=1_000_000;
  const h=await startHub({now:()=>t});
- h.db.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (1,'octo/project',9,1,0),(2,'octo/archived',9,0,0)");
+ h.db.insert('projects',{repo_id:1,full_name:'octo/project',installation_id:9,active:1,synced_at:0});
+ h.db.insert('projects',{repo_id:2,full_name:'octo/archived',installation_id:9,active:0,synced_at:0});
  const open=(number:number)=>h.hub.coord.open({repo:'octo/project',kind:'pr',number,ref:String(number).repeat(40),role:'review',title:`PR ${number}`,authorId:42}).id;
  const t1=open(1),t2=open(2),t3=open(3);
  const alice=h.pairNode({login:'alice',id:2002}),bob=h.pairNode({login:'bob',id:3003});
@@ -43,7 +43,7 @@ test('stats, projects, work and contributors keep the shapes the site parses, wi
   expect(work.items[1].agents).toEqual([]); // a node that does not say which agent
   // The models the agents ran on, with their tokens; none when the node did not say.
   expect(work.items[0].models).toEqual({'gpt-6-luna':1200});expect(work.items[1].models).toEqual({});
-  expect(h.db.query('SELECT agent FROM attempt WHERE task=?').get(t1)).toEqual({agent:'codex'});
+  expect(h.db.get('attempt',{task:t1},{cols:['agent']})).toEqual({agent:'codex'});
   const people=(await get('/api/v1/contributors')).body;
   expect(parseContributors(people).items.map(p=>[p.login,p.finished,p.attempted])).toEqual([['alice',1,2],['bob',0,1]]);
   expect(people.items[0].usage).toEqual({input_tokens:1000,output_tokens:200,cost_usd:0.25});
@@ -63,7 +63,7 @@ test('stats, projects, work and contributors keep the shapes the site parses, wi
 });
 
 test('a hub without anything still answers',async()=>{
- const db=new Database(':memory:');migrate(db);
+ const db=new Rdb();
  const r=api(db)(new Request('https://k.example/api/v1/stats'))!;
  expect(await r.json()).toMatchObject({contributors:0,projects:0,work:{open:0,assigned:0,done:0,superseded:0,abandoned:0},finished:0});
  expect(api(db)(new Request('https://k.example/other'))).toBeNull();
@@ -72,15 +72,15 @@ test('a hub without anything still answers',async()=>{
 test('journals and patches are compacted 30 days after publishing, triggered by events, never on a clock',async()=>{
  const {h,t1,advance}=await world();
  try{
-  h.db.run('UPDATE task SET published_at=ended_at WHERE id=?',[t1]);
+  h.db.update('task',{id:t1},r=>({published_at:r.ended_at}));
   expect(prune(h.db,1_000_000+JOURNAL_DAYS*DAY-1).compacted).toBe(0);
   advance(JOURNAL_DAYS*DAY+1);
   // Any task-ending event runs housekeeping.
   h.hub.coord.cancel(3,'done with it');
-  const journal=h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='task.journal'").get()!;
+  const journal=h.db.get<{data:string}>('event',{type:'task.journal'},{cols:['data']})!;
   expect(JSON.parse(journal.data)).toEqual({attempt:1,n:0,entries:[],compacted:1});
   expect(h.hub.coord.task(t1)).toMatchObject({patch:'',compacted:1,output:SECRET_OUTPUT});
   // The ledger stays.
-  expect(h.db.query('SELECT COUNT(*) AS n FROM attempt').get()).toEqual({n:3});
+  expect(h.db.count('attempt')).toBe(3);
  }finally{await h.stop()}
 });

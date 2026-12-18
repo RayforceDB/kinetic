@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -11,8 +11,8 @@ import {glob,ruleSpec} from './rules';
 
 const repo='octo/project';
 const head1='d'.repeat(40),head2='e'.repeat(40);
-const tasks=(h:StartedHub)=>h.db.query<any,[]>('SELECT id,kind,number,ref,role,state,priority,requires,instructions,stale_at FROM task ORDER BY id').all();
-const events=(h:StartedHub,type:string)=>h.db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const tasks=(h:StartedHub)=>h.db.find<any>('task',{},{order:'id',cols:['id','kind','number','ref','role','state','priority','requires','instructions','stale_at']});
+const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 async function until(f:()=>boolean,ms=2000){const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(10)}}
 
 function world(){
@@ -30,7 +30,7 @@ function world(){
 }
 async function setup(gh:FakeGitHub){
  const h=await startHub({fake:gh});
- h.db.run('INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (100,?,9,1,0)',[repo]);
+ h.db.insert('projects',{repo_id:100,full_name:repo,installation_id:9,active:1,synced_at:0});
  const op=h.token('brain');
  for(const name of ['audit-a','audit-b'])await h.tool(op,'role_define',{name,prompt:`Audit ${name}.`});
  return {h,op};
@@ -195,9 +195,9 @@ async function restarts(gh:FakeGitHub){
  let h:StartedHub|null=null;
  return {
   async boot(fetch?:(next:FakeGitHub['fetch'],input:string,init?:RequestInit)=>Promise<Response>){
-   const db=new Database(path);
+   const db=new Rdb({dir:path});
    h=await startHub({fake:fetch?{...gh,fetch:((input:string,init?:RequestInit)=>fetch(gh.fetch,input,init)) as FakeGitHub['fetch']}:gh,db});
-   db.run('INSERT OR IGNORE INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (100,?,9,1,0)',[repo]);
+   db.insert('projects',{repo_id:100,full_name:repo,installation_id:9,active:1,synced_at:0},{or:'ignore'});
    await h.hub.start();
    return h;
   },
@@ -206,7 +206,7 @@ async function restarts(gh:FakeGitHub){
   async done(){await this.down();rmSync(dir,{recursive:true,force:true})},
  };
 }
-const headOf=(h:StartedHub,n:number)=>h.db.query<{head:string|null},[string,number]>('SELECT head FROM item WHERE repo=? AND number=?').get(repo,n)?.head;
+const headOf=(h:StartedHub,n:number)=>h.db.get<{head:string|null}>('item',{repo,number:n},{cols:['head']})?.head;
 
 // Task 382: a rule-only pull request at head A, the hub down while GitHub moves it to B.
 test('a restart after a missed push opens the rule at the new head over the old one, once; an unchanged or unreadable head changes nothing',async()=>{
@@ -328,7 +328,7 @@ test('a restart after a missed push to a pull request given to agents marks its 
   await c.request('ready',{agents:1,projects:'all'});
   const a=await c.next('task.assign');
   // Finished while publishing is unavailable: left for the next boot to publish.
-  h.db.run("UPDATE projects SET active=0");
+  h.db.update('projects',{},{active:0});
   await c.request('task.done',{task:a.task,attempt:1,output:'Fine at F1.\n\n**VERDICT: approve**',patch:'diff --git a/new b/new\nnew file mode 100644\n--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+one\n'});
   await c.close();await r.down();
   item(gh,21).pr!.head=f2;

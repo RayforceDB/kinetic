@@ -44,11 +44,12 @@ grep -q "^version='$version'\$" "$build_dir/kinetic" || { printf '%s\n' 'Cannot 
 chmod 755 "$build_dir/kinetic"
 # The image's build context: the Dockerfile at its root, then the node's sources without tests.
 context="$build_dir/context"
-mkdir -p "$context/src"
-cp "$packaging_dir/node/Dockerfile" package.json tsconfig.json "$context/"
+mkdir -p "$context/src" "$context/scripts"
+cp "$packaging_dir/node/Dockerfile" package.json tsconfig.json rayforce.json "$context/"
+cp scripts/rayforce.sh "$context/scripts/"
 cp -R src/node src/shared "$context/src/"
 find "$context/src" -name '*.test.ts' -exec rm -f {} +
-(cd "$context" && tar -cf - Dockerfile package.json tsconfig.json src | gzip -n -9) > "$build_dir/kinetic-node.tar.gz"
+(cd "$context" && tar -cf - Dockerfile package.json tsconfig.json rayforce.json scripts src | gzip -n -9) > "$build_dir/kinetic-node.tar.gz"
 rm -rf "$context"
 cp install.sh "$build_dir/install.sh"
 (cd "$build_dir" && checksum kinetic kinetic-node.tar.gz install.sh) >> "$build_dir/SHA256SUMS"
@@ -69,8 +70,19 @@ for target in linux-x64-baseline linux-arm64; do
     (cd "$build_dir" && checksum "$asset") >> "$build_dir/SHA256SUMS"
 done
 
+# The hub's database engine for a hub run from the binary (HUB.md, Quick start (systemd)): Rayforce's
+# library for each platform, built beforehand into KINETIC_RAYFORCE_LIBS (release.yml builds it with
+# the image's rayforce stage). Without it the release has no library files.
+if [ -n "${KINETIC_RAYFORCE_LIBS:-}" ]; then
+    for arch in x64 arm64; do
+        cp "$KINETIC_RAYFORCE_LIBS/librayforce-linux-$arch.so" "$build_dir/"
+        (cd "$build_dir" && checksum "librayforce-linux-$arch.so") >> "$build_dir/SHA256SUMS"
+    done
+fi
+
 mkdir -p "$output_dir"
 rm -f "$output_dir/SHA256SUMS"
 mv "$build_dir"/kinetic "$build_dir"/kinetic-* "$build_dir"/install.sh "$output_dir/"
+for lib in "$build_dir"/librayforce-*.so; do [ -f "$lib" ] && mv "$lib" "$output_dir/"; done
 mv "$build_dir/SHA256SUMS" "$output_dir/"
 printf 'Release files for %s are in %s\n' "$version" "$output_dir"

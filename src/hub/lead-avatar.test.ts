@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb,oneOf} from './rdb';
 import {admin} from './admin';
 import {createToken,listTokens,tokenName} from './tokens';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
@@ -10,17 +10,17 @@ import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
 
 const repo='octo/project';
 const LOGIN='example-lead',OTHER='other-lead';
-async function world(db?:Database){
+async function world(db?:Rdb){
  const fake=fakeGitHub();
  fake.addRepo(7,{id:100,full_name:repo});
  const h=await startHub({fake,operators:['boss'],...db?{db}:{}});
- if(!db)h.db.run('INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (100,?,7,1,0)',[repo]);
+ if(!db)h.db.insert('projects',{repo_id:100,full_name:repo,installation_id:7,active:1,synced_at:0});
  h.hub.coord.addProject(repo);
  return h;
 }
-const hashOf=(db:Database,name:string)=>db.query<{hash:string},[string]>('SELECT hash FROM token WHERE name=?').get(name)?.hash;
-const events=(db:Database,type:string)=>db.query<{subject:string,data:string},[string]>('SELECT subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
-const cli=(db:Database,args:string[],flags:Record<string,string>={},reach?:Parameters<typeof admin>[5])=>{
+const hashOf=(db:Rdb,name:string)=>db.get<{hash:string}>('token',{name})?.hash;
+const events=(db:Rdb,type:string)=>db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['subject','data','seq']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const cli=(db:Rdb,args:string[],flags:Record<string,string>={},reach?:Parameters<typeof admin>[5])=>{
  const out:string[]=[],err:string[]=[];
  return admin(db,'token',args,new Map(Object.entries(flags)),{out:l=>out.push(l),err:l=>err.push(l)},reach).then(code=>({code,out,err}));
 };
@@ -49,7 +49,7 @@ test('the command line sets and clears a lead token\'s GitHub login, keeping the
    expect((await cli(h.db,['github','pilot',bad])).code).toBe(1);
   }
   expect((await cli(h.db,['create','bad'],{lead:'true',github:'true'})).code).toBe(2);
-  expect(h.db.query("SELECT 1 FROM token WHERE name IN ('admin2','bad')").all()).toEqual([]);
+  expect(h.db.find('token',{name:oneOf(['admin2','bad'])})).toEqual([]);
   createToken(h.db,'admin');
   const op=await cli(h.db,['github','admin',LOGIN]);
   expect(op.code).toBe(1);
@@ -115,7 +115,7 @@ test('messages record the token\'s scope and the lead\'s login; hub notes, for a
   expect((await h.tool(lead,'room_post',{room:'#lobby',text:'@lead noted'})).for).toBeUndefined();
   expect((await maint.request('room.post',{room:'#lobby',text:'@lead thoughts?'})).for).toBe('brain');
   expect((await maint.request('room.post',{room:'#lobby',text:'@brain thoughts?'})).for).toBe('brain');
-  const hint=h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='room.message' AND json_extract(data,'$.from.name')='hub'").get()!;
+  const hint=h.db.find<{data:string}>('event',{type:'room.message'},{order:'seq'}).find(e=>JSON.parse(e.data).from?.name==='hub')!;
   expect(JSON.parse(hint.data).from).toEqual({kind:'brain',name:'hub'});
   // The login is not an address: mentioning it is mentioning a person, not the lead.
   const named=await maint.request('room.post',{room:'#lobby',text:`@${LOGIN} are you there?`});
@@ -130,7 +130,7 @@ test('messages record the token\'s scope and the lead\'s login; hub notes, for a
   const ask=async()=>(await h.tool(assign.mcp.token,'approval_request',{text:'May I?',wait_seconds:0})).request;
   const first=await ask();
   expect(await admin(h.db,'approve',[String(first)],new Map(),{out:()=>{},err:()=>{}},via(h))).toBe(0);
-  const replies=()=>h.db.query<{data:string},[]>("SELECT data FROM event WHERE type='room.message' AND json_extract(data,'$.kind')='approval.reply' ORDER BY seq").all().map(r=>JSON.parse(r.data).from);
+  const replies=()=>h.db.find<{data:string}>('event',{type:'room.message'},{order:'seq'}).map(r=>JSON.parse(r.data)).filter(d=>d.kind==='approval.reply').map(d=>d.from);
   expect(replies().at(-1)).toMatchObject({kind:'brain',scope:'operator'});
   expect(replies().at(-1).github).toBeUndefined();
   const second=await ask();
@@ -140,7 +140,7 @@ test('messages record the token\'s scope and the lead\'s login; hub notes, for a
 });
 
 test('a change or clear reaches only later messages, on a connected board too; a restart and a replaying board bring back what was recorded',async()=>{
- const db=new Database(':memory:');
+ const db=new Rdb();
  let h=await world(db);
  const lead=createToken(db,'pilot',Date.now(),'lead',LOGIN),op=h.token('admin');
  let ids:number[];

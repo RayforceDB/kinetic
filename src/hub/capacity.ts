@@ -9,6 +9,7 @@ import {pausedRepos} from './registry';
 import {backlogKey,type Backlog,type BacklogReport,type FreeNode,type MatchedEntry} from './backlog';
 import type {Autofill,Left} from './autofill';
 import {askAgainMs} from './turns';
+import {oneOf} from './rdb';
 
 // What the agents online can take now (HUB.md, The lead: capacity): how many are free, on which
 // nodes, for which projects, and whether the queue holds anything they could take. The lead reads it
@@ -101,8 +102,11 @@ export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>
 export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()=>null,o:{backlog?:Backlog|null,autofill?:Autofill|null,lead?:()=>boolean}={}){
  const {db}=store;
  function nodes(){
-  return db.query<NodeRow,[]>(`SELECT n.pin,n.account,n.login,n.agents,n.projects,n.hold,n.detail,
-   (SELECT COUNT(*) FROM attempt a WHERE a.node=n.pin AND a.outcome IS NULL) AS running FROM node n WHERE n.online=1 ORDER BY n.pin`).all()
+  // Attempts running on each node.
+  const running=new Map<string,number>();
+  for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))running.set(a.node,(running.get(a.node)??0)+1);
+  return db.find<Omit<NodeRow,'running'>>('node',{online:1},{order:'pin',cols:['pin','account','login','agents','projects','hold','detail']})
+   .map((x):NodeRow=>({...x,running:running.get(x.pin)??0}))
    .map(n=>{
     const detail=JSON.parse(n.detail||'{}') as Record<string,unknown>;
     const free=n.hold?0:Math.max(0,n.agents-n.running);
@@ -116,7 +120,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   const online=nodes(),free=online.filter(n=>n.free>0);
   // A paused project's queued tasks are not for anyone until it is on again (coordinator.pump).
   const paused=pausedRepos(db);
-  const open=db.query<Task,[]>("SELECT * FROM task WHERE state='open' ORDER BY priority DESC,id").all().filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
+  const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
   const roles=new Map<string,boolean>();
   const hasRole=(t:Task)=>{const k=t.role+'\n'+t.repo.toLowerCase();if(!roles.has(k))roles.set(k,!!coord.role(t.role,t.repo));return roles.get(k)!};
   // Takeable: a free node may take it now (the pump hands it out at once, so after it this is 0 unless agents are short).
@@ -167,7 +171,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
 
   // Projects: those registered, those with open tasks, and those nodes chose; named as registered.
   const names=new Map<string,string>();
-  for(const p of db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1 ORDER BY full_name').all())if(!paused.has(p.full_name.toLowerCase()))names.set(p.full_name.toLowerCase(),p.full_name);
+  for(const p of db.find<{full_name:string}>('projects',{active:1},{order:'full_name',cols:['full_name']}))if(!paused.has(p.full_name.toLowerCase()))names.set(p.full_name.toLowerCase(),p.full_name);
   for(const t of open)if(!names.has(t.repo.toLowerCase()))names.set(t.repo.toLowerCase(),t.repo);
   for(const n of online)if(n.chosen!=='all')for(const r of n.chosen)if(!names.has(r)&&!paused.has(r))names.set(r,r);
   const projects=[...names].map(([key,repo])=>{
@@ -210,12 +214,12 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    agents_total:sum(n=>n.agents),
    running:sum(n=>n.running),
    free:sum(n=>n.free),
-   waiting_for_person:db.query<{n:number},[]>("SELECT COUNT(*) AS n FROM task WHERE state='waiting'").get()!.n,
+   waiting_for_person:db.count('task',{state:'waiting'}),
    queue:{open:open.length,takeable:takeable.length,by_project:count(open,t=>t.repo),by_role:count(open,t=>t.role),requirements,run_needs,notes},
    by_agent,
    projects,
    // Projects an operator paused: no work is taken in or handed out there (their queued tasks wait).
-   paused:db.query<{full_name:string},[]>('SELECT full_name FROM projects WHERE active=1 AND paused=1 ORDER BY lower(full_name)').all().map(p=>p.full_name),
+   paused:db.find<{full_name:string}>('projects',{active:1,paused:1},{cols:['full_name']}).map(p=>p.full_name).sort((a,b)=>a.toLowerCase()<b.toLowerCase()?-1:a.toLowerCase()>b.toLowerCase()?1:0),
    nodes:online.map(n=>({pin:n.pin,name:n.name,login:n.login,version:n.version,outdated:n.outdated,updating:n.updating,agents:n.agents,running:n.running,free:n.free,hold:n.hold===1,projects:n.chosen,
     agents_ready:n.agents_detail.filter(d=>d?.state==='ready').map(d=>d.name),
     // The toolchains it reported (null: it did not say, so it takes no task that requires any) and the requirements they meet.
@@ -287,19 +291,20 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    if(!o.lead)return false;
    if(o.lead()){goneSince=null;return true}
    goneSince??=store.now();
-   return store.now()-goneSince<graceMs&&!!db.query("SELECT 1 FROM token WHERE scope='brain' AND revoked_at IS NULL LIMIT 1").get();
+   return store.now()-goneSince<graceMs&&db.exists('token',{scope:'brain',revoked_at:null});
   };
-  const last=db.query<{type:string,ts:number},[]>("SELECT type,ts FROM event WHERE type IN ('hub.idle','hub.busy') ORDER BY seq DESC LIMIT 1").get();
-  let idle=last?.type==='hub.idle',lastIdle=db.query<{ts:number},[]>("SELECT ts FROM event WHERE type='hub.idle' ORDER BY seq DESC LIMIT 1").get()?.ts??-Infinity;
-  const lastLowRow=db.query<{ts:number,data:string},[]>("SELECT ts,data FROM event WHERE type='hub.low' ORDER BY seq DESC LIMIT 1").get();
+  const newest=(types:string[])=>db.get<{type:string,ts:number,data:string}>('event',{type:oneOf(types)},{order:[['seq','desc']],cols:['seq','type','ts','data']});
+  const last=newest(['hub.idle','hub.busy']);
+  let idle=last?.type==='hub.idle',lastIdle=newest(['hub.idle'])?.ts??-Infinity;
+  const lastLowRow=newest(['hub.low']);
   let lastLow=lastLowRow?.ts??-Infinity;
   // The deficit and free slots last told, lowered as they fall, so growing again is told; null while there is no deficit.
   let low:{deficit:number,free:number}|null=lastLowRow?(()=>{const d=JSON.parse(lastLowRow.data);return {deficit:Number(d.deficit)||0,free:Number(d.free)||0}})():null;
   // What hub.underused last said (free slots and the entries matched), null when not underused (or hub.used said it ended).
   const signature=(free:number,takeable:number,top:{repo:string,number:number,next_role:string}[])=>JSON.stringify([free,takeable,top.map(backlogKey)]);
-  const lastUnderRow=db.query<{type:string,ts:number,data:string},[]>("SELECT type,ts,data FROM event WHERE type IN ('hub.underused','hub.used') ORDER BY seq DESC LIMIT 1").get();
+  const lastUnderRow=newest(['hub.underused','hub.used']);
   let under:string|null=lastUnderRow?.type==='hub.underused'?(()=>{const d=JSON.parse(lastUnderRow.data);return signature(Number(d.free)||0,Number(d.takeable_backlog)||0,Array.isArray(d.top)?d.top:[])})():null;
-  let lastUnder=db.query<{ts:number},[]>("SELECT ts FROM event WHERE type='hub.underused' ORDER BY seq DESC LIMIT 1").get()?.ts??-Infinity;
+  let lastUnder=newest(['hub.underused'])?.ts??-Infinity;
   let timer:ReturnType<typeof setTimeout>|null=null,due=Infinity,stopped=false,checking=false,again=false;
   // One check at a time, at the earliest any change asked for.
   const schedule=(ms:number)=>{

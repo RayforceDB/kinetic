@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import {le,type Rdb} from './rdb';
 
 // What this node did recently, for the dashboard: attempts started, finished, failed, cancelled
 // and handed off, work continued from another agent, room tools used, settings and connection
@@ -9,37 +9,41 @@ export type ActivityKind='started'|'finished'|'failed'|'connection'|'resumed'|'h
 export type Activity={at:number,kind:ActivityKind,text:string};
 export const KEEP=200;
 const KINDS=new Set<string>(['started','finished','failed','connection','resumed','handed-off','room','cancelled','settings','update']);
-const TABLE="CREATE TABLE IF NOT EXISTS activity(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,text TEXT NOT NULL)";
-const memory=new WeakMap<Database,Activity[]>();
+const memory=new WeakMap<Rdb,Activity[]>();
 const listeners=new Set<(a:Activity)=>void>();
 
-function load(db:Database):Activity[]{
+function load(db:Rdb):Activity[]{
  let list=memory.get(db);
  if(list)return list;
  list=[];
  try{
-  const rows=db.query('SELECT at,kind,text FROM activity ORDER BY seq DESC LIMIT ?').all(KEEP) as Activity[];
+  const rows=db.find<Activity>('activity',{},{order:[['seq','desc']],limit:KEEP,cols:['at','kind','text']});
   list=rows.reverse().filter(r=>KINDS.has(r.kind)&&typeof r.text==='string'&&Number.isFinite(r.at));
- }catch{} // no table yet: no history
+ }catch{} // an unreadable database: no history
  memory.set(db,list);
  return list;
 }
 
-export function record(db:Database,kind:ActivityKind,text:string,now=Date.now()){
+/** Whether `db` is inside a transaction (Rdb keeps its depth private). */
+const inTransaction=(db:Rdb)=>db.inTransaction;
+
+export function record(db:Rdb,kind:ActivityKind,text:string,now=Date.now()){
  const list=load(db),event={at:now,kind,text:text.slice(0,200)};
  list.push(event);
  for(const f of listeners)try{f(event)}catch{}
  if(list.length>KEEP)list.splice(0,list.length-KEEP);
  try{
-  if(db.inTransaction)return;
-  db.run(TABLE);
-  const {lastInsertRowid}=db.run('INSERT INTO activity(at,kind,text) VALUES(?,?,?)',[event.at,event.kind,event.text]);
-  db.run('DELETE FROM activity WHERE seq<=?',[Number(lastInsertRowid)-KEEP]);
+  // Not inside another transaction: undoing it must not take the record along, nor recording fail it.
+  if(inTransaction(db))return;
+  db.tx(()=>{
+   const {id}=db.insert('activity',{at:event.at,kind:event.kind,text:event.text});
+   db.delete('activity',{seq:le(id-KEEP)});
+  });
  }catch{}
 }
 
 /** The last `n` events, oldest first. */
-export function recent(db:Database,n=KEEP):Activity[]{
+export function recent(db:Rdb,n=KEEP):Activity[]{
  const list=load(db);
  return n>0?list.slice(-n):[];
 }

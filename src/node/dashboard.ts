@@ -1,4 +1,4 @@
-import type {Database} from 'bun:sqlite';
+import type {Rdb} from './rdb';
 import {render,type View,type Job,type Agent} from './terminal-view';
 import {describeUsage,readSettings,writeSettings,pause as pauseNode,resume as resumeNode,MAX_AGENTS} from './settings';
 import {formatHours,parseDaily,parseHours,readLimits,setDaily,setHours} from './limits';
@@ -51,7 +51,7 @@ export type AgentOps={
  * Settings changes on the node database; `apply` tells the node (its socket, or a refresh in this
  * process) and says whether it heard.
  */
-export function dbControl(db:Database,apply:(note:string)=>Promise<boolean>|boolean,more:{update?:()=>Promise<Result>}={}):Control{
+export function dbControl(db:Rdb,apply:(note:string)=>Promise<boolean>|boolean,more:{update?:()=>Promise<Result>}={}):Control{
  const done=async(text:string,note=text):Promise<Result>=>await apply(note)?{text,tone:'ok'}:{text:`${text} · saved, but the node did not answer; it applies when the node starts`,tone:'bad'};
  const label=(n:AgentName)=>HARNESSES[n].label;
  return {

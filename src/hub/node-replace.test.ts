@@ -8,7 +8,7 @@ import {startHub,type StartedHub} from './testing';
 
 const repo='octo/project';
 async function offline(h:StartedHub,pin:string){
- for(let i=0;i<100&&h.db.query<{online:number},[string]>('SELECT online FROM node WHERE pin=?').get(pin)?.online;i++)await Bun.sleep(10);
+ for(let i=0;i<100&&h.db.get<{online:number}>('node',{pin})?.online;i++)await Bun.sleep(10);
 }
 async function world(){
  const h=await startHub({operators:['Boss']});
@@ -41,18 +41,18 @@ test('a reinstall on the same machine replaces the old node; another machine of 
   const o=await h.connect(other);await o.request('ready',{agents:0,projects:'all',machine:there});
   await a.close();await offline(h,old.pin);await s.close();await offline(h,stranger.pin);await o.close();await offline(h,other.pin);
   // Simulate an attempt the hub still counts (as after a crash): the replacement releases it.
-  h.db.run("UPDATE attempt SET outcome=NULL,ended_at=NULL,reason=NULL WHERE task=?",[id]);
-  h.db.run("UPDATE task SET state='assigned' WHERE id=?",[id]);
+  h.db.update('attempt',{task:id},{outcome:null,ended_at:null,reason:null});
+  h.db.update('task',{id},{state:'assigned'});
   const fresh=h.pairNode({login:'worker',id:501});
   const b=await h.connect(fresh);await b.request('ready',{agents:0,projects:'all',name:'c2',machine:here});
-  const row=h.db.query<{replaced_by:string|null},[string]>('SELECT replaced_by FROM node WHERE pin=?');
+  const row={get:(pin:string)=>h.db.get<{replaced_by:string|null}>('node',{pin},{cols:['replaced_by']})};
   expect(row.get(old.pin)!.replaced_by).toBe(fresh.pin);
   // Another person's node with the same id, and this person's other machine, are untouched.
   expect(row.get(stranger.pin)!.replaced_by).toBeNull();
   expect(row.get(other.pin)!.replaced_by).toBeNull();
-  expect(h.db.query('SELECT outcome,reason FROM attempt WHERE task=?').get(id)).toEqual({outcome:'lost',reason:'replaced by a new node on the same machine'});
+  expect(h.db.get('attempt',{task:id},{cols:['outcome','reason']})).toEqual({outcome:'lost',reason:'replaced by a new node on the same machine'});
   // The attempt keeps the person's credit.
-  expect(h.db.query('SELECT account FROM attempt WHERE task=?').get(id)).toEqual({account:501});
+  expect(h.db.get('attempt',{task:id},{cols:['account']})).toEqual({account:501});
   const worker=await h.board(people.worker);
   const pins=(await worker.request('nodes.list')).nodes.map((n:any)=>n.pin);
   expect(pins.sort()).toEqual([fresh.pin,other.pin].sort());
@@ -76,7 +76,7 @@ test('a node without a machine id is never replaced',async()=>{
   const a=await h.connect(old);await a.request('ready',{agents:0,projects:'all'});
   await a.close();await offline(h,old.pin);
   const b=await h.connect(fresh);await b.request('ready',{agents:0,projects:'all',machine:machineId('worker','laptop')});
-  expect(h.db.query('SELECT replaced_by FROM node WHERE pin=?').get(old.pin)).toEqual({replaced_by:null});
+  expect(h.db.get('node',{pin:old.pin},{cols:['replaced_by']})).toEqual({replaced_by:null});
  }finally{await h.stop()}
 });
 
@@ -98,7 +98,7 @@ test('its owner or an operator forgets an offline node; nobody forgets an online
   expect((await boss.request('node.get',{pin:gone.pin})).history.map((e:any)=>e.type)).toContain('node.forgotten');
   // An operator may forget anyone's; forgetting again changes nothing.
   expect(await boss.request('node.forget',{pin:gone.pin})).toMatchObject({forgotten:true});
-  expect(h.db.query("SELECT COUNT(*) AS n FROM event WHERE type='node.forgotten'").get()).toEqual({n:1});
+  expect(h.db.count('event',{type:'node.forgotten'})).toBe(1);
   // Back online, it shows again.
   const back=await h.connect(gone);await back.request('ready',{agents:0,projects:'all'});
   expect((await worker.request('nodes.list')).nodes.map((n:any)=>n.pin).sort()).toEqual([gone.pin,live.pin].sort());

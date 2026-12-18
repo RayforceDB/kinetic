@@ -8,7 +8,7 @@ import {checkFromHub} from '../shared/bus';
 // reviews on another node with evidence, continuity of a draft's writer, and outcomes in metrics.
 
 const repo='octo/project',user={id:42,login:'maintainer'};
-const events=(h:StartedHub,type:string)=>h.db.query<{seq:number,subject:string,data:string},[string]>('SELECT seq,subject,data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
+const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
 const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
 const rev1=diff('src/a.ts','export const a=1;','export const a=2;');
 
@@ -200,7 +200,7 @@ test('outcomes: drafts merged as published, per merged fix, discarded work and d
   expect(out).toMatchObject({published:true,revision:1});
   const pull=gh.pulls[0]!;
   const task=Number(out.task);
-  h.db.run('UPDATE task SET merged_at=? WHERE id=?',[Date.now(),task]);
+  h.db.update('task',{id:task},{merged_at:Date.now()});
   await h.webhook('issues',gh.payload('closed',repo,6));
   await h.webhook('issues',gh.payload('closed',repo,7));
   const m=await h.tool(lead,'metrics',{repo});

@@ -1,4 +1,4 @@
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {deflateSync} from 'node:zlib';
 import {createHash,generateKeyPairSync,randomBytes,sign,type KeyObject} from 'node:crypto';
 import {authMessage,BUS_PATH,type Message} from '../shared/bus';
@@ -22,7 +22,7 @@ export type BusClient={
  close:()=>Promise<void>,
  closed:Promise<{code:number,reason:string}>,
 };
-export type StartedHub={url:string,origin:string,db:Database,hub:Hub,stop:()=>Promise<void>,
+export type StartedHub={url:string,origin:string,db:Rdb,hub:Hub,stop:()=>Promise<void>,
  pairNode:(o?:{login?:string|null,id?:number|null,name?:string})=>PairedNode,
  token:(name?:string)=>string,
  connect:(auth?:PairedNode|string|null)=>Promise<BusClient>,
@@ -40,8 +40,8 @@ let counter=0;
 
 // tls: served over https on a fixed port, with the hub's origin https://localhost:PORT, so a
 // browser's board signs in (screenshots).
-export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier'>>&{db?:Database,fake?:FakeGitHub,tls?:{port:number,cert:string,key:string}}={}):Promise<StartedHub>{
- const db=opts.db??new Database(':memory:');
+export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier'>>&{db?:Rdb,fake?:FakeGitHub,tls?:{port:number,cert:string,key:string}}={}):Promise<StartedHub>{
+ const db=opts.db??new Rdb();
  const {fake,tls,...rest}=opts;
  const origin=tls?`https://localhost:${tls.port}`:testOrigin;
  // hub.idle waits a minute here, so tests that count events do not see it; capacity tests set their own.
@@ -58,13 +58,13 @@ export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier
    const {publicKey,privateKey}=generateKeyPairSync('ed25519');
    const key=publicKey.export({format:'der',type:'spki'}).toString('base64');
    const n=++counter,login=o.login===undefined?`user${n}`:o.login,id=o.id===undefined?(login?1000+n:null):o.id;
-   db.run('INSERT INTO device_pair_keys (public_key,name,approved_at,github_id,github_login) VALUES (?,?,?,?,?)',[key,o.name??`node ${n}`,Date.now(),id,login]);
+   db.insert('device_pair_keys',{public_key:key,name:o.name??`node ${n}`,approved_at:Date.now(),github_id:id,github_login:login});
    return {publicKey:key,privateKey,pin:keyFingerprint(key),login,id,sign:nonce=>sign(null,Buffer.from(authMessage(nonce)),privateKey).toString('base64')};
   },
   token:(name=`t${++counter}`)=>createToken(db,name),
   signIn(login,id){
    const sid=randomBytes(32).toString('base64url'),csrf=randomBytes(32).toString('base64url');
-   db.run('INSERT INTO web_session (id,account,login,csrf,created_at,expires_at) VALUES (?,?,?,?,?,?)',[createHash('sha256').update(sid).digest('hex'),id,login,csrf,Date.now(),Date.now()+3600_000]);
+   db.insert('web_session',{id:createHash('sha256').update(sid).digest('hex'),account:id,login,csrf,created_at:Date.now(),expires_at:Date.now()+3600_000});
    return {cookie:`__Host-kinetic-session=${sid}`,csrf,sid};
   },
   async board(session,o={}){

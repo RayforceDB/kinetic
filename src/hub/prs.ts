@@ -7,6 +7,7 @@ import {draftOfPull} from './drafts';
 import {createRoom} from './rooms';
 import {itemRoom} from './room-names';
 import {RETRO} from './catalog';
+import {ci,notNull,raw as rawWhere,type Where} from './rdb';
 
 // One pull request's way to a merge, at its current head (HUB.md, Pull request status): which of
 // Kinetic's roles ran there and what they concluded (task.verdict), which are running or queued and on
@@ -88,9 +89,10 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  const defaults=new Map<string,{at:number,branch:string}>();
  const key=(repo:string,n:number)=>`${repo.toLowerCase()}#${n}`;
  const need=()=>{if(!items)throw new ItemsError('unavailable','This hub does not act as a GitHub App');return items};
- const by=(task:number)=>db.query<{login:string|null},[number]>('SELECT login FROM attempt WHERE task=? ORDER BY n DESC LIMIT 1').get(task)?.login??null;
+ const by=(task:number)=>db.get<{login:string|null}>('attempt',{task},{order:[['n','desc']],cols:['login']})?.login??null;
  const get=async(repo:string,path:string)=>{const r=await need().call(repo,'GET',path);return r.status===200?r.body:null};
- const heldRow=(repo:string,number:number)=>db.query<Hold,[string,number]>('SELECT by,by_kind,why,at FROM pr_hold WHERE repo=lower(?) AND number=?').get(repo,number)??null;
+ // Every column read: a projection may not name a column by (Rayfall's select takes by: as its grouping).
+ const heldRow=(repo:string,number:number):Hold|null=>{const r=db.get<Hold>('pr_hold',{repo:repo.toLowerCase(),number});return r&&{by:r.by,by_kind:r.by_kind,why:r.why,at:r.at}};
  // Whether a person may write to repo (admin, maintain or write), as GitHub says: true, false, or null
  // when GitHub could not say (then their change request counts, as it would on GitHub).
  const permissions=new Map<string,{at:number,ms:number,value:boolean|null}>();
@@ -132,7 +134,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const origin=coord.tasksForPull(repo,number)[0]??null;
   const ownBranch=typeof pr.head?.ref==='string'&&/^kinetic\/task-\d+$/.test(pr.head.ref);
   const kinetic=!!origin||ownBranch;
-  const tasks=db.query<Task,[string,number]>("SELECT * FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL ORDER BY id").all(repo,number);
+  const tasks=db.find<Task>('task',{repo:ci(repo),number,kind:'pr',parent:null},{order:'id'});
   // A pushed correction earns credit only for the attempt that made it: a task reopened and finished
   // again since keeps attempt 1's receipt (corrected_at before its latest end), which is not its result.
   const credited=(t:Task)=>writerAtHead(t,head)==='pushed'&&t.corrected_at!=null&&t.ended_at!==null&&t.ended_at<=t.corrected_at;
@@ -257,7 +259,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const reads0=(r:string)=>!isWriter(r)&&r!==RETRO;
   for(const t of tasks)if(t.state==='done'&&reads0(t.role))reads.push({t,atHead:t.ref===head&&t.stale_at===null,where:t.ref.slice(0,10)});
   if(draft&&draft.published_rev!==null)
-   for(const t of db.query<Task,[number,number]>("SELECT * FROM task WHERE draft=? AND kind='issue' AND parent IS NULL AND state='done' AND draft_rev IS NOT NULL AND draft_rev<=? ORDER BY id").all(draft.id,draft.published_rev))
+   for(const t of db.find<Task>('task',Object.assign(rawWhere('(and (not (nil? draft_rev)) (<= draft_rev @rev))',{rev:draft.published_rev}),{draft:draft.id,kind:'issue',parent:null,state:'done'}),{order:'id'}))
     if(reads0(t.role))reads.push({t,atHead:!!head&&draft.pushed_sha===head&&t.draft_rev===draft.published_rev,where:`draft revision ${t.draft_rev}`});
   // A draft review at the published head asking for changes blocks as one on the pull request does.
   for(const r of reads)if(r.atHead&&r.t.kind==='issue'&&verdict(r.t)==='changes'&&!against.some(x=>x.task===String(r.t.id)))
@@ -323,18 +325,23 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  // has live tasks on or finished one on in the last 30 days; open ones first, newest first.
  function relevant(repo:string|null,all:boolean):{repo:string,number:number}[]{
   const since=store.now()-30*86400_000;
-  const rows=db.query<{repo:string,number:number,last:number},[string|null,number]>(`
-   SELECT repo,number,max(id) AS last FROM (
-    SELECT t.repo,t.number,t.id FROM task t WHERE t.kind='pr' AND t.parent IS NULL AND (?1 IS NULL OR lower(t.repo)=lower(?1))
-     AND (t.state IN ('open','assigned','waiting') OR t.ended_at>?2)
-    UNION ALL
-    SELECT t.repo,CAST(substr(t.pull_url,instr(t.pull_url,'/pull/')+6) AS INTEGER),t.id FROM task t WHERE t.pull_url IS NOT NULL AND t.parent IS NULL
-     AND (?1 IS NULL OR lower(t.repo)=lower(?1))${all?'':' AND t.merged_at IS NULL AND t.closed_at IS NULL'})
-   GROUP BY lower(repo),number ORDER BY last DESC LIMIT 200`).all(repo,since);
+  // Pull request tasks live or ended lately, and tasks whose result is a pull request (its number from the url),
+  // newest first per pull request (as the newest task names its repository), at most 200.
+  type R={id:number,repo:string,number:number,pull_url:string|null};
+  const scope:Where=repo===null?{}:{repo:ci(repo)};
+  const onPulls=db.find<R>('task',Object.assign(rawWhere('(or (in state @live) (> ended_at @since))',{live:['open','assigned','waiting'],since}),{kind:'pr',parent:null},scope),{cols:['id','repo','number']});
+  const results=db.find<R>('task',{pull_url:notNull,parent:null,...scope,...all?{}:{merged_at:null,closed_at:null}} as Where,{cols:['id','repo','pull_url']})
+   .map(t=>{const u=t.pull_url!,i=u.indexOf('/pull/');return {id:t.id,repo:t.repo,number:Number(/^\d*/.exec(i<0?u.slice(5):u.slice(i+6))![0]||0)}});
+  const last=new Map<string,{repo:string,number:number,last:number}>();
+  for(const t of [...onPulls,...results]){
+   const k=`${t.repo.toLowerCase()}#${t.number}`,l=last.get(k);
+   if(!l||t.id>l.last)last.set(k,{repo:t.repo,number:t.number,last:t.id});
+  }
+  const rows=[...last.values()].sort((a,b)=>b.last-a.last).slice(0,200);
   const out:{repo:string,number:number}[]=[];
   for(const r of rows){
-   if(!all&&db.query("SELECT 1 FROM item WHERE lower(repo)=lower(?) AND number=? AND state='closed'").get(r.repo,r.number))continue;
-   if(!db.query('SELECT 1 FROM projects WHERE lower(full_name)=lower(?) AND active=1').get(r.repo))continue;
+   if(!all&&db.exists('item',{repo:ci(r.repo),number:r.number,state:'closed'}))continue;
+   if(!db.exists('projects',{full_name:ci(r.repo),active:1}))continue;
    out.push({repo:r.repo,number:r.number});
   }
   return out.slice(0,40);
@@ -353,7 +360,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  const timers=new Map<string,ReturnType<typeof setTimeout>>();
  let stopped=false;
  const told=(repo:string,number:number)=>{
-  const r=db.query<{status:string},[string,number]>('SELECT status FROM pr_state WHERE repo=lower(?) AND number=?').get(repo,number);
+  const r=db.get<{status:string}>('pr_state',{repo:repo.toLowerCase(),number},{cols:['status']});
   try{return r?JSON.parse(r.status) as {ready_to_merge:boolean,blockers:string[],head:string|null}:null}catch{return null}
  };
  // Checks of one pull request can overlap (each reads GitHub afresh) and finish out of order: one that
@@ -387,8 +394,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(!was&&s.state!=='open'){o.settled=seq;return null}
   const number=s.number;
   const e=store.write((emit:Emit)=>{
-   db.run('INSERT INTO pr_state (repo,number,status,updated_at) VALUES (lower(?),?,?,?) ON CONFLICT (repo,number) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at',
-    [s.repo,number,JSON.stringify(now),store.now()]);
+   db.upsert('pr_state',{repo:s.repo.toLowerCase(),number,status:JSON.stringify(now),updated_at:store.now()},['status','updated_at']);
    return emit('pr.status',`${s.repo}#${number}`,{repo:s.repo,number,url:s.url,title:s.title,head:s.head.sha,kinetic:s.kinetic,...s.result_of?{task:s.result_of.task}:{},
     ready_to_merge:s.ready_to_merge,blockers:s.blockers,was:was?{ready_to_merge:was.ready_to_merge,blockers:was.blockers}:null,
     added:now.blockers.filter(k=>!was?.blockers.includes(k)),removed:(was?.blockers??[]).filter(k=>!now.blockers.includes(k))},false);
@@ -406,8 +412,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   timers.set(k,t);
  }
  // Whether Kinetic has a part in this pull request: then its changes are worth telling.
- const involved=(repo:string,number:number)=>!!heldRow(repo,number)||!!db.query("SELECT 1 FROM task WHERE lower(repo)=lower(?) AND number=? AND kind='pr' AND parent IS NULL LIMIT 1").get(repo,number)
-  ||coord.tasksForPull(repo,number).length>0||!!db.query('SELECT 1 FROM pr_state WHERE repo=lower(?) AND number=?').get(repo,number);
+ const involved=(repo:string,number:number)=>!!heldRow(repo,number)||db.exists('task',{repo:ci(repo),number,kind:'pr',parent:null})
+  ||coord.tasksForPull(repo,number).length>0||db.exists('pr_state',{repo:repo.toLowerCase(),number});
  const pullOf=(url:unknown)=>{const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d{1,9})$/.exec(String(url??''));return m?{repo:m[1]!,number:Number(m[2])}:null};
  const taskTypes=new Set(['task.opened','task.started','task.done','task.stale','task.superseded','task.cancelled','task.abandoned','task.reopened','task.waiting','task.resumed','task.released']);
  store.listen((e:HubEvent)=>{
@@ -440,8 +446,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(!text||text.length>holdWhyLimit)throw new ItemsError('invalid',`why is 1 to ${holdWhyLimit} characters saying what has to be settled before it may be merged`);
   const was=heldRow(repo,number),h:Hold={by:who.by,by_kind:who.by_kind,why:text,at:store.now()};
   store.write((emit:Emit)=>{
-   db.run('INSERT INTO pr_hold (repo,number,by,by_kind,why,at) VALUES (lower(?),?,?,?,?,?) ON CONFLICT (repo,number) DO UPDATE SET by=excluded.by,by_kind=excluded.by_kind,why=excluded.why,at=excluded.at',
-    [repo,number,h.by,h.by_kind,h.why,h.at]);
+   db.upsert('pr_hold',{repo:repo.toLowerCase(),number,by:h.by,by_kind:h.by_kind,why:h.why,at:h.at},['by','by_kind','why','at']);
    const room=itemRoom(repo,number);
    createRoom(emit,store,room,false);
    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:o.draft
@@ -458,7 +463,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(!h)throw new ItemsError('invalid',`${repo}#${number} is not held`);
   if(o.onlyLead&&h.by_kind!=='lead')throw new ItemsError('denied',`${repo}#${number} is held by ${h.by} (${h.by_kind}): only an operator or a maintainer of ${repo} releases it`);
   store.write((emit:Emit)=>{
-   db.run('DELETE FROM pr_hold WHERE repo=lower(?) AND number=?',[repo,number]);
+   db.delete('pr_hold',{repo:repo.toLowerCase(),number});
    const room=itemRoom(repo,number);
    createRoom(emit,store,room,false);
    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:o.merged?`Merged past the hold of ${h.by} (${h.by_kind}: ${h.why}) by ${who.by} (${who.by_kind}); the hold is gone.`:`Hold released by ${who.by} (${who.by_kind}). It was: ${h.why}`,mentions:[]},false);

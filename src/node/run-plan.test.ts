@@ -1,5 +1,5 @@
 import {test,expect,afterAll} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -80,11 +80,10 @@ test('defaults above a cap, and caps a CLI cannot keep to, are refused with a re
  expect(capConflict(c({name:'codex',maxEffort:'low'}))).toBeNull();
 });
 
-test('caps are kept per agent in node_agents, migrated in place, and an inconsistent change is refused unchanged',()=>{
- const db=new Database(join(root,'old.db'),{create:true});
- // A database from before: no off, max_tier or max_effort columns.
- db.run('CREATE TABLE node_agents(name TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,quota_until INTEGER,model TEXT)');
- db.run("INSERT INTO node_agents(name,enabled,model) VALUES('claude',1,'opus')");
+test('caps are kept per agent in node_agents, and an inconsistent change is refused unchanged',()=>{
+ const db=new Rdb();
+ // A row with no off, max_tier or max_effort set, as a database from before them holds.
+ db.insert('node_agents',{name:'claude',enabled:1,model:'opus'});
  expect(agentChoice(db,'claude')).toMatchObject({enabled:true,model:'opus',maxTier:null,maxEffort:null});
  expect(()=>setAgent(db,'claude',{maxTier:'standard'})).toThrow('above the standard cap');
  expect(agentChoice(db,'claude').maxTier).toBeNull();
@@ -97,7 +96,7 @@ test('caps are kept per agent in node_agents, migrated in place, and an inconsis
  setAgent(db,'claude',{quotaUntil:5});setAgent(db,'claude',{enabled:false});
  expect(agentChoice(db,'claude')).toMatchObject({maxTier:'standard',maxEffort:'high',quotaUntil:5,enabled:false});
  // A ceiling written by a newer node that this one does not know is the lowest, never none.
- db.run("UPDATE node_agents SET max_tier='huge',max_effort='ultra' WHERE name='claude'");
+ db.update('node_agents',{name:'claude'},{max_tier:'huge',max_effort:'ultra'});
  expect(agentChoice(db,'claude')).toMatchObject({maxTier:'fast',maxEffort:'low'});
  expect(readAgents(db).length).toBe(Object.keys(HARNESSES).length);
  db.close();

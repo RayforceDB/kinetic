@@ -1,0 +1,233 @@
+import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Rdb, ci, oneOf, noneOf, like, isNull, notNull, gt, lt, ne, raw, ConstraintError, likePattern } from './rdb';
+
+const task = (o: Record<string, unknown> = {}) => ({ repo: 'Ray/A', kind: 'issue', number: 1, ref: 'main', role: 'fix', title: 't', state: 'open', created_at: 1, ...o });
+
+describe('rdb in memory', () => {
+  test('insert gives ids and defaults, reads nulls back as null', () => {
+    const db = new Rdb();
+    const a = db.insert('task', task());
+    const b = db.insert('task', task({ number: 2 }));
+    expect([a.id, b.id]).toEqual([1, 2]);
+    const r = db.get('task', { id: 1 })!;
+    expect(r.priority).toBe(0);
+    expect(r.patch).toBe('');
+    expect(r.body).toBeNull();
+    expect(r.parent).toBeNull();
+    db.close();
+  });
+
+  test('NOT NULL and unique rules are kept', () => {
+    const db = new Rdb();
+    expect(() => db.insert('task', { repo: 'x' })).toThrow(ConstraintError);
+    db.insert('task', task());
+    expect(() => db.insert('task', task({ repo: 'ray/a' }))).toThrow(/UNIQUE/);
+    db.insert('task', task({ repo: 'ray/a', state: 'done' }));
+    db.insert('task', task({ repo: 'ray/a', parent: 1 }));
+    expect(db.insert('task', task(), { or: 'ignore' }).changes).toBe(0);
+    expect(db.count('task')).toBe(3);
+    db.close();
+  });
+
+  test('find: ci, in, like, null, order, limit', () => {
+    const db = new Rdb();
+    for (let i = 1; i <= 5; i++) db.insert('task', task({ number: i, repo: i % 2 ? 'Ray/A' : 'ray/b', state: i < 3 ? 'done' : 'open', pull_url: i === 4 ? 'https://g/pull/4' : null }));
+    expect(db.find('task', { repo: ci('ray/a') }).map((r) => r.number)).toEqual([1, 3, 5]);
+    expect(db.count('task', { state: oneOf(['open', 'waiting']) })).toBe(3);
+    expect(db.find('task', { pull_url: like('%/pull/%') }).map((r) => r.number)).toEqual([4]);
+    expect(db.count('task', { pull_url: isNull })).toBe(4);
+    expect(db.count('task', { pull_url: notNull })).toBe(1);
+    db.update('task', { number: 5 }, { ended_at: 50 });
+    expect(db.count('task', { ended_at: lt(100) })).toBe(1);
+    expect(db.count('task', { ended_at: ne(50) })).toBe(0);
+    expect(db.count('task', { ended_at: noneOf([1]) })).toBe(1);
+    expect(db.count('task', { ...raw('(> number @n)', { n: 3 }), state: 'open' })).toBe(2);
+    expect(db.find('task', { number: gt(2) }, { order: [['number', 'desc']], limit: 2 }).map((r) => r.number)).toEqual([5, 4]);
+    expect(db.find('task', {}, { limit: 50 }).length).toBe(5);
+    expect(db.find('task', { state: ne('open') }, { cols: ['id', 'state'] })).toEqual([{ id: 1, state: 'done' }, { id: 2, state: 'done' }]);
+    expect(db.find('task', {}, { cols: ['id'], order: [['number', 'desc']], limit: 2 })).toEqual([{ id: 5 }, { id: 4 }]);
+    db.insert('pr_hold', { repo: 'a/b', number: 1, by: 'lead', by_kind: 'lead', why: 'w', at: 1 });
+    expect(db.find('pr_hold', {}, { cols: ['by', 'why'] })).toEqual([{ by: 'lead', why: 'w' }]);
+    db.close();
+  });
+
+  test('update, upsert, delete count their rows', () => {
+    const db = new Rdb();
+    db.insert('task', task());
+    db.insert('task', task({ number: 2 }));
+    expect(db.update('task', { state: 'open' }, { state: 'done', ended_at: 5 })).toBe(2);
+    expect(db.update('task', { id: 1 }, (r) => ({ priority: r.priority + 3 }))).toBe(1);
+    expect(db.get('task', { id: 1 })!.priority).toBe(3);
+    db.upsert('role', { name: 'fix', project: '', prompt: 'p1', version: 1, updated_at: 1 });
+    db.upsert('role', { name: 'fix', project: '', prompt: 'p2', version: 2, updated_at: 2 });
+    expect(db.find('role', {})).toMatchObject([{ name: 'fix', prompt: 'p2', version: 2 }]);
+    db.upsert('room_read', { account: 1, room: 'r', seq: 1, at: 1 });
+    db.upsert('room_read', { account: 1, room: 'r', seq: 5, at: 2 }, ['seq']);
+    expect(db.get('room_read', { account: 1, room: 'r' })).toEqual({ account: 1, room: 'r', seq: 5, at: 1 });
+    expect(db.delete('task', { id: 2 })).toBe(1);
+    expect(db.count('task')).toBe(1);
+    db.close();
+  });
+
+  test('a transaction that throws leaves nothing', () => {
+    const db = new Rdb();
+    db.insert('task', task());
+    expect(() => db.tx(() => {
+      db.insert('task', task({ number: 9 }));
+      db.update('task', { id: 1 }, { title: 'changed' });
+      db.delete('task', { id: 1 });
+      throw new Error('no');
+    })).toThrow('no');
+    expect(db.find('task', {}).map((r) => [r.id, r.title])).toEqual([[1, 't']]);
+    expect(db.insert('task', task({ number: 3 })).id).toBe(2);
+    db.close();
+  });
+
+  test('raw Rayfall with tables and parameters', () => {
+    const db = new Rdb();
+    db.insert('task', task());
+    db.insert('task', task({ number: 2, state: 'done' }));
+    const rows = db.all('(select {from: $task where: (== state @s) n: number})', { s: 'done' });
+    expect(rows).toEqual([{ n: 2 }]);
+    expect(db.num('(count $task)')).toBe(2);
+    db.close();
+  });
+
+  test('two databases in one process keep apart', () => {
+    const a = new Rdb(), b = new Rdb();
+    a.insert('task', task());
+    expect(b.count('task')).toBe(0);
+    a.close(); b.close();
+  });
+
+  test('like patterns', () => {
+    expect(likePattern('%/pull/_%')).toBe('*/pull/?*');
+    expect(likePattern('a*b')).toBe('a\\*b');
+  });
+});
+
+describe('rdb on disk', () => {
+  test('a reopened database has what was committed, through the AOF and through a checkpoint', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rdb-'));
+    try {
+      let db = new Rdb({ dir });
+      db.insert('task', task());
+      db.insert('task', task({ number: 2 }));
+      db.update('task', { id: 2 }, { state: 'done' });
+      db.delete('task', { id: 1 });
+      try { db.tx(() => { db.insert('task', task({ number: 7 })); throw new Error('x'); }); } catch { /* rolled back */ }
+      db.close();
+
+      db = new Rdb({ dir });
+      expect(db.find('task', {}).map((r) => [r.id, r.state])).toEqual([[2, 'done']]);
+      expect(db.insert('task', task({ number: 3 })).id).toBe(3);
+      db.checkpoint();
+      db.update('task', { id: 3 }, { title: 'after checkpoint' });
+      db.close();
+      expect(readFileSync(join(dir, 'CURRENT'), 'utf8').trim()).toBe('1');
+      expect(existsSync(join(dir, 'gen-0'))).toBe(false);
+
+      db = new Rdb({ dir });
+      expect(db.find('task', {}).map((r) => [r.id, r.title, r.body])).toEqual([[2, 't', null], [3, 'after checkpoint', null]]);
+      expect(db.insert('task', task({ number: 4 })).id).toBe(4);
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('one process holds a database; a backup is a database; load replaces a table', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rdb-'));
+    try {
+      const db = new Rdb({ dir });
+      expect(() => new Rdb({ dir })).toThrow(/in use|locked/);
+      db.load('task', [task({ id: 5 }), task({ id: 9, number: 2 })]);
+      expect(db.insert('task', task({ number: 3 })).id).toBe(10);
+      const target = join(dir, '..', `${dir.split('/').pop()}-copy`);
+      try {
+        const { generation } = db.backup(target);
+        expect(generation).toBe(1);
+        expect(() => db.backup(target)).toThrow('already exists');
+        db.close();
+        const copy = new Rdb({ dir: target });
+        expect(copy.find('task', {}).map((r) => r.id)).toEqual([5, 9, 10]);
+        copy.close();
+      } finally {
+        rmSync(target, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('the history is kept by day: partitions on disk, changes and new days through the AOF', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rdb-'));
+    const day = 86_400_000, t0 = Date.UTC(2026, 11, 15, 12);
+    const ev = (ts: number, type: string, data = '{}') => ({ ts, type, subject: 's', data, public: 0 });
+    try {
+      let db = new Rdb({ dir });
+      db.insert('event', ev(t0, 'a'));
+      db.insert('event', ev(t0 + day, 'b'));
+      db.insert('event', ev(t0 + 2 * day, 'c'));
+      db.checkpoint();
+      expect(readdirSync(join(dir, 'events')).filter((n) => !n.startsWith('.')).sort()).toEqual(['2026.12.15', '2026.12.16', '2026.12.17']);
+      expect(db.find('event', {}, { order: 'seq' }).map((e) => [e.seq, e.type])).toEqual([[1, 'a'], [2, 'b'], [3, 'c']]);
+      expect(Object.keys(db.get('event', { seq: 1 })!)).toEqual(['seq', 'ts', 'type', 'subject', 'data', 'public']);
+      db.update('event', { seq: 1 }, { data: '{"compacted":3}' });
+      db.insert('event', ev(t0 + 2 * day + 1, 'd'));
+      db.insert('event', ev(t0 + 3 * day, 'e'));
+      db.delete('event', { seq: 2 });
+      db.close();
+
+      db = new Rdb({ dir });
+      const rows = () => db.find('event', {}, { order: 'seq' }).map((e) => [e.seq, e.type, e.data]);
+      expect(rows()).toEqual([[1, 'a', '{"compacted":3}'], [3, 'c', '{}'], [4, 'd', '{}'], [5, 'e', '{}']]);
+      expect(db.count('event', { type: oneOf(['c', 'd']) })).toBe(2);
+      db.checkpoint();
+      db.close();
+
+      db = new Rdb({ dir });
+      expect(rows()).toEqual([[1, 'a', '{"compacted":3}'], [3, 'c', '{}'], [4, 'd', '{}'], [5, 'e', '{}']]);
+      expect(db.insert('event', ev(t0 + 3 * day + 5, 'f')).id).toBe(6);
+      const target = join(dir, '..', `${dir.split('/').pop()}-copy`);
+      try {
+        db.backup(target);
+        db.close();
+        const copy = new Rdb({ dir: target });
+        expect(copy.find('event', {}, { order: 'seq', cols: ['seq'] }).map((e) => e.seq)).toEqual([1, 3, 4, 5, 6]);
+        copy.close();
+      } finally {
+        rmSync(target, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a strict table never gives an id twice, across a restart', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rdb-'));
+    const tables = { box: { name: 'box', key: ['id'], autoinc: 'id', strict: true, cols: [{ name: 'id', type: 'int' as const, notNull: true }, { name: 'v', type: 'text' as const, notNull: true }] } };
+    try {
+      let db = new Rdb({ dir, tables });
+      expect([db.insert('box', { v: 'a' }).id, db.insert('box', { v: 'b' }).id]).toEqual([1, 2]);
+      db.delete('box', { id: 2 });
+      expect(db.insert('box', { v: 'c' }).id).toBe(3);
+      db.delete('box', { id: 3 });
+      db.close();
+      db = new Rdb({ dir, tables });
+      expect(db.insert('box', { v: 'd' }).id).toBe(4);
+      db.checkpoint();
+      db.delete('box', { id: 4 });
+      db.close();
+      db = new Rdb({ dir, tables });
+      expect(db.insert('box', { v: 'e' }).id).toBe(5);
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+

@@ -29,7 +29,8 @@ cp "$packaging_dir/build.sh" "$fixture_repo/packaging/"
 cp "$packaging_dir/node/kinetic" "$packaging_dir/node/Dockerfile" "$fixture_repo/packaging/node/"
 mkdir -p "$fixture_repo/packaging/hub"
 cp -R "$packaging_dir/hub/docker-compose.yml" "$packaging_dir/hub/Caddyfile" "$packaging_dir/hub/kinetic-hub" "$packaging_dir/hub/systemd" "$fixture_repo/packaging/hub/"
-cp "$root/package.json" "$root/tsconfig.json" "$root/install.sh" "$fixture_repo/"
+cp "$root/package.json" "$root/tsconfig.json" "$root/install.sh" "$root/rayforce.json" "$fixture_repo/"
+mkdir -p "$fixture_repo/scripts" && cp "$root/scripts/rayforce.sh" "$fixture_repo/scripts/"
 printf '%s\n' 'console.log("fixture");' > "$fixture_repo/src/node/kinetic.ts"
 printf '%s\n' 'test fixture' > "$fixture_repo/src/node/kinetic.test.ts"
 printf '%s\n' 'export {};' > "$fixture_repo/src/shared/bus.ts"
@@ -51,7 +52,7 @@ printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$asset" > "$outfile"
 chmod 755 "$outfile"
 STUB
 chmod +x "$build_tools/bun"
-PATH="$build_tools:$PATH" sh "$fixture_repo/packaging/build.sh" > /dev/null
+PATH="$build_tools:$PATH" env -u KINETIC_RAYFORCE_LIBS sh "$fixture_repo/packaging/build.sh" > /dev/null
 release_dir="$fixture_repo/packaging/dist"
 check [ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d '[:space:]')" = 6 ]
 for asset in kinetic kinetic-node.tar.gz install.sh kinetic-hub-docker.tar.gz kinetic-hub-linux-x64 kinetic-hub-linux-arm64; do

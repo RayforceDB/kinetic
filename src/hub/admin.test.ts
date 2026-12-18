@@ -1,10 +1,10 @@
 import {test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {admin} from './admin';
-import {migrate} from './schema';
+import {Rdb} from './rdb';
+import {seed} from './seed';
 import {startHub} from './testing';
 import {tokenName} from './tokens';
 
@@ -19,6 +19,8 @@ test('roles, tokens and mutes from the command line',()=>{
  const dir=mkdtempSync(join(tmpdir(),'kinetic-admin-'));
  try{
   const db=`--db=${join(dir,'hub.db')}`;
+  // The database the commands use (hub.db names the directory hub.rdb), opened between them: one process at a time holds it.
+  const at=<T,>(f:(d:Rdb)=>T)=>{const d=new Rdb({dir:join(dir,'hub.rdb')});try{return f(d)}finally{d.close()}};
   // A fresh database is created with the default roles.
   expect(run(['role','list',db]).out).toMatch(/^fix\tv1\t.*\nreview\tv1\t/);
   writeFileSync(join(dir,'triage.md'),'Label the issue and link duplicates.\n');
@@ -31,7 +33,7 @@ test('roles, tokens and mutes from the command line',()=>{
   expect(run(['role','rm','triage',db]).code).toBe(1);
   // A project's role: refused for a repository that is not a project, kept apart from the hub-wide one.
   expect(run(['role','set','triage',`--prompt-file=${join(dir,'triage.md')}`,'--project=octo/project',db])).toMatchObject({code:1,err:expect.stringContaining('not a project')});
-  const p=new Database(join(dir,'hub.db'));p.run("INSERT INTO projects (repo_id,full_name,installation_id,active,synced_at) VALUES (1,'octo/project',2,1,3)");p.close();
+  at(p=>p.insert('projects',{repo_id:1,full_name:'octo/project',installation_id:2,active:1,synced_at:3}));
   expect(run(['role','set','triage',`--prompt-file=${join(dir,'triage.md')}`,'--project=octo/project',db]).err).toBe('Role triage of octo/project is now version 1.\n');
   expect(run(['role','list',db]).out).toContain('triage@octo/project\tv1\t');
   expect(run(['role','show','triage',db]).code).toBe(1);
@@ -46,17 +48,15 @@ test('roles, tokens and mutes from the command line',()=>{
   expect(run(['token','create','old','--brain',db]).code).toBe(0);
   expect(run(['token','list',db]).out).toMatch(/\nmorsel\tlead\tcreated /);
   expect(run(['token','list',db]).out).toMatch(/\nold\tlead\tcreated /);
-  const d=new Database(join(dir,'hub.db'));
-  expect(tokenName(d,token)).toBe('brain');
+  expect(at(d=>tokenName(d,token))).toBe('brain');
   // Only a hash is stored.
-  expect(JSON.stringify(d.query('SELECT * FROM token').all())).not.toContain(token);
+  expect(at(d=>JSON.stringify(d.find('token')))).not.toContain(token);
   expect(run(['token','revoke','brain',db]).code).toBe(0);
-  expect(tokenName(d,token)).toBeNull();
+  expect(at(d=>tokenName(d,token))).toBeNull();
   expect(run(['mute','@spammer',db]).code).toBe(0);
   expect(run(['mute',db]).out).toMatch(/^spammer\tsince /);
   expect(run(['unmute','spammer',db]).code).toBe(0);
   expect(run(['waiting',db])).toMatchObject({code:0,err:'Nothing is waiting on you.\n'});
-  d.close();
   expect(run(['role','list']).code).toBe(2);
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
@@ -83,13 +83,13 @@ test('approve goes through the running hub, so the waiting agent hears it at onc
   expect(await asking).toMatchObject({decision:'approve',text:'Yes, drop it.',from:{kind:'brain'}});
   expect(err.at(-1)).toContain('the agent has the decision');
   // The one-off token is gone again.
-  expect(h.db.query('SELECT COUNT(*) AS n FROM token').get()).toEqual({n:0});
+  expect(h.db.count('token')).toBe(0);
   expect(await admin(h.db,'deny',[seq],new Map(),io,reach)).toBe(1);   // already decided
  }finally{await h.stop()}
 });
 
 test('without a running hub, a decision is written to the log',async()=>{
- const db=new Database(':memory:');migrate(db);
+ const db=new Rdb();seed(db);
  const h=await startHub({db});
  const id=h.hub.coord.open({repo:'octo/project',kind:'issue',number:1,ref:'a'.repeat(40),role:'fix',title:'t',authorId:42}).id;
  const c=await h.connect(h.pairNode());
@@ -102,10 +102,10 @@ test('without a running hub, a decision is written to the log',async()=>{
  const err:string[]=[];
  expect(await admin(db,'deny',[String(seq)],new Map(),{out:()=>{},err:l=>err.push(l)},async()=>null)).toBe(0);
  expect(err[0]).toContain('not reachable');
- const reply=db.query<{data:string},[]>("SELECT data FROM event WHERE type='room.message' ORDER BY seq DESC LIMIT 1").get()!;
+ const reply=db.get<{data:string}>('event',{type:'room.message'},{order:[['seq','desc']],cols:['seq','data']})!;
  expect(JSON.parse(reply.data)).toMatchObject({kind:'approval.reply',decision:'deny',reply_to:seq});
  // Its agent went with the hub; the next one finds request and decision in the thread.
- expect(db.query('SELECT state FROM task WHERE id=?').get(id)).toEqual({state:'open'});
+ expect(db.get('task',{id},{cols:['state']})).toEqual({state:'open'});
 });
 
 test('role, token and mute changes go through the running hub, so their events stream live',async()=>{
@@ -134,7 +134,7 @@ test('role, token and mute changes go through the running hub, so their events s
   expect(await admin(h.db,'role',['rm','triage'],new Map(),io,reach)).toBe(0);
   expect((await live('role.removed')).subject).toBe('triage');
   // Only the operator's tokens remain: the one-off ones are gone.
-  expect(h.db.query('SELECT name FROM token ORDER BY name').all()).toEqual([{name:'brain'},{name:'watcher'}]);
+  expect(h.db.find('token',{},{order:'name',cols:['name']})).toEqual([{name:'brain'},{name:'watcher'}]);
  }finally{await h.stop();rmSync(dir,{recursive:true,force:true})}
 });
 

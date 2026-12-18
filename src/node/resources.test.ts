@@ -1,5 +1,5 @@
 import {beforeEach,afterEach,test,expect} from 'bun:test';
-import {Database} from 'bun:sqlite';
+import {Rdb} from './rdb';
 import {existsSync,mkdirSync,mkdtempSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {isResources,managedTempLimit} from '../shared/resources';
@@ -8,14 +8,14 @@ import {taskScratch} from './scratch';
 import {assignment,fixtureRepo} from './fixtures';
 import {runAgent} from './agent-run';
 
-let state:string,root:string,db:Database,scratch:ReturnType<typeof taskScratch>;
+let state:string,root:string,db:Rdb,scratch:ReturnType<typeof taskScratch>;
 const linux=test.skipIf(process.platform!=='linux');
 const allow=process.env.KINETIC_ALLOW_CLEANUP,auto=process.env.KINETIC_AUTO_CLEANUP;
 const sample=()=>resources(state,{state,db});
 beforeEach(()=>{
  process.env.KINETIC_ALLOW_CLEANUP='1';delete process.env.KINETIC_AUTO_CLEANUP;
  state=mkdtempSync(join(import.meta.dir,'.counts-'));root=join(state,'task-temp-v1');
- db=new Database(':memory:');scratch=taskScratch(db,state);
+ db=new Rdb();scratch=taskScratch(db,state);
 });
 afterEach(()=>{
  if(allow===undefined)delete process.env.KINETIC_ALLOW_CLEANUP;else process.env.KINETIC_ALLOW_CLEANUP=allow;

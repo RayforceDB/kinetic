@@ -10,7 +10,7 @@ import {autofill} from './autofill';
 const repo='octo/project';
 const erin={id:5,login:'erin'},app={id:77,login:'kinetic-hub[bot]'};
 const sha=(c:string)=>c.repeat(40);
-const events=(h:StartedHub,type:string)=>h.db.query<{data:string},[string]>('SELECT data FROM event WHERE type=? ORDER BY seq').all(type).map(e=>JSON.parse(e.data));
+const events=(h:StartedHub,type:string)=>h.db.find<{data:string}>('event',{type},{order:'seq',cols:['data']}).map(e=>JSON.parse(e.data));
 async function until(f:()=>boolean,ms=3000){const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(10)}}
 const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>/^(POST|PUT|PATCH|DELETE) \/repos\//.test(c));
 const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
@@ -57,7 +57,7 @@ test('overlaps hold auto-fill back only against a live writer: an open draft wit
   await c.next('task.assign');
   issue(gh,8,'Also src/a.ts');
   await h.webhook('issues',gh.payload('opened',repo,8,{sender:erin}));
-  h.db.run("INSERT INTO task (repo,kind,number,ref,role,title,state,created_at,ended_at,output) VALUES (?,'issue',8,'main','triage','t','done',?,?,'PATHS: src/a.ts\nACCEPT: fine')",[repo,Date.now(),Date.now()]);
+  h.db.insert('task',{repo,kind:'issue',number:8,ref:'main',role:'triage',title:'t',state:'done',created_at:Date.now(),ended_at:Date.now(),output:'PATHS: src/a.ts\nACCEPT: fine'});
   const r=await h.tool(lead,'backlog',{});
   const e8=r.entries.find((e:any)=>e.number===8);
   expect(e8).toMatchObject({step:'fix'});
@@ -98,7 +98,7 @@ test('Kinetic\'s own pull requests from before drafts: conflicts, failing checks
   await give(h,repo,22,'review');await finish(c,'Off by one.\nVERDICT: changes');
   gh.items.get(repo)!.find(i=>i.number===22)!.pr!.head=sha('9');
   await give(h,repo,24,'review');await finish(c,'Fine.\nRAN: bun test\nVERDICT: approve');
-  h.db.run("INSERT INTO pr_hold (repo,number,by,by_kind,why,at) VALUES (lower(?),27,'lead','lead','wait for the release',?)",[repo,Date.now()]);
+  h.db.insert('pr_hold',{repo:repo.toLowerCase(),number:27,by:'lead',by_kind:'lead',why:'wait for the release',at:Date.now()});
   const r=await h.tool(lead,'backlog',{});
   const by=Object.fromEntries(r.entries.map((e:any)=>[e.number,e]));
   expect(Object.keys(by).map(Number).sort((a,b)=>a-b)).toEqual([20,21,22,23,26]);
