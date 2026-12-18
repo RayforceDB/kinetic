@@ -3,8 +3,31 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.7
 
+- **A held merge no longer stops the work that settles it.** `pr_hold`
+  stopped only the merge on paper, but the backlog took a held pull request,
+  and the issue of a draft whose pull request was held, out of the work
+  entirely: no checks, conflict or findings round, no review. A hold that
+  waited for "a correction, a fresh review and green checks" waited for
+  ever, and agents sat idle beside it. Now a held merge stops the merge
+  only; `draft_hold` still keeps a draft from being published and from
+  rounds of its own.
+- **The hub asks about what waits on someone while agents are free.** An
+  item only the lead takes further (a writer that ended without a pull
+  request, a person's change request, findings nobody disposed of) is asked
+  about in its room once agents are free and it waited 30 minutes; a hold
+  that stood for a day is asked about with `Release it` or `Keep it held`.
+  The lead is asked first; what it leaves goes to the operators' and
+  maintainers' "Needs you".
+- **Agents and work.** The Projects page shows the operators how many
+  agents are free and running, the next steps of every project, and every
+  other open item grouped by whom it waits on (people, the lead, work in
+  flight, nothing to do), with why (`hub.backlog`).
+- **Drafts behind a merge.** When a pull request merged into the default
+  branch changes files an open draft changes too, the hub tells the lead in
+  the draft's room, once per merge, so it checks the draft against the new
+  base. Nothing is rewritten by itself (`draft.behind`).
 - **A consolidation credits the work it replaces.** A draft published with
   `supersedes` credited only its own writers, so RayforceDB/rayforce#3032,
   #3033 and #3034 dropped the writers of the pull requests they replaced,

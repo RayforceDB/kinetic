@@ -196,6 +196,10 @@ test('the board: a project\'s backlog for its maintainers and the operators, eve
   expect(b).toMatchObject({repo,total:1,accounted_total:1,entries:[{number:1,step:'triage'}],accounted:[{number:2,reason:'in-flight'}]});
   const stranger=await h.board(h.signIn('mallory',2));
   await expect(stranger.request('project.backlog',{repo})).rejects.toThrow('see its backlog');
+  // The whole hub's, for "Agents and work": the operators only, with the free and running slots.
+  const all=await boss.request('hub.backlog',{});
+  expect(all).toMatchObject({free:0,running:0,nodes:0,queue:{open:1},total:1,entries:[{repo,number:1}],accounted:[{repo,number:2,reason:'in-flight'}],projects:[{repo,open:2}]});
+  await expect(stranger.request('hub.backlog',{})).rejects.toThrow('Only the hub\'s operators');
   await boss.close();await stranger.close();
  }finally{await h.stop()}
 });

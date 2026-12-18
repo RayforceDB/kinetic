@@ -1,5 +1,6 @@
 import {Refused,type Coordinator,type Task} from './coordinator';
 import {resolveContext} from './context';
+import {nonBlocking} from './nudges';
 import {draftById,draftOfPull,latestRevision,liveDraft,oursLabel,type Draft,type Drafts,type Refresh} from './drafts';
 import type {ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
@@ -94,7 +95,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // Messages with a reply (settle.ts, repliedTo): the lead's own word under a question, not given as its answer, is none.
   const replied=new Set<number>();
   for(const r of ms)if(typeof r.data.reply_to==='number'&&r.seq>r.data.reply_to&&!((r.data.from?.scope??'')==='lead'&&!['answer','approval.reply'].includes(r.data.kind??'message')))replied.add(r.data.reply_to);
-  return ms.some(q=>(except===undefined||(q.seq!==except&&q.data.about==null))&&q.data.kind==='question'
+  return ms.some(q=>(except===undefined||(q.seq!==except&&q.data.about==null))&&q.data.kind==='question'&&!nonBlocking.has(q.data.about)
    &&Array.isArray(q.data.mentions)&&q.data.mentions.some((m:unknown)=>m!=null&&m!=='lead'&&m!=='brain')&&!replied.has(q.seq));
  };
  const say=(emit:Emit,repo:string,number:number,text:string)=>{

@@ -1,5 +1,6 @@
 import {draftsOf,reviewers,takes,toolsOf,type Coordinator,type Task} from './coordinator';
 import {reviewsDraft} from './drafts';
+import type {Nudges} from './nudges';
 import {provides,runsNeeds,unmet} from '../shared/bus';
 import type {HubEvent,Store} from './store';
 import {lastModelsOf} from './nodes';
@@ -99,7 +100,7 @@ export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>
 // autofill: the hub opens the backlog's routine steps the lead left unanswered, on the same checks (autofill.ts); hub.underused
 // then lists only what it left.
 // lead: whether a lead is connected now; without one nothing waits for it.
-export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()=>null,o:{backlog?:Backlog|null,autofill?:Autofill|null,lead?:()=>boolean}={}){
+export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()=>null,o:{backlog?:Backlog|null,autofill?:Autofill|null,lead?:()=>boolean,nudges?:Pick<Nudges,'backlog'>|null}={}){
  const {db}=store;
  function nodes(){
   // Attempts running on each node.
@@ -331,9 +332,11 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    // Free agents and nothing in the queue for them: what the backlog has for them.
    let b:BacklogReport|null=null;
    if(r.free>0&&r.queue.takeable===0&&o.backlog){
-    b=await backlogFor(r,{all:true});
+    b=await backlogFor(r,{all:true,accounted:true});
     if(stopped)return;
     r=report();
+    // What only the lead may take further, asked about while agents are free (nudges.ts).
+    try{o.nudges?.backlog(r.free,b?.accounted??[])}catch{/* asked again on the next check */}
    }
    const listens=!!o.lead?.(),lead=leadThere(),fill=o.autofill,turns=o.backlog?.turns;
    if(r.free===0)turns?.ended();
