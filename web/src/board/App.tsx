@@ -22,11 +22,7 @@ export const SITE = "https://kinetic.rayforcedb.com";
 
 function Counters() {
   const s = useHub();
-  let doing = 0, waiting = 0;
-  for (const c of s.work.values()) {
-    if (c.state === "assigned") doing++;
-    else if (c.state === "waiting") waiting++;
-  }
+  const { doing, waiting } = s.counts;
   const items: [string, string, typeof Bot, string?][] = [
     ["Agents online", String(s.agents.agents), Bot, s.agents.nodes ? `on ${s.agents.nodes} node${s.agents.nodes === 1 ? "" : "s"}` : undefined],
     ["In progress", String(doing), Activity],

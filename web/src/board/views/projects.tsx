@@ -2,7 +2,7 @@ import * as L from "lucide-react";
 import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { call, callWhenLive, useHub } from "../hub";
+import { call, callWhenLive, useCards, useHub, weekCards } from "../hub";
 import { cost, tokens } from "../format";
 import { projectPath, roomPath, taskPath } from "../route";
 import type { Usage } from "../types";
@@ -168,9 +168,8 @@ export function BacklogPanel({ repo }: { repo: string }) {
 }
 
 export function Projects() {
-  const { projects, work, ready, paused, viewer } = useHub();
+  const { projects, counts, ready, paused, viewer } = useHub();
   const totals = useTotals();
-  const cards = [...work.values()];
   return (
     <div className="page wide">
       <div className="page-head">
@@ -188,10 +187,11 @@ export function Projects() {
       ) : (
         <ul className="grid-cards">
           {projects.map((p) => {
-            const mine = cards.filter((c) => c.repo.toLowerCase() === p.toLowerCase());
-            const n = (col: string) => mine.filter((c) => c.column === col).length;
+            // The counts the snapshot gives, per project: no cards for a list of projects.
+            const row = counts.by_repo[p.toLowerCase()];
+            const n = (col: "todo" | "doing" | "waiting" | "done") => row?.[col] ?? 0;
             const t = totals?.find((x) => x.repo.toLowerCase() === p.toLowerCase());
-            const working = [...new Set(mine.filter((c) => c.live?.login).map((c) => c.live!.login!))];
+            const working = row?.working ?? [];
             return (
               <li key={p} className={`pcard${paused.has(p.toLowerCase()) ? " paused" : ""}`}>
                 <div className="pcard-head"><h2><Link to={projectPath(p)}>{p}</Link></h2><ProjectSwitch repo={p} /></div>
@@ -219,7 +219,9 @@ export function Project({ repo }: { repo: string }) {
   const s = useHub();
   const totals = useTotals();
   const known = s.projects.find((p) => p.toLowerCase() === repo.toLowerCase());
-  const cards = [...s.work.values()].filter((c) => c.repo.toLowerCase() === repo.toLowerCase());
+  // The project's cards of the week, live and recent.
+  useCards({ repo, live: true, recent: true });
+  const cards = weekCards(s.work).filter((c) => c.repo.toLowerCase() === repo.toLowerCase());
   const live = cards.filter((c) => c.column !== "closed");
   const t = totals?.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
   const rooms = [...s.rooms.values()].filter((r) => r.room.toLowerCase() === `#${repo}`.toLowerCase() || (r.task !== null && cards.some((c) => c.id === r.task)))

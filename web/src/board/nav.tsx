@@ -19,8 +19,7 @@ type Item = { to: string; label: string; icon: (typeof NavIcon)[keyof typeof Nav
 
 export function SideNav({ route }: { route: Route }) {
   const s = useHub();
-  const cards = [...s.work.values()];
-  const doing = cards.filter((c) => c.state === "assigned").length;
+  const doing = s.counts.doing;
   // Settled rooms (their work is over) stay out of the way.
   const rooms = [...s.rooms.values()].filter((r) => r.last_ts && !r.settled).sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0));
   // Rooms with messages that address this viewer since they looked: the hub keeps the count.
@@ -101,17 +100,14 @@ function SideProjects({ route }: { route: Route }) {
   const [pausedOpen, setPausedOpen] = usePref("kinetic.board.projects.paused", false);
   const [q, setQ] = useState("");
   if (!s.projects.length) return null;
-  const cards = [...s.work.values()];
   // The projects Kinetic works on; the paused ones fold away below them.
   const off = (p: string) => s.paused.has(p.toLowerCase());
   const match = (p: string) => !q || p.toLowerCase().includes(q.toLowerCase());
   const active = s.projects.filter((p) => !off(p) && match(p));
   const paused = s.projects.filter((p) => off(p) && match(p));
   const row = (p: string) => {
-    const mine = cards.filter((c) => c.repo.toLowerCase() === p.toLowerCase());
-    const doing = mine.filter((c) => c.state === "assigned").length;
-    const todo = mine.filter((c) => c.state === "open").length;
-    const waiting = mine.filter((c) => c.state === "waiting").length;
+    const n = s.counts.by_repo[p.toLowerCase()];
+    const doing = n?.doing ?? 0, todo = n?.todo ?? 0, waiting = n?.waiting ?? 0;
     const [owner, name] = p.split("/");
     return (
       <li key={p}>

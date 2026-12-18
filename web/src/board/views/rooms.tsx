@@ -2,7 +2,7 @@ import * as L from "lucide-react";
 import { NavIcon } from "../icons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Lock, Send } from "lucide-react";
-import { call, callWhenLive, HubError, itemOfRoom, markRead, onEvent, signInUrl, toMessage, useHub } from "../hub";
+import { call, callWhenLive, HubError, itemOfRoom, markRead, onEvent, signInUrl, toMessage, useAllRooms, useCards, useHub } from "../hub";
 import { ago, roomTitle } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { Card, Delivery, Message, MessageKind, RoomInfo, Route } from "../types";
@@ -28,6 +28,8 @@ const itemKey = (r: RoomInfo) => (r.item ? `${r.item.repo.toLowerCase()}#${r.ite
 export function Rooms() {
   useTick();
   const { rooms, ready, session } = useHub();
+  // Every room, settled ones too: the snapshot has only the live ones.
+  const loaded = useAllRooms();
   const [settled, setSettled] = useState(false);
   const all = [...rooms.values()].sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0));
   const shown = all.filter((r) => !!r.settled === settled);
@@ -558,6 +560,9 @@ export function Room({ room }: { room: string }) {
   const me = s.session.user?.login.toLowerCase();
   const item = info?.item && info.task === null ? info.item : itemOfRoom(room);
   // An item's room: the tasks on the item that talk here, newest first.
+  // The cards this room speaks of: its item's tasks, or its thread's task; and who works now, for mentions.
+  useCards(item ? { repo: item.repo, number: item.number } : taskId ? { ids: [Number(taskId)] } : null);
+  useCards(s.session.user ? { live: true } : null);
   const itemTasks = item ? [...s.work.values()].filter((c) => c.repo.toLowerCase() === item.repo.toLowerCase() && c.number === item.number && c.parent === null).sort((a, b) => b.id - a.id) : [];
   const task = taskId ? s.work.get(Number(taskId)) : itemTasks.find((c) => c.live && (c.state === "assigned" || c.state === "waiting")) ?? itemTasks[0];
   const projectRepo = !taskId && !item && leadOf === null && room !== "#lobby" && room.includes("/") ? room.slice(1) : item ? (task?.repo ?? item.repo) : null;

@@ -2,7 +2,7 @@ import { MetricsPanel } from "./prs";
 import * as L from "lucide-react";
 import { KindIcon, NavIcon } from "../icons";
 import { ArrowRight } from "lucide-react";
-import { signInUrl, useHub } from "../hub";
+import { signInUrl, useCards, useHub, weekCards } from "../hub";
 import { ago, roomTitle, span } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { RoomInfo } from "../types";
@@ -73,9 +73,13 @@ export function Everything() {
   const s = useHub();
   const rooms = [...s.rooms.values()].sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0) || (a.room === "#lobby" ? -1 : 1));
   const wall = rooms.filter((r) => !r.settled && (r.last_ts || (!r.task && !r.item))).slice(0, 9);
-  const cards = [...s.work.values()];
+  // The cards this page shows: live and of the last week, and the tasks the wall's threads belong to.
+  useCards({ live: true, recent: true });
+  useCards(wall.some((r) => r.task !== null) ? { ids: wall.flatMap((r) => (r.task !== null ? [r.task] : [])) } : null);
+  const cards = weekCards(s.work);
   const working = cards.filter((c) => c.live).sort((a, b) => (b.live!.since) - (a.live!.since));
-  if (s.ready && cards.length === 0 && s.projects.length === 0 && rooms.every((r) => !r.messages)) return <div className="page wide"><Welcome /></div>;
+  const none = s.counts.todo + s.counts.doing + s.counts.waiting + s.counts.done === 0;
+  if (s.ready && none && cards.length === 0 && s.projects.length === 0 && rooms.every((r) => !r.messages)) return <div className="page wide"><Welcome /></div>;
   return (
     <div className="page wide">
       <div className="page-head">

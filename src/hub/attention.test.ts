@@ -128,7 +128,9 @@ test('unread counts only what addresses the viewer; a settled room comes with it
   await maint.request('room.post',{room,text:'main',kind:'answer',reply_to:(await maint.request('room.read',{room})).messages.find((m:any)=>m.text.startsWith('@maintainers which')).seq});
   await h.tool(h.token('brain'),'room_post',{room,text:'Noted.',kind:'answer',reply_to:(await maint.request('room.read',{room})).messages.at(-1).seq});
   await until(()=>settledOf(h,room)!==null);
-  expect(await info()).toMatchObject({settled:true,recent:[]});
+  // Settled: out of the snapshot's live rooms, in the whole list (rooms.list) with its flag and no messages.
+  expect(await info()).toBeUndefined();
+  expect((await maint.request('rooms.list')).rooms.find((r:any)=>r.room===room)).toMatchObject({settled:true,recent:[]});
  }finally{await h.stop()}
 });
 

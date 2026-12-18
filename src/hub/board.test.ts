@@ -106,7 +106,9 @@ test('who decides approvals: maintainers of the project and operators, not contr
   expect(w).toMatchObject({kind:'approval',task:id,repo,text:'May I delete the legacy parser?'});
   expect((await worker.request('snapshot',{})).board.waiting).toEqual([]);
   expect((await anon.request('snapshot',{})).board.waiting).toEqual([]);
-  expect((await anon.request('snapshot',{})).board.work.find((c:any)=>c.id===id)).toMatchObject({state:'waiting',column:'waiting'});
+  expect((await anon.request('work.list',{live:true})).work.find((c:any)=>c.id===id)).toMatchObject({state:'waiting',column:'waiting'});
+  expect((await anon.request('snapshot',{})).board).toMatchObject({counts:{waiting:1}});
+  expect((await anon.request('snapshot',{})).board.work).toBeUndefined();
   const reply=(b:BusClient,decision:'approve'|'deny',request=w.request)=>b.request('room.post',{room:thread(id),kind:'approval.reply',reply_to:request,decision,text:decision});
   await expect(reply(anon,'approve')).rejects.toMatchObject({code:codes.denied});
   await expect(reply(stranger,'approve')).rejects.toMatchObject({code:codes.denied});

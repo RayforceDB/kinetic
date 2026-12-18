@@ -174,6 +174,8 @@ export type Subscribe = { topics: string[]; since?: number };
 export type Event = { seq: number; ts: number; type: string; subject: string; data: unknown };
 // decision: a decision a person or the lead recorded (rooms.ts); it is kept, and the lead reads them in its playbook.
 export type MessageKind = 'message' | 'question' | 'answer' | 'note' | 'approval.request' | 'approval.reply' | 'decision';
+/** Which task cards a board view asks for (work.list): live ones, those ended in the last week, a project's, an item's, or by id. */
+export type WorkQuery = { live?: boolean; recent?: boolean; repo?: string; number?: number; ids?: number[]; limit?: number };
 export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'answer', 'note', 'approval.request', 'approval.reply', 'decision'];
 // @lead (the coordinating agent: a role any lead token fills; its token's name is display only, never
 // an address), @LOGIN (a person), @agent:TASK (the agent working on TASK), and two addresses that mean
@@ -280,7 +282,7 @@ export type NodeToHub = {
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute; 'room.ask': RoomAsk;
-  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string }; 'plans.list': { repo: string; number: number };
+  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string }; 'plans.list': { repo: string; number: number }; 'work.list': WorkQuery; 'work.counts': Record<string, never>; 'rooms.list': Record<string, never>;
   'findings.list': FindingsQuery; 'finding.file': FindingAct; 'finding.dismiss': FindingAct; 'finding.reopen': FindingAct; 'finding.merge': FindingMerge;
   'recommendations.list': RecommendationsQuery; 'recommendation.decide': RecommendationDecide;
   'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
@@ -397,6 +399,19 @@ export const check = {
     && (p.options === undefined || isChoices(p.options))
     && (p.task === undefined || (typeof p.task === 'string' && /^\d{1,15}$/.test(p.task))) ? p as RoomAsk : null,
   'needs.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
+  'rooms.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
+  'work.counts': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
+  'work.list': (p: unknown): WorkQuery | null => {
+    if (p === undefined || p === null) return {};
+    if (!isObj(p) || !Object.keys(p).every((k) => ['live', 'recent', 'repo', 'number', 'ids', 'limit'].includes(k))) return null;
+    if (p.live !== undefined && typeof p.live !== 'boolean') return null;
+    if (p.recent !== undefined && typeof p.recent !== 'boolean') return null;
+    if (p.repo !== undefined && !isRepo(p.repo)) return null;
+    if (p.number !== undefined && !pos(p.number)) return null;
+    if (p.ids !== undefined && !(Array.isArray(p.ids) && p.ids.length <= 1000 && p.ids.every(pos))) return null;
+    if (p.limit !== undefined && !(pos(p.limit) && (p.limit as number) <= 1000)) return null;
+    return p as WorkQuery;
+  },
   'plans.list': (p: unknown): { repo: string; number: number } | null => isObj(p) && Object.keys(p).every((k) => k === 'repo' || k === 'number') && isRepo(p.repo) && pos(p.number) ? p as { repo: string; number: number } : null,
   'decisions.list': (p: unknown): { room?: string } | null => p === undefined || p === null ? {} : isObj(p) && Object.keys(p).every((k) => k === 'room') && (p.room === undefined || isRoom(p.room)) ? p as { room?: string } : null,
   'needs.dismiss': (p: unknown): NeedsDismiss | null => isObj(p) && pos(p.seq) ? p as NeedsDismiss : null,

@@ -1,6 +1,6 @@
 import { ColumnIcon } from "../icons";
 import { useState } from "react";
-import { useHub } from "../hub";
+import { useCards, useHub, weekCards } from "../hub";
 import { taskPath } from "../route";
 import type { Card, Column } from "../types";
 import { Empty, Link, TaskCard, useTick, RoleTag } from "../ui";
@@ -82,7 +82,8 @@ export function TaskBoard() {
   useTick();
   const { work, projects, ready } = useHub();
   const [repo, setRepo] = useState("");
-  const cards = [...work.values()].filter((c) => c.column !== "closed" && (!repo || c.repo === repo));
+  useCards({ live: true, recent: true });
+  const cards = weekCards(work).filter((c) => c.column !== "closed" && (!repo || c.repo === repo));
   return (
     <div className="page wide">
       <div className="page-head">

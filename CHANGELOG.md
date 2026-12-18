@@ -5,11 +5,20 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
-- **The board's snapshot is built in a third of the time.** Each room in
-  it read its last event by sorting every event after it, to take one: a
-  room quiet for days meant hundreds of thousands of rows, over a second
-  of an operator's snapshot on prod (1.3 s to 0.5 s; a visitor's 0.4 s to
-  0.07 s). The rooms' last times now come from one query.
+- **The board loads what it shows, not everything.** Every page used to
+  load the whole board first: the week's 1000 task cards, every room with
+  its last messages and what waits on you, 730 KB built in 1.3 s on prod
+  for an operator, before showing even the conversation with the lead. The
+  snapshot is now who you are, the navigation's counts, the live rooms and
+  what waits on you (31 KB, under 0.1 s on a copy of prod); each view asks
+  for its own task cards (`work.list`) and rooms (`rooms.list`), and keeps
+  them current from events.
+- **Rooms are read by column.** A room's messages are kept in a table of
+  their own as they are written (`message`: room, time, kind, sender, task,
+  reply, mentions), so unread counts, "Needs you" (270 ms to 14 ms),
+  approvals and a room's messages filter columns instead of parsing every
+  message's JSON from the event log. A hub copies its existing messages
+  once as it starts.
 
 ## 1.11.2
 

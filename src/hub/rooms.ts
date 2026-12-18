@@ -1,4 +1,4 @@
-import {ci,gt,oneOf,type Params,type Rdb} from './rdb';
+import {ci,gt,oneOf,type Params,type Rdb,type Where} from './rdb';
 import {isAddress,isLeadAddress,isLeadKind,isMention,isRoom,LEAD_WIRE,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
 import {toEvent,type Emit,type HubEvent,type Store} from './store';
 import type {Access} from './access';
@@ -318,15 +318,18 @@ export const withLead=(db:Rdb,seq:number,room:string,until:unknown,now:number)=>
 type EventRow={seq:number,ts:number,type:string,subject:string,data:string,public:number};
 // A room's messages after a seq (and a time) whose data has these fields (dotted paths) with these values: the room's
 // messages are picked first, their data read only then.
+// What a match names, as the message table's columns (messages.ts).
+const matchCols:Record<string,string>={reply_to:'reply_to',kind:'kind',passes:'passes','from.task':'from_task'};
 export function roomMessages(db:Rdb,room:string,o:{after?:number,since?:number,match:Record<string,string|number>}):EventRow[]{
- const params:Params={room,type:'room.message',after:o.after??0,since:o.since??Number.MIN_SAFE_INTEGER};
- const conds=Object.entries(o.match).map(([path,v],i)=>{
-  if(!/^[a-z_]+(\.[a-z_]+)*$/.test(path))throw Error(`not a field path: ${path}`);
-  params[`v${i}`]=v;
-  return `(== (.json.get data "${path}") @v${i})`;
- });
- return db.all<EventRow>(`(select {from: (select {from: $event where: (and (== subject @room) (== type @type) (> seq @after) (> ts @since))})
-  where: ${conds.length===1?conds[0]:`(and ${conds.join(' ')})`} seq: seq ts: ts type: type subject: subject data: data public: public})`,params);
+ const where:Where={room,seq:gt(o.after??0),...o.since!==undefined?{ts:gt(o.since)}:{}};
+ for(const [path,v] of Object.entries(o.match)){
+  const col=matchCols[path];
+  if(!col)throw Error(`not a message column: ${path}`);
+  where[col]=v;
+ }
+ // The message table's columns pick them; the events, by seq, carry what they say.
+ const seqs=db.find<{seq:number}>('message',where,{cols:['seq']}).map(r=>r.seq);
+ return seqs.length?db.find<EventRow>('event',{seq:oneOf(seqs)},{order:'seq',cols:['seq','ts','type','subject','data','public']}):[];
 }
 // The task a message is about: its tag, the agent that wrote it, or its thread's task.
 export const taskOfMessage=(m:Pick<Message,'room'|'from'|'task'>):number|null=>m.task??(m.from.kind==='agent'&&typeof m.from.task==='number'?m.from.task:taskOf(m.room));
@@ -595,14 +598,16 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   // An agent reads all of its own task's item room.
   const item=itemOf(name),home=who.kind==='agent'&&!!item&&sameItem(itemOfTask(who.task),item);
   if(newest!==undefined&&who.kind!=='agent'){
-   const cut=db.find<{seq:number}>('event',{subject:name,type:'room.message',seq:gt(since)},{order:[['seq','desc']],limit:Math.max(1,newest),cols:['seq']})[Math.max(0,newest-1)];
+   const cut=db.find<{seq:number}>('message',{room:name,seq:gt(since)},{order:[['seq','desc']],limit:Math.max(1,newest),cols:['seq']})[Math.max(0,newest-1)];
    if(cut)since=cut.seq-1;
    limit=newest;
   }
   const own=ownSeqs(who,name),out:Message[]=[];
   let last=since;
   for(;;){
-   const batch=store.since(last,1000,{types:['room.message'],subject:name});
+   // The room's next messages by the message table, then their events by seq.
+   const seqs=db.find<{seq:number}>('message',{room:name,seq:gt(last)},{order:'seq',limit:1000,cols:['seq']}).map(r=>r.seq);
+   const batch=seqs.length?db.find<EventRow>('event',{seq:oneOf(seqs)},{order:'seq',cols:['seq','ts','type','subject','data','public']}).map(r=>toEvent(r)):[];
    for(const e of batch){const m=toMessage(e);if(routed(who,m,own,home))out.push(m);if(out.length>=Math.min(Math.max(limit,1),1000))return out}
    if(batch.length<1000)return out;
    last=batch.at(-1)!.seq;
@@ -659,13 +664,14 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  function waiting(){
   // The requests in rooms that are not public, then the replies to them, then their tasks.
   const rooms=new Map(db.find<{name:string,task:number|null}>('room',{public:0},{cols:['name','task']}).map(r=>[r.name,r]));
-  const requests=db.all<{seq:number,ts:number,room:string,data:string}>(`(select {from: (select {from: $event where: (and (== type @type) (in subject @rooms))})
-   where: (== (.json.get data "kind") @kind) seq: seq ts: ts room: subject data: data})`,{type:'room.message',rooms:[...rooms.keys()],kind:'approval.request'});
-  const replies=db.all<{seq:number,room:string,reply_to:number}>(`(select {from: (select {from: $event where: (and (== type @type) (in subject @rooms))})
-   where: (and (== (.json.get data "kind") @kind) (in (.json.get data "reply_to") @seqs)) seq: seq room: subject reply_to: (.json.get data "reply_to")})`,
-   {type:'room.message',rooms:[...new Set(requests.map(r=>r.room))],kind:'approval.reply',seqs:requests.map(r=>r.seq)});
-  const decided=new Set(replies.filter(x=>requests.some(r=>r.seq===x.reply_to&&r.room===x.room&&x.seq>r.seq)).map(x=>x.reply_to));
-  const open=requests.filter(r=>!decided.has(r.seq)).map(r=>{const d=JSON.parse(r.data);return {...r,d,task:rooms.get(r.room)?.task??d.task??d.from?.task??null}});
+  // The message table's columns find them (messages.ts); only the open requests' events are read.
+  const asked=db.find<{seq:number,ts:number,room:string}>('message',{kind:'approval.request',room:oneOf([...rooms.keys()])},{cols:['seq','ts','room']});
+  const replies=asked.length?db.find<{seq:number,room:string,reply_to:number}>('message',{kind:'approval.reply',reply_to:oneOf(asked.map(r=>r.seq))},{cols:['seq','room','reply_to']}):[];
+  const answered=new Set(replies.filter(x=>asked.some(r=>r.seq===x.reply_to&&r.room===x.room&&x.seq>r.seq)).map(x=>x.reply_to));
+  const pending=asked.filter(r=>!answered.has(r.seq));
+  const texts=new Map(pending.length?db.find<{seq:number,data:string}>('event',{seq:oneOf(pending.map(r=>r.seq))},{cols:['seq','data']}).map(e=>[e.seq,e.data]):[]);
+  const requests=pending.map(r=>({...r,data:texts.get(r.seq)??'{}'}));
+  const open=requests.map(r=>{const d=JSON.parse(r.data);return {...r,d,task:rooms.get(r.room)?.task??d.task??d.from?.task??null}});
   const tasks=new Map(db.find<{id:number,repo:string,number:number,role:string,state:string}>('task',
    {id:oneOf(open.flatMap(r=>typeof r.task==='number'?[r.task]:[])),state:oneOf(['open','assigned','waiting'])},{cols:['id','repo','number','role','state']}).map(t=>[t.id,t]));
   return open.flatMap(r=>{const t=tasks.get(r.task);return t?[{request:r.seq,ts:r.ts,room:r.room,task:t.id,repo:t.repo,number:t.number,role:t.role,state:t.state,from:r.d.from,text:r.d.text}]:[]});

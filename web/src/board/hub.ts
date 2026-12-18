@@ -1,5 +1,5 @@
-import { useSyncExternalStore } from "react";
-import type { Card, Choice, Column, HubEvent, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting } from "./types";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import type { Card, Choice, Column, Counts, HubEvent, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting, WorkQuery } from "./types";
 
 // The board's one connection to its hub: the bus on this origin. The first
 // paint comes from `snapshot`; after that every change arrives as an event, so
@@ -15,7 +15,12 @@ export type State = {
   viewer: Viewer;
   agents: { agents: number; nodes: number };
   today: { since: number; done: number; input_tokens: number; output_tokens: number; cost_usd: number };
+  /** The task cards the views asked for (useCards), kept current by events: never all of them. */
   work: Map<number, Card>;
+  /** Tasks by state, the hub's and each project's (the snapshot's counts, asked again as tasks move). */
+  counts: Counts;
+  /** Bumped by each snapshot: the views ask for their cards again. */
+  generation: number;
   projects: string[];
   /** Projects an operator paused (lowercase): Kinetic takes in no work there until it is on again. */
   paused: Set<string>;
@@ -40,6 +45,8 @@ const empty = (): State => ({
   agents: { agents: 0, nodes: 0 },
   today: { since: 0, done: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 },
   work: new Map(),
+  counts: { todo: 0, doing: 0, waiting: 0, done: 0, working: [], by_repo: {} },
+  generation: 0,
   projects: [],
   paused: new Set(),
   rooms: new Map(),
@@ -140,8 +147,48 @@ export async function callWhenLive<T = any>(method: string, params: unknown = {}
   return call<T>(method, params);
 }
 
+/**
+ * The task cards a view shows: asked for (work.list) when the board is live and again after each
+ * snapshot, and merged into the cards the board keeps current. Returns whether they came.
+ */
+export function useCards(q: WorkQuery | null): boolean {
+  const { generation, status } = useHub();
+  const key = q === null ? null : JSON.stringify(q);
+  const [got, setGot] = useState<string | null>(null);
+  useEffect(() => {
+    if (key === null) return;
+    let off = false;
+    callWhenLive<{ work: Card[] }>("work.list", JSON.parse(key)).then((r) => {
+      if (off) return;
+      const next = new Map(state.work);
+      for (const c of r.work) next.set(c.id, c);
+      set({ work: next });
+      setGot(key);
+    }).catch(() => { if (!off) setGot(key); });
+    return () => { off = true; };
+  }, [key, generation, status === "live"]);
+  return key === null || got === key;
+}
+
+/** The cards of the board's week: live, or ended in the last seven days (what work.list {live, recent} gives). */
+export const weekCards = (work: Map<number, Card>) => {
+  const since = Date.now() - 7 * 24 * 3600_000;
+  return [...work.values()].filter((c) => c.state === "open" || c.state === "assigned" || c.state === "waiting" || (c.ended_at ?? 0) > since);
+};
+
+// The counts follow the tasks: asked again a second after tasks moved, once for a burst.
+let countsTimer: ReturnType<typeof setTimeout> | null = null;
+function recount() {
+  if (countsTimer) return;
+  countsTimer = setTimeout(() => {
+    countsTimer = null;
+    call<Counts>("work.counts").then((c) => set({ counts: c })).catch(() => {});
+  }, 1000);
+}
+
 function apply(e: HubEvent) {
   seq = Math.max(seq, e.seq);
+  if (/^task\.(opened|started|released|waiting|resumed|done|abandoned|cancelled|superseded|reopened)$/.test(e.type)) recount();
   const work = state.work;
   const changed: Partial<State> = {};
   const id = Number(e.subject);
@@ -360,18 +407,39 @@ async function session(): Promise<Session> {
   return { signIn: false, user: null };
 }
 
+/** Rooms as a viewer sees them: signed out, read and new by this browser's own cursors. */
+function asSeen(rooms: RoomInfo[], viewer: Viewer): RoomInfo[] {
+  if (viewer.kind === "person") return rooms;
+  // Signed out: this browser's own cursors. A first visit starts with everything read.
+  const mine = local();
+  if (mine === null) for (const r of rooms) remember(r.room, r.last ?? 0, r.messages);
+  const now = local() ?? {};
+  if (mine === null && !rooms.length) try { localStorage.setItem(READ_KEY, "{}"); } catch { /* ignore */ }
+  // Nothing addresses a signed-out viewer: what is new is only new.
+  return rooms.map((r) => { const c = now[r.room]; return { ...r, seen: c?.seq ?? 0, unread: 0, new: r.messages > (c?.n ?? 0) }; });
+}
+
+/** Every room the viewer may read, settled ones too (rooms.list), for the Rooms view: the snapshot has the live ones. */
+export function useAllRooms(): boolean {
+  const { generation, status } = useHub();
+  const [got, setGot] = useState(-1);
+  useEffect(() => {
+    let off = false;
+    callWhenLive<{ rooms: RoomInfo[] }>("rooms.list").then((r) => {
+      if (off) return;
+      const next = new Map(state.rooms);
+      for (const x of asSeen(r.rooms, state.viewer)) next.set(x.room, x);
+      set({ rooms: next });
+      setGot(generation);
+    }).catch(() => { if (!off) setGot(generation); });
+    return () => { off = true; };
+  }, [generation, status === "live"]);
+  return got === generation;
+}
+
 function load(s: Snapshot) {
   const b = s.board;
-  let rooms = b.rooms;
-  if (b.viewer.kind !== "person") {
-    // Signed out: this browser's own cursors. A first visit starts with everything read.
-    const mine = local();
-    if (mine === null) for (const r of rooms) remember(r.room, r.last ?? 0, r.messages);
-    const now = local() ?? {};
-    if (mine === null && !rooms.length) try { localStorage.setItem(READ_KEY, "{}"); } catch { /* ignore */ }
-    // Nothing addresses a signed-out viewer: what is new is only new.
-    rooms = rooms.map((r) => { const c = now[r.room]; return { ...r, seen: c?.seq ?? 0, unread: 0, new: r.messages > (c?.n ?? 0) }; });
-  }
+  const rooms = asSeen(b.rooms, b.viewer);
   set({
     ready: true,
     lead: !!s.lead?.online,
@@ -380,7 +448,10 @@ function load(s: Snapshot) {
     viewer: b.viewer,
     agents: b.agents,
     today: b.today,
-    work: new Map(b.work.map((c) => [c.id, c])),
+    // The cards are the views' to ask for again (useCards): a new snapshot may follow a gap in the events.
+    work: new Map(),
+    counts: b.counts,
+    generation: state.generation + 1,
     projects: b.projects.map((p) => p.repo),
     paused: new Set(b.projects.filter((p) => p.paused).map((p) => p.repo.toLowerCase())),
     rooms: new Map(rooms.map((r) => [r.room, r])),
