@@ -3,6 +3,14 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **The board's snapshot is built in a third of the time.** Each room in
+  it read its last event by sorting every event after it, to take one: a
+  room quiet for days meant hundreds of thousands of rows, over a second
+  of an operator's snapshot on prod (1.3 s to 0.5 s; a visitor's 0.4 s to
+  0.07 s). The rooms' last times now come from one query.
+
 ## 1.11.2
 
 - **What became of your message reads at a glance.** Under it: chips for

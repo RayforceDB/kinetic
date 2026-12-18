@@ -177,14 +177,14 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    }
    return {unread,fresh};
   };
-  // When each room's last message was, for the rooms not read from the log below.
+  // When each room's last message was: one query for every room. (Each room read its last event with
+  // since(last-1, 1), which sorted every event after it to take one: a second of the snapshot on prod.)
   const lastTs=new Map(db.find<{seq:number,ts:number}>('event',{seq:oneOf(visible.filter(r=>r.last).map(r=>r.last!))},{cols:['seq','ts']}).map(r=>[r.seq,r.ts]));
   let shown=0;
   return visible.map(r=>{
    const task=taskOf(r.room),about=aboutOf(r.room);
    const full=!r.settled&&shown++<max;
-   const last=full&&r.last?store.since(r.last-1,1)[0]:undefined;
-   const lastAt=last?.ts??(r.last?lastTs.get(r.last)??null:null);
+   const lastAt=r.last?lastTs.get(r.last)??null:null;
    const messages=full&&r.messages?rooms.read(who as Reader,r.room,0,recent,recent).map(m=>({...m,text:clipText(m.text,600)})):[];
    const seen=cursors.get(r.room)??0,ahead=!!r.last&&r.last>seen;
    const s=account!==null&&ahead?since(r.room,seen):null;
