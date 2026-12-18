@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.5
 
 - **Notifications.** The board's tab shows how many things are for you in
   its title, with a dot on its icon, and the bell beside your avatar turns
