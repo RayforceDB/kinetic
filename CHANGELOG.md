@@ -11,6 +11,12 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   an approval for you, the lead's model failing. You hear of them while the
   board is in another tab, and a click opens the room. The lead's replies
   in your conversation with it now count as unread.
+- **Notifications with no board open, on a phone too (Web Push).** Add the
+  board to an iPhone's Home Screen (Share, Add to Home Screen; iOS 16.4 and
+  later), open it from there and turn on the bell: the hub itself sends
+  what is for you, even when the app is closed, and its icon shows the
+  count. Desktop browsers get the same with the tab closed. The hub signs
+  them with its own key and sends them only to the browsers' push services.
 - **When the lead's model fails, you see why.** The lead's kit
   (kinetic-brain 1.16.0) reads its body's journal and tells the hub when its
   model's provider fails (a usage or rate limit, a refused key, an outage)

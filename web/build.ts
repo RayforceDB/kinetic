@@ -103,6 +103,15 @@ async function build(t: Target) {
   ];
   await Bun.write(join(t.out, "style.css"), (await readFile(join(t.out, "style.css"), "utf8")) + faces.join(""));
 
+  // The board as an app (a phone's Home Screen, an installed one): its manifest, icons and service worker (sw.ts: Web Push).
+  const appFiles: string[] = [];
+  if (t.name === "board") {
+    const sw = await Bun.build({ entrypoints: [join(t.src, "sw.ts")], outdir: t.out, naming: "sw.js", target: "browser", format: "iife", minify: true, sourcemap: "none" });
+    check(sw, "board service worker");
+    await copyFile(join(t.src, "manifest.webmanifest"), join(t.out, "manifest.webmanifest"));
+    for (const f of ["icon-180.png", "icon-192.png", "icon-512.png"]) await copyFile(join(t.src, "icons", f), join(t.out, f));
+    appFiles.push("sw.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png");
+  }
   const csp = (html: string) => html.replaceAll("%CONNECT_SRC%", t.site.connect);
   await Bun.write(join(t.out, "index.html"), csp(await readFile(join(t.src, "index.html"), "utf8")));
   const pages = ["index.html"];
@@ -153,7 +162,7 @@ async function build(t: Target) {
   const found = problems.filter(Boolean);
   if (found.length) throw Error(`${t.name}:\n${found.join("\n")}`);
 
-  for (const f of [...pages, ...extras, "app.js", "style.css", ...images]) {
+  for (const f of [...pages, ...extras, ...appFiles, "app.js", "style.css", ...images]) {
     console.log(`${t.name}/${f.padEnd(20)} ${(Bun.file(join(t.out, f)).size / 1024).toFixed(1)} KiB`);
   }
 }

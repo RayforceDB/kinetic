@@ -285,7 +285,7 @@ export type NodeToHub = {
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute; 'room.ask': RoomAsk;
-  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string }; 'plans.list': { repo: string; number: number }; 'work.list': WorkQuery; 'work.counts': Record<string, never>; 'rooms.list': Record<string, never>; 'lead.status': LeadStatus;
+  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string }; 'plans.list': { repo: string; number: number }; 'work.list': WorkQuery; 'work.counts': Record<string, never>; 'rooms.list': Record<string, never>; 'lead.status': LeadStatus; 'push.key': Record<string, never>; 'push.subscribe': { endpoint: string; keys: { p256dh: string; auth: string } }; 'push.unsubscribe': { endpoint: string };
   'findings.list': FindingsQuery; 'finding.file': FindingAct; 'finding.dismiss': FindingAct; 'finding.reopen': FindingAct; 'finding.merge': FindingMerge;
   'recommendations.list': RecommendationsQuery; 'recommendation.decide': RecommendationDecide;
   'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
@@ -407,6 +407,11 @@ export const check = {
     && (p.detail === undefined || (typeof p.detail === 'string' && p.detail.length <= 600))
     && (p.retry_at === undefined || p.retry_at === null || (typeof p.retry_at === 'number' && Number.isFinite(p.retry_at)))
     && (p.since === undefined || (typeof p.since === 'number' && Number.isFinite(p.since))) ? p as LeadStatus : null,
+  'push.key': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
+  'push.subscribe': (p: unknown): { endpoint: string; keys: { p256dh: string; auth: string } } | null => isObj(p) && typeof p.endpoint === 'string' && p.endpoint.length <= 1000
+    && isObj(p.keys) && typeof p.keys.p256dh === 'string' && /^[A-Za-z0-9_-]{80,100}=*$/.test(p.keys.p256dh) && typeof p.keys.auth === 'string' && /^[A-Za-z0-9_-]{16,30}=*$/.test(p.keys.auth)
+    ? { endpoint: p.endpoint, keys: { p256dh: p.keys.p256dh.replace(/=+$/, ''), auth: p.keys.auth.replace(/=+$/, '') } } : null,
+  'push.unsubscribe': (p: unknown): { endpoint: string } | null => isObj(p) && typeof p.endpoint === 'string' && p.endpoint.length <= 1000 ? { endpoint: p.endpoint } : null,
   'rooms.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'work.counts': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'work.list': (p: unknown): WorkQuery | null => {

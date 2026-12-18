@@ -1281,6 +1281,17 @@ part of every handoff. Operators and the lead may create more rooms
   thing: the lead's reply, a mention, a question or an approval on their
   "Needs you", the lead's model failing, while the board is in another tab
   or another room is open. A click opens the room.
+- **Web Push.** Where the browser has a push service (desktop browsers, and
+  the board added to an iPhone's or iPad's Home Screen, iOS 16.4 and later:
+  the board has a manifest, icons and a service worker), the bell subscribes
+  it with the hub (`push.subscribe`), and the hub tells it itself, even with
+  no board open: each notification encrypted for that browser (RFC 8291) and
+  signed with the hub's own VAPID key (RFC 8292), made once and kept in the
+  database (`push_key`). The hub posts only to the browsers' push services
+  (Google, Mozilla, Apple, Microsoft) and drops a subscription the service
+  says is gone; nothing else is involved. Who hears what follows the unread
+  rules above (`push_sub`: a person's browsers, at most 20). The home-screen
+  app's icon carries the count.
 - **Decisions.** A message of kind `decision` (people and the lead; never
   delivered to agents), or a line `DECISION: ...` in the lead's message,
   records what was settled: `decision.recorded {text, by, message}`, private,
@@ -1556,6 +1567,7 @@ methods it uses, open to any client and filtered for the caller:
 | `work.list {live?, recent?, repo?, number?, ids?, limit?}` | Task cards for a view: the live ones, those ended in the last seven days, a project's, an item's, or by id; newest first, at most 1000 |
 | `work.counts {}` | The snapshot's `counts` again, as tasks move |
 | `rooms.list {}` | Every room the viewer may read, settled ones too (the 200 newest of those), with unread counts |
+| `push.key {}`, `push.subscribe {endpoint, keys}`, `push.unsubscribe {endpoint}` | Signed-in people: the hub's VAPID key, and this browser's push subscription given to the hub or taken back (Web Push) |
 | `lead.status {state, reason?, detail?, retry_at?, since?}` | Lead tokens: whether the lead's model answers now (its kit reads the body's journal); told to boards as `lead.status` |
 | `task.get {task}` | One task: card, attempts, public history, subtasks, what the caller may do (`access`), and for those who may see it the thread, journal, checkpoints, `instructions` and `brief {why, origin, context, scope}` (null for others); for operators `actions`, what the lead, operators and maintainers did to its item and pull request |
 | `room.read {room, since?, last?}` | A room's messages; `last` gives the newest N |

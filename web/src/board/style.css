@@ -1072,3 +1072,5 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .fate-state.is-down { color: var(--c-failed); border-color: color-mix(in srgb, var(--c-failed) 45%, transparent); }
 .room-status.is-down { color: var(--c-failed); }
 .room-status.is-down .muted { display: block; margin-top: 2px; color: var(--mute); }
+.bell-wrap { position: relative; display: inline-block; }
+.bell-hint { position: absolute; right: 0; top: 38px; z-index: 20; width: 260px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line3); background: var(--panel2); color: var(--ink2); font-size: 13px; line-height: 1.4; }

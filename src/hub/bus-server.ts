@@ -9,6 +9,7 @@ import type {Capacity} from './capacity';
 import {nodeRequests} from './node-requests';
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
 import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
+import type {Pushes} from './push';
 import {authMessage,check,codes,fail,limits,notify,parseMessage,PROTOCOL,reply,type LeadStatus,type Message,type TaskAssign} from '../shared/bus';
 import {hashToken,Refused,type Coordinator} from './coordinator';
 import {keyFingerprint} from './device-pair';
@@ -47,7 +48,7 @@ export type BusOptions={pingMs?:number,
  proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
- access?:Access,board?:Board,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,settings?:ProjectSettings,rules?:Rules,
+ access?:Access,board?:Board,push?:Pushes,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,settings?:ProjectSettings,rules?:Rules,
  // The backlog (backlog.ts) and what free agents could take of it (capacity.ts): the board's Backlog panel.
  backlog?:Backlog,capacity?:Capacity,
  sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
@@ -305,11 +306,29 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(method==='auth')return authenticate(ws,params);
   if(method==='subscribe')return subscribe(ws,params);
   if(method==='snapshot')return snapshot(p);
+  // Web Push (push.ts): a signed-in person's browser subscribes, and hears what is for them with no board open.
+  if(method==='push.key'||method==='push.subscribe'||method==='push.unsubscribe'){
+   if(!options.push)throw new Refused('invalid','Notifications are not available on this hub');
+   if(p.kind!=='person'||p.account==null)throw new Refused('denied','Sign in to get notifications');
+   const w=who(p);
+   if(method==='push.key'){if(!check['push.key'](params))throw new Refused('invalid','push.key takes no arguments');return {key:options.push.key()}}
+   if(method==='push.subscribe'){
+    const sub=check['push.subscribe'](params);
+    if(!sub)throw new Refused('invalid','push.subscribe is a browser\'s push subscription: {endpoint, keys: {p256dh, auth}}');
+    try{options.push.subscribe(w,sub)}catch(e){throw new Refused('invalid',(e as Error).message)}
+    return {ok:true};
+   }
+   const un=check['push.unsubscribe'](params);
+   if(!un)throw new Refused('invalid','push.unsubscribe is {endpoint}');
+   options.push.unsubscribe(w,un.endpoint);
+   return {ok:true};
+  }
   // The lead's kit says whether its model answers (a limit, a key, an outage): told to the boards.
   if(method==='lead.status'){
    const st=check['lead.status'](params);
    if(!st)throw new Refused('invalid','lead.status is {state: ok | unavailable, reason?, detail?, retry_at?, since?}');
    if(p.kind!=='token'||tokenScope(db,p.name!)!=='lead')throw new Refused('denied','Only the lead tells its status');
+   if(st.state==='unavailable'&&leadStatus?.state!=='unavailable')options.push?.leadDown({...st,since:st.since??Date.now()});
    leadStatus={state:st.state,...st.reason?{reason:st.reason}:{},...st.detail?{detail:st.detail}:{},...typeof st.retry_at==='number'?{retry_at:st.retry_at}:{},since:st.since??Date.now()};
    for(const w of sockets)if(w.data.kind!=='node'&&w.data.kind!=='token'&&w.data.topics)send(w,notify('lead.status',leadStatus));
    return {ok:true};
