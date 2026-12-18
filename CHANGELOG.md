@@ -3,6 +3,19 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.11.6
+
+- **A pull request that changes code can be recorded as partial work.** A
+  legacy pull request whose patch changes code was refused by
+  `task_scope_correct` even when a person confirmed it does only part of
+  what the issue asks. It is now recorded as `part` when an operator
+  records it or approves the lead's proposal; `tests`, `docs` and
+  `docs-tests` still need a patch that touches only those.
+- **The lead's status no longer carries what the provider said.** The hub
+  keeps and shows only why in a few words and when the lead tries again: a
+  provider's error text may name an account or part of a key, so it is
+  dropped (kinetic-brain 1.16.1 no longer sends it).
+
 ## 1.11.5
 
 - **A reopened issue's new draft can be published.** When an issue was

@@ -389,7 +389,7 @@ function Fate({ m, deliveries, answer, leadOnline }: { m: Message; deliveries: D
       : !leadOnline
         ? <span className="fate-state is-off"><L.PlugZap aria-hidden="true" />The lead is not connected</span>
         : down && !working
-          ? <span className="fate-state is-down" title={leadStatus?.detail}><L.TriangleAlert aria-hidden="true" />The lead cannot answer now: {down}</span>
+          ? <span className="fate-state is-down"><L.TriangleAlert aria-hidden="true" />The lead cannot answer now: {down}</span>
         : working
           ? <span className="fate-state is-work"><span className="fate-pulse" aria-hidden="true" />The lead is at work<span className="fate-tool">{leadActivity!.tool.replace(/_/g, " ")}</span><span className="fate-ago">{ago(leadActivity!.at)}</span></span>
           : <span className="fate-state is-wait"><L.Hourglass aria-hidden="true" />Waiting for the lead</span>;
@@ -765,10 +765,10 @@ function LeadHead() {
   const down = leadDown(s.leadStatus);
   if (s.lead && down)
     return (
-      <p className="room-status is-down" title={s.leadStatus?.detail}>
+      <p className="room-status is-down">
         {who.github ? <Avatar login={who.github} size={20} /> : <L.BrainCircuit aria-hidden="true" />}
         <L.TriangleAlert aria-hidden="true" />
-        <span>The lead{who.name ? ` (${who.name})` : ""} is connected but cannot answer now: {down}. What you write here waits for it.{s.leadStatus?.detail ? <span className="muted small"> The provider said: {s.leadStatus.detail}</span> : null}</span>
+        <span>The lead{who.name ? ` (${who.name})` : ""} is connected but cannot answer now: {down}. What you write here waits for it.</span>
       </p>
     );
   return (

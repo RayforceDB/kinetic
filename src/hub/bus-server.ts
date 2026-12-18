@@ -326,10 +326,10 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // The lead's kit says whether its model answers (a limit, a key, an outage): told to the boards.
   if(method==='lead.status'){
    const st=check['lead.status'](params);
-   if(!st)throw new Refused('invalid','lead.status is {state: ok | unavailable, reason?, detail?, retry_at?, since?}');
+   if(!st)throw new Refused('invalid','lead.status is {state: ok | unavailable, reason?, retry_at?, since?}');
    if(p.kind!=='token'||tokenScope(db,p.name!)!=='lead')throw new Refused('denied','Only the lead tells its status');
    if(st.state==='unavailable'&&leadStatus?.state!=='unavailable')options.push?.leadDown({...st,since:st.since??Date.now()});
-   leadStatus={state:st.state,...st.reason?{reason:st.reason}:{},...st.detail?{detail:st.detail}:{},...typeof st.retry_at==='number'?{retry_at:st.retry_at}:{},since:st.since??Date.now()};
+   leadStatus={state:st.state,...st.reason?{reason:st.reason}:{},...typeof st.retry_at==='number'?{retry_at:st.retry_at}:{},since:st.since??Date.now()};
    for(const w of sockets)if(w.data.kind!=='node'&&w.data.kind!=='token'&&w.data.topics)send(w,notify('lead.status',leadStatus));
    return {ok:true};
   }
