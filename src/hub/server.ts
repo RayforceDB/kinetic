@@ -20,6 +20,7 @@ import type {ProjectsDefault} from './registry';
 import {boardFiles,boardIndex,isBoardRoute} from './board-files';
 import {access as makeAccess} from './access';
 import {board as makeBoard} from './board';
+import {pushes as makePushes} from './push';
 import {webAuth} from './web-auth';
 import {store as makeStore} from './store';
 import {coordinator} from './coordinator';
@@ -55,6 +56,8 @@ export {checkOrigin};
 // behind a TLS-terminating proxy as with Bun terminating TLS itself.
 
 export type Options={
+ // Web Push: for tests, the push service (fetch) and which endpoints it takes (push.ts; by default the browsers' services).
+ push?:{fetch?:typeof fetch,allowed?:(endpoint:string)=>boolean},
  // Hub updates for the board and MCP: a control, or the host updater's directory (updater.ts).
  updates?:UpdateControl|{dir:string},
  db:Rdb,
@@ -109,7 +112,7 @@ const limits:Record<string,number>={'/api':240,'/pair/request':5,'/pair/status':
 // The largest request body: a picture sent to /files (attachments.ts, fileLimit); every route limits its own below it.
 export const bodyLimit=12*1024*1024;
 // The board's policy: its own script, style and images, GitHub avatars, and the bus on this origin.
-export const boardCsp=(origin:string)=>`default-src 'none'; font-src data:; script-src 'self'; style-src 'self'; connect-src 'self' ${origin.replace(/^https:/,'wss:')}; img-src 'self' data: https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
+export const boardCsp=(origin:string)=>`default-src 'none'; font-src data:; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; connect-src 'self' ${origin.replace(/^https:/,'wss:')}; img-src 'self' data: https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
 
 // A board file as it is served: whole, and compressed once (brotli and gzip) for text, with an ETag of
 // its content. Read on first use and kept: the files are the hub's own and never change while it runs.
@@ -194,6 +197,8 @@ export function createHub(options:Options){
  const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number)=>flow.refresh(repo,number),log});
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens()});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
+ // Web Push: what is for a person, to their browsers, with no board open (push.ts).
+ const push=makePushes(store,boardData,{origin,log,...options.push?{fetch:options.push.fetch,allowed:options.push.allowed}:{}});
  const measure=makeMetrics(options.db,now);
  const updates=options.updates&&'dir' in options.updates
   ?hostUpdater({dir:options.updates.dir,current:pkg.version,latest:()=>release.latest(),now})
@@ -205,7 +210,7 @@ export function createHub(options:Options){
  const found=makeFindings(store,{items:app?items:null});
  const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
  const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
- const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity});
+ const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity});
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
  // The built-in pipeline: rounds on drafts, auto-publish, reviews delivered, auto-merge (pipeline.ts).
  const flow=makePipeline(store,coord,{rules:pipeline,drafts:draftsApi,publish,prs,items:app?items:null,autopublish:options.autopublish!==false,delivery:options.reviewDelivery!==false,log});
@@ -261,7 +266,7 @@ export function createHub(options:Options){
   if(file){
    if(req.method!=='GET'&&req.method!=='HEAD')return plain(405);
    // The page itself is never cached: a new hub version brings a new board at once.
-   const cache=file[1].startsWith('text/html')?'no-cache':'public, max-age=300';
+   const cache=file[1].startsWith('text/html')||path==='/sw.js'?'no-cache':'public, max-age=300';
    // Compressed here, whatever proxy is in front (a proxy that does not compress sent the board's
    // 470 KB of script whole), and with an ETag, so a board loaded before is not sent again (304).
    const a=await boardAsset(file[0],file[1]);

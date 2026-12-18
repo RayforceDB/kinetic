@@ -297,6 +297,23 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  }
 
  return {
+  /** What a room message is to a person, for a notification (push.ts), by the rules of their unread count: their own
+   * conversation with the lead ('lead'), something for them ('you': a person's mention of them, @operators or @maintainers
+   * for one, a question or options from an agent or the lead, an approval they decide), or nothing (null). */
+  addresses(who:Who,e:{subject:string,data:Record<string,any>}):'lead'|'you'|null{
+   if(who.kind!=='person')return null;
+   const me=who.login.toLowerCase(),d=e.data,from=(d.from??{}) as Record<string,unknown>;
+   if(from.kind==='person'&&String(from.login??'').toLowerCase()===me)return null;
+   if(!rooms.canRead(who as Reader,e.subject))return null;
+   if(e.subject===`#lead/${me}`)return 'lead';
+   // The lead's first: it reaches people only if the lead leaves it.
+   if(!leadOver(d.lead_until,now()))return null;
+   const a=addressing(who,e.subject);
+   if(d.kind==='approval.request')return a.decides?'you':null;
+   if(from.kind!=='person'&&d.kind!=='question'&&!(Array.isArray(d.options)&&d.options.length))return null;
+   const mentions=(Array.isArray(d.mentions)?d.mentions:[]).map((x:unknown)=>String(x).toLowerCase());
+   return [me,a.operators,a.maintainers].filter(Boolean).some(x=>mentions.includes(x))?'you':null;
+  },
   // The board's first paint, after which events keep it current.
   async snapshot(who:Who){
    if(who.kind==='person')await Promise.race([access.prepare(who),new Promise(r=>setTimeout(r,2500))]);

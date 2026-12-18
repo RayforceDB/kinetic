@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { currentState, watchState, type State } from "./hub";
+import { callWhenLive, currentState, watchState, type State } from "./hub";
 import { go, roomPath } from "./route";
 import type { From } from "./types";
 
@@ -8,9 +8,45 @@ import type { From } from "./types";
 // new one (a reply of the lead, a mention, a question or an approval on their "Needs you") while the
 // board is in another tab or the room is not open. Several tabs of the board tell it once: a
 // notification is tagged with what it is about, and a later one with the same tag replaces it.
+//
+// Where the browser can (a service worker and a push service: desktop browsers, and a phone's home-screen app),
+// the bell subscribes it with the hub (push.ts), which then tells it itself, even with no board open; the page
+// then tells nothing of its own, and the service worker (sw.ts) shows what comes.
 
 const KEY = "kinetic.notify";
 export const notifySupported = typeof window !== "undefined" && "Notification" in window;
+
+const pushSupported = notifySupported && "serviceWorker" in navigator && "PushManager" in window;
+let swReg: ServiceWorkerRegistration | null = null;
+let pushKey: string | null = null;
+/** This browser has a push subscription the hub took: the hub tells it, not the page. */
+let pushing = false;
+const bytes = (b64u: string) => Uint8Array.from(atob(b64u.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((b64u.length + 3) % 4)), (c) => c.charCodeAt(0));
+const sameKey = (a: ArrayBuffer | null | undefined, b: Uint8Array) => !!a && a.byteLength === b.length && new Uint8Array(a).every((x, i) => x === b[i]);
+
+/** The service worker and the hub's key, ready before a click (a phone subscribes only in the click itself). */
+async function preparePush() {
+  if (!pushSupported || swReg) return;
+  try {
+    swReg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+    pushKey = (await callWhenLive<{ key: string }>("push.key")).key;
+  } catch (e) { swReg = null; console.warn("Notifications: the service worker or the hub's key is not there:", e); }
+}
+
+/** Subscribes this browser (asking for the permission, in a click) and gives the hub its subscription. */
+async function subscribePush(): Promise<boolean> {
+  if (!swReg || !pushKey) return false;
+  try {
+    const key = bytes(pushKey);
+    let sub = await swReg.pushManager.getSubscription();
+    // Made for another key (another hub's, or one made again): replaced.
+    if (sub && !sameKey(sub.options.applicationServerKey, key)) { await sub.unsubscribe(); sub = null; }
+    sub ??= await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    await callWhenLive("push.subscribe", sub.toJSON());
+    pushing = true;
+  } catch (e) { pushing = false; console.warn("Notifications: this browser could not subscribe:", e); }
+  return pushing;
+}
 
 let base = document.title;
 let favicon: string | null = null;
@@ -24,7 +60,9 @@ export function notifyOn(): boolean {
 
 /** Asks the browser (on a click: browsers ask only then), and turns them on here when allowed. */
 export async function enableNotify(): Promise<NotificationPermission> {
-  const p = await Notification.requestPermission();
+  // The push subscription first, in the click: it asks for the permission itself.
+  const pushed = await subscribePush();
+  const p = pushed ? Notification.permission : await Notification.requestPermission();
   if (p === "granted") localStorage.setItem(KEY, "on");
   for (const f of changed) f();
   return p;
@@ -32,14 +70,23 @@ export async function enableNotify(): Promise<NotificationPermission> {
 
 export function disableNotify() {
   localStorage.setItem(KEY, "off");
+  if (swReg) void swReg.pushManager.getSubscription().then(async (sub) => {
+    if (!sub) return;
+    await callWhenLive("push.unsubscribe", { endpoint: sub.endpoint }).catch(() => {});
+    await sub.unsubscribe();
+  }).catch(() => {});
+  pushing = false;
   for (const f of changed) f();
 }
 
-/** "on", "off", "blocked" (the browser said no) or "unsupported", kept current for the bell. */
-export function useNotifyState(): "on" | "off" | "blocked" | "unsupported" {
+/** An iPhone or iPad in Safari, not the home-screen app: notifications come only to the app. */
+const iosBrowser = /iPhone|iPad|iPod/.test(navigator.userAgent) && !(navigator as Navigator & { standalone?: boolean }).standalone && !matchMedia("(display-mode: standalone)").matches;
+
+/** "on", "off", "blocked" (the browser said no), "install" (an iPhone's Safari: add it to the Home Screen first) or "unsupported", kept current for the bell. */
+export function useNotifyState(): "on" | "off" | "blocked" | "install" | "unsupported" {
   return useSyncExternalStore(
     (cb) => { changed.add(cb); return () => changed.delete(cb); },
-    () => !notifySupported ? "unsupported" : Notification.permission === "denied" ? "blocked" : notifyOn() ? "on" : "off",
+    () => !notifySupported ? (iosBrowser ? "install" : "unsupported") : Notification.permission === "denied" ? "blocked" : notifyOn() ? "on" : "off",
   );
 }
 
@@ -62,6 +109,9 @@ function render(s: State) {
   shownCount = n;
   document.title = n ? `(${n > 99 ? "99+" : n}) ${base}` : base;
   badge(n > 0);
+  // The home-screen app's icon (and an installed one's on a desktop) says it too.
+  const nav = navigator as Navigator & { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+  if (n) void nav.setAppBadge?.(n).catch(() => {}); else void nav.clearAppBadge?.().catch(() => {});
 }
 
 // The tab's icon with a dot when something is new: drawn once, from the icon the page has.
@@ -106,7 +156,7 @@ let prev: State | null = null;
 function tell(tag: string, title: string, body: string, to: string) {
   if (told.has(tag)) return;
   told.add(tag);
-  if (!notifyOn()) return;
+  if (!notifyOn() || pushing) return;
   if (!document.hidden && location.pathname === to) return;
   try {
     const n = new Notification(title, { body, tag, icon: favicon ?? undefined });
@@ -120,6 +170,8 @@ function check(s: State) {
   // The first state with the board loaded is what was there already: nothing to tell of it.
   if (!primed) {
     primed = true;
+    // Notifications on here: the subscription is given to the hub again (it may have dropped a gone one).
+    void preparePush().then(() => { if (notifyOn()) void subscribePush(); });
     for (const w of s.waiting) told.add(`need-${w.request}`);
     for (const r of s.rooms.values()) if (r.last) told.add(`room-${r.room}-${r.last}`);
     prev = s;
