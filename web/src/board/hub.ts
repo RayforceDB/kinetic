@@ -25,6 +25,8 @@ export type State = {
   pulse: Map<string, number>; // room -> when its latest message arrived live
   /** Whether the lead (the coordinating agent) is connected and listening to rooms. */
   lead: boolean;
+  /** Who the lead is: its token's name, and its GitHub login for the avatar when it has one. */
+  leadWho: { name?: string; github?: string };
   error: string | null;
 };
 
@@ -42,6 +44,7 @@ const empty = (): State => ({
   waiting: [],
   pulse: new Map(),
   lead: false,
+  leadWho: {},
   error: null,
 });
 
@@ -363,6 +366,7 @@ function load(s: Snapshot) {
   set({
     ready: true,
     lead: !!s.lead?.online,
+    leadWho: { ...(s.lead?.name ? { name: s.lead.name } : {}), ...(s.lead?.github ? { github: s.lead.github } : {}) },
     viewer: b.viewer,
     agents: b.agents,
     today: b.today,

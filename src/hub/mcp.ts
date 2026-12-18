@@ -33,6 +33,7 @@ import {isWriter} from './rules';
 import {expectedPaths,overlapsWith} from './quality';
 import {builtinRefusal} from './catalog';
 import {catalogLines,playbook} from './playbook';
+import {decisionLines,decisions} from './decisions';
 import type {Proposals} from './proposals';
 import type {ProjectSwitch} from './projects';
 import type {Findings,FindingState} from './findings';
@@ -83,6 +84,8 @@ class Already{constructor(readonly value:Record<string,unknown>){}}
 export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions){
  const kg=graph(store);
  const {db}=store,rest=restApi(db);
+ // The playbook, and what was decided with people (decisions.ts), so a lead that starts again knows it.
+ const leadPlaybook=()=>[playbook(),decisionLines(db)].filter(Boolean).join('\n\n');
  const restJson=async(path:string)=>(await rest(new Request(options.origin+path))!.json());
  const id=(v:unknown)=>{const n=typeof v==='number'?v:typeof v==='string'&&/^\d{1,15}$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n))throw new ToolError('Give a task id');return n};
  const speaker=(c:Caller):Speaker=>c.kind==='brain'?{kind:'lead',name:c.name,key:'t:'+c.name}
@@ -216,8 +219,11 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:a=>store.since(Math.max(0,a.since??0),Math.min(1000,a.limit??200),{types:Array.isArray(a.types)?a.types:undefined})},
   'contributors_list':{description:'Contributors with what they did, credits and usage.',inputSchema:obj({}),run:()=>restJson('/api/v1/contributors?limit=100')},
   'usage_summary':{description:'Tokens and cost summed by task, contributor, project or role.',inputSchema:obj({by:{type:'string',enum:['task','contributor','project','role']}},['by']),run:a=>usageBy(a.by)},
+  'decisions':{description:'What people and the lead recorded as decided, newest first: a decision message (kind decision) or a DECISION: line in your message, in any room, a person\'s conversation with you (#lead/LOGIN) most of all. They stand until a newer one says otherwise; the playbook (guide) carries the newest 30. room: one room\'s only. To record one, write a line DECISION: what was decided, in the room where it was settled.',
+   inputSchema:obj({room:S,limit:{type:'integer',minimum:1,maximum:200}}),
+   run:(a,c)=>{if(c.kind!=='brain')throw new ToolError('Only the lead reads every decision; people see theirs on the board');return {decisions:decisions(db,{...typeof a.room==='string'?{rooms:[a.room]}:{},limit:typeof a.limit==='number'?a.limit:50})}}},
   'guide':{description:'The lead\'s playbook: the role catalog and when to use each role, roles versus instructions, drafts and the ready gate (triage first, one writer per item, one result per role per revision, rounds, evidence in reviews, overlaps), why for every task, filling free agents from the real backlog, asking people. The same as the instructions MCP gives on connecting.',
-   inputSchema:obj({}),run:()=>({guide:playbook(),roles:catalogLines()})},
+   inputSchema:obj({}),run:()=>({guide:leadPlaybook(),roles:catalogLines()})},
   'waiting_list':{description:'Approval requests waiting on a person: what the agent asked, on which task.',inputSchema:obj({}),run:()=>rooms.waiting()},
   'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. A role is a lasting way of working, never one task: the hub ships a catalog (triage, design, fix, docs, review, verify, benchmark; guide), and what one task needs goes in its instructions (item_give instructions, task_instruct), which complement the role. The catalog\'s roles are built in hub-wide (their prompt is the catalog\'s; requires, model and effort may be set with it); a project role of the same name overrides one for that project. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the role is defined when one approves; why says what lasting need it serves. With project (OWNER/NAME), the role is that project\'s only, and wins over a hub-wide role of the same name there.',
    inputSchema:obj({name:S,prompt:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide role'},requires:{...requiresSchema,description:'What its tasks need on a node by default (a task\'s own requires wins); omit to keep, [] to clear. '+requiresSchema.description},
@@ -903,7 +909,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const asked=m.params?.protocolVersion;
     return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
      serverInfo:{name:'kinetic-hub',version:pkg.version},
-     instructions:c.kind==='brain'?playbook()+'\n\nWhat the tools do: run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions with the work they refer to (item_give instructions and context, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and the hub publishes it once every required review approved it (draft_hold keeps one back; draft_publish is for drafts the hub does not publish); answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for and the real backlog they could take (capacity, backlog, nodes_list, node_get; hub.underused, hub.idle and hub.low on the bus topic capacity).'
+     instructions:c.kind==='brain'?leadPlaybook()+'\n\nWhat the tools do: run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions with the work they refer to (item_give instructions and context, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and the hub publishes it once every required review approved it (draft_hold keeps one back; draft_publish is for drafts the hub does not publish); answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for and the real backlog they could take (capacity, backlog, nodes_list, node_get; hub.underused, hub.idle and hub.low on the bus topic capacity).'
       :`You are the agent on Kinetic task ${c.attempt.task}; your task's room is ${roomOfTask(db,c.attempt.task)}. Use rooms to ask and answer, room_ask with who to ask a person (your task waits on the answer), task_note for whoever continues, approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
    case 'ping':return ok({});

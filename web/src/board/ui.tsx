@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AtSign, Check, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, ThumbsUp, Gavel, Reply, X, type LucideIcon } from "lucide-react";
+import { AtSign, BookmarkCheck, Check, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, ThumbsUp, Gavel, Reply, X, type LucideIcon } from "lucide-react";
 import { BRANDS } from "../site/brands";
 import { KindIcon, StateIcon } from "./icons";
 import { call, dismiss, HubError, useHub } from "./hub";
@@ -160,14 +160,14 @@ export function Rich({ text, me }: { text: string; me?: string }) {
   return <>{parts}</>;
 }
 
-const KIND_ICON: Record<string, LucideIcon> = { question: HelpCircle, answer: MessageSquareReply, note: NotebookPen, "approval.request": ShieldQuestion, "approval.reply": Gavel };
+const KIND_ICON: Record<string, LucideIcon> = { question: HelpCircle, answer: MessageSquareReply, note: NotebookPen, "approval.request": ShieldQuestion, "approval.reply": Gavel, decision: BookmarkCheck };
 /** A role, in a quiet hue of its own (the same name, the same hue, everywhere). */
 export function RoleTag({ role }: { role: string }) {
   let h = 0;
   for (const ch of role) h = (h * 31 + ch.charCodeAt(0)) % 360;
   return <span className="tag role-tag" style={{ ["--h" as string]: String(h) }}>{role}</span>;
 }
-const KIND_LABEL: Record<string, string> = { question: "Question", answer: "Answer", note: "Note", "approval.request": "Asks for approval", "approval.reply": "Decision" };
+const KIND_LABEL: Record<string, string> = { question: "Question", answer: "Answer", note: "Note", "approval.request": "Asks for approval", "approval.reply": "Approval answer", decision: "Decision" };
 
 /** Approve or deny an agent's request, in place. */
 export function Decide({ request, room, onDone }: { request: number; room: string; onDone?: () => void }) {

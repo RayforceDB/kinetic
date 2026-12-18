@@ -12,6 +12,7 @@ export type Route =
   | { view: "people" }
   | { view: "person"; login: string }
   | { view: "waiting" }
+  | { view: "lead" }
   | { view: "roles" }
   | { view: "role"; name: string; project?: string }
   | { view: "nodes" }
@@ -25,6 +26,7 @@ export function parse(path: string): Route {
   if (p === "/") return { view: "everything" };
   // "Needs you" lives at /needs; /waiting is its older name.
   if (p === "/needs") return { view: "waiting" };
+  if (p === "/lead") return { view: "lead" };
   if (p === "/tasks" || p === "/projects" || p === "/rooms" || p === "/people" || p === "/waiting" || p === "/roles" || p === "/nodes" || p === "/findings" || p === "/recommendations") return { view: p.slice(1) } as Route;
   let m = /^\/p\/([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})$/.exec(p);
   if (m) return { view: "project", repo: m[1]! };

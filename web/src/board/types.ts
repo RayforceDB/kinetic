@@ -50,7 +50,7 @@ export type Activity = {
 /** kind "brain" is the lead (or an operator's token, or the hub itself: name "hub") on the wire in 1.2; "lead" is accepted too.
  *  A token's newer messages say which it was (scope) and, for a lead token with one, its GitHub login when it posted (github). */
 export type From = { kind: "agent" | "person" | "lead" | "brain"; login?: string; task?: number; name?: string; scope?: "lead" | "operator"; github?: string };
-export type MessageKind = "message" | "question" | "answer" | "note" | "approval.request" | "approval.reply";
+export type MessageKind = "message" | "question" | "answer" | "note" | "approval.request" | "approval.reply" | "decision";
 export type Message = {
   seq: number;
   ts: number;
@@ -103,7 +103,7 @@ export type Waiting = {
 export type Viewer = { kind: "anonymous" | "person" | "lead" | "agent"; login?: string; operator: boolean; maintains: string[] };
 export type Snapshot = {
   seq: number;
-  lead?: { online: boolean };
+  lead?: { online: boolean; name?: string; github?: string };
   board: {
     viewer: Viewer;
     agents: { agents: number; nodes: number };

@@ -1027,3 +1027,13 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .waits-tag { color: var(--c-waiting); border-color: var(--c-waiting); }
 .waits-tag svg, .chip-wait { width: 12px; height: 12px; color: var(--c-waiting); }
 .unanswered-tag { color: var(--ink2); }
+
+/* The lead on Agents & people: always there to talk to. */
+.lead-card { display: flex; align-items: center; gap: 16px; padding: 14px 18px; margin: 0 0 20px; border: 1px solid var(--line); border-radius: 10px; }
+.lead-card > div { flex: 1; }
+.lead-card .label { margin: 0 0 4px; }
+.lead-card p { margin: 0; }
+.lead-card svg { width: 28px; height: 28px; color: var(--accent); }
+/* What was recorded as decided, beside the conversation with the lead. */
+.decisions li { padding: 6px 0; line-height: 1.4; }
+.decisions li + li { border-top: 1px solid var(--line); }
