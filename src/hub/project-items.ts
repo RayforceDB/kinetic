@@ -6,7 +6,8 @@ import {checksState,excerpt} from './item-events';
 import {isPaused} from './registry';
 import {pausedText,Refused,type Coordinator,type Opening,type Origin} from './coordinator';
 import {publishedWriter} from './drafts';
-import type {ContextEntry} from '../shared/context';
+import {contextLimits,type ContextEntry} from '../shared/context';
+import {carriedFor,handCarried} from './carried';
 
 // A project's open issues and pull requests as the board shows them (HUB.md,
 // Giving work to agents from the board): read from GitHub with the App's
@@ -36,7 +37,7 @@ export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Poste
 export type Giving={origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
 export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
  // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
- coord?:Pick<Coordinator,'open'|'cancelItem'|'currentHead'>}={}){
+ coord?:Pick<Coordinator,'open'|'cancelItem'|'currentHead'|'instruct'|'setContext'>}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
  const cache=new Map<string,{items:Item[],at:number,truncated:boolean}>();
  const pending=new Map<string,Promise<{items:Item[],at:number,truncated:boolean}>>();
@@ -165,6 +166,15 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    const coord=options.coord;
    if(!coord)throw new ItemsError('unavailable','Giving work is not available here');
    if(isPaused(db,p.full_name))throw new ItemsError('invalid',pausedText(p.full_name));
+   if(role!==undefined&&isRoleName(role)&&!roleExists(role,p.full_name)){
+    // A role that no longer exists is never given again: its findings here are carried to the role that answers them now (carried.ts).
+    const mine=carriedFor(db,p.full_name,number).filter(c=>c.role===role);
+    if(mine.length){
+     const to=mine[0]!.to,ids=mine.map(c=>c.task);
+     throw new ItemsError('invalid',`No role ${role} for ${p.full_name}: it no longer exists, and its findings on #${number} (${ids.map(t=>`task ${t}`).join(', ')}) are carried to ${to}. `+
+      `Give ${to} instead: the hub attaches ${ids.length===1?'that task':'those tasks'} as context and asks for a DISPOSITION of each (carried to ${to}: tasks ${ids.join(', ')})`);
+    }
+   }
    if(role!==undefined&&(!isRoleName(role)||!roleExists(role,p.full_name)))throw new ItemsError('invalid',`No role ${role} for ${p.full_name}`);
    const item=await call(p.installation_id,'GET',`/repos/${p.full_name}/issues/${number}`);
    if(item.status!==200)throw new ItemsError('not-found',`No item #${number} in ${p.full_name}`);
@@ -188,6 +198,11 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    }
    if(!o)throw new ItemsError('unavailable',`GitHub's answer for ${p.full_name}#${number} lacks its head or base`);
    const had=live(p.full_name,number,name);
+   // Findings of a retired role carried to this one and not disposed of at this head: the task, new or live,
+   // gets them as context and is asked for a disposition of each (carried.ts).
+   const carry=carriedFor(db,p.full_name,number,name,kind==='pr'?{head:o.ref}:undefined);
+   if(carry.length&&(how.context?.length??0)+carry.length>contextLimits.entries)
+    throw new ItemsError('invalid',`${name} on #${number} is given ${carry.length===1?'task':'tasks'} ${carry.map(c=>c.task).join(', ')} (carried findings) as context; with yours that is more than ${contextLimits.entries} entries: give at most ${Math.max(0,contextLimits.entries-carry.length)}`);
    before?.(kind,name);
    const opening:Opening={...o,role:name,origin:how.origin,...how.context?.length?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
    let opened:{id:number,created:boolean};
@@ -199,6 +214,9 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     if(!head)throw new ItemsError(e.code==='not-found'?'not-found':'invalid',e.message);
     try{opened=coord.open({...opening,ref:head})}catch(e2){throw e2 instanceof Refused?new ItemsError('invalid',e2.message):e2}
    }
+   // A newer head the hub knew (above): the findings as they stand there.
+   const ref=kind==='pr'?db.get<{ref:string}>('task',{id:opened.id},{cols:['ref']})?.ref:undefined;
+   handCarried(db,coord,opened.id,ref&&ref!==o.ref?carriedFor(db,p.full_name,number,name,{head:ref}):carry);
    return {repo:p.full_name,number,kind,role:name,task:opened.id,created:opened.created||had!==opened.id};
   },
   // Ends the item's live tasks (or only those of role), on the hub; GitHub is not touched. A writer on a

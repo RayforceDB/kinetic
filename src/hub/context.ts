@@ -46,22 +46,26 @@ export function contextArg(v:unknown):Ask[]{
  });
 }
 
+// A task of this hub as a context entry: its role, state, verdict and the end of its final report.
+export function taskEntry(db:Rdb,id:number,note?:string):ContextEntry{
+ const t=db.get<{id:number,repo:string,number:number,kind:string,role:string,state:string,title:string,why:string|null,output:string|null,pull_url:string|null,comment_url:string|null,verdict:string|null}>(
+  'task',{id},{cols:['id','repo','number','kind','role','state','title','why','output','pull_url','comment_url','verdict']});
+ if(!t)throw new ContextError(`context: there is no task ${id} on this hub`);
+ const verdict=t.verdict??verdictOf(t.output);
+ const text=[`${t.role} on ${t.repo}#${t.number}, ${t.state}${verdict?`, verdict ${verdict}`:''}.`,t.why?`Why it was given: ${head(t.why,300)}`:'',
+  t.output?.trim()?`The end of its final report:\n${tail(t.output.trim(),excerpt)}`:'No final report.'].filter(Boolean).join('\n');
+ const url=[t.pull_url,t.comment_url].find(u=>typeof u==='string'&&u.startsWith('https://'));
+ return {kind:'task',ref:`task ${t.id}`,title:head(t.title,200),text:clip(text,contextLimits.text),...url?{url}:{},...note?{note}:{}};
+}
+
 // Resolves what was asked into excerpts. Everything is on this hub (a task, a message of any room: the
 // lead sees all) or one of its projects (an item, read through the App). Unknown references are refused.
 export async function resolveContext(db:Rdb,items:ProjectItems|null,asked:Ask[]):Promise<ContextEntry[]>{
  const out:ContextEntry[]=[];
  for(const a of asked){
   const note=a.note?{note:a.note}:{};
-  if(a.kind==='task'){
-   const t=db.get<{id:number,repo:string,number:number,kind:string,role:string,state:string,title:string,why:string|null,output:string|null,pull_url:string|null,comment_url:string|null,verdict:string|null}>(
-    'task',{id:a.task},{cols:['id','repo','number','kind','role','state','title','why','output','pull_url','comment_url','verdict']});
-   if(!t)throw new ContextError(`context: there is no task ${a.task} on this hub`);
-   const verdict=t.verdict??verdictOf(t.output);
-   const text=[`${t.role} on ${t.repo}#${t.number}, ${t.state}${verdict?`, verdict ${verdict}`:''}.`,t.why?`Why it was given: ${head(t.why,300)}`:'',
-    t.output?.trim()?`The end of its final report:\n${tail(t.output.trim(),excerpt)}`:'No final report.'].filter(Boolean).join('\n');
-   const url=[t.pull_url,t.comment_url].find(u=>typeof u==='string'&&u.startsWith('https://'));
-   out.push({kind:'task',ref:`task ${t.id}`,title:head(t.title,200),text:clip(text,contextLimits.text),...url?{url}:{},...note});
-  }else if(a.kind==='message'){
+  if(a.kind==='task')out.push(taskEntry(db,a.task,a.note));
+  else if(a.kind==='message'){
    const m=db.get<{subject:string,data:string}>('event',{seq:a.seq,type:'room.message'},{cols:['subject','data']});
    if(!m)throw new ContextError(`context: there is no room message ${a.seq} on this hub`);
    const d=JSON.parse(m.data);
@@ -83,7 +87,7 @@ export async function resolveContext(db:Rdb,items:ProjectItems|null,asked:Ask[])
 
 // Common technical acronyms are not shouting.
 const acronyms=new Set(['API','CLI','MCP','URL','URI','JSON','YAML','TOML','HTTP','HTTPS','SQL','CPU','GPU','RAM','IPC','TCP','UDP','DNS','TLS','SSH','CSS','HTML','XML','CSV','UTF','ABI','AST','JIT','SIMD','AVX','ARM','UUID','OOM','EOF','README','CHANGELOG','TODO','FIXME','NULL','NaN','PR','CI','LTS','GNU','GCC','LLVM','WASM','REST','RPC','SDK','IDE','PDF','PNG','SVG','ASCII','ANSI','POSIX','MIT','BSD','GPL']);
-const service=/\b(SCOPE|VERDICT|RAN|PATHS|ACCEPT|FINDING|RECOMMEND)\s*:/g;
+const service=/\b(SCOPE|VERDICT|RAN|PATHS|ACCEPT|FINDING|RECOMMEND|DISPOSITION)\s*:/g;
 // Notes on instructions that will be hard for an agent to use. Warnings only: the work is given anyway.
 // context: what was attached, so references it covers are not flagged.
 export function checkInstructions(text:string|undefined,context:readonly ContextEntry[]=[]):string[]{

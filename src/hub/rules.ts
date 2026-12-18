@@ -8,6 +8,7 @@ import {latestRevision,liveDraft,draftOfPull,draftById,roundsUsed,type Draft,typ
 import {ruleOff,rulesOffHubWide} from './settings';
 import {catalogRule} from './rule-catalog';
 import {ci,ne,oneOf} from './rdb';
+import {carriedFor,handCarried} from './carried';
 
 // Only a writer can satisfy a rule with its own correction. Whether a role writes is its kind in
 // the catalog (catalog.ts), and for roles outside it the names that meant a writer before (revise,
@@ -199,6 +200,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     const t=coord.open({...i.opening,role:r.role});
     db.insert('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head:key2,task:t.id,rule:key(rule),created_at:store.now()},{or:'ignore'});
     configure(t,r,rule,trigger,rev.n);
+    if(!isWriter(r.role))handCarried(db,coord,t.id,carriedFor(db,i.repo,i.number,r.role));
     opened.push(String(t.id));
     continue;
    }
@@ -213,6 +215,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const t=coord.open({...i.opening,role:r.role});
    db.insert('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head,task:t.id,rule:key(rule),created_at:store.now()},{or:'ignore'});
    configure(t,r,rule,trigger,null);
+   // A retired role's findings carried to this role (carried.ts): the review that opens at this head answers them.
+   if(!isWriter(r.role))handCarried(db,coord,t.id,carriedFor(db,i.repo,i.number,r.role,i.kind==='pr'&&head?{head}:undefined));
    opened.push(String(t.id));
   }
   if(!opened.length&&!skipped.some(s=>s.reason!=='exists'))return null;

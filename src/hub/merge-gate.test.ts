@@ -225,36 +225,168 @@ test('a hold on the hub: pr_status shows it, item_merge refuses it, an operator 
  }finally{await h.stop()}
 });
 
-test('#2995: findings of a role that no longer exists are taken over by an approval at this head of a role that exists, given after them',async()=>{
+test('#2995: findings of a role that no longer exists are carried to review: only a review at this head that disposes of them by task clears them',async()=>{
  const {gh,h,c}=await world();
  try{
   h.hub.coord.defineRole('design-review','Review the design.');
+  h.hub.coord.defineRole('review','Review the change.');
   const first=await run(h,c,'design-review',A,'The retry loops forever on a closed socket.\nVERDICT: changes');
   await moveHead(h,gh,B);
+  // The source task as it is once stale (the head moved): nothing that follows touches it.
+  const row=h.db.get<any>('task',{id:Number(first)});
   // While the role exists only it answers its findings: another role approving at B does not.
   await run(h,c,'verify',B,'The retry stops on a closed socket.\nVERDICT: approve');
   let s=await h.hub.prs.get(repo,27,true);
   expect(kinds(s)).toEqual(['findings-unresolved']);
   expect(s.blockers[0].detail).not.toContain('no longer exists');
-  // The role is removed: it can never be given again, so verify's approval at B, ended after the findings, takes them over.
+  expect(s.carried).toEqual([]);
+  // The role is removed: verify's approval at B, ended after the findings, does not take them over (it never
+  // named them); they are carried to review, with the original task.
   h.hub.coord.removeRole('design-review');
   s=await h.hub.prs.get(repo,27,true);
-  expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
-  // At a newer head nothing approves yet: the findings stand again, and the blocker says how they are taken over.
+  expect(s.ready_to_merge).toBe(false);
+  expect(kinds(s)).toEqual(['findings-unresolved']);
+  expect(s.blockers[0]).toMatchObject({tasks:[first]});
+  expect(s.carried).toEqual([{task:first,role:'design-review',to:'review',where:A.slice(0,10)}]);
+  expect(s.blockers[0].detail).toContain(`design-review no longer exists for ${repo}`);
+  expect(s.blockers[0].detail).toContain(`DISPOSITION: ${first} addressed|obsolete|outstanding`);
+  // A review's approval at B given for something else, which does not name the task, clears nothing; nor
+  // does outstanding, nor another role's disposition.
+  await run(h,c,'review',B,'Docs typo fixed.\nRAN: bun test\nVERDICT: approve');
+  await run(h,c,'verify',B,`DISPOSITION: ${first} addressed — checked.\nVERDICT: approve`);
+  s=await h.hub.prs.get(repo,27,true);
+  expect(kinds(s)).toEqual(['findings-unresolved']);
+  await run(h,c,'review',B,`DISPOSITION: ${first} outstanding — still loops.\nVERDICT: approve`);
+  s=await h.hub.prs.get(repo,27,true);
+  expect(kinds(s)).toEqual(['findings-unresolved']);
+  expect(s.blockers[0].tasks).toEqual([first]);
+  // The template it is handed, repeated back (as is, in a fence, or as a question), disposes of nothing.
+  await run(h,c,'review',B,`As asked:\nDISPOSITION: ${first} addressed|obsolete|outstanding — why\n\`\`\`\nDISPOSITION: ${first} addressed — the probe exits.\n\`\`\`\nDISPOSITION: ${first} addressed? not checked\nRAN: bun test\nVERDICT: approve`);
+  s=await h.hub.prs.get(repo,27,true);
+  expect(s.ready_to_merge).toBe(false);
+  expect(kinds(s)).toEqual(['findings-unresolved']);
+  // A review at B that disposes of it: ready.
+  const addressed=await run(h,c,'review',B,`The retry stops on a closed socket; checked with the probe.\nDISPOSITION: ${first} addressed — the probe exits.\nVERDICT: approve`);
+  s=await h.hub.prs.get(repo,27,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[],carried:[]});
+  // At a newer head the disposition at B no longer counts: the finding stands again until a review at C disposes of it.
   const C='c'.repeat(40);
   gh.checkRuns.set(C,[{name:'ci',status:'completed',conclusion:'success'}]);
   await moveHead(h,gh,C);
   s=await h.hub.prs.get(repo,27,true);
   expect(kinds(s)).toEqual(['findings-unresolved']);
   expect(s.blockers[0]).toMatchObject({tasks:[first]});
-  expect(s.blockers[0].detail).toContain(`design-review no longer exists for ${repo}`);
-  // A comment is no approval; a review's approval at C is.
-  await run(h,c,'verify',C,'Could not run it.\nVERDICT: comment');
+  // A comment is no disposition; a review's disposition at C, whatever its verdict word, is.
+  await run(h,c,'review',C,'Could not run it.\nVERDICT: comment');
   s=await h.hub.prs.get(repo,27,true);
   expect(kinds(s)).toEqual(['findings-unresolved']);
-  await run(h,c,'review',C,'The retry stops on a closed socket; checked with the probe.\nVERDICT: approve');
+  const obsolete=await run(h,c,'review',C,`**DISPOSITION:** ${first} obsolete: the retry was removed.\nRAN: bun test\nVERDICT: approve`);
   s=await h.hub.prs.get(repo,27,true);
   expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
+  // The source task is untouched; each disposition is on the record.
+  expect(h.db.get<any>('task',{id:Number(first)})).toEqual(row);
+  expect(events(h,'task.dispositions').map(e=>({subject:e.subject,public:e.public,task:e.task,role:e.role,head:e.head,items:e.items}))).toEqual([
+   {subject:events(h,'task.dispositions')[0].subject,public:0,task:events(h,'task.dispositions')[0].task,role:'verify',head:B,items:[{source:first,outcome:'addressed',why:'checked.',counts:false}]},
+   {subject:events(h,'task.dispositions')[1].subject,public:0,task:events(h,'task.dispositions')[1].task,role:'review',head:B,items:[{source:first,outcome:'outstanding',why:'still loops.',counts:true}]},
+   {subject:addressed,public:0,task:addressed,role:'review',head:B,items:[{source:first,outcome:'addressed',why:'the probe exits.',counts:true}]},
+   {subject:obsolete,public:0,task:obsolete,role:'review',head:C,items:[{source:first,outcome:'obsolete',why:'the retry was removed.',counts:true}]},
+  ]);
+ }finally{await h.stop()}
+});
+
+test('#106: carried findings of two retired roles: a disposition clears only its own task; a change request at this head is carried too',async()=>{
+ const {gh,h,c}=await world();
+ try{
+  for(const r of ['design-review','audit-safety','review'])h.hub.coord.defineRole(r,`The ${r} role.`);
+  const design=await run(h,c,'design-review',A,'The cache key ignores the locale.\nVERDICT: changes');
+  const audit=await run(h,c,'audit-safety',A,'The temp file is world-writable.\nVERDICT: changes');
+  await moveHead(h,gh,B);
+  h.hub.coord.removeRole('design-review');h.hub.coord.removeRole('audit-safety');
+  let s=await h.hub.prs.get(repo,27,true);
+  expect(s.blockers[0]).toMatchObject({kind:'findings-unresolved',tasks:[design,audit]});
+  expect(s.carried.map((x:any)=>[x.task,x.role,x.to])).toEqual([[design,'design-review','review'],[audit,'audit-safety','review']]);
+  // A review at B disposes of the design finding only: the audit one stands, by its original task id.
+  await run(h,c,'review',B,`DISPOSITION: ${design} addressed — the key has the locale.\nRAN: bun test\nVERDICT: approve`);
+  s=await h.hub.prs.get(repo,27,true);
+  expect(kinds(s)).toEqual(['findings-unresolved']);
+  expect(s.blockers[0].tasks).toEqual([audit]);
+  expect(s.blockers[0].detail).toContain(`audit-safety (task ${audit}`);
+  expect(s.blockers[0].detail).not.toContain(`task ${design}`);
+  // The next review names the other one: both are cleared (the first's disposition still stands at B).
+  await run(h,c,'review',B,`DISPOSITION: ${audit} addressed — 0600 now.\nRAN: bun test\nVERDICT: approve`);
+  s=await h.hub.prs.get(repo,27,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
+  // A retired role's change request at this head is carried as well, not a verdict-changes nobody can answer.
+  h.hub.coord.defineRole('audit-perf','Measure.');
+  const perf=await run(h,c,'audit-perf',B,'Quadratic in the number of keys.\nVERDICT: changes');
+  s=await h.hub.prs.get(repo,27,true);
+  expect(kinds(s)).toEqual(['verdict-changes']);
+  h.hub.coord.removeRole('audit-perf');
+  s=await h.hub.prs.get(repo,27,true);
+  expect(kinds(s)).toEqual(['findings-unresolved']);
+  expect(s.carried).toEqual([{task:perf,role:'audit-perf',to:'review',where:'this head'}]);
+ }finally{await h.stop()}
+});
+
+test('#106: item_give review opens a review for carried findings past one that finished at this head, once; the retired role names review and the tasks',async()=>{
+ const {gh,h,c}=await world();
+ try{
+  const lead=createToken(h.db,'morsel',Date.now(),'lead');
+  for(const r of ['design-review','review'])h.hub.coord.defineRole(r,`The ${r} role.`);
+  const first=await run(h,c,'design-review',A,'The retry loops forever on a closed socket.\nVERDICT: changes');
+  await moveHead(h,gh,B);
+  const unrelated=await run(h,c,'review',B,'Docs typo fixed.\nRAN: bun test\nVERDICT: approve');
+  // While the role exists, a review at this head stands: already, as before.
+  expect(await h.tool(lead,'item_give',{repo,number:27,role:'review',why:'Again.'})).toMatchObject({already:{task:unrelated,verdict:'approve',head:B}});
+  h.hub.coord.removeRole('design-review');
+  // The retired role cannot be given: the answer names the role its findings go to and the tasks.
+  await expect(h.tool(lead,'item_give',{repo,number:27,role:'design-review',why:'Its findings stand.'})).rejects.toThrow(`its findings on #27 (task ${first}) are carried to review`);
+  const s=await h.hub.prs.get(repo,27,true);
+  expect(s.carried.map((x:any)=>[x.to,x.task])).toEqual([['review',first]]);
+  // review opens anew, past the finished one, with the source task as context and a disposition asked for.
+  const given=await h.tool(lead,'item_give',{repo,number:27,role:'review',why:'Dispose of the design finding.'});
+  expect(given).toMatchObject({role:'review',opened:true});
+  expect(given.task).not.toBe(unrelated);
+  const t=h.hub.coord.task(Number(given.task))!;
+  expect(t.ref).toBe(B);
+  expect(JSON.parse(t.context!).map((x:any)=>x.ref)).toEqual([`task ${first}`]);
+  expect(t.instructions).toContain(`DISPOSITION: ${first} addressed|obsolete|outstanding`);
+  // Given again while it is live: the same task.
+  expect(await h.tool(lead,'item_give',{repo,number:27,role:'review',why:'Again.'})).toMatchObject({task:given.task,opened:false});
+  expect(h.db.count('task',{repo,number:27,role:'review'})).toBe(2);
+  // It disposes of the finding: given again, already.
+  const a=await c.next('task.assign');
+  expect(String(a.task)).toBe(given.task);
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:`DISPOSITION: ${first} addressed — the probe exits.\nRAN: bun test\nVERDICT: approve`,patch:''});
+  expect(await h.tool(lead,'item_give',{repo,number:27,role:'review',why:'Again.'})).toMatchObject({already:{task:given.task,verdict:'approve',head:B}});
+  expect((await h.hub.prs.get(repo,27,true)).blockers).toEqual([]);
+  await expect(h.tool(lead,'item_give',{repo,number:27,role:'design-review',why:'x'})).rejects.toThrow('No role design-review for');
+ }finally{await h.stop()}
+});
+
+test('#106: item_give review answering with a review already running hands it the carried findings once; too much context is refused, not cut',async()=>{
+ const {gh,h,c}=await world();
+ try{
+  const lead=createToken(h.db,'morsel',Date.now(),'lead');
+  for(const r of ['design-review','review'])h.hub.coord.defineRole(r,`The ${r} role.`);
+  const first=await run(h,c,'design-review',A,'The retry loops forever on a closed socket.\nVERDICT: changes');
+  await moveHead(h,gh,B);
+  h.hub.coord.removeRole('design-review');
+  // A review already running at B, opened before anyone asked about the finding.
+  const running=String(h.hub.coord.open({repo,kind:'pr',number:27,ref:B,role:'review',title:'Parallel joins'}).id);
+  expect(h.hub.coord.task(Number(running))!.instructions).toBeNull();
+  const given=await h.tool(lead,'item_give',{repo,number:27,role:'review',why:'Dispose of the design finding.'});
+  expect(given).toMatchObject({task:running,opened:false});
+  let t=h.hub.coord.task(Number(running))!;
+  expect(JSON.parse(t.context!).map((x:any)=>x.ref)).toEqual([`task ${first}`]);
+  expect(t.instructions).toContain(`DISPOSITION: ${first} addressed|obsolete|outstanding`);
+  // Given again: asked once.
+  await h.tool(lead,'item_give',{repo,number:27,role:'review',why:'Again.'});
+  t=h.hub.coord.task(Number(running))!;
+  expect(t.instructions!.split(`DISPOSITION: ${first} addressed|obsolete|outstanding`)).toHaveLength(2);
+  // Ten entries of the lead's and the carried task do not fit: refused, saying how many fit.
+  const others=Array.from({length:10},(_,i)=>({task:Number(first)}));
+  await expect(h.tool(lead,'item_give',{repo,number:27,role:'review',why:'x',context:others})).rejects.toThrow('give at most 9');
  }finally{await h.stop()}
 });
 

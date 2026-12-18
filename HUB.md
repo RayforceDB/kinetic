@@ -1869,7 +1869,9 @@ counts, and why every other open item waits (bus method `project.backlog
 again soon after a `pr.status`, a webhook or a task on it said it changed:
 conflicts → `round` from `conflict` (bring it up to its base); checks
 failing → `round` from `checks`; `verdict-changes` or `findings-unresolved`
-→ `round` from `findings`; `missing-role`, or for one from before drafts no
+→ `round` from `findings`, unless the only findings are those of roles that
+no longer exist (`carried`) → `review` of the role they are carried to, with
+`kinetic.tasks` naming them; `missing-role`, or for one from before drafts no
 Kinetic review at its head at all → `review` (a draft's pull request wants
 no role at its head: its reviews ran on the draft). Ready to merge (and read by
 Kinetic at its head) is no entry but `ready-to-merge`: the merge is a person's or the lead's call
@@ -2790,9 +2792,35 @@ earlier head: the head moved, and nothing of that role approved since, so its
 findings stand; a result of another role, or one that says `comment`, does not
 answer them. `tasks` names them; give the role again at this head, with the
 findings as context, and the blocker goes when it approves. A role that no
-longer exists for the repository cannot be given again: an approval at this
-head, ended after its findings, by a role that reads and exists (give `review`
-with them as context) takes them over), `verdict-unclear` (a role the
+longer exists for the repository (`design-review`, `audit-*`, ...) cannot be
+given again: its change request, at an earlier head or at this one, is
+*carried* to the role that supersedes it (`review`) and listed in `carried`
+({task, role, to, where}); `tasks` keeps the original task ids. It stands
+until a result of `review` at this head disposes of it by its task, a line
+`DISPOSITION: <task> addressed|obsolete|outstanding — why` in its report:
+`addressed` or `obsolete` clears it, `outstanding` or no line keeps it, and an
+approval that does not name it clears nothing, nor does a disposition at an
+older head. A disposition is the outcome said on its own line: the template
+repeated back (`addressed|obsolete|outstanding`), a question (`addressed?`) or
+a line in a code fence is none. `item_give review` opens a new review for it
+even when a review already finished at this head, with the source tasks as
+context and instructions asking for a disposition of each (a second give while
+it runs answers that task; once each is disposed of, `already`); a review that
+is already running, or one a rule opens at a new head, is handed the same
+context and instructions, once per source task. Context given with
+`item_give` that would not fit beside the source tasks is refused, not cut.
+`item_give` of the retired role is refused, naming `review` and the tasks.
+Each disposition is recorded as a private `task.dispositions` event {task,
+role, repo, number, head, draft?, revision?, items: [{source, outcome, why,
+counts}]} (draft and revision for a review of a draft revision; `counts` is
+false for a line of a role the findings are not carried to, which is on the
+record and clears nothing); the source tasks are not touched. Once a result of
+`review` at this head was asked about a carried task (its instructions) or
+named it, and did not clear it, `carried` says so (`asked: {task, outcome}`)
+and no further review is wanted at that head: `item_give review` answers
+`already`, and the backlog's step is a round from the findings when it said
+`outstanding`, or the lead's to decide when it said nothing of it; a new head
+asks again), `verdict-unclear` (a role the
 rules want ended at this head with `VERDICT: comment`: it cannot tell),
 `verdict-missing` (a role the rules want ended at this head with no `VERDICT`
 line at all, so whether it approves is unknown), `running` (Kinetic's work at
