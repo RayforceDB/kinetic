@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.10.2
 
 - **A pull request held by the lead wakes it when only the hold stands.**
   The lead held RayforceDB/rayforce#3014 until its checks passed; they went
@@ -12,6 +12,9 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   When the lead's hold is all that stands, the rest gone while it held, the
   hub now writes to the lead in the pull request's room: release it and
   merge, or say what it still waits for.
+- Release images copy Rayforce's libraries the release built natively
+  instead of compiling Rayforce in the image (arm64 under QEMU took most of
+  a release's time); a plain `docker build` still builds it from source.
 
 ## 1.10.1
 
