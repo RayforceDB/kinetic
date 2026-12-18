@@ -215,3 +215,26 @@ test('a triage or a review that ended without a result is the lead\'s to try aga
   expect(r.accounted[1].detail).toContain('ended cancelled');
  }finally{await h.stop()}
 });
+
+test('#3021: a skip on a person\'s pull request ends with a push, though the pushed commit is dated before the skip',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  const old='2026-10-01T00:00:00Z';
+  for(const c of ['1','2'])gh.commits.set(sha(c),{tree:'',parents:[],message:`commit ${c}`,date:old});
+  person(gh,10,frank,sha('1'));
+  done(h,10,'review',{kind:'pr',ref:sha('9')});
+  await h.hub.start();
+  let r=await h.tool(lead,'backlog',{});
+  expect(r.entries.find((e:any)=>e.number===10)).toMatchObject({step:'review',courtesy:true});
+  await h.tool(lead,'backlog_decide',{decisions:[{repo,number:10,decision:'skip',why:'Read at its last head; nothing new.'}]});
+  r=await h.tool(lead,'backlog',{accounted:true});
+  expect(r.entries.find((e:any)=>e.number===10)).toBeUndefined();
+  expect(r.accounted.find((x:any)=>x.number===10)).toMatchObject({reason:'decided'});
+  // The author pushes a commit made yesterday: its date is older than the skip, the push is not.
+  await Bun.sleep(5);
+  list(gh).find(i=>i.number===10)!.pr!.head=sha('2');
+  await h.webhook('pull_request',gh.payload('synchronize',repo,10));
+  r=await h.tool(lead,'backlog',{});
+  expect(r.entries.find((e:any)=>e.number===10)).toMatchObject({step:'review',was:{decision:'skip'}});
+ }finally{await h.stop()}
+});

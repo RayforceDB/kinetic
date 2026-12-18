@@ -1959,7 +1959,7 @@ on the lead remembering it. Each entry has four answers:
 | give it | `item_give`, or `draft_round` for a round | is in flight |
 | let a person decide | `ask` | is left out until they answer |
 | not yet | `backlog_decide` `defer` with `until` | comes back when every item `until` names is closed or the work in flight on it ended, at its time (at most seven days ahead), and after a week at the latest |
-| not to be done | `backlog_decide` `skip` | comes back when a person says something new on the item |
+| not to be done | `backlog_decide` `skip` | comes back when a person says something new on the item, or a pull request gets a new head (the time the hub saw the push, not the commit's date) |
 
 `backlog_decide {decisions: [{repo, number, decision, until?, why}]}` takes
 up to 30 at once and answers each on its own. A person's word on the item

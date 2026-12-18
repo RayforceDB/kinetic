@@ -11,7 +11,8 @@ import {ci,ge,ne,notNull,oneOf} from './rdb';
 //   defer  backlog_decide {decision: defer, until}: left out until what it waits for is over. It ends when
 //          every item it names is closed, or the work in flight there when it was deferred has ended; at
 //          its date; and after a week whatever it named, so nothing is put off for good unseen;
-//   skip   backlog_decide {decision: skip}: left out until a person says something new on it.
+//   skip   backlog_decide {decision: skip}: left out until a person says something new on it, or its pull request
+//          gets a new head (backlog.ts, headSince: the push the hub saw, not the commit's date).
 // A person's word on the item, or a step that began after the decision, ends either: the entry comes back
 // with what was decided before (was). Until it is answered the lead is asked again, further and further
 // apart (capacity.ts), and only when it stays silent for the lead's wait does auto-fill take the routine ones.

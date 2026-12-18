@@ -5,6 +5,12 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A new head brings back a pull request the lead skipped.** The step of a
+  pull request began at its head commit's date, so a commit made before the
+  lead's `skip` (or a deferral) and pushed after it left the decision
+  standing, and the pull request out of the lead's backlog
+  (RayforceDB/rayforce#3021). It now begins no earlier than the push the hub
+  saw.
 - **Only who decides answers the hub's questions about a draft** (#105).
   Anyone who reads an item's room, an agent on it too, could answer *Try
   again* or *Leave it*, and the first answer stood for good. Now the lead,

@@ -322,7 +322,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     const w=db.find<{id:number,role:string}>('task',{draft:d.id,draft_rev:last.n,parent:null},{order:'id',cols:['id','role']}).find(t=>isWriter(t.role));
     if(w)return [acc('lead-decides',`a writer, ${w.role} (task ${w.id}), went from revision ${last.n} and #${pull} still: ${shortWhy(step.detail)}`,pull)];
     if(!hasRole('fix',repo))return [acc('no-role',`#${pull} wants a round (${step.from}), and the project has no fix role`,pull)];
-    return [{entry:{...base,next_role:'fix',step:'round',people:false,since:s.head_at??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
+    return [{entry:{...base,next_role:'fix',step:'round',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
      kinetic:{pull,blocker:step.from==='conflict'?'conflicts':'findings',legacy:false},
      why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`}}];
    }
@@ -389,6 +389,13 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  }
  // Whether a pull request is Kinetic's to look at through its pr_status: a task's result, or an app's.
  const taskPull=(repo:string,n:number)=>db.exists('task',{pull_url:ci(`https://github.com/${repo}/pull/${n}`)});
+ // When a pull request's head came to be the head as far as the hub saw: its commit's own date (head_at) may
+ // be older than the push, so also the time a push made the results at older heads stale. A lead's decision
+ // made before that is over (turns.ts, stands: e.since).
+ const headSince=(repo:string,n:number,headAt:number|null)=>{
+  const pushed=db.find<{stale_at:number|null}>('task',{repo:ci(repo),number:n,kind:'pr',stale_at:notNull},{cols:['stale_at']}).reduce((m,t)=>Math.max(m,t.stale_at??0),0);
+  return pushed||headAt!==null?Math.max(pushed,headAt??0):null;
+ };
  const draftOf=(repo:string,n:number)=>db.get<{number:number}>('draft',{state:ne('closed'),pull_url:ci(`https://github.com/${repo}/pull/${n}`)},{cols:['number']})?.number??null;
  // The pull requests whose pr_status a pass needs: Kinetic's (a task's result, an app's), people's that Kinetic
  // worked on (is there a review at their head?), and the published drafts' of the open issues.
@@ -445,7 +452,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     {order:[['id','desc']],cols:['id','role','state']}).find(t=>!isWriter(t.role)&&t.role!==RETRO);
    if(ended)return [acc('lead-decides',`${by}: its ${ended.role} (task ${ended.id}) at this head ended ${ended.state} without a result: the lead decides whether to try again`)];
    const last=reads.at(-1);
-   return [{entry:{...base,next_role:role,step:'review',people,courtesy:true,since:s.head_at??i.created??seen(repo,i.number),
+   return [{entry:{...base,next_role:role,step:'review',people,courtesy:true,since:headSince(repo,i.number,s.head_at)??i.created??seen(repo,i.number),
     why:`${by}: ${last?`Kinetic's last ${last.role} (task ${last.task}) was at ${sha12(last.ref)}, its head is ${sha12(s.head.sha)} now`:`no Kinetic review at its head ${sha12(s.head.sha)}`}`}}];
   }
   const rl=relook(base,tasks,people,r=>r);
@@ -495,7 +502,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const step=pullStep(s,true);
    if(!step){const w=waiting(s);put(acc(w.reason,w.detail));continue}
    const stacks=chain.length?`; it stacks on ${chain.map(n=>`#${n}`).join(' ← ')} (Kinetic's, not merged), which wait for it`:'';
-   const base={repo,number:i.number,kind:'pr' as const,title:s.title||i.title,url:s.url,author:s.author,people:false,since:s.head_at??i.created??seen(repo,i.number)};
+   const base={repo,number:i.number,kind:'pr' as const,title:s.title||i.title,url:s.url,author:s.author,people:false,since:headSince(repo,i.number,s.head_at)??i.created??seen(repo,i.number)};
    if(step.step==='review'){
     if(!hasRole(step.role,repo)){put(acc('no-role',`${shortWhy(step.detail)}, and the project has no ${step.role} role`));continue}
     put({entry:{...base,next_role:step.role,step:'review',kinetic:{pull:i.number,blocker:'missing-role',legacy:true,...chain.length?{chain}:{}},
