@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { Rdb, ci, oneOf, noneOf, like, isNull, notNull, gt, lt, ne, raw, ConstraintError, likePattern } from './rdb';
 
 const task = (o: Record<string, unknown> = {}) => ({ repo: 'Ray/A', kind: 'issue', number: 1, ref: 'main', role: 'fix', title: 't', state: 'open', created_at: 1, ...o });
@@ -253,3 +253,34 @@ describe('rdb on disk', () => {
   });
 });
 
+describe('rdb test mode (KINETIC_RDB_TEST_DIR)', () => {
+  const root = join(import.meta.dir, '..', '..');
+  test('a relative directory is refused, and nothing is made in the working directory', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'rdb-cwd-'));
+    try {
+      const src = `import { Rdb } from ${JSON.stringify(join(import.meta.dir, 'rdb.ts'))}; new Rdb();`;
+      const r = Bun.spawnSync([process.execPath, '--eval', src], { cwd, env: { ...process.env, KINETIC_RDB_TEST_DIR: '1' }, stdout: 'pipe', stderr: 'pipe' });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.stderr.toString()).toContain('KINETIC_RDB_TEST_DIR must be an absolute directory');
+      // bun test refuses it before a test runs (a path from the checkout to the same directory).
+      const t = Bun.spawnSync([process.execPath, 'test', join(import.meta.dir, 'fixtures', 'rdb-scratch.ts')], { cwd: root, env: { ...process.env, KINETIC_RDB_TEST_DIR: relative(root, cwd) }, stdout: 'pipe', stderr: 'pipe' });
+      expect(t.exitCode).not.toBe(0);
+      expect(t.stderr.toString()).toContain('KINETIC_RDB_TEST_DIR must be an absolute directory');
+      expect(readdirSync(cwd)).toEqual([]);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  test('bun test removes the databases of its run, open ones and those of a child it stopped, and nothing else', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rdb-test-dir-'));
+    try {
+      writeFileSync(join(dir, 'sentinel'), 'x');
+      mkdirSync(join(dir, 'rdb-other'));
+      writeFileSync(join(dir, 'rdb-other', 'CURRENT'), 'x');
+      const r = Bun.spawnSync([process.execPath, 'test', join(import.meta.dir, 'fixtures', 'rdb-scratch.ts')], { cwd: root, env: { ...process.env, KINETIC_RDB_TEST_DIR: dir }, stdout: 'pipe', stderr: 'pipe' });
+      expect(r.stderr.toString()).toContain('1 pass');
+      expect(r.exitCode).toBe(0);
+      expect(readdirSync(dir).sort()).toEqual(['rdb-other', 'sentinel']);
+      expect(readdirSync(join(dir, 'rdb-other'))).toEqual(['CURRENT']);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
