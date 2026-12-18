@@ -15,9 +15,6 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   keeps and shows only why in a few words and when the lead tries again: a
   provider's error text may name an account or part of a key, so it is
   dropped (kinetic-brain 1.16.1 no longer sends it).
-
-## 1.11.5
-
 - **A reopened issue's new draft can be published.** When an issue was
   reopened after Kinetic's pull request fixing it merged (a new goal, as
   RayforceDB/rayforce#3029 after #3030 documented the old answer), the new
@@ -33,6 +30,9 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   verdicts, running writers and approvals given before the reopen keep
   `draft_status` not ready and `draft_publish` refused. The publication and
   its retries check the waiver again.
+
+## 1.11.5
+
 - **Notifications.** The board's tab shows how many things are for you in
   its title, with a dot on its icon, and the bell beside your avatar turns
   on the system's notifications: the lead's reply, a mention, a question or
