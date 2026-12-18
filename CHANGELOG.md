@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.10.1
 
 - **A new head brings back a pull request the lead skipped.** The step of a
   pull request began at its head commit's date, so a commit made before the
