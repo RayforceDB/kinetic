@@ -3,17 +3,19 @@ import type {HubEvent,Store} from './store';
 import {itemOf,itemRoom,roomsOfTask,taskOf} from './room-names';
 import {isLeadAddress,isLeadKind} from '../shared/bus';
 // Which of these messages have a reply: a later message in the same room that answers it. The lead's own word under a
-// question, not given as its answer, is none: the question stays open. Read in one query over the rooms' messages.
+// question, not given as its answer, is none, nor is one by somebody who does not decide it (undecided, rooms.ts):
+// the question stays open. Read in one query over the rooms' messages.
 export function repliedTo(db:Rdb,qs:readonly {seq:number,subject:string}[]):Set<number>{
  const out=new Set<number>();
  if(!qs.length)return out;
  const room=new Map(qs.map(q=>[q.seq,q.subject]));
- const replies=db.all<{seq:number,subject:string,reply_to:number,scope:string|null,kind:string|null}>(`(select {from: (select {from: $event where: (and (== type @type) (in subject @rooms))})
-  where: (in (.json.get data "reply_to") @seqs) seq: seq subject: subject reply_to: (.json.get data "reply_to") scope: (.json.get data "from.scope") kind: (.json.get data "kind")})`,
+ const replies=db.all<{seq:number,subject:string,reply_to:number,scope:string|null,kind:string|null,undecided:unknown}>(`(select {from: (select {from: $event where: (and (== type @type) (in subject @rooms))})
+  where: (in (.json.get data "reply_to") @seqs) seq: seq subject: subject reply_to: (.json.get data "reply_to") scope: (.json.get data "from.scope") kind: (.json.get data "kind") undecided: (.json.get data "undecided")})`,
   {type:'room.message',rooms:[...new Set(room.values())],seqs:[...room.keys()]},{nulls:['scope','kind']});
  for(const r of replies){
   if(room.get(r.reply_to)!==r.subject||r.seq<=r.reply_to)continue;
   if((r.scope??'')==='lead'&&!['answer','approval.reply'].includes(r.kind??'message'))continue;
+  if(r.undecided)continue;
   out.add(r.reply_to);
  }
  return out;
@@ -117,6 +119,7 @@ function reasonOf(db:Rdb,name:string,f:Facts):string|null{
   const to=m.data.reply_to;
   if(typeof to!=='number'||m.seq<=to)continue;
   if((m.data.from?.scope??'')==='lead'&&!['answer','approval.reply'].includes(m.data.kind??'message'))continue;
+  if(m.data.undecided===true)continue;
   replied.add(to);
  }
  for(const r of messages){

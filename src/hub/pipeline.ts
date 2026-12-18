@@ -344,7 +344,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const d=draftById(db,Number(data.draft));
    if(d){drafts.withdraw(d,`No answer is needed any more: the draft is at revision ${data.revision}.`,'refresh');void serial(`draft:${d.id}`,()=>checkBase(d.id))}
   }
-  else if(e.type==='room.message'&&data.kind==='answer'&&typeof data.reply_to==='number'){
+  else if(e.type==='room.message'&&['answer','message'].includes(data.kind??'message')&&!data.undecided&&typeof data.reply_to==='number'){
    const e=db.get<{data:string}>('event',{seq:data.reply_to,type:'room.message'},{cols:['data']}),m=e&&JSON.parse(e.data);
    const q=m&&m.about==='refresh'&&m.passes==null?{draft:m.draft as number|null}:null;
    if(q?.draft)void serial(`draft:${q.draft}`,()=>advance(q.draft!));
@@ -366,7 +366,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   }
   else if(e.type==='item.closed'&&data.kind==='pr'&&data.merged===true&&typeof data.repo==='string'){
    // The base branch moved: the project's drafts are checked against it.
-   for(const d of db.find<{id:number}>('draft',{repo:ci(data.repo),state:ne('closed')},{order:'id',limit:50,cols:['id']}))
+   for(const d of db.find<{id:number}>('draft',{repo:ci(data.repo),state:ne('closed')},{order:'id',cols:['id']}))
     void serial(`draft:${d.id}`,()=>checkBase(d.id));
   }
  });
@@ -376,7 +376,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // At start: drafts that became ready while the hub was down (or before it published by itself), and those
   // whose base moved meanwhile.
   sweep(){
-   for(const d of db.find<Draft>('draft',{state:ne('closed')},{order:'id',limit:100})){
+   for(const d of db.find<Draft>('draft',{state:ne('closed')},{order:'id'})){
     // Before 1.9 such a round took one of the draft's and people were asked for it: no question any more.
     const q=d.question===null?null:db.get<{data:string}>('event',{seq:d.question},{cols:['data']}),text=q&&JSON.parse(q.data).text;
     if(typeof text==='string'&&text.includes('the built-in pipeline wants a round to bring it up to date.'))drafts.withdraw(d,'No answer is needed any more: bringing a draft up to its base takes none of its writer rounds now, and the hub does it by itself.');

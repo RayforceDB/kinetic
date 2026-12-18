@@ -73,7 +73,9 @@ db.q(src,params)             // the raw value
 ```
 
 `.json.get` reads a field by a dotted path for every row (`json_extract(data,'$.a.b')`); a
-missing field is null; integers come back as integers, strings as strings.
+missing field is null; integers come back as integers, strings as strings. A JSON `true` may come
+back as `true` or as `1`, depending on the other rows of the column: test a flag by truth (`!x.flag`),
+never with `=== true`.
 
 ## Translating SQL
 

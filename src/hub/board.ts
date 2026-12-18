@@ -210,9 +210,9 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    .filter(r=>['message','question','note'].includes(r.kind)&&!(r.fk==='person'&&r.fl.toLowerCase()===me)
     &&mentionsOf({mentions:r.m}).some(m=>{const l=m.toLowerCase();return l===me||l==='operators'||l==='maintainers'}));
   // What came after the oldest of them in their rooms: replies, the lead passing a question on, the viewer's own words.
-  const after=msgs.length?db.all<{seq:number,ts:number,subject:string,kind:string,fk:string,fl:string,scope:string,reply:unknown,passes:unknown}>(
+  const after=msgs.length?db.all<{seq:number,ts:number,subject:string,kind:string,fk:string,fl:string,scope:string,reply:unknown,passes:unknown,undecided:unknown}>(
    `(select {from: (select {from: $event where: (and (== type @type) (> seq @seq))}) seq: seq ts: ts subject: subject kind: (.json.get data "kind")
-    fk: (.json.get data "from.kind") fl: (.json.get data "from.login") scope: (.json.get data "from.scope") reply: (.json.get data "reply_to") passes: (.json.get data "passes")})`,
+    fk: (.json.get data "from.kind") fl: (.json.get data "from.login") scope: (.json.get data "from.scope") reply: (.json.get data "reply_to") passes: (.json.get data "passes") undecided: (.json.get data "undecided")})`,
    {type:'room.message',seq:msgs.reduce((a,r)=>Math.min(a,r.seq),Infinity)}):[];
   const later=(m:Map<string,number[]>,room:string,seq:unknown)=>m.get(`${room} ${seq}`)??[];
   const add=(m:Map<string,number[]>,room:string,seq:unknown,v:number)=>{const k=`${room} ${seq}`;const l=m.get(k);if(l)l.push(v);else m.set(k,[v])};
@@ -220,13 +220,13 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   // (in the last passedMs); wrote: the viewer's last word in a room.
   const replies=new Map<string,number[]>(),passes=new Map<string,number[]>(),wrote=new Map<string,number>();
   for(const x of after){
-   if(typeof x.reply==='number'&&!(x.scope==='lead'&&!['answer','approval.reply'].includes(x.kind||'message')))add(replies,x.subject,x.reply,x.seq);
+   if(typeof x.reply==='number'&&!x.undecided&&!(x.scope==='lead'&&!['answer','approval.reply'].includes(x.kind||'message')))add(replies,x.subject,x.reply,x.seq);
    if(typeof x.passes==='number'&&x.ts>t-passedMs)add(passes,x.subject,x.passes,x.seq);
    if(x.fk==='person'&&x.fl.toLowerCase()===me)wrote.set(x.subject,Math.max(wrote.get(x.subject)??0,x.seq));
   }
   const rows=msgs.filter(r=>!later(replies,r.subject,r.seq).some(s=>s>r.seq)).sort((a,b)=>b.seq-a.seq).slice(0,500);
   const data=new Map(db.find<{seq:number,data:string}>('event',{seq:oneOf(rows.map(r=>r.seq))},{cols:['seq','data']}).map(r=>[r.seq,r.data]));
-  const out:Need[]=[];
+  const out:Need[]=[],drafted=new Set<number>();
   for(const r of rows){
    if(dismissed.has(r.seq))continue;
    const d=JSON.parse(data.get(r.seq)!),mentions=mentionsOf(d).map(m=>m.toLowerCase());
@@ -245,13 +245,16 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    // A mention is taken care of once they wrote in the room after it.
    if(kind==='mention'&&(wrote.get(r.subject)??0)>r.seq)continue;
    const about=aboutOf(r.subject);
+   if(d.about)drafted.add(r.seq);
    out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options,...m.derived?{derived:true as const}:{}}:{},to});
   }
   // An agent's, the lead's or the hub's question for a task that has ended: nobody waits on the answer any more
   // (the work went on without it), so it stays in its room, marked unanswered, and leaves the list. A person's stays.
-  const ended=new Set(db.find<{id:number}>('task',{id:oneOf([...new Set(out.flatMap(n=>n.kind==='question'&&n.from.kind!=='person'&&n.task!==null?[n.task]:[]))]),
+  // The hub's questions about a draft (about: rounds, refresh) are about the draft, not a task: they stay.
+  const forTask=(n:Need)=>n.kind==='question'&&n.from.kind!=='person'&&n.task!==null&&!drafted.has(n.request);
+  const ended=new Set(db.find<{id:number}>('task',{id:oneOf([...new Set(out.flatMap(n=>forTask(n)?[n.task!]:[]))]),
    state:noneOf(['open','assigned','waiting'])},{cols:['id']}).map(t=>t.id));
-  return [...approvals,...out.filter(n=>!(n.kind==='question'&&n.from.kind!=='person'&&n.task!==null&&ended.has(n.task))).slice(0,100)];
+  return [...approvals,...out.filter(n=>!(forTask(n)&&ended.has(n.task!))).slice(0,100)];
  }
  // A task's messages: its own thread, and in its item's room those about it and those about no task
  // in particular while it was live.

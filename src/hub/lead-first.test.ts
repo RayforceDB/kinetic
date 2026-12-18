@@ -164,3 +164,47 @@ test('a question about rounds keeps its own options when passed on, and its copy
   void board;
  }finally{await h.stop()}
 });
+test('a question passed on, and one about rounds, are not settled by an agent\'s reply',async()=>{
+ const {h,token,c,needs,board}=await world();
+ try{
+  const {a,q}=await agentAsks(h,c);
+  const mine=(await h.tool(token,'ask',{who:'boss',text:'Yes?',room,passes:q})).question;
+  await h.tool(a.mcp.token,'room_post',{room,kind:'answer',text:'I say yes.',reply_to:mine});
+  expect(said(h,q)).toEqual([]);
+  expect((await needs()).map(n=>n.request)).toEqual([mine]);
+  await board.request('room.post',{room,kind:'answer',reply_to:mine,text:'Yes.'});
+  expect(said(h,q)).toHaveLength(1);
+ }finally{await h.stop()}
+ const w=await world({lead:false});
+ try{
+  const a=await w.c.next('task.assign');await w.c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch:diff(1)});await w.h.hub.publish.idle();
+  const q=w.h.hub.drafts.ask(w.h.hub.drafts.live(repo,6)!,'Changes.')!;
+  const t=w.h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'review',title:'x'}).id;
+  w.h.hub.rooms.post({kind:'agent',login:'alice',task:t,key:'a1'} as any,room,'',{kind:'answer',reply_to:q,choice:'One more round'});
+
+  expect(events(w.h,'draft.granted')).toEqual([]);
+  expect((await w.needs()).map(n=>n.request)).toEqual([q]);
+ }finally{await w.h.stop()}
+});
+
+test('a question about a draft is passed on only to somebody who decides it; an agent\'s question to anyone by name, whose plain reply answers both',async()=>{
+ const {h,token,c,needs}=await world();
+ try{
+  const {a,q}=await agentAsks(h,c);
+  const mine=(await h.tool(token,'ask',{who:'carol',text:'Yes?',room,passes:q})).question;
+  h.hub.rooms.post({kind:'person',login:'alice',account:7,key:'p7'} as any,room,'Me too.',{reply_to:mine});
+  expect(said(h,q)).toEqual([]);
+  // alice worked on the item, so may read the room; asked by name, her plain reply is the answer.
+  const other=(await h.tool(token,'ask',{who:'alice',text:'Or you?',room,passes:q})).question;
+  h.hub.rooms.post({kind:'person',login:'alice',account:7,key:'p7'} as any,room,'Yes.',{reply_to:other});
+  expect(said(h,q)).toEqual([expect.objectContaining({kind:'answer',text:'Yes.'})]);
+  // The copy carol has is over with it.
+  expect(said(h,mine).at(-1)).toMatchObject({kind:'note',from:{kind:'brain',name:'hub'}});
+  expect(said(h,other)).toHaveLength(1);
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch:diff(1)});await h.hub.publish.idle();
+  const rounds=h.hub.drafts.ask(h.hub.drafts.live(repo,6)!,'Changes.')!;
+  await expect(h.tool(token,'ask',{who:'alice',text:'One more?',room,passes:rounds})).rejects.toThrow('would not decide message');
+  const copy=(await h.tool(token,'ask',{who:'maintainers',text:'One more?',room,passes:rounds})).question;
+  expect((await needs()).map(n=>n.request)).toContain(copy);
+ }finally{await h.stop()}
+});

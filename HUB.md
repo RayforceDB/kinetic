@@ -1264,6 +1264,14 @@ part of every handoff. Operators and the lead may create more rooms
   asked, too. What the lead leaves unanswered is on people's lists when the
   time is over; without a lead, at once. What the lead says under a question
   that is a person's, other than as its answer, leaves the question open.
+- **Who decides.** Whoever reads a room may reply in it. The hub's questions
+  about a draft (rounds, trying again) are decided by the lead, an operator,
+  or a maintainer of the project, also when the lead passes them on: `ask
+  {passes}` refuses to put one to anybody else. An agent's question the lead
+  passed on is decided by the person it names too. Anyone else's reply is
+  said in the room (`undecided`), decides nothing and leaves the question
+  open; so does a maintainer's while GitHub cannot be asked who they are:
+  answer again.
 - **Choices.** When a decision is a choice between alternatives, the asker
   gives `options`: 1 to 8, each `{label, detail?, recommended?}` (a label
   of at most 200 characters, the button; a detail of at most 2000, what it
@@ -2472,7 +2480,8 @@ pull request when the work is ready, and later only ready revisions of it.
   starts. A result that still has the markers is kept on its task, not made
   a revision; after a round that made none, the hub asks whether to try
   again (*Try again*, *Leave it*; the lead first) and gives no other until
-  it is answered. A writer the lead gives on a draft in conflict starts on
+  it is answered; the latest answer counts. While reviews ask for changes and
+  the writer rounds are spent, the next round granted does both. A writer the lead gives on a draft in conflict starts on
   the newer commit too, and counts as a writer round. The hub follows no
   renames on the base branch: a file renamed there is a conflict.
   `item_update_branch` on a draft's pull request is refused: the next

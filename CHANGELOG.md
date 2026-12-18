@@ -5,6 +5,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Only who decides answers the hub's questions about a draft** (#105).
+  Anyone who reads an item's room, an agent on it too, could answer *Try
+  again* or *Leave it*, and the first answer stood for good. Now the lead,
+  an operator or a maintainer of the project decides, and the lead's `ask
+  {passes}` puts such a question to nobody else. An agent's question the
+  lead passed on is also the named person's. Any other reply decides
+  nothing (`undecided`) and leaves the question on "Needs you". The latest
+  answer counts. The same holds for the question about writer rounds,
+  which such a reply took off every list without granting one. Once a
+  question is answered, the copies the lead passed on close too.
+- Every open draft is checked against its base when a pull request merges
+  and as the hub starts, not the oldest 50 and 100.
 - **A question nobody waits on leaves "Needs you", and a room shows what
   waits on you.** An agent's (or the lead's, or the hub's) question for a
   task stayed on the list after the task ended, though the work had gone

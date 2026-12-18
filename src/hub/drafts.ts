@@ -256,7 +256,9 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  function refreshAgain(t:number):boolean|undefined{
   const q=eventsOf(db,{type:'room.message',data:like('%"about":"refresh"%')}).find(e=>e.data?.refresh===t&&e.data.about==='refresh');
   if(!q)return undefined;
-  const d=eventsOf(db,{subject:q.subject,type:'room.message',seq:gt(q.seq)}).find(e=>e.data?.reply_to===q.seq&&e.data.kind==='answer')?.data??null;
+  // The latest word of one who decides (rooms.ts, undecided), so a later "Try again" takes back a "Leave it".
+  const d=eventsOf(db,{subject:q.subject,type:'room.message',seq:gt(q.seq)}).filter(e=>e.data?.reply_to===q.seq&&e.data.undecided!==true
+   &&(e.data.kind==='answer'||(e.data.kind==='message'&&e.data.from?.kind==='person'))).at(-1)?.data??null;
   return !!d&&!String(d.choice??d.text??'').trim().toLowerCase().startsWith(leaveIt.toLowerCase());
  }
  // Asks for a decision on another writer round, once per spent budget: a question in the draft's room,
@@ -369,7 +371,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    if(d&&d.state!=='closed')checkReady(d);
    return;
   }
-  if(e.type==='room.message'&&typeof e.data?.reply_to==='number'&&['answer','message'].includes(e.data.kind??'message')){
+  if(e.type==='room.message'&&typeof e.data?.reply_to==='number'&&!e.data.undecided&&['answer','message'].includes(e.data.kind??'message')){
    const d=db.get<Draft>('draft',{question:e.data.reply_to,state:ne('closed')});
    if(!d||String(e.data.choice??e.data.text??'').trim().toLowerCase().startsWith(noMore.toLowerCase()))return;
    if(isLeadKind(e.data.from?.kind)&&e.data.from.scope){

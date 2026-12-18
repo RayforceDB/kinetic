@@ -705,7 +705,8 @@ for(const from of [14,15,17,18])test(`pr_status on a hub upgraded from a populat
   expect(kinds(s)).toEqual(['verdict-missing']);
   expect(detail(s,'verdict-missing')).toContain(`review (task ${review})`);
  }finally{await h.stop();rmSync(dir,{recursive:true,force:true})}
-});
+// A whole legacy database is made, migrated and imported: seconds, more on a busy machine.
+},30_000);
 
 test('only a complete verdict on the last nonblank line counts, but a request for changes anywhere fails closed',()=>{
  expect(verdictOf('VERDICT: approve\nVERDICT: changes\r\n  ')).toBe('changes');

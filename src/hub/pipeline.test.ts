@@ -603,3 +603,32 @@ test('a draft that deletes a file its base changed gets its round too',async()=>
   expect(fixOn(h).instructions).toContain('the draft deletes it and main changed it since');
  }finally{await h.stop()}
 });
+
+test('only the lead, an operator or a maintainer decides whether to try again; the latest of them counts',async()=>{
+ const {gh,h,op,c}=await world();
+ try{
+  await conflicting(h,c,op,gh);
+  const a=await c.next('task.assign');
+  const round=fixOn(h).id;
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Could not.',patch:fixOn(h).patch});
+  await settle(h);
+  const q=ask(h)[0]!.seq,room='#octo/project/6',say=(who:any,choice:string)=>h.hub.rooms.post(who,room,'',{kind:'answer',reply_to:q,choice});
+  expect(ask(h)[0]!.refresh).toBe(round);
+  const board=await h.board(h.signIn('boss',5)),needs=async()=>(await board.request('needs.list')).needs.map((n:any)=>n.request);
+  // An agent on the item, and a person who worked there but maintains nothing.
+  const agent=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'verify',title:'x'}).id;
+  say({kind:'agent',login:'alice',task:agent,key:'a1'},'Leave it');
+  say({kind:'person',login:'alice',account:7,key:'p7'},'Try again');
+  h.hub.coord.cancelItem(repo,6,'test','verify');
+  await settle(h);
+  expect(fixOn(h)).toBeUndefined();
+  expect(await needs()).toEqual([q]);
+  await board.request('room.post',{room,kind:'answer',reply_to:q,choice:'Leave it'});
+  await settle(h);
+  expect(fixOn(h)).toBeUndefined();
+  expect(await needs()).toEqual([]);
+  await board.request('room.post',{room,kind:'message',reply_to:q,text:'Try again'});
+  await settle(h);
+  expect(fixOn(h)).toBeDefined();
+ }finally{await h.stop()}
+});
