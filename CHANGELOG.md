@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.1
 
 - **Pictures in messages.** Paste, drop or pick a picture in a message on
   the board: the hub keeps it as it came (PNG, JPEG, GIF, WebP, up to 10 MB,
