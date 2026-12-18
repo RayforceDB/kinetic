@@ -1438,8 +1438,11 @@ give your agent's time.
 
 The header shows the hub's numbers live: agents online, tasks in progress,
 waiting on a person, done today and tokens and cost today. The board's first
-paint comes from the bus's `snapshot`; after that it follows events, so it
-never polls and never needs a reload. It is part of the `kinetic-hub` binary,
+paint comes from the bus's `snapshot`, which is small (tens of KB): who you
+are, the counts the navigation shows, the live rooms and what waits on you.
+Each view then asks for what it shows: its task cards (`work.list`), every
+room (`rooms.list`), a room's messages (`room.read`), and keeps them current
+from events, so it never polls and never needs a reload. It is part of the `kinetic-hub` binary,
 built from `web/src/board` into `board/`.
 
 ### Signing in
@@ -1529,7 +1532,10 @@ methods it uses, open to any client and filtered for the caller:
 
 | Method | Returns |
 | --- | --- |
-| `snapshot {}` | As before, plus `board`: the viewer (and the projects they maintain), agents online, today's totals, task cards (live, and ended in the last seven days), projects, readable rooms with their last messages, and what waits on the viewer |
+| `snapshot {}` | As before, plus `board`: the viewer (and the projects they maintain), agents online, today's totals, `counts` (tasks to do, doing, waiting, done in the last week, and who works now: the hub's and `by_repo`), projects, the live rooms (the 40 newest, and any with something for the viewer) with their last messages, and what waits on the viewer. No task cards: a view asks for its own |
+| `work.list {live?, recent?, repo?, number?, ids?, limit?}` | Task cards for a view: the live ones, those ended in the last seven days, a project's, an item's, or by id; newest first, at most 1000 |
+| `work.counts {}` | The snapshot's `counts` again, as tasks move |
+| `rooms.list {}` | Every room the viewer may read, settled ones too (the 200 newest of those), with unread counts |
 | `task.get {task}` | One task: card, attempts, public history, subtasks, what the caller may do (`access`), and for those who may see it the thread, journal, checkpoints, `instructions` and `brief {why, origin, context, scope}` (null for others); for operators `actions`, what the lead, operators and maintainers did to its item and pull request |
 | `room.read {room, since?, last?}` | A room's messages; `last` gives the newest N |
 | `messages.by {login, limit?}` | A person's and their agents' recent messages, in rooms the caller may read |

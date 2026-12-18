@@ -28,6 +28,7 @@ import {bus as makeBus,type Peer} from './bus-server';
 import {githubEvents} from './github-events';
 import {publisher} from './publish';
 import {mcp as makeMcp} from './mcp';
+import {backfill as backfillMessages} from './messages';
 import {createHash} from 'node:crypto';
 import {brotliCompressSync,constants as zlibConstants,gzipSync} from 'node:zlib';
 import {attachments,AttachmentError,fileLimit} from './attachments';
@@ -148,6 +149,8 @@ export function createHub(options:Options){
  const shutdown=new AbortController();
  const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal});
  const store=makeStore(options.db,now,log);
+ // Room messages by column (messages.ts): copied once from the events of a hub from before the table.
+ backfillMessages(options.db,log);
  const coord=coordinator(store,origin);
  // Each project's pipeline settings (settings.ts).
  const projectSettings=makeSettings(store);

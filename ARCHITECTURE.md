@@ -642,10 +642,17 @@ progress, Waiting on a person and Done, and each task's handoff timeline.
 People are peers in the rooms: they post, answer and approve in place.
 
 - **Data.** One bus connection. The first paint is `snapshot` (its `board`
-  part); everything after is events (`task.*`, `room.message`,
-  `hub.capacity`). After a reconnect it subscribes `since` the last event it
-  saw. Views read more with `task.get`, `room.read` and `messages.by`, and
-  the public REST API for totals.
+  part: who, counts, live rooms, what waits; no task cards); everything after
+  is events (`task.*`, `room.message`, `hub.capacity`). After a reconnect it
+  subscribes `since` the last event it saw. Each view asks for what it shows:
+  `work.list` (its task cards, kept current by events), `rooms.list`,
+  `room.read`, `task.get`, `messages.by`, and the public REST API for totals.
+- **Rooms by column.** Every `room.message` event also writes a row of the
+  `message` table (messages.ts) in the same transaction: room, time, kind,
+  sender, task, reply, passes, the lead's first, mentions. Unread counts,
+  "Needs you", approvals and a room's messages filter those columns; the
+  events are read by seq only for the messages shown, never scanned for
+  their JSON. A hub from before the table copies its messages once at start.
 - **Web sessions.** "Sign in" runs the GitHub App's user-to-server OAuth web
   flow: `state` bound to the browser with a short-lived cookie, PKCE (S256),
   the code exchanged with the app's client secret. The hub reads the

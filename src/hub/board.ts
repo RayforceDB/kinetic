@@ -9,7 +9,7 @@ import {outcome} from './item-events';
 import {mainModel} from '../shared/bus';
 import type {Rules} from './rules';
 import type {Capacity} from './capacity';
-import {ci,gt,ge,noneOf,notNull,oneOf,raw,likePattern,type FindOptions,type Where} from './rdb';
+import {ci,gt,ge,ne,noneOf,notNull,oneOf,raw,likePattern,type FindOptions,type Where} from './rdb';
 
 // What the board reads over the bus (ARCHITECTURE.md, The board): one snapshot
 // for the first paint, one task at a time and a person's recent messages, each
@@ -109,6 +109,21 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   }
   return rows.map(r=>card(r,as.get(r.id)??[]));
  }
+ // What the navigation and the project cards count, without the cards: tasks by state, the hub's and each
+ // project's, those done in the last week, and who works on each project now. One pass over the live tasks.
+ function counts(){
+  const live=db.find<{id:number,repo:string,state:string}>('task',{state:oneOf(['open','assigned','waiting'])},{cols:['id','repo','state']});
+  const done=db.find<{repo:string}>('task',{state:'done',ended_at:gt(now()-recentMs)},{cols:['repo']});
+  const working=db.find<{task:number,login:string|null}>('attempt',{task:oneOf(live.filter(t=>t.state!=='open').map(t=>t.id)),ended_at:null},{cols:['task','login']});
+  const repoOfTask=new Map(live.map(t=>[t.id,t.repo.toLowerCase()]));
+  type C={todo:number,doing:number,waiting:number,done:number,working:string[]};
+  const all:C={todo:0,doing:0,waiting:0,done:0,working:[]},by:Record<string,C>={};
+  const of=(repo:string)=>by[repo.toLowerCase()]??=({todo:0,doing:0,waiting:0,done:0,working:[]});
+  for(const t of live){const k=column(t.state) as 'todo'|'doing'|'waiting';all[k]++;of(t.repo)[k]++}
+  for(const t of done){all.done++;of(t.repo).done++}
+  for(const a of working){const r=repoOfTask.get(a.task);if(r&&a.login&&!of(r).working.includes(a.login))of(r).working.push(a.login)}
+  return {...all,working:[...new Set(Object.values(by).flatMap(c=>c.working))],by_repo:by};
+ }
  // Who the board is showing things to, and which projects they decide approvals on.
  function viewer(who:Who,projects:{repo:string}[]){
   if(who.kind!=='person')return {kind:who.kind,operator:who.kind==='lead',maintains:[] as string[]};
@@ -143,10 +158,12 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  // of @operators for an operator or @maintainers for a maintainer, an approval request they decide)
  // and whether others wrote anything else since (new). Their first look starts with everything read.
  // Of the settled rooms only the settledMax most recently active come.
- function roomList(who:Who,recent=3,max=60,settledMax=200){
-  // Settled rooms: the most recently active ones only (a hub keeps thousands).
+ // all: every room (the Rooms view, rooms.list), settled ones too; otherwise the snapshot's: the live rooms
+ // newest first, at most `top` of them, and any other with something for the viewer.
+ function roomList(who:Who,o:{all?:boolean,top?:number}={},recent=3,max=60,settledMax=200){
+  // Settled rooms: the most recently active ones only (a hub keeps thousands), and only when all are asked for.
   let settled=0;
-  const visible=rooms.list(who as Reader,{settled:true}).sort((a,b)=>(b.last??0)-(a.last??0)).filter(r=>!r.settled||settled++<settledMax);
+  const visible=rooms.list(who as Reader,{settled:!!o.all}).sort((a,b)=>(b.last??0)-(a.last??0)).filter(r=>!r.settled||settled++<settledMax);
   const account=who.kind==='person'&&who.account!==null?who.account:null;
   let cursors=new Map<string,number>();
   if(account!==null){
@@ -157,23 +174,26 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    }
   }
   const login=who.kind==='person'?who.login:'',me=login.toLowerCase();
-  // Not the viewer's own word.
-  const others=(d:any)=>!(String(d.from?.kind??'')==='person'&&String(d.from?.login??'').toLowerCase()===me);
   // A room's messages since seen: how many address the viewer (unread, at most 99) and whether others wrote any (new).
   // The lead's first counts once its time is over, unless the lead passed it on (a later message passes it).
+  // One query over the message table's columns for every room with something new (messages.ts).
+  type Row={seq:number,room:string,kind:string,from_kind:string,from_login:string|null,lead_until:number|null,passes:number|null,options:number,mentions:string};
+  const ahead=account!==null?visible.filter(r=>r.last&&r.last>(cursors.get(r.room)??0)):[];
+  const byRoom=new Map<string,Row[]>();
+  if(ahead.length)for(const m of db.find<Row>('message',{room:oneOf(ahead.map(r=>r.room)),seq:gt(Math.min(...ahead.map(r=>cursors.get(r.room)??0)))},
+   {cols:['seq','room','kind','from_kind','from_login','lead_until','passes','options','mentions']}))(byRoom.get(m.room)??byRoom.set(m.room,[]).get(m.room)!).push(m);
   const since=(room:string,seen:number)=>{
    const a=addressing(who,room),t=now();
-   const rows=db.find<{seq:number,data:string}>('event',{subject:room,type:'room.message',seq:gt(seen)},{cols:['seq','data']}).map(r=>({seq:r.seq,d:JSON.parse(r.data)}));
-   const passed=new Map<unknown,number>();
-   for(const r of rows)if(r.d.passes!=null)passed.set(r.d.passes,Math.max(passed.get(r.d.passes)??0,r.seq));
-   const to=new Set([me,a.operators,a.maintainers]);
+   const rows=(byRoom.get(room)??[]).filter(r=>r.seq>seen);
+   const passed=new Map<number,number>();
+   for(const r of rows)if(r.passes!=null)passed.set(r.passes,Math.max(passed.get(r.passes)??0,r.seq));
+   const to=[me,a.operators,a.maintainers].filter(Boolean).map(x=>` ${String(x).toLowerCase()} `);
    let unread=0,fresh=false;
-   for(const {seq,d} of rows){
-    if(!others(d))continue;
+   for(const r of rows){
+    if(r.from_kind==='person'&&(r.from_login??'').toLowerCase()===me)continue;
     fresh=true;
-    if(unread>=99||!leadOver(d.lead_until,t)||(d.lead_until!=null&&(passed.get(seq)??0)>seq))continue;
-    if((d.kind==='approval.request'&&a.decides)||((String(d.from?.kind??'')==='person'||d.kind==='question'||(Array.isArray(d.options)&&d.options.length>0))
-     &&mentionsOf(d).some(m=>to.has(m.toLowerCase()))))unread++;
+    if(unread>=99||!leadOver(r.lead_until,t)||(r.lead_until!=null&&(passed.get(r.seq)??0)>r.seq))continue;
+    if((r.kind==='approval.request'&&a.decides)||((r.from_kind==='person'||r.kind==='question'||r.options===1)&&to.some(x=>r.mentions.includes(x))))unread++;
    }
    return {unread,fresh};
   };
@@ -181,7 +201,9 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   // since(last-1, 1), which sorted every event after it to take one: a second of the snapshot on prod.)
   const lastTs=new Map(db.find<{seq:number,ts:number}>('event',{seq:oneOf(visible.filter(r=>r.last).map(r=>r.last!))},{cols:['seq','ts']}).map(r=>[r.seq,r.ts]));
   let shown=0;
-  return visible.map(r=>{
+  const top=o.all?Infinity:o.top??40;
+  const kept=visible.filter((r,i)=>i<top||r.room==='#lobby'||(account!==null&&!!r.last&&r.last>(cursors.get(r.room)??0)&&since(r.room,cursors.get(r.room)??0).unread>0));
+  return kept.map(r=>{
    const task=taskOf(r.room),about=aboutOf(r.room);
    const full=!r.settled&&shown++<max;
    const lastAt=r.last?lastTs.get(r.last)??null:null;
@@ -205,15 +227,18 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   const operator=access.operator(who),me=who.login.toLowerCase(),t=now();
   // The last 30 days' messages that mention the viewer (or operators, maintainers), not their own, unanswered: newest first, at most 500.
   type M={seq:number,ts:number,subject:string,kind:string,fk:string,fl:string,m:unknown};
-  const msgs=db.all<M>(`(select {from: (select {from: $event where: (and (== type @type) (> ts @since))}) seq: seq ts: ts subject: subject
-   kind: (.json.get data "kind") fk: (.json.get data "from.kind") fl: (.json.get data "from.login") m: (.json.get data "mentions")})`,{type:'room.message',since:t-needsMs})
+  // The message table's columns (messages.ts): those that mention anyone, read without their JSON.
+  const msgs=db.find<{seq:number,ts:number,room:string,kind:string,from_kind:string,from_login:string|null,mentions:string}>('message',
+   {ts:gt(t-needsMs),kind:oneOf(['message','question','note']),mentions:ne(' ')},{cols:['seq','ts','room','kind','from_kind','from_login','mentions']})
+   .map(r=>({seq:r.seq,ts:r.ts,subject:r.room,kind:r.kind,fk:r.from_kind,fl:r.from_login??'',m:r.mentions.trim().split(' ')}) as M)
    .filter(r=>['message','question','note'].includes(r.kind)&&!(r.fk==='person'&&r.fl.toLowerCase()===me)
     &&mentionsOf({mentions:r.m}).some(m=>{const l=m.toLowerCase();return l===me||l==='operators'||l==='maintainers'}));
   // What came after the oldest of them in their rooms: replies, the lead passing a question on, the viewer's own words.
-  const after=msgs.length?db.all<{seq:number,ts:number,subject:string,kind:string,fk:string,fl:string,scope:string,reply:unknown,passes:unknown,undecided:unknown}>(
-   `(select {from: (select {from: $event where: (and (== type @type) (> seq @seq))}) seq: seq ts: ts subject: subject kind: (.json.get data "kind")
-    fk: (.json.get data "from.kind") fl: (.json.get data "from.login") scope: (.json.get data "from.scope") reply: (.json.get data "reply_to") passes: (.json.get data "passes") undecided: (.json.get data "undecided")})`,
-   {type:'room.message',seq:msgs.reduce((a,r)=>Math.min(a,r.seq),Infinity)}):[];
+  // Only what can take care of one: a reply, a question passed on, a person's own words.
+  const after=msgs.length?db.find<{seq:number,ts:number,room:string,kind:string,from_kind:string,from_login:string|null,from_scope:string|null,reply_to:number|null,passes:number|null,undecided:number}>('message',
+   {seq:gt(msgs.reduce((a,r)=>Math.min(a,r.seq),Infinity)),...raw('(or (not (nil? reply_to)) (not (nil? passes)) (== from_kind "person"))')},
+   {cols:['seq','ts','room','kind','from_kind','from_login','from_scope','reply_to','passes','undecided']})
+   .map(x=>({seq:x.seq,ts:x.ts,subject:x.room,kind:x.kind,fk:x.from_kind,fl:x.from_login??'',scope:x.from_scope??'',reply:x.reply_to,passes:x.passes,undecided:x.undecided})):[];
   const later=(m:Map<string,number[]>,room:string,seq:unknown)=>m.get(`${room} ${seq}`)??[];
   const add=(m:Map<string,number[]>,room:string,seq:unknown,v:number)=>{const k=`${room} ${seq}`;const l=m.get(k);if(l)l.push(v);else m.set(k,[v])};
   // replies: a reply to a message (the lead's own word under it, not given as its answer, is none); passes: the lead put it to a person
@@ -273,7 +298,6 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   async snapshot(who:Who){
    if(who.kind==='person')await Promise.race([access.prepare(who),new Promise(r=>setTimeout(r,2500))]);
    const day=dayStart();
-   const work=cards(raw('(or (in state @live) (> ended_at @recent))',{live:['open','assigned','waiting'],recent:now()-recentMs}),{order:[['id','desc']],limit:1000});
    // paused: an operator turned the project off (HUB.md, Projects on and off).
    const projects=activeProjects().map(p=>({repo:p.full_name,paused:p.paused===1}));
    const online=db.find<{agents:number}>('node',{online:1},{cols:['agents']});
@@ -282,8 +306,28 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const used=db.find<{input_tokens:number,output_tokens:number,cost_usd:number}>('attempt',raw('(or (>= assigned_at @day) (>= ended_at @day) (nil? ended_at))',{day}),
     {cols:['input_tokens','output_tokens','cost_usd']});
    const usage={input_tokens:used.reduce((s,a)=>s+a.input_tokens,0),output_tokens:used.reduce((s,a)=>s+a.output_tokens,0),cost_usd:round6(used.reduce((s,a)=>s+a.cost_usd,0))};
-   return {viewer:viewer(who,projects),agents,today:{since:day,done:today.done,...usage},work:work.map(c=>({...c,column:column(c.state)})),
+   // No task cards: each view asks for the ones it shows (work.list); the counts the navigation shows come here.
+   return {viewer:viewer(who,projects),agents,today:{since:day,done:today.done,...usage},counts:counts(),
     projects,rooms:roomList(who),waiting:needs(who)};
+  },
+  /** Every room the viewer may read, settled ones too (the Rooms view: the snapshot has the live ones). */
+  rooms(who:Who){
+   return roomList(who,{all:true});
+  },
+
+  /**
+   * Task cards for a view (work.list): the live ones, those ended in the last week (recent), one project's
+   * (repo), one item's (repo and number), or by id; newest first, at most limit (1000).
+   */
+  /** The counts the navigation shows (work.counts), asked again by a board as tasks move. */
+  counts,
+  work(q:{live?:boolean,recent?:boolean,repo?:string,number?:number,ids?:number[],limit?:number}){
+   const live=['open','assigned','waiting'];
+   const where:Where={...q.repo?{repo:ci(q.repo)}:{},...q.number!==undefined?{number:q.number}:{},...q.ids?{id:oneOf(q.ids)}:{}};
+   if(q.live&&q.recent)Object.assign(where,raw('(or (in state @live) (> ended_at @recent))',{live,recent:now()-recentMs}));
+   else if(q.live)where.state=oneOf(live);
+   else if(q.recent)where.ended_at=gt(now()-recentMs);
+   return cards(where,{order:[['id','desc']],limit:Math.min(1000,Math.max(1,q.limit??1000))}).map(c=>({...c,column:column(c.state)}));
   },
 
   // One task: its card, attempts, public history and subtasks for anyone; its thread,

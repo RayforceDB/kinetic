@@ -1,5 +1,5 @@
 import * as L from "lucide-react";
-import { signInUrl, useHub } from "../hub";
+import { signInUrl, useCards, useHub } from "../hub";
 import { ago } from "../format";
 import { taskPath } from "../route";
 import { Empty, Link, Section, useTick, WaitingItem } from "../ui";
@@ -9,6 +9,9 @@ import { Empty, Link, Section, useTick, WaitingItem } from "../ui";
 export function WaitingView() {
   useTick();
   const s = useHub();
+  // The tasks waiting on a person, and those the entries speak of.
+  useCards(s.session.user ? { live: true } : null);
+  useCards(s.waiting.some((w) => w.task !== null) ? { ids: [...new Set(s.waiting.flatMap((w) => (w.task !== null ? [w.task] : [])))] } : null);
   const held = [...s.work.values()].filter((c) => c.state === "waiting");
   const groups: [string, typeof s.waiting][] = [
     ["Approvals to decide", s.waiting.filter((w) => w.kind === "approval")],

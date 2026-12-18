@@ -299,6 +299,22 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(method==='auth')return authenticate(ws,params);
   if(method==='subscribe')return subscribe(ws,params);
   if(method==='snapshot')return snapshot(p);
+  // Task cards for one view of the board (board.ts, work): the snapshot carries none.
+  // Every room the viewer may read (the Rooms view): the snapshot carries the live ones only.
+  if(method==='rooms.list'){
+   if(!check['rooms.list'](params)||!options.board)throw new Refused('invalid','rooms.list takes no arguments');
+   const w=who(p);
+   return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({rooms:options.board!.rooms(w)}));
+  }
+  if(method==='work.counts'){
+   if(!check['work.counts'](params)||!options.board)throw new Refused('invalid','work.counts takes no arguments');
+   return options.board.counts();
+  }
+  if(method==='work.list'){
+   const r=check['work.list'](params);
+   if(!r||!options.board)throw new Refused('invalid','work.list takes {live?, recent?, repo?, number?, ids?, limit?}');
+   return {work:options.board.work(r)};
+  }
   if(method==='task.get'){
    const r=check['task.get'](params);
    if(!r||!options.board)throw new Refused('invalid','task.get takes {task}');

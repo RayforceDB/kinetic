@@ -3,7 +3,7 @@ import { PersonNodes } from "./nodes";
 import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { callWhenLive, useHub } from "../hub";
+import { callWhenLive, useCards, useHub, weekCards } from "../hub";
 import { ago, cost, span, tokens, mainModel, modelShares } from "../format";
 import { taskPath } from "../route";
 import type { Message, Usage } from "../types";
@@ -31,7 +31,9 @@ export function People() {
   useTick();
   const { work, lead, leadWho, session } = useHub();
   const list = useJson<{ items: Contributor[] }>("/api/v1/contributors?limit=100");
-  const cards = [...work.values()];
+  // Who works now and the agents of the week's tasks: the week's cards.
+  useCards({ live: true, recent: true });
+  const cards = weekCards(work);
   const live = new Map<string, typeof cards>();
   for (const c of cards) if (c.live?.login) live.set(c.live.login, [...(live.get(c.live.login) ?? []), c]);
   const kinds = new Map<string, number>();
@@ -108,6 +110,7 @@ export function Person({ login }: { login: string }) {
     callWhenLive<{ messages: Message[] }>("messages.by", { login, limit: 30 }).then((r) => !off && setMessages(r.messages)).catch(() => !off && setMessages([]));
     return () => { off = true; };
   }, [login, status === "live"]);
+  useCards({ live: true });
   const now = [...work.values()].filter((c) => c.live?.login?.toLowerCase() === login.toLowerCase());
   return (
     <div className="page">

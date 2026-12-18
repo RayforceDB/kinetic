@@ -108,7 +108,8 @@ export type Snapshot = {
     viewer: Viewer;
     agents: { agents: number; nodes: number };
     today: { since: number; done: number } & Usage;
-    work: Card[];
+    /** Tasks by state: the cards themselves each view asks for (work.list). */
+    counts: Counts;
     projects: { repo: string; paused?: boolean }[];
     rooms: RoomInfo[];
     waiting: Waiting[];
@@ -259,3 +260,9 @@ export type Recommendation = {
   decided_by: { login?: string; token?: string } | null; items: number; last_at: number | null; created_at: number; updated_at: number;
   said_on: { task: number; number: number; retro_cost: { tasks: number; tokens: number; cost_usd: number } }[];
 };
+
+/** Tasks by state on the hub and per project (lowercase repo): to do, doing, waiting on a person, done in the last week, and who works now. */
+export type CountRow = { todo: number; doing: number; waiting: number; done: number; working: string[] };
+export type Counts = CountRow & { by_repo: Record<string, CountRow> };
+/** Which task cards a view asks for (work.list). */
+export type WorkQuery = { live?: boolean; recent?: boolean; repo?: string; number?: number; ids?: number[]; limit?: number };
