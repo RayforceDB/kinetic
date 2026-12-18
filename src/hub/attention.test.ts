@@ -3,6 +3,7 @@ import {codes} from '../shared/bus';
 import {fakeGitHub,startHub,type StartedHub} from './testing';
 import {RoomError} from './rooms';
 import {like} from './rdb';
+import {createToken} from './tokens';
 
 // Rooms and attention (HUB.md, Rooms and approvals; design/room-first.md F): one room per item,
 // rooms that settle when their work is over, unread counts and "Needs you" that hold only what
@@ -271,5 +272,29 @@ test('topics: in an item\'s room a person or the lead posts into a task\'s topic
   await expect(maint.request('room.post',{room,text:'x',task:String(other)})).rejects.toMatchObject({code:codes.params});
   await expect(maint.request('room.post',{room:'#lobby',text:'x',task:String(id)})).rejects.toMatchObject({code:codes.params});
   await expect(h.tool(lead,'room_post',{room,text:'x',task:String(other)})).rejects.toThrow('not a task on');
+ }finally{await h.stop()}
+});
+
+test('Needs you: whoever asked withdraws their question by answering it; the lead\'s comment under a question is no answer',async()=>{
+ const {h,people}=await world();
+ try{
+  const boss=await h.board(people.boss),lead=createToken(h.db,'morsel',Date.now(),'lead');
+  const needs=async()=>(await boss.request('needs.list')).needs.map((n:any)=>n.text);
+  // As RayforceDB/rayforce#2334: the lead asks the operators to place a hold, then places it itself.
+  const asked=await h.tool(lead,'ask',{who:'operators',room,text:'Can you place a hold on #27?',wait_seconds:0});
+  expect(await needs()).toEqual(['Can you place a hold on #27?']);
+  // Its comment under its own question is more context, not a withdrawal (lead-first.test.ts); its answer withdraws it.
+  await h.tool(lead,'room_post',{room,reply_to:asked.question,text:'No action needed: I placed the hold myself.'});
+  expect(await needs()).toEqual(['Can you place a hold on #27?']);
+  await h.tool(lead,'room_post',{room,kind:'answer',reply_to:asked.question,text:'No action needed: I placed the hold myself.'});
+  expect(await needs()).toEqual([]);
+  // A maintainer's question to the operators: the lead's comment under it is not an answer, so it still waits.
+  const maint=await h.board(people.maint);
+  const q=(await maint.request('room.post',{room,kind:'question',text:'@operators may this go to main?'})).seq;
+  await h.tool(lead,'room_post',{room,reply_to:q,text:'I would say yes, but this is the operators\' call.'});
+  expect(await needs()).toEqual(['@operators may this go to main?']);
+  // The maintainer takes it back by replying to it.
+  await maint.request('room.post',{room,reply_to:q,text:'Never mind: CONTRIBUTING.md says main.'});
+  expect(await needs()).toEqual([]);
  }finally{await h.stop()}
 });

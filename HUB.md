@@ -1234,7 +1234,10 @@ part of every handoff. Operators and the lead may create more rooms
   empty): approvals they may decide, questions put to them and messages that
   mention them, each with its room, task and item. An entry leaves when it is
   answered, decided or dismissed (`needs.dismiss {seq}`, for that person
-  only); a mention also once they wrote in its room after it. Questions and
+  only); a mention also once they wrote in its room after it. Whoever asked a
+  question withdraws it, or says it is settled, by answering it themselves
+  (`kind: answer`, `reply_to` it): the lead's plain message under a question
+  is more context, and the question stays. Questions and
   mentions of the last 30 days are listed. Operators get the same list, not
   every room.
 - **Asking a person** is explicit: `room.ask {room, who, text, options?}` on
@@ -2777,7 +2780,10 @@ request or on the draft revisions it published, asked for changes at an
 earlier head: the head moved, and nothing of that role approved since, so its
 findings stand; a result of another role, or one that says `comment`, does not
 answer them. `tasks` names them; give the role again at this head, with the
-findings as context, and the blocker goes when it approves), `verdict-unclear` (a role the
+findings as context, and the blocker goes when it approves. A role that no
+longer exists for the repository cannot be given again: an approval at this
+head, ended after its findings, by a role that reads and exists (give `review`
+with them as context) takes them over), `verdict-unclear` (a role the
 rules want ended at this head with `VERDICT: comment`: it cannot tell),
 `verdict-missing` (a role the rules want ended at this head with no `VERDICT`
 line at all, so whether it approves is unknown), `running` (Kinetic's work at

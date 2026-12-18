@@ -39,9 +39,10 @@ test('overlaps hold auto-fill back only against a live writer: an open draft wit
   issue(gh,6,'Has a draft');issue(gh,7,'Same file, no writer on #6');
   await h.hub.start();
   const c=await h.connect(h.pairNode({login:'alice',id:7}));
-  // #6 gets a draft touching src/a.ts while alice's only agent is busy with it.
-  await c.request('ready',{agents:1,projects:'all',drafts:true});
+  // #6 gets a draft touching src/a.ts while alice's only agent is busy with it: given before the agent is free,
+  // so auto-fill cannot take the free agent for #6 first.
   await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'A person asked.',trivial:true});
+  await c.request('ready',{agents:1,projects:'all',drafts:true});
   await finish(c,'Fixed.',diff('src/a.ts','export const a=1;','export const a=2;'));
   await h.hub.publish.idle();
   // Free again: auto-fill triages #7, which plans to touch the same file.

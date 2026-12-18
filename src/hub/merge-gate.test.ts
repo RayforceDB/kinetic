@@ -224,3 +224,36 @@ test('a hold on the hub: pr_status shows it, item_merge refuses it, an operator 
   expect(writes(gh)).toEqual([`PUT /repos/${repo}/pulls/27/merge`]);
  }finally{await h.stop()}
 });
+
+test('#2995: findings of a role that no longer exists are taken over by an approval at this head of a role that exists, given after them',async()=>{
+ const {gh,h,c}=await world();
+ try{
+  h.hub.coord.defineRole('design-review','Review the design.');
+  const first=await run(h,c,'design-review',A,'The retry loops forever on a closed socket.\nVERDICT: changes');
+  await moveHead(h,gh,B);
+  // While the role exists only it answers its findings: another role approving at B does not.
+  await run(h,c,'verify',B,'The retry stops on a closed socket.\nVERDICT: approve');
+  let s=await h.hub.prs.get(repo,27,true);
+  expect(kinds(s)).toEqual(['findings-unresolved']);
+  expect(s.blockers[0].detail).not.toContain('no longer exists');
+  // The role is removed: it can never be given again, so verify's approval at B, ended after the findings, takes them over.
+  h.hub.coord.removeRole('design-review');
+  s=await h.hub.prs.get(repo,27,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
+  // At a newer head nothing approves yet: the findings stand again, and the blocker says how they are taken over.
+  const C='c'.repeat(40);
+  gh.checkRuns.set(C,[{name:'ci',status:'completed',conclusion:'success'}]);
+  await moveHead(h,gh,C);
+  s=await h.hub.prs.get(repo,27,true);
+  expect(kinds(s)).toEqual(['findings-unresolved']);
+  expect(s.blockers[0]).toMatchObject({tasks:[first]});
+  expect(s.blockers[0].detail).toContain(`design-review no longer exists for ${repo}`);
+  // A comment is no approval; a review's approval at C is.
+  await run(h,c,'verify',C,'Could not run it.\nVERDICT: comment');
+  s=await h.hub.prs.get(repo,27,true);
+  expect(kinds(s)).toEqual(['findings-unresolved']);
+  await run(h,c,'review',C,'The retry stops on a closed socket; checked with the probe.\nVERDICT: approve');
+  s=await h.hub.prs.get(repo,27,true);
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
+ }finally{await h.stop()}
+});

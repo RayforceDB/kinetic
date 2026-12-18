@@ -5,6 +5,21 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Findings of a role that no longer exists no longer block a merge for
+  good.** A role that asked for changes at an earlier head kept the pull
+  request from merging (`findings-unresolved`) until a result of that same
+  role approved, so when the role was removed (RayforceDB/rayforce#2995:
+  `design-review`) nothing could ever answer it and the lead had to ask the
+  operators. Now an approval at the current head, ended after those
+  findings, by a role that reads and exists takes them over, and the
+  blocker says so; while the role exists only it answers its findings.
+- **How the lead withdraws its own question is said where it posts.** The
+  lead's plain reply under its own question ("no action needed, I placed
+  the hold myself") is more context, so the question stayed on the
+  operators' "Needs you". `room_post` and HUB.md now say it: answer it
+  yourself (`kind: answer`, `reply_to` it) to withdraw it or say it is
+  settled.
+
 - **A draft blocked by another fix says so, and a confirmed partial legacy
   pull request can be corrected.** `draft_status` answered `ready: true`
   for a draft whose publication was then refused as `fixed-elsewhere`,

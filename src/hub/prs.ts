@@ -266,11 +266,19 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    against.push({role:r.t.role,task:String(r.t.id),state:'done',verdict:'changes',by:by(r.t.id),ref:r.t.ref,current:true,stale:false,url:r.t.comment_url});
   // Findings that do not go away with the head: per role, its latest result that decided (approve or
   // changes); when that asked for changes at an earlier head, nothing of the role approved since.
-  const unresolved:{role:string,task:string,where:string}[]=[];
+  // A role that no longer exists for the repository (removed, or a project's role gone) cannot be given
+  // again, so its findings would stand for good: an approval at this head, ended after them, by a role
+  // that reads and exists takes them over (the lead gives it with those findings as context).
+  const unresolved:{role:string,task:string,where:string,retired:boolean}[]=[];
+  const exists=(role:string)=>!!coord.role(role,repo);
   for(const role of new Set(reads.map(r=>r.t.role))){
    const last=reads.filter(r=>r.t.role===role&&['approve','changes'].includes(verdict(r.t)??''))
     .sort((a,b)=>(a.t.ended_at??0)-(b.t.ended_at??0)||a.t.id-b.t.id).at(-1);
-   if(last&&!last.atHead&&verdict(last.t)==='changes')unresolved.push({role,task:String(last.t.id),where:last.where});
+   if(!last||last.atHead||verdict(last.t)!=='changes')continue;
+   const retired=!exists(role);
+   if(retired&&reads.some(r=>r.atHead&&r.t.role!==role&&verdict(r.t)==='approve'&&exists(r.t.role)
+    &&((r.t.ended_at??0)>(last.t.ended_at??0)||((r.t.ended_at??0)===(last.t.ended_at??0)&&r.t.id>last.t.id))))continue;
+   unresolved.push({role,task:String(last.t.id),where:last.where,retired});
   }
   // A required role's current result passes on an explicit VERDICT: approve; changes asks for changes and
   // comment cannot tell, whatever the role. Without a VERDICT line it passes only as a change: a result
@@ -289,7 +297,11 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    else if(v!=='approve'&&!write)unread.push(name);
   }
   if(against.length)blockers.push({kind:'verdict-changes',detail:`Kinetic ${against.map(x=>`${x.role} (task ${x.task})`).join(', ')} asked for changes at this head`,tasks:against.map(x=>x.task)});
-  if(unresolved.length)blockers.push({kind:'findings-unresolved',detail:`Kinetic ${unresolved.map(x=>`${x.role} (task ${x.task}, at ${x.where})`).join(', ')} asked for changes at an earlier head, and no result of ${unresolved.length===1?'that role':'those roles'} approved since: the findings stand until a review at this head approves (item_give the role again with the findings as context)`,tasks:unresolved.map(x=>x.task)});
+  if(unresolved.length){
+   const gone=unresolved.filter(x=>x.retired).map(x=>x.role);
+   blockers.push({kind:'findings-unresolved',detail:`Kinetic ${unresolved.map(x=>`${x.role} (task ${x.task}, at ${x.where})`).join(', ')} asked for changes at an earlier head, and no result of ${unresolved.length===1?'that role':'those roles'} approved since: the findings stand until a review at this head approves (item_give the role again with the findings as context)`
+    +(gone.length?`. ${gone.join(', ')} no longer ${gone.length===1?'exists':'exist'} for ${repo}: an approval at this head by a role that exists (review, given with ${gone.length===1?'its':'their'} findings as context) takes ${gone.length===1?'its':'their'} findings over`:''),tasks:unresolved.map(x=>x.task)});
+  }
   if(unclear.length)blockers.push({kind:'verdict-unclear',detail:`Kinetic ${unclear.join(', ')} could not tell at this head (VERDICT: comment); the rules want an approval`});
   if(unread.length)blockers.push({kind:'verdict-missing',detail:`Kinetic ${unread.join(', ')} finished at this head without a VERDICT line, so whether it approves is unknown: run the role again (task_reopen), and if it keeps happening make its role prompt ask for VERDICT: approve, changes or comment as the last line`});
   const inFlight=running.filter(x=>x.current);
