@@ -44,6 +44,9 @@ export function speakerOf(from: { kind: string; login?: string; task?: number; n
   if (from.kind === "agent") return { kind: "agent", ...(from.login ? { login: from.login } : {}), ...(from.task ? { task: from.task } : {}) };
   if (from.kind === "person") return { kind: "person", login: from.login ?? "?" };
   const name = from.name ? { name: from.name } : {};
+  // A rule's notes (before 1.11.9 sent as the lead's: no token has a space in its name) and the hub's own sent as an
+  // operator's (autofill, the pipeline): the hub's. A lead token named hub stays the lead.
+  if (from.name?.startsWith("rule ") || (from.name === "hub" && from.scope === "operator")) return { kind: "hub" };
   if (from.scope === "operator") return { kind: "operator", ...name };
   if (from.scope === "lead") return { kind: "lead", ...name, ...(typeof from.github === "string" && GITHUB_LOGIN.test(from.github) ? { github: from.github } : {}) };
   if (from.name === "hub") return { kind: "hub" };
