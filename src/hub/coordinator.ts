@@ -2,7 +2,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
-import {consolidationText,draftById,latestRevision,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
+import {consolidationText,creditedFor,creditSourcesOf,creditSourcesText,draftById,latestRevision,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {kindOf} from './catalog';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
@@ -785,6 +785,13 @@ export function coordinator(store:Store,origin?:string){
    const marked=t.parent===null&&t.kind==='issue'&&t.draft!=null?draftById(db,t.draft):null,mark=marked?pinned(db,marked):null;
    if(mark){
     const text=consolidationText(marked!.repo,mark);
+    assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
+   }
+   // A published draft with a credit selection not credited yet (draft_credit_sources): its reviews check coverage of
+   // those sources, which draft_credit then credits.
+   const cs=marked?.state==='published'&&reviewsDraft(t)?creditSourcesOf(db,marked.id):null;
+   if(cs&&t.id>cs.after_task&&!creditedFor(db,cs)){
+    const text=creditSourcesText(marked!.repo,cs);
     assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
    }
    // One frame carries it: a review of a draft starts afresh without what an earlier attempt changed (a
