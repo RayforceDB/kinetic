@@ -2,7 +2,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
-import {latestRevision,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
+import {consolidationText,draftById,latestRevision,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {kindOf} from './catalog';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
@@ -779,6 +779,13 @@ export function coordinator(store:Store,origin?:string){
      const text=`## Acceptance criteria (from triage, task ${tr.id})\n\n${accept.map(c=>`- ${c}`).join('\n')}\n\nA writer works to these; a review checks the change against each and says which hold.`;
      assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
     }
+   }
+   // A draft marked as a consolidation (draft_consolidate): the pull requests it replaces and their pinned heads, which
+   // its writers carry and its reviews check.
+   const marked=t.parent===null&&t.kind==='issue'&&t.draft!=null?draftById(db,t.draft):null,mark=marked?pinned(db,marked):null;
+   if(mark){
+    const text=consolidationText(marked!.repo,mark);
+    assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
    }
    // One frame carries it: a review of a draft starts afresh without what an earlier attempt changed (a
    // review leaves no changes), then the oldest journal entries go. Still too large, assignTo ends the task.

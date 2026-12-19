@@ -26,7 +26,9 @@ import {ci,ne,type Rdb} from './rdb';
 //   lead is asked, then people), or while a question to people waits there.
 // - Auto-publish. draft.ready (every required review approved the current revision): the hub publishes it
 //   itself, as draft_publish does, unless the draft is held (draft_hold), the project sets autopublish off
-//   or the hub runs with KINETIC_HUB_AUTOPUBLISH=off. A draft whose rules require no review is the lead's.
+//   or the hub runs with KINETIC_HUB_AUTOPUBLISH=off. A draft whose rules require no review is the lead's, and so
+//   is the first publication of a draft marked as a consolidation (draft_consolidate): on draft.ready, on release
+//   from a hold and at start alike, the lead publishes it with its sources (draft_publish supersedes).
 // - Reviews of people's pull requests delivered. A read role's result on a person's pull request is posted
 //   there as one review from the App (COMMENT, or REQUEST_CHANGES where the project says so), marked as
 //   Kinetic's automated review, once per head (review_post, and a marker in its body GitHub keeps).
@@ -48,10 +50,12 @@ type Publisher={publishDraft:(repo:string,number:number,why:string,by:Record<str
  refreshed:(d:Draft)=>Promise<({base_sha:string}&Merged)|null>};
 
 // Whether the hub publishes a ready draft itself (the hub's own switch aside): the project's autopublish on, the
-// project active, and every role its rules require approved the current revision. draft.ready says it (autopublish),
-// so the lead knows the event needs nothing from it; otherwise the lead decides.
-export function willAutopublish(db:Rdb,repo:string,s:{ready:boolean,required_roles:string[],verdicts:{role:string,verdict:string|null,current:boolean}[]}){
+// project active, every role its rules require approved the current revision, and it is not the first publication of
+// a consolidation (drafts.ts, pinned). draft.ready says it (autopublish), so the lead knows the event needs nothing
+// from it; otherwise the lead decides.
+export function willAutopublish(db:Rdb,repo:string,s:{ready:boolean,state?:string,consolidation?:unknown,required_roles:string[],verdicts:{role:string,verdict:string|null,current:boolean}[]}){
  if(!s.ready||!s.required_roles.length||isPaused(db,repo)||!settingsOf(db,repo).autopublish)return false;
+ if(s.consolidation&&s.state==='open')return false;
  return s.required_roles.every(r=>s.verdicts.some(v=>v.current&&v.verdict==='approve'&&v.role===r));
 }
 
@@ -245,8 +249,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
     ...r.pull_url?{pull_url:r.pull_url}:{},...r.kind?{kind:r.kind}:{},...r.sha?{sha:r.sha}:{},...r.error?{error:r.error}:{},by:hub},false));
   }catch(e){
    const error=String((e as Error)?.message??e).slice(0,300);
-   // Refused because something changed since draft.ready (a hold, a new task): nothing to report.
-   if(e instanceof Refused&&/is not ready at revision/.test(error))return;
+   // Refused because something changed since draft.ready (a hold, a new task, a consolidation mark): nothing to report.
+   if(e instanceof Refused&&/is not ready at revision|is marked as a consolidation/.test(error))return;
    store.write(emit=>{
     emit('action.autopublish',subject,{repo:d.repo,number:d.number,draft:d.id,revision:s.revision,why,published:false,error,by:hub},false);
     say(emit,d.repo,d.number,`The hub could not publish revision ${s.revision} of this draft by itself: ${error}. @lead: this needs a decision (publish it with draft_publish once settled, or hold it with draft_hold).`);
