@@ -10,6 +10,7 @@ import {isWriter,type Rules} from './rules';
 import type {Emit,Store} from './store';
 import {draftById,draftOfPull,draftRoom,eventsOf,latestRevision,liveDraft,parseCi,type Draft,type Drafts} from './drafts';
 import {ci as caseless,ne,oneOf,raw} from './rdb';
+import {plainQuestion,type PlainChoice} from './plain';
 
 // Rounds from GitHub (HUB.md, Reviews and checks on a draft's pull request): what people and the
 // pipeline say about a draft's pull request comes back into the draft as a fix round.
@@ -41,6 +42,10 @@ import {ci as caseless,ne,oneOf,raw} from './rdb';
 // project.ci_failed subject OWNER/REPO, data {repo, branch, sha, failing, question}
 
 export const REVIEW_TRIGGER='pull_request.reviewed',CHECKS_TRIGGER='checks.failed';
+// How many times the hub re-runs the jobs of one head that never got a runner before it asks people.
+export const maxReruns=2;
+// What GitHub says when a job never ran on a runner, or lost it: not the code's failure.
+const noRunner=/not acquired by runner|lost communication with the server|runner has received a shutdown signal|no runner (?:was )?(?:available|found)/i;
 const maxThreads=30,maxComments=10,commentClip=1500,reviewClip=3000,maxChecks=5,summaryClip=1500,logLines=80,logClip=4000,logRead=64*1024,replyClip=1000;
 
 type Comment={author:string,body:string,url:string|null};
@@ -50,7 +55,9 @@ export type CheckFinding={kind:'check',label:string,name:string,conclusion:strin
 export type Finding=ThreadFinding|ReviewFinding|CheckFinding;
 // logs: whether the failed jobs' logs were read (read), the App may not read them (denied), or none were Actions jobs (none).
 export type Findings={items:Finding[],pull:number,url:string,head:string,logs?:'read'|'denied'|'none',omitted?:number};
-export type Ci={head:string,state:'failing'|'fixing'|'verified'|'fix-failed',since:number,round?:number,fix_head?:string,failed_head?:string,failing?:string[],question?:number,reason?:string};
+// rerun: GitHub never ran the failed jobs (no runner took them) and the hub re-ran them at head; prev is the state it came from.
+export type Ci={head:string,state:'failing'|'fixing'|'verified'|'fix-failed'|'rerun',since:number,round?:number,fix_head?:string,failed_head?:string,failing?:string[],question?:number,reason?:string,
+ prev?:'failing'|'fixing',reruns?:number};
 type RoundRow={id:number,draft:number,task:number,kind:'review'|'checks',pull:number,head:string,findings:string,state:'open'|'made'|'pushed'|'dropped',revision:number|null,sha:string|null,result:string|null};
 export type Outcome={label:string,state:'addressed'|'declined'|'unreported',text:string|null};
 
@@ -138,10 +145,11 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
  const headOf=(repo:string,number:number)=>db.get<{head:string|null}>('item',{repo:caseless(repo),number,kind:'pr'},{cols:['head']})?.head??null;
  const liveWriter=(d:Draft)=>coord.liveTasks(d.repo,d.number).find(t=>isWriter(t.role))??null;
  const roundOf=(task:number)=>db.get<RoundRow>('draft_round',{task});
- const say=(emit:Emit,d:Draft,text:string,x:{kind?:'note'|'question',mentions?:string[],task?:number}={})=>{
+ const say=(emit:Emit,d:Draft,text:string,x:{kind?:'note'|'question',mentions?:string[],task?:number,options?:PlainChoice[]}={})=>{
   const room=draftRoom(db,d)!;
   createRoom(emit,store,room,false);
-  return emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:x.kind??'note',text,mentions:x.mentions??[],...x.kind==='question'?leadFirst(o.leadFirst?.()??0,store.now()):{},...x.task!==undefined&&itemOf(room)?{task:x.task}:{}},false);
+  return emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:x.kind??'note',text,mentions:x.mentions??[],...x.options?.length?{options:x.options}:{},
+   ...x.kind==='question'?leadFirst(o.leadFirst?.()??0,store.now()):{},...x.task!==undefined&&itemOf(room)?{task:x.task}:{}},false);
  };
  const setCi=(emit:Emit,d:Draft,ci:Ci)=>{
   db.update('draft',{id:d.id},{ci:JSON.stringify(ci),updated_at:store.now()});
@@ -231,6 +239,75 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   out.forEach((x,i)=>{x.label=`C${i+1}`});
   return {items:out,pull,url:d.pull_url!,head,logs};
  }
+ // The failed checks at head when every one of them is an Actions job GitHub never ran (no runner took it, or the
+ // runner went away): [{id, name, url, why}]; null when any failure may be the code's (or GitHub cannot say).
+ async function runnerFailures(d:Draft,head:string):Promise<{id:number,name:string,url:string|null,why:string}[]|null>{
+  try{
+   const r=await items().call(d.repo,'GET',`/commits/${head}/check-runs?per_page=100`);
+   const runs=(Array.isArray(record(r.body)?.check_runs)?(r.body as any).check_runs as any[]:[]).filter(c=>failing.has(String(c?.conclusion)));
+   if(!runs.length||runs.length>maxChecks)return null;
+   const out:{id:number,name:string,url:string|null,why:string}[]=[];
+   for(const c of runs){
+    if(record(c.app)?.slug!=='github-actions'||!Number.isSafeInteger(c.id))return null;
+    let why:string|null=null;
+    const a=await items().call(d.repo,'GET',`/check-runs/${c.id}/annotations`);
+    if(a.status===200)for(const x of Array.isArray(a.body)?a.body as any[]:[])if(typeof x?.message==='string'&&noRunner.test(x.message)){why=x.message.trim().slice(0,300);break}
+    if(!why){
+     const j=await items().call(d.repo,'GET',`/actions/jobs/${c.id}`);
+     const job=j.status===200?record(j.body):null;
+     if(job&&job.status==='completed'&&!job.runner_name&&!(Array.isArray(job.steps)&&job.steps.length))why='the job never started on a runner';
+    }
+    if(!why)return null;
+    out.push({id:c.id,name:String(c.name??'check').slice(0,200),url:typeof c.html_url==='string'?c.html_url:null,why});
+   }
+   return out;
+  }catch(e){log({level:'warn',job:'pull-rounds',repo:d.repo,head,error:String((e as Error)?.message??e).slice(0,200)});return null}
+ }
+ // Jobs GitHub never ran at head: the hub re-runs them (at most maxReruns times for the head) instead of giving a
+ // round, and asks people in plain words when it may not or the re-runs did not help. True when it took care of it.
+ async function rerunNoRunner(d:Draft,sha:string,ci:Ci|null,failingNames:string[]):Promise<boolean>{
+  const jobs=await runnerFailures(d,sha);
+  if(!jobs)return false;
+  const same=ci?.head===sha?ci:null,tries=same?.reruns??0;
+  const prev:'failing'|'fixing'=same?.state==='rerun'?same.prev??'failing':ci?.state==='fixing'&&ci.fix_head===sha?'fixing':'failing';
+  const base:Ci={...same??(prev==='fixing'?ci!:{}),head:sha,state:'rerun',since:store.now(),failing:failingNames,prev,reruns:tries} as Ci;
+  const list=jobs.map(j=>`${j.name}${j.url?` (${j.url})`:''}`).join(', ');
+  if(tries<maxReruns){
+   const refused:{id:number,status:number}[]=[];
+   for(const j of jobs){
+    const r=await items().call(d.repo,'POST',`/actions/jobs/${j.id}/rerun`);
+    if(r.status<200||r.status>=300)refused.push({id:j.id,status:r.status});
+   }
+   if(!refused.length){
+    store.write(emit=>{
+     emit('draft.rerun',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,head:sha,attempt:tries+1,jobs:jobs.map(j=>({id:j.id,name:j.name,why:j.why}))},false);
+     setCi(emit,d,{...base,reruns:tries+1});
+     say(emit,d,`GitHub did not run ${list} on ${d.pull_url} at ${sha.slice(0,12)} (${jobs[0]!.why}): that is GitHub's runners, not the code. `+
+      `The hub re-ran ${jobs.length===1?'it':'them'} (attempt ${tries+1} of ${maxReruns}); no agent round is given for it.`);
+    });
+    return true;
+   }
+   const denied=refused.some(r=>r.status===403);
+   store.write(emit=>{
+    const q=askPlain(emit,d,{
+     happened:`GitHub did not run ${list} on ${d.pull_url} at ${sha.slice(0,12)}: ${jobs[0]!.why}. That is GitHub's runners, not the code, so no agent round would help.`,
+     need:denied?`Re-run ${jobs.length===1?'that job':'those jobs'} on GitHub (Re-run failed jobs on the check's page). The hub could not: its GitHub App may not re-run jobs; give it the Actions: Read and write permission to let it do this by itself.`
+      :`Re-run ${jobs.length===1?'that job':'those jobs'} on GitHub (Re-run failed jobs on the check's page): GitHub refused the hub's re-run (${refused.map(r=>r.status).join(', ')}).`,
+     options:[{label:'Re-ran it',detail:'The new run reports by itself; the hub goes on from its result.'},{label:'Leave it',detail:'Nothing more is done about these checks at this head.'}]});
+    setCi(emit,d,{...base,state:'fix-failed',question:q,reason:'no runner'});
+   });
+   return true;
+  }
+  store.write(emit=>{
+   const q=askPlain(emit,d,{
+    happened:`GitHub still did not run ${list} on ${d.pull_url} at ${sha.slice(0,12)} after the hub re-ran ${jobs.length===1?'it':'them'} ${tries} time${tries===1?'':'s'}: ${jobs[0]!.why}. That is GitHub's runners, not the code.`,
+    need:`Re-run ${jobs.length===1?'it':'them'} later on GitHub, or leave it if the checks the merge requires pass.`,
+    options:[{label:'Re-ran it',detail:'The new run reports by itself; the hub goes on from its result.'},{label:'Leave it',detail:'Nothing more is done about these checks at this head.'}]});
+   setCi(emit,d,{...base,state:'fix-failed',question:q,reason:'no runner'});
+  });
+  return true;
+ }
+
  // Whether every check at head has finished, as GitHub says now (a success heard while others still run is not the end).
  async function finished(d:Draft,head:string):Promise<boolean>{
   try{
@@ -265,10 +342,17 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   });
  }
 
- // Asks the project's maintainers and the operators about the draft's checks, once per state of them; the lead first (rooms.ts).
- function askAboutChecks(emit:Emit,d:Draft,text:string){
-  return say(emit,d,`@operators and the maintainers of ${d.repo}: ${text}`,{kind:'question',mentions:['operators','maintainers']}).seq;
+ // Asks the project's maintainers and the operators about the draft's checks, once per state of them, in plain
+ // words (plain.ts); the lead first (rooms.ts).
+ function askPlain(emit:Emit,d:Draft,q:{happened:string,need:string,options?:PlainChoice[]}){
+  return say(emit,d,plainQuestion({to:`@operators and the maintainers of ${d.repo}:`,...q,lead:'answer it yourself if you can decide it.'}),
+   {kind:'question',mentions:['operators','maintainers'],...q.options?{options:q.options}:{}}).seq;
  }
+ const checksChoices=(pull:string):PlainChoice[]=>[
+  {label:'Give another round',detail:`an agent tries again to fix the failing checks of ${pull}.`},
+  {label:'Re-ran the checks',detail:'you re-ran them on GitHub; the hub goes on from their result.'},
+  {label:'We fix it ourselves',detail:'no agent works on these checks; push your fix to the pull request.'},
+  {label:'Leave it',detail:'nothing more is done about these checks at this head.'}];
 
  // A rule's round: the draft's issue as rules see it, the trigger fired, the findings on each writer opened.
  async function fire(trigger:string,d:Draft,f:Findings,kind:'review'|'checks'){
@@ -312,20 +396,25 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   const pull=pullOf(d);
   const head=headOf(d.repo,pull);
   if(head&&head!==sha)return;
-  const ci=parseCi(d.ci) as Ci|null;
+  const was=parseCi(d.ci) as Ci|null;
+  // Re-run at this head: its new result counts as the first one, from the state before the re-run.
+  const ci:Ci|null=was?.state==='rerun'?{...was,state:was.prev??'failing'}:was;
   if(state==='failure'){
-   if(ci?.head===sha)return;
+   if(was?.head===sha&&was.state!=='rerun')return;
    // A fix round runs and its revision is not on the pull request yet: the head it makes is what is checked.
    if(ci?.state==='fixing'&&!ci.fix_head&&db.exists('draft_round',{id:ci.round??0,state:oneOf(['open','made'])}))return;
+   if(!isPaused(db,d.repo)&&await rerunNoRunner(d,sha,was,failingNames))return;
    if(ci?.state==='fixing'&&ci.fix_head===sha){
     store.write(emit=>{
-     const q=askAboutChecks(emit,d,`the checks of ${d.pull_url} still fail (${failingNames.join(', ')}) at ${sha.slice(0,12)}, the revision fix round ${ci.round} pushed for the failure at ${ci.head.slice(0,12)}. `+
-      'The hub gives one automatic round per failing head: decide whether to give another (draft_round from checks, or give the issue to fix on the board), fix it yourselves, or leave it.');
+     const q=askPlain(emit,d,{
+      happened:`an agent tried to fix the failing checks of ${d.pull_url} and pushed a change, but the checks still fail (${failingNames.join(', ')}). `+
+       'The hub gives one automatic try per failure, so it stops here.',
+      need:'decide what happens to these checks.',options:checksChoices(d.pull_url!)});
      setCi(emit,d,{...ci,head:sha,state:'fix-failed',failed_head:ci.head,failing:failingNames,question:q,since:store.now()});
     });
     return;
    }
-   store.write(emit=>setCi(emit,d,{head:sha,state:'failing',since:store.now(),failing:failingNames}));
+   store.write(emit=>setCi(emit,d,{head:sha,state:'failing',since:store.now(),failing:failingNames,...was?.head===sha&&was.reruns?{reruns:was.reruns}:{}}));
    if(isPaused(db,d.repo)||!rules.wants(d.repo,[CHECKS_TRIGGER]))return;
    const w=liveWriter(d);
    if(w){store.write(emit=>say(emit,d,`The checks of ${d.pull_url} fail at ${sha.slice(0,12)} (${failingNames.join(', ')}) while ${w.role} (task ${w.id}) writes the next revision: its revision is checked when it is pushed.`));return}
@@ -333,6 +422,16 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    if(!f.items.length)return;
    const opened=await fire(CHECKS_TRIGGER,d,f,'checks');
    if(opened.length)store.write(emit=>{const now=draftById(db,id)!;setCi(emit,now,{...(parseCi(now.ci) as Ci),state:'fixing',round:opened[0]!.round})});
+   return;
+  }
+  if(state==='success'&&was?.state==='rerun'&&was.head===sha){
+   if(!await finished(d,sha))return;
+   store.write(emit=>{
+    const now=parseCi(draftById(db,id)!.ci) as Ci|null;
+    if(now?.state!=='rerun'||now.head!==sha)return;
+    setCi(emit,d,{...now,state:'verified',failing:[],since:store.now()});
+    say(emit,d,`The checks of ${d.pull_url} pass at ${sha.slice(0,12)} after the hub re-ran the jobs GitHub had not run.`);
+   });
    return;
   }
   if(state==='success'&&ci?.state==='fixing'&&ci.fix_head===sha){
@@ -363,8 +462,11 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    if(r.kind==='review')say(emit,d,`Round ${r.id} (task ${task}) ${how==='done'?'made no revision':`ended (${how})`}: the hub replies in none of its review threads. Its report says what the agent found; the lead or a maintainer answers on ${d.pull_url}.`,{task});
    else{
     const ci=parseCi(d.ci) as Ci|null;
-    const q=askAboutChecks(emit,d,`fix round ${r.id} (task ${task}) for the failing checks of ${d.pull_url} at ${r.head.slice(0,12)} ${how==='done'?'made no revision (its report says whether the failure is in the code)':`ended (${how})`}. `+
-     'Decide whether to give another round, fix it yourselves, re-run the checks, or leave it.');
+    const q=askPlain(emit,d,{
+     happened:how==='done'
+      ?`an agent (task ${task}) looked at the failing checks of ${d.pull_url} and changed nothing: its report in this room says why, often that the failure is not in the code.`
+      :`the agent (task ${task}) fixing the failing checks of ${d.pull_url} stopped (${how}) without a change.`,
+     need:'decide what happens to these checks.',options:checksChoices(d.pull_url!)});
     if(ci&&ci.round===r.id)setCi(emit,d,{...ci,state:'fix-failed',question:q,reason:how==='done'?'no revision':how,since:store.now()});
    }
   });
@@ -456,6 +558,17 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    if(d&&typeof sha==='string')void serial(`draft:${d.id}`,()=>checks(d.id,sha,String(data.checks),Array.isArray(data.failing)?data.failing:[]));
   }else if(e.type==='item.branch_checks'){
    if(data.checks==='failure'&&typeof data.sha==='string')void serial(`project:${String(data.repo).toLowerCase()}`,async()=>branchFailed(data.repo,data.branch,data.sha,Array.isArray(data.failing)?data.failing:[]));
+  }else if(e.type==='room.message'&&typeof data.reply_to==='number'&&!data.undecided&&/^\s*give another round/i.test(String(data.choice??data.text??''))){
+   // Give another round, answered to the hub's question about a draft's checks by someone who decides it: given.
+   const i=itemOf(e.subject),d=i?liveDraft(db,i.repo,i.number):null,ci=d?parseCi(d.ci) as Ci|null:null;
+   if(!d||!i||ci?.question!==data.reply_to)return;
+   const from=record(data.from)??{},lead=from.kind==='lead'||from.kind==='brain';
+   const name=String(from.login??from.name??'someone');
+   void serial(`draft:${d.id}`,async()=>{
+    try{await api.give(d.repo,d.number,'checks',{why:`${name} answered "Give another round" to the hub's question about the checks (message ${data.reply_to})`,
+     who:{lead:lead&&from.scope==='lead',operator:!lead||from.scope==='operator',name},by:{token:name,scope:lead&&from.scope==='lead'?'lead':'operator'}})}
+    catch(err){store.write(emit=>say(emit,d,`${name} asked for another round on the checks of ${d.pull_url}, and the hub could not give it: ${String((err as Error)?.message??err).slice(0,300)}`))}
+   });
   }else if(e.type==='task.done'||e.type==='task.cancelled'||e.type==='task.abandoned'||e.type==='task.superseded'){
    const task=Number(e.subject);
    if(Number.isSafeInteger(task)&&roundOf(task))ended(task,e.type.slice('task.'.length));
@@ -465,7 +578,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   }
  });
 
- return {
+ const api={
   // draft_round: the lead (or an operator) gives a round on a draft's pull request by hand: from review
   // (the waiting threads, or those listed, and the reviews at its head) or from checks (the failed checks at
   // its head). Refused, with the reason, where the hub would not open it: no draft or no pull request yet,
@@ -504,5 +617,6 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   },
   idle:async()=>{while(work.size)await Promise.all([...work])},
  };
+ return api;
 }
 export type PullRounds=ReturnType<typeof pullRounds>;

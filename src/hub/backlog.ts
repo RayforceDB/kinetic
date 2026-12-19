@@ -77,7 +77,7 @@ export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:nu
 // Why an open item of an active project has no entry (HUB.md, Backlog, Accounted for): every open item is
 // either an entry or accounted for with one of these, never silently missing.
 export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'github-draft'|'draft-pull'|'chain-link'|'fixed-by'
- |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'blocked'|'planned'|'unclassified';
+ |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'unclassified';
 // ref: the item it is accounted to (the pull request that fixes an issue, the tip of a chain, a draft's issue).
 export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number};
 // The counts kept as excluded (before 1.8) for the reasons they named.
@@ -197,6 +197,18 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const dismissed=new Set(db.find<{seq:number}>('need_dismissed',{seq:oneOf(open)},{cols:['seq']}).map(r=>r.seq));
   return open.some(s=>!dismissed.has(s));
  }
+ // The first answer to a question in room: a reply not marked undecided, from a person or given as an answer
+ // (the lead's own word under it counts only as an answer), with who gave it and its text.
+ function answerTo(room:string,q:number):{who:string,text:string}|null{
+  for(const r of db.find<{seq:number,kind:string,from_kind:string,from_login:string|null,from_name:string|null,from_scope:string|null}>('message',{room,reply_to:q,undecided:0},
+   {order:'seq',cols:['seq','kind','from_kind','from_login','from_name','from_scope']})){
+   if(r.from_kind!=='person'&&r.kind!=='answer')continue;
+   const d=db.get<{data:string}>('event',{seq:r.seq},{cols:['data']});
+   const x=d?JSON.parse(d.data):{};
+   return {who:r.from_login??r.from_name??'someone',text:String(x.choice??x.text??'').replace(/\s+/g,' ').trim()};
+  }
+  return null;
+ }
  // The latest word of a person on the item after ts: on GitHub (not Kinetic's App, not a bot) or in its room.
  function personAfter(repo:string,number:number,ts:number):{ts:number,who:string,what:string}|null{
   const rows=db.find<{ts:number,type:string,data:string}>('event',{subject:`${repo}#${number}`,ts:gt(ts),type:oneOf(['item.opened','item.commented','item.updated','item.reviewed'])},
@@ -315,8 +327,15 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(!last)return [acc('draft','its draft has no revision yet')];
    const draft={id:d.id,revision:last.n,issue:d.number};
    if(d.state==='published'&&pull){
-    const ci=parseCi(d.ci) as {head?:string,state?:string,since?:number,failing?:string[],question?:number}|null;
-    if(ci?.state==='fix-failed')return [acc('asked',`a checks round on #${pull} could not fix its checks: a question to people waits`)];
+    const ci=parseCi(d.ci) as {head?:string,state?:string,since?:number,failing?:string[],question?:number,reason?:string}|null;
+    if(ci?.state==='fix-failed'){
+     // Answered (by the lead or a person who decides it): what it said stands until the head changes.
+     const a=typeof ci.question==='number'?answerTo(itemRoom(repo,i.number),ci.question):null;
+     if(!a)return [acc('asked',ci.reason==='no runner'?`GitHub did not run the checks of #${pull} and the hub could not re-run them: a question to people waits`
+      :`a checks round on #${pull} could not fix its checks: a question to people waits`)];
+     return [acc('decided',`the question about the checks of #${pull} at ${sha12(ci.head)} was answered by ${a.who}: ${shortWhy(a.text)}`)];
+    }
+    if(ci?.state==='rerun')return [acc('waits',`GitHub did not run some checks of #${pull} at ${sha12(ci.head)}: the hub re-ran them and waits for the result`)];
     if(ci?.state==='failing'&&ci.head&&!db.exists('draft_round',{draft:d.id,kind:'checks',head:ci.head}))
      return [{entry:{...base,next_role:'fix',step:'round',people:false,since:ci.since??d.updated_at,draft,round:{from:'checks',pull},kinetic:{pull,blocker:'checks-failing',legacy:false},
       why:`the checks of #${pull} fail at ${ci.head.slice(0,12)} (${(ci.failing??[]).slice(0,3).join(', ')||'failing'}) and no fix round ran for that head`}}];
@@ -366,7 +385,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     if(!s.verdicts.some(v=>v.role===role&&v.current)&&!s.running.some(r=>r.role===role))
      out.push({entry:{...base,next_role:role,step:'review',people:false,since:last.created_at,draft,why:`the project's rules want ${role} at revision ${last.n}, and none ran`}});
    if(!out.length)out.push(s.ready?acc('ready-to-publish',`its draft's revision ${last.n} is ready to publish: auto-publish or the lead publishes it`)
-    :acc('draft',`its draft, revision ${last.n}: ${shortWhy(s.blockers.map(b=>b.detail).join('; ')||'nothing for agents')}`));
+    :s.blockers.length&&s.blockers.every(b=>b.kind==='fixed-elsewhere'||b.kind==='fixed-elsewhere-github')
+     ?acc('fixed-elsewhere',`its draft, revision ${last.n}, is approved and waits only on another pull request recorded as fixing the issue: ${shortWhy(s.blockers.map(b=>b.detail).join('; '))}`)
+     :acc('draft',`its draft, revision ${last.n}: ${shortWhy(s.blockers.map(b=>b.detail).join('; ')||'nothing for agents')}`));
    return out;
   }
   // One of Kinetic's open pull requests fixes it (a task's result on it, or one that closes it): accounted there.

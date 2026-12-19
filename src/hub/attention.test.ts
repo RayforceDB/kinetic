@@ -183,6 +183,37 @@ test('Needs you: approvals, questions and mentions for this person until answere
  }finally{await h.stop()}
 });
 
+test('Later: a question put aside leaves the list, the lead hears so, and it comes back a day later while nobody answers it',async()=>{
+ const {h,people,events}=await world();
+ try{
+  const maint=await h.board(people.maint),lead=createToken(h.db,'morsel',Date.now(),'lead');
+  const needs=async()=>(await maint.request('needs.list')).needs as any[];
+  await h.tool(lead,'room_post',{room,kind:'question',mentions:['maint'],text:'@maint Keep the old API?'});
+  const [q]=await needs();
+  expect(q).toMatchObject({kind:'question',to:'you'});
+  expect(q.back).toBeUndefined();
+  await maint.request('needs.dismiss',{seq:q.request});
+  expect(await needs()).toEqual([]);
+  // The lead is told, in a note for it alone; the note answers nothing.
+  const note=events('room.message').at(-1);
+  expect(note).toMatchObject({kind:'note',mentions:['lead'],for:'brain'});
+  expect(note.text).toContain(`maint put your question (message ${q.request}) aside without answering it`);
+  expect(note.reply_to).toBeUndefined();
+  // A day later, still unanswered: back, marked so. Put aside again, it is off for another day.
+  h.db.update('need_dismissed',{seq:q.request},{at:Date.now()-25*3600_000});
+  const [back]=await needs();
+  expect(back).toMatchObject({request:q.request,back:expect.any(Number)});
+  await maint.request('needs.dismiss',{seq:q.request});
+  expect(await needs()).toEqual([]);
+  // A mention put aside stays off.
+  await (await h.board(people.boss)).request('room.post',{room,text:'@maint have a look'});
+  const m=(await needs()).find((n:any)=>n.kind==='mention');
+  await maint.request('needs.dismiss',{seq:m.request});
+  h.db.update('need_dismissed',{seq:m.request},{at:Date.now()-25*3600_000});
+  expect((await needs()).map((n:any)=>n.request)).not.toContain(m.request);
+ }finally{await h.stop()}
+});
+
 test('an agent asks a person with room_ask who: its task waits, the answer resumes it and comes back to the agent',async()=>{
  const {h,id,assign,people}=await world();
  try{

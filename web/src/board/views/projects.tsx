@@ -110,11 +110,11 @@ type BacklogView = {
 
 /** Reasons an open item has no backlog entry, in plain words (HUB.md, Backlog, Accounted for). */
 const reasonText: Record<string, string> = {
-  "in-flight": "In flight", held: "Held", asked: "Asked people", "out-of-rounds": "Out of rounds", decided: "The lead decided",
+  "in-flight": "In flight", held: "Held", asked: "Asked people", "out-of-rounds": "Out of rounds", decided: "Decided",
   "github-draft": "Draft on GitHub", "draft-pull": "A draft's pull request", "chain-link": "Inner link of a chain", "fixed-by": "Fixed by a pull request",
   "ready-to-merge": "Ready to merge", "ready-to-publish": "Ready to publish", waits: "Waits", reviewed: "Reviewed at its head", own: "The lead's account's",
   bot: "A bot's", "status-pending": "Status being read", closed: "Closed", "rule-off": "Rule off", "no-role": "No role", "lead-decides": "The lead decides",
-  draft: "Draft", unclassified: "Unclassified",
+  draft: "Draft", "fixed-elsewhere": "Another pull request is recorded as its fix", unclassified: "Unclassified",
 };
 
 /** The project's backlog (HUB.md, Backlog): each open item's next step, or why it has none. Maintainers and operators. */
@@ -169,7 +169,7 @@ export function BacklogPanel({ repo }: { repo: string }) {
 
 /** Who an open item with no next step waits on: the board's "Agents and work" groups them so. */
 const waitsOn: Record<string, "people" | "lead" | "work" | "nothing"> = {
-  held: "people", asked: "people", "github-draft": "people", "ready-to-merge": "people", "ready-to-publish": "people", "out-of-rounds": "people", own: "people",
+  held: "people", asked: "people", "github-draft": "people", "ready-to-merge": "people", "ready-to-publish": "people", "out-of-rounds": "people", own: "people", "fixed-elsewhere": "people",
   "lead-decides": "lead", decided: "lead", "rule-off": "lead", "no-role": "lead",
   "in-flight": "work", "draft-pull": "work", "chain-link": "work", "status-pending": "work", draft: "work", waits: "work", "fixed-by": "work",
   reviewed: "nothing", bot: "nothing", closed: "nothing", unclassified: "nothing",

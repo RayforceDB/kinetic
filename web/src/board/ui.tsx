@@ -400,14 +400,17 @@ export function WaitingItem({ w }: { w: Waiting }) {
   const label = w.kind === "approval" ? "Approval" : w.kind === "question" ? "Question" : "Mention";
   const I = w.kind === "approval" ? ShieldQuestion : w.kind === "question" ? HelpCircle : AtSign;
   const drop = () => dismiss(w.request).catch((e) => setError(e instanceof HubError ? e.message : "Could not reach the hub"));
+  // A question someone waits on comes back a day after it is put aside; the rest leave for good.
+  const aside = w.kind === "question" ? "Later: put it aside for a day (it comes back while nobody answers it)" : "Dismiss: take it off your list";
   return (
     <li className={`wait wait-${w.kind}`}>
       <div className="wait-head">
         <span className={`kind kind-${w.kind === "approval" ? "approval-request" : "question"}`}><I aria-hidden="true" />{label}{w.to ? ` ${TO[w.to]}` : ""}</span>
         <Link to={`${roomPath(w.room)}#m${w.request}`} className="wait-where">{where}</Link>
         <span className="muted">{ago(w.ts)}</span>
-        <button type="button" className="icon-btn wait-dismiss" onClick={() => void drop()} aria-label="Dismiss: take it off your list" title="Dismiss: take it off your list"><EyeOff aria-hidden="true" /></button>
+        <button type="button" className="icon-btn wait-dismiss" onClick={() => void drop()} aria-label={aside} title={aside}><EyeOff aria-hidden="true" /></button>
       </div>
+      {w.back !== undefined && <p className="small muted wait-back">Back on your list: you put it aside {ago(w.back)}, and nobody has answered it since. Whoever asked still waits.</p>}
       <div className="wait-body">
         <Speaker from={w.from} compact />
         <p className="wait-text"><Rich text={w.text} /></p>

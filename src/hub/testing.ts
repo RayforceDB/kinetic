@@ -180,7 +180,9 @@ export function fakeGitHub(){
  const checkRuns=new Map<string,{name:string,status:string,conclusion:string|null,id?:number,app?:{slug:string},output?:{title?:string,summary?:string,text?:string}}[]>(),statuses=new Map<string,{context:string,state:string,description?:string}[]>();
  // A pull request's review threads ('owner/repo#N'), as GraphQL gives them; replies posted through REST land in them.
  // An Actions job's log by job id (served through a redirect, as GitHub does); actions.denied: the App lacks actions: read.
- const threads=new Map<string,FakeThread[]>(),jobLogs=new Map<number,string>(),actions={denied:false};
+ const threads=new Map<string,FakeThread[]>(),jobLogs=new Map<number,string>(),actions={denied:false,rerunDenied:false};
+ // A check run's annotations by its id, an Actions job's record (runner_name, steps) by id, and the jobs re-run (POST .../rerun).
+ const annotations=new Map<number,{annotation_level:string,message:string}[]>(),jobs=new Map<number,{status:string,conclusion:string|null,runner_name:string|null,steps:unknown[]}>(),reruns:number[]=[];
  // An issue's timeline events ('owner/repo#N'); GraphQL's reviewDecision and mergeStateStatus of a pull request ('owner/repo#N').
  const timelines=new Map<string,unknown[]>(),graphql=new Map<string,{reviewDecision?:string|null,mergeStateStatus?:string|null}>();
  // Collaborator permissions: 'owner/repo login' (lowercase) -> admin, maintain, write, triage or read.
@@ -340,6 +342,12 @@ export function fakeGitHub(){
    t.comments.push(c);
    return json({id,body:c.body,html_url:c.url,in_reply_to_id:Number(m[2])},201);
   }
+  if((m=/^\/check-runs\/(\d+)\/annotations$/.exec(rest))&&method==='GET')return json(annotations.get(Number(m[1]))??[]);
+  if((m=/^\/actions\/jobs\/(\d+)$/.exec(rest))&&method==='GET'){const j=jobs.get(Number(m[1]));return j?json({id:Number(m[1]),...j}):json({message:'Not Found'},404)}
+  if((m=/^\/actions\/jobs\/(\d+)\/rerun$/.exec(rest))&&method==='POST'){
+   if(actions.rerunDenied)return json({message:'Resource not accessible by integration'},403);
+   reruns.push(Number(m[1]));return json({},201);
+  }
   if((m=/^\/actions\/jobs\/(\d+)\/logs$/.exec(rest))&&method==='GET'){
    if(actions.denied)return json({message:'Resource not accessible by integration'},403);
    if(!jobLogs.has(Number(m[1])))return json({message:'Not Found'},404);
@@ -453,7 +461,7 @@ export function fakeGitHub(){
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:i.pr!.commits??(commits.has(i.pr!.head)?pullCommits(repo,i).length:1),
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'}}};
  }
- return {key,fetch:fetcher,calls,limits,hold,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,timelines,graphql,threads,jobLogs,actions,
+ return {key,fetch:fetcher,calls,limits,hold,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,reruns,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
   push(repoName:string,branch:string,changed:Record<string,string|null>){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));
