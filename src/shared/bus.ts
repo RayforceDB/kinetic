@@ -200,7 +200,8 @@ export type RoomPost = { room: string; text: string; kind?: MessageKind; mention
 // (the lead asking on a task's behalf); it waits as on an approval and the answer resumes it.
 export type RoomAsk = { room: string; who: string; text: string; options?: (string | Choice)[]; task?: string };
 // "Needs you": what waits on the signed-in person; dismiss takes one entry (by its message seq) off their list.
-export type NeedsDismiss = { seq: number };
+/** later: put a question aside for a day (it comes back while nobody answers it); without it, off the list for good. */
+export type NeedsDismiss = { seq: number; later?: boolean };
 // models (optional): the models the agent actually ran on in this attempt so far, each with the tokens
 // (input and output) it used, as the CLI reports them; the model the contributor chose when the CLI
 // does not say. Cumulative, like the totals.
@@ -428,7 +429,7 @@ export const check = {
   },
   'plans.list': (p: unknown): { repo: string; number: number } | null => isObj(p) && Object.keys(p).every((k) => k === 'repo' || k === 'number') && isRepo(p.repo) && pos(p.number) ? p as { repo: string; number: number } : null,
   'decisions.list': (p: unknown): { room?: string } | null => p === undefined || p === null ? {} : isObj(p) && Object.keys(p).every((k) => k === 'room') && (p.room === undefined || isRoom(p.room)) ? p as { room?: string } : null,
-  'needs.dismiss': (p: unknown): NeedsDismiss | null => isObj(p) && pos(p.seq) ? p as NeedsDismiss : null,
+  'needs.dismiss': (p: unknown): NeedsDismiss | null => isObj(p) && pos(p.seq) && (p.later === undefined || typeof p.later === 'boolean') ? p as NeedsDismiss : null,
   'findings.list': (p: unknown): FindingsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.state === undefined || ['open', 'filed', 'dismissed', 'merged', 'all'].includes(p.state as string)) ? p as FindingsQuery : null,
   'finding.file': (p: unknown): FindingAct | null => isObj(p) && pos(p.id) && (p.why === undefined || str(p.why, 500)) ? p as FindingAct : null,
   'finding.dismiss': (p: unknown): FindingAct | null => isObj(p) && pos(p.id) && str(p.why, 500) ? p as FindingAct : null,

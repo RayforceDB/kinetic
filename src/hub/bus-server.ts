@@ -706,15 +706,29 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(p.kind!=='person'||p.account==null)throw new Refused('denied','Sign in with GitHub to keep your list');
    const w=who(p);
    if(!options.board.needs(w).some(n=>n.request===r.seq))throw new Refused('invalid','That is not on your list');
-   options.board.dismiss(p.account,r.seq);
+   options.board.dismiss(p.account,r.seq,r.later===true);
    const q=rooms.message(r.seq);
-   // The lead asked and a person put it aside unanswered: the lead hears so, and that it comes back to them.
-   if(q?.kind==='question'&&isLeadKind(q.from.kind)&&q.from.scope==='lead'){
-    const login=w.kind==='person'?w.login:'a person';
-    store.write(emit=>emit('room.message',q.room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,
-     text:`@lead ${login} put your question (message ${r.seq}) aside without answering it. It comes back to their "Needs you" in ${Math.round(backAfterMs/3600_000)} hours while nobody answers it. `+
-      'If they may not have understood it, ask again in plain words: what happened, what you need from them, and what each answer does.'},false));
-   }
+   if(q?.kind==='question')store.write(emit=>{
+    const login=w.kind==='person'?w.login:'a person',f=q.from as Record<string,any>;
+    const say=(x:Record<string,unknown>)=>emit('room.message',q.room,{from:{kind:LEAD_WIRE,name:'hub'},...x},false);
+    // Put aside for later: only the lead hears, about its own question.
+    if(r.later){
+     if(isLeadKind(f.kind)&&f.scope==='lead')say({kind:'note',mentions:['lead'],for:LEAD_WIRE,
+      text:`@lead ${login} put your question (message ${r.seq}) aside for later without answering it. It comes back to their "Needs you" in ${Math.round(backAfterMs/3600_000)} hours while nobody answers it. `+
+       'If they may not have understood it, ask again in plain words: what happened, what you need from them, and what each answer does.'});
+     return;
+    }
+    // Sent back: the question goes back to whoever asked it, to decide. A person's to that person; a working agent's
+    // to its agent; the lead's, the hub's and an ended task's to the lead.
+    const why=`${login} sent back the question (message ${r.seq}) without answering it: it is not theirs to decide, or not needed any more.`;
+    const task=f.kind==='agent'&&typeof f.task==='number'?db.get<{state:string}>('task',{id:f.task},{cols:['state']}):null;
+    if(f.kind==='person'&&typeof f.login==='string')
+     say({kind:'question',mentions:[f.login],text:`@${f.login} ${why} It is yours again: withdraw it by answering it yourself, or ask whoever should decide.`});
+    else if(task&&['open','assigned','waiting'].includes(task.state))
+     say({kind:'note',mentions:[`agent:${f.task}`],task:f.task,text:`@agent:${f.task} ${why} Go on without it, or put it to the lead.`});
+    else say({kind:'question',mentions:['lead'],for:LEAD_WIRE,
+     text:`@lead ${why} It is yours now: if nothing waits on it any more, close it by answering it yourself (kind answer, reply_to ${r.seq}); if something does, ask whoever should decide, in plain words: what happened, what you need from them, and what each answer does.`});
+   });
    rooms.settle.update(q?.room??'');
    for(const ws of sockets)if(ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics)send(ws,notify('needs.dismissed',{seq:r.seq}));
    return {seq:r.seq,dismissed:true};

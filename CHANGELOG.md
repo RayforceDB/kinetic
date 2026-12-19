@@ -5,6 +5,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A question is sent back, not dropped, and what you dismissed stays
+  dismissed.** 1.11.8 brought back every question dismissed before it, so
+  questions long settled returned to "Needs you". Those stay off now. A
+  question has two ways off the list: Later (back in a day while nobody
+  answers it) and Send back, which returns it to whoever asked it, to
+  decide: the lead gets its own and the hub's back as a question for it, a
+  working agent its own, a person theirs.
+- **The lead's older messages show its avatar.** Messages a lead token sent
+  before its GitHub login was set show that token's avatar now, as its newer
+  ones do.
 - **The lead has one face.** A rule's instructions to a task were sent as
   the lead's (`lead (rule checks-failed)`, with the K mark beside the lead's
   own avatar), and the hub's own changes as an operator's. Both are now the

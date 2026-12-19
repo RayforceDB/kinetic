@@ -376,8 +376,8 @@ setInterval(() => {
 }, 5 * 60_000);
 
 /** Takes an entry off the viewer's "Needs you" (the hub keeps it so, for all their boards). */
-export async function dismiss(seq: number) {
-  await call("needs.dismiss", { seq });
+export async function dismiss(seq: number, later = false) {
+  await call("needs.dismiss", later ? { seq, later } : { seq });
   set({ waiting: state.waiting.filter((w) => w.request !== seq) });
 }
 
