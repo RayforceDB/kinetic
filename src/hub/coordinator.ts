@@ -85,6 +85,9 @@ type By={login:string}|{token:string,scope:string};
 function noteFrom(db:Rdb,by?:By):Record<string,unknown>{
  if(!by)return {kind:LEAD_WIRE,name:'hub'};
  if('login' in by)return {kind:'person',login:by.login};
+ // The hub's own (autofill, the pipeline) and a rule's: the hub's, naming the rule; never the lead's or an operator's.
+ if(by.scope==='hub')return {kind:LEAD_WIRE,name:'hub'};
+ if(by.token.startsWith('rule '))return {kind:LEAD_WIRE,name:'hub',rule:by.token.slice(5)};
  const t=tokenSender(db,by.token);
  const scope=t?.scope??(by.scope==='brain'||by.scope==='lead'?'lead':'operator');
  return {kind:LEAD_WIRE,name:by.token,scope,...t?.github?{github:t.github}:{}};

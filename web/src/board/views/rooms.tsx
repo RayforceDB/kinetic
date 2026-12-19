@@ -3,7 +3,7 @@ import { NavIcon } from "../icons";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Lock, Send } from "lucide-react";
 import { call, callWhenLive, HubError, itemOfRoom, markRead, onEvent, signInUrl, toMessage, useAllRooms, useCards, useHub } from "../hub";
-import { ago, roomTitle } from "../format";
+import { ago, roomTitle, speakerOf } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { Card, Delivery, LeadStatus, Message, MessageKind, RoomInfo, Route } from "../types";
 import { AgentMark, Avatar, Empty, PICTURE, plainText, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
@@ -461,7 +461,7 @@ export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], s
 }
 /** The hub's own notes (rounds given, revisions pushed, jobs re-run, notes for the lead): its record of what it did,
  * folded on the board so a room reads as people, the lead and agents talking. Its questions stay in the open. */
-export const isHubNote = (m: Message) => m.kind === "note" && m.from.name === "hub" && (m.from.kind === "brain" || m.from.kind === "lead");
+export const isHubNote = (m: Message) => m.kind === "note" && (m.from.kind === "brain" || m.from.kind === "lead") && speakerOf(m.from).kind === "hub";
 /** Messages in order, the hub's notes next to each other gathered into one run; every other message a run of its own. */
 function runs(messages: Message[]): Message[][] {
   const out: Message[][] = [];

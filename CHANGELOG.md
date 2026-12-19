@@ -5,6 +5,11 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **The lead has one face.** A rule's instructions to a task were sent as
+  the lead's (`lead (rule checks-failed)`, with the K mark beside the lead's
+  own avatar), and the hub's own changes as an operator's. Both are now the
+  hub's (`from {name: hub, rule?}`), to agents and on the board; older ones
+  show as the hub's too.
 - **The hub's notes fold away in rooms.** On the board, the hub's own notes
   (rounds given, revisions pushed, jobs re-run, notes for the lead) next to
   each other fold into one quiet line, "What the hub did: N notes", opened

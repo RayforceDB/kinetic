@@ -166,8 +166,12 @@ test('instruction and context notes name their sender as its room posts do: an o
   const hub=noted(h.hub.coord.instruct(id,'From the hub.'));
   expect(hub.from).toEqual({kind:'brain',name:'hub'});
   expect(hub.line).toEndWith('from the hub, a note]');
-  // A rule's instructions (no real token) keep the scope the rule gave them.
-  expect(noted(h.hub.coord.instruct(id,'From a rule.',{by:{token:'rule fix-all',scope:'lead'}})).from).toEqual({kind:'brain',name:'rule fix-all',scope:'lead'});
+  // A rule's instructions (no real token) are the hub's, naming the rule: never the lead's.
+  const rule=noted(h.hub.coord.instruct(id,'From a rule.',{by:{token:'rule fix-all',scope:'lead'}}));
+  expect(rule.from).toEqual({kind:'brain',name:'hub',rule:'fix-all'});
+  expect(rule.line).toEndWith('from the hub, a note]');
+  // The hub's own (autofill, the pipeline) likewise, not an operator's.
+  expect(noted(h.hub.coord.instruct(id,'From autofill.',{by:{token:'hub',scope:'hub'}})).from).toEqual({kind:'brain',name:'hub'});
   // A person's change is the person's.
   expect(noted(h.hub.coord.setContext(id,[],undefined,{login:'maint'}) as any).from).toEqual({kind:'person',login:'maint'});
   // A note from before scopes were recorded renders as it always did.

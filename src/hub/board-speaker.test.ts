@@ -21,6 +21,10 @@ test('an operator\'s message is "operator (name)", never with an avatar',()=>{
 test('hub notes keep "hub" and the K mark',()=>{
  expect(speakerOf({kind:'brain',name:'hub'})).toEqual({kind:'hub'});
  expect(speakerOf({kind:'lead',name:'hub'})).toEqual({kind:'hub'});
+ // A rule's notes and the hub's own, sent before 1.11.9 as the lead's or an operator's, are the hub's.
+ expect(speakerOf({kind:'brain',name:'rule checks-failed',scope:'lead'})).toEqual({kind:'hub'});
+ expect(speakerOf({kind:'brain',name:'hub',scope:'operator'})).toEqual({kind:'hub'});
+ expect(speakerOf({kind:'brain',name:'hub',rule:'fix-all'} as any)).toEqual({kind:'hub'});
 });
 
 test('older messages without a scope render as before: "lead (name)" with the K mark, whatever they carry',()=>{
