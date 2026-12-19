@@ -5,6 +5,24 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A consolidation waits for its sources (#114).** The hub published a
+  ready draft by itself without the pull requests it replaces, on
+  `draft.ready`, on release from a hold and at start, so a consolidation
+  could go out crediting only its own writers before the lead named
+  `supersedes`. `draft_consolidate {repo, number, supersedes, why}` (the lead
+  or an operator) marks an unpublished draft as a consolidation before
+  review: each source is checked as publication checks it and its head is
+  pinned; nothing is written to GitHub. The hub then never publishes the
+  draft itself (`draft.ready` says `autopublish: false`), every task on it
+  is told the sources and heads, only reviews given after the mark count
+  (`consolidation-unreviewed` until one approves), and `draft_publish` must
+  name exactly those sources, none moved, or it is refused with nothing
+  written. Retries keep the sources and their credit; a source that moved
+  after a failed first publication stops its retries (skipped as
+  `consolidation`), and the refusals say the way on: a fix round for a new
+  revision, marked and reviewed again. Marking again changes
+  the selection and wants a fresh review. Unmarked drafts are published as
+  before; published consolidations are `draft_credit`'s.
 - **Test databases stay out of the checkout.** `KINETIC_RDB_TEST_DIR` must
   be an absolute directory (`KINETIC_RDB_TEST_DIR=$(mktemp -d) bun test`): a
   relative one, such as `1` set as if it were a switch, is refused before
