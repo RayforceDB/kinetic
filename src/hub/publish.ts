@@ -8,7 +8,7 @@ import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewh
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
-import {draftById,eventsOf,latestRevision,liveDraft,oursLabel,revisionAt,type Draft,type Drafts} from './drafts';
+import {consolidationOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,type Consolidation,type Draft,type Drafts} from './drafts';
 import {mergePatch,type Merged} from './merge3';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
@@ -31,8 +31,10 @@ export const retryDelays=[60_000,300_000,1_800_000,7_200_000];
 export const autoMaxAgeMs=24*3600_000;
 // Why a publication was skipped rather than tried (task.publish_skipped).
 // A correction is skipped as not-writer (role cannot push), not-kinetic (not a pull request Kinetic opened from this repository, as
-// its publication recorded), moved (its branch is not at the head the task was given) or item-closed.
-export type SkipReason='prior-correction'|'stale'|'superseded'|'item-closed'|'fixed-elsewhere'|'too-old'|'already-applied'|'not-kinetic'|'moved'|'not-writer';
+// its publication recorded), moved (its branch is not at the head the task was given) or item-closed. consolidation: the
+// first publication of a draft marked as a consolidation (draft_consolidate) without exactly its sources, which only
+// draft_publish with them starts.
+export type SkipReason='prior-correction'|'stale'|'superseded'|'item-closed'|'fixed-elsewhere'|'too-old'|'already-applied'|'not-kinetic'|'moved'|'not-writer'|'consolidation';
 // whole: the detail is stored and logged in full, not cut to 300 characters (the list of pull requests
 // that fix the issue, which an operator corrects one by one).
 export class Skipped extends Error{constructor(readonly reason:SkipReason,detail:string,readonly whole=false){super(detail)}}
@@ -53,6 +55,14 @@ const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array
 // commit Kinetic's App did not write or GitHub did not verify, a trailer no attempt on the hub accounts for,
 // a list of commits GitHub does not give whole, a head that moved while it was read. Nothing is written then.
 export class Provenance extends Error{}
+// A source of a consolidation mark (draft_consolidate) not at the head the mark pinned: what to do next depends on
+// whether the draft's first publication started (inProgress, the advice each caller adds).
+class Moved extends Provenance{}
+const remark='Mark it again (draft_consolidate) and have the draft reviewed again';
+// A first publication in progress keeps the sources it started with (its branch's commit carries their credit), so its
+// mark cannot change: the way on is a new revision, which a new mark and a new review then cover.
+const anew=(task:number)=>`The first publication in progress (task ${task}) keeps the sources it started with, so the mark cannot change and it is not tried again: `+
+ 'give a fix round for a new revision (item_give fix or draft_round), then mark that one again (draft_consolidate) and have it reviewed';
 // A co-author trailer as trailer() writes it: the login, and the account in GitHub's noreply address.
 const coAuthor=/^Co-authored-by:\s*([A-Za-z0-9-]{1,39})\s*<(\d{1,15})\+([A-Za-z0-9-]{1,39})@users\.noreply\.github\.com>\s*$/i;
 // GitHub lists at most this many commits of a pull request (GET /pulls/N/commits).
@@ -63,6 +73,9 @@ const plus=(list:{login:string,account:number}[],more:{login:string,account:numb
  for(const p of more)if(!seen.has(p.account)){seen.add(p.account);out.push(p)}
  return out;
 };
+const sameSet=(a:number[],b:number[])=>[...new Set(a)].sort((x,y)=>x-y).join()===[...new Set(b)].sort((x,y)=>x-y).join();
+// The heads a consolidation mark pinned (drafts.ts, Consolidation), by pull request.
+const headsOf=(c:Consolidation)=>new Map(c.sources.map(s=>[s.number,s.head]));
 
 export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
  options:{delays?:number[],drafts?:Drafts}={}){
@@ -581,8 +594,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // repository (on kinetic/task-N, with that task's pull_url); each of its commits written by the App that opened
  // it (the pull request's author, a bot) and verified by GitHub; each trailer's login and account those of an
  // attempt on the hub in this repository, both, not a name alone. Anything else is refused (Provenance), naming the
- // commit: read only, nothing is written.
- async function inherited(inst:number,repo:string,numbers:number[]):Promise<{login:string,account:number}[]>{
+ // commit: read only, nothing is written. heads: the head each must still be at (a consolidation mark's), refused as moved
+ // otherwise; open: each must be open on GitHub; seen: where the heads read are put.
+ async function inherited(inst:number,repo:string,numbers:number[],o:{heads?:Map<number,string>,open?:boolean,seen?:Map<number,string>}={}):Promise<{login:string,account:number}[]>{
   let out:{login:string,account:number}[]=[];
   const project=db.get<{repo_id:number}>('projects',{full_name:ci(repo),installation_id:inst,active:1},{cols:['repo_id']});
   const tasks=new Set(db.find<{id:number}>('task',{repo:ci(repo)},{cols:['id']}).map(t=>t.id));
@@ -596,6 +610,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const sameRepo=!!project&&[head,record(pr.base)].every(side=>record(side?.repo)?.id===project.repo_id&&String(record(side?.repo)?.full_name??'').toLowerCase()===repo.toLowerCase());
    if(!sameRepo||head?.ref!==branchName(own.id))throw new Provenance(`${repo}#${n} is not on ${branchName(own.id)} of ${repo}, the branch Kinetic's task ${own.id} opened it from`);
    if(typeof bot?.login!=='string'||!bot.login.endsWith('[bot]')||bot.type!=='Bot')throw new Provenance(`${repo}#${n} was not opened by Kinetic's App`);
+   if(o.open&&(pr.state!=='open'||pr.merged===true))throw new Provenance(`${repo}#${n} is ${pr.merged===true?'merged':'closed'}`);
+   const want=o.heads?.get(n);
+   if(o.heads&&head?.sha!==want)throw new Moved(`${repo}#${n} moved since the draft was marked as a consolidation: its head is ${String(head?.sha??'gone').slice(0,12)}, not ${String(want).slice(0,12)}`);
+   if(typeof head?.sha==='string')o.seen?.set(n,head.sha);
    for(const c of await pullCommits(inst,repo,n,pr)){
     const sha=String(c.sha??'?'),author=record(c.author),verified=record(record(c.commit)?.verification)?.verified===true;
     if(author?.type!=='Bot'||author.login!==bot.login||!verified)
@@ -829,8 +847,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     if(dup)return skip(t,dup);
     // A consolidation (draft_publish supersedes) also credits the writers of the pull requests it replaces,
     // after its own, once per account: read from their commits and verified before anything is written.
-    const replaced=supersededBy(t);
-    if(replaced.length)people=plus(people,await inherited(inst,t.repo,replaced));
+    // A consolidation mark (draft_consolidate): its first publication replaces exactly its sources, still at their
+    // heads, or nothing is written (a publication started without them is the lead's to start again).
+    const replaced=supersededBy(t),marked=t.kind==='issue'?drafts?.publishing(t):null,mark=marked?pinned(db,marked):null;
+    if(mark&&!sameSet(replaced,mark.sources.map(s=>s.number)))return skip(t,new Skipped('consolidation',
+     `The draft of ${t.repo}#${t.number} is marked as a consolidation of ${sourceList(mark)}: its first publication is the lead's, with exactly those (draft_publish supersedes)`));
+    // A source moved since the mark: skipped, not retried (nothing a retry can change), with the way on.
+    if(replaced.length){
+     try{people=plus(people,await inherited(inst,t.repo,replaced,mark?{heads:headsOf(mark)}:{}))}
+     catch(e){if(e instanceof Moved)return skip(t,new Skipped('consolidation',`${e.message}. ${anew(t.id)}`,true));throw e}
+    }
     try{
      const d=drafts?.publishing(t);
      const scope=scopeOf(t),opened=await openPull(t,inst,people,force,scope,d?await draftLines(d):[]);
@@ -937,6 +963,56 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(moved.status===200||moved.status===201||await at()===made)return landed(made);
   throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while revision ${n} was written; Kinetic does not overwrite work pushed since`);
  }
+ // draft_consolidate (#114): marks an issue's unpublished draft as a consolidation of Kinetic's own open pull requests
+ // (sources), each read from GitHub and pinned at its head, before review. Checked as draft_publish checks them
+ // (Kinetic's, open, from its task's branch, their credit verifiable: inherited), with nothing written to GitHub. The
+ // hub then never publishes the draft by itself; reviews given from now on are told the sources (coordinator), and
+ // only they count; draft_publish names exactly them, each still at its head. Marked again with another list or a
+ // source at another head: a new mark, and a fresh review. The same list at the same heads: already, nothing recorded.
+ // Refused once the draft is published or closed, and while its first publication is in progress.
+ async function markConsolidation(repo:string,number:number,supersedes:number[],why:string,by:Record<string,unknown>){
+  if(!drafts)throw new Refused('invalid','Drafts are not available');
+  const d=liveDraft(db,repo,number);
+  if(!d)throw new Refused('not-found',`${repo}#${number} has no draft`);
+  if(d.state!=='open')throw new Refused('invalid',`The draft of ${d.repo}#${d.number} is published as ${d.pull_url}: a consolidation is marked before its first publication`);
+  const list=[...new Set(supersedes)];
+  if(!list.length)throw new Refused('invalid','supersedes names the pull requests the draft consolidates');
+  const last=latestRevision(db,d.id)!;
+  const t=d.pull_task===last.task?coord.task(last.task):null;
+  if(t&&!t.pull_url)throw new Refused('invalid',`The first publication of the draft of ${d.repo}#${d.number} (task ${last.task}) is in progress: its sources were fixed when it started. ${anew(last.task)}`);
+  for(const n of list){
+   const own=db.get<{id:number,closed_at:number|null,merged_at:number|null}>('task',{pull_url:ci(`https://github.com/${d.repo}/pull/${n}`)},
+    {order:[['id','desc']],cols:['id','closed_at','merged_at']});
+   if(!own)throw new Refused('invalid',`#${n} is not a pull request Kinetic opened in ${d.repo}: supersedes names Kinetic's own only`);
+   if(own.merged_at||own.closed_at)throw new Refused('invalid',`#${n} is already ${own.merged_at?'merged':'closed'}`);
+  }
+  if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+  const inst=installation(d.repo);
+  if(inst===null)throw new Refused('invalid','The project is not registered');
+  const before=consolidationOf(db,d.id),seen=new Map<number,string>();
+  try{await inherited(inst,d.repo,list,{open:true,seen})}
+  catch(e){if(e instanceof Provenance||e instanceof GitHubError)throw new Refused('invalid',e.message);throw e}
+  const sources=list.map(n=>({number:n,head:seen.get(n)!}));
+  const base={repo:d.repo,number:d.number,draft:d.id};
+  return store.write(emit=>{
+   const now=draftById(db,d.id),prev=consolidationOf(db,d.id);
+   if(!now||now.state!=='open'||prev?.seq!==before?.seq||now.pull_task!==d.pull_task||latestRevision(db,d.id)?.n!==last.n)
+    throw new Refused('invalid',`The draft of ${d.repo}#${d.number} changed while its sources were read: nothing was recorded. Mark it again`);
+   const key=(x:{number:number,head:string}[])=>x.map(s=>`${s.number}@${s.head}`).sort().join();
+   if(prev&&key(prev.sources)===key(sources))return {...base,revision:prev.revision,sources:prev.sources,already:true};
+   const after=db.get<{id:number}>('task',{},{order:[['id','desc']],cols:['id']})?.id??0;
+   emit('draft.consolidation',`${d.repo}#${d.number}`,{...base,revision:last.n,sources,after_task:after,why,by},false);
+   const room=itemRoom(d.repo,d.number);
+   createRoom(emit,store,room,false);
+   const who=String(by.login??by.token??'someone');
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:[],text:
+    `${prev?`Marked again as a consolidation (it was of ${sourceList(prev)})`:'Marked as a consolidation'} by ${who}: the first publication of this draft replaces `+
+    `${sources.map(s=>`#${s.number} at ${s.head.slice(0,12)}`).join(', ')}. The hub does not publish it by itself. Reviews given from now on are told these sources, and only they count: `+
+    `once one approved the current revision, the lead publishes it with draft_publish supersedes [${list.join(', ')}], refused for another list or a source that moved since. `+
+    `Nothing was written to GitHub, and nothing closes before then. Why: ${why}`},false);
+   return {...base,revision:last.n,sources,review_needed:true,...prev?{was:prev.sources}:{}};
+  });
+ }
  // draft_publish: the lead (or an operator) publishes an issue's draft once it is ready (drafts.status):
  // its first publication opens the pull request of the task that wrote the current revision, with the
  // usual publication of that task (retries, credit, scope); a published draft's newer revision goes to
@@ -950,6 +1026,12 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // block it as fixed-elsewhere; every other blocker does.
   const replaced=[...new Set(supersedes)];
   const last=latestRevision(db,d.id)!;
+  // A draft marked as a consolidation (draft_consolidate) goes out first with exactly the sources it pinned, named
+  // again here (never filled in, nor by the hub's own publication), each still at its pinned head (checked below).
+  const mark=pinned(db,d),going=d.state==='open'&&d.pull_task===last.task&&!coord.task(last.task)?.pull_url;
+  if(mark&&!sameSet(replaced,mark.sources.map(s=>s.number)))
+   throw new Refused('invalid',`The draft of ${d.repo}#${number} is marked as a consolidation of ${sourceList(mark)} (draft_consolidate): its first publication names exactly those in supersedes`+
+    `${replaced.length?`, not ${replaced.map(n=>`#${n}`).join(', ')}`:going?`, also when it is tried again (task ${last.task}): the recorded set is never filled in`:''}. Nothing was written`);
   // A first publication that failed is retried with the pull requests it was recorded to replace: draft_publish
   // again need not name them, and may not name others (its branch's commit already carries their credit).
   if(d.state==='open'&&d.pull_task===last.task){
@@ -979,10 +1061,17 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(replaced.length){
     const inst=app?installation(d.repo):null;
     if(inst===null)throw new Refused('invalid',app?'The project is not registered':'This hub does not act as a GitHub App');
-    try{await inherited(inst,d.repo,replaced)}
-    catch(e){if(e instanceof Provenance||e instanceof GitHubError)throw new Refused('invalid',e.message);throw e}
+    try{await inherited(inst,d.repo,replaced,mark?{heads:headsOf(mark)}:{})}
+    catch(e){
+     if(e instanceof Moved)throw new Refused('invalid',`${e.message}. ${going?anew(last.task):remark}. Nothing was written`);
+     if(e instanceof Provenance||e instanceof GitHubError)throw new Refused('invalid',e.message);throw e;
+    }
    }
    store.write(emit=>{
+    // Marked, marked again or published meanwhile (the reads above wait on GitHub): nothing is recorded.
+    const now=draftById(db,d.id);
+    if(consolidationOf(db,d.id)?.seq!==mark?.seq||now?.state!=='open')
+     throw new Refused('invalid',`The draft of ${d.repo}#${number} ${now?.state!=='open'?'changed':'is marked as a consolidation (again)'} while it was being published: nothing was written. Read draft_status and publish it again`);
     db.update('draft',{id:d.id},{pull_task:last.task,updated_at:store.now()});
     emit('draft.publishing',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:last.n,task:last.task,why,by,...replaced.length?{supersedes:replaced}:{}},false);
    });
@@ -1045,7 +1134,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  const api={
-  publish,publishDraft,creditDraft,refreshed,
+  publish,publishDraft,creditDraft,markConsolidation,refreshed,
   // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
   async timelineFixes(repo:string,number:number,own:number[]){
    if(!app)throw Error('This hub does not act as a GitHub App');

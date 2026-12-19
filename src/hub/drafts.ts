@@ -24,6 +24,7 @@ import {carriedFor,unasked} from './carried';
 // draft.granted   subject OWNER/REPO#N, data {repo, number, draft, granted, by}
 // draft.asked     subject OWNER/REPO#N, data {repo, number, draft, question, room}
 // draft.closed    subject OWNER/REPO#N, data {repo, number, draft, why}
+// draft.consolidation subject OWNER/REPO#N, data {repo, number, draft, revision, sources: [{number, head}], after_task, why, by}
 
 export type Draft={id:number,repo:string,number:number,base_ref:string,base:string|null,state:'open'|'published'|'closed',
  pull_task:number|null,pull_url:string|null,pushed_sha:string|null,pending_sha:string|null,pending_rev:number|null,published_rev:number|null,
@@ -45,6 +46,29 @@ export const eventsOf=(db:Rdb,where:Where)=>db.find<{seq:number,type:string,subj
 // The data's text names reply_to first (the hub writes it with JSON.stringify), then the reply's data says it exactly.
 export const repliedTo=(db:Rdb,q:{seq:number,subject:string})=>eventsOf(db,{subject:q.subject,type:'room.message',seq:gt(q.seq),data:like(`%"reply_to":${q.seq}%`)})
  .some(({data:d})=>d?.reply_to===q.seq&&!((d.from?.scope??'')==='lead'&&!['answer','approval.reply'].includes(d.kind??'message')));
+
+// A consolidation (#114, draft_consolidate): the Kinetic pull requests an unpublished draft is to replace, each at the
+// head it was read at, pinned by the lead or an operator before review. The latest mark of the draft holds; after_task
+// is the newest task when it was made: only reviews given after it (a higher id) count for its first publication, so
+// a reviewer saw the sources (the assignment lists them), and a new selection wants a fresh review. While it holds the
+// hub never publishes the draft by itself: draft_publish names exactly these sources, at these heads. A mark names
+// the pull requests; it is no consent to close them until the lead publishes with them.
+export type Consolidation={seq:number,draft:number,revision:number,sources:{number:number,head:string}[],after_task:number,why:string,by:Record<string,unknown>};
+export function consolidationOf(db:Rdb,draft:number):Consolidation|null{
+ const e=eventsOf(db,{type:'draft.consolidation',data:like(`%"draft":${draft}%`)}).filter(e=>e.data?.draft===draft).at(-1);
+ if(!e||!Array.isArray(e.data.sources))return null;
+ return {seq:e.seq,draft,revision:e.data.revision,sources:e.data.sources,after_task:e.data.after_task,why:e.data.why,by:e.data.by??{}};
+}
+// The mark that gates a draft's first publication: none once the draft is published or closed.
+export const pinned=(db:Rdb,d:{id:number,state:string})=>d.state==='open'?consolidationOf(db,d.id):null;
+export const sourceList=(c:Consolidation)=>c.sources.map(s=>`#${s.number}`).join(', ');
+// What a task on a marked draft is told (coordinator.assignment): the sources and their heads.
+export function consolidationText(repo:string,c:Consolidation){
+ return [`## Consolidation (draft_consolidate)`,'',
+  `This draft is marked as a consolidation: its first publication replaces these pull requests of Kinetic's, as they were when it was marked, closes them with a link and credits their writers.`,
+  ...c.sources.map(s=>`- ${repo}#${s.number} (https://github.com/${repo}/pull/${s.number}) at ${s.head}`),'',
+  'A writer carries their work into the draft. A review checks that the draft carries the work of each of them at that head, and says so for each (RAN or CHECKED); a source the draft should not replace is a finding.'].join('\n');
+}
 
 // The draft of an issue that is not closed, or null.
 export const liveDraft=(db:Rdb,repo:string,number:number)=>db.get<Draft>('draft',{repo:ci(repo),number,state:ne('closed')});
@@ -150,7 +174,7 @@ export type GateRefusal='duplicate'|'triage'|'rounds';
 // are checked: fixed-elsewhere-github, another pull request GitHub's timeline names as fixing the issue (open or
 // merged); timeline-unread, the timeline could not be read to tell; approval-before-reopen, a required role's
 // approval of the current revision that ended before the reopen the waiver names.
-export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed'|'approval-before-reopen'|'timeline-unread',detail:string}
+export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed'|'approval-before-reopen'|'timeline-unread'|'consolidation-unreviewed',detail:string}
  |{kind:'fixed-elsewhere',detail:string,task:string,pull_url:string,pull_state:FixingPull['state'],scope:FixingPull['scope']}
  |{kind:'fixed-elsewhere-github',detail:string,pull_url:string,pull_state:FixingPull['state']};
 // Pull requests by anyone that GitHub's timeline of an issue names as fixing it, open or merged, but those of the
@@ -160,6 +184,8 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
  revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number,compacted?:boolean}[],
  required_roles:string[],verdicts:{role:string,task:string,state:string,verdict:string|null,by:string|null,current:boolean}[],
  running:{role:string,task:string,state:string,revision:number|null}[],blockers:DraftBlocker[],ready:boolean,
+ // The consolidation mark of an unpublished draft (draft_consolidate): its sources and heads.
+ consolidation?:{sources:{number:number,head:string}[],revision:number,after_task:number,why:string,by:Record<string,unknown>},
  // The waiver in force after a reopen (draft_waive), when there is one.
  waiver?:Pick<ReopenWaiver,'task'|'pull_url'|'reopened'|'merged'|'why'|'by'>,
  rounds:{budget:number,granted:number,used:number,left:number,question:number|null},
@@ -193,6 +219,8 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   const tasks=db.find<{id:number,role:string,state:string,verdict:string|null,draft_rev:number|null,stale_at:number|null}>(
    'task',{draft:d.id,kind:'issue',parent:null},{order:'id',cols:['id','role','state','verdict','draft_rev','stale_at']});
   const required=o.required?await o.required(d,last):[];
+  // A consolidation: reviews given before it was marked (or marked again) do not count for its first publication.
+  const mark=pinned(db,d),counts=(t:{id:number,role:string})=>!mark||isWriter(t.role)||t.id>mark.after_task;
   const verdicts:DraftStatus['verdicts']=[];
   const blockers:DraftBlocker[]=[];
   if(d.state==='closed')blockers.push({kind:'closed',detail:'the draft is closed'});
@@ -208,7 +236,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   const against:string[]=[],unclear:string[]=[],unread:string[]=[],missing:string[]=[],approved:{role:string,id:number}[]=[];
   for(const role of [...new Set([...tasks.filter(t=>!isWriter(t.role)).map(t=>t.role),...required])]){
    const mine=tasks.filter(t=>t.role===role);
-   const atRev=mine.filter(t=>t.draft_rev===last.n&&t.state==='done'&&t.stale_at===null).at(-1);
+   const atRev=mine.filter(t=>t.draft_rev===last.n&&t.state==='done'&&t.stale_at===null&&counts(t)).at(-1);
    const shown=atRev??mine.filter(t=>t.state==='done').at(-1);
    if(shown)verdicts.push({role,task:String(shown.id),state:shown.state,verdict:shown.verdict,by:by(shown.id),current:!!atRev});
    if(!required.includes(role))continue;
@@ -223,6 +251,9 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   if(unclear.length)blockers.push({kind:'verdict-unclear',detail:`${unclear.join(', ')} could not tell at revision ${last.n} (VERDICT: comment)`});
   if(unread.length)blockers.push({kind:'verdict-missing',detail:`${unread.join(', ')} finished at revision ${last.n} without a VERDICT line`});
   if(missing.length)blockers.push({kind:'missing-role',detail:`the project's rules want ${missing.join(', ')} at revision ${last.n}, not done yet`});
+  // A consolidation goes out after a review that saw its sources approved the revision, whatever the rules require.
+  if(mark&&!tasks.some(t=>!isWriter(t.role)&&counts(t)&&t.draft_rev===last.n&&t.state==='done'&&t.stale_at===null&&t.verdict==='approve'))
+   blockers.push({kind:'consolidation-unreviewed',detail:`the draft is marked as a consolidation of ${sourceList(mark)} (task ${mark.after_task} was the newest then): no review given since approved revision ${last.n}`});
   // Not published yet: its first publication opens a pull request for the issue, which another fixing it refuses.
   // Neither the latest revision's task nor the one publishing the draft (pull_task) is another.
   // A waiver after a reopen (draft_waive) takes out the one pull request it names, and only while it holds.
@@ -230,7 +261,9 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   const own=[Number(last.task),...d.pull_task===null?[]:[d.pull_task]];
   const fixing=d.state==='open'?fixingPulls(db,d.repo,d.number,own):[];
   const waived=(url:string)=>!!w&&url.toLowerCase()===w.pull_url.toLowerCase();
-  for(const p of fixing)if(!(waived(p.pull_url)&&String(p.task)===w!.task))
+  // A pinned source that is still open is what the consolidation replaces, not another fix (draft_publish names it).
+  const source=(p:FixingPull)=>!!mark&&p.state==='open'&&mark.sources.some(s=>p.pull_url.toLowerCase()===`https://github.com/${d.repo}/pull/${s.number}`.toLowerCase());
+  for(const p of fixing)if(!(waived(p.pull_url)&&String(p.task)===w!.task)&&!source(p))
    blockers.push({kind:'fixed-elsewhere',detail:`${describeFixing(p)} already fixes ${d.repo}#${d.number}`,task:String(p.task),pull_url:p.pull_url,pull_state:p.state,scope:p.scope});
   if(w){
    // Approvals count from the reopen on: one that ended before it was given for the issue as it was then.
@@ -247,6 +280,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   const u=used(d);
   return {repo:d.repo,number:d.number,draft:d.id,state:d.state,base_ref:d.base_ref,base:d.base,pull_url:d.pull_url,published_rev:d.published_rev,
    revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
+   ...mark?{consolidation:{sources:mark.sources,revision:mark.revision,after_task:mark.after_task,why:mark.why,by:mark.by}}:{},
    ...w?{waiver:{task:w.task,pull_url:w.pull_url,merged:w.merged,reopened:w.reopened,why:w.why,by:w.by}}:{},
    rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question},
    overlaps:d.state==='closed'?[]:overlapsWith(db,d.repo,d.number,JSON.parse(last.files) as string[]),
@@ -368,9 +402,10 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
     `The hub asked the project's maintainers and the operators${q?` (question ${q} in ${draftRoom(db,d)})`:''}; an answer grants one more round. Publish what is approved (draft_status, draft_publish) or wait for them.`)};
   }
   if(!who.lead||!d)return null;
-  const last=latestRevision(db,d.id)!;
+  const last=latestRevision(db,d.id)!,mark=pinned(db,d);
+  // A result given before the draft was marked as a consolidation does not stand for it (pinned).
   const t=db.get<{id:number,verdict:string|null}>('task',{draft:d.id,draft_rev:last.n,role,kind:'issue',parent:null,
-   state:'done',stale_at:null},{order:[['id','desc']],cols:['id','verdict']});
+   state:'done',stale_at:null,...mark?{id:gt(mark.after_task)}:{}},{order:[['id','desc']],cols:['id','verdict']});
   return t&&!unasked(carriedFor(db,repo,number,role)).length?{already:{task:String(t.id),verdict:t.verdict,revision:last.n}}:null;
  }
 

@@ -803,6 +803,51 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     pending until they run on it, so automerge waits for them to pass
     there. The App needs nothing more than publishing does (contents and
     pull requests: write).
+  - a draft is marked as a consolidation before it is reviewed, so the hub
+    never publishes it first without its sources (#114: a hold alone
+    cannot keep the hub's own publication from winning the race after its
+    release). `draft_consolidate {repo, number, supersedes, why}` (the lead
+    or an operator; `number` is the issue, the draft must exist and be
+    unpublished) reads each pull request in `supersedes` from GitHub,
+    checks it as the first publication does (Kinetic's own, open, from its
+    task's branch, by the App, its credit verifiable as above) and pins its
+    head. It writes nothing to GitHub and closes nothing: it is recorded as a
+    private `draft.consolidation {repo, number, draft, revision, sources:
+    [{number, head}], after_task, why, by}`, the `action.draft_consolidate`
+    audit and a note in the issue's room. From then on, until the draft's
+    first publication:
+    - the hub does not publish it by itself, on `draft.ready` (which says
+      `autopublish: false`), on `draft_release`, or at start;
+    - every task given on the draft (writers and reviews) gets a
+      "Consolidation" section with the sources and their heads, and only
+      reviews given after the mark count (a task id above `after_task`):
+      `draft_status` shows `consolidation` and the blocker
+      `consolidation-unreviewed` until one of them approved the current
+      revision, whatever the rules require; a lead's `item_give` of a
+      review whose result predates the mark opens a new one; a pinned
+      source still open is no `fixed-elsewhere` blocker;
+    - `draft_publish` must name exactly the pinned pull requests in
+      `supersedes`, each still at its pinned head. Without them (the hub's
+      own publication included), with another list, or when one moved, it
+      is refused and nothing is recorded or written. A retry of that
+      publication (its timer, `draft_publish` again, which names them again,
+      a restart) keeps them, their credit and the head check; a publication
+      that would go out without exactly them is skipped (`consolidation`).
+      A source that moved after that publication started (it failed, say,
+      at `POST /pulls`) cannot be followed, since its branch's commit
+      carries the credit it started with: the retry is skipped
+      (`consolidation`) and not tried again, and `draft_publish` and
+      `draft_consolidate` are refused, each saying the way on: a fix round
+      for a new revision, then a new mark of it and a review given since.
+    Mark it again to change the selection or pin a source's new head: a new
+    mark, and the reviews before it no longer count; the same list at the
+    same heads answers `already`. It is refused once the draft is published
+    or closed, while its first publication is in progress, and when the
+    draft changed or was published while the sources were read. A draft
+    that is not marked is published as before. A mark only names the pull
+    requests: nothing infers it from links or text, and nothing closes until
+    the lead publishes the draft with them. Consolidations already
+    published are `draft_credit`'s.
   - only the reference Kinetic writes closes anything: a closing keyword in
     the title an issue or pull request already has ("Fixes #6 regression",
     a corrected pull request's "Fix #5: ...") is broken with a zero-width
@@ -1737,6 +1782,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `recommendations {repo?, state?, limit?}`, `recommendation_decide {id, state, note?, into?}` | What retrospectives recommend, ranked by how many items said it; mark one adopted, dismissed, open or merged (see [Retrospective](#retrospective)) |
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
 | `task_scope_correct {task, pull_url, scope, why}` | Record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix: at once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
+| `draft_consolidate {repo, number, supersedes, why}` | Mark an unpublished draft as a consolidation of Kinetic's own open pull requests, pinning each one's head, before review: the hub no longer publishes it by itself, its reviews are told the sources, and `draft_publish` must name exactly them, unmoved, after a review given since approved it (see Publishing). The lead or an operator |
 | `draft_credit {repo, number, why}` | Add the verified co-author trailers of the pull requests a published consolidation replaced, missing from its commits, as one commit that changes no file (see Publishing); `already` when nothing is missing. The lead or an operator |
 | `draft_waive {task, pull_url, why}` | For an issue reopened after Kinetic's fix of it merged: waive that merged pull request for the issue's new draft, until the issue is closed or reopened again; every other blocker stays. At once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
 
@@ -2533,9 +2579,10 @@ GitHub refuses is said in the room to `@lead`. It does not publish a draft
 that is held (`draft_hold {repo, number, why}`, `draft_release {repo,
 number}`: number is the issue or its draft's pull request; kept on the hub
 like `pr_hold`, events `draft.held` and `draft.released`; a lead releases
-only a lead's hold), a draft whose rules require no review, in a paused
-project, or where the project sets `autopublish: off` or the hub runs with
-`KINETIC_HUB_AUTOPUBLISH=off`. `draft.ready` says which: `autopublish: true`
+only a lead's hold), a draft whose rules require no review, the first
+publication of a draft marked as a consolidation (`draft_consolidate`, see
+Publishing), in a paused project, or where the project sets `autopublish:
+off` or the hub runs with `KINETIC_HUB_AUTOPUBLISH=off`. `draft.ready` says which: `autopublish: true`
 when the hub publishes that revision. On start the hub publishes the drafts
 that became ready meanwhile.
 
@@ -2728,7 +2775,8 @@ pull request when the work is ready, and later only ready revisions of it.
   blocks its publication, with `autopublish: true` when the hub publishes
   that revision itself (the lead has nothing to do) and `false` when the
   lead decides (the project's autopublish off, `KINETIC_HUB_AUTOPUBLISH=off`,
-  or rules that require no review).
+  rules that require no review, or an unpublished draft marked as a
+  consolidation).
 
 The draft's room is its issue's room, `#owner/repo/N` (see [Rooms and
 approvals](#rooms-and-approvals)): an open draft with a revision not yet
