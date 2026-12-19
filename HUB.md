@@ -1366,11 +1366,15 @@ part of every handoff. Operators and the lead may create more rooms
   mention them, each with its room, task and item. An entry leaves when it is
   answered, decided or dismissed (`needs.dismiss {seq}`, for that person
   only); a mention also once they wrote in its room after it. A question is
-  only put aside (the board's Later): someone still waits on it, so while
-  nobody answers it, it comes back to that person's list a day later, marked
-  `back` (when they put it aside), and putting it aside again counts from
-  then. When the lead asked it, the lead hears so in a note of its own, to
-  ask again in plain words if need be. Whoever asked a
+  never just dropped: `needs.dismiss {seq, later: true}` (the board's Later)
+  puts it aside for a day, and while nobody answers it, it comes back,
+  marked `back` (when it was put aside); the lead hears so when it asked.
+  `needs.dismiss {seq}` on a question (Send back) takes it off that person's
+  list for good and returns it to whoever asked it, to decide: a person's to
+  that person (a question of the hub's on their list), a working agent's to
+  its agent, the lead's, the hub's and an ended task's to the lead, which
+  closes it by answering it itself or asks whoever should decide. What was
+  dismissed before 1.11.9 stays off. Whoever asked a
   question withdraws it, or says it is settled, by answering it themselves
   (`kind: answer`, `reply_to` it): the lead's plain message under a question
   is more context, and the question stays. An agent's, the lead's or the

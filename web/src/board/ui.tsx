@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AtSign, BookmarkCheck, Check, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, ThumbsUp, Gavel, Reply, X, type LucideIcon } from "lucide-react";
+import { AtSign, BookmarkCheck, Check, Clock, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, ThumbsUp, Gavel, Reply, X, Undo2, type LucideIcon } from "lucide-react";
 import { BRANDS } from "../site/brands";
 import { KindIcon, StateIcon } from "./icons";
 import { call, dismiss, HubError, useHub } from "./hub";
@@ -97,7 +97,11 @@ export function Empty({ pic = "chat", title, children }: { pic?: string; title: 
 /** Who said something: a person, an agent on a task, the lead (its token's name beside it, its GitHub
  *  avatar when its message recorded one), an operator's token, or the hub (speakerOf). */
 export function Speaker({ from, compact = false }: { from: From; compact?: boolean }) {
-  const v = speakerOf(from);
+  const { leadWho } = useHub();
+  const said = speakerOf(from);
+  // The lead token's messages from before its GitHub login was set carry none: the same token's login now, so
+  // one lead keeps one face. A login recorded when it posted stays as it was.
+  const v = said.kind === "lead" && !said.github && said.name && leadWho.github && leadWho.name === said.name ? { ...said, github: leadWho.github } : said;
   if (v.kind === "agent")
     return (
       <span className="who who-agent">
@@ -399,18 +403,20 @@ export function WaitingItem({ w }: { w: Waiting }) {
   const where = task ? `${task.repo}#${task.number} · ${task.title}` : w.repo && w.number ? `${w.repo}#${w.number}` : roomTitle(w.room);
   const label = w.kind === "approval" ? "Approval" : w.kind === "question" ? "Question" : "Mention";
   const I = w.kind === "approval" ? ShieldQuestion : w.kind === "question" ? HelpCircle : AtSign;
-  const drop = () => dismiss(w.request).catch((e) => setError(e instanceof HubError ? e.message : "Could not reach the hub"));
-  // A question someone waits on comes back a day after it is put aside; the rest leave for good.
-  const aside = w.kind === "question" ? "Later: put it aside for a day (it comes back while nobody answers it)" : "Dismiss: take it off your list";
+  const drop = (later = false) => dismiss(w.request, later).catch((e) => setError(e instanceof HubError ? e.message : "Could not reach the hub"));
+  // A question can be put aside for a day (it comes back while nobody answers it) or sent back to whoever asked
+  // it, to decide; anything else is dismissed for good.
+  const aside = w.kind === "question" ? "Send back to the asker: not yours to decide, or not needed; they decide what follows" : "Dismiss: take it off your list";
   return (
     <li className={`wait wait-${w.kind}`}>
       <div className="wait-head">
         <span className={`kind kind-${w.kind === "approval" ? "approval-request" : "question"}`}><I aria-hidden="true" />{label}{w.to ? ` ${TO[w.to]}` : ""}</span>
         <Link to={`${roomPath(w.room)}#m${w.request}`} className="wait-where">{where}</Link>
         <span className="muted">{ago(w.ts)}</span>
-        <button type="button" className="icon-btn wait-dismiss" onClick={() => void drop()} aria-label={aside} title={aside}><EyeOff aria-hidden="true" /></button>
+        {w.kind === "question" && <button type="button" className="icon-btn wait-later" onClick={() => void drop(true)} aria-label="Later: put it aside for a day; it comes back while nobody answers it" title="Later: put it aside for a day; it comes back while nobody answers it"><Clock aria-hidden="true" /></button>}
+        <button type="button" className="icon-btn wait-dismiss" onClick={() => void drop()} aria-label={aside} title={aside}>{w.kind === "question" ? <Undo2 aria-hidden="true" /> : <EyeOff aria-hidden="true" />}</button>
       </div>
-      {w.back !== undefined && <p className="small muted wait-back">Back on your list: you put it aside {ago(w.back)}, and nobody has answered it since. Whoever asked still waits.</p>}
+      {w.back !== undefined && <p className="small muted wait-back">Back on your list: you put it aside for later {ago(w.back)}, and nobody has answered it since.</p>}
       <div className="wait-body">
         <Speaker from={w.from} compact />
         <p className="wait-text"><Rich text={w.text} /></p>

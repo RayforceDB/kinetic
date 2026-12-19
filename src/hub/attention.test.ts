@@ -183,7 +183,7 @@ test('Needs you: approvals, questions and mentions for this person until answere
  }finally{await h.stop()}
 });
 
-test('Later: a question put aside leaves the list, the lead hears so, and it comes back a day later while nobody answers it',async()=>{
+test('Later puts a question aside for a day, Send back returns it to whoever asked it to decide; what was dismissed before stays off',async()=>{
  const {h,people,events}=await world();
  try{
   const maint=await h.board(people.maint),lead=createToken(h.db,'morsel',Date.now(),'lead');
@@ -192,25 +192,36 @@ test('Later: a question put aside leaves the list, the lead hears so, and it com
   const [q]=await needs();
   expect(q).toMatchObject({kind:'question',to:'you'});
   expect(q.back).toBeUndefined();
-  await maint.request('needs.dismiss',{seq:q.request});
+  // Later: off the list, the lead hears so in a note for it alone, which answers nothing.
+  await maint.request('needs.dismiss',{seq:q.request,later:true});
   expect(await needs()).toEqual([]);
-  // The lead is told, in a note for it alone; the note answers nothing.
   const note=events('room.message').at(-1);
   expect(note).toMatchObject({kind:'note',mentions:['lead'],for:'brain'});
-  expect(note.text).toContain(`maint put your question (message ${q.request}) aside without answering it`);
+  expect(note.text).toContain(`maint put your question (message ${q.request}) aside for later`);
   expect(note.reply_to).toBeUndefined();
-  // A day later, still unanswered: back, marked so. Put aside again, it is off for another day.
-  h.db.update('need_dismissed',{seq:q.request},{at:Date.now()-25*3600_000});
+  // A day later, still unanswered: back, marked so.
+  h.db.update('need_dismissed',{seq:q.request},{until:Date.now()-1});
   const [back]=await needs();
   expect(back).toMatchObject({request:q.request,back:expect.any(Number)});
+  // Send back: off this person's list for good, and the lead gets it back to decide, as a question for it alone.
   await maint.request('needs.dismiss',{seq:q.request});
   expect(await needs()).toEqual([]);
-  // A mention put aside stays off.
-  await (await h.board(people.boss)).request('room.post',{room,text:'@maint have a look'});
-  const m=(await needs()).find((n:any)=>n.kind==='mention');
-  await maint.request('needs.dismiss',{seq:m.request});
-  h.db.update('need_dismissed',{seq:m.request},{at:Date.now()-25*3600_000});
-  expect((await needs()).map((n:any)=>n.request)).not.toContain(m.request);
+  const returned=events('room.message').at(-1);
+  expect(returned).toMatchObject({kind:'question',mentions:['lead'],for:'brain',from:{name:'hub'}});
+  expect(returned.text).toContain(`maint sent back the question (message ${q.request}) without answering it`);
+  expect(returned.text).toContain('It is yours now');
+  h.db.update('need_dismissed',{seq:q.request},{at:Date.now()-30*86400_000});
+  expect(await needs()).toEqual([]);
+  // A person's question sent back goes back to that person, on their list.
+  const boss=await h.board(people.boss);
+  const asked=await boss.request('room.ask',{room,who:'maint',text:'Can you review the parser?'});
+  await maint.request('needs.dismiss',{seq:asked.seq});
+  expect((await boss.request('needs.list')).needs.map((n:any)=>n.text)).toContainEqual(expect.stringContaining(`maint sent back the question (message ${asked.seq})`));
+  // What was dismissed before 1.11.9 (no until) stays off for good.
+  await h.tool(lead,'room_post',{room,kind:'question',mentions:['maint'],text:'@maint An old question?'});
+  const [old]=await needs();
+  h.db.insert('need_dismissed',{account:601,seq:old.request,at:Date.now()-3*86400_000});
+  expect(await needs()).toEqual([]);
  }finally{await h.stop()}
 });
 

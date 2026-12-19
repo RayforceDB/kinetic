@@ -21,7 +21,7 @@ import {ci,gt,ge,ne,noneOf,notNull,oneOf,raw,likePattern,type FindOptions,type W
 const recentMs=7*24*3600_000;
 // How far back "Needs you" looks for questions and mentions (approvals wait as long as their task).
 const needsMs=30*24*3600_000;
-// A question put aside (needs.dismiss) and still unanswered this long after comes back to "Needs you": the asker still waits on it.
+// A question put aside for later (needs.dismiss later) and still unanswered this long after comes back to "Needs you".
 export const backAfterMs=24*3600_000;
 // An entry of "Needs you": an approval the person may decide, a question put to them, a message that
 // mentions them (@login, @operators for an operator, @maintainers for a maintainer of the room's
@@ -227,10 +227,10 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  // not every room. Questions and mentions of the last 30 days.
  function needs(who:Who):Need[]{
   const account=who.kind==='person'?who.account:null;
-  // When the viewer put each entry aside: an approval or a mention stays off their list, a question still
-  // unanswered comes back once backAfterMs passed (someone still waits on it), marked so (back).
-  const asideAt=new Map(account!==null?db.find<{seq:number,at:number}>('need_dismissed',{account},{cols:['seq','at']}).map(r=>[r.seq,r.at]):[]);
-  const dismissed=new Set(asideAt.keys());
+  // What the viewer took off their list: for good, or a question put aside for later (until), which comes back
+  // then while nobody answers it, marked so (back: when it was put aside).
+  const aside=new Map(account!==null?db.find<{seq:number,at:number,until:number|null}>('need_dismissed',{account},{cols:['seq','at','until']},).map(r=>[r.seq,r]):[]);
+  const dismissed=new Set(aside.keys());
   const approvals:Need[]=who.kind==='anonymous'?[]:rooms.waiting().filter(w=>!dismissed.has(w.request)&&(who.kind==='lead'||access.approves(who,w.task)))
    .map(w=>({kind:'approval',request:w.request,ts:w.ts,room:w.room,task:w.task,repo:w.repo,number:w.number,role:w.role,from:w.from,text:w.text}));
   if(who.kind!=='person')return approvals;
@@ -263,8 +263,8 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   const data=new Map(db.find<{seq:number,data:string}>('event',{seq:oneOf(rows.map(r=>r.seq))},{cols:['seq','data']}).map(r=>[r.seq,r.data]));
   const out:Need[]=[],drafted=new Set<number>();
   for(const r of rows){
-   const aside=asideAt.get(r.seq);
-   if(aside!==undefined&&!(r.kind==='question'&&t-aside>=backAfterMs))continue;
+   const put=aside.get(r.seq);
+   if(put&&!(r.kind==='question'&&put.until!==null&&t>=put.until))continue;
    const d=JSON.parse(data.get(r.seq)!),mentions=mentionsOf(d).map(m=>m.toLowerCase());
    const repo=repoOf(r.subject);
    // Operators decide everything on the hub: what asks a project's maintainers reaches them too.
@@ -283,7 +283,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const about=aboutOf(r.subject);
    if(d.about)drafted.add(r.seq);
    out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options,...m.derived?{derived:true as const}:{}}:{},to,
-    ...aside!==undefined?{back:aside}:{}});
+    ...put?{back:put.at}:{}});
   }
   // An agent's, the lead's or the hub's question for a task that has ended: nobody waits on the answer any more
   // (the work went on without it), so it stays in its room, marked unanswered, and leaves the list. A person's stays.
@@ -425,8 +425,8 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   },
   needs,
   // Takes an entry off a person's "Needs you" (bus-server.ts checks it is on it).
-  // Put aside again after it came back: from now on.
-  dismiss(account:number,seq:number){db.upsert('need_dismissed',{account,seq,at:now()})},
+  // For good, or (later) until backAfterMs from now; again after it came back: from now on.
+  dismiss(account:number,seq:number,later=false){db.upsert('need_dismissed',{account,seq,at:now(),until:later?now()+backAfterMs:null})},
 
   // Roles as anyone may see them (prompts are not secret): how many tasks used each, how many are
   // live. A project's role (project set) serves that project only and
