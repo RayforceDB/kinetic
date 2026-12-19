@@ -25,6 +25,7 @@ import {carriedFor,unasked} from './carried';
 // draft.asked     subject OWNER/REPO#N, data {repo, number, draft, question, room}
 // draft.closed    subject OWNER/REPO#N, data {repo, number, draft, why}
 // draft.consolidation subject OWNER/REPO#N, data {repo, number, draft, revision, sources: [{number, head}], after_task, why, by}
+// draft.credit_sources subject OWNER/REPO#N, data {repo, number, draft, pull_url, head, revision, sources: [{number, head}], after_task, why, by}
 
 export type Draft={id:number,repo:string,number:number,base_ref:string,base:string|null,state:'open'|'published'|'closed',
  pull_task:number|null,pull_url:string|null,pushed_sha:string|null,pending_sha:string|null,pending_rev:number|null,published_rev:number|null,
@@ -68,6 +69,28 @@ export function consolidationText(repo:string,c:Consolidation){
   `This draft is marked as a consolidation: its first publication replaces these pull requests of Kinetic's, as they were when it was marked, closes them with a link and credits their writers.`,
   ...c.sources.map(s=>`- ${repo}#${s.number} (https://github.com/${repo}/pull/${s.number}) at ${s.head}`),'',
   'A writer carries their work into the draft. A review checks that the draft carries the work of each of them at that head, and says so for each (RAN or CHECKED); a source the draft should not replace is a finding.'].join('\n');
+}
+// A credit selection (#116, draft_credit_sources): the Kinetic pull requests a consolidation published without them
+// (no draft.superseded) carries, each at the head it was read at, with the replacement's own head (pushed_sha) and
+// its published revision, recorded by the lead or an operator for draft_credit to add their writers' credit. It closes
+// nothing and changes no publication record. The latest holds; only reviews given after it (a task id above after_task)
+// that approved the published revision let draft_credit use it, and only while every head is still the recorded one.
+export type CreditSources={seq:number,draft:number,pull_url:string,head:string,revision:number,sources:{number:number,head:string}[],after_task:number,why:string,by:Record<string,unknown>};
+export function creditSourcesOf(db:Rdb,draft:number):CreditSources|null{
+ const e=eventsOf(db,{type:'draft.credit_sources',data:like(`%"draft":${draft}%`)}).filter(e=>e.data?.draft===draft).at(-1);
+ if(!e||!Array.isArray(e.data.sources))return null;
+ const d=e.data;
+ return {seq:e.seq,draft,pull_url:d.pull_url,head:d.head,revision:d.revision,sources:d.sources,after_task:d.after_task,why:d.why,by:d.by??{}};
+}
+// The credit commit draft_credit landed for a selection (draft.credited selection), or null.
+export const creditedFor=(db:Rdb,c:CreditSources)=>eventsOf(db,{type:'draft.credited',data:like(`%"selection":${c.seq}%`)}).find(e=>e.data?.draft===c.draft&&e.data?.selection===c.seq)?.data as {sha:string}|undefined??null;
+// What a review on a published draft with a selection not credited yet is told (coordinator.assignment).
+export function creditSourcesText(repo:string,c:CreditSources){
+ return [`## Credit sources (draft_credit_sources)`,'',
+  `This draft is published as ${c.pull_url} (revision ${c.revision}, head ${c.head}) without the pull requests it replaced recorded. The lead recorded that it carries the work of these pull requests of Kinetic's, as they are now:`,
+  ...c.sources.map(s=>`- ${repo}#${s.number} (https://github.com/${repo}/pull/${s.number}) at ${s.head}`),'',
+  'This is a focused review of coverage: check that the published revision carries the work of each of them at that head, and say so for each (RAN or CHECKED); a source it does not carry is a finding. '+
+  'Its checks and the rest of the change were reviewed before: do not repeat them. An approval lets the lead add their writers\' co-author credit (draft_credit, a commit that changes no file); it closes nothing and merges nothing.'].join('\n');
 }
 
 // The draft of an issue that is not closed, or null.
@@ -186,6 +209,8 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
  running:{role:string,task:string,state:string,revision:number|null}[],blockers:DraftBlocker[],ready:boolean,
  // The consolidation mark of an unpublished draft (draft_consolidate): its sources and heads.
  consolidation?:{sources:{number:number,head:string}[],revision:number,after_task:number,why:string,by:Record<string,unknown>},
+ // The credit selection of a published draft (draft_credit_sources), and the credit commit added for it, if any.
+ credit_sources?:{sources:{number:number,head:string}[],head:string,revision:number,after_task:number,why:string,by:Record<string,unknown>,credited:string|null},
  // The waiver in force after a reopen (draft_waive), when there is one.
  waiver?:Pick<ReopenWaiver,'task'|'pull_url'|'reopened'|'merged'|'why'|'by'>,
  rounds:{budget:number,granted:number,used:number,left:number,question:number|null},
@@ -221,6 +246,8 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   const required=o.required?await o.required(d,last):[];
   // A consolidation: reviews given before it was marked (or marked again) do not count for its first publication.
   const mark=pinned(db,d),counts=(t:{id:number,role:string})=>!mark||isWriter(t.role)||t.id>mark.after_task;
+  // A published consolidation's credit sources (draft_credit_sources), shown; they block nothing.
+  const cs=d.state==='published'?creditSourcesOf(db,d.id):null;
   const verdicts:DraftStatus['verdicts']=[];
   const blockers:DraftBlocker[]=[];
   if(d.state==='closed')blockers.push({kind:'closed',detail:'the draft is closed'});
@@ -281,6 +308,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   return {repo:d.repo,number:d.number,draft:d.id,state:d.state,base_ref:d.base_ref,base:d.base,pull_url:d.pull_url,published_rev:d.published_rev,
    revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
    ...mark?{consolidation:{sources:mark.sources,revision:mark.revision,after_task:mark.after_task,why:mark.why,by:mark.by}}:{},
+   ...cs?{credit_sources:{sources:cs.sources,head:cs.head,revision:cs.revision,after_task:cs.after_task,why:cs.why,by:cs.by,credited:creditedFor(db,cs)?.sha??null}}:{},
    ...w?{waiver:{task:w.task,pull_url:w.pull_url,merged:w.merged,reopened:w.reopened,why:w.why,by:w.by}}:{},
    rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question},
    overlaps:d.state==='closed'?[]:overlapsWith(db,d.repo,d.number,JSON.parse(last.files) as string[]),
@@ -403,9 +431,12 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   }
   if(!who.lead||!d)return null;
   const last=latestRevision(db,d.id)!,mark=pinned(db,d);
-  // A result given before the draft was marked as a consolidation does not stand for it (pinned).
+  // A result given before the draft was marked as a consolidation does not stand for it (pinned), nor one given before
+  // the credit sources of a published one were recorded, until they are credited (draft_credit_sources).
+  const cs=d.state==='published'?creditSourcesOf(db,d.id):null;
+  const after=mark?mark.after_task:cs&&!creditedFor(db,cs)?cs.after_task:null;
   const t=db.get<{id:number,verdict:string|null}>('task',{draft:d.id,draft_rev:last.n,role,kind:'issue',parent:null,
-   state:'done',stale_at:null,...mark?{id:gt(mark.after_task)}:{}},{order:[['id','desc']],cols:['id','verdict']});
+   state:'done',stale_at:null,...after!==null?{id:gt(after)}:{}},{order:[['id','desc']],cols:['id','verdict']});
   return t&&!unasked(carriedFor(db,repo,number,role)).length?{already:{task:String(t.id),verdict:t.verdict,revision:last.n}}:null;
  }
 

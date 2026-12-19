@@ -848,6 +848,45 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     requests: nothing infers it from links or text, and nothing closes until
     the lead publishes the draft with them. Consolidations already
     published are `draft_credit`'s.
+  - a consolidation already published without the pull requests it carries
+    (no `draft.superseded`: published before `draft_consolidate`, or
+    without `supersedes`) gets its credit from a recorded selection (#116).
+    `draft_credit_sources {repo, number, head, sources: [{number, head}],
+    why}` (the lead or an operator; `number` is the issue, the draft must be
+    published and its pull request open) takes the full head commit of the
+    consolidation's pull request and of each source as the caller read
+    them. The replacement's head must be the one Kinetic last wrote
+    (`pushed_sha`) and what GitHub has for both its pull request and its
+    branch; each source must be at its given head on GitHub and pass the
+    checks of a consolidation's first publication (Kinetic's own, open,
+    from its task's branch, by the App, its credit verifiable as above).
+    Anything else is refused, and nothing is recorded: also a draft that
+    recorded `draft.superseded` (`draft_credit` uses that), a source that is
+    the consolidation's own pull request, and a set of pull requests other
+    than one already credited. It writes nothing to GitHub, closes no
+    source, adds no `draft.publishing` or `draft.superseded` and changes
+    nothing about merging: it is recorded as a private `draft.credit_sources
+    {repo, number, draft, pull_url, head, revision, sources: [{number,
+    head}], after_task, why, by}`, the `action.draft_credit_sources` audit
+    and a note in the issue's room; `draft_status` shows it as
+    `credit_sources` (with `credited`, the credit commit, once added). The
+    same selection at the same heads answers `already`; another one
+    replaces it, and wants a fresh review. Then:
+    - a review given on the draft after the record (a task id above
+      `after_task`) gets a "Credit sources" section with the sources and
+      heads and is asked for a focused check of their coverage only, not
+      the checks or a general review again; a lead's `item_give` of a
+      review whose result predates the record opens a new one;
+    - `draft_credit` uses the selection as it uses `draft.superseded`
+      (above), but is refused, with nothing written, until such a review
+      approved the published revision, and as stale when the pull request
+      or any source is no longer at its recorded head (record again at the
+      new heads and have that reviewed). Its commit, recorded with the
+      selection (`draft.credited` `selection`), carries only the trailers
+      the pull request's commits lack; every earlier commit stays. Run
+      again, after a lost answer or a restart, it writes no second commit.
+    Nothing is inferred from text or links, and the sources stay open:
+    closing them is for people.
   - only the reference Kinetic writes closes anything: a closing keyword in
     the title an issue or pull request already has ("Fixes #6 regression",
     a corrected pull request's "Fix #5: ...") is broken with a zero-width
@@ -1783,7 +1822,8 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
 | `task_scope_correct {task, pull_url, scope, why}` | Record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix: at once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
 | `draft_consolidate {repo, number, supersedes, why}` | Mark an unpublished draft as a consolidation of Kinetic's own open pull requests, pinning each one's head, before review: the hub no longer publishes it by itself, its reviews are told the sources, and `draft_publish` must name exactly them, unmoved, after a review given since approved it (see Publishing). The lead or an operator |
-| `draft_credit {repo, number, why}` | Add the verified co-author trailers of the pull requests a published consolidation replaced, missing from its commits, as one commit that changes no file (see Publishing); `already` when nothing is missing. The lead or an operator |
+| `draft_credit {repo, number, why}` | Add the verified co-author trailers of the pull requests a published consolidation replaced (or carries, as `draft_credit_sources` recorded and a review since approved), missing from its commits, as one commit that changes no file (see Publishing); `already` when nothing is missing. The lead or an operator |
+| `draft_credit_sources {repo, number, head, sources, why}` | For a consolidation published without its sources: record the Kinetic pull requests it carries and every head, checked against GitHub, for `draft_credit` after a review of their coverage; writes nothing to GitHub and closes nothing (see Publishing). The lead or an operator |
 | `draft_waive {task, pull_url, why}` | For an issue reopened after Kinetic's fix of it merged: waive that merged pull request for the issue's new draft, until the issue is closed or reopened again; every other blocker stays. At once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
 
 **Manual temp removal (Linux).** Each `node_cleanup` preview scans one batch
