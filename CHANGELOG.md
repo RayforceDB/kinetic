@@ -3,6 +3,15 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **The hub's notes fold away in rooms.** On the board, the hub's own notes
+  (rounds given, revisions pushed, jobs re-run, notes for the lead) next to
+  each other fold into one quiet line, "What the hub did: N notes", opened
+  with a click; people, the lead and agents read as a conversation. The
+  hub's questions stay in the open, and nothing changes for the lead or
+  agents, who get every note as before.
+
 ## 1.11.8
 
 - **Jobs GitHub never ran are re-run, not given to agents.** When every

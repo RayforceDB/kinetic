@@ -698,6 +698,11 @@ svg.lucide { stroke-width: 1.75; }
 .unread-list .unread-n { margin-left: auto; }
 .new-divider { display: flex; align-items: center; gap: 12px; margin: 6px 0; color: var(--accent); font: 600 0.6875rem/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; scroll-margin-top: calc(var(--head) + 80px); }
 .new-divider::before, .new-divider::after { content: ""; flex: 1; height: 1px; background: var(--accent); opacity: 0.5; }
+/* The hub's own notes, folded: a quiet line in the feed, its record one click away. */
+.hub-notes { list-style: none; margin: 2px 0; }
+.hub-notes > details > summary { cursor: pointer; padding: 4px 0; font: 0.75rem/1.4 var(--mono); }
+.hub-notes > details > summary:hover { color: var(--ink); }
+.hub-notes > details[open] > .msgs { margin-top: 6px; padding-left: 12px; border-left: 1px solid var(--line); }
 .msg.is-reply { padding-left: 34px; }
 .fate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0 31px; font: 500 0.75rem/1.4 var(--sans, inherit); color: var(--ink2); }
 .fate svg { width: 13px; height: 13px; flex: none; }

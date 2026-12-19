@@ -1,6 +1,6 @@
 import * as L from "lucide-react";
 import { NavIcon } from "../icons";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Lock, Send } from "lucide-react";
 import { call, callWhenLive, HubError, itemOfRoom, markRead, onEvent, signInUrl, toMessage, useAllRooms, useCards, useHub } from "../hub";
 import { ago, roomTitle } from "../format";
@@ -437,19 +437,40 @@ export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], s
   // The first message from someone else the viewer had not seen when the room opened.
   const first = since === null ? undefined : messages.find((m) => m.seq > since && !isMine(m));
   const fresh = first ? messages.filter((m) => m.seq >= first.seq && !isMine(m)).length : 0;
+  const item = (m: Message) => (
+    <MessageItem m={m} decided={decided.get(m.seq)} canDecide={canDecide} replyTo={m.reply_to !== undefined ? bySeq.get(m.reply_to) : undefined}
+      about={<>{tags && inItem && m.task !== undefined ? <TaskTag id={m.task} /> : null}{unanswered(m) ? <span className="tag unanswered-tag" title="Nobody answered, and the task that asked has ended: the work went on without it. It is no longer on anyone's Needs you.">unanswered · its task ended</span> : null}</>}
+      answer={m.options?.length ? answers.get(m.seq) : undefined}
+      onAnswer={onAnswer && !answers.has(m.seq) ? onAnswer : undefined}
+      status={isMine(m) ? <Fate m={m} deliveries={deliveries} answer={answers.get(m.seq) ?? (m.for ? leadAfter(m) : undefined)} leadOnline={lead} /> : undefined} />
+  );
   return (
     <ol className="msgs" aria-label={`Messages in ${roomTitle(room)}`}>
-      {messages.map((m) => (
-        <MessageRow key={m.seq} divider={m === first ? fresh : 0}>
-          <MessageItem m={m} decided={decided.get(m.seq)} canDecide={canDecide} replyTo={m.reply_to !== undefined ? bySeq.get(m.reply_to) : undefined}
-            about={<>{tags && inItem && m.task !== undefined ? <TaskTag id={m.task} /> : null}{unanswered(m) ? <span className="tag unanswered-tag" title="Nobody answered, and the task that asked has ended: the work went on without it. It is no longer on anyone's Needs you.">unanswered · its task ended</span> : null}</>}
-            answer={m.options?.length ? answers.get(m.seq) : undefined}
-            onAnswer={onAnswer && !answers.has(m.seq) ? onAnswer : undefined}
-            status={isMine(m) ? <Fate m={m} deliveries={deliveries} answer={answers.get(m.seq) ?? (m.for ? leadAfter(m) : undefined)} leadOnline={lead} /> : undefined} />
-        </MessageRow>
-      ))}
+      {runs(messages).map((r) => r.length === 1 && !isHubNote(r[0]!)
+        ? <MessageRow key={r[0]!.seq} divider={r[0] === first ? fresh : 0}>{item(r[0]!)}</MessageRow>
+        : <MessageRow key={`hub-${r[0]!.seq}`} divider={first && r.includes(first) ? fresh : 0}>
+            <li className="hub-notes">
+              <details>
+                <summary className="small muted">What the hub did: {r.length} note{r.length === 1 ? "" : "s"}, {ago(r.at(-1)!.ts)}</summary>
+                <ol className="msgs">{r.map((m) => <Fragment key={m.seq}>{item(m)}</Fragment>)}</ol>
+              </details>
+            </li>
+          </MessageRow>)}
     </ol>
   );
+}
+/** The hub's own notes (rounds given, revisions pushed, jobs re-run, notes for the lead): its record of what it did,
+ * folded on the board so a room reads as people, the lead and agents talking. Its questions stay in the open. */
+export const isHubNote = (m: Message) => m.kind === "note" && m.from.name === "hub" && (m.from.kind === "brain" || m.from.kind === "lead");
+/** Messages in order, the hub's notes next to each other gathered into one run; every other message a run of its own. */
+function runs(messages: Message[]): Message[][] {
+  const out: Message[][] = [];
+  for (const m of messages) {
+    const last = out.at(-1);
+    if (isHubNote(m) && last && isHubNote(last[0]!)) last.push(m);
+    else out.push([m]);
+  }
+  return out;
 }
 function MessageRow({ divider, children }: { divider: number; children: ReactNode }) {
   return (

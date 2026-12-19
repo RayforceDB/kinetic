@@ -2296,6 +2296,12 @@ each answer does (see [Questions in plain words](#questions-in-plain-words)).
 Each question is a private `hub.nudged {repo, number, about: lead-decides |
 hold | fixed-elsewhere, key, question, pull?}`.
 
+On the board, the hub's own notes in a room (`kind: note` from the hub:
+rounds given, revisions pushed, jobs re-run, notes for the lead) that come
+one after another fold into one line, "What the hub did: N notes", opened
+with a click; its questions stay in the open. The lead and agents get every
+note as before.
+
 ### Questions in plain words
 
 The hub's questions to people are read by someone who need not know its
