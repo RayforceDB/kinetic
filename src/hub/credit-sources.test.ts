@@ -1,0 +1,273 @@
+import {test,expect} from 'bun:test';
+import {createToken} from './tokens';
+import {fakeGitHub,give as giveItem,startHub,type StartedHub} from './testing';
+import {linkedIssues} from './prs';
+
+// #116: a consolidation the hub published without the pull requests it carries (no draft.superseded, as before #115)
+// cannot use draft_credit, draft_consolidate or draft_publish supersedes. draft_credit_sources records the sources it
+// carries at the heads the lead read, with the replacement's own head, all checked against GitHub, writing nothing
+// there; draft_credit then adds their writers' credit once a review given since approved the published revision and
+// every head is still as recorded: one commit that changes no file, once, also after a lost answer or a restart.
+
+const repo='octo/project',user={id:42,login:'maintainer'};
+const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
+const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
+const rev1=diff('src/a.ts','export const a=1;','export const a=2;');
+const trailers=(message:string)=>message.split('\n').filter(l=>l.startsWith('Co-authored-by: '));
+const co=(login:string,id:number)=>`Co-authored-by: ${login} <${id}+${login}@users.noreply.github.com>`;
+const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>!c.startsWith('GET ')&&!c.endsWith('/access_tokens'));
+const commitPosts=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>c===`POST /repos/${repo}/git/commits`).length;
+const state=(gh:ReturnType<typeof fakeGitHub>,n:number)=>gh.items.get(repo)!.find(i=>i.number===n)!.state??'open';
+const pushedSha=(h:StartedHub)=>h.db.get<{pushed_sha:string}>('draft',{},{cols:['pushed_sha']})!.pushed_sha;
+const options=(gh:ReturnType<typeof fakeGitHub>,db?:StartedHub['db'])=>({fake:gh,operators:['boss'],drafts:{rounds:9},...db?{db}:{}});
+
+async function solo(h:StartedHub,login:string,id:number,output:string,patch:string){
+ const c=await h.connect(h.pairNode({login,id}));
+ await c.request('ready',{agents:1,projects:'all',drafts:true});
+ const a=await c.next('task.assign');
+ await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});
+ await h.hub.publish.idle();
+ await Bun.sleep(20);
+ await c.close();await Bun.sleep(20);
+ return a;
+}
+// A pull request of Kinetic's for issue 6, from a task whose attempts were by people: its commits as given (by default
+// one, written by the App and verified, crediting the people).
+function source(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,number:number,people:[string,number][],
+ made?:(id:number)=>{message:string,author?:{login:string,type:string}|null,verified?:boolean}[]){
+ const at=Date.now()-86_400_000;
+ const id=h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'fix',title:'older',state:'done',created_at:at,ended_at:at,output:'Fixed.',
+  pull_url:`https://github.com/${repo}/pull/${number}`}).id;
+ people.forEach(([login,account],i)=>h.db.insert('attempt',{task:id,n:i+1,node:'n',account,login,assigned_at:at,outcome:'done',entries:2}));
+ const message=`Fix #6: older attempt\n\nKinetic fix task ${id}, written by volunteer coding agents.\n\n${people.map(([l,a])=>co(l,a)).join('\n')}`;
+ return gh.kineticPull(repo,number,`kinetic/task-${id}`,made?made(id):[{message}],{title:'Fix #6: older attempt'});
+}
+// A push to an open pull request's branch (by the App, verified, crediting someone the hub knows): its head moves.
+function move(gh:ReturnType<typeof fakeGitHub>,number:number,message:string){
+ const i=gh.items.get(repo)!.find(x=>x.number===number)!,parent=i.pr!.head;
+ const sha=new Bun.CryptoHasher('sha1').update(`moved ${number} ${parent} ${message}`).digest('hex');
+ gh.commits.set(sha,{tree:gh.commits.get(parent)!.tree,parents:[parent],message,author:{login:'kinetic[bot]',type:'Bot',id:99},verified:true});
+ gh.refs.set(`${repo} ${i.pr!.headRef}`,sha);
+ i.pr!.head=sha;
+ return sha;
+}
+// The case of RayforceDB/rayforce#3038: alice's consolidation of #900 (dave and alice) went out without supersedes, so
+// its commit credits alice only and #900 stays open; nothing recorded what it replaced. carol's review of revision 1
+// was given then, before any selection.
+async function published(){
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
+ gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
+ const h=await startHub(options(gh));
+ await h.hub.start();
+ await giveItem(h,repo,6,'fix');
+ const lead=createToken(h.db,'morsel',Date.now(),'brain'),op=createToken(h.db,'ops',Date.now(),'operator');
+ const last=await solo(h,'alice',7,'Consolidated #900.',rev1);
+ await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Review revision 1.'});
+ const early=await solo(h,'carol',9,'Sound.\nRAN: bun test, 12 pass\nVERDICT: approve','');
+ expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({published:true,kind:'pull_request'});
+ const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`,head=gh.refs.get(key)!;
+ gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]',type:'Bot'},pr:{head,headRef:pull.head,mergeableState:'clean'}});
+ const s900=source(h,gh,900,[['dave',10],['alice',7]]);
+ return {gh,h,lead,op,pull,key,head,s900,last:Number(last.task),early:Number(early.task)};
+}
+type World=Awaited<ReturnType<typeof published>>;
+const record=(w:World,o:{head?:string,sources?:{number:number,head:string}[],who?:string,why?:string}={})=>
+ w.h.tool(o.who??w.lead,'draft_credit_sources',{repo,number:6,head:o.head??w.head,sources:o.sources??[{number:900,head:w.s900}],why:o.why??'Review 2216 checked #900\'s hunks in revision 1.'});
+const credit=(w:World,why='The coverage review approved.')=>w.h.tool(w.lead,'draft_credit',{repo,number:6,why});
+// A review given now (after the record), told the sources, approving revision 1.
+async function review(w:World){
+ await w.h.tool(w.lead,'item_give',{repo,number:6,role:'review',why:'Check the coverage of the recorded sources.'});
+ return solo(w.h,'erin',11,'Carries #900.\nCHECKED: #900 at its recorded head, every hunk is in revision 1\nVERDICT: approve','');
+}
+
+test('#116: a published consolidation without recorded sources cannot be repaired by draft_credit, draft_consolidate or draft_publish supersedes',async()=>{
+ const w=await published();
+ const {gh,h,lead,head}=w;
+ try{
+  expect(trailers(gh.commits.get(head)!.message)).toEqual([co('alice',7)]);
+  const before=writes(gh).length;
+  await expect(credit(w)).rejects.toThrow('replaced no pull requests (no draft.superseded)');
+  await expect(h.tool(lead,'draft_consolidate',{repo,number:6,supersedes:[900],why:'It carries #900.'})).rejects.toThrow('a consolidation is marked before its first publication');
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Again.',supersedes:[900]})).rejects.toThrow('supersedes applies to a draft\'s first publication');
+  expect(writes(gh).slice(before)).toEqual([]);
+  expect(state(gh,900)).toBe('open');
+ }finally{await h.stop()}
+});
+
+test('draft_credit_sources records the sources and heads, writes nothing to GitHub, closes nothing; draft_credit then waits for a review given since, and adds exactly the missing credit once',async()=>{
+ const w=await published();
+ const {gh,h,lead,pull,key,head,s900,last,early}=w;
+ try{
+  const before=writes(gh).length,publishing=events(h,'draft.publishing');
+  const out=await record(w);
+  expect(out).toMatchObject({repo,number:6,pull_url:pull.html_url,head,revision:1,sources:[{number:900,head:s900}],review_needed:true});
+  // Nothing on GitHub, nothing closed, no publication record changed or added.
+  expect(writes(gh).slice(before)).toEqual([]);
+  expect(state(gh,900)).toBe('open');
+  expect(events(h,'draft.superseded')).toEqual([]);
+  expect(events(h,'draft.publishing')).toEqual(publishing);
+  expect(events(h,'draft.credit_sources')).toEqual([expect.objectContaining({repo,number:6,pull_url:pull.html_url,head,revision:1,sources:[{number:900,head:s900}],by:{token:'morsel',scope:'lead'}})]);
+  expect(events(h,'action.draft_credit_sources')).toEqual([expect.objectContaining({repo,number:6,head,sources:[{number:900,head:s900}]})]);
+  const s=await h.tool(lead,'draft_status',{repo,number:6});
+  expect(s.credit_sources).toMatchObject({sources:[{number:900,head:s900}],head,revision:1,credited:null});
+  // The same selection again (an operator's): already, nothing recorded.
+  expect(await record(w,{who:w.op,why:'Again.'})).toMatchObject({already:true});
+  expect(events(h,'draft.credit_sources')).toHaveLength(1);
+  // The approval given before the record does not count: refused, nothing written.
+  expect(h.hub.coord.task(early)!.verdict).toBe('approve');
+  await expect(credit(w)).rejects.toThrow('no review given since approved revision 1');
+  expect(writes(gh).slice(before)).toEqual([]);
+  // A review given since, told the sources and their heads, approves: the credit goes on.
+  const ok=await review(w);
+  expect(ok.instructions).toContain('## Credit sources (draft_credit_sources)');
+  expect(ok.instructions).toContain(`- ${repo}#900 (https://github.com/${repo}/pull/900) at ${s900}`);
+  expect(ok.instructions).toContain('focused review of coverage');
+  const done=await credit(w);
+  const sha=gh.refs.get(key)!;
+  expect(done).toMatchObject({repo,number:6,pull_url:pull.html_url,credited:['dave'],sha});
+  const made=gh.commits.get(sha)!;
+  expect(made.parents).toEqual([head]);
+  expect(made.tree).toBe(gh.commits.get(head)!.tree);
+  expect(trailers(made.message)).toEqual([co('dave',10)]);
+  expect(linkedIssues(made.message,0)).toEqual([]);
+  // The earlier commit and its credit stay; only the commit and the branch were written.
+  expect(trailers(gh.commits.get(made.parents[0]!)!.message)).toEqual([co('alice',7)]);
+  expect(writes(gh).slice(before)).toEqual([`POST /repos/${repo}/git/commits`,`PATCH /repos/${repo}/git/refs/heads/${pull.head}`]);
+  expect(gh.pulls[0]).toEqual(pull);
+  expect(state(gh,900)).toBe('open');
+  expect(events(h,'draft.superseded')).toEqual([]);
+  expect(pushedSha(h)).toBe(sha);
+  const rec=events(h,'draft.credit_sources')[0]!;
+  expect(events(h,'draft.credited')).toEqual([expect.objectContaining({sha,parent:head,sources:[900],credited:[{login:'dave',account:10}],selection:rec.seq})]);
+  expect(h.hub.coord.task(last)!.pull_url).toBe(pull.html_url);
+  expect((await h.tool(lead,'draft_status',{repo,number:6})).credit_sources).toMatchObject({credited:sha});
+  // Again: already, no second commit.
+  const n=writes(gh).length;
+  expect(await credit(w,'Again.')).toMatchObject({already:true,credited:[],sha});
+  expect(writes(gh).length).toBe(n);
+  expect(events(h,'draft.credited')).toHaveLength(1);
+  // A different selection conflicts with the one credited; nothing recorded.
+  const s901=source(h,gh,901,[['frank',12]]);
+  await expect(record(w,{head:sha,sources:[{number:900,head:s900},{number:901,head:s901}]})).rejects.toThrow('a different selection (#900, #901) conflicts with it');
+  expect(events(h,'draft.credit_sources')).toHaveLength(1);
+  expect(writes(gh).length).toBe(n);
+ }finally{await h.stop()}
+});
+
+// Each refusal of the record: nothing recorded, nothing written.
+const refusals:[string,(w:World)=>Promise<unknown>,string][]=[
+ ['the replacement head is not the one on GitHub',w=>record(w,{head:'a'.repeat(40)}),'as Kinetic last wrote it, not aaaaaaaaaaaa'],
+ ['someone pushed to the replacement',w=>{const sha=w.gh.push(repo,w.pull.head,{'NOTES.md':'x'});w.gh.items.get(repo)!.find(i=>i.number===w.pull.number)!.pr!.head=sha;return record(w,{head:sha})},'as Kinetic last wrote it, not'],
+ ['the replacement\'s branch is not its pull request\'s head',w=>{w.gh.items.get(repo)!.find(i=>i.number===w.pull.number)!.pr!.head='e'.repeat(40);return record(w)},'its pull request at eeeeeeeeeeee'],
+ ['the replacement is closed',w=>{w.gh.items.get(repo)!.find(i=>i.number===w.pull.number)!.state='closed';return record(w)},'is closed: credit sources are recorded only for an open pull request'],
+ ['a source head is not the one on GitHub',w=>record(w,{sources:[{number:900,head:'b'.repeat(40)}]}),`${repo}#900 is at`],
+ ['a source moved after it was read',w=>{const old=w.s900;move(w.gh,900,`More\n\n${co('dave',10)}`);return record(w,{sources:[{number:900,head:old}]})},'on GitHub, not'],
+ ['a source is not Kinetic\'s',w=>record(w,{sources:[{number:77,head:'c'.repeat(40)}]}),'#77 is not a pull request Kinetic opened'],
+ ['a source is closed',w=>{w.gh.items.get(repo)!.find(i=>i.number===900)!.state='closed';return record(w)},`${repo}#900 is closed`],
+ ['a source\'s credit cannot be verified',w=>{const s=source(w.h,w.gh,902,[['dave',10]],()=>[{message:`More\n\n${co('mallory',66)}`,author:{login:'mallory',type:'User'}}]);return record(w,{sources:[{number:902,head:s}]})},'#902 is not written by Kinetic\'s App'],
+ ['a source credits someone no attempt matches',w=>{const s=source(w.h,w.gh,902,[['dave',10]],()=>[{message:`Fix #6\n\n${co('dave',999)}`}]);return record(w,{sources:[{number:902,head:s}]})},'credits dave (account 999), whom no attempt'],
+ ['a source is the replacement itself',w=>record(w,{sources:[{number:w.pull.number,head:w.head}]}),'is the consolidation\'s own pull request'],
+ ['the draft recorded what it replaced',w=>{const d=w.h.hub.drafts.live(repo,6)!;w.h.hub.store.write(emit=>emit('draft.superseded',`${repo}#6`,{repo,number:6,draft:d.id,pull_url:w.pull.html_url,closed:[],failed:[{number:900,error:'x'}],by:{}},false));return record(w)},'draft_credit uses those'],
+ ['why is empty',w=>record(w,{why:' '}),'why is 1 to'],
+ ['a head is abbreviated',w=>record(w,{head:w.head.slice(0,12)}),'head is the full 40-character'],
+];
+for(const [what,act,says] of refusals)test(`draft_credit_sources is refused, nothing recorded or written, when ${what}`,async()=>{
+ const w=await published();
+ try{
+  const before=writes(w.gh).length;
+  await expect(act(w)).rejects.toThrow(says);
+  expect(writes(w.gh).slice(before)).toEqual([]);
+  expect(events(w.h,'draft.credit_sources')).toEqual([]);
+  expect(events(w.h,'action.draft_credit_sources')).toEqual([]);
+  // Nothing closed or recorded as closed.
+  expect(events(w.h,'draft.superseded').flatMap(e=>e.closed)).toEqual([]);
+  expect(w.gh.calls.filter(c=>c.startsWith(`PATCH /repos/${repo}/pulls/`))).toEqual([]);
+ }finally{await w.h.stop()}
+});
+
+test('draft_credit_sources on an unpublished draft is refused: draft_consolidate marks it',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
+ gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
+ const h=await startHub(options(gh));
+ try{
+  await h.hub.start();
+  await giveItem(h,repo,6,'fix');
+  const lead=createToken(h.db,'morsel',Date.now(),'brain');
+  await solo(h,'alice',7,'Consolidated #900.',rev1);
+  const s=source(h,gh,900,[['dave',10]]);
+  await expect(h.tool(lead,'draft_credit_sources',{repo,number:6,head:'a'.repeat(40),sources:[{number:900,head:s}],why:'Early.'})).rejects.toThrow('is not published: an unpublished consolidation is marked with draft_consolidate');
+  expect(events(h,'draft.credit_sources')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+// After the record and an approving review: a source or the replacement moved. draft_credit is refused as stale with
+// nothing written; recorded again at the new heads, the earlier approval no longer counts.
+const moves:[string,(w:World)=>{sources?:{number:number,head:string}[],head?:string},string][]=[
+ ['a source moved',w=>({sources:[{number:900,head:move(w.gh,900,`More\n\n${co('dave',10)}`)}]}),`${repo}#900 moved since its credit sources were recorded`],
+ ['the replacement moved',w=>{const sha=w.gh.push(repo,w.pull.head,{'NOTES.md':'x'});w.gh.items.get(repo)!.find(i=>i.number===w.pull.number)!.pr!.head=sha;return {head:sha}},'not at'],
+];
+for(const [what,act,says] of moves)test(`draft_credit on a recorded selection is refused as stale, nothing written, when ${what} since the record`,async()=>{
+ const w=await published();
+ const {gh,h,key}=w;
+ try{
+  await record(w);
+  await review(w);
+  const now=act(w);
+  const ref=gh.refs.get(key),before=writes(gh).length,sha=pushedSha(h);
+  await expect(credit(w)).rejects.toThrow(says);
+  expect(writes(gh).slice(before)).toEqual([]);
+  expect(gh.refs.get(key)).toBe(ref!);
+  expect(pushedSha(h)).toBe(sha);
+  expect(events(h,'draft.credited')).toEqual([]);
+  if(now.sources){
+   // Recorded again at the new head: a new record, and the review before it does not count.
+   expect(await record(w,{sources:now.sources,why:'#900 has one more commit.'})).toMatchObject({sources:now.sources,was:[{number:900,head:w.s900}]});
+   await expect(credit(w)).rejects.toThrow('no review given since approved revision 1');
+   await review(w);
+   expect(await credit(w)).toMatchObject({credited:['dave']});
+   expect(commitPosts(gh)).toBe(2);
+  }else{
+   // Its own head is not where Kinetic last wrote it: recording at it is refused too.
+   await expect(record(w,{head:now.head})).rejects.toThrow('as Kinetic last wrote it');
+  }
+ }finally{await h.stop()}
+});
+
+test('draft_credit on a recorded selection whose ref update answer was lost writes no second commit after a restart; a refused try pushes the commit it prepared',async()=>{
+ for(const landed of [true,false]){
+  const w=await published();
+  let h=w.h;
+  const {gh,pull,key,head}=w;
+  try{
+   await record(w);
+   await review(w);
+   gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/${pull.head}`,status:502,times:1};
+   await expect(credit(w)).rejects.toThrow();
+   const posts=commitPosts(gh),made=events(h,'draft.credit_prepared')[0]!.sha as string;
+   expect(gh.refs.get(key)).toBe(head);
+   expect(events(h,'draft.credited')).toEqual([]);
+   if(landed){
+    // The update did land; only its answer was lost.
+    gh.refs.set(key,made);
+    gh.items.get(repo)!.find(i=>i.number===pull.number)!.pr!.head=made;
+   }
+   await h.stop();
+   h=await startHub(options(gh,w.h.db));
+   await h.hub.start();
+   const again=await h.tool(w.lead,'draft_credit',{repo,number:6,why:'Again after a restart.'});
+   expect(again).toMatchObject({sha:made,credited:['dave'],...landed?{already:true}:{}});
+   expect(gh.refs.get(key)).toBe(made);
+   expect(commitPosts(gh)).toBe(posts);
+   expect(gh.commits.get(made)!.parents).toEqual([head]);
+   expect(trailers(gh.commits.get(made)!.message)).toEqual([co('dave',10)]);
+   expect(events(h,'draft.credited')).toEqual([expect.objectContaining({sha:made,parent:head})]);
+   // Run again: already, nothing written.
+   const n=writes(gh).length;
+   expect(await h.tool(w.lead,'draft_credit',{repo,number:6,why:'Once more.'})).toMatchObject({already:true,credited:[],sha:made});
+   expect(writes(gh).length).toBe(n);
+   expect(state(gh,900)).toBe('open');
+  }finally{await h.stop()}
+ }
+});

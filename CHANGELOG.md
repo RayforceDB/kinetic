@@ -5,6 +5,19 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Credit for a consolidation published without its sources (#116).** A
+  consolidation the hub published before the lead named `supersedes` had no
+  `draft.superseded`, so `draft_credit` had nothing to credit, and
+  `draft_consolidate` and `draft_publish supersedes` apply only before the
+  first publication. `draft_credit_sources {repo, number, head, sources:
+  [{number, head}], why}` (the lead or an operator) records the Kinetic pull
+  requests it carries at exact heads, checked against GitHub with the
+  replacement's own head and the usual provenance checks. It writes nothing
+  to GitHub and closes nothing. Reviews given after it are told the sources
+  and check their coverage; `draft_credit` then adds the missing trailers as
+  one commit that changes no file, refused until such a review approved the
+  published revision and as stale once any head moved. A selection that
+  conflicts with one already credited is refused; repeats answer `already`.
 - **A consolidation waits for its sources (#114).** The hub published a
   ready draft by itself without the pull requests it replaces, on
   `draft.ready`, on release from a hold and at start, so a consolidation

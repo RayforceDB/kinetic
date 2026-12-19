@@ -8,7 +8,7 @@ import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewh
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
-import {consolidationOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,type Consolidation,type Draft,type Drafts} from './drafts';
+import {consolidationOf,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,type Consolidation,type CreditSources,type Draft,type Drafts} from './drafts';
 import {mergePatch,type Merged} from './merge3';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
@@ -75,7 +75,7 @@ const plus=(list:{login:string,account:number}[],more:{login:string,account:numb
 };
 const sameSet=(a:number[],b:number[])=>[...new Set(a)].sort((x,y)=>x-y).join()===[...new Set(b)].sort((x,y)=>x-y).join();
 // The heads a consolidation mark pinned (drafts.ts, Consolidation), by pull request.
-const headsOf=(c:Consolidation)=>new Map(c.sources.map(s=>[s.number,s.head]));
+const headsOf=(c:Pick<Consolidation|CreditSources,'sources'>)=>new Map(c.sources.map(s=>[s.number,s.head]));
 
 export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
  options:{delays?:number[],drafts?:Drafts}={}){
@@ -595,8 +595,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // it (the pull request's author, a bot) and verified by GitHub; each trailer's login and account those of an
  // attempt on the hub in this repository, both, not a name alone. Anything else is refused (Provenance), naming the
  // commit: read only, nothing is written. heads: the head each must still be at (a consolidation mark's), refused as moved
- // otherwise; open: each must be open on GitHub; seen: where the heads read are put.
- async function inherited(inst:number,repo:string,numbers:number[],o:{heads?:Map<number,string>,open?:boolean,seen?:Map<number,string>}={}):Promise<{login:string,account:number}[]>{
+ // otherwise (since: when they were pinned, for the refusal); open: each must be open on GitHub; seen: where the heads read are put.
+ async function inherited(inst:number,repo:string,numbers:number[],o:{heads?:Map<number,string>,since?:string,open?:boolean,seen?:Map<number,string>}={}):Promise<{login:string,account:number}[]>{
   let out:{login:string,account:number}[]=[];
   const project=db.get<{repo_id:number}>('projects',{full_name:ci(repo),installation_id:inst,active:1},{cols:['repo_id']});
   const tasks=new Set(db.find<{id:number}>('task',{repo:ci(repo)},{cols:['id']}).map(t=>t.id));
@@ -612,7 +612,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(typeof bot?.login!=='string'||!bot.login.endsWith('[bot]')||bot.type!=='Bot')throw new Provenance(`${repo}#${n} was not opened by Kinetic's App`);
    if(o.open&&(pr.state!=='open'||pr.merged===true))throw new Provenance(`${repo}#${n} is ${pr.merged===true?'merged':'closed'}`);
    const want=o.heads?.get(n);
-   if(o.heads&&head?.sha!==want)throw new Moved(`${repo}#${n} moved since the draft was marked as a consolidation: its head is ${String(head?.sha??'gone').slice(0,12)}, not ${String(want).slice(0,12)}`);
+   if(o.heads&&head?.sha!==want)throw new Moved(`${repo}#${n} moved since ${o.since??'the draft was marked as a consolidation'}: its head is ${String(head?.sha??'gone').slice(0,12)}, not ${String(want).slice(0,12)}`);
    if(typeof head?.sha==='string')o.seen?.set(n,head.sha);
    for(const c of await pullCommits(inst,repo,n,pr)){
     const sha=String(c.sha??'?'),author=record(c.author),verified=record(record(c.commit)?.verification)?.verified===true;
@@ -668,9 +668,25 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return serial(`${d0.repo.toLowerCase()}#${d0.number}`,async()=>{
    const d=draftById(db,d0.id);
    if(!d||d.state!=='published'||!d.pull_url||!d.pull_task||!d.pushed_sha)throw new Refused('invalid',`The draft of ${d0.repo}#${d0.number} has no pull request Kinetic wrote yet`);
-   const sources=[...new Set([...supersession(d.id)?.closed??[],...(supersession(d.id)?.failed??[]).map(f=>f.number)])];
-   if(!sources.length)throw new Refused('invalid',`${d.pull_url} replaced no pull requests (no draft.superseded): there is no inherited credit to add`);
+   const sup=supersession(d.id);
+   // Without draft.superseded: the selection recorded since (draft_credit_sources), reviewed, every head as recorded.
+   const sel=sup?null:creditSourcesOf(db,d.id);
+   const sources=sel?sel.sources.map(s=>s.number):[...new Set([...sup?.closed??[],...(sup?.failed??[]).map(f=>f.number)])];
+   if(!sources.length)throw new Refused('invalid',`${d.pull_url} replaced no pull requests (no draft.superseded): there is no inherited credit to add. `+
+    'For a consolidation published without them, record the pull requests it carries and their heads first (draft_credit_sources), then have that coverage reviewed');
    const pullNo=Number(/\/pull\/(\d+)$/.exec(d.pull_url)?.[1]),branch=branchName(d.pull_task),base={repo:d.repo,number:d.number,draft:d.id,pull_url:d.pull_url};
+   const again=`Record the selection again at the current heads (draft_credit_sources) and have its coverage reviewed again`;
+   if(sel){
+    // Credit already added for this selection (also when its answer was lost after it was recorded): nothing to write.
+    const done=creditedFor(db,sel);
+    if(done)return {...base,already:true,credited:[],sha:done.sha,selection:sel.seq};
+    const approved=db.find<{id:number,role:string}>('task',{draft:d.id,kind:'issue',parent:null,state:'done',stale_at:null,verdict:'approve',draft_rev:sel.revision,id:gt(sel.after_task)},
+     {cols:['id','role']}).filter(t=>!isWriter(t.role));
+    if(!approved.length)throw new Refused('invalid',`The credit sources of ${d.pull_url} (${sel.sources.map(s=>`#${s.number}`).join(', ')}) were recorded after task ${sel.after_task}: `+
+     `no review given since approved revision ${sel.revision}. Give a review of their coverage (item_give review) and run draft_credit once it approves. Nothing was written`);
+    if(d.published_rev!==sel.revision||d.pushed_sha!==sel.head)
+     throw new Refused('stale',`${d.pull_url} moved since its credit sources were recorded (at ${sel.head.slice(0,12)}, revision ${sel.revision}; it is at ${d.pushed_sha.slice(0,12)}, revision ${d.published_rev}). ${again}. Nothing was written`);
+   }
    const read=async()=>{
     const got=await call(inst,'GET',`/repos/${d.repo}/pulls/${pullNo}`,undefined,[200,404]);
     const pr=got.status===200?record(got.body):null;
@@ -682,11 +698,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    };
    const landed=(sha:string,credited:{login:string,account:number}[],already:boolean)=>store.write(emit=>{
     db.update('draft',{id:d.id},{pushed_sha:sha,updated_at:store.now()});
-    emit('draft.credited',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,sources,credited,why,by},false);
+    emit('draft.credited',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,sources,credited,why,by,...sel?{selection:sel.seq}:{}},false);
     const t=coord.task(d.pull_task!);
     if(t){
      const room=ensureRoom(emit,store,t);
-     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:`Credit added to ${d.pull_url} as ${sha.slice(0,12)} (no file changed): ${credited.map(p=>profile(p.login)).join(', ')}, writers of ${sources.map(n=>`#${n}`).join(', ')} it replaced. Its checks run again at the new head. Why: ${why}`,mentions:[],...itemOf(room)?{task:t.id}:{}},false);
+     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:`Credit added to ${d.pull_url} as ${sha.slice(0,12)} (no file changed): ${credited.map(p=>profile(p.login)).join(', ')}, writers of ${sources.map(n=>`#${n}`).join(', ')} it ${sel?'carries (recorded with draft_credit_sources: nothing was closed)':'replaced'}. Its checks run again at the new head. Why: ${why}`,mentions:[],...itemOf(room)?{task:t.id}:{}},false);
     }
     return {...base,credited:credited.map(p=>p.login),sha,url:`${d.pull_url}/commits/${sha}`,...already?{already:true}:{}};
    });
@@ -698,7 +714,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     throw new Refused('stale',`${d.pull_url} is at ${(now.live??now.head??'nothing').slice(0,12)}${now.live!==now.head?` (its pull request at ${now.head.slice(0,12)})`:''}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: nothing was written`);
    let credit:{login:string,account:number}[];
    try{
-    const want=await inherited(inst,d.repo,sources);
+    const want=await inherited(inst,d.repo,sources,sel?{heads:headsOf(sel),since:'its credit sources were recorded'}:{});
     const have=new Set<number>();
     for(const c of await pullCommits(inst,d.repo,pullNo,now.pr)){
      const t=trailersOf(record(c.commit)?.message);
@@ -706,7 +722,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      for(const p of t.people)have.add(p.account);
     }
     credit=want.filter(p=>!have.has(p.account));
-   }catch(e){if(e instanceof Provenance)throw new Refused('invalid',e.message);throw e}
+   }catch(e){
+    if(e instanceof Moved)throw new Refused('stale',`${e.message}. ${again}. Nothing was written`);
+    if(e instanceof Provenance)throw new Refused('invalid',e.message);throw e;
+   }
    if(!credit.length)return {...base,already:true,credited:[],sha:d.pushed_sha};
    const same=(a:{account:number}[],b:{account:number}[])=>a.map(p=>p.account).join()===b.map(p=>p.account).join();
    let made=prepared&&same(prepared.credited,credit)?prepared.sha:null;
@@ -714,8 +733,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     const parent=record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${d.pushed_sha}`,undefined,[200])).body);
     const tree=record(parent?.tree)?.sha;
     if(typeof tree!=='string')throw Error('Invalid commit response');
-    const message=[`Credit the writers of ${sources.map(n=>`#${n}`).join(', ')}, which this replaces (follow-up to #${d.number})`,'',
-     `Kinetic adds the co-authors of the pull requests this consolidation replaced, task ${d.pull_task}. No file changes.`,'',...credit.map(trailer)].join('\n');
+    const message=[`Credit the writers of ${sources.map(n=>`#${n}`).join(', ')}, which this ${sel?'carries':'replaces'} (follow-up to #${d.number})`,'',
+     `Kinetic adds the co-authors of the pull requests this consolidation ${sel?'carries':'replaced'}, task ${d.pull_task}. No file changes.`,'',...credit.map(trailer)].join('\n');
     const sha=record((await call(inst,'POST',`/repos/${d.repo}/git/commits`,{message,tree,parents:[d.pushed_sha]})).body)?.sha;
     if(typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))throw Error('Invalid commit response');
     made=sha;
@@ -727,6 +746,74 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const moved=await call(inst,'PATCH',`/repos/${d.repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422]);
    if(moved.status===200||moved.status===201||(await read()).live===made)return landed(made,credit,false);
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while the credit was written; Kinetic does not overwrite work pushed since`);
+  });
+ }
+ // draft_credit_sources (#116): for a consolidation published without the pull requests it carries (no draft.superseded,
+ // as before #115), records them for draft_credit, with the heads the caller read: the replacement's (its pull request's
+ // and branch's head, the one Kinetic last wrote) and each source's, every one compared with GitHub. Each source is checked
+ // as a consolidation's are (Kinetic's, open, from its task's branch, its credit verifiable: inherited). Nothing is written
+ // to GitHub, nothing closes (no draft.superseded), the publication's own records (draft.publishing, draft.published) stay
+ // as they are and no merge is allowed by it: draft_credit then wants a review given since that approved the published
+ // revision, and every head still as recorded. The same selection at the same heads again: already. Refused, nothing
+ // recorded, for a head that differs, a draft that did record what it replaced, or another set of pull requests than one
+ // already credited.
+ async function recordCreditSources(repo:string,number:number,head:string,given:{number:number,head:string}[],why:string,by:Record<string,unknown>){
+  if(!drafts)throw new Refused('invalid','Drafts are not available');
+  const d=liveDraft(db,repo,number);
+  if(!d)throw new Refused('not-found',`${repo}#${number} has no draft`);
+  if(d.state!=='published'||!d.pull_url||!d.pull_task||!d.pushed_sha||d.published_rev===null)
+   throw new Refused('invalid',`The draft of ${d.repo}#${d.number} is not published: an unpublished consolidation is marked with draft_consolidate before its review`);
+  const sup=supersession(d.id);
+  if(sup)throw new Refused('invalid',`${d.pull_url} recorded the pull requests it replaced when it was published (${[...sup.closed,...sup.failed.map(f=>f.number)].map(n=>`#${n}`).join(', ')}, draft.superseded): draft_credit uses those. Nothing was recorded`);
+  const pullNo=Number(/\/pull\/(\d+)$/.exec(d.pull_url)?.[1]);
+  const byNo=new Map<number,string>();
+  for(const s of given){
+   if(byNo.has(s.number)&&byNo.get(s.number)!==s.head)throw new Refused('invalid',`#${s.number} is named twice with different heads`);
+   byNo.set(s.number,s.head);
+  }
+  const list=[...byNo.keys()];
+  if(!list.length)throw new Refused('invalid','sources names the pull requests the consolidation carries, each with its head');
+  if(byNo.has(pullNo))throw new Refused('invalid',`#${pullNo} is the consolidation's own pull request, not one it carries`);
+  // Credit already added for another set: the trailers it wrote stay, and another selection would credit what was not reviewed with them.
+  const credited=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.credited'}).filter(e=>e.data?.draft===d.id&&Array.isArray(e.data.sources));
+  const other=credited.find(e=>!sameSet(e.data.sources,list));
+  if(other)throw new Refused('invalid',`${d.pull_url} was credited for ${(other.data.sources as number[]).map(n=>`#${n}`).join(', ')} already (${String(other.data.sha).slice(0,12)}): `+
+   `a different selection (${list.map(n=>`#${n}`).join(', ')}) conflicts with it. Nothing was recorded`);
+  if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+  const inst=installation(d.repo);
+  if(inst===null)throw new Refused('invalid','The project is not registered');
+  if(head!==d.pushed_sha)throw new Refused('invalid',`${d.pull_url} is at ${d.pushed_sha.slice(0,12)} as Kinetic last wrote it, not ${head.slice(0,12)}: name its current head. Nothing was recorded`);
+  const before=creditSourcesOf(db,d.id),branch=branchName(d.pull_task);
+  const got=await call(inst,'GET',`/repos/${d.repo}/pulls/${pullNo}`,undefined,[200,404]);
+  const pr=got.status===200?record(got.body):null;
+  if(!pr||pr.state!=='open'||pr.merged===true)throw new Refused('invalid',`${d.pull_url} is ${pr?.merged===true?'merged':pr?'closed':'gone'}: credit sources are recorded only for an open pull request. Nothing was recorded`);
+  const at=record(record((await call(inst,'GET',`/repos/${d.repo}/git/ref/heads/${branch}`,undefined,[200,404])).body)?.object)?.sha;
+  const live=String(record(pr.head)?.sha??'');
+  if(record(pr.head)?.ref!==branch||live!==head||at!==head)
+   throw new Refused('invalid',`${d.pull_url} is at ${(typeof at==='string'?at:live||'nothing').slice(0,12)}${at!==live?` (its pull request at ${live.slice(0,12)})`:''} on GitHub, not ${head.slice(0,12)}: nothing was recorded`);
+  const seen=new Map<number,string>();
+  try{await inherited(inst,d.repo,list,{open:true,seen})}
+  catch(e){if(e instanceof Provenance||e instanceof GitHubError)throw new Refused('invalid',`${e.message}. Nothing was recorded`);throw e}
+  const differ=list.filter(n=>seen.get(n)!==byNo.get(n));
+  if(differ.length)throw new Refused('invalid',`${differ.map(n=>`${d.repo}#${n} is at ${String(seen.get(n)??'nothing').slice(0,12)} on GitHub, not ${byNo.get(n)!.slice(0,12)}`).join('; ')}: nothing was recorded`);
+  const sources=list.map(n=>({number:n,head:byNo.get(n)!}));
+  const base={repo:d.repo,number:d.number,draft:d.id,pull_url:d.pull_url};
+  return store.write(emit=>{
+   const now=draftById(db,d.id),prev=creditSourcesOf(db,d.id);
+   if(!now||now.state!=='published'||now.pushed_sha!==head||now.published_rev!==d.published_rev||prev?.seq!==before?.seq||supersession(d.id))
+    throw new Refused('invalid',`The draft of ${d.repo}#${d.number} changed while its sources were read: nothing was recorded. Read draft_status and record them again`);
+   const key=(x:{number:number,head:string}[])=>x.map(s=>`${s.number}@${s.head}`).sort().join();
+   if(prev&&prev.head===head&&key(prev.sources)===key(sources))return {...base,head,revision:prev.revision,sources:prev.sources,already:true};
+   const after=db.get<{id:number}>('task',{},{order:[['id','desc']],cols:['id']})?.id??0;
+   emit('draft.credit_sources',`${d.repo}#${d.number}`,{...base,head,revision:d.published_rev,sources,after_task:after,why,by},false);
+   const room=itemRoom(d.repo,d.number);
+   createRoom(emit,store,room,false);
+   const who=String(by.login??by.token??'someone');
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:[],text:
+    `${prev?`Credit sources recorded again (they were ${prev.sources.map(s=>`#${s.number} at ${s.head.slice(0,12)}`).join(', ')})`:'Credit sources recorded'} by ${who} for ${d.pull_url} at ${head.slice(0,12)} (revision ${d.published_rev}): `+
+    `it carries ${sources.map(s=>`#${s.number} at ${s.head.slice(0,12)}`).join(', ')}. Once a review given from now on approves revision ${d.published_rev} (it is told these sources and checks their coverage), `+
+    `draft_credit adds their writers' co-author credit as one commit that changes no file, refused if any of these heads moved. Nothing was written to GitHub, nothing closes and no merge follows from this. Why: ${why}`},false);
+   return {...base,head,revision:d.published_rev,sources,review_needed:true,...prev?{was:prev.sources}:{}};
   });
  }
  async function run(id:number,mode:Mode,force:boolean){
@@ -1134,7 +1221,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  const api={
-  publish,publishDraft,creditDraft,markConsolidation,refreshed,
+  publish,publishDraft,creditDraft,recordCreditSources,markConsolidation,refreshed,
   // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
   async timelineFixes(repo:string,number:number,own:number[]){
    if(!app)throw Error('This hub does not act as a GitHub App');
