@@ -32,7 +32,7 @@ test('a hold that stood for long is asked about: released by a maintainer\'s ans
   h.hub.nudges.holds();
   const [q]=questions(h);
   expect(q).toMatchObject({about:'hold',mentions:['operators','maintainers'],options:[{label:'Release it'},{label:'Keep it held'}]});
-  expect(q.text).toContain('has been held by ops (operator)');
+  expect(q.text).toContain('ops (operator) stopped this pull request from being merged');expect(q.text).toContain('What is needed:');
   expect(q.text).toContain('Waiting for the fix of a reproduced deadlock.');
   expect(events(h,'hub.nudged')).toEqual([expect.objectContaining({subject:`${repo}#27`,about:'hold',repo,number:27})]);
   // Asked once while unanswered.

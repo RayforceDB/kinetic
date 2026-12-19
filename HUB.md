@@ -1365,7 +1365,12 @@ part of every handoff. Operators and the lead may create more rooms
   empty): approvals they may decide, questions put to them and messages that
   mention them, each with its room, task and item. An entry leaves when it is
   answered, decided or dismissed (`needs.dismiss {seq}`, for that person
-  only); a mention also once they wrote in its room after it. Whoever asked a
+  only); a mention also once they wrote in its room after it. A question is
+  only put aside (the board's Later): someone still waits on it, so while
+  nobody answers it, it comes back to that person's list a day later, marked
+  `back` (when they put it aside), and putting it aside again counts from
+  then. When the lead asked it, the lead hears so in a note of its own, to
+  ask again in plain words if need be. Whoever asked a
   question withdraws it, or says it is settled, by answering it themselves
   (`kind: answer`, `reply_to` it): the lead's plain message under a question
   is more context, and the question stays. An agent's, the lead's or the
@@ -2038,14 +2043,14 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `held` | Its draft is held on the hub (`draft_hold`): no rounds by itself. A held merge (`pr_hold`) stops the merge only, so its pull request and issue are classified as usual: the rounds and reviews that settle what the hold waits for go on |
 | `asked` | A question to people in its room nobody answered (the lead's `ask`, the hub's questions about rounds and checks) |
 | `out-of-rounds` | Its draft used its writer rounds; or a Kinetic pull request from before drafts whose writer rounds reached the same budget |
-| `decided` | The lead decided on its entry ([The lead's turn](#the-leads-turn)): `decided` lists them |
+| `decided` | The lead decided on its entry ([The lead's turn](#the-leads-turn)): `decided` lists them; or the hub's question about a draft's checks was answered (the answer in `detail`), until its head changes |
 | `github-draft` | A draft pull request on GitHub |
 | `draft-pull` | A draft's pull request: its steps are listed on the issue (`ref`) |
 | `chain-link` | An inner link of a chain of Kinetic pull requests stacked on each other: it waits for the tip (`ref`) |
 | `fixed-by` | An issue one of Kinetic's open pull requests fixes (a task's result on it, or one that closes it): `ref`, accounted there |
 | `ready-to-merge` | A Kinetic pull request ready to merge: a person's or the lead's call (or auto-merge's) |
 | `ready-to-publish` | A draft ready to publish: auto-publish or the lead publishes it |
-| `waits` | A Kinetic pull request whose blockers are not agents' work: checks pending, an approval the base branch requires, a dependency, behind its base; `detail` names them |
+| `waits` | A Kinetic pull request whose blockers are not agents' work: checks pending, an approval the base branch requires, a dependency, behind its base, jobs the hub re-ran because GitHub never ran them; `detail` names them |
 | `reviewed` | A person's pull request Kinetic reviewed at its head (with the verdict) |
 | `own` | A pull request by the lead's account (a lead token's GitHub login): people merge it; it still gets its courtesy review |
 | `bot` | A bot's pull request (not the App's) |
@@ -2055,6 +2060,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `no-role` | Its step needs a role the project does not have |
 | `lead-decides` | The lead's to decide: a triage that gave neither `PATHS` nor `ACCEPT`, a writer after triage with no pull request open, a triage or a review at the head that ended without a result (never reopened by itself), a round that already ran at this head, a person's change request on a Kinetic pull request |
 | `draft` | A draft that waits on something else (its blockers in `detail`) |
+| `fixed-elsewhere` | An approved draft that waits only on another pull request recorded as fixing the issue: people decide (see [Nudges](#nudges)) |
 | `blocked` | An open item or a live task holds it back by a `blocks` edge of [the work graph](#the-work-graph) (`detail` names them): it comes back when they close |
 
 `excluded {in_flight, held, asked, out_of_rounds, decided}` keeps the counts
@@ -2274,9 +2280,31 @@ on people's "Needs you" only once the lead leaves it:
   project, or the lead for a lead's hold, answers release; kept, it is asked
   about again a day after the answer. A question about a hold holds back no
   work on its item (`about: hold`).
+- **An approved draft that waits only on another pull request recorded as
+  its fix** (backlog `fixed-elsewhere`: the issue is open, the draft is
+  ready but for one Kinetic pull request `draft_status` names as fixing it).
+  Asked straight to people, not the lead first, since only they change that
+  record, and only with what the hub can do: `Publish the new fix` (where
+  the issue was reopened after that pull request merged: `draft_waive`),
+  `It did only part of it` (a legacy pull request: `task_scope_correct` to
+  `part`), and `Leave it`. An answer by an operator or a maintainer of the
+  project does it as theirs (`by {login, via: nudge, question}`), with every
+  check again; anyone else's, or a refusal, is said in the room.
 
+Every question says, in plain words, what happened, what is needed and what
+each answer does (see [Questions in plain words](#questions-in-plain-words)).
 Each question is a private `hub.nudged {repo, number, about: lead-decides |
-hold, key, question}`.
+hold | fixed-elsewhere, key, question, pull?}`.
+
+### Questions in plain words
+
+The hub's questions to people are read by someone who need not know its
+words. Each one says who it is for, **What happened** (in their terms: the
+pull request, the issue, what an agent found), **What is needed** (the one
+decision), and the **Answers**, each with what happens after it; a last line
+tells the lead what it may do itself. No tool names, no bare task or message
+numbers. The lead is asked to write its own questions to people the same way
+(its playbook, and the `ask` tool's description).
 
 ### Drafts behind a merge
 
@@ -2830,16 +2858,32 @@ to GitHub with the next revision.
   `draft.round {logs: "denied"}` say that Actions: read would give the logs.
   The agent reproduces the failure and fixes it, or changes nothing and says
   the failure is not in the code.
+- **Jobs GitHub never ran.** When every failed check at the head is an
+  Actions job that no runner took (its annotation says it was not acquired
+  by a runner, the runner lost communication or shut down, or the job has no
+  runner and no steps), the failure is GitHub's, not the code's: the hub
+  re-runs those jobs (`POST /actions/jobs/{id}/rerun`, which needs the App's
+  Actions: Read and write) instead of giving a round, at most twice per head,
+  and says so in the room (`draft.rerun {repo, number, draft, head, attempt,
+  jobs}`, `ci.state: rerun`). A re-run that passes is `verified`; one that
+  ran and failed is the code's failure and gets the round as usual. When the
+  hub may not re-run them (403: the App lacks Actions write) or two re-runs
+  did not help, it asks people at once, in plain words, with `Re-ran it` and
+  `Leave it` (`fix-failed`, `reason: no runner`).
 - **Verified or fix-failed.** `draft_status` shows `ci {head, state, round?,
-  fix_head?, failed_head?, failing, question?}`, also a private `draft.ci`
-  on each change: `failing` (a red head, no round), `fixing` (a round runs;
-  `fix_head` once its revision is pushed), `verified` (every check at the
-  fix's head finished green, as GitHub says) or `fix-failed`. One automatic
-  round per failing head, and none for the head a fix round made: a fix
-  whose checks fail again, or a round that made no revision, asks
-  `@operators` and the project's maintainers in the draft's room (their
-  "Needs you"), who give another round, fix it themselves, re-run the
-  checks or leave it.
+  fix_head?, failed_head?, failing, question?, reason?, reruns?}`, also a
+  private `draft.ci` on each change: `failing` (a red head, no round),
+  `fixing` (a round runs; `fix_head` once its revision is pushed), `rerun`
+  (above), `verified` (every check at the fix's head finished green, as
+  GitHub says) or `fix-failed`. One automatic round per failing head, and
+  none for the head a fix round made: a fix whose checks fail again, or a
+  round that made no revision, asks `@operators` and the project's
+  maintainers in the draft's room (their "Needs you"), in plain words, with
+  the answers `Give another round` (given at once, as `draft_round` from
+  checks, when the one answering decides it), `Re-ran the checks`, `We fix it
+  ourselves` and `Leave it`. Once the question is answered (by the lead or a
+  person who decides it), the backlog no longer counts the issue as waiting
+  on people: it is `decided`, with the answer, until its head changes.
 - **One writer, the rounds.** A round is a writer like any other: none
   opens while a writer is live on the issue (the review or failure is said
   in the room, and a later event or the lead gives it), a rule opens none

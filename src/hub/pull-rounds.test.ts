@@ -171,6 +171,7 @@ test('without actions: read the round has the checks\' summaries, and a fix that
   await h.tool(lead,'draft_publish',{repo,number:6,why:'CI fix.'});
   await settle(h);
   const h2=head();
+  gh.checkRuns.set(h2,[{id:79,name:'test',status:'completed',conclusion:'failure',app:{slug:'github-actions'},output:{title:'1 failing',summary:'a.test.ts: expected 3'}}]);
   await h.webhook('pull_request',gh.payload('synchronize',repo,pull.number));
   await h.webhook('check_suite',suite(gh,pull.number,h2,'failure'));
   await settle(h);
@@ -179,8 +180,113 @@ test('without actions: read the round has the checks\' summaries, and a fix that
   expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
   const q=events(h,'room.message').find(e=>e.seq===question)!;
   expect(q).toMatchObject({kind:'question',mentions:['operators','maintainers']});
-  expect(q.text).toContain('one automatic round per failing head');
+  expect(q.text).toContain('one automatic try per failure');expect(q.options.map((o:any)=>o.label)).toEqual(['Give another round','Re-ran the checks','We fix it ourselves','Leave it']);
+  // Unanswered, the issue waits on people in the backlog.
+  const acc=(await h.tool(lead,'backlog',{accounted:true})).accounted.find((a:any)=>a.number===6);
+  expect(acc).toMatchObject({reason:'asked'});
+  // Give another round, answered by whoever decides it: the round is given.
+  await h.tool(lead,'room_post',{room:'#octo/project/6',kind:'answer',reply_to:question,text:'Give another round'});
+  await settle(h);
+  const again=h.hub.coord.liveTasks(repo,6).find(t=>t.role==='fix')!;
+  expect(again.instructions).toContain('## Failing checks on the pull request');
+  expect((await h.tool(lead,'draft_status',{repo,number:6})).ci).toMatchObject({head:h2,state:'fixing'});
  }finally{await h.stop()}
+});
+
+test('checks GitHub never ran (no runner took the job): the hub re-runs them instead of a round, and asks people in plain words once re-runs do not help',async()=>{
+ const {gh,h,lead,c}=await world();
+ try{
+  h.hub.rules.define('ci',{on:'checks.failed',roles:[{role:'fix'}]});
+  const {pull,head}=await published(gh,h,lead,c);
+  const h1=head();
+  gh.checkRuns.set(h1,[{id:81,name:'build (macos-latest)',status:'completed',conclusion:'cancelled',app:{slug:'github-actions'}},
+   {id:82,name:'build (ubuntu)',status:'completed',conclusion:'success',app:{slug:'github-actions'}}]);
+  gh.annotations.set(81,[{annotation_level:'failure',message:'The job was not acquired by Runner of type hosted even after multiple attempts'}]);
+  gh.jobs.set(81,{status:'completed',conclusion:'cancelled',runner_name:null,steps:[]});
+  await h.webhook('check_suite',suite(gh,pull.number,h1,'failure'));
+  await settle(h);
+  // No agent round: the job is re-run, and the room says why.
+  expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
+  expect(gh.reruns).toEqual([81]);
+  expect(events(h,'draft.rerun')).toEqual([expect.objectContaining({head:h1,attempt:1,jobs:[expect.objectContaining({id:81,name:'build (macos-latest)'})]})]);
+  expect((await h.tool(lead,'draft_status',{repo,number:6})).ci).toMatchObject({head:h1,state:'rerun',reruns:1,prev:'failing'});
+  expect(events(h,'room.message').some(e=>e.text?.includes('not the code')&&e.text.includes('re-ran it (attempt 1 of 2)'))).toBe(true);
+  expect((await h.tool(lead,'backlog',{accounted:true})).accounted.find((a:any)=>a.number===6)).toMatchObject({reason:'waits'});
+  // The re-run failed the same way: once more, then a question in plain words, still no round.
+  await h.webhook('check_suite',suite(gh,pull.number,h1,'failure'));
+  await settle(h);
+  expect(gh.reruns).toEqual([81,81]);
+  await h.webhook('check_suite',suite(gh,pull.number,h1,'failure'));
+  await settle(h);
+  expect(gh.reruns).toEqual([81,81]);
+  expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
+  const status=await h.tool(lead,'draft_status',{repo,number:6}),asked=status.ci.question;
+  expect(status.ci).toMatchObject({head:h1,state:'fix-failed',reason:'no runner',question:expect.any(Number)});
+  const q=events(h,'room.message').find(e=>e.seq===asked)!;
+  expect(q.text).toContain('What happened: GitHub still did not run build (macos-latest)');
+  expect(q.text).toContain('What is needed:');
+  expect(q.options.map((o:any)=>o.label)).toEqual(['Re-ran it','Leave it']);
+  // Answered: what it said stands; the backlog no longer waits on people for it.
+  await h.tool(lead,'room_post',{room:'#octo/project/6',kind:'answer',reply_to:q.seq,text:'Leave it: the required checks pass.'});
+  const acc=(await h.tool(lead,'backlog',{accounted:true})).accounted.find((a:any)=>a.number===6);
+  expect(acc).toMatchObject({reason:'decided'});
+  expect(acc.detail).toContain('Leave it: the required checks pass.');
+ }finally{await h.stop()}
+});
+
+test('a job GitHub never ran, where the App may not re-run jobs: asked at once, saying which permission lets the hub do it',async()=>{
+ const {gh,h,lead,c}=await world();
+ try{
+  h.hub.rules.define('ci',{on:'checks.failed',roles:[{role:'fix'}]});
+  const {pull,head}=await published(gh,h,lead,c);
+  const h1=head();
+  gh.checkRuns.set(h1,[{id:81,name:'build (macos-latest)',status:'completed',conclusion:'cancelled',app:{slug:'github-actions'}}]);
+  gh.jobs.set(81,{status:'completed',conclusion:'cancelled',runner_name:null,steps:[]});
+  gh.actions.rerunDenied=true;
+  await h.webhook('check_suite',suite(gh,pull.number,h1,'failure'));
+  await settle(h);
+  expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
+  const status=await h.tool(lead,'draft_status',{repo,number:6});
+  expect(status.ci).toMatchObject({state:'fix-failed',reason:'no runner'});
+  const q=events(h,'room.message').find(e=>e.seq===status.ci.question)!;
+  expect(q.text).toContain('the job never started on a runner');
+  expect(q.text).toContain('Actions: Read and write');
+ }finally{await h.stop()}
+});
+
+test('a re-run that passes is verified; a job that ran and failed after a re-run gets the usual round',async()=>{
+ const {gh,h,lead,c}=await world();
+ try{
+  h.hub.rules.define('ci',{on:'checks.failed',roles:[{role:'fix'}]});
+  const {pull,head}=await published(gh,h,lead,c);
+  const h1=head();
+  gh.checkRuns.set(h1,[{id:81,name:'build (macos-latest)',status:'completed',conclusion:'cancelled',app:{slug:'github-actions'}}]);
+  gh.jobs.set(81,{status:'completed',conclusion:'cancelled',runner_name:null,steps:[]});
+  await h.webhook('check_suite',suite(gh,pull.number,h1,'failure'));
+  await settle(h);
+  expect(gh.reruns).toEqual([81]);
+  // The re-run ran on a runner and failed: the code's failure, a round as for any red pipeline.
+  gh.checkRuns.set(h1,[{id:83,name:'build (macos-latest)',status:'completed',conclusion:'failure',app:{slug:'github-actions'},output:{title:'1 failing',summary:'a.test.ts'}}]);
+  gh.jobs.set(83,{status:'completed',conclusion:'failure',runner_name:'GitHub Actions 7',steps:[{name:'test',conclusion:'failure'}]});
+  await h.webhook('check_suite',suite(gh,pull.number,h1,'failure'));
+  await settle(h);
+  expect(h.hub.coord.liveTasks(repo,6).find(t=>t.role==='fix')).toBeDefined();
+  expect((await h.tool(lead,'draft_status',{repo,number:6})).ci).toMatchObject({head:h1,state:'fixing'});
+ }finally{await h.stop()}
+ const w=await world();
+ try{
+  const {pull,head}=await published(w.gh,w.h,w.lead,w.c);
+  const h1=head();
+  w.gh.checkRuns.set(h1,[{id:81,name:'build (macos-latest)',status:'completed',conclusion:'cancelled',app:{slug:'github-actions'}}]);
+  w.gh.jobs.set(81,{status:'completed',conclusion:'cancelled',runner_name:null,steps:[]});
+  await w.h.webhook('check_suite',suite(w.gh,pull.number,h1,'failure'));
+  await settle(w.h);
+  w.gh.checkRuns.set(h1,[{id:84,name:'build (macos-latest)',status:'completed',conclusion:'success',app:{slug:'github-actions'}}]);
+  await w.h.webhook('check_suite',suite(w.gh,pull.number,h1,'success'));
+  await settle(w.h);
+  expect((await w.h.tool(w.lead,'draft_status',{repo,number:6})).ci).toMatchObject({head:h1,state:'verified'});
+  expect(events(w.h,'room.message').some(e=>e.text?.includes('pass at')&&e.text.includes('after the hub re-ran'))).toBe(true);
+ }finally{await w.h.stop()}
 });
 
 test('draft_round: the lead gives a review round on named threads or a checks round by hand; refused before a pull request and when nothing waits',async()=>{

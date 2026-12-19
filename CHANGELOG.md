@@ -3,8 +3,37 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.8
 
+- **Jobs GitHub never ran are re-run, not given to agents.** When every
+  failed check at a draft's pull request head is an Actions job no runner
+  took (GitHub's "not acquired by Runner", a lost or shut-down runner, a job
+  with no runner and no steps), the hub re-runs those jobs, at most twice per
+  head, instead of a fix round that cannot help (`draft.rerun`, `ci.state:
+  rerun`); a passing re-run is verified, a job that ran and failed gets the
+  usual round. Where the App may not re-run jobs (it needs Actions: Read and
+  write) or re-runs do not help, people are asked at once, saying so.
+- **An answered checks question no longer holds the issue.** The backlog
+  counted an issue whose checks round failed as waiting on people
+  (`asked`) even after the lead or a person answered the question; it is
+  now `decided`, with the answer, until the head changes. Answering `Give
+  another round` gives the round.
+- **A question put aside comes back.** Dismissing a question on "Needs you"
+  (now Later) puts it aside for a day: while nobody answers it, it returns,
+  marked as back, since someone still waits on it. Mentions and approvals
+  dismissed stay off. When the lead asked it, the lead hears it was put aside
+  unanswered.
+- **An approved draft stuck behind another pull request's record is asked
+  about.** An issue whose approved draft waits only on another Kinetic pull
+  request recorded as its fix (backlog `fixed-elsewhere`) is asked about once
+  agents are free, straight to people, with the answers the hub can carry
+  out: publish the new fix (where the issue was reopened after that merge),
+  record that pull request as partial work (a legacy one), or leave it. An
+  operator's or maintainer's answer does it.
+- **Questions in plain words.** The hub's questions to people (checks,
+  holds, what waits on the lead, the above) say what happened, what is
+  needed, and what each answer does, with no tool names; the lead's playbook
+  and the `ask` tool ask the lead to write its own the same way.
 - **A consolidation waits for its sources (#114).** The hub published a
   ready draft by itself without the pull requests it replaces, on
   `draft.ready`, on release from a hold and at start, so a consolidation

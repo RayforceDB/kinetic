@@ -25,11 +25,11 @@ function legacy(h:StartedHub,patch:string,n:number,o:{merged?:boolean,closed?:bo
  return t.id;
 }
 
-async function world(at=repo,number=6){
+async function world(at=repo,number=6,nudges?:{waitMs:number}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:at,files:{'src/a.ts':'export const a=1;\n','test/a.test.ts':'old\n','README.md':'# Project\n'}});
  gh.items.get(at)!.push({number,title:'Crash on empty input',labels:[],user});
- const h=await startHub({fake:gh,operators:['boss']});
+ const h=await startHub({fake:gh,operators:['boss'],...nudges?{nudges}:{}});
  await h.hub.start();
  const on={repo:at,number};
  const tests=legacy(h,testsOnly,2930,on),real=legacy(h,fix,2931,on),closed=legacy(h,testsOnly,2932,{...on,closed:true});
@@ -246,5 +246,41 @@ test('a patch that changes code is recorded as part when a person confirms it, n
   await boss.request('room.post',{room:'#operators',kind:'answer',reply_to:p.request,text:'approve'});
   expect(row(h,real).scope).toBe('part');
   expect(events(h,'task.scope_corrected')).toEqual([expect.objectContaining({subject:String(real),to:'part',by:{login:'boss',proposed:'morsel'}})]);
+ }finally{await h.stop()}
+});
+
+test('an approved draft that waits only on another pull request recorded as its fix is asked about in plain words, and the answer is carried out',async()=>{
+ const {h,real,tests,lead}=await world(repo,6,{waitMs:0});
+ try{
+  // Only the code-changing legacy pull request stays in the way.
+  h.db.update('task',{id:tests},{scope:'tests'});
+  const b=await h.tool(lead,'backlog',{accounted:true});
+  const acc=b.accounted.find((a:any)=>a.number===6);
+  expect(acc).toMatchObject({reason:'fixed-elsewhere'});
+  expect(acc.detail).toContain(pull(2931));
+  // Seen once, then asked (no wait here), straight to people: only they change that record.
+  h.hub.nudges.backlog(1,b.accounted);
+  h.hub.nudges.backlog(1,b.accounted);
+  const q=events(h,'room.message').filter(e=>e.subject==='#octo/project/6'&&e.kind==='question').at(-1);
+  expect(q).toMatchObject({about:'fixed-elsewhere',mentions:['operators','maintainers']});
+  expect(q.lead_until).toBeUndefined();
+  expect(q.text).toContain('What happened: agents made a fix for this issue and reviewers approved it');
+  expect(q.text).toContain('What is needed: say which is true about #2931.');
+  expect(q.options.map((o:any)=>o.label)).toEqual(['It did only part of it','Leave it']);
+  // Asked once for the same reason.
+  h.hub.nudges.backlog(1,b.accounted);
+  expect(events(h,'hub.nudged').filter(e=>e.about==='fixed-elsewhere')).toHaveLength(1);
+  // The lead may not change the record: said so, nothing written.
+  const seq=h.db.find<{seq:number}>('message',{room:'#octo/project/6',kind:'question'},{order:[['seq','desc']],cols:['seq']})[0]!.seq;
+  await h.tool(lead,'room_post',{room:'#octo/project/6',kind:'answer',reply_to:seq,text:'It did only part of it'});
+  await Bun.sleep(5);
+  expect(row(h,real).scope).toBeNull();
+  expect(events(h,'room.message').at(-1).text).toContain('Only an operator or a maintainer');
+  // An operator's answer records it as theirs.
+  const boss=await h.board(h.signIn('boss',9));
+  await boss.request('room.post',{room:'#octo/project/6',kind:'answer',reply_to:seq,text:'It did only part of it'});
+  for(let i=0;i<100&&row(h,real).scope===null;i++)await Bun.sleep(5);
+  expect(row(h,real).scope).toBe('part');
+  expect(events(h,'task.scope_corrected').at(-1)).toMatchObject({subject:String(real),to:'part',by:{login:'boss',via:'nudge'}});
  }finally{await h.stop()}
 });

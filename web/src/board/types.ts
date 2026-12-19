@@ -99,6 +99,8 @@ export type Waiting = {
   derived?: true;
   /** How it addresses the viewer: by login, as an operator, as a maintainer of the room's project. */
   to?: "you" | "operators" | "maintainers";
+  /** A question the viewer put aside then, back because nobody answered it since. */
+  back?: number;
 };
 export type Viewer = { kind: "anonymous" | "person" | "lead" | "agent"; login?: string; operator: boolean; maintains: string[] };
 export type Snapshot = {

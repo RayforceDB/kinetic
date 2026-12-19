@@ -1,5 +1,7 @@
 import {isLeadKind} from '../shared/bus';
-import {liveDraft} from './drafts';
+import {latestRevision,liveDraft} from './drafts';
+import {correctScope,draftWaive,fixingPulls,scopeCorrectable,waivable,type FixingPull} from './fixed-elsewhere';
+import {plainQuestion,type PlainChoice} from './plain';
 import {ci} from './rdb';
 import {createRoom,itemRoom,leadFirst} from './rooms';
 import type {Store} from './store';
@@ -16,13 +18,22 @@ import type {Store} from './store';
 //   it is asked about again `holdMs` after the answer. A question about a hold does not hold back work on its item
 //   (backlog.ts, pipeline.ts read questions with `about: hold` as nobody's to wait on).
 //
-// Each question is a private `hub.nudged {repo, number, about, key, question}`.
+// - An issue whose approved draft waits only on another pull request recorded as fixing it (`fixed-elsewhere`) is
+//   asked about the same way, to people (only they may change that record): publish the new fix anyway (draft_waive,
+//   where the issue was reopened after that pull request merged), record that pull request as partial work
+//   (task_scope_correct to part, where it is a legacy one), or leave it. An answer by an operator or a maintainer of
+//   the project does it, as theirs; the hub says in the room when it may not.
+//
+// Every question says, in plain words (plain.ts), what happened, what is needed and what each answer does.
+// Each question is a private `hub.nudged {repo, number, about, key, question, pull?}`.
 
-export type NudgeAbout='lead-decides'|'hold';
-export const RELEASE='Release it',KEEP='Keep it held';
+export type NudgeAbout='lead-decides'|'hold'|'fixed-elsewhere';
+export const RELEASE='Release it',KEEP='Keep it held',PUBLISH='Publish the new fix',PART='It did only part of it',LEAVE='Leave it';
 type Who={by:string,by_kind:'lead'|'operator'|'maintainer'};
 type Account={repo:string,number:number,kind:string,title?:string,reason:string,detail:string};
 type Person={kind:'person',login:string,account:number|null};
+const n=(x:number,one:string)=>`${x} ${one}${x===1?'':'s'}`;
+const pullNo=(url:string)=>`#${/\/pull\/(\d+)$/.exec(url)?.[1]??url}`;
 
 export function nudges(store:Store,o:{
  leadFirst?:()=>number,
@@ -35,17 +46,37 @@ export function nudges(store:Store,o:{
  const holdMs=o.holdMs??24*3600_000,waitMs=o.waitMs??30*60_000;
  const log=o.log??(()=>{});
  const nudged=(repo:string,number:number,about:NudgeAbout)=>db.find<{ts:number,data:string}>('event',{type:'hub.nudged',subject:`${repo.toLowerCase()}#${number}`},
-  {order:[['seq','desc']],cols:['ts','data']}).map(e=>({ts:e.ts,...JSON.parse(e.data) as {about:NudgeAbout,key:string,question:number}})).filter(e=>e.about===about);
+  {order:[['seq','desc']],cols:['ts','data']}).map(e=>({ts:e.ts,...JSON.parse(e.data) as {about:NudgeAbout,key:string,question:number,pull?:{task:number,pull_url:string}}})).filter(e=>e.about===about);
  // The answer under a question, or null: what a reader said in reply (the lead's own word under it counts here: it was asked first).
  const answerOf=(room:string,q:number)=>db.get<{seq:number,ts:number}>('message',{room,reply_to:q},{order:'seq',cols:['seq','ts']});
- function ask(repo:string,number:number,about:NudgeAbout,key:string,text:string,options?:{label:string,detail:string}[]){
+ // x.people: straight to people (what only they may change), not the lead first.
+ function ask(repo:string,number:number,about:NudgeAbout,key:string,text:string,options?:PlainChoice[],x:{people?:boolean,pull?:{task:number,pull_url:string}}={}){
   const room=itemRoom(repo,number);
   store.write(emit=>{
    createRoom(emit,store,room,false);
    const q=emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'question',mentions:['operators','maintainers'],about,
-    ...options?{options}:{},...leadFirst(o.leadFirst?.()??0,store.now()),text},false);
-   emit('hub.nudged',`${repo.toLowerCase()}#${number}`,{repo,number,about,key,question:q.seq},false);
+    ...options?{options}:{},...x.people?{}:leadFirst(o.leadFirst?.()??0,store.now()),text},false);
+   emit('hub.nudged',`${repo.toLowerCase()}#${number}`,{repo,number,about,key,question:q.seq,...x.pull?{pull:x.pull}:{}},false);
   });
+ }
+ const to=(repo:string)=>`@operators and the maintainers of ${repo}:`;
+
+ // What can be done about an issue whose draft waits only on another pull request recorded as fixing it: one such
+ // pull request of Kinetic's, and the answers the hub can carry out for it now (checked again when answered).
+ function fixedElsewhere(repo:string,number:number):{pull:FixingPull,options:PlainChoice[]}|null{
+  const d=liveDraft(db,repo,number),last=d?latestRevision(db,d.id):null;
+  if(!d||!last)return null;
+  const pulls=fixingPulls(db,repo,number,[Number(last.task),...d.pull_task===null?[]:[d.pull_task]]);
+  if(pulls.length!==1)return null;
+  const p=pulls[0]!,no=pullNo(p.pull_url),options:PlainChoice[]=[];
+  const can=(f:()=>unknown)=>{try{f();return true}catch{return false}};
+  if(can(()=>waivable(db,{task:p.task,pull_url:p.pull_url})))
+   options.push({label:PUBLISH,detail:`${no} stays on record as a fix, and the approved draft goes out as a new pull request for this issue.`});
+  if(can(()=>scopeCorrectable(db,{task:p.task,pull_url:p.pull_url,scope:'part'})))
+   options.push({label:PART,detail:`${no} is recorded as partial work, not the fix, and the approved draft goes out as the fix.`});
+  if(!options.length)return null;
+  options.push({label:LEAVE,detail:'nothing changes: the draft stays unpublished.'});
+  return {pull:p,options};
  }
 
  // When each item was first seen waiting on the lead, for this process (a restart waits once more).
@@ -54,15 +85,28 @@ export function nudges(store:Store,o:{
  function backlog(free:number,accounted:Account[]){
   const now=store.now(),seen=new Set<string>();
   for(const a of accounted){
-   if(a.reason!=='lead-decides')continue;
+   if(a.reason!=='lead-decides'&&a.reason!=='fixed-elsewhere')continue;
+   const about=a.reason as NudgeAbout;
    const k=`${a.repo.toLowerCase()}#${a.number}`;seen.add(k);
    const f=firstSeen.get(k);
    if(!f||f.key!==a.detail){firstSeen.set(k,{key:a.detail,at:now});continue}
    if(free<=0||now-f.at<waitMs)continue;
-   if(nudged(a.repo,a.number,'lead-decides').some(e=>e.key===a.detail))continue;
-   ask(a.repo,a.number,'lead-decides',a.detail,
-    `@operators and the maintainers of ${a.repo}: agents are free, and ${a.kind==='pr'?'this pull request':'this issue'} waits on a decision only the lead takes: ${a.detail}. `+
-    'Lead: give the next step (item_give, draft_round, item_plan), or say here why it waits. Otherwise a person decides.');
+   if(nudged(a.repo,a.number,about).some(e=>e.key===a.detail))continue;
+   const what=a.kind==='pr'?'this pull request':'this issue';
+   if(about==='lead-decides'){
+    ask(a.repo,a.number,about,a.detail,plainQuestion({to:to(a.repo),
+     happened:`agents are free, and ${what} waits on a decision only the lead takes: ${a.detail}.`,
+     need:'the lead says what comes next. If the lead has not answered within half an hour, you decide: give it to agents from the board (Give work), close it, or say here why it waits.',
+     lead:'give the next step (item_give, draft_round, item_plan), or say here why it waits.'}));
+    continue;
+   }
+   const fe=fixedElsewhere(a.repo,a.number);
+   if(!fe)continue;
+   const no=pullNo(fe.pull.pull_url);
+   ask(a.repo,a.number,about,a.detail,plainQuestion({to:to(a.repo),
+    happened:`agents made a fix for this issue and reviewers approved it, but the hub does not publish it: ${no} (${fe.pull.state}) is recorded as fixing this issue, `+
+     'and the hub never opens a second pull request for an issue that already has its fix. Yet the issue is still open.',
+    need:`say which is true about ${no}.`,options:fe.options}),fe.options,{people:true,pull:{task:fe.pull.task,pull_url:fe.pull.pull_url}});
   }
   for(const k of firstSeen.keys())if(!seen.has(k))firstSeen.delete(k);
  }
@@ -80,20 +124,43 @@ export function nudges(store:Store,o:{
     if(!a||now-a.ts<holdMs)continue;
    }
    const draft=!!liveDraft(db,repo,h.number);
-   const days=Math.floor((now-h.at)/86_400_000),age=days>=1?`${days} day${days===1?'':'s'}`:`${Math.floor((now-h.at)/3600_000)} hours`;
-   ask(repo,h.number,'hold',String(h.at),
-    `@operators and the maintainers of ${repo}: ${draft?'this draft':'the merge of this pull request'} has been held by ${h.by} (${h.by_kind}) for ${age}: ${h.why}\n\n`+
-    `Is it still waiting for that? ${RELEASE} if it is settled; ${KEEP} and it is asked about again in ${Math.round(holdMs/3600_000)} hours.`+
-    `${h.by_kind==='lead'?' Lead: release it yourself (pr_release or draft_release) once it is settled, or say what it still waits for.':''}`,
-    [{label:RELEASE,detail:'What it waited for is settled: the hold goes.'},{label:KEEP,detail:`It still waits: asked about again in ${Math.round(holdMs/3600_000)} hours.`}]);
+   const days=Math.floor((now-h.at)/86_400_000),age=days>=1?n(days,'day'):n(Math.floor((now-h.at)/3600_000),'hour');
+   const options=[{label:RELEASE,detail:draft?'what it waited for is settled: the draft goes on.':'what it waited for is settled: it may be merged.'},
+    {label:KEEP,detail:`it still waits: asked about again in ${Math.round(holdMs/3600_000)} hours.`}];
+   ask(repo,h.number,'hold',String(h.at),plainQuestion({to:to(repo),
+    happened:`${h.by} (${h.by_kind==='lead'?'the lead':h.by_kind}) stopped ${draft?'this draft from going on':'this pull request from being merged'} ${age} ago, until this is settled: ${h.why}`,
+    need:`say whether it still waits for that. ${draft?'':'Agents keep working on it meanwhile; only the merge waits.'}`.trim(),options,
+    ...h.by_kind==='lead'?{lead:'release it yourself (pr_release or draft_release) once it is settled, or say what it still waits for.'}:{}}),options);
   }
  }
 
+ // An answer to a question about another pull request recorded as fixing an issue: done as the person's, when they
+ // are an operator or maintain the project (the checks run again now); said in the room when it is not done.
+ function fixAnswer(e:{subject:string,data:Record<string,any>},what:'publish'|'part'){
+  const q=db.get<{about:string|null,kind:string}>('message',{seq:e.data.reply_to,room:e.subject},{cols:['about','kind']});
+  if(!q||q.about!=='fixed-elsewhere'||q.kind!=='question')return;
+  const nd=db.find<{data:string}>('event',{type:'hub.nudged'},{order:[['seq','desc']],cols:['data']}).map(x=>JSON.parse(x.data)).find(x=>x.question===e.data.reply_to&&x.about==='fixed-elsewhere');
+  if(!nd?.pull)return;
+  const from=e.data.from??{};
+  const p:Person|null=from.kind==='person'&&typeof from.login==='string'?{kind:'person',login:from.login,account:typeof from.account==='number'?from.account:null}:null;
+  const room=e.subject,no=pullNo(nd.pull.pull_url);
+  const note=(text:string)=>store.write(emit=>emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:[],text},false));
+  queueMicrotask(()=>{
+   if(!p||!o.access?.maintains(p,nd.repo)){note(`Only an operator or a maintainer of ${nd.repo} changes what is recorded about ${no}: nothing was done. One of them answers the question above.`);return}
+   const by={login:p.login,via:'nudge',question:e.data.reply_to};
+   const why=`${p.login} answered "${what==='part'?PART:PUBLISH}" to the hub's question (message ${e.data.reply_to}).`;
+   try{
+    if(what==='part')correctScope(store,{task:nd.pull.task,pull_url:nd.pull.pull_url,scope:'part',why,by});
+    else draftWaive(store,{task:nd.pull.task,pull_url:nd.pull.pull_url,why,by});
+   }catch(err){note(`${p.login} answered ${what==='part'?PART:PUBLISH}, and the hub could not do it: ${String((err as Error)?.message??err).slice(0,300)}`)}
+  });
+ }
  // An answer to a question about a hold: release, when the one answering may.
  const off=store.listen(e=>{
   // undecided: the room took it as a reply of someone who does not decide this (rooms.ts).
   if(e.type!=='room.message'||typeof e.data?.reply_to!=='number'||e.data.undecided)return;
   const choice=String(e.data.choice??e.data.text??'').trim().toLowerCase();
+  if(choice.startsWith(PUBLISH.toLowerCase())||choice.startsWith(PART.toLowerCase())){fixAnswer(e,choice.startsWith(PART.toLowerCase())?'part':'publish');return}
   if(!choice.startsWith(RELEASE.toLowerCase()))return;
   const q=db.get<{about:string|null,kind:string}>('message',{seq:e.data.reply_to,room:e.subject},{cols:['about','kind']});
   if(!q||q.about!=='hold'||q.kind!=='question')return;

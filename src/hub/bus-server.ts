@@ -10,7 +10,7 @@ import {nodeRequests} from './node-requests';
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
 import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
 import type {Pushes} from './push';
-import {authMessage,check,codes,fail,limits,notify,parseMessage,PROTOCOL,reply,type LeadStatus,type Message,type TaskAssign} from '../shared/bus';
+import {authMessage,check,codes,fail,isLeadKind,LEAD_WIRE,limits,notify,parseMessage,PROTOCOL,reply,type LeadStatus,type Message,type TaskAssign} from '../shared/bus';
 import {hashToken,Refused,type Coordinator} from './coordinator';
 import {keyFingerprint} from './device-pair';
 import {RoomError,type Rooms,type Speaker,type Message as RoomMessage,type Recipient} from './rooms';
@@ -21,7 +21,7 @@ import {stats} from './api';
 import {ci,oneOf} from './rdb';
 import {graph} from './graph';
 import type {Access,Who} from './access';
-import type {Board} from './board';
+import {backAfterMs,type Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatus,PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
@@ -707,7 +707,15 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    const w=who(p);
    if(!options.board.needs(w).some(n=>n.request===r.seq))throw new Refused('invalid','That is not on your list');
    options.board.dismiss(p.account,r.seq);
-   rooms.settle.update(rooms.message(r.seq)?.room??'');
+   const q=rooms.message(r.seq);
+   // The lead asked and a person put it aside unanswered: the lead hears so, and that it comes back to them.
+   if(q?.kind==='question'&&isLeadKind(q.from.kind)&&q.from.scope==='lead'){
+    const login=w.kind==='person'?w.login:'a person';
+    store.write(emit=>emit('room.message',q.room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,
+     text:`@lead ${login} put your question (message ${r.seq}) aside without answering it. It comes back to their "Needs you" in ${Math.round(backAfterMs/3600_000)} hours while nobody answers it. `+
+      'If they may not have understood it, ask again in plain words: what happened, what you need from them, and what each answer does.'},false));
+   }
+   rooms.settle.update(q?.room??'');
    for(const ws of sockets)if(ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics)send(ws,notify('needs.dismissed',{seq:r.seq}));
    return {seq:r.seq,dismissed:true};
   }
