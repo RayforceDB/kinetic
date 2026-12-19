@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.9
 
 - **A question is sent back, not dropped, and what you dismissed stays
   dismissed.** 1.11.8 brought back every question dismissed before it, so
