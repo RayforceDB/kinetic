@@ -77,6 +77,7 @@ export type McpOptions={origin:string,
  deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,backlog?:Backlog,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
  publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[])=>Promise<Record<string,unknown>>,
   creditDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
+  breakingDraft?:(repo:string,number:number,text:string,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
   markConsolidation?:(repo:string,number:number,supersedes:number[],why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>},
  prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,pullRounds?:PullRounds,startOf?:Pipeline['startOf'],settings?:ProjectSettings};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
@@ -694,6 +695,18 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!options.publish?.markConsolidation||!options.drafts)throw new ToolError('Not available');
     const r=await options.publish.markConsolidation(repo,number,a.supersedes as number[],a.why.trim(),by(c)??{});
     audit('action.draft_consolidate',`${repo}#${number}`,{repo,number,why:a.why.trim(),sources:r.sources,...r.already?{already:true}:{}},c);
+    return r;
+   }},
+  'draft_breaking':{description:'Note what a published draft\'s pull request breaks for users, where the project\'s release notes read it: a BREAKING CHANGE: line, added as one commit on its branch that changes no file (its parent the head Kinetic last wrote), carrying only that line. Use it when the project wants that line and the published commits lack it (the writer\'s report had no BREAKING CHANGE: line); a writer\'s own line goes into its commit by itself. text: what changes for users and how to migrate, one line, at most 500 characters (a leading BREAKING CHANGE: is dropped). Refused as stale, nothing written, when the pull request is closed or merged, or its branch is not where Kinetic last wrote it. The same line already on one of its commits: already, no second commit. The title, description, scope and every earlier commit stay as they are; checks run again at the new head. number is the issue. why (required) says what was checked. Recorded as draft.breaking and the action.draft_breaking audit, with a note in the issue\'s room.',
+   inputSchema:obj({repo:S,number:I,text:{type:'string',maxLength:600},why:{type:'string',maxLength:whyLimit}},['repo','number','text','why']),
+   run:async(a,c)=>{
+    const repo=repoArg(a.repo),number=numberArg(a.number);
+    if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only the lead and operators note a breaking change on a draft\'s pull request');
+    if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: what was checked`);
+    if(typeof a.text!=='string'||!a.text.trim())throw new ToolError('text is what changes for users and how to migrate');
+    if(!options.publish?.breakingDraft||!options.drafts)throw new ToolError('Not available');
+    const r=await options.publish.breakingDraft(repo,number,a.text,a.why.trim(),by(c)??{});
+    audit('action.draft_breaking',`${repo}#${number}`,{repo,number,why:a.why.trim(),pull_url:r.pull_url,sha:r.sha,text:r.text,...r.already?{already:true}:{}},c);
     return r;
    }},
   'draft_credit':{description:'For a consolidation already published (draft_publish supersedes, before the hub credited the pull requests it replaces) whose commits lack the co-author trailers of the pull requests it replaced: add them as one commit on its pull request\'s branch that changes no file (its tree is its parent\'s, its parent the head Kinetic last wrote) and closes nothing, carrying only the missing trailers. The merge queue credits from commit messages, so this is the credit that counts. The writers come from the replaced pull requests\' own commits, each written by Kinetic\'s App and verified by GitHub, each trailer\'s login and account an attempt on the hub in that project; anything else is refused, naming the commit, with nothing written. Refused as stale, nothing written, when the pull request is closed or merged, or its branch or head is not where Kinetic last wrote it (someone pushed, or updated it with its base). Nothing missing, or run again after it was added (even when the answer was lost): already, no second commit. The title, description and scope stay as they are; the pull request\'s checks run again at the new head before the hub merges it. number is the issue. why (required) says what was checked. Recorded as draft.credited and the action.draft_credit audit, with a note in the issue\'s room.',

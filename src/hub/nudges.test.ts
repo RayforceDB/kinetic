@@ -9,12 +9,12 @@ const repo='octo/project',A='a'.repeat(40),room='#octo/project/27';
 const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
 const questions=(h:StartedHub)=>events(h,'room.message').filter(e=>e.subject===room&&e.kind==='question');
 
-async function world(o:{holdMs?:number,waitMs?:number}={}){
+async function world(o:{holdMs?:number,waitMs?:number,mergeWaitMs?:number}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo});
  gh.items.get(repo)!.push({number:27,title:'Parallel joins',labels:[],user:{id:5,login:'erin'},pr:{head:A,headRef:'joins',mergeableState:'clean'}});
  gh.checkRuns.set(A,[{name:'ci',status:'completed',conclusion:'success'}]);
- const h=await startHub({fake:gh,prStatus:{delayMs:0},operators:['boss'],nudges:{holdMs:o.holdMs??40,waitMs:o.waitMs??0,everyMs:3_600_000}});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0},operators:['boss'],nudges:{holdMs:o.holdMs??40,waitMs:o.waitMs??0,everyMs:3_600_000,...o.mergeWaitMs!==undefined?{mergeWaitMs:o.mergeWaitMs}:{}}});
  await h.hub.start();
  gh.permissions.set(`${repo} mia`,'write');
  return {gh,h,lead:createToken(h.db,'morsel',Date.now(),'lead')};
@@ -96,5 +96,24 @@ test('what only the lead takes further is asked about once agents are free and i
   await Bun.sleep(40);
   h.hub.nudges.backlog(2,[other]);
   expect(questions(h)).toHaveLength(2);
+ }finally{await h.stop()}
+});
+
+test('a pull request ready to merge that stands unmerged while agents are free is asked about once',async()=>{
+ const {h}=await world({waitMs:0,mergeWaitMs:30});
+ try{
+  const ready={repo,number:27,kind:'pr',reason:'ready-to-merge',detail:'ready to merge: a person\'s or the lead\'s call (or auto-merge\'s)'};
+  h.hub.nudges.backlog(2,[ready]);
+  h.hub.nudges.backlog(2,[ready]);
+  // Not long enough: the merge wait is its own, longer than the lead's.
+  expect(questions(h)).toEqual([]);
+  await Bun.sleep(40);
+  h.hub.nudges.backlog(2,[ready]);
+  const [q]=questions(h);
+  expect(q).toMatchObject({about:'ready-to-merge',mentions:['operators','maintainers']});
+  expect(q.text).toContain('What happened: #27 is ready to merge');
+  expect(q.text).toContain('What is needed: the lead merges it');
+  h.hub.nudges.backlog(2,[ready]);
+  expect(questions(h)).toHaveLength(1);
  }finally{await h.stop()}
 });

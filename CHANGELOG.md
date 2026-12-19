@@ -3,6 +3,26 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.11.10
+
+- **BREAKING CHANGE lines reach the commit.** A writer's report may end with
+  `BREAKING CHANGE: <what changes and how to migrate>` (the node asks every
+  writer for it); the hub writes it into the commit, where release notes and
+  the merge queue read it. `draft_breaking {repo, number, text, why}` adds a
+  missing one to a published pull request as a commit that changes no file,
+  as `draft_credit` adds missing co-authors, so a missing trailer no longer
+  needs a hold.
+- **A pull request ready to merge does not stand unnoticed.** When one
+  stands ready (checks pass, reviews approve, nothing holds it) for three
+  hours while agents are free, the hub asks the lead to merge it or say what
+  it waits for, and people after the lead's half hour.
+- **A chain whose bottom conflicts is the lead's to decide.** The tip of
+  Kinetic's stacked pull requests is ready against the link below it, and
+  inner links wait for the tip, so a bottom link that conflicts with the
+  project's branch (or fails its checks) waited for nobody. The tip is now
+  `lead-decides`: a round on the bottom, or the chain folded into one pull
+  request, and the hub asks about it.
+
 ## 1.11.9
 
 - **A question is sent back, not dropped, and what you dismissed stays

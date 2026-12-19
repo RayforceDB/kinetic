@@ -242,3 +242,21 @@ test('#3021: a skip on a person\'s pull request ends with a push, though the pus
   expect(r.entries.find((e:any)=>e.number===10)).toMatchObject({step:'review',was:{decision:'skip'}});
  }finally{await h.stop()}
 });
+
+test('a chain whose bottom conflicts with the project\'s branch, its tip ready against the link below: the lead\'s to decide, not left waiting',async()=>{
+ const {gh,h,lead}=await world({reads:50});
+ try{
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all'});
+  kinetic(gh,25,6,sha('e'));kinetic(gh,26,7,sha('f'),{base:'kinetic/task-6'});kinetic(gh,27,8,sha('6'),{base:'kinetic/task-7'});
+  list(gh).find(i=>i.number===25)!.pr!.mergeableState='dirty';
+  list(gh).find(i=>i.number===27)!.pr!.mergeableState='clean';
+  await h.hub.start();
+  await review(h,c,27);
+  const r=await h.tool(lead,'backlog',{accounted:true});
+  const a=Object.fromEntries(r.accounted.map((x:any)=>[x.number,x]));
+  expect(a[25]).toMatchObject({reason:'chain-link',ref:27});
+  expect(a[27]).toMatchObject({reason:'lead-decides'});
+  expect(a[27].detail).toContain('stacked on #25, which conflicts with main');
+ }finally{await h.stop()}
+});

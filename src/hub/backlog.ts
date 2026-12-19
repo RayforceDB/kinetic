@@ -549,6 +549,14 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(heldAt!==undefined){put(acc('held',`its issue #${heldAt}'s draft is held on the hub: released with draft_release`));continue}
    if(asked(repo,i.number)){put(acc('asked',askedWhy));continue}
    const step=pullStep(s,true);
+   // A chain whose bottom, the link into the project's branch, conflicts with it or fails its checks: the tip is
+   // ready against the link below it, the inner links wait for the tip, so nobody would take that up by itself.
+   const bottom=chain.length?ours.get(chain.at(-1)!)?.s:undefined;
+   const stuck=bottom?.blockers.find(x=>x.kind==='conflicts'||x.kind==='checks-failing');
+   if(!step&&bottom&&stuck){
+    put(acc('lead-decides',`it tops a chain of Kinetic's pull requests stacked on #${bottom.number}, which ${stuck.kind==='conflicts'?`conflicts with ${bottom.base.ref}`:'fails its checks'}: the lead decides: a round on #${bottom.number} (item_give fix on it), or the chain folded into one pull request`));
+    continue;
+   }
    if(!step){const w=waiting(s);put(acc(w.reason,w.detail));continue}
    const stacks=chain.length?`; it stacks on ${chain.map(n=>`#${n}`).join(' ← ')} (Kinetic's, not merged), which wait for it`:'';
    const base={repo,number:i.number,kind:'pr' as const,title:s.title||i.title,url:s.url,author:s.author,people:false,since:headSince(repo,i.number,s.head_at)??i.created??seen(repo,i.number)};
