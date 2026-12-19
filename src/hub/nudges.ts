@@ -18,6 +18,8 @@ import type {Store} from './store';
 //   it is asked about again `holdMs` after the answer. A question about a hold does not hold back work on its item
 //   (backlog.ts, pipeline.ts read questions with `about: hold` as nobody's to wait on).
 //
+// - A pull request ready to merge (backlog `ready-to-merge`: checks pass, reviews approve, nothing holds it) that has
+//   stood so for `mergeWaitMs` while agents are free: the lead merges it or says what it waits for.
 // - An issue whose approved draft waits only on another pull request recorded as fixing it (`fixed-elsewhere`) is
 //   asked about the same way, to people (only they may change that record): publish the new fix anyway (draft_waive,
 //   where the issue was reopened after that pull request merged), record that pull request as partial work
@@ -27,7 +29,7 @@ import type {Store} from './store';
 // Every question says, in plain words (plain.ts), what happened, what is needed and what each answer does.
 // Each question is a private `hub.nudged {repo, number, about, key, question, pull?}`.
 
-export type NudgeAbout='lead-decides'|'hold'|'fixed-elsewhere';
+export type NudgeAbout='lead-decides'|'hold'|'fixed-elsewhere'|'ready-to-merge';
 export const RELEASE='Release it',KEEP='Keep it held',PUBLISH='Publish the new fix',PART='It did only part of it',LEAVE='Leave it';
 type Who={by:string,by_kind:'lead'|'operator'|'maintainer'};
 type Account={repo:string,number:number,kind:string,title?:string,reason:string,detail:string};
@@ -40,10 +42,12 @@ export function nudges(store:Store,o:{
  access?:{maintains(who:Person,repo:string):boolean,isMaintainer(who:Person,repo:string):boolean}|null,
  release:(repo:string,number:number,who:Who,o:{onlyLead?:boolean,draft?:boolean})=>unknown,
  holdMs?:number,waitMs?:number,everyMs?:number,
+ // How long a pull request ready to merge waits, while agents are free, before the hub asks about it.
+ mergeWaitMs?:number,
  log?:(line:Record<string,unknown>)=>void,
 }){
  const {db}=store;
- const holdMs=o.holdMs??24*3600_000,waitMs=o.waitMs??30*60_000;
+ const holdMs=o.holdMs??24*3600_000,waitMs=o.waitMs??30*60_000,mergeWaitMs=o.mergeWaitMs??3*3600_000;
  const log=o.log??(()=>{});
  const nudged=(repo:string,number:number,about:NudgeAbout)=>db.find<{ts:number,data:string}>('event',{type:'hub.nudged',subject:`${repo.toLowerCase()}#${number}`},
   {order:[['seq','desc']],cols:['ts','data']}).map(e=>({ts:e.ts,...JSON.parse(e.data) as {about:NudgeAbout,key:string,question:number,pull?:{task:number,pull_url:string}}})).filter(e=>e.about===about);
@@ -85,12 +89,12 @@ export function nudges(store:Store,o:{
  function backlog(free:number,accounted:Account[]){
   const now=store.now(),seen=new Set<string>();
   for(const a of accounted){
-   if(a.reason!=='lead-decides'&&a.reason!=='fixed-elsewhere')continue;
+   if(a.reason!=='lead-decides'&&a.reason!=='fixed-elsewhere'&&a.reason!=='ready-to-merge')continue;
    const about=a.reason as NudgeAbout;
    const k=`${a.repo.toLowerCase()}#${a.number}`;seen.add(k);
    const f=firstSeen.get(k);
    if(!f||f.key!==a.detail){firstSeen.set(k,{key:a.detail,at:now});continue}
-   if(free<=0||now-f.at<waitMs)continue;
+   if(free<=0||now-f.at<(about==='ready-to-merge'?mergeWaitMs:waitMs))continue;
    if(nudged(a.repo,a.number,about).some(e=>e.key===a.detail))continue;
    const what=a.kind==='pr'?'this pull request':'this issue';
    if(about==='lead-decides'){
@@ -98,6 +102,15 @@ export function nudges(store:Store,o:{
      happened:`agents are free, and ${what} waits on a decision only the lead takes: ${a.detail}.`,
      need:'the lead says what comes next. If the lead has not answered within half an hour, you decide: give it to agents from the board (Give work), close it, or say here why it waits.',
      lead:'give the next step (item_give, draft_round, item_plan), or say here why it waits.'}));
+    continue;
+   }
+   if(about==='ready-to-merge'){
+    const pull=a.kind==='pr'?`#${a.number}`:/#(\d+)/.exec(a.detail)?.[0]??'its pull request';
+    const hours=Math.max(1,Math.round((now-f.at)/3600_000));
+    ask(a.repo,a.number,about,a.detail,plainQuestion({to:to(a.repo),
+     happened:`${pull} is ready to merge: its checks pass, its reviews approve it and nothing holds it. It has waited ${n(hours,'hour')} like that while agents are free, and until it merges, the work after it waits too.`,
+     need:'the lead merges it, or says here what it still waits for. If the lead has not answered within half an hour, you decide: merge it on GitHub, or hold it saying why.',
+     lead:`merge ${pull}, or hold it (pr_hold) with what it waits for.`}));
     continue;
    }
    const fe=fixedElsewhere(a.repo,a.number);

@@ -49,6 +49,19 @@ export const branchName=(id:number)=>`kinetic/task-${id}`;
 // result their agent shares. GitHub's own credit is the Co-authored-by trailer.
 const profile=(login:string)=>`[${login}](https://github.com/${login})`;
 const credit=(people:{login:string}[])=>people.length?people.map(p=>profile(p.login)).join(', '):'Kinetic contributors';
+// A writer's report says what its change breaks for users: each BREAKING CHANGE: line (plain or in Markdown), at most
+// three, each one line of at most 500 characters, for the commit's footer, where release notes read them.
+export function breakingOf(output:string|null|undefined):string[]{
+ const out:string[]=[];
+ for(const line of String(output??'').split('\n')){
+  const m=/^\s*(?:[-*>]\s*)?(?:\*\*|__)?BREAKING[ -]CHANGE(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.+?)\s*$/.exec(line);
+  const raw=m?.[1]?.trim(),text=(raw&&/^`[^`]+`$/.test(raw)?raw.slice(1,-1):raw)?.replace(/\s+/g,' ').trim();
+  if(text&&!out.includes(text))out.push(text.slice(0,500));
+  if(out.length>=3)break;
+ }
+ return out;
+}
+export const breakingTrailer=(text:string)=>`BREAKING CHANGE: ${text}`;
 export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 // Why inherited credit (the co-authors of the pull requests a consolidation replaces) cannot be verified: a
@@ -233,7 +246,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }
   const newTree=record((await call(inst,'POST',`/repos/${repo}/git/trees`,{base_tree:baseTree,tree:items})).body);
   const message=[subject.slice(0,200),'',
-   `Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',...people.map(trailer)].join('\n');
+   `Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',...breakingOf(t.output).map(breakingTrailer),...people.map(trailer)].join('\n');
   const made=record((await call(inst,'POST',`/repos/${repo}/git/commits`,{message,tree:newTree?.sha,parents:[parent,...merged?[merged]:[]]})).body)?.sha;
   if(typeof made!=='string'||!/^[0-9a-f]{40}$/.test(made))throw Error('Invalid commit response');
   return made;
@@ -729,6 +742,70 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while the credit was written; Kinetic does not overwrite work pushed since`);
   });
  }
+ // draft_breaking: what a published draft's pull request breaks for users, as a BREAKING CHANGE: line the project's
+ // release notes read from commit messages, added the way draft_credit adds credit: one commit on its branch that
+ // changes no file (its parent the head Kinetic last wrote), carrying only that line; nothing else changes, and the
+ // checks run again at the new head. Refused as stale, nothing written, when the pull request is closed or merged or
+ // its branch moved; the same line already on one of its commits: already. Recorded before the branch moves
+ // (draft.breaking_prepared), so a retry after a lost answer writes no second commit.
+ async function breakingDraft(repo:string,number:number,text:string,why:string,by:Record<string,unknown>){
+  if(!drafts)throw new Refused('invalid','Drafts are not available');
+  if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+  const line=text.replace(/^\s*BREAKING[ -]CHANGE\s*:\s*/i,'').replace(/\s+/g,' ').trim();
+  if(!line||line.length>500)throw new Refused('invalid','text is 1 to 500 characters: what changes for users and how to migrate');
+  const d0=liveDraft(db,repo,number);
+  if(!d0)throw new Refused('not-found',`${repo}#${number} has no draft`);
+  const inst=installation(d0.repo);
+  if(inst===null)throw new Refused('invalid','The project is not registered');
+  return serial(`${d0.repo.toLowerCase()}#${d0.number}`,async()=>{
+   const d=draftById(db,d0.id);
+   if(!d||d.state!=='published'||!d.pull_url||!d.pull_task||!d.pushed_sha)throw new Refused('invalid',`The draft of ${d0.repo}#${d0.number} has no pull request Kinetic wrote yet`);
+   const pullNo=Number(/\/pull\/(\d+)$/.exec(d.pull_url)?.[1]),branch=branchName(d.pull_task),base={repo:d.repo,number:d.number,draft:d.id,pull_url:d.pull_url};
+   const read=async()=>{
+    const got=await call(inst,'GET',`/repos/${d.repo}/pulls/${pullNo}`,undefined,[200,404]);
+    const pr=got.status===200?record(got.body):null;
+    if(!pr||pr.state!=='open'||pr.merged===true)throw new Refused('stale',`${d.pull_url} is ${pr?.merged===true?'merged':pr?'closed':'gone'}: Kinetic adds a breaking change only to an open pull request`);
+    if(record(pr.head)?.ref!==branch)throw new Refused('stale',`${d.pull_url} is not on ${branch}`);
+    const at=await call(inst,'GET',`/repos/${d.repo}/git/ref/heads/${branch}`,undefined,[200,404]);
+    const live=record(record(at.body)?.object)?.sha;
+    return {pr,live:typeof live==='string'?live:null,head:String(record(pr.head)?.sha??'')};
+   };
+   const landed=(sha:string,already:boolean)=>store.write(emit=>{
+    db.update('draft',{id:d.id},{pushed_sha:sha,updated_at:store.now()});
+    emit('draft.breaking',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,text:line,why,by},false);
+    const t=coord.task(d.pull_task!);
+    if(t){
+     const room=ensureRoom(emit,store,t);
+     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:`Breaking change noted on ${d.pull_url} as ${sha.slice(0,12)} (no file changed): ${line}. Its checks run again at the new head. Why: ${why}`,mentions:[],...itemOf(room)?{task:t.id}:{}},false);
+    }
+    return {...base,sha,text:line,url:`${d.pull_url}/commits/${sha}`,...already?{already:true}:{}};
+   });
+   const prepared=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.breaking_prepared'}).filter(e=>e.data?.draft===d.id&&e.data?.parent===d.pushed_sha&&e.data?.text===line).at(-1)?.data as {sha:string}|undefined;
+   let now=await read();
+   if(prepared&&now.live===prepared.sha&&now.head===prepared.sha)return landed(prepared.sha,true);
+   if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)
+    throw new Refused('stale',`${d.pull_url} is at ${(now.live??now.head??'nothing').slice(0,12)}${now.live!==now.head?` (its pull request at ${now.head.slice(0,12)})`:''}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: nothing was written`);
+   for(const c of await pullCommits(inst,d.repo,pullNo,now.pr))
+    if(breakingOf(String(record(c.commit)?.message??'')).includes(line))return {...base,sha:d.pushed_sha,text:line,already:true};
+   let made=prepared?.sha??null;
+   if(!made){
+    const parent=record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${d.pushed_sha}`,undefined,[200])).body);
+    const tree=record(parent?.tree)?.sha;
+    if(typeof tree!=='string')throw Error('Invalid commit response');
+    const message=[`Note what #${pullNo} breaks for users (follow-up to #${d.number})`,'',
+     `Kinetic records a breaking change of this pull request, task ${d.pull_task}, where release notes read it. No file changes.`,'',breakingTrailer(line)].join('\n');
+    const sha=record((await call(inst,'POST',`/repos/${d.repo}/git/commits`,{message,tree,parents:[d.pushed_sha]})).body)?.sha;
+    if(typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))throw Error('Invalid commit response');
+    made=sha;
+    store.write(emit=>emit('draft.breaking_prepared',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,text:line},false));
+    now=await read();
+    if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)throw new Refused('stale',`${d.pull_url} moved while the commit was written; nothing was pushed (commit ${sha.slice(0,12)} is on no branch)`);
+   }
+   const moved=await call(inst,'PATCH',`/repos/${d.repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422]);
+   if(moved.status===200||moved.status===201||(await read()).live===made)return landed(made,false);
+   throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while the commit was written; Kinetic does not overwrite work pushed since`);
+  });
+ }
  async function run(id:number,mode:Mode,force:boolean){
   const t=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
@@ -1134,7 +1211,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  const api={
-  publish,publishDraft,creditDraft,markConsolidation,refreshed,
+  publish,publishDraft,creditDraft,breakingDraft,markConsolidation,refreshed,
   // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
   async timelineFixes(repo:string,number:number,own:number[]){
    if(!app)throw Error('This hub does not act as a GitHub App');

@@ -288,3 +288,33 @@ test('after draft_credit, automerge waits for checks to pass at the new head',as
   expect(events(h,'action.automerge')).toEqual([expect.objectContaining({head:sha})]);
  }finally{await h.stop()}
 });
+
+test('a writer\'s BREAKING CHANGE: line goes into its commit; draft_breaking adds a missing one as a commit that changes no file, once',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  const a=await solo(h,'alice',7,'Fixed.\nBREAKING CHANGE: `(f 0Ni)` is false now; test with nil? first\n**BREAKING CHANGE:** lists raise length',rev1);
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({published:true});
+  const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`,head=gh.refs.get(key)!;
+  gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]',type:'Bot'},pr:{head,headRef:pull.head,mergeableState:'clean'}});
+  const footer=(m:string)=>m.split('\n').filter(l=>l.startsWith('BREAKING CHANGE: '));
+  expect(footer(gh.commits.get(head)!.message)).toEqual(['BREAKING CHANGE: `(f 0Ni)` is false now; test with nil? first','BREAKING CHANGE: lists raise length']);
+  expect(Number(a.task)).toBeGreaterThan(0);
+  // A line the writer did not give: one commit, no file changed, the branch moves; the same again: already.
+  const before=gh.calls.filter(c=>!c.startsWith('GET ')).length;
+  const out=await h.tool(lead,'draft_breaking',{repo,number:6,text:'BREAKING CHANGE: errors name the column',why:'The project wants it for the release notes.'});
+  const sha=gh.refs.get(key)!;
+  expect(out).toMatchObject({repo,number:6,pull_url:pull.html_url,sha,text:'errors name the column'});
+  const made=gh.commits.get(sha)!;
+  expect(made.parents).toEqual([head]);
+  expect(made.tree).toBe(gh.commits.get(head)!.tree);
+  expect(footer(made.message)).toEqual(['BREAKING CHANGE: errors name the column']);
+  expect(linkedIssues(made.message,0)).toEqual([]);
+  expect(gh.calls.filter(c=>!c.startsWith('GET ')).slice(before)).toEqual([`POST /repos/${repo}/git/commits`,`PATCH /repos/${repo}/git/refs/heads/${pull.head}`]);
+  expect(events(h,'action.draft_breaking')).toEqual([expect.objectContaining({repo,number:6,sha,text:'errors name the column'})]);
+  expect(await h.tool(lead,'draft_breaking',{repo,number:6,text:'errors name the column',why:'Again.'})).toMatchObject({already:true});
+  expect(await h.tool(lead,'draft_breaking',{repo,number:6,text:'lists raise length',why:'Already in the first commit.'})).toMatchObject({already:true});
+  // Someone pushed: refused, nothing written.
+  gh.refs.set(key,'f'.repeat(40));
+  await expect(h.tool(lead,'draft_breaking',{repo,number:6,text:'another',why:'x'})).rejects.toThrow('nothing was written');
+ }finally{await h.stop()}
+});

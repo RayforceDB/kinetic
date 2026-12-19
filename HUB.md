@@ -803,6 +803,19 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     pending until they run on it, so automerge waits for them to pass
     there. The App needs nothing more than publishing does (contents and
     pull requests: write).
+- **What a change breaks for users.** A writer whose change breaks something
+  users rely on ends its report with `BREAKING CHANGE: <what changes and how
+  to migrate>` lines (the node asks every writer for them; at most three,
+  500 characters each); the hub puts them in the commit it writes, before
+  the co-author trailers, where a project's release notes and merge queue
+  read them. For a pull request already published without one,
+  `draft_breaking {repo, number, text, why}` (the lead or an operator;
+  `number` is the issue) adds it the way `draft_credit` adds credit: one
+  commit that changes no file, its parent `pushed_sha`, carrying only that
+  line; the same line already on one of its commits answers `already`.
+  Recorded as `pushed_sha`, a private `draft.breaking` (`sha`, `parent`,
+  `text`, `why`, `by`), the `action.draft_breaking` audit and a note in the
+  issue's room; refused as stale, nothing written, as `draft_credit` is.
   - a draft is marked as a consolidation before it is reviewed, so the hub
     never publishes it first without its sources (#114: a hold alone
     cannot keep the hub's own publication from winning the race after its
@@ -2062,7 +2075,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `closed` | Closed on GitHub since the list was read |
 | `rule-off` | A person's pull request where `people-pr-review` is off, for the project or the hub |
 | `no-role` | Its step needs a role the project does not have |
-| `lead-decides` | The lead's to decide: a triage that gave neither `PATHS` nor `ACCEPT`, a writer after triage with no pull request open, a triage or a review at the head that ended without a result (never reopened by itself), a round that already ran at this head, a person's change request on a Kinetic pull request |
+| `lead-decides` | The lead's to decide: a triage that gave neither `PATHS` nor `ACCEPT`, a writer after triage with no pull request open, a triage or a review at the head that ended without a result (never reopened by itself), a round that already ran at this head, a person's change request on a Kinetic pull request, the tip of a chain whose bottom conflicts with the project's branch or fails its checks (a round on the bottom, or the chain folded into one pull request) |
 | `draft` | A draft that waits on something else (its blockers in `detail`) |
 | `fixed-elsewhere` | An approved draft that waits only on another pull request recorded as fixing the issue: people decide (see [Nudges](#nudges)) |
 | `blocked` | An open item or a live task holds it back by a `blocks` edge of [the work graph](#the-work-graph) (`detail` names them): it comes back when they close |
@@ -2284,6 +2297,11 @@ on people's "Needs you" only once the lead leaves it:
   project, or the lead for a lead's hold, answers release; kept, it is asked
   about again a day after the answer. A question about a hold holds back no
   work on its item (`about: hold`).
+- **A pull request ready to merge that stands unmerged** (backlog
+  `ready-to-merge`: its checks pass, its reviews approve it, nothing holds
+  it) for three hours while agents are free: the lead merges it or says what
+  it waits for; past the lead's half hour, people merge it on GitHub or hold
+  it saying why. Once for each, while it stands so.
 - **An approved draft that waits only on another pull request recorded as
   its fix** (backlog `fixed-elsewhere`: the issue is open, the draft is
   ready but for one Kinetic pull request `draft_status` names as fixing it).
@@ -2298,7 +2316,7 @@ on people's "Needs you" only once the lead leaves it:
 Every question says, in plain words, what happened, what is needed and what
 each answer does (see [Questions in plain words](#questions-in-plain-words)).
 Each question is a private `hub.nudged {repo, number, about: lead-decides |
-hold | fixed-elsewhere, key, question, pull?}`.
+hold | fixed-elsewhere | ready-to-merge, key, question, pull?}`.
 
 On the board, the hub's own notes in a room (`kind: note` from the hub:
 rounds given, revisions pushed, jobs re-run, notes for the lead) that come

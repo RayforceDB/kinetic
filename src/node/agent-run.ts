@@ -110,6 +110,7 @@ export function toolchainNote(tools?:Tools):string{
 const LINES={
  finding:'- `FINDING: <low|medium|high> <path[:line]> — <title>` for a problem you noticed outside your task (a bug elsewhere, a flaky or broken test, a stale document), which you do not fix here; its evidence (what you saw, how to reproduce it) on the lines right after it, then a blank line. Only problems you saw yourself, once each, and none the issue, the instructions or the related work already name. The hub keeps them for people to file as issues or dismiss; they never become work by themselves. E.g. `FINDING: medium src/io.ts:88 — read() ignores a short read`',
  scope:'- `SCOPE: partial` when your change does only part of what the issue asks: its pull request then refers to the issue without closing it; say what remains. A change to documentation or tests only is taken as partial; when it is the whole fix (the issue is about the docs or the tests), write `SCOPE: fix` instead. Leave the line out for a change that resolves the issue.',
+ breaking:'- `BREAKING CHANGE: <what changes for users and how to migrate>` when your change breaks something users rely on (a result, an error, an option or a format that behaves differently now), one line each: the hub puts it in the commit, where the project\'s release notes read it. E.g. `BREAKING CHANGE: (as \'bool 0Ni) is false now; test nulls with nil? before casting`',
  evidence:(draft:boolean)=>'- `RAN: <command>, <outcome>` for each command you ran, and `CHECKED: <what>, <against what>` for what you verified by reading, one line each (e.g. `RAN: make test, 6672 pass 0 fail` and `CHECKED: acceptance criteria 1-4 against the new tests`).'+
   (draft?' An approval without at least one of them is not counted as one: it counts as comment.':''),
  verdict:(what:string,maybe:boolean)=>`- \`VERDICT: approve\`, \`VERDICT: changes\` or \`VERDICT: comment\` as the very last line, exactly so${maybe?` (when you review or check the ${what} rather than change it)`:''}: approve when it can be merged as it is, changes when it needs changes first, comment when you cannot tell. Your role may say more precisely what each means for it. A verdict in any other form (PASS, LGTM, request changes) counts as none, and a review the project requires passes only with \`VERDICT: approve\`.`,
@@ -178,6 +179,7 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
   'The hub reads the lines below, and any your role asks for above: each at the start of a line of its own, in plain text, after the report. A verdict, when one is asked for, is always the very last line.','',
   LINES.finding);
  if(a.kind==='issue'&&kind==='writes')lines.push(LINES.scope);
+ if(kind==='writes')lines.push(LINES.breaking);
  if(verdict){
   lines.push(LINES.evidence(reviewsRevision),LINES.verdict(reviewsRevision?'draft revision':'pull request',kind===null));
  }
