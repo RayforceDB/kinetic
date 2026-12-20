@@ -452,7 +452,8 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   const after=mark?.after_task??null;
   const t=db.get<{id:number,verdict:string|null,output:string|null}>('task',{credit_selection:selection,draft:d.id,draft_rev:last.n,role,kind:'issue',parent:null,
    state:'done',stale_at:null,...after!==null?{id:gt(after)}:{}},{order:[['id','desc']],cols:['id','verdict','output']});
-  // An insufficient approval must not block a fresh item_give for this selection.
+  // Retry insufficient coverage approvals, including those downgraded to comment for lack of evidence.
+  if(selection!==null&&t?.verdict==='comment'&&eventsOf(db,{type:'task.done',subject:String(t.id)}).at(-1)?.data?.unproven===true)return null;
   if(selection!==null&&t?.verdict==='approve'&&!covers(creditSourcesOf(db,d.id)!,t.output))return null;
   return t&&(selection!==null||!unasked(carriedFor(db,repo,number,role)).length)?{already:{task:String(t.id),verdict:t.verdict,revision:last.n}}:null;
  }
