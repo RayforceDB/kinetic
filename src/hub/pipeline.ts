@@ -145,9 +145,9 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const now=draftById(db,d.id)!;
    if(now.state==='closed'||latestRevision(db,d.id)!.n!==rev.n||coord.liveTasks(d.repo,d.number).length)return false;
    if(blocked?.()||isPaused(db,d.repo)||held(d.repo,d.number))return false;
-   // refresh also emits draft.conflict, whose listener can retry independently.
+   // Review completions and conflict retries can both advance outside auto-fill.
    const pull=pullOf(now);
-   if(conflict&&workHeld(db,kg,d.repo,d.number,...pull?[pull]:[]))return false;
+   if(workHeld(db,kg,d.repo,d.number,...pull?[pull]:[]))return false;
    // Only bringing it up to its base is no writer round: an open question about rounds does not hold it.
    return changes?now.question===null&&!asked(d.repo,d.number):!asked(d.repo,d.number,now.question??0);
   };

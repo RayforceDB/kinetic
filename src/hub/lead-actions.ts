@@ -2,7 +2,7 @@ import {LEAD_WIRE} from '../shared/bus';
 import type {Backlog} from './backlog';
 import {agentsOf,draftsOf,takes,toolsOf,type Coordinator,type Task} from './coordinator';
 import {eventsOf,latestRevision,liveDraft,repliedTo,reviewsDraft} from './drafts';
-import {itemOf,itemRef,planRef,type Ref} from './graph';
+import {graph,itemOf,itemRef,planRef,type Ref} from './graph';
 import {unresolvedRefusal,type Plan} from './plans';
 import {ci,gt,oneOf} from './rdb';
 import {createRoom,itemRoom} from './rooms';
@@ -22,14 +22,19 @@ type Source={repo:string,number:number,reason:Reason,detail:string,task?:number,
 
 // Read only evidence the hub actually has. In particular a closed vertex is not proof
 // of a merge. Keep this adapter separate from the graph's scheduling semantics.
-function upstream({db}:Store,root:Ref){
+function upstream(store:Store,root:Ref){
+ const {db}=store,kg=graph(store);
  const paths:{path:Ref[],state:string}[]=[],seen=new Set<Ref>([root]);
  const queue:Ref[][]=[[root]];
  for(const path of queue){
-  for(const {src} of db.find<{src:Ref}>('edge',{kind:'blocks',dst:path.at(-1)!},{order:'src'})){
-   if(seen.has(src))continue;
+  // Walk graph paths backwards. Keep the target item in inherited paths without
+  // expanding its legacy links, which do not apply to the plan.
+  const deps=kg.dependencies(path.at(-1)!).sort((a,b)=>a.path.length-b.path.length||a.path[0].localeCompare(b.path[0]));
+  for(const {path:dependency} of deps){
+   const src=dependency[0],steps=dependency.slice(0,-1).reverse();
+   if(seen.has(src)||steps.some(r=>path.includes(r)))continue;
    seen.add(src);
-   const next=[...path,src];queue.push(next);
+   const next=[...path,...steps];queue.push(next);
    let state='unknown';
    if(src.startsWith('item:')){
     const i=itemOf(src)!;
