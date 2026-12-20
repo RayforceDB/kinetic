@@ -193,7 +193,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     // Bringing it up to its base is once per attempt, which the pipeline counts (pipeline.ts), not once per revision.
     const refresh=isWriter(r.role)?i.opening.refresh:undefined;
     if(refresh&&coord.liveTasks(i.repo,i.number).some(t=>isWriter(t.role))){skipped.push({role:r.role,reason:'exists'});continue}
-    const at=refresh?null:db.get<{id:number}>('task',{draft:d.id,draft_rev:rev.n,role:r.role,parent:null,state:oneOf(['open','assigned','waiting','done'])},{order:[['id','desc']],cols:['id']});
+    const at=refresh?null:db.get<{id:number}>('task',{credit_selection:null,draft:d.id,draft_rev:rev.n,role:r.role,parent:null,state:oneOf(['open','assigned','waiting','done'])},{order:[['id','desc']],cols:['id']});
     if(at){skipped.push({role:r.role,reason:'exists',task:String(at.id)});continue}
     const key2=`draft:${d.id}:${rev.n}`+(refresh?`:${refresh.ref}:${db.get<{id:number}>('task',{draft:d.id},{order:[['id','desc']],cols:['id']})?.id??0}`:'');
     if(db.exists('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head:key2})){skipped.push({role:r.role,reason:'exists'});continue}
@@ -341,7 +341,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   },
   // A chain: a top-level task finished, so the rules on task.done:ROLE open their roles on the same item at the same head.
   async chain(t:Task){
-   if(t.parent!==null||t.state!=='done'||t.stale_at!==null)return [];
+   if(t.credit_selection!=null||t.parent!==null||t.state!=='done'||t.stale_at!==null)return [];
    const trigger=`task.done:${t.role}`;
    if(!api.wants(t.repo,[trigger]))return [];
    const item=db.get<{kind:string,author:string|null,labels:string,state:string,draft:number,url:string,head:string|null}>('item',{repo:ci(t.repo),number:t.number});
