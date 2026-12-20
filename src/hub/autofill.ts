@@ -1,3 +1,6 @@
+import {draftOfPull,liveDraft} from './drafts';
+import {graph} from './graph';
+import {workHeld} from './plans';
 import type {Coordinator,Task} from './coordinator';
 import {resolveContext} from './context';
 import type {PullRounds} from './pull-rounds';
@@ -43,9 +46,10 @@ const hub={token:'hub',scope:'hub'};
 
 export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendingWhy'|'liveTasks'|'instruct'>,o:{items?:ProjectItems|null,enabled?:boolean,
  // Rounds from GitHub on a draft's pull request (pull-rounds.ts): a checks round goes through it.
- refresh?:(repo:string,number:number)=>Promise<Task|null>,rounds?:()=>Pick<PullRounds,'give'>|null,
+ refresh?:(repo:string,number:number,held:()=>boolean)=>Promise<Task|null>,rounds?:()=>Pick<PullRounds,'give'>|null,
  // A step that failed to open is not tried again for this long.
  retryMs?:number,log?:(line:Record<string,unknown>)=>void}={}){
+ const kg=graph(store);
  const {db}=store,log=o.log??(()=>{});
  const enabled=o.enabled!==false,retryMs=o.retryMs??10*60_000;
  const failed=new Map<string,{at:number,why:string}>();
@@ -92,17 +96,22 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
    const r=reason(e);
    if(r){left.push({...e,not_autofilled:r.not,...r.detail?{detail:r.detail}:{}});continue}
    // Checked again right before it opens: a give or a rule may have come first.
-   if(isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e))continue;
+   const held=(...actual:number[])=>{
+    const draft=e.kind==='pr'?draftOfPull(db,e.repo,e.number):liveDraft(db,e.repo,e.number);
+    const numbers=[e.number,e.draft?.issue,e.round?.pull,e.kinetic?.pull,draft?.number,Number(draft?.pull_url?.split('/').pop()),...actual];
+    return workHeld(db,kg,e.repo,...new Set(numbers.filter((n):n is number=>!!n)));
+   };
+   if(held()||isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e))continue;
    const why=`Auto-fill from the backlog: ${e.why}`.slice(0,500);
    try{
     let given:{repo:string,role:string,task:number,created:boolean};
     if(e.step==='round'&&e.draft&&e.round?.from==='checks'){
      // A red pipeline on a draft's pull request: draft_round from checks, with the failed jobs.
-     const r=await o.rounds!()!.give(e.repo,e.round.pull,'checks',{why,who:{lead:false,operator:false,name:'hub'},by:hub});
+     const r=await o.rounds!()!.give(e.repo,e.round.pull,'checks',{why,held,who:{lead:false,operator:false,name:'hub'},by:hub});
      given={repo:r.repo,role:r.role,task:Number(r.task),created:true};
     }else if(e.step==='round'&&e.draft&&e.round?.from==='conflict'){
      // A draft in conflict: the pipeline's own round, on the base as it is now (pipeline.ts, refresh).
-     const t=await o.refresh?.(e.repo,e.draft.issue);
+     const t=await o.refresh?.(e.repo,e.draft.issue,held);
      if(!t){left.push({...e,not_autofilled:'lead-decides',detail:'the hub gives no round now: its draft is held, a question about it waits, or someone withdrew the last one'});continue}
      given={repo:t.repo,role:t.role,task:t.id,created:true};
     }else{
@@ -111,7 +120,10 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
      const context=e.step==='round'&&e.round?.from==='findings'&&e.round.tasks?.length
       ?await resolveContext(db,null,e.round.tasks.map(t=>({kind:'task' as const,task:Number(t),note:'a Kinetic review that asked for changes'})) as any).catch(()=>undefined):undefined;
      coord.pendWhy(e.repo,at,e.next_role,why);
-     given=await o.items!.give(e.repo,at,e.next_role,undefined,{origin:'hub',...context?.length?{context}:{}});
+     given=await o.items!.give(e.repo,at,e.next_role,undefined,{origin:'hub',handoff:open=>{
+      if(held())throw new Error('Backlog item now held by dependencies or a plan');
+      return open();
+     },...context?.length?{context}:{}});
      coord.dropPendingWhy(e.repo,at,e.next_role);
      if(given.created&&e.step==='round'&&e.round){
       const text=roundText(e);

@@ -1,3 +1,4 @@
+import {observePR} from './outcomes';
 import {isRepo} from '../shared/bus';
 import type {Coordinator,Task} from './coordinator';
 import type {GitHubApp} from './github-app';
@@ -53,7 +54,7 @@ const htmlUrl=(repo:string,kind:'pr'|'issue',number:number,given:unknown)=>typeo
 
 export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{}){
  const {db}=store;
- type Row={repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string,state:string,merged:number,draft:number,url:string,head:string|null,head_at:number|null,checks:string|null};
+ type Row={pr_observation:string|null,repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string,state:string,merged:number,draft:number,url:string,head:string|null,head_at:number|null,checks:string|null};
  const known=(repo:string,number:number)=>db.get<Row>('item',{repo:ci(repo),number});
  const fromRow=(r:Row):ItemSummary=>({repo:r.repo,number:r.number,kind:r.kind,title:r.title,author:r.author,labels:JSON.parse(r.labels),state:r.state==='closed'?'closed':'open',
   ...r.kind==='pr'?{merged:r.merged===1,draft:r.draft===1}:{},url:r.url});
@@ -71,14 +72,17 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  // older than the one the known head came with. A webhook delivered late, or a read of GitHub that
  // raced a push, never puts back an older head. Equal times keep the order things arrived in, unless
  // strict (a read of the API, which must not undo a webhook of the same second). Returns the head kept.
- function keep(s:ItemSummary,head?:string|null,at?:number|null,strict=false):string|null{
+ function keep(s:ItemSummary,head?:string|null,at?:number|null,strict=false,pr?:Record<string,any>):string|null{
   const before=known(s.repo,s.number);
   const t=typeof at==='number'&&Number.isFinite(at)?at:null;
   const older=!!head&&!!before?.head&&before.head!==head&&t!==null&&before.head_at!==null&&(strict?t<=before.head_at:t<before.head_at);
   const next=older?before!.head:head??before?.head??null;
   const nextAt=older?before!.head_at:head&&head!==before?.head?t:Math.max(t??0,before?.head_at??0)||null;
   const checks=next&&before?.head&&before.head!==next?null:before?.checks??null;   // a new head starts its checks afresh
-  db.upsert('item',{repo:before?.repo??s.repo,number:s.number,kind:s.kind,title:s.title,author:s.author,labels:JSON.stringify(s.labels),state:s.state,merged:s.merged?1:0,draft:s.draft?1:0,
+  const observation=pr?observePR(before?.pr_observation??null,pr,t,before?.head_at??null):before?.pr_observation??null;
+  const previousAt=before?.pr_observation?JSON.parse(before.pr_observation).at:null;
+  const late=!!before&&s.kind==='pr'&&(!pr||t!==null&&t<Math.max(previousAt??0,before.head_at??0));
+  db.upsert('item',{repo:before?.repo??s.repo,number:s.number,kind:s.kind,title:s.title,author:s.author,labels:JSON.stringify(s.labels),pr_observation:observation,state:late?before.state:s.state,merged:late?before.merged:s.merged?1:0,draft:s.draft?1:0,
    url:s.url,head:next,head_at:nextAt,checks,updated_at:store.now()});
   return next;
  }
@@ -90,8 +94,14 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   const kind=name==='pull_request'?'pr':'issue';
   const i=record(kind==='pr'?p.pull_request:p.issue)!;
   const s=summary(repo,kind,i);
+  // A rejected lifecycle observation must not close live work or rewrite result timestamps.
+  if(kind==='pr'&&['opened','closed','reopened'].includes(action)){
+   const before=known(repo,i.number),at=updatedAt(i);
+   const prior=before?.pr_observation?JSON.parse(before.pr_observation).at:null;
+   if(at!==null&&at<Math.max(prior??0,before?.head_at??0))return 'stale';
+  }
   const given=kind==='pr'&&typeof i.head?.sha==='string'?i.head.sha:null;
-  const head=kind==='pr'?keep(s,given,updatedAt(i)):(keep(s),null);
+  const head=kind==='pr'?keep(s,given,updatedAt(i),false,i):(keep(s),null);
   // A webhook about a head the pull request has moved past says so: what it asks for is at the newer head.
   const older=!!given&&!!head&&given!==head;
   const by=login(p.sender);
@@ -224,7 +234,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
      const i=record(p.pull_request),r=record(p.review);
      if(action!=='submitted'||!i||!r||!posInt(i.number))return 'ignored';
      const s=summary(repo,'pr',i);
-     keep(s,typeof i.head?.sha==='string'?i.head.sha:null,updatedAt(i));
+     keep(s,typeof i.head?.sha==='string'?i.head.sha:null,updatedAt(i),false,i);
      const review={id:r.id,author:login(r.user),state:String(r.state??'').toLowerCase().slice(0,40),...excerpt(r.body),url:typeof r.html_url==='string'?r.html_url:s.url,
       ...typeof r.commit_id==='string'?{commit:r.commit_id}:{},...record(r.user)?.type==='Bot'||String(login(r.user)??'').endsWith('[bot]')?{bot:true}:{}};
      emit('item.reviewed',subject(s),{...s,action,by:login(p.sender),review});
@@ -249,7 +259,12 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   // webhook, but its head never replaces one learned at the same time or later. Returns the head to use.
   observe(repo:string,pr:Record<string,any>):string|null{
    if(!posInt(pr.number))return null;
-   return store.write(()=>keep(summary(repo,'pr',pr),typeof pr.head?.sha==='string'?pr.head.sha:null,updatedAt(pr),true));
+   return store.write(emit=>{
+    const prior=known(repo,pr.number)?.pr_observation;
+    const head=keep(summary(repo,'pr',pr),typeof pr.head?.sha==='string'?pr.head.sha:null,updatedAt(pr),true,pr);
+    if(known(repo,pr.number)?.pr_observation!==prior)emit('graph.observed',repo+'#'+pr.number,{repo,number:pr.number});
+    return head;
+   });
   },
   // The head the hub knows a pull request is at, or null.
   head:(repo:string,number:number)=>known(repo,number)?.head??null,

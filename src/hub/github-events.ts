@@ -103,6 +103,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   if(!ITEM_EVENTS.includes(name))return 'ignored';
   if(!isRepo(repo)||!admit(p))return 'not-a-project';
   const noted=await items.handle(name,p);
+  if(noted==='stale')return noted;
   if(name!=='pull_request'&&name!=='issues')return noted;
   const kind=name==='pull_request'?'pr':'issue';
   const item=record(kind==='pr'?p.pull_request:p.issue);
