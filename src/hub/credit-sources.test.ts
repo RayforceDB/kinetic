@@ -450,3 +450,29 @@ for(const empty of [false,true])test(`source moved while reading replacement blo
   expect(writes(gh).length).toBe(n);
  }finally{await h.stop()}
 });
+
+test('control: a bare coverage approval counts as comment but permits a fresh review of the same selection',async()=>{
+ const w=await published(true);
+ const {h,gh,s900}=w;
+ const token=createToken(h.db,'lead2',Date.now(),'lead','morsel-ray');
+ const give=()=>h.tool(token,'item_give',{repo,number:6,role:'review',why:'Check #900.'});
+ try{
+  await record(w);
+  const n=writes(gh).length;
+  await give();
+  const bare=await solo(h,'erin',11,'VERDICT: approve','');
+  await settle(h);
+  expect(h.hub.coord.task(Number(bare.task))!.verdict).toBe('comment');
+  expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
+  await expect(credit(w)).rejects.toThrow('no review given since');
+  expect(writes(gh).length).toBe(n);
+  await give();
+  expect(h.hub.coord.liveTasks(repo,6)).toMatchObject([{role:'review'}]);
+  await give();
+  expect(h.hub.coord.liveTasks(repo,6)).toHaveLength(1);
+  const ok=await solo(h,'erin',11,`${checked(900,s900)}\nVERDICT: approve`,'');
+  expect(ok.instructions).toContain(s900);
+  expect(await give()).toMatchObject({already:{task:String(ok.task)}});
+  expect(await credit(w)).toMatchObject({credited:['dave']});
+ }finally{await h.stop()}
+});
