@@ -407,6 +407,8 @@ test('#3014: the lead holds a pull request until its checks pass; when they do a
   for(let i=0;i<300&&!notes().length;i++){await Bun.sleep(10);await h.hub.prs.get(repo,27,true);await h.hub.prs.idle()}
   expect(notes()).toHaveLength(1);
   expect(notes()[0].text).toContain('Waiting for the macOS checks.');
+  expect(await h.hub.actions.list()).toContainEqual(expect.objectContaining({reason:"held-green",head:A,number:27}));
+  expect(events(h,"room.message").filter(e=>e.action)).toEqual([]);
   // Told once: the same picture again says nothing more.
   await h.hub.prs.get(repo,27,true);await h.hub.prs.idle();
   expect(notes()).toHaveLength(1);

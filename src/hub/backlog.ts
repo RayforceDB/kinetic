@@ -1,3 +1,4 @@
+import type {Outcome} from './outcomes';
 import {takes,type Coordinator} from './coordinator';
 import {plannedSteps} from './plans';
 import {graph,itemRef,planRef} from './graph';
@@ -79,7 +80,7 @@ export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:nu
 export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'github-draft'|'draft-pull'|'chain-link'|'fixed-by'
  |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'unclassified';
 // ref: the item it is accounted to (the pull request that fixes an issue, the tip of a chain, a draft's issue).
-export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number};
+export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null};
 // The counts kept as excluded (before 1.8) for the reasons they named.
 const excludedKey:Partial<Record<AccountReason,keyof Excluded>>={'in-flight':'in_flight',held:'held',asked:'asked','out-of-rounds':'out_of_rounds',decided:'decided'};
 // Entries the lead decided on, left out while the decision stands.
@@ -237,11 +238,11 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const spent=(d:Draft)=>o.drafts?o.drafts.spent(d):roundsUsed(db,d.id)>=rounds+d.granted;
 
  type Known={number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,created:number|null,draft:boolean};
- type Account={reason:AccountReason,detail:string,ref?:number};
+ type Account={reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null};
  type Out={entry?:Omit<BacklogEntry,'age_ms'|'requires'|'overlaps'>&{overlaps?:BacklogEntry['overlaps']},account?:Account,
   // A pull request Kinetic may have opened: classified with the project's others once their pr_status is read (chains).
   kinetic?:Known};
- const acc=(reason:AccountReason,detail:string,ref?:number):Out=>({account:{reason,detail,...ref!==undefined?{ref}:{}}});
+ const acc=(reason:AccountReason,detail:string,ref?:number,status?:PrStatus):Out=>({account:{reason,detail,...status&&reason==='lead-decides'?{head:status.head.sha}:{},...ref!==undefined?{ref}:{}}});
  // What one pass knows of a project besides its items: its open pull requests, which issue each of Kinetic's
  // open pull requests fixes, and how many pull requests wait for their pr_status to be read.
  type Pass={openPulls:Set<number>,fixers:Map<number,number>,pending:number};
@@ -359,13 +360,13 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
      return [{entry:{...base,next_role:step.role,step:'review',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,kinetic:{pull,blocker:'findings-unresolved',legacy:false,tasks:step.tasks},
       why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`}}];
     }
-    if(step?.step==='lead')return [acc('lead-decides',`#${pull}: ${shortWhy(step.detail)}`,pull)];
-    if(!step||step.step!=='round'){const w=waiting(s);return [acc(w.reason,`its draft's pull request #${pull}: ${w.detail}`,pull)]}
+    if(step?.step==='lead')return [acc('lead-decides',`#${pull}: ${shortWhy(step.detail)}`,pull,s)];
+    if(!step||step.step!=='round'){const w=waiting(s);return [acc(w.reason,`its draft's pull request #${pull}: ${w.detail}`,pull,s)]}
     if(step.from==='checks')return [acc(ci?.state==='failing'?'lead-decides':'waits',ci?.state==='failing'
      ?`#${pull}: a checks round already ran for ${sha12(ci.head)} and its checks still fail: the lead decides`
-     :`#${pull}: ${shortWhy(step.detail)}; a checks round follows once its pipeline reports them`,pull)];
+     :`#${pull}: ${shortWhy(step.detail)}; a checks round follows once its pipeline reports them`,pull,s)];
     const w=db.find<{id:number,role:string}>('task',{draft:d.id,draft_rev:last.n,parent:null},{order:'id',cols:['id','role']}).find(t=>isWriter(t.role));
-    if(w)return [acc('lead-decides',`a writer, ${w.role} (task ${w.id}), went from revision ${last.n} and #${pull} still: ${shortWhy(step.detail)}`,pull)];
+    if(w)return [acc('lead-decides',`a writer, ${w.role} (task ${w.id}), went from revision ${last.n} and #${pull} still: ${shortWhy(step.detail)}`,pull,s)];
     if(!hasRole('fix',repo))return [acc('no-role',`#${pull} wants a round (${step.from}), and the project has no fix role`,pull)];
     return [{entry:{...base,next_role:'fix',step:'round',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
      kinetic:{pull,blocker:step.from==='conflict'?'conflicts':'findings',legacy:false},
@@ -497,7 +498,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    // A review at this head that ended without a result (failed, cancelled): not opened again by itself.
    const ended=db.find<{id:number,role:string,state:string}>('task',{repo:ci(repo),number:i.number,kind:'pr',parent:null,ref:s.head.sha??'',state:noneOf(['done','open','assigned','waiting'])},
     {order:[['id','desc']],cols:['id','role','state']}).find(t=>!isWriter(t.role)&&t.role!==RETRO);
-   if(ended)return [acc('lead-decides',`${by}: its ${ended.role} (task ${ended.id}) at this head ended ${ended.state} without a result: the lead decides whether to try again`)];
+   if(ended)return [acc('lead-decides',`${by}: its ${ended.role} (task ${ended.id}) at this head ended ${ended.state} without a result: the lead decides whether to try again`,undefined,s)];
    const last=reads.at(-1);
    return [{entry:{...base,next_role:role,step:'review',people,courtesy:true,since:headSince(repo,i.number,s.head_at)??i.created??seen(repo,i.number),
     why:`${by}: ${last?`Kinetic's last ${last.role} (task ${last.task}) was at ${sha12(last.ref)}, its head is ${sha12(s.head.sha)} now`:`no Kinetic review at its head ${sha12(s.head.sha)}`}`}}];
@@ -522,7 +523,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(!s){out.set(i.number,[acc('status-pending',`GitHub could not be read for it (${p.error??'unknown'}); read again on a coming pass`)]);continue}
    const ours=s.kinetic||taskPull(repo,i.number);
    if(!ours){out.set(i.number,classifyPull(repo,i,pass,true));continue}
-   if(s.state!=='open'||s.draft){out.set(i.number,[acc(waiting(s).reason,waiting(s).detail)]);continue}
+   if(s.state!=='open'||s.draft){out.set(i.number,[acc(waiting(s).reason,waiting(s).detail,undefined,s)]);continue}
    got.push({i,s});
    for(const n of [...s.result_of?.kind==='issue'?[s.result_of.number]:[],...s.linked_issues])if(n!==i.number&&!pass.fixers.has(n))pass.fixers.set(n,i.number);
   }
@@ -531,7 +532,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const above=new Map<number,number>();
   for(const g of got){const n=below(g.s);if(n!==null&&n!==g.i.number)above.set(n,g.i.number)}
   for(const {i,s} of got){
-   const put=(x:Out)=>out.set(i.number,[x]);
+   const put=(x:Out)=>{
+    if(x.account?.reason==='lead-decides')x.account.head=s.head.sha;
+    out.set(i.number,[x]);
+   };
    if(above.has(i.number)){
     let tip=above.get(i.number)!;
     for(let k=0;above.has(tip)&&k<20&&tip!==i.number;k++)tip=above.get(tip)!;
@@ -621,10 +625,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const all:BacklogEntry[]=[],accounted:Accounted[]=[];
   const per:BacklogReport['projects']=[];
   // What the work graph holds back (graph.ts): an item with an open blocks edge into it gets no work.
-  const held=kg.holders();
+  const outcomes=kg.outcomes(),held=kg.holders(outcomes);
   // Planned steps (plans.ts) not given yet, by item, with what holds each back now.
-  const planned=new Map<string,{id:number,role:string,waits:string[]}[]>();
-  for(const p of plannedSteps(db)){const k=`${p.repo.toLowerCase()}#${p.number}`;(planned.get(k)??planned.set(k,[]).get(k)!).push({id:p.id,role:p.role,waits:held.get(planRef(p.id))??[]})}
+  const planned=new Map<string,{id:number,role:string,waits:string[],state:string}[]>();
+  for(const p of plannedSteps(db)){const k=`${p.repo.toLowerCase()}#${p.number}`;(planned.get(k)??planned.set(k,[]).get(k)!).push({id:p.id,role:p.role,state:p.state,waits:held.get(planRef(p.id))??[]})}
   // pr_status reads from GitHub in this pass, for every project together.
   const budget={left:reads};
   for(const p of projects){
@@ -645,15 +649,15 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    let n=0,a=0;
    for(const i of items){
     const x=outs.get(i.number)??[];
-    const account=(c:Account)=>{accounted.push({repo,number:i.number,kind:i.kind,title:i.title,url:i.url,author:i.author,reason:c.reason,detail:c.detail,...c.ref!==undefined?{ref:c.ref}:{}});a++};
+    const account=(c:Account)=>{accounted.push({repo,number:i.number,kind:i.kind,title:i.title,url:i.url,author:i.author,...c});a++};
     const entries=x.filter(y=>y.entry).map(y=>y.entry!);
     const acct=x.find(y=>y.account)?.account;
     if(!entries.length){account(acct??{reason:'unclassified',detail:'no step and no reason found: a gap in the backlog to report'});continue}
     const by=held.get(itemRef(repo,i.number));
-    if(by?.length){account({reason:'blocked',detail:`waits for ${by.map(r=>r.replace(/^item:/,'')).join(', ')} (graph: blocks), which ${by.length>1?'are':'is'} still open`});continue}
+    if(by?.length){account({reason:'blocked',outcomes:outcomes.filter(x=>x.path[1]===itemRef(repo,i.number)),detail:`waits for ${by.map(r=>r.replace(/^item:/,'')).join(', ')} (graph: blocks)`});continue}
     // Its next step is planned already (plans.ts): the hub gives it once what it waits for closes.
     const steps=planned.get(`${repo.toLowerCase()}#${i.number}`);
-    if(steps?.length){account({reason:'planned',detail:`planned: ${steps.map(p=>`${p.role} (plan:${p.id})${p.waits.length?` after ${p.waits.map(r=>r.replace(/^item:/,'')).join(', ')}`:''}`).join('; ')}; the hub gives it once nothing it waits for is open`});continue}
+    if(steps?.length){account({reason:'planned',outcomes:steps.flatMap(p=>kg.dependencies(planRef(p.id))),detail:`planned: ${steps.map(p=>`${p.state==='refused'?'refused: ':''}${p.role} (plan:${p.id})${p.waits.length?` after ${p.waits.map(r=>r.replace(/^item:/,'')).join(', ')}`:''}`).join('; ')}; ${steps.some(p=>p.state==='refused')?'cancel refused plans or plan again':'the hub gives it once its dependencies are satisfied'}`});continue}
     let listed=0;const standing:Was[]=[];
     for(const e of entries){
      const st=turns.standing(e);
@@ -726,7 +730,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   }
   return {decisions:out};
  }
- return {list,match,report,decide,turns,
+ return {list,match,report,decide,turns,peek,
   // Forget the snapshots (tests; a project's list read again at once).
   reset(){snaps.clear();dirty.clear();firstSeen.clear()}};
 }

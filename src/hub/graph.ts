@@ -1,3 +1,4 @@
+import {outcome,type Requirement} from './outcomes';
 import {ci,oneOf,type Rdb} from './rdb';
 import type {Store} from './store';
 
@@ -5,15 +6,14 @@ import type {Store} from './store';
 // saying so (a subtask's parent, the tasks on an item, a draft's pull request fixing its issue); here
 // those are read as edges from their own tables, beside the edges the lead or an operator draws
 // (`link`): "#120 waits for #118", "rayforce-py#44 waits for the rayforce fix". A `blocks` edge
-// holds its target back while its source is open, and the backlog gives no work on an item held so
-// (backlog.ts, reason blocked). Which items are held, and by what through how many links, Rayforce's
-// Datalog works out from the edges as facts.
+// holds its target until its condition is satisfied. Rayforce Datalog still works out
+// structural reachability and cycles, independently of the current outcomes.
 
 /** A vertex: `item:owner/repo#12` (the repository in lower case), `task:345`, `plan:7` (a planned step, plans.ts). */
 export type Ref=string;
 export const KINDS=['blocks','part-of','fixes','supersedes','duplicates','relates','produces'] as const;
 export type Kind=typeof KINDS[number];
-export type Edge={from:Ref,to:Ref,kind:Kind,why:string,by:string|null,at:number|null,derived?:string};
+export type Edge={from:Ref,to:Ref,kind:Kind,why:string,by:string|null,at:number|null,derived?:string,condition?:Requirement,base?:string};
 
 const live=new Set(['open','assigned','waiting']);
 const itemRe=/^(?:item:)?([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})#(\d{1,9})$/;
@@ -43,7 +43,6 @@ let rulesDefined=false;
 function defineRules(db:Rdb){
  if(rulesDefined)return;
  db.run(`(do
-  (rule (kg_holds ?x ?t) (?x :blocks ?t) (?x :open 1))
   (rule (kg_upstream ?x ?t) (?x :blocks ?t))
   (rule (kg_upstream ?x ?t) (?x :blocks ?y) (kg_upstream ?y ?t))
   0)`);
@@ -72,8 +71,8 @@ export function graph(store:Store){
  }
  const exists=(ref:Ref)=>{const t=taskOf(ref),p=planOf(ref);return t!==null?db.exists('task',{id:t}):p!==null?db.exists('plan',{id:p}):true};
 
- const stored=(where:Record<string,any>={})=>db.find<{src:string,dst:string,kind:Kind,why:string,by:string|null,at:number}>('edge',where)
-  .map(e=>({from:e.src,to:e.dst,kind:e.kind,why:e.why,by:e.by,at:e.at} as Edge));
+ const stored=(where:Record<string,any>={})=>db.find<{src:string,dst:string,kind:Kind,why:string,by:string|null,at:number,requirement:Requirement|null,expected_base:string|null}>('edge',where)
+  .map(e=>({from:e.src,to:e.dst,kind:e.kind,why:e.why,by:e.by,at:e.at,...e.requirement?{condition:e.requirement,base:e.expected_base??undefined}:{}} as Edge));
 
  /** Edges the hub's own tables say, around these vertices. */
  function derived(refs:Ref[]):Edge[]{
@@ -108,14 +107,14 @@ export function graph(store:Store){
   return out;
  }
 
- /** Rayforce facts of the `blocks` edges: entities numbered here, `open` 1 for each open source. */
+ /** Rayforce facts of the `blocks` edges for structural reachability and cycle checks. */
  function facts(extra:Edge[]=[]){
   const edges=[...stored({kind:'blocks'}),...extra.filter(e=>e.kind==='blocks')];
   const ids=new Map<Ref,number>(),refs:Ref[]=[];
   const id=(r:Ref)=>{let n=ids.get(r);if(n===undefined){n=refs.length+1;ids.set(r,n);refs.push(r)}return n};
   const e:bigint[]=[],a:string[]=[],v:bigint[]=[];
   for(const x of edges){e.push(BigInt(id(x.from)));a.push('blocks');v.push(BigInt(id(x.to)))}
-  for(const r of [...refs])if(open(r)){e.push(BigInt(id(r)));a.push('open');v.push(1n)}
+
   defineRules(db);
   const name=`${db.prefix}kg_facts`;
   db.ray.bind(name,{e:{type:'i64',data:BigInt64Array.from(e)},a:{type:'sym',data:a},v:{type:'i64',data:BigInt64Array.from(v)}});
@@ -125,22 +124,39 @@ export function graph(store:Store){
    const xs=t.columns['?x'] as BigInt64Array,ts=t.columns['?t'] as BigInt64Array;
    return Array.from(xs,(x,k)=>[refs[Number(x)-1]!,refs[Number(ts[k]!)-1]!] as [Ref,Ref]);
   };
-  return {holds:()=>pairs('kg_holds'),upstream:()=>pairs('kg_upstream')};
+  return {upstream:()=>pairs('kg_upstream')};
  }
 
- /** Open vertices holding each vertex back, by `blocks` edges. */
- function holders():Map<Ref,Ref[]>{
+ // Satisfaction belongs to an edge: two targets can require different outcomes of one source.
+ const evaluate=(e:Edge)=>outcome(db,e,itemOf(e.from),planOf(e.to)!==null);
+ const outcomes=(dst?:Ref)=>stored({kind:'blocks',...dst?{dst}:{}}).map(evaluate);
+ function dependencies(ref:Ref){
+  const id=planOf(ref);
+  const step=id===null?null:db.get<{repo:string,number:number}>('plan',{id},{cols:['repo','number']});
+  const rows=outcomes(ref);
+  if(step){
+   // Explicit item gates also hold the planned work on that item. Legacy
+   // item links remain backlog-only. Keep the whole path for explanations.
+   for(const gate of outcomes(itemRef(step.repo,step.number)))if(gate.condition!=='closure'){
+    gate.path.push(ref);rows.push(gate);
+   }
+  }
+  return rows;
+ }
+ function holders(rows=outcomes()):Map<Ref,Ref[]>{
   const out=new Map<Ref,Ref[]>();
-  for(const [x,t] of facts().holds())(out.get(t)??out.set(t,[]).get(t)!).push(x);
+  for(const {status,path:[x,t]} of rows)if(status!=='satisfied'){
+   const by=out.get(t)??[];by.push(x);out.set(t,by);
+  }
   return out;
  }
 
  return {
-  open,holders,
-  /** The open vertices holding an item back, or none. */
-  heldBy(repo:string,number:number):Ref[]{return holders().get(itemRef(repo,number))??[]},
+  open,holders,outcomes,dependencies,
+  /** The dependencies holding an item back, or none. */
+  heldBy(repo:string,number:number):Ref[]{const ref=itemRef(repo,number);return holders(outcomes(ref)).get(ref)??[]},
   /** Draws an edge. A `blocks` edge that would close a cycle is refused. */
-  link(o:{from:string,to:string,kind:string,why:string,by:string}):Edge{
+  link(o:{from:string,to:string,kind:string,why:string,by:string,condition?:Requirement,base?:string}):Edge{
    const from=parseRef(o.from),to=parseRef(o.to);
    if(!from||!to)throw new GraphError('from and to are items (owner/repo#12), tasks (task:345) or planned steps (plan:7)');
    if(from===to)throw new GraphError('An edge joins two different things');
@@ -149,13 +165,25 @@ export function graph(store:Store){
    const why=String(o.why??'').trim().slice(0,500);
    if(!why)throw new GraphError('why: in a sentence');
    const edge:Edge={from,to,kind:o.kind as Kind,why,by:o.by,at:store.now()};
+   if(o.condition!==undefined||o.base!==undefined){
+    if(edge.kind!=='blocks')throw new GraphError('Only blocks edges have conditions');
+    if(o.condition==='task_success'&&taskOf(from)!==null&&o.base===undefined)edge.condition=o.condition;
+    else if(o.condition==='pr_merged'&&itemOf(from)&&typeof o.base==='string'&&o.base.length<=255&&/^\S+$/.test(o.base)){
+     edge.condition=o.condition;edge.base=o.base;
+    }else throw new GraphError('Use task_success on a task or pr_merged with an exact base on an item');
+   }
    if(edge.kind==='blocks'){
+    const old=stored({src:from,dst:to,kind:'blocks'})[0];
+    if(old?.condition){
+     if(edge.condition&&(edge.condition!==old.condition||edge.base!==old.base))throw new GraphError('Unlink before changing an outcome condition');
+     edge.condition=old.condition;edge.base=old.base;
+    }
     const cycle=facts([edge]).upstream().find(([x,t])=>x===t);
     if(cycle)throw new GraphError(`${to} already waits, through blocks edges, for ${from}: this edge would close a cycle`);
    }
    store.write(emit=>{
-    db.upsert('edge',{src:from,dst:to,kind:edge.kind,why,by:o.by,at:edge.at});
-    emit('graph.linked',from,{from,to,kind:edge.kind,why,by:o.by},false);
+    db.upsert('edge',{src:from,dst:to,kind:edge.kind,why,by:o.by,at:edge.at,requirement:edge.condition??null,expected_base:edge.base??null});
+    emit('graph.linked',from,edge,false);
    });
    return edge;
   },
@@ -184,10 +212,11 @@ export function graph(store:Store){
     frontier=next;
    }
    const f=facts();
-   const held=f.holds().filter(([,t])=>t===ref).map(([x])=>x);
+   const checks=dependencies(ref);
+   const held=[...new Set(checks.filter(x=>x.status!=='satisfied').map(x=>x.path[0]))];
    const upstream=f.upstream().filter(([,t])=>t===ref).map(([x])=>x);
-   return {ref,open:open(ref),held_by:held,waits_for:upstream,
-    vertices:[...seen].map(r=>({ref:r,open:open(r)})),edges};
+   return {ref,open:open(ref),held_by:held,waits_for:upstream,outcomes:checks,
+    vertices:[...seen].map(r=>({ref:r,open:open(r)})),edges:edges.map(e=>e.kind==='blocks'?{...e,outcome:evaluate(e)}:e)};
   },
  };
 }

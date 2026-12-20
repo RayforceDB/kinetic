@@ -1,3 +1,4 @@
+import {leadActions} from './lead-actions';
 import type {UpdateControl} from './update-control';
 import {hostUpdater} from './updater';
 import type {Rdb} from './rdb';
@@ -200,7 +201,7 @@ export function createHub(options:Options){
  // lists and, for Kinetic's own pull requests, pr_status.
  const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,rounds,log,...options.backlog});
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
- const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number)=>flow.refresh(repo,number),log});
+ const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number,held)=>flow.refresh(repo,number,held),log});
  // What waits on the lead or on a hold while agents are free, asked about (nudges.ts).
  const nudger=makeNudges(store,{leadFirst:leadWait,access:acl,release:(repo,number,who,o)=>prs.release(repo,number,who,o),log,...options.nudges});
  // A merge into the default branch that changes what an open draft changes too, told to the lead (stale-drafts.ts).
@@ -231,7 +232,8 @@ export function createHub(options:Options){
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const agentMcp=makeMcp(store,coord,rooms,{origin,deliver,onLead:bus.leadActed,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
+ const actions=leadActions(store,coord,work,log);
+ const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onLead:bus.leadActed,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -321,7 +323,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,nudges:nudger,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
+  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,actions,nudges:nudger,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();
@@ -331,7 +333,7 @@ export function createHub(options:Options){
    if(!shutdown.signal.aborted)flow.sweep();
   },
   async stop(){
-   bus.stop();idleWatch.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();shutdown.abort();
+   bus.stop();actions.stop();idleWatch.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });
