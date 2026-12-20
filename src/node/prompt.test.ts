@@ -90,7 +90,9 @@ test('a read leaves the checkout clean, a writer reads its whole diff, and every
  expect(write).toContain('read your whole diff');
  for(const p of [read,write]){
   expect(p).toContain('CONTRIBUTING, AGENTS.md or CLAUDE.md');
-  expect(p).toContain('mktemp -d');
+  expect(p).toContain('mktemp -d under "$TMPDIR"');
+  expect(p).toContain('Absolute /tmp paths are still shared');
+  expect(p).toContain('Never use wildcards in shared paths');
   expect(p).toContain('Do not push, open pull requests or issues, or comment on GitHub');
   // Sections in the order the agent needs them: role, task, how to work, rooms, final message.
   const at=['## The task','## How to work here','## Rooms','## Your final message'].map(h=>p.indexOf(h));
