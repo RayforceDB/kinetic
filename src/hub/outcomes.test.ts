@@ -152,3 +152,26 @@ test('a replacement or a later same-role task resolves conditional refusal holds
   expect(plannedSteps(db)).toEqual([]);
  }finally{db.close()}
 });
+
+test('lead actions trace an inherited cross-project gate through the refused plan target',async()=>{
+ const gh=fakeGitHub(),user={id:5,login:'erin'};
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push({number:1,title:'Client',labels:[],user});
+ const h=await startHub({fake:gh,autofill:false,backlog:{refreshMs:0,minMs:0}});
+ try{
+  h.hub.coord.defineRole('triage','Triage issues.');
+  await h.hub.start();
+  h.db.insert('item',{repo:source,number:7,kind:'pr',title:'Core',url:'',state:'closed',merged:0,updated_at:1,
+   pr_observation:JSON.stringify({at:1,state:'closed',merged:false,base:'main'})});
+  const g=graph(h.hub.store);
+  g.link({...edge,condition:'pr_merged',base:'main'});
+  g.link({...edge,from:'octo/core#8'}); // Legacy item links do not gate plans.
+  const lead=createToken(h.db,'lead',Date.now(),'lead');
+  const {plan}=await h.tool(lead,'item_plan',{repo,number:1,role:'triage',why:'Needs core'});
+  expect(g.dependencies(plan)).toMatchObject([{path:[`item:${ref}`,`item:${to}`,plan],status:'terminal_unsatisfied'}]);
+  // This stored edge closes a loop only via inheritance. Never report the root as upstream.
+  g.link({...edge,from:plan,to:ref});
+  const action=(await h.hub.actions.list()).find(a=>a.reason==='plan-refused');
+  expect(action?.upstream).toEqual([{path:[plan,`item:${to}`,`item:${ref}`],state:'closed'}]);
+ }finally{await h.stop()}
+});
