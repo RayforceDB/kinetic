@@ -76,7 +76,7 @@ export function readsOf(db:Rdb,repo:string,number:number,head:string|null,tasks?
   if(t.state==='done'&&reads0(t.role))reads.push({t,atHead:t.ref===head&&t.stale_at===null,where:t.ref.slice(0,10)});
  const draft=db.get<{id:number,published_rev:number|null,pushed_sha:string|null}>('draft',{state:ne('closed'),pull_url:ci(`https://github.com/${repo}/pull/${number}`)});
  if(draft&&draft.published_rev!==null)
-  for(const t of db.find<Task>('task',Object.assign(raw('(and (not (nil? draft_rev)) (<= draft_rev @rev))',{rev:draft.published_rev}),{draft:draft.id,kind:'issue',parent:null,state:'done'}),{order:'id'}))
+  for(const t of db.find<Task>('task',Object.assign(raw('(and (not (nil? draft_rev)) (<= draft_rev @rev))',{rev:draft.published_rev}),{credit_selection:null,draft:draft.id,kind:'issue',parent:null,state:'done'}),{order:'id'}))
    if(reads0(t.role))reads.push({t,atHead:!!head&&draft.pushed_sha===head&&t.draft_rev===draft.published_rev,where:`draft revision ${t.draft_rev}`});
  return reads;
 }
@@ -145,7 +145,7 @@ export function dispositionText(carried:Carried[]):string{
 // given (item_give) or opened by a rule, new or already running, is asked once per source task.
 export function handCarried(db:Rdb,coord:Pick<Coordinator,'setContext'|'instruct'>,id:number,carried:Carried[]){
  if(!carried.length)return;
- const t=db.get<{context:string|null,instructions:string|null}>('task',{id},{cols:['context','instructions']});
+ const t=db.get<{context:string|null,instructions:string|null}>('task',{id,credit_selection:null},{cols:['context','instructions']});
  if(!t)return;
  const hub={token:'hub',scope:'hub'},had=parseContext(t.context);
  const add=carried.filter(c=>!had.some(e=>e.ref===`task ${c.task}`))
