@@ -18,10 +18,10 @@ async function finish(h:StartedHub,c:BusClient,output:string,patch='',role?:stri
  return a;
 }
 
-async function world(o:{autopublish?:boolean,delivery?:boolean}={}){
+async function world(o:{autopublish?:boolean,delivery?:boolean,title?:string}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,default_branch:"dev",full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
- gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
+ gh.items.get(repo)!.push({number:6,title:o.title??'Crash on empty input',labels:[],user});
  const h=await startHub({fake:gh,operators:['boss'],catalog:true,rules:true,autopublish:o.autopublish!==false,reviewDelivery:o.delivery!==false,prStatus:{delayMs:0}});
  await h.hub.start();
  const lead=createToken(h.db,'morsel',Date.now(),'lead','morsel-ray'),op=createToken(h.db,'ops',Date.now(),'operator');
@@ -32,6 +32,102 @@ async function world(o:{autopublish?:boolean,delivery?:boolean}={}){
 const approve='Fine.\nRAN: bun test\nVERDICT: approve';
 const publish={repo,number:6,why:'Reviewed.'};
 const writes=(calls:string[])=>calls.filter(c=>/^(POST|PATCH|PUT|DELETE) \/repos\//.test(c));
+
+const docs='docs: distinguish grouped index lists from typed dictionary values'; // Rayforce #3100
+const feat='feat(repl): search builtin names and summaries'; // Rayforce #3095
+test('only full issues inherit a recognized nonbreaking subject, after neutralization and within the limit',()=>{
+ const subject=(title:string,scope:Scope={partial:false})=>raySubject({kind:'issue',title} as Task,scope);
+ for(const title of [docs,feat,'fix: handle EOF','perf(io): read faster'])expect(subject(title)).toBe(title);
+ for(const title of ['Plain title','unknown: x','feat!: x','feat(api)!: x','docs(): x','feat:no space','docs:'])expect(subject(title)).toBe(`fix: ${title}`);
+ expect(raySubject({kind:"pr",title:feat} as Task,{partial:false})).toBe(`fix: ${feat}`);
+ expect(subject(' docs:  Closes\n#7 ')).toBe('docs: C\u200bloses #7');
+ expect(subject('fix: #7')).toBe('fix: f\u200bix: #7');
+ expect(subject('docs: '+ 'a'.repeat(220))).toBe('docs: '+'a'.repeat(194));
+ const longScope=`feat(${'a'.repeat(199)}): x`;
+ expect(subject(longScope)).toBe(`fix: ${longScope}`.slice(0,200));
+ for(const what of ['Docs','Docs and tests','Tests','Part'] as const){
+  const type=what==='Tests'?'test':what==='Part'?'fix':'docs';
+  expect(subject(feat,{partial:true,what})).toBe(`${type}: ${feat}`);
+ }
+});
+
+test('full Rayforce issue uses the same scoped subject in the commit and PR, with the original footer',async()=>{
+ const {gh,h,lead,c}=await world({autopublish:false,title:feat});
+ try{
+  await give(h,repo,6,'fix');
+  await finish(h,c,'BREAKING CHANGE: update imports.',rev1,'fix');
+  await finish(h,c,approve,'','review');
+  expect(await h.tool(lead,'draft_publish',publish)).toMatchObject({published:true});
+  const pull=gh.pulls[0],message=gh.commits.get(gh.refs.get(`${repo} ${pull.head}`)!)!.message;
+  expect(pull.title).toBe(feat);
+  expect(pull.body).toStartWith('Fixes #6.');
+  expect(message).toStartWith(feat+'\n\n');
+  expect(message).toEndWith('Fixes #6.\nBREAKING CHANGE: update imports.\nCo-authored-by: alice <7+alice@users.noreply.github.com>');
+ }finally{await h.stop()}
+});
+
+for(const {reason,scope,output,patch,title,detail} of [
+ {reason:'coordinator partial overrides SCOPE: fix',scope:'partial',output:'SCOPE: fix',patch:rev1,title:`fix: ${feat}`,detail:'part of what it asks'},
+ {reason:'docs-only patch without a scope override',scope:undefined,output:'Updated README.',patch:diff('README.md','# Project','# Project!'),title:`docs: ${feat}`,detail:'documentation only'},
+] as const)test(`partial publication keeps a feat issue open: ${reason}`,async()=>{
+ const {gh,h,lead,c}=await world({autopublish:false,title:feat});
+ try{
+  await h.hub.items.give(repo,6,'fix',undefined,{origin:'operator',scope});
+  await finish(h,c,output,patch,'fix');
+  await finish(h,c,approve,'','review');
+  expect(await h.tool(lead,'draft_publish',publish)).toMatchObject({published:true});
+  const pull=gh.pulls[0],message=gh.commits.get(gh.refs.get(`${repo} ${pull.head}`)!)!.message;
+  const link=`Partial work on #6 (${detail}): merging it leaves the issue open.`;
+  expect(pull.title).toBe(title);
+  expect(message).toStartWith(title+'\n\n');
+  expect(pull.body).toStartWith(link);
+  expect(message).toContain(link);
+  for(const text of [pull.body,message])expect(text).not.toMatch(/\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s*#6\b/i);
+ }finally{await h.stop()}
+});
+
+for(const existing of [false,true])test(`retry a legacy subject with an existing ${existing?'PR':'branch'} without rewriting it`,async()=>{
+ const {gh,h,lead,c}=await world({autopublish:false,title:docs});
+ try{
+  await give(h,repo,6,'fix');
+  const {task,attempt}=await finish(h,c,'SCOPE: fix',rev1,'fix');
+  await finish(h,c,approve,'','review');
+  const post=`POST /repos/${repo}/pulls`;
+  // Build the reviewed tree but stop before creating the branch.
+  gh.limits.fail={call:`POST /repos/${repo}/git/refs`,status:502,times:1};
+  expect(await h.tool(lead,'draft_publish',publish)).toMatchObject({published:false});
+  const prepared=events(h,'task.proposal_prepared').at(-1),commit=gh.commits.get(prepared.sha)!;
+  expect(commit.message).toStartWith(docs+'\n');
+  const headRef=`kinetic/task-${task}`,key=`${repo} ${headRef}`,before=gh.calls.length;
+  const legacy=`fix: ${commit.message}`;
+  function seed(sha:string,message:string){
+   gh.commits.set(sha,{...commit,message});
+   gh.refs.set(key,sha);
+   h.hub.store.write(emit=>emit('task.proposal_prepared',String(task),{attempt,sha,tree:commit.tree},false));
+  }
+  seed('a'.repeat(40),legacy.replace('alice','bob'));
+  expect(await h.tool(lead,'draft_publish',publish)).toMatchObject({published:false,error:expect.stringContaining('existing branch')});
+  const head='b'.repeat(40),moved='c'.repeat(40);
+  seed(head,legacy);
+  // A different commit with identical content is not the prepared head.
+  gh.commits.set(moved,{...gh.commits.get(head)!});
+  gh.refs.set(key,moved);
+  expect(await h.tool(lead,'draft_publish',publish)).toMatchObject({published:false,error:expect.stringContaining('existing branch')});
+  gh.refs.set(key,head);
+  if(existing){
+   const body=['Fixes #6.',`Proposed by the coding agents of [alice](https://github.com/alice) through Kinetic (task ${task}, role fix). Review it like any contribution.`,
+    `Reviewed inside Kinetic at draft revision 1: review approve ([alice](https://github.com/alice)'s agent).`,`<!-- kinetic:task:${task} -->`].join('\n\n');
+   const item={number:1000,title:docs,body,labels:[],user,pr:{head,headRef}};
+   gh.items.get(repo)!.push(item);
+   expect(await h.tool(lead,'draft_publish',publish)).toMatchObject({published:false,error:expect.stringContaining('existing PR')});
+   item.title=`fix: ${docs}`;
+  }
+  expect(await h.tool(lead,'draft_publish',publish)).toMatchObject({published:true});
+  expect(writes(gh.calls.slice(before))).toEqual(existing?[]:[post]);
+  if(!existing)expect(gh.pulls[0].title).toBe(`fix: ${docs}`);
+ }finally{await h.stop()}
+});
+
 
 test('automatic and explicit publication refuse an empty migration repeatedly before GitHub writes',async()=>{
  const {gh,h,lead,c}=await world();
@@ -140,6 +236,8 @@ test('multi-commit preview checks final writer and inherited credit, migration d
  const t={kind:'issue',role:'fix',number:6,id:100,title:'Fixes #17 too'} as Task;
  const scope:Scope={partial:true,what:'Part'},link=references(t,scope).body,title=raySubject(t,scope);
  const a={login:'alice',account:7},b={login:'bob',account:8};
+ const marked='feat(repl)!: change input';
+ expect(()=>previewSquash(t,scope,marked,link,[commitMessage(t,marked,[a],[],link)],[],[a])).toThrow('migration text');
  const first=commitMessage(t,title,[a],[],link),last=commitMessage(t,title,[a,b],[],link);
  const preview=(message:string)=>previewSquash(t,scope,title,link,[first,message],[],[a,b]);
  expect(preview(last)).toEqual({subject:title,message:`* ${first}\n\n* ${last}`});

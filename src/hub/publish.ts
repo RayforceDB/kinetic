@@ -414,7 +414,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const ref=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);
   const residual=ref.status===200&&scope.partial&&await closes(t,inst,null,ref);
   let sha=ref.status===200?sha40(record(record(ref.body)?.object)?.sha):null;
-  const title=ray?raySubject(t,scope):refs.title.slice(0,250);
+  let title=ray?raySubject(t,scope):refs.title.slice(0,250);
   const body=[refs.body,'',`Proposed by the coding agents of ${credit(people)} through Kinetic (task ${t.id}, role ${t.role}). Review it like any contribution.`,'',
    ...residual?['Its commit, made by an earlier attempt, still has a closing keyword for the issue: reword it when merging (squash), or the issue will close.','']:[],
    ...extra.length?[...extra,'']:[],
@@ -427,14 +427,20 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const notes=d&&rev?migrationNotes(d,rev.n):breakingOf(t.output,true);
    if(d&&rev&&!coord.draftContributors(d.id,0,rev.n).length)throw new PatchError('Rayforce dev: missing draft writer credit');
    message=commitMessage(t,title,people,notes,refs.body);
-   previewSquash(t,scope,title,body,[message],notes,people);
    if(ref.status===200){
     const c=sha&&record((await call(inst,'GET',`/repos/${repo}/git/commits/${sha}`)).body);
+    // A previous version may already have pushed the old subject. Reconstruct the
+    // entire legacy proposal, never take a title or footer on trust from GitHub.
+    if(c&&c.message!==message){
+     title=raySubject(t,scope,'legacy');
+     message=commitMessage(t,title,people,notes,refs.body);
+    }
     const prepared=eventsOf(db,{subject:String(t.id),type:'task.proposal_prepared'}).at(-1)?.data;
     if(!c||!prepared||prepared.attempt!==t.attempts||prepared.sha!==sha||!sha40(prepared.tree)||prepared.tree!==c.tree?.sha||
      c.message!==message||c.parents?.length!==1||c.parents[0].sha!==t.ref)
      throw new PatchError('Rayforce dev: existing branch does not match the reviewed tree, squash message, credits or base; give a new revision');
    }
+   previewSquash(t,scope,title,body,[message],notes,people);
    if(typeof found?.html_url==='string'){
     if(!sha||found.head?.sha!==sha||found.base?.ref!==target||found.title!==title||found.body!==body)
      throw new PatchError('Rayforce dev: existing PR does not match the reviewed title, body or head');
