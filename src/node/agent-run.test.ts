@@ -421,3 +421,131 @@ test('a late reply goes before the report\'s closing lines, or at its end when i
  expect(hasHubLines('It mentions VERDICT: approve in passing.')).toBe(false);
  expect(hasHubLines('Fixed.\n- RAN: bun test, ok')).toBe(true);
 });
+
+// #131: the workspace diff reaches the hub byte for byte, or not at all.
+import {writeFileSync} from 'node:fs';
+import {lingeringGit} from './fixtures';
+import {collectBytes,patchText,Refused} from './agent-run';
+const hex=(s:string)=>Buffer.from(s,'hex');
+const stream=(chunks:Uint8Array[],end:'close'|'error'|'open'='close')=>new ReadableStream<Uint8Array>({start(c){
+ for(const x of chunks)c.enqueue(x);
+ if(end==='close')c.close();else if(end==='error')c.error(new Error('read failed'));
+}});
+function stepped(steps:object[],o:{hold?:boolean,env?:Record<string,string>}={}){
+ const go=mkdtempSync(join(root,'go-'));
+ const h=harness('steps',assignment(),{env:{FAKE_MODE:'steps',FAKE_STEPS:JSON.stringify(steps),FAKE_GO:go,...o.hold?{FAKE_HOLD:'1'}:{},...o.env}});
+ return {...h,go:(i:number)=>writeFileSync(join(go,String(i)),''),
+  notes:()=>h.of('task.journal').flatMap(j=>j.entries).filter((e:any)=>e.type==='kinetic.note').map((e:any)=>e.text as string)};
+}
+const until=async(f:()=>unknown)=>{for(let i=0;i<500&&!f();i++)await Bun.sleep(20);expect(Boolean(f())).toBe(true)};
+// The patch applied to a fresh clone of the base, as the hub's export would: each file's bytes, in hex.
+function applied(patch:string,files:string[]){
+ const d=mkdtempSync(join(root,'apply-'));
+ expect(Bun.spawnSync(['git','clone','-q',join(gitBase,'octo','demo'),d]).exitCode).toBe(0);
+ writeFileSync(join(d,'.p.patch'),patch);
+ const r=Bun.spawnSync(['git','apply','--index','.p.patch'],{cwd:d});
+ expect(r.stderr.toString()).toBe('');expect(r.exitCode).toBe(0);
+ return Object.fromEntries(files.map(f=>[f,readFileSync(join(d,f)).toString('hex')]));
+}
+
+test('the workspace diff is read as bytes: split characters kept, a read error, an open end or too much output told apart',async()=>{
+ const euro=hex('e282ac');
+ const split=collectBytes(stream([hex('78e2'),hex('82'),hex('ac0a')]),100);await split.done;
+ expect([split.state(),split.bytes().toString('hex')]).toEqual(['ended','78e282ac0a']);
+ expect(patchText(split.bytes())).toBe('x€\n');
+ const failed=collectBytes(stream([euro],'error'),100);await failed.done;
+ expect(failed.state()).toEqual({error:'read failed'});
+ const open=collectBytes(stream([euro],'open'),100);await Bun.sleep(20);
+ expect(open.state()).toBe('reading');open.cancel();
+ const large=collectBytes(stream([euro,euro,euro]),8);await large.done;
+ expect(large.state()).toBe('large');
+});
+
+test('a patch that is not valid UTF-8 is refused, naming the first such file, escaped and bounded; a real U+FFFD or a leading BOM is kept',()=>{
+ const part=(path:string,body:string)=>Buffer.concat([Buffer.from(`diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+`),hex(body)]);
+ const ok=part('ok.txt','efbbbf78efbfbd0a');
+ expect(Buffer.from(patchText(ok)).equals(ok)).toBe(true);
+ for(const bad of ['636166e90a','636166c30a5c204e6f206e65776c696e6520617420656e64206f662066696c650a','c0afeda0800a']){
+  const t=()=>patchText(Buffer.concat([ok,part('docs/caf b.txt',bad),part('later.txt','e90a')]));
+  expect(t).toThrow(Refused);
+  expect(t).toThrow('the workspace diff is not valid UTF-8 in docs/caf b.txt');
+ }
+ // git quotes a path with control or non-ASCII bytes; it stays as git wrote it.
+ expect(()=>patchText(Buffer.concat([Buffer.from('diff --git "a/caf\\303\\251\\n" "b/caf\\303\\251\\n"\n+'),hex('e90a')]))).toThrow('in caf\\303\\251\\n:');
+ // A path git did not quote (core.quotePath off) is escaped here, and a long one cut.
+ expect(()=>patchText(Buffer.concat([Buffer.from('diff --git a/'),hex('e9'),Buffer.from(' b/'),hex('e9'),Buffer.from('\n+'),hex('e90a')]))).toThrow('in \\351:');
+ const long='d/'.repeat(300);
+ let message='';try{patchText(part(long,'e90a'))}catch(e){message=(e as Error).message}
+ expect(message).toContain(`in ${long.slice(0,200)}…:`);
+});
+
+for(const [name,bytes] of [['Latin-1',hex('636166e90a')],['an incomplete trailing sequence',hex('636166c3')],['overlong and surrogate',hex('c0afeda0800a')]] as const){
+ test(`a file with ${name} bytes is refused: no checkpoint or result carries it, and the run fails naming it`,async()=>{
+  const h=stepped([{'caf.txt':bytes.toString('hex')}]);
+  expect((await h.run.end).outcome).toBe('failed');
+  expect(h.of('task.done')).toEqual([]);
+  expect(h.of('task.checkpoint').some(c=>c.patch.includes('caf.txt'))).toBe(false);
+  const [fail]=h.of('task.fail');
+  expect(fail.reason).toContain('the workspace diff is not valid UTF-8 in caf.txt');
+  expect(h.notes().some(n=>n.includes('not valid UTF-8 in caf.txt'))).toBe(true);
+ });
+}
+
+test('a real U+FFFD, a large multibyte file split across reads and a binary file reach the result byte for byte',async()=>{
+ const big={hex:'e282acf09f98800a',repeat:25_000}; // 200,000 bytes
+ const h=stepped([{'fffd.txt':'78efbfbd0a','big.txt':big,'nul.bin':'6100ff00c30a'}]);
+ expect([(await h.run.end).outcome,h.of('task.fail')[0]?.reason]).toEqual(['done',undefined]);
+ const [done]=h.of('task.done');
+ expect(done.patch).toContain('GIT binary patch');
+ expect(applied(done.patch,['fffd.txt','big.txt','nul.bin'])).toEqual({'fffd.txt':'78efbfbd0a','big.txt':big.hex.repeat(big.repeat),'nul.bin':'6100ff00c30a'});
+ const last=h.of('task.checkpoint').at(-1);
+ expect(last.patch).toBe(done.patch);
+});
+
+test('a diff whose output has not ended after the grace period fails, though git exited 0, and its helper is stopped',async()=>{
+ const pids=join(mkdtempSync(join(root,'pids-')),'pids'),PATH=`${lingeringGit(root)}:${process.env.PATH}`;
+ const h=stepped([{'ok.txt':'6f6b0a'}],{env:{PATH,FAKE_GIT_PIDS:pids}});
+ expect((await h.run.end).outcome).toBe('failed');
+ expect(h.of('task.done')).toEqual([]);
+ expect(h.of('task.checkpoint')).toEqual([]);
+ expect(h.of('task.fail')[0].reason).toBe('could not read the whole workspace diff: its output had not ended 1 s after git exited');
+ await Bun.sleep(50);
+ for(const pid of readFileSync(pids,'utf8').trim().split('\n').map(Number))expect(alive(pid)).toBe(false);
+},20000);
+
+test('after a valid checkpoint, a refused capture sends no newer one; a stop still yields, and the journal says what the hub keeps',async()=>{
+ const h=stepped([{'ok.txt':'6f6b0a'},{'bad.txt':'636166e90a'}],{hold:true});
+ await until(()=>h.of('task.checkpoint').some(c=>c.patch.includes('ok.txt')));
+ const n=h.of('task.checkpoint').at(-1).n;
+ h.go(1);
+ await until(()=>h.notes().some(t=>t.includes('bad.txt')));
+ h.run.stop('paused');
+ expect((await h.run.end).outcome).toBe('yielded');
+ expect(h.sent.at(-1)).toEqual({method:'task.yield',params:{task:'t1',attempt:1,reason:'paused'}});
+ expect(h.of('task.checkpoint').at(-1).n).toBe(n);
+ expect(h.of('task.checkpoint').some(c=>c.patch.includes('bad.txt'))).toBe(false);
+ const notes=h.notes().filter(t=>t.includes('bad.txt'));
+ expect(notes.length).toBeGreaterThanOrEqual(2); // the turn's checkpoint, and the last one before the yield
+ for(const t of notes)expect(t).toBe(`checkpoint failed, the last edits were not saved: ${new Refused('bad.txt').message}. The last checkpoint sent in this attempt is ${n}: the hub keeps checkpoint ${n}, if it got it.`);
+});
+
+test('a refused final capture fails the run and never sends the earlier checkpoint as the result',async()=>{
+ const h=stepped([{'ok.txt':'6f6b0a'},{'bad.txt':'636166e90a'}]);
+ await until(()=>h.of('task.checkpoint').some(c=>c.patch.includes('ok.txt')));
+ const n=h.of('task.checkpoint').at(-1).n;
+ h.go(1);
+ expect((await h.run.end).outcome).toBe('failed');
+ expect(h.of('task.done')).toEqual([]);
+ expect(h.of('task.fail')[0].reason).toContain('not valid UTF-8 in bad.txt');
+ expect(h.of('task.checkpoint').at(-1).n).toBe(n);
+ expect(h.notes().some(t=>t.includes(`hub keeps checkpoint ${n}, if it got it`))).toBe(true);
+});
+
+test('a refused capture with no checkpoint sent says so',async()=>{
+ const h=stepped([{'bad.txt':'636166e90a'}],{hold:true});
+ await until(()=>h.notes().some(t=>t.includes('bad.txt')));
+ h.run.stop('paused');
+ expect((await h.run.end).outcome).toBe('yielded');
+ expect(h.of('task.checkpoint')).toEqual([]);
+ expect(h.notes().at(-1)).toEndWith('No checkpoint was sent in this attempt: the hub keeps what it had before it.');
+});
