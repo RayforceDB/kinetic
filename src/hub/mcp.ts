@@ -22,7 +22,7 @@ import type {Backlog} from './backlog';
 import {TRIGGERS,type Rules} from './rules';
 import {catalogRule} from './rule-catalog';
 import type {ProjectSettings} from './settings';
-import {settingsOf} from './settings';
+import {leadMergeRepo,settingsOf} from './settings';
 import {tokenSender} from './tokens';
 import {historyNotes} from './context';
 import type {Nodes} from './nodes';
@@ -131,17 +131,30 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const items=()=>{if(!options.items)throw new ToolError('This hub does not act as a GitHub App');return options.items};
  const rules=()=>{if(!options.rules)throw new ToolError('Not available');return options.rules};
  const prs=()=>{if(!options.prs)throw new ToolError('Not available');return options.prs};
- // The lead never merges, approves or closes a pull request its own GitHub account opened, nor (unless the
- // project allows it, lead_merges_people_prs) one the Kinetic App did not open. Operators and people are not held to it.
+ // Return the linked login only for a self-merge: item_merge must then enforce the stricter gates.
  const leadGuard=async(c:Caller,repo:string,number:number,verb:'merge'|'approve'|'close')=>{
   if(c.kind!=='brain'||c.scope!=='lead')return;
   const r=await github(()=>items().call(repo,'GET',`/pulls/${number}`));
-  if(r.status===404)return;
+  if(r.status===404){
+   // Only a verified issue may proceed. setState checks the actual item before any closing comment.
+   if(verb==='close')return null;
+   const issue=await github(()=>items().call(repo,'GET',`/issues/${number}`));
+   const i=issue.body as any;
+   if(issue.status===200&&i?.number===number&&!('pull_request' in i))throw new ToolError(`${repo}#${number} is an issue, not a pull request`);
+   throw new ToolError(`No pull request #${number} in ${repo}`);
+  }
   if(r.status!==200)throw new ToolError(`Could not read ${repo}#${number} to see who opened it (GitHub answered ${r.status}): the lead may ${verb} only pull requests the Kinetic App opened`);
-  const pr=r.body as any,author=String(pr?.user?.login??'');
+  const pr=r.body as any,author=pr?.user?.login;
+  if(!db.exists('token',{name:c.name,hash:c.tokenHash,revoked_at:null})||pr?.number!==number||typeof author!=='string'||!/^[-a-z0-9]+(?:\[bot\])?$/i.test(author))throw new ToolError('Cannot verify the lead or pull request author');
   const mine=tokenSender(db,c.name)?.github;
-  if(mine&&author.toLowerCase()===mine.toLowerCase())
+  if(mine&&author.toLowerCase()===mine.toLowerCase()){
+   if(verb==='merge'&&leadMergeRepo(repo)){
+    if(pr.base?.ref!=='main')throw new ToolError('A lead self-merge must target main');
+    if(!settingsOf(db,repo).lead_merges_own_prs)throw new ToolError('Self-merge refused: lead_merges_own_prs is off');
+    return mine;
+   }
    throw new ToolError(`${repo}#${number} was opened by ${author}, the GitHub account of this lead token (${c.name}): the lead never ${verb}s its own pull requests. Leave it to a maintainer or an operator: ask them (ask) if it waits on a decision`);
+  }
   const app=pr?.user?.type==='Bot'||author.endsWith('[bot]');
   const kinetic=(app&&/^kinetic\/task-\d+$/.test(String(pr?.head?.ref??'')))||coord.tasksForPull(repo,number).length>0;
   if(!kinetic&&!settingsOf(db,repo).lead_merges_people_prs)
@@ -344,17 +357,17 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:(a,c)=>{if(!unmute(store,String(a.who),by(c)))throw new ToolError(`${a.who} is not muted`);return {unmuted:a.who}}},
   'projects_list':{description:'Every project on this hub (each repository the GitHub App is installed on) with whether Kinetic works on it: active, or paused by an operator, and its live and queued tasks. A paused project takes in no work: its rules open nothing, item_give is refused, its queued tasks wait and nodes are not offered it; live tasks finish.',
    inputSchema:obj({}),run:()=>{if(!options.projects)throw new ToolError('Not available');return {projects:options.projects.list()}}},
-  'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (rules open nothing, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its live tasks are checked against GitHub, as at start-up, and its queue moves again. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the project is switched when one approves; why says why. watch_ci (operators only; off by default): watch the default branch\'s checks, so a commit there whose checks fail is a question to the project\'s maintainers and the operators (once per commit; nothing opens by itself). autofill (operators only; on by default): the hub fills free agents from the project\'s backlog by itself (triage of untriaged issues, fix after a triage with ACCEPT lines). The built-in pipeline (operators only): autopublish (on by default: a draft every required review approved is published by the hub), automerge (off by default; kinetic: a Kinetic pull request pr_status says is ready_to_merge is merged by the hub), review_delivery (comment by default, request_changes, or off: how a review of a person\'s pull request is posted on it), lead_merges_people_prs (off by default: a lead token may not merge, approve or close pull requests the Kinetic App did not open), rules ({NAME: on | off}: a rule, built in or not, applies in the project or not).',
+  'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (rules open nothing, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its live tasks are checked against GitHub, as at start-up, and its queue moves again. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the project is switched when one approves; why says why. watch_ci (operators only; off by default): watch the default branch\'s checks, so a commit there whose checks fail is a question to the project\'s maintainers and the operators (once per commit; nothing opens by itself). autofill (operators only; on by default): the hub fills free agents from the project\'s backlog by itself (triage of untriaged issues, fix after a triage with ACCEPT lines). The built-in pipeline (operators only): autopublish (on by default: a draft every required review approved is published by the hub), automerge (off by default; kinetic: a Kinetic pull request pr_status says is ready_to_merge is merged by the hub), review_delivery (comment by default, request_changes, or off: how a review of a person\'s pull request is posted on it), lead_merges_people_prs (off by default: allow the lead to merge, approve or close other people\'s pull requests), lead_merges_own_prs (independent, off by default: allow a linked lead to merge its own only into RayforceDB/kinetic main under item_merge restrictions), rules ({NAME: on | off}: a rule, built in or not, applies in the project or not).',
    inputSchema:obj({repo:S,active:B,watch_ci:B,autofill:B,autopublish:{anyOf:[B,{type:'string',enum:['on','off']}]},automerge:{type:'string',enum:['off','kinetic']},
-    review_delivery:{type:'string',enum:['comment','request_changes','off']},lead_merges_people_prs:{anyOf:[B,{type:'string',enum:['on','off']}]},
+    review_delivery:{type:'string',enum:['comment','request_changes','off']},lead_merges_own_prs:{anyOf:[B,{type:'string',enum:['on','off']}]},lead_merges_people_prs:{anyOf:[B,{type:'string',enum:['on','off']}]},
     rules:{type:'object',additionalProperties:{type:'string',enum:['on','off']},description:'Rules on or off in this project, by name'},why:{type:'string',maxLength:whyLimit,description:'From the lead: why the project should be on or off, for the operators who decide'}},['repo']),
    run:(a,c)=>{
     const repo=repoArg(a.repo);
-    const pipelineKeys=['autopublish','automerge','review_delivery','lead_merges_people_prs','rules'].filter(k=>a[k]!==undefined);
-    if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined&&!pipelineKeys.length)throw new ToolError('Give active, watch_ci, autofill or a pipeline setting (autopublish, automerge, review_delivery, lead_merges_people_prs, rules)');
+    const pipelineKeys=['autopublish','automerge','review_delivery','lead_merges_people_prs','lead_merges_own_prs','rules'].filter(k=>a[k]!==undefined);
+    if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined&&!pipelineKeys.length)throw new ToolError('Give active, watch_ci, autofill or a pipeline setting (autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, rules)');
     let pipelineSet:Record<string,unknown>|null=null;
     if(pipelineKeys.length){
-     if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators change a project\'s pipeline settings (autopublish, automerge, review_delivery, lead_merges_people_prs, rules)');
+     if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators change a project\'s pipeline settings (autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, rules)');
      if(!options.settings)throw new ToolError('Not available');
      pipelineSet=options.settings.apply(repo,a,by(c));
      if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined)return pipelineSet;
@@ -516,18 +529,31 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     audit('action.item_comment',`${posted.repo}#${posted.number}`,{...posted},c);
     return posted;
    }},
-  'item_merge':{description:'Merge a pull request through the App. method is merge, squash or rebase (default: squash if the repository allows it, else what it allows). sha is the head you checked: refused if the branch moved. Refused with the reason when it is held on the hub (pr_hold; only an operator token\'s force merges past a hold, and it is recorded), a draft, closed, conflicting, or (unless force) its required checks (every check when GitHub does not say which) fail or are pending; GitHub\'s own refusals (branch protection, required reviews) come back as its status and message. A kinetic/task-N branch is deleted once merged.',
+  'item_merge':{description:'Merge a pull request through the App. Linked lead self-merge only in RayforceDB/kinetic into main with lead_merges_own_prs on, exact sha, no force, fresh ready_to_merge, clean mergeability and successful Kinetic suite and Hub and node images build check runs. method is merge, squash or rebase (default: squash if the repository allows it, else what it allows). sha is the head you checked: refused if the branch moved. Refused with the reason when it is held on the hub (pr_hold; only an operator token\'s force merges past a hold, and it is recorded), a draft, closed, conflicting, or (unless force) its required checks (every check when GitHub does not say which) fail or are pending; GitHub\'s own refusals (branch protection, required reviews) come back as its status and message. A kinetic/task-N branch is deleted once merged.',
    inputSchema:obj({repo:S,number:I,method:{type:'string',enum:['merge','squash','rebase']},sha:S,title:S,message:S,force:B},['repo','number']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
     for(const k of ['sha','title','message','method'])if(a[k]!==undefined&&typeof a[k]!=='string')throw new ToolError(`${k} is text`);
-    await leadGuard(c,repo,number,'merge');
+    const own=await leadGuard(c,repo,number,'merge');
+    if(own){
+     if(a.force!==undefined&&a.force!==false)throw new ToolError('A lead cannot force a self-merge');
+     if(typeof a.sha!=='string'||!/^[0-9a-f]{40}$/.test(a.sha))throw new ToolError('A self-merge requires the exact 40-character head sha');
+     const s=await github(()=>prs().forMerge(repo,number));
+     if(!leadMergeRepo(s.repo)||s.base.ref!=='main'||s.author?.toLowerCase()!==own.toLowerCase()||s.head.sha!==a.sha)
+      throw new ToolError('Self-merge target, author or head sha changed');
+     if(!s.ready_to_merge)throw new ToolError(`Not ready to merge: ${s.blockers.map(b=>b.detail).join('; ')}`);
+    }
     // A hold on the hub (pr_hold) stops a merge; an operator's force goes past it, recorded.
     const h=options.prs?await github(async()=>prs().held(repo,number)):null;
     const operator=c.kind==='brain'&&c.scope==='operator';
     if(h?.held&&!(operator&&a.force===true))
      throw new ToolError(`${h.repo}#${number} is held on the hub by ${h.held.by} (${h.held.by_kind}): ${h.held.why}. Settle that, then release it with pr_release${operator?', or pass force: true to merge past the hold (recorded)':' (a lead releases only what a lead held; force does not go past a hold)'}`);
-    const done=await github(()=>items().merge(repo,number,{method:a.method,sha:a.sha,title:a.title,message:a.message,force:a.force===true}));
+    const done=await github(()=>items().merge(repo,number,{method:a.method,sha:a.sha,title:a.title,message:a.message,force:a.force===true,
+     ...own?{base:'main',author:own,expectedChecks:['Kinetic suite','Hub and node images build'],beforeMerge:()=>{
+      if(prs().held(repo,number).held||!settingsOf(db,repo).lead_merges_own_prs||c.kind!=='brain'||
+       !db.exists('token',{name:c.name,hash:c.tokenHash,revoked_at:null,github:own}))
+       throw new ToolError('Self-merge held or permission changed');
+     }}:{}}));
     audit('action.item_merge',`${done.repo}#${number}`,{repo:done.repo,number,kind:'pr',method:done.method,sha:done.sha,...done.forced?{forced:true}:{},...h?.held?{past_hold:h.held}:{},...done.branch_deleted?{branch_deleted:done.branch_deleted}:{}},c);
     if(h?.held&&c.kind==='brain')prs().release(repo,number,{by:c.name,by_kind:'operator'},{merged:true});
     return {...done,...h?.held?{past_hold:h.held}:{}};
@@ -567,9 +593,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
     if(a.comment!==undefined&&(typeof a.comment!=='string'||!a.comment.trim()))throw new ToolError('comment is text');
-    await leadGuard(c,repo,number,'close');
+    const issueOnly=await leadGuard(c,repo,number,'close')===null;
     let note:{url:string|null}|null=null;
-    const done=await github(()=>items().setState(repo,number,'closed',a.comment===undefined?undefined:async()=>{note=await items().comment(repo,number,String(a.comment))}));
+    const done=await github(()=>items().setState(repo,number,'closed',a.comment===undefined?undefined:async()=>{note=await items().comment(repo,number,String(a.comment))},issueOnly));
     const url=(note as {url:string|null}|null)?.url;
     audit('action.item_close',`${done.repo}#${number}`,{repo:done.repo,number,kind:done.kind,...url?{comment:url}:{}},c);
     return {...done,...url?{comment_url:url}:{}};
@@ -581,11 +607,12 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     audit('action.item_reopen',`${done.repo}#${done.number}`,{repo:done.repo,number:done.number,kind:done.kind},c);
     return done;
    }},
-  'item_review':{description:'Review a pull request as the App: APPROVE, REQUEST_CHANGES or COMMENT, with body (required unless approving), signed as Kinetic\'s coordinator. GitHub refuses an approval of the App\'s own pull request; its message comes back.',
+  'item_review':{description:'A lead cannot approve its own pull request. Review a pull request as the App: APPROVE, REQUEST_CHANGES or COMMENT, with body (required unless approving), signed as Kinetic\'s coordinator. GitHub refuses an approval of the App\'s own pull request; its message comes back.',
    inputSchema:obj({repo:S,number:I,event:{type:'string',enum:['APPROVE','REQUEST_CHANGES','COMMENT']},body:S},['repo','number','event']),
    run:async(a,c)=>{
+    if(typeof a.event!=='string'||!['APPROVE','REQUEST_CHANGES','COMMENT'].includes(a.event))throw new ToolError('event is APPROVE, REQUEST_CHANGES or COMMENT');
     if(a.event==='APPROVE')await leadGuard(c,repoArg(a.repo),numberArg(a.number),'approve');
-    const done=await github(()=>items().review(repoArg(a.repo),numberArg(a.number),String(a.event??''),a.body===undefined?undefined:String(a.body)));
+    const done=await github(()=>items().review(repoArg(a.repo),numberArg(a.number),a.event,a.body===undefined?undefined:String(a.body)));
     audit('action.item_review',`${done.repo}#${done.number}`,{repo:done.repo,number:done.number,kind:'pr',event:done.event,...done.url?{url:done.url}:{}},c);
     return done;
    }},
@@ -774,7 +801,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'task_reopen':{description:'Reopen an ended task, keeping its journal and patch; its verdict and whether it changed files are cleared until the new attempt finishes.',inputSchema:obj({id:taskId},['id']),run:a=>{coord.reopen(id(a.id));return {ok:true}}},
   'capacity':{description:'What the agents online can take now: nodes online and held, agents offered, running and free, tasks waiting on a person, the queue (open, takeable by a free agent now, by project and role), each coding-agent CLI (nodes it is enabled and ready on, free slots there, the earliest end of a quota, the models chosen for it and the ones it last actually ran on), each project (nodes choosing it, their free agents, its open and takeable tasks), each node (with its kinetic version and whether it is outdated or updating), the latest release and how many nodes online are older, idle: agents are free and nothing open is theirs to take, deficit: free slots no open task can fill (a matching of slots to tasks they may take) with why per free node (projects without tasks, missing toolchains, projects not chosen, own items) and per project, replenish: what keeps open work from free agents (a missing requirement, a project not chosen), and overlaps: pairs of live drafts or writers in one project whose paths touch (a draft\'s latest files, else its triage\'s PATHS), to merge or order; backlog: the real backlog matched to the free agents (total, takeable by a free node, fillable now as independent items, what was left out, the first ten entries; the tool backlog gives up to 50). Free agents are not a reason to make work: fill them from the backlog (real items with a next step, nothing in flight); with nothing takeable there, idle agents are fine.',
    inputSchema:obj({}),run:async()=>{if(!options.capacity)throw new ToolError('Not available');return options.capacity.full()}},
-  'backlog':{description:'The real backlog of the active projects (or one, repo): items with a next step for agents and nothing in flight, at most limit (default and most 50), people first (oldest first), then by project. Steps: triage (an open issue, or a person\'s pull request: review, no Kinetic task ever; an issue worked on only before the catalog\'s triage, untriaged: true), fix (a triage finished with PATHS or ACCEPT and no writer since; a review asked changes on a draft\'s current revision and no writer), review (a draft revision lacks a role the project\'s rules require, none running; a person\'s pull request Kinetic worked on before with no Kinetic review at its current head, courtesy: true, as a person\'s untouched one), round (a draft\'s pull request with checks failing at Kinetic\'s head or a person\'s change request since the last round: give it with draft_round from checks or review; a Kinetic pull request, a draft\'s or one from before drafts, that conflicts with its base, fails its checks or has Kinetic review findings standing: round.from conflict, checks or findings, a fix on the draft\'s issue or, before drafts, on the pull request, pushed as a correction), relook (a person commented, edited, reviewed or reopened after the item\'s last result). Each entry: repo, number, kind, title, next_role, step, why (from the records), since and age_ms (how long it waited for this step), people (a person waits on it), requires (what its task needs on a node), overlaps (live drafts or writers whose paths its triage\'s PATHS touch, each with live: a writer works on it now; only live ones need ordering), kinetic (on Kinetic\'s own pull requests: the blocker its step answers, and for the tip of a stacked chain the pull requests below it, which are not listed), takers (free nodes that may take it) and assign (one free slot for it, independent items only, one per item; waits_for: an entry placed first whose paths it touches). Every other open item of those projects is accounted for: accounted_counts by reason, and with accounted: true the list accounted (at most 200), each {repo, number, kind, title, url, author, reason, detail, ref?}. Reasons: in-flight, held, asked, out-of-rounds, decided (you decided on it: decided lists them, with until and why), github-draft, draft-pull (a draft\'s pull request: its steps are on the issue), chain-link (an inner link of a stacked chain: ref is its tip), fixed-by (an issue one of Kinetic\'s open pull requests fixes: ref), ready-to-merge (a person\'s or your call), ready-to-publish, waits (what stands between it and a merge is not agents\' work: pending checks, a required approval, a dependency), reviewed (a person\'s pull request Kinetic reviewed at its head), own (one by the lead\'s account: people merge it), bot, status-pending (its pr_status is read on a coming pass, at most 10 per pass), closed, rule-off, no-role, lead-decides (yours to decide: a triage without PATHS or ACCEPT, a round that already ran at this head, a person\'s change request), draft; excluded keeps the counts of in-flight, held, asked, out-of-rounds and decided. Paused projects are not listed. was: what you decided on it before, now over. Each entry is yours to answer: give it with item_give (or draft_round for a round) and its why, ask a person (ask), or backlog_decide; the steps of Kinetic\'s own pull requests (kinetic) the hub opens itself as slots free up, unless you decide otherwise. Triage is real work. Never more work on an item in flight.',
+  'backlog':{description:'The real backlog of the active projects (or one, repo): items with a next step for agents and nothing in flight, at most limit (default and most 50), people first (oldest first), then by project. Steps: triage (an open issue, or a person\'s pull request: review, no Kinetic task ever; an issue worked on only before the catalog\'s triage, untriaged: true), fix (a triage finished with PATHS or ACCEPT and no writer since; a review asked changes on a draft\'s current revision and no writer), review (a draft revision lacks a role the project\'s rules require, none running; a person\'s pull request Kinetic worked on before with no Kinetic review at its current head, courtesy: true, as a person\'s untouched one), round (a draft\'s pull request with checks failing at Kinetic\'s head or a person\'s change request since the last round: give it with draft_round from checks or review; a Kinetic pull request, a draft\'s or one from before drafts, that conflicts with its base, fails its checks or has Kinetic review findings standing: round.from conflict, checks or findings, a fix on the draft\'s issue or, before drafts, on the pull request, pushed as a correction), relook (a person commented, edited, reviewed or reopened after the item\'s last result). Each entry: repo, number, kind, title, next_role, step, why (from the records), since and age_ms (how long it waited for this step), people (a person waits on it), requires (what its task needs on a node), overlaps (live drafts or writers whose paths its triage\'s PATHS touch, each with live: a writer works on it now; only live ones need ordering), kinetic (on Kinetic\'s own pull requests: the blocker its step answers, and for the tip of a stacked chain the pull requests below it, which are not listed), takers (free nodes that may take it) and assign (one free slot for it, independent items only, one per item; waits_for: an entry placed first whose paths it touches). Every other open item of those projects is accounted for: accounted_counts by reason, and with accounted: true the list accounted (at most 200), each {repo, number, kind, title, url, author, reason, detail, ref?}. Reasons: in-flight, held, asked, out-of-rounds, decided (you decided on it: decided lists them, with until and why), github-draft, draft-pull (a draft\'s pull request: its steps are on the issue), chain-link (an inner link of a stacked chain: ref is its tip), fixed-by (an issue one of Kinetic\'s open pull requests fixes: ref), ready-to-merge (a person\'s or your call), ready-to-publish, waits (what stands between it and a merge is not agents\' work: pending checks, a required approval, a dependency), reviewed (a person\'s pull request Kinetic reviewed at its head), own (one by the lead\'s account: see item_merge restrictions), bot, status-pending (its pr_status is read on a coming pass, at most 10 per pass), closed, rule-off, no-role, lead-decides (yours to decide: a triage without PATHS or ACCEPT, a round that already ran at this head, a person\'s change request), draft; excluded keeps the counts of in-flight, held, asked, out-of-rounds and decided. Paused projects are not listed. was: what you decided on it before, now over. Each entry is yours to answer: give it with item_give (or draft_round for a round) and its why, ask a person (ask), or backlog_decide; the steps of Kinetic\'s own pull requests (kinetic) the hub opens itself as slots free up, unless you decide otherwise. Triage is real work. Never more work on an item in flight.',
    inputSchema:obj({repo:S,limit:{...I,minimum:1,maximum:50},accounted:B}),
    run:async a=>{
     if(!options.backlog)throw new ToolError('Not available');
