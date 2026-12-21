@@ -6,7 +6,7 @@ import {tokenSender,type TokenScope} from './tokens';
 import {itemOf,leadRoomOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
 import {addressesPerson,repliedTo,settling} from './settle';
 import {deriveChoices,findChoice,isChoices,toChoices,type Choice} from '../shared/choices';
-export {itemOf,itemRoom,leadRoom,leadRoomOf,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
+export {followUpsRoom,itemOf,itemRoom,leadRoom,leadRoomOf,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
 
 // Chat rooms (ARCHITECTURE.md, Rooms). A message is a room.message event; its
 // seq is its id. #lobby and one room per project are public. An issue or pull

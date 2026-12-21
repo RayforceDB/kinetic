@@ -11,6 +11,8 @@ import {backlogKey,type Backlog,type BacklogReport,type FreeNode,type MatchedEnt
 import type {Autofill,Left} from './autofill';
 import {askAgainMs} from './turns';
 import {oneOf} from './rdb';
+import type {LeadActions} from './lead-actions';
+import {reconciler} from './reconcile';
 
 // What the agents online can take now (HUB.md, The lead: capacity): how many are free, on which
 // nodes, for which projects, and whether the queue holds anything they could take. The lead reads it
@@ -100,7 +102,9 @@ export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>
 // autofill: the hub opens the backlog's routine steps the lead left unanswered, on the same checks (autofill.ts); hub.underused
 // then lists only what it left.
 // lead: whether a lead is connected now; without one nothing waits for it.
-export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()=>null,o:{backlog?:Backlog|null,autofill?:Autofill|null,lead?:()=>boolean,nudges?:Pick<Nudges,'backlog'>|null}={}){
+// actions: lead_actions (lead-actions.ts); with it hub.idle says how many are open and new, and the drain is
+// reconciled (reconcile.ts, hub.reconcile).
+export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()=>null,o:{backlog?:Backlog|null,autofill?:Autofill|null,lead?:()=>boolean,nudges?:Pick<Nudges,'backlog'>|null,actions?:Pick<LeadActions,'list'>|null}={}){
  const {db}=store;
  function nodes(){
   // Attempts running on each node.
@@ -307,6 +311,13 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   let under:string|null=lastUnderRow?.type==='hub.underused'?(()=>{const d=JSON.parse(lastUnderRow.data);return signature(Number(d.free)||0,Number(d.takeable_backlog)||0,Array.isArray(d.top)?d.top:[])})():null;
   let lastUnder=newest(['hub.underused'])?.ts??-Infinity;
   let timer:ReturnType<typeof setTimeout>|null=null,due=Infinity,stopped=false,checking=false,again=false;
+  // The drain's reconciliation (reconcile.ts), and how many changes the watch heard: one heard while lead_actions
+  // was read makes what it read stale, so that check tells nothing and looks again.
+  const rec=o.actions?reconciler(store):null;
+  let changes=0;
+  // Since when (a seq) agents sit free with nothing to take while the quiet window holds hub.idle back: what told
+  // the lead after it was told while they were free, as after a hub.idle (reconcile.ts).
+  let heldSince:number|null=null;
   // One check at a time, at the earliest any change asked for.
   const schedule=(ms:number)=>{
    if(stopped)return;
@@ -384,6 +395,18 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    const underused=!!b&&r.free>0&&r.queue.takeable===0&&top.length>0;
    // Idle: free with nothing real to take. Free beside takeable backlog is underused, not idle.
    const idleNow=r.idle&&!underused;
+   if(!(idleNow&&!idle&&now-lastIdle<quietMs))heldSince=null;
+   else heldSince??=store.head();
+   // Idle: what lead_actions holds, read after the backlog. A change heard meanwhile, or a failed read, leaves the
+   // reconciliation to the next check; hub.idle goes on as before.
+   let drain:ReturnType<NonNullable<typeof rec>['plan']>|null=null;
+   if(idleNow&&rec){
+    const heard=changes;
+    const rows=await o.actions!.list().catch(()=>null);
+    if(stopped)return;
+    if(rows&&heard===changes)drain=rec.plan(rows,b?.accounted??[],heldSince);
+    else schedule(delayMs);
+   }
    if(idleNow!==idle){
     if(idleNow&&now-lastIdle<quietMs)schedule(lastIdle+quietMs-now);
     else{
@@ -391,9 +414,15 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
      idle=idleNow;
      if(idle)lastIdle=now;
      // Out of idle into underused: hub.underused says so; hub.busy is for agents taken up.
-     if(idle||!(was&&underused))store.write(emit=>emit(idle?'hub.idle':'hub.busy','hub',idle?idleData(r):{free:r.free,running:r.running,queue_open:r.queue.open,takeable:r.queue.takeable},false));
+     if(idle||!(was&&underused))store.write(emit=>{
+      emit(idle?'hub.idle':'hub.busy','hub',idle?{...idleData(r),...drain?{lead_actions:drain.summary}:{}}:{free:r.free,running:r.running,queue_open:r.queue.open,takeable:r.queue.takeable},false);
+     });
     }
    }
+   // Free agents with nothing they may take, whether other work still runs or the queue drained: reconciled when the
+   // follow-ups differ from those last told (one opened, one ended), not per slot that frees or per idle spell; a
+   // note only for a new one.
+   if(drain?.changed)store.write(emit=>rec!.write(emit,drain!));
    if(underused){
     const sig=signature(r.free,b!.takeable,top);
     if(sig!==under||ask){
@@ -425,7 +454,11 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    store.write(emit=>emit('hub.low','hub',{deficit:d,reason,free:r.free,running:r.running,open:r.queue.open,takeable:r.queue.takeable,
     by_node:r.deficit.by_node,by_project:r.deficit.by_project,replenish:r.replenish},false));
   }
-  const off=store.listen(e=>{if(relevant(e))schedule(delayMs)});
+  const off=store.listen(e=>{
+   if(relevant(e)){changes++;schedule(delayMs)}
+   // An episode of lead_actions opened or ended (its own scan): the drain's follow-ups may have changed.
+   else if(rec&&(e.type==='hub.actionable'||e.type==='hub.action_end'))schedule(delayMs);
+  });
   // Whatever the log last said may be stale after a restart: look once.
   schedule(delayMs);
   // look: something the log does not say may have changed (the lead came or went).

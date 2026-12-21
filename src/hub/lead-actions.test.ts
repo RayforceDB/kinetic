@@ -90,3 +90,42 @@ test('lead actions: a newer subtask leaves a refusal visible until a root task a
   expect(await h.hub.actions.list()).not.toContainEqual(expect.objectContaining({reason:'plan-refused',plan:plan.id}));
  }finally{await h.stop()}
 });
+
+test('lead actions: an approved draft kept from publication by what only people settle, overtaken by a merge, is draft-blocked; agents\' blockers or no merge since are waits',async()=>{
+ const {gh,h}=await world();
+ try{
+  await h.hub.start();
+  const {store,coord}=h.hub;
+  const now=Date.now();
+  const draft=(n:number)=>{
+   const d=h.db.insert('draft',{repo,number:n,base_ref:'main',state:'open',created_at:now-5000,updated_at:now-5000});
+   const w=h.db.insert('task',{repo,kind:'issue',number:n,ref:'main',role:'fix',title:'f',state:'done',created_at:now-5000,ended_at:now-4900,draft:d.id,draft_rev:1});
+   h.db.insert('draft_revision',{draft:d.id,n:1,task:w.id,attempt:1,patch:'x',files:'["src/a.c"]',created_at:now-4900});
+   h.db.insert('task',{repo,kind:'issue',number:n,ref:'main',role:'review',title:'r',state:'done',created_at:now-4800,ended_at:now-4700,draft:d.id,draft_rev:1,verdict:'approve'});
+   return d.id;
+  };
+  const behind=(n:number,d:number,merged:number)=>store.write(emit=>emit('draft.behind',`${repo}#${n}`,{repo,number:n,draft:d,revision:1,merged:{repo,number:merged},files:['src/a.c']},false));
+  const d1=draft(1),d2=draft(2);draft(3);
+  behind(1,d1,8);behind(2,d2,9);
+  const accounted=[
+   {repo,number:1,reason:'draft',detail:'its draft, revision 1: the review could not tell',blockers:['verdict-unclear']},
+   {repo,number:2,reason:'draft',detail:'its draft, revision 1: a review runs',blockers:['verdict-unclear','missing-role']},
+   {repo,number:3,reason:'draft',detail:'its draft, revision 1: the review could not tell',blockers:['verdict-unclear']},
+  ];
+  const work={list:async()=>({projects:[{repo}],accounted}),peek:()=>null} as any;
+  const own=leadActions(store,coord,work,()=>{});
+  try{
+   const rows=await own.list();
+   expect(rows.map(r=>[r.number,r.reason])).toEqual([[1,'draft-blocked']]);
+   expect(rows[0]).toMatchObject({revision:1,evidence:{draft:d1,revision:1,merged:[8]}});
+   expect(rows[0]!.detail).toContain('#8 merged after revision 1');
+   // draft.behind told the lead of the merge in the item's room: no second wake for it.
+   expect(wakes(h).filter(e=>e.data.action===rows[0]!.id)).toEqual([]);
+   // Another merge: another episode.
+   behind(1,d1,10);
+   const [next]=await own.list();
+   expect(next!.id).not.toBe(rows[0]!.id);
+   expect(next!.evidence).toMatchObject({merged:[8,10]});
+  }finally{own.stop()}
+ }finally{await h.stop()}
+});

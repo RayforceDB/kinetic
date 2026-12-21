@@ -80,7 +80,11 @@ export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:nu
 export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'github-draft'|'draft-pull'|'chain-link'|'fixed-by'
  |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'unclassified';
 // ref: the item it is accounted to (the pull request that fixes an issue, the tip of a chain, a draft's issue).
-export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null};
+// evidence: for lead-decides after a part of the issue merged (scope part), the merged part pull requests and
+// the triage's ACCEPT lines none of their reports quotes (unclaimed: not shown to be unfinished, only not claimed).
+// blockers: for draft, the kinds of what keeps its latest revision from publication (draft_status blockers).
+export type PartEvidence={part_pulls:number[],unclaimed_accept:string[],accept_total:number};
+export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[]};
 // The counts kept as excluded (before 1.8) for the reasons they named.
 const excludedKey:Partial<Record<AccountReason,keyof Excluded>>={'in-flight':'in_flight',held:'held',asked:'asked','out-of-rounds':'out_of_rounds',decided:'decided'};
 // Entries the lead decided on, left out while the decision stands.
@@ -238,7 +242,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const spent=(d:Draft)=>o.drafts?o.drafts.spent(d):roundsUsed(db,d.id)>=rounds+d.granted;
 
  type Known={number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,created:number|null,draft:boolean};
- type Account={reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null};
+ // since: for the residual of a part (evidence), when its last part merged; the lead's defer or skip of it
+ // (backlog_decide, next_role lead) stands until something newer (turns.ts). Not reported.
+ type Account={reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[],since?:number};
  type Out={entry?:Omit<BacklogEntry,'age_ms'|'requires'|'overlaps'>&{overlaps?:BacklogEntry['overlaps']},account?:Account,
   // A pull request Kinetic may have opened: classified with the project's others once their pr_status is read (chains).
   kinetic?:Known};
@@ -388,7 +394,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(!out.length)out.push(s.ready?acc('ready-to-publish',`its draft's revision ${last.n} is ready to publish: auto-publish or the lead publishes it`)
     :s.blockers.length&&s.blockers.every(b=>b.kind==='fixed-elsewhere'||b.kind==='fixed-elsewhere-github')
      ?acc('fixed-elsewhere',`its draft, revision ${last.n}, is approved and waits only on another pull request recorded as fixing the issue: ${shortWhy(s.blockers.map(b=>b.detail).join('; '))}`)
-     :acc('draft',`its draft, revision ${last.n}: ${shortWhy(s.blockers.map(b=>b.detail).join('; ')||'nothing for agents')}`));
+     :{account:{reason:'draft',detail:`its draft, revision ${last.n}: ${shortWhy(s.blockers.map(b=>b.detail).join('; ')||'nothing for agents')}`,blockers:[...new Set(s.blockers.map(b=>b.kind))]}});
    return out;
   }
   // One of Kinetic's open pull requests fixes it (a task's result on it, or one that closes it): accounted there.
@@ -414,7 +420,22 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   }
   const rl=relook(base,tasks,people,role=>isWriter(role)||!hasRole(role,repo)?(hasRole('triage',repo)?'triage':role):role);
   if(rl)return [rl];
-  if(tr&&writer)return [acc('lead-decides',`a writer, ${writer.role} (task ${writer.id}, ${writer.state}), went after its triage${writer.ended_at?` and ended on ${day(writer.ended_at)}`:''}, and no pull request of it is open: the lead decides what comes next`)];
+  if(tr&&writer){
+   // A part of the issue merged (scope part) and the issue is still open: the rest is the lead's to decide, with
+   // the merged parts and the triage's ACCEPT lines none of their reports quotes. Unclaimed is not unfinished.
+   const parts=db.find<{id:number,pull_url:string,output:string|null,merged_at:number}>('task',{credit_selection:null,repo:ci(repo),number:i.number,kind:'issue',parent:null,
+    id:gt(tr.id),scope:'part',pull_url:notNull,merged_at:notNull},{order:'id',cols:['id','pull_url','output','merged_at']});
+   if(parts.length){
+    const accept=acceptanceSaid(db.get<{output:string|null}>('task',{id:tr.id},{cols:['output']})?.output);
+    const flat=(t:string)=>t.toLowerCase().replace(/[\s*_`]+/g,' ').trim();
+    const said=parts.map(p=>flat(p.output??''));
+    const unclaimed=accept.filter(a=>!said.some(o=>o.includes(flat(a))));
+    const pulls=[...new Set(parts.map(p=>Number(/\/pull\/(\d+)$/.exec(p.pull_url)?.[1]??0)).filter(n=>n>0))];
+    return [{account:{reason:'lead-decides',evidence:{part_pulls:pulls,unclaimed_accept:unclaimed,accept_total:accept.length},since:Math.max(...parts.map(p=>p.merged_at)),
+     detail:`${pulls.map(n=>`#${n}`).join(', ')} merged as part of it (scope part, ${parts.map(p=>`task ${p.id}`).join(', ')}) and the issue is open: ${unclaimed.length} of its triage's (task ${tr.id}) ${accept.length} ACCEPT lines are not claimed by ${parts.length===1?'that part\'s report':'those parts\' reports'}; the lead decides the rest`}}];
+   }
+   return [acc('lead-decides',`a writer, ${writer.role} (task ${writer.id}, ${writer.state}), went after its triage${writer.ended_at?` and ended on ${day(writer.ended_at)}`:''}, and no pull request of it is open: the lead decides what comes next`)];
+  }
   if(tr)return [acc('lead-decides',`its triage (task ${tr.id}) finished without PATHS or ACCEPT lines: the lead decides (a person's answer, another triage, or closing it)`)];
   // A triage that did not finish (failed, cancelled): not opened again by itself.
   const tried=tasks.filter(t=>t.role==='triage').at(-1);
@@ -654,7 +675,19 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     const account=(c:Account)=>{accounted.push({repo,number:i.number,kind:i.kind,title:i.title,url:i.url,author:i.author,...c});a++};
     const entries=x.filter(y=>y.entry).map(y=>y.entry!);
     const acct=x.find(y=>y.account)?.account;
-    if(!entries.length){account(acct??{reason:'unclassified',detail:'no step and no reason found: a gap in the backlog to report'});continue}
+    if(!entries.length){
+     // The residual of a part is the lead's to decide; a defer or skip of it (next_role lead) keeps it out while it stands.
+     const rest=acct?.reason==='lead-decides'&&acct.evidence&&acct.since!==undefined?{repo,number:i.number,next_role:'lead',since:acct.since}:null;
+     const st=rest&&turns.standing(rest);
+     if(st){
+      decided.push({repo,number:i.number,title:i.title,next_role:'lead',...st});
+      account({reason:'decided',detail:`the lead decided on what is left after its merged part: ${st.decision}${st.until.length?` until ${st.until.join(', ')}`:''} (${st.why})`});
+      continue;
+     }
+     if(acct){const {since:_,...c}=acct;account(c)}
+     else account({reason:'unclassified',detail:'no step and no reason found: a gap in the backlog to report'});
+     continue;
+    }
     const by=held.get(itemRef(repo,i.number));
     if(by?.length){account({reason:'blocked',outcomes:outcomes.filter(x=>x.path[1]===itemRef(repo,i.number)),detail:`waits for ${by.map(r=>r.replace(/^item:/,'')).join(', ')} (graph: blocks)`});continue}
     // Its next step is planned already (plans.ts): the hub gives it once what it waits for closes.
@@ -726,6 +759,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     const mine:Pick<BacklogEntry,'repo'|'number'|'next_role'|'since'>[]=l.entries.filter(e=>e.number===a.number);
     // Decided already: decided anew, for the same step.
     if(!mine.length)for(const d of l.decided)if(d.number===a.number)mine.push({repo:d.repo,number:d.number,next_role:d.next_role,since:0});
+    // What is left after a merged part (lead-decides with evidence): the lead's, as next_role lead.
+    if(!mine.length)for(const x of l.accounted)if(x.number===a.number&&x.reason==='lead-decides'&&x.evidence)mine.push({repo:x.repo,number:x.number,next_role:'lead',since:0});
     if(!mine.length)throw Error('not in the backlog: it is in flight, held, asked or closed, or has no next step');
     for(const e of mine)out.push(turns.decide(e,a,by));
    }catch(err){out.push({repo:a.repo,number:a.number,error:String((err as Error)?.message??err).slice(0,300)})}
