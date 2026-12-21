@@ -50,7 +50,7 @@ export function ProjectSwitch({ repo }: { repo: string }) {
 
 type PipelineSettings = {
   repo: string; can_change: boolean;
-  settings: { autopublish: boolean; automerge: "off" | "kinetic"; review_delivery: "comment" | "request_changes" | "off"; lead_merges_people_prs: boolean; rules_off: string[] };
+  settings: { autopublish: boolean; automerge: "off" | "kinetic"; review_delivery: "comment" | "request_changes" | "off"; lead_merges_people_prs: boolean; lead_merges_own_prs: boolean; rules_off: string[] };
   rules: { name: string; project: string | null; on: string[]; roles: string[]; builtin: boolean; off: boolean }[];
 };
 
@@ -81,7 +81,8 @@ export function PipelinePanel({ repo }: { repo: string }) {
         <div><dt>Publish ready drafts</dt><dd>{pick("autopublish", st.autopublish ? "on" : "off", [["on", "By the hub"], ["off", "The lead decides"]], "Auto-publish")}<span className="sub">once every required review approved the revision</span></dd></div>
         <div><dt>Merge</dt><dd>{pick("automerge", st.automerge, [["off", "People or the lead"], ["kinetic", "Kinetic's ready pull requests"]], "Auto-merge")}<span className="sub">only Kinetic's own pull requests that are ready to merge</span></dd></div>
         <div><dt>Reviews of people's pull requests</dt><dd>{pick("review_delivery", st.review_delivery, [["comment", "Posted as a comment"], ["request_changes", "Request changes when asked"], ["off", "Not posted"]], "Review delivery")}<span className="sub">one review per head, marked as Kinetic's</span></dd></div>
-        <div><dt>The lead and people's pull requests</dt><dd>{pick("lead_merges_people_prs", st.lead_merges_people_prs ? "on" : "off", [["off", "May not merge or close"], ["on", "May merge and close"]], "Lead merges people's pull requests")}<span className="sub">never its own</span></dd></div>
+        <div><dt>The lead and people's pull requests</dt><dd>{pick("lead_merges_people_prs", st.lead_merges_people_prs ? "on" : "off", [["off", "May not merge or close"], ["on", "May merge and close"]], "Lead merges people's pull requests")}<span className="sub">other people's pull requests only</span></dd></div>
+        {repo.toLowerCase() === "rayforcedb/kinetic" && <div><dt>Lead self-merge</dt><dd>{pick("lead_merges_own_prs", st.lead_merges_own_prs ? "on" : "off", [["off", "Off"], ["on", "Allow into main"]], "Lead merges own pull requests")}<span className="sub">linked lead only, exact head, ready with both CI jobs successful; no force, approval or closure</span></dd></div>}
       </dl>
       <ul className="plain-list small">
         {p.rules.map((r) => (
