@@ -708,7 +708,43 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     `why`, `from`, `to`, `pull_url`) and a note in the issue's room are one
     write; nothing goes to GitHub, and the pull request, its merge or
     close, credit, drafts and branches stay as they are. The answer lists
-    the pull requests that still fix the issue (`remaining`).
+    the pull requests that still fix the issue (`remaining`). A lead's
+    proposal carries the pull request's head as the hub has it, what was
+    pushed to it and the review it names; when any of them changed before
+    an operator approves (a legacy record without corrections included),
+    the approval is refused as stale with nothing written: propose again.
+  - a legacy pull request with corrections pushed to it since it was opened
+    (by a writer on it, or a draft's commit) is no longer what its task
+    wrote, so its patch says nothing about it (issue #118). An operator
+    corrects it only as `part`, and only after the whole corrected pull
+    request was reviewed at its head:
+    1. read `draft_status`: the blocker names the task and pull request;
+    2. give a review on the pull request (`item_give review` on it) asking
+       whether it does all of the issue or part, at its current head;
+    3. once it is done, check it approves at that head with `RAN:` or
+       `CHECKED:` lines (`pr_status`, `task_get`), given after the last
+       correction;
+    4. record it: `task_scope_correct {task, pull_url, scope: part, head,
+       review, why}`, `head` the pull request's full head SHA (its current
+       head while it is open, its merged head once merged, as the hub
+       has it) and `review` that review's task.
+    It is refused, nothing written, when `head` is not the pull request's
+    head, the review is missing, not done, stale, at another ref, asks for
+    changes, has no evidence or came before the last correction, a
+    correction is still pending (prepared, not pushed), a writer is working
+    on the pull request, the scope is set or is not `part`, or the pull
+    request or the issue is closed. `head` and `review` are refused on a
+    record without corrections, which is corrected as above. The
+    `task.scope_corrected` and `action.task_scope_correct` audit add
+    `head`, `review` and `mode` (`open` or `merged`); the answer, as
+    above, lists the remaining blockers, and nothing goes to GitHub (holds,
+    credit, `pull_url`, `merged_at`, drafts and branches stay). The record
+    holds for that head only: when the pull request's head moves (a later
+    push, or a merge at another head), `draft_status` and the publication
+    list it as a fixed-elsewhere blocker again (scope `legacy`, `moved` the
+    head it was recorded at), until a new review at its new head approves
+    it and it is recorded again the same way (`from` `part`).
+    It never publishes anything by itself.
   - an issue reopened after Kinetic's fix of it merged (a new goal: the
     merged pull request did what was asked then, and a new draft does what
     is asked now) keeps that merged pull request as a fix on record; an
@@ -1872,7 +1908,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `findings_list {repo?, state?, limit?}`, `finding_file {id, why?}`, `finding_dismiss {id, why}`, `finding_merge {id, into}` | Problems agents reported outside their task; file one as an issue (from a lead token, a proposal the operators decide), dismiss or merge one (see [Findings](#findings)) |
 | `recommendations {repo?, state?, limit?}`, `recommendation_decide {id, state, note?, into?}` | What retrospectives recommend, ranked by how many items said it; mark one adopted, dismissed, open or merged (see [Retrospective](#retrospective)) |
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
-| `task_scope_correct {task, pull_url, scope, why}` | Record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix: at once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
+| `task_scope_correct {task, pull_url, scope, head?, review?, why}` | Record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix (one with corrections pushed: `part` at its reviewed `head`, with the approving `review`): at once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
 | `draft_consolidate {repo, number, supersedes, why}` | Mark an unpublished draft as a consolidation of Kinetic's own open pull requests, pinning each one's head, before review: the hub no longer publishes it by itself, its reviews are told the sources, and `draft_publish` must name exactly them, unmoved, after a review given since approved it (see Publishing). The lead or an operator |
 | `draft_credit {repo, number, why}` | Add the verified co-author trailers of the pull requests a published consolidation replaced (or carries, as `draft_credit_sources` recorded and a review since approved), missing from its commits, as one commit that changes no file (see Publishing); `already` when nothing is missing. The lead or an operator |
 | `draft_credit_sources {repo, number, head, sources, why}` | For a consolidation published without its sources: record the Kinetic pull requests it carries and every head, checked against GitHub, for `draft_credit` after a review of their coverage; writes nothing to GitHub and closes nothing (see Publishing). The lead or an operator |
