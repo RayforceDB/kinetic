@@ -3,6 +3,21 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **Whole task patches can be read past the 200,000-character preview (#130).**
+  `task_patch_read {id, digest?, offset?, limit?}` (operator and lead tokens,
+  as `task_get`) returns a task's stored patch in pages of base64 bytes:
+  each with the whole patch's byte length and `sha256:` digest (the
+  `patch_sha` of `task.checkpoint` events), `next` and `eof`, and the `ref`,
+  `base` and `relative_to` it applies to. Later pages need the digest and
+  are refused once the patch changed; compacted patches, unknown tasks and
+  bad ranges are refused too. It only reads. `task_get` and
+  `kinetic://tasks/{id}` keep their preview. The digest covers the bytes
+  the hub stores: a text file that is not valid UTF-8 was already changed
+  when its node stored the patch. HUB.md, Reading a whole patch, has the
+  client steps.
+
 ## 1.11.11
 
 - **The lead can see work that needs a decision even when the assignment queue is empty.** `lead_actions` lists stalled handoffs. Acknowledging an action records receipt without clearing the underlying blocker.

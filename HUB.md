@@ -1881,7 +1881,8 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 
 | Tools for operator and lead tokens | |
 | --- | --- |
-| `tasks_list {state?, repo?, limit?, before?}`, `task_get {id, journal?}` | Tasks, with attempts, subtasks, usage, latest patch, journal and thread |
+| `tasks_list {state?, repo?, limit?, before?}`, `task_get {id, journal?}` | Tasks, with attempts, subtasks, usage, latest patch (a preview: the first 200,000 characters, then `… (truncated)`), journal and thread |
+| `task_patch_read {id, digest?, offset?, limit?}` | A task's latest stored patch whole and exact, in pages of bytes pinned to its digest; read-only (see [Reading a whole patch](#reading-a-whole-patch)) |
 | `events_since {since?, limit?, types?}` | The event log |
 | `hub_update_status`, `hub_update` | The hub's version, the newest release and the updater's progress; install the newest release now ([Updates](#updates)) |
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
@@ -1940,6 +1941,63 @@ is best effort: leftovers can remain and there is no automatic retry.
 Resources: `kinetic://events?since=SEQ`, `kinetic://tasks`,
 `kinetic://tasks/{id}`, `kinetic://roles`, `kinetic://contributors`,
 `kinetic://projects`, `kinetic://rooms`.
+
+### Reading a whole patch
+
+`task_get` and `kinetic://tasks/{id}` show a task's patch only up to 200,000
+characters, then `\n… (truncated)`. `task_patch_read` returns the whole
+stored patch, exactly, for the same tokens (operators and the lead; never an
+agent's). It only reads: it never reopens, publishes or changes a task, and
+writes no event.
+
+A page is `{task, state, attempt, repo, kind, number, ref, ref_is_commit,
+base, draft, draft_rev, relative_to, digest, bytes, offset, length,
+encoding: "base64", data, next, eof}`:
+
+- Offsets and lengths count the bytes of the stored patch (its UTF-8
+  encoding), not characters: a page may end inside a multibyte character,
+  so decode only the reassembled whole. `data` is the page's bytes in base64.
+- `limit` is the most bytes a page returns: 49,152 by default, 1 to 196,608.
+  A page is about 2.7 times its bytes in the reply (base64, and the JSON is
+  in both `content` and `structuredContent`), so a client whose tool results
+  are cut short should ask for a smaller `limit`, such as 8,192.
+- `bytes` is the length of the whole patch and `digest` is `sha256:` and the
+  SHA-256 of those bytes, the same hash as `patch_sha` on `task.checkpoint`
+  events. Every page but the last has `length` above 0, `eof: false` and
+  `next` the offset to read next; the last has `eof: true` and `next: null`.
+  An empty patch is one page with `bytes: 0`.
+- What it applies to: `ref` is the commit (or, when `ref_is_commit` is
+  false, the ref) the task worked on and `base` the branch it targets.
+  `relative_to: "ref"`: the patch applies onto `ref`; a writer continuing a
+  draft (`draft`, `draft_rev` set) has the revision in its own patch.
+  `relative_to: "draft_revision"`: a review of draft revision `draft_rev`,
+  whose patch is only what the review changed on top of `ref` with that
+  revision applied and committed. That revision's own patch may have been
+  compacted ([Retention](#retention)).
+
+Refusals, each with its own message: an unknown task (`No such task`); a
+patch retention compacted (`compacted by retention`); a `limit` that is not
+an integer from 1 to 196,608; an `offset` that is not an integer from 0, or
+is past `bytes`; an `offset` above 0 without `digest`; a malformed `digest`;
+and a `digest` that is no longer the stored patch's (`changed: it is ... now`):
+the task checkpointed, finished or was reopened since the first page.
+
+A client reads it like this:
+
+1. Call `task_patch_read {id}` and keep `digest` and `bytes`.
+2. While `eof` is false, call `task_patch_read {id, digest, offset: next}`
+   and append the base64-decoded `data`. On a changed digest, start again
+   from step 1.
+3. Check that the bytes appended number `bytes` and that their SHA-256 is
+   `digest`. This proves the copy is what the hub stores; a text file that
+   is not valid UTF-8 was already changed when the node stored the patch,
+   so the digest cannot vouch for such a file's original bytes.
+4. To check the result, check out `ref` (with draft revision `draft_rev`
+   applied and committed for `relative_to: "draft_revision"`), run
+   `git apply --index` with the patch, and compare `git ls-files -s`.
+
+Kinetic's agent kits do not page through patches by themselves yet: a
+client that needs a whole patch calls this tool.
 
 Every `task.assign` also carries `mcp {url, token}`: a token for that
 attempt, which expires when the attempt ends. It sees only the agent's

@@ -3,6 +3,7 @@ import {graph,GraphError,KINDS as GRAPH_KINDS} from './graph';
 import type {RequestNode} from './node-requests';
 import {cleanupResult,validPlan} from '../shared/cleanup';
 import {isResources} from '../shared/resources';
+import {createHash} from 'node:crypto';
 import pkg from '../../package.json';
 import {check,EFFORTS,isEffort,isRequires,isTier,limits,MESSAGE_KINDS,REQUIREMENTS,TIERS,type Effort,type TaskAssign,type Tier} from '../shared/bus';
 import {hashToken,parseContext as parseContextOf,parseRequires} from './coordinator';
@@ -28,7 +29,7 @@ import {historyNotes} from './context';
 import type {Nodes} from './nodes';
 import type {PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
-import type {Drafts,GateRefusal} from './drafts';
+import {reviewsDraft,type Drafts,type GateRefusal} from './drafts';
 import {isWriter} from './rules';
 import {expectedPaths,overlapsWith} from './quality';
 import {builtinRefusal} from './catalog';
@@ -215,6 +216,31 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    ...withJournal?{journal:coord.context(n)}:{}};
  }
 
+ // task_patch_read: the stored patch whole, as pages of its UTF-8 bytes, each pinned to its digest (HUB.md,
+ // Reading a whole patch). It only reads: no task, attempt or event changes to serve it.
+ const patchPage=48*1024,patchPageMax=192*1024;
+ function patchRead(a:Record<string,any>){
+  const n=id(a.id);
+  const t=coord.task(n);
+  if(!t)throw new ToolError(`No such task ${n}`);
+  if(t.compacted)throw new ToolError(`The patch of task ${n} was compacted by retention and is no longer available`);
+  const offset=a.offset??0,limit=a.limit??patchPage;
+  if(!Number.isSafeInteger(limit)||limit<1||limit>patchPageMax)throw new ToolError(`limit is an integer from 1 to ${patchPageMax} (bytes)`);
+  if(!Number.isSafeInteger(offset)||offset<0)throw new ToolError('offset is a byte offset, an integer from 0');
+  if(a.digest!==undefined&&(typeof a.digest!=='string'||!/^(sha256:)?[0-9a-fA-F]{64}$/.test(a.digest)))throw new ToolError('digest is sha256:<64 hex digits>, as an earlier page returned it');
+  if(offset>0&&a.digest===undefined)throw new ToolError('offset > 0 needs the digest the first page returned');
+  const bytes=Buffer.from(t.patch,'utf8'),digest='sha256:'+createHash('sha256').update(bytes).digest('hex');
+  if(a.digest!==undefined&&('sha256:'+String(a.digest).replace(/^sha256:/,'')).toLowerCase()!==digest)
+   throw new ToolError(`The patch of task ${n} changed: it is ${digest} now, not ${a.digest}; start again from offset 0`);
+  if(offset>bytes.length)throw new ToolError(`offset ${offset} is past the end of the patch (${bytes.length} bytes)`);
+  const end=Math.min(bytes.length,offset+limit),eof=end===bytes.length;
+  // A review of a draft revision (not a subtask) diffs against ref with that revision applied and committed (node/agent-run.ts).
+  const onRevision=t.parent===null&&reviewsDraft(t)&&t.draft_rev!>0;
+  return {task:t.id,state:t.state,attempt:t.attempts,repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,ref_is_commit:/^[0-9a-f]{40}$/.test(t.ref),base:t.base??null,
+   draft:t.draft??null,draft_rev:t.draft_rev??null,relative_to:onRevision?'draft_revision':'ref',
+   digest,bytes:bytes.length,offset,length:end-offset,encoding:'base64',data:bytes.subarray(offset,end).toString('base64'),next:eof?null:end,eof};
+ }
+
  const updates=options.updates??unavailableUpdates;
  const operatorTools:Record<string,Tool>={
   'hub_update_status':{description:'Read the hub\'s update status from its host updater: running version, newest release (target), automatic updates on or off, phase and detail.',inputSchema:obj({}),run:a=>{
@@ -244,6 +270,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    }},
   'task_get':{description:'One task with its attempts, subtasks, usage, latest patch and, unless journal is false, its whole journal and thread.',
    inputSchema:obj({id:taskId,journal:B},['id']),run:a=>taskView(id(a.id),a.journal!==false)},
+  'task_patch_read':{description:'The latest stored patch of a task, whole and exact, in pages: its UTF-8 bytes from offset (default 0), at most limit bytes (default 49152, at most 196608), base64 in data. Each page gives digest (sha256 of the whole patch), bytes (its whole length), next (the offset to read next, null on the last page) and eof. Pass the first page\'s digest with every later page: a patch that changed since is refused. ref, base and relative_to say what it applies to (relative_to draft_revision: ref with draft revision draft_rev applied). Read-only; task_get shows only a 200,000-character preview.',
+   inputSchema:obj({id:taskId,digest:{type:'string',description:'sha256:<hex>, from the first page; required when offset > 0'},offset:{...I,minimum:0,description:'Byte offset: 0, then each page\'s next'},limit:{...I,minimum:1,maximum:patchPageMax,description:'Bytes per page at most'}},['id']),run:a=>patchRead(a)},
   'events_since':{description:'Events after a sequence number, oldest first: the hub\'s whole history.',
    inputSchema:obj({since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000},types:{type:'array',items:S}}),
    run:a=>store.since(Math.max(0,a.since??0),Math.min(1000,a.limit??200),{types:Array.isArray(a.types)?a.types:undefined})},
