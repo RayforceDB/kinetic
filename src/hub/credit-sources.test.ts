@@ -1,3 +1,4 @@
+import {previewSquash} from './squash';
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,give as giveItem,startHub,type StartedHub} from './testing';
@@ -35,7 +36,8 @@ async function solo(h:StartedHub,login:string,id:number,output:string,patch:stri
 // A pull request of Kinetic's for issue 6, from a task whose attempts were by people: its commits as given (by default
 // one, written by the App and verified, crediting the people).
 function source(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,number:number,people:[string,number][],
- made?:(id:number)=>{message:string,author?:{login:string,type:string}|null,verified?:boolean}[]){
+ made?:(id:number)=>{message:string,author?:{login:string,type:string}|null,verified?:boolean}[],repoName=repo){
+ const repo=repoName;
  const at=Date.now()-86_400_000;
  const id=h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'fix',title:'older',state:'done',created_at:at,ended_at:at,output:'Fixed.',
   pull_url:`https://github.com/${repo}/pull/${number}`}).id;
@@ -55,30 +57,32 @@ function move(gh:ReturnType<typeof fakeGitHub>,number:number,message:string){
 // The case of RayforceDB/rayforce#3038: alice's consolidation of #900 (dave and alice) went out without supersedes, so
 // its commit credits alice only and #900 stays open; nothing recorded what it replaced. carol's review of revision 1
 // was given then, before any selection.
-async function published(production=false){
+async function published(production=false,repoName=repo){
+ const repo=repoName;
  const gh=fakeGitHub();
- gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
+ gh.addRepo(9,{id:100,full_name:repo,default_branch:repo===ray?'dev':'main',files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
  gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
  const h=await startHub({...options(gh),...production?{catalog:true,rules:true,autopublish:true}:{}});
  await h.hub.start();
  await giveItem(h,repo,6,'fix');
  const lead=createToken(h.db,'morsel',Date.now(),'brain'),op=createToken(h.db,'ops',Date.now(),'operator');
- const last=await solo(h,'alice',7,'Consolidated #900.',rev1);
+ const last=await solo(h,'alice',7,'Consolidated #900.'+(repo===ray?'\nBREAKING CHANGE: migrate vectors.':''),rev1);
  if(!production)await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Review revision 1.'});
  const early=await solo(h,'carol',9,'Sound.\nRAN: bun test, 12 pass\nVERDICT: approve','');
  if(production)await settle(h);else expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({published:true,kind:'pull_request'});
  const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`,head=gh.refs.get(key)!;
  gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]',type:'Bot'},pr:{head,headRef:pull.head,mergeableState:'clean'}});
- const s900=source(h,gh,900,[['dave',10],['alice',7]]);
- return {gh,h,lead,op,pull,key,head,s900,last:Number(last.task),early:Number(early.task)};
+ if(repo===ray)gh.refs.set(`${repo} main`,gh.refs.get(`${repo} dev`)!); // kineticPull starts from main.
+ const s900=source(h,gh,900,[['dave',10],['alice',7]],undefined,repo);
+ return {repo,gh,h,lead,op,pull,key,head,s900,last:Number(last.task),early:Number(early.task)};
 }
 type World=Awaited<ReturnType<typeof published>>;
 const record=(w:World,o:{head?:string,sources?:{number:number,head:string}[],who?:string,why?:string}={})=>
- w.h.tool(o.who??w.lead,'draft_credit_sources',{repo,number:6,head:o.head??w.head,sources:o.sources??[{number:900,head:w.s900}],why:o.why??'Review 2216 checked #900\'s hunks in revision 1.'});
-const credit=(w:World,why='The coverage review approved.')=>w.h.tool(w.lead,'draft_credit',{repo,number:6,why});
+ w.h.tool(o.who??w.lead,'draft_credit_sources',{repo:w.repo,number:6,head:o.head??w.head,sources:o.sources??[{number:900,head:w.s900}],why:o.why??'Review 2216 checked #900\'s hunks in revision 1.'});
+const credit=(w:World,why='The coverage review approved.')=>w.h.tool(w.lead,'draft_credit',{repo:w.repo,number:6,why});
 // A review given now (after the record), told the sources, approving revision 1.
 async function review(w:World){
- await w.h.tool(w.lead,'item_give',{repo,number:6,role:'review',why:'Check the coverage of the recorded sources.'});
+ await w.h.tool(w.lead,'item_give',{repo:w.repo,number:6,role:'review',why:'Check the coverage of the recorded sources.'});
  return solo(w.h,'erin',11,`${events(w.h,'draft.credit_sources').at(-1).sources.map((s:{number:number,head:string})=>checked(s.number,s.head)).join('\n')}\nVERDICT: approve`,'');
 }
 
@@ -474,5 +478,32 @@ test('control: a bare coverage approval counts as comment but permits a fresh re
   expect(ok.instructions).toContain(s900);
   expect(await give()).toMatchObject({already:{task:String(ok.task)}});
   expect(await credit(w)).toMatchObject({credited:['dave']});
+ }finally{await h.stop()}
+});
+
+const ray='RayforceDB/rayforce';
+for(const revise of [false,true])test(`Rayforce dev: ${revise?'revision after draft_credit':'draft_credit'} preserves the full squash footer`,async()=>{
+ const w=await published(false,ray);
+ const {repo,h,gh,lead,pull,key,head}=w;
+ try{
+  await record(w);
+  await review(w);
+  expect(await credit(w)).toMatchObject({credited:['dave']});
+  const repaired=gh.refs.get(key)!;
+  const history=[head,repaired];
+  const people=[{login:'alice',account:7},{login:'dave',account:10}];
+  if(revise){
+   gh.items.get(repo)!.find(i=>i.number===pull.number)!.pr!.head=repaired;
+   await giveItem(h,repo,6,'fix');
+   await solo(h,'bob',8,'Docs too.',rev1+diff('README.md','# Project','# Project!'));
+   await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Review revision 2.'});
+   await solo(h,'carol',9,'Sound.\nRAN: bun test, 12 pass\nVERDICT: approve','');
+   expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({published:true,revision:2});
+   history.push(gh.refs.get(key)!);
+   people.push({login:'bob',account:8});
+  }
+  const messages=history.map(sha=>gh.commits.get(sha)!.message);
+  previewSquash(h.hub.coord.task(w.last)!,{partial:false},pull.title,pull.body,messages,['migrate vectors.'],people);
+  expect(trailers(messages.at(-1)!)).toHaveLength(people.length);
  }finally{await h.stop()}
 });

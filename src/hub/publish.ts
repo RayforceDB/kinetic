@@ -690,10 +690,34 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   store.write(emit=>emit('draft.superseded',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,pull_url:url,closed,failed,by},false));
  }
 
+ // For Rayforce dev every append replaces the squash footer. Validate the actual
+ // history plus the outgoing message against the original scope and all writers.
+ function squashAppend(d:Draft,n:number,t:Task,pr:Record<string,any>,commits:Record<string,any>[],extra:{login:string,account:number}[],creditSubject?:string){
+  if(pr.base?.ref!=='dev'||pr.head.sha!==d.pushed_sha||typeof pr.title!=='string'||typeof pr.body!=='string')throw new PatchError('Rayforce dev: cannot verify the PR base, head, title or body');
+  const scope=scopeStored(coord.task(d.pull_task!)!),notes=migrationNotes(d,n);
+  let expected=plus(coord.draftContributors(d.id,0,n),extra);
+  // Keep all landed repairs, even after reselection. Never re-read a moved
+  // source to infer new credit from an earlier coverage approval.
+  for(const e of eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.credited'})){
+   if(e.data?.draft===d.id&&e.data.selection)expected=plus(expected,e.data.credited);
+  }
+  const history=commits.map(c=>{
+   const prior=c.commit?.message;
+   if(typeof prior!=='string'||!prior.trim())throw new PatchError('Rayforce dev: missing commit message');
+   const parsed=trailersOf(prior);
+   if('bad' in parsed)throw new PatchError(`Rayforce dev: malformed credit: ${parsed.bad}`);
+   for(const note of breakingOf(prior,'history'))if(!notes.includes(note))notes.push(note);
+   return prior;
+  });
+  const message=commitMessage(t,creditSubject??pr.title,expected,notes,references(t,scope).body);
+  previewSquash(t,scope,pr.title,pr.body,[...history,message],notes,expected);
+  return message;
+ }
+
  // draft_credit (#110): the co-authors of the pull requests a published consolidation replaced (draft.superseded)
  // that its pull request's commits do not carry yet, added as one commit on its branch that changes no file: its
- // tree is its parent's, its parent the head Kinetic last wrote (pushed_sha), its message closes nothing and
- // carries only the missing trailers. The title, description, scope and every earlier commit stay as they are;
+ // tree is its parent's, its parent the head Kinetic last wrote (pushed_sha), its message carries only the missing
+ // trailers except on Rayforce dev, which repeats the complete squash footer. The title, description, scope and every earlier commit stay as they are;
  // checks run again at the new head, as on any push, before automerge can merge it. Refused as stale, nothing
  // written, when the pull request is closed or merged or its branch or head is not pushed_sha; refused when the
  // credit cannot be verified (inherited). The commit is recorded (draft.credit_prepared) before the branch
@@ -755,16 +779,22 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    }
    if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)
     throw new Refused('stale',`${d.pull_url} is at ${(now.live??now.head??'nothing').slice(0,12)}${now.live!==now.head?` (its pull request at ${now.head.slice(0,12)})`:''}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: nothing was written`);
-   let credit:{login:string,account:number}[];
+   const subject=`Credit the writers of ${sources.map(n=>`#${n}`).join(', ')}, which this ${sel?'carries':'replaces'} (follow-up to #${d.number})`;
+   let credit:{login:string,account:number}[],squash:string|undefined;
    try{
     const want=await inherited(inst,d.repo,sources,sel?{open:true,heads:headsOf(sel),since:'its credit sources were recorded'}:{});
     const have=new Set<number>();
-    for(const c of await pullCommits(inst,d.repo,pullNo,now.pr)){
+    const commits=await pullCommits(inst,d.repo,pullNo,now.pr);
+    for(const c of commits){
      const t=trailersOf(record(c.commit)?.message);
      if('bad' in t)throw new Provenance(`Commit ${String(c.sha)} of ${d.pull_url} has a co-author trailer Kinetic did not write: ${t.bad}`);
      for(const p of t.people)have.add(p.account);
     }
     credit=want.filter(p=>!have.has(p.account));
+    if(credit.length&&(rayforceDev(d.repo,d.base)||rayforceDev(d.repo,now.pr.base?.ref))){
+     if(!d.published_rev)throw new PatchError('Rayforce dev: missing published revision');
+     squash=squashAppend(d,d.published_rev,coord.task(d.pull_task)!,now.pr,commits,want,subject);
+    }
    }catch(e){
     if(e instanceof Moved)throw new Refused('stale',`${e.message}. ${again}. Nothing was written`);
     if(e instanceof Provenance)throw new Refused('invalid',e.message);throw e;
@@ -790,11 +820,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    }
    const same=(a:{account:number}[],b:{account:number}[])=>a.map(p=>p.account).join()===b.map(p=>p.account).join();
    let made=prepared&&same(prepared.credited,credit)?prepared.sha:null;
+   // A prepared but unpushed commit may predate cumulative footers.
+   if(made&&squash&&record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${made}`)).body)?.message!==squash)made=null;
    if(!made){
     const parent=record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${d.pushed_sha}`,undefined,[200])).body);
     const tree=record(parent?.tree)?.sha;
     if(typeof tree!=='string')throw Error('Invalid commit response');
-    const message=[`Credit the writers of ${sources.map(n=>`#${n}`).join(', ')}, which this ${sel?'carries':'replaces'} (follow-up to #${d.number})`,'',
+    const message=squash??[subject,'',
      `Kinetic adds the co-authors of the pull requests this consolidation ${sel?'carries':'replaced'}, task ${d.pull_task}. No file changes.`,'',...credit.map(trailer)].join('\n');
     const sha=record((await call(inst,'POST',`/repos/${d.repo}/git/commits`,{message,tree,parents:[d.pushed_sha]})).body)?.sha;
     if(typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))throw Error('Invalid commit response');
@@ -1178,20 +1210,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   let message:string|undefined;
   if(rayforceDev(repo,d.base)||rayforceDev(repo,pr.base?.ref)){
    const original=coord.task(d.pull_task!)!;
-   if(pr.base?.ref!=='dev'||pr.head.sha!==now||typeof pr.title!=='string'||typeof pr.body!=='string')throw new PatchError('Rayforce dev: cannot verify the PR base, head, title or body');
-   const scope=scopeStored(original),notes=migrationNotes(d,n);
-   const expected=plus(coord.draftContributors(d.id,0,n),await inherited(inst,repo,supersededBy(original)));
-   const history=(await pullCommits(inst,repo,number,pr)).map(c=>{
-    const prior=c.commit?.message;
-    if(typeof prior!=='string'||!prior.trim())throw new PatchError('Rayforce dev: missing commit message');
-    const parsed=trailersOf(prior);
-    if('bad' in parsed)throw new PatchError(`Rayforce dev: malformed credit: ${parsed.bad}`);
-    return prior;
-   });
-   for(const prior of history)for(const note of breakingOf(prior,'history'))if(!notes.includes(note))notes.push(note);
    if(!people.length)throw new PatchError('Rayforce dev: missing revision writer credit');
-   message=commitMessage(t,pr.title,expected,notes,references(t,scope).body);
-   previewSquash(t,scope,pr.title,pr.body,[...history,message],notes,expected);
+   const extra=await inherited(inst,repo,supersededBy(original));
+   message=squashAppend(d,n,t,pr,await pullCommits(inst,repo,number,pr),extra);
   }
   const {sha:made}=await commit({...t,patch:rev.patch},inst,people,reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`,
    // The draft moved to a newer commit of its base since the branch was last written: the commit merges it, as git merge would.
