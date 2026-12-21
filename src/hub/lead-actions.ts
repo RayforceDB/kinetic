@@ -21,7 +21,7 @@ const steps={
 // lead-decides after a part of the issue merged (evidence): what is left is a decision, not a writer by default.
 const residual='Read the merged part and the unclaimed ACCEPT lines; give a scoped writer (item_give scope), plan it (item_plan), skip or defer it with why (backlog_decide), or close the issue.';
 // What keeps an approved draft from publication that no agent settles by itself (drafts.ts blockers).
-const leadBlockers=new Set(['approval-before-reopen','consolidation-unreviewed','verdict-unclear','verdict-missing','timeline-unread']);
+const leadBlockers=new Set(['approval-before-reopen','consolidation-unreviewed','verdict-unclear','verdict-missing','timeline-unread','publish-refused']);
 type Reason=keyof typeof steps;
 type Episode={id:number,since:number,acknowledged:boolean};
 type Source={repo:string,number:number,reason:Reason,detail:string,task?:number,plan?:number,head?:string|null,revision?:number|null,role?:string,stamp?:number,question?:number,

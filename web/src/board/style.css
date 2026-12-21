@@ -955,6 +955,15 @@ body { background: var(--bg); color: var(--ink); }
 .hold-bar .ic { color: var(--accent); flex: none; }
 .hold-bar.open input { flex: 1 1 220px; min-width: 0; }
 .hold-bar .error { flex-basis: 100%; margin: 0; }
+.draft-notes { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 6px; font-size: 0.8125rem; display: grid; gap: 6px; }
+.draft-notes p { margin: 0; }
+.draft-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 2px 0; }
+.draft-line code { flex-basis: 100%; overflow-wrap: anywhere; white-space: pre-wrap; }
+.draft-line.invalid .muted { color: var(--no); }
+.draft-notes-act, .draft-notes-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.draft-notes-preview input { flex: 1 1 240px; min-width: 0; }
+.draft-notes-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; flex-basis: 100%; }
+.draft-notes-side code { overflow-wrap: anywhere; white-space: pre-wrap; }
 .attention li { overflow-wrap: anywhere; }
 
 /* Rooms and attention (1.2.0): what is new but not for you is a quiet dot; a question's choices;
