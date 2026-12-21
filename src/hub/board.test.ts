@@ -1,4 +1,5 @@
 import {test,expect} from 'bun:test';
+import {graph} from './graph';
 import {codes} from '../shared/bus';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
 
@@ -318,5 +319,27 @@ test('project items: anyone lists them; maintainers and operators give and withd
   expect(await boards.anon.next('project.items')).toEqual({repo});
   await boards.anon.request('project.items',{repo});
   expect(reads()).toBe(2);
+ }finally{await h.stop()}
+});
+
+test('plans.list includes inherited gates without exposing private prerequisites',async()=>{
+ const {h,id,people}=await world();
+ try{
+  const g=graph(h.hub.store),item={repo,number:9},to=`${repo}#9`,from='octo/core#7';
+  const edge={kind:'blocks',why:'Needed first',by:'lead'};
+  g.link({...edge,from,to,condition:'pr_merged',base:'main'});
+  g.link({...edge,from:'octo/core#8',to}); // Legacy item links do not gate plans.
+  const step=h.db.insert('plan',{...item,role:'docs',args:'{}',why:'Document it',by:'lead',created_at:1,state:'planned'});
+  const ref=`plan:${step.id}`;
+  g.link({...edge,from:`task:${id}`,to:ref});
+  const list=async(session?:typeof people.boss)=>(await h.board(session)).request('plans.list',item);
+  expect(await list()).toEqual({plans:[]});
+  expect((await list(people.boss)).plans).toMatchObject([{ref,waits_for:[`task:${id}`,`item:${from}`]}]);
+  g.link({...edge,from:`task:${id}`,to,condition:'task_success'}); // Also inherited: show it only once.
+  const worker=await list(people.worker);
+  expect(worker.plans).toMatchObject([{ref,waits_for:[`task:${id}`,'private dependency']}]);
+  expect(JSON.stringify(worker)).not.toContain('octo/core');
+  h.db.update('plan',{id:step.id},{state:'refused',detail:`item:${from} closed without merging`});
+  expect(JSON.stringify(await list(people.worker))).not.toContain('octo/core');
  }finally{await h.stop()}
 });

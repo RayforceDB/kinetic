@@ -19,7 +19,7 @@ import {tokenName,tokenScope} from './tokens';
 import {decisions} from './decisions';
 import {stats} from './api';
 import {ci,oneOf} from './rdb';
-import {graph} from './graph';
+import {graph,itemOf as graphItem,planOf,planRef} from './graph';
 import type {Access,Who} from './access';
 import {backAfterMs,type Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
@@ -682,9 +682,25 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(!r)throw new Refused('invalid','plans.list takes {repo, number}');
    const room=itemRoom(r.repo,r.number);
    if(!rooms.canRead(person(p)??{kind:'anonymous'},room))return {plans:[]};
-   const held=kg.holders();
+   const w=who(p),access=options.access;
+   // A reader of the target may not see the prerequisite. Keep the step visibly blocked.
+   const canSee=(ref:string)=>{
+    const id=planOf(ref);
+    const item=id===null?graphItem(ref):db.get<{repo:string,number:number}>('plan',{id},{cols:['repo','number']});
+    if(item)return access?.seesItem(w,item.repo,item.number);
+    return ref.startsWith('task:')&&access?.seesTask(w,Number(ref.slice(5)));
+   };
    return {plans:db.find<{id:number,role:string,why:string,by:string,state:string,task:number|null,detail:string|null,created_at:number}>('plan',{repo:ci(r.repo),number:r.number},{order:'id',cols:['id','role','why','by','state','task','detail','created_at']})
-    .filter(x=>x.state==='planned'||x.state==='refused').map(x=>({...x,ref:`plan:${x.id}`,waits_for:held.get(`plan:${x.id}`)??[]}))};
+    .filter(x=>x.state==='planned'||x.state==='refused').map(x=>{
+     const ref=planRef(x.id),waits=new Set<string>();
+     let detail=x.detail;
+     for(const {status,path:[source]} of kg.dependencies(ref)){
+      const visible=canSee(source);
+      if(!visible&&detail?.includes(source))detail='Private dependency';
+      if(status!=='satisfied')waits.add(visible?source:'private dependency');
+     }
+     return {...x,detail,ref,waits_for:[...waits]};
+    })};
   }
   // What was recorded as decided (decisions.ts), in the rooms this viewer may read: the board's conversation with the lead.
   if(method==='decisions.list'){
