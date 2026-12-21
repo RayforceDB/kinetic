@@ -12,11 +12,11 @@ async function until(f:()=>boolean,ms=4000){const end=Date.now()+ms;while(!f()){
 const numbers=(e:any)=>e.top.map((x:any)=>x.number);
 
 // A clock the test moves, so that a week passes at once; timers stay real.
-async function world(idle:Record<string,number>={},o:{lead?:boolean}={}){
+async function world(idle:Record<string,number>={},o:{lead?:boolean,now?:()=>number}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo});
  let ahead=0;
- const h=await startHub({fake:gh,autofill:true,now:()=>Date.now()+ahead,backlog:{refreshMs:0,minMs:0},idle:{delayMs:5,quietMs:0,lowMs:0,askMs:0,minuteMs:1000,leadWaitMs:60_000,graceMs:60_000,...idle}});
+ const h=await startHub({fake:gh,autofill:true,now:()=>(o.now??Date.now)()+ahead,backlog:{refreshMs:0,minMs:0},idle:{delayMs:5,quietMs:0,lowMs:0,askMs:0,minuteMs:1000,leadWaitMs:60_000,graceMs:60_000,...idle}});
  for(const r of ['triage','fix','review'])h.hub.coord.defineRole(r,`The ${r} role.`);
  const token=createToken(h.db,'morsel',Date.now(),'lead');
  const lead=o.lead===false?null:await h.connect(token);
@@ -120,7 +120,8 @@ test('an answer that decides nothing is refused with why, and the others of the 
 });
 
 test('the lead stays silent: after its wait the hub gives the routine entries, and those only the lead may give do not hold their slots',async()=>{
- const {gh,h,issue}=await world({leadWaitMs:400,minuteMs:1000});
+ const start=Date.now();
+ const {h,issue,pass}=await world({leadWaitMs:400},{now:()=>start});
  try{
   // Ten issues of people whose triage gave PATHS but no ACCEPT come first and are the lead's; one agent is free.
   for(let n=10;n<20;n++){
@@ -133,8 +134,11 @@ test('the lead stays silent: after its wait the hub gives the routine entries, a
   // One question about all of them, though one slot is free.
   expect(asks(h)[0]).toMatchObject({free:1,ask:{entries:11}});
   expect(asks(h)[0].top[0].not_autofilled).toBe('no-accept');
-  await Bun.sleep(150);
+  pass(399);
+  await h.hub.idleWatch.check();
   expect(events(h,'action.autofill')).toEqual([]);
+  pass(1);
+  // Only the watcher scheduled at 399 ms should wake the hub at the deadline.
   await until(()=>events(h,'action.autofill').length===1);
   expect(events(h,'action.autofill')[0]).toMatchObject({number:50,role:'triage'});
  }finally{await h.stop()}
