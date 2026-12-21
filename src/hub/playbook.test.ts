@@ -11,7 +11,9 @@ test('the lead hears its playbook on connecting and from guide: catalog, instruc
   const lead=createToken(h.db,'morsel',Date.now(),'lead');
   const init=await h.mcp(lead,'initialize',{protocolVersion:'2025-06-18'});
   const said:string=init.result.instructions;
-  for(const words of ['@lead','triage first','trivial: true','one result per role per revision','RAN/CHECKED','overlaps','draft_publish','why','never more work on items already in flight','idle agents are fine','ask','never replace it','proposal the operators decide','project_set','pr_hold','Never post a GitHub comment asking to hold','findings-unresolved'])
+  for(const words of ['@lead','triage first','trivial: true','one result per role per revision','RAN/CHECKED','overlaps','draft_publish','why','never more work on items already in flight','idle agents are fine','ask','never replace it','proposal the operators decide','project_set','pr_hold','Never post a GitHub comment asking to hold','findings-unresolved',
+   // At a drain (#141): what the default lead reads and acks.
+   'An empty backlog is not an empty lead queue','hub.idle carries lead_actions {open, new}','hub.reconcile','#lead/follow-ups/owner/repo','lead_actions {ack: id}','Never give work just because agents are free'])
    expect(said.toLowerCase()).toContain(words.toLowerCase());
   for(const r of catalog)expect(said).toContain(`- ${r.name} (${r.kind}):`);
   const g=await h.tool(lead,'guide');
@@ -26,5 +28,6 @@ test('the lead hears its playbook on connecting and from guide: catalog, instruc
   expect(desc('draft_publish')).toContain('RAN/CHECKED');
   expect(desc('pr_hold')).toContain('never with a GitHub comment');
   expect(desc('item_comment')).toContain('Not to hold a merge');
+  expect(desc('lead_actions')).toContain('hub.reconcile');
  }finally{await h.stop()}
 });

@@ -15,10 +15,17 @@ const steps={
  'held-green':'Verify pr_status and the hold reason; ask the holder to release or explain the wait.',
  'plan-refused':'Inspect the refusal and replace the plan if still needed.',
  'no-eligible-node':'Restore a compatible worker or correct the task requirements.',
+ 'hold-overtaken':'Check the held draft against the default branch as it is now, then release it, give a round that brings it up (draft_round), or keep the hold and say why.',
+ 'draft-blocked':'Check the approved draft against the default branch as it is now and settle what keeps it from publication (a review, a waiver, a consolidation), or give a round that brings it up.',
 };
+// lead-decides after a part of the issue merged (evidence): what is left is a decision, not a writer by default.
+const residual='Read the merged part and the unclaimed ACCEPT lines; give a scoped writer (item_give scope), plan it (item_plan), skip or defer it with why (backlog_decide), or close the issue.';
+// What keeps an approved draft from publication that no agent settles by itself (drafts.ts blockers).
+const leadBlockers=new Set(['approval-before-reopen','consolidation-unreviewed','verdict-unclear','verdict-missing','timeline-unread']);
 type Reason=keyof typeof steps;
 type Episode={id:number,since:number,acknowledged:boolean};
-type Source={repo:string,number:number,reason:Reason,detail:string,task?:number,plan?:number,head?:string|null,revision?:number|null,role?:string,stamp?:number,question?:number};
+type Source={repo:string,number:number,reason:Reason,detail:string,task?:number,plan?:number,head?:string|null,revision?:number|null,role?:string,stamp?:number,question?:number,
+ evidence?:Record<string,unknown>};
 
 // Read only evidence the hub actually has. In particular a closed vertex is not proof
 // of a merge. Keep this adapter separate from the graph's scheduling semantics.
@@ -90,6 +97,26 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    const key=JSON.stringify([ref,reason,head,d?.id,revision,a.task,a.plan,a.stamp]);
    pending.set(key,{...a,head,revision});
   }
+  // An approved draft that is not published (held, or blocked by what only the lead or a person settles) and that
+  // something overtook: a merge into the default branch changing its files (draft.behind) at its latest revision
+  // after the hold, or for a hold a newer revision. Unchanged since, it waits and is not listed. stamp: the newest
+  // such merge, so each new one is an episode of its own.
+  function overtaken(repo:string,number:number,hold:{at:number}|null,why:string){
+   const d=liveDraft(db,repo,number);
+   if(!d||d.state!=='open')return;
+   const last=latestRevision(db,d.id);
+   if(!last||!db.exists('task',{credit_selection:null,draft:d.id,draft_rev:last.n,parent:null,state:'done',verdict:'approve',stale_at:null}))return;
+   const since=hold?.at??last.created_at;
+   const merges=db.find<{seq:number,data:string}>('event',{type:'draft.behind',subject:`${d.repo}#${d.number}`,ts:gt(since)},{order:'seq',cols:['seq','data']})
+    .map(e=>({seq:e.seq,...JSON.parse(e.data)})).filter(e=>e.draft===d.id&&e.revision===last.n);
+   const revised=!!hold&&last.created_at>hold.at;
+   if(!merges.length&&!revised)return;
+   const m=merges.at(-1);
+   const after=hold?'after the hold':`after revision ${last.n}`;
+   const evidence={draft:d.id,revision:last.n,...merges.length?{merged:merges.map(e=>e.merged?.number).filter(Number.isSafeInteger),files:[...new Set(merges.flatMap(e=>e.files??[]))].slice(0,20)}:{},...revised?{revised_after_hold:true}:{}};
+   add({repo,number,reason:hold?'hold-overtaken':'draft-blocked',revision:last.n,stamp:m?.seq??0,evidence,
+    detail:`revision ${last.n} of its draft is approved and ${hold?'held':'blocked'} (${why.length>240?why.slice(0,239)+'…':why}); ${m?`#${m.merged?.number} merged ${after} and changes ${(m.files??[]).slice(0,5).join(', ')}`:`revision ${last.n} came ${after}`}`});
+  }
   const unknown=new Set<Ref>();
   for(const a of report.accounted){
    const {repo,number,reason,detail}=a;
@@ -103,6 +130,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
       add({repo,number,reason:why,detail:q.data.text,question:q.seq});
     }
    }
+   if(reason==='draft'&&a.blockers?.length&&a.blockers.every(b=>leadBlockers.has(b)))overtaken(repo,number,null,a.detail);
    if(reason==='lead-decides'||reason==='fixed-elsewhere'||reason==='out-of-rounds'){
     if(a.head!==undefined){
      // Failed reads retain the previous status. Never relabel that decision
@@ -110,7 +138,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      const current=db.get<{head:string|null}>('item',{repo:ci(repo),number:a.ref??number})?.head;
      if(!a.head||current&&current!==a.head)continue;
     }
-    add({repo,number,reason,detail,head:a.head});
+    add({repo,number,reason,detail,head:a.head,...a.evidence?{evidence:a.evidence}:{}});
    }
   }
   for(const t of live)if(t.state==='open'){
@@ -124,6 +152,8 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   }
   for(const h of db.find<{repo:string,number:number,why:string,at:number}>('pr_hold',{})){
    const {repo,number}=h;
+   // A draft hold (draft_hold, under the issue's number) on an approved draft that something overtook since.
+   overtaken(repo,number,h,h.why);
    const row=db.get<{status:string}>('pr_state',{repo:ci(repo),number});
    if(!row)continue;
    const s=JSON.parse(row.status);
@@ -141,13 +171,15 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    return Array.from(pending,([key,a])=>{
     const {repo,number,reason}=a,room=itemRoom(repo,number);
     const root=a.plan?planRef(a.plan):itemRef(repo,number);
-    const action={...a,owner:'lead',next:steps[reason],upstream:upstream(store,root)};
+    const action={...a,owner:'lead',next:a.reason==='lead-decides'&&a.evidence?residual:steps[reason],upstream:upstream(store,root)};
     let episode=active.get(key)?.episode;
     if(!episode){
      const e=emit('hub.actionable',root,{key,since:now,...action});
      episode={id:e.seq,since:now,acknowledged:false};updated.set(key,{episode,decision:decision(a)});
      // plans already directs its refusal; prs directs the transition to only a lead hold.
-     const told=reason==='held-green'&&eventsOf(db,{type:'room.message',subject:room}).some(m=>m.data.hold_at===a.stamp&&m.data.head===a.head);
+     const told=reason==='held-green'&&eventsOf(db,{type:'room.message',subject:room}).some(m=>m.data.hold_at===a.stamp&&m.data.head===a.head)
+      // draft.behind told the lead of that merge in this room already.
+      ||(reason==='hold-overtaken'||reason==='draft-blocked')&&!!a.stamp;
      if(!a.question&&!told&&!a.plan){
       createRoom(emit,store,room,false);
       emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,action:e.seq,
@@ -177,7 +209,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
  }
  const off=store.listen(e=>{
   if(!/^(task|node|project|role|plan|item|pr|draft|graph|backlog|room)\./.test(e.type)||
-   /^(task\.(journal|usage|checkpoint|instructed)|room\.created)$/.test(e.type)||e.data?.action&&e.type==='room.message')return;
+   /^(task\.(journal|usage|checkpoint|instructed)|room\.created)$/.test(e.type)||(e.data?.action||e.data?.reconcile)&&e.type==='room.message')return;
   generation++;schedule(1500);
  });
  schedule(1500);
