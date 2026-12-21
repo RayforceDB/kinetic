@@ -56,12 +56,18 @@ const strip=(p:string,prefix:'a/'|'b/')=>{const u=unquote(p.trim());if(u==='/dev
 export function parsePatch(text:string):FilePatch[]{
  const lines=text.split('\n');
  if(lines.at(-1)==='')lines.pop();
+ // A text that does not end with a newline ends in a record cut short, or in a last line that lost
+ // only its newline. A hunk's added, removed or context line there is refused, not completed with a
+ // newline; a no-newline marker or a binary literal's last line keeps reading. A cut that falls
+ // exactly between records is caught only by the hunk counts, not here.
+ const unterminated=text.length>0&&!text.endsWith('\n')?lines.length-1:-1;
  const files:FilePatch[]=[];
  let f:FilePatch|null=null,hunk:Hunk|null=null,remainingOld=0,remainingNew=0;
  for(let i=0;i<lines.length;i++){
   const line=lines[i]!;
   if(hunk&&(remainingOld>0||remainingNew>0)){
    const c=line[0];
+   if(i===unterminated&&(c===' '||c==='-'||c==='+'))throw new PatchError('Truncated hunk: its last line has no newline');
    if(c===' '||line===''){hunk.lines.push(' '+line.slice(1));remainingOld--;remainingNew--;continue}
    if(c==='-'){hunk.lines.push(line);remainingOld--;continue}
    if(c==='+'){hunk.lines.push(line);remainingNew--;continue}
