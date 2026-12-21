@@ -122,3 +122,31 @@ test('patchPaths: the paths a patch names, from its headers, binaries skipped an
  expect(patchPaths('diff --git a/a b.md b/a b.md\n--- a/a b.md\t\n+++ b/a b.md\t\n@@ -1 +1 @@\n-x\n+y\n')).toEqual(['a b.md']);
  expect(patchPaths('diff --git a/old name.md b/new name.md\nsimilarity index 100%\nrename from old name.md\nrename to new name.md\n')).toEqual(['old name.md','new name.md']);
 });
+
+// Git's own output (git diff --binary) for f: "old\n" to "new\n" and to "new" (#134).
+const toLF='diff --git a/f b/f\nindex 3367afd..3e75765 100644\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n';
+const toNoLF='diff --git a/f b/f\nindex 3367afd..3e5126c 100644\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n';
+const oldF=async(p:string)=>p==='f'?{content:'old\n',mode:'100644'}:null;
+
+test('applies complete Git diffs to and from a final newline exactly',async()=>{
+ expect(await applyPatch(toLF,oldF)).toEqual([{path:'f',from:'f',mode:'100644',content:'new\n'}]);
+ expect(await applyPatch(toNoLF,oldF)).toEqual([{path:'f',from:'f',mode:'100644',content:'new'}]);
+ // A final no-newline marker that lacks only its own newline is still the marker.
+ expect(await applyPatch(toNoLF.slice(0,-1),oldF)).toEqual([{path:'f',from:'f',mode:'100644',content:'new'}]);
+ expect(await applyPatch('',oldF)).toEqual([]);
+});
+
+test('refuses a hunk record cut before its newline instead of completing it',async()=>{
+ const clipped=[toLF.slice(0,toLF.indexOf('+new')+3),toNoLF.slice(0,toNoLF.indexOf('+new')+3),toNoLF.slice(0,toNoLF.indexOf('+new')+4),
+  toLF.slice(0,toLF.indexOf('-old')+4),'diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-old\n+new\n tw'];
+ for(const patch of clipped){
+  let error:unknown=null,changes:unknown=null;
+  try{changes=await applyPatch(patch,async p=>p==='f'?{content:'old\ntwo\n',mode:'100644'}:null)}catch(e){error=e}
+  expect(changes).toBeNull();
+  expect(error).toBeInstanceOf(PatchError);
+  expect((error as Error).message).toStartWith('Truncated hunk');
+  let contained:unknown=null;
+  try{contained=await patchContained(patch,async()=>({content:'ne\n'}))}catch(e){contained=e}
+  expect(contained).toBeInstanceOf(PatchError);
+ }
+});
