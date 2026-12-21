@@ -3,7 +3,31 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.12
+
+- **Migration: partial scope for corrected legacy pull requests (#118).** An operator can
+  record a corrected legacy PR as `part` with `task_scope_correct` by supplying
+  its current or merged `head` and a `review` approving that head with RAN or
+  CHECKED evidence after the last correction. A new push blocks the draft again
+  until the new head is reviewed and recorded. The audit includes `head`,
+  `review` and `mode`. Approval of a lead proposal fails if the head, corrections
+  or review changed, even for an uncorrected legacy PR.
+  After upgrading, the hub refuses approval of scope proposals still pending
+  from 1.11.11 or earlier as stale. No scope changes. Ask the lead to submit
+  a new proposal even if the PR has not changed.
+
+- **Migration: nodes reject lossy workspace diffs (#131).** Upgrade each node
+  to enable this protection. Nodes reject text diffs with invalid UTF-8, even
+  in context or removed lines when editing or deleting an existing file.
+  Convert the file to UTF-8 or mark it binary in `.gitattributes` so Git
+  sends a binary patch. A refused final capture fails the attempt. A stop still
+  yields; check the journal for unsaved edits and the last checkpoint sent.
+
+- **Migration: the hub rejects incomplete hunk lines (#134).** The hub now
+  refuses to publish a stored patch if its final added, removed or context
+  line lacks a newline. Previously it supplied one. Git’s
+  no-newline marker, binary patches and empty patches still work. This check
+  cannot detect every cut between complete records.
 
 - **Whole task patches can be read past the 200,000-character preview (#130).**
   `task_patch_read {id, digest?, offset?, limit?}` (operator and lead tokens,
@@ -14,8 +38,8 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   are refused once the patch changed; compacted patches, unknown tasks and
   bad ranges are refused too. It only reads. `task_get` and
   `kinetic://tasks/{id}` keep their preview. The digest covers the bytes
-  the hub stores: a text file that is not valid UTF-8 was already changed
-  when its node stored the patch. HUB.md, Reading a whole patch, has the
+  the hub stores: it cannot recover bytes already changed
+  by an older node before storage. HUB.md, Reading a whole patch, has the
   client steps.
 
 ## 1.11.11
