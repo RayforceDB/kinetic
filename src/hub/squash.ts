@@ -72,9 +72,16 @@ export const breakingTrailer=(text:string)=>`BREAKING CHANGE: ${text}`;
 export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
 
 export const rayforceDev=(repo:string,base:string|null)=>repo.toLowerCase()==='rayforcedb/rayforce'&&base==='dev';
-export function raySubject(t:Task,scope:Scope){
+const conventional=/^(?:fix|feat|docs|test|refactor|perf|build|ci|chore|style|revert)(?:\([^()]+\))?(!)?: \S/;
+export function raySubject(t:Task,scope:Scope,format:'current'|'legacy'='current'){
  const type=scope.partial&&scope.what==='Tests'?'test':scope.partial&&scope.what.startsWith('Docs')?'docs':'fix';
  const description=neutralTitle(t.title.replace(/\s+/g,' ').trim());
+ // Only a full issue may supply the type. Check the final text: neutralization can
+ // break a prefix and truncation can cut off the description after a long scope.
+ if(format==='current'&&t.kind==='issue'&&!scope.partial){
+  const subject=description.slice(0,200).trimEnd(),match=conventional.exec(subject);
+  if(match&&!match[1])return subject; // Never inherit a breaking marker from GitHub.
+ }
  return `${type}: ${description}`.slice(0,200).trimEnd();
 }
 
@@ -93,7 +100,8 @@ export function previewSquash(t:Task,scope:Scope,title:string,body:string,messag
  const subject=single?first:title;
  const message=single?rest.join('\n').trim():messages.map(m=>`* ${m}`).join('\n\n');
  const fail=(why:string)=>{throw new PatchError(`Rayforce dev squash: ${why}`)};
- if(!/^(?:fix|feat|docs|test|refactor|perf|build|ci|chore|style|revert)(?:\([^()]+\))?!?: \S/.test(subject)||/[\r\n]/.test(subject))fail('use a conventional subject (type: description)');
+ const match=conventional.exec(subject);
+ if(!match||/[\r\n]/.test(subject))fail('use a conventional subject (type: description)');
  if(title!==subject)fail('PR title must match the single commit subject');
  const link=references(t,scope).body;
  const text=[subject,body,message].join('\n');
@@ -101,7 +109,7 @@ export function previewSquash(t:Task,scope:Scope,title:string,body:string,messag
  const other=scope.partial?text:text.replaceAll(link,'');
  if(neutralTitle(other)!==other)fail(`unexpected closing directive; expected ${link}`);
  const footer=message.trim().split(/\n[ \t]*\n/).at(-1)!.split('\n');
- if(/^[a-z]+(?:\([^()]+\))?!: /.test(subject)&&!notes.length)fail('supply BREAKING CHANGE: <migration text>');
+ if(match?.[1]&&!notes.length)fail('supply BREAKING CHANGE: <migration text>');
  for(const note of notes)if(!footer.includes(breakingTrailer(note)))fail('missing BREAKING CHANGE migration text in final paragraph');
  if(!body.startsWith(link)||!footer.includes(link))fail(`expected scope linkage: ${link}`);
  if(!people.length)fail('missing writer credit');
