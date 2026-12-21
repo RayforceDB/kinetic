@@ -1,9 +1,11 @@
+import {breakingOf,breakingTrailer,trailer,rayforceDev,previewSquash,raySubject,commitMessage} from './squash';
+export {breakingOf,breakingTrailer,trailer} from './squash';
 import {createRoom,ensureRoom,itemOf,itemRoom,textLimit} from './rooms';
 import {ci,gt,like,oneOf} from './rdb';
 import {GitHubError,type GitHubApp} from './github-app';
 import {clip,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,patchContained,PatchError} from './patch';
-import {references,scopeKey,scopeOf,type Scope} from './scope';
+import {references,scopeKey,scopeStored,scopeOf,type Scope} from './scope';
 import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewhere';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
@@ -49,20 +51,6 @@ export const branchName=(id:number)=>`kinetic/task-${id}`;
 // result their agent shares. GitHub's own credit is the Co-authored-by trailer.
 const profile=(login:string)=>`[${login}](https://github.com/${login})`;
 const credit=(people:{login:string}[])=>people.length?people.map(p=>profile(p.login)).join(', '):'Kinetic contributors';
-// A writer's report says what its change breaks for users: each BREAKING CHANGE: line (plain or in Markdown), at most
-// three, each one line of at most 500 characters, for the commit's footer, where release notes read them.
-export function breakingOf(output:string|null|undefined):string[]{
- const out:string[]=[];
- for(const line of String(output??'').split('\n')){
-  const m=/^\s*(?:[-*>]\s*)?(?:\*\*|__)?BREAKING[ -]CHANGE(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.+?)\s*$/.exec(line);
-  const raw=m?.[1]?.trim(),text=(raw&&/^`[^`]+`$/.test(raw)?raw.slice(1,-1):raw)?.replace(/\s+/g,' ').trim();
-  if(text&&!out.includes(text))out.push(text.slice(0,500));
-  if(out.length>=3)break;
- }
- return out;
-}
-export const breakingTrailer=(text:string)=>`BREAKING CHANGE: ${text}`;
-export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 // Why inherited credit (the co-authors of the pull requests a consolidation replaces) cannot be verified: a
 // commit Kinetic's App did not write or GitHub did not verify, a trailer no attempt on the hub accounts for,
@@ -232,7 +220,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // The task's patch as one commit on parent (whose tree is baseTree), crediting every contributor.
  // subject: the first line of its message (references in scope.ts), never a closing keyword it did not mean.
  // merged: a second parent, the commit of the base branch whose tree baseTree is (a merge commit).
- async function commit(t:Task,inst:number,people:{login:string,account:number}[],files:ReturnType<typeof reader>,parent:string,baseTree:string,subject:string,merged?:string){
+ async function commit(t:Task,inst:number,people:{login:string,account:number}[],files:ReturnType<typeof reader>,parent:string,baseTree:string,subject:string,merged?:string,message=commitMessage(t,subject,people)){
   const repo=t.repo;
   const changes=await applyPatch(t.patch,files(baseTree));
   if(!changes.length)throw new PatchError('The patch changes nothing');
@@ -245,11 +233,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    items.push({path:c.path,mode:c.mode,type:'blob',sha:blob?.sha});
   }
   const newTree=record((await call(inst,'POST',`/repos/${repo}/git/trees`,{base_tree:baseTree,tree:items})).body);
-  const message=[subject.slice(0,200),'',
-   `Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',...breakingOf(t.output).map(breakingTrailer),...people.map(trailer)].join('\n');
   const made=record((await call(inst,'POST',`/repos/${repo}/git/commits`,{message,tree:newTree?.sha,parents:[parent,...merged?[merged]:[]]})).body)?.sha;
   if(typeof made!=='string'||!/^[0-9a-f]{40}$/.test(made))throw Error('Invalid commit response');
-  return made;
+  return {sha:made,tree:newTree?.sha};
  }
 
  // A pull request task's patch, as a correction of that pull request: one commit appended to its branch,
@@ -321,7 +307,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(!sha){
    const {tree}=await commitAt(inst,repo,t.ref);
    // A correction follows up on its pull request: the title it quotes ("Fix #5: ...") must not close #5 again.
-   const created=await commit(t,inst,people,reader(inst,repo),t.ref,tree,references(t,{partial:false}).subject);
+   const {sha:created}=await commit(t,inst,people,reader(inst,repo),t.ref,tree,references(t,{partial:false}).subject);
    current();
    store.write(emit=>{
     db.update('task',{id:t.id},{correction_sha:created,correction:'pending'});
@@ -398,18 +384,59 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }
  }
 
+ // A cumulative revision can include several reports. Carry earlier declarations
+ // forward: only the last paragraph of the last commit survives as trailers.
+ function migrationNotes(d:Draft,n:number){
+  const notes=new Set<string>();
+  for(let i=1;i<=n;i++){
+   const rev=revisionAt(db,d.id,i),writer=rev&&coord.task(rev.task);
+   if(!writer||writer.attempts!==rev!.attempt)throw new PatchError(`Rayforce dev: cannot verify revision ${i}'s migration report`);
+   const author=coord.attempt(writer.id,rev!.attempt);
+   if(!author?.login||!author.account)throw new PatchError(`Rayforce dev: missing writer credit for revision ${i}`);
+   for(const note of breakingOf(writer.output,true))notes.add(note);
+  }
+  return [...notes];
+ }
+
  async function openPull(t:Task,inst:number,people:{login:string,account:number}[],force:boolean,scope:Scope,extra:string[]=[]):Promise<{url:string,fresh:boolean,residual:boolean,sha:string|null}>{
   const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!,refs=references(t,scope);
   const existing=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=1`);
   const found=Array.isArray(existing.body)?record(existing.body[0]):null;
   const sha40=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v)?v:null;
-  if(typeof found?.html_url==='string')return {url:found.html_url,fresh:false,residual:scope.partial&&await closes(t,inst,found),sha:sha40(record(found.head)?.sha)};
   let target=t.target??t.base;
   if(!target)target=record((await call(inst,'GET',`/repos/${repo}`)).body)?.default_branch;
   if(typeof target!=='string')throw Error('No branch to open the pull request against');
+  const ray=t.kind==='issue'&&rayforceDev(repo,target);
+  if(!ray&&typeof found?.html_url==='string')return {url:found.html_url,fresh:false,residual:scope.partial&&await closes(t,inst,found),sha:sha40(record(found.head)?.sha)};
   const ref=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);
   const residual=ref.status===200&&scope.partial&&await closes(t,inst,null,ref);
   let sha=ref.status===200?sha40(record(record(ref.body)?.object)?.sha):null;
+  const title=ray?raySubject(t,scope):refs.title.slice(0,250);
+  const body=[refs.body,'',`Proposed by the coding agents of ${credit(people)} through Kinetic (task ${t.id}, role ${t.role}). Review it like any contribution.`,'',
+   ...residual?['Its commit, made by an earlier attempt, still has a closing keyword for the issue: reword it when merging (squash), or the issue will close.','']:[],
+   ...extra.length?[...extra,'']:[],
+   marker(t.id)].join('\n');
+  let message:string|undefined;
+  if(ray){
+   const d=drafts?.publishing(t),rev=d&&db.get<{n:number}>('draft_revision',{draft:d.id,task:t.id},{order:[['n','desc']],cols:['n']});
+   if(d&&!rev)throw new PatchError('Rayforce dev: cannot verify the publishing revision');
+   const notes=d&&rev?migrationNotes(d,rev.n):breakingOf(t.output,true);
+   if(d&&rev&&!coord.draftContributors(d.id,0,rev.n).length)throw new PatchError('Rayforce dev: missing draft writer credit');
+   message=commitMessage(t,title,people,notes,refs.body);
+   previewSquash(t,scope,title,body,[message],notes,people);
+   if(ref.status===200){
+    const c=sha&&record((await call(inst,'GET',`/repos/${repo}/git/commits/${sha}`)).body);
+    const prepared=eventsOf(db,{subject:String(t.id),type:'task.proposal_prepared'}).at(-1)?.data;
+    if(!c||!prepared||prepared.attempt!==t.attempts||prepared.sha!==sha||!sha40(prepared.tree)||prepared.tree!==c.tree?.sha||
+     c.message!==message||c.parents?.length!==1||c.parents[0].sha!==t.ref)
+     throw new PatchError('Rayforce dev: existing branch does not match the reviewed tree, squash message, credits or base; give a new revision');
+   }
+   if(typeof found?.html_url==='string'){
+    if(!sha||found.head?.sha!==sha||found.base?.ref!==target||found.title!==title||found.body!==body)
+     throw new PatchError('Rayforce dev: existing PR does not match the reviewed title, body or head');
+    return {url:found.html_url,fresh:false,residual:false,sha};
+   }
+  }
   if(ref.status===404){
    const files=reader(inst,repo);
    const {sha:parent,tree:baseTree}=await commitAt(inst,repo,t.ref);
@@ -428,15 +455,15 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      if(contained)throw new Skipped('already-applied',`${target} at ${head.slice(0,12)} already has every change of the patch`);
     }
    }
-   const made=await commit(t,inst,people,files,parent,baseTree,refs.subject);
+   const {sha:made,tree}=await commit(t,inst,people,files,parent,baseTree,refs.subject,undefined,message);
+   // Persist before the ref write: either that response or PR creation can be lost.
+   if(ray){
+    if(!sha40(tree))throw Error('Invalid proposed tree');
+    store.write(emit=>emit('task.proposal_prepared',String(t.id),{attempt:t.attempts,sha:made,tree},false));
+   }
    await call(inst,'POST',`/repos/${repo}/git/refs`,{ref:`refs/heads/${branch}`,sha:made});
    sha=made;
   }
-  const title=refs.title.slice(0,250);
-  const body=[refs.body,'',`Proposed by the coding agents of ${credit(people)} through Kinetic (task ${t.id}, role ${t.role}). Review it like any contribution.`,'',
-   ...residual?['Its commit, made by an earlier attempt, still has a closing keyword for the issue: reword it when merging (squash), or the issue will close.','']:[],
-   ...extra.length?[...extra,'']:[],
-   marker(t.id)].join('\n');
   const pull=record((await call(inst,'POST',`/repos/${repo}/pulls`,{title,head:branch,base:target,body})).body);
   if(typeof pull?.html_url!=='string')throw Error('Invalid pull request response');
   return {url:pull.html_url,fresh:ref.status===404,residual,sha};
@@ -1032,9 +1059,28 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} is at ${now.slice(0,12)}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: someone pushed meanwhile, and Kinetic does not overwrite it`);
   }
   const {tree}=await commitAt(inst,repo,d.base_ref);
-  const made=await commit({...t,patch:rev.patch},inst,coord.draftContributors(d.id,d.published_rev??0,n),reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`,
+  const people=coord.draftContributors(d.id,d.published_rev??0,n);
+  let message:string|undefined;
+  if(rayforceDev(repo,d.base)||rayforceDev(repo,pr.base?.ref)){
+   const original=coord.task(d.pull_task!)!;
+   if(pr.base?.ref!=='dev'||pr.head.sha!==now||typeof pr.title!=='string'||typeof pr.body!=='string')throw new PatchError('Rayforce dev: cannot verify the PR base, head, title or body');
+   const scope=scopeStored(original),notes=migrationNotes(d,n);
+   const expected=plus(coord.draftContributors(d.id,0,n),await inherited(inst,repo,supersededBy(original)));
+   const history=(await pullCommits(inst,repo,number,pr)).map(c=>{
+    const prior=c.commit?.message;
+    if(typeof prior!=='string'||!prior.trim())throw new PatchError('Rayforce dev: missing commit message');
+    const parsed=trailersOf(prior);
+    if('bad' in parsed)throw new PatchError(`Rayforce dev: malformed credit: ${parsed.bad}`);
+    return prior;
+   });
+   for(const prior of history)for(const note of breakingOf(prior,'history'))if(!notes.includes(note))notes.push(note);
+   if(!people.length)throw new PatchError('Rayforce dev: missing revision writer credit');
+   message=commitMessage(t,pr.title,expected,notes,references(t,scope).body);
+   previewSquash(t,scope,pr.title,pr.body,[...history,message],notes,expected);
+  }
+  const {sha:made}=await commit({...t,patch:rev.patch},inst,people,reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`,
    // The draft moved to a newer commit of its base since the branch was last written: the commit merges it, as git merge would.
-   revisionAt(db,d.id,d.published_rev??0)?.base_ref===d.base_ref?undefined:d.base_ref);
+   revisionAt(db,d.id,d.published_rev??0)?.base_ref===d.base_ref?undefined:d.base_ref,message);
   store.write(()=>db.update('draft',{id:d.id},{pending_sha:made,pending_rev:n,updated_at:store.now()}));
   const moved=await call(inst,'PATCH',`/repos/${repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422]);
   if(moved.status===200||moved.status===201||await at()===made)return landed(made);
@@ -1174,7 +1220,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(!now||now.id!==d.id||now.state!=='published')throw new Refused('invalid','The draft changed during publication');
    if((now.published_rev??0)>=last.n)return null;
    try{return await pushRevision(now,last.n,inst)}
-   catch(e){if(e instanceof GitHubError||e instanceof PatchError)throw new Refused('invalid',`Revision ${last.n} was not pushed: ${e.message}`);throw e}
+   catch(e){if(e instanceof GitHubError||e instanceof PatchError||e instanceof Provenance)throw new Refused('invalid',`Revision ${last.n} was not pushed: ${e.message}`);throw e}
   });
   if(!done)return {repo:d.repo,number,revision:last.n,published:true,already:true,pull_url:d.pull_url};
   store.write(emit=>emit('draft.publishing',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:last.n,task:last.task,why,by,sha:done.sha},false));

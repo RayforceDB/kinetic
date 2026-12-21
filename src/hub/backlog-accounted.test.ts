@@ -260,3 +260,64 @@ test('a chain whose bottom conflicts with the project\'s branch, its tip ready a
   expect(a[27].detail).toContain('stacked on #25, which conflicts with main');
  }finally{await h.stop()}
 });
+
+test('lead_actions: zero capacity and empty backlog; receipt and restart preserve the same directed episode',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  issue(gh,1,'Crash');
+  h.db.insert('task',{repo,kind:'issue',number:1,ref:'main',role:'triage',title:'t',state:'abandoned',created_at:Date.now(),ended_at:Date.now()});
+  await h.hub.start();
+  expect((await h.tool(lead,'backlog',{})).entries).toEqual([]);
+  const wakes=()=>h.hub.store.since(0).filter(e=>e.type==='room.message'&&e.data.action);
+  const {actions}=await h.tool(lead,'lead_actions',{});
+  expect(actions).toMatchObject([{number:1,reason:'lead-decides',owner:'lead',age_ms:expect.any(Number),next:expect.any(String),acknowledged:false}]);
+  const id=actions[0].id;
+  expect(wakes().map(e=>e.data)).toMatchObject([{mentions:['lead'],action:id}]);
+  expect((await h.tool(lead,'lead_actions',{ack:id})).actions[0].acknowledged).toBe(true);
+  h.hub.actions.stop();
+  const {leadActions}=await import('./lead-actions');
+  const restarted=leadActions(h.hub.store,h.hub.coord,h.hub.backlog,()=>{});
+  try{expect(await restarted.list()).toMatchObject([{id,acknowledged:true}]);expect(wakes()).toHaveLength(1)}finally{restarted.stop()}
+ }finally{await h.stop()}
+});
+
+test('lead_actions: immediate writer handoff, disconnect and reconnect; busy is not ineligible',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  issue(gh,1,'Crash');await h.hub.start();
+  const list=()=>h.hub.actions.list();
+  const worker=await h.connect(h.pairNode({login:'frank',id:9}));
+  const ready=(agents:number)=>worker.request('ready',{agents,projects:'all'});
+  await ready(1);
+  h.hub.coord.open({repo,kind:'issue',number:2,ref:'a'.repeat(40),base:'main',role:'fix',title:'busy',authorId:5});
+  await worker.next('task.assign');
+  h.db.insert('task',{repo,kind:'issue',number:1,ref:'main',role:'review',title:'review',state:'done',created_at:Date.now(),ended_at:Date.now()});
+  const t=h.db.insert('task',{repo,kind:'issue',number:1,ref:'main',role:'fix',title:'fix',state:'open',created_at:Date.now()});
+  expect(await list()).toEqual([]);
+  expect(h.hub.store.since(0).filter(e=>e.type==='hub.actionable')).toEqual([]);
+  await ready(0);
+  const [a]=await list();
+  expect(a).toMatchObject({reason:'no-eligible-node',task:t.id});
+  await ready(1);expect(await list()).toEqual([]);
+  await ready(0);
+  expect((await list())[0].id).not.toBe(a.id);
+ }finally{await h.stop()}
+});
+
+test('lead_actions: cross-project prerequisites use explicit merge evidence; startup reconciles without an idle slot',async()=>{
+ const {gh,h}=await world();
+ try{
+  issue(gh,1,'Crash');await h.hub.start();
+  h.db.insert('draft',{repo,number:1,base_ref:'main',state:'open',question:42,created_at:1,updated_at:1});
+  const {graph}=await import('./graph');
+  for(const number of [2,3]){
+   h.db.insert('item',{repo:'lib/parser',number,kind:'pr',title:'Fix',labels:'[]',url:'',state:'closed',merged:number===3?1:0,updated_at:1});
+   graph(h.hub.store).link({from:`lib/parser#${number}`,to:`${repo}#1`,kind:'blocks',why:'parser',by:'lead'});
+  }
+  await until(()=>events(h,'hub.actionable').length>0,5000);
+  expect(await h.hub.actions.list()).toMatchObject([{reason:'out-of-rounds',upstream:[
+   {path:[`item:${repo}#1`,'item:lib/parser#2'],state:'closed'},
+   {path:[`item:${repo}#1`,'item:lib/parser#3'],state:'merged'},
+  ]}]);
+ }finally{await h.stop()}
+});

@@ -427,7 +427,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    if(s.state==='open'&&s.held?.by_kind==='lead'&&heldOnly(now.blockers)&&!!was?.blockers.includes('held')&&was.blockers.length>1){
     const room=itemRoom(s.repo,number);
     createRoom(emit,store,room,false);
-    emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,
+    emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',hold_at:s.held.at,head:s.head.sha,mentions:['lead'],for:LEAD_WIRE,
      text:`@lead Only your hold stands on ${s.repo}#${number} now: checks, reviews and roles pass at ${s.head.sha?.slice(0,12)??'its head'}. `
       +`You held it because: ${s.held!.why}\nIf that is settled, release it (pr_release) and merge (item_merge); if not, say what it still waits for.`},false);
    }

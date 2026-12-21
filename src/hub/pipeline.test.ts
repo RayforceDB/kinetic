@@ -1,3 +1,4 @@
+import {graph} from './graph';
 import {test,expect} from 'bun:test';
 import {createToken,revokeToken} from './tokens';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
@@ -635,6 +636,21 @@ test('only the lead, an operator or a maintainer decides whether to try again; t
   await board.request('room.post',{room,kind:'message',reply_to:q,text:'Try again'});
   await settle(h);
   expect(fixOn(h)).toBeDefined();
+ }finally{await h.stop()}
+});
+
+test('ordinary review changes wait for the item gate and can resume after release',async()=>{
+ const {h,c}=await world();
+ try{
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  const kg=graph(h.hub.store),edge={from:'octo/core#7',to:`${repo}#6`,kind:'blocks',by:'lead'};
+  kg.link({...edge,condition:'pr_merged',base:'main',why:'Needs core'});
+  const review=await finish(h,c,'Negative input still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  expect(h.hub.coord.liveTasks(repo,6)).toHaveLength(0);
+  kg.unlink(edge);
+  await h.hub.pipeline.advance(h.hub.coord.task(Number(review.task))!.draft!);
+  expect(h.hub.coord.liveTasks(repo,6)).toMatchObject([{role:'fix',draft_rev:1}]);
  }finally{await h.stop()}
 });
 
