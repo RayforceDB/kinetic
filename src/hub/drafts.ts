@@ -214,7 +214,7 @@ export type GateRefusal='duplicate'|'triage'|'rounds';
 // merged); timeline-unread, the timeline could not be read to tell; approval-before-reopen, a required role's
 // approval of the current revision that ended before the reopen the waiver names.
 export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed'|'approval-before-reopen'|'timeline-unread'|'consolidation-unreviewed',detail:string}
- |{kind:'fixed-elsewhere',detail:string,task:string,pull_url:string,pull_state:FixingPull['state'],scope:FixingPull['scope']}
+ |{kind:'fixed-elsewhere',detail:string,task:string,pull_url:string,pull_state:FixingPull['state'],scope:FixingPull['scope'],moved?:string}
  |{kind:'fixed-elsewhere-github',detail:string,pull_url:string,pull_state:FixingPull['state']};
 // Pull requests by anyone that GitHub's timeline of an issue names as fixing it, open or merged, but those of the
 // tasks given (their marker); throws when the timeline cannot be read (publish.ts, timelineFixes).
@@ -307,7 +307,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   // A pinned source that is still open is what the consolidation replaces, not another fix (draft_publish names it).
   const source=(p:FixingPull)=>!!mark&&p.state==='open'&&mark.sources.some(s=>p.pull_url.toLowerCase()===`https://github.com/${d.repo}/pull/${s.number}`.toLowerCase());
   for(const p of fixing)if(!(waived(p.pull_url)&&String(p.task)===w!.task)&&!source(p))
-   blockers.push({kind:'fixed-elsewhere',detail:`${describeFixing(p)} already fixes ${d.repo}#${d.number}`,task:String(p.task),pull_url:p.pull_url,pull_state:p.state,scope:p.scope});
+   blockers.push({kind:'fixed-elsewhere',detail:`${describeFixing(p)} already fixes ${d.repo}#${d.number}`,task:String(p.task),pull_url:p.pull_url,pull_state:p.state,scope:p.scope,...p.moved?{moved:p.moved}:{}});
   if(w){
    // Approvals count from the reopen on: one that ended before it was given for the issue as it was then.
    const early=approved.filter(a=>(eventsOf(db,{type:'task.done',subject:String(a.id)}).at(-1)?.seq??0)<w.reopened.seq);
