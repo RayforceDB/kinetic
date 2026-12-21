@@ -5,6 +5,28 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Credit for a consolidation published without its sources (#116).** A
+  consolidation the hub published before the lead named `supersedes` had no
+  `draft.superseded`, so `draft_credit` had nothing to credit, and
+  `draft_consolidate` and `draft_publish supersedes` apply only before the
+  first publication. `draft_credit_sources {repo, number, head, sources:
+  [{number, head}], why}` (the lead or an operator) records the Kinetic pull
+  requests it carries at exact heads, checked against GitHub with the
+  replacement's own head and the usual provenance checks. It writes nothing
+  to GitHub and closes nothing. Reviews given after it are told the sources
+  and must identify what matches at each exact source head in one approval.
+  `draft_credit` rechecks the pins before updating the branch or recording
+  an empty repair. It adds the missing trailers as
+  one commit that changes no file, refused until such a review approved the
+  published revision and as stale once any head moved. A selection that
+  conflicts with one already credited is refused; repeats answer `already`.
+- **Rayforce `dev` squash footer kept after repairs.** On Rayforce `dev`
+  every commit Kinetic adds to a published pull request (`draft_credit`,
+  `draft_breaking`, a revision) repeats the complete squash footer: the
+  scope link, every `BREAKING CHANGE:` line and every writer. A revision
+  after a `draft_credit` of a consolidation published by 1.11.6 or earlier
+  (`draft.superseded` only) no longer drops that credit, and `draft_breaking`
+  no longer leaves only its own line in the last paragraph.
 - **Plan refusal reasons are now limited to operators and the lead.** Reasons
   can name private prerequisites even after their links are removed. Other
   board readers see a generic refusal status. New room notices omit the
