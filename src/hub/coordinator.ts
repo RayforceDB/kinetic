@@ -2,7 +2,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
-import {consolidationText,draftById,latestRevision,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
+import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,draftById,latestRevision,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {kindOf} from './catalog';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
@@ -33,7 +33,7 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  model?:string|null,effort?:string|null,
  correction_sha?:string|null,correction?:'pending'|'pushed'|'skipped'|null,corrected_at?:number|null,scope?:string|null,
  // An issue task's draft (drafts.ts) and the revision it starts from (a writer) or reviews; why it was given.
- draft?:number|null,draft_rev?:number|null,why?:string|null,
+ draft?:number|null,credit_selection?:number|null,draft_rev?:number|null,why?:string|null,
  // Who opened it (HUB.md, Giving work to agents): lead, operator or maintainer, rule, or label-legacy (a
  // kinetic label before 1.5.0); null for tasks that ended before origins were kept. context: the
  // referenced work its coordinator attached (JSON, ContextEntry[]); scope_given: partial or fix, said with item_give.
@@ -388,11 +388,13 @@ export function coordinator(store:Store,origin?:string){
     // An issue with a draft (drafts.ts): a writer continues it from its latest revision, on its base
     // commit; any other role reviews that revision, so a live one for an older revision is superseded.
     const from=startFrom(db,o);
+    const draft=from&&!from.writer?draftById(db,from.draft):null;
+    const selection=draft&&from?coverageFor(db,draft,from.rev):null;
     if(from)o={...o,ref:from.ref};
     const old=db.get<Task>('task',{repo:ci(o.repo),number:o.number,role:o.role,state:live,parent:null});
     // A writer at work on this revision is the one writer, also one that started on the newer base the draft moves to.
     if(old&&from?.writer&&old.draft===from.draft&&old.draft_rev===from.rev)return {id:old.id,created:false};
-    if(old&&old.ref===o.ref&&(!from||from.writer||(old.draft===from.draft&&old.draft_rev===from.rev)))return {id:old.id,created:false};
+    if(old&&(old.credit_selection??null)===selection&&old.ref===o.ref&&(!from||from.writer||(old.draft===from.draft&&old.draft_rev===from.rev)))return {id:old.id,created:false};
     // Heads only move forward (item-events.ts, keep): an opening for a head the pull request has moved
     // past never supersedes the live work, and opens nothing.
     const head=o.kind==='pr'?currentHead(o.repo,o.number):null;
@@ -404,7 +406,7 @@ export function coordinator(store:Store,origin?:string){
     const title=clip(o.title,1024)||`${o.repo}#${o.number}`,body=o.body==null?null:clip(o.body,60*1024);
     const {id}=db.insert('task',{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,base:o.base??null,target:o.target??null,role:o.role,title,body,author_id:o.authorId??null,state:'open',
      created_at:store.now(),origin:o.origin??'rule',context:o.context?.length?JSON.stringify(o.context):null,scope_given:o.scope??null});
-    if(from)db.update('task',{id},{draft:from.draft,draft_rev:from.rev,patch:from.writer?from.patch:''});
+    if(from)db.update('task',{id},{credit_selection:selection,draft:from.draft,draft_rev:from.rev,patch:from.writer?from.patch:''});
     if(from?.refresh)db.update('draft',{id:from.draft},{refresh_task:id});
     emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,origin:o.origin??'rule',...from?{draft:from.draft,revision:from.rev}:{}},true);
     if(o.context?.length||o.scope)emit('task.context',String(id),{context:o.context??[],...o.scope?{scope:o.scope}:{}},false);
@@ -790,6 +792,13 @@ export function coordinator(store:Store,origin?:string){
     const text=consolidationText(marked!.repo,mark);
     assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
    }
+   // A published draft with a credit selection not credited yet (draft_credit_sources): its reviews check coverage of
+   // those sources, which draft_credit then credits.
+   if(t.credit_selection!=null){
+    const cs=eventsOf(db,{seq:t.credit_selection,type:'draft.credit_sources'})[0]!.data as CreditSources;
+    const text=creditSourcesText(t.repo,cs);
+    assign.instructions=clip(assign.instructions?`${text}\n\n${assign.instructions}`:text,limits.instructions);
+   }
    // One frame carries it: a review of a draft starts afresh without what an earlier attempt changed (a
    // review leaves no changes), then the oldest journal entries go. Still too large, assignTo ends the task.
    const frame=()=>frameBytes(assign);
@@ -851,8 +860,8 @@ export function coordinator(store:Store,origin?:string){
     // counts: the source task is a retired role's on this repository, carried to this task's role, so the gate
     // reads it (at the head it was given); another role's line is kept on the record and counts for nothing.
     const items=dispositionsOf(p.output).map(x=>{
-     const src=db.get<{role:string,repo:string}>('task',{id:Number(x.source)},{cols:['role','repo']});
-     return {...x,counts:!!src&&src.repo.toLowerCase()===t.repo.toLowerCase()&&!roleExists(db,src.role,t.repo)&&carriedTo(src.role)===t.role};
+     const src=db.get<{credit_selection:number|null,role:string,repo:string}>('task',{id:Number(x.source)},{cols:['role','repo','credit_selection']});
+     return {...x,counts:t.credit_selection==null&&!!src&&src.credit_selection==null&&src.repo.toLowerCase()===t.repo.toLowerCase()&&!roleExists(db,src.role,t.repo)&&carriedTo(src.role)===t.role};
     });
     if(items.length){
      const d=t.draft!=null?db.get<{published_rev:number|null,pushed_sha:string|null}>('draft',{id:t.draft},{cols:['published_rev','pushed_sha']}):null;

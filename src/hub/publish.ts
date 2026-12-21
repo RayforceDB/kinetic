@@ -10,7 +10,7 @@ import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewh
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
-import {consolidationOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,type Consolidation,type Draft,type Drafts} from './drafts';
+import {consolidationOf,covers,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,type Consolidation,type CreditSources,type Draft,type Drafts} from './drafts';
 import {mergePatch,type Merged} from './merge3';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
@@ -76,7 +76,7 @@ const plus=(list:{login:string,account:number}[],more:{login:string,account:numb
 };
 const sameSet=(a:number[],b:number[])=>[...new Set(a)].sort((x,y)=>x-y).join()===[...new Set(b)].sort((x,y)=>x-y).join();
 // The heads a consolidation mark pinned (drafts.ts, Consolidation), by pull request.
-const headsOf=(c:Consolidation)=>new Map(c.sources.map(s=>[s.number,s.head]));
+const headsOf=(c:Pick<Consolidation|CreditSources,'sources'>)=>new Map(c.sources.map(s=>[s.number,s.head]));
 
 export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
  options:{delays?:number[],drafts?:Drafts}={}){
@@ -635,8 +635,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // it (the pull request's author, a bot) and verified by GitHub; each trailer's login and account those of an
  // attempt on the hub in this repository, both, not a name alone. Anything else is refused (Provenance), naming the
  // commit: read only, nothing is written. heads: the head each must still be at (a consolidation mark's), refused as moved
- // otherwise; open: each must be open on GitHub; seen: where the heads read are put.
- async function inherited(inst:number,repo:string,numbers:number[],o:{heads?:Map<number,string>,open?:boolean,seen?:Map<number,string>}={}):Promise<{login:string,account:number}[]>{
+ // otherwise (since: when they were pinned, for the refusal); open: each must be open on GitHub; seen: where the heads read are put.
+ async function inherited(inst:number,repo:string,numbers:number[],o:{heads?:Map<number,string>,since?:string,open?:boolean,seen?:Map<number,string>}={}):Promise<{login:string,account:number}[]>{
   let out:{login:string,account:number}[]=[];
   const project=db.get<{repo_id:number}>('projects',{full_name:ci(repo),installation_id:inst,active:1},{cols:['repo_id']});
   const tasks=new Set(db.find<{id:number}>('task',{repo:ci(repo)},{cols:['id']}).map(t=>t.id));
@@ -652,7 +652,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(typeof bot?.login!=='string'||!bot.login.endsWith('[bot]')||bot.type!=='Bot')throw new Provenance(`${repo}#${n} was not opened by Kinetic's App`);
    if(o.open&&(pr.state!=='open'||pr.merged===true))throw new Provenance(`${repo}#${n} is ${pr.merged===true?'merged':'closed'}`);
    const want=o.heads?.get(n);
-   if(o.heads&&head?.sha!==want)throw new Moved(`${repo}#${n} moved since the draft was marked as a consolidation: its head is ${String(head?.sha??'gone').slice(0,12)}, not ${String(want).slice(0,12)}`);
+   if(o.heads&&head?.sha!==want)throw new Moved(`${repo}#${n} moved since ${o.since??'the draft was marked as a consolidation'}: its head is ${String(head?.sha??'gone').slice(0,12)}, not ${String(want).slice(0,12)}`);
    if(typeof head?.sha==='string')o.seen?.set(n,head.sha);
    for(const c of await pullCommits(inst,repo,n,pr)){
     const sha=String(c.sha??'?'),author=record(c.author),verified=record(record(c.commit)?.verification)?.verified===true;
@@ -690,10 +690,36 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   store.write(emit=>emit('draft.superseded',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,pull_url:url,closed,failed,by},false));
  }
 
+ // For Rayforce dev every append replaces the squash footer. Validate the actual
+ // history plus the outgoing message against the original scope and all writers.
+ function squashAppend(d:Draft,n:number,t:Task,pr:Record<string,any>,commits:Record<string,any>[],extra:{login:string,account:number}[],subject?:string,migration?:string){
+  if(pr.base?.ref!=='dev'||pr.head.sha!==d.pushed_sha||typeof pr.title!=='string'||typeof pr.body!=='string')throw new PatchError('Rayforce dev: cannot verify the PR base, head, title or body');
+  const scope=scopeStored(coord.task(d.pull_task!)!),notes=migrationNotes(d,n);
+  let expected=plus(coord.draftContributors(d.id,0,n),extra);
+  // Keep all landed repairs, even after reselection. Never re-read a moved
+  // source to infer new credit from an earlier coverage approval.
+  const sup=supersession(d.id);
+  for(const e of eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.credited'})){
+   if(e.data?.draft===d.id&&(e.data.selection||sup)&&Array.isArray(e.data.credited))expected=plus(expected,e.data.credited);
+  }
+  const history=commits.map(c=>{
+   const prior=c.commit?.message;
+   if(typeof prior!=='string'||!prior.trim())throw new PatchError('Rayforce dev: missing commit message');
+   const parsed=trailersOf(prior);
+   if('bad' in parsed)throw new PatchError(`Rayforce dev: malformed credit: ${parsed.bad}`);
+   for(const note of breakingOf(prior,'history'))if(!notes.includes(note))notes.push(note);
+   return prior;
+  });
+  if(migration&&!notes.includes(migration))notes.push(migration);
+  const message=commitMessage(t,subject??pr.title,expected,notes,references(t,scope).body);
+  previewSquash(t,scope,pr.title,pr.body,[...history,message],notes,expected);
+  return message;
+ }
+
  // draft_credit (#110): the co-authors of the pull requests a published consolidation replaced (draft.superseded)
  // that its pull request's commits do not carry yet, added as one commit on its branch that changes no file: its
- // tree is its parent's, its parent the head Kinetic last wrote (pushed_sha), its message closes nothing and
- // carries only the missing trailers. The title, description, scope and every earlier commit stay as they are;
+ // tree is its parent's, its parent the head Kinetic last wrote (pushed_sha), its message carries only the missing
+ // trailers except on Rayforce dev, which repeats the complete squash footer. The title, description, scope and every earlier commit stay as they are;
  // checks run again at the new head, as on any push, before automerge can merge it. Refused as stale, nothing
  // written, when the pull request is closed or merged or its branch or head is not pushed_sha; refused when the
  // credit cannot be verified (inherited). The commit is recorded (draft.credit_prepared) before the branch
@@ -708,9 +734,21 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return serial(`${d0.repo.toLowerCase()}#${d0.number}`,async()=>{
    const d=draftById(db,d0.id);
    if(!d||d.state!=='published'||!d.pull_url||!d.pull_task||!d.pushed_sha)throw new Refused('invalid',`The draft of ${d0.repo}#${d0.number} has no pull request Kinetic wrote yet`);
-   const sources=[...new Set([...supersession(d.id)?.closed??[],...(supersession(d.id)?.failed??[]).map(f=>f.number)])];
-   if(!sources.length)throw new Refused('invalid',`${d.pull_url} replaced no pull requests (no draft.superseded): there is no inherited credit to add`);
+   const sup=supersession(d.id);
+   // Without draft.superseded: the selection recorded since (draft_credit_sources), reviewed, every head as recorded.
+   const sel=sup?null:creditSourcesOf(db,d.id);
+   const sources=sel?sel.sources.map(s=>s.number):[...new Set([...sup?.closed??[],...(sup?.failed??[]).map(f=>f.number)])];
+   if(!sources.length)throw new Refused('invalid',`${d.pull_url} replaced no pull requests (no draft.superseded): there is no inherited credit to add. `+
+    'For a consolidation published without them, record the pull requests it carries and their heads first (draft_credit_sources), then have that coverage reviewed');
    const pullNo=Number(/\/pull\/(\d+)$/.exec(d.pull_url)?.[1]),branch=branchName(d.pull_task),base={repo:d.repo,number:d.number,draft:d.id,pull_url:d.pull_url};
+   const again=`Record the selection again at the current heads (draft_credit_sources) and have its coverage reviewed again`;
+   if(sel){
+    // Credit already added for this selection (also when its answer was lost after it was recorded): nothing to write.
+    const done=creditedFor(db,sel);
+    if(done)return {...base,already:true,credited:[],sha:done.sha,selection:sel.seq};
+    if(latestRevision(db,d.id)?.n!==sel.revision||d.published_rev!==sel.revision||d.pushed_sha!==sel.head)
+     throw new Refused('stale',`${d.pull_url} moved since its credit sources were recorded (at ${sel.head.slice(0,12)}, revision ${sel.revision}; it is at ${d.pushed_sha.slice(0,12)}, revision ${d.published_rev}). ${again}. Nothing was written`);
+   }
    const read=async()=>{
     const got=await call(inst,'GET',`/repos/${d.repo}/pulls/${pullNo}`,undefined,[200,404]);
     const pr=got.status===200?record(got.body):null;
@@ -722,48 +760,82 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    };
    const landed=(sha:string,credited:{login:string,account:number}[],already:boolean)=>store.write(emit=>{
     db.update('draft',{id:d.id},{pushed_sha:sha,updated_at:store.now()});
-    emit('draft.credited',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,sources,credited,why,by},false);
+    emit('draft.credited',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,sources,credited,why,by,...sel?{selection:sel.seq}:{}},false);
     const t=coord.task(d.pull_task!);
     if(t){
      const room=ensureRoom(emit,store,t);
-     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:`Credit added to ${d.pull_url} as ${sha.slice(0,12)} (no file changed): ${credited.map(p=>profile(p.login)).join(', ')}, writers of ${sources.map(n=>`#${n}`).join(', ')} it replaced. Its checks run again at the new head. Why: ${why}`,mentions:[],...itemOf(room)?{task:t.id}:{}},false);
+     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:`Credit added to ${d.pull_url} as ${sha.slice(0,12)} (no file changed): ${credited.map(p=>profile(p.login)).join(', ')}, writers of ${sources.map(n=>`#${n}`).join(', ')} it ${sel?'carries (recorded with draft_credit_sources: nothing was closed)':'replaced'}. Its checks run again at the new head. Why: ${why}`,mentions:[],...itemOf(room)?{task:t.id}:{}},false);
     }
     return {...base,credited:credited.map(p=>p.login),sha,url:`${d.pull_url}/commits/${sha}`,...already?{already:true}:{}};
    });
-   const prepared=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.credit_prepared'}).filter(e=>e.data?.draft===d.id&&e.data?.parent===d.pushed_sha).at(-1)?.data as {sha:string,credited:{login:string,account:number}[]}|undefined;
-   let now=await read();
+   const prepared=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.credit_prepared'}).filter(e=>e.data?.draft===d.id&&e.data?.parent===d.pushed_sha&&e.data.selection===sel?.seq).at(-1)?.data as {sha:string,credited:{login:string,account:number}[]}|undefined;
+   const now=await read();
    // An earlier try whose ref update landed but whose answer was lost: recorded, nothing written.
    if(prepared&&now.live===prepared.sha&&now.head===prepared.sha)return landed(prepared.sha,prepared.credited,true);
+   if(sel){
+    const approved=db.find<{id:number,role:string,output:string|null}>('task',{credit_selection:sel.seq,draft:d.id,kind:'issue',parent:null,state:'done',stale_at:null,verdict:'approve',draft_rev:sel.revision,id:gt(sel.after_task)},
+     {cols:['id','role','output']}).filter(t=>!isWriter(t.role));
+    if(!approved.length)throw new Refused('invalid',`The credit sources of ${d.pull_url} (${sel.sources.map(s=>`#${s.number}`).join(', ')}) were recorded after task ${sel.after_task}: `+
+     `no review given since approved revision ${sel.revision}. Give a review of their coverage (item_give review) and run draft_credit once it approves. Nothing was written`);
+    if(!approved.some(t=>covers(sel,t.output)))throw new Refused('invalid','Give another coverage review (item_give review): one approval must include a line for every recorded source: '+coverageFormat+'. Nothing was written');
+   }
    if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)
     throw new Refused('stale',`${d.pull_url} is at ${(now.live??now.head??'nothing').slice(0,12)}${now.live!==now.head?` (its pull request at ${now.head.slice(0,12)})`:''}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: nothing was written`);
-   let credit:{login:string,account:number}[];
+   const subject=`Credit the writers of ${sources.map(n=>`#${n}`).join(', ')}, which this ${sel?'carries':'replaces'} (follow-up to #${d.number})`;
+   let credit:{login:string,account:number}[],squash:string|undefined;
    try{
-    const want=await inherited(inst,d.repo,sources);
+    const want=await inherited(inst,d.repo,sources,sel?{open:true,heads:headsOf(sel),since:'its credit sources were recorded'}:{});
     const have=new Set<number>();
-    for(const c of await pullCommits(inst,d.repo,pullNo,now.pr)){
+    const commits=await pullCommits(inst,d.repo,pullNo,now.pr);
+    for(const c of commits){
      const t=trailersOf(record(c.commit)?.message);
      if('bad' in t)throw new Provenance(`Commit ${String(c.sha)} of ${d.pull_url} has a co-author trailer Kinetic did not write: ${t.bad}`);
      for(const p of t.people)have.add(p.account);
     }
     credit=want.filter(p=>!have.has(p.account));
-   }catch(e){if(e instanceof Provenance)throw new Refused('invalid',e.message);throw e}
-   if(!credit.length)return {...base,already:true,credited:[],sha:d.pushed_sha};
+    if(credit.length&&(rayforceDev(d.repo,d.base)||rayforceDev(d.repo,now.pr.base?.ref))){
+     if(!d.published_rev)throw new PatchError('Rayforce dev: missing published revision');
+     squash=squashAppend(d,d.published_rev,coord.task(d.pull_task)!,now.pr,commits,want,subject);
+    }
+   }catch(e){
+    if(e instanceof Moved)throw new Refused('stale',`${e.message}. ${again}. Nothing was written`);
+    if(e instanceof Provenance)throw new Refused('invalid',e.message);throw e;
+   }
+   // Provenance is tied to immutable commits, but their PRs can move while we
+   // prepare the repair. Re-read destination and pins last, including on
+   // retries and empty repairs. GitHub has no atomic cross-ref condition.
+   const recheck=async()=>{
+    const current=await read();
+    if(current.live!==d.pushed_sha||current.head!==d.pushed_sha)throw new Refused('stale',`${d.pull_url} moved while the credit was written; nothing was pushed`);
+    for(const pin of sel?.sources??[]){
+     const got=await call(inst,'GET',`/repos/${d.repo}/pulls/${pin.number}`,undefined,[200,404]);
+     const pr=got.status===200?record(got.body):null;
+     if(pr?.state!=='open'||pr.merged===true||record(pr.head)?.sha!==pin.head)
+      throw new Refused('stale',`${d.repo}#${pin.number} moved or closed since its credit sources were recorded. ${again}. Nothing was pushed`);
+    }
+   };
+   if(!credit.length){
+    // Complete even an empty repair. No new head, so do not mark any checks pending.
+    if(sel)await recheck();
+    if(sel)store.write(emit=>emit('draft.credited',`${d.repo}#${d.number}`,{...base,sha:d.pushed_sha,sources,credited:[],selection:sel.seq,why,by},false));
+    return {...base,already:true,credited:[],sha:d.pushed_sha};
+   }
    const same=(a:{account:number}[],b:{account:number}[])=>a.map(p=>p.account).join()===b.map(p=>p.account).join();
    let made=prepared&&same(prepared.credited,credit)?prepared.sha:null;
+   // A prepared but unpushed commit may predate cumulative footers.
+   if(made&&squash&&record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${made}`)).body)?.message!==squash)made=null;
    if(!made){
     const parent=record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${d.pushed_sha}`,undefined,[200])).body);
     const tree=record(parent?.tree)?.sha;
     if(typeof tree!=='string')throw Error('Invalid commit response');
-    const message=[`Credit the writers of ${sources.map(n=>`#${n}`).join(', ')}, which this replaces (follow-up to #${d.number})`,'',
-     `Kinetic adds the co-authors of the pull requests this consolidation replaced, task ${d.pull_task}. No file changes.`,'',...credit.map(trailer)].join('\n');
+    const message=squash??[subject,'',
+     `Kinetic adds the co-authors of the pull requests this consolidation ${sel?'carries':'replaced'}, task ${d.pull_task}. No file changes.`,'',...credit.map(trailer)].join('\n');
     const sha=record((await call(inst,'POST',`/repos/${d.repo}/git/commits`,{message,tree,parents:[d.pushed_sha]})).body)?.sha;
     if(typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))throw Error('Invalid commit response');
     made=sha;
-    store.write(emit=>emit('draft.credit_prepared',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,credited:credit},false));
-    // Preparing it took time: the branch must still be where Kinetic left it.
-    now=await read();
-    if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)throw new Refused('stale',`${d.pull_url} moved while the credit was written; nothing was pushed (commit ${sha.slice(0,12)} is on no branch)`);
+    store.write(emit=>emit('draft.credit_prepared',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,credited:credit,...sel?{selection:sel.seq}:{}},false));
    }
+   await recheck();
    const moved=await call(inst,'PATCH',`/repos/${d.repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422]);
    if(moved.status===200||moved.status===201||(await read()).live===made)return landed(made,credit,false);
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while the credit was written; Kinetic does not overwrite work pushed since`);
@@ -771,7 +843,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
  // draft_breaking: what a published draft's pull request breaks for users, as a BREAKING CHANGE: line the project's
  // release notes read from commit messages, added the way draft_credit adds credit: one commit on its branch that
- // changes no file (its parent the head Kinetic last wrote), carrying only that line; nothing else changes, and the
+ // changes no file (its parent the head Kinetic last wrote), repeating the complete squash footer on Rayforce dev. The
  // checks run again at the new head. Refused as stale, nothing written, when the pull request is closed or merged or
  // its branch moved; the same line already on one of its commits: already. Recorded before the branch moves
  // (draft.breaking_prepared), so a retry after a lost answer writes no second commit.
@@ -812,14 +884,26 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(prepared&&now.live===prepared.sha&&now.head===prepared.sha)return landed(prepared.sha,true);
    if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)
     throw new Refused('stale',`${d.pull_url} is at ${(now.live??now.head??'nothing').slice(0,12)}${now.live!==now.head?` (its pull request at ${now.head.slice(0,12)})`:''}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: nothing was written`);
-   for(const c of await pullCommits(inst,d.repo,pullNo,now.pr))
-    if(breakingOf(String(record(c.commit)?.message??'')).includes(line))return {...base,sha:d.pushed_sha,text:line,already:true};
+   const ray=rayforceDev(d.repo,d.base)||rayforceDev(d.repo,now.pr.base?.ref);
+   if(ray)breakingOf(breakingTrailer(line),true);
+   const commits=await pullCommits(inst,d.repo,pullNo,now.pr);
+   for(const c of commits)
+    if(breakingOf(String(record(c.commit)?.message??''),ray?'history':false).includes(line))return {...base,sha:d.pushed_sha,text:line,already:true};
+   const subject=`Note what #${pullNo} breaks for users (follow-up to #${d.number})`;
+   let squash:string|undefined;
+   if(ray){
+    if(!d.published_rev)throw new PatchError('Rayforce dev: missing published revision');
+    const original=coord.task(d.pull_task)!;
+    const extra=await inherited(inst,d.repo,supersededBy(original));
+    squash=squashAppend(d,d.published_rev,original,now.pr,commits,extra,subject,line);
+   }
    let made=prepared?.sha??null;
+   if(made&&squash&&record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${made}`)).body)?.message!==squash)made=null;
    if(!made){
     const parent=record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${d.pushed_sha}`,undefined,[200])).body);
     const tree=record(parent?.tree)?.sha;
     if(typeof tree!=='string')throw Error('Invalid commit response');
-    const message=[`Note what #${pullNo} breaks for users (follow-up to #${d.number})`,'',
+    const message=squash??[subject,'',
      `Kinetic records a breaking change of this pull request, task ${d.pull_task}, where release notes read it. No file changes.`,'',breakingTrailer(line)].join('\n');
     const sha=record((await call(inst,'POST',`/repos/${d.repo}/git/commits`,{message,tree,parents:[d.pushed_sha]})).body)?.sha;
     if(typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))throw Error('Invalid commit response');
@@ -831,6 +915,83 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const moved=await call(inst,'PATCH',`/repos/${d.repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422]);
    if(moved.status===200||moved.status===201||(await read()).live===made)return landed(made,false);
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while the commit was written; Kinetic does not overwrite work pushed since`);
+  });
+ }
+
+ // draft_credit_sources (#116): for a consolidation published without the pull requests it carries (no draft.superseded,
+ // as before #115), records them for draft_credit, with the heads the caller read: the replacement's (its pull request's
+ // and branch's head, the one Kinetic last wrote) and each source's, every one compared with GitHub. Each source is checked
+ // as a consolidation's are (Kinetic's, open, from its task's branch, its credit verifiable: inherited). Nothing is written
+ // to GitHub, nothing closes (no draft.superseded), the publication's own records (draft.publishing, draft.published) stay
+ // as they are and no merge is allowed by it: draft_credit then wants a review given since that approved the published
+ // revision, and every head still as recorded. The same selection at the same heads again: already. Refused, nothing
+ // recorded, for a head that differs, a draft that did record what it replaced, or another set of pull requests than one
+ // already credited.
+ async function recordCreditSources(repo:string,number:number,head:string,given:{number:number,head:string}[],why:string,by:Record<string,unknown>){
+  if(!drafts)throw new Refused('invalid','Drafts are not available');
+  return serial(`${repo.toLowerCase()}#${number}`,()=>recordSources(repo,number,head,given,why,by));
+ }
+ async function recordSources(repo:string,number:number,head:string,given:{number:number,head:string}[],why:string,by:Record<string,unknown>){
+  const d=liveDraft(db,repo,number);
+  if(!d)throw new Refused('not-found',`${repo}#${number} has no draft`);
+  if(d.state!=='published'||!d.pull_url||!d.pull_task||!d.pushed_sha||d.published_rev===null)
+   throw new Refused('invalid',`The draft of ${d.repo}#${d.number} is not published: an unpublished consolidation is marked with draft_consolidate before its review`);
+  if(latestRevision(db,d.id)?.n!==d.published_rev)throw new Refused('invalid','The published revision is not the latest draft revision. Nothing was recorded');
+  const sup=supersession(d.id);
+  if(sup)throw new Refused('invalid',`${d.pull_url} recorded the pull requests it replaced when it was published (${[...sup.closed,...sup.failed.map(f=>f.number)].map(n=>`#${n}`).join(', ')}, draft.superseded): draft_credit uses those. Nothing was recorded`);
+  const pullNo=Number(/\/pull\/(\d+)$/.exec(d.pull_url)?.[1]);
+  const byNo=new Map<number,string>();
+  for(const s of given){
+   if(byNo.has(s.number)&&byNo.get(s.number)!==s.head)throw new Refused('invalid',`#${s.number} is named twice with different heads`);
+   byNo.set(s.number,s.head);
+  }
+  const list=[...byNo.keys()];
+  if(!list.length)throw new Refused('invalid','sources names the pull requests the consolidation carries, each with its head');
+  if(byNo.has(pullNo))throw new Refused('invalid',`#${pullNo} is the consolidation's own pull request, not one it carries`);
+  // Credit already added for another set: the trailers it wrote stay, and another selection would credit what was not reviewed with them.
+  const credited=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.credited'}).filter(e=>e.data?.draft===d.id&&Array.isArray(e.data.sources));
+  const other=credited.find(e=>!sameSet(e.data.sources,list));
+  if(other)throw new Refused('invalid',`${d.pull_url} was credited for ${(other.data.sources as number[]).map(n=>`#${n}`).join(', ')} already (${String(other.data.sha).slice(0,12)}): `+
+   `a different selection (${list.map(n=>`#${n}`).join(', ')}) conflicts with it. Nothing was recorded`);
+  if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+  const inst=installation(d.repo);
+  if(inst===null)throw new Refused('invalid','The project is not registered');
+  if(head!==d.pushed_sha)throw new Refused('invalid',`${d.pull_url} is at ${d.pushed_sha.slice(0,12)} as Kinetic last wrote it, not ${head.slice(0,12)}: name its current head. Nothing was recorded`);
+  const before=creditSourcesOf(db,d.id),branch=branchName(d.pull_task);
+  if(before&&creditedFor(db,before)){
+   if(before.sources.some(s=>byNo.get(s.number)!==s.head))throw new Refused('invalid','Those source heads conflict with the selection already credited');
+  }
+  const got=await call(inst,'GET',`/repos/${d.repo}/pulls/${pullNo}`,undefined,[200,404]);
+  const pr=got.status===200?record(got.body):null;
+  if(!pr||pr.state!=='open'||pr.merged===true)throw new Refused('invalid',`${d.pull_url} is ${pr?.merged===true?'merged':pr?'closed':'gone'}: credit sources are recorded only for an open pull request. Nothing was recorded`);
+  const at=record(record((await call(inst,'GET',`/repos/${d.repo}/git/ref/heads/${branch}`,undefined,[200,404])).body)?.object)?.sha;
+  const live=String(record(pr.head)?.sha??'');
+  if(record(pr.head)?.ref!==branch||live!==head||at!==head)
+   throw new Refused('invalid',`${d.pull_url} is at ${(typeof at==='string'?at:live||'nothing').slice(0,12)}${at!==live?` (its pull request at ${live.slice(0,12)})`:''} on GitHub, not ${head.slice(0,12)}: nothing was recorded`);
+  const seen=new Map<number,string>();
+  try{await inherited(inst,d.repo,list,{open:true,seen})}
+  catch(e){if(e instanceof Provenance||e instanceof GitHubError)throw new Refused('invalid',`${e.message}. Nothing was recorded`);throw e}
+  const differ=list.filter(n=>seen.get(n)!==byNo.get(n));
+  if(differ.length)throw new Refused('invalid',`${differ.map(n=>`${d.repo}#${n} is at ${String(seen.get(n)??'nothing').slice(0,12)} on GitHub, not ${byNo.get(n)!.slice(0,12)}`).join('; ')}: nothing was recorded`);
+  const sources=list.map(n=>({number:n,head:byNo.get(n)!}));
+  if(before&&creditedFor(db,before))return {repo:d.repo,number:d.number,draft:d.id,pull_url:d.pull_url,head,revision:before.revision,sources:before.sources,already:true};
+  const base={repo:d.repo,number:d.number,draft:d.id,pull_url:d.pull_url};
+  return store.write(emit=>{
+   const now=draftById(db,d.id),prev=creditSourcesOf(db,d.id);
+   if(!now||now.state!=='published'||latestRevision(db,d.id)?.n!==d.published_rev||now.pushed_sha!==head||now.published_rev!==d.published_rev||prev?.seq!==before?.seq||supersession(d.id))
+    throw new Refused('invalid',`The draft of ${d.repo}#${d.number} changed while its sources were read: nothing was recorded. Read draft_status and record them again`);
+   const key=(x:{number:number,head:string}[])=>x.map(s=>`${s.number}@${s.head}`).sort().join();
+   if(prev&&prev.head===head&&key(prev.sources)===key(sources))return {...base,head,revision:prev.revision,sources:prev.sources,already:true};
+   const after=db.get<{id:number}>('task',{},{order:[['id','desc']],cols:['id']})?.id??0;
+   emit('draft.credit_sources',`${d.repo}#${d.number}`,{...base,head,revision:d.published_rev,sources,after_task:after,why,by},false);
+   const room=itemRoom(d.repo,d.number);
+   createRoom(emit,store,room,false);
+   const who=String(by.login??by.token??'someone');
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:[],text:
+    `${prev?`Credit sources recorded again (they were ${prev.sources.map(s=>`#${s.number} at ${s.head.slice(0,12)}`).join(', ')})`:'Credit sources recorded'} by ${who} for ${d.pull_url} at ${head.slice(0,12)} (revision ${d.published_rev}): `+
+    `it carries ${sources.map(s=>`#${s.number} at ${s.head.slice(0,12)}`).join(', ')}. Once a review given from now on approves revision ${d.published_rev} (it must give ${coverageFormat} for each source), `+
+    `draft_credit adds their writers' co-author credit as one commit that changes no file, refused if any of these heads moved. Nothing was written to GitHub, nothing closes and no merge follows from this. Why: ${why}`},false);
+   return {...base,head,revision:d.published_rev,sources,review_needed:true,...prev?{was:prev.sources}:{}};
   });
  }
  async function run(id:number,mode:Mode,force:boolean){
@@ -1063,20 +1224,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   let message:string|undefined;
   if(rayforceDev(repo,d.base)||rayforceDev(repo,pr.base?.ref)){
    const original=coord.task(d.pull_task!)!;
-   if(pr.base?.ref!=='dev'||pr.head.sha!==now||typeof pr.title!=='string'||typeof pr.body!=='string')throw new PatchError('Rayforce dev: cannot verify the PR base, head, title or body');
-   const scope=scopeStored(original),notes=migrationNotes(d,n);
-   const expected=plus(coord.draftContributors(d.id,0,n),await inherited(inst,repo,supersededBy(original)));
-   const history=(await pullCommits(inst,repo,number,pr)).map(c=>{
-    const prior=c.commit?.message;
-    if(typeof prior!=='string'||!prior.trim())throw new PatchError('Rayforce dev: missing commit message');
-    const parsed=trailersOf(prior);
-    if('bad' in parsed)throw new PatchError(`Rayforce dev: malformed credit: ${parsed.bad}`);
-    return prior;
-   });
-   for(const prior of history)for(const note of breakingOf(prior,'history'))if(!notes.includes(note))notes.push(note);
    if(!people.length)throw new PatchError('Rayforce dev: missing revision writer credit');
-   message=commitMessage(t,pr.title,expected,notes,references(t,scope).body);
-   previewSquash(t,scope,pr.title,pr.body,[...history,message],notes,expected);
+   const extra=await inherited(inst,repo,supersededBy(original));
+   message=squashAppend(d,n,t,pr,await pullCommits(inst,repo,number,pr),extra);
   }
   const {sha:made}=await commit({...t,patch:rev.patch},inst,people,reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`,
    // The draft moved to a newer commit of its base since the branch was last written: the commit merges it, as git merge would.
@@ -1257,7 +1407,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  const api={
-  publish,publishDraft,creditDraft,breakingDraft,markConsolidation,refreshed,
+  publish,publishDraft,creditDraft,breakingDraft,recordCreditSources,markConsolidation,refreshed,
   // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
   async timelineFixes(repo:string,number:number,own:number[]){
    if(!app)throw Error('This hub does not act as a GitHub App');

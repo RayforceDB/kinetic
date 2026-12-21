@@ -182,7 +182,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
 
  // ---- what the hub's records say about an item
  type T={id:number,role:string,state:string,ended_at:number|null,created_at:number,requires:string|null};
- const tasksOn=(repo:string,numbers:number[])=>db.find<T&{number:number}>('task',{repo:ci(repo),number:oneOf(numbers),parent:null},
+ const tasksOn=(repo:string,numbers:number[])=>db.find<T&{number:number}>('task',{credit_selection:null,repo:ci(repo),number:oneOf(numbers),parent:null},
   {order:'id',cols:['id','number','role','state','ended_at','created_at','requires']});
  const held=(repo:string,number:number)=>db.exists('pr_hold',{repo:ci(repo),number});
  // A question to people in the item's room that nobody answered or dismissed (the lead's ask, the hub's questions about rounds and checks).
@@ -378,7 +378,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const out:Out[]=[];
    const changes=s.blockers.find(b=>b.kind==='verdict-changes');
    if(changes){
-    const ends=db.find<{ended_at:number}>('task',{draft:d.id,draft_rev:last.n,verdict:'changes',ended_at:notNull},{cols:['ended_at']}).map(t=>t.ended_at);
+    const ends=db.find<{ended_at:number}>('task',{credit_selection:null,draft:d.id,draft_rev:last.n,verdict:'changes',ended_at:notNull},{cols:['ended_at']}).map(t=>t.ended_at);
     const at=ends.length?Math.max(...ends):last.created_at;
     out.push({entry:{...base,next_role:'fix',step:'fix',people:false,since:at,draft,why:`${changes.detail}; no writer took it up`}});
    }

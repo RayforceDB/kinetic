@@ -366,6 +366,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   }
   else if(e.type==='task.done'||e.type==='task.cancelled'||e.type==='task.abandoned'){
    const t=coord.task(Number(e.subject));
+   // Coverage contributes no verdict to changesAt but may be the last
+   // live task holding an independent conflict or ordinary review round.
    if(!t||t.parent!==null)return;
    if(t.draft!=null&&t.kind==='issue')void serial(`draft:${t.draft}`,()=>advance(t.draft!));
    if(e.type==='task.done'&&t.kind==='pr')void serial(`review:${k(t.repo,t.number)}`,()=>deliver(t.id));
