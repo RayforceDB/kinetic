@@ -3,6 +3,21 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **Operators correct a blocked draft's migration notes on the board
+  (#146).** An issue's room shows operators its draft's `BREAKING
+  CHANGE:` lines by revision, with their pins, validity and the refusal
+  the first publication waits on. An operator selects the earlier lines
+  to retire and the valid line of the latest revision that stays,
+  previews the notes before and after, and records the correction #138
+  added, with the same checks and audit (`via: "board"`). A changed
+  draft since the preview is refused as stale; the same correction again
+  answers `already`. The lead gets a private note without the lines'
+  text. Recording publishes nothing: `draft_status` now shows a refused
+  first publication as the `publish-refused` blocker (not ready) until
+  the lead retries it with `draft_publish`.
+
 ## 1.11.14
 
 - **The board counts requests, not unread rooms (#142).** The tab title

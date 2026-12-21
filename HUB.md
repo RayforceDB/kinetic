@@ -903,6 +903,34 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     `draft.breaking_corrected` (`revision`, `replaces`, `text`, `why`,
     `by`), the `action.draft_breaking` audit and a note in the issue's room
     that names lines by their pins and lengths, not the reports' text.
+
+    On the board (#146), an operator signed in with GitHub makes the same
+    correction without copying digests: an issue's room shows its draft's
+    migration notes, each revision's lines with their pins, validity and
+    text (an invalid line's text is not shown), the corrections recorded
+    and where its publication stands: not published, the refusal its first
+    publication of the current revision waits on, or its pull request.
+    Nothing is selected for the operator: they tick the lines to retire and
+    choose the line of the latest revision that stays instead (valid, and
+    named by no correction), then Preview shows the migration notes now (or
+    the refusal) and after, recording nothing. Record correction, with a
+    why, sends the preview's fingerprint (the draft's revision, its
+    corrections and the selection): recorded only while the draft is as
+    previewed, else refused as stale with nothing recorded (a new revision,
+    another correction; a prepared publication commit is refused as above).
+    It is the same `draft.breaking_corrected`, with `by {login}`, and in
+    the same write the `action.draft_breaking` audit (`via: "board"`) and a
+    room note to `@lead`, routed to the lead (`for`), that names lines by
+    their pins and says that publication needs an explicit retry. The same correction again answers
+    `already` and records nothing. The bus methods are `draft.migration
+    {repo, number}`, `draft.migration_preview {repo, number, revision,
+    retire: [{revision, index, digest}], successor: {index, digest}}` and
+    `draft.migration_correct` (the same, with `fingerprint` and `why`);
+    anyone else (anonymous, a maintainer, a node, a token) is refused. The
+    correction publishes nothing and clears nothing: a refused first
+    publication shows in `draft_status` as the blocker `publish-refused`
+    (not ready, and not `ready-to-publish` in the backlog; a lead action)
+    until `draft_publish` retries it, which that blocker does not stop.
   - a draft is marked as a consolidation before it is reviewed, so the hub
     never publishes it first without its sources (#114: a hold alone
     cannot keep the hub's own publication from winning the race after its

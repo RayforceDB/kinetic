@@ -110,6 +110,15 @@ export function creditSourcesText(repo:string,c:CreditSources){
   'Its checks and the rest of the change were reviewed before: do not repeat them. An approval lets the lead add their writers\' co-author credit (draft_credit, a commit that changes no file); it closes nothing and merges nothing.'].join('\n');
 }
 
+// The prefix of a publication's deterministic rejection (publish.ts): it waits for an explicit retry.
+export const rejectedPrefix='Patch rejected: ';
+// The draft's first publication of its current revision, refused and waiting for an explicit retry: the task and its error.
+export function refusedPublication(db:Rdb,d:Draft,last:Revision){
+ if(d.state!=='open'||d.pull_task!==last.task)return null;
+ const t=db.get<{id:number,pull_url:string|null,publish_error:string|null}>('task',{id:last.task},{cols:['id','pull_url','publish_error']});
+ return t&&!t.pull_url&&t.publish_error?.startsWith(rejectedPrefix)?{task:t.id,error:t.publish_error.slice(rejectedPrefix.length)}:null;
+}
+
 // The draft of an issue that is not closed, or null.
 // Corrections of report migration lines made before a draft's first publication (#138, draft_breaking replaces): each
 // names report lines by revision, index and digest and either replaces them with text or retires each in favour of a
@@ -228,7 +237,10 @@ export type GateRefusal='duplicate'|'triage'|'rounds';
 // are checked: fixed-elsewhere-github, another pull request GitHub's timeline names as fixing the issue (open or
 // merged); timeline-unread, the timeline could not be read to tell; approval-before-reopen, a required role's
 // approval of the current revision that ended before the reopen the waiver names.
-export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed'|'approval-before-reopen'|'timeline-unread'|'consolidation-unreviewed',detail:string}
+// publish-refused (#146): the first publication of the current revision was rejected (a deterministic refusal, such as
+// an invalid migration line): it waits for an explicit retry (draft_publish), which the blocker does not stop; nothing
+// clears it by itself, a correction recorded since included.
+export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed'|'approval-before-reopen'|'timeline-unread'|'consolidation-unreviewed'|'publish-refused',detail:string}
  |{kind:'fixed-elsewhere',detail:string,task:string,pull_url:string,pull_state:FixingPull['state'],scope:FixingPull['scope'],moved?:string}
  |{kind:'fixed-elsewhere-github',detail:string,pull_url:string,pull_state:FixingPull['state']};
 // Pull requests by anyone that GitHub's timeline of an issue names as fixing it, open or merged, but those of the
@@ -296,6 +308,8 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   // A hold on the draft (draft_hold, kept in pr_hold under the issue's number): nothing publishes it until released.
   const h=db.get<{by:string,by_kind:string,why:string}>('pr_hold',{repo:d.repo.toLowerCase(),number:d.number});
   if(h&&d.state!=='closed')blockers.push({kind:'held',detail:`held by ${h.by} (${h.by_kind}): ${h.why}`});
+  const refused=refusedPublication(db,d,last);
+  if(refused)blockers.push({kind:'publish-refused',detail:`the first publication of revision ${last.n} (task ${refused.task}) was refused and waits for an explicit retry (draft_publish): ${refused.error}`});
   if(d.published_rev!==null&&d.published_rev>=last.n)blockers.push({kind:'published',detail:`revision ${last.n} is on ${d.pull_url} already`});
   const running=tasks.filter(t=>['open','assigned','waiting'].includes(t.state)).map(t=>({role:t.role,task:String(t.id),state:t.state==='open'?'queued':t.state==='assigned'?'running':'waiting',revision:t.draft_rev}));
   const writing=running.filter(r=>isWriter(r.role));

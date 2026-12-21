@@ -2,6 +2,8 @@ import {breakingOf,breakingTrailer,correctedBreaking,migrationLines,trailer,rayf
 export {breakingOf,breakingTrailer,trailer} from './squash';
 import {createRoom,ensureRoom,itemOf,itemRoom,textLimit} from './rooms';
 import {ci,gt,like,oneOf} from './rdb';
+import {LEAD_WIRE} from '../shared/bus';
+import {createHash} from 'node:crypto';
 import {GitHubError,type GitHubApp} from './github-app';
 import {clip,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,patchContained,PatchError} from './patch';
@@ -10,7 +12,7 @@ import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewh
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
-import {breakingCorrections,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,type Consolidation,type CreditSources,type Draft,type Drafts} from './drafts';
+import {breakingCorrections,rejectedPrefix,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,type Consolidation,type CreditSources,type Draft,type Drafts} from './drafts';
 import {mergePatch,type Merged} from './merge3';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
@@ -25,7 +27,7 @@ import {mergePatch,type Merged} from './merge3';
 // the first time as the pull request of the task that wrote the revision, later revisions as one
 // commit each on that pull request's branch.
 
-export const rejectedPrefix='Patch rejected: ';
+export {rejectedPrefix};
 export const maxTries=5;
 // A failed publication is tried again once per failure, after these waits: 1 min, 5 min, 30 min, 2 h.
 export const retryDelays=[60_000,300_000,1_800_000,7_200_000];
@@ -386,9 +388,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
 
  // A cumulative revision can include several reports. Carry earlier declarations
  // forward: only the last paragraph of the last commit survives as trailers.
- function migrationNotes(d:Draft,n:number){
+ function migrationNotes(d:Draft,n:number,fixes:ReadonlyMap<string,MigrationFix>=migrationFixes(breakingCorrections(db,d.id))){
   // Lines corrected before the first publication (draft_breaking replaces) read as corrected; every other line as strictly as ever.
-  const notes=new Set<string>(),fixes=migrationFixes(breakingCorrections(db,d.id));
+  const notes=new Set<string>();
   for(let i=1;i<=n;i++){
    const rev=revisionAt(db,d.id,i),writer=rev&&coord.task(rev.task);
    if(!writer||writer.attempts!==rev!.attempt)throw new PatchError(`Rayforce dev: cannot verify revision ${i}'s migration report`);
@@ -859,7 +861,14 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // whose proposal commit is prepared (its squash message is fixed then); refused for a line that is not there, a digest
  // that differs, or a correction that leaves a retired line without a successor. The same correction again: already.
  type Replaces={revision:number,index:number,digest:string,superseded_by?:{revision:number,index:number,digest:string}}[];
- function correctBreaking(repo:string,number:number,revision:number,replaces:Replaces,text:string|undefined,why:string,by:Record<string,unknown>){
+ // board (#146): an operator's correction from the board, which retires report lines in favour of one valid line of the
+ // latest revision that no correction names, chosen there (never typed). preview: checks it as it would be recorded and
+ // returns the migration notes before (or the refusal) and after it, with the fingerprint of the draft as read; nothing
+ // is recorded. fingerprint: recorded only while the draft still has that fingerprint (no new revision, correction or
+ // prepared commit since), else refused as stale. The board's own audit (via board) goes in the same write, and its
+ // room note asks the lead for the explicit retry the publication waits for.
+ type BoardCorrection={preview?:boolean,fingerprint?:string};
+ function correctBreaking(repo:string,number:number,revision:number,replaces:Replaces,text:string|undefined,why:string,by:Record<string,unknown>,board?:BoardCorrection){
   const line=text===undefined?undefined:text.replace(/^\s*BREAKING[ -]CHANGE\s*:\s*/i,'').replace(/\s+/g,' ').trim();
   if(line!==undefined){
    if(!line||line.length>500)throw new Refused('invalid','text is 1 to 500 characters: what changes for users and how to migrate');
@@ -883,6 +892,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     const rev=r>=1&&r<=last.n?revisionAt(db,d.id,r):null,w=rev&&coord.task(rev.task);
     return w?migrationLines(w.output).find(l=>l.index===i)??null:null;
    };
+   const want=(r:Replaces[number]):MigrationFix=>({digest:r.digest,...line!==undefined?{text:line}:{},...r.superseded_by?{superseded_by:r.superseded_by}:{}});
+   const same=(a:MigrationFix|undefined,b:MigrationFix)=>!!a&&a.digest===b.digest&&a.text===b.text&&JSON.stringify(a.superseded_by??null)===JSON.stringify(b.superseded_by??null);
    const pin=(r:{revision:number,index:number,digest:string},what:string)=>{
     const l=lineAt(r.revision,r.index);
     if(!l)throw new Refused('invalid',`${what}: revision ${r.revision} of the draft has no migration line ${r.index} (draft_status lists each revision's lines). Nothing was recorded`);
@@ -890,11 +901,19 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     return l;
    };
    for(const r of replaces)pin(r,'replaces');
-   const fixes=migrationFixes(breakingCorrections(db,d.id));
-   const want=(r:Replaces[number]):MigrationFix=>({digest:r.digest,...line!==undefined?{text:line}:{},...r.superseded_by?{superseded_by:r.superseded_by}:{}});
-   const same=(a:MigrationFix|undefined,b:MigrationFix)=>!!a&&a.digest===b.digest&&a.text===b.text&&JSON.stringify(a.superseded_by??null)===JSON.stringify(b.superseded_by??null);
+   const corrections=breakingCorrections(db,d.id),fixes=migrationFixes(corrections);
+   if(board){
+    // One successor, a valid line of the latest revision that stays as written, retiring no line of its own.
+    const s=replaces[0]!.superseded_by;
+    if(line!==undefined||!s||replaces.some(r=>JSON.stringify(r.superseded_by)!==JSON.stringify(s)))throw new Refused('invalid','The board retires lines in favour of one line that stays. Nothing was recorded');
+    if(s.revision!==last.n)throw new Refused('invalid',`The line that stays is one of revision ${last.n}, the latest, not of revision ${s.revision}. Nothing was recorded`);
+    const l=pin(s,'the line that stays');
+    if(fixes.has(key(s)))throw new Refused('invalid',`Revision ${s.revision}'s migration line ${s.index} is retired or replaced by a correction: it cannot stay. Nothing was recorded`);
+    if(l.text===null)throw new Refused('invalid',`Revision ${s.revision}'s migration line ${s.index} is invalid (${l.length} characters): it cannot stay. Nothing was recorded`);
+    if(replaces.some(r=>key(r)===key(s)))throw new Refused('invalid','The line that stays cannot be retired too. Nothing was recorded');
+   }
    const base={repo:d.repo,number:d.number,draft:d.id,revision:last.n};
-   if(replaces.every(r=>same(fixes.get(key(r)),want(r))))return {...base,replaces,...line!==undefined?{text:line}:{},already:true};
+   const already=replaces.every(r=>same(fixes.get(key(r)),want(r)));
    const after=new Map(fixes);
    for(const r of replaces)after.set(key(r),want(r));
    // Every retired line keeps a successor that stays: its own valid text, or a replacement.
@@ -904,6 +923,19 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     if(!(sf?sf.digest===l.digest&&!!sf.text:l.text!==null))
      throw new Refused('invalid',`Revision ${k.replace(':','\'s migration line ')} would have no successor: revision ${s.revision}'s line ${s.index} ${sf?'is retired too':'is invalid'}. Nothing was recorded`);
    }
+   // The draft as read, for the board's confirmation: its revision (and its task) and its corrections, with the selection.
+   const fingerprint=board&&createHash('sha256').update(JSON.stringify({draft:d.id,revision:last.n,task:last.task,corrections:corrections.map(c=>c.seq),
+    replaces:replaces.map(r=>[r.revision,r.index,r.digest,r.superseded_by?[r.superseded_by.revision,r.superseded_by.index,r.superseded_by.digest]:null])})).digest('hex');
+   if(board?.preview){
+    const notes=(f:ReadonlyMap<string,MigrationFix>)=>{
+     try{return {notes:migrationNotes(d,last.n,f)}}
+     catch(e){if(e instanceof PatchError)return {refused:e.message};throw e}
+    };
+    return {...base,replaces,fingerprint,before:notes(fixes),after:already?notes(fixes):notes(after),...already?{already:true}:{}};
+   }
+   if(already)return {...base,replaces,...line!==undefined?{text:line}:{},already:true};
+   if(board&&board.fingerprint!==fingerprint)
+    throw new Refused('stale',`The draft of ${d.repo}#${d.number} changed since the preview (a new revision, another correction or a prepared publication): preview it again. Nothing was recorded`);
    const replaced=replaces.map(r=>({revision:r.revision,index:r.index,digest:r.digest,...r.superseded_by?{superseded_by:{revision:r.superseded_by.revision,index:r.superseded_by.index,digest:r.superseded_by.digest}}:{}}));
    emit('draft.breaking_corrected',`${d.repo}#${d.number}`,{...base,replaces:replaced,...line!==undefined?{text:line}:{},why,by},false);
    const room=itemRoom(d.repo,d.number);
@@ -912,13 +944,46 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    // The note names lines by their pins and lengths: the reports' text stays private.
    const said=replaced.map(r=>`revision ${r.revision}'s line ${r.index} (sha256 ${r.digest.slice(0,12)}, ${lineAt(r.revision,r.index)!.length} characters)`+
     (r.superseded_by?` retired in favour of revision ${r.superseded_by.revision}'s line ${r.superseded_by.index}`:''));
-   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:[],text:
-    `Migration notes corrected before the first publication by ${who}, as of revision ${last.n}: ${said.join('; ')}`+
+   if(board)emit('action.draft_breaking',`${d.repo}#${d.number}`,{...base,why,replaces:replaced,corrected:true,via:'board',by},false);
+   // From the board, the lead hears it (for: routed to the lead, as every hub note meant for it; rooms.ts): the publication
+   // is the lead's, and a refused one waits for its explicit retry. draft_breaking's own note stays as it was.
+   const refused=board?refusedPublication(db,d,last):null;
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:board?['lead']:[],...board?{for:LEAD_WIRE}:{},text:
+    `${board?'@lead ':''}Migration notes corrected before the first publication by ${who}${board?' on the board':''}, as of revision ${last.n}: ${said.join('; ')}`+
     `${line!==undefined?`, replaced with one line of ${line.length} characters`:''}. The reports, revisions, reviews, credit and scope stay as they are; nothing was written to GitHub and no round was used. `+
-    `The draft's publications put the corrected notes in the squash footer. Why: ${why}`},false);
+    `The draft's publications put the corrected notes in the squash footer. Why: ${why}`+
+    (board?` The draft is not published: ${refused?`its refused publication (task ${refused.task}) stands and `:''}publication needs an explicit retry (draft_publish); the correction publishes nothing by itself.`:'')},false);
    return {...base,replaces:replaced,...line!==undefined?{text:line}:{},corrected:true};
   });
  }
+ // The board's view of a draft's report migration lines (#146), for a signed-in operator (bus-server.ts): each revision's
+ // lines with their pins, validity and text (null when invalid), what a correction did to each, the corrections, and where
+ // its publication stands: published, or not, with the refusal its first publication of the current revision waits on.
+ function migrationView(repo:string,number:number){
+  const d=liveDraft(db,repo,number);
+  if(!d)throw new Refused('not-found',`${repo}#${number} has no draft`);
+  const last=latestRevision(db,d.id)!,corrections=breakingCorrections(db,d.id),fixes=migrationFixes(corrections);
+  const revisions=db.find<{n:number,task:number}>('draft_revision',{draft:d.id},{order:'n',cols:['n','task']}).map(r=>({n:r.n,task:String(r.task),
+   lines:migrationLines(coord.task(r.task)?.output).map(l=>{
+    const fix=fixes.get(`${r.n}:${l.index}`),hit=fix?.digest===l.digest?fix:undefined;
+    return {index:l.index,digest:l.digest,length:l.length,valid:l.text!==null,text:l.text,
+     ...hit?{corrected:hit.text?'replaced' as const:'superseded' as const,...hit.superseded_by?{superseded_by:hit.superseded_by}:{}}:{}};
+   })}));
+  const t=d.pull_task!==null?coord.task(d.pull_task):null,refused=refusedPublication(db,d,last);
+  const prepared=!!t&&!t.pull_url&&eventsOf(db,{subject:String(t.id),type:'task.proposal_prepared'}).some(e=>e.data?.attempt===t.attempts);
+  return {repo:d.repo,number:d.number,draft:d.id,state:d.state,revision:last.n,revisions,
+   corrections:corrections.map(c=>({revision:c.revision,replaces:c.replaces,...c.text?{text:c.text}:{},why:c.why,by:c.by,at:c.seq})),
+   publication:{published:d.state==='published',pull_url:d.pull_url,
+    refused:refused?{task:String(refused.task),revision:last.n,error:refused.error}:null,
+    // Not published: only an explicit draft_publish publishes it (the lead's, or the hub's own when it publishes by itself).
+    retry:d.state==='open'&&!!refused,prepared,
+    corrected_since_refusal:!!refused&&corrections.some(c=>c.seq>(eventsOf(db,{subject:String(refused.task),type:'task.patch_rejected'}).at(-1)?.seq??0))}};
+ }
+ type Retire={revision:number,retire:{revision:number,index:number,digest:string}[],successor:{index:number,digest:string}};
+ const retiring=(r:Retire):Replaces=>r.retire.map(x=>({revision:x.revision,index:x.index,digest:x.digest,superseded_by:{revision:r.revision,index:r.successor.index,digest:r.successor.digest}}));
+ const previewRetire=(repo:string,number:number,r:Retire)=>correctBreaking(repo,number,r.revision,retiring(r),undefined,'',{},{preview:true});
+ const retireLines=(repo:string,number:number,r:Retire,fingerprint:string,why:string,by:Record<string,unknown>)=>
+  correctBreaking(repo,number,r.revision,retiring(r),undefined,why,by,{fingerprint});
  // draft_breaking: what a published draft's pull request breaks for users, as a BREAKING CHANGE: line the project's
  // release notes read from commit messages, added the way draft_credit adds credit: one commit on its branch that
  // changes no file (its parent the head Kinetic last wrote), repeating the complete squash footer on Rayforce dev. The
@@ -1393,7 +1458,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    else if(was.length&&[...was].sort().join()!==[...replaced].sort().join())
     throw new Refused('invalid',`The publication of task ${last.task} in progress replaces ${was.map(n=>`#${n}`).join(', ')}; supersedes cannot change before it opens its pull request`);
   }
-  const blocking=st.blockers.filter(b=>!(b.kind==='fixed-elsewhere'&&b.pull_state==='open'&&d.state==='open'
+  // A refused first publication waits for this: the explicit retry.
+  const blocking=st.blockers.filter(b=>b.kind!=='publish-refused'&&!(b.kind==='fixed-elsewhere'&&b.pull_state==='open'&&d.state==='open'
    &&replaced.some(n=>b.pull_url.toLowerCase()===`https://github.com/${d.repo}/pull/${n}`.toLowerCase())));
   const say=(text:string)=>store.write(emit=>{
    const t=coord.task(last.task);
@@ -1487,7 +1553,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  const api={
-  publish,publishDraft,creditDraft,breakingDraft,recordCreditSources,markConsolidation,refreshed,
+  publish,publishDraft,creditDraft,breakingDraft,migrationView,previewRetire,retireLines,recordCreditSources,markConsolidation,refreshed,
   // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
   async timelineFixes(repo:string,number:number,own:number[]){
    if(!app)throw Error('This hub does not act as a GitHub App');

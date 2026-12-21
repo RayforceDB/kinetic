@@ -284,6 +284,7 @@ export type NodeToHub = {
   'task.get': TaskGet; 'messages.by': MessagesBy;
   'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw; 'project.set': ProjectSet; 'project.settings': PrRepo; 'project.configure': ProjectConfigure; 'project.backlog': PrRepo; 'hub.backlog': Record<string, never>;
   'project.prs': ProjectPrs; 'pr.status': PrRef; 'pr.held': PrRef; 'pr.hold': PrHold; 'pr.release': PrRef; metrics: MetricsQuery;
+  'draft.migration': PrRef; 'draft.migration_preview': DraftRetire; 'draft.migration_correct': DraftRetireConfirm;
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute; 'room.ask': RoomAsk;
@@ -294,6 +295,17 @@ export type NodeToHub = {
 };
 export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event; 'room.message': RoomDelivery; 'hub.latest': HubLatest; 'node.update': NodeUpdate };
 
+// The board's correction of a draft's report migration lines (#146): retire lines of its revisions, each by its pins,
+// in favour of one line of the latest revision (revision), shown before it is recorded; the confirmation carries the
+// preview's fingerprint and why.
+export type MigrationPin = { revision: number; index: number; digest: string };
+export type DraftRetire = { repo: string; number: number; revision: number; retire: MigrationPin[]; successor: { index: number; digest: string } };
+export type DraftRetireConfirm = DraftRetire & { fingerprint: string; why: string };
+const isDigest = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+const isRetire = (p: Record<string, unknown>) => isRepo(p.repo) && pos(p.number) && pos(p.revision)
+  && Array.isArray(p.retire) && p.retire.length >= 1 && p.retire.length <= 10
+  && p.retire.every(r => isObj(r) && pos(r.revision) && pos(r.index) && isDigest(r.digest) && Object.keys(r).length === 3)
+  && isObj(p.successor) && pos(p.successor.index) && isDigest(p.successor.digest) && Object.keys(p.successor).length === 2;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown, max = 1024) => typeof v === 'string' && v.length > 0 && v.length <= max;
 const text = (v: unknown, max: number) => typeof v === 'string' && Buffer.byteLength(v, 'utf8') <= max;
@@ -387,6 +399,10 @@ export const check = {
   'pr.status': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as PrRef : null,
   'pr.held': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as PrRef : null,
   'pr.hold': (p: unknown): PrHold | null => isObj(p) && isRepo(p.repo) && pos(p.number) && str(p.why, 500) && !!(p.why as string).trim() ? p as PrHold : null,
+  'draft.migration': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) && Object.keys(p).length === 2 ? p as PrRef : null,
+  'draft.migration_preview': (p: unknown): DraftRetire | null => isObj(p) && isRetire(p) && Object.keys(p).length === 5 ? p as DraftRetire : null,
+  'draft.migration_correct': (p: unknown): DraftRetireConfirm | null => isObj(p) && isRetire(p) && isDigest(p.fingerprint)
+    && str(p.why, 500) && !!(p.why as string).trim() && Object.keys(p).length === 7 ? p as DraftRetireConfirm : null,
   'pr.release': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as PrRef : null,
   metrics: (p: unknown): MetricsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.since === undefined || nat(p.since)) ? p as MetricsQuery : null,
   'project.withdraw': (p: unknown): ProjectWithdraw | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as ProjectWithdraw : null,
