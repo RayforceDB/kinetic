@@ -3,7 +3,14 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.11
+
+- **The lead can see work that needs a decision even when the assignment queue is empty.** `lead_actions` lists stalled handoffs. Acknowledging an action records receipt without clearing the underlying blocker.
+- **Dependencies can require success.** Use `task_success` for completed work or `pr_merged` with a target branch for a merge. A cancelled task or an unmerged pull request does not satisfy those conditions. A late review no longer erases a confirmed merge into the same branch.
+- **The hub checks squash metadata before publishing Rayforce changes.** Partial work should reference the issue without closing it. Migration notes belong in the commit, not just the pull request description.
+- **Operators can separately allow the lead to merge its own Kinetic pull requests.** `lead_merges_own_prs` defaults to off and applies only to RayforceDB/kinetic into main. The lead must supply the exact head SHA. Both CI jobs must pass and the pull request must be ready and clean. This does not enable automatic merges or self-approval.
+- **Node attempts get separate temporary directories even without managed scratch.** Cleanup instructions restrict agents to their own files and verified child processes. Programs that write to absolute paths outside those directories still need their own isolation.
+- **The board shows inherited prerequisites.** Readers can see which upstream items a plan waits for, subject to visibility checks.
 
 - **Credit for a consolidation published without its sources (#116).** A
   consolidation the hub published before the lead named `supersedes` had no
