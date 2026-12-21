@@ -1548,6 +1548,12 @@ part of every handoff. Operators and the lead may create more rooms
   write there goes to the lead, which answers there: what stands now, new
   work, a project's direction. The board shows the lead on "Agents &
   people", with whether it listens now.
+- **The lead's follow-ups.** `#lead/follow-ups/owner/repo` holds the hub's
+  notes to the lead about what only it takes further in a project, written
+  when agents are free with nothing to take ([Lead actions: at a
+  drain](#lead-actions)). Only the lead and the operators read it, as
+  "Other private rooms" in the table below. It is not shown as a person's
+  conversation with the lead and adds nothing to anyone's "Needs you".
 - **Pictures.** A signed-in person pastes, drops or picks a picture in a
   message on the board: it goes to the hub (`POST /files`, with the board's
   session and CSRF token; PNG, JPEG, GIF or WebP by their first bytes, at
@@ -2228,10 +2234,11 @@ no sooner than a minute after the last. Both are private, subject `hub`:
 
 | Event | Data |
 | --- | --- |
-| `hub.idle` | `free`, `nodes` (with a free agent), `queue_open` (open tasks none of them may take), `takeable: 0`, `agents {NAME: free}` (CLIs ready on those nodes), `any_project` (a free node takes every project), `projects_with_free_agents [repo]`, `free_nodes [{pin, name, free, projects, agents, provides}]`, and when open tasks require what no free node has, `notes` and `requirements` as in `capacity` |
+| `hub.idle` | `free`, `nodes` (with a free agent), `queue_open` (open tasks none of them may take), `takeable: 0`, `agents {NAME: free}` (CLIs ready on those nodes), `any_project` (a free node takes every project), `projects_with_free_agents [repo]`, `free_nodes [{pin, name, free, projects, agents, provides}]`, and when open tasks require what no free node has, `notes` and `requirements` as in `capacity`; `lead_actions {open, new}`: the follow-ups of [Lead actions](#lead-actions) open, and how many of them the last `hub.reconcile` did not list |
 | `hub.busy` | `free`, `running`, `queue_open`, `takeable` |
 | `hub.underused` | `free`, `takeable_backlog`, `fillable`, `backlog_total`, `top` (see [Backlog](#backlog)) |
 | `hub.used` | `free`, `running`, `takeable_backlog`, `reason` (`no-free`, `queue` or `no-backlog`) |
+| `hub.reconcile` | `follow_ups`, `waits`, `open`, `new` (see [Lead actions: at a drain](#lead-actions)) |
 
 The topic also carries the public `hub.capacity`.
 
@@ -2372,6 +2379,84 @@ pull request counts as merged only with explicit merge evidence.
 Use `lead_actions {ack: id}` to record receipt. This does not resolve the
 action or answer a room question. Acknowledgment survives a restart;
 if the condition clears and later returns, it gets a new id.
+
+Two reasons are about approved drafts that are not published and that a
+merge overtook. `hold-overtaken` is a draft held with `draft_hold` whose
+approved latest revision a merge into the default branch changed files of
+after the hold (`draft.behind`), or a newer revision that came after the
+hold. `draft-blocked` is a draft that is not held but that only people
+settle (`approval-before-reopen`, `consolidation-unreviewed`,
+`verdict-unclear`, `verdict-missing`, `timeline-unread`) and that a merge
+overtook after its latest revision. Each such merge is an episode of its
+own. A hold or a blocker with nothing newer is a wait, never listed.
+`evidence` gives the draft, its revision, the merged pull requests and the
+files. When part of an issue merged (a writer's pull request with scope
+`part`) and the issue is still open, its `lead-decides` entry keeps its
+reason and id and adds `evidence {part_pulls, unclaimed_accept,
+accept_total}`: the merged parts, and the triage's ACCEPT lines that none
+of their reports quotes. An unclaimed line is not shown to be unfinished,
+only not claimed. The `backlog` accounted entry carries the same
+`evidence`. What is left is the lead's to decide: `backlog_decide` takes it
+as `next_role: lead`, and while a skip or defer of it stands it is
+accounted `decided` and leaves `lead_actions`. When the decision ends (its
+time, what it waited for, a person's word, a newer part), it is an
+episode of its own.
+
+**At a drain.** When agents are free with nothing they may take (the check
+that tells `hub.idle`), whether other work still runs or the queue drained,
+the hub reads `lead_actions` and the backlog's accounted items. It writes a
+private `hub.reconcile` on topic `capacity`:
+
+- `follow_ups [{id, repo, number, reason, detail, next, upstream,
+  evidence?, head?, revision?, task?, plan?, age_ms, acknowledged, new,
+  notice?}]`: the open episodes that no task, plan, rule, hold or question
+  is taking further. `notice` is the event that told the lead of a new one
+  while agents already sat free (see below).
+- `waits {counts, items [{repo, number, reason}], total}`: the items that
+  wait for something named, such as an unchanged hold, a lead decision, an
+  open question, a plan, a `blocks` edge, work in flight, or a person's pull
+  request that is a draft on GitHub (`github-draft`: its author's until it is
+  marked ready, whatever its reviews, head or prerequisites). This includes
+  `lead_actions` entries about a question or a held green pull request.
+  Waits are listed, never told.
+
+It is written when the follow-ups differ from those the last
+`hub.reconcile` listed (the first time on a hub, waits alone included).
+Free slots, the final drain, an ack, a lead that reconnects and a restart
+change nothing by themselves. A project whose follow-ups include one the
+last `hub.reconcile` did not list gets one `@lead` note, for the lead's
+wire, in the project's follow-ups room `#lead/follow-ups/owner/repo`
+(lowercase). Only the lead and the operators read that room: a held or
+approved draft that is not published is private, so the note never goes
+to the public `#OWNER/REPO` room. The hub makes the room with the first
+note; `#lead/` names are reserved, so no one else may make one. If a room
+of that name exists and others may read it (it is public, or a task's),
+the hub posts no note and does not post one anywhere else. The follow-ups
+are still in `lead_actions` and `hub.reconcile`. The note lists that
+project's follow-ups: reason, `lead_actions` id, the public pull requests
+and counts behind it, next step and upstream path within the project.
+Another project's items, and tasks and plans, are counted, never named.
+Details and evidence, such as a hold's why or the text of the ACCEPT
+lines, stay in `lead_actions` and `hub.reconcile`.
+
+One change is one notice. A new head, a new revision, a new merge after a
+hold, or a decision or question that ended without settling the item is a
+new episode. Its own notice tells it: the episode's `@lead` wake in the
+item's room, the merge's draft-behind note, or the plan's refusal. When
+that notice came while agents already sat free (after the `hub.idle` in
+force, or while the quiet window holds `hub.idle` back after a short busy
+spell), the reconciliation lists
+the episode (with `notice`) and sends no second note. A follow-up told
+while agents were busy is told once more, in the note, when they are free
+with nothing to take: that is what the reconciliation is for. Nothing is
+opened, given, released, published or merged by it.
+
+To read a drain, call `lead_actions {}` (or read `hub.reconcile`). Act on
+or decide each follow-up: `item_give` (with `scope`), `item_plan`,
+`backlog_decide` skip or defer with why (for what is left after a merged
+part, `next_role: lead`), `draft_release` or `draft_round`,
+or close the issue. Then call `lead_actions {ack: id}`. An ack records
+receipt and settles nothing: the entry stays until its condition clears.
 
 ### The work graph
 

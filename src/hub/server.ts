@@ -206,7 +206,9 @@ export function createHub(options:Options){
  const nudger=makeNudges(store,{leadFirst:leadWait,access:acl,release:(repo,number,who,o)=>prs.release(repo,number,who,o),log,...options.nudges});
  // A merge into the default branch that changes what an open draft changes too, told to the lead (stale-drafts.ts).
  const behind=staleDrafts(store,{app,log});
- const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens(),nudges:nudger});
+ // Unresolved lead decisions and blockers (lead-actions.ts); capacity reconciles them when the queue drains.
+ const actions=leadActions(store,coord,work,log);
+ const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens(),nudges:nudger,actions});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  // Web Push: what is for a person, to their browsers, with no board open (push.ts).
  const push=makePushes(store,boardData,{origin,log,...options.push?{fetch:options.push.fetch,allowed:options.push.allowed}:{}});
@@ -232,7 +234,6 @@ export function createHub(options:Options){
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
- const actions=leadActions(store,coord,work,log);
  const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onLead:bus.leadActed,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
  const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
