@@ -10,7 +10,7 @@ import {nodeRequests} from './node-requests';
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
 import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
 import type {Pushes} from './push';
-import {authMessage,check,codes,fail,isLeadKind,LEAD_WIRE,limits,notify,parseMessage,PROTOCOL,reply,type LeadStatus,type Message,type TaskAssign} from '../shared/bus';
+import {authMessage,check,codes,fail,isLeadKind,LEAD_WIRE,limits,notify,parseMessage,PROTOCOL,reply,type DraftRetire,type LeadStatus,type Message,type TaskAssign} from '../shared/bus';
 import {hashToken,Refused,type Coordinator} from './coordinator';
 import {keyFingerprint} from './device-pair';
 import {RoomError,type Rooms,type Speaker,type Message as RoomMessage,type Recipient} from './rooms';
@@ -51,6 +51,10 @@ export type BusOptions={pingMs?:number,
  access?:Access,board?:Board,push?:Pushes,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,settings?:ProjectSettings,rules?:Rules,
  // The backlog (backlog.ts) and what free agents could take of it (capacity.ts): the board's Backlog panel.
  backlog?:Backlog,capacity?:Capacity,
+ // A draft's report migration lines and their correction before its first publication (publish.ts, #146): the board's
+ // operators only.
+ migration?:{view(repo:string,number:number):unknown,preview(repo:string,number:number,r:DraftRetire):unknown,
+  retire(repo:string,number:number,r:DraftRetire,fingerprint:string,why:string,by:Record<string,unknown>):unknown},
  sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
 type Socket=ServerWebSocket<Peer>;
 
@@ -439,6 +443,21 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     if(method==='pr.hold')return prs.hold(r.repo,r.number,r.why!,a);
     return prs.release(r.repo,r.number,a,{onlyLead:a.by_kind==='lead'});
    }).catch(mapped);
+  }
+  // A draft's report migration lines, and their correction before its first publication (#146): an operator signed in
+  // on the board only, never a maintainer, a node (an agent) or a token (the lead and operators have draft_breaking).
+  // The view shows the reports' lines; the preview checks a correction and records nothing; the confirmation records
+  // it only while the draft is as previewed (fingerprint). Nothing here publishes.
+  if(method==='draft.migration'||method==='draft.migration_preview'||method==='draft.migration_correct'){
+   const r=check[method](params) as (DraftRetire&{fingerprint?:string,why?:string})|null;
+   if(!r||!options.migration)throw new Refused('invalid',method==='draft.migration'?'draft.migration takes {repo, number}'
+    :`${method} takes {repo, number, revision, retire: [{revision, index, digest}], successor: {index, digest}${method==='draft.migration_correct'?', fingerprint, why':''}}`);
+   if(!(p.kind==='person'&&options.access?.operator(who(p))))
+    throw new Refused('denied',p.kind==='anonymous'?'Sign in on the board as an operator to correct a draft\'s migration notes':'Only the hub\'s operators, signed in on the board, correct a draft\'s migration notes');
+   if(method==='draft.migration')return options.migration.view(r.repo,r.number);
+   const sel={repo:r.repo,number:r.number,revision:r.revision,retire:r.retire,successor:r.successor};
+   if(method==='draft.migration_preview')return options.migration.preview(r.repo,r.number,sel);
+   return options.migration.retire(r.repo,r.number,sel,r.fingerprint!,r.why!.trim(),{login:p.login!});
   }
   // Metrics (metrics.ts): a project's for its maintainers and the operators; the whole hub's for the operators.
   if(method==='metrics'){
