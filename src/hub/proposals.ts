@@ -8,7 +8,7 @@ import {tokenScope} from './tokens';
 import type {ProjectSwitch} from './projects';
 import type {Findings} from './findings';
 import {oneOf} from './rdb';
-import {correctScope,draftWaive,scopeCorrectable,waivable,type CorrectableScope} from './fixed-elsewhere';
+import {correctScope,draftWaive,scopeCorrection,scopeState,waivable,type CorrectableScope} from './fixed-elsewhere';
 
 // The lead proposes roles; operators decide (HUB.md, Roles; design/room-first.md E). A role is a
 // lasting way of working, so a lead token's role_define (MCP, or role.define on the bus) defines
@@ -24,7 +24,10 @@ import {correctScope,draftWaive,scopeCorrectable,waivable,type CorrectableScope}
 // operator's change; nothing is filed without that answer.
 
 // The lead proposes correcting a legacy pull request's scope the same way (HUB.md, Fixed elsewhere): approve
-// records it (task_scope_correct, with all its checks again) as the operator's change.
+// records it (task_scope_correct, with all its checks again) as the operator's change. The proposal carries
+// what it was checked against (scopeState: the pull request's head, its corrections, the review named): a change
+// to any of them since, for a legacy record too, makes the approval stale, nothing written; a proposal from before
+// it was carried is stale too.
 
 // The lead proposes waiving a merged pull request for a reopened issue's draft the same way (HUB.md, Fixed
 // elsewhere): approve records it (draft_waive, with all its checks again) as the operator's change.
@@ -33,7 +36,7 @@ export const PROPOSALS_ROOM='#operators';
 export type RoleProposal={name:string,prompt:string,project?:string|null,requires?:string[],model?:Tier|null,effort?:Effort|null,why?:string};
 export type ProjectProposal={kind:'project',repo:string,active:boolean,why?:string};
 export type FindingProposal={kind:'finding',finding:number,repo:string,title:string,why?:string};
-export type ScopeProposal={kind:'scope',task:number,repo:string,number:number,pull_url:string,scope:CorrectableScope,why:string};
+export type ScopeProposal={kind:'scope',task:number,repo:string,number:number,pull_url:string,scope:CorrectableScope,head?:string,review?:number,state?:string,why:string};
 // draft and reopened: the draft and the reopen (its event's seq) it was asked for; approved later, it is checked again.
 export type WaiverProposal={kind:'waiver',task:number,repo:string,number:number,pull_url:string,draft:number,reopened:number,why:string};
 const decidedType='role.proposal.decided',projectDecided='project.proposal.decided',findingDecided='finding.proposal.decided',scopeDecided='scope.proposal.decided',waiverDecided='waiver.proposal.decided';
@@ -132,7 +135,12 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
    const say=(text:string)=>store.write(emit=>{emit('room.message',PROPOSALS_ROOM,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',text,mentions:[]},false)});
    let outcome:string;
    if(!approve)outcome='denied';
-   else try{correctScope(store,{task:proposal.task,pull_url:proposal.pull_url,scope:proposal.scope,why:proposal.why,by:{...by,proposed:String(q.from.name??'the lead')}});outcome='corrected'}
+   else try{
+    if(typeof proposal.state!=='string')throw new Refused('stale',`The proposal does not record the state of ${proposal.pull_url} it was checked against: propose it again; nothing written`);
+    const pin=proposal.head===undefined?{}:{head:proposal.head,review:proposal.review};
+    correctScope(store,{task:proposal.task,pull_url:proposal.pull_url,scope:proposal.scope,...pin,why:proposal.why,expect:proposal.state,by:{...by,proposed:String(q.from.name??'the lead')}});
+    outcome='corrected';
+   }
    catch(err){outcome=`refused: ${(err as Error).message}`.slice(0,500)}
    store.write(emit=>{emit(scopeDecided,String(q.seq),{task:proposal.task,pull_url:proposal.pull_url,scope:proposal.scope,outcome,by},false)});
    say(outcome==='corrected'?`Task ${proposal.task}'s pull request ${proposal.pull_url} is recorded as partial work (${proposal.scope}), as approved.`
@@ -205,13 +213,15 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   return {proposed:true,request:q.seq,room:PROPOSALS_ROOM};
  }
  // The lead asks the operators to record a legacy pull request as partial work. Nothing changes until one approves.
- function proposeScope(who:Speaker,p:{task:number,pull_url:string,scope:CorrectableScope,why:string}):{proposed:true,request:number,room:string,already?:true}{
-  const t=scopeCorrectable(db,p);
-  const proposal:ScopeProposal={kind:'scope',task:t.id,repo:t.repo,number:t.number,pull_url:t.pull_url!,scope:p.scope,why:p.why.slice(0,500)};
+ function proposeScope(who:Speaker,p:{task:number,pull_url:string,scope:CorrectableScope,head?:string,review?:number,why:string}):{proposed:true,request:number,room:string,already?:true}{
+  const {t,pin}=scopeCorrection(db,p);
+  const proposal:ScopeProposal={kind:'scope',task:t.id,repo:t.repo,number:t.number,pull_url:t.pull_url!,scope:p.scope,
+   ...pin?{head:pin.head,review:pin.review}:{},state:scopeState(db,{pull_url:t.pull_url!,...pin?{review:pin.review}:{}}),why:p.why.slice(0,500)};
   const had=open(proposal);
   if(had!==null)return {proposed:true,request:had,room:PROPOSALS_ROOM,already:true};
   store.write(emit=>createRoom(emit,store,PROPOSALS_ROOM,false));
-  const text=[`The lead (${who.kind==='lead'?who.name:'a token'}) proposes recording ${t.pull_url} (task ${t.id}) as partial work (${p.scope}), not a fix of ${t.repo}#${t.number}: it then no longer blocks publishing a fix of the issue. Nothing changes on GitHub.`,
+  const text=[`The lead (${who.kind==='lead'?who.name:'a token'}) proposes recording ${t.pull_url} (task ${t.id}) as partial work (${p.scope}), not a fix of ${t.repo}#${t.number}: it then no longer blocks publishing a fix of the issue. Nothing changes on GitHub.`+
+   (pin?` It has corrections pushed to it: this is for its ${pin.mode} head ${pin.head}, as review task ${pin.review} approved it there; it blocks again if the head moves, and approval is refused if the head, its corrections or the review change first.`:''),
    `Why: ${p.why.slice(0,500)}`,'','Answer approve to record it, or deny.'].join('\n');
   const q=rooms.ask(who,PROPOSALS_ROOM,'operators',text,{options:['approve','deny'],proposal});
   return {proposed:true,request:q.seq,room:PROPOSALS_ROOM};
