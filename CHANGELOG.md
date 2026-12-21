@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.15
 
 - **Operators correct a blocked draft's migration notes on the board
   (#146).** An issue's room shows operators its draft's `BREAKING
@@ -17,6 +17,12 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   text. Recording publishes nothing: `draft_status` now shows a refused
   first publication as the `publish-refused` blocker (not ready) until
   the lead retries it with `draft_publish`.
+
+- **Writer prompts explain migration limits (#147).** Updated nodes tell writers
+  to use the exact `BREAKING CHANGE:` prefix for at most three single-line
+  migration notes, with at most 500 UTF-16 code units after each prefix.
+  The prompt shows how to count the text and asks for a concrete migration
+  only when something breaks. Existing invalid notes still need correction.
 
 ## 1.11.14
 
