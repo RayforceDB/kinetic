@@ -177,7 +177,7 @@ export function fakeGitHub(){
  }
  // A pull request's changed files and reviews ('owner/repo#N'); check runs and commit statuses per commit sha.
  const files=new Map<string,FakeFile[]>(),reviews=new Map<string,{id:number,user:{login:string,type?:string},state:string,body:string,submitted_at:string,commit_id?:string,html_url?:string}[]>();
- const checkRuns=new Map<string,{name:string,status:string,conclusion:string|null,id?:number,app?:{slug:string},output?:{title?:string,summary?:string,text?:string}}[]>(),statuses=new Map<string,{context:string,state:string,description?:string}[]>();
+ const checkRuns=new Map<string,{head_sha?:string,name:string,status:string,conclusion:string|null,id?:number,app?:{slug:string},output?:{title?:string,summary?:string,text?:string}}[]>(),statuses=new Map<string,{context:string,state:string,description?:string}[]>();
  // A pull request's review threads ('owner/repo#N'), as GraphQL gives them; replies posted through REST land in them.
  // An Actions job's log by job id (served through a redirect, as GitHub does); actions.denied: the App lacks actions: read.
  const threads=new Map<string,FakeThread[]>(),jobLogs=new Map<number,string>(),actions={denied:false,rerunDenied:false};
@@ -366,8 +366,8 @@ export function fakeGitHub(){
    return json(page(all,url));
   }
   if((m=/^\/commits\/([0-9a-f]{40})\/(check-runs|status|pulls)$/.exec(rest))){
-   if(m[2]==='check-runs'){const runs=checkRuns.get(m[1]!)??[];return json({total_count:runs.length,check_runs:runs.map(r=>({...r,html_url:`https://github.com/${name}/runs/1`}))})}
-   if(m[2]==='status'){const all=statuses.get(m[1]!)??[];return json({state:all.some(s=>s.state!=='success')?'failure':'success',statuses:all.map(s=>({...s,target_url:'https://ci.example/1'}))})}
+   if(m[2]==='check-runs'){const runs=checkRuns.get(m[1]!)??[];return json({total_count:runs.length,check_runs:runs.map(r=>({head_sha:m![1],...r,html_url:`https://github.com/${name}/runs/1`}))})}
+   if(m[2]==='status'){const all=statuses.get(m[1]!)??[];return json({sha:m[1],total_count:all.length,state:all.some(s=>s.state!=='success')?'failure':'success',statuses:all.map(s=>({...s,target_url:'https://ci.example/1'}))})}
    return json(list.filter(i=>i.pr?.head===m![1]).map(i=>({number:i.number,state:i.state??'open'})));
   }
   if((m=/^\/pulls\/(\d+)$/.exec(rest))){
