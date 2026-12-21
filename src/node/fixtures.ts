@@ -47,3 +47,20 @@ esac
 `);chmodSync(join(dir,'git'),0o755);
  return dir;
 }
+// A git whose workspace diff (diff --cached) prints its output and exits 0, but leaves a helper behind
+// that holds the output open, its pid in FAKE_GIT_PIDS. Everything else is the real git.
+export function lingeringGit(base:string){
+ const dir=join(base,'lingering-git');mkdirSync(dir,{recursive:true});
+ const real=Bun.which('git')!;
+ writeFileSync(join(dir,'git'),`#!/bin/sh
+case "$*" in
+ diff\\ --cached*)
+  ${JSON.stringify(real)} "$@" || exit
+  sleep 600 &
+  [ -z "$FAKE_GIT_PIDS" ] || echo $! >> "$FAKE_GIT_PIDS"
+  exit 0 ;;
+ *) exec ${JSON.stringify(real)} "$@" ;;
+esac
+`);chmodSync(join(dir,'git'),0o755);
+ return dir;
+}

@@ -3,6 +3,8 @@
 // FAKE_MODE (or FAKE_MODE_<AGENT> for one agent): edit (default) · slow (edits, then waits to be stopped) · quota · fail · approval · handoff
 // · notify, notify-long, notify-correction, notify-error, notify-subtype, two-results (two results, see below)
 // · review-long (a review report longer than the hub takes, ending in VERDICT: changes) · inbox (after its first tool, runs the PostToolUse hook from --settings until it prints a room message, and says what it heard)
+// · steps: FAKE_STEPS is a JSON list of turns, each {path: hex bytes, or {hex, repeat}} written exactly; before turn i>0 it waits
+//   for the file FAKE_GO/i (its only other edit is README.md, without a turn); FAKE_HOLD=1 waits to be stopped after the last turn, else it finishes as edit does
 import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 const mode=process.env.FAKE_MODE_CLAUDE??process.env.FAKE_MODE??'edit',log=process.env.FAKE_LOG;
@@ -27,8 +29,8 @@ if(mode==='quota'){
 assistant([{type:'text',text:'Reading the journal and the code.'}]);
 assistant([{type:'tool_use',id:'toolu_1',name:'Write',input:{file_path:'notes/new-file.txt',content:'new\n'}}]);
 writeFileSync('README.md',(existsSync('README.md')?readFileSync('README.md','utf8'):'')+'edited by fake claude\n');
-Bun.spawnSync(['mkdir','-p','notes']);writeFileSync('notes/new-file.txt','new\n');
-toolResult('toolu_1','File created');
+if(mode!=='steps'){Bun.spawnSync(['mkdir','-p','notes']);writeFileSync('notes/new-file.txt','new\n');
+toolResult('toolu_1','File created');}
 if(mode==='approval'){
  assistant([{type:'tool_use',id:'toolu_2',name:'mcp__kinetic__approval.request',input:{text:'May I delete the CI config?'}}]);
  appendFileSync('README.md','waiting\n');
@@ -87,6 +89,19 @@ if(mode.startsWith('notify')||mode==='two-results'){
  assistant([{type:'text',text:late}],usage(4,9));
  out({type:'result',subtype:mode==='notify-subtype'?'error_during_execution':'success',is_error:mode==='notify-error',result:mode==='notify-subtype'?'':late,total_cost_usd:0.03,num_turns:1,usage:usage(6,117),modelUsage:model(329)});
  process.exit(0);
+}
+if(mode==='steps'){
+ const steps=JSON.parse(process.env.FAKE_STEPS??'[]') as Record<string,string|{hex:string,repeat:number}>[];
+ for(const [i,files] of steps.entries()){
+  if(i)while(!existsSync(join(process.env.FAKE_GO!,String(i))))await Bun.sleep(20);
+  for(const [path,v] of Object.entries(files)){
+   const one=Buffer.from(typeof v==='string'?v:v.hex,'hex');
+   writeFileSync(path,typeof v==='string'?one:Buffer.concat(Array(v.repeat).fill(one)));
+  }
+  assistant([{type:'tool_use',id:`toolu_s${i}`,name:'Write',input:{files:Object.keys(files)}}]);
+  toolResult(`toolu_s${i}`,'written');
+ }
+ if(process.env.FAKE_HOLD)await new Promise(()=>{setInterval(()=>{},1000)});
 }
 if(mode==='slow'){
  assistant([{type:'tool_use',id:'toolu_3',name:'mcp__kinetic__room.post',input:{room:'#lobby',text:'working on it'}}]);

@@ -61,6 +61,50 @@ function collect(stream:ReadableStream<Uint8Array>):Out{
  const done=(async()=>{try{for(;;){const {done,value}=await reader.read();if(done)break;text+=dec.decode(value,{stream:true})}}catch{}})();
  return {done,text:()=>text,cancel:()=>{reader.cancel().catch(()=>{})}};
 }
+// The workspace diff, byte for byte (#131). collect() above is for messages: it replaces what is not UTF-8
+// and keeps what came by the grace period. A patch must not change on its way to the hub, which keeps it
+// as a JSON string, so diff() reads all of git's output (at most max bytes) and the caller fails it when
+// the read errs, has not ended, or the bytes are not valid UTF-8.
+type Bytes={done:Promise<void>,bytes:()=>Buffer,state:()=>'reading'|'ended'|'large'|{error:string},cancel:()=>void};
+export function collectBytes(stream:ReadableStream<Uint8Array>,max:number):Bytes{
+ const reader=stream.getReader(),chunks:Uint8Array[]=[];let size=0,state:ReturnType<Bytes['state']>='reading';
+ const done=(async()=>{try{for(;;){
+  const {done,value}=await reader.read();if(done){state='ended';break}
+  size+=value.byteLength;if(size>max){state='large';reader.cancel().catch(()=>{});break}
+  chunks.push(value);
+ }}catch(e){state={error:String((e as Error)?.message??e)}}})();
+ return {done,bytes:()=>Buffer.concat(chunks),state:()=>state,cancel:()=>{reader.cancel().catch(()=>{})}};
+}
+const PATH_MAX=200;
+// A path from a diff header, for a message: control and non-ASCII bytes escaped as git does (\ooo), at most PATH_MAX characters.
+function headerPath(line:Buffer):string|undefined{
+ let rest=line.subarray('diff --git '.length);const half=(rest.length-1)/2;
+ if(Number.isInteger(half)&&rest[half]===0x20)rest=rest.subarray(0,half);
+ if(rest.length>=2&&rest[0]===0x22&&rest.at(-1)===0x22)rest=rest.subarray(1,-1); // quoted by git: already escaped
+ if(rest[0]===0x61&&rest[1]===0x2f)rest=rest.subarray(2); // a/
+ let out='';for(const b of rest)out+=b>=0x20&&b<0x7f?String.fromCharCode(b):'\\'+b.toString(8).padStart(3,'0');
+ return out?(out.length>PATH_MAX?out.slice(0,PATH_MAX)+'…':out):undefined;
+}
+/** The patch as text, exactly its bytes; else a Refused naming the first file whose part of the diff is not valid UTF-8. */
+export function patchText(b:Uint8Array):string{
+ const strict=()=>new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+ try{return strict().decode(b)}catch{}
+ const buf=Buffer.from(b.buffer,b.byteOffset,b.byteLength),mark=Buffer.from('\ndiff --git ');
+ for(let at=0;at<buf.length;){
+  const next=buf.indexOf(mark,at),end=next<0?buf.length:next+1,part=buf.subarray(at,end);
+  try{strict().decode(part)}catch{
+   const nl=part.indexOf(0x0a),head=part.subarray(0,nl<0?part.length:nl);
+   throw new Refused(head.subarray(0,11).toString('latin1')==='diff --git '?headerPath(head):undefined);
+  }
+  at=end;
+ }
+ throw new Refused();
+}
+export class Refused extends Error{
+ constructor(readonly path?:string){
+  super(`the workspace diff is not valid UTF-8${path?` in ${path}`:''}: the hub keeps patches as text, so its bytes would change on the way (a file in another encoding? convert it to UTF-8, or mark it binary in .gitattributes)`);
+ }
+}
 // Commands run in their own process group, so a stop reaches everything they started.
 type Proc={pid:number,kill:(s?:number|NodeJS.Signals)=>void,exited:Promise<number>};
 function kill(p:Proc,sig:NodeJS.Signals){try{process.kill(-p.pid,sig)}catch{try{p.kill(sig)}catch{}}}
@@ -238,6 +282,23 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   return {out:o1.text(),err:o2.text(),code};
  }
  const git=(args:string[],input?:string,extra?:Record<string,string>)=>run(['git',...args],input,extra);
+ // run(), for the workspace diff alone: its output as bytes, and how its reading ended. A helper that still
+ // holds the output open after the grace period is stopped with the rest of git's process group.
+ async function capture(args:string[],extra:Record<string,string>){
+  if(stopping&&!finalizing)throw new Stopped();
+  const proc=Bun.spawn(['git',...args],{cwd:dir,env:{...env,...extra},stdin:'ignore',stdout:'pipe',stderr:'pipe',detached:true});
+  child=proc;
+  const o1=collectBytes(proc.stdout,FRAME),o2=collect(proc.stderr);
+  const code=await proc.exited;
+  let t:ReturnType<typeof setTimeout>|undefined;
+  await Promise.race([Promise.all([o1.done,o2.done]),new Promise(r=>t=setTimeout(r,GRACE))]);clearTimeout(t);
+  o1.cancel();o2.cancel();
+  const state=o1.state();
+  if(state==='reading')kill(proc,'SIGKILL');
+  child=null;
+  if(stopping&&!finalizing)throw new Stopped();
+  return {out:o1.bytes(),err:o2.text(),code,state};
+ }
  async function must(args:string[],what:string,input?:string){
   const r=await git(args,input);
   if(r.code)throw new Failed(`${what}: ${r.err.trim().split('\n').slice(-3).join(' ').slice(0,400)||'git exited '+r.code}`);
@@ -290,9 +351,12 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   if(existsSync(join(dir,'.git','index')))copyFileSync(join(dir,'.git','index'),index);else rmSync(index,{force:true});
   const extra={GIT_INDEX_FILE:index};
   const add=await git(['add','-A','--','.'],undefined,extra);if(add.code)throw new Failed(`could not read the workspace: ${add.err.trim().slice(0,200)}`);
-  const r=await git(['diff','--cached','--binary','--no-color','--no-ext-diff','--no-renames',base],undefined,extra);
+  const r=await capture(['diff','--cached','--binary','--no-color','--no-ext-diff','--no-renames',base],extra);
+  if(r.state==='large')throw new TooLarge();
   if(r.code)throw new Failed(`could not diff the workspace: ${r.err.trim().slice(0,200)}`);
-  return r.out;
+  if(typeof r.state==='object')throw new Failed(`could not read the workspace diff: ${r.state.error.slice(0,200)}`);
+  if(r.state!=='ended')throw new Failed(`could not read the whole workspace diff: its output had not ended ${GRACE/1000} s after git exited`);
+  return patchText(r.out);
  }
  // Checkpoints run one at a time; a turn that ends while one runs asks for one more after it.
  let chain=Promise.resolve(),again=false,busy=false;
@@ -306,7 +370,12 @@ export function runAgent(a:TaskAssign,o:RunOptions){
      if(patch===(lastPatch??''))continue;
      if(bytes(JSON.stringify({...id,n:cn+1,patch}))>FRAME){journal([{type:'kinetic.note',text:'workspace too large for a checkpoint'}]);continue}
      lastPatch=patch;o.send('task.checkpoint',{...id,n:++cn,patch});p.checkpoints++;tell();
-    }catch(e){if(!(e instanceof Stopped))journal([{type:'kinetic.note',text:`checkpoint failed: ${(e as Error).message}`}])}
+    }catch(e){
+     if(e instanceof TooLarge)journal([{type:'kinetic.note',text:'workspace too large for a checkpoint'}]);
+     // Sent is all the node knows: whether the hub has that checkpoint is the hub's to say.
+     else if(!(e instanceof Stopped))journal([{type:'kinetic.note',text:`checkpoint failed, the last edits were not saved: ${(e as Error).message}. `+
+      (cn?`The last checkpoint sent in this attempt is ${cn}: the hub keeps checkpoint ${cn}, if it got it.`:'No checkpoint was sent in this attempt: the hub keeps what it had before it.')}])
+    }
    }while(again&&(!stopping||finalizing));
   }).finally(()=>{busy=false});
   return chain;
@@ -427,7 +496,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    if(!f||f.error||code!==0)return await finish('failed',f?.text?`${name}: ${f.text}`:`${name} exited with ${code}${stderr.trim()?`: ${stderr.trim().split('\n').slice(-3).join(' ')}`:''}`);
    await chain;
    let patch:string;
-   try{patch=await diff()}catch(e){if(stopping)return await stopped();return await finish('failed',(e as Error).message)}
+   try{patch=await diff()}catch(e){if(stopping)return await stopped();return await finish('failed',e instanceof TooLarge?'the final changes are too large to send to the hub':(e as Error).message)}
    if(stopping)return await stopped();
    const done={...id,output:clip(f.text,limits.output),patch,usage:usage(),agent:name};
    if(bytes(JSON.stringify(done))>FRAME)return await finish('failed','the final changes are too large to send to the hub');
@@ -487,4 +556,5 @@ export function runAgent(a:TaskAssign,o:RunOptions){
 }
 class Stopped extends Error{}
 class Failed extends Error{}
+class TooLarge extends Error{}
 export type AgentRun=ReturnType<typeof runAgent>;
