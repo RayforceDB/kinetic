@@ -6,6 +6,7 @@ import {acceptanceSaid,evidenceSaid,findingsSaid,pathsSaid,recommendationsSaid} 
 import {scopeSaid} from '../hub/scope';
 import {buildPrompt} from './agent-run';
 import {assignment} from './fixtures';
+import {AGENT_NAMES,harness} from './harness';
 
 // The lines the hub reads in a final message are each defined once in the prompt an agent receives: one
 // bullet that starts with the key (RAN and CHECKED share one), its example on the same line. The node
@@ -90,10 +91,20 @@ test('a read leaves the checkout clean, a writer reads its whole diff, and every
  expect(write).toContain('read your whole diff');
  for(const p of [read,write]){
   expect(p).toContain('CONTRIBUTING, AGENTS.md or CLAUDE.md');
-  expect(p).toContain('mktemp -d');
+  expect(p).toContain('mktemp -d under "$TMPDIR"');
+  expect(p).toContain('Absolute /tmp paths are still shared');
+  expect(p).toContain('Never use wildcards in shared paths');
   expect(p).toContain('Do not push, open pull requests or issues, or comment on GitHub');
   // Sections in the order the agent needs them: role, task, how to work, rooms, final message.
   const at=['## The task','## How to work here','## Rooms','## Your final message'].map(h=>p.indexOf(h));
   expect(at.every((x,i)=>x>0&&(i===0||x>at[i-1]!))).toBe(true);
  }
+});
+
+test.each([...AGENT_NAMES])('%s: cleanup is limited to verified children of this attempt',name=>{
+ const p=buildPrompt(assignment(),harness(name).delivery);
+ expect(p).toContain('Keep a handle for each child process you start');
+ expect(p).toContain('stop only children you verify still belong to this attempt');
+ expect(p).toContain('Never stop processes by name or pattern');
+ expect(p).toContain('If ownership is uncertain, leave the process alone and report it');
 });

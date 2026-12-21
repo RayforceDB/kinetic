@@ -583,7 +583,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   // (the waiting threads, or those listed, and the reviews at its head) or from checks (the failed checks at
   // its head). Refused, with the reason, where the hub would not open it: no draft or no pull request yet,
   // a paused project, a live writer, the rounds spent (drafts.gate asks people), nothing waiting.
-  async give(repo:string,number:number,from:'review'|'checks',x:{why:string,threads?:string[],role?:string,who:{lead:boolean,operator:boolean,name:string},by:{token:string,scope:string}}){
+  async give(repo:string,number:number,from:'review'|'checks',x:{why:string,held?:(issue:number,pull:number)=>boolean,threads?:string[],role?:string,who:{lead:boolean,operator:boolean,name:string},by:{token:string,scope:string}}){
    const d=draftOfPull(db,repo,number)??liveDraft(db,repo,number);
    if(!d)throw new Refused('not-found',`${repo}#${number} has no draft`);
    if(d.state!=='published'||!d.pull_url)throw new Refused('invalid',`The draft of ${d.repo}#${d.number} has no pull request yet: reviews and checks on GitHub come after draft_publish`);
@@ -603,6 +603,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    const rev=latestRevision(db,d.id);
    const item=rev&&rules.draftItem(d,rev);
    if(!item?.opening)throw new Refused('invalid',`The draft of ${d.repo}#${d.number} has no revision to continue`);
+   if(x.held?.(d.number,pull))throw new Refused('invalid','Backlog item now held by dependencies or a plan');
    const t=coord.open({...item.opening,role,origin:x.who.operator?'operator':'lead'});
    if(!t.created)throw new Refused('invalid',`${d.repo}#${d.number} has a live ${role} (task ${t.id}) already`);
    coord.explain(t.id,x.why,x.by);

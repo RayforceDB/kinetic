@@ -1,5 +1,5 @@
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync,copyFileSync,existsSync,appendFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {isAbsolute,join} from 'node:path';
 import {isModel,limits,type JournalEntry,type RoomDelivery,type TaskAssign,type TaskDone,type Tier,type Tools,type YieldReason} from '../shared/bus';
 import type {Method} from './outbox';
 import {renderContext} from '../shared/context';
@@ -43,7 +43,7 @@ export type RunOptions={
  progress?:(p:Progress)=>void,
  room?:(tool:string,room?:string)=>void, // the agent used one of the hub's room tools
  quota?:(until:number)=>void, // the agent hit a usage limit; called before the yield is sent
- keep?:boolean, // keep the workspace afterwards, for debugging
+ keep?:boolean, // keep the workspace and its private temp afterwards, for debugging
  tools?:Tools, // the toolchains the node found, named in the prompt
  now?:()=>Date,
  // After a stop, how long the run may take to end before it is given up (default 60 s): it then ends
@@ -101,7 +101,8 @@ export function toolchainNote(tools?:Tools):string{
  return [[`- **Machine.** You may install anything, with passwordless sudo.${have?` Installed: ${have}.`:''}`,
   'Prefer the project\'s own environment (python3 -m venv or uv in the checkout, npm or bun install, cargo, go mod, mise for another runtime version).',
   'For a Debian package run kinetic-install PACKAGE... (sudo apt-get install that is kept for later tasks); tool caches and user-space installs go to $KINETIC_CACHE and $KINETIC_TOOLS (its bin/ is on PATH; unpack toolchains under $KINETIC_TOOLS/opt) and stay there. Never install into /tmp.'].join(' '),
-  '- **Scratch.** Other tasks run on this machine beside you. Make scratch directories with mktemp -d (never a fixed name such as /tmp/w), keep generated data to what the question needs (check df -h before anything large), and before you finish stop the processes you started and delete large files.'].join('\n');
+  '- **Scratch.** Other tasks run on this machine beside you. Use mktemp -d under "$TMPDIR" (TMPDIR, TMP and TEMP point to your private attempt directory). Absolute /tmp paths are still shared, not redirected. Never use wildcards in shared paths or fixed names like /tmp/w. Limit generated data (check df -h before anything large) and delete only exact paths you created before finishing.',
+  '- **Processes.** Keep a handle for each child process you start. Before finishing, use those handles to stop only children you verify still belong to this attempt. Never stop processes by name or pattern. If ownership is uncertain, leave the process alone and report it.'].join('\n');
 }
 
 // The lines the hub reads in a final message (hub/quality.ts, hub/scope.ts, hub/coordinator.ts verdictOf), each
@@ -184,6 +185,19 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
   lines.push(LINES.evidence(reviewsRevision),LINES.verdict(reviewsRevision?'draft revision':'pull request',kind===null));
  }
  return lines.join('\n');
+}
+
+// Rayforce checkpoints embed paths in double-quoted source. Leave room for nested
+// test directories and Unix socket names even when the checkout is deep.
+function privateTemp(env:Record<string,string>){
+ for(const parent of [env.TMPDIR,env.TMP,env.TEMP]){
+  // Match Rayforce test/main.c tmp_root_unsafe, including its :~ exception.
+  if(!parent||!isAbsolute(parent)||/[^a-zA-Z0-9/._+,:@~\x80-\uffff-]|:~/.test(parent))continue;
+  const prefix=join(parent,'kin-');
+  if(Buffer.byteLength(prefix)+6>64)continue;
+  try{return mkdtempSync(prefix)}catch{} // Missing or unwritable preference.
+ }
+ return mkdtempSync('/tmp/kin-');
 }
 
 export function runAgent(a:TaskAssign,o:RunOptions){
@@ -336,7 +350,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   for(const x of parser.see(e))signal(x);
   usageNow();tell();
  }
- let scratch:ManagedScratch|undefined,group=0;
+ let scratch:ManagedScratch|undefined,localTemp:string|undefined,group=0;
  let submission:AbortController|undefined;
  function groupGone(){
   if(group<=0)return false;
@@ -352,7 +366,10 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   // effort: the level on its command line; effort_unsupported: one was chosen but its CLI has no such option, so it ran on its own.
   journal([{type:'kinetic.start',agent:name,...o.model?{model:o.model}:{},...applied?{effort:applied}:o.effort?{effort_unsupported:o.effort}:{},...o.tier?{tier:o.tier}:{}}]);
   if(!o.keep)scratch=o.beginScratch?.();
-  const tmp=scratch?{TMPDIR:scratch.temp,TMP:scratch.temp,TEMP:scratch.temp}:{};
+  // The workspace path need not be usable as a temp path.
+  // Only this fallback follows workspace cleanup; managed temp stays subject to ACK and retention.
+  const temp=scratch?scratch.temp:(localTemp=privateTemp(env));
+  const tmp={TMPDIR:temp,TMP:temp,TEMP:temp};
   const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,...tmp,PWD:dir,[INBOX_ENV]:join(dir,KINETIC_DIR,'inbox')},stdin:new Blob([buildPrompt(a,h.delivery,o.tools)]),stdout:'pipe',stderr:'pipe',detached:true});
   group=proc.pid;cli=proc;p.phase='running';tell();
   const errReader=(proc.stderr as ReadableStream<Uint8Array>).getReader(),outReader=(proc.stdout as ReadableStream<Uint8Array>).getReader();
@@ -424,7 +441,10 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    return {outcome:'done',reason:''};
   }finally{
    clearTimeout(killer);clearTimeout(abandonTimer);
-   if(!o.keep)try{rmSync(dir,{recursive:true,force:true})}catch{}
+   if(!o.keep){
+    if(localTemp)try{rmSync(localTemp,{recursive:true,force:true})}catch{}
+    try{rmSync(dir,{recursive:true,force:true})}catch{}
+   }
   }
  })();
  const end=Promise.race([inner,abandoned]);

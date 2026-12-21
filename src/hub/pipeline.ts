@@ -1,3 +1,5 @@
+import {graph} from './graph';
+import {workHeld} from './plans';
 import {Refused,type Coordinator,type Task} from './coordinator';
 import {resolveContext} from './context';
 import {nonBlocking} from './nudges';
@@ -77,6 +79,7 @@ export function refreshText(revision:number,base:string,m:{base_sha:string,confl
 
 export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Drafts,publish:Publisher,prs:PrStatusApi|null,items:ProjectItems|null,
  autopublish?:boolean,delivery?:boolean,log?:(line:Record<string,unknown>)=>void}){
+ const kg=graph(store);
  const {db}=store,{rules,drafts}=o,log=o.log??(()=>{});
  const autopublishOn=o.autopublish!==false,deliveryOn=o.delivery!==false;
  const work=new Set<Promise<unknown>>(),chains=new Map<string,Promise<unknown>>();
@@ -127,7 +130,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   return e?e.data as {base:string,base_sha:string,source:string,detail?:string,revision:number}:null;
  }
  // Gives the draft its next round where one is due and nothing stands in the way.
- async function advance(id:number){
+ async function advance(id:number,blocked?:()=>boolean){
   const d=draftById(db,id);
   if(!d||d.state==='closed')return;
   const rev=latestRevision(db,d.id);
@@ -141,7 +144,10 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const still=()=>{
    const now=draftById(db,d.id)!;
    if(now.state==='closed'||latestRevision(db,d.id)!.n!==rev.n||coord.liveTasks(d.repo,d.number).length)return false;
-   if(isPaused(db,d.repo)||held(d.repo,d.number))return false;
+   if(blocked?.()||isPaused(db,d.repo)||held(d.repo,d.number))return false;
+   // Review completions and conflict retries can both advance outside auto-fill.
+   const pull=pullOf(now);
+   if(workHeld(db,kg,d.repo,d.number,...pull?[pull]:[]))return false;
    // Only bringing it up to its base is no writer round: an open question about rounds does not hold it.
    return changes?now.question===null&&!asked(d.repo,d.number):!asked(d.repo,d.number,now.question??0);
   };
@@ -212,12 +218,12 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   conflicted(d,d.base,sha,'pull');
  }
  // Auto-fill's conflict step on a draft (backlog.ts): the same round, never one on the draft's old base. The task opened, or null.
- async function refresh(repo:string,number:number):Promise<Task|null>{
+ async function refresh(repo:string,number:number,blocked?:()=>boolean):Promise<Task|null>{
   const d=liveDraft(db,repo,number);
   if(!d)return null;
   let t:Task|null=null;
   await serial(`draft:${d.id}`,async()=>{
-   await pullConflict(d.id);await advance(d.id);
+   await pullConflict(d.id);await advance(d.id,blocked);
    t=coord.liveTasks(d.repo,d.number).find(x=>isWriter(x.role))??null;
   });
   return t;

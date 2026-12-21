@@ -257,6 +257,8 @@ test('an approved draft that waits only on another pull request recorded as its 
   const b=await h.tool(lead,'backlog',{accounted:true});
   const acc=b.accounted.find((a:any)=>a.number===6);
   expect(acc).toMatchObject({reason:'fixed-elsewhere'});
+  const [action]=(await h.tool(lead,"lead_actions",{})).actions;
+  expect(action).toMatchObject({reason:"fixed-elsewhere",number:6,revision:1});
   expect(acc.detail).toContain(pull(2931));
   // Seen once, then asked (no wait here), straight to people: only they change that record.
   h.hub.nudges.backlog(1,b.accounted);
@@ -272,6 +274,8 @@ test('an approved draft that waits only on another pull request recorded as its 
   expect(events(h,'hub.nudged').filter(e=>e.about==='fixed-elsewhere')).toHaveLength(1);
   // The lead may not change the record: said so, nothing written.
   const seq=h.db.find<{seq:number}>('message',{room:'#octo/project/6',kind:'question'},{order:[['seq','desc']],cols:['seq']})[0]!.seq;
+  expect((await h.tool(lead,"lead_actions",{ack:action.id})).actions[0]).toMatchObject({id:action.id,question:seq,acknowledged:true});
+  expect(events(h,"room.message").filter(e=>e.action)).toHaveLength(1);
   await h.tool(lead,'room_post',{room:'#octo/project/6',kind:'answer',reply_to:seq,text:'It did only part of it'});
   await Bun.sleep(5);
   expect(row(h,real).scope).toBeNull();
