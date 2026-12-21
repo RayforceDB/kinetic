@@ -863,6 +863,46 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
   Recorded as `pushed_sha`, a private `draft.breaking` (`sha`, `parent`,
   `text`, `why`, `by`), the `action.draft_breaking` audit and a note in the
   issue's room; refused as stale, nothing written, as `draft_credit` is.
+  - a migration line of a writer report is corrected before the draft's
+    first publication (#138). Every publication on Rayforce `dev` carries
+    the lines of all the revisions' reports and reports never change, so an
+    invalid line in an earlier revision would refuse it for good, and advice
+    a later revision replaced would ship beside its replacement. The refused
+    publication names the line: `revision R's migration line I (N
+    characters, sha256 D)`; `draft_status` lists every revision's lines as
+    `revisions[].migration` (`index`, `digest`, the sha256 of the raw report
+    line, `length`, `valid`, `corrected`), never their text, and the
+    corrections made (`migration_corrections`). The lead or an operator then
+    runs `draft_breaking {repo, number, revision, replaces, text?, why}`:
+    `revision` is the draft's latest revision; `replaces` names 1 to 10
+    lines as `{revision, index, digest}`; `text` replaces them with one line,
+    validated as a writer's is (1 to 500 characters, no placeholder);
+    without `text` each line gives `superseded_by {revision, index, digest}`,
+    a line that stays (valid, or replaced), so a migration is never dropped
+    without a successor. For example, revision 1's overlong line replaced as
+    of revision 2:
+    `draft_breaking {repo: "RayforceDB/rayforce", number: 6, revision: 2,
+    replaces: [{revision: 1, index: 1, digest: "<from draft_status>"}],
+    text: "read old files with an explicit type list", why: "..."}`.
+    Nothing is written to GitHub and nothing else changes: the reports,
+    revisions, their reviews and rounds, credit and scope stay, and the
+    draft needs no new review. Every publication of the draft from then on
+    (its pull request, later revisions, `draft_credit`, `draft_breaking`)
+    reads the notes through the corrections; every other line is checked as
+    strictly as before. Refused as stale, nothing recorded, for another
+    `revision` than the latest, a published draft (its commits are not
+    rewritten: add a line with `draft_breaking` without `replaces`) or a
+    first publication whose commit is already prepared (a retry reuses that
+    commit and its message: give a writer round for a new revision instead);
+    a correction recorded while that commit is being written makes the try
+    fail before anything is prepared or pushed, and the next one carries it.
+    Refused, nothing recorded, for a line or digest that is not there, `text`
+    with `superseded_by`, or a retired line left without a successor. A
+    later correction of the same line replaces the earlier one; the same
+    correction again answers `already`. Recorded as a private
+    `draft.breaking_corrected` (`revision`, `replaces`, `text`, `why`,
+    `by`), the `action.draft_breaking` audit and a note in the issue's room
+    that names lines by their pins and lengths, not the reports' text.
   - a draft is marked as a consolidation before it is reviewed, so the hub
     never publishes it first without its sources (#114: a hold alone
     cannot keep the hub's own publication from winning the race after its

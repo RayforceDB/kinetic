@@ -3,6 +3,31 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **A bad or outdated migration line of an earlier draft revision can be
+  corrected before the first publication (#138).** On Rayforce `dev` every
+  publication carries the `BREAKING CHANGE:` lines of all the draft's writer
+  reports, so one invalid line in an earlier revision (over 500 characters,
+  `TBD`, empty) blocked the draft for good, and advice a later revision
+  replaced shipped next to its replacement. The refused publication now names
+  the line (revision, index, length, sha256), and `draft_status` lists each
+  revision's lines by those pins (`revisions[].migration`, never their text).
+  The lead or an operator corrects them with `draft_breaking {repo, number,
+  revision, replaces: [{revision, index, digest}], text?, why}`: `text`
+  replaces the lines with one strictly validated line; without it each line
+  gives `superseded_by {revision, index, digest}`, a line that stays. Only
+  metadata changes: reports, revisions, reviews, rounds, credit and scope
+  stay, nothing goes to GitHub, and every later publication (first pull
+  request, revision pushes, `draft_credit`, `draft_breaking`) reads the
+  corrected notes. Refused with nothing recorded for another revision than
+  the latest, a published draft, a publication whose commit is already
+  prepared, a line or digest that does not match, or a retired line left
+  without a successor; the same correction again answers `already`. Recorded
+  as a private `draft.breaking_corrected`, the `action.draft_breaking` audit
+  and a room note that names lines only by their pins. Uncorrected invalid
+  lines fail as before. `draft_breaking` without `replaces` is unchanged.
+
 ## 1.11.12
 
 - **Migration: partial scope for corrected legacy pull requests (#118).** An operator can

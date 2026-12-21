@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {PatchError} from './patch';
 import {neutralTitle,references,type Scope} from './scope';
 import type {Task} from './coordinator';
@@ -17,6 +18,54 @@ export function breakingOf(output:string|null|undefined,strict:boolean|'history'
   if(strict===true&&out.length>3)throw new PatchError('Rayforce dev: at most three BREAKING CHANGE migration lines per report');
   if(!strict&&out.length>=3)break;
  }
+ return out;
+}
+// Every BREAKING CHANGE: line of a report as breakingOf strict reads it, without failing: its place among them
+// (index, from 1), the sha256 of the raw report line (digest: it pins an invalid line too), its text's length and
+// either its text or why it is invalid. A lead corrects one by these pins (draft_breaking replaces), never by its text.
+export type MigrationLine={index:number,digest:string,length:number,text:string|null,invalid?:string};
+const migrationRule='supply BREAKING CHANGE: <migration text> on one line (1..500 characters)';
+export function migrationLines(output:string|null|undefined):MigrationLine[]{
+ const out:MigrationLine[]=[];
+ for(const line of String(output??'').split('\n')){
+  if(!/^\s*(?:[-*>]\s*)?(?:\*\*|__)?BREAKING[ -]CHANGE(?=__|\b)/i.test(line))continue;
+  const m=/^\s*(?:[-*>]\s*)?(?:\*\*|__)?BREAKING[ -]CHANGE(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.+?)\s*$/.exec(line);
+  const raw=m?.[1]?.trim(),text=(raw&&/^`[^`]+`$/.test(raw)?raw.slice(1,-1):raw)?.replace(/\s+/g,' ').trim()??'';
+  const bad=!text||text.length>500||/^(?:tbd|todo|yes|true|none|n\/a|[-.\x60*_ ]+)$/i.test(text);
+  out.push({index:out.length+1,digest:createHash('sha256').update(line).digest('hex'),length:text.length,text:bad?null:text,...bad?{invalid:migrationRule}:{}});
+ }
+ return out;
+}
+// What a correction recorded before a draft's first publication (draft.breaking_corrected) does to one report line:
+// text replaces it, superseded_by retires it in favour of another line that stays. digest pins the line it was made for.
+export type MigrationFix={digest:string,text?:string,superseded_by?:{revision:number,index:number,digest:string}};
+// Short enough for a publication error (kept to 300 characters) to name the line whole.
+const fixHint=(revision:number,l:MigrationLine)=>`revision ${revision}'s migration line ${l.index} (${l.length} characters, sha256 ${l.digest}): correct it with draft_breaking replaces`;
+// A revision's report notes with the corrections that name its lines (key `revision:index`): strict as breakingOf(output,
+// true) for every line no correction names, and exactly breakingOf's notes when none does. An invalid line left is named.
+export function correctedBreaking(output:string|null|undefined,revision:number,fixes:ReadonlyMap<string,MigrationFix>):string[]{
+ const lines=migrationLines(output);
+ if(!lines.some(l=>fixes.has(`${revision}:${l.index}`))){
+  try{return breakingOf(output,true)}
+  catch(e){
+   const bad=lines.find(l=>l.invalid);
+   if(e instanceof PatchError&&bad&&e.message.includes('migration text'))throw new PatchError(`${e.message}: ${fixHint(revision,bad)}`);
+   if(e instanceof PatchError&&e.message.includes('at most three'))throw new PatchError(`${e.message}: revision ${revision}'s report has more; retire one with draft_breaking replaces`);
+   throw e;
+  }
+ }
+ const out:string[]=[];
+ for(const l of lines){
+  const fix=fixes.get(`${revision}:${l.index}`);
+  if(fix){
+   if(fix.digest!==l.digest)throw new PatchError(`Rayforce dev: the correction of revision ${revision}'s migration line ${l.index} was made for another line`);
+   if(fix.text&&!out.includes(fix.text))out.push(fix.text);
+   continue;
+  }
+  if(l.text===null)throw new PatchError(`Rayforce dev: ${migrationRule}: ${fixHint(revision,l)}`);
+  if(!out.includes(l.text))out.push(l.text);
+ }
+ if(out.length>3)throw new PatchError(`Rayforce dev: at most three BREAKING CHANGE migration lines per report: revision ${revision}'s report has more; retire one with draft_breaking replaces`);
  return out;
 }
 export const breakingTrailer=(text:string)=>`BREAKING CHANGE: ${text}`;
