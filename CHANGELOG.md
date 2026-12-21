@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.13
 
 - **A bad or outdated migration line of an earlier draft revision can be
   corrected before the first publication (#138).** On Rayforce `dev` every
