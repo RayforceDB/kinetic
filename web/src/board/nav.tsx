@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, Hash, Lock, LogIn, LogOut, Search, ShieldCheck, Wrench } from "lucide-react";
+import { countUnit, navCounts } from "./attention";
 import { signInUrl, signOut, useHub } from "./hub";
 import { roomFull, roomTitle } from "./format";
 import { NavIcon } from "./icons";
@@ -15,26 +16,27 @@ function usePref(key: string, initial: boolean): [boolean, (v: boolean) => void]
   return [v, (x) => { set(x); try { localStorage.setItem(key, x ? "1" : "0"); } catch { /* ignore */ } }];
 }
 
-type Item = { to: string; label: string; icon: (typeof NavIcon)[keyof typeof NavIcon]; views: Route["view"][]; count?: number; hot?: boolean };
+type Item = { to: string; label: string; icon: (typeof NavIcon)[keyof typeof NavIcon]; views: Route["view"][]; count?: number; hot?: boolean; unit?: (n: number) => string };
 
 export function SideNav({ route }: { route: Route }) {
   const s = useHub();
   const doing = s.counts.doing;
   // Settled rooms (their work is over) stay out of the way.
   const rooms = [...s.rooms.values()].filter((r) => r.last_ts && !r.settled).sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0));
-  // Rooms with messages that address this viewer since they looked: the hub keeps the count.
-  const unread = [...s.rooms.values()].filter((r) => (r.unread ?? 0) > 0);
+  // Rooms with messages that address this viewer since they looked (the hub keeps the count), and the lead's
+  // replies: shown, but not in the amber of "Needs you" (only what waits on the person is hot).
+  const c = navCounts(s, s.session.user?.login);
   const groups: { label: string; items: Item[] }[] = [
     { label: "Overview", items: [
-      ...(s.session.user ? [{ to: "/needs", label: "Needs you", icon: NavIcon.waiting, views: ["waiting"] as Route["view"][], count: s.waiting.length || undefined, hot: true }] : []),
+      ...(s.session.user ? [{ to: "/needs", label: "Needs you", icon: NavIcon.waiting, views: ["waiting"] as Route["view"][], count: c.needs || undefined, hot: true, unit: countUnit.needs }] : []),
       // The lead, always there to talk to: the signed-in person's own conversation with it.
-      ...(s.session.user ? [{ to: "/lead", label: "The lead", icon: NavIcon.lead, views: ["lead"] as Route["view"][], count: s.rooms.get(`#lead/${s.session.user.login.toLowerCase()}`)?.unread || undefined, hot: true }] : []),
+      ...(s.session.user ? [{ to: "/lead", label: "The lead", icon: NavIcon.lead, views: ["lead"] as Route["view"][], count: c.lead || undefined, unit: countUnit.unread }] : []),
       { to: "/", label: "Everything", icon: NavIcon.everything, views: ["everything"] },
       { to: "/tasks", label: "Tasks", icon: NavIcon.tasks, views: ["tasks", "task"], count: doing || undefined },
     ] },
     { label: "Work", items: [
       { to: "/projects", label: "Projects", icon: NavIcon.projects, views: ["projects", "project"], count: s.projects.length || undefined },
-      { to: "/rooms", label: "Rooms", icon: NavIcon.rooms, views: ["rooms", "room"], count: unread.length || undefined, hot: unread.length > 0 },
+      { to: "/rooms", label: "Rooms", icon: NavIcon.rooms, views: ["rooms", "room"], count: c.rooms || undefined, unit: countUnit.rooms },
       { to: "/roles", label: "Roles", icon: NavIcon.roles, views: ["roles", "role"] },
       // Findings for maintainers and operators; recommendations of retrospectives for operators.
       ...(s.session.user && (s.viewer.operator || s.viewer.maintains.length) ? [{ to: "/findings", label: "Findings", icon: NavIcon.findings, views: ["findings"] as Route["view"][] }] : []),
@@ -56,7 +58,9 @@ export function SideNav({ route }: { route: Route }) {
                 <Link to={n.to} className={n.views.includes(route.view) ? "on" : undefined}>
                   <n.icon aria-hidden="true" />
                   <span className="side-text">{n.label}</span>
-                  {n.count !== undefined && <span className={`count ${n.hot ? "hot" : ""}`}>{n.count}</span>}
+                  {n.count !== undefined && <span className={`count ${n.hot ? "hot" : ""}`} title={n.unit?.(n.count)}>
+                    {n.unit ? <><span aria-hidden="true">{n.count}</span><span className="sr-only">, {n.unit(n.count)}</span></> : n.count}
+                  </span>}
                 </Link>
               </li>
             ))}
@@ -79,7 +83,7 @@ export function SideNav({ route }: { route: Route }) {
                     <span className="side-text ellipsis" title={roomFull(r.room, r.item)}>{r.item && r.task === null
                       ? <>{r.item.repo.split("/")[1]}#{r.item.number}{r.item.title ? <span className="muted"> · {r.item.title}</span> : null}</>
                       : roomTitle(r.room)}</span>
-                    {n > 0 ? <span className={`unread-n ${fresh ? "fresh" : ""}`} title={`${n} message${n === 1 ? "" : "s"} for you`}>{n > 98 ? "99+" : n}</span> : fresh ? <span className="dot live" title="Active now" /> : r.new ? <span className="dot new" title="New since you looked" /> : null}
+                    {n > 0 ? <span className={`unread-n ${fresh ? "fresh" : ""}`} title={countUnit.unread(n)}><span aria-hidden="true">{n > 98 ? "99+" : n}</span><span className="sr-only">, {countUnit.unread(n)}</span></span> : fresh ? <span className="dot live" title="Active now" /> : r.new ? <span className="dot new" title="New since you looked" /> : null}
                   </Link>
                 </li>
               );

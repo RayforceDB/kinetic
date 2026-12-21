@@ -1573,10 +1573,13 @@ part of every handoff. Operators and the lead may create more rooms
   The conversation with the lead and the state under a person's message say
   why the lead cannot answer and when it tries next; a board with
   notifications on tells it once.
-- **Notifications.** The board's tab says how many things are for the
-  person (rooms with something unread for them, and what waits on them in
-  other rooms) in its title, with a dot on its icon. Whatever the lead writes
-  in a person's own conversation with it is unread for them. With the bell
+- **Notifications.** The board's tab says how many entries of "Needs you"
+  wait on the person in its title, with a dot on its icon, and the installed
+  app's icon carries the same count; with nothing in "Needs you" there is no
+  count, no dot and no badge. Unread messages are counted in the navigation
+  only, neutrally: rooms with unread messages, and the unread messages in
+  each recent room and with the lead. Whatever the lead writes in a person's
+  own conversation with it is unread for them, never "Needs you". With the bell
   turned on (the browser asks once), the system tells them of each new
   thing: the lead's reply, a mention, a question or an approval on their
   "Needs you", the lead's model failing, while the board is in another tab
@@ -1591,7 +1594,7 @@ part of every handoff. Operators and the lead may create more rooms
   (Google, Mozilla, Apple, Microsoft) and drops a subscription the service
   says is gone; nothing else is involved. Who hears what follows the unread
   rules above (`push_sub`: a person's browsers, at most 20). The home-screen
-  app's icon carries the count.
+  app's icon carries the count of "Needs you".
 - **Decisions.** A message of kind `decision` (people and the lead; never
   delivered to agents), or a line `DECISION: ...` in the lead's message,
   records what was settled: `decision.recorded {text, by, message}`, private,

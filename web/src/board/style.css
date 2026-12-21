@@ -855,6 +855,9 @@ body { background: var(--bg); color: var(--ink); }
 .side a:hover { background: var(--panel2); }
 .side .count { background: var(--panel3); border-color: var(--line3); color: var(--ink2); }
 .side .count.hot { background: color-mix(in srgb, var(--accent) 90%, #000); color: #111113; border-color: transparent; }
+/* Unread in the navigation is news, not a request: neutral, as amber is for "Needs you" alone. */
+.side .unread-n { background: var(--panel3); color: var(--ink2); border: 1px solid var(--line3); font-weight: 600; }
+.side .unread-n.fresh { box-shadow: 0 0 0 3px var(--line3); }
 .notice { background: var(--panel2); }
 .top { border-bottom-color: var(--line2); }
 .side { border-right-color: var(--line2); }
