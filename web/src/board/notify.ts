@@ -1,12 +1,14 @@
 import { useSyncExternalStore } from "react";
+import { needsYou, tabTitle } from "./attention";
 import { callWhenLive, currentState, watchState, type State } from "./hub";
 import { go, roomPath } from "./route";
 import type { From } from "./types";
 
-// What is new for the person, outside the page they look at: the tab says how many things are for them
-// (in its title and with a dot on its icon), and, when they turned it on, the system tells them of each
-// new one (a reply of the lead, a mention, a question or an approval on their "Needs you") while the
-// board is in another tab or the room is not open. Several tabs of the board tell it once: a
+// What is new for the person, outside the page they look at: the tab says how many entries of "Needs you"
+// wait on them (in its title and with a dot on its icon; unread rooms and the lead's replies are counted
+// only in the navigation), and, when they turned it on, the system tells them of each new one (a reply
+// of the lead, a mention, a question or an approval on their "Needs you") while the board is in another
+// tab or the room is not open. Several tabs of the board tell it once: a
 // notification is tagged with what it is about, and a later one with the same tag replaces it.
 //
 // Where the browser can (a service worker and a push service: desktop browsers, and a phone's home-screen app),
@@ -90,24 +92,19 @@ export function useNotifyState(): "on" | "off" | "blocked" | "install" | "unsupp
   );
 }
 
-/** The page's own title (App.tsx); the count of what is new goes before it. */
+/** The page's own title (App.tsx); the count of "Needs you" goes before it. */
 export function setBaseTitle(t: string) {
   base = t;
   shownCount = -1;
   render(currentState());
 }
 
-/** How many things are for the person: rooms with unread messages, and what waits in other rooms. */
-export function attention(s: State): number {
-  const rooms = new Set([...s.rooms.values()].filter((r) => (r.unread ?? 0) > 0).map((r) => r.room));
-  return rooms.size + s.waiting.filter((w) => !rooms.has(w.room)).length;
-}
-
 function render(s: State) {
-  const n = s.viewer.kind === "person" ? attention(s) : 0;
+  // Only what waits on the person: unread messages, in rooms or from the lead, ask for no decision.
+  const n = needsYou(s);
   if (n === shownCount) return;
   shownCount = n;
-  document.title = n ? `(${n > 99 ? "99+" : n}) ${base}` : base;
+  document.title = tabTitle(n, base);
   badge(n > 0);
   // The home-screen app's icon (and an installed one's on a desktop) says it too.
   const nav = navigator as Navigator & { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
