@@ -3,6 +3,23 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.11.14
+
+- **The board counts requests, not unread rooms (#142).** The tab title
+  and installed app badge count entries in Needs you. With none, the
+  count and favicon dot disappear. Unread messages still appear in
+  navigation, and notification delivery is unchanged.
+- **The hub checks for missed follow-ups when agents have nothing to
+  take (#141).** This works by default, even with an empty backlog or
+  other agents still working. A private `hub.reconcile` event on the
+  capacity topic separates next steps from waits. `hub.idle` includes
+  `lead_actions` counts (`open`, `new`). For previously unannounced
+  follow-ups the hub sends at most one `@lead` note per project per
+  check to `#lead/follow-ups/owner/repo`, readable only by the lead and
+  operators. If the room is unsuitable, the hub skips the note rather
+  than posting publicly. Reconnecting does not repeat the same notice.
+  The lead still decides what to assign.
+
 ## 1.11.13
 
 - **A bad or outdated migration line of an earlier draft revision can be
