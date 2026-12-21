@@ -70,6 +70,9 @@ test('an entry without an answer is asked again by itself, further and further a
   expect(back.ask).toMatchObject({again:0});
   expect(back.top.find((x:any)=>x.number===3).was).toMatchObject({decision:'defer',until:[`${repo}#1`],why:'The same file; after #1.',by:'morsel'});
   expect(numbers(back)).not.toContain(2);
+  // No draft was published there: no reassessment of the deferral (#152, lead_actions deferred-overlap).
+  expect((await h.hub.actions.list()).filter(x=>x.reason==='deferred-overlap')).toEqual([]);
+  expect(events(h,'hub.actionable').filter(e=>e.reason==='deferred-overlap')).toEqual([]);
  }finally{await h.stop()}
 });
 
