@@ -3,7 +3,7 @@ import { NavIcon } from "../icons";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Lock, Send } from "lucide-react";
 import { call, callWhenLive, HubError, itemOfRoom, markRead, onEvent, signInUrl, toMessage, useAllRooms, useCards, useHub } from "../hub";
-import { ago, roomTitle, speakerOf } from "../format";
+import { ago, plannedStatus, roomTitle, speakerOf } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { Card, Delivery, LeadStatus, Message, MessageKind, RoomInfo, Route } from "../types";
 import { AgentMark, Avatar, Empty, PICTURE, plainText, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
@@ -851,14 +851,13 @@ function Planned({ repo, number, last }: { repo: string; number: number; last: n
     return () => { off = true; };
   }, [repo, number, last]);
   if (!list.length) return null;
-  const short = (r: string) => r.replace(/^item:/, "");
   return (
     <Section title={`Planned · ${list.length}`} id="r-planned" icon={L.Route}>
       <ul className="plain-list decisions">
         {list.map((p) => (
           <li key={p.ref}>
             <RoleTag role={p.role} /> <span className="muted small">{p.ref}</span>
-            <p className="small">{p.state === "refused" ? <>Refused when due: {p.detail}</> : p.waits_for.length ? <>Waits for {p.waits_for.map(short).join(", ")}</> : "Ready: the hub gives it now"}</p>
+            <p className="small">{plannedStatus(p)}</p>
             <p className="muted small">{p.why}</p>
           </li>
         ))}
