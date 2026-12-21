@@ -175,3 +175,91 @@ test('lead actions trace an inherited cross-project gate through the refused pla
   expect(action?.upstream).toEqual([{path:[plan,`item:${to}`,`item:${ref}`],state:'closed'}]);
  }finally{await h.stop()}
 });
+
+// GitHub's pull_request_review payloads carry merged_at but no merged flag. A review after the merge
+// must keep the merge evidence; a review never makes a closed-unmerged, wrong-base or unproven merge count.
+test('a review after the merge keeps merge evidence: wrong base, missing evidence, unmerged and reordered events',async()=>{
+ const gh=fakeGitHub(),user={id:5,login:'erin'};
+ for(const [i,name] of [source,repo].entries())gh.addRepo(9,{id:100+i,full_name:name,files:{'src/a.ts':'export const a=1;\n'}});
+ for(const n of [7,8,9,10,11,12])gh.items.get(source)!.push({number:n,title:'Core',labels:[],user,pr:{head:'b'.repeat(40),headRef:'speed'}});
+ for(const n of [1,2,3,4,5,6])gh.items.get(repo)!.push({number:n,title:'Client',labels:[],user});
+ const h=await startHub({fake:gh,autofill:false,backlog:{refreshMs:0,minMs:0}});
+ try{
+  const lead=createToken(h.db,'lead',Date.now(),'lead');
+  h.hub.coord.defineRole('triage','Triage issues.');
+  const at=(t:number)=>new Date(1000*t).toISOString();
+  // A merge (or close) webhook: the full pull request, with its merged flag.
+  const close=async(n:number,t:number,merged:boolean,base='main')=>{
+   const data:any=gh.payload('closed',source,n,{sender:user});
+   Object.assign(data.pull_request,{state:'closed',merged,merged_at:merged?at(t):null,base:{ref:base},updated_at:at(t)});
+   await h.webhook('pull_request',data);
+  };
+  // A review as GitHub sends it: no merged flag, and merged_at only when given.
+  const review=async(n:number,t:number,o:{merged_at?:string|null,base?:string}={})=>{
+   const data:any=gh.payload('submitted',source,n,{sender:user,review:{id:1000+t,user:{login:'carol',type:'User'},state:'commented',body:'late note'}});
+   delete data.pull_request.merged;
+   Object.assign(data.pull_request,{state:'closed',base:{ref:o.base??'main'},updated_at:at(t)},'merged_at' in o?{merged_at:o.merged_at}:{});
+   await h.webhook('pull_request_review',data);
+  };
+  for(const [n,pr] of [[1,7],[2,8],[3,9],[4,10],[5,11],[6,12]]){
+   await h.webhook('issues',gh.payload('opened',repo,n,{sender:user}));
+   await h.tool(lead,'link',{...edge,from:`${source}#${pr}`,to:`${repo}#${n}`,condition:'pr_merged',base:'main'});
+  }
+  const plan=async(n:number,pr:number)=>{
+   const step=await h.tool(lead,'item_plan',{repo,number:n,role:'triage',why:'Needs core',after:[{ref:`${source}#${pr}`,condition:'pr_merged',base:'main'}]});
+   for(let i=0;i<50&&!h.hub.coord.liveTasks(repo,n).length;i++)await Bun.sleep(10);
+   return step;
+  };
+  const status=async(n:number)=>(await h.tool(lead,'graph',{ref:`${repo}#${n}`})).outcomes[0];
+  const opened=()=>h.db.find('event',{type:'plan.opened'}).map(e=>e.subject);
+
+  // Merge, then a later review lacking merged (with merged_at, as GitHub sends it): satisfied, one handoff.
+  await close(7,2,true);
+  await review(7,3,{merged_at:at(2)});
+  expect(await status(1)).toMatchObject({status:'satisfied',evidence:{merged:true,base:'main'}});
+  const first=await plan(1,7);
+  expect(h.hub.coord.liveTasks(repo,1)).toHaveLength(1);
+  await review(7,4);   // even without merged_at, a later review of the same merged base keeps the evidence
+  expect(await status(1)).toMatchObject({status:'satisfied'});
+  await Bun.sleep(50);
+  expect(opened()).toEqual([first.plan]);
+  expect(h.hub.coord.liveTasks(repo,1)).toHaveLength(1);
+
+  // Merged into another base: a later review never makes it count.
+  await close(8,2,true,'release');
+  await review(8,3,{merged_at:at(2),base:'release'});
+  expect(await status(2)).toMatchObject({status:'terminal_unsatisfied',evidence:{base:'release'}});
+  // A review naming a different base than the merge cannot carry merged evidence over.
+  await review(8,4,{base:'main'});
+  expect(await status(2)).toMatchObject({status:'unknown'});
+
+  // No merge evidence at all: a closed review payload without merged or merged_at stays unknown.
+  await review(9,3);
+  expect(await status(3)).toMatchObject({status:'unknown',reason:'missing merge evidence'});
+  await plan(3,9);
+  expect(h.hub.coord.liveTasks(repo,3)).toHaveLength(0);
+
+  // Closed without merging: a later review keeps it unmerged, with or without merged_at.
+  await close(10,2,false);
+  await review(10,3,{merged_at:null});
+  expect(await status(4)).toMatchObject({status:'terminal_unsatisfied',reason:'closed without merging'});
+  await review(10,4);
+  expect(await status(4)).toMatchObject({status:'unknown'});
+  await plan(4,10);
+  expect(h.hub.coord.liveTasks(repo,4)).toHaveLength(0);
+
+  // Reordered: the later review arrives first, the merge webhook after it is stale and changes nothing.
+  await review(11,3,{merged_at:at(2)});
+  await close(11,2,true);
+  expect(await status(5)).toMatchObject({status:'satisfied'});
+  await plan(5,11);
+  expect(h.hub.coord.liveTasks(repo,5)).toHaveLength(1);
+  // An earlier review delivered after the merge is stale too.
+  await close(12,3,true);
+  await review(12,2);
+  expect(await status(6)).toMatchObject({status:'satisfied'});
+
+  await Bun.sleep(50);
+  expect(h.db.find('event',{type:'plan.opened'})).toHaveLength(2);
+ }finally{await h.stop()}
+});

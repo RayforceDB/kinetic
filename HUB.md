@@ -2201,6 +2201,10 @@ To gate just one step, use objects in `item_plan.after`, for example:
 ```
 
 Inspect `outcomes` in `graph` or `plans` for each path, reason and evidence.
+Merge evidence comes from the pull request in each webhook: its `merged`
+flag, or `merged_at` where GitHub sends no flag (as in review events). A
+merge stays proven when a later closed event for the same base says nothing
+either way; a close without merging never carries over.
 Missing or conflicting evidence (`unknown`) and unfinished work (`pending`)
 keep a step waiting. Once all dependencies have settled, a failed condition
 (`terminal_unsatisfied`), such as a merge into another branch, causes refusal.
