@@ -1,4 +1,4 @@
-import {breakingOf,breakingTrailer,trailer,rayforceDev,previewSquash,raySubject,commitMessage} from './squash';
+import {breakingOf,breakingTrailer,correctedBreaking,migrationLines,trailer,rayforceDev,previewSquash,raySubject,commitMessage,type MigrationFix} from './squash';
 export {breakingOf,breakingTrailer,trailer} from './squash';
 import {createRoom,ensureRoom,itemOf,itemRoom,textLimit} from './rooms';
 import {ci,gt,like,oneOf} from './rdb';
@@ -10,7 +10,7 @@ import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewh
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
-import {consolidationOf,covers,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,type Consolidation,type CreditSources,type Draft,type Drafts} from './drafts';
+import {breakingCorrections,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,type Consolidation,type CreditSources,type Draft,type Drafts} from './drafts';
 import {mergePatch,type Merged} from './merge3';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
@@ -387,13 +387,14 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // A cumulative revision can include several reports. Carry earlier declarations
  // forward: only the last paragraph of the last commit survives as trailers.
  function migrationNotes(d:Draft,n:number){
-  const notes=new Set<string>();
+  // Lines corrected before the first publication (draft_breaking replaces) read as corrected; every other line as strictly as ever.
+  const notes=new Set<string>(),fixes=migrationFixes(breakingCorrections(db,d.id));
   for(let i=1;i<=n;i++){
    const rev=revisionAt(db,d.id,i),writer=rev&&coord.task(rev.task);
    if(!writer||writer.attempts!==rev!.attempt)throw new PatchError(`Rayforce dev: cannot verify revision ${i}'s migration report`);
    const author=coord.attempt(writer.id,rev!.attempt);
    if(!author?.login||!author.account)throw new PatchError(`Rayforce dev: missing writer credit for revision ${i}`);
-   for(const note of breakingOf(writer.output,true))notes.add(note);
+   for(const note of correctedBreaking(writer.output,i,fixes))notes.add(note);
   }
   return [...notes];
  }
@@ -416,10 +417,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    ...residual?['Its commit, made by an earlier attempt, still has a closing keyword for the issue: reword it when merging (squash), or the issue will close.','']:[],
    ...extra.length?[...extra,'']:[],
    marker(t.id)].join('\n');
-  let message:string|undefined;
+  let message:string|undefined,fixedAt=0;
   if(ray){
    const d=drafts?.publishing(t),rev=d&&db.get<{n:number}>('draft_revision',{draft:d.id,task:t.id},{order:[['n','desc']],cols:['n']});
    if(d&&!rev)throw new PatchError('Rayforce dev: cannot verify the publishing revision');
+   fixedAt=d?breakingCorrections(db,d.id).at(-1)?.seq??0:0;
    const notes=d&&rev?migrationNotes(d,rev.n):breakingOf(t.output,true);
    if(d&&rev&&!coord.draftContributors(d.id,0,rev.n).length)throw new PatchError('Rayforce dev: missing draft writer credit');
    message=commitMessage(t,title,people,notes,refs.body);
@@ -459,7 +461,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    // Persist before the ref write: either that response or PR creation can be lost.
    if(ray){
     if(!sha40(tree))throw Error('Invalid proposed tree');
-    store.write(emit=>emit('task.proposal_prepared',String(t.id),{attempt:t.attempts,sha:made,tree},false));
+    store.write(emit=>{
+     // A correction of the draft's migration notes recorded while this commit was written: its message is not the one
+     // the draft now wants, and once prepared it could not change. Nothing is recorded; the next try writes it anew.
+     const d=drafts?.publishing(t);
+     if(d&&(breakingCorrections(db,d.id).at(-1)?.seq??0)!==fixedAt)throw new PatchError('Rayforce dev: the draft\'s migration notes were corrected while its commit was written; publish it again');
+     emit('task.proposal_prepared',String(t.id),{attempt:t.attempts,sha:made,tree},false);
+    });
    }
    await call(inst,'POST',`/repos/${repo}/git/refs`,{ref:`refs/heads/${branch}`,sha:made});
    sha=made;
@@ -841,14 +849,86 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while the credit was written; Kinetic does not overwrite work pushed since`);
   });
  }
+ // draft_breaking replaces (#138): before a draft's first publication, the lead or an operator corrects BREAKING CHANGE:
+ // lines of its writers' reports, each pinned by revision, index and digest (draft_status lists them; a refused publication
+ // names the invalid one), as of the latest revision. text replaces them with one line, validated as strictly as a
+ // writer's; without it each is retired in favour of another line (superseded_by, pinned the same way) that stays. Only
+ // metadata: the reports, the revisions, their reviews, credit and scope stay as they are, nothing goes to GitHub, and
+ // every publication of the draft reads its notes through the corrections (migrationNotes). One write, all checks in it:
+ // refused as stale, nothing recorded, for another revision than the latest, a published draft, or a publishing task
+ // whose proposal commit is prepared (its squash message is fixed then); refused for a line that is not there, a digest
+ // that differs, or a correction that leaves a retired line without a successor. The same correction again: already.
+ type Replaces={revision:number,index:number,digest:string,superseded_by?:{revision:number,index:number,digest:string}}[];
+ function correctBreaking(repo:string,number:number,revision:number,replaces:Replaces,text:string|undefined,why:string,by:Record<string,unknown>){
+  const line=text===undefined?undefined:text.replace(/^\s*BREAKING[ -]CHANGE\s*:\s*/i,'').replace(/\s+/g,' ').trim();
+  if(line!==undefined){
+   if(!line||line.length>500)throw new Refused('invalid','text is 1 to 500 characters: what changes for users and how to migrate');
+   try{breakingOf(breakingTrailer(line),true)}catch(e){if(e instanceof PatchError)throw new Refused('invalid',`text: ${e.message}`);throw e}
+  }
+  const key=(r:{revision:number,index:number})=>`${r.revision}:${r.index}`;
+  if(!replaces.length||new Set(replaces.map(key)).size!==replaces.length)throw new Refused('invalid','replaces names each report line once');
+  if(line!==undefined&&replaces.some(r=>r.superseded_by))throw new Refused('invalid','Give text (the line that replaces them) or superseded_by on each line (the line that stays instead), not both');
+  if(line===undefined&&!replaces.every(r=>r.superseded_by))throw new Refused('invalid','Without text, each replaced line names its successor (superseded_by): a migration is never dropped without one');
+  return store.write(emit=>{
+   const d=liveDraft(db,repo,number);
+   if(!d)throw new Refused('not-found',`${repo}#${number} has no draft`);
+   if(d.state!=='open')throw new Refused('stale',`The draft of ${d.repo}#${d.number} is published as ${d.pull_url}: the migration notes of its commits are not rewritten. Nothing was recorded; draft_breaking without replaces adds a line`);
+   const last=latestRevision(db,d.id)!;
+   if(revision!==last.n)throw new Refused('stale',`The draft of ${d.repo}#${d.number} is at revision ${last.n}, not ${revision}: read draft_status and correct its lines as of revision ${last.n}. Nothing was recorded`);
+   const t=coord.task(last.task);
+   if(t?.pull_url)throw new Refused('stale',`Revision ${last.n} is published as ${t.pull_url}: nothing was recorded`);
+   if(t&&eventsOf(db,{subject:String(t.id),type:'task.proposal_prepared'}).some(e=>e.data?.attempt===t.attempts))
+    throw new Refused('stale',`The publication of revision ${last.n} (task ${t.id}) already prepared its commit, whose squash message is fixed: a correction would not reach it. Nothing was recorded; give a writer round for a new revision to change its notes`);
+   const lineAt=(r:number,i:number)=>{
+    const rev=r>=1&&r<=last.n?revisionAt(db,d.id,r):null,w=rev&&coord.task(rev.task);
+    return w?migrationLines(w.output).find(l=>l.index===i)??null:null;
+   };
+   const pin=(r:{revision:number,index:number,digest:string},what:string)=>{
+    const l=lineAt(r.revision,r.index);
+    if(!l)throw new Refused('invalid',`${what}: revision ${r.revision} of the draft has no migration line ${r.index} (draft_status lists each revision's lines). Nothing was recorded`);
+    if(l.digest!==r.digest)throw new Refused('invalid',`${what}: revision ${r.revision}'s migration line ${r.index} has digest ${l.digest}, not ${r.digest}. Nothing was recorded`);
+    return l;
+   };
+   for(const r of replaces)pin(r,'replaces');
+   const fixes=migrationFixes(breakingCorrections(db,d.id));
+   const want=(r:Replaces[number]):MigrationFix=>({digest:r.digest,...line!==undefined?{text:line}:{},...r.superseded_by?{superseded_by:r.superseded_by}:{}});
+   const same=(a:MigrationFix|undefined,b:MigrationFix)=>!!a&&a.digest===b.digest&&a.text===b.text&&JSON.stringify(a.superseded_by??null)===JSON.stringify(b.superseded_by??null);
+   const base={repo:d.repo,number:d.number,draft:d.id,revision:last.n};
+   if(replaces.every(r=>same(fixes.get(key(r)),want(r))))return {...base,replaces,...line!==undefined?{text:line}:{},already:true};
+   const after=new Map(fixes);
+   for(const r of replaces)after.set(key(r),want(r));
+   // Every retired line keeps a successor that stays: its own valid text, or a replacement.
+   for(const [k,f] of after){
+    if(!f.superseded_by)continue;
+    const s=f.superseded_by,l=pin(s,`superseded_by of revision ${k.replace(':','\'s migration line ')}`),sf=after.get(key(s));
+    if(!(sf?sf.digest===l.digest&&!!sf.text:l.text!==null))
+     throw new Refused('invalid',`Revision ${k.replace(':','\'s migration line ')} would have no successor: revision ${s.revision}'s line ${s.index} ${sf?'is retired too':'is invalid'}. Nothing was recorded`);
+   }
+   const replaced=replaces.map(r=>({revision:r.revision,index:r.index,digest:r.digest,...r.superseded_by?{superseded_by:{revision:r.superseded_by.revision,index:r.superseded_by.index,digest:r.superseded_by.digest}}:{}}));
+   emit('draft.breaking_corrected',`${d.repo}#${d.number}`,{...base,replaces:replaced,...line!==undefined?{text:line}:{},why,by},false);
+   const room=itemRoom(d.repo,d.number);
+   createRoom(emit,store,room,false);
+   const who=String(by.login??by.token??'someone');
+   // The note names lines by their pins and lengths: the reports' text stays private.
+   const said=replaced.map(r=>`revision ${r.revision}'s line ${r.index} (sha256 ${r.digest.slice(0,12)}, ${lineAt(r.revision,r.index)!.length} characters)`+
+    (r.superseded_by?` retired in favour of revision ${r.superseded_by.revision}'s line ${r.superseded_by.index}`:''));
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:[],text:
+    `Migration notes corrected before the first publication by ${who}, as of revision ${last.n}: ${said.join('; ')}`+
+    `${line!==undefined?`, replaced with one line of ${line.length} characters`:''}. The reports, revisions, reviews, credit and scope stay as they are; nothing was written to GitHub and no round was used. `+
+    `The draft's publications put the corrected notes in the squash footer. Why: ${why}`},false);
+   return {...base,replaces:replaced,...line!==undefined?{text:line}:{},corrected:true};
+  });
+ }
  // draft_breaking: what a published draft's pull request breaks for users, as a BREAKING CHANGE: line the project's
  // release notes read from commit messages, added the way draft_credit adds credit: one commit on its branch that
  // changes no file (its parent the head Kinetic last wrote), repeating the complete squash footer on Rayforce dev. The
  // checks run again at the new head. Refused as stale, nothing written, when the pull request is closed or merged or
  // its branch moved; the same line already on one of its commits: already. Recorded before the branch moves
  // (draft.breaking_prepared), so a retry after a lost answer writes no second commit.
- async function breakingDraft(repo:string,number:number,text:string,why:string,by:Record<string,unknown>){
+ async function breakingDraft(repo:string,number:number,text:string|undefined,why:string,by:Record<string,unknown>,correction?:{revision:number,replaces:Replaces}){
   if(!drafts)throw new Refused('invalid','Drafts are not available');
+  if(correction)return correctBreaking(repo,number,correction.revision,correction.replaces,text,why,by);
+  if(text===undefined)throw new Refused('invalid','text is what changes for users and how to migrate');
   if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
   const line=text.replace(/^\s*BREAKING[ -]CHANGE\s*:\s*/i,'').replace(/\s+/g,' ').trim();
   if(!line||line.length>500)throw new Refused('invalid','text is 1 to 500 characters: what changes for users and how to migrate');
