@@ -9,7 +9,7 @@ import type {PrStatus,PrStatusApi} from './prs';
 import {acceptanceSaid,overlap,overlapsWith,pathsSaid,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
-import {ruleOff} from './settings';
+import {leadMergeRepo,ruleOff,settingsOf} from './settings';
 import {RETRO} from './catalog';
 import type {Store} from './store';
 import {turns as makeTurns,type Was} from './turns';
@@ -476,7 +476,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const people=!isBot(i.author);
   if(!people)return [acc('bot',`a pull request by ${i.author??'an app'}: Kinetic reviews people's pull requests, not bots'`)];
   const own=!!i.author&&leadLogins().has(i.author.toLowerCase());
-  const by=`a pull request by ${i.author}${own?' (the lead\'s account: people merge it)':''}`;
+  const exception=own&&leadMergeRepo(repo)&&settingsOf(db,repo).lead_merges_own_prs;
+  const by=`a pull request by ${i.author}${own?` (the lead's account: ${exception?'see item_merge restrictions':'people merge it'})`:''}`;
   const role=defaultRole.pr;
   // The courtesy review people-pr-review gives a person's pull request: only where the rule is on.
   const noReview=()=>ruleOff(db,repo,'people-pr-review')?acc('rule-off',`${by}: the rule people-pr-review is off ${db.exists('project_setting',{repo:'',key:'rule:people-pr-review',value:'off'})?'for the hub':`for ${repo}`}, so Kinetic does not review it`)
@@ -506,8 +507,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const rl=relook(base,tasks,people,r=>r);
   if(rl)return [rl];
   const r0=atHead.at(-1)!;
-  return [acc(own?'own':'reviewed',`${own?`opened by the lead's account (${i.author}): people merge it. `:''}Kinetic's ${r0.role} (task ${r0.task}) read it at its head ${sha12(s.head.sha)}${r0.verdict?` (${r0.verdict})`:''}; `+
-   `${s.ready_to_merge?'ready to merge: a person merges it':'what comes next is its author\'s or a maintainer\'s'}`)];
+  const self=exception&&s.base.ref==='main';
+  return [acc(own?'own':'reviewed',`${own?`opened by the lead's account (${i.author}): ${self?'the linked lead may use item_merge only with the exact sha, fresh readiness and both CI jobs successful':'people merge it'}. `:''}Kinetic's ${r0.role} (task ${r0.task}) read it at its head ${sha12(s.head.sha)}${r0.verdict?` (${r0.verdict})`:''}; `+
+   `${s.ready_to_merge?(self?'ready at last read: recheck before merging':'ready to merge: a person merges it'):'what comes next is its author\'s or a maintainer\'s'}`)];
  }
 
  // Kinetic's own pull requests from before drafts (or opened by a task, not a draft): each one's pr_status.
