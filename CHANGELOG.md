@@ -20,6 +20,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   one commit that changes no file, refused until such a review approved the
   published revision and as stale once any head moved. A selection that
   conflicts with one already credited is refused; repeats answer `already`.
+- **Rayforce `dev` squash footer kept after repairs.** On Rayforce `dev`
+  every commit Kinetic adds to a published pull request (`draft_credit`,
+  `draft_breaking`, a revision) repeats the complete squash footer: the
+  scope link, every `BREAKING CHANGE:` line and every writer. A revision
+  after a `draft_credit` of a consolidation published by 1.11.6 or earlier
+  (`draft.superseded` only) no longer drops that credit, and `draft_breaking`
+  no longer leaves only its own line in the last paragraph.
 
 ## 1.11.10
 

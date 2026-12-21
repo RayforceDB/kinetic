@@ -692,14 +692,15 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
 
  // For Rayforce dev every append replaces the squash footer. Validate the actual
  // history plus the outgoing message against the original scope and all writers.
- function squashAppend(d:Draft,n:number,t:Task,pr:Record<string,any>,commits:Record<string,any>[],extra:{login:string,account:number}[],creditSubject?:string){
+ function squashAppend(d:Draft,n:number,t:Task,pr:Record<string,any>,commits:Record<string,any>[],extra:{login:string,account:number}[],subject?:string,migration?:string){
   if(pr.base?.ref!=='dev'||pr.head.sha!==d.pushed_sha||typeof pr.title!=='string'||typeof pr.body!=='string')throw new PatchError('Rayforce dev: cannot verify the PR base, head, title or body');
   const scope=scopeStored(coord.task(d.pull_task!)!),notes=migrationNotes(d,n);
   let expected=plus(coord.draftContributors(d.id,0,n),extra);
   // Keep all landed repairs, even after reselection. Never re-read a moved
   // source to infer new credit from an earlier coverage approval.
+  const sup=supersession(d.id);
   for(const e of eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.credited'})){
-   if(e.data?.draft===d.id&&e.data.selection)expected=plus(expected,e.data.credited);
+   if(e.data?.draft===d.id&&(e.data.selection||sup)&&Array.isArray(e.data.credited))expected=plus(expected,e.data.credited);
   }
   const history=commits.map(c=>{
    const prior=c.commit?.message;
@@ -709,7 +710,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    for(const note of breakingOf(prior,'history'))if(!notes.includes(note))notes.push(note);
    return prior;
   });
-  const message=commitMessage(t,creditSubject??pr.title,expected,notes,references(t,scope).body);
+  if(migration&&!notes.includes(migration))notes.push(migration);
+  const message=commitMessage(t,subject??pr.title,expected,notes,references(t,scope).body);
   previewSquash(t,scope,pr.title,pr.body,[...history,message],notes,expected);
   return message;
  }
@@ -841,7 +843,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
  // draft_breaking: what a published draft's pull request breaks for users, as a BREAKING CHANGE: line the project's
  // release notes read from commit messages, added the way draft_credit adds credit: one commit on its branch that
- // changes no file (its parent the head Kinetic last wrote), carrying only that line; nothing else changes, and the
+ // changes no file (its parent the head Kinetic last wrote), repeating the complete squash footer on Rayforce dev. The
  // checks run again at the new head. Refused as stale, nothing written, when the pull request is closed or merged or
  // its branch moved; the same line already on one of its commits: already. Recorded before the branch moves
  // (draft.breaking_prepared), so a retry after a lost answer writes no second commit.
@@ -882,14 +884,26 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(prepared&&now.live===prepared.sha&&now.head===prepared.sha)return landed(prepared.sha,true);
    if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)
     throw new Refused('stale',`${d.pull_url} is at ${(now.live??now.head??'nothing').slice(0,12)}${now.live!==now.head?` (its pull request at ${now.head.slice(0,12)})`:''}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: nothing was written`);
-   for(const c of await pullCommits(inst,d.repo,pullNo,now.pr))
-    if(breakingOf(String(record(c.commit)?.message??'')).includes(line))return {...base,sha:d.pushed_sha,text:line,already:true};
+   const ray=rayforceDev(d.repo,d.base)||rayforceDev(d.repo,now.pr.base?.ref);
+   if(ray)breakingOf(breakingTrailer(line),true);
+   const commits=await pullCommits(inst,d.repo,pullNo,now.pr);
+   for(const c of commits)
+    if(breakingOf(String(record(c.commit)?.message??''),ray?'history':false).includes(line))return {...base,sha:d.pushed_sha,text:line,already:true};
+   const subject=`Note what #${pullNo} breaks for users (follow-up to #${d.number})`;
+   let squash:string|undefined;
+   if(ray){
+    if(!d.published_rev)throw new PatchError('Rayforce dev: missing published revision');
+    const original=coord.task(d.pull_task)!;
+    const extra=await inherited(inst,d.repo,supersededBy(original));
+    squash=squashAppend(d,d.published_rev,original,now.pr,commits,extra,subject,line);
+   }
    let made=prepared?.sha??null;
+   if(made&&squash&&record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${made}`)).body)?.message!==squash)made=null;
    if(!made){
     const parent=record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${d.pushed_sha}`,undefined,[200])).body);
     const tree=record(parent?.tree)?.sha;
     if(typeof tree!=='string')throw Error('Invalid commit response');
-    const message=[`Note what #${pullNo} breaks for users (follow-up to #${d.number})`,'',
+    const message=squash??[subject,'',
      `Kinetic records a breaking change of this pull request, task ${d.pull_task}, where release notes read it. No file changes.`,'',breakingTrailer(line)].join('\n');
     const sha=record((await call(inst,'POST',`/repos/${d.repo}/git/commits`,{message,tree,parents:[d.pushed_sha]})).body)?.sha;
     if(typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))throw Error('Invalid commit response');

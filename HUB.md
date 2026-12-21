@@ -786,7 +786,8 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     whose tree is its parent's (no file changes), whose parent is the head
     Kinetic last wrote (`pushed_sha`), whose message closes nothing and
     carries only the trailers its pull request's commits lack, of the pull
-    requests `draft.superseded` recorded, verified as above. The branch
+    requests `draft.superseded` recorded, verified as above (on Rayforce
+    `dev`, the complete squash footer instead, see below). The branch
     moves forward only (`force: false`); the title, description, scope and
     every earlier commit stay as they are. It is recorded as `pushed_sha`, a
     private `draft.credited` (`sha`, `parent`, `sources`, `credited`, `why`,
@@ -813,6 +814,16 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
   `number` is the issue) adds it the way `draft_credit` adds credit: one
   commit that changes no file, its parent `pushed_sha`, carrying only that
   line; the same line already on one of its commits answers `already`.
+  On Rayforce `dev`, whose squash keeps only the last commit's last
+  paragraph as trailers, every commit Kinetic adds (`draft_credit`,
+  `draft_breaking`, a revision) repeats the complete footer instead: the
+  scope link, every `BREAKING CHANGE:` line of the revisions' reports and
+  of the pull request's commits, every draft writer, and every credit a
+  landed `draft_credit` added, whether from a recorded selection or from
+  `draft.superseded` (also for a consolidation published by 1.11.6 or
+  earlier, whose replaced pull requests a revision cannot read again). The
+  message is checked as Rayforce's squash will read it before anything is
+  written; a prepared commit without that footer is not reused.
   Recorded as `pushed_sha`, a private `draft.breaking` (`sha`, `parent`,
   `text`, `why`, `by`), the `action.draft_breaking` audit and a note in the
   issue's room; refused as stale, nothing written, as `draft_credit` is.
