@@ -81,3 +81,11 @@ export function modelShares(m: Record<string, number> | null | undefined): strin
   const total = all.reduce((s, [, n]) => s + n, 0);
   return all.map(([k, n]) => (all.length > 1 && total ? `${k} ${Math.round((n / total) * 100)}%` : k)).join(" · ");
 }
+
+export function plannedStatus(p: { state: string; detail: string | null; waits_for: string[] }): string {
+  if (p.state === "refused") {
+    const reason = p.detail?.trim();
+    return reason ? `Refused when due: ${reason}` : "Refused when due. Operators and the lead can see why.";
+  }
+  return p.waits_for.length ? `Waits for ${p.waits_for.map(r => r.replace(/^item:/, "")).join(", ")}` : "Ready: the hub gives it now";
+}

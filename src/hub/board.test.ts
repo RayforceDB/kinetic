@@ -1,3 +1,4 @@
+import {plannedStatus} from "../../web/src/board/format";
 import {test,expect} from 'bun:test';
 import {graph} from './graph';
 import {codes} from '../shared/bus';
@@ -348,5 +349,7 @@ test('plans.list includes inherited gates without exposing private prerequisites
   expect(after.plans).toMatchObject([{ref,state:'refused',waits_for:[`task:${id}`]}]);
   expect(JSON.stringify(after)).not.toContain('octo/core');
   expect((await list(people.boss)).plans).toMatchObject([{ref,detail}]);
+  expect(plannedStatus(after.plans[0])).toBe("Refused when due. Operators and the lead can see why.");
+  expect(plannedStatus((await list(people.boss)).plans[0])).toBe(`Refused when due: ${detail}`);
  }finally{await h.stop()}
 });
