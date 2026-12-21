@@ -85,11 +85,29 @@ for(const path of ['timer','explicit','restart'] as const)test(`a consolidation 
   const last=await consolidation(h,lead);
   const pulls=`POST /repos/${repo}/pulls`,count=(call:string)=>gh.calls.filter(c=>c===call).length;
   gh.limits.fail={call:pulls,status:502,times:1};
-  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Consolidation reviewed.',supersedes:[900]})).toMatchObject({published:false,task:String(last),retrying:true});
-  expect(gh.pulls).toEqual([]);
-  expect(gh.items.get(repo)!.find(i=>i.number===900)!.state).not.toBe('closed');
+  // Holds are consumed before limits.fail. Let the 502 through and park the retry even if
+  // its timer fires before the first draft_publish response reaches this client.
+  if(path==='timer')gh.hold(pulls).release();
+  const retry=path==='timer'?gh.hold(pulls):null;
+  try{
+   expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Consolidation reviewed.',supersedes:[900]})).toMatchObject({published:false,task:String(last),retrying:true});
+   if(retry){
+    // No second tool call or restart: only the timer can bring us to this POST.
+    let timeout:ReturnType<typeof setTimeout>|undefined;
+    try{
+     await Promise.race([retry.reached,new Promise<never>((_,reject)=>{
+      timeout=setTimeout(()=>reject(new Error('timer did not retry POST /pulls')),3000);
+     })]);
+    }finally{clearTimeout(timeout)}
+    expect(count(pulls)).toBe(2);
+   }
+   expect(gh.pulls).toEqual([]);
+   expect(gh.items.get(repo)!.find(i=>i.number===900)!.state).not.toBe('closed');
+   expect(gh.comments.get(`${repo}#900`)??[]).toEqual([]);
+   expect(events(h,'draft.superseded')).toEqual([]);
+   expect(commitPosts(gh)).toBe(1);
+  }finally{retry?.release()}
   if(path==='timer'){
-   for(let i=0;i<300&&!events(h,'draft.superseded').length;i++)await Bun.sleep(10);
    await h.hub.publish.idle();
   }else if(path==='explicit'){
    // Another list while the publication is in progress is refused; none keeps the recorded one.
@@ -113,6 +131,7 @@ for(const path of ['timer','explicit','restart'] as const)test(`a consolidation 
   expect(gh.items.get(repo)!.find(i=>i.number===900)!.state).toBe('closed');
   expect(gh.comments.get(`${repo}#900`)!.map(c=>c.body)).toEqual([`Superseded by ${pull.html_url}, which consolidates this work for ${repo}#6. Closed by Kinetic.`]);
   expect(events(h,'draft.superseded')).toEqual([expect.objectContaining({repo,number:6,pull_url:pull.html_url,closed:[900],failed:[]})]);
+  expect(events(h,'draft.published')[0]!.seq).toBeLessThan(events(h,'draft.superseded')[0]!.seq);
   expect(events(h,'task.publish_skipped')).toEqual([]);
  }finally{await h.stop()}
 });
