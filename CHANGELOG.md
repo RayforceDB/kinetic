@@ -3,6 +3,27 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.11.16
+
+- **The lead gets a private reminder about deferred overlaps (#153).**
+  At a drain, the hub flags a deferred item when every still-open issue
+  it waits on has a published latest revision and no live work, and at
+  least one publication in the same project touches a path in the
+  deferred item's triage. The private follow-ups note lists shared paths
+  for the lead to compare. The deferral stands; the hub dispatches no work.
+
+- **The inherited-credit test waits for the retry POST (#155).** The
+  test pauses the timer's retry while it checks that the original pull
+  request is still open. This removes a timing race without changing
+  publication behavior.
+
+- **Full Rayforce `dev` publications preserve conventional subjects (#156).**
+  When work resolves an issue in full, the commit subject and pull request
+  title keep a recognized nonbreaking prefix such as `docs:` or `feat(repl):`
+  instead of adding `fix:`. Partial work keeps its existing rules. Retries
+  can reuse a branch pushed with the old subject format only if it matches
+  the reconstructed proposal and passes the same checks.
+
 ## 1.11.15
 
 - **Operators correct a blocked draft's migration notes on the board
