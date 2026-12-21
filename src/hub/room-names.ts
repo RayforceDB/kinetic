@@ -10,6 +10,10 @@ export const taskRoom=(task:number)=>`#task/${task}`;
 export const leadRoom=(login:string)=>`#lead/${login.toLowerCase()}`;
 export const leadRoomOf=(room:string)=>{const m=/^#lead\/([a-z0-9-]{1,39})$/.exec(room);return m?m[1]!:null};
 export const projectRoom=(repo:string)=>`#${repo}`;
+// The lead's own follow-ups of a project (#lead/follow-ups/OWNER/REPO, lowercase; reconcile.ts): private to the lead
+// and the operators. Its slashes make it neither a person's conversation nor an item's room, and #lead/ is reserved,
+// so no one else makes it.
+export const followUpsRoom=(repo:string)=>`#lead/follow-ups/${repo.toLowerCase()}`;
 export const taskOf=(room:string)=>{const m=/^#task\/(\d+)$/.exec(room);return m?Number(m[1]):null};
 export const itemRoom=(repo:string,number:number)=>`#${repo.toLowerCase()}/${number}`;
 const itemPattern=/^#([a-z0-9-]{1,39}\/[a-z0-9._-]{1,100})\/(\d{1,15})$/;
