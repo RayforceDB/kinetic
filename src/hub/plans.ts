@@ -120,11 +120,11 @@ export function plans(store:Store,kg:Graph,give:Give,log:(line:Record<string,unk
     }else{
      db.update('plan',{id:p.id},{state:'refused',ended_at:store.now(),detail:r.refused});
      emit('plan.refused',planRef(p.id),{plan:p.id,why:r.refused},false);
-     // The lead hears it where the item's work is talked about: it plans again or cancels.
+     // The target room may not see the prerequisites. Keep diagnostics in the lead tools.
      const room=itemRoom(p.repo,p.number);
      createRoom(emit,store,room,false);
      emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,
-      text:`@lead The planned step plan:${p.id} (${p.role} on ${p.repo}#${p.number}) was refused: ${r.refused}\nPlan it again (item_plan) or cancel it (plan_cancel).`},false);
+      text:`@lead The planned step plan:${p.id} (${p.role} on ${p.repo}#${p.number}) was refused. Check plans (state: all) for details.\nPlan it again (item_plan) or cancel it (plan_cancel).`},false);
     }
    });
    if(get(p.id)?.state==='cancelled')continue;
