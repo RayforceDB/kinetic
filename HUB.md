@@ -277,7 +277,7 @@ same options.
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE [--model=TIER\|none] [--effort=LEVEL\|none]`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
 | `kinetic-hub project list`, `project on OWNER/NAME`, `project off OWNER/NAME`, `project ci OWNER/NAME on\|off`, `project autofill OWNER/NAME on\|off` | Every project with whether Kinetic works on it, and turning one on or off ([Projects on and off](#projects-on-and-off)); watching its default branch's checks ([Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)); filling free agents from its backlog ([Auto-fill](#auto-fill)) |
-| `kinetic-hub project show OWNER/NAME`, `project autopublish\|automerge\|reviews\|lead-merges OWNER/NAME VALUE`, `project rule OWNER/NAME RULE on\|off`, `rule on\|off NAME [--project=OWNER/NAME]` | The project's [pipeline](#the-pipeline) settings, and rules on or off for a project or the hub |
+| `kinetic-hub project show OWNER/NAME`, `project autopublish\|automerge\|reviews\|lead-merges\|lead-merges-own OWNER/NAME VALUE`, `project rule OWNER/NAME RULE on\|off`, `rule on\|off NAME [--project=OWNER/NAME]` | The project's [pipeline](#the-pipeline) settings, and rules on or off for a project or the hub |
 | `kinetic-hub token create NAME [--lead [--github LOGIN]]`, `token github NAME LOGIN\|--clear`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles and turning projects on or off for the operators to decide, and resumes only its own node holds. `--github` and `token github` set or clear a lead token's GitHub login, shown as its avatar on the board ([The lead's avatar](#the-leads-avatar)) |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
@@ -2069,7 +2069,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `ready-to-publish` | A draft ready to publish: auto-publish or the lead publishes it |
 | `waits` | A Kinetic pull request whose blockers are not agents' work: checks pending, an approval the base branch requires, a dependency, behind its base, jobs the hub re-ran because GitHub never ran them; `detail` names them |
 | `reviewed` | A person's pull request Kinetic reviewed at its head (with the verdict) |
-| `own` | A pull request by the lead's account (a lead token's GitHub login): people merge it; it still gets its courtesy review |
+| `own` | A pull request by the lead's account (a lead token's GitHub login): normally people merge it (see The lead's merges below); it still gets its courtesy review |
 | `bot` | A bot's pull request (not the App's) |
 | `status-pending` | Its `pr_status` is not read yet (or GitHub could not be read for it): read on a coming pass |
 | `closed` | Closed on GitHub since the list was read |
@@ -2665,18 +2665,25 @@ hub}}`, once per head; an `error` is said in the room to `@lead`. A held pull
 request, one with any blocker, or a person's pull request is never merged by
 the hub.
 
-**The lead's merges.** A lead token's `item_merge`, `item_review {event:
-APPROVE}` and `item_close` are refused on a pull request opened by the
-token's own GitHub login (`token_github`), always, and on any pull request
-the Kinetic App did not open unless the project sets
-`lead_merges_people_prs: on`. Issues, comments and `COMMENT` reviews are not
+**The lead's merges.** Two independent operator settings default to off. A lead token may merge,
+approve or close other people's pull requests only with `lead_merges_people_prs: on`.
+That switch grants no rights over its own pull requests. A lead may never
+approve or close a pull request opened by its linked GitHub login (`token_github`).
+Only `lead_merges_own_prs: on` allows that lead to merge its own pull requests,
+and only in `RayforceDB/kinetic` into `main`, with the exact 40-character head `sha`, no force, a fresh
+`ready_to_merge` verdict and completed successful check runs for both
+`Kinetic suite` and `Hub and node images build` at that head. Missing, incomplete or pending runs do not count.
+The hub rechecks that the pull request is clean and mergeable, the token is still
+linked and authorized and the merge is not held before submission. This does not
+turn on automatic merging. Issues, comments and `COMMENT` reviews are not
 affected; operator tokens and people are not held to it.
 
 **Settings.** Per project, by operators: `project_set {repo, autopublish?:
 on|off, automerge?: off|kinetic, review_delivery?:
-comment|request_changes|off, lead_merges_people_prs?: on|off, rules?:
+comment|request_changes|off, lead_merges_people_prs?: on|off, lead_merges_own_prs?: on|off, rules?:
 {NAME: on|off}}`; from the shell `kinetic-hub project show OWNER/NAME`,
-`project autopublish|automerge|reviews|lead-merges OWNER/NAME VALUE` and
+`project autopublish|automerge|reviews|lead-merges OWNER/NAME VALUE`,
+`project lead-merges-own RayforceDB/kinetic on|off` and
 `project rule OWNER/NAME RULE on|off`; on the board, the Pipeline panel of a
 project's page (operators change it, the project's maintainers read it; bus
 methods `project.settings {repo}` and `project.configure {repo, ...}`). Each
@@ -2689,6 +2696,7 @@ change is a private `project.setting {key, value, was, by}`. Schema version
 | `automerge` | `off` |
 | `review_delivery` | `comment` |
 | `lead_merges_people_prs` | `off` |
+| `lead_merges_own_prs` | `off` |
 | `rules` | every rule on |
 
 ### Drafts

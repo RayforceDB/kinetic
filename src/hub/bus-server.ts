@@ -497,7 +497,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // (with the rules that apply there); operators change them, signed in or with an operator token.
   if(method==='project.settings'||method==='project.configure'){
    const r=check[method](params) as {repo:string}&Record<string,unknown>|null;
-   if(!r||!options.settings)throw new Refused('invalid',method==='project.settings'?'project.settings takes {repo}':'project.configure takes {repo, autopublish?, automerge?, review_delivery?, lead_merges_people_prs?, rules?}');
+   if(!r||!options.settings)throw new Refused('invalid',method==='project.settings'?'project.settings takes {repo}':'project.configure takes {repo, autopublish?, automerge?, review_delivery?, lead_merges_people_prs?, lead_merges_own_prs?, rules?}');
    const w=who(p),access=options.access;
    const operator=p.kind==='token'?tokenScope(db,p.name!)==='operator':p.kind==='person'&&!!access?.operator(w);
    if(method==='project.configure'){
