@@ -277,7 +277,7 @@ same options.
 | `kinetic-hub health` | Exit 0 when the local hub answers `/healthz` (the Docker health check) |
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE [--model=TIER\|none] [--effort=LEVEL\|none]`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
 | `kinetic-hub project list`, `project on OWNER/NAME`, `project off OWNER/NAME`, `project ci OWNER/NAME on\|off`, `project autofill OWNER/NAME on\|off` | Every project with whether Kinetic works on it, and turning one on or off ([Projects on and off](#projects-on-and-off)); watching its default branch's checks ([Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)); filling free agents from its backlog ([Auto-fill](#auto-fill)) |
-| `kinetic-hub project show OWNER/NAME`, `project autopublish\|automerge\|reviews\|lead-merges OWNER/NAME VALUE`, `project rule OWNER/NAME RULE on\|off`, `rule on\|off NAME [--project=OWNER/NAME]` | The project's [pipeline](#the-pipeline) settings, and rules on or off for a project or the hub |
+| `kinetic-hub project show OWNER/NAME`, `project autopublish\|automerge\|reviews\|lead-merges\|lead-merges-own OWNER/NAME VALUE`, `project rule OWNER/NAME RULE on\|off`, `rule on\|off NAME [--project=OWNER/NAME]` | The project's [pipeline](#the-pipeline) settings, and rules on or off for a project or the hub |
 | `kinetic-hub token create NAME [--lead [--github LOGIN]]`, `token github NAME LOGIN\|--clear`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles and turning projects on or off for the operators to decide, and resumes only its own node holds. `--github` and `token github` set or clear a lead token's GitHub login, shown as its avatar on the board ([The lead's avatar](#the-leads-avatar)) |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
@@ -2128,7 +2128,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `ready-to-publish` | A draft ready to publish: auto-publish or the lead publishes it |
 | `waits` | A Kinetic pull request whose blockers are not agents' work: checks pending, an approval the base branch requires, a dependency, behind its base, jobs the hub re-ran because GitHub never ran them; `detail` names them |
 | `reviewed` | A person's pull request Kinetic reviewed at its head (with the verdict) |
-| `own` | A pull request by the lead's account (a lead token's GitHub login): people merge it; it still gets its courtesy review |
+| `own` | A pull request by the lead's account (a lead token's GitHub login): normally people merge it (see The lead's merges below); it still gets its courtesy review |
 | `bot` | A bot's pull request (not the App's) |
 | `status-pending` | Its `pr_status` is not read yet (or GitHub could not be read for it): read on a coming pass |
 | `closed` | Closed on GitHub since the list was read |
@@ -2137,7 +2137,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `lead-decides` | The lead's to decide: a triage that gave neither `PATHS` nor `ACCEPT`, a writer after triage with no pull request open, a triage or a review at the head that ended without a result (never reopened by itself), a round that already ran at this head, a person's change request on a Kinetic pull request, the tip of a chain whose bottom conflicts with the project's branch or fails its checks (a round on the bottom, or the chain folded into one pull request) |
 | `draft` | A draft that waits on something else (its blockers in `detail`) |
 | `fixed-elsewhere` | An approved draft that waits only on another pull request recorded as fixing the issue: people decide (see [Nudges](#nudges)) |
-| `blocked` | An open item or a live task holds it back by a `blocks` edge of [the work graph](#the-work-graph) (`detail` names them): it comes back when they close |
+| `blocked` | An unsatisfied `blocks` edge of [the work graph](#the-work-graph) holds it back. See `outcomes` for the evidence |
 
 `excluded {in_flight, held, asked, out_of_rounds, decided}` keeps the counts
 of the first five, as before 1.8. Paused projects are not listed. Each pass
@@ -2212,16 +2212,29 @@ wait for an answer or a deferral has a time does a timer look again. While
 it lasts the hub is not idle; `hub.idle` is for free agents with nothing
 real to take, which is fine and quiet.
 
+### Lead actions
+
+The lead or an operator can call `lead_actions {}` even when no agent is
+free and the backlog is empty. It lists unresolved decisions, exhausted
+rounds, possible fixes elsewhere, refused plans, otherwise green held
+pull requests and open tasks with no eligible node. Each entry gives a
+reason, a suggested next step and known upstream dependencies. A closed
+pull request counts as merged only with explicit merge evidence.
+
+Use `lead_actions {ack: id}` to record receipt. This does not resolve the
+action or answer a room question. Acknowledgment survives a restart;
+if the condition clears and later returns, it gets a new id.
+
 ### The work graph
 
 What waits for what, across projects. The lead and operators draw edges
 between items (`owner/repo#12`, of any project) and tasks (`task:345`) with
-the MCP tool `link {from, to, kind, why}`, and remove them with `unlink
+the MCP tool `link {from, to, kind, why, condition?, base?}`, and remove them with `unlink
 {from, to, kind}`:
 
 | Kind | Means |
 | --- | --- |
-| `blocks` | The second waits for the first: while the first is open (an item not closed, a task not ended) the backlog gives no work on the second and accounts for it as `blocked`. A `blocks` edge that would close a cycle is refused |
+| `blocks` | The second waits for the first: until the condition is satisfied (by default, the item closes or the task ends) the backlog gives no work on the second and accounts for it as `blocked`. A `blocks` edge that would close a cycle is refused |
 | `part-of` | A piece of a larger piece of work |
 | `fixes`, `supersedes`, `duplicates`, `relates` | What they say; for people and the lead to read |
 
@@ -2230,21 +2243,43 @@ the MCP tool `link {from, to, kind, why}`, and remove them with `unlink
 own records say (`derived`: a subtask's parent, the tasks on an item, a
 draft's pull request fixing its issue), whether each vertex is open,
 `held_by` (what holds it back now) and `waits_for` (everything upstream of it
-by `blocks` edges). Which items are held, and through how many links,
-Rayforce's Datalog works out from the edges at each backlog pass. Each change
+by `blocks` edges). Rayforce Datalog checks reachability and cycles.
+The hub evaluates each dependency separately. Each change
 is an event, `graph.linked {from, to, kind, why, by}` or `graph.unlinked`
 (private). The edges are the table `edge`; schema `design/work-graph.md`.
+
+**Outcome conditions.** For a `blocks` link, set `condition: "task_success"`
+to require a task in state `done` whose result is not stale, or set
+`condition: "pr_merged", base: "main"` to require a PR merged into that
+exact branch. These conditions on an item also apply to its planned steps.
+To gate just one step, use objects in `item_plan.after`, for example:
+
+```json
+[{"ref":"task:345","condition":"task_success"},
+ {"ref":"owner/core#12","condition":"pr_merged","base":"main"}]
+```
+
+Inspect `outcomes` in `graph` or `plans` for each path, reason and evidence.
+Merge evidence comes from the pull request in each webhook: its `merged`
+flag, or `merged_at` where GitHub sends no flag (as in review events). A
+merge stays proven when a later closed event for the same base says nothing
+either way; a close without merging never carries over.
+Missing or conflicting evidence (`unknown`) and unfinished work (`pending`)
+keep a step waiting. Once all dependencies have settled, a failed condition
+(`terminal_unsatisfied`), such as a merge into another branch, causes refusal.
+Only `satisfied` dependencies let the step proceed.
 
 **Planned steps.** `item_plan {repo, number, role, why, after?, instructions?,
 context?, requires?, scope?, priority?, trivial?}` keeps an `item_give` for
 later, as the vertex `plan:N`, with a `blocks` edge from each thing in
 `after` (an item, a task, another planned step). The hub gives it itself,
 through `item_give` with all its checks and as the token that planned it,
-as soon as nothing it waits for is open: an item until it closes, a task
+once all conditions are satisfied. With plain refs it waits for an item
+until it closes, a task
 until it ends, a planned step until the task it opened is done. A pull
 request it waits for has to merge: one closed without merging lets it go
 nowhere, the step is kept `refused` and the lead is told. Without
-`after` it is given at once. A step whose item closes first is cancelled
+`after` or explicit item conditions it is given at once. A step whose item closes first is cancelled
 (`plan.cancelled`); one `item_give` refuses when it is due is kept,
 `refused` with why, and the lead is told in the item's room. The backlog
 accounts for an item with a planned step as `planned`. `plans {repo?,
@@ -2724,18 +2759,25 @@ hub}}`, once per head; an `error` is said in the room to `@lead`. A held pull
 request, one with any blocker, or a person's pull request is never merged by
 the hub.
 
-**The lead's merges.** A lead token's `item_merge`, `item_review {event:
-APPROVE}` and `item_close` are refused on a pull request opened by the
-token's own GitHub login (`token_github`), always, and on any pull request
-the Kinetic App did not open unless the project sets
-`lead_merges_people_prs: on`. Issues, comments and `COMMENT` reviews are not
+**The lead's merges.** Two independent operator settings default to off. A lead token may merge,
+approve or close other people's pull requests only with `lead_merges_people_prs: on`.
+That switch grants no rights over its own pull requests. A lead may never
+approve or close a pull request opened by its linked GitHub login (`token_github`).
+Only `lead_merges_own_prs: on` allows that lead to merge its own pull requests,
+and only in `RayforceDB/kinetic` into `main`, with the exact 40-character head `sha`, no force, a fresh
+`ready_to_merge` verdict and completed successful check runs for both
+`Kinetic suite` and `Hub and node images build` at that head. Missing, incomplete or pending runs do not count.
+The hub rechecks that the pull request is clean and mergeable, the token is still
+linked and authorized and the merge is not held before submission. This does not
+turn on automatic merging. Issues, comments and `COMMENT` reviews are not
 affected; operator tokens and people are not held to it.
 
 **Settings.** Per project, by operators: `project_set {repo, autopublish?:
 on|off, automerge?: off|kinetic, review_delivery?:
-comment|request_changes|off, lead_merges_people_prs?: on|off, rules?:
+comment|request_changes|off, lead_merges_people_prs?: on|off, lead_merges_own_prs?: on|off, rules?:
 {NAME: on|off}}`; from the shell `kinetic-hub project show OWNER/NAME`,
-`project autopublish|automerge|reviews|lead-merges OWNER/NAME VALUE` and
+`project autopublish|automerge|reviews|lead-merges OWNER/NAME VALUE`,
+`project lead-merges-own RayforceDB/kinetic on|off` and
 `project rule OWNER/NAME RULE on|off`; on the board, the Pipeline panel of a
 project's page (operators change it, the project's maintainers read it; bus
 methods `project.settings {repo}` and `project.configure {repo, ...}`). Each
@@ -2748,6 +2790,7 @@ change is a private `project.setting {key, value, was, by}`. Schema version
 | `automerge` | `off` |
 | `review_delivery` | `comment` |
 | `lead_merges_people_prs` | `off` |
+| `lead_merges_own_prs` | `off` |
 | `rules` | every rule on |
 
 ### Drafts

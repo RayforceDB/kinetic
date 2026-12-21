@@ -1,3 +1,5 @@
+import {installRules} from './rule-catalog';
+import {graph} from './graph';
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
@@ -355,5 +357,33 @@ test('auto-fill leaves a round on Kinetic\'s pull request from before drafts whe
   await until(()=>events(h,'hub.underused').length>0);
   expect(events(h,'hub.underused').at(-1).top).toEqual([expect.objectContaining({number:20,step:'round',not_autofilled:'rule-off',detail:expect.stringContaining('draft-conflict is off for the hub')})]);
   expect(events(h,'action.autofill')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+for(const from of ['checks','conflict'] as const)test(`auto-fill rechecks the published pull during ${from} reads`,async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  await h.hub.start();
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all',drafts:true});
+  const {pull,head,item}=await publishedDraft(gh,h,lead,c);
+  item().pr!.mergeable=false;
+  const entry=(await h.hub.backlog.report({})).entries.find(e=>e.number===6)!;
+  gh.checkRuns.set(head(),[{name:'ci',status:'completed',conclusion:'failure'}]);
+  if(from==='conflict'){
+   installRules(h.db,Date.now());
+   gh.push(repo,'main',{'OTHER.md':'theirs\n'});
+  }
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items,rounds:()=>h.hub.pullRounds,refresh:h.hub.pipeline.refresh});
+  const assign={name:'alice',pin:'test'};
+  const fill=filler.fill({entries:[{...entry,round:{from,pull},assign,takers:[assign]}]});
+  // The initial check passed. While GitHub is being read, the lead blocks the PR, not the issue.
+  graph(h.hub.store).link({from:`${repo}#99`,to:`${repo}#${pull}`,kind:'blocks',why:'wait',by:'lead'});
+  const result=await fill;
+  await h.hub.pipeline.idle();
+  expect(result.opened).toEqual([]);
+  expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
+  if(from==='checks')expect(result.left[0]?.detail).toContain('held by dependencies');
+  else expect(events(h,'draft.conflict')).toHaveLength(1);
  }finally{await h.stop()}
 });

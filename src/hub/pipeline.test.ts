@@ -1,5 +1,6 @@
+import {graph} from './graph';
 import {test,expect} from 'bun:test';
-import {createToken} from './tokens';
+import {createToken,revokeToken} from './tokens';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
 import {ruleCatalog} from './rule-catalog';
 import {admin} from './admin';
@@ -309,7 +310,7 @@ test('auto-merge: only Kinetic\'s own pull requests ready to merge, never held o
  }finally{await h.stop()}
 });
 
-test('the lead never merges, approves or closes its own pull requests, nor people\'s unless the project allows it; operators may',async()=>{
+test('outside Kinetic the lead never merges, approves or closes its own pull requests, nor people\'s unless the project allows it; operators may',async()=>{
  const {gh,h,lead,op}=await world();
  try{
   const head='a'.repeat(40);
@@ -323,9 +324,14 @@ test('the lead never merges, approves or closes its own pull requests, nor peopl
    await expect(h.tool(lead,tool,{repo,number:60,...args})).rejects.toThrow(`the GitHub account of this lead token (morsel): the lead never ${verb} its own pull requests`);
   await expect(h.tool(lead,'item_merge',{repo,number:61})).rejects.toThrow('not by the Kinetic App: the lead does not merge people\'s pull requests in octo/project (lead_merges_people_prs is off)');
   await expect(h.tool(lead,'item_close',{repo,number:61})).rejects.toThrow('does not close people\'s pull requests');
+  await expect(h.tool(op,'project_set',{repo,lead_merges_own_prs:true})).rejects.toThrow('only available');
   // Commenting reviews and issues are not held to it.
   await h.tool(lead,'item_review',{repo,number:61,event:'COMMENT',body:'Looks close.'});
-  await h.tool(lead,'item_close',{repo,number:6});
+  gh.limits.fail={call:'GET /repos/'+repo+'/pulls/60',status:404,times:1};
+  const start=gh.calls.length;
+  await expect(h.tool(lead,'item_close',{repo,number:60,comment:'No'})).rejects.toThrow('verify');
+  expect(gh.calls.slice(start).filter(x=>/^(POST|PATCH) .*\/(issues|pulls)\/60/.test(x))).toEqual([]);
+  expect(await h.tool(lead,'item_close',{repo,number:6,comment:'Done'})).toMatchObject({kind:'issue',state:'closed'});
   // Kinetic's own: the lead may.
   expect(await h.tool(lead,'item_merge',{repo,number:62})).toMatchObject({merged:true});
   // A project may let the lead merge people's (never its own); an operator is not held to it.
@@ -380,7 +386,7 @@ test('settings: operators set them through project_set, the CLI and the board; m
  expect(await admin(db,'project',['rule','octo/project','draft-conflict','off'],new Map(),io)).toBe(0);
  expect(await admin(db,'rule',['off','checks-failed'],new Map(),io)).toBe(0);
  expect(await admin(db,'project',['show','octo/project'],new Map(),io)).toBe(0);
- expect(out.join('\n')).toBe('autopublish\ton\nautomerge\tkinetic\nreview_delivery\tcomment\nlead_merges_people_prs\toff\nrules off\tdraft-conflict');
+ expect(out.join('\n')).toBe('autopublish\ton\nautomerge\tkinetic\nreview_delivery\tcomment\nlead_merges_people_prs\toff\nlead_merges_own_prs\toff\nrules off\tdraft-conflict');
  expect(err).toEqual(['octo/project: automerge is now kinetic.','octo/project: rule draft-conflict is now off.','Rule checks-failed is off for the hub.']);
 });
 
@@ -630,5 +636,118 @@ test('only the lead, an operator or a maintainer decides whether to try again; t
   await board.request('room.post',{room,kind:'message',reply_to:q,text:'Try again'});
   await settle(h);
   expect(fixOn(h)).toBeDefined();
+ }finally{await h.stop()}
+});
+
+test('ordinary review changes wait for the item gate and can resume after release',async()=>{
+ const {h,c}=await world();
+ try{
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  const kg=graph(h.hub.store),edge={from:'octo/core#7',to:`${repo}#6`,kind:'blocks',by:'lead'};
+  kg.link({...edge,condition:'pr_merged',base:'main',why:'Needs core'});
+  const review=await finish(h,c,'Negative input still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  expect(h.hub.coord.liveTasks(repo,6)).toHaveLength(0);
+  kg.unlink(edge);
+  await h.hub.pipeline.advance(h.hub.coord.task(Number(review.task))!.draft!);
+  expect(h.hub.coord.liveTasks(repo,6)).toMatchObject([{role:'fix',draft_rev:1}]);
+ }finally{await h.stop()}
+});
+
+test('the linked lead in Kinetic may self-merge into main, pinned and live-ready with both jobs successful',async()=>{
+ const repo='RayforceDB/kinetic',gh=fakeGitHub(),sha='a'.repeat(40),target={repo,number:1};
+ const suite={name:'Kinetic suite',status:'completed',conclusion:'success'},images={...suite,name:'Hub and node images build'};
+ gh.addRepo(9,{id:100,full_name:repo,required:[suite.name]}); // The images job matters even if not required by GitHub.
+ const item={...target,title:'Fix',labels:[],user:{id:3,login:'Morsel-Ray'},body:'',pr:{head:sha,base:'main',mergeableState:'clean'}};
+ gh.items.get(repo)!.push(item,{number:2,title:'Dependency',labels:[],user,pr:{head:'b'.repeat(40)}});
+ gh.checkRuns.set(sha,[suite,images]);
+ let badPage='',badCount:unknown;
+ const fetch=gh.fetch;
+ gh.fetch=(async(input:string,init?:RequestInit)=>{
+  const response=await fetch(input,init);
+  if(!badPage||!String(input).includes('/'+sha+'/'+badPage+'?'))return response;
+  return Response.json({...await response.json() as object,total_count:badCount});
+ }) as typeof fetch;
+ const h=await startHub({fake:gh,operators:['boss'],catalog:true,rules:true,prStatus:{delayMs:0}});
+ await h.hub.start();
+ try{
+  let lead=createToken(h.db,'lead',Date.now(),'lead','morsel-ray');
+  const op=createToken(h.db,'ops',Date.now(),'operator');
+  const merge=(args={})=>h.tool(lead,'item_merge',{...target,sha,...args});
+  await expect(merge()).rejects.toThrow('lead_merges_own_prs is off');
+  await expect(h.tool(lead,'project_set',{repo,lead_merges_own_prs:true})).rejects.toThrow('Only operators');
+  await h.tool(op,'project_set',{repo,lead_merges_people_prs:true});
+  await expect(merge()).rejects.toThrow('lead_merges_own_prs is off');
+  await h.tool(lead,'item_review',{repo,number:2,event:'APPROVE'});
+  await h.tool(op,'project_set',{repo,lead_merges_people_prs:false,lead_merges_own_prs:true});
+  const unlinked=createToken(h.db,'unlinked',Date.now(),'lead');
+  await expect(h.tool(unlinked,'item_merge',{...target,sha})).rejects.toThrow('lead_merges_people_prs is off');
+  await expect(h.tool(lead,'item_merge',{repo,number:2})).rejects.toThrow('lead_merges_people_prs is off');
+  for(const event of [['APPROVE'],null,42,'approve','APPROVE '])
+   await expect(h.tool(lead,'item_review',{...target,event})).rejects.toThrow('event');
+  expect(gh.calls.some(c=>c.startsWith('POST /repos/'+repo+'/pulls/1/reviews'))).toBe(false);
+  await expect(h.tool(lead,'item_close',target)).rejects.toThrow('never closes its own');
+  await expect(h.tool(lead,'item_review',{...target,event:'APPROVE'})).rejects.toThrow('never approves its own');
+  item.pr.base='release';
+  await expect(merge()).rejects.toThrow('must target main');
+  item.pr.base='main';
+  await expect(merge({force:true})).rejects.toThrow('force');
+  for(const pin of [undefined,sha.slice(0,12),'c'.repeat(40)])await expect(merge({sha:pin})).rejects.toThrow('sha');
+  expect(await h.tool(lead,'pr_status',target)).toMatchObject({ready_to_merge:true});
+  item.body='Depends on #2';
+  await expect(merge()).rejects.toThrow('depends on');
+  item.body='';
+  gh.reviews.set(`${repo}#1`,[{id:1,user:{login:'review[bot]',type:'Bot'},state:'CHANGES_REQUESTED',body:'fix',submitted_at:new Date().toISOString()}]);
+  await expect(merge()).rejects.toThrow('changes requested');
+  const permission=repo.toLowerCase()+' reviewer';
+  gh.reviews.set(repo+'#1',[{id:2,user:{login:'reviewer'},state:'CHANGES_REQUESTED',body:'fix',submitted_at:new Date().toISOString()}]);
+  gh.permissions.set(permission,'read');
+  expect((await h.hub.prs.forMerge(repo,1)).ready_to_merge).toBe(true);
+  gh.permissions.set(permission,'bogus');
+  await expect(merge()).rejects.toThrow('changes requested');
+  gh.permissions.set(permission,'write');
+  await expect(merge()).rejects.toThrow('changes requested');
+  gh.reviews.clear();
+  item.pr.mergeableState='blocked';
+  await expect(merge()).rejects.toThrow('Not ready');
+  item.pr.mergeableState='clean';
+  await h.tool(op,'pr_hold',{...target,why:'wait'});
+  await expect(merge()).rejects.toThrow('held');
+  await h.tool(op,'pr_release',target);
+  for(const job of [suite,images]){
+   const other=job===suite?images:suite;
+   gh.statuses.set(sha,[{context:job.name,state:'success'}]);
+   for(const runs of [[],[job,{...job,status:'queued',conclusion:null}],[{...job,head_sha:undefined}],[{...job,head_sha:'b'.repeat(40)}],[{...job,status:'in_progress',conclusion:null}],...['failure','skipped','neutral'].map(conclusion=>[{...job,conclusion}])]){
+    gh.checkRuns.set(sha,[other,...runs]);
+    await expect(merge()).rejects.toThrow(job.name);
+   }
+  }
+  gh.statuses.clear();gh.checkRuns.set(sha,[suite,images]);
+  for(const page of ['check-runs','status'])for(const count of [undefined,'2',-1,1,101]){
+   badPage=page;badCount=count;
+   await expect(merge()).rejects.toThrow();
+  }
+  badPage='';
+  // Pause the second gate (after fresh pr_status), before the final GET and local recheck.
+  const during=async(change:()=>Promise<unknown>|void,reason:string)=>{
+   const path='GET /repos/'+repo+'/commits/'+sha+'/status?per_page=100';
+   const first=gh.hold(path),last=gh.hold(path),attempt=merge();
+   await first.reached;first.release();await last.reached;
+   try{await change()}finally{last.release()}
+   await expect(attempt).rejects.toThrow(reason);
+  };
+  await during(()=>{item.pr.mergeableState='blocked'},'clean');
+  item.pr.mergeableState='clean';
+  const pr=gh.items.get(repo)![0]!.pr!;
+  await during(()=>{pr.mergeable=null},'clean');
+  pr.mergeable=true;
+  await during(()=>h.tool(op,'pr_hold',{...target,why:'late'}),'held');
+  await h.tool(op,'pr_release',target);
+  await during(()=>h.tool(op,'project_set',{repo,lead_merges_own_prs:false}),'permission changed');
+  await h.tool(op,'project_set',{repo,lead_merges_own_prs:true});
+  await during(()=>{revokeToken(h.db,'lead')},'permission changed');
+  lead=createToken(h.db,'lead',Date.now(),'lead','morsel-ray');
+  expect(gh.calls.some(c=>c.includes('/pulls/1/merge'))).toBe(false);
+  expect(await merge()).toMatchObject({merged:true});
  }finally{await h.stop()}
 });

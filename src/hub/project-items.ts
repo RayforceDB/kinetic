@@ -34,7 +34,7 @@ export function quiet(text:string){
 export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Posted by Kinetic's coordinator for this hub.</sub>`;
 
 // How a give opens its task: who asks, and the context and scope it comes with (item_give).
-export type Giving={origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
+export type Giving={handoff?:<T extends {id:number}>(open:()=>T)=>T,origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
 export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
  // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
  coord?:Pick<Coordinator,'open'|'cancelItem'|'currentHead'|'instruct'|'setContext'>}={}){
@@ -91,11 +91,25 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  }
 
  // Check runs and commit statuses at a commit, and their state over all of them.
- async function checksAt(inst:number,full:string,head:string){
+ async function checksAt(inst:number,full:string,head:string,expected:string[]=[]){
   const json=async(path:string)=>{const r=await call(inst,'GET',`/repos/${full}${path}`);return r.status===200?r.body as any:null};
   const runs=await json(`/commits/${head}/check-runs?per_page=100`);
-  const status=await json(`/commits/${head}/status`);
+  // Require actual check runs on this commit, not same-named commit statuses. Do not
+  // accept skipped/neutral, a pending rerun, or an incomplete page as evidence of success.
+  for(const name of expected){
+   const matches=Array.isArray(runs?.check_runs)?runs.check_runs.filter((r:any)=>r?.name===name):[];
+   if(!matches.length||runs.total_count!==runs.check_runs.length||
+      matches.some((r:any)=>r.head_sha!==head||r.status!=='completed'||r.conclusion!=='success'))
+    throw new ItemsError('invalid',`Self-merge requires a successful ${name} check run at ${head}`);
+  }
+  if(expected.length&&runs.check_runs.some((r:any)=>typeof r?.name!=='string'||!r.name||r.head_sha!==head))
+   throw new ItemsError('invalid','Cannot verify all check runs for self-merge');
+  const status=await json(`/commits/${head}/status?per_page=100`);
   const list=(Array.isArray(runs?.check_runs)?runs.check_runs:[]).map((r:any)=>({name:String(r.name??''),status:r.status??null,conclusion:r.conclusion??null,url:r.html_url??null}));
+  if(expected.length&&(!Array.isArray(status?.statuses)||status.sha!==head||status.total_count!==status.statuses.length||
+    status.statuses.some((s:any)=>typeof s?.context!=='string'||!s.context||!['pending','success','failure','error'].includes(s.state))||
+    list.length+status.statuses.length>100))
+   throw new ItemsError('invalid','Cannot verify all commit statuses for self-merge');
   const statuses=(Array.isArray(status?.statuses)?status.statuses:[]).map((s:any)=>({name:String(s.context??''),status:'completed',conclusion:s.state==='pending'?null:s.state,url:s.target_url??null}));
   const all:{name:string,status:string|null,conclusion:string|null,url:string|null}[]=[...list,...statuses];
   const done=Object.fromEntries(all.filter(r=>r.conclusion).map(r=>[r.name,String(r.conclusion)]));
@@ -104,8 +118,8 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  }
  // The checks that gate a merge at a head: the base branch's required ones when GitHub tells the App
  // (otherwise every check), which of them fail and which have not finished.
- async function gate(inst:number,full:string,head:string,baseRef:string){
-  const checks=await checksAt(inst,full,head);
+ async function gate(inst:number,full:string,head:string,baseRef:string,expected?:string[]){
+  const checks=await checksAt(inst,full,head,expected);
   const b=baseRef?await call(inst,'GET',`/repos/${full}/branches/${baseRef}`).catch(()=>({status:0,body:null})):{status:0,body:null};
   const rsc=b.status===200?(b.body as any)?.protection?.required_status_checks:null;
   const named:string[]|null=rsc?[...new Set<string>([...(Array.isArray(rsc.contexts)?rsc.contexts:[]),...(Array.isArray(rsc.checks)?rsc.checks.map((c:any)=>c?.context):[])].filter((n:unknown):n is string=>typeof n==='string'))]:null;
@@ -206,13 +220,14 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    before?.(kind,name);
    const opening:Opening={...o,role:name,origin:how.origin,...how.context?.length?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
    let opened:{id:number,created:boolean};
-   try{opened=coord.open(opening)}
+   const open=(o:Opening)=>how.handoff?how.handoff(()=>coord.open(o)):coord.open(o);
+   try{opened=open(opening)}
    catch(e){
     if(!(e instanceof Refused))throw e;
     // The hub already knows a newer head (a webhook came first): the work is for that head.
     const head=kind==='pr'&&e.code==='stale'?coord.currentHead(p.full_name,number):null;
     if(!head)throw new ItemsError(e.code==='not-found'?'not-found':'invalid',e.message);
-    try{opened=coord.open({...opening,ref:head})}catch(e2){throw e2 instanceof Refused?new ItemsError('invalid',e2.message):e2}
+    try{opened=open({...opening,ref:head})}catch(e2){throw e2 instanceof Refused?new ItemsError('invalid',e2.message):e2}
    }
    // A newer head the hub knew (above): the findings as they stand there.
    const ref=kind==='pr'?db.get<{ref:string}>('task',{id:opened.id},{cols:['ref']})?.ref:undefined;
@@ -363,13 +378,15 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   // closed, conflicting, its head moved from sha, the method is not allowed, or (unless force) its checks
   // (the base branch's required ones when GitHub says which) fail or have not finished. A branch Kinetic
   // pushed for a task (kinetic/task-N) is deleted once merged.
-  async merge(repo:string,number:number,o:{method?:string,sha?:string,title?:string,message?:string,force?:boolean}={}){
+  async merge(repo:string,number:number,o:{method?:string,sha?:string,title?:string,message?:string,force?:boolean,base?:string,author?:string,expectedChecks?:string[],beforeMerge?:()=>void}={}){
    const p=project(repo);
    need();
    const full=p.full_name,inst=p.installation_id;
    if(o.method!==undefined&&!(methods as readonly string[]).includes(o.method))throw new ItemsError('invalid','method is merge, squash or rebase');
    if(o.sha!==undefined&&!/^[0-9a-f]{40}$/.test(o.sha))throw new ItemsError('invalid','sha is the 40-character head commit');
    const pr=await pull(inst,full,number);
+   if(o.base!==undefined&&(pr.base?.ref!==o.base||pr.mergeable!==true||pr.mergeable_state!=='clean'||typeof pr.user?.login!=='string'||pr.user.login.toLowerCase()!==o.author?.toLowerCase()))
+    throw new ItemsError('invalid','Self-merge target, author or mergeability changed');
    if(pr.merged===true)throw new ItemsError('invalid',`${full}#${number} is already merged`);
    if(pr.state!=='open')throw new ItemsError('invalid',`${full}#${number} is closed`);
    if(pr.draft===true)throw new ItemsError('invalid',`${full}#${number} is a draft: mark it ready for review first`);
@@ -383,11 +400,20 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(!allowed.includes(method))throw new ItemsError('invalid',`${full} does not allow ${method} merges; it allows ${allowed.join(', ')||'none'}`);
    let checks:Awaited<ReturnType<typeof checksAt>>|null=null;
    if(head){
-    const g=await gate(inst,full,head,String(pr.base?.ref??''));
+    const g=await gate(inst,full,head,String(pr.base?.ref??''),o.expectedChecks);
     checks=g.checks;
     if(o.force!==true&&(g.failing.length||g.pending.length))
      throw new ItemsError('invalid',`${full}#${number} is not ready: ${g.required?'required ':''}checks ${[g.failing.length?`failing: ${g.failing.join(', ')}`:'',g.pending.length?`pending: ${g.pending.join(', ')}`:''].filter(Boolean).join('; ')}. Wait for them, or pass force: true if the owner said to merge anyway`);
    }
+   // Re-read after the gate's network calls, then check local authority synchronously before PUT.
+   if(o.base!==undefined){
+    const latest=await pull(inst,full,number);
+    if(latest?.number!==number||latest.state!=='open'||latest.draft!==false||latest.merged!==false||
+       latest.mergeable!==true||latest.mergeable_state!=='clean'||latest.head?.sha!==head||latest.base?.ref!==o.base||
+       latest.base?.repo?.full_name?.toLowerCase()!==full.toLowerCase()||typeof latest.user?.login!=='string'||latest.user.login.toLowerCase()!==o.author?.toLowerCase())
+     throw new ItemsError('invalid','Self-merge requires the same clean, mergeable pull request');
+   }
+   o.beforeMerge?.();
    const r=await call(inst,'PUT',`/repos/${full}/pulls/${number}/merge`,{merge_method:method,...head?{sha:head}:{},
     ...o.title!==undefined?{commit_title:String(o.title).slice(0,250)}:{},...o.message!==undefined?{commit_message:String(o.message).slice(0,16*1024)}:{}});
    if(r.status!==200)throw refused(r,`${full}#${number} was not merged`);
@@ -405,13 +431,15 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   },
   // Closes or reopens an issue or pull request, as the App.
   // before(): run once the change is known to make sense, before it is made (the closing comment).
-  async setState(repo:string,number:number,state:'open'|'closed',before?:()=>Promise<void>){
+  async setState(repo:string,number:number,state:'open'|'closed',before?:()=>Promise<void>,issueOnly=false){
    const p=project(repo);
    need();
    const full=p.full_name,inst=p.installation_id;
    const item=await call(inst,'GET',`/repos/${full}/issues/${number}`);
    if(item.status!==200)throw new ItemsError('not-found',`No item #${number} in ${full}`);
    const i=item.body as any,kind:'pr'|'issue'=i?.pull_request?'pr':'issue';
+   if(issueOnly&&(i?.number!==number||'pull_request' in i||!['open','closed'].includes(i.state)||typeof i.html_url!=='string'||i.html_url.toLowerCase()!==`https://github.com/${full.toLowerCase()}/issues/${number}`))
+    throw new ItemsError('invalid',`Cannot verify that ${full}#${number} is an issue`);
    if(kind==='pr'&&i?.pull_request?.merged_at)throw new ItemsError('invalid',`${full}#${number} is merged`);
    if((i?.state==='closed'?'closed':'open')===state)throw new ItemsError('invalid',`${full}#${number} is already ${state}`);
    await before?.();

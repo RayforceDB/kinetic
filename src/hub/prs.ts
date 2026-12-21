@@ -99,15 +99,17 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  // Whether a person may write to repo (admin, maintain or write), as GitHub says: true, false, or null
  // when GitHub could not say (then their change request counts, as it would on GitHub).
  const permissions=new Map<string,{at:number,ms:number,value:boolean|null}>();
- async function writes(repo:string,login:string|null):Promise<boolean|null>{
-  if(!login||!loginPattern.test(login))return false;
+ async function writes(repo:string,login:string|null,strict:boolean):Promise<boolean|null>{
+  if(!login||!loginPattern.test(login))return strict?null:false;
   const k=`${repo.toLowerCase()} ${login.toLowerCase()}`,c=permissions.get(k);
-  if(c&&store.now()-c.at<c.ms)return c.value;
+  if(!strict&&c&&store.now()-c.at<c.ms)return c.value;
   let value:boolean|null;
   try{
    const r=await need().call(repo,'GET',`/collaborators/${login}/permission`);
    const b=record(r.body);
-   value=r.status===404?false:r.status===200?['admin','write'].includes(String(b?.permission))||['admin','maintain','write'].includes(String(b?.role_name)):null;
+   const known=['admin','maintain','write','triage','read','none'].includes(b?.permission);
+   const writer=['admin','maintain','write'];
+   value=r.status===404?false:r.status===200&&(!strict||known)?writer.includes(b?.permission)||writer.includes(b?.role_name):null;
   }catch{value=null}
   permissions.set(k,{at:store.now(),ms:value===null?permissionErrorMs:permissionMs,value});
   if(permissions.size>5000)for(const [x,v] of permissions)if(store.now()-v.at>=v.ms)permissions.delete(x);
@@ -123,7 +125,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   return branch;
  }
 
- async function compute(repo0:string,number:number):Promise<PrStatus>{
+ async function compute(repo0:string,number:number,strict=false):Promise<PrStatus>{
   const p=need().project(repo0),repo=p.full_name;
   const r=await need().call(repo,'GET',`/pulls/${number}`);
   if(r.status===404)throw new ItemsError('not-found',`No pull request #${number} in ${repo}`);
@@ -155,6 +157,9 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   // GitHub: checks at the head, reviews, dependencies.
   const gate=head&&state==='open'?await need().gate(repo,head,baseRef??''):null;
   const reviewsRaw=await get(repo,`/pulls/${number}/reviews?per_page=100`);
+  if(strict&&(!Array.isArray(reviewsRaw)||reviewsRaw.length>=100||reviewsRaw.some(x=>
+    typeof x?.user?.login!=='string'||!x.user.login||typeof x.state!=='string'||
+    !['approved','changes_requested','commented','dismissed','pending'].includes(x.state.toLowerCase()))))throw new ItemsError('unavailable','Cannot verify all reviews for self-merge');
   const raw=(Array.isArray(reviewsRaw)?reviewsRaw:[]).map((x:any)=>({author:typeof x?.user?.login==='string'?x.user.login:null,state:String(x?.state??'').toLowerCase(),commit_id:typeof x?.commit_id==='string'?x.commit_id:null,
    bot:isBot(x?.user),at:when(x?.submitted_at),url:typeof x?.html_url==='string'?x.html_url:null,body:x?.body}));
   const list=raw.map(({author,state,commit_id})=>({author,state,commit_id}));
@@ -179,6 +184,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
     for(const u of Array.isArray(under)?under:[])if(Number.isSafeInteger(u?.number)&&u.number!==number){deps.set(u.number,'stacked');break}
    }else unknownBase=baseRef;
   }
+  if(strict&&deps.size>5)throw new ItemsError('unavailable','Cannot verify all dependencies for self-merge');
   const depends_on:PrStatus['depends_on']=[];
   for(const [n,why] of [...deps].slice(0,5)){
    const d=record(await get(repo,`/pulls/${n}`))??record(await get(repo,`/issues/${n}`));
@@ -242,7 +248,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const asked:string[]=[];
   for(const x of reviews.filter(x=>x.state==='changes_requested')){
    // An app's or a bot's (Kinetic's own item_review among them) is a deliberate change request: it counts.
-   const w=raw.some(y=>y.author===x.author&&y.bot)?true:await writes(repo,x.author);
+   const w=raw.some(y=>y.author===x.author&&y.bot)?true:await writes(repo,x.author,strict);
    if(w===false){
     const r=raw.filter(y=>y.author===x.author&&y.state==='changes_requested').at(-1);
     if(r&&!attention.some(a=>a.kind==='review'&&a.url===r.url&&a.author===r.author&&a.at===r.at))
@@ -421,7 +427,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    if(s.state==='open'&&s.held?.by_kind==='lead'&&heldOnly(now.blockers)&&!!was?.blockers.includes('held')&&was.blockers.length>1){
     const room=itemRoom(s.repo,number);
     createRoom(emit,store,room,false);
-    emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,
+    emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',hold_at:s.held.at,head:s.head.sha,mentions:['lead'],for:LEAD_WIRE,
      text:`@lead Only your hold stands on ${s.repo}#${number} now: checks, reviews and roles pass at ${s.head.sha?.slice(0,12)??'its head'}. `
       +`You held it because: ${s.held!.why}\nIf that is settled, release it (pr_release) and merge (item_merge); if not, say what it still waits for.`},false);
    }
@@ -502,6 +508,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  }
 
  return {
+  // Bypass the display cache and fail closed on incomplete review or dependency reads.
+  forMerge:(repo:string,number:number)=>compute(repo,number,true),
   get:status,list,check,idle,hold,release,held:holdOf,
   stop(){stopped=true;for(const t of timers.values())clearTimeout(t);timers.clear()},
  };

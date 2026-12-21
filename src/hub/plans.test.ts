@@ -76,6 +76,9 @@ test('a planned step is given once what it waits for is done or closed; the back
   await until(()=>h.db.get<{state:string}>('plan',{id:Number(unmerged.plan.slice(5))})?.state==='refused');
   expect(h.db.get<{detail:string}>('plan',{id:Number(unmerged.plan.slice(5))})!.detail).toContain(`item:${repo}#10 closed without merging`);
   expect(live(5)).toEqual([]);
+  const actions=await h.hub.actions.list();
+  expect(actions.find(a=>a.number===5)).toMatchObject({reason:"plan-refused",upstream:[{path:[unmerged.plan,`item:${repo}#10`],state:"closed"}]});
+  expect(h.hub.store.since(0).filter(e=>e.type==="room.message"&&e.subject===`#${repo}/5`&&e.data.mentions.includes("lead"))).toHaveLength(1);
   const merged=await h.tool(lead,'item_plan',{repo,number:5,role:'triage',why:'After #11 merges.',after:[`${repo}#11`]});
   await until(()=>live(5).length===1);
   expect(h.db.get<{state:string}>('plan',{id:Number(merged.plan.slice(5))})!.state).toBe('opened');
