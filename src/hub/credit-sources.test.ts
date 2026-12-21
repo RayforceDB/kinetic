@@ -507,3 +507,77 @@ for(const revise of [false,true])test(`Rayforce dev: ${revise?'revision after dr
   expect(trailers(messages.at(-1)!)).toHaveLength(people.length);
  }finally{await h.stop()}
 });
+
+const follow=[['revision'],['breaking'],['breaking','revision'],['revision','breaking']] as const;
+for(const repair of ['legacy supersedes','selection',null] as const)for(const steps of follow)test(`Rayforce dev: ${repair??'no'} repair, then ${steps.join(' then ')}, keeps the full squash footer`,async()=>{
+ const w=await published(false,ray);
+ const {repo,h,gh,lead,pull,key,head}=w;
+ try{
+  const history=[head],people=[{login:'alice',account:7}],notes=['migrate vectors.'];
+  const landed=()=>{const sha=gh.refs.get(key)!;gh.items.get(repo)!.find(i=>i.number===pull.number)!.pr!.head=sha;history.push(sha)};
+  if(repair){
+   if(repair==='selection'){await record(w);await review(w)}
+   else{const d=h.hub.drafts.live(repo,6)!;h.hub.store.write(emit=>emit('draft.superseded',`${repo}#6`,{repo,number:6,draft:d.id,pull_url:pull.html_url,closed:[],failed:[{number:900,error:'x'}],by:{}},false))}
+   expect(await credit(w)).toMatchObject({credited:['dave']});
+   landed();
+   people.push({login:'dave',account:10});
+  }
+  for(const step of steps){
+   if(step==='revision'){
+    await giveItem(h,repo,6,'fix');
+    await solo(h,'bob',8,'Docs too.',rev1+diff('README.md','# Project','# Project!'));
+    await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Review revision 2.'});
+    await solo(h,'carol',9,'Sound.\nRAN: bun test, 12 pass\nVERDICT: approve','');
+    expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({published:true,revision:2});
+    people.push({login:'bob',account:8});
+   }else{
+    expect(await h.tool(lead,'draft_breaking',{repo,number:6,text:'BREAKING CHANGE: errors name the column',why:'Release notes.'})).toMatchObject({text:'errors name the column'});
+    expect(await h.tool(lead,'draft_breaking',{repo,number:6,text:'errors name the column',why:'Again.'})).toMatchObject({already:true});
+    notes.push('errors name the column');
+   }
+   landed();
+   const messages=history.map(sha=>gh.commits.get(sha)!.message);
+   previewSquash(h.hub.coord.task(w.last)!,{partial:false},pull.title,pull.body,messages,notes,people);
+   expect(trailers(messages.at(-1)!)).toHaveLength(people.length);
+  }
+ }finally{await h.stop()}
+});
+
+test('Rayforce dev: draft_breaking on a consolidation published with supersedes keeps the inherited credit',async()=>{
+ const repo=ray,gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,default_branch:'dev',files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
+ gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
+ gh.refs.set(`${repo} main`,gh.refs.get(`${repo} dev`)!);
+ const h=await startHub(options(gh));
+ await h.hub.start();
+ try{
+  await giveItem(h,repo,6,'fix');
+  const lead=createToken(h.db,'morsel',Date.now(),'brain');
+  source(h,gh,900,[['dave',10],['alice',7]],undefined,repo);
+  const last=await solo(h,'alice',7,'Consolidated #900.\nBREAKING CHANGE: migrate vectors.',rev1);
+  await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Review revision 1.'});
+  await solo(h,'carol',9,'Sound.\nRAN: bun test, 12 pass\nVERDICT: approve','');
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.',supersedes:[900]})).toMatchObject({published:true,superseded:[900]});
+  const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`,head=gh.refs.get(key)!;
+  gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]',type:'Bot'},pr:{head,headRef:pull.head,mergeableState:'clean'}});
+  await h.tool(lead,'draft_breaking',{repo,number:6,text:'errors name the column',why:'Release notes.'});
+  const messages=[head,gh.refs.get(key)!].map(sha=>gh.commits.get(sha)!.message);
+  previewSquash(h.hub.coord.task(Number(last.task))!,{partial:false},pull.title,pull.body,messages,['migrate vectors.','errors name the column'],[{login:'alice',account:7},{login:'dave',account:10}]);
+ }finally{await h.stop()}
+});
+
+test('Rayforce dev: draft_breaking replaces a prepared commit without the footer',async()=>{
+ const w=await published(false,ray);
+ const {repo,h,gh,lead,pull,key,head}=w;
+ try{
+  const text='errors name the column',append=()=>h.tool(lead,'draft_breaking',{repo,number:6,text,why:'Release notes.'});
+  const prepared="a".repeat(40),d=h.hub.drafts.live(repo,6)!;
+  gh.commits.set(prepared,{...gh.commits.get(head)!,parents:[head],message:`Note\n\nBREAKING CHANGE: ${text}`});
+  h.hub.store.write(emit=>emit("draft.breaking_prepared",`${repo}#6`,{draft:d.id,parent:head,text,sha:prepared},false));
+  expect(gh.refs.get(key)).toBe(head);
+  await append();
+  const next=gh.refs.get(key)!;
+  expect(next).not.toBe(prepared);
+  previewSquash(h.hub.coord.task(w.last)!,{partial:false},pull.title,pull.body,[head,next].map(sha=>gh.commits.get(sha)!.message),['migrate vectors.',text],[{login:'alice',account:7}]);
+ }finally{await h.stop()}
+});
