@@ -2430,6 +2430,25 @@ accounted `decided` and leaves `lead_actions`. When the decision ends (its
 time, what it waited for, a person's word, a newer part), it is an
 episode of its own.
 
+`deferred-overlap` is an item the lead deferred until other items
+(`backlog_decide` defer, with no time) when its deferral can be
+reassessed: every named item that is still open has a published draft at
+its latest revision, with no live task on the issue or on its pull
+request, no newer revision and no publication in progress, and at least
+one of them, in the same project, shares a path of its triage's `PATHS`
+with the files of its published revision. The deferred item must itself be
+accounted `decided`: one that is blocked, planned, skipped or has work in
+flight is not listed. `evidence {deferred_until [{number, pull, revision,
+paths}]}` names those items, their pull requests, the published revision
+and the shared paths. Only what the hub recorded is read, never the
+decision's why: a shared path is a prompt to compare the hunks, not
+permission to start. The deferral stands, and nothing is given. The lead
+may give the item (`item_give`), defer it again, or keep it as it is. Each
+publication of a revision is an episode of its own; an ack, the same
+deferral made again and a restart are not. A writer or round that starts on
+either item ends it. Its wake is not posted in the item's room: the lead
+is told only by the note at a drain, in the private follow-ups room (below).
+
 **At a drain.** When agents are free with nothing they may take (the check
 that tells `hub.idle`), whether other work still runs or the queue drained,
 the hub reads `lead_actions` and the backlog's accounted items. It writes a

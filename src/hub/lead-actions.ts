@@ -1,12 +1,14 @@
 import {LEAD_WIRE} from '../shared/bus';
 import type {Backlog} from './backlog';
 import {agentsOf,draftsOf,takes,toolsOf,type Coordinator,type Task} from './coordinator';
-import {eventsOf,latestRevision,liveDraft,repliedTo,reviewsDraft} from './drafts';
+import {eventsOf,latestRevision,liveDraft,repliedTo,revisionAt,reviewsDraft} from './drafts';
 import {graph,itemOf,itemRef,planRef,type Ref} from './graph';
 import {unresolvedRefusal,type Plan} from './plans';
+import {overlap,pathsSaid,triageOf} from './quality';
 import {ci,gt,oneOf} from './rdb';
 import {createRoom,itemRoom} from './rooms';
 import type {Store} from './store';
+import type {Until} from './turns';
 
 const steps={
  'lead-decides':'Inspect the last result and decide whether to retry, close or give the next step.',
@@ -17,6 +19,7 @@ const steps={
  'no-eligible-node':'Restore a compatible worker or correct the task requirements.',
  'hold-overtaken':'Check the held draft against the default branch as it is now, then release it, give a round that brings it up (draft_round), or keep the hold and say why.',
  'draft-blocked':'Check the approved draft against the default branch as it is now and settle what keeps it from publication (a review, a waiver, a consolidation), or give a round that brings it up.',
+ 'deferred-overlap':'The deferral still stands and the hub gave nothing. Compare the published pull request\'s hunks in the shared paths with what this item needs: give it (item_give) if they are independent, defer it again with why (backlog_decide), or keep it as it is.',
 };
 // lead-decides after a part of the issue merged (evidence): what is left is a decision, not a writer by default.
 const residual='Read the merged part and the unclaimed ACCEPT lines; give a scoped writer (item_give scope), plan it (item_plan), skip or defer it with why (backlog_decide), or close the issue.';
@@ -117,6 +120,47 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    add({repo,number,reason:hold?'hold-overtaken':'draft-blocked',revision:last.n,stamp:m?.seq??0,evidence,
     detail:`revision ${last.n} of its draft is approved and ${hold?'held':'blocked'} (${why.length>240?why.slice(0,239)+'…':why}); ${m?`#${m.merged?.number} merged ${after} and changes ${(m.files??[]).slice(0,5).join(', ')}`:`revision ${last.n} came ${after}`}`});
   }
+  // An item the lead deferred until other items (backlog_decide defer, no time) whose every named item that is still
+  // open has a published draft at its latest revision, with nothing live on the issue or its pull request, and at
+  // least one in the same project whose published revision's files touch this item's triage PATHS. The deferral
+  // stands; the lead may compare the hunks and give it earlier. Only what the hub recorded is read: the decision's
+  // named items, the triage's PATHS and the published revision's files, never the decision's why. stamp: the newest
+  // draft.published of an overlapping item, so each new publication is an episode of its own.
+  function deferredOverlap(repo:string,number:number,entries:{repo:string,number:number,next_role:string}[]){
+   const paths=pathsSaid(triageOf(db,repo,number)?.output)??[];
+   if(!paths.length||!entries.length)return;
+   const named=new Map<string,Until['items'][number]>();
+   for(const e of entries){
+    const r=work.turns.row(e);
+    if(r?.decision!=='defer'||!r.until)return;
+    const u:Until=JSON.parse(r.until);
+    // A time is an explicit wait: not to be reassessed early.
+    if(u.at!==null||!u.items.length)return;
+    for(const i of u.items)named.set(itemRef(i.repo,i.number),i);
+   }
+   const shared:{number:number,pull:number,revision:number,paths:string[]}[]=[];
+   let stamp=0;
+   for(const i of named.values()){
+    const state=db.get<{state:string}>('item',{repo:ci(i.repo),number:i.number},{cols:['state']})?.state;
+    if(state!==undefined&&state!=='open')continue;
+    const d=liveDraft(db,i.repo,i.number);
+    const pull=Number(/\/pull\/(\d+)$/.exec(d?.pull_url??'')?.[1]);
+    if(!d||d.state!=='published'||d.published_rev===null||d.pending_rev!==null||!Number.isSafeInteger(pull))return;
+    // A newer revision not published yet, or work live on the issue or its pull request: still in flight.
+    if(latestRevision(db,d.id)?.n!==d.published_rev||busy.has(itemRef(i.repo,i.number))||busy.has(itemRef(i.repo,pull)))return;
+    const published=eventsOf(db,{type:'draft.published',subject:`${d.repo}#${d.number}`}).filter(e=>e.data.draft===d.id&&e.data.revision===d.published_rev).at(-1);
+    if(!published)return;
+    if(i.repo.toLowerCase()!==repo.toLowerCase())continue;
+    const files:string[]=JSON.parse(revisionAt(db,d.id,d.published_rev)?.files??'[]');
+    const both=overlap(paths,files);
+    if(!both.length)continue;
+    shared.push({number:i.number,pull,revision:d.published_rev,paths:both});
+    stamp=Math.max(stamp,published.seq);
+   }
+   if(!shared.length)return;
+   add({repo,number,reason:'deferred-overlap',stamp,evidence:{deferred_until:shared},
+    detail:`deferred until ${[...named.values()].map(i=>i.repo.toLowerCase()===repo.toLowerCase()?`#${i.number}`:`${i.repo}#${i.number}`).join(', ')}; ${shared.map(s=>`#${s.number} is published as #${s.pull} (revision ${s.revision}) with no live work and shares ${s.paths.slice(0,5).join(', ')}`).join('; ')}`});
+  }
   const unknown=new Set<Ref>();
   for(const a of report.accounted){
    const {repo,number,reason,detail}=a;
@@ -130,6 +174,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
       add({repo,number,reason:why,detail:q.data.text,question:q.seq});
     }
    }
+   if(reason==='decided')deferredOverlap(repo,number,report.decided.filter(d=>d.repo.toLowerCase()===repo.toLowerCase()&&d.number===number));
    if(reason==='draft'&&a.blockers?.length&&a.blockers.every(b=>leadBlockers.has(b)))overtaken(repo,number,null,a.detail);
    if(reason==='lead-decides'||reason==='fixed-elsewhere'||reason==='out-of-rounds'){
     if(a.head!==undefined){
@@ -179,7 +224,10 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      // plans already directs its refusal; prs directs the transition to only a lead hold.
      const told=reason==='held-green'&&eventsOf(db,{type:'room.message',subject:room}).some(m=>m.data.hold_at===a.stamp&&m.data.head===a.head)
       // draft.behind told the lead of that merge in this room already.
-      ||(reason==='hold-overtaken'||reason==='draft-blocked')&&!!a.stamp;
+      ||(reason==='hold-overtaken'||reason==='draft-blocked')&&!!a.stamp
+      // A deferral's reassessment is private: told only in the drain's note in the follow-ups room (reconcile.ts),
+      // never in the item's room, which others may read.
+      ||reason==='deferred-overlap';
      if(!a.question&&!told&&!a.plan){
       createRoom(emit,store,room,false);
       emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,action:e.seq,
