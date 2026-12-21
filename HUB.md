@@ -2483,8 +2483,11 @@ are still in `lead_actions` and `hub.reconcile`. The note lists that
 project's follow-ups: reason, `lead_actions` id, the public pull requests
 and counts behind it, next step and upstream path within the project.
 Another project's items, and tasks and plans, are counted, never named.
-Details and evidence, such as a hold's why or the text of the ACCEPT
-lines, stay in `lead_actions` and `hub.reconcile`.
+For `deferred-overlap`, the private note also names each overlapping
+issue in this project, its pull request and published revision, and up
+to five shared paths per issue, with a count of any remaining paths.
+The full evidence, including a hold's why or the text of the ACCEPT
+lines, stays in `lead_actions` and `hub.reconcile`.
 
 One change is one notice. A new head, a new revision, a new merge after a
 hold, or a decision or question that ended without settling the item is a
