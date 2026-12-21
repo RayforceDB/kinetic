@@ -5,16 +5,21 @@ export type Requirement='task_success'|'pr_merged';
 export type Outcome={path:[string,string,...string[]],condition:Requirement|'closure'|'plan_merge',base?:string,
  status:'unknown'|'pending'|'satisfied'|'terminal_unsatisfied',reason:string,evidence:Record<string,unknown>};
 
-// One coherent observation, never a base taken from an earlier head or a merged flag
-// inherited from another event. GitHub time, not delivery time, orders observations.
+// One coherent observation, never a base taken from an earlier head or a merged flag inherited
+// from another event, save a proven merge into the same base (below).
+// GitHub time, not delivery time, orders observations.
 type Observation={at:number|null,state:string|null,merged:boolean|null,base:string|null,conflict?:boolean};
 export function observePR(previous:string|null,pr:Record<string,any>,at:number|null,headAt:number|null){
  const old:Observation|null=previous?JSON.parse(previous):null;
  const watermark=Math.max(old?.at??0,headAt??0);
  const t=at&&Number.isFinite(at)?at:null;
  if(t!==null&&t<watermark)return previous;
- const next:Observation={at:t,state:pr.state??null,merged:typeof pr.merged==='boolean'?pr.merged:null,
-  base:typeof pr.base?.ref==='string'&&pr.base.ref?pr.base.ref:null};
+ // Review payloads carry merged_at but no merged flag: merged_at set, or null, is the event's own answer.
+ const merged=typeof pr.merged==='boolean'?pr.merged:typeof pr.merged_at==='string'&&pr.merged_at?true:pr.merged_at===null?false:null;
+ const base=typeof pr.base?.ref==='string'&&pr.base.ref?pr.base.ref:null;
+ const next:Observation={at:t,state:pr.state??null,merged,base};
+ if(pr.merged===undefined&&pr.merged_at===undefined&&next.state==='closed'&&base&&
+    old?.state==='closed'&&!old.conflict&&old.merged===true&&old.base===base)next.merged=true;
  if(!t||old?.at===t&&JSON.stringify(old)!==JSON.stringify(next)){
   return JSON.stringify({at:watermark||null,state:null,merged:null,base:null,conflict:true});
  }
