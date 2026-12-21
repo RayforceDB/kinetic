@@ -34,7 +34,7 @@ export function quiet(text:string){
 export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Posted by Kinetic's coordinator for this hub.</sub>`;
 
 // How a give opens its task: who asks, and the context and scope it comes with (item_give).
-export type Giving={origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
+export type Giving={handoff?:<T extends {id:number}>(open:()=>T)=>T,origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
 export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
  // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
  coord?:Pick<Coordinator,'open'|'cancelItem'|'currentHead'|'instruct'|'setContext'>}={}){
@@ -220,13 +220,14 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    before?.(kind,name);
    const opening:Opening={...o,role:name,origin:how.origin,...how.context?.length?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
    let opened:{id:number,created:boolean};
-   try{opened=coord.open(opening)}
+   const open=(o:Opening)=>how.handoff?how.handoff(()=>coord.open(o)):coord.open(o);
+   try{opened=open(opening)}
    catch(e){
     if(!(e instanceof Refused))throw e;
     // The hub already knows a newer head (a webhook came first): the work is for that head.
     const head=kind==='pr'&&e.code==='stale'?coord.currentHead(p.full_name,number):null;
     if(!head)throw new ItemsError(e.code==='not-found'?'not-found':'invalid',e.message);
-    try{opened=coord.open({...opening,ref:head})}catch(e2){throw e2 instanceof Refused?new ItemsError('invalid',e2.message):e2}
+    try{opened=open({...opening,ref:head})}catch(e2){throw e2 instanceof Refused?new ItemsError('invalid',e2.message):e2}
    }
    // A newer head the hub knew (above): the findings as they stand there.
    const ref=kind==='pr'?db.get<{ref:string}>('task',{id:opened.id},{cols:['ref']})?.ref:undefined;

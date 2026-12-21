@@ -34,7 +34,7 @@ import {expectedPaths,overlapsWith} from './quality';
 import {builtinRefusal} from './catalog';
 import {catalogLines,playbook} from './playbook';
 import {decisionLines,decisions} from './decisions';
-import {plans as makePlans} from './plans';
+import {plans as makePlans,type Plan} from './plans';
 import type {Proposals} from './proposals';
 import type {ProjectSwitch} from './projects';
 import type {Findings,FindingState} from './findings';
@@ -56,10 +56,11 @@ import type {PullRounds} from './pull-rounds';
 const versions=['2025-06-18','2025-03-26','2024-11-05'];
 const bodyLimit=1024*1024,maxWaitS=600;
 // kind brain: a token, the lead's or an operator's (scope says which).
-type Caller={kind:'brain',name:string,scope:TokenScope,tokenHash:string}|{kind:'agent',attempt:Attempt};
+type Caller={kind:'brain',name:string,scope:TokenScope,tokenHash:string,plan?:Plan}|{kind:'agent',attempt:Attempt};
 type Tool={description:string,inputSchema:Record<string,unknown>,run:(args:Record<string,any>,c:Caller)=>unknown|Promise<unknown>};
 const obj=(properties:Record<string,unknown>,required:string[]=[])=>({type:'object',properties,required,additionalProperties:false});
 const S={type:'string'},I={type:'integer'},B={type:'boolean'};
+const outcomeFields={condition:{type:'string',enum:['task_success','pr_merged'],description:'blocks only: require a non-stale done task, or a PR merged into base'},base:{type:'string',description:'Exact intended branch, required for pr_merged only'}};
 const taskId={type:'string',description:'Task id, as in events and task.assign'};
 const requiresSchema={type:'array',items:{type:'string'},maxItems:8,description:'What the task needs on a node: python, cc, cxx, make, cmake, ninja, meson, gdb, valgrind, rust, go, node, npm, bun, java, zig, uv, sqlite, mise, or pkg:NAME (a Debian package an agent added there). Only a node with all of them gets it.'};
 const waitS={type:'integer',minimum:0,maximum:maxWaitS,description:'Seconds to wait at most'};
@@ -74,7 +75,7 @@ class ToolError extends Error{}
 export type McpOptions={origin:string,
  // The lead's token called a tool: what the boards show of the lead at work (bus-server.ts, leadActed).
  onLead?:(tool:string)=>void,
- deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,backlog?:Backlog,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
+ deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,actions?:import('./lead-actions').LeadActions,backlog?:Backlog,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
  publish?:{republish:(id:number,o?:{force?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[])=>Promise<Record<string,unknown>>,
   creditDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
   breakingDraft?:(repo:string,number:number,text:string,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
@@ -94,7 +95,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  // Planned steps (plans.ts): an item_give kept until nothing blocks it, then given through item_give itself,
  // as the token that planned it, with all its checks.
  const plansApi=makePlans(store,kg,async p=>{
-  const c:Caller={kind:'brain',name:p.by,scope:tokenScope(db,p.by)==='operator'?'operator':'lead',tokenHash:''};
+  const c:Caller={kind:'brain',plan:p,name:p.by,scope:tokenScope(db,p.by)==='operator'?'operator':'lead',tokenHash:''};
   const r=await operatorTools['item_give']!.run({...p.args,repo:p.repo,number:p.number,role:p.role},c) as Record<string,any>;
   const task=Number(r?.task??r?.already?.task);
   return Number.isSafeInteger(task)&&task>0?{task}:{refused:`item_give answered ${JSON.stringify(r).slice(0,300)}`};
@@ -247,8 +248,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:a=>store.since(Math.max(0,a.since??0),Math.min(1000,a.limit??200),{types:Array.isArray(a.types)?a.types:undefined})},
   'contributors_list':{description:'Contributors with what they did, credits and usage.',inputSchema:obj({}),run:()=>restJson('/api/v1/contributors?limit=100')},
   'usage_summary':{description:'Tokens and cost summed by task, contributor, project or role.',inputSchema:obj({by:{type:'string',enum:['task','contributor','project','role']}},['by']),run:a=>usageBy(a.by)},
-  'item_plan':{description:'Plan a step ahead in the work graph: an item_give kept as the planned step plan:N, given by the hub itself (through item_give, with all its checks) as soon as nothing it waits for is open. after: what it waits for: items (owner/repo#12, open until closed or merged), tasks (task:345, open until ended) or other planned steps (plan:7, open until the task they opened is done). "The fix of #12 after #10 merges", "docs once task:345 is done", "the review of #7 after plan:3". Without after it is given at once, as item_give. The other fields are item_give\'s (why required). Plan only the next steps that follow from what is decided, never chains to fill capacity. A step whose item closes is cancelled; one item_give refuses when it is due is kept refused, and you are told in the item\'s room. graph shows the steps and what they wait for; plans lists them; plan_cancel takes one back.',
-   inputSchema:obj({repo:S,number:I,role:S,why:{type:'string',maxLength:whyLimit},after:{type:'array',items:S,maxItems:20,description:'What the step waits for: owner/repo#12, task:345, plan:7'},priority:I,requires:requiresSchema,
+  'item_plan':{description:'Plan a step ahead in the work graph: an item_give kept as the planned step plan:N, given by the hub itself (through item_give, with all its checks) when all prerequisites are satisfied. Use {ref:"task:345",condition:"task_success"} for non-stale completion or {ref:"owner/repo#12",condition:"pr_merged",base:"main"} for a merge into an exact branch. Bare PR refs require merge but accept any base. after: what it waits for: items (owner/repo#12, open until closed or merged), tasks (task:345, open until ended) or other planned steps (plan:7, open until the task they opened is done). "The fix of #12 after #10 merges", "docs once task:345 is done", "the review of #7 after plan:3". Without after it is given at once, as item_give. The other fields are item_give\'s (why required). Plan only the next steps that follow from what is decided, never chains to fill capacity. A step whose item closes is cancelled; one item_give refuses when it is due is kept refused, and you are told in the item\'s room. graph shows the steps and what they wait for; plans lists them; plan_cancel takes one back.',
+   inputSchema:obj({repo:S,number:I,role:S,why:{type:'string',maxLength:whyLimit},after:{type:'array',items:{anyOf:[S,obj({ref:S,...outcomeFields},['ref','condition'])]},maxItems:20,description:'What the step waits for: owner/repo#12, task:345, plan:7'},priority:I,requires:requiresSchema,
     instructions:{type:'string',description:'Private, for the agent, as item_give\'s'},context:contextSchema,scope:{type:'string',enum:['partial','fix']},trivial:B},['repo','number','role','why']),
    run:(a,c)=>{
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators plan');
@@ -257,8 +258,10 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const args:Record<string,unknown>={why:a.why};
     for(const k of ['priority','requires','instructions','context','scope','trivial'])if(a[k]!==undefined)args[k]=a[k];
     try{
-     const p=plansApi.plan({repo,number,role,args,why:String(a.why??''),by:c.name,after:Array.isArray(a.after)?a.after.map(String):[]});
-     return {plan:`plan:${p.id}`,state:p.state,waits_for:plansApi.list({repo,number}).find(x=>x.id===p.id)?.waits_for??[]};
+     if(a.after!==undefined&&!Array.isArray(a.after))throw new ToolError('after is an array');
+     const p=plansApi.plan({repo,number,role,args,why:String(a.why??''),by:c.name,after:a.after??[]});
+     const step=plansApi.list({repo,number}).find(x=>x.id===p.id)!;
+     return {plan:step.ref,state:p.state,outcomes:step.outcomes,waits_for:step.waits_for};
     }catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}
    }},
   'plan_cancel':{description:'Take back a planned step not given yet (item_plan), with why.',
@@ -268,9 +271,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     try{return {plan:String(a.plan),cancelled:plansApi.cancel(String(a.plan),String(a.why??'').slice(0,500)||'cancelled',c.name)}}
     catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}
    }},
-  'plans':{description:'Planned steps (item_plan), oldest first: each with its item, role, why, who planned it, state (planned, opened with its task, cancelled, refused with why) and waits_for (the open things that hold it back now). repo, number: one project\'s or item\'s; state: planned (default) or all.',
+  'plans':{description:'Planned steps (item_plan), oldest first: each with its item, role, why, who planned it, state (planned, opened with its task, cancelled, refused with why) and waits_for (unsatisfied dependencies). repo, number: one project\'s or item\'s; state: planned (default) or all.',
    inputSchema:obj({repo:S,number:I,state:{type:'string',enum:['planned','opened','cancelled','refused','all']}}),
-   run:a=>({plans:plansApi.list({...typeof a.repo==='string'?{repo:repoArg(a.repo)}:{},...a.number!==undefined?{number:numberArg(a.number)}:{},state:(a.state as any)??'planned'}).map(p=>({plan:p.ref,repo:p.repo,number:p.number,role:p.role,why:p.why,by:p.by,state:p.state,...p.task!==null?{task:String(p.task)}:{},...p.detail?{detail:p.detail}:{},waits_for:p.waits_for}))})},
+   run:a=>({plans:plansApi.list({...typeof a.repo==='string'?{repo:repoArg(a.repo)}:{},...a.number!==undefined?{number:numberArg(a.number)}:{},state:(a.state as any)??'planned'}).map(p=>({plan:p.ref,repo:p.repo,number:p.number,role:p.role,why:p.why,by:p.by,state:p.state,...p.task!==null?{task:String(p.task)}:{},...p.detail?{detail:p.detail}:{},waits_for:p.waits_for,outcomes:p.outcomes}))})},
   'decisions':{description:'What people and the lead recorded as decided, newest first: a decision message (kind decision) or a DECISION: line in your message, in any room, a person\'s conversation with you (#lead/LOGIN) most of all. They stand until a newer one says otherwise; the playbook (guide) carries the newest 30. room: one room\'s only. To record one, write a line DECISION: what was decided, in the room where it was settled.',
    inputSchema:obj({room:S,limit:{type:'integer',minimum:1,maximum:200}}),
    run:(a,c)=>{if(c.kind!=='brain')throw new ToolError('Only the lead reads every decision; people see theirs on the board');return {decisions:decisions(db,{...typeof a.room==='string'?{rooms:[a.room]}:{},limit:typeof a.limit==='number'?a.limit:50})}}},
@@ -438,6 +441,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     // A writer on a draft in conflict starts on the newer base with the draft merged into it, told what conflicts.
     const start=isWriter(role)?await options.startOf?.(repo,number)??null:null;
     const given=await github(()=>items().give(repo,number,role,(kind,name)=>{
+     if(c.kind==='brain'&&c.plan)plansApi.check(c.plan);
      // The draft's word first (drafts.ts): one writer per item, its rounds, one result per revision.
      if(options.drafts&&c.kind==='brain'){
       const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='lead',operator:c.scope==='operator',name:c.name,trivial});
@@ -465,7 +469,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
       else{coord.pendInstructions(repo,number,role,text);instructions={pending:true}}
      }
      if(t&&(context!==undefined||scope!==undefined))giveContext(t.id,context,scope,c);
-    },{origin,...context?.length?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
+    },{origin,...c.kind==='brain'&&c.plan?{handoff:<T extends {id:number}>(open:()=>T)=>plansApi.handoff(c.plan!,open)}:{},...context?.length?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
      if(e instanceof Already)return {already:e.value};
      // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
      if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused,...why?{why}:{}},c);
@@ -801,6 +805,16 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'task_reopen':{description:'Reopen an ended task, keeping its journal and patch; its verdict and whether it changed files are cleared until the new attempt finishes.',inputSchema:obj({id:taskId},['id']),run:a=>{coord.reopen(id(a.id));return {ok:true}}},
   'capacity':{description:'What the agents online can take now: nodes online and held, agents offered, running and free, tasks waiting on a person, the queue (open, takeable by a free agent now, by project and role), each coding-agent CLI (nodes it is enabled and ready on, free slots there, the earliest end of a quota, the models chosen for it and the ones it last actually ran on), each project (nodes choosing it, their free agents, its open and takeable tasks), each node (with its kinetic version and whether it is outdated or updating), the latest release and how many nodes online are older, idle: agents are free and nothing open is theirs to take, deficit: free slots no open task can fill (a matching of slots to tasks they may take) with why per free node (projects without tasks, missing toolchains, projects not chosen, own items) and per project, replenish: what keeps open work from free agents (a missing requirement, a project not chosen), and overlaps: pairs of live drafts or writers in one project whose paths touch (a draft\'s latest files, else its triage\'s PATHS), to merge or order; backlog: the real backlog matched to the free agents (total, takeable by a free node, fillable now as independent items, what was left out, the first ten entries; the tool backlog gives up to 50). Free agents are not a reason to make work: fill them from the backlog (real items with a next step, nothing in flight); with nothing takeable there, idle agents are fine.',
    inputSchema:obj({}),run:async()=>{if(!options.capacity)throw new ToolError('Not available');return options.capacity.full()}},
+  'lead_actions':{description:'Unresolved lead decisions and operational blockers, independent of agent backlog. Optional ack records receipt of one current episode id without resolving it or answering a question.',
+   inputSchema:obj({ack:{type:'integer',minimum:1}}),run:async(a,c)=>{
+    if(!options.actions||c.kind!=='brain'||!['lead','operator'].includes(c.scope))throw new ToolError('Only the lead or an operator reads lead actions');
+    const actions=await options.actions.list();
+    if(a.ack!==undefined){
+     if(!options.actions.ack(a.ack,c.name))throw new ToolError('No such active lead action');
+     for(const row of actions)if(row.id===a.ack)row.acknowledged=true;
+    }
+    return {actions};
+   }},
   'backlog':{description:'The real backlog of the active projects (or one, repo): items with a next step for agents and nothing in flight, at most limit (default and most 50), people first (oldest first), then by project. Steps: triage (an open issue, or a person\'s pull request: review, no Kinetic task ever; an issue worked on only before the catalog\'s triage, untriaged: true), fix (a triage finished with PATHS or ACCEPT and no writer since; a review asked changes on a draft\'s current revision and no writer), review (a draft revision lacks a role the project\'s rules require, none running; a person\'s pull request Kinetic worked on before with no Kinetic review at its current head, courtesy: true, as a person\'s untouched one), round (a draft\'s pull request with checks failing at Kinetic\'s head or a person\'s change request since the last round: give it with draft_round from checks or review; a Kinetic pull request, a draft\'s or one from before drafts, that conflicts with its base, fails its checks or has Kinetic review findings standing: round.from conflict, checks or findings, a fix on the draft\'s issue or, before drafts, on the pull request, pushed as a correction), relook (a person commented, edited, reviewed or reopened after the item\'s last result). Each entry: repo, number, kind, title, next_role, step, why (from the records), since and age_ms (how long it waited for this step), people (a person waits on it), requires (what its task needs on a node), overlaps (live drafts or writers whose paths its triage\'s PATHS touch, each with live: a writer works on it now; only live ones need ordering), kinetic (on Kinetic\'s own pull requests: the blocker its step answers, and for the tip of a stacked chain the pull requests below it, which are not listed), takers (free nodes that may take it) and assign (one free slot for it, independent items only, one per item; waits_for: an entry placed first whose paths it touches). Every other open item of those projects is accounted for: accounted_counts by reason, and with accounted: true the list accounted (at most 200), each {repo, number, kind, title, url, author, reason, detail, ref?}. Reasons: in-flight, held, asked, out-of-rounds, decided (you decided on it: decided lists them, with until and why), github-draft, draft-pull (a draft\'s pull request: its steps are on the issue), chain-link (an inner link of a stacked chain: ref is its tip), fixed-by (an issue one of Kinetic\'s open pull requests fixes: ref), ready-to-merge (a person\'s or your call), ready-to-publish, waits (what stands between it and a merge is not agents\' work: pending checks, a required approval, a dependency), reviewed (a person\'s pull request Kinetic reviewed at its head), own (one by the lead\'s account: see item_merge restrictions), bot, status-pending (its pr_status is read on a coming pass, at most 10 per pass), closed, rule-off, no-role, lead-decides (yours to decide: a triage without PATHS or ACCEPT, a round that already ran at this head, a person\'s change request), draft; excluded keeps the counts of in-flight, held, asked, out-of-rounds and decided. Paused projects are not listed. was: what you decided on it before, now over. Each entry is yours to answer: give it with item_give (or draft_round for a round) and its why, ask a person (ask), or backlog_decide; the steps of Kinetic\'s own pull requests (kinetic) the hub opens itself as slots free up, unless you decide otherwise. Triage is real work. Never more work on an item in flight.',
    inputSchema:obj({repo:S,limit:{...I,minimum:1,maximum:50},accounted:B}),
    run:async a=>{
@@ -817,11 +831,11 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!Array.isArray(a.decisions)||!a.decisions.length||a.decisions.length>30)throw new ToolError('decisions is a list of 1 to 30');
     return options.backlog.decide(a.decisions.map((d:any)=>({repo:repoArg(d?.repo),number:numberArg(d?.number),decision:d.decision,until:d.until,why:d.why})),by(c)!);
    }},
-  'link':{description:'Draws an edge of the work graph between two items (owner/repo#12, any project) or tasks (task:345). kind: blocks (the second waits: the backlog gives no work on an item while an open item or a live task blocks it, and says so as reason blocked; a cycle of blocks edges is refused), part-of (a piece of a larger piece of work), fixes, supersedes, duplicates or relates. why in a sentence. Drawing an edge that is there updates its why. Answers the edge.',
-   inputSchema:obj({from:S,to:S,kind:{type:'string',enum:[...GRAPH_KINDS]},why:{type:'string',description:'In a sentence, at most 500 characters'}},['from','to','kind','why']),
+  'link':{description:'Draws an edge of the work graph between two items (owner/repo#12, any project) or tasks (task:345). kind: blocks (the second waits: the backlog gives no work on an item until the dependency is satisfied (closure by default; optional condition task_success or pr_merged with exact base), and says so as reason blocked; a cycle of blocks edges is refused), part-of (a piece of a larger piece of work), fixes, supersedes, duplicates or relates. why in a sentence. Drawing an edge that is there updates its why. Answers the edge.',
+   inputSchema:obj({from:S,to:S,...outcomeFields,kind:{type:'string',enum:[...GRAPH_KINDS]},why:{type:'string',description:'In a sentence, at most 500 characters'}},['from','to','kind','why']),
    run:(a,c)=>{
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators draw the work graph');
-    try{return {edge:kg.link({from:String(a.from),to:String(a.to),kind:String(a.kind),why:String(a.why??''),by:c.name})}}
+    try{return {edge:kg.link({condition:a.condition,base:a.base,from:String(a.from),to:String(a.to),kind:String(a.kind),why:String(a.why??''),by:c.name})}}
     catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}
    }},
   'unlink':{description:'Removes an edge of the work graph that link drew (from, to, kind). Answers removed: whether there was one.',
@@ -831,7 +845,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     try{return {removed:kg.unlink({from:String(a.from),to:String(a.to),kind:String(a.kind),by:c.name})}}
     catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}
    }},
-  'graph':{description:'The work graph around an item (owner/repo#12) or a task (task:345), to depth links (default 2, at most 5): every edge (drawn by link, and those the hub\'s own records say, marked derived: a subtask\'s parent, the tasks on an item, a draft\'s pull request fixing its issue), whether each vertex is open, held_by (open vertices whose blocks edges hold it back now) and waits_for (everything upstream of it by blocks edges, open or not).',
+  'graph':{description:'The work graph around an item (owner/repo#12) or a task (task:345), to depth links (default 2, at most 5): every edge (drawn by link, and those the hub\'s own records say, marked derived: a subtask\'s parent, the tasks on an item, a draft\'s pull request fixing its issue), whether each vertex is open, outcomes (path, status, reason and evidence per direct dependency), held_by (unsatisfied dependencies) and waits_for (everything upstream of it by blocks edges, open or not).',
    inputSchema:obj({ref:S,depth:I},['ref']),
    run:a=>{try{return kg.around(String(a.ref),typeof a.depth==='number'?a.depth:2)}catch(e){if(e instanceof GraphError)throw new ToolError(e.message);throw e}}},
   'nodes_list':{description:'Every node, as the board\'s Nodes view shows it: owner, name, version, online, hold, agents offered and its limit, paused and why, chosen projects, each coding-agent CLI with its state, the model chosen for it and the one it last ran on, the tasks running (with their models), usage today and in total, the last week\'s outcomes, and updates: latest (the newest release), update_available, update (mode auto|off, updater attached, state current|available|draining|updating) and updated (from, at). Nodes replaced by a reinstall on the same machine (replaced_by: the node that took their place) or forgotten are left out unless replaced is true.',
@@ -992,6 +1006,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     return {to:sent?p.to:'queue'};
    }},
  };
+ plansApi.kick(); // recover pending steps after the tools are installed
  const brainTools={...operatorTools,...shared};
 
  const resources=[
