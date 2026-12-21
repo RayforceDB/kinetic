@@ -693,10 +693,10 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    return {plans:db.find<{id:number,role:string,why:string,by:string,state:string,task:number|null,detail:string|null,created_at:number}>('plan',{repo:ci(r.repo),number:r.number},{order:'id',cols:['id','role','why','by','state','task','detail','created_at']})
     .filter(x=>x.state==='planned'||x.state==='refused').map(x=>{
      const ref=planRef(x.id),waits=new Set<string>();
-     let detail=x.detail;
+     // Stored diagnostics can name private sources even after their edges are gone.
+     const detail=access?.operator(w)?x.detail:null;
      for(const {status,path:[source]} of kg.dependencies(ref)){
       const visible=canSee(source);
-      if(!visible&&detail?.includes(source))detail='Private dependency';
       if(status!=='satisfied')waits.add(visible?source:'private dependency');
      }
      return {...x,detail,ref,waits_for:[...waits]};
