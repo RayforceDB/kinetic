@@ -97,7 +97,12 @@ test('cross-project PR observations: unknown, late, reopened, wrong base, and on
   const backlog=await h.tool(lead,'backlog',{accounted:true});
   expect(backlog.accounted.find((x:any)=>x.repo===repo)).toMatchObject({reason:'blocked',outcomes:[await status()]});
   const refused=await plan();
-  expect((await h.tool(lead,'plans',{repo,state:'all'})).plans[0]).toMatchObject({plan:refused.plan,state:'refused'});
+  expect((await h.tool(lead,'plans',{repo,state:'all'})).plans[0]).toMatchObject({plan:refused.plan,state:'refused',detail:expect.stringContaining(`item:${ref} merged into release, expected main`)});
+  const notes=h.hub.store.since(0).filter(e=>e.type==='room.message'&&e.subject===`#${repo}/1`&&e.data.text.includes(refused.plan));
+  expect(notes).toHaveLength(1);
+  expect(JSON.stringify(notes[0]!.data)).not.toContain(source);
+  expect(JSON.stringify(notes[0]!.data)).not.toContain('release');
+  expect(notes[0]!.data).toMatchObject({mentions:['lead'],text:expect.stringContaining('was refused')});
   await send(5,'closed',true);
   const next=await plan();
   expect((await h.tool(lead,'graph',{ref:next.plan})).outcomes[1].path).toEqual([`item:${ref}`,`item:${to}`,next.plan]);

@@ -27,6 +27,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   after a `draft_credit` of a consolidation published by 1.11.6 or earlier
   (`draft.superseded` only) no longer drops that credit, and `draft_breaking`
   no longer leaves only its own line in the last paragraph.
+- **Plan refusal reasons are now limited to operators and the lead.** Reasons
+  can name private prerequisites even after their links are removed. Other
+  board readers see a generic refusal status. New room notices omit the
+  reason; existing notes and dispatch decisions are unchanged.
 
 ## 1.11.10
 
