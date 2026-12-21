@@ -8,6 +8,7 @@ import {overlapsWith,triageOf} from './quality';
 import {describeFixing,fixingPulls,reopenWaiver,type FixingPull,type ReopenWaiver} from './fixed-elsewhere';
 import {markerOurs} from './merge3';
 import {carriedFor,unasked} from './carried';
+import {migrationLines,type MigrationFix} from './squash';
 
 // Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
 // writer's result on an issue is not published when it finishes: it becomes the next revision of the
@@ -110,6 +111,20 @@ export function creditSourcesText(repo:string,c:CreditSources){
 }
 
 // The draft of an issue that is not closed, or null.
+// Corrections of report migration lines made before a draft's first publication (#138, draft_breaking replaces): each
+// names report lines by revision, index and digest and either replaces them with text or retires each in favour of a
+// line that stays (superseded_by). Reports stay as written; every publication of the draft reads its notes through
+// these (publish.ts, migrationNotes). The latest correction of a line holds.
+export type BreakingCorrection={seq:number,draft:number,revision:number,replaces:{revision:number,index:number,digest:string,superseded_by?:{revision:number,index:number,digest:string}}[],
+ text?:string,why:string,by:Record<string,unknown>};
+export const breakingCorrections=(db:Rdb,draft:number):BreakingCorrection[]=>eventsOf(db,{type:'draft.breaking_corrected',data:like(`%"draft":${draft}%`)})
+ .filter(e=>e.data?.draft===draft&&Array.isArray(e.data.replaces)).map(e=>({seq:e.seq,...e.data,by:e.data.by??{}}));
+export function migrationFixes(corrections:BreakingCorrection[]):Map<string,MigrationFix>{
+ const fixes=new Map<string,MigrationFix>();
+ for(const c of corrections)for(const r of c.replaces)
+  fixes.set(`${r.revision}:${r.index}`,{digest:r.digest,...c.text?{text:c.text}:{},...r.superseded_by?{superseded_by:r.superseded_by}:{}});
+ return fixes;
+}
 export const liveDraft=(db:Rdb,repo:string,number:number)=>db.get<Draft>('draft',{repo:ci(repo),number,state:ne('closed')});
 export const draftById=(db:Rdb,id:number)=>db.get<Draft>('draft',{id});
 export const latestRevision=(db:Rdb,draft:number)=>db.get<Revision>('draft_revision',{draft},{order:[['n','desc']]});
@@ -220,13 +235,17 @@ export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'v
 // tasks given (their marker); throws when the timeline cannot be read (publish.ts, timelineFixes).
 export type TimelineFixes=(repo:string,number:number,own:number[])=>Promise<{url:string,state:FixingPull['state']}[]>;
 export type DraftStatus={repo:string,number:number,draft:number,state:Draft['state'],base_ref:string,base:string|null,pull_url:string|null,published_rev:number|null,
- revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number,compacted?:boolean}[],
+ revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number,compacted?:boolean,
+  // Its writer report's BREAKING CHANGE: lines, by their pins (never their text), and what a correction did to each.
+  migration?:{index:number,digest:string,length:number,valid:boolean,corrected?:'replaced'|'superseded'}[]}[],
  required_roles:string[],verdicts:{role:string,task:string,state:string,verdict:string|null,by:string|null,current:boolean}[],
  running:{role:string,task:string,state:string,revision:number|null}[],blockers:DraftBlocker[],ready:boolean,
  // The consolidation mark of an unpublished draft (draft_consolidate): its sources and heads.
  consolidation?:{sources:{number:number,head:string}[],revision:number,after_task:number,why:string,by:Record<string,unknown>},
  // The credit selection of a published draft (draft_credit_sources), and the credit commit added for it, if any.
  credit_sources?:{sources:{number:number,head:string}[],head:string,revision:number,after_task:number,why:string,by:Record<string,unknown>,credited:string|null},
+ // The corrections of report migration lines recorded before its first publication (draft_breaking replaces), oldest first.
+ migration_corrections?:{revision:number,replaces:BreakingCorrection['replaces'],text?:string,why:string,by:Record<string,unknown>}[],
  // The waiver in force after a reopen (draft_waive), when there is one.
  waiver?:Pick<ReopenWaiver,'task'|'pull_url'|'reopened'|'merged'|'why'|'by'>,
  rounds:{budget:number,granted:number,used:number,left:number,question:number|null},
@@ -255,8 +274,15 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   const d=liveDraft(db,repo,number)??db.get<Draft>('draft',{repo:ci(repo),number},{order:[['id','desc']]});
   if(!d)return null;
   const last=latestRevision(db,d.id)!;
+  const corrections=breakingCorrections(db,d.id),fixes=migrationFixes(corrections);
   const revisions=db.find<Revision>('draft_revision',{draft:d.id},{order:'n'})
-   .map(r=>({n:r.n,task:String(r.task),by:(o.contributors?.(r.task)??[]).map(c=>c.login),files:(JSON.parse(r.files) as string[]).slice(0,100),created_at:r.created_at,...r.compacted?{compacted:true}:{}}));
+   .map(r=>{
+    const lines=migrationLines(db.get<{output:string|null}>('task',{id:r.task},{cols:['output']})?.output).map(l=>{
+     const fix=fixes.get(`${r.n}:${l.index}`),corrected=fix?.digest===l.digest?fix.text?'replaced' as const:'superseded' as const:undefined;
+     return {index:l.index,digest:l.digest,length:l.length,valid:l.text!==null,...corrected?{corrected}:{}};
+    });
+    return {n:r.n,task:String(r.task),by:(o.contributors?.(r.task)??[]).map(c=>c.login),files:(JSON.parse(r.files) as string[]).slice(0,100),created_at:r.created_at,...r.compacted?{compacted:true}:{},...lines.length?{migration:lines}:{}};
+   });
   const tasks=db.find<{id:number,role:string,state:string,verdict:string|null,draft_rev:number|null,stale_at:number|null}>(
    'task',{credit_selection:null,draft:d.id,kind:'issue',parent:null},{order:'id',cols:['id','role','state','verdict','draft_rev','stale_at']});
   const required=o.required?await o.required(d,last):[];
@@ -325,6 +351,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
    ...mark?{consolidation:{sources:mark.sources,revision:mark.revision,after_task:mark.after_task,why:mark.why,by:mark.by}}:{},
    ...cs?{credit_sources:{sources:cs.sources,head:cs.head,revision:cs.revision,after_task:cs.after_task,why:cs.why,by:cs.by,credited:creditedFor(db,cs)?.sha??null}}:{},
+   ...corrections.length?{migration_corrections:corrections.map(c=>({revision:c.revision,replaces:c.replaces,...c.text?{text:c.text}:{},why:c.why,by:c.by}))}:{},
    ...w?{waiver:{task:w.task,pull_url:w.pull_url,merged:w.merged,reopened:w.reopened,why:w.why,by:w.by}}:{},
    rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question},
    overlaps:d.state==='closed'?[]:overlapsWith(db,d.repo,d.number,JSON.parse(last.files) as string[]),
