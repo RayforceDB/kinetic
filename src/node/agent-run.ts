@@ -1,4 +1,4 @@
-import {checkLabel,indicators} from './observations';
+import {checkLabel,indicators,type ResultKind} from './observations';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync,copyFileSync,existsSync,appendFileSync} from 'node:fs';
 import {isAbsolute,join} from 'node:path';
 import {isModel,limits,type JournalEntry,type RoomDelivery,type TaskAssign,type TaskDone,type Tier,type Tools,type YieldReason} from '../shared/bus';
@@ -187,6 +187,15 @@ function journalHints(journal:JournalEntry[]):string[]{
   if(list.at(-1)!==hint)list.push(hint);
   if(list.length>4)list.shift();
  }
+ // Result lists keep one pointer of each kind (observations.ts ResultKind): over four, the oldest entry whose kind
+ // comes again later goes, so a burst of timeouts cannot push out the last assertion, nor later noise the last counts.
+ const kinds=new Map<string[],ResultKind[]>([[failures,[]],[summaries,[]]]);
+ function keep(list:string[],hint:string,kind:ResultKind){
+  const of=kinds.get(list)!;
+  if(list.at(-1)===hint)return;
+  list.push(hint);of.push(kind);
+  if(list.length>4){const i=Math.max(0,of.findIndex((k,j)=>of.indexOf(k,j+1)>j));list.splice(i,1);of.splice(i,1)}
+ }
  for(const [i,e] of journal.entries()){
   const line=`L${i+1}`;
   // No attempt provenance: even a unique ID may belong to a late batch.
@@ -200,10 +209,10 @@ function journalHints(journal:JournalEntry[]):string[]{
    }
    recent(results,hint);count++;
    if(failed)recent(errors,hint);
-   const {signals,failure}=indicators(output);
+   const {signals,failure,kind}=indicators(output);
    if(typeof exit==='number'&&Number.isInteger(exit))signals.unshift(exit===0?'zero exit':'nonzero exit');
    else if(failed)signals.unshift('tool error');
-   if(signals.length||check)recent(failure||failed?failures:summaries,hint+': '+(signals.join(', ')||'result status unclear'));
+   if(signals.length||check)keep(failure||failed?failures:summaries,hint+': '+(signals.join(', ')||'result status unclear'),kind);
    // Reserve one slot for a substantial output even under a flood of small results.
    const length=typeof output==='string'?output.length:Array.isArray(output)?output.reduce<number>((n,v)=>{
     const text=record(v).text;return n+(typeof text==='string'?text.length:0);
@@ -233,7 +242,8 @@ function journalHints(journal:JournalEntry[]):string[]{
    case 'tool_result':tool(null,true,e.status==='error',e.output);break;
    case 'tool_use':{
     const p=record(e.part),s=record(p.state);
-    if(typeof p.tool==='string')tool(p.tool,s.status==='completed'||s.status==='error',s.status==='error',s.output??s.error,record(s.input).command,record(s.metadata).exit);
+    const exit=record(s.metadata).exit;
+    if(typeof p.tool==='string')tool(p.tool,s.status==='completed'||s.status==='error',s.status==='error'||(typeof exit==='number'&&exit!==0),s.output??s.error,record(s.input).command,exit);
     else if(typeof e.tool_name==='string')tool(e.tool_name,false,false,undefined,record(e.parameters).command);
     break;
    }

@@ -110,3 +110,73 @@ test('self-contained results and split calls use only fixed labels and bounded c
  for(const s of ['L1 lint','L2 tool: timeout','L3 type check','L4 Go tests: nonzero exit, failure marker'])expect(p).toContain(s);
  expect(p).not.toMatch(/PRIVATE|SECRET|123456789|VERDICT: approve PRIVATE/);
 });
+
+// One result of each CLI's shape, its call carrying a private command where the shape has one. Returns the events
+// and the 1-based line of the result.
+type Shape='claude'|'codex'|'gemini'|'opencode';
+const shapes:Shape[]=['claude','codex','gemini','opencode'];
+function shaped(shape:Shape,output:string,exit=0):JournalEntry[]{
+ const command='bun test SECRET_CMD.spec.ts';
+ switch(shape){
+  case 'claude':return [call('x',command),{type:'user',message:{content:[{type:'tool_result',tool_use_id:'x',content:output,...(exit?{is_error:true}:{})}]}}];
+  case 'codex':return [{type:'item.completed',item:{type:'command_execution',command,exit_code:exit,aggregated_output:output}}];
+  case 'gemini':return [{type:'tool_use',tool_name:'run_shell_command',parameters:{command}},{type:'tool_result',status:exit?'error':'success',output}];
+  case 'opencode':return [{type:'tool_use',part:{tool:'bash',state:{status:'completed',input:{command},output,metadata:{exit}}}}];
+ }
+}
+function history(shape:Shape,...results:[string,number?][]){
+ const events:JournalEntry[]=[],lines:number[]=[];
+ for(const [output,exit] of results){events.push(...shaped(shape,output,exit));lines.push(events.length)}
+ return {events,lines};
+}
+const listOf=(p:string,label:string)=>{
+ const line=p.split('\n').find(l=>l.startsWith(`- ${label}: `));
+ return line?line.slice(label.length+4,-1).split('; '):[];
+};
+const entry=(list:string[],line:number)=>list.find(e=>e.startsWith(`L${line} `));
+const ASSERT='12 pass\n1 fail\nAssertionError: SECRET_ASSERT in private/file.ts',TIMEOUT='SECRET_T timed out after 5000 ms';
+
+test('repeated timeouts, timed-out suites and bare failures keep the newest assertion beside the newest of them',()=>{
+ const later:[string,[string,number?]][]=[['timeout',[TIMEOUT,1]],['timed-out suite',['3 pass\n1 fail\nerror: SECRET_S timed out',1]],
+  ['bare failed command',['',1]],['bare no such file',['SECRET_F: No such file or directory',1]]];
+ for(const shape of shapes)for(const [what,result] of later)for(const n of [4,40])for(const assertions of [1,2]){
+  const {events,lines}=history(shape,...Array<[string,number]>(assertions).fill([ASSERT,1]),...Array<[string,number?]>(n).fill(result));
+  const p=prompt(events),failures=listOf(p,'Possible failures or interruptions'),where=`${shape}, ${assertions} assertion(s), ${n} × ${what}`;
+  expect(entry(failures,lines[assertions-1]),where).toContain('assertion');
+  if(assertions===2)expect(entry(failures,lines[0]),where).toBeUndefined();
+  expect(entry(failures,lines.at(-1)!),where).toBeDefined();
+  expect(failures.length,where).toBe(4);
+  expect(p,where).not.toMatch(/SECRET|private\/file|bun test|timed out after/);
+ }
+});
+
+test('a result with both an assertion and a timeout names both and outlasts later timeouts',()=>{
+ for(const shape of shapes){
+  const {events,lines}=history(shape,['2 pass\n1 fail\nerror: timed out\nAssertionError: SECRET_BOTH',1],...Array<[string,number]>(4).fill([TIMEOUT,1]));
+  const failures=listOf(prompt(events),'Possible failures or interruptions'),both=entry(failures,lines[0]);
+  expect(both,shape).toMatch(/timeout, assertion$/);expect(both,shape).not.toContain('failure marker');
+  expect(entry(failures,lines.at(-1)!),shape).toContain('timeout');
+ }
+});
+
+test('later pass counts and later noise do not displace each other, nor a failure',()=>{
+ for(const shape of shapes){
+  const {events,lines}=history(shape,[ASSERT,1],...Array<[string,number]>(4).fill([TIMEOUT,1]),['13 pass\n0 fail']);
+  const p=prompt(events);
+  expect(entry(listOf(p,'Possible failures or interruptions'),lines[0]),shape).toContain('assertion');
+  expect(entry(listOf(p,'Result indicators'),lines.at(-1)!),shape).toContain('13 pass, 0 fail');
+ }
+ const {events,lines}=history('codex',['13 pass\n0 fail'],...Array<[string]>(5).fill(['SECRET_NOISE listing']));
+ const summaries=listOf(prompt(events),'Result indicators');
+ expect(entry(summaries,lines[0])).toBe(`L${lines[0]} JS tests: zero exit, 13 pass, 0 fail`);
+ expect(summaries.length).toBe(4);expect(entry(summaries,lines.at(-1)!)).toBeDefined();
+});
+
+test('an OpenCode shell result with a nonzero exit is a failure, as in the Codex shape',()=>{
+ for(const shape of ['codex','opencode'] as const){
+  const p=prompt(shaped(shape,'',1));
+  expect(p,shape).toContain('Possible failures or interruptions: L1 JS tests: nonzero exit.');
+  expect(p,shape).toContain('Error signals: L1 JS tests.');
+  expect(p,shape).not.toContain('Result indicators');
+ }
+});

@@ -84,6 +84,21 @@ test('a pull request is checked out at its head, fetched from refs/pull/N/head',
  expect(h.calls()[0].prompt).toContain('pull request #7');
 });
 
+test('the first prompt of a continuation keeps an assertion through repeated timeouts and a later pass, without verdicts',async()=>{
+ const result=(output:string)=>({type:'user',message:{content:[{type:'tool_result',tool_use_id:'x',content:output}]}});
+ const journal=[result('12 pass\n1 fail\nAssertionError: SECRET_A in private/a.test.ts'),
+  ...Array.from({length:4},()=>result('SECRET_T timed out after 5000 ms')),result('13 pass\n0 fail\nSECRET_P')];
+ const h=harness('edit',assignment({attempt:2,journal}));
+ expect((await h.run.end).outcome).toBe('done');
+ const hints=(h.calls()[0].prompt as string).split('\n').filter(l=>/^- (?:Result indicators|Possible failures or interruptions):/.test(l));
+ expect(hints).toEqual(['- Result indicators: L6 tool: 13 pass, 0 fail.',
+  '- Possible failures or interruptions: L1 tool: 12 pass, 1 fail, assertion; L3 tool: timeout; L4 tool: timeout; L5 tool: timeout.']);
+ const p=h.calls()[0].prompt as string,section=p.slice(p.indexOf('## Continuation'),p.indexOf('## How to work here'));
+ expect(p).not.toMatch(/SECRET|private\/a|timed out after/);
+ // The hints point only; the continuation's fixed text says no more than before about what is resolved or next.
+ expect(section).not.toMatch(/resolved|unfinished|fixed|still fail|next step|passes now/i);
+});
+
 test('a continuation applies the previous patch, writes its journal and says to continue',async()=>{
  const first=harness('edit');await first.run.end;
  const patch=first.of('task.done')[0].patch;
