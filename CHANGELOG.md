@@ -5,6 +5,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **The lead can defer a decision that only it can take (#188).**
+  `backlog_decide` with `defer` now accepts any item accounted
+  `lead-decides`: a blocked stack tip, findings nobody disposed of, a triage
+  without a plan, a writer that ended without a pull request, or a triage or
+  review that failed. Before, all but what was left after a merged part were
+  refused with "not in the backlog". `until` takes items or a time, at most a
+  week. The item is `decided` meanwhile and leaves `lead_actions`; nothing is
+  given. It comes back with a new notice when its time or what it waits for
+  is over, and sooner on a person's word, a new head on its pull request or
+  one it is stacked on, another reason, or a task that ran on it. `skip` is
+  refused for these items, as is a decision on a pull request read at an
+  older head. What is left after a merged part still takes both.
 - **A planned read step no longer reuses an old result to report itself
   opened (#185).** If a review or verify was already done at the draft's
   revision or the pull request's head when its planned step came due, the

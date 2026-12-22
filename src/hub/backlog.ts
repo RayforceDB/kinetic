@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import type {Outcome} from './outcomes';
 import {takes,type Coordinator} from './coordinator';
 import {plannedSteps} from './plans';
@@ -12,7 +13,7 @@ import {isWriter} from './rules';
 import {leadMergeRepo,ruleOff,settingsOf} from './settings';
 import {RETRO} from './catalog';
 import type {Store} from './store';
-import {turns as makeTurns,type Was} from './turns';
+import {turns as makeTurns,type Keyed,type Seen,type Was} from './turns';
 import {nonBlocking} from './nudges';
 import type {Offer} from '../shared/bus';
 import {ci,gt,ne,noneOf,notNull,oneOf} from './rdb';
@@ -274,7 +275,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const acc=(reason:AccountReason,detail:string,ref?:number,status?:PrStatus):Out=>({account:{reason,detail,...status&&reason==='lead-decides'?{head:status.head.sha}:{},...ref!==undefined?{ref}:{}}});
  // What one pass knows of a project besides its items: its open pull requests, which issue each of Kinetic's
  // open pull requests fixes, and how many pull requests wait for their pr_status to be read.
- type Pass={openPulls:Set<number>,fixers:Map<number,number>,pending:number};
+ type Pass={openPulls:Set<number>,fixers:Map<number,number>,pending:number,read:Set<number>};
  const sha12=(s:string|null|undefined)=>(s??'').slice(0,12)||'unknown';
  const liveOf=(tasks:T[])=>tasks.filter(t=>['open','assigned','waiting'].includes(t.state));
  const inFlight=(tasks:T[])=>acc('in-flight',`${liveOf(tasks).slice(0,3).map(t=>`${t.role} (task ${t.id}, ${t.state==='open'?'queued':t.state})`).join(', ')} on it now`);
@@ -638,6 +639,56 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   return out;
  }
 
+ // A lead-decides without a merged part, as backlog_decide defers it (next_role lead): its evidence now (turns.ts, Seen),
+ // the numbers its tasks and people's words are under, and the heads its evidence was read at.
+ type Lead=Keyed&{seen:Seen,on:number[],heads:Map<number,string|null>};
+ const factBlockers=new Set(['checks-failing','changes-requested','verdict-changes','findings-unresolved']);
+ const digest=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0,16);
+ const itemHead=(repo:string,n:number)=>db.get<{head:string|null}>('item',{repo:ci(repo),number:n},{cols:['head']})?.head??null;
+ function leadOf(repo:string,i:Known,a:Account,pass:Pass):Lead{
+  const pulls:Seen['pulls']={},heads:Lead['heads']=new Map(),on=new Set([i.number]);
+  const first=i.kind==='pr'?i.number:a.ref;
+  if(first!==undefined)on.add(first);
+  if(i.kind==='pr'){const d=draftOf(repo,i.number);if(d!==null)on.add(d)}
+  // The pull request and those it is stacked on, down to the first the hub does not read (or has not read yet).
+  for(let n=first,k=0;n!==undefined&&!(n in pulls)&&k<20;k++){
+   const s=pass.read.has(n)?peek(repo,n)?.s??null:undefined;
+   if(s===null){pulls[n]=null;break}
+   // A draft on GitHub is not read again: its head is the one the webhooks gave.
+   if(s===undefined||s.draft){pulls[n]=itemHead(repo,n)??'';break}
+   pulls[n]=`${s.head.sha??''}:${s.state}:${digest(s.blockers.filter(b=>factBlockers.has(b.kind)).map(b=>[b.kind,b.detail]))}`;
+   heads.set(n,s.head.sha);
+   if(n===i.number)for(const x of [...s.result_of?.kind==='issue'?[s.result_of.number]:[],...s.linked_issues])on.add(x);
+   n=s.depends_on.find(d=>d.why==='stacked'&&!d.merged)?.number;
+  }
+  const tasks=tasksOn(repo,[...on]).map(t=>[t.id,t.state,t.ended_at]);
+  return {repo,number:i.number,next_role:'lead',since:0,on:[...on],heads,seen:{pulls,rest:digest([a.detail,tasks])}};
+ }
+ // Why a lead-decides cannot be deferred now, from the records as they are, or null. computed: when its list began.
+ function notDeferrable(l:Lead,kind:'issue'|'pr',computed:number):string|null{
+  const {repo,number,on}=l;
+  const live=liveOf(tasksOn(repo,on));
+  if(live.length)return `in flight: ${live.slice(0,3).map(t=>`${t.role} (task ${t.id})`).join(', ')} on it now`;
+  // A hold on a pull request's merge stops the merge only; a draft's hold is kept under its issue.
+  const hold=on.find(n=>(kind==='issue'?n===number:n!==number)&&held(repo,n));
+  if(hold!==undefined)return `held: the draft of #${hold} is held on the hub (draft_release)`;
+  // A question in the room of an issue a pull request fixes does not stop the pull request.
+  if(on.some(n=>(kind==='issue'||n===number)&&asked(repo,n)))return `asked: ${askedWhy}`;
+  const by=kg.heldBy(repo,number);
+  if(by.length)return `blocked: it waits for ${by.map(r=>r.replace(/^item:/,'')).join(', ')} (graph: blocks)`;
+  const plan=plannedSteps(db).find(p=>p.state==='planned'&&p.repo.toLowerCase()===repo.toLowerCase()&&p.number===number);
+  if(plan)return `planned: ${plan.role} (plan:${plan.id}) is its next step`;
+  for(const [n,p] of Object.entries(l.seen.pulls))if(p===null)return `the pr_status of #${n} is not read yet: decide again on a coming pass`;
+  for(const [n,sha] of l.heads){
+   const now=itemHead(repo,n);
+   if(now&&now!==sha)return `stale: #${n} is at ${sha12(now)} now and was read at ${sha12(sha)}: decide again once it is read`;
+   const c=peek(repo,n);
+   if(!c||!fresh(c,tasksMark(repo,[n]).get(n)??''))return `stale: #${n} was read before one of its tasks ended: decide again once it is read`;
+  }
+  if(on.some(n=>personAfter(repo,n,computed)))return 'stale: a person spoke on it just now: read that and decide again';
+  return null;
+ }
+
  // The open items of a project: its GitHub list (cached) with what webhooks said since, else the item table.
  async function known(repo:string){
   const snap=await openItems(repo);
@@ -675,7 +726,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const projects=db.find<{full_name:string}>('projects',{active:1,paused:0,...opt.repo!=null?{full_name:ci(opt.repo)}:{}},{cols:['full_name']})
    .sort((a,b)=>{const x=a.full_name.toLowerCase(),y=b.full_name.toLowerCase();return x<y?-1:x>y?1:0});
   const decided:Decided[]=[];
-  const all:BacklogEntry[]=[],accounted:Accounted[]=[];
+  const all:BacklogEntry[]=[],accounted:Accounted[]=[],leads:{lead:Lead,kind:'issue'|'pr'}[]=[];
   const per:BacklogReport['projects']=[];
   // What the work graph holds back (graph.ts): an item with an open blocks edge into it gets no work.
   const outcomes=kg.outcomes(),held=kg.holders(outcomes);
@@ -690,7 +741,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const items=k.items.sort((a,b)=>a.number-b.number);
    const toRead=pullsToRead(repo,items);
    await readPulls(repo,toRead,budget);
-   const pass:Pass={openPulls:new Set(items.filter(i=>i.kind==='pr').map(i=>i.number)),fixers:new Map(),pending:new Set(toRead.filter(n=>!peek(repo,n))).size};
+   const pass:Pass={openPulls:new Set(items.filter(i=>i.kind==='pr').map(i=>i.number)),fixers:new Map(),pending:new Set(toRead.filter(n=>!peek(repo,n))).size,read:new Set(toRead)};
    const outs=new Map<number,Out[]>(),ours:Known[]=[];
    // Pull requests first: Kinetic's say which issues they fix.
    for(const i of items)if(i.kind==='pr'){
@@ -707,13 +758,17 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     const acct=x.find(y=>y.account)?.account;
     if(!entries.length){
      // The residual of a part is the lead's to decide; a defer or skip of it (next_role lead) keeps it out while it stands.
-     const rest=acct?.reason==='lead-decides'&&acct.evidence&&acct.since!==undefined?{repo,number:i.number,next_role:'lead',since:acct.since}:null;
+     // So does a defer of any other lead-decides, while what it was decided on is unchanged.
+     const lead=acct?.reason==='lead-decides'&&!acct.evidence?leadOf(repo,i,acct,pass):null;
+     if(lead)leads.push({lead,kind:i.kind});
+     const rest:Keyed|null=lead??(acct?.reason==='lead-decides'&&acct.since!==undefined?{repo,number:i.number,next_role:'lead',since:acct.since}:null);
      const st=rest&&turns.standing(rest);
      if(st){
       decided.push({repo,number:i.number,title:i.title,next_role:'lead',...st});
-      account({reason:'decided',detail:`the lead decided on what is left after its merged part: ${st.decision}${st.until.length?` until ${st.until.join(', ')}`:''} (${st.why})`});
+      account({reason:'decided',detail:`the lead decided on ${lead?'it':'what is left after its merged part'}: ${st.decision}${st.until.length?` until ${st.until.join(', ')}`:''} (${st.why})${lead?`; ${acct!.detail}`:''}`});
       continue;
      }
+     if(rest)turns.lapse(rest,now);
      if(acct){const {since:_,...c}=acct;account(c)}
      else account({reason:'unclassified',detail:'no step and no reason found: a gap in the backlog to report'});
      continue;
@@ -739,7 +794,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const counts:Partial<Record<AccountReason,number>>={};
   const excluded:Excluded={in_flight:0,held:0,asked:0,out_of_rounds:0,decided:0};
   for(const x of accounted){counts[x.reason]=(counts[x.reason]??0)+1;const e=excludedKey[x.reason];if(e)excluded[e]++}
-  return {entries:all,limit,projects:per,excluded,accounted,counts,decided:decided.sort((a,b)=>b.at-a.at),computed_at:now};
+  return {entries:all,limit,projects:per,excluded,accounted,leads,counts,decided:decided.sort((a,b)=>b.at-a.at),computed_at:now};
  }
 
  // Which free nodes may take each entry, and one assignment of entries to free slots: each entry one
@@ -786,7 +841,14 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    try{
     let l=lists.get(k);
     if(!l)lists.set(k,l=await list({repo:a.repo}));
-    const mine:Pick<BacklogEntry,'repo'|'number'|'next_role'|'since'>[]=l.entries.filter(e=>e.number===a.number);
+    const mine:Keyed[]=l.entries.filter(e=>e.number===a.number);
+    // What only the lead takes further, deferred already or not: as next_role lead.
+    const own=mine.length?undefined:l.leads.find(x=>x.lead.number===a.number);
+    if(own){
+     const no=a.decision==='defer'?notDeferrable(own.lead,own.kind,l.computed_at):null;
+     if(no)throw Error(`not deferred: ${no}`);
+     mine.push(own.lead);
+    }
     // Decided already: decided anew, for the same step.
     if(!mine.length)for(const d of l.decided)if(d.number===a.number)mine.push({repo:d.repo,number:d.number,next_role:d.next_role,since:0});
     // What is left after a merged part (lead-decides with evidence): the lead's, as next_role lead.
