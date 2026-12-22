@@ -1,6 +1,6 @@
 import {isPaused} from './registry';
 import {isRepo,isRequires,isRoleName,limits,REQUIREMENTS} from '../shared/bus';
-import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
+import {draftBrief,Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {kindOf} from './catalog';
 import type {Emit,Store} from './store';
@@ -197,9 +197,18 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     if(at){skipped.push({role:r.role,reason:'exists',task:String(at.id)});continue}
     const key2=`draft:${d.id}:${rev.n}`+(refresh?`:${refresh.ref}:${db.get<{id:number}>('task',{draft:d.id},{order:[['id','desc']],cols:['id']})?.id??0}`:'');
     if(db.exists('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head:key2})){skipped.push({role:r.role,reason:'exists'});continue}
-    const t=coord.open({...i.opening,role:r.role});
+    // A writer on the draft opens with all it is told: the draft's brief (the pipeline's round gives it, else the
+    // draft's own, draftBrief), then the rule's instructions and the round's own as its round, which the next writer
+    // does not carry, and a round's reviews as context; no other role gets those. Too long for a task: not opened, never cut.
+    const {brief:given,round,context,...plain}=i.opening;
+    const ours=given!==undefined||round!==undefined;
+    const writer=isWriter(r.role),brief=writer?given??draftBrief(db,d.id):undefined;
+    const own=[r.instructions,round].filter(Boolean).join('\n\n');
+    if(brief&&Buffer.byteLength([brief.text,own].filter(Boolean).join('\n\n'))>limits.instructions){skipped.push({role:r.role,reason:'instructions'});continue}
+    const t=coord.open(writer?{...plain,role:r.role,brief:brief!,round:own,...context?{context}:{}}
+     :{...plain,role:r.role,...!ours&&context?{context}:{}});
     db.insert('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head:key2,task:t.id,rule:key(rule),created_at:store.now()},{or:'ignore'});
-    configure(t,r,rule,trigger,rev.n);
+    configure(t,writer?{...r,instructions:undefined}:r,rule,trigger,rev.n);
     if(!isWriter(r.role))handCarried(db,coord,t.id,carriedFor(db,i.repo,i.number,r.role));
     opened.push(String(t.id));
     continue;
@@ -269,6 +278,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     return true;
    });
   },
+  // The instructions the rules on these triggers give their writers (the pipeline checks a round's size with them).
+  writerInstructions:(repo:string,triggers:string[])=>applying(repo).filter(r=>r.on.some(t=>triggers.includes(t))).flatMap(r=>r.roles.filter(x=>isWriter(x.role)&&x.instructions).map(x=>x.instructions!)),
   // Whether any rule of the repository listens for one of these triggers (so a caller fetches what an item needs only then).
   wants:(repo:string,triggers:string[])=>applying(repo).some(r=>r.on.some(t=>triggers.includes(t))),
   // The roles the project's rules want done at a pull request's head before it merges: those of every

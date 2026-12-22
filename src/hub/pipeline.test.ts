@@ -6,6 +6,9 @@ import {ruleCatalog} from './rule-catalog';
 import {admin} from './admin';
 import {Rdb} from './rdb';
 import {seed} from './seed';
+import {buildPrompt} from '../node/agent-run';
+import {itemRoom} from './rooms';
+import {draftBrief} from './coordinator';
 
 // The built-in pipeline (HUB.md, The pipeline; pipeline.ts, rule-catalog.ts, settings.ts): Kinetic's default
 // rules, rounds on drafts (changes, conflicts), auto-publish, reviews of people's pull requests delivered on
@@ -749,5 +752,513 @@ test('the linked lead in Kinetic may self-merge into main, pinned and live-ready
   lead=createToken(h.db,'lead',Date.now(),'lead','morsel-ray');
   expect(gh.calls.some(c=>c.includes('/pulls/1/merge'))).toBe(false);
   expect(await merge()).toMatchObject({merged:true});
+ }finally{await h.stop()}
+});
+
+// The first assignment of an automatic round's writer is complete: the draft's persistent brief (what the lead gave its
+// writers, as an explicit replacement or addition left it), the rule's instructions and the round's own section, and the
+// review reports as context, all set when the task opens, so nothing follows task.assigned. A retry gets the same.
+const brief='Goal: bound the input. Must not change: CHANGELOG.md (release preparation owns it). Done when: bun test passes.';
+const ruleText='Rule: run the whole test suite before you finish.';
+// task.instructed and task.context of a task after its attempt was assigned: each a mid-run message the agent may miss.
+const lateFor=(h:StartedHub,task:string|number,attempt:number)=>{
+ const ev=h.db.find<{seq:number,type:string,data:string}>('event',{subject:String(task)},{order:'seq',cols:['seq','type','data']});
+ const at=ev.find(e=>e.type==='task.assigned'&&JSON.parse(e.data).attempt===attempt)!.seq;
+ return ev.filter(e=>e.seq>at&&(e.type==='task.instructed'||e.type==='task.context')).map(e=>e.type);
+};
+// What the agent reads: the rendered prompt, its instructions and related work.
+const seen=(a:any)=>buildPrompt(a);
+const count=(s:string,x:string)=>s.split(x).length-1;
+
+test('a draft.changes writer starts with the draft\'s brief, the rule, its own round and its reviews; two corrections, a replacement and a retry',async()=>{
+ const {h,lead,op,c}=await world();
+ try{
+  await h.tool(op,'rule_define',{name:'draft-changes',project:repo,on:'draft.changes',roles:[{role:'fix',instructions:ruleText}]});
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash on empty input.',instructions:brief});
+  const a1=await finish(h,c,'Bounded the input.',rev1,'fix');
+  expect(a1.instructions).toContain('Must not change: CHANGELOG.md');
+  await finish(h,c,'Negative input still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  // Writer 2: everything in its first assignment, nothing after.
+  const a2=await c.next('task.assign');
+  await settle(h);
+  expect(a2.role.name).toBe('fix');
+  const p2=seen(a2);
+  expect(p2).toContain('Must not change: CHANGELOG.md');
+  expect(p2).toContain(ruleText);
+  expect(count(p2,'## Changes the reviews asked for')).toBe(1);
+  expect(p2).toContain('draft revision 1 asked for changes');
+  expect(p2).toContain('Negative input still overflows.');
+  expect(lateFor(h,a2.task,a2.attempt)).toEqual([]);
+  // The lead replaces writer 2's instructions: that replacement is the draft's brief from now on.
+  const replaced='Goal: bound the input. Must not change: CHANGELOG.md or HUB.md (release preparation owns them).';
+  await h.tool(lead,'task_instruct',{task:a2.task,instructions:replaced});
+  await c.request('task.done',{task:a2.task,attempt:a2.attempt,output:'Covered negatives.',patch:rev2});
+  await settle(h);
+  await finish(h,c,'MIN still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  // Writer 3: the replacement, the rule once, revision 2's section and review only.
+  const a3=await c.next('task.assign');
+  await settle(h);
+  const p3=seen(a3);
+  expect(p3).toContain('Must not change: CHANGELOG.md or HUB.md');
+  expect(p3).not.toContain('Done when: bun test passes.');
+  expect(count(p3,ruleText)).toBe(1);
+  expect(count(p3,'## Changes the reviews asked for')).toBe(1);
+  expect(p3).toContain('draft revision 2 asked for changes');
+  expect(p3).not.toContain('draft revision 1 asked for changes');
+  expect(p3).toContain('MIN still overflows.');
+  expect(p3).not.toContain('Negative input still overflows.');
+  expect(lateFor(h,a3.task,a3.attempt)).toEqual([]);
+  // A retry of the round: the same instructions and context.
+  await c.request('task.yield',{task:a3.task,attempt:a3.attempt,reason:'quota'});
+  const r3=await c.next('task.assign');
+  expect(r3.task).toBe(a3.task);
+  expect(r3.attempt).toBe(a3.attempt+1);
+  expect(r3.instructions).toBe(a3.instructions);
+  expect(r3.context).toEqual(a3.context);
+  expect(seen(r3)).toBe(p3);
+  expect(lateFor(h,r3.task,r3.attempt)).toEqual([]);
+  // An addition to writer 3 goes to the brief; its round's section does not.
+  await h.tool(lead,'task_instruct',{task:r3.task,instructions:'Also: keep the public API as it is.',append:true});
+  const rev3=rev2+diff('src/b.ts','x','y');
+  await c.request('task.done',{task:r3.task,attempt:r3.attempt,output:'Covered MIN.',patch:rev3});
+  await settle(h);
+  await finish(h,c,'MAX still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const a4=await c.next('task.assign');
+  await settle(h);
+  const p4=seen(a4);
+  expect(p4).toContain('Must not change: CHANGELOG.md or HUB.md');
+  expect(p4).toContain('Also: keep the public API as it is.');
+  expect(count(p4,ruleText)).toBe(1);
+  expect(count(p4,'## Changes the reviews asked for')).toBe(1);
+  expect(p4).toContain('draft revision 3 asked for changes');
+  expect(p4).not.toContain('MIN still overflows.');
+  expect(lateFor(h,a4.task,a4.attempt)).toEqual([]);
+  // Nothing of the writers' instructions or reviews went to the reviews.
+  for(const t of h.db.find<{role:string,instructions:string|null,context:string|null}>('task',{repo,number:6},{cols:['role','instructions','context']}).filter(t=>t.role==='review'))
+   expect([t.instructions,t.context]).toEqual([null,null]);
+ }finally{await h.stop()}
+});
+
+// The lead edits a round writer's instructions as shown, its round's block and all: the block the hub wrote stays with
+// that writer, and the draft's next writers carry only the lead's text around it, once, on every later edit too.
+test('a replacement that keeps a round writer\'s own block carries the lead\'s edits, not the block, to later rounds',async()=>{
+ const {h,lead,op,c}=await world();
+ try{
+  await h.tool(op,'rule_define',{name:'draft-changes',project:repo,on:'draft.changes',roles:[{role:'fix',instructions:ruleText}]});
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash on empty input.',instructions:brief});
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,'Negative input still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const a2=await c.next('task.assign');
+  await settle(h);
+  // The lead sends writer 2's instructions back with a tweak before and after them: writer 2 gets exactly that.
+  const shown=h.hub.coord.task(Number(a2.task))!.instructions!;
+  expect(shown).toContain('draft revision 1 asked for changes');
+  const edited=`First: read the issue again.\n\n${shown}\n\nAlso: tweak.`;
+  await h.tool(lead,'task_instruct',{task:a2.task,instructions:edited});
+  expect(h.hub.coord.task(Number(a2.task))!.instructions).toBe(edited);
+  await c.request('task.done',{task:a2.task,attempt:a2.attempt,output:'Covered negatives.',patch:rev2});
+  await settle(h);
+  await finish(h,c,'MIN still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  // Writer 3: the brief once with both tweaks, the rule once, revision 2's section only.
+  const a3=await c.next('task.assign');
+  await settle(h);
+  const p3=seen(a3);
+  expect(count(p3,'Must not change: CHANGELOG.md')).toBe(1);
+  expect(p3).toContain('First: read the issue again.');
+  expect(p3).toContain('Also: tweak.');
+  expect(count(p3,ruleText)).toBe(1);
+  expect(count(p3,'## Changes the reviews asked for')).toBe(1);
+  expect(p3).toContain('draft revision 2 asked for changes');
+  expect(p3).not.toContain('draft revision 1 asked for changes');
+  expect(lateFor(h,a3.task,a3.attempt)).toEqual([]);
+  // A later edit of the same kind on writer 3, made twice; then a retry gets what the lead left.
+  const shown3=h.hub.coord.task(Number(a3.task))!.instructions!;
+  await h.tool(lead,'task_instruct',{task:a3.task,instructions:shown3.replace('Also: tweak.','Also: tweak, and keep the API.')});
+  const shown3b=h.hub.coord.task(Number(a3.task))!.instructions!;
+  expect(shown3b).toContain('draft revision 2 asked for changes');
+  await h.tool(lead,'task_instruct',{task:a3.task,instructions:`${shown3b}\n\nLast: say what you ran.`});
+  await c.request('task.yield',{task:a3.task,attempt:a3.attempt,reason:'quota'});
+  const r3=await c.next('task.assign');
+  expect(r3.task).toBe(a3.task);
+  expect(h.hub.coord.task(Number(a3.task))!.instructions).toBe(`${shown3b}\n\nLast: say what you ran.`);
+  expect(r3.instructions).toContain(`${shown3b}\n\nLast: say what you ran.`);
+  await c.request('task.done',{task:r3.task,attempt:r3.attempt,output:'Covered MIN.',patch:rev2+diff('src/b.ts','x','y')});
+  await settle(h);
+  await finish(h,c,'MAX still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const a4=await c.next('task.assign');
+  await settle(h);
+  const p4=seen(a4);
+  expect(count(p4,'Must not change: CHANGELOG.md')).toBe(1);
+  expect(p4).toContain('First: read the issue again.');
+  expect(p4).toContain('Also: tweak, and keep the API.');
+  expect(p4).toContain('Last: say what you ran.');
+  expect(count(p4,ruleText)).toBe(1);
+  expect(count(p4,'## Changes the reviews asked for')).toBe(1);
+  expect(p4).toContain('draft revision 3 asked for changes');
+  expect(p4).not.toContain('draft revision 2 asked for changes');
+  expect(p4).not.toContain('MIN still overflows.');
+  // A replacement without the block is all of the brief, as before.
+  await h.tool(lead,'task_instruct',{task:a4.task,instructions:'Goal: only this.'});
+  // What the draft's next writer would carry: that text alone (no further round: the rounds are used up).
+  const t4=h.hub.coord.task(Number(a4.task))!;
+  expect(draftBrief(h.db,t4.draft!).text).toBe('Goal: only this.');
+ }finally{await h.stop()}
+});
+
+test('a draft.conflict writer starts with the draft\'s brief as an addition left it and its round; a retry gets the same',async()=>{
+ const {gh,h,lead,op,c}=await world();
+ try{
+  await h.tool(op,'project_set',{repo,autopublish:'off'});
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash on empty input.',instructions:brief});
+  const a1=await c.next('task.assign');
+  await h.tool(lead,'task_instruct',{task:a1.task,instructions:'Also: keep the public API as it is.',append:true});
+  await c.request('task.done',{task:a1.task,attempt:a1.attempt,output:'Bounded the input.',patch:rev1});
+  await settle(h);
+  await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  const base=gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
+  gh.items.get(repo)!.push({number:50,title:'Other change',labels:[],user:{id:5,login:'erin'},state:'closed',pr:{head:'e'.repeat(40),headRef:'other',merged:true}});
+  await h.webhook('pull_request',gh.payload('closed',repo,50));
+  await settle(h);
+  const a2=await c.next('task.assign');
+  await settle(h);
+  expect(a2.ref).toBe(base);
+  const p2=seen(a2);
+  expect(p2).toContain('Must not change: CHANGELOG.md');
+  expect(p2).toContain('Also: keep the public API as it is.');
+  expect(p2).toContain('## Bring the draft up to its base');
+  expect(p2).toContain('- src/a.ts: both changed the same lines');
+  // Only bringing it up to its base: no review is its context.
+  expect(p2).not.toContain('## Changes the reviews asked for');
+  expect(a2.context).toBeUndefined();
+  expect(lateFor(h,a2.task,a2.attempt)).toEqual([]);
+  await c.request('task.yield',{task:a2.task,attempt:a2.attempt,reason:'quota'});
+  const r2=await c.next('task.assign');
+  expect(r2.attempt).toBe(a2.attempt+1);
+  expect(r2.instructions).toBe(a2.instructions);
+  expect(seen(r2)).toBe(p2);
+  expect(lateFor(h,r2.task,r2.attempt)).toEqual([]);
+  // The next round's writer carries the brief, not the earlier round's section.
+  const rev=h.hub.coord.task(Number(r2.task))!;
+  expect(rev.instructions!.indexOf('Must not change')).toBeLessThan(rev.instructions!.indexOf('## Bring the draft up to its base'));
+ }finally{await h.stop()}
+});
+
+test('a round whose brief and round section would not fit is not opened: the lead is told, nothing is cut',async()=>{
+ const {h,lead,c}=await world();
+ try{
+  const long=brief+'\n\n'+'Keep each of these as it is. '.repeat(560);
+  expect(Buffer.byteLength(long)).toBeLessThan(16*1024);
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash on empty input.',instructions:long});
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,'Negative input still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  expect(h.hub.coord.liveTasks(repo,6).filter(t=>t.role==='fix')).toEqual([]);
+  const said=events(h,'room.message').filter(m=>m.subject===itemRoom(repo,6)&&m.about==='round-brief');
+  expect(said).toHaveLength(1);
+  expect(said[0].mentions).toEqual(['lead']);
+  expect(said[0].text).toContain('would be');
+  // Told once, however often the pipeline looks again.
+  await h.hub.pipeline.advance(h.hub.drafts.live(repo,6)!.id);
+  await settle(h);
+  expect(events(h,'room.message').filter(m=>m.about==='round-brief')).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+// A hub upgraded while a draft is in its rounds (#150): the writers opened before it have no brief, and hold what the
+// old hub gave them, the rule's text then the round's section, set by the rule and the hub (task.instructed, by), with
+// whatever the lead gave them since. legacy rewrites a writer to that, as an older hub persisted it.
+const legacy=(h:StartedHub,task:string|number,given:Record<string,any>[])=>{
+ const id=Number(task);
+ h.db.delete('event',{type:'task.instructed',subject:String(id)});
+ for(const g of given)h.db.insert('event',{ts:Date.now(),type:'task.instructed',subject:String(id),data:JSON.stringify({length:Buffer.byteLength(g.instructions),...g}),public:0});
+ h.db.update('task',{id},{instructions:given.at(-1)?.instructions||null,brief:null});
+};
+const ruleBy={token:'rule draft-changes',scope:'lead'},hubBy={token:'hub',scope:'hub'},leadBy={token:'morsel',scope:'lead'};
+// The old hub's round writer: the rule's text replaced what it opened with, the hub added the round's section.
+const oldRound=(h:StartedHub,task:string|number,section:string,more:Record<string,any>[]=[])=>legacy(h,task,[
+ {instructions:ruleText,append:false,by:ruleBy},{instructions:`${ruleText}\n\n${section}`,append:true,added:section,by:hubBy},...more]);
+const sectionOf=(h:StartedHub,task:string|number)=>{const i=h.hub.coord.task(Number(task))!.instructions!;return i.slice(i.indexOf('## '))};
+
+test('after an upgrade mid-chain, the next writer carries the lead\'s brief from before it, not the old rounds\' sections or rule text',async()=>{
+ const {h,lead,op,c}=await world();
+ try{
+  await h.tool(op,'rule_define',{name:'draft-changes',project:repo,on:'draft.changes',roles:[{role:'fix',instructions:ruleText}]});
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash on empty input.',instructions:brief});
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,'Negative input still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  // Writers 2 and 3 as an older hub left them (two legacy rounds), each in flight at the upgrade.
+  const a2=await c.next('task.assign');
+  await settle(h);
+  oldRound(h,a2.task,sectionOf(h,a2.task));
+  await c.request('task.done',{task:a2.task,attempt:a2.attempt,output:'Covered negatives.',patch:rev2});
+  await settle(h);
+  await finish(h,c,'MIN still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const a3=await c.next('task.assign');
+  await settle(h);
+  oldRound(h,a3.task,sectionOf(h,a3.task));
+  expect(h.hub.coord.task(Number(a3.task))!.instructions).not.toContain('Must not change');
+  const rev3=rev2+diff('src/b.ts','x','y');
+  await c.request('task.done',{task:a3.task,attempt:a3.attempt,output:'Covered MIN.',patch:rev3});
+  await settle(h);
+  await finish(h,c,'MAX still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  // Writer 4, the first after the upgrade: writer 1's brief, the rule once, revision 3's section only, nothing after.
+  const a4=await c.next('task.assign');
+  await settle(h);
+  const p4=seen(a4);
+  expect(p4).toContain('Must not change: CHANGELOG.md (release preparation owns it).');
+  expect(count(p4,ruleText)).toBe(1);
+  expect(count(p4,'## Changes the reviews asked for')).toBe(1);
+  expect(p4).toContain('draft revision 3 asked for changes');
+  expect(p4).not.toContain('draft revision 1 asked for changes');
+  expect(p4).not.toContain('draft revision 2 asked for changes');
+  expect(p4).toContain('MAX still overflows.');
+  expect(p4).not.toContain('MIN still overflows.');
+  expect(lateFor(h,a4.task,a4.attempt)).toEqual([]);
+  // Nothing was unattributed: the lead is not told.
+  expect(events(h,'room.message').filter(m=>m.about==='round-brief-unattributed')).toEqual([]);
+  // A retry: the same.
+  await c.request('task.yield',{task:a4.task,attempt:a4.attempt,reason:'quota'});
+  const r4=await c.next('task.assign');
+  expect(r4.attempt).toBe(a4.attempt+1);
+  expect(r4.instructions).toBe(a4.instructions);
+  expect(r4.context).toEqual(a4.context);
+  expect(seen(r4)).toBe(p4);
+  expect(lateFor(h,r4.task,r4.attempt)).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('after an upgrade, the lead\'s replacement and addition on an old round writer, before and after the upgrade, are what the next writer carries',async()=>{
+ const {h,lead,op,c}=await world();
+ try{
+  await h.tool(op,'rule_define',{name:'draft-changes',project:repo,on:'draft.changes',roles:[{role:'fix',instructions:ruleText}]});
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash on empty input.',instructions:brief});
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,'Negative input still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const a2=await c.next('task.assign');
+  await settle(h);
+  // Before the upgrade the lead replaced writer 2's whole instructions (keeping the round's section in them), then added to them.
+  const section=sectionOf(h,a2.task),replaced=`Goal: bound the input. Must not change: CHANGELOG.md or HUB.md.\n\n${section}`;
+  oldRound(h,a2.task,section,[{instructions:replaced,append:false,by:leadBy}]);
+  // After it the lead adds to them again (task_instruct with append, as the hub does now).
+  await h.tool(lead,'task_instruct',{task:a2.task,instructions:'Also: keep the public API as it is.',append:true});
+  await c.request('task.done',{task:a2.task,attempt:a2.attempt,output:'Covered negatives.',patch:rev2});
+  await settle(h);
+  await finish(h,c,'MIN still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const a3=await c.next('task.assign');
+  await settle(h);
+  const p3=seen(a3);
+  // The replacement is all of the brief (with what the lead kept in it), the addition added; the rule once, never writer 1's text.
+  expect(p3).toContain('Must not change: CHANGELOG.md or HUB.md.');
+  expect(p3).not.toContain('Done when: bun test passes.');
+  expect(p3).toContain('Also: keep the public API as it is.');
+  expect(count(p3,ruleText)).toBe(1);
+  expect(p3).toContain('draft revision 2 asked for changes');
+  expect(lateFor(h,a3.task,a3.attempt)).toEqual([]);
+  expect(events(h,'room.message').filter(m=>m.about==='round-brief-unattributed')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('after an upgrade, an old conflict round\'s section is not carried; the next writer gets the lead\'s brief',async()=>{
+ const {gh,h,lead,c}=await world();
+ try{
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash on empty input.',instructions:brief});
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
+  gh.items.get(repo)!.push({number:50,title:'Other change',labels:[],user:{id:5,login:'erin'},state:'closed',pr:{head:'e'.repeat(40),headRef:'other',merged:true}});
+  await h.webhook('pull_request',gh.payload('closed',repo,50));
+  await settle(h);
+  // The conflict round's writer as an older hub left it: no rule text, the hub's section only.
+  const a2=await c.next('task.assign');
+  await settle(h);
+  const section=sectionOf(h,a2.task);
+  expect(section.startsWith('## Bring the draft up to its base')).toBe(true);
+  legacy(h,a2.task,[{instructions:section,append:false,by:hubBy}]);
+  await c.request('task.done',{task:a2.task,attempt:a2.attempt,output:'Resolved.',patch:'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-export const a=3;\n+export const a=4;\n'});
+  await settle(h);
+  await finish(h,c,'Negative input still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const a3=await c.next('task.assign');
+  await settle(h);
+  const p3=seen(a3);
+  expect(p3).toContain('Must not change: CHANGELOG.md');
+  expect(p3).not.toContain('## Bring the draft up to its base');
+  expect(count(p3,'## Changes the reviews asked for')).toBe(1);
+  expect(lateFor(h,a3.task,a3.attempt)).toEqual([]);
+  await c.request('task.yield',{task:a3.task,attempt:a3.attempt,reason:'quota'});
+  const r3=await c.next('task.assign');
+  expect(r3.instructions).toBe(a3.instructions);
+  expect(seen(r3)).toBe(p3);
+ }finally{await h.stop()}
+});
+
+test('after an upgrade, an old round writer\'s instructions the events do not account for are not carried, nor cut: the lead is told once',async()=>{
+ const {h,lead,op,c}=await world();
+ try{
+  await h.tool(op,'rule_define',{name:'draft-changes',project:repo,on:'draft.changes',roles:[{role:'fix',instructions:ruleText}]});
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash on empty input.',instructions:brief});
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,'Negative input still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const a2=await c.next('task.assign');
+  await settle(h);
+  // Writer 2 opened with instructions carried from a superseded task (whose they were, nothing says), then the round.
+  const section=sectionOf(h,a2.task),carried='Unattributed: something private about the input.';
+  legacy(h,a2.task,[{instructions:carried,append:false,from:'1'},{instructions:ruleText,append:false,by:ruleBy},
+   {instructions:`${ruleText}\n\n${section}`,append:true,added:section,by:hubBy}]);
+  // and its row holds what no event gave it.
+  h.db.update('task',{id:Number(a2.task)},{instructions:`${ruleText}\n\n${section}\n\nEdited out of band.`});
+  await c.request('task.done',{task:a2.task,attempt:a2.attempt,output:'Covered negatives.',patch:rev2});
+  await settle(h);
+  await finish(h,c,'MIN still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const a3=await c.next('task.assign');
+  await settle(h);
+  const p3=seen(a3);
+  // The brief before it, attributed; none of writer 2's own text, its round or its rule text.
+  expect(p3).toContain('Must not change: CHANGELOG.md (release preparation owns it).');
+  expect(p3).not.toContain(carried);
+  expect(p3).not.toContain('Edited out of band.');
+  expect(p3).not.toContain('draft revision 1 asked for changes');
+  expect(count(p3,ruleText)).toBe(1);
+  expect(lateFor(h,a3.task,a3.attempt)).toEqual([]);
+  // Writer 2 keeps its text; the lead is told which task, without its text, once.
+  expect(h.hub.coord.task(Number(a2.task))!.instructions).toContain('Edited out of band.');
+  const said=events(h,'room.message').filter(m=>m.about==='round-brief-unattributed');
+  expect(said).toHaveLength(1);
+  expect(said[0].subject).toBe(itemRoom(repo,6));
+  expect(said[0].mentions).toEqual(['lead']);
+  expect(said[0].text).toContain(`task ${a2.task}`);
+  expect(said[0].text).not.toContain(carried);
+  await h.hub.pipeline.advance(h.hub.drafts.live(repo,6)!.id);
+  await settle(h);
+  expect(events(h,'room.message').filter(m=>m.about==='round-brief-unattributed')).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+// A writer the lead gives between automatic rounds (item_give, draft_round) opens with the draft's brief as well,
+// unless the lead's instructions replace it; what a pull request's round adds is its round, never carried on.
+for(const old of [false,true])test(`a writer the lead gives with only context between automatic rounds starts with the draft's brief, and the next round carries it${old?'; also one an older hub opened':''}`,async()=>{
+ const {h,lead,op,c}=await world();
+ try{
+  await h.tool(op,'rule_define',{name:'draft-changes',project:repo,on:'draft.changes',roles:[{role:'fix',instructions:ruleText}]});
+  await h.tool(op,'project_set',{repo,rules:{'draft-changes':'off'}});
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash on empty input.',instructions:brief});
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  const r1=await finish(h,c,'Negative input still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  expect(h.hub.coord.liveTasks(repo,6).filter(t=>t.role==='fix')).toEqual([]);
+  // The lead gives the round by hand, with the review as context and no instructions.
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'The review of revision 1 asked for changes.',context:[{task:Number(r1.task)}]});
+  const a2=await c.next('task.assign');
+  await settle(h);
+  expect(h.hub.coord.task(Number(a2.task))!.instructions).toBe(brief);
+  const p2=seen(a2);
+  expect(p2).toContain('Negative input still overflows.');
+  expect(lateFor(h,a2.task,a2.attempt)).toEqual([]);
+  // As an older hub opened it: given nothing, no brief kept.
+  if(old)legacy(h,a2.task,[]);
+  await c.request('task.done',{task:a2.task,attempt:a2.attempt,output:'Covered negatives.',patch:rev2});
+  await settle(h);
+  await h.tool(op,'project_set',{repo,rules:{'draft-changes':'on'}});
+  await finish(h,c,'MIN still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  // The automatic round after it: the brief, the rule once, revision 2's section and review only.
+  const a3=await c.next('task.assign');
+  await settle(h);
+  const p3=seen(a3);
+  expect(p3).toContain('Must not change: CHANGELOG.md (release preparation owns it).');
+  expect(count(p3,ruleText)).toBe(1);
+  expect(count(p3,'## Changes the reviews asked for')).toBe(1);
+  expect(p3).toContain('draft revision 2 asked for changes');
+  expect(p3).toContain('MIN still overflows.');
+  expect(p3).not.toContain('Negative input still overflows.');
+  expect(lateFor(h,a3.task,a3.attempt)).toEqual([]);
+  expect(events(h,'room.message').filter(m=>m.about==='round-brief-unattributed')).toEqual([]);
+  await c.request('task.yield',{task:a3.task,attempt:a3.attempt,reason:'quota'});
+  const r3=await c.next('task.assign');
+  expect(r3.instructions).toBe(a3.instructions);
+  expect(seen(r3)).toBe(p3);
+ }finally{await h.stop()}
+});
+
+test('instructions the lead gives with a writer between rounds replace the draft\'s brief, and a blank task_instruct clears it for later rounds',async()=>{
+ const {h,lead,op,c}=await world();
+ try{
+  await h.tool(op,'rule_define',{name:'draft-changes',project:repo,on:'draft.changes',roles:[{role:'fix',instructions:ruleText}]});
+  await h.tool(op,'project_set',{repo,rules:{'draft-changes':'off'}});
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash on empty input.',instructions:brief});
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  const r1=await finish(h,c,'Negative input still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const replaced='Goal: cover negatives. Must not change: CHANGELOG.md or HUB.md.';
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'The review of revision 1 asked for changes.',instructions:replaced,context:[{task:Number(r1.task)}]});
+  const a2=await c.next('task.assign');
+  await settle(h);
+  expect(h.hub.coord.task(Number(a2.task))!.instructions).toBe(replaced);
+  expect(lateFor(h,a2.task,a2.attempt)).toEqual([]);
+  await c.request('task.done',{task:a2.task,attempt:a2.attempt,output:'Covered negatives.',patch:rev2});
+  await settle(h);
+  await h.tool(op,'project_set',{repo,rules:{'draft-changes':'on'}});
+  await finish(h,c,'MIN still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const a3=await c.next('task.assign');
+  await settle(h);
+  const p3=seen(a3);
+  expect(p3).toContain(replaced);
+  expect(p3).not.toContain('Done when: bun test passes.');
+  expect(count(p3,ruleText)).toBe(1);
+  expect(lateFor(h,a3.task,a3.attempt)).toEqual([]);
+  // The lead clears writer 3's instructions: the next round carries no brief, only its own.
+  await h.tool(lead,'task_instruct',{task:a3.task,instructions:''});
+  await c.request('task.done',{task:a3.task,attempt:a3.attempt,output:'Covered MIN.',patch:rev2+diff('src/b.ts','x','y')});
+  await settle(h);
+  await finish(h,c,'MAX still overflows.\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const a4=await c.next('task.assign');
+  await settle(h);
+  expect(a4.instructions.startsWith(ruleText)).toBe(true);
+  expect(seen(a4)).not.toContain('Must not change');
+  expect(seen(a4)).toContain('draft revision 3 asked for changes');
+ }finally{await h.stop()}
+});
+
+for(const old of [false,true])test(`a round the lead gives on the draft's pull request (draft_round) starts with the brief; the automatic conflict round after it carries the brief, not its findings${old?'; also one an older hub opened':''}`,async()=>{
+ const {gh,h,lead,op,c}=await world();
+ try{
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash on empty input.',instructions:brief});
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  expect(gh.pulls).toHaveLength(1);
+  const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`;
+  gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:gh.refs.get(key)!,headRef:pull.head}});
+  await h.webhook('pull_request',gh.payload('opened',repo,pull.number));
+  await settle(h);
+  gh.threads.set(`${repo}#${pull.number}`,[{id:'T_a',isResolved:false,isOutdated:false,path:'src/a.ts',line:1,
+   comments:[{databaseId:21,body:'Clamp it to zero.',url:`https://github.com/${repo}/pull/${pull.number}#discussion_r21`,author:{login:'carol',__typename:'User'}}]}]);
+  const r=await h.tool(lead,'draft_round',{repo,number:pull.number,from:'review',why:'Carol asked.'});
+  const a2=await c.next('task.assign');
+  await settle(h);
+  expect(String(a2.task)).toBe(String(r.task));
+  const p2=seen(a2);
+  expect(p2).toContain('Must not change: CHANGELOG.md (release preparation owns it).');
+  expect(p2).toContain('Clamp it to zero.');
+  expect(a2.instructions.indexOf('Must not change')).toBeLessThan(a2.instructions.indexOf('Clamp it to zero.'));
+  expect(lateFor(h,a2.task,a2.attempt)).toEqual([]);
+  await c.request('task.yield',{task:a2.task,attempt:a2.attempt,reason:'quota'});
+  const r2=await c.next('task.assign');
+  expect(r2.instructions).toBe(a2.instructions);
+  // As an older hub opened it: no brief, its findings given under the lead's name (pull-rounds.ts, attach).
+  const findings=h.hub.coord.task(Number(a2.task))!.instructions!.slice(brief.length+2);
+  if(old)legacy(h,a2.task,[{instructions:findings,append:false,by:leadBy}]);
+  await h.tool(op,'project_set',{repo,autopublish:'off'});
+  await c.request('task.done',{task:r2.task,attempt:r2.attempt,output:'Clamped.',patch:rev2});
+  await settle(h);
+  await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  // The pull request conflicts with a newer main: the automatic round brings the draft up to it.
+  gh.push(repo,'main',{'OTHER.md':'theirs\n'});
+  h.hub.store.write(emit=>{emit('pr.status',`${repo}#${pull.number}`,{repo,number:pull.number,kinetic:true,ready_to_merge:false,blockers:[{kind:'conflicts'}],added:['conflicts'],removed:[]},false)});
+  await settle(h);
+  const a3=await c.next('task.assign');
+  await settle(h);
+  expect(h.hub.coord.task(Number(a3.task))!.why).toBe('rule draft-conflict on draft.conflict (revision 2)');
+  const p3=seen(a3);
+  expect(p3).toContain('Must not change: CHANGELOG.md (release preparation owns it).');
+  expect(p3).toContain('## Bring the draft up to its base');
+  expect(p3).not.toContain('Clamp it to zero.');
+  expect(p3).not.toContain('Changes the reviews asked for');
+  expect(lateFor(h,a3.task,a3.attempt)).toEqual([]);
+  expect(events(h,'room.message').filter(m=>m.about==='round-brief-unattributed')).toEqual([]);
  }finally{await h.stop()}
 });

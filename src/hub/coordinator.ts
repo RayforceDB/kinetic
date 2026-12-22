@@ -37,7 +37,66 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  // Who opened it (HUB.md, Giving work to agents): lead, operator or maintainer, rule, or label-legacy (a
  // kinetic label before 1.5.0); null for tasks that ended before origins were kept. context: the
  // referenced work its coordinator attached (JSON, ContextEntry[]); scope_given: partial or fix, said with item_give.
- origin?:Origin|null,context?:string|null,scope_given?:'partial'|'fix'|null};
+ origin?:Origin|null,context?:string|null,scope_given?:'partial'|'fix'|null,
+ // A draft round's writer (pipeline.ts): the part of its instructions that the draft's next writer carries, without
+ // the rule's and the round's own sections, as JSON (it may be empty); null when that is all of its instructions (briefOf).
+ brief?:string|null,
+ // Its round's own blocks as the hub wrote them (JSON, string[]): what a replacement that keeps them verbatim leaves out of the brief.
+ rounds?:string|null};
+// What of a task's instructions the next writer of its draft carries (pipeline.ts).
+export const briefOf=(t:{instructions:string|null,brief?:string|null}):string|null=>{
+ if(t.brief==null)return t.instructions||null;
+ try{const b=JSON.parse(t.brief);return typeof b==='string'&&b?b:null}catch{return null}
+};
+const briefJson=(text:string|null)=>JSON.stringify(text??'');
+const roundsOf=(t:{rounds?:string|null}):string[]=>{try{const r=JSON.parse(t.rounds??'[]');return Array.isArray(r)?r.filter((x):x is string=>typeof x==='string'&&!!x):[]}catch{return []}};
+// A replacement of a round writer's instructions (instruct): each of its round's blocks the new text keeps verbatim stays
+// its round, and the rest is the brief; never told from headings, only from the text the hub wrote. found: the blocks kept.
+const withoutRounds=(text:string,blocks:string[]):{brief:string,found:string[]}=>{
+ let brief=text;const found:string[]=[];
+ for(const b of blocks){
+  const at=brief.indexOf(b);
+  if(at<0)continue;
+  found.push(b);
+  brief=[brief.slice(0,at).trimEnd(),brief.slice(at+b.length).trimStart()].filter(Boolean).join('\n\n');
+ }
+ return {brief,found};
+};
+// The draft's brief (HUB.md, Instructions for a task): what its next writer carries, from its latest writer (from, 0 for
+// none). A writer that kept no brief (brief null: opened before the hub kept them) has it read back from who gave
+// its instructions (task.instructed), never from headings: one given nothing carried the brief of the writer before
+// it on; a round's writer (a rule's, or a pull request's round, draft_round, whose first instructions are its
+// findings) carries the brief of the writer before it, then what the lead or a person gave it, a replacement as all
+// of it, an addition added, the rule's and the hub's own being its round; any other writer's instructions are what
+// the lead gave it. Instructions the events do not account for (carried from a superseded task, or changed outside
+// them) are left out, and their task is named in unattributed, for the lead to be told.
+type BriefRow={id:number,role:string,origin:string|null,instructions:string|null,brief:string|null};
+const automatic=(by:any)=>by?.scope==='hub'&&by?.token==='hub'||by?.scope==='lead'&&typeof by?.token==='string'&&by.token.startsWith('rule ');
+export function draftBrief(db:Rdb,draft:number):{text:string|null,from:number,unattributed:number[]}{
+ const writers=db.find<BriefRow>('task',{draft,parent:null},{order:[['id','desc']],cols:['id','role','origin','instructions','brief']}).filter(t=>kindOf(t.role)==='writes');
+ const at=(i:number):{text:string|null,unattributed:number[]}=>{
+  const t=writers[i];
+  if(!t)return {text:null,unattributed:[]};
+  if(t.brief!=null)return {text:briefOf(t),unattributed:[]};
+  const given=db.find<{data:string}>('event',{type:'task.instructed',subject:String(t.id)},{order:'seq',cols:['data']}).map(e=>JSON.parse(e.data) as Record<string,any>);
+  if(!given.length&&!t.instructions)return at(i+1);
+  const pulled=db.exists('draft_round',{task:t.id});
+  if(!pulled&&(t.origin!=='rule'||!given.some(e=>automatic(e.by))))return {text:briefOf(t),unattributed:[]};
+  const carried=at(i+1);
+  let text=carried.text,own=false;
+  for(const [n,e] of given.entries()){
+   if(automatic(e.by)||pulled&&n===0)continue;
+   const all=typeof e.instructions==='string'&&e.instructions?e.instructions:null;
+   if(e.pending)text=all;
+   else if(e.from!==undefined)own=true;
+   else if(e.append&&typeof e.added==='string')text=text?`${text}\n\n${e.added}`:e.added;
+   else{text=all;own=false}
+  }
+  if(given.at(-1)?.instructions!==(t.instructions??''))own=true;
+  return own?{text:carried.text,unattributed:[...carried.unattributed,t.id]}:{text,unattributed:carried.unattributed};
+ };
+ return {...at(0),from:writers[0]?.id??0};
+}
 // hub: auto-fill opened it from the backlog (autofill.ts).
 export type Origin='lead'|'operator'|'maintainer'|'rule'|'label-legacy'|'hub';
 export const parseContext=(v:string|null|undefined):ContextEntry[]=>{if(!v)return [];try{const c=JSON.parse(v);return isContext(c)?c:[]}catch{return []}};
@@ -63,7 +122,11 @@ export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string
  // Who asks (default rule), and what the task is given with when it opens: context and scope (item_give).
  origin?:Origin,context?:ContextEntry[],scope?:'partial'|'fix',
  // A round that brings an issue's draft up to its base branch (pipeline.ts): where its writer starts.
- refresh?:Refresh};
+ refresh?:Refresh,
+ // A draft round's writer (pipeline.ts), given in full when it opens, before any node can take it: brief, the
+ // instructions the draft's earlier writer had as the lead left them (from: that task), which this one carries in turn;
+ // round, this opening's own (the rule's and the round's sections), which the next writer does not carry.
+ brief?:{text:string|null,from:number},round?:string};
 // Why a paused project refuses new work.
 export const pausedText=(repo:string)=>`${repo} is paused on this hub: Kinetic takes in no new work there until an operator turns it on`;
 export class Refused extends Error{constructor(readonly code:'denied'|'stale'|'invalid'|'not-found',message:string){super(message)}}
@@ -402,6 +465,18 @@ export function coordinator(store:Store,origin?:string){
      if(old)return {id:old.id,created:false};
      throw new Refused('stale',`${o.repo}#${o.number} is at ${head.slice(0,12)} now, not ${o.ref.slice(0,12)}`);
     }
+    // Instructions the lead gave with the item (item_give), or those the superseded task had; a draft round's writer
+    // carries the brief it was opened with instead, then its own sections. Never cut: refused whole, nothing opens.
+    const pend={repo:o.repo.toLowerCase(),number:o.number,role:o.role};
+    // A writer on the issue's draft carries the draft's brief (draftBrief) unless the lead gave instructions with the
+    // item: given, they replace it (blank clears it); left out, the brief is kept.
+    const asked=o.brief?null:db.get<{instructions:string}>('pending_instructions',pend);
+    const kept=o.brief??(!asked&&from?.writer?draftBrief(db,from.draft):null);
+    const carried=kept?kept.text:asked?.instructions??(old?briefOf(old):null);
+    const round=o.round?.trim()||null;
+    const instructions=[carried,round].filter(Boolean).join('\n\n')||null;
+    const briefed=!!kept||round!==null||!!asked&&!!from?.writer;
+    if(instructions&&Buffer.byteLength(instructions)>limits.instructions)throw new Refused('invalid',`Instructions are at most ${limits.instructions} bytes; these would be ${Buffer.byteLength(instructions)}`);
     if(old)stop(emit,old,'superseded','superseded');
     const title=clip(o.title,1024)||`${o.repo}#${o.number}`,body=o.body==null?null:clip(o.body,60*1024);
     const {id}=db.insert('task',{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,base:o.base??null,target:o.target??null,role:o.role,title,body,author_id:o.authorId??null,state:'open',
@@ -413,7 +488,6 @@ export function coordinator(store:Store,origin?:string){
     if(old)emit('task.superseded',String(old.id),{by:String(id)},true);
     ensureRoom(emit,store,{id,repo:o.repo,number:o.number,parent:null});
     // Why it was given (item_give from the lead), kept until the webhook opened it.
-    const pend={repo:o.repo.toLowerCase(),number:o.number,role:o.role};
     const why=db.get<{why:string}>('pending_why',pend)?.why;
     if(why){db.delete('pending_why',pend);explainIn(emit,id,why)}
     // A priority the lead asked for when it gave the item (item_give), or the one the superseded task had.
@@ -432,13 +506,12 @@ export function coordinator(store:Store,origin?:string){
      db.update('task',{id},{requires});
      emit('task.required',String(id),{requires:JSON.parse(requires)},true);
     }
-    // Instructions the lead gave with the item (item_give), or those the superseded task had.
-    const asked=db.get<{instructions:string}>('pending_instructions',pend);
-    const instructions=asked?.instructions??old?.instructions??null;
     if(asked)db.delete('pending_instructions',pend);
+    if(briefed)db.update('task',{id},{brief:briefJson(carried),...round?{rounds:JSON.stringify([round])}:{}});
     if(instructions){
      db.update('task',{id},{instructions});
-     emit('task.instructed',String(id),{instructions,length:Buffer.byteLength(instructions),append:false,...asked?{pending:true}:{from:String(old!.id)}});
+     const source=kept?kept.from:asked?null:old?.id;
+     emit('task.instructed',String(id),{instructions,length:Buffer.byteLength(instructions),append:false,...asked?{pending:true}:source!=null&&carried?{from:String(source)}:{},...round?{round:true}:{}});
     }
     return {id,created:true};
    });
@@ -544,7 +617,9 @@ export function coordinator(store:Store,origin?:string){
   // task.assign. append adds to what is there; otherwise it is replaced (blank clears it). When an
   // attempt is running, the change also goes into the task thread as a note from whoever gave it,
   // for the bus to push to that agent (message and to; rooms.deliver).
-  instruct(id:number,text:string,opts:{append?:boolean,by?:By}={}){
+  // round: what is added is a round's own section (item_give on a draft in conflict, a pull request's round's findings), which the draft's next writer
+  // does not carry. The brief (pipeline.ts) follows the rest: a replacement is all of it, an addition is added to it.
+  instruct(id:number,text:string,opts:{append?:boolean,by?:By,round?:boolean}={}){
    const add=instructionsText(text);
    if(opts.append&&!add)throw new Refused('invalid','Give the instructions to add');
    return store.write(emit=>{
@@ -553,7 +628,13 @@ export function coordinator(store:Store,origin?:string){
     if(!['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is ${t.state}; instructions are for live tasks`);
     const next=opts.append&&t.instructions?`${t.instructions}\n\n${add}`:add;
     if(Buffer.byteLength(next)>limits.instructions)throw new Refused('invalid',`Instructions are at most ${limits.instructions} bytes; these would be ${Buffer.byteLength(next)}`);
-    db.update('task',{id},{instructions:next||null});
+    const kept=briefOf(t),blocks=roundsOf(t);
+    // A replacement by the lead that keeps the round's blocks as the hub wrote them (the lead edits what it is shown):
+    // those stay this writer's round, and only the text around them is the brief the draft's next writer carries.
+    const replaced=!opts.round&&!opts.append&&t.brief!=null&&blocks.length?withoutRounds(next,blocks):null;
+    const brief=opts.round?briefJson(kept):opts.append&&t.brief!=null?briefJson(kept?`${kept}\n\n${add}`:add):replaced?.found.length?briefJson(replaced.brief):null;
+    const rounds=opts.round?[...opts.append&&t.instructions?blocks:[],add].filter(Boolean):opts.append?blocks:replaced?.found??[];
+    db.update('task',{id},{instructions:next||null,brief:next?brief:null,rounds:next&&rounds.length?JSON.stringify(rounds):null});
     const running=db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
     let message:HubEvent|null=null;
     if(running){
