@@ -260,7 +260,7 @@ function journalHints(journal:JournalEntry[]):string[]{
  show('Error signals',errors);
  show('Recent progress candidates',progress);
  show('Recent calls',calls);
- show('Possibly pending checks (calls only; completion unknown)',checks);
+ show('Recent check calls (completion unknown)',checks);
  show('Result indicators',summaries,'; ');
  show('Possible failures or interruptions',failures,'; ');
  return hints;
