@@ -446,6 +446,10 @@ export function fakeGitHub(){
   if((m=/^\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(rest))&&method==='GET'){
    const [a,b]=[m[1]!,m[2]!];
    if(!commits.has(a)||!commits.has(b))return json({message:'Not Found'},404);
+   // Histories with no commit in common (another root): GitHub answers 404 with this message.
+   const all=(c:string)=>{const out=new Set<string>(),todo=[c];while(todo.length){const x=todo.pop()!;if(out.has(x))continue;out.add(x);todo.push(...commits.get(x)?.parents??[])}return out};
+   const ofA=all(a);
+   if(![...all(b)].some(c=>ofA.has(c)))return json({message:`No common ancestor between ${a} and ${b}.`},404);
    return json({status:a===b?'identical':ancestor(a,b)?'ahead':ancestor(b,a)?'behind':'diverged'});
   }
   if((m=/^\/git\/ref\/heads\/(.+)$/.exec(rest))){const s=refs.get(`${name} ${m[1]}`);return s?json({object:{sha:s}}):json({message:'Not Found'},404)}

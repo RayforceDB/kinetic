@@ -1,12 +1,12 @@
 import {graph} from './graph';
 import {workHeld} from './plans';
 import {draftBrief,Refused,type Coordinator,type Task} from './coordinator';
-import {limits} from '../shared/bus';
+import {LEAD_WIRE,limits} from '../shared/bus';
 import type {ContextEntry} from '../shared/context';
 import {resolveContext} from './context';
 import {nonBlocking} from './nudges';
-import {draftById,draftOfPull,latestRevision,liveDraft,oursLabel,type Draft,type Drafts,type Refresh} from './drafts';
-import type {ProjectItems} from './project-items';
+import {baseAbout,baseRefusal,baseRefused,draftById,draftOfPull,latestRevision,liveDraft,oursLabel,type Draft,type Drafts,type Refresh} from './drafts';
+import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import {isPaused} from './registry';
 import {createRoom,itemRoom} from './rooms';
@@ -274,10 +274,19 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const why=`every required review approved revision ${s.revision}: ${approved.map(v=>`${v.role} (task ${v.task})`).join(', ')}`;
   const subject=`${d.repo}#${d.number}`;
   try{
+   const from=db.get<{seq:number}>('event',{},{order:[['seq','desc']],cols:['seq']})?.seq??0;
    const r=await o.publish.publishDraft(d.repo,d.number,why,hub);
    if(r.already)return;
-   store.write(emit=>emit('action.autopublish',subject,{repo:d.repo,number:d.number,draft:d.id,revision:s.revision,why,published:r.published===true,
-    ...r.pull_url?{pull_url:r.pull_url}:{},...r.kind?{kind:r.kind}:{},...r.sha?{sha:r.sha}:{},...r.error?{error:r.error}:{},by:hub},false));
+   store.write(emit=>{
+    emit('action.autopublish',subject,{repo:d.repo,number:d.number,draft:d.id,revision:s.revision,why,published:r.published===true,
+    ...r.pull_url?{pull_url:r.pull_url}:{},...r.kind?{kind:r.kind}:{},...r.sha?{sha:r.sha}:{},...r.error?{error:r.error}:{},by:hub},false);
+    // Refused for its base (#176): a person has to settle it. Once: a timer's try that was still running when this one
+    // started has said it already (publish.ts, skip).
+    const room=itemRoom(d.repo,d.number);
+    if(!baseRefused.test(String(r.error??''))||eventsOf('room.message',room).some(m=>m.seq>from&&m.data.about===baseAbout))return;
+    createRoom(emit,store,room,false);
+    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:baseRefusal(`revision ${s.revision} of this draft`,String(r.error)),mentions:['lead'],for:LEAD_WIRE,about:baseAbout,draft:d.id,revision:s.revision},false);
+   });
   }catch(e){
    const error=String((e as Error)?.message??e).slice(0,300);
    // Refused because something changed since draft.ready (a hold, a new task, a consolidation mark): nothing to report.
@@ -368,6 +377,17 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // Stopped before GitHub was asked: no attempt at this head, and the next change to ready starts again.
    if(!(asked??allowed()))return;
    const error=String((e as Error)?.message??e).slice(0,300);
+   // GitHub did not say whether the base is still on the target, or the target changed meanwhile (#176): no attempt at
+   // this head either, and the lead is told.
+   if(e instanceof ItemsError&&e.unchecked){
+    const room=itemRoom(s.repo,number);
+    store.write(emit=>{
+     createRoom(emit,store,room,false);
+     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:`The hub did not merge this pull request at ${head.slice(0,12)} yet: ${error}. `+
+      'The hub tries again when it next becomes ready. @lead: item_merge checks it again and merges it.',mentions:['lead'],for:LEAD_WIRE},false);
+    });
+    return;
+   }
    store.write(emit=>{
     emit('action.automerge',subject,{repo:s.repo,number,kind:'pr',head,error,by:hub},false);
     say(emit,s.repo,number,`The hub could not merge this pull request by itself at ${head.slice(0,12)}: ${error}. @lead: decide what follows.`);
