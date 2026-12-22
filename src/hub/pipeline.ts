@@ -39,12 +39,13 @@ import {ci,ne,type Rdb} from './rdb';
 //   there as one review from the App (COMMENT, or REQUEST_CHANGES where the project says so), marked as
 //   Kinetic's automated review, once per head (review_post, and a marker in its body GitHub keeps).
 // - Auto-merge, where a project sets automerge kinetic: a Kinetic pull request whose pr_status says
-//   ready_to_merge is merged by the hub (squash where allowed, at the head it checked).
+//   ready_to_merge is merged by the hub (squash where allowed, at the head it checked). Jobs GitHub never ran there that the
+//   project's required checks pass without (pr_status checks.not_run) block nothing; the merge note names them.
 //
 // draft.conflict      subject OWNER/REPO#N, data {repo, number, draft, revision, base, base_sha, source: pull|draft, head?, detail?}
 //                     head: with source pull, the pull request's head GitHub said it of (none as an older hub recorded it)
 // action.autopublish  subject OWNER/REPO#N, data {repo, number, draft, revision, why, published, pull_url?, kind?, sha?, error?, by}
-// action.automerge    subject OWNER/REPO#N, data {repo, number, kind: pr, head, method?, sha?, error?, by}
+// action.automerge    subject OWNER/REPO#N, data {repo, number, kind: pr, head, method?, sha?, error?, not_run?, by}
 // review.delivered    subject OWNER/REPO#N, data {repo, number, head, task, role, verdict, event, url?, review?, error?}
 
 const hub={token:'hub',scope:'hub'};
@@ -83,7 +84,7 @@ export function refreshText(revision:number,base:string,m:{base_sha:string,confl
 }
 
 export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Drafts,publish:Publisher,prs:PrStatusApi|null,items:ProjectItems|null,
- autopublish?:boolean,delivery?:boolean,log?:(line:Record<string,unknown>)=>void}){
+ autopublish?:boolean,delivery?:boolean,checksSettled?:(repo:string,number:number)=>Promise<void>,log?:(line:Record<string,unknown>)=>void}){
  const kg=graph(store);
  const {db}=store,{rules,drafts}=o,log=o.log??(()=>{});
  const autopublishOn=o.autopublish!==false,deliveryOn=o.delivery!==false;
@@ -392,6 +393,9 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  async function automerge(repo:string,number:number){
   const on=()=>!isPaused(db,repo)&&settingsOf(db,repo).automerge==='kinetic';
   if(!o.prs||!o.items||!on())return;
+  // What the hub is still working out about the draft's checks (pull-rounds.ts: jobs GitHub never ran) is recorded first, so
+  // the merge note names them (#183).
+  await o.checksSettled?.(repo,number);
   // Read afresh as a status check, so a refusal is recorded: green again is then a change, and pr.status starts this again.
   const s=await o.prs.observed(repo,number);
   // What people may change while GitHub is read (#174): the setting, the project's pause, a hold.
@@ -404,9 +408,11 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   let asked:boolean|undefined;
   try{
    const done=await o.items.merge(s.repo,number,{sha:head,beforeMerge(){if(!(asked=allowed()))throw Error('Auto-merge was stopped')}});
+   const notRun=s.checks.not_run;
    store.write(emit=>{
-    emit('action.automerge',subject,{repo:s.repo,number,kind:'pr',head,method:done.method,sha:done.sha,by:hub},false);
-    say(emit,s.repo,number,`Merged by the hub (${done.method}, automerge kinetic): pr_status said ready to merge at ${head.slice(0,12)}.`);
+    emit('action.automerge',subject,{repo:s.repo,number,kind:'pr',head,method:done.method,sha:done.sha,...notRun.length?{not_run:notRun}:{},by:hub},false);
+    say(emit,s.repo,number,`Merged by the hub (${done.method}, automerge kinetic): pr_status said ready to merge at ${head.slice(0,12)}.`+
+     (notRun.length?` Not run at ${head.slice(0,12)}: ${notRun.join(', ')} (GitHub never ran ${notRun.length===1?'it':'them'}; the required checks pass without ${notRun.length===1?'it':'them'}), so ${notRun.length===1?'it was':'they were'} not tested there.`:''));
    });
   }catch(e){
    // Stopped before GitHub was asked: no attempt at this head, and the next change to ready starts again.

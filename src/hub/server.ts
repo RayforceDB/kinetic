@@ -93,6 +93,9 @@ export type Options={
  publish?:{delays?:number[]},
  // How long after a change a pull request's status is computed again for pr.status (prs.ts).
  prStatus?:{delayMs?:number},
+ // A draft's checks (pull-rounds.ts): a read GitHub failed is asked again once after retryMs; what still could not be read about
+ // jobs GitHub never ran is looked at again recheckMs later.
+ pullRounds?:{retryMs?:number,recheckMs?:number},
  // Writer rounds a draft gets past its first revision before a person decides (drafts.ts; KINETIC_HUB_DRAFT_ROUNDS).
  drafts?:{rounds?:number},
  // Install Kinetic's role catalog hub-wide on start (catalog.ts); false leaves the roles as they are.
@@ -229,9 +232,11 @@ export function createHub(options:Options){
   successor:{preview:(repo,number)=>publish.successorPreview(repo,number),acknowledge:(repo,number,pins,why,by)=>publish.acknowledgeSuccessor(repo,number,pins,why,by)}});
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
  // The built-in pipeline: rounds on drafts, auto-publish, reviews delivered, auto-merge (pipeline.ts).
- const flow=makePipeline(store,coord,{rules:pipeline,drafts:draftsApi,publish,prs,items:app?items:null,autopublish:options.autopublish!==false,delivery:options.reviewDelivery!==false,log});
+ const flow=makePipeline(store,coord,{rules:pipeline,drafts:draftsApi,publish,prs,items:app?items:null,autopublish:options.autopublish!==false,delivery:options.reviewDelivery!==false,
+  checksSettled:(repo,number)=>githubRounds.settled(repo,number),log});
  // Reviews and checks on a draft's pull request come back as fix rounds (pull-rounds.ts).
- const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,leadFirst:leadWait,log});
+ const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,leadFirst:leadWait,log,
+  retryMs:options.pullRounds?.retryMs,recheckMs:options.pullRounds?.recheckMs});
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active');
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
@@ -335,9 +340,10 @@ export function createHub(options:Options){
    catch(e){log({level:'error',job:'reconcile',error:String((e as Error)?.message??e).slice(0,500)})}
    if(!shutdown.signal.aborted)await publish.pending();
    if(!shutdown.signal.aborted)flow.sweep();
+   if(!shutdown.signal.aborted)githubRounds.recheckAll();
   },
   async stop(){
-   bus.stop();actions.stop();idleWatch.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();shutdown.abort();
+   bus.stop();actions.stop();idleWatch.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });
