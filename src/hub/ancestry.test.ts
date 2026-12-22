@@ -266,7 +266,7 @@ for(const own of [true,false])for(const [reason,what,text,spoil,repair] of settl
   expect(await w.publish()).toMatchObject({published:true,revision:1});
  },{delays:[150],held:own});
 }
-run('the timer\'s try refused while the hub\'s own waits for it: said once',async w=>{
+run('the timer\'s try refused while the hub would publish by itself: said once',async w=>{
  w.gh.limits.fail={call:w.compares,status:502,times:1};
  w.target('ahead');
  expect(await w.publish()).toMatchObject({published:false,retrying:true});
@@ -275,12 +275,14 @@ run('the timer\'s try refused while the hub\'s own waits for it: said once',asyn
  w.target('rewritten from a shared ancestor');
  await w.h.tool(w.op,'project_set',{repo:w.repo,autopublish:'on'});
  w.h.hub.pipeline.sweep();
- for(let i=0;i<400&&events(w.h,'draft.publishing').length<2;i++)await Bun.sleep(5);
+ await w.h.hub.pipeline.idle();
  asked.release();
  await settle(w.h);
- // The hub's own has the timer's refusal as its answer.
+ // The first publication that failed is its task's own to try again (#198): the hub starts no second try beside the
+ // timer's, whose refusal is said once.
+ expect(events(w.h,'draft.publishing')).toHaveLength(1);
  expect(events(w.h,'task.publish_skipped')).toHaveLength(1);
- expect(events(w.h,'action.autopublish')).toEqual([expect.objectContaining({published:false,error:expect.stringContaining(denied)})]);
+ expect(events(w.h,'action.autopublish')).toEqual([]);
  wakes(w,6,denied,'draft_publish');
 },{delays:[50],hub:true});
 

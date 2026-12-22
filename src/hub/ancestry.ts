@@ -23,11 +23,14 @@
 // comparison is megabytes otherwise), and the status is still there.
 import {ci,like,type Rdb} from './rdb';
 import {eventsOf,revisionAt,type Draft} from './drafts';
+import {isTransient,messageOf,transientAnswer} from './github-app';
 
 export type AncestryKind='displaced'|'unprovable'|'unavailable';
-export class Ancestry extends Error{constructor(readonly kind:AncestryKind,message:string){super(message)}}
-// A GET of GitHub's REST API: its status and body. It throws when GitHub does not answer.
-export type Get=(path:string)=>Promise<{status:number,body:unknown}>;
+// transient: unavailable because GitHub did not answer, or answered a rate limit, a 429 or a 5xx (github-app.ts, isTransient):
+// a publication tries it again as any failure for a while (#198), never spending its tries on it.
+export class Ancestry extends Error{constructor(readonly kind:AncestryKind,message:string,readonly transient=false){super(message)}}
+// A GET of GitHub's REST API: its status and body (limited: the rate limit's headers said so). It throws when GitHub does not answer.
+export type Get=(path:string)=>Promise<{status:number,body:unknown,limited?:boolean}>;
 const isSha=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v);
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 const short=(s:string)=>s.slice(0,12);
@@ -39,10 +42,12 @@ const displaced=(base:string,target:string,head:string,how:string,from?:string|n
  ?`The work's base ${short(base)} is not on ${target} (at ${short(head)}: ${how}), the pull request's target now: the work was started for ${from}. ${kept}`
  :`The work's base ${short(base)} is no longer on ${target} (at ${short(head)}: ${how}): ${target} was rewritten or rolled back since the work started. ${kept}`);
 const unprovable=(why:string)=>new Ancestry('unprovable',`Kinetic cannot prove which history this work is based on: ${why}. ${kept}`);
-const unavailable=(what:string,why:string)=>new Ancestry('unavailable',`Could not check ${what}: ${why}. Try again at the same head`);
+const unavailable=(what:string,why:string,transient=false)=>new Ancestry('unavailable',`Could not check ${what}: ${why}. Try again at the same head`,transient);
+// Unavailable for GitHub's answer r: transient for a 5xx or a rate limit.
+const answered=(what:string,why:string,r:{status:number,body:unknown,limited?:boolean})=>unavailable(what,why,transientAnswer(r.status,r.limited,messageOf(r.body)));
 async function ask(get:Get,path:string,what:string){
  try{return await get(path)}
- catch(e){throw unavailable(what,`GitHub did not answer (${String((e as Error)?.message??e).slice(0,100)})`)}
+ catch(e){throw unavailable(what,`GitHub did not answer (${String((e as Error)?.message??e).slice(0,100)})`,isTransient(e))}
 }
 
 // Every base on target's head, as it is now, or it throws Ancestry. from: the target the work was started for (displaced).
@@ -52,7 +57,7 @@ export async function onTarget(get:Get,repo:string,target:string,bases:readonly 
  if(!target||/[\s#%?\\]/.test(target))throw unprovable(`the target branch ${said(target)} cannot be looked up`);
  const what=`that the work's base is still on ${target}`;
  const at=await ask(get,`/repos/${repo}/git/ref/heads/${target}`,what),head=record(record(at.body)?.object)?.sha;
- if(at.status!==200||!isSha(head))throw unavailable(what,`GitHub answered ${at.status} for the branch`);
+ if(at.status!==200||!isSha(head))throw answered(what,`GitHub answered ${at.status} for the branch`,at);
  for(const base of new Set(bases)){
   if(base===head)continue;
   const r=await ask(get,`/repos/${repo}/compare/${base}...${head}?per_page=1&page=2`,what);
@@ -62,7 +67,7 @@ export async function onTarget(get:Get,repo:string,target:string,bases:readonly 
   if(status==='diverged')throw displaced(base,target,head,'another history',from);
   if(r.status===404&&/no common ancestor/i.test(String(body?.message)))throw displaced(base,target,head,'no common history',from);
   if(r.status===404)throw unprovable(`GitHub does not know the saved base ${short(base)}`);
-  throw unavailable(what,`GitHub answered ${r.status}${r.status===200?' without a status':''} for the comparison`);
+  throw answered(what,`GitHub answered ${r.status}${r.status===200?' without a status':''} for the comparison`,r);
  }
 }
 
@@ -73,7 +78,7 @@ export async function parentIs(get:Get,repo:string,sha:string|null,ref:string,wh
  const what=`the parent of ${short(sha)}, ${which}`,r=await ask(get,`/repos/${repo}/git/commits/${sha}`,what);
  if(r.status===404)throw unprovable(`GitHub does not know ${short(sha)}, ${which}`);
  const parents=record(r.body)?.parents;
- if(r.status!==200||!Array.isArray(parents))throw unavailable(what,`GitHub answered ${r.status}`);
+ if(r.status!==200||!Array.isArray(parents))throw answered(what,`GitHub answered ${r.status}`,r);
  if(parents.length!==1||record(parents[0])?.sha!==ref)throw unprovable(`the saved base ${short(ref)} is not the parent of ${short(sha)}, ${which}`);
 }
 
@@ -98,7 +103,7 @@ export async function startsOn(get:Get,repo:string,number:number,first:string|nu
  const oldest=first===null;
  if(oldest){
   const what=`the first commit of #${number}`,r=await ask(get,`/repos/${repo}/pulls/${number}/commits?per_page=1`,what);
-  if(r.status!==200||!Array.isArray(r.body))throw unavailable(what,`GitHub answered ${r.status}`);
+  if(r.status!==200||!Array.isArray(r.body))throw answered(what,`GitHub answered ${r.status}`,r);
   first=record(r.body[0])?.sha??null;
  }
  await parentIs(get,repo,first,ref,oldest?`the oldest commit of #${number}`:undefined);

@@ -3,6 +3,32 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **A restart no longer repeats a publication GitHub refused (#198).** A write
+  GitHub denies the App ("Resource not accessible by integration", such as a
+  workflow file without `workflows: write`) is sent once. The timer, a
+  `draft_release` and a start don't send it again. The lead is told once, with
+  `draft_publish` as the way to retry. A start tries once more only when
+  GitHub is seen granting the App other permissions. A later revision refused
+  over someone's unchanged commit on the branch no longer adds an event and a
+  note at every start.
+
+  Rate limits, 429s, 5xx errors and missing answers stay eligible, also when
+  they hit the check of the work's base or the token request, with at most one
+  write per start, even when the writer finished more than 24 hours ago. Other
+  failures (another 403, a 422) get at most 5 automatic tries per revision,
+  which a hold and a release do not reset; then `draft_status` shows
+  `publish-refused` and the lead is told once. A publication whose tries an
+  older hub used up is not sent again either: the first start after the upgrade
+  tells the lead once, with `draft_publish` as the way on, or records the pull
+  request if one of those tries had opened it. Refusals over someone's commit
+  that an older hub recorded at every start do not count. A draft's first
+  publication is no longer refused as too old by its writer's age unless the
+  draft is held. Work that reached GitHub with its answer lost is recorded at
+  the next start without writing again, also when the hub stopped during a
+  retry of a denied publication. See HUB.md, Publication refused by GitHub.
+
 ## 1.11.23
 
 - **A conflict GitHub reports on a pull request's earlier head no longer
