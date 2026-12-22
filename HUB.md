@@ -1112,7 +1112,10 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     (each hunk's new lines in one piece, wherever they moved, and none of the
     lines it removes; deleted files gone), the change landed another way and
     is not proposed again (`already-applied`): the task is not published at
-    all.
+    all. An issue's work whose base is no longer on the target branch, or
+    cannot be proved, is not published either (`displaced-base`,
+    `unproven-base`, also with `force`; see
+    [Displaced history](#displaced-history)).
   - a skipped task is written as a private `task.publish_skipped {reason,
     detail, step?}`, its `publish_error` says `Skipped (REASON): ...`, and it
     is not tried again by itself. `task_republish` publishes it (it answers
@@ -2191,7 +2194,7 @@ closed_at, review, checks, failing}`, null for a task without a pull request.
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?}` | Opens the task on the hub; nothing is written on GitHub unless `note` is given. The answer is `{repo, number, kind, role, task, opened, ...}`: `opened` false when a live task of that role at the same head was there (it gets what was given at once). The task's origin is `lead` from a lead token, `operator` from an operator token. A lead token says `why` (up to 500 characters: the request, event or draft revision the work answers); it is kept on the task (`task.why`) and said in its room. On an item with a draft, see Drafts: one writer at a time, its rounds, and a read role whose result at the current revision (on a pull request, its head) stands answers `already {task, verdict}` to the lead and opens nothing. A give is one task: a new head does not repeat it. `priority`, `requires` (see What a task requires), `instructions` (private), `context` and `scope` go to the task as it opens, or at once to a live one (see [Instructions and context](#instructions-and-context)); the answer carries `notes` when the instructions will be hard for an agent to use. `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
 | `item_withdraw {repo, number, role?}` | Cancels the item's live tasks (or those of `role`; a retrospective only when `role` names it) on the hub, and drops what was given for a task not yet open. A writer withdrawn on a draft's pull request is cancelled on the draft's issue. Nothing is written on GitHub. Returns `{repo, number, cancelled}` |
 | `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator, to answer people there. Team mentions, and every mention when there are more than three, are neutralised. Never to hold a merge: that is `pr_hold`, on the hub |
-| `item_merge {repo, number, method?, sha?, title?, message?, force?}` | Merges a pull request: `PUT pulls/N/merge`. `method` is `merge`, `squash` or `rebase`; by default `squash` if the repository allows it, else the first it allows. `sha` is the head the caller checked: refused if the branch moved since (the hub always sends the head it read, so a push in between fails too). Refused, with the reason, when the pull request is held on the hub (`pr_hold`: only an operator token's `force: true` merges past a hold, which the `action.item_merge` event records as `past_hold {by, by_kind, why, at}` and which then goes, with `pr.released {merged: true}`; a lead's `force` does not), a draft, closed, already merged, conflicting (`mergeable` false), or, unless `force: true`, its checks fail or have not finished: the base branch's required checks when GitHub names them to the App, otherwise every check at the head; a required check that has not reported counts as pending. GitHub's own refusals (a review required by branch protection, a method the repository forbids) come back as `GitHub answered 405: ...`. Returns `{merged, sha, message, method, checks {state, failing}, forced?, past_hold?, branch_deleted?}`; a merged `kinetic/task-N` branch in the same repository is deleted |
+| `item_merge {repo, number, method?, sha?, title?, message?, force?}` | Merges a pull request: `PUT pulls/N/merge`. `method` is `merge`, `squash` or `rebase`; by default `squash` if the repository allows it, else the first it allows. `sha` is the head the caller checked: refused if the branch moved since (the hub always sends the head it read, so a push in between fails too). Refused, with the reason, when the pull request is held on the hub (`pr_hold`: only an operator token's `force: true` merges past a hold, which the `action.item_merge` event records as `past_hold {by, by_kind, why, at}` and which then goes, with `pr.released {merged: true}`; a lead's `force` does not), a draft, closed, already merged, conflicting (`mergeable` false), or, unless `force: true`, its checks fail or have not finished: the base branch's required checks when GitHub names them to the App, otherwise every check at the head; a required check that has not reported counts as pending. With `force: true` too, an issue proposal of Kinetic's whose base is no longer on its target branch, or cannot be proved or checked, is refused (see [Displaced history](#displaced-history)). GitHub's own refusals (a review required by branch protection, a method the repository forbids) come back as `GitHub answered 405: ...`. Returns `{merged, sha, message, method, checks {state, failing}, forced?, past_hold?, branch_deleted?}`; a merged `kinetic/task-N` branch in the same repository is deleted |
 | `item_close {repo, number, comment?}`, `item_reopen {repo, number}` | Closes or reopens an issue or pull request. `comment` is posted first (signed as Kinetic's coordinator), once the item is known to be open. A merged pull request cannot be closed or reopened |
 | `item_review {repo, number, event, body?}` | Reviews a pull request as the App: `event` is `APPROVE`, `REQUEST_CHANGES` or `COMMENT`; `body` (signed, mentions neutralised) is required unless approving. GitHub refuses an approval of the App's own pull requests (`Can not approve your own pull request`), and the error says so; Kinetic's pull requests are reviewed by people or another App. Returns `{id, state, url}` |
 | `item_labels {repo, number, add?, remove?}` | Adds and removes any labels (names up to 50 characters, no commas; matched without case). GitHub creates a label added that the repository lacks. Adding only adds; removing sets the item's whole label list. Labels ask agents for nothing, `kinetic` ones included. Returns `{labels, added, removed}` |
@@ -3062,12 +3065,16 @@ published draft's pull request is in conflict when `pr.status` adds the
 as `draft_publish` would, with why "every required review approved revision
 N: review (task T)", and later revisions of a published draft the same way.
 `action.autopublish {repo, number, draft, revision, why, published,
-pull_url?, kind?, sha?, error?, by: {token: hub}}` records it; a publication
-GitHub refuses is said in the room to `@lead`. It does not publish a draft
-that is held (`draft_hold {repo, number, why}`, `draft_release {repo,
-number}`: number is the issue or its draft's pull request; kept on the hub
-like `pr_hold`, events `draft.held` and `draft.released`; a lead releases
-only a lead's hold), a draft whose rules require no review, the first
+pull_url?, kind?, sha?, error?, by: {token: hub}}` records it. A refusal is
+its `error`. It wakes the lead only for a first publication whose base is
+displaced or not provable ([Displaced history](#displaced-history)): the
+room's note of a later revision refused names `@lead` in its text alone, and
+that of a first publication's rejected patch does not.
+
+The hub does not publish a draft that is held (`draft_hold {repo, number,
+why}`, `draft_release {repo, number}`: number is the issue or its draft's
+pull request; kept on the hub like `pr_hold`, events `draft.held` and
+`draft.released`; a lead releases only a lead's hold), a draft whose rules require no review, the first
 publication of a draft marked as a consolidation (`draft_consolidate`, see
 Publishing), in a paused project, or where the project sets `autopublish:
 off` or the hub runs with `KINETIC_HUB_AUTOPUBLISH=off`. `draft.ready` says which: `autopublish: true`
@@ -3093,8 +3100,9 @@ role, verdict, event, url?, already?, error?}`.
 branch) is `ready_to_merge`, the hub reads its status again and merges it as
 `item_merge` would (squash where allowed, pinned to the head it checked),
 recorded as `action.automerge {repo, number, head, method, sha, by: {token:
-hub}}`, once per head; an `error` is said in the room to `@lead`. Auto-merge
-skips people's pull requests and those with a hold or any other blocker.
+hub}}`, once per head; an `error` is also said in the room, in a note that
+names `@lead` in its text but does not wake it. Auto-merge skips people's
+pull requests and those with a hold or any other blocker.
 
 If the fresh status check finds a blocker, the hub records the change in
 `pr.status`, not a merge attempt. Even if only that check saw the blocker,
@@ -3107,6 +3115,15 @@ request isn't held (#174). If any check stops it, the hub sends no merge
 request and records no `action.automerge`. Re-enabling auto-merge or resuming
 the project alone doesn't trigger a merge. A later `pr.status` change to
 ready can. These checks can't recall a request already sent to GitHub.
+
+When GitHub does not answer whether an issue proposal's base is still on its
+target branch, or the target changes while that is checked ([Displaced
+history](#displaced-history)), the hub sends no merge request and records no
+`action.automerge` either: that head's attempt is not used. The lead is woken
+by a message in the room and may merge it with `item_merge`, which checks
+again; the hub tries again when `pr.status` next changes to ready. A base that
+is displaced or cannot be proved is an `error`, as above, and does use the
+attempt.
 
 **The lead's merges.** Two independent operator settings default to off. A lead token may merge,
 approve or close other people's pull requests only with `lead_merges_people_prs: on`.
@@ -3376,6 +3393,134 @@ The draft's room is its issue's room, `#owner/repo/N` (see [Rooms and
 approvals](#rooms-and-approvals)): an open draft with a revision not yet
 published keeps it active, and the rounds question (to `@operators` and
 `@maintainers`) is on their "Needs you".
+
+### Displaced history
+
+An issue proposal is a commit on its target branch as that was when the work
+started. When the target is then rewritten (force-pushed with another
+history) or rolled back past that commit, the proposal still carries the old
+history: it can merge without a conflict and bring back what the rewrite
+removed. The hub therefore checks the proposal's base before it publishes,
+revises or merges it. Work that is only behind the target goes on as ever.
+
+**What is checked.** Kinetic's own records, never the pull request's tip or
+the draft's current base alone (a round that brings a draft up to its base
+moves that, while the branch keeps the old parent):
+
+- the commit the publishing task started from (its `ref`), and the base of
+  every revision published since, must each be the target branch's head or an
+  ancestor of it;
+- the first commit Kinetic published must have that `ref` as its only parent
+  (a branch, a prepared commit or a pull request an earlier try left, too).
+  Where the hub did not record that commit (published before 1.2.0), it is
+  the oldest commit of the pull request.
+
+A pull request is Kinetic's by its branch (`kinetic/task-N` in the repository
+itself) and that task's record. When the repository was renamed or moved
+since, the task keeps the old name: the hub cannot tell its records from
+another repository's, and refuses the merge as not provable. Only a person's
+pull request, without Kinetic's marker, whose branch has the name of a task of
+another project the hub still works on, counts as that person's.
+
+**When.** For the first publication: before anything is written, again once
+the commit is built, and before the pull request opens. For a later revision:
+before its commit is built and again after, ahead of the last reads of the
+pull request and its branch. For `item_merge` and auto-merge: after the
+checks, before the merge request. A pull request whose target branch is
+changed after its bases were checked is neither pushed to nor merged: the
+last read of it compares the target too. `force` goes past none of these. Pull
+requests of other people, of tasks this hub has no record of and of pull
+request tasks are not checked.
+
+| GitHub says of the base and the target's head | The hub |
+| --- | --- |
+| `ahead`, `identical` | goes on |
+| `behind` (rolled back), `diverged`, or no common ancestor | refuses: the base *is no longer on* the target (*is not on* it, when the pull request was given another target). No timer tries it again (`displaced-base` for a first publication) |
+| it does not know the base; or the saved base is missing, is a branch name (GitHub could not be read when the task opened) or is not the first commit's parent | refuses: Kinetic *cannot prove which history this work is based on*. No timer tries it again (`unproven-base`) |
+| nothing, an error (403, 429, 5xx), or the target cannot be read | writes nothing: *could not check*. The same step may be tried again at the same head: a first publication by its timer, a revision with `draft_publish`, a merge with `item_merge` |
+
+How the lead hears of it:
+
+- A message for the lead (`for`, so it wakes): once for a first publication
+  refused as displaced or not provable when nobody asked for that try (the
+  hub's own, or a retry by its timer or at start, whoever asked first); and
+  for an auto-merge stopped because the base could not be checked or the
+  target changed, once each time the pull request became ready.
+- The `error` of `action.autopublish` (a later revision the hub publishes by
+  itself, refused or not checked) or of `action.automerge` (a base displaced or
+  not provable). The room's note names `@lead` in its text but is not
+  addressed to it and wakes nobody.
+- The answer, and no message, when the lead or an operator asked for that
+  publication or merge.
+
+A refused first publication shows in `draft_status` as the blocker
+`publish-refused`: the draft is not ready, and the hub does not publish it by
+itself, until `draft_publish`, which that blocker does not stop, tries it
+again. A refusal keeps everything: the patch, the draft and its revisions, the
+branch, the pull request. The hub rebases, closes, rewrites and deletes
+nothing. A commit already built stays unreferenced on GitHub, and a target
+rewritten between the creation of the branch and the opening of the pull
+request leaves that branch without one.
+
+**What a maintainer can do** with refused work:
+
+- *The rewrite was a mistake*: put the old history back on the target branch.
+  Then `draft_publish` publishes the same revision, and `item_merge` merges.
+- *The rewrite stays and the work is still wanted*: read the patch of the
+  task that wrote the revision (`draft_status` names it, `task_patch_read`
+  gives the patch whole), apply it by hand to the new target, check that it
+  brings back nothing that was removed, and open a pull request of your own.
+  Or start over: closing the draft's pull request, or the issue while the
+  draft is unpublished, closes the draft; the issue (reopened) given again
+  starts from the new target.
+- *An unpublished draft conflicts with the new target*: the ordinary conflict
+  round (`draft-conflict`) may bring it there. The hub looks for a conflict
+  when a pull request merges in the project, when the draft has a new revision
+  and as it starts, not when the target is rewritten. The revision that round
+  makes is a commit on the new target's head, so its base passes. That proves
+  its history, not its content: the round starts from the old patch, which may
+  bring removed lines or files back, so check its diff against what the
+  rewrite removed. A draft that does not conflict gets no such round and stays
+  refused, and a published one stays refused after it: its branch keeps the
+  old parent.
+- *The pull request was rebased by hand*, someone pushed on the branch before
+  the hub had recorded its pull request, the repository was renamed, or the
+  base cannot be proved otherwise: the hub still refuses it, as its records do
+  not match. Review its history and merge it on GitHub, or open a new pull
+  request.
+
+**Limits.**
+
+- The checks and the writes are separate calls, and GitHub's API takes no
+  expected target head: its merge request pins only the pull request's head
+  (`sha`), its ref update not even that. A target rewritten after the last
+  comparison and before the write is not seen, nor is a pull request given
+  another target after its last read. The window is a few calls, each of
+  which may first wait for a new installation token.
+- A pull request merged on GitHub itself (its button, its own auto-merge, a
+  merge queue, another tool) does not go through the hub and is not checked.
+  Around a planned rewrite, stop such merges on GitHub too (branch
+  protection): pausing the project on the hub does not.
+- What others merge into a proposal's branch on GitHub is not checked: only
+  the bases Kinetic recorded are. After GitHub's "Update branch", or a push of
+  a merge, the branch holds a later commit of the target. When the target is
+  then rolled back past that commit but not past the recorded bases,
+  `item_merge` and auto-merge accept the proposal, and it brings the
+  rolled-back commits back.
+- So passing these checks does not make a recovery clean. After a rewrite or a
+  rollback, before merges go on, look at the commits of every open proposal,
+  and of every pull request merged on GitHub itself since: `git log
+  TARGET..HEAD` (the new target, or the target just before that merge, and the
+  pull request's head) lists all it brings. Any commit there that is not the
+  proposal's own work, and what a merge commit brought in (`--merges` shows
+  them), may be the old history.
+- `pr_status` does not show it: a displaced proposal can read
+  `ready_to_merge` until a merge is refused.
+- Commits a tool adds to a published branch (`draft_credit`,
+  `draft_breaking`, corrections) change no base and are not checked; the
+  merge is.
+- A target branch whose name has a `#` or `%` cannot be looked up, and counts
+  as not provable.
 
 ### Reviews and checks on a draft's pull request
 

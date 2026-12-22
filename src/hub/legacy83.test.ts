@@ -158,7 +158,13 @@ for(const receipt of ['legacy pull','pending correction','new correction','exist
   db.update('task',{id:2},{attempts:1});
   if(receipt.includes('issue'))db.update('task',{id:2},{kind:'issue',target:'main'});
   if(!['legacy pull','existing issue pull'].includes(receipt))items.pop();
-  if(receipt==='existing issue branch')gh.refs.set(`${repo} ${branchName(2)}`,p.coord.task(2)!.ref);
+  if(receipt.startsWith('existing issue')){
+   // What an earlier attempt left has a commit of its own on the task's ref, as Kinetic writes it.
+   const base=p.coord.task(2)!.ref,made='e'.repeat(40);
+   gh.commits.set(made,{...gh.commits.get(base)!,parents:[base],message:'An earlier attempt'});
+   if(receipt==='existing issue branch')gh.refs.set(`${repo} ${branchName(2)}`,made);
+   else items[1]!.pr!.head=made;
+  }
   if(receipt==='pending correction'){
    gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/`,status:502,times:1};
    await p.publish(2,'first');
