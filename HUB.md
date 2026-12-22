@@ -2571,7 +2571,25 @@ request it waits for has to merge: one closed without merging lets it go
 nowhere, the step is kept `refused` and the lead is told. Without
 `after` or explicit item conditions it is given at once. A step whose item closes first is cancelled
 (`plan.cancelled`); one `item_give` refuses when it is due is kept,
-`refused` with why, and the lead is told in the item's room. The backlog
+`refused` with why, and the lead is told in the item's room. So is a read
+step (review, verify, ...) planned with a lead token whose result already
+stands at the draft's revision or the pull request's head when it is due,
+even one that finished while the hub read GitHub for it: nothing opens, the
+step is never `opened` with that older task, and its detail names the task,
+its verdict and the revision or head. A step planned with an operator token
+opens a new task there, as an operator's `item_give` does. A task of the
+role still live when the step is due is joined: the step is `opened` with
+it, and what waits for the step waits until it is done. A direct
+`item_give` still answers `already`. A refused step holds what waits for it
+until it is cancelled: only `plan_cancel` on the refused step releases
+that, with the result that stands. Planning the step again does not: the
+new step is refused again at the same revision or head, and one that opens
+at a new one is not what the others wait for. For a fresh result instead,
+at a new revision or head: plan the fresh step, `link {from: <its plan>,
+to: <each step that waited>, kind: blocks}`, check with `plans` that each
+lists it in `waits_for`, and only then cancel the refused step; what waits
+goes once the fresh step's task is done. Steps wrongly recorded `opened`
+with an older task before this was so are not repaired. The backlog
 accounts for an item with a planned step as `planned`. `plans {repo?,
 number?, state?}` lists them with what holds each back (`waits_for`),
 `plan_cancel {plan, why}` takes one back, and `graph` shows them (`part-of`
