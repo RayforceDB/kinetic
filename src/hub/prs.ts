@@ -1,5 +1,5 @@
 import {verdictOf,type Coordinator,type Task} from './coordinator';
-import {ItemsError,type ProjectItems} from './project-items';
+import {ItemsError,kineticMain,type ProjectItems} from './project-items';
 import {isWriter,writerAtHead,type Rules} from './rules';
 import type {Emit,HubEvent,Store} from './store';
 import {scopeStored} from './scope';
@@ -155,7 +155,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   }
   const running=tasks.filter(t=>live.includes(t.state)).map(t=>({role:t.role,task:String(t.id),state:t.state==='open'?'queued':t.state==='assigned'?'running':'waiting',by:t.state==='open'?null:by(t.id),current:t.ref===head}));
   // GitHub: checks at the head, reviews, dependencies.
-  const gate=head&&state==='open'?await need().gate(repo,head,baseRef??''):null;
+  const gate=state==='open'&&(head||kineticMain(repo,baseRef))?await need().gate(repo,head??'',baseRef??''):null;
   const reviewsRaw=await get(repo,`/pulls/${number}/reviews?per_page=100`);
   if(strict&&(!Array.isArray(reviewsRaw)||reviewsRaw.length>=100||reviewsRaw.some(x=>
     typeof x?.user?.login!=='string'||!x.user.login||typeof x.state!=='string'||
