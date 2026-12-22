@@ -3,6 +3,24 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.11.20
+
+- **Auto-merge notices when checks recover (#173, #175).** If the hub's
+  fresh check finds a blocker, the next change back to ready can trigger
+  auto-merge at the same head. Before sending the merge request, the hub
+  rechecks that auto-merge is on, the project is active and the pull
+  request isn't held.
+
+- **Operators can review a metadata-only commit on a draft branch (#171,
+  #177).** The board shows the full commit message. An operator can record
+  why they accept a single eligible commit with the same tree as the last
+  published head. Acknowledgment doesn't publish. When the lead publishes
+  the newer revision, the hub rechecks the commit just before updating the
+  branch.
+
+- **The auto-merge test waits for status checks after holding and releasing
+  a pull request (#170).** This fixes an intermittent test failure.
+
 ## 1.11.19
 
 - **A new agent gets its bearings after a disconnect.** An updated node puts
