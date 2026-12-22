@@ -65,6 +65,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   `deferred-overlap` too, which a read on the published pull request used
   to tell again and which now skips a public head that moved. See HUB.md,
   Lead actions.
+- **`lead_actions` keeps a refused planned step while steps on its item
+  still wait for it (#189).** A planned step on an item hid every
+  taskless action there, including the `plan-refused` of the step it
+  waited for, so the lead saw nothing while the dependent stayed stuck.
+  A later plan or top-level task of the same role also cleared the
+  refusal, although only `plan_cancel` releases what waits. Now the
+  refusal stays listed, under the same episode across restarts and with
+  no further room note, while a planned step has a `blocks` edge from
+  it; live work on the item still hides it until that work ends. Other
+  reasons on a planned item stay hidden, and dispatch is unchanged.
 
 ## 1.11.21
 
