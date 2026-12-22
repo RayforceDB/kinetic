@@ -391,17 +391,27 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  // is the newest check that compared its result with pr_state, whether it then wrote or found nothing
  // changed. A check that fails settles nothing, so an older one still running may record its result,
  // which is no older than what pr_state holds. The entry lives while checks of it run and is dropped
- // with the last, so nothing is kept per pull request between checks.
+ // with the last, so nothing is kept per pull request between checks. `newest` is what the check that settled
+ // last read: an overtaken one resolves to it, never to its own older read.
  let started=0;
- const order=new Map<string,{running:number,settled:number}>();
+ type Order={running:number,settled:number,newest?:PrStatus};
+ const order=new Map<string,Order>();
  // The checks running now, to wait for (tests, which cannot otherwise see a check soon() started end).
  const runs=new Set<Promise<unknown>>();
  async function idle(){while(runs.size)await Promise.allSettled([...runs])}
- function check(repo:string,number:number){
+ const check=(repo:string,number:number)=>observe(repo,number).then(x=>x.told);
+ // A check for a caller that acts on the status (auto-merge): what it saw is recorded and told like any other
+ // check's, so what it refused on is a change when it clears (#169).
+ const observed=(repo:string,number:number)=>observe(repo,number).then(x=>x.status);
+ function observe(repo:string,number:number){
   const k=key(repo,number),seq=++started;
-  const o=order.get(k)??{running:0,settled:0};
+  const o:Order=order.get(k)??{running:0,settled:0};
   o.running++;order.set(k,o);
-  const run=status(repo,number,true).then(s=>settle(o,seq,s));
+  const run=status(repo,number,true).then(s=>{
+   const told=settle(o,seq,s);
+   if(o.settled===seq)o.newest=s;
+   return {told,status:o.newest??s};
+  });
   const done=()=>{if(--o.running===0)order.delete(k);runs.delete(run)};
   runs.add(run);run.then(done,done);
   return run;
@@ -510,7 +520,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  return {
   // Bypass the display cache and fail closed on incomplete review or dependency reads.
   forMerge:(repo:string,number:number)=>compute(repo,number,true),
-  get:status,list,check,idle,hold,release,held:holdOf,
+  get:status,list,check,observed,idle,hold,release,held:holdOf,
   stop(){stopped=true;for(const t of timers.values())clearTimeout(t);timers.clear()},
  };
 }
