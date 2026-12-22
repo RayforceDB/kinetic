@@ -1,9 +1,9 @@
 import {afterEach,beforeEach,expect,test,spyOn} from 'bun:test';
 import {Rdb} from './rdb';
-import {existsSync,linkSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,linkSync,mkdirSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {taskScratch} from './scratch';
-import {assignment,fixtureRepo} from './fixtures';
+import {assignment,fixtureDir,fixtureRepo} from './fixtures';
 import {runAgent} from './agent-run';
 
 let state:string,db:Rdb,scratch:ReturnType<typeof taskScratch>;
@@ -12,7 +12,7 @@ const previousAuto=process.env.KINETIC_AUTO_CLEANUP;
 const linux=test.skipIf(process.platform!=='linux');
 beforeEach(()=>{
  delete process.env.KINETIC_AUTO_CLEANUP;
- state=mkdtempSync(join(import.meta.dir,'.scratch-test-'));
+ state=fixtureDir('kinetic-scratch-test-');
  process.env.KINETIC_ALLOW_CLEANUP='1';
  db=new Rdb();scratch=taskScratch(db,state);
 });
