@@ -3,6 +3,26 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **A planned read step no longer reuses an old result to report itself
+  opened (#185).** If a review or verify was already done at the draft's
+  revision or the pull request's head when its planned step came due, the
+  hub marked the step `opened` with that older task. The step after it
+  then ran as though a fresh review had happened. Now the hub opens
+  nothing and marks the step `refused`, naming the task, its verdict and
+  the revision or head. Steps planned after it stay planned, and the lead
+  gets one private note. Only cancelling the refused step (`plan_cancel`)
+  releases what waits for it, with the result that stands; planning the
+  step again does not. For a fresh result at a new revision or head, plan
+  it, link it (`blocks`) to each step that waited, check `plans`, then
+  cancel the refused step. This applies to steps planned with a lead
+  token; one planned with an operator token opens a new task, as an
+  operator's `item_give` does. A direct `item_give` still answers
+  `already`. A review still running when the step comes due is joined as
+  before. Steps already recorded `opened` with an older task before this
+  release are not repaired, nor are the steps they released.
+
 ## 1.11.21
 
 - **The hub checks for rewritten history before publishing or merging
