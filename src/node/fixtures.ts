@@ -1,8 +1,18 @@
-import {mkdirSync,writeFileSync,chmodSync} from 'node:fs';
-import {join} from 'node:path';
+import {mkdirSync,mkdtempSync,realpathSync,writeFileSync,chmodSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {isAbsolute,join,relative} from 'node:path';
 import type {TaskAssign} from '../shared/bus';
 // Test fixtures: a GitHub stand-in on disk, the fake agent CLIs and an assignment.
 const sh=(cmd:string[],cwd:string)=>{const r=Bun.spawnSync(cmd,{cwd,env:{...process.env,GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@t',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@t'}});if(r.exitCode)throw Error(r.stderr.toString());return r.stdout.toString().trim()};
+// A new private directory (0700) under TMPDIR, never inside the checkout: a test stopped before its
+// cleanup leaves nothing that the next workspace patch would capture. Its real path, since scratch
+// refuses a state reached through a symlinked component. The caller removes it.
+const checkout=realpathSync(join(import.meta.dir,'..','..'));
+export function fixtureDir(prefix:string){
+ const parent=realpathSync(tmpdir()),rel=relative(checkout,parent);
+ if(!(rel==='..'||rel.startsWith('../')||isAbsolute(rel)))throw Error(`TMPDIR is inside the checkout: ${parent}`);
+ return mkdtempSync(join(parent,prefix));
+}
 // A GitHub stand-in: repositories at <root>/git/OWNER/NAME, with a pull request head.
 export function fixtureRepo(base:string){
  const repo=join(base,'git','octo','demo');mkdirSync(repo,{recursive:true});

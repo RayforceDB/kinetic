@@ -1,11 +1,11 @@
 import {beforeEach,afterEach,test,expect} from 'bun:test';
 import {Rdb} from './rdb';
-import {existsSync,mkdirSync,mkdtempSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {isResources,managedTempLimit} from '../shared/resources';
 import {resources} from './resources';
 import {taskScratch} from './scratch';
-import {assignment,fixtureRepo} from './fixtures';
+import {assignment,fixtureDir,fixtureRepo} from './fixtures';
 import {runAgent} from './agent-run';
 
 let state:string,root:string,db:Rdb,scratch:ReturnType<typeof taskScratch>;
@@ -14,7 +14,7 @@ const allow=process.env.KINETIC_ALLOW_CLEANUP,auto=process.env.KINETIC_AUTO_CLEA
 const sample=()=>resources(state,{state,db});
 beforeEach(()=>{
  process.env.KINETIC_ALLOW_CLEANUP='1';delete process.env.KINETIC_AUTO_CLEANUP;
- state=mkdtempSync(join(import.meta.dir,'.counts-'));root=join(state,'task-temp-v1');
+ state=fixtureDir('kinetic-counts-');root=join(state,'task-temp-v1');
  db=new Rdb();scratch=taskScratch(db,state);
 });
 afterEach(()=>{

@@ -1,15 +1,15 @@
 import {expect,test} from 'bun:test';
 import {Rdb} from './rdb';
 import {generateKeyPairSync} from 'node:crypto';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {notify,PROTOCOL,reply,request} from '../shared/bus';
-import {assignment,fixtureRepo} from './fixtures';
+import {assignment,fixtureDir,fixtureRepo} from './fixtures';
 import {startNode} from './node';
 import {writeSettings} from './settings';
 
 test.skipIf(process.platform!=='linux')('one slot: queued assignment waits through sliced sealing without a yield',async()=>{
- const state=mkdtempSync(join(import.meta.dir,'.schedule-')),db=new Rdb();
+ const state=fixtureDir('kinetic-schedule-'),db=new Rdb();
  const {gitBase}=fixtureRepo(state),bin=join(state,'agent');
  writeFileSync(bin,`#!/bin/sh
 cat >/dev/null

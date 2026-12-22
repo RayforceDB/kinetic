@@ -1,12 +1,12 @@
 import {expect,test} from 'bun:test';
 import {Rdb} from './rdb';
 import {generateKeyPairSync} from 'node:crypto';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {codes,fail,notify,PROTOCOL,reply} from '../shared/bus';
 import {runAgent} from './agent-run';
 import {busClient} from './bus-client';
-import {assignment,fixtureRepo} from './fixtures';
+import {assignment,fixtureDir,fixtureRepo} from './fixtures';
 import {outbox} from './outbox';
 
 // No server or network. Drive the real outbox and response parser by hand.
@@ -51,7 +51,7 @@ test('disconnect and offline enqueue preserve delivery but forfeit sealing',asyn
  }finally{t.close()}
 });
 test('stop while awaiting task.done revokes scratch completion even with a late ACK',async()=>{
- const state=mkdtempSync(join(import.meta.dir,'.ack-test-')),t=fixture();
+ const state=fixtureDir('kinetic-ack-test-'),t=fixture();
  try{
   const {gitBase}=fixtureRepo(state),bin=join(state,'fake');
   writeFileSync(bin,`#!/bin/sh
@@ -76,7 +76,7 @@ test('silence expires only the receipt, not the durable report',async()=>{
  }finally{t.close()}
 },8000);
 test('a confirmed run waits for asynchronous scratch completion',async()=>{
- const state=mkdtempSync(join(import.meta.dir,'.ack-test-'));
+ const state=fixtureDir('kinetic-ack-test-');
  try{
   const {gitBase}=fixtureRepo(state),bin=join(state,'fake');
   writeFileSync(bin,`#!/bin/sh
