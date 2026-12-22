@@ -1,10 +1,13 @@
-import {expect,test} from 'bun:test';
-import {existsSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {afterAll,expect,test} from 'bun:test';
+import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {hostUpdater} from './updater';
 
-const dir=()=>join(mkdtempSync(join(tmpdir(),'kinetic-updater-')),'update');
+// Each test's own directory, removed after the file: only the ones made here.
+const made:string[]=[];
+const dir=()=>{const d=mkdtempSync(join(tmpdir(),'kinetic-updater-'));made.push(d);return join(d,'update')};
+afterAll(()=>{for(const d of made)rmSync(d,{recursive:true,force:true})});
 
 test('without a status from the host updater the hub reports itself idle and names a newer release',()=>{
  const u=hostUpdater({dir:dir(),current:'1.1.0',latest:()=>'1.1.2'});

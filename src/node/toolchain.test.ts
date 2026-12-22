@@ -1,12 +1,15 @@
-import {test,expect} from 'bun:test';
-import {chmodSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {test,expect,afterAll} from 'bun:test';
+import {chmodSync,mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {detectTools,readPackages,restorePackages,toolchainEnv} from './toolchain';
 import {agentEnv} from './harness';
 import {buildPrompt,toolchainNote} from './agent-run';
 
-const dir=()=>mkdtempSync(join(tmpdir(),'kinetic-tc-'));
+// Each test's own directory, removed after the file: only the ones made here.
+const made:string[]=[];
+const dir=()=>{const d=mkdtempSync(join(tmpdir(),'kinetic-tc-'));made.push(d);return d};
+afterAll(()=>{for(const d of made)rmSync(d,{recursive:true,force:true})});
 function fake(bin:string,name:string,script:string){writeFileSync(join(bin,name),`#!/bin/sh\n${script}\n`);chmodSync(join(bin,name),0o755)}
 
 test('tool caches and user-space toolchains live in ~/.kinetic, their bin directories first on PATH',()=>{
