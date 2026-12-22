@@ -15,7 +15,7 @@ import {createRoom,itemOf,itemRoom,RoomError,roomOfTask,toMessage,type Message,t
 import type {HubEvent,Store} from './store';
 import {ci,lt,oneOf,type Where} from './rdb';
 import {createTokenLogged,mute,revokeTokenLogged,scopeOf,setTokenGithubLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
-import {ItemsError,type ItemState,type ProjectItems} from './project-items';
+import {ItemsError,kineticJobs,type ItemState,type ProjectItems} from './project-items';
 import {checkInstructions,contextArg,ContextError,resolveContext} from './context';
 import type {ContextEntry} from '../shared/context';
 import type {Capacity} from './capacity';
@@ -583,7 +583,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(h?.held&&!(operator&&a.force===true))
      throw new ToolError(`${h.repo}#${number} is held on the hub by ${h.held.by} (${h.held.by_kind}): ${h.held.why}. Settle that, then release it with pr_release${operator?', or pass force: true to merge past the hold (recorded)':' (a lead releases only what a lead held; force does not go past a hold)'}`);
     const done=await github(()=>items().merge(repo,number,{method:a.method,sha:a.sha,title:a.title,message:a.message,force:a.force===true,
-     ...own?{base:'main',author:own,expectedChecks:['Kinetic suite','Hub and node images build'],beforeMerge:()=>{
+     ...own?{base:'main',author:own,expectedChecks:kineticJobs,beforeMerge:()=>{
       if(prs().held(repo,number).held||!settingsOf(db,repo).lead_merges_own_prs||c.kind!=='brain'||
        !db.exists('token',{name:c.name,hash:c.tokenHash,revoked_at:null,github:own}))
        throw new ToolError('Self-merge held or permission changed');
