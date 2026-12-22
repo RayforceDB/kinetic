@@ -3,6 +3,21 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **A give on a pull request works at the head GitHub has, even before the
+  push's webhook arrives (#186).** A lead's `item_give` or planned step could
+  answer with a review of the previous head, or open new work there. The hub
+  now compares heads before reusing or opening anything. A push it finds this
+  way marks older results stale and fires the `pull_request.synchronize`
+  rules, once, whether or not the webhook follows. A slow answer from GitHub
+  never moves the head back.
+
+  If GitHub reports another head with the same or no `updated_at`, the hub
+  can't tell which is newer. It then refuses to reuse a finished result,
+  naming both heads. Give the item again after the webhook arrives. A planned
+  step refused this way stays refused, and what waits for it keeps waiting.
+
 ## 1.11.21
 
 - **The hub checks for rewritten history before publishing or merging

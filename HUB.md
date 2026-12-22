@@ -545,6 +545,28 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
   or Withdraw on the board) cancels its live tasks on the hub, and so does
   closing it.
 
+  **The head a give works at.** A give on a pull request reads it from GitHub
+  and compares its head with the one the hub knows, before it answers with an
+  earlier result (`already`), joins a live task or opens one. This holds for
+  every give: the lead's and operators', planned steps, the board and
+  auto-fill.
+  - GitHub's `updated_at` is newer: a push whose webhook has not come. The hub
+    records the new head and handles the push as start-up reconciliation
+    handles a missed one: results at older heads are marked stale, and once
+    the give is through, the rules on `pull_request.synchronize` open their
+    roles at the new head. The webhook, when it comes, opens nothing twice.
+  - It is older (a webhook came during the read): the hub's head stays, and
+    the work is there.
+  - It is the same second, or missing, and the heads differ: nothing says
+    which is newer. The hub's head stays. Where the lead's give would be
+    answered `already` with a result there, it is refused, naming both heads,
+    and nothing opens; give it again once the webhook has come. A planned
+    step is kept `refused`, and holds what waits for it as any refused step
+    does. Any other give works at the hub's head.
+
+  A known head without a time gives way to GitHub's answer. An answer without
+  a head, or that the pull request is closed, refuses the give.
+
   Labels ask for nothing. Since 1.5 the hub creates no labels, and a
   `labeled` or `unlabeled` webhook, for `kinetic` and `kinetic:ROLE` as for any
   other label, is recorded as an item event (`item.updated`) and opens or
@@ -3187,7 +3209,9 @@ pull request when the work is ready, and later only ready revisions of it.
   revision, now}`). One result per item, role and revision: `item_give`
   from the lead for a role whose result at the current revision stands
   answers `already {task, verdict, revision}` and opens nothing (on a pull
-  request, the same at its head). People and operator tokens may ask again.
+  request, the same at its head, as GitHub has it when the give reads it:
+  see [Projects join through the GitHub
+  App](#projects-join-through-the-github-app)). People and operator tokens may ask again.
 - **One writer at a time.** `item_give` refuses a writer while another
   writer role is live on the item, and a writer on a draft's pull request
   (the draft continues on the issue). A writer asked for on a draft's pull
