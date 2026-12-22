@@ -3206,7 +3206,54 @@ pull request when the work is ready, and later only ready revisions of it.
   writers after it; when someone pushed on top of it the newer revision is
   refused as above. A commit that is not on the branch (someone pushed
   instead of it), or that GitHub cannot compare, is not recorded and the
-  branch is not moved. Each publication is a private
+  branch is not moved.
+
+  One metadata-only commit someone pushed on that head (#166: a
+  maintainer's empty commit carrying a migration trailer) can be kept: an
+  operator signed in on the board checks the branch from the issue's room
+  (`draft.successor {repo, number}`, read from GitHub, nothing recorded)
+  and acknowledges it (`draft.successor_acknowledge {repo, number,
+  revision, parent, child, fingerprint, why}`, the preview's pins). Only a
+  published draft with a newer revision to publish, on its open, unmerged
+  pull request still on Kinetic's branch, whose ref and pull request head
+  are both the commit, qualify; the commit must have exactly one parent,
+  `pushed_sha`, and the same tree. Its message may close only the draft's
+  own issue (`#N`, `owner/repo#N`, `GH-N` or a link), and only when the
+  draft closes it (not partial work); its `Co-authored-by` lines may
+  credit only the draft's expected writers (its revisions' writers,
+  inherited and recorded credit); any `BREAKING CHANGE` text must be a
+  trailer line of its own (`BREAKING CHANGE: ` or `BREAKING-CHANGE: `)
+  saying exactly one of the draft's migration notes, with no line
+  continuing it, and a `!` after the subject's type needs the draft to
+  have migration notes. On Rayforce `dev` the revision's squash footer is
+  checked on top of the commit at the preview already, as publication
+  checks it. A changed tree, a merge, more than one commit, a closed or
+  merged pull request, another head ref, a ref or head other than the
+  pins, a pending push (`pending_sha`) or a prepared
+  `draft_credit`/`draft_breaking` commit not recorded as pushed are
+  refused, nothing recorded (if that write landed, its tool run again
+  records it; if someone's commit is there instead, the tool refuses too
+  and a person decides: moving the branch back drops that commit). The
+  acknowledgment waits for the draft's other writes (draft_publish,
+  draft_credit, draft_breaking) and checks Kinetic's own writes again when
+  it records; a new revision, another head or any other change since the
+  preview is refused as stale. Anyone else (anonymous, a maintainer, a
+  node, a token) is refused. The acknowledgment is a private
+  `draft.successor_acknowledged {revision, task, pull_url, branch, parent,
+  child, tree, fingerprint, why, by}`, the `action.draft_successor` audit
+  (`via: "board"`) and a note in the issue's room to `@lead`, in one
+  write; the same again answers `already`. It writes nothing to GitHub,
+  publishes nothing and leaves `pushed_sha` as it is. Only the lead's own
+  `draft_publish` of that very revision, with the branch still at that
+  commit, uses it, even where autopublish is on: the hub never publishes
+  on top of it by itself (at start, on a late approval or a released hold
+  its publication is refused, nothing pushed, and said to the lead). The
+  lead's `draft_publish` checks it all again (and every gate, as always)
+  and pushes the revision on top of it as a fast forward: the commit stays
+  in the branch's history, never rewritten, and `pushed_sha` becomes the
+  revision's own commit, so reviews and checks count at its head. Without
+  a matching acknowledgment (another revision, the branch moved since) the
+  refusal is as before. Each publication is a private
   `draft.publishing {revision, task, why, by}` and `draft.published
   {revision, url, kind: pull_request | commit, sha?}`, and is said in the
   draft's room with its `why`. A draft's pull request fires no pull request
