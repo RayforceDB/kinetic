@@ -180,7 +180,10 @@ socket that misses two pings is closed. A closed socket is the event
   `Coordinator.open`), reading GitHub only for the item, its head or the
   default branch's commit: maintainers and operators on the board
   (`project.give`), the lead and operator tokens (`item_give`, gated by
-  `drafts.gate`). Pipeline rules open their roles on webhooks and on events
+  `drafts.gate`). A pull request's head as read is first reconciled with the
+  stored one (`github-events.ts` `seen`), so the gate and the coordinator
+  compare with the same head, and a push found this way is replayed for the
+  rules. Pipeline rules open their roles on webhooks and on events
   (`rules.ts`); the hub opens fix rounds from GitHub (`pull-rounds.ts`) and
   retrospectives. Each task records its `origin` (`lead`, `operator`,
   `maintainer`, `rule`, or `label-legacy` for a task a label opened before

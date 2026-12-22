@@ -255,6 +255,16 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    const row=known(repo,pr.number),at=updatedAt(pr);
    return !!row?.head&&row.head_at!==null&&at!==null&&(at<row.head_at||(at===row.head_at&&pr.head?.sha!==row.head));
   },
+  // How a pull request as the API returned it stands to the head the hub knows. unknown: another head, with
+  // GitHub's updated_at missing or in the same second as the known head's, so nothing says which is newer.
+  // A known head without a time (nothing to compare with) gives way, as in keep.
+  order(repo:string,pr:Record<string,any>):'same'|'newer'|'older'|'unknown'{
+   const row=known(repo,pr.number),at=updatedAt(pr);
+   if(row?.head&&row.head===pr.head?.sha)return 'same';
+   if(!row?.head||row.head_at===null)return 'newer';
+   if(at===null||!Number.isFinite(at)||at===row.head_at)return 'unknown';
+   return at>row.head_at?'newer':'older';
+  },
   // A pull request as the API returned it (reconciling, or one Kinetic just opened): recorded like a
   // webhook, but its head never replaces one learned at the same time or later. Returns the head to use.
   observe(repo:string,pr:Record<string,any>):string|null{

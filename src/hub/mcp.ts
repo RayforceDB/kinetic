@@ -477,17 +477,20 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const origin=c.kind==='brain'&&c.scope==='operator'?'operator':'lead';
     // A writer on a draft in conflict starts on the newer base with the draft merged into it, told what conflicts.
     const start=isWriter(role)?await options.startOf?.(repo,number)??null:null;
-    const given=await github(()=>items().give(repo,number,role,(kind,name)=>{
+    const given=await github(()=>items().give(repo,number,role,(kind,name,unordered)=>{
      if(c.kind==='brain'&&c.plan)plansApi.check(c.plan);
      // The draft's word first (drafts.ts): one writer per item, its rounds, one result per revision.
      if(options.drafts&&c.kind==='brain'){
       const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='lead',operator:c.scope==='operator',name:c.name,trivial});
       if(g&&'refuse' in g){refused=g.kind;throw new ToolError(g.refuse)}
+      if(g&&'already' in g&&unordered)throw new ToolError(`${unordered}. The ${name} result there (task ${g.already.task}) is not given as the answer, and nothing opened. Once the push's webhook has come, a give works at its head`);
       if(g&&'already' in g)throw new Already(g.already);
      }
      if(scope!==undefined&&kind!=='issue')throw new ToolError('scope is for work on an issue: a pull request\'s writer follows up on it either way');
      // A live task of the role takes what is given at once; otherwise the task opening next takes it (coordinator.open).
-     const t=coord.liveTasks(repo,number).find(t=>t.role===role);
+     // Not one at a head the pull request has moved past: the task that replaces it takes them.
+     const head=kind==='pr'?coord.currentHead(repo,number):null;
+     const t=coord.liveTasks(repo,number).find(t=>t.role===role&&(!head||t.ref===head));
      live=t?.id;
      if(why!==undefined){
       if(t){coord.explain(t.id,why,by(c));whyAt={task:String(t.id)}}

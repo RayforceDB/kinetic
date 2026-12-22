@@ -6,7 +6,7 @@ import {readText} from './http';
 import {applyRepos,dropInstallation,isPaused,listProjects,syncProjects,type ProjectsDefault} from './registry';
 import {ITEM_EVENTS,itemEvents} from './item-events';
 import type {Store} from './store';
-import {ci,notNull,oneOf} from './rdb';
+import {ci,ne,notNull,oneOf} from './rdb';
 import {isReview,type Rules,type RuleItem} from './rules';
 
 // What GitHub tells the hub: the GitHub App's webhooks, verified with the webhook
@@ -245,6 +245,28 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   log({level:'info',job:'reconcile',repo,number:pr.number,head,moved:true,opened});
   return opened;
  }
+ // An open pull request a give just read from GitHub (project-items.ts): the head its work is for. A newer
+ // head than the hub knew is a push whose webhook has not come, and may never: it is recorded, and handled
+ // as missedPush would, since the start-up scan sees no moved head after this. Results at older heads are
+ // stale at once; the synchronize rules open their roles in a later turn of the event loop, so after the
+ // give's own task (give awaits nothing between this and its opening), and the webhook, when it comes,
+ // opens nothing twice. An older answer (a webhook came first, a replica behind) changes nothing.
+ // unordered: GitHub answers another head and nothing says which is newer (item-events.ts, order). The
+ // known head is kept, and no finished result there may be cited as the pull request's.
+ function seen(repo:string,pr:Record<string,any>):{head:string|null,unordered?:string}{
+  const number=pr.number as number,head=String(pr.head.sha),order=items.order(repo,pr),was=items.head(repo,number);
+  if(order==='unknown')return {head:was,unordered:`${repo}#${number}: the hub knows head ${was}, GitHub answered ${head}, and nothing says which is newer (updated_at is ${typeof pr.updated_at==='string'?'the same':'missing'})`};
+  if(order!=='newer')return {head:was};
+  items.observe(repo,pr);
+  rules?.headMoved(repo,number,head);
+  // The first sight of a pull request is no push, unless Kinetic worked on it at another head.
+  if(was||db.exists('task',{repo:ci(repo),number,kind:'pr',parent:null,ref:ne(head)}))setTimeout(()=>{
+   ruleEvent('pr','synchronize',{},pr,repo,()=>items.head(repo,number)===head)
+    .then(ruled=>log({level:'info',job:'give',repo,number,head,moved:true,result:ruled}))
+    .catch(e=>log({level:'error',job:'give',repo,number,head,error:String((e as Error)?.message??e).slice(0,300)}));
+  },0);
+  return {head};
+ }
  // Checks a project's live tasks against GitHub once (start-up, a project turned on): a task whose item
  // is gone, was transferred or closed while the hub was down is cancelled, and a pull request that got a
  // new head meanwhile is replayed (missedPush), as is an open pull request Kinetic finished work on.
@@ -345,5 +367,6 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    return {projects:sync.active,added:sync.added.length,removed:sync.removed.length,opened,cancelled,failed};
   },
   reconcileProject,
+  seen,
  };
 }

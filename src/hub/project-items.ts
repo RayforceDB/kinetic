@@ -44,7 +44,10 @@ export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Poste
 export type Giving={handoff?:<T extends {id:number}>(open:()=>T)=>T,origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
 export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
  // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
- coord?:Pick<Coordinator,'open'|'cancelItem'|'currentHead'|'instruct'|'setContext'>}={}){
+ coord?:Pick<Coordinator,'open'|'cancelItem'|'instruct'|'setContext'>,
+ // Reconciles an open pull request give just read with what the hub knows, and says which head the work is for
+ // (github-events.ts, seen). unordered: why a result at that head cannot be cited as the pull request's.
+ seen?:(repo:string,pr:Record<string,any>)=>{head:string|null,unordered?:string}}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
  const cache=new Map<string,{items:Item[],at:number,truncated:boolean}>();
  const pending=new Map<string,Promise<{items:Item[],at:number,truncated:boolean}>>();
@@ -198,8 +201,9 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   // pull request, fix for an issue). GitHub is only read (the item, its head or the default branch's
   // commit); nothing is written there. A live task of the role at the same head is the answer
   // (created: false). before: called with the item's kind and role once the item is known to be open,
-  // before anything opens; it may throw to stop.
-  async give(repo:string,number:number,role?:string,before?:(kind:'pr'|'issue',role:string)=>void,how:Giving={origin:'operator'}){
+  // before anything opens; it may throw to stop. unordered: GitHub answered another head than the hub's and
+  // nothing says which is newer, so before must not answer with a result at the hub's.
+  async give(repo:string,number:number,role?:string,before?:(kind:'pr'|'issue',role:string,unordered?:string)=>void,how:Giving={origin:'operator'}){
    const p=project(repo);
    need();
    const coord=options.coord;
@@ -221,11 +225,18 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(i?.state!=='open')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
    const name=role??defaultRole[kind];
    if(role===undefined&&!roleExists(name,p.full_name))throw new ItemsError('invalid',`The default role for a ${kind==='pr'?'pull request':'issue'}, ${name}, is not defined`);
-   let o:Omit<Opening,'role'>|null;
+   let o:Omit<Opening,'role'>|null,unordered:string|undefined;
    if(kind==='pr'){
     const pr=await call(p.installation_id,'GET',`/repos/${p.full_name}/pulls/${number}`);
     if(pr.status!==200)throw new ItemsError('unavailable',`Could not read ${p.full_name}#${number}: GitHub answered ${pr.status}`);
+    // Paused or closed meanwhile: nothing opens, so the answer is not recorded either (a push it shows is left to the scan).
+    if(isPaused(db,p.full_name))throw new ItemsError('invalid',pausedText(p.full_name));
+    if((pr.body as any)?.state==='closed')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
     o=pullOpening(p.full_name,pr.body as Record<string,any>);
+    // From here to the opening nothing is awaited: before and the coordinator see the head this settles.
+    const at=o&&options.seen?.(p.full_name,pr.body as Record<string,any>);
+    if(o&&at?.head)o={...o,ref:at.head};
+    unordered=at?.unordered;
    }else{
     // The commit to start from: the default branch as it is now, so the final patch applies to a known commit.
     const r=await call(p.installation_id,'GET',`/repos/${p.full_name}`);
@@ -242,21 +253,13 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    const carry=carriedFor(db,p.full_name,number,name,kind==='pr'?{head:o.ref}:undefined);
    if(carry.length&&(how.context?.length??0)+carry.length>contextLimits.entries)
     throw new ItemsError('invalid',`${name} on #${number} is given ${carry.length===1?'task':'tasks'} ${carry.map(c=>c.task).join(', ')} (carried findings) as context; with yours that is more than ${contextLimits.entries} entries: give at most ${Math.max(0,contextLimits.entries-carry.length)}`);
-   before?.(kind,name);
+   before?.(kind,name,unordered);
    const opening:Opening={...o,role:name,origin:how.origin,...how.context?.length?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
    let opened:{id:number,created:boolean};
    const open=(o:Opening)=>how.handoff?how.handoff(()=>coord.open(o)):coord.open(o);
    try{opened=open(opening)}
-   catch(e){
-    if(!(e instanceof Refused))throw e;
-    // The hub already knows a newer head (a webhook came first): the work is for that head.
-    const head=kind==='pr'&&e.code==='stale'?coord.currentHead(p.full_name,number):null;
-    if(!head)throw new ItemsError(e.code==='not-found'?'not-found':'invalid',e.message);
-    try{opened=open({...opening,ref:head})}catch(e2){throw e2 instanceof Refused?new ItemsError('invalid',e2.message):e2}
-   }
-   // A newer head the hub knew (above): the findings as they stand there.
-   const ref=kind==='pr'?db.get<{ref:string}>('task',{id:opened.id},{cols:['ref']})?.ref:undefined;
-   handCarried(db,coord,opened.id,ref&&ref!==o.ref?carriedFor(db,p.full_name,number,name,{head:ref}):carry);
+   catch(e){throw e instanceof Refused?new ItemsError(e.code==='not-found'?'not-found':'invalid',e.message):e}
+   handCarried(db,coord,opened.id,carry);
    return {repo:p.full_name,number,kind,role:name,task:opened.id,created:opened.created||had!==opened.id};
   },
   // Ends the item's live tasks (or only those of role), on the hub; GitHub is not touched. A writer on a
