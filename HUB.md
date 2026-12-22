@@ -2417,7 +2417,10 @@ to answer, `detail` says when the hub gives it itself; `autofill-off`,
 `rule-off`, `no-free-slot`, `no-github`, `failed`) and `detail`. It is told when that
 starts and when it changes (free slots, takeable entries, those matched),
 like `hub.low` at most once every 30 seconds with the last change told
-after; `hub.used` says it stopped. The checks that tell
+after; `hub.used` says it stopped. An item given, decided on, asked about or
+held back while the hub was still reading for that check is left out, neither
+counted nor asked about; the others are told at once, matched to the slots
+free now. The checks that tell
 `hub.idle` and `hub.low` tell it, and a new or changed item, a person's word
 in an item's room and a lead that comes or goes check too; only while entries
 wait for an answer or a deferral has a time does a timer look again. While
