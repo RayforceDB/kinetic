@@ -1259,8 +1259,8 @@ for(const old of [false,true])test(`a round the lead gives on the draft's pull r
   await c.request('task.done',{task:r2.task,attempt:r2.attempt,output:'Clamped.',patch:rev2});
   await settle(h);
   await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
-  // The pull request conflicts with a newer main: the automatic round brings the draft up to it.
-  gh.push(repo,'main',{'OTHER.md':'theirs\n'});
+  // Revision 2, not published yet, conflicts with a newer main: the automatic round brings the draft up to it.
+  gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
   h.hub.store.write(emit=>{emit('pr.status',`${repo}#${pull.number}`,{repo,number:pull.number,kinetic:true,ready_to_merge:false,blockers:[{kind:'conflicts'}],added:['conflicts'],removed:[]},false)});
   await settle(h);
   const a3=await c.next('task.assign');

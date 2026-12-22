@@ -2935,7 +2935,7 @@ name. The board lists them under Roles, for everyone.
 | `pull_request.synchronize` | Any pull request gets a new head |
 | `pull_request.reviewed` | A person (not Kinetic, not a bot) reviewed a draft's pull request asking for changes or commenting. The roles open on the draft's issue, once per revision; a writer among them gets the review threads waiting on Kinetic as findings (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
 | `draft.changes` | A required review asked for changes on a draft's current revision and no required review still runs there (see [The pipeline](#the-pipeline)). Once per revision; never while anything runs on the item |
-| `draft.conflict` | A draft conflicts with the head of its base branch (unpublished: checked when a pull request merges in the project, and as the hub starts; `detail` names the files), or its pull request conflicts with its base. Once per revision and base head |
+| `draft.conflict` | A draft conflicts with the head of its base branch (unpublished: checked when a pull request merges in the project, and as the hub starts; `detail` names the files), or its pull request, at the head Kinetic wrote for the current revision, conflicts with its base. Once per revision and base head |
 | `checks.failed` | The checks of a draft's pull request failed at the head Kinetic pushed, once per head (never at the head a fix round made). The roles open on the draft's issue; a writer gets the failed jobs as findings |
 | `pull_request.labeled:LABEL`, `issue.labeled:LABEL` | The label is added to a pull request, or to an issue |
 | `task.done:ROLE` | A chain: a task of ROLE (not a subtask) finished; the rule's roles open on the same item at the same head. A task done for a head the pull request has moved past chains nothing |
@@ -3195,12 +3195,22 @@ question to people waits unanswered in the item's room, or where a writer
 was already given from the current revision (also one a person withdrew).
 Auto-fill keeps triage and fix after triage; the pipeline does not repeat
 them. A conflict is recorded as a private `draft.conflict {repo, number,
-draft, revision, base, base_sha, source: pull | draft, detail?}` and said in
+draft, revision, base, base_sha, source: pull | draft, head?, detail?}` and said in
 the item's room. An unpublished draft is checked against its base branch's
 head when a pull request merges in its project: its latest revision's patch
 is applied to that head's tree, reading only the files it touches. A
 published draft's pull request is in conflict when `pr.status` adds the
-`conflicts` blocker.
+`conflicts` blocker, or still has it at a new head.
+
+What GitHub says of a pull request is about the head it read (`head`, with
+`source: pull`). It counts for the draft's current revision only at the
+commit Kinetic last wrote for that revision, a credit or breaking-change
+commit on top included. A conflict reported at any other head (an earlier
+revision's while the current one waits to be pushed or its push failed, a
+late status, a head Kinetic did not write) opens no round by itself, also
+when it was recorded before a restart or by an older hub. The hub merges the
+current revision into the base branch's head itself instead, and gives the
+round if that conflicts.
 
 **Auto-publish.** On `draft.ready` the hub publishes the revision itself,
 as `draft_publish` would, with why "every required review approved revision
@@ -4037,7 +4047,7 @@ pull requests do not wait for it:
 
 | Event | Subject | Data |
 | --- | --- | --- |
-| `pr.status` | `OWNER/REPO#N` | `{repo, number, url, title, head, kinetic, task?, ready_to_merge, blockers, was: {ready_to_merge, blockers: [kind]}\|null, added: [kind], removed: [kind]}` |
+| `pr.status` | `OWNER/REPO#N` | `{repo, number, url, title, head, kinetic, task?, ready_to_merge, blockers, was: {ready_to_merge, blockers: [kind], head}\|null, added: [kind], removed: [kind]}` |
 
 The board shows the same as cards: in a project's "Pull requests", and on a
 task's page for the pull request it worked on or opened. The bus methods are
