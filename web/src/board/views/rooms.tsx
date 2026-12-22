@@ -11,6 +11,7 @@ import { RoomTile } from "./everything";
 import { TopicBrief } from "../brief";
 import { HoldBar } from "./prs";
 import { DraftNotes } from "./draft-notes";
+import { DraftSuccessor } from "./draft-successor";
 import type { PrHold } from "../types";
 
 /** A pull request's hold on the hub, for those who may see it (its maintainers and the operators); read again when its room hears from the hub. */
@@ -660,6 +661,7 @@ export function Room({ room }: { room: string }) {
             {leadOf !== null && <LeadHead />}
             {isPr && canDecide && repo && <HoldBar repo={repo} number={item!.number} held={held} onChanged={setHeld} />}
             {!!item && !taskId && kind === "issue" && !!s.session.user && s.viewer.operator && repo && <DraftNotes repo={repo} number={item.number} reload={lastHub} />}
+            {!!item && !taskId && kind === "issue" && !!s.session.user && s.viewer.operator && repo && <DraftSuccessor repo={repo} number={item.number} reload={lastHub} />}
             {info?.settled && (
               <p className="room-status"><L.Archive aria-hidden="true" /><span>This room has settled: its work is over and nothing waits on anyone. Agents no longer post here; a message from you, a new task or the item reopening wakes it.</span></p>
             )}

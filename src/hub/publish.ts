@@ -708,8 +708,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
 
  // For Rayforce dev every append replaces the squash footer. Validate the actual
  // history plus the outgoing message against the original scope and all writers.
- function squashAppend(d:Draft,n:number,t:Task,pr:Record<string,any>,commits:Record<string,any>[],extra:{login:string,account:number}[],subject?:string,migration?:string){
-  if(pr.base?.ref!=='dev'||pr.head.sha!==d.pushed_sha||typeof pr.title!=='string'||typeof pr.body!=='string')throw new PatchError('Rayforce dev: cannot verify the PR base, head, title or body');
+ function squashAppend(d:Draft,n:number,t:Task,pr:Record<string,any>,commits:Record<string,any>[],extra:{login:string,account:number}[],subject?:string,migration?:string,head=d.pushed_sha){
+  if(pr.base?.ref!=='dev'||pr.head.sha!==head||typeof pr.title!=='string'||typeof pr.body!=='string')throw new PatchError('Rayforce dev: cannot verify the PR base, head, title or body');
   const scope=scopeStored(coord.task(d.pull_task!)!),notes=migrationNotes(d,n);
   let expected=plus(coord.draftContributors(d.id,0,n),extra);
   // Keep all landed repairs, even after reselection. Never re-read a moved
@@ -990,6 +990,193 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  const previewRetire=(repo:string,number:number,r:Retire)=>correctBreaking(repo,number,r.revision,retiring(r),undefined,'',{},{preview:true});
  const retireLines=(repo:string,number:number,r:Retire,fingerprint:string,why:string,by:Record<string,unknown>)=>
   correctBreaking(repo,number,r.revision,retiring(r),undefined,why,by,{fingerprint});
+ // A metadata-only successor (#166): one commit someone else pushed on a published draft's branch, directly on the head
+ // Kinetic last wrote (pushed_sha), with the very same tree (it changes no file), whose metadata stays inside the draft:
+ // its closing directives name only the draft's own issue, and only when the draft closes it; its Co-authored-by lines
+ // credit only the draft's expected writers; its BREAKING CHANGE lines are already the draft's migration notes. An
+ // operator previews it on the board and acknowledges it for the latest revision; nothing is written to GitHub then.
+ // The lead's next draft_publish of that revision checks it all again and pushes the revision on top of it, as a fast
+ // forward: the commit stays in the branch's history, never rewritten, and pushed_sha only ever becomes the revision's
+ // own commit. Anything else (a changed tree, a merge, more commits, a closed or merged pull request, another head
+ // ref, a ref or head that moved, a write of Kinetic's own in flight) is refused, and nothing is recorded.
+ // GitHub's closing references: #N, owner/repo#N, GH-N (any case) and links.
+ const closingRef=String.raw`(?:(?:[\w.-]+\/[\w.-]+)?#\d+|\bgh-\d+\b|https?:\/\/[^\s)>\]]+)`;
+ const closingDirective=new RegExp(String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(${closingRef}(?:\s*(?:,|\band\b)?\s*${closingRef})*)`,'gi');
+ // Any mention of a breaking change, in any form (a trailer, a list item, a heading, inside a sentence).
+ const breakingWord=/BREAKING[ -]CHANGE/i;
+ // A footer line that is a trailer of its own (Token: value, or GitHub's Token #value), not a continuation of the one above.
+ const trailerLine=/^(?:BREAKING[ -]CHANGE|[A-Za-z][\w-]*): \S|^[A-Za-z][\w-]* #\S/;
+ // What in a commit message goes beyond the draft, or null when nothing does.
+ async function successorMetadata(d:Draft,n:number,message:string,inst:number):Promise<string|null>{
+  const scope=scopeStored(coord.task(d.pull_task!)!);
+  for(const m of message.matchAll(closingDirective)){
+   for(const r of m[1]!.matchAll(new RegExp(closingRef,'gi'))){
+    const ref=r[0],local=/^(?:([\w.-]+\/[\w.-]+))?#(\d+)$/.exec(ref)??/^()gh-(\d+)$/i.exec(ref),url=/^https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\/?[.,;:]?$/i.exec(ref);
+    const at=local??url,repo=at?.[1]||d.repo;
+    const own=!!at&&repo.toLowerCase()===d.repo.toLowerCase()&&Number(at[2])===d.number;
+    if(!own||scope.partial)return `a closing directive outside the draft's scope (${m[0].trim().slice(0,80)})${own?`: the draft is partial work on #${d.number} and closes nothing`:''}`;
+   }
+  }
+  let expected=plus(coord.draftContributors(d.id,0,n),await inherited(inst,d.repo,supersededBy(coord.task(d.pull_task!)!)));
+  for(const e of eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.credited'}))if(e.data?.draft===d.id&&Array.isArray(e.data.credited))expected=plus(expected,e.data.credited);
+  const credit=trailersOf(message);
+  if('bad' in credit)return `a Co-authored-by line Kinetic does not read: ${credit.bad}`;
+  for(const p of credit.people)if(!expected.some(x=>x.account===p.account&&x.login.toLowerCase()===p.login.toLowerCase()))
+   return `a Co-authored-by line outside the draft's expected credit (${p.login}, account ${p.account})`;
+  // Release notes read a breaking change from a ! after the subject's type and from BREAKING CHANGE text anywhere: each
+  // must say only what the draft's migration notes already say, as a trailer of its own line (BREAKING CHANGE: <note>),
+  // with no line continuing it.
+  const lines=message.split('\n');
+  let notes:string[]|null=null;
+  const known=()=>{
+   if(notes)return notes;
+   const out=migrationNotes(d,n);
+   for(const e of eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.breaking'}))if(e.data?.draft===d.id&&typeof e.data.text==='string')out.push(e.data.text);
+   return notes=out;
+  };
+  try{
+   if(/^[\w-]+(?:\([^()]*\))?!:/.test(lines[0]!.trim())&&!known().length)return 'a breaking-change marker (!) in its subject, and the draft has no migration notes';
+   for(let i=0;i<lines.length;i++){
+    const l=lines[i]!;
+    if(!breakingWord.test(l))continue;
+    const m=/^BREAKING[ -]CHANGE: (\S.*?)\s*$/.exec(l);
+    if(!m||!known().includes(m[1]!))return `a BREAKING CHANGE line that is not in the draft's migration notes (line ${i+1}, ${l.trim().length} characters)`;
+    const next=lines[i+1]?.trim();
+    if(next&&!trailerLine.test(next))return `a line continuing BREAKING CHANGE text (line ${i+2}), which is not in the draft's migration notes`;
+   }
+  }catch(e){if(e instanceof PatchError)return `breaking-change text, and the draft's migration notes cannot be read: ${e.message}`;throw e}
+  return null;
+ }
+ // A write of Kinetic's own on the draft's branch not settled yet (a push whose answer may have been lost, a draft_credit or
+ // draft_breaking commit prepared and not recorded as pushed): what it is, or null. While one is, nothing is acknowledged:
+ // whether it landed decides what the branch is, and with someone's commit on the branch neither draft_publish nor the
+ // tool that prepared it can settle it (both refuse a head that is not pushed_sha). It is not settled here either: a
+ // person decides (the lead, then the maintainers).
+ function inFlight(d:Draft,prepared=false):string|null{
+  const how=(tool:string)=>`If it landed, ${tool} run again records it. If someone's commit is on the branch instead, ${tool} refuses too (someone pushed meanwhile) `+
+   `and a person decides: moving the branch back to ${String(d.pushed_sha).slice(0,12)} drops that commit. Nothing is acknowledged until then`;
+  if(d.pending_sha&&!prepared)return `Kinetic's push of revision ${d.pending_rev} (${d.pending_sha.slice(0,12)}) to ${d.pull_url} is pending: its answer may have been lost. ${how('draft_publish')}`;
+  for(const [type,done] of [['draft.credit_prepared','draft.credited'],['draft.breaking_prepared','draft.breaking']] as const){
+   const p=eventsOf(db,{subject:`${d.repo}#${d.number}`,type}).filter(e=>e.data?.draft===d.id&&e.data?.parent===d.pushed_sha).at(-1)?.data;
+   const tool=type==='draft.credit_prepared'?'draft_credit':'draft_breaking';
+   if(p&&!eventsOf(db,{subject:`${d.repo}#${d.number}`,type:done}).some(e=>e.data?.draft===d.id&&e.data?.sha===p.sha))
+    return `Kinetic prepared commit ${String(p.sha).slice(0,12)} (${tool}) on ${String(d.pushed_sha).slice(0,12)} and its push is not recorded. ${how(tool)}`;
+  }
+  return null;
+ }
+ type Successor={repo:string,number:number,draft:number,revision:number,task:number,pull_url:string,pull:number,branch:string,parent:string,child:string,tree:string,
+  message:{subject:string,length:number,closes:boolean,credit:number,breaking:number},fingerprint:string};
+ // The draft's branch as it is on GitHub, checked as above: the successor, or Refused with what is wrong. at: whether
+ // the board asks (a write of Kinetic's own in flight refuses too) or draft_publish (its own pending commit is its retry's).
+ async function successorOf(d:Draft,inst:number,at:'board'|'publish'):Promise<Successor>{
+  const last=latestRevision(db,d.id)!,no=(why:string):never=>{throw new Refused('invalid',`${why}. ${at==='board'?'Nothing was recorded':'Nothing was pushed'}`)};
+  if(d.state!=='published'||!d.pull_url||!d.pull_task||!d.pushed_sha)no(`The draft of ${d.repo}#${d.number} has no pull request Kinetic wrote yet`);
+  if((d.published_rev??0)>=last.n)no(`Revision ${last.n}, the latest, is on ${d.pull_url} already: there is nothing to publish on top of another commit`);
+  // draft_publish settles its own pending push itself (pushRevision); a prepared draft_credit or draft_breaking commit not.
+  const busy=inFlight(d,at==='publish');
+  if(busy)no(busy);
+  const pull=Number(/\/pull\/(\d+)$/.exec(d.pull_url!)?.[1]),branch=branchName(d.pull_task!);
+  try{
+   const got=await call(inst,'GET',`/repos/${d.repo}/pulls/${pull}`,undefined,[200,404]);
+   const pr=got.status===200?record(got.body):null;
+   if(!pr||pr.state!=='open'||pr.merged===true)no(`${d.pull_url} is ${pr?.merged===true?'merged':pr?'closed':'gone'}`);
+   if(record(pr!.head)?.ref!==branch)no(`${d.pull_url} is not on ${branch}, the branch Kinetic wrote`);
+   const ref=await call(inst,'GET',`/repos/${d.repo}/git/ref/heads/${branch}`,undefined,[200,404]);
+   const child=record(record(ref.body)?.object)?.sha;
+   if(typeof child!=='string')no(`Branch ${branch} of ${d.pull_url} is gone`);
+   if(record(pr!.head)?.sha!==child)no(`${d.pull_url}'s head (${String(record(pr!.head)?.sha??'none').slice(0,12)}) is not its branch's (${child.slice(0,12)}): GitHub has not caught up, try again`);
+   if(child===d.pushed_sha)no(`Branch ${branch} of ${d.pull_url} is at ${child.slice(0,12)}, where Kinetic last wrote: there is no other commit to acknowledge`);
+   const c=record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${child}`,undefined,[200,404])).body);
+   const parents:string[]=Array.isArray(c?.parents)?c!.parents.map((p:any)=>String(p?.sha)):[];
+   if(!c||typeof c.message!=='string')no(`Commit ${child.slice(0,12)} cannot be read`);
+   if(parents.length!==1)no(`Commit ${child.slice(0,12)} on ${branch} is a merge (${parents.length} parents), not one commit on ${d.pushed_sha!.slice(0,12)} Kinetic last wrote`);
+   if(parents[0]!==d.pushed_sha){
+    const cmp=await call(inst,'GET',`/repos/${d.repo}/compare/${d.pushed_sha}...${child}`,undefined,[200,404]);
+    no(cmp.status===200&&record(cmp.body)?.status==='ahead'?`Branch ${branch} of ${d.pull_url} has more than one commit on ${d.pushed_sha!.slice(0,12)} Kinetic last wrote: only one can be acknowledged`
+     :`Branch ${branch} of ${d.pull_url} is at ${child.slice(0,12)}, which is not on ${d.pushed_sha!.slice(0,12)} Kinetic last wrote`);
+   }
+   const p=record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${d.pushed_sha}`,undefined,[200,404])).body);
+   const tree=record(c!.tree)?.sha;
+   if(typeof tree!=='string'||tree!==record(p?.tree)?.sha)no(`Commit ${child.slice(0,12)} changes files (its tree ${String(tree).slice(0,12)} is not ${String(record(p?.tree)?.sha??'?').slice(0,12)} of ${d.pushed_sha!.slice(0,12)}): only a commit that changes no file can be acknowledged`);
+   const message=String(c!.message),wrong=await successorMetadata(d,last.n,message,inst);
+   if(wrong)no(`Commit ${child.slice(0,12)} has ${wrong}`);
+   // On Rayforce dev the revision's commit repeats the whole squash footer, checked against the pull request's history
+   // with this commit in it, as pushRevision does: what would not publish is not acknowledged either.
+   if(rayforceDev(d.repo,d.base)||rayforceDev(d.repo,record(pr!.base)?.ref)){
+    try{
+     if(!coord.draftContributors(d.id,d.published_rev??0,last.n).length)throw new PatchError('Rayforce dev: missing revision writer credit');
+     squashAppend(d,last.n,coord.task(last.task)!,pr!,await pullCommits(inst,d.repo,pull,pr!),await inherited(inst,d.repo,supersededBy(coord.task(d.pull_task!)!)),undefined,undefined,child);
+    }catch(e){
+     if(e instanceof PatchError)no(`Revision ${last.n} would not publish on top of commit ${child.slice(0,12)}: ${e.message}`);
+     throw e;
+    }
+   }
+   const base={repo:d.repo,number:d.number,draft:d.id,revision:last.n,task:last.task,pull_url:d.pull_url!,pull,branch,parent:d.pushed_sha!,child,tree:tree as string};
+   return {...base,message:{subject:message.split('\n')[0]!.slice(0,200),length:message.length,closes:new RegExp(closingDirective.source,'i').test(message),
+    credit:trailersOf(message).people?.length??0,breaking:message.split('\n').filter(l=>breakingWord.test(l)).length},
+    fingerprint:createHash('sha256').update(JSON.stringify(['successor',base.draft,base.revision,base.task,base.pull_url,base.branch,base.parent,base.child,base.tree])).digest('hex')};
+  }catch(e){
+   if(e instanceof Provenance||e instanceof GitHubError)no(`GitHub could not tell: ${e.message}`);
+   throw e;
+  }
+ }
+ // The acknowledgment of the latest revision, its task and the draft's pushed_sha, for the commit child: the event's data, or null.
+ function acknowledged(d:Draft,n:number,task:number,child:string){
+  return eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.successor_acknowledged'}).filter(e=>e.data?.draft===d.id&&e.data?.revision===n&&e.data?.task===task
+   &&e.data?.parent===d.pushed_sha&&e.data?.child===child).at(-1)?.data??null;
+ }
+ // The board's preview (an operator's, bus-server.ts): the successor as GitHub has it now, or the refusal; nothing is recorded.
+ async function successorPreview(repo:string,number:number){
+  const d=liveDraft(db,repo,number);
+  if(!d)throw new Refused('not-found',`${repo}#${number} has no draft`);
+  if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+  const inst=installation(d.repo);
+  if(inst===null)throw new Refused('invalid','The project is not registered');
+  const s=await successorOf(d,inst,'board');
+  return {...s,...acknowledged(d,s.revision,s.task,s.child)?{already:true}:{}};
+ }
+ // The board's confirmation: the preview's pins (revision, parent, child) and fingerprint, checked again on GitHub and
+ // in the store, then recorded in one write with its audit and a note to the lead; the same again answers already.
+ // Publishes nothing, writes nothing to GitHub, moves no pushed_sha.
+ async function acknowledgeSuccessor(repo:string,number:number,pins:{revision:number,parent:string,child:string,fingerprint:string},why:string,by:Record<string,unknown>){
+  const d0=liveDraft(db,repo,number);
+  if(!d0)throw new Refused('not-found',`${repo}#${number} has no draft`);
+  if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+  const inst=installation(d0.repo);
+  if(inst===null)throw new Refused('invalid','The project is not registered');
+  const stale=(what:string)=>new Refused('stale',`${what} since the preview: preview it again. Nothing was recorded`);
+  // In the draft's serial queue, as draft_publish, draft_credit and draft_breaking: none of them writes meanwhile.
+  return serial(`${d0.repo.toLowerCase()}#${d0.number}`,async()=>{
+   const d=liveDraft(db,repo,number);
+   if(!d||d.id!==d0.id)throw stale(`The draft of ${repo}#${number} changed`);
+   const last=latestRevision(db,d.id)!;
+   if(last.n!==pins.revision)throw stale(`The draft of ${d.repo}#${d.number} is at revision ${last.n}, not ${pins.revision},`);
+   if(d.pushed_sha!==pins.parent)throw stale(`Kinetic last wrote ${String(d.pushed_sha).slice(0,12)} on the draft's branch, not ${pins.parent.slice(0,12)},`);
+   const s=await successorOf(d,inst,'board');
+   if(s.child!==pins.child)throw stale(`Branch ${s.branch} of ${s.pull_url} is at ${s.child.slice(0,12)}, not ${pins.child.slice(0,12)}: it moved`);
+   if(s.fingerprint!==pins.fingerprint)throw stale(`The draft of ${d.repo}#${d.number} or its pull request changed`);
+   return store.write(emit=>{
+    // Revised, published, pushed or written meanwhile (the reads above wait on GitHub): nothing is recorded.
+    const now=draftById(db,d.id),at=latestRevision(db,d.id);
+    if(!now||now.id!==s.draft||now.state!=='published'||now.pushed_sha!==s.parent||now.published_rev!==d.published_rev||at?.n!==s.revision||at.task!==s.task)
+     throw stale(`The draft of ${repo}#${number} changed`);
+    const busy=inFlight(now);
+    if(busy)throw new Refused('invalid',`${busy}. Nothing was recorded`);
+    const base={repo:s.repo,number:s.number,draft:s.draft,revision:s.revision,task:s.task,pull_url:s.pull_url,branch:s.branch,parent:s.parent,child:s.child,tree:s.tree};
+    if(acknowledged(now,s.revision,s.task,s.child))return {...base,already:true};
+    emit('draft.successor_acknowledged',`${d.repo}#${d.number}`,{...base,fingerprint:s.fingerprint,why,by},false);
+    emit('action.draft_successor',`${d.repo}#${d.number}`,{...base,why,acknowledged:true,via:'board',by},false);
+    const room=itemRoom(d.repo,d.number);
+    createRoom(emit,store,room,false);
+    const who=String(by.login??'an operator');
+    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,text:
+     `@lead ${who} acknowledged on the board commit ${s.child.slice(0,12)} on ${s.branch} of ${s.pull_url}: one commit on ${s.parent.slice(0,12)} Kinetic last wrote, `+
+     `with the same tree (${s.tree.slice(0,12)}), whose metadata stays inside the draft. Revision ${s.revision} may now go on top of it as a fast forward, the commit kept in the branch's history. `+
+     `Nothing was written to GitHub and nothing is published, and the hub does not publish on top of it by itself (autopublish leaves it to you): publish it with your own draft_publish, which checks the branch, the commit and every gate again; reviews and checks count at the revision's own head. Why: ${why}`},false);
+    return {...base,acknowledged:true};
+   });
+  });
+ }
  // draft_breaking: what a published draft's pull request breaks for users, as a BREAKING CHANGE: line the project's
  // release notes read from commit messages, added the way draft_credit adds credit: one commit on its branch that
  // changes no file (its parent the head Kinetic last wrote), repeating the complete squash footer on Rayforce dev. The
@@ -1327,7 +1514,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // is published first: the earlier one is recorded at its own revision (once) and the newer one goes on top of it,
  // or is refused when someone pushed on top of it meanwhile. The commit credits the writers of the revisions it
  // adds (after published_rev, up to n), not those of revisions published before.
- async function pushRevision(d:Draft,n:number,inst:number):Promise<{sha:string,url:string}>{
+ async function pushRevision(d:Draft,n:number,inst:number,lead=false):Promise<{sha:string,url:string}>{
   const rev=db.get<{task:number,patch:string}>('draft_revision',{draft:d.id,n},{cols:['task','patch']})!;
   const t=coord.task(rev.task)!,repo=d.repo,branch=branchName(d.pull_task!),number=Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1]);
   if(!Number.isSafeInteger(number))throw new Refused('invalid','The draft has no pull request');
@@ -1361,13 +1548,26 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    landed(d.pending_sha,d.pending_rev);
    d=draftById(db,d.id)!;
   }
-  if(d.pushed_sha&&now!==d.pushed_sha){
+  // A metadata-only successor an operator acknowledged on the board for this revision (#166), at this very head, used
+  // only by the lead's own draft_publish (lead), never by the hub's publication by itself (autopublish, at start, on a
+  // late approval or a release): checked all again (tree, parent, metadata, the pull request's head), the revision goes
+  // on top of it. pushed_sha stays the head Kinetic last wrote until the revision's own commit lands.
+  let successor=false;
+  const ack=!!d.pushed_sha&&now!==d.pushed_sha&&!!acknowledged(d,n,rev.task,now);
+  if(ack&&lead){
+   const s=await successorOf(d,inst,'publish');
+   if(s.child!==now||s.revision!==n)throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while it was checked; Kinetic does not overwrite work pushed since`);
+   successor=true;
+  }
+  if(d.pushed_sha&&now!==d.pushed_sha&&!successor){
    // Updated with its base (GitHub's "Update branch", item_update_branch): a merge on top of Kinetic's commit.
    // A revision is its own base with its patch, so pushing it would undo that merge: said, not done.
    const c=record((await call(inst,'GET',`/repos/${repo}/git/commits/${now}`,undefined,[200,404])).body);
    const parents=Array.isArray(c?.parents)?c.parents.map((p:any)=>p?.sha):[];
    if(parents.length===2&&parents[0]===d.pushed_sha)throw new Refused('stale',`Branch ${branch} of ${d.pull_url} was updated with its base (merge ${now.slice(0,12)} on top of ${d.pushed_sha.slice(0,12)} Kinetic last wrote). `+
     `A revision is built on the draft's own base, so pushing it would undo that merge. Move the branch back to ${d.pushed_sha.slice(0,12)} and publish again: when the pull request conflicts with ${d.base??'its base branch'}, the hub brings the draft up to date itself`);
+   // Acknowledged, and this is not the lead's own draft_publish: said shortly (the hub's refusal is kept to 300 characters).
+   if(ack)throw new Refused('stale',`Branch ${branch} is at ${now.slice(0,12)}, someone's commit an operator acknowledged for revision ${n}: only the lead's own draft_publish publishes on top of it, never the hub by itself. Nothing was pushed`);
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} is at ${now.slice(0,12)}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: someone pushed meanwhile, and Kinetic does not overwrite it`);
   }
   const {tree}=await commitAt(inst,repo,d.base_ref);
@@ -1377,7 +1577,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const original=coord.task(d.pull_task!)!;
    if(!people.length)throw new PatchError('Rayforce dev: missing revision writer credit');
    const extra=await inherited(inst,repo,supersededBy(original));
-   message=squashAppend(d,n,t,pr,await pullCommits(inst,repo,number,pr),extra);
+   message=squashAppend(d,n,t,pr,await pullCommits(inst,repo,number,pr),extra,undefined,undefined,now);
   }
   const {sha:made}=await commit({...t,patch:rev.patch},inst,people,reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`,
    // The draft moved to a newer commit of its base since the branch was last written: the commit merges it, as git merge would.
@@ -1441,7 +1641,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // its first publication opens the pull request of the task that wrote the current revision, with the
  // usual publication of that task (retries, credit, scope); a published draft's newer revision goes to
  // its branch as one commit. why is kept with the publication and said in the draft's room.
- async function publishDraft(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes:number[]=[]){
+ // o.lead: the lead's own draft_publish (mcp.ts), the only publication that may go on top of a commit an operator
+ // acknowledged on the board (#166); the hub's (autopublish) and any other never does.
+ async function publishDraft(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes:number[]=[],o:{lead?:boolean}={}){
   if(!drafts)throw new Refused('invalid','Drafts are not available');
   const st=await drafts.status(repo,number);
   const d=liveDraft(db,repo,number);
@@ -1521,7 +1723,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const now=liveDraft(db,repo,number);
    if(!now||now.id!==d.id||now.state!=='published')throw new Refused('invalid','The draft changed during publication');
    if((now.published_rev??0)>=last.n)return null;
-   try{return await pushRevision(now,last.n,inst)}
+   try{return await pushRevision(now,last.n,inst,o.lead===true)}
    catch(e){if(e instanceof GitHubError||e instanceof PatchError||e instanceof Provenance)throw new Refused('invalid',`Revision ${last.n} was not pushed: ${e.message}`);throw e}
   });
   if(!done)return {repo:d.repo,number,revision:last.n,published:true,already:true,pull_url:d.pull_url};
@@ -1559,7 +1761,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
  const api={
-  publish,publishDraft,creditDraft,breakingDraft,migrationView,previewRetire,retireLines,recordCreditSources,markConsolidation,refreshed,
+  publish,publishDraft,creditDraft,breakingDraft,migrationView,previewRetire,retireLines,successorPreview,acknowledgeSuccessor,recordCreditSources,markConsolidation,refreshed,
   // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
   async timelineFixes(repo:string,number:number,own:number[]){
    if(!app)throw Error('This hub does not act as a GitHub App');

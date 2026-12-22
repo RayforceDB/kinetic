@@ -10,7 +10,7 @@ import {nodeRequests} from './node-requests';
 import type {Server,ServerWebSocket,WebSocketHandler} from 'bun';
 import {createPublicKey,randomBytes,timingSafeEqual,verify} from 'node:crypto';
 import type {Pushes} from './push';
-import {authMessage,check,codes,fail,isLeadKind,LEAD_WIRE,limits,notify,parseMessage,PROTOCOL,reply,type DraftRetire,type LeadStatus,type Message,type TaskAssign} from '../shared/bus';
+import {authMessage,check,codes,fail,isLeadKind,LEAD_WIRE,limits,notify,parseMessage,PROTOCOL,reply,type DraftRetire,type DraftSuccessorAck,type PrRef,type LeadStatus,type Message,type TaskAssign} from '../shared/bus';
 import {hashToken,Refused,type Coordinator} from './coordinator';
 import {keyFingerprint} from './device-pair';
 import {RoomError,type Rooms,type Speaker,type Message as RoomMessage,type Recipient} from './rooms';
@@ -55,6 +55,10 @@ export type BusOptions={pingMs?:number,
  // operators only.
  migration?:{view(repo:string,number:number):unknown,preview(repo:string,number:number,r:DraftRetire):unknown,
   retire(repo:string,number:number,r:DraftRetire,fingerprint:string,why:string,by:Record<string,unknown>):unknown},
+ // A metadata-only commit on a published draft's branch, previewed and acknowledged for its latest revision (publish.ts,
+ // #166): the board's operators only. Nothing here writes to GitHub or publishes.
+ successor?:{preview(repo:string,number:number):unknown,
+  acknowledge(repo:string,number:number,pins:{revision:number,parent:string,child:string,fingerprint:string},why:string,by:Record<string,unknown>):unknown},
  sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
 type Socket=ServerWebSocket<Peer>;
 
@@ -458,6 +462,19 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    const sel={repo:r.repo,number:r.number,revision:r.revision,retire:r.retire,successor:r.successor};
    if(method==='draft.migration_preview')return options.migration.preview(r.repo,r.number,sel);
    return options.migration.retire(r.repo,r.number,sel,r.fingerprint!,r.why!.trim(),{login:p.login!});
+  }
+  // A metadata-only commit someone pushed on a published draft's branch (#166): previewed (nothing recorded) and
+  // acknowledged for the latest revision (recorded only, with its audit and a note to the lead), by an operator signed in
+  // on the board only, never a maintainer, a node (an agent) or a token. The lead publishes separately (draft_publish).
+  if(method==='draft.successor'||method==='draft.successor_acknowledge'){
+   const r=check[method](params) as (DraftSuccessorAck|PrRef)|null;
+   if(!r||!options.successor)throw new Refused('invalid',method==='draft.successor'?'draft.successor takes {repo, number}'
+    :'draft.successor_acknowledge takes {repo, number, revision, parent, child, fingerprint, why}');
+   if(!(p.kind==='person'&&options.access?.operator(who(p))))
+    throw new Refused('denied',p.kind==='anonymous'?'Sign in on the board as an operator to acknowledge a commit on a draft\'s branch':'Only the hub\'s operators, signed in on the board, acknowledge a commit on a draft\'s branch');
+   if(method==='draft.successor')return options.successor.preview(r.repo,r.number);
+   const a=r as DraftSuccessorAck;
+   return options.successor.acknowledge(a.repo,a.number,{revision:a.revision,parent:a.parent,child:a.child,fingerprint:a.fingerprint},a.why.trim(),{login:p.login!});
   }
   // Metrics (metrics.ts): a project's for its maintainers and the operators; the whole hub's for the operators.
   if(method==='metrics'){

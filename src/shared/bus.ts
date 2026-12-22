@@ -285,6 +285,7 @@ export type NodeToHub = {
   'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw; 'project.set': ProjectSet; 'project.settings': PrRepo; 'project.configure': ProjectConfigure; 'project.backlog': PrRepo; 'hub.backlog': Record<string, never>;
   'project.prs': ProjectPrs; 'pr.status': PrRef; 'pr.held': PrRef; 'pr.hold': PrHold; 'pr.release': PrRef; metrics: MetricsQuery;
   'draft.migration': PrRef; 'draft.migration_preview': DraftRetire; 'draft.migration_correct': DraftRetireConfirm;
+  'draft.successor': PrRef; 'draft.successor_acknowledge': DraftSuccessorAck;
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute; 'room.ask': RoomAsk;
@@ -301,6 +302,10 @@ export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel'
 export type MigrationPin = { revision: number; index: number; digest: string };
 export type DraftRetire = { repo: string; number: number; revision: number; retire: MigrationPin[]; successor: { index: number; digest: string } };
 export type DraftRetireConfirm = DraftRetire & { fingerprint: string; why: string };
+// The board's acknowledgment of one metadata-only commit on a published draft's branch (#166): the preview's pins (the
+// latest revision, the head Kinetic last wrote and the commit on it), its fingerprint and why.
+export type DraftSuccessorAck = { repo: string; number: number; revision: number; parent: string; child: string; fingerprint: string; why: string };
+const isSha = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{40}$/.test(v);
 const isDigest = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const isRetire = (p: Record<string, unknown>) => isRepo(p.repo) && pos(p.number) && pos(p.revision)
   && Array.isArray(p.retire) && p.retire.length >= 1 && p.retire.length <= 10
@@ -403,6 +408,9 @@ export const check = {
   'draft.migration_preview': (p: unknown): DraftRetire | null => isObj(p) && isRetire(p) && Object.keys(p).length === 5 ? p as DraftRetire : null,
   'draft.migration_correct': (p: unknown): DraftRetireConfirm | null => isObj(p) && isRetire(p) && isDigest(p.fingerprint)
     && str(p.why, 500) && !!(p.why as string).trim() && Object.keys(p).length === 7 ? p as DraftRetireConfirm : null,
+  'draft.successor': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) && Object.keys(p).length === 2 ? p as PrRef : null,
+  'draft.successor_acknowledge': (p: unknown): DraftSuccessorAck | null => isObj(p) && isRepo(p.repo) && pos(p.number) && pos(p.revision) && isSha(p.parent) && isSha(p.child)
+    && isDigest(p.fingerprint) && str(p.why, 500) && !!(p.why as string).trim() && Object.keys(p).length === 7 ? p as DraftSuccessorAck : null,
   'pr.release': (p: unknown): PrRef | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as PrRef : null,
   metrics: (p: unknown): MetricsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.since === undefined || nat(p.since)) ? p as MetricsQuery : null,
   'project.withdraw': (p: unknown): ProjectWithdraw | null => isObj(p) && isRepo(p.repo) && pos(p.number) ? p as ProjectWithdraw : null,
