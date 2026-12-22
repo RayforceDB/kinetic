@@ -3,6 +3,27 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.11.21
+
+- **The hub checks for rewritten history before publishing or merging
+  Kinetic's issue proposals (#181).** If a rewrite or rollback removed a
+  recorded base from the target branch, or the hub can't prove the base,
+  it refuses first publication, later revisions, `item_merge` and auto-merge,
+  even with `force`. Work that's simply behind the target can still go
+  ahead. The hub keeps the work. After restoring the history, retry with
+  `draft_publish` or `item_merge`.
+
+  After a rewrite, review the commits before resuming merges. The hub checks
+  only the bases Kinetic recorded. A merge into the proposal branch outside
+  Kinetic (including GitHub's "Update branch") can still bring back removed
+  commits. Merges outside the hub bypass the checks, and the target can
+  change between the last check and the write. See HUB.md, Displaced history.
+
+- **New tests cover races when publishing a draft revision (#180).** They
+  check that a non-fast-forward refusal preserves a contributor's push,
+  with or without an acknowledged commit, and that a newer revision during
+  the last branch read stops the hub from updating the branch.
+
 ## 1.11.20
 
 - **Auto-merge notices when checks recover (#173, #175).** If the hub's
