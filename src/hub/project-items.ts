@@ -1,3 +1,4 @@
+import {leadMergeRepo} from './settings';
 import {ci,ne,oneOf,type Rdb} from './rdb';
 import {isRepo,isRoleName} from '../shared/bus';
 import type {GitHubApp} from './github-app';
@@ -16,6 +17,9 @@ import {carriedFor,handCarried} from './carried';
 // operator tokens (item_give) give an item to agents: the hub opens the task
 // itself, and GitHub sees nothing until the work is ready (design/room-first.md).
 // Labels ask for nothing since 1.5.0; labelsClean takes Kinetic's old ones away.
+
+export const kineticJobs=['Kinetic suite','Hub and node images build'];
+export const kineticMain=(repo:string,base:string|null)=>base==='main'&&leadMergeRepo(repo);
 
 export type Item={number:number,kind:'pr'|'issue',title:string,labels:string[],author:string|null,url:string,updated_at:string|null,draft:boolean,comments:number,state:'open'|'closed',created_at?:string|null};
 export type ItemState='open'|'closed'|'all';
@@ -94,40 +98,56 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  async function checksAt(inst:number,full:string,head:string,expected:string[]=[]){
   const json=async(path:string)=>{const r=await call(inst,'GET',`/repos/${full}${path}`);return r.status===200?r.body as any:null};
   const runs=await json(`/commits/${head}/check-runs?per_page=100`);
+  const raw:any[]=Array.isArray(runs?.check_runs)?runs.check_runs:[];
+  const completeRuns=Array.isArray(runs?.check_runs)&&runs.total_count===raw.length&&
+   raw.every(r=>typeof r?.name==='string'&&r.name.trim()&&r.head_sha===head);
   // Require actual check runs on this commit, not same-named commit statuses. Do not
   // accept skipped/neutral, a pending rerun, or an incomplete page as evidence of success.
   for(const name of expected){
-   const matches=Array.isArray(runs?.check_runs)?runs.check_runs.filter((r:any)=>r?.name===name):[];
+   const matches=raw.filter(r=>r?.name===name);
    if(!matches.length||runs.total_count!==runs.check_runs.length||
       matches.some((r:any)=>r.head_sha!==head||r.status!=='completed'||r.conclusion!=='success'))
     throw new ItemsError('invalid',`Self-merge requires a successful ${name} check run at ${head}`);
   }
-  if(expected.length&&runs.check_runs.some((r:any)=>typeof r?.name!=='string'||!r.name||r.head_sha!==head))
+  if(expected.length&&!completeRuns)
    throw new ItemsError('invalid','Cannot verify all check runs for self-merge');
   const status=await json(`/commits/${head}/status?per_page=100`);
-  const list=(Array.isArray(runs?.check_runs)?runs.check_runs:[]).map((r:any)=>({name:String(r.name??''),status:r.status??null,conclusion:r.conclusion??null,url:r.html_url??null}));
-  if(expected.length&&(!Array.isArray(status?.statuses)||status.sha!==head||status.total_count!==status.statuses.length||
+  const list=raw.map(r=>({name:String(r?.name??''),status:r?.status??null,conclusion:r?.conclusion??null,url:r?.html_url??null}));
+  const incompleteStatuses=!Array.isArray(status?.statuses)||status.sha!==head||status.total_count!==status.statuses.length||
     status.statuses.some((s:any)=>typeof s?.context!=='string'||!s.context||!['pending','success','failure','error'].includes(s.state))||
-    list.length+status.statuses.length>100))
+    list.length+status.statuses.length>100;
+  if(expected.length&&incompleteStatuses)
    throw new ItemsError('invalid','Cannot verify all commit statuses for self-merge');
-  const statuses=(Array.isArray(status?.statuses)?status.statuses:[]).map((s:any)=>({name:String(s.context??''),status:'completed',conclusion:s.state==='pending'?null:s.state,url:s.target_url??null}));
+  const statuses=(Array.isArray(status?.statuses)?status.statuses:[]).map((s:any)=>({name:String(s?.context??''),status:'completed',conclusion:s?.state==='pending'?null:s?.state,url:s?.target_url??null}));
   const all:{name:string,status:string|null,conclusion:string|null,url:string|null}[]=[...list,...statuses];
   const done=Object.fromEntries(all.filter(r=>r.conclusion).map(r=>[r.name,String(r.conclusion)]));
   const st=checksState({sha:head,runs:done});
-  return {sha:head,state:all.some(r=>!r.conclusion)?'pending':st?.state??'none',failing:st?.failing??[],runs:all.slice(0,100)};
+  const checks={sha:head,state:all.some(r=>!r.conclusion)?'pending':st?.state??'none',failing:st?.failing??[],runs:all.slice(0,100)};
+  return {checks,raw,complete:completeRuns&&!incompleteStatuses};
  }
  // The checks that gate a merge at a head: the base branch's required ones when GitHub tells the App
  // (otherwise every check), which of them fail and which have not finished.
  async function gate(inst:number,full:string,head:string,baseRef:string,expected?:string[]){
-  const checks=await checksAt(inst,full,head,expected);
+  const jobs=kineticMain(full,baseRef)?kineticJobs:[];
+  if(jobs.length&&!/^[0-9a-f]{40}$/.test(head)){
+   return {checks:{sha:head,state:'pending',failing:[],runs:[]},required:null,failing:[],pending:[...jobs]};
+  }
+  const {checks,raw,complete}=await checksAt(inst,full,head,expected);
   const b=baseRef?await call(inst,'GET',`/repos/${full}/branches/${baseRef}`).catch(()=>({status:0,body:null})):{status:0,body:null};
   const rsc=b.status===200?(b.body as any)?.protection?.required_status_checks:null;
   const named:string[]|null=rsc?[...new Set<string>([...(Array.isArray(rsc.contexts)?rsc.contexts:[]),...(Array.isArray(rsc.checks)?rsc.checks.map((c:any)=>c?.context):[])].filter((n:unknown):n is string=>typeof n==='string'))]:null;
   const required=named&&named.length?named:null;
-  const runs=required?checks.runs.filter(r=>required.includes(r.name)):checks.runs;
-  const failing=[...new Set(runs.filter(r=>r.conclusion&&!['success','neutral','skipped'].includes(r.conclusion)).map(r=>r.name))];
-  const pending=[...new Set([...runs.filter(r=>!r.conclusion).map(r=>r.name),...(required??[]).filter(n=>!checks.runs.some(r=>r.name===n))])].filter(n=>!failing.includes(n));
-  return {checks,required,failing,pending};
+  // Keep GitHub's list (or null: every check, including on a credit parent). Evaluate
+  // the two jobs from raw runs instead; statuses still count toward generic blockers.
+  const runs=checks.runs.filter((r,i)=>(!required||required.includes(r.name))&&(i>=raw.length||!jobs.includes(r.name)));
+  const failing=new Set(runs.filter(r=>r.conclusion&&!['success','neutral','skipped'].includes(r.conclusion)).map(r=>r.name));
+  const pending=new Set([...runs.filter(r=>!r.conclusion).map(r=>r.name),...(required??[]).filter(n=>!checks.runs.some(r=>r.name===n))]);
+  for(const name of jobs){
+   const matches=raw.filter(r=>r?.name===name&&r.head_sha===head);
+   if(matches.some(r=>r.status==='completed'&&typeof r.conclusion==='string'&&r.conclusion&&r.conclusion!=='success'))failing.add(name);
+   else if(!complete||!matches.length||matches.some(r=>r.status!=='completed'||r.conclusion!=='success'))pending.add(name);
+  }
+  return {checks,required,failing:[...failing],pending:[...pending].filter(n=>!failing.has(n))};
  }
  // GitHub's refusal, whole: its status and message (and a validation error's details), so the caller knows why.
  function refused(r:{status:number,body:unknown},what:string){
@@ -335,7 +355,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
      const reviews=await json(`/pulls/${number}/reviews?per_page=100`);
      out.reviews=(Array.isArray(reviews)?reviews:[]).slice(-30).map(r=>({id:r.id,author:r.user?.login??null,state:String(r.state??'').toLowerCase(),submitted_at:r.submitted_at??null,
       ...excerpt(r.body,2000)}));
-     if(head)out.checks=await checksAt(inst,full,head);
+     if(head)out.checks=(await checksAt(inst,full,head)).checks;
     }
    }
    // Kinetic's tasks for this item, and the task a pull request of Kinetic's came from.
@@ -398,9 +418,9 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    const allowed=methods.filter(m=>settings?.[`allow_${m==='merge'?'merge_commit':m+'_merge'}`]!==false);
    const method:Method=(o.method as Method|undefined)??allowed[0]??'squash';
    if(!allowed.includes(method))throw new ItemsError('invalid',`${full} does not allow ${method} merges; it allows ${allowed.join(', ')||'none'}`);
-   let checks:Awaited<ReturnType<typeof checksAt>>|null=null;
-   if(head){
-    const g=await gate(inst,full,head,String(pr.base?.ref??''),o.expectedChecks);
+   let checks:Awaited<ReturnType<typeof gate>>['checks']|null=null;
+   if(head||kineticMain(full,pr.base?.ref)){
+    const g=await gate(inst,full,head??'',String(pr.base?.ref??''),o.expectedChecks);
     checks=g.checks;
     if(o.force!==true&&(g.failing.length||g.pending.length))
      throw new ItemsError('invalid',`${full}#${number} is not ready: ${g.required?'required ':''}checks ${[g.failing.length?`failing: ${g.failing.join(', ')}`:'',g.pending.length?`pending: ${g.pending.join(', ')}`:''].filter(Boolean).join('; ')}. Wait for them, or pass force: true if the owner said to merge anyway`);

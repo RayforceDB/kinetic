@@ -414,3 +414,62 @@ test('#3014: the lead holds a pull request until its checks pass; when they do a
   expect(notes()).toHaveLength(1);
  }finally{await h.stop()}
 });
+
+test('#161: Kinetic main waits for both jobs on each head, in notifications and ordinary merges',async()=>{
+ const gh=fakeGitHub(),repo='RAYforceDB/Kinetic',target={repo,number:1},required:string[]=[];
+ const suite={name:'Kinetic suite',status:'completed',conclusion:'success'},images={...suite,name:'Hub and node images build'};
+ const pr={head:A,base:'main',mergeableState:'clean'};
+ gh.addRepo(9,{id:100,full_name:repo,required});
+ gh.items.get(repo)!.push({number:1,title:'Fix',labels:[],user,pr});
+ gh.addRepo(9,{id:101,full_name:'other/kinetic'});
+ gh.items.get('other/kinetic')!.push({number:1,title:'Fix',labels:[],user,pr:{...pr}});
+ const fetch=gh.fetch,puts:string[]=[];
+ let badPage='';
+ gh.fetch=(async(input:string,init?:RequestInit)=>{
+  if(init?.method==='PUT'&&String(input).endsWith('/pulls/1/merge'))puts.push(JSON.parse(String(init.body)).sha);
+  const response=await fetch(input,init);
+  if(!badPage||!String(input).includes('/'+badPage+'?'))return response;
+  return Response.json({...await response.json() as object,total_count:101});
+ }) as typeof fetch;
+ const h=await startHub({fake:gh,operators:['boss']});
+ await h.hub.start();
+ try{
+  const op=createToken(h.db,'ops',Date.now(),'operator');
+  const merge=()=>h.tool(op,'item_merge',target);
+  const status=()=>h.hub.prs.get(repo,1,true);
+  const notify=()=>h.hub.prs.check(repo,1);
+  const blocked=async(name:string,kind='pending')=>{
+   expect(await status()).toMatchObject({ready_to_merge:false,checks:{[kind]:expect.arrayContaining([name])}});
+   await expect(merge()).rejects.toThrow(name);
+   expect(puts).toEqual([]);
+  };
+  expect((await h.hub.prs.get('other/kinetic',1,true)).ready_to_merge).toBe(true);
+  pr.base='Main';expect((await status()).ready_to_merge).toBe(true);pr.base='main';
+  pr.head='';await blocked(suite.name);pr.head=A;
+  await blocked(suite.name);await notify();
+  gh.checkRuns.set(A,[suite]);gh.statuses.set(A,[{context:images.name,state:'success'}]);
+  await blocked(images.name);await notify();
+  gh.checkRuns.set(A,[suite,images]);await notify();await notify();
+  pr.head=B;gh.checkRuns.set(B,[suite,images].map(r=>({...r,head_sha:A})));
+  await blocked(images.name);await notify();
+  gh.checkRuns.set(B,[suite,images]);await notify();
+  expect(events(h,'pr.status').map(e=>[e.head,e.ready_to_merge,e.added,e.removed])).toEqual([
+   [A,false,['checks-pending'],[]],[A,true,[],['checks-pending']],[B,false,['checks-pending'],[]],[B,true,[],['checks-pending']]
+  ]);
+  for(const page of ['check-runs','status']){badPage=page;await blocked(images.name)}
+  badPage='';
+  const running={...images,status:'in_progress',conclusion:null};
+  for(const runs of [[running,images],[images,running],[{...running,conclusion:'success'}],[{...images,head_sha:undefined}]]){
+   gh.checkRuns.set(B,[suite,...runs]);await blocked(images.name);
+  }
+  for(const conclusion of ['cancelled','failure','skipped','neutral']){
+   gh.checkRuns.set(B,[suite,{...images,conclusion},images]);await blocked(images.name,'failing');
+  }
+  const lint={...suite,name:'lint',conclusion:'failure'};
+  gh.checkRuns.set(B,[suite,images,lint]);await blocked('lint','failing');
+  required.push('lint');gh.checkRuns.set(B,[suite,images]);await blocked('lint');
+  required[0]=suite.name;gh.checkRuns.set(B,[suite]);await blocked(images.name);
+  gh.checkRuns.set(B,[suite,images,lint]);expect((await status()).ready_to_merge).toBe(true);
+  expect(await merge()).toMatchObject({merged:true});expect(puts).toEqual([B]);
+ }finally{await h.stop()}
+});
