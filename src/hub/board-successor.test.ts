@@ -541,3 +541,322 @@ test('Rayforce dev: a commit like rayforce 74ee97c (the subject retitled, four m
   expect(h.db.get<{pushed_sha:string}>('draft',{})!.pushed_sha).toBe(out.sha);
  }finally{await h.stop()}
 });
+
+// #172: what happens while the revision's commit is being built (blobs, trees, the commit), held at a barrier on the
+// commit's creation: the branch, its pull request and the draft are read again before pending_sha is recorded or the ref
+// moves. Each recheck has a control of its own; publication without a change during the window still goes through.
+const refPatches=(w:Awaited<ReturnType<typeof world>>)=>w.gh.calls.filter(x=>x.startsWith(`PATCH /repos/${repo}/git/refs/`));
+// Publishes as the lead with change() run while the revision's commit is being created; the outcome, an Error or the result.
+async function during(w:Awaited<ReturnType<typeof world>>,change:()=>void){
+ const built=w.gh.hold(`POST /repos/${repo}/git/commits`);
+ const out=w.h.tool(w.lead,'draft_publish',{repo,number:6,why:'Ready.'}).then(r=>r,(x:Error)=>x);
+ await built.reached;
+ change();
+ built.release();
+ return out;
+}
+async function acknowledged(w:Awaited<ReturnType<typeof world>>,child:string){
+ const boss=await w.h.board(w.h.signIn('boss',1));
+ const p=await boss.request('draft.successor',{repo,number:6});
+ await boss.request('draft.successor_acknowledge',{repo,number:6,revision:2,parent:w.pushed,child,fingerprint:p.fingerprint,why:'Metadata only.'});
+}
+// change() run during the last read of GitHub before the ref update, the branch's own: after the acknowledged commit
+// (its parent read last) has been checked again, the pull request read again and the branch read reached.
+function lateRead(w:Awaited<ReturnType<typeof world>>,change:()=>void){
+ const parent=w.gh.hold(`GET /repos/${repo}/git/commits/${w.pushed}`);
+ void parent.reached.then(()=>{
+  const branch=w.gh.hold(`GET /repos/${repo}/git/ref/heads/${w.pull.head}`);
+  void branch.reached.then(()=>{change();branch.release()});
+  parent.release();
+ });
+}
+// Refused as stale: no ref update, nothing recorded, the draft where Kinetic left it.
+function refusedStale(w:Awaited<ReturnType<typeof world>>,out:unknown,patches:number,what:string){
+ expect(out instanceof Error?`${what}: ${out.message}`:`${what}: published`).toContain('while revision 2 was written: nothing was pushed');
+ expect(refPatches(w).length).toBe(patches);
+ expect(w.draft()).toMatchObject({pushed_sha:w.pushed,pending_sha:null,published_rev:1});
+ expect(events(w.h,'draft.published').filter(e=>e.revision===2)).toEqual([]);
+}
+
+test('the branch moved back to pushed_sha while the revision is built on an acknowledged commit: refused as stale, the removed commit not restored',async()=>{
+ const w=await world();
+ const {gh,h,key,pushed}=w;
+ try{
+  const child=w.external(good);
+  await acknowledged(w,child);
+  const patches=refPatches(w).length;
+  // The maintainer withdraws the commit: the branch and its pull request are back on pushed_sha.
+  const out=await during(w,()=>w.reset());
+  refusedStale(w,out,patches,'moved back');
+  // Seen by the acknowledged commit's own check, run first again: the branch is where Kinetic last wrote.
+  expect((out as Error).message).toContain(`The acknowledged commit failed its check again (Branch ${w.pull.head} of ${w.pull.html_url} is at ${pushed.slice(0,12)}, where Kinetic last wrote`);
+  expect(gh.refs.get(key)).toBe(pushed);
+  expect(w.item().pr!.head).toBe(pushed);
+  // The commit built on it is unreferenced; the branch has nothing of the withdrawn commit.
+  const built=[...gh.commits.entries()].filter(([,c])=>c.parents[0]===child).map(([s])=>s);
+  expect(built.length).toBe(1);
+  expect(gh.refs.get(key)).not.toBe(built[0]);
+  // Back where Kinetic left it, the revision publishes as usual (nothing acknowledged is needed now).
+  const done=await h.tool(w.lead,'draft_publish',{repo,number:6,why:'Ready.'});
+  expect(done).toMatchObject({published:true,kind:'commit',revision:2});
+  expect(gh.commits.get(done.sha)!.parents).toEqual([pushed]);
+ }finally{await h.stop()}
+});
+
+test('the pull request closed or merged while the revision is built on an acknowledged commit: refused, no ref update, no pending_sha',async()=>{
+ const w=await world();
+ const {gh,h,key}=w;
+ try{
+  const child=w.external(good);
+  await acknowledged(w,child);
+  const start=refPatches(w).length;
+  for(const [what,change,undo] of [
+   ['closed',()=>{w.item().state='closed'},()=>{w.item().state='open'}],
+   ['merged',()=>{w.item().pr!.merged=true;w.item().state='closed'},()=>{w.item().pr!.merged=false;w.item().state='open'}],
+  ] as const){
+   const patches=refPatches(w).length;
+   const out=await during(w,change);
+   refusedStale(w,out,patches,what);
+   expect((out as Error).message).toContain(`The acknowledged commit failed its check again (${w.pull.html_url} is ${what})`);
+   expect(gh.refs.get(key)).toBe(child);
+   undo();
+  }
+  // Reopened, nothing changing meanwhile: the lead's draft_publish goes on top of the commit.
+  const done=await during(w,()=>{});
+  expect(done).toMatchObject({published:true,kind:'commit',revision:2});
+  expect(gh.commits.get((done as any).sha)!.parents).toEqual([child]);
+  expect(refPatches(w).length).toBe(start+1);
+ }finally{await h.stop()}
+});
+
+test('a draft_credit or draft_breaking commit prepared after the acknowledgment refuses the lead\'s draft_publish with nothing written to GitHub',async()=>{
+ const w=await world();
+ const {gh,h,lead,pushed}=w;
+ try{
+  const child=w.external(good);
+  await acknowledged(w,child);
+  for(const [prepared,done,tool] of [['draft.credit_prepared','draft.credited','draft_credit'],['draft.breaking_prepared','draft.breaking','draft_breaking']] as const){
+   const s=sha(prepared);
+   h.hub.store.write(emit=>emit(prepared,`${repo}#6`,{repo,number:6,draft:w.draft().id,sha:s,parent:pushed,...prepared==='draft.breaking_prepared'?{text:migration}:{}},false));
+   const before=writes(gh).length;
+   await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow(`(${tool}) on ${pushed.slice(0,12)} and its push is not recorded`);
+   // Zero writes: refused before the revision's commit is built.
+   expect(writes(gh).length).toBe(before);
+   expect(w.draft()).toMatchObject({pushed_sha:pushed,pending_sha:null,published_rev:1});
+   // Recorded as pushed (as its tool run again would), it no longer blocks.
+   h.hub.store.write(emit=>emit(done,`${repo}#6`,{repo,number:6,draft:w.draft().id,sha:s,...done==='draft.credited'?{credited:[]}:{text:migration}},false));
+  }
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).toMatchObject({published:true,revision:2});
+ }finally{await h.stop()}
+});
+
+test('every recheck after the commit is built, each with its own control: ordinary pushes and acknowledged commits',async()=>{
+ // Ordinary pushes (the branch at pushed_sha): the pull request, its head ref, the branch's head, the draft's own pins.
+ {
+  const w=await world();
+  const {gh,h,key,pushed}=w;
+  try{
+   const base=gh.commits.get(pushed)!.parents[0]!;
+   const cases:[string,()=>void,string][]=[
+    // A force:false update from an older commit would be a fast forward: revision 1's commit put back.
+    ['the branch moved back',()=>{gh.refs.set(key,base);w.item().pr!.head=base},`moved from ${pushed.slice(0,12)} to ${base.slice(0,12)}`],
+    ['the pull request closed',()=>{w.item().state='closed'},'pull/1000 was closed'],
+    ['the pull request merged',()=>{w.item().pr!.merged=true},'pull/1000 was merged'],
+    ['the pull request on another branch',()=>{w.item().pr!.headRef='feature'},`pull/1000 left ${w.pull.head}`],
+    ['another write of Kinetic\'s own recorded',()=>{h.db.update('draft',{id:w.draft().id},{pending_sha:'e'.repeat(40),pending_rev:2})},'The draft of octo/project#6 changed'],
+   ];
+   for(const [what,change,error] of cases){
+    const patches=refPatches(w).length;
+    const out=await during(w,change);
+    w.reset();
+    const pending=w.draft().pending_sha;
+    h.db.update('draft',{id:w.draft().id},{pending_sha:null,pending_rev:null});
+    expect(`${what}: ${out instanceof Error?out.message:'published'}`).toContain(error);
+    expect(refPatches(w).length).toBe(patches);
+    expect(w.draft()).toMatchObject({pushed_sha:pushed,published_rev:1});
+    // Only the control that sets it leaves a pending_sha, and never the commit just built.
+    expect(pending).toBe(what.startsWith('another write')?'e'.repeat(40):null);
+    expect(gh.refs.get(key)).toBe(pushed);
+   }
+   // Nothing changing meanwhile: published.
+   const done=await during(w,()=>{});
+   expect(done).toMatchObject({published:true,kind:'commit',revision:2});
+   expect(gh.commits.get((done as any).sha)!.parents).toEqual([pushed]);
+  }finally{await h.stop()}
+ }
+ // An acknowledged commit: its pins checked again (the pull request's head, Kinetic's writes prepared meanwhile).
+ {
+  const w=await world();
+  const {gh,h,key,pushed}=w;
+  try{
+   const child=w.external(good);
+   await acknowledged(w,child);
+   const prepare=(c:string)=>h.hub.store.write(emit=>emit('draft.credit_prepared',`${repo}#6`,{repo,number:6,draft:w.draft().id,sha:c.repeat(40),parent:pushed},false));
+   const cases:[string,()=>void,string][]=[
+    // The ref still at the commit, the pull request's head elsewhere: GitHub disagrees with itself.
+    ['the pull request\'s head not the branch\'s',()=>{w.item().pr!.head=pushed},'is not its branch\'s'],
+    // Seen by the acknowledged commit's check on GitHub, which starts with Kinetic's own writes.
+    ['a draft_credit commit prepared',()=>prepare('a'),'The acknowledged commit failed its check again (Kinetic prepared commit aaaaaaaaaaaa (draft_credit)'],
+    // Prepared after that check's last read of GitHub: seen by the draft's own pins, read when pending_sha is recorded.
+    // Prepared during the last read of GitHub, the branch's (after the acknowledged commit's check): seen by the
+    // draft's own pins, read when pending_sha is recorded.
+    ['a draft_credit commit prepared after the last read',()=>lateRead(w,()=>prepare('b')),'A write of Kinetic\'s own appeared'],
+    // GitHub failing during the check is not a change of the commit: said so, to be tried again.
+    ['GitHub failing during the check',()=>{gh.limits.fail={call:`GET /repos/${repo}/git/commits/${pushed}`,status:502,times:1}},'The acknowledged commit could not be checked again, try again (GitHub could not tell'],
+   ];
+   for(const [what,change,error] of cases){
+    const patches=refPatches(w).length;
+    const out=await during(w,change);
+    expect(`${what}: ${out instanceof Error?out.message:'published'}`).toContain(error);
+    refusedStale(w,out,patches,what);
+    expect(gh.refs.get(key)).toBe(child);
+    w.item().pr!.head=child;
+    if(what.startsWith('a draft_credit'))h.hub.store.write(emit=>emit('draft.credited',`${repo}#6`,{repo,number:6,draft:w.draft().id,sha:(what.endsWith('read')?'b':'a').repeat(40),credited:[]},false));
+   }
+   const done=await during(w,()=>{});
+   expect(done).toMatchObject({published:true,kind:'commit',revision:2});
+   expect(gh.commits.get((done as any).sha)!.parents).toEqual([child]);
+  }finally{await h.stop()}
+ }
+});
+
+test('the operator\'s preview shows the whole message, its author and committer and the pinned commit; none of it is recorded, audited or said',async()=>{
+ const w=await world();
+ const {gh,h,lead,pushed}=w;
+ try{
+  const body='Some <b>bold</b> <script>alert(1)</script> [a link](https://example.com) secret-body-marker';
+  const message=`Add the migration note\n\n${body}\n\nFixes #6.\n\nBREAKING CHANGE: ${migration}\nCo-authored-by: alice <7+alice@users.noreply.github.com>`;
+  const child=w.external(message);
+  gh.commits.get(child)!.git={author:{name:'Maint Ainer',email:'maint-private@example.org',date:'2026-12-01T10:00:00Z'},committer:{name:'Web Committer',email:'committer-private@example.org',date:'2026-12-01T10:05:00Z'}};
+  const boss=await h.board(h.signIn('boss',1));
+  const p=await boss.request('draft.successor',{repo,number:6});
+  const url=`https://github.com/${repo}/commit/${child}`;
+  expect(structuredClone(p)).toMatchObject({child,commit_url:url,message:{text:message,subject:'Add the migration note',length:message.length},
+   author:{name:'Maint Ainer',email:'maint-private@example.org',date:'2026-12-01T10:00:00Z'},
+   committer:{name:'Web Committer',email:'committer-private@example.org',date:'2026-12-01T10:05:00Z'}});
+  // Non-operators are still refused, and told nothing of it.
+  for(const who of [await h.board(null),await h.board(h.signIn('maint',3)),await h.connect(lead)]){
+   const e=await who.request('draft.successor',{repo,number:6}).then(()=>null,(x:Error)=>x);
+   expect(e?.message).toMatch(/as an operator|hub.s operators/);
+   for(const secret of ['secret-body-marker','maint-private','committer-private',url])expect(e!.message).not.toContain(secret);
+  }
+  // A very long name is cut, visibly.
+  gh.commits.get(child)!.git!.author!.name='x'.repeat(400);
+  expect((await boss.request('draft.successor',{repo,number:6})).author.name).toBe(`${'x'.repeat(300)}…`);
+  gh.commits.get(child)!.git!.author!.name='Maint Ainer';
+  await boss.request('draft.successor_acknowledge',{repo,number:6,revision:2,parent:pushed,child,fingerprint:p.fingerprint,why:'Metadata only.'});
+  // A refusal after construction says nothing of it either.
+  const out=await during(w,()=>{w.item().state='closed'});
+  w.item().state='open';
+  expect(out).toBeInstanceOf(Error);
+  const published=await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'});
+  expect(published).toMatchObject({published:true,revision:2});
+  for(const secret of ['secret-body-marker','maint-private','committer-private','Web Committer','Maint Ainer',url]){
+   expect((out as Error).message).not.toContain(secret);
+   expect(JSON.stringify(published)).not.toContain(secret);
+   // Not in any event: public ones, the acknowledgment, the audits, the note to the lead, the publication.
+   for(const e of h.db.find<{type:string,data:string}>('event',{},{cols:['type','data']}))expect(`${e.type} ${e.data}`).not.toContain(secret);
+  }
+  expect(events(h,'action.draft_successor').length).toBe(1);
+  expect(events(h,'room.message').some(m=>/acknowledged on the board/.test(m.text))).toBe(true);
+ }finally{await h.stop()}
+});
+
+// #172 review of revision 1: the acknowledged commit's check reads more of GitHub after its own look at the branch (the
+// commit, its parent, on Rayforce dev the pull request's commit pages). A rewind or a close during those reads is seen
+// by the pull request and branch reads that come after them, the last before the ref update.
+test('the branch rewound or the pull request closed during the acknowledged commit\'s late parent read: refused, no ref update, no pending_sha',async()=>{
+ const w=await world();
+ const {gh,h,key,pushed}=w;
+ try{
+  const child=w.external(good);
+  await acknowledged(w,child);
+  for(const [what,change,error,undo] of [
+   ['rewound',()=>w.reset(),`Branch ${w.pull.head} of ${w.pull.html_url} moved from ${child.slice(0,12)} to ${pushed.slice(0,12)}`,()=>w.external(good)],
+   ['closed',()=>{w.item().state='closed'},`${w.pull.html_url} was closed`,()=>{w.item().state='open'}],
+   ['merged',()=>{w.item().pr!.merged=true;w.item().state='closed'},`${w.pull.html_url} was merged`,()=>{w.item().pr!.merged=false;w.item().state='open'}],
+  ] as const){
+   const patches=refPatches(w).length;
+   const out=await during(w,()=>{
+    // The parent read of the acknowledged commit's check, the last read of it after the commit is built.
+    const late=gh.hold(`GET /repos/${repo}/git/commits/${pushed}`);
+    void late.reached.then(()=>{change();late.release()});
+   });
+   refusedStale(w,out,patches,what);
+   expect((out as Error).message).toContain(error);
+   // The withdrawn commit not restored: the branch where the maintainer left it, nothing built on top of it there.
+   expect(gh.refs.get(key)).toBe(what==='rewound'?pushed:child);
+   expect(gh.commits.get(gh.refs.get(key)!)!.parents).toEqual(what==='rewound'?gh.commits.get(pushed)!.parents:[pushed]);
+   undo();
+  }
+  expect(gh.refs.get(key)).toBe(child);
+  const done=await during(w,()=>{});
+  expect(done).toMatchObject({published:true,kind:'commit',revision:2});
+  expect(gh.commits.get((done as any).sha)!.parents).toEqual([child]);
+ }finally{await h.stop()}
+});
+
+test('Rayforce dev: the branch rewound or the pull request closed while the acknowledged commit\'s check reads the pull request\'s commit pages: refused, no ref update',async()=>{
+ const ray='RayforceDB/rayforce',line='read old files with [F64]; [I64] now gives nulls.';
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,default_branch:'dev',full_name:ray,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
+ gh.items.get(ray)!.push({number:6,title:'Crash on empty input',labels:[],user});
+ const h=await startHub({fake:gh,operators:['boss'],catalog:true,rules:true,autopublish:false,reviewDelivery:true,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  const lead=createToken(h.db,'morsel',Date.now(),'lead','morsel-ray');
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all',drafts:true});
+  const settle=async()=>{for(let i=0;i<6;i++){await h.hub.publish.idle();await h.hub.pipeline.idle();await h.hub.pullRounds.idle();await h.hub.prs.idle();await Bun.sleep(10)}};
+  const step=async(output:string,patch='')=>{const a=await c.next('task.assign');await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});await settle()};
+  await give(h,ray,6,'fix');
+  await step(`Done.\nBREAKING CHANGE: ${line}`,rev1);
+  await step(approve);
+  expect(await h.tool(lead,'draft_publish',{repo:ray,number:6,why:'Reviewed.'})).toMatchObject({published:true,revision:1});
+  const pull=gh.pulls[0]!,key=`${ray} ${pull.head}`,pushed=gh.refs.get(key)!;
+  gh.items.get(ray)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]',type:'Bot'},pr:{head:pushed,headRef:pull.head,base:'dev'}});
+  const item=()=>gh.items.get(ray)!.find(i=>i.number===pull.number)!;
+  await give(h,ray,6,'fix');
+  await step('Docs too.',rev2);
+  await step(approve);
+  const message=`docs: keep the migration note\n\nFixes #6.\n\nBREAKING CHANGE: ${line}\nCo-authored-by: alice <7+alice@users.noreply.github.com>`;
+  const child=sha(`ray ${message}`);
+  gh.commits.set(child,{tree:gh.commits.get(pushed)!.tree,parents:[pushed],message,author:{login:'maint',type:'User',id:3},verified:false});
+  const restore=()=>{gh.refs.set(key,child);item().pr!.head=child;item().state='open'};
+  restore();
+  const boss=await h.board(h.signIn('boss',1));
+  const p=await boss.request('draft.successor',{repo:ray,number:6});
+  await boss.request('draft.successor_acknowledge',{repo:ray,number:6,revision:2,parent:pushed,child,fingerprint:p.fingerprint,why:'Metadata only.'});
+  const patches=()=>gh.calls.filter(x=>x.startsWith(`PATCH /repos/${ray}/git/refs/`)).length;
+  const draft=()=>h.db.get<{pushed_sha:string,pending_sha:string|null,published_rev:number}>('draft',{})!;
+  const publish=(change:()=>void)=>{
+   const built=gh.hold(`POST /repos/${ray}/git/commits`);
+   const out=h.tool(lead,'draft_publish',{repo:ray,number:6,why:'Docs.'}).then(r=>r,(x:Error)=>x);
+   void built.reached.then(()=>{
+    // The pull request's commit pages, read by the acknowledged commit's check after the commit is built (the same
+    // read before it is built has passed already).
+    const page=gh.hold(`GET /repos/${ray}/pulls/${pull.number}/commits?per_page=100&page=1`);
+    void page.reached.then(()=>{change();page.release()});
+    built.release();
+   });
+   return out;
+  };
+  for(const [what,change,error] of [
+   // The pages list the branch as it is now, one commit short: refused by the check itself (as before the reorder).
+   ['rewound',()=>{gh.refs.set(key,pushed);item().pr!.head=pushed},`GitHub listed 1 of the 2 commits of ${ray}#${pull.number}`],
+   // Nothing in the pages says the pull request closed: refused by the pull request read that comes after them.
+   ['closed',()=>{item().state='closed'},`${pull.html_url} was closed`],
+  ] as const){
+   const before=patches();
+   const out=await publish(change);
+   expect(out instanceof Error?`${what}: ${out.message}`:`${what}: published`).toContain(error);
+   expect(patches()).toBe(before);
+   expect(draft()).toMatchObject({pushed_sha:pushed,pending_sha:null,published_rev:1});
+   expect(gh.refs.get(key)).toBe(what==='rewound'?pushed:child);
+   restore();
+  }
+  const out=await publish(()=>{});
+  expect(out).toMatchObject({published:true,kind:'commit',revision:2});
+  expect(gh.commits.get(gh.refs.get(key)!)!.parents).toEqual([child]);
+ }finally{await h.stop()}
+});

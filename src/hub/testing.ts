@@ -158,7 +158,9 @@ export function fakeGitHub(){
  const comments=new Map<string,{id:number,body:string,html_url:string}[]>();
  const pulls:{repo:string,number:number,title:string,head:string,base:string,body:string,html_url:string}[]=[];
  const refs=new Map<string,string>();     // repo branch -> commit sha
- const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string,date?:string,author?:{login:string,type:string,id?:number}|null,verified?:boolean}>();
+ const blobs=new Map<string,string>(),trees=new Map<string,{path:string,mode:string,type:'blob',sha:string}[]>(),commits=new Map<string,{tree:string,parents:string[],message:string,date?:string,author?:{login:string,type:string,id?:number}|null,verified?:boolean,
+  // git's own author and committer of a commit (GitHub's git commit API); by default named after author's login.
+  git?:{author?:{name:string,email:string,date?:string},committer?:{name:string,email:string,date?:string}}}>();
  const binaries=new Map<string,Buffer>();   // blobs posted as base64: sha -> bytes
  const calls:string[]=[];
  // Directories of a commit's tree, as non-recursive tree reads name them: sha -> the root tree and the directory's path.
@@ -409,7 +411,12 @@ export function fakeGitHub(){
    }
    return json({sha:m[1],tree:[...out.values()],truncated:false});
   }
-  if((m=/^\/git\/commits\/([0-9a-f]{40})$/.exec(rest))&&method==='GET'){const c=commits.get(m[1]!);return c?json({sha:m[1],tree:{sha:c.tree},parents:c.parents.map(sha=>({sha})),message:c.message}):json({message:'Not Found'},404)}
+  if((m=/^\/git\/commits\/([0-9a-f]{40})$/.exec(rest))&&method==='GET'){
+   const c=commits.get(m[1]!);
+   if(!c)return json({message:'Not Found'},404);
+   const who=(x?:{name:string,email:string,date?:string})=>({name:x?.name??c.author?.login??'someone',email:x?.email??`${c.author?.login??'someone'}@example.com`,date:x?.date??c.date??'2026-01-01T00:00:00Z'});
+   return json({sha:m[1],tree:{sha:c.tree},parents:c.parents.map(sha=>({sha})),message:c.message,author:who(c.git?.author),committer:who(c.git?.committer),html_url:`https://github.com/${name}/commit/${m[1]}`});
+  }
   if((m=/^\/git\/blobs\/([0-9a-f]+)$/.exec(rest))){const b=binaries.get(m[1]!)??blobs.get(m[1]!);return b!==undefined?json({sha:m[1],content:Buffer.from(b).toString('base64'),encoding:'base64'}):json({message:'Not Found'},404)}
   // A base64 blob is kept as bytes under its real git blob id; text blobs keep the fake's simpler id.
   if(rest==='/git/blobs'&&method==='POST'&&body.encoding==='base64'){

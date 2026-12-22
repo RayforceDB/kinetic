@@ -3206,7 +3206,34 @@ pull request when the work is ready, and later only ready revisions of it.
   writers after it; when someone pushed on top of it the newer revision is
   refused as above. A commit that is not on the branch (someone pushed
   instead of it), or that GitHub cannot compare, is not recorded and the
-  branch is not moved.
+  branch is not moved. Building the commit takes several calls (blobs,
+  trees, the commit), so once it is built the hub reads again, before it
+  records `pending_sha` or touches the ref: the pull request (still open,
+  not merged, still on Kinetic's branch), the branch's head (still the
+  head it built on), and the draft's own pins (`pushed_sha`,
+  `pending_sha`, `published_rev` unchanged). A change in any of them is
+  refused as stale (`... while revision N was written: nothing was
+  pushed`): no ref update, nothing recorded, and the commit just built is
+  left unreferenced. This matters because the ref update uses
+  `force: false`, which refuses only what is not a fast forward: a branch
+  moved back meanwhile (to an older commit Kinetic wrote) would otherwise
+  take the revision and bring back what was removed. The pull request and
+  the branch are always the last two reads, in that order, after every
+  other read of GitHub (an acknowledged commit's own check below included).
+  It is not atomic: two windows remain, and what happens in them the hub does
+  not see (a person sees it on GitHub). GitHub's REST ref update has no
+  compare-and-swap on the current head, and closing a pull request does not
+  stop its branch from moving:
+  - the branch: from its read to the ref update, the local write of
+    `pending_sha` and the update itself (one REST call, which may first wait
+    for a new installation token). A push there that is not under the
+    revision's commit is still refused by `force: false`; a branch moved
+    back there to an older commit is not, and the revision goes on top of
+    it;
+  - the pull request: from its read to the ref update, which is the branch
+    window plus the branch read (again one call, possibly after a token
+    wait). A pull request closed or merged there gets the revision on its
+    branch.
 
   One metadata-only commit someone pushed on that head (#166: a
   maintainer's empty commit carrying a migration trailer) can be kept: an
@@ -3251,7 +3278,20 @@ pull request when the work is ready, and later only ready revisions of it.
   lead's `draft_publish` checks it all again (and every gate, as always)
   and pushes the revision on top of it as a fast forward: the commit stays
   in the branch's history, never rewritten, and `pushed_sha` becomes the
-  revision's own commit, so reviews and checks count at its head. Without
+  revision's own commit, so reviews and checks count at its head. After
+  the revision's commit is built on top of it, the commit, its pins
+  (`fingerprint`, the pull request's head, the revision still the latest
+  and acknowledged) and Kinetic's own writes (a pending push or a
+  `draft_credit`/`draft_breaking` commit prepared meanwhile) are checked
+  again with the rechecks above, first: that check reads the commit, its
+  parent and on Rayforce dev the pull request's commit pages after its own
+  look at the branch, so the pull request and the branch are read once more
+  after it, and the same two windows remain, no wider. The
+  operator's preview also returns the commit's whole message
+  (`message.text`, shown on the board as plain text, never rendered), its git
+  `author` and `committer` (`name`, `email`, `date`) and `commit_url`, a
+  link to the pinned commit; none of these is recorded, audited or said
+  in a room, and anyone but an operator is refused as before. Without
   a matching acknowledgment (another revision, the branch moved since) the
   refusal is as before. Each publication is a private
   `draft.publishing {revision, task, why, by}` and `draft.published
