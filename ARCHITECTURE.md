@@ -362,8 +362,48 @@ socket that misses two pings is closed. A closed socket is the event
   status markers and failure categories. Up to four recent observations per
   category point to 1-based journal lines, plus a pointer to a largest text
   result. Separate slots for check calls and failure signals keep a short
-  failure visible through unrelated activity. The node never joins events
-  by ID: IDs can repeat and late batches lack reliable attempt provenance.
+  failure visible through unrelated activity.
+
+  A result is listed as a possible failure when its event says so (an error
+  flag or a nonzero exit), whatever its text says. Otherwise its text must
+  have the form a tool prints: a summary line with failures (in any suite of
+  the output), a failure marker, or an assertion, compile, timeout or similar
+  diagnostic at the start of a line. A zero exit does not clear these, since
+  a wrapper can hide a failed check. An error word anywhere else (source,
+  quotes, comments, passing test names, grep, diff or numbered lines) is only
+  "mentions <category>" among the result indicators. Successful edits, web
+  searches and, from OpenCode, file reads are not classified; other tools,
+  and CLIs that do not name the tool on a result, are.
+
+  When a result list has more than four entries, mentions are dropped first,
+  then the oldest entry whose kind (check failure, interruption, counts, a
+  failed result that only mentions an assertion or compile error, other)
+  occurs again later; if none does, that failed result with a mention. So
+  repeated timeouts or listings do not displace the last check failure or
+  pass counts, but a later check failure can displace an earlier one.
+
+  A timeout in a CLI's own shell tool counts as a diagnostic too: OpenCode
+  reports it only in the text, without an exit status. A summary may contain
+  counts in words the node does not know (`3 specs, 1 failure, 1 pending
+  spec`), but only beside two that it does, so `3 retries, 2 failed` is prose.
+
+  This rests on text patterns and has limits. A captured log identical to
+  runner output, such as a failing log printed with `cat`, cannot be told
+  from a real run; nor can a comment, a line of prose or a passing test's name
+  that is printed without any sign, number or quote around it and reads like a
+  diagnostic or a summary (`3 tests, 1 failure`). Nor can a listing whose
+  layout is a tool's own: `rg --column` prints `a.ts:12:2: error: string` as
+  a compiler would, and `grep` prints code indented by one space
+  (`a.sh: x: command not found`) as a shell would. An unfamiliar failure
+  format behind a zero exit is at most a mention, or not noticed at all: so
+  are runner lines behind a prefix
+  (`web:test: 2 fail`), which look like grep output, and paths that start with
+  a digit. None of these can be classified reliably. Only the first and last
+  8 KiB of a long output are read, and no hint shows that a failure is current
+  or resolved.
+
+  The node never joins events by ID: IDs can repeat and late batches lack
+  reliable attempt provenance.
   A check may already have finished. Even a self-contained result can be
   spoofed or stale; counts may describe only part of a run. Consult the
   lead's brief for decisions, verify the current diff and side effects before
