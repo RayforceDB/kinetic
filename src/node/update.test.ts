@@ -111,9 +111,13 @@ test('an operator asks; with updates automatic it drains. A host that never repl
 
 test('the updater installed nothing newer: back to work, and that version is left alone for hours, across a restart; a newer one goes ahead',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'kinetic-update-'));
+ // Each harness's drain arms a stale timer (staleMs, a minute here) that writes update-retry into dir:
+ // stopped before dir goes, or it makes dir again in a process that lives that long (the full suite).
+ const made:ReturnType<typeof harness>[]=[];
+ const own=(t:ReturnType<typeof harness>)=>(made.push(t),t);
  try{
   const keep=retryFile(dir);
-  const t=harness({retryMs:6*3600_000,retry:keep});
+  const t=own(harness({retryMs:6*3600_000,retry:keep}));
   const sent:string[]=[];
   t.u.attach(v=>sent.push(v));
   t.u.latest('1.0.5');await tick();
@@ -131,17 +135,17 @@ test('the updater installed nothing newer: back to work, and that version is lef
   expect(describeUpdate(t.u.view())).toContain('could not be installed yet');
   expect(updateBanner(t.u.view())).toContain('could not be installed yet');
   // Restarted (the pause is kept on disk): still no drain for 1.0.5.
-  const again=harness({retryMs:6*3600_000,retry:retryFile(dir)});
+  const again=own(harness({retryMs:6*3600_000,retry:retryFile(dir)}));
   again.u.attach(()=>{});again.u.latest('1.0.5');await tick();
   expect(again.u.accepting()).toBe(true);
   // Six hours later it tries again.
   again.tick(6*3600_000+1);again.u.refresh();
   expect(again.u.accepting()).toBe(false);
   // A newer release does not wait for the pause of another.
-  const newer=harness({retryMs:6*3600_000,retry:retryFile(dir)});
+  const newer=own(harness({retryMs:6*3600_000,retry:retryFile(dir)}));
   newer.u.attach(()=>{});newer.u.latest('1.0.6');await tick();
   expect(newer.u.accepting()).toBe(false);
- }finally{rmSync(dir,{recursive:true,force:true})}
+ }finally{for(const t of made)t.u.stop();rmSync(dir,{recursive:true,force:true})}
 });
 
 test('the mode lives in ~/.kinetic/update, automatic unless off',()=>{
