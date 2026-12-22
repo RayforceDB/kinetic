@@ -10,7 +10,6 @@ import type {PrStatus,PrStatusApi} from './prs';
 import {acceptanceSaid,overlap,overlapsWith,pathsSaid,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
-import {pausedRepos} from './registry';
 import {leadMergeRepo,ruleOff,settingsOf} from './settings';
 import {RETRO} from './catalog';
 import type {Store} from './store';
@@ -826,24 +825,61 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   return {entries:out,takeable,fillable};
  }
 
+ // The projects whose items are listed (list, above), by lower name.
+ const listed=()=>new Set(db.find<{full_name:string}>('projects',{active:1,paused:0},{cols:['full_name']}).map(p=>p.full_name.toLowerCase()));
+ // The numbers an item's work is under now: its own and its draft's pull request, which are one, and the issues a
+ // pull request fixes (kinetic: Kinetic's own goes with those its pr_status names) or is the draft of.
+ function under(repo:string,number:number,kind:'issue'|'pr',kinetic:boolean){
+  const draft=kind==='issue'?liveDraft(db,repo,number):null;
+  const pull=kind==='pr'?number:Number(/\/pull\/(\d+)$/.exec(draft?.pull_url??'')?.[1]??0)||null;
+  const s=kinetic?peek(repo,number)?.s:null,of=kind==='pr'?draftOf(repo,number):null;
+  return {draft,pull,own:kind==='issue'&&pull?[number,pull]:[number],
+   issues:kind==='issue'?[number]:[...new Set([...of!==null?[of]:[],...s?.result_of?.kind==='issue'?[s.result_of.number]:[],...s?.linked_issues??[]])].filter(n=>n!==number)};
+ }
+ // Whether the hub's records have something against work on an item read since a time: a task (one opened since then
+ // counts though it ended: the item was read without it), a held draft, a question to people, its closing.
+ const takenUp=(repo:string,{own,issues}:{own:number[],issues:number[]},since:number)=>
+  tasksOn(repo,[...new Set([...own,...issues])]).some(t=>t.created_at>=since||liveOf([t]).length)
+  ||issues.some(n=>held(repo,n))||own.some(n=>asked(repo,n))
+  ||db.exists('item',{repo:ci(repo),number:oneOf(own),state:ne('open'),updated_at:ge(since)});
+
  // Of entries read since a time (a report's computed_at), those the hub's records still have nothing against: what
- // takes an item out of the backlog (list, above) may have come while the rest was read. A task opened since then
- // counts though it ended: its entry was read without it. As read, to be matched again (no takers, no slot).
+ // takes an item out of the backlog (list, above) may have come while the rest was read. As read, to be matched
+ // again (no takers, no slot).
  function still(entries:MatchedEntry[],since:number):BacklogEntry[]{
-  const blocked=kg.holders(),paused=pausedRepos(db),planned=new Set(plannedSteps(db).map(p=>itemRef(p.repo,p.number)));
+  const blocked=kg.holders(),active=listed(),planned=new Set(plannedSteps(db).map(p=>itemRef(p.repo,p.number)));
   return entries.filter(e=>{
    const {repo,number}=e,ref=itemRef(repo,number);
-   if(paused.has(repo.toLowerCase())||blocked.get(ref)?.length||planned.has(ref)||turns.standing(e))return false;
-   // An issue and its draft's pull request are one; a pull request of Kinetic's goes with the issues it fixes.
-   const d=e.kind==='issue'?liveDraft(db,repo,number):null;
-   if(d?.id!==e.draft?.id)return false;
-   const pull=Number(/\/pull\/(\d+)$/.exec(d?.pull_url??'')?.[1]??0),own=pull?[number,pull]:[number];
-   const s=e.kind==='pr'&&e.kinetic?peek(repo,number)?.s:null;
-   const issues=e.kind==='issue'?[number]:s?[...s.result_of?.kind==='issue'?[s.result_of.number]:[],...s.linked_issues].filter(n=>n!==number):[];
-   return !tasksOn(repo,[...new Set([...own,...issues])]).some(t=>t.created_at>=since||liveOf([t]).length)
-    &&!issues.some(n=>held(repo,n))&&!own.some(n=>asked(repo,n))
-    &&!db.exists('item',{repo:ci(repo),number:oneOf(own),state:ne('open'),updated_at:ge(since)});
+   if(!active.has(repo.toLowerCase())||blocked.get(ref)?.length||planned.has(ref)||turns.standing(e))return false;
+   const u=under(repo,number,e.kind,e.kind==='pr'&&!!e.kinetic);
+   return u.draft?.id===e.draft?.id&&!takenUp(repo,u,since);
   }).map(({takers:_t,assign:_a,waits_for:_w,...e})=>e);
+ }
+
+ // The same of an item accounted for that people may be asked about (nudges.ts: lead-decides, ready-to-merge,
+ // fixed-elsewhere), before they are: whether it still waits as it was read. Only on what the capacity watch hears
+ // an event of, so that a question withheld for a change that did not last is asked on a later pass.
+ function stillWaits(a:Accounted,since:number):boolean{
+  const {repo,number}=a;
+  if(!listed().has(repo.toLowerCase()))return false;
+  const s=a.kind==='pr'?peek(repo,number)?.s:null,u=under(repo,number,a.kind,a.kind==='pr'&&(!!s?.kinetic||taskPull(repo,number)));
+  // An issue whose draft began, was published or closed since: ref is its draft's pull request, when it had one.
+  if(a.kind==='issue'&&(a.reason==='fixed-elsewhere'?u.draft===null||u.draft.state==='published':a.ref===undefined?u.draft!==null:u.pull!==a.ref))return false;
+  if(takenUp(repo,u,since))return false;
+  // A person's word on it (or on its draft's pull request): agents may have it to look at again now (relook), and a
+  // question would take it from them. Where the word changes nothing, the next pass asks.
+  if(u.own.some(n=>personAfter(repo,n,since-1)))return false;
+  if((turns.row({repo,number,next_role:'lead'})?.decided_at??-Infinity)>=since)return false;
+  if(u.pull===null)return true;
+  const p=peek(repo,u.pull),ready=a.reason==='ready-to-merge';
+  if(ready&&(!p?.s?.ready_to_merge||held(repo,u.pull)))return false;
+  const now=db.get<{head:string|null,draft:number,updated_at:number}>('item',{repo:ci(repo),number:u.pull},{cols:['head','draft','updated_at']});
+  // Not gone by its pr_status (head: that it was): one turned into a draft on GitHub keeps an old one. Marked ready
+  // for review since, it is the pipeline's again.
+  if(!p?.s||(!ready&&!a.head))return !(a.kind==='pr'&&now?.draft===0&&now.updated_at>=since);
+  // Another head than the one it was read at, or a draft on GitHub or no longer one: read again since, or changed
+  // since its pr_status was read.
+  return !(a.head&&a.head!==p.s.head.sha)&&!(now&&now.updated_at>=p.at&&((now.head&&now.head!==p.s.head.sha)||(now.draft===1)!==p.s.draft));
  }
 
  async function report(opt:{repo?:string|null,limit?:number,all?:boolean,free?:FreeNode[],accounted?:boolean}={}):Promise<BacklogReport>{
@@ -880,7 +916,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   }
   return {decisions:out};
  }
- return {list,match,still,report,decide,turns,peek,
+ return {list,match,still,stillWaits,report,decide,turns,peek,
   // Forget the snapshots (tests; a project's list read again at once).
   reset(){snaps.clear();dirty.clear();firstSeen.clear()}};
 }

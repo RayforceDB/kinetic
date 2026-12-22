@@ -2423,9 +2423,10 @@ counted nor asked about; the others are told at once, matched to the slots
 free now. The checks that tell
 `hub.idle` and `hub.low` tell it, and a new or changed item, a person's word
 in an item's room and a lead that comes or goes check too; only while entries
-wait for an answer or a deferral has a time does a timer look again. While
-it lasts the hub is not idle; `hub.idle` is for free agents with nothing
-real to take, which is fine and quiet.
+wait for an answer or a deferral has a time does a timer look again; a
+deferral whose time comes while the hub is still reading gets one more look
+after it. While it lasts the hub is not idle; `hub.idle` is for free agents
+with nothing real to take, which is fine and quiet.
 
 ### Lead actions
 
@@ -2840,6 +2841,15 @@ on people's "Needs you" only once the lead leaves it:
   `part`), and `Leave it`. An answer by an operator or a maintainer of the
   project does it as theirs (`by {login, via: nudge, question}`), with every
   check again; anyone else's, or a refusal, is said in the room.
+
+The three about the backlog are asked only if the item still waits as it was
+read: one given, decided on, asked about, closed or pushed to while the hub
+was still reading, one a person spoke on or edited, one whose draft (or ready
+merge) was held or whose pull request became a GitHub draft or stopped being
+one, or one whose project was paused or removed, is not asked about; the others
+are, at once. After a person's word agents may have it to look at again. If it
+still waits on the next check (the word changed nothing, or a task was opened
+and cancelled before that check), the question comes then, with no new wait.
 
 Every question says, in plain words, what happened, what is needed and what
 each answer does (see [Questions in plain words](#questions-in-plain-words)).
