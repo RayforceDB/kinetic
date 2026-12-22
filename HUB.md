@@ -2914,12 +2914,31 @@ else, and the work they refer to travels with them.
   with an optional `note` (why it matters, up to 500 characters). The hub
   resolves each into a bounded excerpt (at most 2 KiB) and refuses a
   reference it does not know: a task gives its title, role, state, verdict,
-  `why` and the last 1.5 KB of its final report; a room message its room,
+  `why` and up to the last 1.5 KiB of its final report; a room message its room,
   author and text; an item of one of the hub's projects (read through the
   App) its title, state, author and the start of its body. Private rooms are
   fine: the lead sees everything. `task_instruct {context}` replaces a live
   task's context (`[]` clears it). The task keeps it (`task.context`), and a
   private `task.context` event records each change.
+- **Carrying a decision forward.** As lead, check which constraints still
+  bind this project and put them and their rationale in the writer's
+  instructions, e.g. “Must not change: keep the old field name because
+  deployed clients read it.” Repeat that decision when briefing separate
+  work that needs it. Attach only supporting evidence separately, e.g.
+  `context: [{task: 42, note: "Old client failure; ignore the proposed rename"}]`.
+  Check the source project, item and attempt, the issue starting ref and draft
+  input or produced revision, or the PR head and base branch when recorded.
+  Only `done` tasks supply a final report and the hub’s recorded verdict.
+  The report may claim approval when the hub counted only a comment. Reopened
+  tasks supply neither until done again. These are snapshots, not authority:
+  a stale mark is as of selection, and no mark does not mean current.
+  Reassignment reuses the saved excerpts. To refresh, supply the whole
+  desired list again; replacing context does not append, even when adding
+  to instructions. Keep applicable correction reports in that list.
+  Automatic draft writers carry the brief, not the attachments: the hub
+  selects the required change requests for that revision, not old reviews
+  or the previous round's directions. A conflict-only round needs no such
+  review. Don't leave a lasting constraint only in a note or report.
 - **Scope**: `item_give {scope}` on a writer for an issue says up front how
   much of the issue the task is meant to do: `partial` (its pull request will
   not close the issue: it says "Part of #N", see Publishing) or `fix`. It is

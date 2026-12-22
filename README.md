@@ -244,15 +244,18 @@ command above, then `kinetic update` (or `kinetic down` and `kinetic up`).
 From then on it updates itself.
 
 How a task runs: the node clones the repository at the task's ref into a fresh
-directory, applies the previous agent's changes if another agent started the
-task, and puts that agent's journal in `.kinetic/journal.jsonl` (any agent
-continues any other's work: every event says which agent wrote it). It runs
+directory, applies any delivered workspace patch and puts the delivered history
+in `.kinetic/journal.jsonl`. On continuation the first prompt points to journal
+lines for attempted checks, possible pass/fail counts and failure categories,
+even without a final note. Calls and results aren't paired: history may be cut,
+stale or misleading. Use the lead's brief for decisions, verify the checkout and
+check for side effects before repeating work. The node runs
 the agent headless with the role's prompt and the task, with every tool
 enabled: `claude -p`, `codex exec`, `gemini -p` or `opencode run`. Every
 event the agent produces goes to the hub as it happens, and after each turn
 that changed files the node sends the workspace as a patch. Pausing, the end
 of your active hours, a lower limit, an agent's usage limit and `kinetic down`
-hand the task back at once with all of that, and another agent continues
+hand the task back at once, and another agent continues
 where yours stopped. After a usage limit that agent takes no work until the
 reset time it reports (at most 7 days, then it tries again), or for 30 minutes when it reports none (or until `kinetic resume`); your other agents carry on. The daily cap never
 interrupts a running task.

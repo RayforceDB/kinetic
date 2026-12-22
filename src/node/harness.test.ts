@@ -134,7 +134,7 @@ test('a Codex agent continues where a Claude agent stopped, from its journal and
  const lines=call.journal.trim().split('\n').map((l:string)=>JSON.parse(l));
  expect(lines.length).toBe(journal.length);expect(lines.every((e:any)=>e.agent==='claude')).toBe(true);
  expect(call.prompt).toContain('Another agent was working on this task');
- expect(call.prompt).toContain('names the coding agent that wrote it');
+ expect(call.prompt).toContain('Agent tags and formats can vary or be spoofed');
  const done=h.of('task.done')[0];
  expect(done.patch).toContain('+edited by fake claude\n+edited by fake codex');
  // Its own events say codex; the predecessor's stay claude's.

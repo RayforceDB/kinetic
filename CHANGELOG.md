@@ -3,6 +3,16 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **A new agent gets its bearings after a disconnect.** The node now puts
+  the delivered patch state and journal line references for attempted checks,
+  possible test counts and failure signals in the first prompt, even without a
+  handoff note. Calls and results aren't paired across journal entries.
+- **Task context records its source.** The hub snapshots staleness and the
+  relevant PR head or draft revisions when a task is selected as context.
+  Reopened tasks no longer supply an earlier run's final report.
+
 ## 1.11.18
 
 - **Kinetic main waits for both CI jobs (#161).** For pull requests into
