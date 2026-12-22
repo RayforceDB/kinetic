@@ -347,9 +347,10 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
 
  async function automerge(repo:string,number:number){
   if(!o.prs||!o.items||isPaused(db,repo)||settingsOf(db,repo).automerge!=='kinetic')return;
-  const s=await o.prs.get(repo,number,true);
-  // Only Kinetic's own pull requests (opened by its App from a kinetic/task-N branch), ready, not held.
-  if(!s.kinetic||!s.ready_to_merge||s.state!=='open'||s.held||!s.author?.endsWith('[bot]')||!s.head.sha)return;
+  // Read afresh as a status check, so a refusal is recorded: green again is then a change, and pr.status starts this again.
+  const s=await o.prs.observed(repo,number);
+  // Only Kinetic's own pull requests (opened by its App from a kinetic/task-N branch), ready, not held (nor since that read).
+  if(!s.kinetic||!s.ready_to_merge||s.state!=='open'||s.held||held(s.repo,number)||!s.author?.endsWith('[bot]')||!s.head.sha)return;
   const subject=`${s.repo}#${number}`,head=s.head.sha;
   if(eventsOf('action.automerge',subject).some(e=>e.data.head===head))return;
   try{
@@ -410,7 +411,9 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  });
 
  return {
-  advance,autopublish,deliver,automerge,checkBase,pullConflict,refresh,startOf,
+  advance,autopublish,deliver,checkBase,pullConflict,refresh,startOf,
+  // In line with those pr.status starts: its own read may tell one.
+  automerge:(repo:string,number:number)=>serial(`merge:${k(repo,number)}`,()=>automerge(repo,number)),
   // At start: drafts that became ready while the hub was down (or before it published by itself), and those
   // whose base moved meanwhile.
   sweep(){
