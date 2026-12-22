@@ -8,6 +8,7 @@ import {test,expect} from 'bun:test';
 import {createHash} from 'node:crypto';
 import {createToken} from './tokens';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
+import type {Revision} from './drafts';
 
 const repo='octo/project',user={id:42,login:'maintainer'};
 const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string,public:number}>('event',{type},{order:'seq',cols:['seq','subject','data','public']})
@@ -858,5 +859,58 @@ test('Rayforce dev: the branch rewound or the pull request closed while the ackn
   const out=await publish(()=>{});
   expect(out).toMatchObject({published:true,kind:'commit',revision:2});
   expect(gh.commits.get(gh.refs.get(key)!)!.parents).toEqual([child]);
+ }finally{await h.stop()}
+});
+
+// #178: a push after the last read of the branch. Only GitHub can refuse it (the update is not a fast forward, force:false),
+// held here at the ref update itself, after pending_sha was recorded.
+for(const [what,ack] of [['the branch at pushed_sha',false],['an acknowledged commit',true]] as const)
+ test(`a push during the ref update, on ${what}: GitHub refuses the update, the pushed commit stays and nothing is published`,async()=>{
+  const w=await world();
+  const {gh,h,lead,key,pushed}=w;
+  try{
+   const onto=ack?w.external(good):pushed;
+   if(ack)await acknowledged(w,onto);
+   const patches=refPatches(w).length;
+   const update=gh.hold(`PATCH /repos/${repo}/git/refs/heads/${w.pull.head}`);
+   const publishing=h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'}).then(r=>r,(x:Error)=>x);
+   await update.reached;
+   const made=w.draft().pending_sha!;
+   expect(gh.commits.get(made)!.parents).toEqual([onto]);
+   const newer=gh.push(repo,w.pull.head,{'NOTES.md':'by a contributor\n'});
+   w.item().pr!.head=newer;
+   expect(gh.commits.get(newer)!.parents).toEqual([onto]);
+   update.release();
+   const out=await publishing;
+   // The contributor's commit first: a forced update would drop it from the branch.
+   expect({branch:gh.refs.get(key),pull:w.item().pr!.head}).toEqual({branch:newer,pull:newer});
+   expect(out instanceof Error?out.message:'published').toContain('moved while revision 2 was written');
+   // The update was sent once, never again over the refusal.
+   expect(refPatches(w).length).toBe(patches+1);
+   // What was tried stays recorded, so a later draft_publish can tell whether it landed after all.
+   expect(w.draft()).toMatchObject({pushed_sha:pushed,pending_sha:made,pending_rev:2,published_rev:1});
+   expect(events(h,'draft.published').filter(e=>e.revision===2)).toEqual([]);
+  }finally{await h.stop()}
+ });
+
+test('a newer revision during the last read of the branch, on an acknowledged commit: refused by the draft\'s own pins, no ref update, no pending_sha',async()=>{
+ const w=await world();
+ const {gh,h,key}=w;
+ try{
+  const child=w.external(good);
+  await acknowledged(w,child);
+  const patches=refPatches(w).length,draft=w.draft().id;
+  // Revision 3 as the store has it; the acknowledgment was of revision 2.
+  const newer=()=>{
+   const rev=h.db.get<Revision>('draft_revision',{draft,n:2})!;
+   h.db.insert('draft_revision',{...rev,n:3,patch:rev3});
+  };
+  const out=await during(w,()=>lateRead(w,newer));
+  refusedStale(w,out,patches,'a newer revision');
+  expect((out as Error).message).toContain('The draft of octo/project#6 changed');
+  expect(h.db.count('draft_revision',{draft,n:3})).toBe(1);
+  expect(w.draft()).toMatchObject({pending_rev:null});
+  expect(gh.refs.get(key)).toBe(child);
+  expect(w.item().pr!.head).toBe(child);
  }finally{await h.stop()}
 });
