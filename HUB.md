@@ -3093,9 +3093,20 @@ role, verdict, event, url?, already?, error?}`.
 branch) is `ready_to_merge`, the hub reads its status again and merges it as
 `item_merge` would (squash where allowed, pinned to the head it checked),
 recorded as `action.automerge {repo, number, head, method, sha, by: {token:
-hub}}`, once per head; an `error` is said in the room to `@lead`. A held pull
-request, one with any blocker, or a person's pull request is never merged by
-the hub.
+hub}}`, once per head; an `error` is said in the room to `@lead`. Auto-merge
+skips people's pull requests and those with a hold or any other blocker.
+
+If the fresh status check finds a blocker, the hub records the change in
+`pr.status`, not a merge attempt. Even if only that check saw the blocker,
+a later change back to ready can start auto-merge again at the same head
+(#169). This does not retry an `action.automerge` error at that head.
+
+After reading status and again just before sending the merge request, the
+hub checks that auto-merge is still on, the project is active and the pull
+request isn't held (#174). If any check stops it, the hub sends no merge
+request and records no `action.automerge`. Re-enabling auto-merge or resuming
+the project alone doesn't trigger a merge. A later `pr.status` change to
+ready can. These checks can't recall a request already sent to GitHub.
 
 **The lead's merges.** Two independent operator settings default to off. A lead token may merge,
 approve or close other people's pull requests only with `lead_merges_people_prs: on`.
