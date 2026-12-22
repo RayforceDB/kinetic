@@ -3,6 +3,16 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.11.17
+
+- **Correction writers get the draft’s instructions before they start (#158).**
+  Automatic review and conflict rounds now include the lead’s constraints
+  in the first assignment and on retries. A manual round also keeps the
+  brief. To add a constraint, append it or edit around the generated block.
+  Editing inside that block can carry old findings into later rounds.
+  If the automatic correction would exceed 16 KiB, the hub alerts the lead
+  instead of sending a shortened brief.
+
 ## 1.11.16
 
 - **The lead gets a private reminder about deferred overlaps (#153).**
