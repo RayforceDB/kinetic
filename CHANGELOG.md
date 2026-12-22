@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.22
 
 - **A give on a pull request works at the head GitHub has, even before the
   push's webhook arrives (#186).** A lead's `item_give` or planned step could
