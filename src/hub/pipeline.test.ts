@@ -769,6 +769,14 @@ const lateFor=(h:StartedHub,task:string|number,attempt:number)=>{
 // What the agent reads: the rendered prompt, its instructions and related work.
 const seen=(a:any)=>buildPrompt(a);
 const count=(s:string,x:string)=>s.split(x).length-1;
+function expectRetry(original:string,attempt:number,retry:Parameters<typeof buildPrompt>[0]){
+ expect(retry.attempt).toBe(attempt+1);
+ const heading=(n:number)=>'\n## Continuation — attempt '+n+'\n';
+ const next=seen(retry);
+ expect(count(original,heading(attempt))).toBe(1);
+ expect(count(next,heading(retry.attempt))).toBe(1);
+ expect(next.replace(heading(retry.attempt),heading(attempt))).toBe(original);
+}
 
 test('a draft.changes writer starts with the draft\'s brief, the rule, its own round and its reviews; two corrections, a replacement and a retry',async()=>{
  const {h,lead,op,c}=await world();
@@ -812,10 +820,9 @@ test('a draft.changes writer starts with the draft\'s brief, the rule, its own r
   await c.request('task.yield',{task:a3.task,attempt:a3.attempt,reason:'quota'});
   const r3=await c.next('task.assign');
   expect(r3.task).toBe(a3.task);
-  expect(r3.attempt).toBe(a3.attempt+1);
   expect(r3.instructions).toBe(a3.instructions);
   expect(r3.context).toEqual(a3.context);
-  expect(seen(r3)).toBe(p3);
+  expectRetry(p3,a3.attempt,r3);
   expect(lateFor(h,r3.task,r3.attempt)).toEqual([]);
   // An addition to writer 3 goes to the brief; its round's section does not.
   await h.tool(lead,'task_instruct',{task:r3.task,instructions:'Also: keep the public API as it is.',append:true});
@@ -933,9 +940,8 @@ test('a draft.conflict writer starts with the draft\'s brief as an addition left
   expect(lateFor(h,a2.task,a2.attempt)).toEqual([]);
   await c.request('task.yield',{task:a2.task,attempt:a2.attempt,reason:'quota'});
   const r2=await c.next('task.assign');
-  expect(r2.attempt).toBe(a2.attempt+1);
   expect(r2.instructions).toBe(a2.instructions);
-  expect(seen(r2)).toBe(p2);
+  expectRetry(p2,a2.attempt,r2);
   expect(lateFor(h,r2.task,r2.attempt)).toEqual([]);
   // The next round's writer carries the brief, not the earlier round's section.
   const rev=h.hub.coord.task(Number(r2.task))!;
@@ -1018,10 +1024,9 @@ test('after an upgrade mid-chain, the next writer carries the lead\'s brief from
   // A retry: the same.
   await c.request('task.yield',{task:a4.task,attempt:a4.attempt,reason:'quota'});
   const r4=await c.next('task.assign');
-  expect(r4.attempt).toBe(a4.attempt+1);
   expect(r4.instructions).toBe(a4.instructions);
   expect(r4.context).toEqual(a4.context);
-  expect(seen(r4)).toBe(p4);
+  expectRetry(p4,a4.attempt,r4);
   expect(lateFor(h,r4.task,r4.attempt)).toEqual([]);
  }finally{await h.stop()}
 });
@@ -1086,7 +1091,7 @@ test('after an upgrade, an old conflict round\'s section is not carried; the nex
   await c.request('task.yield',{task:a3.task,attempt:a3.attempt,reason:'quota'});
   const r3=await c.next('task.assign');
   expect(r3.instructions).toBe(a3.instructions);
-  expect(seen(r3)).toBe(p3);
+  expectRetry(p3,a3.attempt,r3);
  }finally{await h.stop()}
 });
 
@@ -1172,7 +1177,7 @@ for(const old of [false,true])test(`a writer the lead gives with only context be
   await c.request('task.yield',{task:a3.task,attempt:a3.attempt,reason:'quota'});
   const r3=await c.next('task.assign');
   expect(r3.instructions).toBe(a3.instructions);
-  expect(seen(r3)).toBe(p3);
+  expectRetry(p3,a3.attempt,r3);
  }finally{await h.stop()}
 });
 
