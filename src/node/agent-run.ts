@@ -189,12 +189,13 @@ function journalHints(journal:JournalEntry[]):string[]{
  }
  // Result lists keep one pointer of each kind (observations.ts ResultKind): over four, the oldest entry whose kind
  // comes again later goes, so a burst of timeouts cannot push out the last assertion, nor later noise the last counts.
+ // A mere mention of an error goes before all of them. Five entries of five kinds include an unsure one, which then goes.
  const kinds=new Map<string[],ResultKind[]>([[failures,[]],[summaries,[]]]);
  function keep(list:string[],hint:string,kind:ResultKind){
   const of=kinds.get(list)!;
   if(list.at(-1)===hint)return;
   list.push(hint);of.push(kind);
-  if(list.length>4){const i=Math.max(0,of.findIndex((k,j)=>of.indexOf(k,j+1)>j));list.splice(i,1);of.splice(i,1)}
+  if(list.length>4){const m=of.indexOf('mention'),again=of.findIndex((k,j)=>of.indexOf(k,j+1)>j),i=m>=0?m:again>=0?again:of.indexOf('unsure');list.splice(i,1);of.splice(i,1)}
  }
  for(const [i,e] of journal.entries()){
   const line=`L${i+1}`;
@@ -209,10 +210,12 @@ function journalHints(journal:JournalEntry[]):string[]{
    }
    recent(results,hint);count++;
    if(failed)recent(errors,hint);
-   const {signals,failure,kind}=indicators(output);
+   // What a successful file read, edit or web search shows is not a run of anything. Claude Code and Gemini CLI do not
+   // name the tool on a result, and an OpenCode grep or MCP tool is a "tool" here: those are classified.
+   const {signals,failure,kind}=indicators(!failed&&(label==='read'||label==='edit'||label==='search')?'':output,failed);
    if(typeof exit==='number'&&Number.isInteger(exit))signals.unshift(exit===0?'zero exit':'nonzero exit');
    else if(failed)signals.unshift('tool error');
-   if(signals.length||check)keep(failure||failed?failures:summaries,hint+': '+(signals.join(', ')||'result status unclear'),kind);
+   if(signals.length||check)keep(failure?failures:summaries,hint+': '+(signals.join(', ')||'result status unclear'),kind);
    // Reserve one slot for a substantial output even under a flood of small results.
    const length=typeof output==='string'?output.length:Array.isArray(output)?output.reduce<number>((n,v)=>{
     const text=record(v).text;return n+(typeof text==='string'?text.length:0);
