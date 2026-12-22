@@ -346,20 +346,27 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  // ---- Auto-merge ----
 
  async function automerge(repo:string,number:number){
-  if(!o.prs||!o.items||isPaused(db,repo)||settingsOf(db,repo).automerge!=='kinetic')return;
+  const on=()=>!isPaused(db,repo)&&settingsOf(db,repo).automerge==='kinetic';
+  if(!o.prs||!o.items||!on())return;
   // Read afresh as a status check, so a refusal is recorded: green again is then a change, and pr.status starts this again.
   const s=await o.prs.observed(repo,number);
+  // What people may change while GitHub is read (#174): the setting, the project's pause, a hold.
+  const allowed=()=>on()&&!held(s.repo,number);
   // Only Kinetic's own pull requests (opened by its App from a kinetic/task-N branch), ready, not held (nor since that read).
-  if(!s.kinetic||!s.ready_to_merge||s.state!=='open'||s.held||held(s.repo,number)||!s.author?.endsWith('[bot]')||!s.head.sha)return;
+  if(!s.kinetic||!s.ready_to_merge||s.state!=='open'||s.held||!allowed()||!s.author?.endsWith('[bot]')||!s.head.sha)return;
   const subject=`${s.repo}#${number}`,head=s.head.sha;
   if(eventsOf('action.automerge',subject).some(e=>e.data.head===head))return;
+  // Whether the merge was still allowed as its request was about to be sent; unset while that is not reached.
+  let asked:boolean|undefined;
   try{
-   const done=await o.items.merge(s.repo,number,{sha:head});
+   const done=await o.items.merge(s.repo,number,{sha:head,beforeMerge(){if(!(asked=allowed()))throw Error('Auto-merge was stopped')}});
    store.write(emit=>{
     emit('action.automerge',subject,{repo:s.repo,number,kind:'pr',head,method:done.method,sha:done.sha,by:hub},false);
     say(emit,s.repo,number,`Merged by the hub (${done.method}, automerge kinetic): pr_status said ready to merge at ${head.slice(0,12)}.`);
    });
   }catch(e){
+   // Stopped before GitHub was asked: no attempt at this head, and the next change to ready starts again.
+   if(!(asked??allowed()))return;
    const error=String((e as Error)?.message??e).slice(0,300);
    store.write(emit=>{
     emit('action.automerge',subject,{repo:s.repo,number,kind:'pr',head,error,by:hub},false);

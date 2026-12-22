@@ -50,9 +50,11 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  const live=(repo:string,number:number,role:string)=>db.get<{id:number}>(
   'task',{repo:ci(repo),number,role,parent:null,state:oneOf(['open','assigned','waiting'])},{cols:['id']})?.id??null;
  const need=()=>{if(!app)throw new ItemsError('unavailable','This hub does not act as a GitHub App');return app};
- const call=async(inst:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,max=4*1024*1024)=>{
-  try{return await need().installationCall(inst,method,path,body,max)}
-  catch(e){throw e instanceof ItemsError?e:new ItemsError('unavailable',`Could not reach GitHub: ${String((e as Error)?.message??e).slice(0,120)}`)}
+ // before: the last word before the request is sent (github-app.ts); its refusal comes back as it is.
+ const call=async(inst:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,max=4*1024*1024,before?:()=>void)=>{
+  let refusal:{error:unknown}|undefined;
+  try{return await need().installationCall(inst,method,path,body,max,before&&{before(){try{before()}catch(error){refusal={error};throw error}}})}
+  catch(e){if(refusal)throw refusal.error;throw e instanceof ItemsError?e:new ItemsError('unavailable',`Could not reach GitHub: ${String((e as Error)?.message??e).slice(0,120)}`)}
  };
  function project(repo:string){
   if(!isRepo(repo))throw new ItemsError('invalid','Not a repository name');
@@ -397,7 +399,8 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   // Merges a pull request through the App (HUB.md, The lead). Refused, with the reason, when it is a draft,
   // closed, conflicting, its head moved from sha, the method is not allowed, or (unless force) its checks
   // (the base branch's required ones when GitHub says which) fail or have not finished. A branch Kinetic
-  // pushed for a task (kinetic/task-N) is deleted once merged.
+  // pushed for a task (kinetic/task-N) is deleted once merged. beforeMerge throws to refuse at the last moment:
+  // nothing is awaited between it and the merge request.
   async merge(repo:string,number:number,o:{method?:string,sha?:string,title?:string,message?:string,force?:boolean,base?:string,author?:string,expectedChecks?:string[],beforeMerge?:()=>void}={}){
    const p=project(repo);
    need();
@@ -425,7 +428,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     if(o.force!==true&&(g.failing.length||g.pending.length))
      throw new ItemsError('invalid',`${full}#${number} is not ready: ${g.required?'required ':''}checks ${[g.failing.length?`failing: ${g.failing.join(', ')}`:'',g.pending.length?`pending: ${g.pending.join(', ')}`:''].filter(Boolean).join('; ')}. Wait for them, or pass force: true if the owner said to merge anyway`);
    }
-   // Re-read after the gate's network calls, then check local authority synchronously before PUT.
+   // Re-read after the gate's network calls; beforeMerge then checks local authority as the PUT is sent.
    if(o.base!==undefined){
     const latest=await pull(inst,full,number);
     if(latest?.number!==number||latest.state!=='open'||latest.draft!==false||latest.merged!==false||
@@ -433,9 +436,8 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
        latest.base?.repo?.full_name?.toLowerCase()!==full.toLowerCase()||typeof latest.user?.login!=='string'||latest.user.login.toLowerCase()!==o.author?.toLowerCase())
      throw new ItemsError('invalid','Self-merge requires the same clean, mergeable pull request');
    }
-   o.beforeMerge?.();
    const r=await call(inst,'PUT',`/repos/${full}/pulls/${number}/merge`,{merge_method:method,...head?{sha:head}:{},
-    ...o.title!==undefined?{commit_title:String(o.title).slice(0,250)}:{},...o.message!==undefined?{commit_message:String(o.message).slice(0,16*1024)}:{}});
+    ...o.title!==undefined?{commit_title:String(o.title).slice(0,250)}:{},...o.message!==undefined?{commit_message:String(o.message).slice(0,16*1024)}:{}},undefined,o.beforeMerge);
    if(r.status!==200)throw refused(r,`${full}#${number} was not merged`);
    const b=r.body as any;
    api.invalidate(full);
