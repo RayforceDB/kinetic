@@ -317,15 +317,15 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   }catch{return true}
  }
 
- // The round on a task just opened: its findings appended to the task's instructions (as many as fit),
- // kept with the round, said in the room.
+ // The round on a task just opened: its findings appended to the task's instructions (as many as fit) as its
+ // round, which the draft's next writer does not carry (coordinator.ts, briefOf), kept with the round, said in the room.
  function attach(d:Draft,kind:'review'|'checks',f:Findings,task:number,by:{token:string,scope:string}):{round:number,findings:string[]}|null{
   const t=coord.task(task);
   if(!t)return null;
   const budget=limits.instructions-Buffer.byteLength(t.instructions??'')-16;
   const {text,items:kept}=render(kind,f,budget);
   if(!kept.length)return null;
-  coord.instruct(task,text,{append:!!t.instructions,by});
+  coord.instruct(task,text,{append:!!t.instructions,by,round:true});
   const findings:Findings={...f,items:kept,...kept.length<f.items.length?{omitted:f.items.length-kept.length}:{}};
   return store.write(emit=>{
    const id=db.insert('draft_round',{draft:d.id,task,kind,pull:f.pull,head:f.head,findings:JSON.stringify(findings),state:'open',created_at:store.now(),updated_at:store.now()}).id;
