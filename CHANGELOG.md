@@ -5,6 +5,17 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **`lead_actions` keeps a refused planned step while steps on its item
+  still wait for it (#189).** A planned step on an item hid every
+  taskless action there, including the `plan-refused` of the step it
+  waited for, so the lead saw nothing while the dependent stayed stuck.
+  A later plan or top-level task of the same role also cleared the
+  refusal, although only `plan_cancel` releases what waits. Now the
+  refusal stays listed, under the same episode across restarts and with
+  no further room note, while a planned step has a `blocks` edge from
+  it; live work on the item still hides it until that work ends. Other
+  reasons on a planned item stay hidden, and dispatch is unchanged.
+
 - **A planned read step no longer reuses an old result to report itself
   opened (#185).** If a review or verify was already done at the draft's
   revision or the pull request's head when its planned step came due, the

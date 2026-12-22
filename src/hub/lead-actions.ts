@@ -91,7 +91,8 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   const pending=new Map<string,Source>();
   function add(a:Source){
    const {repo,number,reason}=a,ref=itemRef(repo,number);
-   if(!projects.has(repo.toLowerCase())||(!a.task&&(busy.has(ref)||planned.has(ref))))return;
+   // A refused step is itself what the planned steps on its item may be waiting for: planning does not hide it.
+   if(!projects.has(repo.toLowerCase())||(!a.task&&(busy.has(ref)||planned.has(ref)&&reason!=='plan-refused')))return;
    const item=db.get<{head:string|null,state:string}>('item',{repo:ci(repo),number});
    if(!a.task&&item?.state==='closed')return;
    const d=liveDraft(db,repo,number);
@@ -192,7 +193,11 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:'no-eligible-node',detail:`Task ${t.id} (${t.role}) needs ${needs.join(', ')||'a compatible agent'}`,
     head:t.kind==='pr'?t.ref:null,revision:t.draft_rev});
   }
-  for(const p of plans)if(unresolvedRefusal(db,p)){
+  // A replacement or later work answers a refusal, except while a planned step still waits for it (blocks):
+  // only plan_cancel (or unlinking) lets that go (plans.ts).
+  const due=new Set(plans.filter(p=>p.state==='planned').map(p=>planRef(p.id)));
+  const waited=new Set(db.find<{src:string,dst:string}>('edge',{kind:'blocks'},{cols:['src','dst']}).filter(e=>due.has(e.dst)).map(e=>e.src));
+  for(const p of plans)if(unresolvedRefusal(db,p)||p.state==='refused'&&waited.has(planRef(p.id))){
    add({repo:p.repo,number:p.number,role:p.role,plan:p.id,reason:'plan-refused',detail:p.detail??p.why});
   }
   for(const h of db.find<{repo:string,number:number,why:string,at:number}>('pr_hold',{})){
