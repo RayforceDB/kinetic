@@ -1,7 +1,7 @@
 import {ci,ne,oneOf,raw,type Rdb} from './rdb';
 import {isRepo} from '../shared/bus';
 import {contextLimits,type ContextEntry} from '../shared/context';
-import {clip,verdictOf} from './coordinator';
+import {clip} from './coordinator';
 import type {ProjectItems} from './project-items';
 
 // Instructions and context (HUB.md, Instructions and context): an agent sees only its own item's room,
@@ -14,9 +14,11 @@ const excerpt=1536;
 // The end of a text, at most max bytes, marked when cut.
 const tail=(text:string,max:number)=>{
  if(Buffer.byteLength(text)<=max)return text;
+ max-=Buffer.byteLength('[…] ');
+ if(max<=0)return '';
  let out=text.slice(-max);
  while(Buffer.byteLength(out)>max)out=out.slice(1);
- return '[…] '+out;
+ return '[…] '+out.replace(/^[\uDC00-\uDFFF]/,'');
 };
 const head=(text:string,max:number)=>Buffer.byteLength(text)<=max?text:clip(text,max)+' […]';
 const speakerOf=(from:any)=>from?.kind==='person'||from?.kind==='agent'?(from.login?`@${from.login}`:from.kind)+(from.kind==='agent'?`'s agent${from.task?` (task ${from.task})`:''}`:'')
@@ -48,12 +50,30 @@ export function contextArg(v:unknown):Ask[]{
 
 // A task of this hub as a context entry: its role, state, verdict and the end of its final report.
 export function taskEntry(db:Rdb,id:number,note?:string):ContextEntry{
- const t=db.get<{id:number,repo:string,number:number,kind:string,role:string,state:string,title:string,why:string|null,output:string|null,pull_url:string|null,comment_url:string|null,verdict:string|null}>(
-  'task',{id},{cols:['id','repo','number','kind','role','state','title','why','output','pull_url','comment_url','verdict']});
+ const t=db.get<{id:number,repo:string,number:number,kind:string,ref:string,base:string|null,draft:number|null,draft_rev:number|null,attempts:number,stale_at:number|null,role:string,state:string,title:string,why:string|null,output:string|null,pull_url:string|null,comment_url:string|null,verdict:string|null}>(
+  'task',{id},{cols:['id','repo','number','kind','ref','base','draft','draft_rev','attempts','stale_at','role','state','title','why','output','pull_url','comment_url','verdict']});
  if(!t)throw new ContextError(`context: there is no task ${id} on this hub`);
- const verdict=t.verdict??verdictOf(t.output);
- const text=[`${t.role} on ${t.repo}#${t.number}, ${t.state}${verdict?`, verdict ${verdict}`:''}.`,t.why?`Why it was given: ${head(t.why,300)}`:'',
-  t.output?.trim()?`The end of its final report:\n${tail(t.output.trim(),excerpt)}`:'No final report.'].filter(Boolean).join('\n');
+ // Reopening retains output but clears the hub verdict, which may have downgraded the report.
+ const done=t.state==='done';
+ const verdict=done?t.verdict:null;
+ // draft_rev is the input, not the revision this attempt may have produced (0 means no input).
+ const source=[`Snapshot at selection: ${t.stale_at!=null?'marked stale':'staleness not flagged'}; not authority.`];
+ if(t.attempts>0)source.push(`${t.state==='open'?'last ':''}attempt ${t.attempts}`);
+ if(t.kind==='pr'){
+  if(t.ref)source.push(`PR head ${head(t.ref,80)}`);
+  if(t.base)source.push(`base branch ${head(t.base,255)}`);
+ }else if(t.ref)source.push(`issue starting ref ${head(t.ref,255)}`);
+ if(t.kind==='issue'&&t.draft!=null){
+  source.push(`draft ${t.draft}`);
+  if(t.draft_rev!=null&&t.draft_rev>0)source.push(`input draft revision ${t.draft_rev}`);
+  const made=done&&db.get<{n:number}>('draft_revision',{draft:t.draft,task:t.id,attempt:t.attempts},{cols:['n']});
+  if(made)source.push(`produced draft revision ${made.n}`);
+ }
+ const report=done?t.output?.trim():null;
+ const prefix=[`${t.role} on ${t.repo}#${t.number}, ${t.state}${verdict?`, verdict ${verdict}`:''}.`,source.join(' '),
+  t.why?`Why it was given: ${head(t.why,300)}`:'',report?'The end of its final report:\n':'No final report.'].filter(Boolean).join('\n');
+ // Reserve the report's end even with long refs and why.
+ const text=prefix+(report?tail(report,Math.min(excerpt,contextLimits.text-Buffer.byteLength(prefix))):'');
  const url=[t.pull_url,t.comment_url].find(u=>typeof u==='string'&&u.startsWith('https://'));
  return {kind:'task',ref:`task ${t.id}`,title:head(t.title,200),text:clip(text,contextLimits.text),...url?{url}:{},...note?{note}:{}};
 }
