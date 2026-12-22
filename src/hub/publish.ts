@@ -1065,7 +1065,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return null;
  }
  type Successor={repo:string,number:number,draft:number,revision:number,task:number,pull_url:string,pull:number,branch:string,parent:string,child:string,tree:string,
-  message:{subject:string,length:number,closes:boolean,credit:number,breaking:number},fingerprint:string};
+  message:{subject:string,length:number,closes:boolean,credit:number,breaking:number,text:string},author:Signature|null,committer:Signature|null,commit_url:string,fingerprint:string};
+ // Who wrote and who committed a commit, as git records them (GitHub's git commit API): for the operator's preview only.
+ type Signature={name:string,email:string,date:string};
+ const signature=(v:unknown):Signature|null=>{
+  const r=record(v);
+  if(!r)return null;
+  // Very long values are cut, visibly.
+  const s=(x:unknown)=>typeof x!=='string'?'':x.length>300?`${x.slice(0,300)}…`:x;
+  return {name:s(r.name),email:s(r.email),date:s(r.date)};
+ };
  // The draft's branch as it is on GitHub, checked as above: the successor, or Refused with what is wrong. at: whether
  // the board asks (a write of Kinetic's own in flight refuses too) or draft_publish (its own pending commit is its retry's).
  async function successorOf(d:Draft,inst:number,at:'board'|'publish'):Promise<Successor>{
@@ -1112,8 +1121,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     }
    }
    const base={repo:d.repo,number:d.number,draft:d.id,revision:last.n,task:last.task,pull_url:d.pull_url!,pull,branch,parent:d.pushed_sha!,child,tree:tree as string};
+   // The whole message (untrusted text: the board shows it inert), its author and committer and a link to the pinned
+   // commit are for the operator's preview: never recorded, audited or said in a room (#172).
    return {...base,message:{subject:message.split('\n')[0]!.slice(0,200),length:message.length,closes:new RegExp(closingDirective.source,'i').test(message),
-    credit:trailersOf(message).people?.length??0,breaking:message.split('\n').filter(l=>breakingWord.test(l)).length},
+    credit:trailersOf(message).people?.length??0,breaking:message.split('\n').filter(l=>breakingWord.test(l)).length,text:message},
+    author:signature(c!.author),committer:signature(c!.committer),commit_url:`https://github.com/${d.repo}/commit/${child}`,
     fingerprint:createHash('sha256').update(JSON.stringify(['successor',base.draft,base.revision,base.task,base.pull_url,base.branch,base.parent,base.child,base.tree])).digest('hex')};
   }catch(e){
    if(e instanceof Provenance||e instanceof GitHubError)no(`GitHub could not tell: ${e.message}`);
@@ -1552,12 +1564,12 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // only by the lead's own draft_publish (lead), never by the hub's publication by itself (autopublish, at start, on a
   // late approval or a release): checked all again (tree, parent, metadata, the pull request's head), the revision goes
   // on top of it. pushed_sha stays the head Kinetic last wrote until the revision's own commit lands.
-  let successor=false;
+  let successor:string|null=null;
   const ack=!!d.pushed_sha&&now!==d.pushed_sha&&!!acknowledged(d,n,rev.task,now);
   if(ack&&lead){
    const s=await successorOf(d,inst,'publish');
    if(s.child!==now||s.revision!==n)throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while it was checked; Kinetic does not overwrite work pushed since`);
-   successor=true;
+   successor=s.fingerprint;
   }
   if(d.pushed_sha&&now!==d.pushed_sha&&!successor){
    // Updated with its base (GitHub's "Update branch", item_update_branch): a merge on top of Kinetic's commit.
@@ -1582,7 +1594,49 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const {sha:made}=await commit({...t,patch:rev.patch},inst,people,reader(inst,repo),now,tree,`${references(t,{partial:false}).subject} (revision ${n})`,
    // The draft moved to a newer commit of its base since the branch was last written: the commit merges it, as git merge would.
    revisionAt(db,d.id,d.published_rev??0)?.base_ref===d.base_ref?undefined:d.base_ref,message);
-  store.write(()=>db.update('draft',{id:d.id},{pending_sha:made,pending_rev:n,updated_at:store.now()}));
+  // Building the commit takes a while (blobs, trees, the commit itself): the branch, its pull request and the draft are
+  // read again before anything is recorded or the ref moves (#172). A force:false update only refuses what is not a fast
+  // forward, so a branch moved back meanwhile (to pushed_sha under an acknowledged commit, or further) would take the
+  // revision and bring back what was removed, and a closed or merged pull request would get it too. Refused as stale,
+  // nothing recorded: the commit object stays unreferenced. The pull request and the branch are the last reads of GitHub;
+  // what remains is the time from them to the ref update below (no compare-and-swap on GitHub's ref API; each call may
+  // first wait for an installation token): see HUB.md.
+  const stale=(why:string):never=>{throw new Refused('stale',`${why} while revision ${n} was written: nothing was pushed, and Kinetic does not overwrite work pushed since`)};
+  try{
+   // The acknowledged commit, its metadata and every pin of it (the pull request's head too) checked again, as at the
+   // start: first, as it reads more of GitHub (the commit, its parent, on Rayforce dev the pull request's commits) after
+   // its own look at the branch, which the reads below then repeat last, just before the ref update.
+   if(successor!==null){
+    const s=await successorOf(draftById(db,d.id)??d,inst,'publish');
+    if(s.child!==now||s.revision!==n||s.fingerprint!==successor)stale(`The acknowledged commit on ${branch} of ${d.pull_url} changed`);
+   }
+   const again=await call(inst,'GET',`/repos/${repo}/pulls/${number}`,undefined,[200,404]);
+   const p=again.status===200?record(again.body):null;
+   if(!p||p.state!=='open'||p.merged===true)stale(`${d.pull_url} was ${p?.merged===true?'merged':p?'closed':'removed'}`);
+   if(record(p!.head)?.ref!==branch)stale(`${d.pull_url} left ${branch}`);
+   const head=await at();
+   if(head!==now)stale(`Branch ${branch} of ${d.pull_url} moved from ${now.slice(0,12)} to ${head?head.slice(0,12):'nowhere'}`);
+  }catch(e){
+   if(e instanceof Refused&&e.code!=='stale'){
+    const why=e.message.replace(/\. Nothing was pushed$/,'');
+    // GitHub not answering is not a change of the commit: said so, to be tried again.
+    stale(why.startsWith('GitHub could not tell')?`The acknowledged commit could not be checked again, try again (${why})`:`The acknowledged commit failed its check again (${why})`);
+   }
+   throw e;
+  }
+  // The draft's own pins, read and recorded in one write: no write of Kinetic's own (another push, a credit or breaking
+  // commit) settled or prepared meanwhile, the same revision still the one acknowledged.
+  store.write(()=>{
+   const x=draftById(db,d.id);
+   if(!x||x.state!=='published'||x.pushed_sha!==d.pushed_sha||x.pending_sha!==d.pending_sha||x.pending_rev!==d.pending_rev||x.published_rev!==d.published_rev)
+    stale(`The draft of ${repo}#${d.number} changed`);
+   if(successor!==null){
+    if(latestRevision(db,d.id)?.n!==n||!acknowledged(x!,n,rev.task,now))stale(`The draft of ${repo}#${d.number} changed`);
+    const busy=inFlight(x!,true);
+    if(busy)stale(`A write of Kinetic's own appeared on ${branch}`);
+   }
+   db.update('draft',{id:d.id},{pending_sha:made,pending_rev:n,updated_at:store.now()});
+  });
   const moved=await call(inst,'PATCH',`/repos/${repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422]);
   if(moved.status===200||moved.status===201||await at()===made)return landed(made);
   throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while revision ${n} was written; Kinetic does not overwrite work pushed since`);
