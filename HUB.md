@@ -2313,7 +2313,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `reviewed` | A person's pull request Kinetic reviewed at its head (with the verdict) |
 | `own` | A pull request by the lead's account (a lead token's GitHub login): normally people merge it (see The lead's merges below); it still gets its courtesy review |
 | `bot` | A bot's pull request (not the App's) |
-| `status-pending` | Its `pr_status` is not read yet (or GitHub could not be read for it): read on a coming pass |
+| `status-pending` | Its `pr_status` is not read yet, GitHub could not be read for it, or (a person's pull request) it was read before one of its tasks ended: read on a coming pass |
 | `closed` | Closed on GitHub since the list was read |
 | `rule-off` | A person's pull request where `people-pr-review` is off, for the project or the hub |
 | `no-role` | Its step needs a role the project does not have |
@@ -2324,9 +2324,13 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 
 `excluded {in_flight, held, asked, out_of_rounds, decided}` keeps the counts
 of the first five, as before 1.8. Paused projects are not listed. Each pass
-reads at most ten pull requests' `pr_status` from GitHub (`reads`), those
-never read first, then the oldest; the others keep the status read before,
-or are `status-pending`. On the board, a project's page has a **Backlog**
+reads at most ten pull requests' `pr_status` from GitHub (`reads`): those
+with a task that ended since their last read first (whether or not the
+`pr_status` is older than `minMs`), then those never read, then the oldest; the others keep
+the status read before, or are `status-pending`. A person's pull request
+whose last read predates the end of one of its tasks (a review that just
+finished) gets no step from that read: it is `status-pending` until it is
+read again. On the board, a project's page has a **Backlog**
 panel for its maintainers and the operators: each next step with why, the
 counts, and why every other open item waits (bus method `project.backlog
 {repo}`, read by the project's maintainers and the operators). The
