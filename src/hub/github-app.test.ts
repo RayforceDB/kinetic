@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
 import {generateKeyPairSync,verify} from 'node:crypto';
-import {API_VERSION,GitHubError,appJwt,githubApp} from './github-app';
+import {API_VERSION,GitHubError,appJwt,githubApp,isTransient,isUnanswered} from './github-app';
 
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const pem=privateKey.export({format:'pem',type:'pkcs1'}).toString();
@@ -186,4 +186,60 @@ test('installationLog follows GitHub\'s redirect without the token, keeps the ta
  expect(download.headers.Authorization).toBeUndefined();
  expect(gh.calls.find(c=>c.url.endsWith('/jobs/5/logs'))!).toMatchObject({redirect:'manual'});
  expect(await app.installationLog!(9,'/repos/octo/project/actions/jobs/6/logs',24)).toEqual({status:403,text:null});
+});
+
+test('grants are what the token\'s answer said (names and levels only, unknown when not said), and a rate limit says so (#198)',async()=>{
+ const said:{permissions?:unknown}[]=[{permissions:{contents:'write',workflows:'write','Bad Key':'write',issues:{deep:1}}},{}];
+ const gh=fakeGitHub();
+ const fetch=(async(url:string,init:RequestInit)=>{
+  if(/access_tokens$/.test(String(url))){const r=await (gh.fetch as any)(url,init);return Response.json({...await r.json(),...said.shift()},{status:201})}
+  return gh.fetch(url,init);
+ }) as unknown as typeof globalThis.fetch;
+ gh.routes.set('/repos/o/r/git/trees',()=>Response.json({message:'API rate limit exceeded'},{status:403,headers:{'x-ratelimit-remaining':'0'}}));
+ gh.routes.set('/repos/o/r/git/blobs',()=>Response.json({message:'Resource not accessible by integration'},{status:403}));
+ gh.expiresIn=6*60*1000;
+ const app=githubApp({appId:1,privateKey:pem,fetch,now:gh.now});
+ expect(await app.grants!(9)).toEqual({contents:'write',workflows:'write'});
+ expect(await app.installationCall(9,'POST','/repos/o/r/git/trees',{})).toMatchObject({status:403,limited:true});
+ expect(await app.installationCall(9,'POST','/repos/o/r/git/blobs',{})).toEqual({status:403,body:{message:'Resource not accessible by integration'}});
+ // A new token whose answer says no permissions: unknown, never the last ones.
+ gh.advance(2*60*1000);
+ expect(await app.grants!(9)).toBeNull();
+ expect(new GitHubError(403,'/repos/o/r/git/trees','denied').message).toBe('GitHub response 403 for /repos/o/r/git/trees (Resource not accessible by integration)');
+});
+
+test('a token request GitHub refused for a rate limit says so, any other refusal does not (#198)',async()=>{
+ const answers=[
+  Response.json({message:'Forbidden'},{status:403,headers:{'x-ratelimit-remaining':'0'}}),
+  Response.json({message:'You have exceeded a secondary rate limit'},{status:403}),
+  Response.json({message:'Slow down'},{status:429}),
+  Response.json({message:'Server Error'},{status:502}),
+  Response.json({message:'Forbidden'},{status:403}),
+ ];
+ const app=githubApp({appId:1,privateKey:pem,fetch:(async()=>answers.shift()!) as unknown as typeof globalThis.fetch});
+ const said=[];
+ while(answers.length){
+  const e=await app.installationCall(9,'GET','/repos/o/r').catch(e=>e);
+  expect(e).toBeInstanceOf(GitHubError);
+  said.push([e.status,e.why,isTransient(e)]);
+ }
+ expect(said).toEqual([[403,'limited',true],[403,'limited',true],[429,'limited',true],[502,undefined,true],[403,undefined,false]]);
+});
+
+test('a request GitHub never answered is marked so, its message unchanged; an answer is not (#198)',async()=>{
+ const gh=fakeGitHub();
+ let cut=false;
+ const fetch=(async(url:string,init:RequestInit)=>{
+  if(cut&&!/access_tokens$/.test(String(url)))throw Error('connection reset');
+  return gh.fetch(url,init);
+ }) as unknown as typeof globalThis.fetch;
+ gh.routes.set('/repos/o/r/git/trees',()=>Response.json({message:'Server Error'},{status:502}));
+ const app=githubApp({appId:1,privateKey:pem,fetch,now:gh.now});
+ expect(await app.installationCall(9,'POST','/repos/o/r/git/trees',{})).toMatchObject({status:502});
+ cut=true;
+ const e=await app.installationCall(9,'POST','/repos/o/r/git/trees',{}).catch(e=>e);
+ expect(e).toBeInstanceOf(Error);
+ expect(e.message).toBe('connection reset');
+ expect(isUnanswered(e)).toBe(true);
+ expect(isUnanswered(Error('A directory of the repository is too large to read'))).toBe(false);
 });
