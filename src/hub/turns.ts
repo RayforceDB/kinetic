@@ -13,6 +13,9 @@ import {ci,ge,ne,notNull,oneOf} from './rdb';
 //          its date; and after a week whatever it named, so nothing is put off for good unseen;
 //   skip   backlog_decide {decision: skip}: left out until a person says something new on it, or its pull request
 //          gets a new head (backlog.ts, headSince: the push the hub saw, not the commit's date).
+// What only the lead takes further (accounted lead-decides, next_role lead) has no entry. What is left after a merged
+// part takes both; every other one takes a defer only, kept with the evidence it was made on (Seen): another head,
+// another reason or another task ends it before its time, and once over it stays over (lapse).
 // A person's word on the item, or a step that began after the decision, ends either: the entry comes back
 // with what was decided before (was). Until it is answered the lead is asked again, further and further
 // apart (capacity.ts), and only when it stays silent for the lead's wait does auto-fill take the routine ones.
@@ -20,19 +23,27 @@ import {ci,ge,ne,notNull,oneOf} from './rdb';
 // backlog.decided  subject OWNER/REPO#N, data {repo, number, role, decision, until, why, by}
 
 export type Decision='defer'|'skip';
-export type Until={items:{repo:string,number:number,live:boolean}[],at:number|null};
+// What a deferred lead-decides rested on: each pull request of its chain as last read (null: not read yet, so
+// nothing is known of a change there), and a digest of its reason and the tasks on it.
+export type Seen={pulls:Record<string,string|null>,rest:string};
+export type Until={items:{repo:string,number:number,live:boolean}[],at:number|null,seen?:Seen};
 export type Was={decision:Decision,until:string[],why:string,by:string,at:number};
 type Row={repo:string,number:number,role:string,waiting_since:number,first_asked_at:number|null,asked_at:number|null,asked:number,
  decision:Decision|null,until:string|null,why:string|null,by:string|null,decided_at:number|null};
 const key=(repo:string,number:number,role:string)=>`${repo.toLowerCase()}#${number}:${role}`;
 // first_asked_at: since when its time to answer runs, null before it was asked.
 export type Turn={first_asked_at:number|null,asked:number,asked_at:number|null};
-type Keyed=Pick<BacklogEntry,'repo'|'number'|'next_role'|'since'>;
+// seen: for a lead-decides without a merged part, its evidence now. on: the numbers a person's word on it counts under
+// (an issue and its draft's pull request), by default its own.
+export type Keyed=Pick<BacklogEntry,'repo'|'number'|'next_role'|'since'>&{seen?:Seen,on?:number[]};
 
 export const longestDeferMs=7*86_400_000;
 const live=['open','assigned','waiting'];
 // How long after the nth asking the lead is asked again: 10, 20, 40, then every 60 minutes.
 export const askAgainMs=(asked:number,unit=60_000)=>Math.min(60,10*2**Math.max(0,asked-1))*unit;
+const same=(then:Seen,now:Seen)=>then.rest===now.rest&&Object.entries(now.pulls).every(([n,p])=>p===null||then.pulls[n]===p)
+ // A pull request that left the chain, once the whole chain was read.
+ &&(Object.values(now.pulls).includes(null)||Object.keys(then.pulls).every(n=>n in now.pulls));
 export const untilSaid=(u:Until)=>[...u.items.map(i=>`${i.repo}#${i.number}`),...u.at===null?[]:[new Date(u.at).toISOString().slice(0,16)+'Z']];
 
 export function turns(store:Store,o:{
@@ -53,9 +64,11 @@ export function turns(store:Store,o:{
  // Whether a decision stands for this entry as it is now.
  function stands(e:Keyed,r:Row):boolean{
   // Over once the entry waits for the lead again: work that starts anew on what it named does not bring it back.
-  if(!r.decision||r.decided_at===null||r.waiting_since>r.decided_at||e.since>r.decided_at||o.personAfter(e.repo,e.number,r.decided_at))return false;
-  if(r.decision==='skip')return true;
+  if(!r.decision||r.decided_at===null||r.waiting_since>r.decided_at||e.since>r.decided_at||(e.on??[e.number]).some(n=>o.personAfter(e.repo,n,r.decided_at!)))return false;
+  // A skip of what was left after a part says nothing of another decision on the item.
+  if(r.decision==='skip')return !e.seen;
   const now=store.now(),u:Until=r.until?JSON.parse(r.until):{items:[],at:null};
+  if(e.seen?!u.seen||!same(u.seen,e.seen):u.seen)return false;
   if(now-r.decided_at>=longestDeferMs||(u.at!==null&&now>=u.at))return false;
   return u.at!==null&&!u.items.length||u.items.some(i=>!over(i,r.decided_at!));
  }
@@ -89,7 +102,9 @@ export function turns(store:Store,o:{
   const why=typeof d.why==='string'?d.why.trim():'';
   if(!why||why.length>500)throw Error('why is 1 to 500 characters');
   if(d.decision==='skip'&&d.until!==undefined)throw Error('skip takes no until: it ends when a person says something new; with until it is a defer');
+  if(d.decision==='skip'&&e.seen)throw Error('a skip has no end, and this decision is only the lead\'s: close the issue (or the pull request) if nothing is to be done, ask a person (ask), or defer it until an item or a time');
   const until=d.decision==='defer'?parseUntil(e.repo,e.number,d.until):null,now=store.now();
+  if(until&&e.seen)until.seen=e.seen;
   store.write(emit=>{
    db.upsert('backlog_turn',{repo:e.repo.toLowerCase(),number:e.number,role:e.next_role,waiting_since:now,first_asked_at:null,asked_at:null,asked:0,
     decision:d.decision as string,until:until?JSON.stringify(until):null,why,by:by.token,decided_at:now},['decision','until','why','by','decided_at']);
@@ -101,6 +116,13 @@ export function turns(store:Store,o:{
  return {row,decide,
   // The decision that keeps an entry out of the backlog now, or null.
   standing(e:Keyed):Was|null{const r=row(e);return r&&stands(e,r)?said(r):null},
+  // A deferral of a lead-decides that is over stays over: a head pushed back or work begun anew on what it named does
+  // not hide it again. before: when the pass that found it began; a decision made since rests on newer evidence.
+  lapse(e:Keyed,before:number){
+   const r=row(e);
+   if(r?.decision==='defer'&&r.until&&(JSON.parse(r.until) as Until).seen&&r.decided_at!<before&&r.waiting_since<=r.decided_at!&&!stands(e,r))
+    db.update('backlog_turn',{repo:r.repo,number:r.number,role:r.role},{waiting_since:store.now()});
+  },
   // What was decided on it before, when that is over.
   before(e:Keyed):Was|null{const r=row(e);return r?.decision&&!stands(e,r)?said(r):null},
   // The undecided entries of the whole backlog, as just read: since when each waits for the lead. Those

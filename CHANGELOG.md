@@ -5,17 +5,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
-- **`lead_actions` keeps a refused planned step while steps on its item
-  still wait for it (#189).** A planned step on an item hid every
-  taskless action there, including the `plan-refused` of the step it
-  waited for, so the lead saw nothing while the dependent stayed stuck.
-  A later plan or top-level task of the same role also cleared the
-  refusal, although only `plan_cancel` releases what waits. Now the
-  refusal stays listed, under the same episode across restarts and with
-  no further room note, while a planned step has a `blocks` edge from
-  it; live work on the item still hides it until that work ends. Other
-  reasons on a planned item stay hidden, and dispatch is unchanged.
-
+- **The lead can defer a decision that only it can take (#188).**
+  `backlog_decide` with `defer` now accepts any item accounted
+  `lead-decides`: a blocked stack tip, findings nobody disposed of, a triage
+  without a plan, a writer that ended without a pull request, or a triage or
+  review that failed. Before, all but what was left after a merged part were
+  refused with "not in the backlog". `until` takes items or a time, at most a
+  week. The item is `decided` meanwhile and leaves `lead_actions`; nothing is
+  given. It comes back with a new notice when its time or what it waits for
+  is over, and sooner on a person's word, a new head on its pull request or
+  one it is stacked on, another reason, or a task that ran on it. `skip` is
+  refused for these items, as is a decision on a pull request read at an
+  older head. What is left after a merged part still takes both.
 - **A planned read step no longer reuses an old result to report itself
   opened (#185).** If a review or verify was already done at the draft's
   revision or the pull request's head when its planned step came due, the
@@ -33,6 +34,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   `already`. A review still running when the step comes due is joined as
   before. Steps already recorded `opened` with an older task before this
   release are not repaired, nor are the steps they released.
+- **`lead_actions` keeps a refused planned step while steps on its item
+  still wait for it (#189).** A planned step on an item hid every
+  taskless action there, including the `plan-refused` of the step it
+  waited for, so the lead saw nothing while the dependent stayed stuck.
+  A later plan or top-level task of the same role also cleared the
+  refusal, although only `plan_cancel` releases what waits. Now the
+  refusal stays listed, under the same episode across restarts and with
+  no further room note, while a planned step has a `blocks` edge from
+  it; live work on the item still hides it until that work ends. Other
+  reasons on a planned item stay hidden, and dispatch is unchanged.
 
 ## 1.11.21
 

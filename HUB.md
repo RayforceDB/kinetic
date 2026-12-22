@@ -2320,7 +2320,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `closed` | Closed on GitHub since the list was read |
 | `rule-off` | A person's pull request where `people-pr-review` is off, for the project or the hub |
 | `no-role` | Its step needs a role the project does not have |
-| `lead-decides` | The lead's to decide: a triage that gave neither `PATHS` nor `ACCEPT`, a writer after triage with no pull request open, a triage or a review at the head that ended without a result (never reopened by itself), a round that already ran at this head, a person's change request on a Kinetic pull request, the tip of a chain whose bottom conflicts with the project's branch or fails its checks (a round on the bottom, or the chain folded into one pull request) |
+| `lead-decides` | The lead's to decide: a triage that gave neither `PATHS` nor `ACCEPT`, a writer after triage with no pull request open, a triage or a review at the head that ended without a result (never reopened by itself), a round that already ran at this head, a person's change request on a Kinetic pull request, the tip of a chain whose bottom conflicts with the project's branch or fails its checks (a round on the bottom, or the chain folded into one pull request). The lead may defer it ([The lead's turn](#the-leads-turn)): it is `decided` meanwhile |
 | `draft` | A draft that waits on something else (its blockers in `detail`) |
 | `fixed-elsewhere` | An approved draft that waits only on another pull request recorded as fixing the issue: people decide (see [Nudges](#nudges)) |
 | `blocked` | An unsatisfied `blocks` edge of [the work graph](#the-work-graph) holds it back. See `outcomes` for the evidence |
@@ -2435,7 +2435,8 @@ only not claimed. The `backlog` accounted entry carries the same
 as `next_role: lead`, and while a skip or defer of it stands it is
 accounted `decided` and leaves `lead_actions`. When the decision ends (its
 time, what it waited for, a person's word, a newer part), it is an
-episode of its own.
+episode of its own. Every other `lead-decides` takes a defer the same way,
+never a skip ([The lead's turn](#the-leads-turn)).
 
 `deferred-overlap` is an item the lead deferred until other items
 (`backlog_decide` defer, with no time) when its deferral can be
@@ -2510,8 +2511,9 @@ opened, given, released, published or merged by it.
 
 To read a drain, call `lead_actions {}` (or read `hub.reconcile`). Act on
 or decide each follow-up: `item_give` (with `scope`), `item_plan`,
-`backlog_decide` skip or defer with why (for what is left after a merged
-part, `next_role: lead`), `draft_release` or `draft_round`,
+`backlog_decide` defer with `until` and why (a `lead-decides`,
+`next_role: lead`; skip only for what is left after a merged part),
+`draft_release` or `draft_round`,
 or close the issue. Then call `lead_actions {ack: id}`. An ack records
 receipt and settles nothing: the entry stays until its condition clears.
 
@@ -2619,6 +2621,31 @@ ends a deferral too. An entry that comes back says what was decided before
 them in `decided`. Event `backlog.decided {repo, number, role, decision,
 until, why, by}` (private, topic `capacity`).
 
+**What only the lead takes further** (accounted `lead-decides`, listed in
+`lead_actions`) is not an entry, but `backlog_decide` `defer` takes it too,
+as `next_role: lead`, with the same `until`. While the deferral stands the
+item is accounted `decided` and its `lead_actions` episode is over. It gives
+nothing: no task, plan or round, and auto-fill never takes it. It ends as any
+deferral does, and also when what it rested on changes: the reason, the head
+or the standing findings and failing checks of its pull request or of one it
+is stacked on, or a task that ran on the item (or on the issue its pull
+request fixes). The item is then the lead's again, as a new `lead_actions`
+episode with its own notice, or an ordinary entry if its next step is one
+now (a review at a new head, a re-look after a person's word). Once over, a
+deferral stays over, though an old head is pushed back. The hub keeps it over
+a restart; a pull request it has not read again yet is not a change.
+
+Refused, with why: `skip`, since it has no end (close the issue, ask a
+person, or defer); an item in flight, held (`draft_hold`), asked, planned or
+blocked; and a decision on evidence that is out of date (the pull request has
+a newer head than the one read, a task on it ended since, or a person spoke
+meanwhile). A hold on the merge alone (`pr_hold`) does not refuse it, and is
+not touched by it. What is left after a merged part (`lead-decides` with
+`evidence`) keeps both its defer and its skip.
+
+Other notices about the item go on: a held green pull request, a refused
+plan, an overtaken hold, `deferred-overlap`.
+
 One question is about every entry without an answer (30 at most, those asked
 about least first), with a free slot for it or not. It is asked again 10, 20,
 40 and then every 60 minutes after the last time; a question comes at most
@@ -2693,7 +2720,8 @@ on people's "Needs you" only once the lead leaves it:
   disposed of, Kinetic's pull request turned into a GitHub draft) once agents
   are free and it has waited 30 minutes, once for each reason it waits. These
   are not backlog entries, so [the lead's turn](#the-leads-turn) never asked
-  about them.
+  about them. One the lead deferred is not asked about while the deferral
+  stands.
 - **A hold that has stood for a day** (`pr_hold`, `draft_hold`): `Release
   it` or `Keep it held`. Released when an operator, a maintainer of the
   project, or the lead for a lead's hold, answers release; kept, it is asked
