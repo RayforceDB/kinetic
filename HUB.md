@@ -2836,7 +2836,39 @@ avoid, when it is done) is the task's `instructions`: private text, at most
 16 KiB, never posted on GitHub. `item_give {instructions}` gives them to the
 task it opens, or applies them at once to the live task. `task_instruct {task, instructions, append?}` replaces
 them on a live task (blank clears them) or, with `append`, adds to them. A
-pull request's task superseded by a new push passes them on. Every
+pull request's task superseded by a new push passes them on. A draft's
+automatic round (`draft.changes`, `draft.conflict`) opens its writer with
+everything it is told already set, so its first `task.assign` and every
+retry carry it and no note follows: the draft's brief (the instructions its
+latest writer had, as the lead's replacement or `append` left them), then
+the rule role's instructions and the round's own section (the findings to
+address, or the conflict to resolve), and the reviews that asked for changes
+on the current revision as context. The next round's writer carries the
+brief again, never an earlier round's section, rule text or reviews; a
+review opened by the same rule gets none of them. A round whose instructions
+would be over 16 KiB is not opened rather than cut: the hub tells the lead
+in the item's room, once per revision, as it does when it cannot attach the
+reviews. A replacement is all of the brief, except the round's own blocks
+as the hub wrote them: a lead who edits a round writer's instructions as shown
+(the round's section kept word for word, text added or changed around it)
+changes that writer's instructions to exactly that, and the next round carries
+only the text around the blocks. A block the replacement changes or leaves out
+is no longer told apart: what is left is all of the brief. Any
+other writer on the draft opens with the brief too: one the lead gives with
+`item_give` (left out, `instructions` keep the brief; given, they replace it,
+and blank clears it), a pull request's round (`draft_round`, or a rule's),
+whose findings are its round and are not carried, and one a rule opens on
+another trigger, whose rule text is its round. A writer opened before a hub
+kept briefs (an upgrade in the middle of a draft's rounds) has its brief
+read back from who gave its instructions (`task.instructed`): one given
+nothing carries the brief of the writer before it; a rule's round writer, or
+a pull request's round's (whose first instructions are its findings), the
+brief of the writer before it, then the lead's or a person's replacements
+and additions, the rule's and the hub's text being its round; any other's
+instructions are the lead's. Instructions those events do not account for (carried from a
+superseded task, or changed outside them) are not carried and not cut: they
+stay on that task, and the lead is told once which task, without its text.
+Every
 `task.assign` carries `instructions`, and the node puts them right after the
 role's prompt under "Instructions for this task". When
 an agent is working, the change also goes into the task's thread as a note

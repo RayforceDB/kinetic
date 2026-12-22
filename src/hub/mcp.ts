@@ -519,7 +519,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     // Anything still pending (a give that opened nothing new) is not for a later task.
     coord.dropPendingWhy(repo,number,role);coord.dropPendingPriority(repo,number,role);coord.dropPendingInstructions(repo,number,role);coord.dropPendingRequires(repo,number,role);
     const opened=given.task;
-    if(start&&given.created&&coord.task(opened)?.ref===start.refresh.ref)coord.instruct(opened,start.text,{append:!!coord.task(opened)?.instructions,by:by(c)});
+    if(start&&given.created&&coord.task(opened)?.ref===start.refresh.ref)coord.instruct(opened,start.text,{append:!!coord.task(opened)?.instructions,by:by(c),round:true});
     // A live task at an older head was superseded by the new one: what was given to it goes to the new one.
     if(live!==undefined&&live!==opened&&(context!==undefined||scope!==undefined))giveContext(opened,context,scope,c);
     const settled=(x:{task:string}|{pending:true}|undefined)=>x&&('pending' in x)?{task:String(opened)}:x;

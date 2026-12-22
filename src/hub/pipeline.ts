@@ -1,6 +1,8 @@
 import {graph} from './graph';
 import {workHeld} from './plans';
-import {Refused,type Coordinator,type Task} from './coordinator';
+import {draftBrief,Refused,type Coordinator,type Task} from './coordinator';
+import {limits} from '../shared/bus';
+import type {ContextEntry} from '../shared/context';
 import {resolveContext} from './context';
 import {nonBlocking} from './nudges';
 import {draftById,draftOfPull,latestRevision,liveDraft,oursLabel,type Draft,type Drafts,type Refresh} from './drafts';
@@ -110,6 +112,15 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   createRoom(emit,store,room,false);
   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[]},false);
  };
+ // Something the lead has to know about the draft's round: said once per draft, revision and about.
+ const tell=(d:Draft,revision:number,text:string,about='round-brief')=>{
+  const room=itemRoom(d.repo,d.number);
+  if(eventsOf('room.message',room).some(m=>m.data.about===about&&m.data.draft===d.id&&m.data.revision===revision))return;
+  store.write(emit=>{
+   createRoom(emit,store,room,false);
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:['lead'],about,draft:d.id,revision},false);
+  });
+ };
  const pullOf=(d:Draft)=>Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1]);
 
  // ---- Rounds on a draft: draft.changes and draft.conflict ----
@@ -171,21 +182,35 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   if(!rules.wants(d.repo,triggers))return;
   const item=rules.draftItem(d,rev);
   if(!item.opening)return;
-  const fired=await rules.fire(triggers,{...item,opening:{...item.opening,...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,only:!changes}}:{}}},still);
-  const opened=fired.flatMap(x=>x.opened.map(Number)).map(t=>coord.task(t)).filter((t):t is Task=>!!t&&isWriter(t.role));
-  for(const t of opened){
-   const parts:string[]=[];
-   if(changes){
-    parts.push(`## Changes the reviews asked for\n\nThe required review${changes.tasks.length===1?'':'s'} of draft revision ${changes.revision} asked for changes: ${changes.tasks.map(x=>`${x.role} (task ${x.task})`).join(', ')}. `+
-     'Their reports are in this task\'s related work. Address each finding in this revision, or say in your report why it does not apply; keep the draft\'s earlier fixes.');
-    try{
-     const ctx=await resolveContext(db,null,changes.tasks.map(x=>({kind:'task' as const,task:x.task,note:`the ${x.role} of revision ${changes.revision} that asked for changes`})) as any);
-     coord.setContext(t.id,ctx,undefined,hub);
-    }catch(e){log({level:'warn',job:'pipeline',task:t.id,context:String((e as Error)?.message??e).slice(0,200)})}
+  // What the round's writer is given, all of it with the opening, so that its first assignment (and every retry) has it
+  // and nothing reaches it later as a message: the draft's brief, as its latest writer had it (what the lead gave, with
+  // any replacement or addition since, never an earlier round's section); the round's own section; the reviews that
+  // asked for changes as its context, those of this revision only.
+  const parts:string[]=[];
+  let context:ContextEntry[]|undefined;
+  if(changes){
+   parts.push(`## Changes the reviews asked for\n\nThe required review${changes.tasks.length===1?'':'s'} of draft revision ${changes.revision} asked for changes: ${changes.tasks.map(x=>`${x.role} (task ${x.task})`).join(', ')}. `+
+    'Their reports are in this task\'s related work. Address each finding in this revision, or say in your report why it does not apply; keep the draft\'s earlier fixes.');
+   try{context=await resolveContext(db,null,changes.tasks.map(x=>({kind:'task' as const,task:x.task,note:`the ${x.role} of revision ${changes.revision} that asked for changes`})) as any)}
+   catch(e){
+    // Never a round without the reviews it is about.
+    log({level:'warn',job:'pipeline',draft:d.id,context:String((e as Error)?.message??e).slice(0,200)});
+    tell(d,rev.n,`The hub could not attach the reports of the reviews of revision ${rev.n} that asked for changes (${String((e as Error)?.message??e).slice(0,200)}), so it opened no round for them. @lead: give the round yourself (item_give fix with those reviews as context).`);
+    return;
    }
-   if(refresh)parts.push(refreshText(rev.n,conflict!.base,refresh,changes!==null));
-   if(parts.length)try{coord.instruct(t.id,parts.join('\n\n'),{append:!!t.instructions,by:hub})}catch(e){log({level:'warn',job:'pipeline',task:t.id,instruct:String((e as Error)?.message??e).slice(0,200)})}
   }
+  if(refresh)parts.push(refreshText(rev.n,conflict!.base,refresh,changes!==null));
+  const recovered=draftBrief(db,d.id);
+  const brief={text:recovered.text,from:recovered.from};
+  // The rules' own instructions for the writer go with them (rules.ts); what would not fit is refused whole, never cut.
+  const size=Math.max(0,...[undefined,...rules.writerInstructions(d.repo,triggers)].map(r=>Buffer.byteLength([brief.text,r,...parts].filter(Boolean).join('\n\n'))));
+  if(size>limits.instructions){
+   tell(d,rev.n,`The hub opened no round for revision ${rev.n} of this draft: its writer's instructions (those of task ${brief.from}, the rule's and the round's) would be ${size} bytes, over the ${limits.instructions} a task takes, and the hub cuts none of them. @lead: give the round yourself (item_give fix) with shorter instructions; the draft's later rounds carry those.`);
+   return;
+  }
+  if(recovered.unattributed.length)tell(d,rev.n,`The round for revision ${rev.n} of this draft carries the draft's brief without the instructions of task${recovered.unattributed.length===1?'':'s'} ${recovered.unattributed.join(', ')}: ${recovered.unattributed.length===1?'it was':'they were'} opened before the hub kept a draft's brief, and the hub cannot tell which of ${recovered.unattributed.length===1?'its':'their'} instructions are the lead's and which an earlier round's, so it carries none of them (they stay on ${recovered.unattributed.length===1?'that task':'those tasks'}). @lead: if the round's writer needs any of them, give them to it (task_instruct); its later rounds carry them.`,'round-brief-unattributed');
+  const fired=await rules.fire(triggers,{...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,only:!changes}}:{}}},still);
+  const opened=fired.flatMap(x=>x.opened.map(Number)).map(t=>coord.task(t)).filter((t):t is Task=>!!t&&isWriter(t.role));
   if(changes&&!opened.length&&fired.some(x=>x.skipped.some(s=>s.reason==='rounds')))
    drafts.ask(draftById(db,d.id)!,`The required reviews of revision ${rev.n} asked for changes, and the built-in pipeline wants a fix round for them.`);
  }
