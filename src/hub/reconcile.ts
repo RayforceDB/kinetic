@@ -37,6 +37,23 @@ export function reconciler(store:Store){
  // the first idle check is told, waits alone included).
  const lastRow=db.get<{data:string}>('event',{type:'hub.reconcile'},{order:[['seq','desc']],cols:['data']});
  let told:Set<number>|null=lastRow?new Set((JSON.parse(lastRow.data).follow_ups??[]).map((f:{id:number})=>f.id)):null;
+ // A deferred-overlap or pair-testable episode opened again at the same inputs (earlier: the same key's episodes
+ // before it, lead-actions.ts), after work that changed nothing, is no news when any hub.reconcile listed one of those.
+ // An episode's answer never changes once it ended, so it is read once per id, here or after a restart.
+ const listed=new Map<number,boolean>();
+ function toldBefore(r:Row){
+  const ids=r.earlier;
+  if(!ids?.length)return false;
+  if(ids.some(id=>told?.has(id)))return true;
+  let found=listed.get(r.id);
+  if(found===undefined){
+   const want=new Set(ids);
+   found=db.find<{data:string}>('event',{type:'hub.reconcile',seq:gt(Math.min(...ids))},{order:'seq',cols:['data']})
+    .some(e=>(JSON.parse(e.data).follow_ups??[]).some((f:{id:number})=>want.has(f.id)));
+   listed.set(r.id,found);
+  }
+  return found;
+ }
 
  // heldSince: while the quiet window holds hub.idle back (capacity.ts), the seq from which agents sit free; null when
  // it does not.
@@ -64,11 +81,12 @@ export function reconciler(store:Store){
    const n=noticeOf(r);
    if(n!==null&&n>idleSince)toldIdle.set(r.id,n);
   }
-  const fresh=follow.filter(r=>!told?.has(r.id));
-  const changed=!told||fresh.length>0||follow.length!==told.size;
+  const again=new Set(follow.filter(r=>!told?.has(r.id)&&toldBefore(r)).map(r=>r.id));
+  const fresh=follow.filter(r=>!told?.has(r.id)&&!again.has(r.id));
+  const changed=!told||follow.some(r=>!told!.has(r.id))||follow.length!==told.size;
   const follow_ups=follow.map(r=>({id:r.id,repo:r.repo,number:r.number,reason:r.reason,detail:r.detail,next:r.next,upstream:r.upstream,
    ...r.evidence?{evidence:r.evidence}:{},...r.head?{head:r.head}:{},...r.revision!=null?{revision:r.revision}:{},
-   ...r.task?{task:r.task}:{},...r.plan?{plan:r.plan}:{},age_ms:r.age_ms,acknowledged:r.acknowledged,new:!told?.has(r.id),
+   ...r.task?{task:r.task}:{},...r.plan?{plan:r.plan}:{},age_ms:r.age_ms,acknowledged:r.acknowledged,new:!told?.has(r.id)&&!again.has(r.id),
    ...toldIdle.has(r.id)?{notice:toldIdle.get(r.id)}:{}}));
   return {follow_ups,waits:{counts,items:waits.slice(0,waitsMost),total:waits.length},fresh,changed,summary:{open:follow.length,new:fresh.length}};
  }
@@ -99,8 +117,14 @@ export function reconciler(store:Store){
  }
  function evidenceLine(f:Plan['follow_ups'][number]){
   const e=f.evidence as {part_pulls?:number[],unclaimed_accept?:string[],accept_total?:number,merged?:number[],revised_after_hold?:boolean,
-   deferred_until?:{number:number,pull:number,revision:number,paths:string[]}[]}|undefined;
+   deferred_until?:{number:number,pull:number,revision:number,paths:string[]}[],
+   roles?:string[],revision?:number,published?:{pull:number,revision:number},sibling?:{number:number,pull?:number,revision?:number,merged?:boolean,base?:string,head:string},paths?:string[],link?:string[]}|undefined;
   if(!e)return '';
+  if(f.reason==='pair-testable'&&e.sibling){
+   const s=e.sibling,paths=e.paths??[];
+   return ` Revision ${e.revision} is approved and not published${e.published?` (#${e.published.pull} has revision ${e.published.revision})`:''}; ${s.merged?`#${s.number} merged into ${s.base} after its last approving read`:`#${s.number} was published after its last approving read as #${s.pull} (revision ${s.revision})`}, public head ${s.head.slice(0,12)}; `+
+    `${paths.length?`both change ${paths.slice(0,5).join(', ')}${paths.length>5?` and ${paths.length-5} more`:''}`:`linked: ${(e.link??[]).join('; ')}`}. Read at revision ${e.revision} by ${e.roles?.length?e.roles.join(', '):'no read role'}. Nothing was given.`;
+  }
   // Paths are the project's own, and this note is read only by the lead and the operators.
   if(e.deferred_until)return ` Deferred until ${e.deferred_until.map(d=>`#${d.number}, published as #${d.pull} (revision ${d.revision}) with no live work, which shares ${d.paths.slice(0,5).join(', ')}${d.paths.length>5?` and ${d.paths.length-5} more`:''}`).join('; ')}. The deferral stands.`;
   if(e.part_pulls)return ` ${e.part_pulls.map(n=>`#${n}`).join(', ')} merged as a part; ${e.unclaimed_accept?.length??0} of ${e.accept_total??0} ACCEPT lines of its triage not claimed by it.`;
