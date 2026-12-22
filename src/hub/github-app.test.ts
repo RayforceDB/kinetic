@@ -157,6 +157,22 @@ test('installationCall throws on a redirect, or with redirect: report returns it
  expect(gh.calls.some(c=>c.url.includes('/repositories/'))).toBe(false);
 });
 
+test('installationCall asks before once the token is there, right before the request, and sends nothing when it throws',async()=>{
+ const gh=fakeGitHub(),path='/repos/octo/project/pulls/1/merge';
+ gh.routes.set(path,()=>Response.json({merged:true}));
+ const app=githubApp({appId:7,privateKey:pem,fetch:gh.fetch,now:gh.now});
+ const sent=()=>gh.calls.map(c=>c.url.replace('https://api.github.com',''));
+ const seen:string[][]=[];
+ const stop=()=>{seen.push(sent());throw Error('stopped')};
+ await expect(app.installationCall(9,'PUT',path,{},undefined,{before:stop})).rejects.toThrow('stopped');
+ const token='/app/installations/9/access_tokens';
+ expect(seen).toEqual([[token]]);
+ expect(sent()).toEqual([token]);
+ expect(await app.installationCall(9,'PUT',path,{},undefined,{before:()=>{seen.push(sent())}})).toEqual({status:200,body:{merged:true}});
+ expect(seen).toEqual([[token],[token]]);
+ expect(sent()).toEqual([token,path]);
+});
+
 test('installationLog follows GitHub\'s redirect without the token, keeps the tail, and returns GitHub\'s own refusal',async()=>{
  const gh=fakeGitHub();
  const where='https://blob.test/job/5?sig=abc';

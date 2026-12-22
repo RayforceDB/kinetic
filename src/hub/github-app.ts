@@ -36,8 +36,10 @@ export type GitHubApp={
  // Any method as the installation; the status is returned, not thrown. The body is null when it is not JSON.
  // A redirect throws, unless options.redirect is 'report': then a 3xx is returned as it is, with its
  // Location header (null without one), and never followed, so the token goes nowhere else.
+ // options.before runs once the token is there (it may have to be fetched) with nothing awaited between it
+ // and the request: what it throws is thrown on, and nothing is sent.
  installationCall(installationId:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,maxBytes?:number,
-  options?:{redirect?:'report'}):Promise<{status:number,body:unknown,location?:string|null}>,
+  options?:{redirect?:'report',before?:()=>void}):Promise<{status:number,body:unknown,location?:string|null}>,
  // A log as the installation (an Actions job's, /repos/R/actions/jobs/ID/logs): GitHub answers with a
  // redirect to a short-lived download URL, which is fetched without the token. Only the last maxBytes
  // are kept (truncated says so). status is GitHub's own answer: 403 when the App lacks actions: read.
@@ -185,6 +187,7 @@ export function githubApp(options:AppOptions):GitHubApp{
   async installationCall(id,method,path,body,maxBytes=JSON_LIMIT,options){
    const token=await installationToken(id);
    const report=options?.redirect==='report';
+   options?.before?.();
    const r=await get(path,'token '+token,'application/vnd.github+json',maxBytes,method,body,report?'manual':'error');
    if(r.status===401&&tokens.get(id)?.token===token)tokens.delete(id);
    let json:unknown=null;
