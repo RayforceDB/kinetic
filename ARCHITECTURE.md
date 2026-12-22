@@ -347,10 +347,24 @@ socket that misses two pings is closed. A closed socket is the event
   eligible. Each task is open to the first eligible free agent; the lead may
   reorder by priority.
 - **Losing an agent.** On `yield`, `fail` or `lost` the task reopens at once,
-  with its whole journal and its latest checkpoint patch. The next agent
-  gets both: the patch is applied to a fresh clone, and the journal is in
-  the workspace as `.kinetic/journal.jsonl`. The prompt tells the agent to
-  continue. Failures count toward abandoning (3); yields and losses do not.
+  with its journal and latest checkpoint patch. The node applies the delivered
+  patch to a fresh clone and writes the delivered events, one per line in order,
+  to `.kinetic/journal.jsonl`. Events can be cut. To fit the assignment frame
+  the hub may omit a reviewer’s workspace patch and trim the oldest events
+  (`kinetic.truncated`). Failures count toward abandoning (3); yields and losses do not.
+
+  The node indexes event shapes from Claude Code, Codex, Gemini CLI and
+  OpenCode without quoting payloads. It recognizes common test, build and
+  check command prefixes and samples output for pass/fail/skip counts,
+  status markers and failure categories. Up to four recent observations per
+  category point to 1-based journal lines, plus a pointer to a largest text
+  result. Separate slots for check calls and failure signals keep a short
+  failure visible through unrelated activity. The node never joins events
+  by ID: IDs can repeat and late batches lack reliable attempt provenance.
+  A check may already have finished. Even a self-contained result can be
+  spoofed or stale; counts may describe only part of a run. Consult the
+  lead's brief for decisions, verify the current diff and side effects before
+  retrying, and gather fresh review evidence.
 - **Results.** Review reports stay in the task room. An issue patch is a
   draft revision, which the lead may publish as a pull request. A correction can only advance the original verified
   Kinetic branch; it never opens a nested pull request. Each commit has a

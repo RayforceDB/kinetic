@@ -479,7 +479,7 @@ test('item_give: context resolved into excerpts, scope as a field, notes on inst
  try{
   const brain=createToken(h.db,'morsel',Date.now(),'brain');
   const earlier=h.hub.coord.liveTasks(repo,5)[0]!;
-  h.db.update('task',{id:earlier.id},{state:'done',output:'Looked at the parser.\nVERDICT: changes'});
+  h.db.update('task',{id:earlier.id},{state:'done',verdict:'changes',output:'Looked at the parser.\nVERDICT: changes'});
   const seq=h.db.get<{seq:number}>('event',{type:'room.message'},{order:'seq'})?.seq
    ?? (await h.tool(brain,'room_post',{room:`#${repo}/5`,text:'Option A it is.'})).seq;
   const writes=()=>gh.calls.filter(c=>/^(POST|PATCH|PUT|DELETE) \/repos\//.test(c)).length;
@@ -508,8 +508,12 @@ test('item_give: context resolved into excerpts, scope as a field, notes on inst
   await expect(h.tool(brain,'item_give',{why:'x',repo,number:4,role:'review',context:[{issue:3}]})).rejects.toThrow('context is a list');
   expect(h.hub.coord.liveTasks(repo,4)).toEqual([]);
   // Plain instructions with their references in context: no notes.
-  const plain=await h.tool(brain,'item_give',{why:'x',repo,number:4,role:'review',instructions:'Goal: check the API shape of the parser module before the release, because people call it from plugins. Must not change: nothing. Done when: each public function is reviewed and listed.'});
+  h.db.update('task',{id:earlier.id},{verdict:null});
+  const plain=await h.tool(brain,'item_give',{why:'x',repo,number:4,role:'review',context:[{task:earlier.id}],instructions:'Goal: check the API shape of the parser module before the release, because people call it from plugins. Must not change: nothing. Done when: each public function is reviewed and listed.'});
   expect(plain.notes).toBeUndefined();
+  const [reportOnly]=JSON.parse(h.hub.coord.task(Number(plain.task))!.context!);
+  expect(reportOnly.text).toContain('VERDICT: changes');
+  expect(reportOnly.text).not.toContain('verdict changes');
  }finally{await h.stop()}
 });
 
