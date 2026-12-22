@@ -127,41 +127,64 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // six refreshMs (30 minutes), and no sooner than minMs after something said the pull request changed
  // (pr.status, a webhook, a task on it).
  const pullRefreshMs=refreshMs*6;
- const pulls=new Map<string,{at:number,s:PrStatus|null,error?:string}>();
- const pullsDirty=new Set<string>();
+ // tasks: the hub's ended tasks on the pull request when its read began (tasksMark). A read begun before one of
+ // them ended (a review done meanwhile) is not gone by, and is read again on the next pass whatever minMs says:
+ // once per task that ends, ahead of the others within the budget.
+ const pulls=new Map<string,{at:number,s:PrStatus|null,error?:string,tasks:string}>();
+ // Marked changed, with the mark's generation: a mark made while a read was under way outlives that read.
+ const pullsDirty=new Map<string,number>();
+ let generation=0;
  const pk=(repo:string,n:number)=>`${repo.toLowerCase()}#${n}`;
+ const mark=(k:string)=>{pullsDirty.set(k,++generation)};
  store.listen(e=>{
   const d=e.data??{};
-  if((e.type==='pr.status'||(e.type.startsWith('item.')&&d.kind==='pr'))&&typeof d.repo==='string'&&Number.isSafeInteger(d.number))pullsDirty.add(pk(d.repo,d.number));
+  if((e.type==='pr.status'||(e.type.startsWith('item.')&&d.kind==='pr'))&&typeof d.repo==='string'&&Number.isSafeInteger(d.number))mark(pk(d.repo,d.number));
   else if(e.type.startsWith('task.')&&/^\d+$/.test(e.subject)){
    const t=db.get<{repo:string,number:number,kind:string,pull_url:string|null}>('task',{id:Number(e.subject)},{cols:['repo','number','kind','pull_url']});
-   if(t?.kind==='pr')pullsDirty.add(pk(t.repo,t.number));
+   if(t?.kind==='pr')mark(pk(t.repo,t.number));
    const m=t?.pull_url?/\/pull\/(\d+)$/.exec(t.pull_url):null;
-   if(t&&m)pullsDirty.add(pk(t.repo,Number(m[1])));
+   if(t&&m)mark(pk(t.repo,Number(m[1])));
   }
  });
- // A pull request's pr_status is read again when it is older than pullRefreshMs, or was said to change.
- const due=(k:string,now:number)=>{const c=pulls.get(k);return !c||now-c.at>=pullRefreshMs||(pullsDirty.has(k)&&now-c.at>=minMs)};
+ // The hub's tasks on these items that ended (id, state, stale), by number: what a pr_status read sees of them.
+ // Tasks still queued or running are left out: one starting or moving between those states asks no new read.
+ function tasksMark(repo:string,numbers:number[]){
+  const m=new Map<number,string>();
+  if(!numbers.length)return m;
+  for(const t of db.find<{id:number,number:number,state:string,stale_at:number|null}>('task',{credit_selection:null,repo:ci(repo),number:oneOf(numbers),parent:null,state:noneOf(['open','assigned','waiting'])},
+   {order:'id',cols:['id','number','state','stale_at']}))m.set(t.number,`${m.get(t.number)??''}${t.id}:${t.state}${t.stale_at!==null?'~':''};`);
+  return m;
+ }
+ // Whether a read still says what the tasks on the pull request are: none of them changed since it began.
+ const fresh=(c:{tasks:string},now:string)=>c.tasks===now;
+ // A pull request's pr_status is read again when it is older than pullRefreshMs, when its tasks changed since
+ // it was read (a failed read waits its minMs), or when something said it changed and the read is minMs old.
+ const due=(k:string,now:number,tasks:string)=>{const c=pulls.get(k);return !c||now-c.at>=pullRefreshMs||(!c.error&&!fresh(c,tasks))||(pullsDirty.has(k)&&now-c.at>=minMs)};
  async function fetchPull(repo:string,number:number){
-  const k=pk(repo,number),c=pulls.get(k),now=store.now();
+  const k=pk(repo,number),c=pulls.get(k),now=store.now(),gen=pullsDirty.get(k),tasks=tasksMark(repo,[number]).get(number)??'';
   try{
    const s=await o.prs!.get(repo,number,true);
    if(pulls.size>2000)pulls.clear();
-   pulls.set(k,{at:now,s});pullsDirty.delete(k);
+   pulls.set(k,{at:now,s,tasks});
+   // Something said it changed while it was read: read again after minMs.
+   if(pullsDirty.get(k)===gen)pullsDirty.delete(k);
   }catch(e){
    const error=String((e as Error)?.message??e).slice(0,200);
    log({level:'warn',job:'backlog',repo,number,error});
-   // Tried again after minMs; a status read before stays what the backlog goes by meanwhile.
-   pulls.set(k,{at:now-pullRefreshMs+minMs,s:c?.s??null,error});
+   // Tried again after minMs; a status read before stays what the backlog goes by meanwhile, with the tasks it saw.
+   pulls.set(k,{at:now-pullRefreshMs+minMs,s:c?.s??null,error,tasks:c?c.tasks:tasks});
   }
  }
- // Reads the pr_status of the pull requests asked for that are due, at most budget.left of them (never read
- // first, then the oldest), four at a time. The rest keep the status read before, or are pending.
+ // Reads the pr_status of the pull requests asked for that are due, at most budget.left of them (those whose
+ // tasks changed since their read first, then never read, then the oldest), four at a time. The rest keep the
+ // status read before, or are pending.
  async function readPulls(repo:string,numbers:number[],budget:{left:number}){
   if(!o.prs)return;
-  const now=store.now();
-  const want=[...new Set(numbers)].filter(n=>due(pk(repo,n),now))
-   .sort((a,b)=>(pulls.get(pk(repo,a))?.at??-Infinity)-(pulls.get(pk(repo,b))?.at??-Infinity)||a-b);
+  const now=store.now(),marks=tasksMark(repo,[...new Set(numbers)]);
+  const tasks=(n:number)=>marks.get(n)??'';
+  const changed=(n:number)=>{const c=pulls.get(pk(repo,n));return c&&!fresh(c,tasks(n))?0:1};
+  const want=[...new Set(numbers)].filter(n=>due(pk(repo,n),now,tasks(n)))
+   .sort((a,b)=>changed(a)-changed(b)||(pulls.get(pk(repo,a))?.at??-Infinity)-(pulls.get(pk(repo,b))?.at??-Infinity)||a-b);
   const take=want.slice(0,Math.max(0,budget.left));
   budget.left-=take.length;
   for(let i=0;i<take.length;i+=4)await Promise.all(take.slice(i,i+4).map(n=>fetchPull(repo,n)));
@@ -510,6 +533,13 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(!p)return [acc('status-pending',`${by}, worked on before: ${pendingWhy(pass)}`)];
   const s=p.s;
   if(!s)return [acc('status-pending',`${by}: GitHub could not be read for it (${p.error??'unknown'}); read again on a coming pass`)];
+  // Read before one of its tasks ended (a review done at its head since): what it says of Kinetic's reviews is
+  // out of date, so no step is taken from it; the next pass reads it again first.
+  const read0=new Set(p.tasks.split(';')),now=tasksMark(repo,[i.number]).get(i.number)??'';
+  if(!fresh(p,now)){
+   const since=now.split(';').filter(x=>x&&!read0.has(x)).map(x=>x.split(':')[0]);
+   return [acc('status-pending',`${by}: its pr_status was read before ${since.length?`task ${since.join(', ')} ended`:'its tasks changed'}${p.error?` and the read since failed (${p.error})`:''}; read again on a coming pass`)];
+  }
   if(s.state!=='open')return [acc('closed',`${s.state} on GitHub since the project's list was read`)];
   if(s.draft)return [acc('github-draft','a draft on GitHub: nothing is done on it until its author marks it ready for review')];
   const reads=s.roles.filter(r=>r.state==='done'&&!isWriter(r.role)&&r.role!==RETRO);
