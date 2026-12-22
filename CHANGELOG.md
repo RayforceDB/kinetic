@@ -3,15 +3,23 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.19
 
-- **A new agent gets its bearings after a disconnect.** The node now puts
+- **A new agent gets its bearings after a disconnect.** An updated node puts
   the delivered patch state and journal line references for attempted checks,
   possible test counts and failure signals in the first prompt, even without a
   handoff note. Calls and results aren't paired across journal entries.
+  The prompt can only summarize delivered history. It cannot recover unsent
+  events or workspace changes.
+
 - **Task context records its source.** The hub snapshots staleness and the
   relevant PR head or draft revisions when a task is selected as context.
   Reopened tasks no longer supply an earlier run's final report.
+
+- **Backlog no longer asks for another review after approval at the same
+  head (#160).** If the hub last checked a person’s pull request before a
+  task finished, it shows `status-pending` until it refreshes the status
+  from GitHub. The hub prioritizes these refreshes.
 
 ## 1.11.18
 
