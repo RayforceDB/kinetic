@@ -289,13 +289,21 @@ test('auto-merge: only Kinetic\'s own pull requests ready to merge, never held o
   await h.hub.pipeline.automerge(repo,40);
   expect(merges()).toEqual([]);
   await h.tool(op,'project_set',{repo,automerge:'kinetic'});
+  // A hold and its release each start a status check by themselves: its read of the checks is awaited, then its end.
+  const checked=async(change:()=>Promise<unknown>)=>{
+   const read=gh.hold(`GET /repos/${repo}/commits/${head}/check-runs`);
+   await change();
+   await read.reached;read.release();
+   await h.hub.prs.idle();await h.hub.pipeline.idle();
+  };
   // Held on the hub: not merged.
-  await h.tool(op,'pr_hold',{repo,number:40,why:'Release freeze.'});
+  await checked(()=>h.tool(op,'pr_hold',{repo,number:40,why:'Release freeze.'}));
   await h.hub.pipeline.automerge(repo,40);
   expect(merges()).toEqual([]);
-  await h.tool(op,'pr_release',{repo,number:40});
-  // Checks failing: not merged.
+  // Released with its checks already failing (green, the release's own check would merge it): not merged.
   gh.checkRuns.set(head,[{name:'ci',status:'completed',conclusion:'failure'}]);
+  await checked(()=>h.tool(op,'pr_release',{repo,number:40}));
+  expect(events(h,'pr.status').at(-1)).toMatchObject({number:40,head,ready_to_merge:false,added:['checks-failing'],removed:['held']});
   await h.hub.pipeline.automerge(repo,40);
   expect(merges()).toEqual([]);
   gh.checkRuns.set(head,[{name:'ci',status:'completed',conclusion:'success'}]);
