@@ -252,6 +252,12 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   if(!o.backlog)return null;
   return o.backlog.report({...opt,free:freeNodes(r)});
  }
+ // The whole backlog read a while ago (all), as it is now: without the entries whose item was taken up, decided on or
+ // held back meanwhile, the others matched to what is free in r, and the counts of those alone.
+ function current(b:BacklogReport,r:CapacityReport):BacklogReport{
+  const kept=o.backlog!.still(b.entries,b.computed_at);
+  return {...b,total:kept.length,...o.backlog!.match(kept,freeNodes(r))};
+ }
  // capacity with the backlog: what free agents could take there (the first ten entries; backlog gives up to 50).
  async function full(){
   const r=report();
@@ -346,14 +352,16 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     b=await backlogFor(r,{all:true,accounted:true});
     if(stopped)return;
     r=report();
+    if(b)b=current(b,r);
     // What only the lead may take further, asked about while agents are free (nudges.ts).
     try{o.nudges?.backlog(r.free,b?.accounted??[])}catch{/* asked again on the next check */}
    }
    const listens=!!o.lead?.(),lead=leadThere(),fill=o.autofill,turns=o.backlog?.turns;
    if(r.free===0)turns?.ended();
-   const waits=b&&turns?turns.waiting(b.entries):null;
+   let waits=b&&turns?turns.waiting(b.entries):null;
    // What free agents could take and nobody has answered; decided on while it was read: answered.
-   const open=b?b.entries.filter(e=>e.takers.length&&(!waits||waits.has(e))):[];
+   const unanswered=()=>b?b.entries.filter(e=>e.takers.length&&(!waits||waits.has(e))):[];
+   let open=unanswered();
    const now=store.now();
    // With a lead, its time runs from the first question about an entry, so nothing is given that it was not asked about.
    // Finishing what is begun (Kinetic's own pull requests) is the hub's, lead or not.
@@ -368,6 +376,11 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
      const f=await fill.fill({entries:o.backlog!.match(late,freeNodes(r)).entries},e=>!turns?.standing(e));
      if(stopped)return;
      if(f.opened.length)return;
+     // It read GitHub and opened nothing: what is left is told, and counted as asked, as things are now.
+     r=report();b=current(b!,r);
+     if(r.free===0)turns?.ended();
+     waits=turns?turns.waiting(b.entries):null;
+     open=unanswered();
     }
     left=open.flatMap((e):Left[]=>{
      if(lead&&fill.finishing(e))return [];

@@ -10,13 +10,14 @@ import type {PrStatus,PrStatusApi} from './prs';
 import {acceptanceSaid,overlap,overlapsWith,pathsSaid,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
+import {pausedRepos} from './registry';
 import {leadMergeRepo,ruleOff,settingsOf} from './settings';
 import {RETRO} from './catalog';
 import type {Store} from './store';
 import {turns as makeTurns,type Keyed,type Seen,type Was} from './turns';
 import {nonBlocking} from './nudges';
 import type {Offer} from '../shared/bus';
-import {ci,gt,ne,noneOf,notNull,oneOf} from './rdb';
+import {ci,ge,gt,ne,noneOf,notNull,oneOf} from './rdb';
 
 // The real backlog (HUB.md, Backlog; design/room-first.md C and G): per active project, the items that
 // have a next step for agents and nothing in flight, with that step and why, from the hub's records
@@ -825,6 +826,26 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   return {entries:out,takeable,fillable};
  }
 
+ // Of entries read since a time (a report's computed_at), those the hub's records still have nothing against: what
+ // takes an item out of the backlog (list, above) may have come while the rest was read. A task opened since then
+ // counts though it ended: its entry was read without it. As read, to be matched again (no takers, no slot).
+ function still(entries:MatchedEntry[],since:number):BacklogEntry[]{
+  const blocked=kg.holders(),paused=pausedRepos(db),planned=new Set(plannedSteps(db).map(p=>itemRef(p.repo,p.number)));
+  return entries.filter(e=>{
+   const {repo,number}=e,ref=itemRef(repo,number);
+   if(paused.has(repo.toLowerCase())||blocked.get(ref)?.length||planned.has(ref)||turns.standing(e))return false;
+   // An issue and its draft's pull request are one; a pull request of Kinetic's goes with the issues it fixes.
+   const d=e.kind==='issue'?liveDraft(db,repo,number):null;
+   if(d?.id!==e.draft?.id)return false;
+   const pull=Number(/\/pull\/(\d+)$/.exec(d?.pull_url??'')?.[1]??0),own=pull?[number,pull]:[number];
+   const s=e.kind==='pr'&&e.kinetic?peek(repo,number)?.s:null;
+   const issues=e.kind==='issue'?[number]:s?[...s.result_of?.kind==='issue'?[s.result_of.number]:[],...s.linked_issues].filter(n=>n!==number):[];
+   return !tasksOn(repo,[...new Set([...own,...issues])]).some(t=>t.created_at>=since||liveOf([t]).length)
+    &&!issues.some(n=>held(repo,n))&&!own.some(n=>asked(repo,n))
+    &&!db.exists('item',{repo:ci(repo),number:oneOf(own),state:ne('open'),updated_at:ge(since)});
+  }).map(({takers:_t,assign:_a,waits_for:_w,...e})=>e);
+ }
+
  async function report(opt:{repo?:string|null,limit?:number,all?:boolean,free?:FreeNode[],accounted?:boolean}={}):Promise<BacklogReport>{
   const l=await list(opt);
   const free=(opt.free??[]).filter(n=>n.free>0);
@@ -859,7 +880,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   }
   return {decisions:out};
  }
- return {list,match,report,decide,turns,peek,
+ return {list,match,still,report,decide,turns,peek,
   // Forget the snapshots (tests; a project's list read again at once).
   reset(){snaps.clear();dirty.clear();firstSeen.clear()}};
 }
