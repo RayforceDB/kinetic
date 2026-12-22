@@ -2454,8 +2454,77 @@ permission to start. The deferral stands, and nothing is given. The lead
 may give the item (`item_give`), defer it again, or keep it as it is. Each
 publication of a revision is an episode of its own; an ack, the same
 deferral made again and a restart are not. A writer or round that starts on
-either item ends it. Its wake is not posted in the item's room: the lead
-is told only by the note at a drain, in the private follow-ups room (below).
+either item ends it, and if it ended with nothing new (no new publication
+or revision) the episode that comes back (its `earlier` in `lead_actions`
+gives the ids of the latest such episodes before it, at most 20) is listed with `new: false`
+and told no more. Its wake is not posted in the item's room: the lead is told
+only by the note at a drain, in the private follow-ups room (below).
+
+`pair-testable` is an approved revision of a draft that is not published,
+that can now be tested together with a sibling that became public after
+its last approving read started. The waiting side is either:
+
+- an open draft held (`draft_hold`) or blocked by what only people settle
+  (as for `draft-blocked`, or another pull request recorded as fixing the
+  issue, a legacy record included, also while the hub's question to people
+  about that record is open: the pair is listed as long as such a pull
+  request still blocks publication as `draft_status` counts it, so not once
+  the only ones left are waived with `draft_waive` or an open source pinned
+  by `draft_consolidate`); or
+- a revision newer than the one its pull request has, with no publication
+  in progress, only while the draft is held with `draft_hold`. A newer
+  revision behind a public pull request that is blocked but not held is
+  accounted by its pull request's state and is not listed. A hold on the
+  pull request only (`pr_hold`) stops its merge, not the draft: the
+  approved revision is then ready to publish, and nothing is listed.
+
+The sibling is:
+
+- another issue's draft in the same project, published at its latest
+  revision with no newer revision and no publication in progress, whose
+  open pull request's head is the one the hub pushed; or
+- a pull request of the project that a `blocks` link with `pr_merged`
+  into this item or its pull request names, merged into that base
+  (satisfied), unless a `draft.behind` already told of that merge
+  (`draft-blocked`, `hold-overtaken`).
+
+The pair must share changed paths (the draft's latest revision and the
+sibling's published revision) or be linked by `blocks` or `relates`, in
+either direction, on the issue or the pull request of either side. Base
+merges that are not linked are left to `draft.behind`. Approved means
+each read role's latest verdict at that revision: one asking for changes
+is no approval, whatever another says. A read starts when its last attempt
+was assigned (what it fetched), else when it was opened; the sibling must
+have been published or merged strictly after the start of the last
+approving read (at the same time is not after), and a merge is the first
+one recorded, so a webhook delivered again is no new merge. Reads count
+as the gate counts them: done, not stale and not a credit selection's,
+so a failed or cancelled read neither uses its role nor hides the pair.
+Nothing is listed while work is live or planned on the draft's item or
+its pull request, the sibling's issue or its pull request, when the
+public head is unknown or moved, for a draft that is ready to publish, in
+a paused project, or once the lead or an operator started a read on that
+revision since the sibling changed, whatever that read was about. There
+is one entry per pair: `evidence {draft, revision, published? {pull,
+revision}, roles, sibling {number, pull?, revision?, merged?, base?,
+head}, paths?, link?}` names both revisions, the public head, every
+shared path (at most 20) or the link, and the read roles already used at that
+revision (give one not yet used: a role runs once per revision). The
+evidence keeps at most 20 shared paths (as `deferred-overlap` does); an
+episode is keyed on the publication or merge, not on the paths, so the cap
+hides no change. The
+hold, blocker and decisions stand, and nothing is given. Each publication
+or merge is an episode of its own; an ack, a restart and a read on either
+side that ends with no new revision are not (`new: false`, no second
+note). `earlier` lists at most the 20 latest such episodes: if more came
+and went between two drains, the pair may be told again. Only the note at
+a drain, in the private follow-ups room, tells it. Not supported: a
+sibling that is not a Kinetic draft (a person's pull request) unless it
+merged through such a link, a wholly published draft as the waiting side
+(its latest revision is on its pull request), pairs across projects, and
+disjoint changes nobody linked, which stay the lead's to see.
+`deferred-overlap` skips a named item whose public head moved from the one
+the hub pushed; one whose head the hub has not read yet still counts.
 
 **At a drain.** When agents are free with nothing they may take (the check
 that tells `hub.idle`), whether other work still runs or the queue drained,
@@ -2494,6 +2563,10 @@ Another project's items, and tasks and plans, are counted, never named.
 For `deferred-overlap`, the private note also names each overlapping
 issue in this project, its pull request and published revision, and up
 to five shared paths per issue, with a count of any remaining paths.
+For `pair-testable`, it names the pull request and revision already public
+for a newer waiting revision, the sibling, its pull request and revision
+(or the merge and its base), the public head, up to five shared paths with
+a count of the rest (or the link), and the read roles used.
 The full evidence, including a hold's why or the text of the ACCEPT
 lines, stays in `lead_actions` and `hub.reconcile`.
 
