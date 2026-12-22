@@ -3,6 +3,12 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## 1.11.23
+
+- **A conflict GitHub reports on a pull request's earlier head no longer
+  starts a writer against a newer approved revision (#194).** Real conflicts
+  still open exactly one writer.
+
 ## 1.11.22
 
 - **A give on a pull request works at the head GitHub has, even before the
