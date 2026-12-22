@@ -3,6 +3,13 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **Kinetic main waits for both CI jobs (#161).** For pull requests into
+  `RayforceDB/kinetic`’s `main`, readiness notifications and ordinary hub
+  merges now wait for successful `Kinetic suite` and `Hub and node images build`
+  runs on the current head, even before GitHub registers either job.
+
 ## 1.11.17
 
 - **Correction writers get the draft’s instructions before they start (#158).**
