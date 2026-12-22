@@ -1,11 +1,12 @@
 import {LEAD_WIRE} from '../shared/bus';
 import type {Backlog} from './backlog';
 import {agentsOf,draftsOf,takes,toolsOf,type Coordinator,type Task} from './coordinator';
-import {eventsOf,latestRevision,liveDraft,repliedTo,revisionAt,reviewsDraft} from './drafts';
+import {blockingFixing,eventsOf,latestRevision,liveDraft,repliedTo,revisionAt,reviewsDraft,type Draft} from './drafts';
 import {graph,itemOf,itemRef,planRef,type Ref} from './graph';
 import {unresolvedRefusal,type Plan} from './plans';
 import {overlap,pathsSaid,triageOf} from './quality';
-import {ci,gt,oneOf} from './rdb';
+import {ci,gt,like,oneOf} from './rdb';
+import {isWriter} from './rules';
 import {createRoom,itemRoom} from './rooms';
 import type {Store} from './store';
 import type {Until} from './turns';
@@ -20,11 +21,19 @@ const steps={
  'hold-overtaken':'Check the held draft against the default branch as it is now, then release it, give a round that brings it up (draft_round), or keep the hold and say why.',
  'draft-blocked':'Check the approved draft against the default branch as it is now and settle what keeps it from publication (a review, a waiver, a consolidation), or give a round that brings it up.',
  'deferred-overlap':'The deferral still stands and the hub gave nothing. Compare the published pull request\'s hunks in the shared paths with what this item needs: give it (item_give) if they are independent, defer it again with why (backlog_decide), or keep it as it is.',
+ 'pair-testable':'The hub gave nothing and the hold or blocker stands. To test the pair, give this item a read role not yet used at this revision (item_give) with the public head pinned in its instructions, or keep it as it is.',
 };
+// Reasons whose episode, ended by work that left its inputs as they were (a read with no new revision) and opened
+// again at the same key, is no news: reconcile.ts tells it once (earlier: the ids of the same key's episodes before).
+const stable=new Set<string>(['deferred-overlap','pair-testable']);
+const earlierMost=20;
 // lead-decides after a part of the issue merged (evidence): what is left is a decision, not a writer by default.
 const residual='Read the merged part and the unclaimed ACCEPT lines; give a scoped writer (item_give scope), plan it (item_plan), skip or defer it with why (backlog_decide), or close the issue.';
 // What keeps an approved draft from publication that no agent settles by itself (drafts.ts blockers).
 const leadBlockers=new Set(['approval-before-reopen','consolidation-unreviewed','verdict-unclear','verdict-missing','timeline-unread','publish-refused']);
+// What may block the waiting side of a pair to test (pair-testable): the same, or another pull request recorded as
+// fixing the issue (a legacy scope record included), which the lead or an operator settles too.
+const pairBlockers=new Set([...leadBlockers,'fixed-elsewhere','fixed-elsewhere-github']);
 type Reason=keyof typeof steps;
 type Episode={id:number,since:number,acknowledged:boolean};
 type Source={repo:string,number:number,reason:Reason,detail:string,task?:number,plan?:number,head?:string|null,revision?:number|null,role?:string,stamp?:number,question?:number,
@@ -64,11 +73,16 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
  // decision cleared. Keep its receipt privately until we can classify again.
  const decision=(a:Source)=>a.reason==='lead-decides'?itemRef(a.repo,a.number):null;
  let active=new Map<string,{episode:Episode,decision:Ref|null}>();
+ // The latest episode ids opened per key of a stable reason, oldest first, across restarts.
+ const opened=new Map<string,number[]>();
  // The opening event's sequence is the episode id. A resolved condition recurring at
  // the very same head therefore gets a fresh id. Replay never sends a message.
  for(const e of eventsOf(db,{type:oneOf(['hub.actionable','hub.action_ack','hub.action_end'])})){
   const {key,id,since}=e.data;
-  if(e.type==='hub.actionable')active.set(key,{episode:{id:e.seq,since,acknowledged:false},decision:decision(e.data)});
+  if(e.type==='hub.actionable'){
+   active.set(key,{episode:{id:e.seq,since,acknowledged:false},decision:decision(e.data)});
+   if(stable.has(e.data.reason))opened.set(key,[...opened.get(key)??[],e.seq].slice(-earlierMost-1));
+  }
   else if(active.get(key)?.episode.id===id){
    if(e.type==='hub.action_end')active.delete(key);
    else active.get(key)!.episode.acknowledged=true;
@@ -148,6 +162,10 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
     if(!d||d.state!=='published'||d.published_rev===null||d.pending_rev!==null||!Number.isSafeInteger(pull))return;
     // A newer revision not published yet, or work live on the issue or its pull request: still in flight.
     if(latestRevision(db,d.id)?.n!==d.published_rev||busy.has(itemRef(i.repo,i.number))||busy.has(itemRef(i.repo,pull)))return;
+    // A public head that moved from the one the hub pushed is not what was published. One not read yet stands (as
+    // before #184: the item's head is filled in by the pull request's sync).
+    const tip=db.get<{head:string|null}>('item',{repo:ci(i.repo),number:pull},{cols:['head']})?.head;
+    if(tip&&tip!==d.pushed_sha)return;
     const published=eventsOf(db,{type:'draft.published',subject:`${d.repo}#${d.number}`}).filter(e=>e.data.draft===d.id&&e.data.revision===d.published_rev).at(-1);
     if(!published)return;
     if(i.repo.toLowerCase()!==repo.toLowerCase())continue;
@@ -161,6 +179,98 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    add({repo,number,reason:'deferred-overlap',stamp,evidence:{deferred_until:shared},
     detail:`deferred until ${[...named.values()].map(i=>i.repo.toLowerCase()===repo.toLowerCase()?`#${i.number}`:`${i.repo}#${i.number}`).join(', ')}; ${shared.map(s=>`#${s.number} is published as #${s.pull} (revision ${s.revision}) with no live work and shares ${s.paths.slice(0,5).join(', ')}`).join('; ')}`});
   }
+  // An approved revision of a draft that is not published: an open draft held (draft_hold) or blocked by what only
+  // the lead or a person settles (another pull request recorded as fixing the issue included, also while the hub's
+  // question about it is open), or a newer revision of a published one with nothing pending, only while held with
+  // draft_hold (the backlog accounts a published draft by its pull request's state, so a blocked one is not seen
+  // here; a pr_hold alone leaves the revision ready to publish), that can now be tested together with a sibling that
+  // became public after its last approving read started: another issue's draft of the same project published at its
+  // latest revision as an open pull request whose head is the one the hub pushed, or a pull request of the project
+  // merged through a blocks link with pr_merged into this item or its pull request that draft.behind did not report.
+  // The pair must share changed paths (this draft's latest revision and the sibling's published one; the evidence
+  // keeps at most 20, quality.ts) or be linked (blocks or relates, either way, on the issue or the pull request of
+  // either side). Nothing for live or planned work on either side (issue or pull request), a moved or unknown public
+  // head, or a read the lead or an operator gave on this revision that started since the sibling changed. A read
+  // counts as the gate counts it (done, not stale, not a credit selection's): a failed or cancelled one neither uses
+  // its role nor hides the pair. One episode per pair and change (stamp: the publication or the first recorded
+  // merge), so a new publication or merge is news, an unchanged read or a redelivered webhook is not. What is not
+  // supported: a sibling that is not a Kinetic draft unless it merged through such a link, a wholly published draft
+  // as the waiting side, and pairs across projects.
+  function pairTestable(repo:string,number:number,why:string){
+   const d=liveDraft(db,repo,number);
+   if(!d||d.state!=='open'&&d.state!=='published')return;
+   const last=latestRevision(db,d.id);
+   if(!last||d.pending_rev!==null||d.published_rev!==null&&d.published_rev>=last.n)return;
+   const own=d.state==='published'?Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1]):null;
+   if(own!==null&&!Number.isSafeInteger(own))return;
+   const quiet=(n:number)=>!busy.has(itemRef(repo,n))&&!planned.has(itemRef(repo,n));
+   if(own!==null&&!quiet(own))return;
+   const reads=db.find<{id:number,role:string,origin:string|null,created_at:number,verdict:string|null}>('task',
+    {credit_selection:null,draft:d.id,draft_rev:last.n,parent:null,state:'done',stale_at:null},{order:'id',cols:['id','role','origin','created_at','verdict']}).filter(t=>!isWriter(t.role));
+   // Each role's latest verdict at this revision: one asking for changes is not an approval, whatever another says.
+   const latest=new Map(reads.map(t=>[t.role,t]));
+   if([...latest.values()].some(t=>t.verdict==='changes'))return;
+   const approvals=[...latest.values()].filter(t=>t.verdict==='approve');
+   if(!approvals.length)return;
+   // When a read started: its last attempt's assignment (what it fetched), else its creation.
+   const start=(t:{id:number,created_at:number})=>db.get<{assigned_at:number}>('attempt',{task:t.id},{order:[['n','desc']],cols:['assigned_at']})?.assigned_at??t.created_at;
+   const approved=Math.max(...approvals.map(start));
+   const roles=[...latest.keys()].sort();
+   // The lead or an operator already read this revision since the change: the pair has its result.
+   const tested=(ts:number)=>reads.some(t=>(t.origin==='lead'||t.origin==='operator')&&start(t)>=ts);
+   const filesOf=(text:string|undefined)=>{try{const f=JSON.parse(text??'[]');return Array.isArray(f)?f.filter((x):x is string=>typeof x==='string'):[]}catch{return []}};
+   const mine=filesOf(last.files);
+   const self=itemRef(repo,number),selves=new Map<Ref,number>([[self,number],...own!==null?[[itemRef(repo,own),own] as [Ref,number]]:[]]);
+   const edges=db.find<{src:string,dst:string,kind:string}>('edge',{src:oneOf([...selves.keys()]),kind:oneOf(['blocks','relates'])},{cols:['src','dst','kind']})
+    .concat(db.find<{src:string,dst:string,kind:string}>('edge',{dst:oneOf([...selves.keys()]),kind:oneOf(['blocks','relates'])},{cols:['src','dst','kind']}));
+   // Links between either side's issue or pull request.
+   const links=(...other:number[])=>{
+    const them=new Map(other.map(n=>[itemRef(repo,n),n]));
+    const no=(r:string)=>`#${selves.get(r as Ref)??them.get(r as Ref)}`;
+    return [...new Set(edges.filter(e=>selves.has(e.src as Ref)&&them.has(e.dst as Ref)||them.has(e.src as Ref)&&selves.has(e.dst as Ref)).map(e=>`${no(e.src)} ${e.kind} ${no(e.dst)}`))].sort();
+   };
+   const tell=(stamp:number,sibling:Record<string,unknown>,paths:string[],link:string[],text:string)=>{
+    const evidence={draft:d.id,revision:last.n,...own!==null?{published:{pull:own,revision:d.published_rev}}:{},roles,sibling,...paths.length?{paths}:{},...link.length?{link}:{}};
+    add({repo,number,reason:'pair-testable',revision:last.n,stamp,evidence,
+     detail:`revision ${last.n} of its draft is approved${own!==null?` and not published (#${own} has revision ${d.published_rev})`:''} and ${why.length>240?why.slice(0,239)+'…':why}; ${text}; ${paths.length?`both change ${paths.slice(0,5).join(', ')}${paths.length>5?` and ${paths.length-5} more`:''}`:`linked: ${link.join('; ')}`}; read at revision ${last.n} by ${roles.join(', ')||'no read role'}`});
+   };
+   for(const s of db.find<Draft>('draft',{repo:ci(repo),state:'published'})){
+    if(s.id===d.id||s.number===number||s.published_rev===null||s.pending_rev!==null)continue;
+    const pull=Number(/\/pull\/(\d+)$/.exec(s.pull_url??'')?.[1]);
+    if(!Number.isSafeInteger(pull)||pull===own)continue;
+    // The cheap test first: no shared path and no link, no pair, whatever its history.
+    const paths=overlap(mine,filesOf(revisionAt(db,s.id,s.published_rev)?.files)),link=links(s.number,pull);
+    if(!paths.length&&!link.length)continue;
+    // A newer revision not published yet, or work live or planned on the issue or its pull request: still in flight.
+    if(latestRevision(db,s.id)?.n!==s.published_rev||!quiet(s.number)||!quiet(pull))continue;
+    // The public head must be the one the hub pushed: an unknown or moved one is not what was published.
+    const item=db.get<{head:string|null,state:string}>('item',{repo:ci(repo),number:pull},{cols:['head','state']});
+    const tip=item?.head??null;
+    if(!s.pushed_sha||!tip||tip!==s.pushed_sha||item?.state!=='open')continue;
+    const pub=db.find<{seq:number,ts:number,data:string}>('event',{type:'draft.published',subject:`${s.repo}#${s.number}`},{order:'seq',cols:['seq','ts','data']})
+     .map(e=>({seq:e.seq,ts:e.ts,data:JSON.parse(e.data)})).filter(e=>e.data.draft===s.id&&e.data.revision===s.published_rev).at(-1);
+    // Published at or before the start of the last approving read: that read could see it.
+    if(!pub||!(pub.ts>approved)||tested(pub.ts))continue;
+    tell(pub.seq,{number:s.number,pull,revision:s.published_rev,head:tip},paths,link,
+     `#${s.number} was published after it as #${pull} (revision ${s.published_rev}, head ${tip.slice(0,12)})`);
+   }
+   const kg=graph(store),told=new Set<number>();
+   for(const o of [...selves.keys()].flatMap(r=>kg.outcomes(r))){
+    const from=itemOf(o.path[0]);
+    if(o.condition!=='pr_merged'||o.status!=='satisfied'||!from||from.repo.toLowerCase()!==repo.toLowerCase()||selves.has(itemRef(repo,from.number))||told.has(from.number)||!quiet(from.number))continue;
+    // The first recorded merge: a redelivered webhook is the same merge, not a new one.
+    const merged=db.find<{seq:number,ts:number,data:string}>('event',{type:'item.closed',data:like(`%"number":${from.number},%`)},{order:'seq',cols:['seq','ts','data']})
+     .map(e=>({seq:e.seq,ts:e.ts,data:JSON.parse(e.data)})).find(e=>e.data.kind==='pr'&&e.data.merged===true&&e.data.number===from.number&&String(e.data.repo).toLowerCase()===repo.toLowerCase());
+    if(!merged||!(merged.ts>approved)||tested(merged.ts))continue;
+    // draft.behind told the lead of this merge already (draft-blocked, hold-overtaken).
+    if(db.find<{data:string}>('event',{type:'draft.behind',subject:`${d.repo}#${d.number}`},{cols:['data']}).some(e=>{const x=JSON.parse(e.data);return x.draft===d.id&&x.merged?.number===from.number}))continue;
+    const tip=db.get<{head:string|null}>('item',{repo:ci(repo),number:from.number},{cols:['head']})?.head;
+    if(!tip)continue;
+    told.add(from.number);
+    const link=[`#${from.number} blocks #${selves.get(o.path.at(-1) as Ref)??number} (pr_merged into ${o.base})`];
+    tell(merged.seq,{number:from.number,merged:true,base:o.base,head:tip},[],link,`#${from.number} merged into ${o.base} after it (head ${tip.slice(0,12)})`);
+   }
+  }
   const unknown=new Set<Ref>();
   for(const a of report.accounted){
    const {repo,number,reason,detail}=a;
@@ -173,9 +283,20 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      if(why==='fixed-elsewhere'||why==='lead-decides'||why==='out-of-rounds')
       add({repo,number,reason:why,detail:q.data.text,question:q.seq});
     }
+    // The hub's question about another pull request recorded as fixing the issue (nudges.ts) leaves the pair to test
+    // as it was (the same key, so no second notice): while such a pull request still blocks publication as draft_status
+    // counts it (blockingFixing: not waived with draft_waive, not an open pinned consolidation source). None left, the
+    // draft may be ready to publish, and the next pass accounts it for what it is.
+    if(questions(itemRoom(repo,number)).some(q=>q.data.about==='fixed-elsewhere')){
+     const d=liveDraft(db,repo,number),last=d?.state==='open'?latestRevision(db,d.id):null;
+     if(d&&last&&blockingFixing(db,d,last).length)
+      pairTestable(repo,number,`blocked (its draft, revision ${last.n}, waits on another pull request recorded as fixing the issue, and a question to people about it waits)`);
+    }
    }
    if(reason==='decided')deferredOverlap(repo,number,report.decided.filter(d=>d.repo.toLowerCase()===repo.toLowerCase()&&d.number===number));
    if(reason==='draft'&&a.blockers?.length&&a.blockers.every(b=>leadBlockers.has(b)))overtaken(repo,number,null,a.detail);
+   if(reason==='draft'&&a.blockers?.length&&a.blockers.every(b=>pairBlockers.has(b))||reason==='fixed-elsewhere'&&a.ref===undefined)pairTestable(repo,number,`blocked (${a.detail})`);
+   if(reason==='held'){const h=db.get<{why:string}>('pr_hold',{repo:ci(repo),number},{cols:['why']});if(h)pairTestable(repo,number,`held (${h.why})`)}
    if(reason==='lead-decides'||reason==='fixed-elsewhere'||reason==='out-of-rounds'){
     if(a.head!==undefined){
      // Failed reads retain the previous status. Never relabel that decision
@@ -221,20 +342,24 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
     if(!episode){
      const e=emit('hub.actionable',root,{key,since:now,...action});
      episode={id:e.seq,since:now,acknowledged:false};updated.set(key,{episode,decision:decision(a)});
+     if(stable.has(reason))opened.set(key,[...opened.get(key)??[],e.seq].slice(-earlierMost-1));
      // plans already directs its refusal; prs directs the transition to only a lead hold.
      const told=reason==='held-green'&&eventsOf(db,{type:'room.message',subject:room}).some(m=>m.data.hold_at===a.stamp&&m.data.head===a.head)
       // draft.behind told the lead of that merge in this room already.
       ||(reason==='hold-overtaken'||reason==='draft-blocked')&&!!a.stamp
-      // A deferral's reassessment is private: told only in the drain's note in the follow-ups room (reconcile.ts),
+      // A deferral's reassessment, and a pair to test, is private: told only in the drain's note in the follow-ups room (reconcile.ts),
       // never in the item's room, which others may read.
-      ||reason==='deferred-overlap';
+      ||reason==='deferred-overlap'||reason==='pair-testable';
      if(!a.question&&!told&&!a.plan){
       createRoom(emit,store,room,false);
       emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,action:e.seq,
        text:`@lead ${repo}#${number}: ${reason}. ${action.next} See lead_actions #${e.seq}.`});
      }
     }
-    return {...action,...episode,age_ms:Math.max(0,now-episode.since)};
+    // The most recent ones only: each drain lists the episode open at it, so a told episode is among them unless
+    // more than that many came and went between two drains.
+    const earlier=stable.has(reason)?(opened.get(key)??[]).filter(id=>id<episode.id).slice(-earlierMost):[];
+    return {...action,...episode,...earlier.length?{earlier}:{},age_ms:Math.max(0,now-episode.since)};
    });
   });
   active=updated;

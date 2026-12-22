@@ -63,6 +63,17 @@ export function consolidationOf(db:Rdb,draft:number):Consolidation|null{
 }
 // The mark that gates a draft's first publication: none once the draft is published or closed.
 export const pinned=(db:Rdb,d:{id:number,state:string})=>d.state==='open'?consolidationOf(db,d.id):null;
+// The other pull requests recorded as fixing the issue that block an open draft's first publication (draft_status
+// fixed-elsewhere): not the waived one (draft_waive, while the waiver holds), nor a pinned consolidation source that
+// is still open (what the consolidation replaces, draft_publish names it). Also lead_actions' pair-testable check.
+export function blockingFixing(db:Rdb,d:Draft,last:Revision):FixingPull[]{
+ if(d.state!=='open')return [];
+ const w=reopenWaiver(db,d),mark=pinned(db,d);
+ const same=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
+ return fixingPulls(db,d.repo,d.number,[Number(last.task),...d.pull_task===null?[]:[d.pull_task]])
+  .filter(p=>!(w&&same(p.pull_url,w.pull_url)&&String(p.task)===w.task)
+   &&!(mark&&p.state==='open'&&mark.sources.some(s=>same(p.pull_url,`https://github.com/${d.repo}/pull/${s.number}`))));
+}
 export const sourceList=(c:Consolidation)=>c.sources.map(s=>`#${s.number}`).join(', ');
 // What a task on a marked draft is told (coordinator.assignment): the sources and their heads.
 export function consolidationText(repo:string,c:Consolidation){
@@ -351,9 +362,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   const own=[Number(last.task),...d.pull_task===null?[]:[d.pull_task]];
   const fixing=d.state==='open'?fixingPulls(db,d.repo,d.number,own):[];
   const waived=(url:string)=>!!w&&url.toLowerCase()===w.pull_url.toLowerCase();
-  // A pinned source that is still open is what the consolidation replaces, not another fix (draft_publish names it).
-  const source=(p:FixingPull)=>!!mark&&p.state==='open'&&mark.sources.some(s=>p.pull_url.toLowerCase()===`https://github.com/${d.repo}/pull/${s.number}`.toLowerCase());
-  for(const p of fixing)if(!(waived(p.pull_url)&&String(p.task)===w!.task)&&!source(p))
+  for(const p of blockingFixing(db,d,last))
    blockers.push({kind:'fixed-elsewhere',detail:`${describeFixing(p)} already fixes ${d.repo}#${d.number}`,task:String(p.task),pull_url:p.pull_url,pull_state:p.state,scope:p.scope,...p.moved?{moved:p.moved}:{}});
   if(w){
    // Approvals count from the reopen on: one that ended before it was given for the issue as it was then.

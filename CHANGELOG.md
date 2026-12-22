@@ -22,6 +22,25 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   `already`. A review still running when the step comes due is joined as
   before. Steps already recorded `opened` with an older task before this
   release are not repaired, nor are the steps they released.
+- **The lead hears privately when a held or blocked draft can be tested
+  with a sibling (#184).** `lead_actions` lists `pair-testable` for an
+  approved revision that is not published (an open draft held or blocked,
+  another pull request recorded as fixing the issue included, also while
+  the hub's question to people about it is open, as long as `draft_status`
+  still counts it, so not once waived or pinned as a consolidation source;
+  or a newer revision behind its public pull request, only when held with
+  `draft_hold`, not with `pr_hold` alone), when, after its last approving read started, another
+  issue's draft of the project is published with the head the hub pushed,
+  or a pull request linked to it by `blocks` with `pr_merged` merges (one
+  `draft.behind` did not report). The two must share changed paths or have
+  a `blocks` or `relates` link on the issue or pull request of either side
+  (the evidence keeps at most 20 shared paths). The lead is told once per
+  pair and change, in the private follow-ups note at a drain; nothing is
+  given, held, released or published. A read that changes nothing, an ack,
+  a restart or a redelivered merge webhook is no news, for
+  `deferred-overlap` too, which a read on the published pull request used
+  to tell again and which now skips a public head that moved. See HUB.md,
+  Lead actions.
 
 ## 1.11.21
 
