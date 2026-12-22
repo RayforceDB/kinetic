@@ -964,6 +964,8 @@ body { background: var(--bg); color: var(--ink); }
 .draft-notes-preview input { flex: 1 1 240px; min-width: 0; }
 .draft-notes-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; flex-basis: 100%; }
 .draft-notes-side code { overflow-wrap: anywhere; white-space: pre-wrap; }
+/* Someone's whole commit message in the operator's preview (#172): plain text, scrolled when long. */
+.draft-successor-message { margin: 4px 0 0; padding: 8px; background: #000; border: 1px solid var(--line2); border-radius: 4px; font: 400 0.75rem/1.5 var(--mono); color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
 .attention li { overflow-wrap: anywhere; }
 
 /* Rooms and attention (1.2.0): what is new but not for you is a quiet dot; a question's choices;

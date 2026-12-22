@@ -10,11 +10,15 @@ import { call, callWhenLive, HubError } from "../hub";
 
 type Successor = {
   repo: string; number: number; revision: number; pull_url: string; branch: string; parent: string; child: string; tree: string;
-  message: { subject: string; length: number; closes: boolean; credit: number; breaking: number }; fingerprint: string; already?: boolean;
+  message: { subject: string; length: number; closes: boolean; credit: number; breaking: number; text: string };
+  author: Signature | null; committer: Signature | null; commit_url: string; fingerprint: string; already?: boolean;
 };
+type Signature = { name: string; email: string; date: string };
 
 const errorText = (e: unknown) => (e instanceof HubError ? e.message : "Could not reach the hub");
 const short = (s: string) => s.slice(0, 12);
+// Someone's name and address as git recorded them: untrusted text, shown as text only.
+const signed = (p: Signature | null) => (p ? `${p.name} <${p.email}>${p.date ? `, ${p.date}` : ""}` : "not given");
 
 export function DraftSuccessor({ repo, number, reload }: { repo: string; number: number; reload: number }) {
   // Shown for a published draft only (its state read from the hub, not from GitHub).
@@ -49,7 +53,12 @@ export function DraftSuccessor({ repo, number, reload }: { repo: string; number:
         <form className="draft-notes-preview" onSubmit={(e) => { e.preventDefault(); if (why.trim()) void acknowledge(); }}>
           <ul className="plain-list small">
             <li>Commit <code>{short(preview.child)}</code> on <code>{preview.branch}</code> of <a href={preview.pull_url} rel="noopener noreferrer">{preview.pull_url}</a>, on <code>{short(preview.parent)}</code> Kinetic last wrote, same tree <code>{short(preview.tree)}</code></li>
-            <li>Its subject: <code>{preview.message.subject}</code> ({preview.message.length} characters{preview.message.closes ? ", closes only this issue" : ""}{preview.message.credit ? `, ${preview.message.credit} co-author line${preview.message.credit === 1 ? "" : "s"} within the draft's credit` : ""}{preview.message.breaking ? `, ${preview.message.breaking} migration line${preview.message.breaking === 1 ? "" : "s"} already in the draft's notes` : ""})</li>
+            <li>Pinned commit: <a href={preview.commit_url} rel="noopener noreferrer">{preview.commit_url}</a></li>
+            <li>Author: <span className="mono">{signed(preview.author)}</span></li>
+            <li>Committer: <span className="mono">{signed(preview.committer)}</span></li>
+            <li>Its message ({preview.message.length} characters{preview.message.closes ? ", closes only this issue" : ""}{preview.message.credit ? `, ${preview.message.credit} co-author line${preview.message.credit === 1 ? "" : "s"} within the draft's credit` : ""}{preview.message.breaking ? `, ${preview.message.breaking} migration line${preview.message.breaking === 1 ? "" : "s"} already in the draft's notes` : ""}), in full, as written (not rendered):
+              <pre className="draft-successor-message">{preview.message.text}</pre>
+            </li>
             <li>For revision {preview.revision}, the latest: its publication goes on top of this commit as a fast forward, the commit kept.</li>
           </ul>
           {preview.already ? <p className="muted">This commit is already acknowledged for revision {preview.revision}.</p> : <>
