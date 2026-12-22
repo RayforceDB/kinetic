@@ -9,6 +9,7 @@ import {pausedText,Refused,type Coordinator,type Opening,type Origin} from './co
 import {publishedWriter} from './drafts';
 import {contextLimits,type ContextEntry} from '../shared/context';
 import {carriedFor,handCarried} from './carried';
+import {Ancestry,proposalOnTarget} from './ancestry';
 
 // A project's open issues and pull requests as the board shows them (HUB.md,
 // Giving work to agents from the board): read from GitHub with the App's
@@ -24,7 +25,9 @@ export const kineticMain=(repo:string,base:string|null)=>base==='main'&&leadMerg
 export type Item={number:number,kind:'pr'|'issue',title:string,labels:string[],author:string|null,url:string,updated_at:string|null,draft:boolean,comments:number,state:'open'|'closed',created_at?:string|null};
 export type ItemState='open'|'closed'|'all';
 const freshMs=60_000,maxPages=5,perPage=100;
-export class ItemsError extends Error{constructor(readonly code:'denied'|'invalid'|'not-found'|'unavailable',message:string){super(message)}}
+// unchecked: a merge refused only because GitHub did not answer whether its base is still on the target (ancestry.ts), or
+// because the target changed after that check.
+export class ItemsError extends Error{constructor(readonly code:'denied'|'invalid'|'not-found'|'unavailable',message:string,readonly unchecked=false){super(message)}}
 // Kinetic's labels before 1.5.0 (kinetic, kinetic:ROLE): they open and cancel nothing any more.
 export const isKineticLabel=(l:string)=>/^kinetic(:.*)?$/i.test(l);
 
@@ -399,7 +402,8 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   // Merges a pull request through the App (HUB.md, The lead). Refused, with the reason, when it is a draft,
   // closed, conflicting, its head moved from sha, the method is not allowed, or (unless force) its checks
   // (the base branch's required ones when GitHub says which) fail or have not finished. A branch Kinetic
-  // pushed for a task (kinetic/task-N) is deleted once merged. beforeMerge throws to refuse at the last moment:
+  // pushed for a task (kinetic/task-N) is deleted once merged. An issue proposal of Kinetic's whose base is no longer on
+  // the target branch, or cannot be proved, is refused, with force too (ancestry.ts). beforeMerge throws to refuse at the last moment:
   // nothing is awaited between it and the merge request.
   async merge(repo:string,number:number,o:{method?:string,sha?:string,title?:string,message?:string,force?:boolean,base?:string,author?:string,expectedChecks?:string[],beforeMerge?:()=>void}={}){
    const p=project(repo);
@@ -427,6 +431,18 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     checks=g.checks;
     if(o.force!==true&&(g.failing.length||g.pending.length))
      throw new ItemsError('invalid',`${full}#${number} is not ready: ${g.required?'required ':''}checks ${[g.failing.length?`failing: ${g.failing.join(', ')}`:'',g.pending.length?`pending: ${g.pending.join(', ')}`:''].filter(Boolean).join('; ')}. Wait for them, or pass force: true if the owner said to merge anyway`);
+   }
+   let proposal=false;
+   try{proposal=await proposalOnTarget(path=>call(inst,'GET',path),db,full,number,pr)}
+   catch(e){
+    if(!(e instanceof Ancestry))throw e;
+    const busy=e.kind==='unavailable';
+    throw new ItemsError(busy?'unavailable':'invalid',`${full}#${number} was not merged: ${e.message}`,busy);
+   }
+   // Retargeted since: neither its checks nor its bases were read for the branch it would merge into (#176).
+   if(proposal){
+    const now=await pull(inst,full,number).catch(e=>{throw new ItemsError('unavailable',`${full}#${number} was not merged: could not check that its target is still ${pr.base?.ref} (${String((e as Error)?.message??e).slice(0,100)}). Try again at the same head`,true)});
+    if(now.base?.ref!==pr.base?.ref)throw new ItemsError('unavailable',`${full}#${number} was not merged: its target changed from ${pr.base?.ref} to ${now.base?.ref} while it was checked. Look at it and merge it again`,true);
    }
    // Re-read after the gate's network calls; beforeMerge then checks local authority as the PUT is sent.
    if(o.base!==undefined){

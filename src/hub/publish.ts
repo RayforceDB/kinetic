@@ -12,8 +12,9 @@ import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewh
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import type {Store} from './store';
-import {breakingCorrections,rejectedPrefix,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,type Consolidation,type CreditSources,type Draft,type Drafts} from './drafts';
+import {baseAbout,baseRefusal,breakingCorrections,rejectedPrefix,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,type Consolidation,type CreditSources,type Draft,type Drafts} from './drafts';
 import {mergePatch,type Merged} from './merge3';
+import {Ancestry,draftBases,onTarget,parentIs,startsOn,type Get} from './ancestry';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
 // non-empty final patch becomes a branch and a pull request opened by the App,
@@ -37,8 +38,10 @@ export const autoMaxAgeMs=24*3600_000;
 // A correction is skipped as not-writer (role cannot push), not-kinetic (not a pull request Kinetic opened from this repository, as
 // its publication recorded), moved (its branch is not at the head the task was given) or item-closed. consolidation: the
 // first publication of a draft marked as a consolidation (draft_consolidate) without exactly its sources, which only
-// draft_publish with them starts.
-export type SkipReason='prior-correction'|'stale'|'superseded'|'item-closed'|'fixed-elsewhere'|'too-old'|'already-applied'|'not-kinetic'|'moved'|'not-writer'|'consolidation';
+// draft_publish with them starts. displaced-base: the issue's work is based on history its target branch no longer has
+// (rewritten or rolled back, ancestry.ts); unproven-base: Kinetic cannot prove which history it is based on. Neither is
+// tried again by itself: a maintainer recovers the work (HUB.md, Displaced history).
+export type SkipReason='prior-correction'|'stale'|'superseded'|'item-closed'|'fixed-elsewhere'|'too-old'|'already-applied'|'not-kinetic'|'moved'|'not-writer'|'consolidation'|'displaced-base'|'unproven-base';
 // whole: the detail is stored and logged in full, not cut to 300 characters (the list of pull requests
 // that fix the issue, which an operator corrects one by one).
 export class Skipped extends Error{constructor(readonly reason:SkipReason,detail:string,readonly whole=false){super(detail)}}
@@ -169,6 +172,18 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const r=await app!.installationCall(inst,method,path,body,maxBytes);
   if(!expect.includes(r.status))throw new GitHubError(r.status,path.split('?')[0]!);
   return r;
+ }
+ // An issue proposal's base still on its target branch (#176, ancestry.ts), checked before each write of it: displaced or
+ // unprovable is skipped (not tried again by itself); a check GitHub did not answer fails the publication, which its timer
+ // tries again.
+ const reads=(inst:number):Get=>path=>app!.installationCall(inst,'GET',path);
+ async function based(f:()=>Promise<void>){
+  try{await f()}
+  catch(e){
+   if(!(e instanceof Ancestry))throw e;
+   const text=`${e.message}. Nothing more was written to GitHub`;
+   throw e.kind==='unavailable'?Error(text):new Skipped(e.kind==='displaced'?'displaced-base':'unproven-base',text,true);
+  }
  }
 
  // Reads files of the repository's trees: only the paths asked for, one directory at a time (a large
@@ -410,10 +425,21 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(!target)target=record((await call(inst,'GET',`/repos/${repo}`)).body)?.default_branch;
   if(typeof target!=='string')throw Error('No branch to open the pull request against');
   const ray=t.kind==='issue'&&rayforceDev(repo,target);
-  if(!ray&&typeof found?.html_url==='string')return {url:found.html_url,fresh:false,residual:scope.partial&&await closes(t,inst,found),sha:sha40(record(found.head)?.sha)};
+  // The task's ref still on the target, and a commit an earlier try left (on the branch or its pull request) on that ref.
+  const current=async()=>{if(t.kind==='issue')await based(()=>onTarget(reads(inst),repo,target,[t.ref]))};
+  const onRef=async(sha:string|null,of:string)=>{if(t.kind==='issue')await based(()=>parentIs(reads(inst),repo,sha,t.ref,`the head of ${of} (someone may have pushed on it since)`))};
+  // Before any return or write: a pull request found (a lost answer) is recorded only for work still on the target.
+  await current();
+  if(!ray&&typeof found?.html_url==='string'){
+   const head=sha40(record(found.head)?.sha);
+   // Without a head in the answer it is recorded without one, and a merge of it checks its oldest commit (startsOn).
+   if(head)await onRef(head,'the pull request an earlier try opened');
+   return {url:found.html_url,fresh:false,residual:scope.partial&&await closes(t,inst,found),sha:head};
+  }
   const ref=await call(inst,'GET',`/repos/${repo}/git/ref/heads/${branch}`,undefined,[200,404]);
   const residual=ref.status===200&&scope.partial&&await closes(t,inst,null,ref);
   let sha=ref.status===200?sha40(record(record(ref.body)?.object)?.sha):null;
+  if(ref.status===200)await onRef(sha,`${branch}, which an earlier try left`);
   let title=ray?raySubject(t,scope):refs.title.slice(0,250);
   const body=[refs.body,'',`Proposed by the coding agents of ${credit(people)} through Kinetic (task ${t.id}, role ${t.role}). Review it like any contribution.`,'',
    ...residual?['Its commit, made by an earlier attempt, still has a closing keyword for the issue: reword it when merging (squash), or the issue will close.','']:[],
@@ -466,6 +492,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     }
    }
    const {sha:made,tree}=await commit(t,inst,people,files,parent,baseTree,refs.subject,undefined,message);
+   // The target may have been rewritten while the commit was built: checked again before anything is recorded or written.
+   await current();
    // Persist before the ref write: either that response or PR creation can be lost.
    if(ray){
     if(!sha40(tree))throw Error('Invalid proposed tree');
@@ -480,6 +508,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    await call(inst,'POST',`/repos/${repo}/git/refs`,{ref:`refs/heads/${branch}`,sha:made});
    sha=made;
   }
+  await current();
   const pull=record((await call(inst,'POST',`/repos/${repo}/pulls`,{title,head:branch,base:target,body})).body);
   if(typeof pull?.html_url!=='string')throw Error('Invalid pull request response');
   return {url:pull.html_url,fresh:ref.status===404,residual,sha};
@@ -572,7 +601,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return now?.state==='done'&&now.attempts===t.attempts;
  };
  // A skipped task is not tried again by itself (its tries are used up); task_republish starts it over.
- const skip=(t:Task,s:Skipped)=>{
+ // tell: nobody asked for this try (a timer's, at start), so a refusal for its base, which a person has to settle, is said
+ // to the lead here (#176); one asked for has it as its answer, and the hub's own publication says it (pipeline.ts).
+ const skip=(t:Task,s:Skipped,tell=false)=>{
   if(!currentResult(t))return;
   const cut=(text:string)=>s.whole?text:text.slice(0,300);
   store.write(emit=>{
@@ -580,6 +611,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    db.update('task',{id:t.id},{publish_tries:maxTries,publish_error:cut(`Skipped (${s.reason}): ${s.message}`)});
    emit('task.publish_skipped',String(t.id),{reason:s.reason,detail:cut(s.message),
     ...s.reason==='prior-correction'?{step:'correction',sha:t.correction_sha,attempt:t.attempts}:{}},false);
+   if(tell&&(s.reason==='displaced-base'||s.reason==='unproven-base')){
+    const room=ensureRoom(emit,store,t);
+    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:baseRefusal(`task ${t.id}`,`Skipped (${s.reason}): ${s.message}`),mentions:['lead'],for:LEAD_WIRE,about:baseAbout,...itemOf(room)?{task:t.id}:{}},false);
+   }
   });
   log({level:'info',job:'publish',task:t.id,skipped:s.reason,detail:cut(s.message)});
  };
@@ -983,7 +1018,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     refused:refused?{task:String(refused.task),revision:last.n,error:refused.error}:null,
     // Not published: only an explicit draft_publish publishes it (the lead's, or the hub's own when it publishes by itself).
     retry:d.state==='open'&&!!refused,prepared,
-    corrected_since_refusal:!!refused&&corrections.some(c=>c.seq>(eventsOf(db,{subject:String(refused.task),type:'task.patch_rejected'}).at(-1)?.seq??0))}};
+    corrected_since_refusal:!!refused&&corrections.some(c=>c.seq>(eventsOf(db,{subject:String(refused.task),type:oneOf(['task.patch_rejected','task.publish_skipped'])}).at(-1)?.seq??0))}};
  }
  type Retire={revision:number,retire:{revision:number,index:number,digest:string}[],successor:{index:number,digest:string}};
  const retiring=(r:Retire):Replaces=>r.retire.map(x=>({revision:x.revision,index:x.index,digest:x.digest,superseded_by:{revision:r.revision,index:r.successor.index,digest:r.successor.digest}}));
@@ -1483,7 +1518,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
       log({level:'warn',job:'publish',task:id,residual:'partial work, but its pull request or commit from an earlier attempt still closes the issue'});
      }
     }catch(e){
-     if(e instanceof Skipped)return skip(t,e);
+     if(e instanceof Skipped)return skip(t,e,mode!=='explicit');
      if(!(e instanceof PatchError))throw e;
      if(!currentResult(t))return;
      const error=e.message.slice(0,300-rejectedPrefix.length),reason=rejectedPrefix+error;
@@ -1582,6 +1617,20 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(ack)throw new Refused('stale',`Branch ${branch} is at ${now.slice(0,12)}, someone's commit an operator acknowledged for revision ${n}: only the lead's own draft_publish publishes on top of it, never the hub by itself. Nothing was pushed`);
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} is at ${now.slice(0,12)}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: someone pushed meanwhile, and Kinetic does not overwrite it`);
   }
+  // Every base Kinetic put on the branch and the one this revision brings must still be on the pull request's target
+  // branch (#176, ancestry.ts): checked before the commit is built and again once it is, before anything is recorded or
+  // the ref moves. Recording a commit of Kinetic's that already landed (above) writes nothing to GitHub and stays allowed.
+  const based=async(f:()=>Promise<void>)=>{
+   try{await f()}catch(e){if(e instanceof Ancestry)throw new Refused('invalid',`Revision ${n} was not pushed: ${e.message}`);throw e}
+  };
+  let bases:string[]=[];
+  const target=String(pr.base?.ref??''),current=()=>onTarget(reads(inst),repo,target,bases,d.base);
+  await based(async()=>{
+   const ref=coord.task(d.pull_task!)?.ref??'',put=draftBases(db,d,ref);
+   bases=[...put.bases,d.base_ref];
+   await current();
+   await startsOn(reads(inst),repo,number,put.first,ref);
+  });
   const {tree}=await commitAt(inst,repo,d.base_ref);
   const people=coord.draftContributors(d.id,d.published_rev??0,n);
   let message:string|undefined;
@@ -1602,6 +1651,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // what remains is the time from them to the ref update below (no compare-and-swap on GitHub's ref API; each call may
   // first wait for an installation token): see HUB.md.
   const stale=(why:string):never=>{throw new Refused('stale',`${why} while revision ${n} was written: nothing was pushed, and Kinetic does not overwrite work pushed since`)};
+  await based(current);
   try{
    // The acknowledged commit, its metadata and every pin of it (the pull request's head too) checked again, as at the
    // start: first, as it reads more of GitHub (the commit, its parent, on Rayforce dev the pull request's commits) after
@@ -1614,6 +1664,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const p=again.status===200?record(again.body):null;
    if(!p||p.state!=='open'||p.merged===true)stale(`${d.pull_url} was ${p?.merged===true?'merged':p?'closed':'removed'}`);
    if(record(p!.head)?.ref!==branch)stale(`${d.pull_url} left ${branch}`);
+   // Its bases were checked on the target it had then (#176).
+   if(String(record(p!.base)?.ref??'')!==target)stale(`${d.pull_url} was moved from ${target} to ${record(p!.base)?.ref??'no branch'}`);
    const head=await at();
    if(head!==now)stale(`Branch ${branch} of ${d.pull_url} moved from ${now.slice(0,12)} to ${head?head.slice(0,12):'nowhere'}`);
   }catch(e){
