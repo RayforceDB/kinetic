@@ -23,7 +23,9 @@ import {ci,ne,type Rdb} from './rdb';
 // - Rounds on a draft. A draft whose current revision a required review asked changes on (and no required
 //   review still runs there) fires draft.changes; a draft that no longer applies to its base branch's head
 //   (its pull request conflicting, or, unpublished, its revision not merging into a base that moved, merge3.ts) fires
-//   draft.conflict, once per base head. The built-in rules draft-changes and draft-conflict give a fix round
+//   draft.conflict, once per base head. What GitHub says of a pull request is about the head it read: it counts for
+//   the current revision only at the head Kinetic wrote for it (seesRevision), else the hub's own merge tells.
+//   The built-in rules draft-changes and draft-conflict give a fix round
 //   on each, with the reviews as context; on a conflict the round starts on the newer base with the revision
 //   merged into it, conflicts marked, and its revision moves the draft there. That alone is no writer round.
 //   Never while anything runs on the item, on a held draft, in a paused project, past the writer rounds (the
@@ -39,7 +41,8 @@ import {ci,ne,type Rdb} from './rdb';
 // - Auto-merge, where a project sets automerge kinetic: a Kinetic pull request whose pr_status says
 //   ready_to_merge is merged by the hub (squash where allowed, at the head it checked).
 //
-// draft.conflict      subject OWNER/REPO#N, data {repo, number, draft, revision, base, base_sha, source: pull|draft, detail?}
+// draft.conflict      subject OWNER/REPO#N, data {repo, number, draft, revision, base, base_sha, source: pull|draft, head?, detail?}
+//                     head: with source pull, the pull request's head GitHub said it of (none as an older hub recorded it)
 // action.autopublish  subject OWNER/REPO#N, data {repo, number, draft, revision, why, published, pull_url?, kind?, sha?, error?, by}
 // action.automerge    subject OWNER/REPO#N, data {repo, number, kind: pr, head, method?, sha?, error?, by}
 // review.delivered    subject OWNER/REPO#N, data {repo, number, head, task, role, verdict, event, url?, review?, error?}
@@ -133,12 +136,26 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const against=s.verdicts.filter(v=>v.current&&v.verdict==='changes'&&s.required_roles.includes(v.role));
   return against.length?{revision:s.revision,tasks:against.map(v=>({role:v.role,task:Number(v.task)}))}:null;
  }
+ // Whether what GitHub said of the draft's pull request at head is about revision n: n is what Kinetic last wrote
+ // there, and head is that commit (a credit or breaking-change commit on top is a head of its own). An older head, or
+ // one Kinetic did not write, says nothing of n (#194). A head not known counts only while the pull request has had no
+ // other from Kinetic than its first.
+ function seesRevision(d:Draft,n:number,head:string|null|undefined){
+  // Its push landed and is not recorded yet: GitHub names the commit.
+  if(head&&d.pending_rev===n&&head===d.pending_sha)return true;
+  if(d.state!=='published'||d.published_rev!==n)return false;
+  if(head&&d.pushed_sha)return head===d.pushed_sha;
+  const put=eventsOf('draft.published',`${d.repo}#${d.number}`).filter(e=>e.data.draft===d.id);
+  return put.length<=1&&(put[0]?.data.sha??null)===d.pushed_sha;
+ }
+ type Found={base:string,base_sha:string,source:string,head?:string,detail?:string,revision:number};
+ // The conflicts found that stand for the current revision, newest first: the hub's own, and GitHub's at its head.
+ const conflictsAt=(d:Draft,n:number)=>eventsOf('draft.conflict').map(e=>e.data as Found&{draft:number})
+  .filter(c=>c.draft===d.id&&c.revision===n&&(c.source!=='pull'||seesRevision(d,n,c.head)));
  // The conflict found at the current revision and not given to a round yet.
- function conflictAt(d:Draft){
+ function conflictAt(d:Draft):Found|null{
   const rev=latestRevision(db,d.id);
-  if(!rev)return null;
-  const e=eventsOf('draft.conflict').find(e=>e.data.draft===d.id&&e.data.revision===rev.n);
-  return e?e.data as {base:string,base_sha:string,source:string,detail?:string,revision:number}:null;
+  return rev?conflictsAt(d,rev.n)[0]??null:null;
  }
  // Gives the draft its next round where one is due and nothing stands in the way.
  async function advance(id:number,blocked?:()=>boolean){
@@ -152,8 +169,11 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const tried=writers.filter(t=>t.ref!==d.base_ref).at(-1);
   const changes=writers.length?null:await changesAt(d),conflict=conflictAt(d);
   if(!changes&&!conflict)return;
+  let refresh:({base_sha:string}&Merged)|null=null;
   const still=()=>{
    const now=draftById(db,d.id)!;
+   // Only GitHub says so, of a head that is not the revision's any more.
+   if(!changes&&refresh&&!refresh.conflicts.length&&!seesRevision(now,rev.n,conflict!.head))return false;
    if(now.state==='closed'||latestRevision(db,d.id)!.n!==rev.n||coord.liveTasks(d.repo,d.number).length)return false;
    if(blocked?.()||isPaused(db,d.repo)||held(d.repo,d.number))return false;
    // Review completions and conflict retries can both advance outside auto-fill.
@@ -167,7 +187,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // against that commit and the draft moves there. No conflict there any more (or none but the older,
   // stricter check's): nothing to do, unless GitHub says the pull request has one.
   const merged=conflict?await o.publish.refreshed(d):null;
-  const refresh=merged&&merged.base_sha!==d.base_ref&&(merged.conflicts.length||merged.patch.trim()&&conflict!.source==='pull')?merged:null;
+  refresh=merged&&merged.base_sha!==d.base_ref&&(merged.conflicts.length||merged.patch.trim()&&conflict!.source==='pull')?merged:null;
   if(!changes&&!refresh||!still())return;
   if(refresh&&tried){
    // Withdrawn by someone: not again at that base. Ended without a revision: again only on someone's word.
@@ -215,13 +235,11 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    drafts.ask(draftById(db,d.id)!,`The required reviews of revision ${rev.n} asked for changes, and the built-in pipeline wants a fix round for them.`);
  }
  // A conflict found: recorded once per (draft, revision, base head), then a round where one may open.
- function conflicted(d:Draft,base:string,base_sha:string,source:'pull'|'draft',detail?:string){
-  const rev=latestRevision(db,d.id);
-  if(!rev)return;
-  const seen=eventsOf('draft.conflict').some(e=>e.data.draft===d.id&&e.data.revision===rev.n&&e.data.base_sha===base_sha);
-  if(seen)return;
+ function conflicted(d:Draft,base:string,base_sha:string,source:'pull'|'draft',o:{detail?:string,head?:string|null}={}){
+  const rev=latestRevision(db,d.id),{detail,head}=o;
+  if(!rev||conflictsAt(d,rev.n).some(c=>c.base_sha===base_sha))return;
   store.write(emit=>{
-   emit('draft.conflict',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:rev.n,base,base_sha,source,...detail?{detail}:{}},false);
+   emit('draft.conflict',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:rev.n,base,base_sha,source,...head?{head}:{},...detail?{detail}:{}},false);
    say(emit,d.repo,d.number,`The draft's revision ${rev.n} conflicts with ${base} at ${base_sha.slice(0,12)}${source==='pull'?` (${d.pull_url})`:''}${detail?`: ${detail}`:''}. `+
     'The hub gives a round to bring it up to date as soon as nothing else runs on it; it is not one of the draft\'s writer rounds.');
   });
@@ -230,17 +248,30 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  async function checkBase(id:number){
   const d=draftById(db,id);
   if(!d||d.state==='closed'||!d.base||!rules.wants(d.repo,['draft.conflict']))return;
-  const r=await o.publish.refreshed(d);
-  if(r?.conflicts.length)conflicted(d,d.base,r.base_sha,'draft',r.conflicts.map(c=>c.path).join(', ').slice(0,300));
+  const n=latestRevision(db,d.id)?.n,r=await o.publish.refreshed(d);
+  // A revision made meanwhile is not the one merged here: it has its own check (draft.revised).
+  if(!r?.conflicts.length||latestRevision(db,d.id)?.n!==n)return;
+  conflicted(draftById(db,d.id)!,d.base,r.base_sha,'draft',{detail:r.conflicts.map(c=>c.path).join(', ').slice(0,300)});
  }
- // The draft's pull request conflicts with its base: the base's head, as GitHub has it.
- async function pullConflict(id:number){
+ // GitHub says the draft's pull request, at head, conflicts with its base: the base's head, as GitHub has it. Said of
+ // another head than the current revision's, it is no conflict of the revision: the hub merges that itself.
+ async function pullConflict(id:number,head:string|null=null){
+  const at=()=>{const d=draftById(db,id),rev=d&&latestRevision(db,d.id);return d&&rev&&seesRevision(d,rev.n,head)?d:null};
   const d=draftById(db,id);
   if(!d||d.state!=='published'||!d.base||!o.items||!rules.wants(d.repo,['draft.conflict']))return;
+  if(!at())return checkBase(id);
   const r=await o.items.call(d.repo,'GET',`/git/ref/heads/${d.base}`);
   const sha=record(record(r.body)?.object)?.sha;
   if(r.status!==200||typeof sha!=='string')return;
-  conflicted(d,d.base,sha,'pull');
+  // The draft may have moved on while GitHub was read.
+  const now=at();
+  if(now)conflicted(now,d.base,sha,'pull',{head});else await checkBase(id);
+ }
+ // The conflict pr.status last told of, where it is at the current revision's head: told before the hub had recorded
+ // its own push of that head, or while the hub was down, or kept by an older hub without the head.
+ async function lastTold(id:number){
+  const d=draftById(db,id),rev=d&&latestRevision(db,d.id),pull=d&&pullOf(d),told=pull?o.prs?.told(d.repo,pull):null;
+  if(rev&&told?.head&&told.blockers.includes('conflicts')&&seesRevision(d!,rev.n,told.head))await pullConflict(id,told.head);
  }
  // Auto-fill's conflict step on a draft (backlog.ts): the same round, never one on the draft's old base. The task opened, or null.
  async function refresh(repo:string,number:number,blocked?:()=>boolean):Promise<Task|null>{
@@ -248,7 +279,11 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   if(!d)return null;
   let t:Task|null=null;
   await serial(`draft:${d.id}`,async()=>{
-   await pullConflict(d.id);await advance(d.id,blocked);
+   // The conflict as pr_status has it now (what it kept may be from before a push), with the head it is about; not
+   // readable, or none any more: the hub's own merge.
+   const pull=pullOf(d),s=pull?await o.prs?.get(d.repo,pull,true).catch(()=>null):null;
+   await (s?.blockers.some(b=>b.kind==='conflicts')?pullConflict(d.id,s.head.sha):checkBase(d.id));
+   await advance(d.id,blocked);
    t=coord.liveTasks(d.repo,d.number).find(x=>isWriter(x.role))??null;
   });
   return t;
@@ -427,8 +462,15 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   }
   else if(e.type==='pr.status'&&typeof data.repo==='string'){
    const d=draftOfPull(db,data.repo,data.number);
-   if(d&&Array.isArray(data.added)&&data.added.includes('conflicts'))void serial(`draft:${d.id}`,()=>pullConflict(d.id));
+   const has=(v:unknown,kind:string)=>Array.isArray(v)&&v.some(b=>b===kind||b?.kind===kind),head=typeof data.head==='string'?data.head:null;
+   // Added, or still there at a new head: what was said of the head before was not about this one.
+   if(d&&(has(data.added,'conflicts')||has(data.blockers,'conflicts')&&data.was&&data.was.head!==head))void serial(`draft:${d.id}`,()=>pullConflict(d.id,head));
    if(data.ready_to_merge===true&&data.kinetic===true)void serial(`merge:${k(data.repo,data.number)}`,()=>automerge(data.repo,data.number));
+  }
+  else if(e.type==='draft.published'||e.type==='draft.credited'||e.type==='draft.breaking'){
+   // Kinetic's push is recorded: pr.status may have told of a conflict at that head already.
+   const id=Number(data.draft);
+   if(Number.isSafeInteger(id))void serial(`draft:${id}`,()=>lastTold(id));
   }
   else if(e.type==='item.closed'&&data.kind==='pr'&&data.merged===true&&typeof data.repo==='string'){
    // The base branch moved: the project's drafts are checked against it.
@@ -448,7 +490,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
     // Before 1.9 such a round took one of the draft's and people were asked for it: no question any more.
     const q=d.question===null?null:db.get<{data:string}>('event',{seq:d.question},{cols:['data']}),text=q&&JSON.parse(q.data).text;
     if(typeof text==='string'&&text.includes('the built-in pipeline wants a round to bring it up to date.'))drafts.withdraw(d,'No answer is needed any more: bringing a draft up to its base takes none of its writer rounds now, and the hub does it by itself.');
-    void serial(`draft:${d.id}`,async()=>{await checkBase(d.id);await advance(d.id)});
+    void serial(`draft:${d.id}`,async()=>{await checkBase(d.id);await lastTold(d.id);await advance(d.id)});
    }
    for(const d of db.find<{repo:string,number:number}>('draft',{state:ne('closed')},{order:'id',cols:['id','repo','number']}))
     void serial(`publish:${k(d.repo,d.number)}`,()=>autopublish(d.repo,d.number));

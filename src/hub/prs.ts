@@ -20,7 +20,7 @@ import {ci,like,notNull,raw as rawWhere,type Where} from './rdb';
 // change instead of asking again.
 //
 // pr.status   subject OWNER/REPO#N, data {repo, number, url, title, head, kinetic, task?, ready_to_merge,
-//             blockers, was: {ready_to_merge, blockers}|null, added, removed}
+//             blockers, was: {ready_to_merge, blockers, head}|null, added, removed}
 //
 // A merge is held on the hub, never on GitHub (HUB.md, Holding a merge): pr_hold / pr.hold keeps a
 // pull request from being merged through Kinetic until it is released; pr_status shows it as a held
@@ -381,6 +381,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  // pr.status: told when a pull request Kinetic has a part in changes its readiness, blockers or head.
  const timers=new Map<string,ReturnType<typeof setTimeout>>();
  let stopped=false;
+ // What it last told of a pull request (its blockers' kinds, at that head), or null.
  const told=(repo:string,number:number)=>{
   const r=db.get<{status:string}>('pr_state',{repo:repo.toLowerCase(),number},{cols:['status']});
   try{return r?JSON.parse(r.status) as {ready_to_merge:boolean,blockers:string[],head:string|null}:null}catch{return null}
@@ -428,7 +429,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const e=store.write((emit:Emit)=>{
    db.upsert('pr_state',{repo:s.repo.toLowerCase(),number,status:JSON.stringify(now),updated_at:store.now()},['status','updated_at']);
    const told=emit('pr.status',`${s.repo}#${number}`,{repo:s.repo,number,url:s.url,title:s.title,head:s.head.sha,kinetic:s.kinetic,...s.result_of?{task:s.result_of.task}:{},
-    ready_to_merge:s.ready_to_merge,blockers:s.blockers,was:was?{ready_to_merge:was.ready_to_merge,blockers:was.blockers}:null,
+    ready_to_merge:s.ready_to_merge,blockers:s.blockers,was:was?{ready_to_merge:was.ready_to_merge,blockers:was.blockers,head:was.head}:null,
     added:now.blockers.filter(k=>!was?.blockers.includes(k)),removed:(was?.blockers??[]).filter(k=>!now.blockers.includes(k))},false);
    // The lead's own hold is all that stands now, the rest gone while it held (its checks went green, its reviews approved): the lead waits for
    // just this, and a pr.status that is not ready to merge would not wake it (RayforceDB/rayforce#3014 stood for
@@ -520,7 +521,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  return {
   // Bypass the display cache and fail closed on incomplete review or dependency reads.
   forMerge:(repo:string,number:number)=>compute(repo,number,true),
-  get:status,list,check,observed,idle,hold,release,held:holdOf,
+  get:status,list,check,observed,told,idle,hold,release,held:holdOf,
   stop(){stopped=true;for(const t of timers.values())clearTimeout(t);timers.clear()},
  };
 }
