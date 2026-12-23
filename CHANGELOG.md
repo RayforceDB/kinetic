@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.24
 
 - **A held draft's first publication no longer opens a pull request (#199).**
   After a first publication failed (a 502 at `POST pulls` or `POST git/refs`),
@@ -111,6 +111,31 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   is still handled as the code's failure, as before, as are more than five
   failed checks at once; a question or re-run an earlier hub recorded names
   no jobs, so a later pass does not close such a question.
+
+- **The hub rechecks delayed backlog questions before asking people (#208).**
+  If an item changes while the hub reads the backlog, the hub skips that
+  question without delaying the others. If the same question still needs an answer
+  on the next check, there's no new wait. When a deferral expires during
+  the scan, the hub checks again without waiting for another event.
+
+- **A node draining for an automatic update no longer prompts the lead to
+  repair task requirements (#216).** If only updating nodes could take the
+  task, it waits as `node-updating`. Three hours after the last of those
+  drains began, the hub reports `update-stalled` and wakes the lead once.
+  Older nodes that don't report updates still count as ineligible when
+  they offer no slots.
+
+- **A late Claude background result no longer replaces a review with a
+  short addendum (#219).** A note with the same verdict or none is added
+  to the review. A less strict verdict is flagged but doesn't override the
+  report; a stricter one still replaces it.
+
+- The hub rechecks available slots and backlog items before asking the lead for work, skipping tasks that started during the scan. (#203)
+- Recovery hints keep the latest assertion or compiler error visible even after repeated timeouts. (#204)
+- Recovery hints are less likely to flag a passing check as failed when printed source or test names mention timeouts or errors. (#205)
+- Recovery now labels recent check calls as “completion unknown” rather than suggesting they’re still pending. (#210)
+- Scratch tests now create temporary files outside the checkout so interrupted runs don’t leave test files in the next task’s patch. (#200)
+- Kinetic’s update, network, and toolchain tests now clean up their temporary directories after a run. (#201)
 
 ## 1.11.23
 
