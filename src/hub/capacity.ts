@@ -475,8 +475,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   });
   // Whatever the log last said may be stale after a restart: look once.
   schedule(delayMs);
-  // look: something the log does not say may have changed (the lead came or went).
-  return {check,look:()=>schedule(delayMs),stop(){stopped=true;off();if(timer)clearTimeout(timer);timer=null}};
+  // look: something the log does not say may have changed (the lead came or went). pending: when the watch checks
+  // next by itself (Date.now()'s time, Infinity for never) and whether a check runs now (tests: that it stopped).
+  return {check,look:()=>schedule(delayMs),pending:()=>({due,checking}),stop(){stopped=true;off();if(timer)clearTimeout(timer);timer=null}};
  }
  return {report,watch,full,backlog:backlogFor};
 }

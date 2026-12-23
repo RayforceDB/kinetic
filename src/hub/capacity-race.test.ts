@@ -588,26 +588,34 @@ for(const [what,f] of [['deactivated',deactivate],['paused',pause]] as const)tes
 });
 
 // A deferral by time that ends while a read is held, with the watch's own timer and nothing else to wake it: what was
-// read after it was let go.
+// read after it was let go. The deadline passes by the hub's clock alone, while the read is held, so that the read
+// let go was before it and every read after it is after it, however slow the machine.
 async function expiring(before:(w:Awaited<ReturnType<typeof world>>)=>Promise<unknown>){
- const w=await world([1,2],{idle:{delayMs:5}}),{h,decide}=w,b=h.hub.backlog,report=b.report;
- let reads=0;
- b.report=(...a)=>{reads++;return report(...a)};
- // No read for a while: nothing is scheduled but the deferral's own end.
- const quiet=async()=>{for(let n=-1;n!==reads;){n=reads;await Bun.sleep(150)}};
- await quiet();
+ const w=await world([1,2],{idle:{delayMs:5}}),{h,decide,pass}=w,b=h.hub.backlog,report=b.report,watch=h.hub.idleWatch;
+ let reads=0,last!:ReturnType<typeof report>;
+ b.report=(...a)=>{reads++;return last=report(...a)};
+ // Until the watch neither checks nor has a check of its own due within a minute: all it does by itself is done.
+ const settled=async()=>{for(const end=Date.now()+4000;;await Bun.sleep(5)){const s=watch.pending();if(!s.checking&&s.due-Date.now()>60_000)return;if(Date.now()>end)throw Error('the watch kept checking')}};
+ await settled();
  await before(w);
- const end=Date.now()+1500;
+ const end=h.hub.store.now()+5*60_000;
  await decide(2,{decision:'defer',until:[new Date(end).toISOString()]});
- await quiet();
- expect(Date.now()).toBeLessThan(end);
+ await settled();
  const g=gate(b,'report'),p=w.check();
  await g.reached;
- const at=h.hub.store.head();
- await Bun.sleep(end-Date.now()+20);
- expect(h.hub.store.head()).toBe(at);
+ const at=h.hub.store.head(),held=await last;
+ pass(end-h.hub.store.now()+1000);
+ expect(h.hub.store.now()).toBeGreaterThan(end);
  reads=0;g.release();await p;
- await Bun.sleep(400);
+ // That read was before the end, without the deferred item; nothing has read since, and the watch's own check is due
+ // at once: what follows is its doing, not a wait.
+ expect(held.computed_at).toBeLessThan(end);
+ expect(held.entries.map(e=>e.number)).not.toContain(2);
+ expect(h.hub.store.head()).toBe(at);
+ expect(reads).toBe(0);
+ const soon=watch.pending().due-Date.now();
+ expect(soon).toBeLessThanOrEqual(5);
+ await settled();
  return {...w,at,reads};
 }
 
