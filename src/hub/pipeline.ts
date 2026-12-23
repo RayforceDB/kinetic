@@ -355,7 +355,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const error=String((e as Error)?.message??e).slice(0,300);
    // Refused because something changed since draft.ready (a hold, a new task, a consolidation mark): nothing to report.
    if(e instanceof Refused&&/is not ready at revision|is marked as a consolidation/.test(error))return;
-   // Held while its try read GitHub (publish.ts): it stopped before its next write, which the release publishes (#218).
+   // Held, or a writer started or finished a newer revision, while its try read GitHub (publish.ts): it stopped before its
+   // next write. The release (#218), or that writer's end (#259), publishes what is ready then.
    if(e instanceof HeldRefused)return;
    // What failed (drafts.ts, Failure): refused by GitHub's own word, GitHub not answering, or of no known kind.
    const x=e as {failure?:string|null,head?:string},failure=x.failure??null,head=typeof x.head==='string'?x.head:null;
@@ -509,6 +510,13 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // live task holding an independent conflict or ordinary review round.
    if(!t||t.parent!==null)return;
    if(t.draft!=null&&t.kind==='issue')void serial(`draft:${t.draft}`,()=>advance(t.draft!));
+   // The draft's writer is done with it: a revision that was ready, or whose publication the writer stopped, goes out now
+   // if it still is the latest (#259), its own writer's reopened included: what goes out is the revision, not that task's patch
+   // now (publish.ts, proposal). Not one this result just made: that waits for its reviews (draft.ready). Nor in a project
+   // removed from the hub, which ends its writers too.
+   const last=t.draft!=null&&t.kind==='issue'&&isWriter(t.role)?latestRevision(db,t.draft):null;
+   if(last&&!(e.type==='task.done'&&last.task===t.id&&last.attempt===t.attempts)&&db.exists('projects',{full_name:ci(t.repo),active:1}))
+    void serial(`publish:${k(t.repo,t.number)}`,()=>autopublish(t.repo,t.number));
    if(e.type==='task.done'&&t.kind==='pr')void serial(`review:${k(t.repo,t.number)}`,()=>deliver(t.id));
   }
   else if(e.type==='pr.status'&&typeof data.repo==='string'){

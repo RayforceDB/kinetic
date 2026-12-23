@@ -9,6 +9,7 @@ import {describeFixing,fixingPulls,reopenWaiver,type FixingPull,type ReopenWaive
 import {markerOurs} from './merge3';
 import {carriedFor,unasked} from './carried';
 import {migrationLines,type MigrationFix} from './squash';
+import {scopeKey,scopeOf,scopeStored,type Scope} from './scope';
 
 // Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
 // writer's result on an issue is not published when it finishes: it becomes the next revision of the
@@ -40,7 +41,11 @@ export type Draft={id:number,repo:string,number:number,base_ref:string,base:stri
  ci?:string|null};
 export type Revision={draft:number,n:number,task:number,attempt:number,patch:string,files:string,compacted:number,created_at:number,
  // The commit its patch is against, and whether it only brought the draft up to that commit.
- base_ref?:string|null,refresh?:number};
+ base_ref?:string|null,refresh?:number,
+ // Its writer's final message, as JSON (it may be empty), once a later result of that task replaced it there (outputOf).
+ output?:string|null,
+ // The scope it was made with (scope.ts, scopeKey): its patch's, its message's and the one its writer was given then (scopeAt).
+ scope?:string|null};
 export const defaultRounds=3;
 export const parseCi=(v:string|null|undefined):Record<string,unknown>|null=>{try{return v?JSON.parse(v):null}catch{return null}};
 const live=oneOf(['open','assigned','waiting']);
@@ -285,6 +290,29 @@ export const liveDraft=(db:Rdb,repo:string,number:number)=>db.get<Draft>('draft'
 export const draftById=(db:Rdb,id:number)=>db.get<Draft>('draft',{id});
 export const latestRevision=(db:Rdb,draft:number)=>db.get<Revision>('draft_revision',{draft},{order:[['n','desc']]});
 export const revisionAt=(db:Rdb,draft:number,n:number)=>db.get<Revision>('draft_revision',{draft,n});
+// The final message of the attempt that wrote a revision (#259): its task's, until that task was reopened and finished again
+// (coordinator.done keeps it on the revision then). undefined: replaced under an older hub, which kept no copy.
+export function outputOf(db:Rdb,r:{task:number,attempt:number,output?:string|null}):string|null|undefined{
+ if(r.output!=null)return JSON.parse(r.output);
+ if(db.exists('attempt',{task:r.task,outcome:'done',n:gt(r.attempt)}))return undefined;
+ return db.get<{output:string|null}>('task',{id:r.task},{cols:['output']})?.output??null;
+}
+// The scope a revision was made with (#259), which its task's later one (item_give scope, after task_reopen) does not change.
+// One an older hub made has none kept: it is read from its own message and from what the hub's record says was given by then
+// (task.context). undefined: the hub cannot tell any more.
+export function scopeAt(db:Rdb,r:Revision):Scope|undefined{
+ if(r.scope!=null)return scopeStored({kind:'issue',scope:r.scope});
+ const output=outputOf(db,r);
+ if(output===undefined)return undefined;
+ const made=eventsOf(db,{type:'draft.revised',data:like(`%"draft":${r.draft}%`)}).find(e=>e.data?.draft===r.draft&&e.data.revision===r.n)?.seq;
+ const given=eventsOf(db,{subject:String(r.task),type:'task.context'});
+ let scope_given:string|null;
+ // Nothing given since: the task still has the scope it had.
+ if(!given.some(e=>made===undefined||e.seq>made))scope_given=db.get<{scope_given:string|null}>('task',{id:r.task},{cols:['scope_given']})?.scope_given??null;
+ else if(made===undefined)return undefined;
+ else scope_given=given.filter(e=>e.seq<made).at(-1)?.data?.scope??null;
+ return scopeOf({kind:'issue',patch:r.patch,output,scope_given});
+}
 // The writer rounds a draft used: its revisions after the first, without those that only brought it up to its base.
 export const roundsUsed=(db:Rdb,draft:number)=>db.count('draft_revision',{draft,n:gt(1),refresh:0});
 // The draft a pull request publishes (its pull_url), not closed, or null.
@@ -294,6 +322,15 @@ export const reviewsDraft=(t:{kind:string,draft?:number|null,draft_rev?:number|n
  t.kind==='issue'&&t.draft!=null&&t.draft_rev!=null&&!isWriter(t.role);
 // How the draft's side of a conflict is named in the files of a round that brings it up to its base.
 export const oursLabel=(revision:number)=>`draft revision ${revision}`;
+// The writers at work on a draft now, each to make its next revision.
+export const writersOn=(db:Rdb,draft:number)=>db.find<{id:number,role:string}>('task',{draft,kind:'issue',parent:null,state:live},{order:'id',cols:['id','role']}).filter(t=>isWriter(t.role));
+const writingText=(w:{id:number,role:string}[])=>`${w.map(t=>`${t.role} (task ${t.id})`).join(', ')} is writing the next revision`;
+// Why revision n of a draft is not to be written to GitHub any more (publish.ts, right before each write; #259): a writer at
+// work on the draft, or a revision after n. As the store is now, never as an event told it. null: neither.
+export function overtaken(db:Rdb,draft:number,n:number):string|null{
+ const w=writersOn(db,draft),last=latestRevision(db,draft);
+ return w.length?writingText(w):last&&last.n>n?`revision ${last.n} (task ${last.task}) is newer`:null;
+}
 // The files a patch changes (both sides of a rename or a deletion), for rules' when.paths.
 export function patchFiles(patch:string):string[]{
  const out=new Set<string>();
@@ -341,7 +378,7 @@ export function startFrom(db:Rdb,o:{repo:string,kind:string,number:number,role:s
 // and said why (draft.kept): a role that reviews revisions, a writer that started from an older
 // revision or before the draft, or no change to the latest revision.
 export function revise(emit:Emit,db:Rdb,now:number,t:{id:number,repo:string,kind:string,number:number,ref:string,base:string|null,target:string|null,
- role:string,parent:number|null,patch:string,attempts:number,draft?:number|null,draft_rev?:number|null}):{draft:number,revision:number}|null{
+ role:string,parent:number|null,patch:string,output:string|null,scope_given?:string|null,attempts:number,draft?:number|null,draft_rev?:number|null}):{draft:number,revision:number}|null{
  if(t.parent!==null||t.kind!=='issue'||!t.patch.trim())return null;
  const subject=`${t.repo}#${t.number}`;
  const kept=(reason:string,draft?:number)=>{emit('draft.kept',String(t.id),{repo:t.repo,number:t.number,...draft?{draft}:{},reason},false);return null};
@@ -361,7 +398,7 @@ export function revise(emit:Emit,db:Rdb,now:number,t:{id:number,repo:string,kind
   d=draftById(db,id)!;
  }
  const n=(latestRevision(db,d.id)?.n??0)+1;
- db.insert('draft_revision',{draft:d.id,n,task:t.id,attempt:t.attempts,patch:t.patch,files:JSON.stringify(patchFiles(t.patch).slice(0,1000)),created_at:now,base_ref:t.ref,refresh:d.refresh_task===t.id?1:0});
+ db.insert('draft_revision',{draft:d.id,n,task:t.id,attempt:t.attempts,patch:t.patch,files:JSON.stringify(patchFiles(t.patch).slice(0,1000)),created_at:now,base_ref:t.ref,refresh:d.refresh_task===t.id?1:0,scope:scopeKey(scopeOf(t))});
  // The draft's base is its current revision's: a round that started on a newer commit moves it there.
  db.update('draft',{id:d.id},r=>({base_ref:t.ref,refresh_task:r.refresh_task===t.id?null:r.refresh_task,updated_at:now}));
  d=draftById(db,d.id)!;
@@ -439,7 +476,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   const corrections=breakingCorrections(db,d.id),fixes=migrationFixes(corrections);
   const revisions=db.find<Revision>('draft_revision',{draft:d.id},{order:'n'})
    .map(r=>{
-    const lines=migrationLines(db.get<{output:string|null}>('task',{id:r.task},{cols:['output']})?.output).map(l=>{
+    const lines=migrationLines(outputOf(db,r)).map(l=>{
      const fix=fixes.get(`${r.n}:${l.index}`),corrected=fix?.digest===l.digest?fix.text?'replaced' as const:'superseded' as const:undefined;
      return {index:l.index,digest:l.digest,length:l.length,valid:l.text!==null,...corrected?{corrected}:{}};
     });
@@ -462,8 +499,8 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   if(refused)blockers.push({kind:'publish-refused',detail:`the ${refused.later?'':'first '}publication of revision ${last.n} (task ${refused.task}) was refused and waits for an explicit retry (draft_publish): ${refused.error}`});
   if(d.published_rev!==null&&d.published_rev>=last.n)blockers.push({kind:'published',detail:`revision ${last.n} is on ${d.pull_url} already`});
   const running=tasks.filter(t=>['open','assigned','waiting'].includes(t.state)).map(t=>({role:t.role,task:String(t.id),state:t.state==='open'?'queued':t.state==='assigned'?'running':'waiting',revision:t.draft_rev}));
-  const writing=running.filter(r=>isWriter(r.role));
-  if(writing.length)blockers.push({kind:'running',detail:`${writing.map(w=>`${w.role} (task ${w.task})`).join(', ')} is writing the next revision`});
+  const writing=writersOn(db,d.id);
+  if(writing.length)blockers.push({kind:'running',detail:writingText(writing)});
   const reading=running.filter(r=>!isWriter(r.role)&&r.revision===last.n);
   if(reading.length)blockers.push({kind:'running',detail:`${reading.map(w=>`${w.role} (task ${w.task}) ${w.state}`).join(', ')} at revision ${last.n}`});
   const against:string[]=[],unclear:string[]=[],unread:string[]=[],missing:string[]=[],approved:{role:string,id:number}[]=[];

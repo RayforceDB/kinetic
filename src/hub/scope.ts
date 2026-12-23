@@ -85,6 +85,10 @@ export function scopeStored(t:{kind:string,scope?:string|null}):Scope{
  const what=(Object.keys(keys) as (keyof typeof keys)[]).find(k=>keys[k]===t.scope);
  return what?{partial:true,what}:{partial:false};
 }
+// The scope a pull request of a task was opened with, by the first line of its description as references wrote it; null
+// when that says none of them (someone edited it).
+export const scopeWritten=(t:Pick<Task,'kind'|'number'|'title'>,body:unknown):Scope|null=>
+ [{partial:false} as Scope,...(Object.keys(keys) as (keyof typeof keys)[]).map(what=>({partial:true,what}) as Scope)].find(s=>String(body??'').startsWith(references(t,s).body))??null;
 
 // A title that came from GitHub keeps its references readable and linked, but a closing keyword in it
 // ("Fixes #6 regression", "Fix #5: ..." of a pull request followed up) is broken with a zero-width space,

@@ -137,8 +137,9 @@ export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string
 // Why a paused project refuses new work.
 export const pausedText=(repo:string)=>`${repo} is paused on this hub: Kinetic takes in no new work there until an operator turns it on`;
 export class Refused extends Error{constructor(readonly code:'denied'|'stale'|'invalid'|'not-found',message:string){super(message)}}
-// Refused for a hold (draft_hold) of the draft being published: nothing was written after it (publish.ts, heldRefusal). The
-// hub's own publication (pipeline.ts, autopublish) takes it for the hold, not a failure (#218).
+// Refused for a hold (draft_hold) of the draft being published, a writer at work on it or a newer revision: nothing was
+// written after it (publish.ts, heldRefusal, overtakenRefusal). The hub's own publication (pipeline.ts, autopublish) takes
+// it for that, not a failure (#218, #259).
 export class HeldRefused extends Refused{}
 
 export const hashToken=(token:string)=>createHash('sha256').update(token).digest('hex');
@@ -965,6 +966,9 @@ export function coordinator(store:Store,origin?:string){
     // An approval of a draft revision says what it ran or checked (RAN:, CHECKED:), or it counts as comment.
     const unproven=verdict==='approve'&&reviewsDraft(t)&&!evidenceSaid(p.output);
     if(unproven)verdict='comment';
+    // A draft revision an earlier result of this task made keeps that result's message (drafts.ts, outputOf; #259).
+    const was=db.find<{n:number}>('attempt',{task:t.id,outcome:'done'},{order:[['n','desc']],cols:['n']}).find(x=>x.n<a.n);
+    if(was)db.update('draft_revision',{task:t.id,attempt:was.n,output:null},{output:JSON.stringify(t.output??'')});
     // changed outlives the patch, which retention.ts compacts away (prs.ts reads it).
     db.update('task',{id:t.id},{state:'done',output:p.output,patch:p.patch,omitted:null,ended_at:store.now(),verdict,changed:p.patch.trim()?1:0});
     emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{},...unproven?{unproven:true}:{}},true);
@@ -983,7 +987,7 @@ export function coordinator(store:Store,origin?:string){
     }
     // An issue's result becomes its draft's next revision (drafts.ts), in this same write, so whatever
     // hears task.done sees the revision.
-    revise(emit,db,store.now(),{...t,patch:p.patch});
+    revise(emit,db,store.now(),{...t,patch:p.patch,output:p.output});
     // A review of a revision the draft has moved past is stale, as work for an older head is.
     if(reviewsDraft(t)&&t.stale_at===null){
      const n=db.get<{n:number}>('draft_revision',{draft:t.draft!},{order:[['n','desc']],cols:['n']})?.n??null;
