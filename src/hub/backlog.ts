@@ -358,7 +358,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(!last)return [acc('draft','its draft has no revision yet')];
    const draft={id:d.id,revision:last.n,issue:d.number};
    if(d.state==='published'&&pull){
-    const ci=parseCi(d.ci) as {head?:string,state?:string,since?:number,failing?:string[],question?:number,reason?:string}|null;
+    const ci=parseCi(d.ci) as {head?:string,state?:string,since?:number,failing?:string[],question?:number,reason?:string,not_run?:string[]}|null;
     if(ci?.state==='fix-failed'){
      // Answered (by the lead or a person who decides it): what it said stands until the head changes.
      const a=typeof ci.question==='number'?answerTo(itemRoom(repo,i.number),ci.question):null;
@@ -392,6 +392,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     }
     if(step?.step==='lead')return [acc('lead-decides',`#${pull}: ${shortWhy(step.detail)}`,pull,s)];
     if(!step||step.step!=='round'){const w=waiting(s);return [acc(w.reason,`its draft's pull request #${pull}: ${w.detail}`,pull,s)]}
+    // Jobs GitHub never ran at its head that the hub does nothing more about (pull-rounds.ts, not-run) while the checks still
+    // stand in the way: no round follows by itself.
+    if(step.from==='checks'&&ci?.state==='not-run'&&ci.head===s.head.sha)return [acc('lead-decides',`#${pull}: GitHub did not run ${(ci.not_run??[]).slice(0,3).join(', ')||'some checks'} at ${sha12(ci.head)} (${ci.reason==='cancelled'?'cancelled before they started':'no runner took them'}) and the hub neither re-runs them nor gives a round: the lead decides (re-run them on GitHub, or leave it)`,pull,s)];
     if(step.from==='checks')return [acc(ci?.state==='failing'?'lead-decides':'waits',ci?.state==='failing'
      ?`#${pull}: a checks round already ran for ${sha12(ci.head)} and its checks still fail: the lead decides`
      :`#${pull}: ${shortWhy(step.detail)}; a checks round follows once its pipeline reports them`,pull,s)];

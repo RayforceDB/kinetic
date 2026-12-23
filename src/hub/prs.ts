@@ -9,6 +9,8 @@ import {LEAD_WIRE} from '../shared/bus';
 import {RETRO} from './catalog';
 import {findingsOf,readsOf,roleExists,type Carried} from './carried';
 import {ci,like,notNull,raw as rawWhere,type Where} from './rdb';
+import {draftOfPull,parseCi} from './drafts';
+import {notRunAt,type Ci} from './pull-rounds';
 
 // One pull request's way to a merge, at its current head (HUB.md, Pull request status): which of
 // Kinetic's roles ran there and what they concluded (task.verdict), which are running or queued and on
@@ -20,7 +22,11 @@ import {ci,like,notNull,raw as rawWhere,type Where} from './rdb';
 // change instead of asking again.
 //
 // pr.status   subject OWNER/REPO#N, data {repo, number, url, title, head, kinetic, task?, ready_to_merge,
-//             blockers, was: {ready_to_merge, blockers, head}|null, added, removed}
+//             blockers, was: {ready_to_merge, blockers, head}|null, added, removed, not_run?}
+//
+// checks.not_run (and not_run on pr.status, when there are any): the jobs GitHub never ran at the head of a draft's pull
+// request that the hub does nothing more about (pull-rounds.ts, draft.ci not-run, or fix-failed for no runner). They
+// block nothing (the project's required checks decide that) and are named so no one takes them for tested.
 //
 // A merge is held on the hub, never on GitHub (HUB.md, Holding a merge): pr_hold / pr.hold keeps a
 // pull request from being merged through Kinetic until it is released; pr_status shows it as a held
@@ -39,7 +45,7 @@ export type PrStatus={repo:string,number:number,url:string,title:string,state:'o
  result_of?:{task:string,number:number,kind:string,role:string},head:{sha:string|null,ref:string|null},base:{ref:string|null},labels:string[],
  linked_issues:number[],depends_on:{number:number,why:'body'|'stacked',state:string,merged:boolean,url:string}[],
  mergeable:boolean|null,mergeable_state:string|null,merge_state_status:string|null,review_decision:string|null,
- checks:{state:string,failing:string[],pending:string[],required:string[]|null},
+ checks:{state:string,failing:string[],pending:string[],required:string[]|null,not_run:string[]},
  reviews:{state:'approved'|'changes_requested'|'commented'|'none',reviews:{author:string|null,state:string,commit_id:string|null,current:boolean}[]},
  roles:RoleResult[],running:{role:string,task:string,state:string,by:string|null,current:boolean}[],stale:{role:string,task:string,ref:string}[],
  required_roles:string[],missing_roles:string[],
@@ -212,6 +218,9 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    if(headAt!==null&&x.commit_id!==head&&!(x.at!==null&&x.at>=headAt))continue;
    attention.push({kind:'review',author:x.author,state:x.state,at:x.at,url:x.url,text:excerpt(x.body)});
   }
+  // Jobs GitHub never ran at this head, as the draft's checks say (pull-rounds.ts): named, never a blocker.
+  const draft=state==='open'?draftOfPull(db,repo,number):null;
+  const notRun=draft?notRunAt(parseCi(draft.ci) as Ci|null,head):[];
   const linked=linkedIssues(pr.body,number);
   // A Kinetic fix closes its issue; partial work (scope.ts, task.scope) leaves it open.
   if(origin?.kind==='issue'&&!scopeStored(origin).partial&&!linked.includes(origin.number))linked.unshift(origin.number);
@@ -326,8 +335,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    head:{sha:head,ref:typeof pr.head?.ref==='string'?pr.head.ref:null},base:{ref:baseRef},labels,linked_issues:linked,depends_on,
    mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:typeof pr.mergeable_state==='string'?pr.mergeable_state:null,
    merge_state_status:mergeStateStatus,review_decision:reviewDecision,
-   checks:gate?{state:gate.failing.length?'failure':gate.pending.length?'pending':gate.checks.runs.length?'success':'none',failing:gate.failing,pending:gate.pending,required:gate.required}
-    :{state:'none',failing:[],pending:[],required:null},
+   checks:gate?{state:gate.failing.length?'failure':gate.pending.length?'pending':gate.checks.runs.length?'success':'none',failing:gate.failing,pending:gate.pending,required:gate.required,not_run:notRun}
+    :{state:'none',failing:[],pending:[],required:null,not_run:notRun},
    reviews:{state:reviewState,reviews},roles,running,stale,required_roles:required,missing_roles:missing,carried,held:state==='open'?held:null,
    attention:attention.sort((a,b)=>Number(!!b.note)-Number(!!a.note)||(b.at??0)-(a.at??0)).slice(0,5),head_at:headAt,blockers,
    // Kinetic's gates and GitHub's: nothing blocks, and GitHub's merge state lets it merge.
@@ -430,7 +439,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    db.upsert('pr_state',{repo:s.repo.toLowerCase(),number,status:JSON.stringify(now),updated_at:store.now()},['status','updated_at']);
    const told=emit('pr.status',`${s.repo}#${number}`,{repo:s.repo,number,url:s.url,title:s.title,head:s.head.sha,kinetic:s.kinetic,...s.result_of?{task:s.result_of.task}:{},
     ready_to_merge:s.ready_to_merge,blockers:s.blockers,was:was?{ready_to_merge:was.ready_to_merge,blockers:was.blockers,head:was.head}:null,
-    added:now.blockers.filter(k=>!was?.blockers.includes(k)),removed:(was?.blockers??[]).filter(k=>!now.blockers.includes(k))},false);
+    added:now.blockers.filter(k=>!was?.blockers.includes(k)),removed:(was?.blockers??[]).filter(k=>!now.blockers.includes(k)),...s.checks.not_run.length?{not_run:s.checks.not_run}:{}},false);
    // The lead's own hold is all that stands now, the rest gone while it held (its checks went green, its reviews approved): the lead waits for
    // just this, and a pr.status that is not ready to merge would not wake it (RayforceDB/rayforce#3014 stood for
    // two and a half hours). A message for the lead does: release it and merge, or say why it still holds.

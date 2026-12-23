@@ -41,6 +41,71 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   the next start without writing again, also when the hub stopped during a
   retry of a denied publication. See HUB.md, Publication refused by GitHub.
 
+- **The hub no longer re-runs a job no runner took once the required checks
+  pass without it (#183).** On a draft's pull request, a GitHub Actions job
+  that never got a runner was re-run, and people were asked to re-run it,
+  even when the project's required checks (Rayforce's `ci-success`) already
+  passed without it. A re-run removed that green check and put a ready pull
+  request back into CI. Now the hub records the job as `not-run`, says once
+  in the room that it didn't run, and asks nothing. The merge gate is
+  unchanged: the pull request stays ready. `pr_status` `checks.not_run`,
+  `pr.status` and auto-merge's note name the job, so no one takes it for
+  tested. Without named required checks, or with one failing, the hub still
+  re-runs the job twice and then asks. While a required check waits on the
+  job's run, it does nothing yet.
+
+  A cancelled or skipped check that a re-run of the same job replaced (same
+  check suite) is ignored, as is a job that never started where a newer run
+  of the same workflow, as GitHub's job and run records say, has it: one
+  rule for failures, passes, a fix's head and a round's findings. A name
+  alone never counts. A check that ran and failed always counts, as do a
+  failed commit status and a suite that started nothing, also while other
+  checks still run, while the hub waits on its re-run and after `not-run`:
+  a workflow that failed to start (`startup_failure`) is the code's, and
+  the head is not `verified` until GitHub shows it green. A job cancelled before it
+  started, for a newer run or by a person, is `not-run` too, never re-run,
+  and gets no fix round. After `not-run` or the "no runner" question, the
+  hub keeps following the head: a new attempt is `verified`, closing the
+  question, only once every job that had not run has a newer run of that
+  job there (same check suite, or same workflow by GitHub's records; never
+  an older check or another workflow's or app's check of the same name)
+  that passed, and a failure that may be the code's gets the usual fix round;
+  the reply also goes to a copy the lead put to a person. The same rule now
+  holds for the hub's own re-run: a skipped new run or an unreadable head is
+  never `verified`. The same jobs reported again, a project paused, or
+  GitHub unreadable change nothing, for `rerun` as for `not-run`, and what
+  was told then is not lost: a failed read is asked again once, a head
+  GitHub still could not be read for is looked at again a few minutes
+  later, and every kept head is looked at again when its project is
+  resumed and when the hub starts. The hub re-runs a job only once per
+  attempt, however often the old job is reported while the re-run waits;
+  a job cancelled beside it is `not-run` once the re-run passes. Several
+  jobs of one Actions run are re-run together (re-run failed jobs) only
+  where GitHub's whole list of the run's latest attempt, read just before,
+  lists each of them as itself and still failed, and nothing else would
+  run; a job that list shows a newer attempt took the place of is not
+  re-run by any call. Each attempt GitHub accepted counts toward the two,
+  and the "no runner" question is asked once while it stands; only
+  GitHub's "Resource not accessible" refusal is reported as a missing
+  permission. A checks round given by hand while the hub reads GitHub is
+  no longer overwritten by a re-run, and a fix's head that passes while
+  GitHub cannot be read, or while the hub is down, is `verified` once it
+  can be read. `verified` needs positive evidence at the head as GitHub
+  shows it then, also when the hub starts or a project resumes: at least
+  one check run or commit status, every status `success`, and no GitHub
+  Actions suite unfinished, waiting for approval or failed to start. A
+  head with nothing listed yet, a pending or failed status, or an Actions
+  suite still queued is not `verified`; a fix's head that failed while the
+  hub was down gets its question once it starts.
+  Jobs not run that have since passed are dropped from `checks.not_run`. A checks round starts without the earlier head's
+  not-run state. Another app's status during a re-run no longer drops
+  `draft.ci` from `rerun`, so the later pass is `verified`.
+  Auto-merge waits for the hub's work in hand on the checks, so its note
+  names the jobs. A required aggregate that fails because a job did not run
+  is still handled as the code's failure, as before, as are more than five
+  failed checks at once; a question or re-run an earlier hub recorded names
+  no jobs, so a later pass does not close such a question.
+
 ## 1.11.23
 
 - **A conflict GitHub reports on a pull request's earlier head no longer

@@ -47,7 +47,7 @@ export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier
  // hub.idle waits a minute here, so tests that count events do not see it; capacity tests set their own.
  // The role catalog only where a test asks for it (catalog: true): the others set up their own roles. The same for
  // the built-in pipeline (rules, autopublish, reviewDelivery: true): the others define the rules they test.
- const hub=createHub({db,origin,verifier:'0'.repeat(64),log:()=>{},webhookSecret:'test-webhook-secret',idle:{delayMs:60_000},catalog:false,rules:false,autopublish:false,reviewDelivery:false,
+ const hub=createHub({db,origin,verifier:'0'.repeat(64),log:()=>{},webhookSecret:'test-webhook-secret',idle:{delayMs:60_000},catalog:false,rules:false,autopublish:false,reviewDelivery:false,pullRounds:{retryMs:5,recheckMs:60_000},
   ...fake?{githubApp:githubApp({appId:1,privateKey:fake.key,fetch:fake.fetch})}:{},...rest});
  const server=Bun.serve({hostname:tls?'localhost':'127.0.0.1',port:tls?.port??0,development:false,...tls?{tls:{cert:tls.cert,key:tls.key}}:{},
   fetch:(req,self)=>hub(req,'127.0.0.1',self),websocket:hub.websocket});
@@ -179,12 +179,23 @@ export function fakeGitHub(){
  }
  // A pull request's changed files and reviews ('owner/repo#N'); check runs and commit statuses per commit sha.
  const files=new Map<string,FakeFile[]>(),reviews=new Map<string,{id:number,user:{login:string,type?:string},state:string,body:string,submitted_at:string,commit_id?:string,html_url?:string}[]>();
- const checkRuns=new Map<string,{head_sha?:string,name:string,status:string,conclusion:string|null,id?:number,app?:{slug:string},output?:{title?:string,summary?:string,text?:string}}[]>(),statuses=new Map<string,{context:string,state:string,description?:string}[]>();
+ const checkRuns=new Map<string,{head_sha?:string,name:string,status:string,conclusion:string|null,id?:number,app?:{slug:string},check_suite?:{id:number},output?:{title?:string,summary?:string,text?:string}}[]>(),statuses=new Map<string,{context:string,state:string,description?:string}[]>();
+ // The check suites per commit sha (a workflow that failed to start: a suite with conclusion startup_failure and no check run).
+ const checkSuites=new Map<string,{id:number,status:string,conclusion:string|null,app?:{slug:string}}[]>();
  // A pull request's review threads ('owner/repo#N'), as GraphQL gives them; replies posted through REST land in them.
  // An Actions job's log by job id (served through a redirect, as GitHub does); actions.denied: the App lacks actions: read.
- const threads=new Map<string,FakeThread[]>(),jobLogs=new Map<number,string>(),actions={denied:false,rerunDenied:false};
- // A check run's annotations by its id, an Actions job's record (runner_name, steps) by id, and the jobs re-run (POST .../rerun).
- const annotations=new Map<number,{annotation_level:string,message:string}[]>(),jobs=new Map<number,{status:string,conclusion:string|null,runner_name:string|null,steps:unknown[]}>(),reruns:number[]=[];
+ // actions.onRerun: what GitHub does once it accepted a re-run (a new attempt: the job queued again, the jobs that need it gone).
+ // actions.refuse: GitHub's refusal of one job's re-run ({status, message}), else null. actions.jobList: the list of a run's
+ // latest attempt's jobs as GitHub gives it now (another attempt started since), else the jobs of the run as set.
+ const threads=new Map<string,FakeThread[]>(),jobLogs=new Map<number,string>(),
+  actions:{denied:boolean,rerunDenied:boolean,onRerun?:(job:number)=>void,refuse?:(job:number)=>{status:number,message:string}|null,hiddenJobs?:number,
+  jobList?:(run:number)=>{total_count:number,jobs:unknown[]}|undefined}={denied:false,rerunDenied:false};
+ // A check run's annotations by its id, an Actions job's record (runner_name, steps, the run it is in) by id, an Actions
+ // workflow run's record by id, and the jobs re-run (POST .../rerun).
+ // The Actions runs whose failed jobs were re-run (POST .../rerun-failed-jobs), and the jobs of an attempt a re-run left behind.
+ const annotations=new Map<number,{annotation_level:string,message:string}[]>(),jobs=new Map<number,{status:string,conclusion:string|null,runner_name:string|null,steps:unknown[],run_id?:number}>(),reruns:number[]=[];
+ const runReruns:number[]=[],staleJobs=new Set<number>();
+ const actionRuns=new Map<number,{status:string,conclusion:string|null,workflow_id?:number}>();
  // An issue's timeline events ('owner/repo#N'); GraphQL's reviewDecision and mergeStateStatus of a pull request ('owner/repo#N').
  const timelines=new Map<string,unknown[]>(),graphql=new Map<string,{reviewDecision?:string|null,mergeStateStatus?:string|null}>();
  // Collaborator permissions: 'owner/repo login' (lowercase) -> admin, maintain, write, triage or read.
@@ -346,9 +357,30 @@ export function fakeGitHub(){
   }
   if((m=/^\/check-runs\/(\d+)\/annotations$/.exec(rest))&&method==='GET')return json(annotations.get(Number(m[1]))??[]);
   if((m=/^\/actions\/jobs\/(\d+)$/.exec(rest))&&method==='GET'){const j=jobs.get(Number(m[1]));return j?json({id:Number(m[1]),...j}):json({message:'Not Found'},404)}
+  if((m=/^\/actions\/runs\/(\d+)$/.exec(rest))&&method==='GET'){const r=actionRuns.get(Number(m[1]));return r?json({id:Number(m[1]),...r}):json({message:'Not Found'},404)}
   if((m=/^\/actions\/jobs\/(\d+)\/rerun$/.exec(rest))&&method==='POST'){
    if(actions.rerunDenied)return json({message:'Resource not accessible by integration'},403);
-   reruns.push(Number(m[1]));return json({},201);
+   const id=Number(m[1]),no=actions.refuse?.(id);
+   if(no)return json({message:no.message},no.status);
+   // As GitHub does: a re-run starts a new attempt of the job's run, and the other jobs of the attempt before can no longer be re-run.
+   if(staleJobs.has(id))return json({message:'Only jobs from the current attempt can be re-run'},403);
+   const run=jobs.get(id)?.run_id;
+   if(run!==undefined)for(const [j,x] of jobs)if(j!==id&&x.run_id===run)staleJobs.add(j);
+   reruns.push(id);actions.onRerun?.(id);return json({},201);
+  }
+  // The jobs of a run's latest attempt; actions.hiddenJobs: as many more that GitHub counts in total_count but leaves to a next page.
+  if((m=/^\/actions\/runs\/(\d+)\/jobs$/.exec(rest))&&method==='GET'){
+   const run=Number(m[1]),given=actions.jobList?.(run);
+   if(given)return json(given);
+   const listed=[...jobs].filter(([j,x])=>x.run_id===run&&!staleJobs.has(j)).map(([id,x])=>({id,...x}));
+   return json({total_count:listed.length+(actions.hiddenJobs??0),jobs:listed});
+  }
+  if((m=/^\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(rest))&&method==='POST'){
+   if(actions.rerunDenied)return json({message:'Resource not accessible by integration'},403);
+   const run=Number(m[1]);
+   runReruns.push(run);
+   for(const [j,x] of jobs)if(x.run_id===run){staleJobs.add(j);if(x.conclusion!=='success')actions.onRerun?.(j)}
+   return json({},201);
   }
   if((m=/^\/actions\/jobs\/(\d+)\/logs$/.exec(rest))&&method==='GET'){
    if(actions.denied)return json({message:'Resource not accessible by integration'},403);
@@ -367,6 +399,7 @@ export function fakeGitHub(){
    const all=(m[2]==='files'?files:reviews).get(`${name}#${m[1]}`)??[];
    return json(page(all,url));
   }
+  if((m=/^\/commits\/([0-9a-f]{40})\/check-suites$/.exec(rest))&&method==='GET'){const all=checkSuites.get(m[1]!)??[];return json({total_count:all.length,check_suites:all})}
   if((m=/^\/commits\/([0-9a-f]{40})\/(check-runs|status|pulls)$/.exec(rest))){
    if(m[2]==='check-runs'){const runs=checkRuns.get(m[1]!)??[];return json({total_count:runs.length,check_runs:runs.map(r=>({head_sha:m![1],...r,html_url:`https://github.com/${name}/runs/1`}))})}
    if(m[2]==='status'){const all=statuses.get(m[1]!)??[];return json({sha:m[1],total_count:all.length,state:all.some(s=>s.state!=='success')?'failure':'success',statuses:all.map(s=>({...s,target_url:'https://ci.example/1'}))})}
@@ -472,7 +505,7 @@ export function fakeGitHub(){
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:i.pr!.commits??(commits.has(i.pr!.head)?pullCommits(repo,i).length:1),
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'}}};
  }
- return {key,fetch:fetcher,calls,limits,hold,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,reruns,
+ return {key,fetch:fetcher,calls,limits,hold,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
   push(repoName:string,branch:string,changed:Record<string,string|null>){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));

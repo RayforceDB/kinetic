@@ -3293,8 +3293,10 @@ role, verdict, event, url?, already?, error?}`.
 `pr.status` says a Kinetic pull request (the App's, from a `kinetic/task-N`
 branch) is `ready_to_merge`, the hub reads its status again and merges it as
 `item_merge` would (squash where allowed, pinned to the head it checked),
-recorded as `action.automerge {repo, number, head, method, sha, by: {token:
-hub}}`, once per head; an `error` is also said in the room, in a note that
+recorded as `action.automerge {repo, number, head, method, sha, not_run?, by:
+{token: hub}}`, once per head; its note in the room names the jobs GitHub
+never ran at that head (`pr_status` `checks.not_run`), which block nothing
+but were not tested. An `error` is also said in the room, in a note that
 names `@lead` in its text but does not wake it. Auto-merge skips people's
 pull requests and those with a hold or any other blocker.
 
@@ -3864,21 +3866,162 @@ to GitHub with the next revision.
 - **Jobs GitHub never ran.** When every failed check at the head is an
   Actions job that no runner took (its annotation says it was not acquired
   by a runner, the runner lost communication or shut down, or the job has no
-  runner and no steps), the failure is GitHub's, not the code's: the hub
-  re-runs those jobs (`POST /actions/jobs/{id}/rerun`, which needs the App's
-  Actions: Read and write) instead of giving a round, at most twice per head,
-  and says so in the room (`draft.rerun {repo, number, draft, head, attempt,
-  jobs}`, `ci.state: rerun`). A re-run that passes is `verified`; one that
-  ran and failed is the code's failure and gets the round as usual. When the
-  hub may not re-run them (403: the App lacks Actions write) or two re-runs
-  did not help, it asks people at once, in plain words, with `Re-ran it` and
-  `Leave it` (`fix-failed`, `reason: no runner`).
+  runner and no steps), the failure is GitHub's, not the code's, and no
+  round is given for it. A check that was cancelled or skipped and that a
+  newer run of the same name, app and check suite replaced (a re-run of the
+  job; both suites named by GitHub) counts for nothing: the newer run
+  reports by itself. So does a job that never started where a newer job of
+  the same name and app, in another check suite, belongs to the same
+  workflow as GitHub's records say (the job's run and that run's
+  `workflow_id`): a newer run of its workflow took its place. That is one
+  rule wherever the hub judges the checks (a failure, a success, the head a
+  fix was pushed as, a round's findings), whether or not the hub knew the
+  job. A name alone, or records GitHub does not give, never count. A check
+  that ran and failed always counts, as does one of another app or
+  workflow. A failed commit status, a failed check of another app, a job
+  whose record says it ran, or a failure no check run or status explains (a
+  suite that failed to start, also while other checks still run) is the
+  code's, as before. A workflow that failed to start (a check suite at the
+  head that ended `startup_failure`, as GitHub lists the head's check
+  suites: it has no check run to fail) is the code's wherever the hub judges
+  the checks, also while the hub waits on a re-run or after `not-run`, and
+  no head is `verified` while one stands; once GitHub shows that suite
+  passed (its workflow re-run), the head can be. A failed commit status
+  told while the project was paused or the hub was down is the code's too
+  when the head is looked at again: a later pass of the job does not make
+  it `verified`. A read GitHub fails (5xx, no answer) is asked again
+  once, a moment later; when it still cannot be read the hub does as
+  before. More than five failed checks at once are handled as the code's
+  failure, as before, even when the required checks pass without them.
+  Then, by the project's merge policy:
+  - **Not needed by the merge.** When the base branch's protection names its
+    required checks and they all pass without those jobs (a project whose
+    aggregate check tolerates a leg no runner took), the hub neither re-runs
+    them (a re-run would take the green aggregate away again) nor asks
+    anyone: it records `ci.state: not-run` (`reason: no runner`, `not_run`
+    naming the jobs, `jobs` their ids, `identity` each job's check suite and
+    workflow) and says once in the room that they did not run, so nothing
+    was tested there. The pull request stays ready by the project's rules;
+    `pr_status` names them in `checks.not_run`, and so does auto-merge's
+    note. `not-run` is never `verified`. When the branch's protection names
+    required checks but the gate's read of it failed, it is read once more
+    before the hub decides that the required checks are unknown.
+  - **Cancelled on purpose.** A job cancelled before it started, whose
+    annotation says it was cancelled (GitHub's "Canceling since a higher
+    priority waiting request ... exists" when a newer run takes its place,
+    or a person's cancel), is `not-run` with `reason: cancelled`: never
+    re-run, no round.
+  - **Waiting.** While a required check is pending and the jobs' Actions run
+    has not finished, nothing is done: the run's end reports by itself.
+  - **Otherwise** (no required checks named, one of them failed, or GitHub
+    cannot say), the hub re-runs those jobs, which needs the App's Actions:
+    Read and write: several jobs of one Actions run together (`POST
+    /actions/runs/{id}/rerun-failed-jobs`; a job's own re-run starts a new
+    attempt of its run, after which GitHub refuses the other jobs of the
+    attempt before), any other job by itself (`POST
+    /actions/jobs/{id}/rerun`). Just before, the hub reads GitHub's list of
+    the jobs of each run's latest attempt (`GET
+    /actions/runs/{id}/jobs?filter=latest`). A job that list shows a newer
+    attempt took the place of (a job of its name under another id, or itself
+    passed, unfinished or under another name) is not re-run by any call, and
+    counts no attempt: what took its place reports by itself. The run's jobs
+    are re-run together only when that list was read whole (one page holding
+    its `total_count`), lists each of them as itself (its id and name),
+    finished and failed, every job there finished, each one that did not
+    pass is one the hub re-runs, and the run has no job cancelled on purpose:
+    re-run failed jobs would run any other one too, on whatever attempt is
+    latest. An empty list, one GitHub does not give or gives in part, or one
+    without some of the jobs means each job by itself, which GitHub refuses
+    for a job of an attempt before. The run can still move on between that
+    read and the request: GitHub's API cannot pin the attempt. A job that ran and
+    failed makes the head the code's before anything is re-run. Each time GitHub accepted any of them counts
+    as an attempt, at most two per head, and the room says so (`draft.rerun
+    {repo, number, draft, head, attempt, jobs}`, `ci.state: rerun`, whose
+    `not_run`, `jobs` and `identity` are the jobs GitHub accepted only).
+    The jobs it refused are named in that note and looked at again once the
+    re-run reports. A re-run is a new
+    job: while it waits (queued or running), or while the jobs it re-ran are
+    still listed as they were, nothing is re-run again (also after a
+    restart), and a job cancelled beside them waits for its result. The
+    re-run is `verified` only when each job it re-ran has a newer run of
+    that job that finished `success` and no check fails, as GitHub says
+    when read (a skipped run, or a read that failed, is not that). A newer
+    run of the job is a newer check run of the same name from Actions in
+    the job's check suite, or of its workflow as GitHub's records say; an
+    older check of that name, or one of another app or workflow, never is.
+    One that ran and
+    failed is the code's failure and gets the round as usual; a job
+    cancelled beside them is then `not-run` (`reason: cancelled`). Other
+    checks reported meanwhile (another app's status), the same jobs told
+    again, a failure told while the project is paused or while GitHub cannot
+    say how the job failed leave it at `rerun`. That result is not dropped:
+    where GitHub could not be read the hub looks again a few minutes later
+    (up to five times in a row), and it looks again at every head it keeps
+    in `rerun`, `not-run` or the question when the project is resumed and
+    when the hub starts, as long as that head is still the pull request's.
+    When GitHub refuses every re-run (403 "Resource not accessible": the App
+    lacks Actions write; a job not of its run's current attempt, which the
+    question says instead; any other refusal, with its status) or two
+    re-runs did not help, it asks people at once, in plain words, with
+    `Re-ran it` and `Leave it` (`fix-failed`, `reason: no runner`). While
+    that question stands, new attempts at that head that a runner did not
+    take either are followed, not asked about again; a re-run GitHub accepts
+    later closes it, so a later refusal asks again (at most once more per
+    accepted re-run, and those stay at two). A checks round given by hand
+    (`draft_round`) while the hub reads GitHub stands: the hub then neither
+    re-runs nor records anything over it.
+
+  After `not-run` or that question, the hub still follows the head: the same
+  jobs told again (another webhook, a restart) change nothing and say
+  nothing, nor does a failure told while the project is paused or while
+  GitHub cannot say how the job failed. A new attempt there counts: it is
+  `verified`, and closes the open question with a reply, only when every
+  job that had not run has a newer run of that job there (as for a re-run
+  above: never a check of the same name alone) that finished `success` and
+  no check fails (a skipped run, or a head GitHub cannot be read for, is
+  not that). Jobs among them that have since run and passed while others
+  still did not are dropped from `not_run`, without a message. The reply
+  also goes to each copy of the question the lead put to a
+  person. A failure that may be the code's (a job that ran, a failed status)
+  gets the usual round. A checks round, given by a rule or by hand, starts
+  without any of it (`reason`, `question`, `not_run`, `jobs`), so the fix's
+  own head is judged on its own. Auto-merge waits for the hub's work in
+  hand on the draft's checks, so its note names what did not run.
+  `checks.not_run` names only jobs the hub recorded as not run: when another
+  failure at the head was handled first as the code's (a job that ran and
+  failed, then passed on a person's re-run), the jobs that did not run beside
+  it are not named, though the pull request may be ready.
+
+  A red aggregate is not read as tolerated: when the jobs' own required
+  check (an aggregate such as `ci-success`) fails because a job did not
+  run, nothing shows that the missing runner was its only cause, so the
+  hub handles it as before: the failed aggregate is the code's and gets a
+  round, also beside a job cancelled on purpose. Only a job that is itself
+  required is re-run as above.
+
+  A "no runner" question or a re-run recorded by a hub of 1.11.21 or
+  before names no jobs (no `not_run`, no `identity`): such a re-run is
+  `verified` once every check at the head finished without failing, as
+  GitHub says when read; such a question is not closed by a later pass (its
+  `failing` may name apps, not jobs), and the lead or a person answers it.
+  A head whose check suite and workflow GitHub does not give for a job is
+  never `verified` for it by the hub: the lead or a person decides.
 - **Verified or fix-failed.** `draft_status` shows `ci {head, state, round?,
-  fix_head?, failed_head?, failing, question?, reason?, reruns?}`, also a
-  private `draft.ci` on each change: `failing` (a red head, no round),
-  `fixing` (a round runs; `fix_head` once its revision is pushed), `rerun`
-  (above), `verified` (every check at the fix's head finished green, as
-  GitHub says) or `fix-failed`. One automatic round per failing head, and
+  fix_head?, failed_head?, failing, question?, reason?, reruns?, not_run?,
+  jobs?, identity?}`, also a private `draft.ci` on each change: `failing` (a red head, no
+  round), `fixing` (a round runs; `fix_head` once its revision is pushed),
+  `rerun` and `not-run` (above), `verified` (every check at the fix's head finished green, and
+  no workflow there failed to start, as GitHub says; where GitHub could not be read, or the
+  pass was told while the hub was down, it is looked at again later and when the hub starts)
+  or `fix-failed`. A head is `verified`, here and after `rerun` or `not-run`, only on positive
+  evidence as GitHub shows it when read: at least one check run or commit status there, every
+  check run that counts finished without failing, every commit status `success` (not pending),
+  and no GitHub Actions check suite unfinished, waiting for approval (`action_required`) or
+  failed to start. Nothing listed yet (just after a push), or a status or suite still open, is
+  not a pass; another app's suite that stays queued is not counted. When the hub starts or a
+  project is resumed, a pushed fix's head is read: green is `verified`, a failure told
+  meanwhile (a check run, a commit status, a workflow that failed to start) is `fix-failed`
+  with its question, once. One automatic round per failing head, and
   none for the head a fix round made: a fix whose checks fail again, or a
   round that made no revision, asks `@operators` and the project's
   maintainers in the draft's room (their "Needs you"), in plain words, with
@@ -4072,7 +4215,7 @@ current head, read through the App and kept for 15 seconds:
 | `roles [{role, task, state, verdict, by, ref, current, stale, url}]` | Per role, Kinetic's task at this head (or its last result, marked stale): its verdict, and whose agent ran it |
 | `running [{role, task, state: queued\|running\|waiting, by, current}]`, `stale [{role, task, ref}]` | Live tasks, and results for older heads |
 | `required_roles`, `missing_roles` | What the project's rules want at this head (rules on `pull_request.opened`, `.synchronize`, `.kinetic` for Kinetic's own, and the chains behind them, whose filters it passes), and which have no current result yet |
-| `checks {state, failing, pending, required}` | As `item_merge` gates: the base branch's required checks when GitHub names them, otherwise every check |
+| `checks {state, failing, pending, required, not_run}` | As `item_merge` gates: the base branch's required checks when GitHub names them, otherwise every check. `not_run`: jobs GitHub never ran at this head of a draft's pull request that the hub does nothing more about (`ci.state: not-run`, or its "no runner" question); they block nothing and were not tested (see [Jobs GitHub never ran](#reviews-and-checks-on-a-drafts-pull-request)) |
 | `reviews {state, reviews [{author, state, commit_id, current}]}` | Each reviewer's standing review on GitHub; `state` is `changes_requested` if anyone's is, else `approved`, `commented` or `none` |
 | `held {by, by_kind, why, at}` | A hold on the hub (see [Holding a merge](#holding-a-merge)), or null |
 | `attention [{kind: comment\|review, author, state?, at, url, text, note?}]`, `head_at` | What people (not bots or apps) said on GitHub since the head: comments made after the head commit's date (`head_at`, GitHub's committer date; null when GitHub does not give it, and then the newest of them), and reviews of the head or after it; newest first, at most 5, `text` cut to 300 characters. A change request by someone without write access is listed here, first, with a `note`, and blocks nothing. No blocker by itself: the lead reads it, and answers people on GitHub when they asked something |
@@ -4186,7 +4329,7 @@ pull requests do not wait for it:
 
 | Event | Subject | Data |
 | --- | --- | --- |
-| `pr.status` | `OWNER/REPO#N` | `{repo, number, url, title, head, kinetic, task?, ready_to_merge, blockers, was: {ready_to_merge, blockers: [kind], head}\|null, added: [kind], removed: [kind]}` |
+| `pr.status` | `OWNER/REPO#N` | `{repo, number, url, title, head, kinetic, task?, ready_to_merge, blockers, was: {ready_to_merge, blockers: [kind], head}\|null, added: [kind], removed: [kind], not_run?: [name]}` (`not_run`: as `pr_status` `checks.not_run`, when there are any) |
 
 The board shows the same as cards: in a project's "Pull requests", and on a
 task's page for the pull request it worked on or opened. The bus methods are
