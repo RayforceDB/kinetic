@@ -11,6 +11,7 @@ import {LEAD_WIRE,REQUIREMENTS as REQ} from '../shared/bus';
 import {tokenSender} from './tokens';
 import type {Emit,HubEvent,Store} from './store';
 import {isContext,renderContext,type ContextEntry} from '../shared/context';
+import {verdictOf,type Verdict} from '../shared/verdict';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
 // the event log. Every change is a store.write, so its events commit with it.
@@ -100,20 +101,8 @@ export function draftBrief(db:Rdb,draft:number):{text:string|null,from:number,un
 // hub: auto-fill opened it from the backlog (autofill.ts).
 export type Origin='lead'|'operator'|'maintainer'|'rule'|'label-legacy'|'hub';
 export const parseContext=(v:string|null|undefined):ContextEntry[]=>{if(!v)return [];try{const c=JSON.parse(v);return isContext(c)?c:[]}catch{return []}};
-export type Verdict='approve'|'changes'|'comment';
-// A result's verdict: its last nonblank line when it reads exactly VERDICT: approve, changes or comment
-// (Markdown emphasis or a code span around it is fine, and so are a full stop or a parenthesis after the
-// word, as in the prompt's own "VERDICT: approve (it can be merged as it is)"). A verdict quoted earlier in
-// a report is not its verdict, except that a line asking for changes anywhere counts when the last line
-// gives none (a signature after it, say): that fails closed. null when it gives none.
-const lastVerdict=/^[*_`]*verdict[*_`]*[ \t]*:[*_`]*[ \t]*[*_`]*(approve|changes|comment)[*_`]*[ \t]*(?:[.!]|\([^()]*\))?[ \t]*[*_`]*$/i;
-const asksChanges=/^[\s>*_`-]*verdict[*_`]*[ \t]*:[*_`]*[ \t]*[*_`]*changes\b/im;
-export function verdictOf(output:string|null|undefined):Verdict|null{
- const text=output?.trimEnd()??'';
- const last=lastVerdict.exec(text.slice(text.lastIndexOf('\n')+1).trim());
- if(last)return last[1]!.toLowerCase() as Verdict;
- return asksChanges.test(text)?'changes':null;
-}
+// A result's verdict (shared/verdict.ts): the node merges late results by it (harness/claude.ts finalPicker).
+export {verdictOf,type Verdict};
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
  outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null,models?:string|null,
  // What its node ran it with (task.usage): the model's tier, the effort applied, or one asked for its CLI has no option for.
