@@ -743,10 +743,15 @@ test('pr_status: a stacked pull request whose base branch has a slash (kinetic/t
   await h.hub.prs.check(repo,2892);
   expect(events(h,'pr.status').filter(e=>e.number===2892).at(-1)).toMatchObject({subject:`${repo}#2892`,ready_to_merge:false,
    blockers:expect.arrayContaining([expect.objectContaining({kind:'dependency'})])});
-  // Its base merged: nothing in the way any more.
+  // Its base merged: a merge into that branch would go no further, so it stays blocked until it has another base (#236).
   gh.items.get(repo)![0]!.pr!.merged=true;gh.items.get(repo)![0]!.state='closed';
   s=await h.hub.prs.get(repo,2892,true);
   expect(s.depends_on).toEqual([{number:2891,why:'stacked',state:'merged',merged:true,url:`https://github.com/${repo}/pull/2891`}]);
+  expect(s.ready_to_merge).toBe(false);
+  expect(s.blockers.filter((b:any)=>b.kind==='dependency')).toEqual([{kind:'dependency',detail:expect.stringContaining('kinetic/task-510 was merged already (#2891)')}]);
+  gh.items.get(repo)![1]!.pr!.base='main';
+  s=await h.hub.prs.get(repo,2892,true);
+  expect(s.depends_on).toEqual([]);
   expect(kinds(s)).not.toContain('dependency');
   // A base the lookup cannot ask about safely: not ready, a dependency blocker says why.
   s=await h.hub.prs.get(repo,2893,true);
@@ -795,4 +800,213 @@ test('only a complete verdict on the last nonblank line counts, but a request fo
  expect(verdictOf('OK\n**VERDICT: approve**')).toBe('approve');
  expect(verdictOf('**Verdict:** comment')).toBe('comment');
  for(const output of ['VERDICT: approve\nActually no','VERDICT: approve if fixed','VERDICT: approve\nVERDICT: fail','VERDICT:\napprove','> VERDICT: approve','not VERDICT: approve',''])expect(verdictOf(output)).toBeNull();
+});
+
+// ---- Dependents of a merged pull request (#236) ----
+
+const sha=(n:number)=>String(n).padStart(2,'0').repeat(20);
+type Pull={n:number,body?:string,base?:string,ref?:string};
+// A hub with these pull requests, each checked once (its pr_state recorded) unless `recorded` leaves it out.
+async function dependents(pulls:Pull[],f:(w:Awaited<ReturnType<typeof make>>)=>Promise<void>,recorded=pulls.map(p=>p.n),default_branch='main'){
+ const w=await make(pulls,default_branch);
+ try{
+  for(const n of recorded)await w.h.hub.prs.check(repo,n);
+  await f(w);
+ }finally{await w.h.stop()}
+}
+async function make(pulls:Pull[],default_branch:string){
+ const gh=fakeGitHub(),logs:Record<string,any>[]=[];
+ gh.addRepo(9,{id:100,full_name:repo,default_branch});
+ for(const {n,body,base,ref} of pulls)gh.items.get(repo)!.push({number:n,title:`Change ${n}`,body,labels:[],user,pr:{head:sha(n),headRef:ref??`branch-${n}`,...base?{base}:{}}});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0},log:e=>{logs.push(e)}});
+ await h.hub.start();
+ const item=(n:number)=>gh.items.get(repo)!.find(i=>i.number===n)!;
+ const w={gh,h,logs,item,
+  // The checks soon() started, and any they led to, are over.
+  async idle(){for(let i=0;i<3;i++){await Bun.sleep(5);await h.hub.prs.idle()}},
+  // The time soon() needs to start a check, with one held.
+  tick:()=>Bun.sleep(20),
+  async sends(action:string,n:number,extra={}){expect((await h.webhook('pull_request',gh.payload(action,repo,n,extra))).ok).toBe(true)},
+  async merges(n:number){item(n).state='closed';item(n).pr!.merged=true;await w.sends('closed',n)},
+  // How often a check read pull request n itself while f ran: its reviews are read once by each, and by nothing else.
+  async reads(n:number|number[],f:()=>Promise<unknown>){
+   const from=gh.calls.length;
+   await f();await w.idle();
+   const of=(x:number)=>gh.calls.slice(from).filter(c=>c.startsWith(`GET /repos/${repo}/pulls/${x}/reviews`)).length;
+   return Array.isArray(n)?n.map(of):of(n);
+  },
+  row:(n:number)=>toldState(h,n),told:(n:number)=>statusOf(h,n),
+  // As an older hub wrote it.
+  legacy(n:number){const {waits_on:_,...status}=toldState(h,n);h.db.update('pr_state',{repo,number:n},{status:JSON.stringify(status)})},
+ };
+ return w;
+}
+
+test('pr.status: a merge refreshes the pull requests recorded as waiting for it, once; no other event does (#236)',()=>
+ dependents([{n:5,body:'Depends on #7'},{n:7},{n:8,base:'branch-7'},{n:9},{n:10,body:'Depends on #20'},{n:20}],async w=>{
+  const all=[5,8,10],quiet=async(f:()=>Promise<unknown>)=>{
+   const told=events(w.h,'pr.status').length;
+   expect(await w.reads(all,f)).toEqual([0,0,0]);
+   // Those without a dependency tell of themselves, never of these.
+   expect(events(w.h,'pr.status').slice(told).filter(e=>all.includes(e.number))).toEqual([]);
+  };
+  expect(w.row(5)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(5),waits_on:[7]});
+  expect(w.told(5)[0]).not.toHaveProperty('waits_on');
+  // Closed without a merge, reopened, given another base, and an unrelated merge.
+  w.item(7).state='closed';
+  await quiet(()=>w.sends('closed',7));
+  expect((await w.h.hub.prs.get(repo,5,true)).blockers).toEqual([{kind:'dependency',detail:'depends on #7 (named, closed), not merged'}]);
+  w.item(7).state='open';
+  await quiet(()=>w.sends('reopened',7));
+  w.item(7).pr!.base='release';
+  await quiet(()=>w.sends('edited',7,{changes:{base:{ref:{from:'main'}}}}));
+  await quiet(()=>w.merges(9));
+  // The merge: each that waits for it, by name or by its base, read once and told once.
+  expect(await w.reads(all,()=>w.merges(7))).toEqual([1,1,0]);
+  for(const n of [5,8]){
+   expect(w.row(n)).toEqual({ready_to_merge:true,blockers:[],head:sha(n),waits_on:[]});
+   expect(w.told(n)).toHaveLength(2);
+   expect(w.told(n)[1]).toMatchObject({ready_to_merge:true,blockers:[],added:[],removed:['dependency']});
+  }
+  expect(events(w.h,'item.closed').filter(e=>e.number===5)).toEqual([]);
+  // Sent again.
+  await quiet(()=>w.sends('closed',7));
+  expect(w.row(10)).toMatchObject({blockers:['dependency'],waits_on:[20]});
+ }));
+
+test('pr.status: the merge webhook sent again while the refresh reads adds no read (#236)',()=>
+ dependents([{n:5,body:'Depends on #7'},{n:7}],async w=>{
+  const held=w.gh.hold(`GET /repos/${repo}/pulls/5/reviews`);
+  expect(await w.reads(5,async()=>{
+   await w.merges(7);
+   await held.reached;
+   await w.sends('closed',7);
+   await Bun.sleep(5);
+   held.release();
+  })).toBe(1);
+  expect(w.told(5)).toHaveLength(2);
+ }));
+
+// The check reads #7 open and is held after it, at GraphQL (the read after the dependencies).
+for(const recorded of [true,false])
+ test(`pr.status: a check that read the prerequisite before its merge is followed by one more (${recorded?'recorded before':'its first check'}) (#236)`,()=>
+  dependents([{n:5,body:'Depends on #7'},{n:7},{n:9}],async w=>{
+   const held=w.gh.hold('POST /graphql');
+   // Its own read is counted too.
+   expect(await w.reads(5,async()=>{
+    const check=w.h.hub.prs.check(repo,5);
+    await held.reached;
+    await w.merges(7);
+    if(recorded)await w.tick();
+    held.release();
+    await check;
+   })).toBe(2);
+   expect(w.row(5)).toMatchObject({ready_to_merge:true,blockers:[],waits_on:[]});
+   expect(w.told(5).map(e=>e.ready_to_merge)).toEqual([false,true]);
+   // Not after an unrelated merge, nor one closed without a merge.
+   w.item(5).body='Depends on #20';
+   const other=w.gh.hold('POST /graphql');
+   expect(await w.reads(5,async()=>{
+    const check=w.h.hub.prs.check(repo,5);
+    await other.reached;
+    await w.merges(9);
+    other.release();
+    await check;
+   })).toBe(1);
+  },recorded?[5,7,9]:[]));
+
+test('pr_status: a kinetic/task-N base that is merged, unverifiable or without a pull request blocks until retargeted, and only that clears (#236)',()=>
+ dependents([{n:8,body:'Depends on #20',base:'kinetic/task-7',ref:'kinetic/task-8'},{n:7,ref:'kinetic/task-7'},{n:20},{n:11,base:'kinetic/task-99'}],async w=>{
+  const detail=async(n:number)=>(await w.h.hub.prs.get(repo,n,true)).blockers.map(b=>[b.kind,b.detail]);
+  const named=['dependency','depends on #20 (named, open), not merged'];
+  expect(w.row(8).waits_on).toEqual([20,7]);
+  expect(await w.reads(8,()=>w.merges(7))).toBe(1);
+  // Still blocked, so nothing is told; what it waits for is kept up to date.
+  expect(w.told(8)).toHaveLength(1);
+  expect(w.row(8)).toMatchObject({ready_to_merge:false,blockers:['dependency'],waits_on:[20]});
+  expect(await detail(8)).toEqual([named,['dependency',expect.stringContaining('kinetic/task-7 was merged already (#7)')]]);
+  expect(await detail(11)).toEqual([['dependency',expect.stringContaining('GitHub lists no pull request of it')]]);
+  for(const status of [502,200,404]){
+   w.gh.limits.fail={call:`GET /repos/${repo}/pulls?head=`,status,times:1};
+   expect(await detail(8)).toEqual([named,['dependency',expect.stringContaining('GitHub did not say whether another pull request is under its base branch kinetic/task-7')]]);
+  }
+  // Retargeted: only its base's blocker goes; #20 holds it until it merges.
+  w.item(8).pr!.base='main';
+  expect(await w.reads(8,()=>w.sends('edited',8,{changes:{base:{ref:{from:'kinetic/task-7'}}}}))).toBe(1);
+  expect(await detail(8)).toEqual([named]);
+  expect(await w.reads(8,()=>w.merges(20))).toBe(1);
+  expect(w.row(8)).toMatchObject({ready_to_merge:true,blockers:[]});
+  expect(w.told(8).map(e=>e.ready_to_merge)).toEqual([false,true]);
+ }));
+
+test('pr_status: an ordinary base is clear only when GitHub answers with a list; no answer or a malformed one blocks until a later read (#236)',()=>
+ dependents([{n:8,base:'develop'},{n:9}],async w=>{
+  expect(w.row(8)).toEqual({ready_to_merge:true,blockers:[],head:sha(8),waits_on:[]});
+  const lookup=`GET /repos/${repo}/pulls?head=`,read=()=>w.h.hub.prs.get(repo,8,true);
+  const unsure={ready_to_merge:false,base:{ref:'develop',unverified:true},depends_on:[],blockers:[{kind:'dependency',detail:expect.stringContaining('under its base branch develop')}]};
+  for(const status of [502,403,200]){
+   w.gh.limits.fail={call:lookup,status,times:1};
+   expect(await read()).toMatchObject(unsure);
+   expect(await read()).toMatchObject({ready_to_merge:true,blockers:[],base:{ref:'develop'}});
+  }
+  // A list with something else in it.
+  w.gh.pulls.push({repo,number:'x' as any,title:'',head:'develop',base:'main',body:'',html_url:''});
+  expect(await read()).toMatchObject(unsure);
+  // Recorded so, what it waits for is not known: any merge has it read again, until GitHub answers.
+  await w.h.hub.prs.check(repo,8);
+  expect(w.row(8)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(8)});
+  w.gh.pulls.pop();
+  expect(await w.reads(8,()=>w.merges(9))).toBe(1);
+  expect(w.row(8)).toEqual({ready_to_merge:true,blockers:[],head:sha(8),waits_on:[]});
+ }));
+
+test('pr_status: while GitHub does not name the default branch, no base is taken for it (#236)',()=>
+ dependents([{n:8,base:'main'},{n:7,ref:'main',base:'develop'}],async w=>{
+  const read=w.gh.hold(`GET /repos/${repo}/pulls/8/reviews`),status=w.h.hub.prs.get(repo,8,true);
+  await read.reached;
+  // The reviews and the read after them, the repository's.
+  w.gh.limits.fail={call:`GET /repos/${repo}`,status:502,times:2};
+  read.release();
+  expect(await status).toMatchObject({ready_to_merge:false,depends_on:[{number:7,why:'stacked',state:'open'}]});
+ },[],'develop'));
+
+test('pr_status: a stacked base is read beside five named dependencies (#236)',()=>
+ dependents([{n:8,body:'Depends on #21, #22, #23, #24, #25',base:'kinetic/task-7'},{n:7,ref:'kinetic/task-7'},...[21,22,23,24,25].map(n=>({n}))],async w=>{
+  expect(w.row(8).waits_on).toEqual([21,22,23,24,25,7]);
+  for(const n of [21,22,23,24,25])expect(await w.reads(8,()=>w.merges(n))).toBe(1);
+  // The five are merged: its open base still blocks it, and so does the merged one.
+  expect(w.row(8)).toMatchObject({ready_to_merge:false,blockers:['dependency'],waits_on:[7]});
+  expect(await w.reads(8,()=>w.merges(7))).toBe(1);
+  expect(w.row(8)).toMatchObject({ready_to_merge:false,blockers:['dependency'],waits_on:[]});
+  expect((await w.h.hub.prs.get(repo,8,true)).blockers).toEqual([{kind:'dependency',detail:expect.stringContaining('was merged already (#7)')}]);
+ }));
+
+test('pr.status: a row from an older hub that shows a dependency is read once at the next merge (#236)',()=>
+ dependents([{n:5,body:'Depends on #7'},{n:6,body:'Depends on #20'},{n:7},{n:9},{n:12},{n:20},{n:13,body:'Depends on #20'}],async w=>{
+  w.item(13).state='closed';
+  await w.h.hub.prs.check(repo,13);
+  for(const n of [5,6,12,13])w.legacy(n);
+  // #7 merged while that hub ran: it is known only by reading.
+  w.item(7).state='closed';w.item(7).pr!.merged=true;
+  expect(await w.reads([5,6,12,13],()=>w.merges(9))).toEqual([1,1,0,0]);
+  expect(w.row(5)).toEqual({ready_to_merge:true,blockers:[],head:sha(5),waits_on:[]});
+  expect(w.told(5)).toHaveLength(2);
+  // The same status told: what it waits for is recorded without an event.
+  expect(w.row(6)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(6),waits_on:[20]});
+  expect(w.told(6)).toHaveLength(1);
+  expect(await w.reads([5,6,13],()=>w.merges(12))).toEqual([0,0,0]);
+ }));
+
+test('pr.status: a merge refreshes at most 20 dependents, those that name it before older rows, and logs the others (#236)',()=>{
+ const deps=Array.from({length:22},(_,i)=>30+i),old=60;
+ return dependents([{n:7},...deps.map(n=>({n,body:'Depends on #7'})),{n:old,body:'Depends on #7'}],async w=>{
+  w.legacy(old);
+  // One of those left out is being checked, having read #7 open: it gets no read past the limit either.
+  const held=w.gh.hold('POST /graphql'),check=w.h.hub.prs.check(repo,30);
+  await held.reached;
+  const reads=await w.reads([...deps,old],async()=>{await w.merges(7);await w.tick();held.release();await check}) as number[];
+  expect(reads).toEqual([0,0,...Array(20).fill(1),0]);
+  expect(w.logs.filter(e=>e.left_out)).toEqual([{level:'warn',job:'pr-status',repo,number:7,limit:20,left_out:[31,30,old]}]);
+  expect(deps.map(n=>w.row(n).ready_to_merge)).toEqual([false,false,...Array(20).fill(true)]);
+ });
 });

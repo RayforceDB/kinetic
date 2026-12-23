@@ -445,13 +445,13 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // What people may change while GitHub is read (#174): the setting, the project's pause, a hold.
   const allowed=()=>on()&&!held(s.repo,number);
   // Only Kinetic's own pull requests (opened by its App from a kinetic/task-N branch), ready, not held (nor since that read).
-  if(!s.kinetic||!s.ready_to_merge||s.state!=='open'||s.held||!allowed()||!s.author?.endsWith('[bot]')||!s.head.sha)return;
+  if(!s.kinetic||!s.ready_to_merge||s.state!=='open'||s.held||!allowed()||!s.author?.endsWith('[bot]')||!s.head.sha||!s.base.ref)return;
   const subject=`${s.repo}#${number}`,head=s.head.sha;
   if(eventsOf('action.automerge',subject).some(e=>e.data.head===head))return;
   // Whether the merge was still allowed as its request was about to be sent; unset while that is not reached.
   let asked:boolean|undefined;
   try{
-   const done=await o.items.merge(s.repo,number,{sha:head,beforeMerge(){if(!(asked=allowed()))throw Error('Auto-merge was stopped')}});
+   const done=await o.items.merge(s.repo,number,{sha:head,observedBase:s.base.ref,beforeMerge(){if(!(asked=allowed()))throw Error('Auto-merge was stopped')}});
    const notRun=s.checks.not_run;
    store.write(emit=>{
     emit('action.automerge',subject,{repo:s.repo,number,kind:'pr',head,method:done.method,sha:done.sha,...notRun.length?{not_run:notRun}:{},by:hub},false);
@@ -462,8 +462,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // Stopped before GitHub was asked: no attempt at this head, and the next change to ready starts again.
    if(!(asked??allowed()))return;
    const error=String((e as Error)?.message??e).slice(0,300);
-   // GitHub did not say whether the base is still on the target, or the target changed meanwhile (#176): no attempt at
-   // this head either, and the lead is told.
+   // GitHub did not say whether the base is still on the target or what the target is now, or the target changed since the
+   // status was read (#176, #236): no attempt at this head either, and the lead is told.
    if(e instanceof ItemsError&&e.unchecked){
     const room=itemRoom(s.repo,number);
     store.write(emit=>{

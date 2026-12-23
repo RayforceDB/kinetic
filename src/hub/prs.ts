@@ -19,7 +19,7 @@ import {notRunAt,type Ci} from './pull-rounds';
 // is another pull request's branch), and from all of it the blockers and whether it is ready to merge.
 // Read through the App on demand and kept for a few seconds. When what blocks a pull request Kinetic
 // works on changes, a private pr.status event says so (topic items), so the lead is woken by the
-// change instead of asking again.
+// change instead of asking again. When a pull request merges, those recorded as waiting for it are checked again too.
 //
 // pr.status   subject OWNER/REPO#N, data {repo, number, url, title, head, kinetic, task?, ready_to_merge,
 //             blockers, was: {ready_to_merge, blockers, head}|null, added, removed, not_run?}
@@ -42,7 +42,8 @@ export type Hold={by:string,by_kind:'lead'|'operator'|'maintainer',why:string,at
 export type Attention={kind:'comment'|'review',author:string,state?:string,at:number|null,url:string|null,text:string,note?:string};
 export type RoleResult={writer_credit_at?:string,role:string,task:string,state:string,verdict:string|null,by:string|null,ref:string,current:boolean,stale:boolean,url:string|null};
 export type PrStatus={repo:string,number:number,url:string,title:string,state:'open'|'closed'|'merged',draft:boolean,author:string|null,kinetic:boolean,
- result_of?:{task:string,number:number,kind:string,role:string},head:{sha:string|null,ref:string|null},base:{ref:string|null},labels:string[],
+ // base.unverified: GitHub did not say whether another pull request is under the base branch.
+ result_of?:{task:string,number:number,kind:string,role:string},head:{sha:string|null,ref:string|null},base:{ref:string|null,unverified?:true},labels:string[],
  linked_issues:number[],depends_on:{number:number,why:'body'|'stacked',state:string,merged:boolean,url:string}[],
  mergeable:boolean|null,mergeable_state:string|null,merge_state_status:string|null,review_decision:string|null,
  checks:{state:string,failing:string[],pending:string[],required:string[]|null,not_run:string[]},
@@ -63,7 +64,11 @@ const mergeableStates=['clean','has_hooks','unstable'];
 const blockingStates:Record<string,Blocker['kind'][]>={blocked:['review-required','changes-requested','checks-failing','checks-pending','draft'],behind:[],dirty:['conflicts'],draft:['draft']};
 // A merge state GitHub gave, in REST's lower case; null when it gave none or has not worked it out.
 const knownState=(v:unknown)=>typeof v==='string'&&v.toLowerCase()!=='unknown'?v.toLowerCase():null;
+// A branch Kinetic pushed for a task: once its pull request is merged, nothing carries what is merged into it any further.
+const taskBranch=/^kinetic\/task-\d+$/;
 const ttlMs=15_000;
+// The most dependents one merge refreshes.
+const dependentsMax=20;
 // A person's write access to a repository, as GitHub answers it, kept this long (a failed answer, shorter).
 const permissionMs=5*60_000,permissionErrorMs=15_000;
 const loginPattern=/^[A-Za-z0-9-]{1,39}$/;
@@ -128,11 +133,12 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   return value;
  }
 
- async function defaultBranch(repo:string){
+ // Null while GitHub does not say: then no base is taken for it.
+ async function defaultBranch(repo:string):Promise<string|null>{
   const d=defaults.get(repo.toLowerCase());
   if(d&&store.now()-d.at<600_000)return d.branch;
-  const info=record(await get(repo,''));
-  const branch=typeof info?.default_branch==='string'?info.default_branch:'main';
+  const branch=record(await get(repo,''))?.default_branch;
+  if(typeof branch!=='string')return null;
   defaults.set(repo.toLowerCase(),{at:store.now(),branch});
   return branch;
  }
@@ -149,7 +155,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const url=typeof pr.html_url==='string'?pr.html_url:`https://github.com/${repo}/pull/${number}`;
   // Kinetic's part: the task whose result this pull request is, and the tasks on it.
   const origin=coord.tasksForPull(repo,number)[0]??null;
-  const ownBranch=typeof pr.head?.ref==='string'&&/^kinetic\/task-\d+$/.test(pr.head.ref);
+  const ownBranch=typeof pr.head?.ref==='string'&&taskBranch.test(pr.head.ref);
   const kinetic=!!origin||ownBranch;
   const tasks=db.find<Task>('task',{repo:ci(repo),number,kind:'pr',parent:null},{order:'id'});
   // A pushed correction earns credit only for the attempt that made it: a task reopened and finished
@@ -188,17 +194,23 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   // Stacked: the pull request whose head is this one's base branch. The branch goes into the query as
   // is (a '/' as in kinetic/task-N is fine there; the App's path check refuses any '%'), so a branch with
   // characters that would need encoding is not asked about, and blocks as a dependency of unknown state.
-  let unknownBase:string|null=null;
+  // Only a list GitHub gave says there is none: no answer, or another one, leaves the base unverified, and blocks too.
+  let unknownBase:string|null=null,unverified=false,noPull=false;
   if(baseRef&&state==='open'&&baseRef!==await defaultBranch(repo)){
    if(/^[A-Za-z0-9._/-]+$/.test(baseRef)){
     const owner=repo.split('/')[0]!;
-    const under=await get(repo,`/pulls?head=${owner}:${baseRef}&state=all&per_page=5`);
-    for(const u of Array.isArray(under)?under:[])if(Number.isSafeInteger(u?.number)&&u.number!==number){deps.set(u.number,'stacked');break}
+    const under=await get(repo,`/pulls?head=${owner}:${baseRef}&state=all&per_page=5`).catch(()=>null);
+    if(!Array.isArray(under)||!under.every(u=>Number.isSafeInteger(u?.number)&&u.number>0))unverified=true;
+    else{
+     const u=under.find(u=>u.number!==number);
+     if(u)deps.set(u.number,'stacked');else noPull=taskBranch.test(baseRef);
+    }
    }else unknownBase=baseRef;
   }
   if(strict&&deps.size>5)throw new ItemsError('unavailable','Cannot verify all dependencies for self-merge');
   const depends_on:PrStatus['depends_on']=[];
-  for(const [n,why] of [...deps].slice(0,5)){
+  // The first five named, and the one under its base always.
+  for(const [n,why] of [...deps].filter(([,why],i)=>i<5||why==='stacked')){
    const d=record(await get(repo,`/pulls/${n}`))??record(await get(repo,`/issues/${n}`));
    const merged=d?.merged===true||!!d?.merged_at||!!d?.pull_request?.merged_at;
    depends_on.push({number:n,why,state:merged?'merged':d?.state==='closed'?'closed':d?'open':'unknown',merged,url:`https://github.com/${repo}/pull/${n}`});
@@ -344,10 +356,15 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(notStarted.length&&state==='open')blockers.push({kind:'missing-role',detail:`the project's rules want ${notStarted.join(', ')} at this head, not done yet`});
   const open=depends_on.filter(d=>!d.merged);
   if(open.length)blockers.push({kind:'dependency',detail:`depends on ${open.map(d=>`#${d.number} (${d.why==='stacked'?'its base branch':'named'}, ${d.state})`).join(', ')}, not merged`});
+  // Merged into a kinetic/task-N branch that is merged itself, its change would go no further: blocked until it has another base.
+  const landed=baseRef&&taskBranch.test(baseRef)?depends_on.find(d=>d.why==='stacked'&&d.merged):undefined;
+  if(landed)blockers.push({kind:'dependency',detail:`its base branch ${baseRef} was merged already (#${landed.number}), so a merge into it would go no further: change its base on GitHub to the branch it is meant for`});
+  if(noPull)blockers.push({kind:'dependency',detail:`its base branch ${baseRef} is a Kinetic task's and GitHub lists no pull request of it, so Kinetic cannot tell whether it was merged: change its base on GitHub to the branch it is meant for`});
+  if(unverified)blockers.push({kind:'dependency',detail:`GitHub did not say whether another pull request is under its base branch ${baseRef}: ask again in a moment`});
   if(unknownBase!==null)blockers.push({kind:'dependency',detail:`its base branch ${JSON.stringify(unknownBase.slice(0,100))} is not the default branch, and Kinetic cannot look up the pull request under it`});
   return {repo,number,url,title:String(pr.title??''),state,draft:pr.draft===true,author:typeof pr.user?.login==='string'?pr.user.login:null,kinetic,
    ...origin?{result_of:{task:String(origin.id),number:origin.number,kind:origin.kind,role:origin.role}}:{},
-   head:{sha:head,ref:typeof pr.head?.ref==='string'?pr.head.ref:null},base:{ref:baseRef},labels,linked_issues:linked,depends_on,
+   head:{sha:head,ref:typeof pr.head?.ref==='string'?pr.head.ref:null},base:{ref:baseRef,...unverified?{unverified}:{}},labels,linked_issues:linked,depends_on,
    mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:typeof pr.mergeable_state==='string'?pr.mergeable_state:null,
    merge_state_status:mergeStateStatus,review_decision:reviewDecision,
    checks:gate?{state:gate.failing.length?'failure':gate.pending.length?'pending':gate.checks.runs.length?'success':'none',failing:gate.failing,pending:gate.pending,required:gate.required,not_run:notRun}
@@ -408,8 +425,13 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  // What it last told of a pull request (its blockers' kinds, at that head), or null.
  const told=(repo:string,number:number)=>{
   const r=db.get<{status:string}>('pr_state',{repo:repo.toLowerCase(),number},{cols:['status']});
-  try{return r?JSON.parse(r.status) as {ready_to_merge:boolean,blockers:string[],head:string|null}:null}catch{return null}
+  return r?parseTold(r.status):null;
  };
+ // waits_on: the pull requests it depends on that were not merged when it was last checked, so that the merge of one checks it
+ // again; it is told to no one. None in a row an older hub wrote, or while its base is unverified: what it waits for is not known.
+ type Told={ready_to_merge:boolean,blockers:string[],head:string|null,waits_on?:number[]};
+ const parseTold=(status:string)=>{try{return JSON.parse(status) as Told}catch{return null}};
+ const waitsOn=(s:PrStatus)=>s.state!=='open'?[]:s.base.unverified?undefined:s.depends_on.filter(d=>!d.merged).map(d=>d.number);
  // Checks of one pull request can overlap (each reads GitHub afresh) and finish out of order: one that
  // started earlier but finishes after a newer one has settled reads an older state, and must neither
  // write it nor announce it (#95). Each check takes a number when it starts; a pull request's `settled`
@@ -421,6 +443,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  let started=0;
  type Order={running:number,settled:number,newest?:PrStatus};
  const order=new Map<string,Order>();
+ // The checks reading now, each with the merges webhooks told of since it started: what refreshes a dependent of each.
+ const reading=new Set<{k:string,merged:Map<number,(dependent:number)=>void>}>();
  // The checks running now, to wait for (tests, which cannot otherwise see a check soon() started end).
  const runs=new Set<Promise<unknown>>();
  async function idle(){while(runs.size)await Promise.allSettled([...runs])}
@@ -431,13 +455,18 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  function observe(repo:string,number:number){
   const k=key(repo,number),seq=++started;
   const o:Order=order.get(k)??{running:0,settled:0};
-  o.running++;order.set(k,o);
+  const me={k,merged:new Map<number,(dependent:number)=>void>()};
+  o.running++;order.set(k,o);reading.add(me);
   const run=status(repo,number,true).then(s=>{
    const told=settle(o,seq,s);
-   if(o.settled===seq)o.newest=s;
+   if(o.settled===seq){
+    o.newest=s;
+    // It may have read a prerequisite before the merge whose webhook came meanwhile: one more check, started after it.
+    for(const n of waitsOn(s)??me.merged.keys())me.merged.get(n)?.(number);
+   }
    return {told,status:o.newest??s};
   });
-  const done=()=>{if(--o.running===0)order.delete(k);runs.delete(run)};
+  const done=()=>{if(--o.running===0)order.delete(k);reading.delete(me);runs.delete(run)};
   runs.add(run);run.then(done,done);
   return run;
  }
@@ -445,13 +474,18 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  function settle(o:{settled:number},seq:number,s:PrStatus){
   if(seq<o.settled)return null;
   const now={ready_to_merge:s.ready_to_merge,blockers:[...new Set<string>(s.blockers.map(b=>b.kind))].sort(),head:s.head.sha};
-  const was=told(s.repo,s.number);
-  if(was&&JSON.stringify(was)===JSON.stringify(now)){o.settled=seq;return null}
+  const last=told(s.repo,s.number),was=last&&{ready_to_merge:last.ready_to_merge,blockers:last.blockers,head:last.head};
+  const waits=waitsOn(s),status=JSON.stringify({...now,...waits?{waits_on:waits}:{}});
+  if(was&&JSON.stringify(was)===JSON.stringify(now)){
+   // What it waits for is kept without a word: nothing told of it changed.
+   if(JSON.stringify(last.waits_on)!==JSON.stringify(waits))store.write(()=>db.update('pr_state',{repo:s.repo.toLowerCase(),number:s.number},{status}));
+   o.settled=seq;return null;
+  }
   // A pull request first seen closed has nothing to say.
   if(!was&&s.state!=='open'){o.settled=seq;return null}
   const number=s.number;
   const e=store.write((emit:Emit)=>{
-   db.upsert('pr_state',{repo:s.repo.toLowerCase(),number,status:JSON.stringify(now),updated_at:store.now()},['status','updated_at']);
+   db.upsert('pr_state',{repo:s.repo.toLowerCase(),number,status,updated_at:store.now()},['status','updated_at']);
    const told=emit('pr.status',`${s.repo}#${number}`,{repo:s.repo,number,url:s.url,title:s.title,head:s.head.sha,kinetic:s.kinetic,...s.result_of?{task:s.result_of.task}:{},
     ready_to_merge:s.ready_to_merge,blockers:s.blockers,was:was?{ready_to_merge:was.ready_to_merge,blockers:was.blockers,head:was.head}:null,
     added:now.blockers.filter(k=>!was?.blockers.includes(k)),removed:(was?.blockers??[]).filter(k=>!now.blockers.includes(k)),...s.checks.not_run.length?{not_run:s.checks.not_run}:{}},false);
@@ -480,6 +514,27 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   (t as {unref?:()=>void}).unref?.();
   timers.set(k,t);
  }
+ // Pull request n merged, first heard of: the recorded pull requests that wait for it are checked again, once each and at
+ // most dependentsMax of them; then those of which it is not known what they wait for. A check of one that began before
+ // this and read n as not merged has one more after it (observe), within the same limit.
+ function merged(repo:string,n:number){
+  const seen=new Set<number>(),warn=(left_out:number[])=>log({level:'warn',job:'pr-status',repo,number:n,limit:dependentsMax,left_out});
+  // False when the limit leaves it out.
+  const refresh=(dependent:number)=>{
+   if(seen.has(dependent)||dependent===n)return true;
+   seen.add(dependent);
+   if(seen.size>dependentsMax)return false;
+   soon(repo,dependent);
+   return true;
+  };
+  const rows=db.find<{number:number,status:string}>('pr_state',{repo:repo.toLowerCase()},{order:[['number','desc']],cols:['number','status']}).map(r=>({number:r.number,...parseTold(r.status)}));
+  const left=[...rows.filter(r=>r.waits_on?.includes(n)),
+   ...rows.filter(r=>r.blockers&&!r.waits_on&&r.blockers.includes('dependency')&&!r.blockers.includes('closed'))].map(r=>r.number).filter(d=>!refresh(d));
+  if(left.length)warn(left);
+  for(const x of reading)if(x.k.startsWith(`${repo.toLowerCase()}#`))x.merged.set(n,d=>{if(!refresh(d))warn([d])});
+ }
+ // A pull request merges once: a webhook sent again finds the event of the first.
+ const mergedBefore=(e:HubEvent)=>db.find<{seq:number,data:string}>('event',{type:'item.closed',subject:e.subject},{cols:['seq','data']}).some(x=>x.seq<e.seq&&JSON.parse(x.data).merged===true);
  // Whether Kinetic has a part in this pull request: then its changes are worth telling.
  const involved=(repo:string,number:number)=>!!heldRow(repo,number)||db.exists('task',{repo:ci(repo),number,kind:'pr',parent:null})
   ||coord.tasksForPull(repo,number).length>0||db.exists('pr_state',{repo:repo.toLowerCase(),number});
@@ -498,6 +553,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
     if(own&&own.number!==at?.number)soon(own.repo,own.number);
    }
   }
+  if(e.type==='item.closed'&&e.data?.kind==='pr'&&e.data.merged===true&&!mergedBefore(e))merged(e.data.repo,e.data.number);
   if(at&&typeof at.repo==='string'&&involved(at.repo,at.number))soon(at.repo,at.number);
  });
 

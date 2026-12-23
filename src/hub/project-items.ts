@@ -407,8 +407,9 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   // (the base branch's required ones when GitHub says which) fail or have not finished. A branch Kinetic
   // pushed for a task (kinetic/task-N) is deleted once merged. An issue proposal of Kinetic's whose base is no longer on
   // the target branch, or cannot be proved, is refused, with force too (ancestry.ts). beforeMerge throws to refuse at the last moment:
-  // nothing is awaited between it and the merge request.
-  async merge(repo:string,number:number,o:{method?:string,sha?:string,title?:string,message?:string,force?:boolean,base?:string,author?:string,expectedChecks?:string[],beforeMerge?:()=>void}={}){
+  // nothing is awaited between it and the merge request. observedBase: the base branch the caller decided on (auto-merge): another
+  // one, now or as last read before the request, is refused as unchecked (#236).
+  async merge(repo:string,number:number,o:{method?:string,sha?:string,title?:string,message?:string,force?:boolean,base?:string,observedBase?:string,author?:string,expectedChecks?:string[],beforeMerge?:()=>void}={}){
    const p=project(repo);
    need();
    const full=p.full_name,inst=p.installation_id;
@@ -420,6 +421,8 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(pr.merged===true)throw new ItemsError('invalid',`${full}#${number} is already merged`);
    if(pr.state!=='open')throw new ItemsError('invalid',`${full}#${number} is closed`);
    if(pr.draft===true)throw new ItemsError('invalid',`${full}#${number} is a draft: mark it ready for review first`);
+   const moved=(to:any)=>new ItemsError('unavailable',`${full}#${number} was not merged: its target changed from ${o.observedBase??pr.base?.ref} to ${to?.base?.ref} while it was checked. Look at it and merge it again`,true);
+   if(o.observedBase!==undefined&&pr.base?.ref!==o.observedBase)throw moved(pr);
    const head=typeof pr.head?.sha==='string'?pr.head.sha:null;
    if(o.sha!==undefined&&head!==o.sha)throw new ItemsError('invalid',`${full}#${number} moved: its head is ${head}, not ${o.sha}`);
    if(pr.mergeable===false)throw new ItemsError('invalid',`${full}#${number} cannot be merged: ${pr.mergeable_state==='dirty'?'it conflicts with its base branch (item_update_branch cannot fix conflicts; an agent must)':`GitHub says ${pr.mergeable_state??'not mergeable'}`}`);
@@ -443,9 +446,9 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     throw new ItemsError(busy?'unavailable':'invalid',`${full}#${number} was not merged: ${e.message}`,busy);
    }
    // Retargeted since: neither its checks nor its bases were read for the branch it would merge into (#176).
-   if(proposal){
+   if(proposal||o.observedBase!==undefined){
     const now=await pull(inst,full,number).catch(e=>{throw new ItemsError('unavailable',`${full}#${number} was not merged: could not check that its target is still ${pr.base?.ref} (${String((e as Error)?.message??e).slice(0,100)}). Try again at the same head`,true)});
-    if(now.base?.ref!==pr.base?.ref)throw new ItemsError('unavailable',`${full}#${number} was not merged: its target changed from ${pr.base?.ref} to ${now.base?.ref} while it was checked. Look at it and merge it again`,true);
+    if(now.base?.ref!==pr.base?.ref)throw moved(now);
    }
    // Re-read after the gate's network calls; beforeMerge then checks local authority as the PUT is sent.
    if(o.base!==undefined){
