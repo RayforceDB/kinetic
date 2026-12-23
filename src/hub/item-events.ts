@@ -126,6 +126,9 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  // Whether the merge of a pull request was told already.
  const mergeTold=(repo:string,number:number)=>db.find<{data:string}>('event',{type:'item.closed',subject:ci(`${repo}#${number}`)},{cols:['data']})
   .some(e=>{const d=JSON.parse(e.data);return d.kind==='pr'&&d.merged===true});
+ // Whether the opening of a pull request was told (a reopening is not it): its `opened` webhook came in order.
+ const openingTold=(repo:string,number:number)=>db.find<{data:string}>('event',{type:'item.opened',subject:ci(`${repo}#${number}`)},{cols:['data']})
+  .some(e=>{const d=JSON.parse(e.data);return d.kind==='pr'&&d.action==='opened'});
  // Tells that an item was closed, and what that means for the tasks of a pull request. s: the item as the event carries it.
  function closed(emit:Emit,s:ItemSummary,p:Record<string,any>,i:Record<string,any>){
   const by=login(p.sender);
@@ -162,6 +165,8 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
      return 'stale';
     }
    }
+   // Sent again after a newer comment, which times only the metadata (keep): the opening was told, and is not again.
+   if(action==='opened'&&at!==null&&at<(before?.meta_at??0)&&openingTold(repo,i.number))return 'stale';
   }
   const given=kind==='pr'&&typeof i.head?.sha==='string'?i.head.sha:null;
   // An older webhook's event carries what the hub knows (title, labels, draft, state, merged), not its own.
@@ -302,6 +307,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    });
   },
   known,
+  openingTold,
   // An older API snapshot cannot establish a label removal or closure either.
   // As in keep(strict), a tie cannot move a webhook's head backwards.
   outdated(repo:string,pr:Record<string,any>){
