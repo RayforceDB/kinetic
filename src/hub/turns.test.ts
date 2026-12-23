@@ -1,6 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createToken,revokeToken} from './tokens';
 import {askAgainMs} from './turns';
+import {gt} from './rdb';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
 
 // The lead's turn (turns.ts, capacity.ts; HUB.md, The lead's turn). Offline: a fake GitHub, a lead on the bus.
@@ -172,14 +173,27 @@ test('without a lead the hub does not wait: no lead token, or one whose lead has
 const person=(h:StartedHub,n:number,text:string)=>h.hub.store.write(emit=>emit('room.message',`#octo/project/${n}`,{from:{kind:'person',login:'erin'},kind:'message',text,mentions:[]},true));
 
 test('on a hub where nothing else happens: a deferral ends at its time, a person\'s word in the room is heard, and a lead that comes back is asked',async()=>{
- const {gh,h,issue,decide,token,lead}=await world({graceMs:60});
+ // The hub's clock stands still until the deferral is over: however long the machine stalls, its time comes only when told.
+ let still:number|null=Date.now();
+ const {gh,h,issue,decide,token,lead,pass}=await world({graceMs:60},{now:()=>still??Date.now()});
  try{
   issue(1,'Crash');
   await h.hub.start();h.hub.projects.autofill(repo,false);await node(h,1);
   await until(()=>asks(h).length===1);
-  await decide({number:1,decision:'defer',until:[new Date(Date.now()+700).toISOString()],why:'In a moment.'});
-  await Bun.sleep(300);expect(asks(h).length).toBe(1);
+  await decide({number:1,decision:'defer',until:[new Date(still+400).toISOString()],why:'In a moment.'});
+  // The watch's next check by itself, once it set the timer for the deferral's end (its others are 10 s and more away).
+  const armed=()=>{const {due,checking}=h.hub.idleWatch.pending(),ms=due-Date.now();return !checking&&ms>100&&ms<=400?due:0};
+  let due=0;
+  await until(()=>(due=armed())>0);
+  const heard=h.hub.store.head();
+  // That timer fires before the time has come by the hub's clock: it looks, does not ask, and sets the timer again.
+  await until(()=>armed()>due);
+  expect(asks(h).length).toBe(1);
+  // The time comes, and nothing else: the timer alone wakes the hub.
+  pass(400);
   await until(()=>asks(h).length===2,2000);
+  expect(h.db.find<{type:string}>('event',{seq:gt(heard)},{order:'seq',cols:['type']}).map(e=>e.type)).toEqual(['hub.underused']);
+  still=null;
   expect(asks(h)[1].top[0].was).toMatchObject({decision:'defer',why:'In a moment.'});
   await decide({number:1,decision:'skip',why:'As documented.'});
   await Bun.sleep(100);expect(asks(h).length).toBe(2);

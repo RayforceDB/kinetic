@@ -3529,6 +3529,78 @@ refused for the App's permissions (a denial) is not retried by the release:
 it waits for `draft_publish` as before. One that never failed is published
 by the hub as usual.
 
+A writer at work on the draft, or a newer revision, stops a publication under
+way too (#259), the first one and a later revision's push alike. The hub checks
+both, as they are then, right before each new write for the revision (blobs,
+tree, commit, branch, pull request, ref update). That check is the send
+boundary: it runs once the installation's token is there, with nothing awaited
+between it and the request.
+
+- *Before it*, nothing is sent and nothing more is written for that revision.
+  No try is counted, no failure is recorded or said, an earlier error stays,
+  and no `pending_sha` is kept for a ref update that was not sent. Commits
+  already built stay unreferenced; a branch already made stays without a pull
+  request. (A denial, for the App's permissions, is retired when an explicit
+  retry starts, so it does not come back when that is stopped.)
+- *After it*, the request counts as sent. Its answer is recorded, success or
+  error, as if no writer had started: a pull request or a commit is published
+  at its own revision, an error counts its try. No other write for the revision
+  follows, except that a consolidation whose pull request was accepted still
+  closes the ones it replaces.
+
+`draft_publish` stopped so, or asked for meanwhile, is refused naming the live
+writer or the newer revision. So is `task_republish` of a first publication,
+also with `force`, before its tries are reset. (A draft marked as a
+consolidation since still answers `skipped: consolidation`.) A retry's timer
+and a start write nothing then: they look for a pull request, and a start also
+for a commit, that an earlier try left with its answer lost, and record it. An
+explicit try that was already reading GitHub records it too. With a newer
+revision and nothing found, the older publication is skipped as `superseded`.
+
+When the writer is cancelled, abandoned or ends without a revision, the hub
+publishes the revision it stopped, if it is still ready and the hub publishes
+it by itself, on the branch already made if there is one. A first publication
+that had failed before is tried again as after a release. Otherwise
+`draft_publish` does it.
+
+What goes out is always the revision as its reviews read it: its patch, its
+credit, the `BREAKING CHANGE:` lines of the final message it was made with, and
+the scope it had then (by its paths, that message's `SCOPE:` line and the scope
+its writer was given), never the task that wrote it as it is now: another
+`scope` given to that task afterwards is for what it writes next. A later
+revision's commit follows the scope its pull request was opened with, so one
+that leaves the issue open is not turned into "Fix #N" by it. That task reopened
+(`task_reopen`) is a writer at work on the draft like any other. Once it ends,
+in whatever way, the revision is published as above; another patch it finished
+with is kept on the task and not published. `task_republish` of that task
+publishes the revision too, also when the task ended cancelled or abandoned.
+
+The scope is kept with the revision (`draft_revision.scope`), and so is the
+message once a later result replaces it on the task (`draft_revision.output`).
+A revision an older hub made has neither: its scope is read from its message
+and from what the hub's record says was given by then. If that hub replaced the
+message already, or the record does not tell the scope, nothing is guessed from
+the task as it is now: the publication is refused, saying so, and nothing is
+written. Give a writer (`item_give` `fix`) for a new revision and publish that.
+(On Rayforce `dev`, whose squash message carries every revision's lines, a new
+revision does not bring a lost message back: close and reopen the issue, which
+begins a new draft.) What GitHub
+accepted before is still recorded: a commit as usual, a pull request with the
+scope its description says or, when someone edited that, with whether it still
+closes the issue.
+
+Not covered, and so on hubs before this: a second pull request can open for a
+draft whose first one GitHub accepted, when a newer revision is published
+before the hub knows of the first:
+
+- its answer was lost, and the retry's timer is still to fire;
+- its request is still in flight: the newer revision is written, approved and
+  published with `draft_publish` before GitHub answers. The draft then keeps
+  the second pull request only.
+
+Close the older one by hand. A consolidation's lost pull request is not looked
+for by a timer or a start either: `draft_publish` finds it.
+
 **Reviews of people's pull requests delivered.** When a read role's task on
 a person's pull request (not opened by the App or a bot, not a Kinetic
 branch) finishes at the pull request's current head, the hub posts it there
@@ -3705,7 +3777,8 @@ pull request when the work is ready, and later only ready revisions of it.
   records `pending_sha` or touches the ref: the pull request (still open,
   not merged, still on Kinetic's branch), the branch's head (still the
   head it built on), and the draft's own pins (`pushed_sha`,
-  `pending_sha`, `published_rev` unchanged). A change in any of them is
+  `pending_sha`, `published_rev` unchanged), with no writer at work on the
+  draft and no newer revision. A change in any of them is
   refused as stale (`... while revision N was written: nothing was
   pushed`): no ref update, nothing recorded, and the commit just built is
   left unreferenced. This matters because the ref update uses
@@ -4075,8 +4148,9 @@ the pull request found on its branch, the commit found on the branch
 (`pending_sha`). This holds when the writer finished more than 24 hours ago,
 and also after a lead's retry that followed a recorded denial. The pull request
 of a first publication whose tries are used up is looked for at each start too,
-reading only, also while the draft is held. A consolidation's is left to
-`draft_publish`, since recording it closes the pull requests it replaces.
+reading only, also while the draft is held or a writer is at work on it. A
+consolidation's is left to `draft_publish`, since recording it closes the pull
+requests it replaces.
 
 A first publication that failed belongs to its task's own retries (its timer
 and the start) while they last. The hub starts no second try beside them, at

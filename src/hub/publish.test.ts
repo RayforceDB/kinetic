@@ -146,11 +146,19 @@ test('a retry does not publish a stale result, and resumption at start skips wor
   reset();
   expect(await reason()).toBe('fixed-elsewhere');
   h.db.update('task',{id:other.id},{pull_url:null});
-  // A newer task for the same role is live.
+  // A writer at work on the draft defers it (#259): no skip, no try, the earlier error kept.
   h.db.update('task',{id:other.id},{role:h.db.get('task',{id})!.role});
   reset();
+  const skips=events(h,'task.publish_skipped').length;
+  await h.hub.publish.pending();
+  expect(events(h,'task.publish_skipped')).toHaveLength(skips);
+  expect(h.hub.coord.task(id)).toMatchObject({publish_tries:1,publish_error:'GitHub response 502'});
+  h.db.update('task',{id:other.id},{state:'cancelled'});
+  // A newer task for the same role has published its result.
+  h.db.update('task',{id:other.id},{published_at:5});
+  reset();
   expect(await reason()).toBe('superseded');
-  h.hub.coord.cancel(other.id,'no');
+  h.db.update('task',{id:other.id},{published_at:null});
   // Someone else's pull request says it fixes the issue.
   gh.timelines.set('octo/project#6',[{event:'labeled'},{event:'cross-referenced',source:{issue:{number:80,state:'open',body:'Fixes #6.',html_url:'https://github.com/octo/project/pull/80',pull_request:{merged_at:null},repository:{full_name:'octo/project'}}}}]);
   reset();
@@ -323,7 +331,7 @@ test('a patch with a corrupt binary is refused whole; task_republish later opens
   expect(gh.comments.size).toBe(0);
   // The patch can be applied now (as when a hub that refused it is upgraded); the first try at the pull
   // request fails, the retry it schedules opens it.
-  h.db.update('task',{id},{patch:mixed});
+  h.db.update('draft_revision',{task:id},{patch:mixed});
   gh.limits.fail={call:'POST /repos/octo/project/pulls',status:502,times:1};
   expect(await h.tool(token,'task_republish',{task:String(id)})).toMatchObject({published:false,pull_url:null,error:expect.stringContaining('502'),retrying:true});
   for(let i=0;i<50&&!h.hub.coord.task(id)!.pull_url;i++)await Bun.sleep(10);

@@ -99,11 +99,19 @@ for(const base of ['clean','conflicting'] as const){
    await w.h.hub.prs.check(repo,w.number);
    await settle(w.h);
    expect(w.writers()).toEqual([]);
-   const push=await w.approve();
-   await during();
-   expect(w.writers()).toEqual(writers(w));
-   await push.release();
-   published(w);
+   if(base==='clean'){
+    const push=await w.approve();
+    await during();
+    expect(w.writers()).toEqual([]);
+    await push.release();
+    published(w);
+   }else{
+    // The round to bring it up to its base opens on the approval, while the push still reads GitHub: revision 2 is not
+    // pushed any more (#259).
+    await finish(w.h,w.c,approve);
+    expect(w.gh.calls.filter(c=>c.startsWith(`PATCH ${w.ref}`))).toEqual([]);
+    expect(w.draft()).toMatchObject({published_rev:1,pending_sha:null,pushed_sha:w.first});
+   }
    expect(w.writers()).toEqual(writers(w));
    expect(w.conflicts().map(x=>x[1])).toEqual(base==='clean'?[]:[w.next]);
   }finally{await w.h.stop()}
