@@ -7,7 +7,7 @@ import {applyRepos,dropInstallation,isPaused,listProjects,syncProjects,type Proj
 import {ITEM_EVENTS,itemEvents} from './item-events';
 import type {Store} from './store';
 import {ci,ne,notNull,oneOf} from './rdb';
-import {isReview,type Missed,type Rules,type RuleItem} from './rules';
+import {isReview,type Told,type Rules,type RuleItem} from './rules';
 
 // What GitHub tells the hub: the GitHub App's webhooks, verified with the webhook
 // secret, and one reconciliation pass at start-up. Every issue, pull request,
@@ -125,12 +125,15 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    if(head&&typeof item.head?.sha==='string'&&head!==item.head.sha&&action==='synchronize')
     return `${noted}; older head ${String(item.head.sha).slice(0,12)}, at ${head.slice(0,12)} already`;
   }
-  const ruled=await ruleEvent(kind,action,p,item,repo);
+  // The first `opened`, and the same one sent again, is no news to a lead who decided on the pull request from GitHub's
+  // list: what was decided stands. A later trigger (reopened, ready_for_review, a push, a label) asks no decision.
+  const told=kind==='pr'&&action==='opened'?{decided:(role:string)=>decided(repo,item.number,role)}:undefined;
+  const ruled=await ruleEvent(kind,action,p,item,repo,undefined,told);
   return ruled??'ignored';
  }
  // An `opened` older than what the hub knows of its pull request (`labeled` or a push came first): the item keeps
  // nothing of it, but when the opening was never told, the rules on it were never asked. They are now, by the pull
- // request as the hub knows it (ruleEvent), for the roles it never had (rules.ts, open: missed). Once, whatever
+ // request as the hub knows it (ruleEvent), for the roles it never had (rules.ts, Told: late). Once, whatever
  // came of it: rule.late_opening says it was judged, and sent again it asks nothing, as after an opening that came
  // in order, also when what stood against it is gone. Told at the end, so one the hub died on can be sent again;
  // of two at a time, the first judged ends the other.
@@ -138,7 +141,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const pr=record(p.pull_request)!;
   const subject=`${repo}#${pr.number}`,judged=()=>db.exists('event',{type:'rule.late_opening',subject:ci(subject)});
   if(items.openingTold(repo,pr.number)||judged())return noted;
-  const ruled=await ruleEvent('pr','opened',p,pr,repo,()=>!paused(repo)&&!judged(),{decided:role=>decided(repo,pr.number,role)});
+  const ruled=await ruleEvent('pr','opened',p,pr,repo,()=>!paused(repo)&&!judged(),{decided:role=>decided(repo,pr.number,role),late:true});
   store.write(emit=>{if(!judged())emit('rule.late_opening',subject,{repo,number:pr.number})});
   return ruled?`${noted}; ${ruled}`:noted;
  }
@@ -165,14 +168,14 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  // What the rules of the project open for this webhook (rules.ts). A new head first makes earlier results stale.
  // still: asked after each await, right before anything opens; false opens nothing more (a start-up's
  // replay a webhook has overtaken, missedPush; a project paused or the opening judged meanwhile, missedOpening). Other webhooks pass none.
- // missed: for an opening told late (missedOpening), passed on to rules.fire.
+ // told: for an `opened` webhook, in order or late (missedOpening), passed on to rules.fire.
  // A pull request is judged as the hub knows it now (items.current), not as the payload had it: a webhook
  // delivered late, or a read that raced one, opens nothing its state, draft, labels or base no longer
  // allow, and what it opens is at the known head and base. When it is closed, or its state or base cannot be
  // established, nothing opens, but a push to the head the hub knows still makes results at older heads stale. A label
  // must still be on it, and ready_for_review find it out of draft. All of it is asked again after a rule
  // read its changed files (rules.fire), so what came meanwhile counts too.
- async function ruleEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,given:Record<string,any>,repo:string,still?:()=>boolean,missed?:Missed):Promise<string|null>{
+ async function ruleEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,given:Record<string,any>,repo:string,still?:()=>boolean,told?:Told):Promise<string|null>{
   if(!rules)return null;
   if(kind==='pr'&&action==='synchronize'&&typeof given.head?.sha==='string'&&items.head(repo,given.number)===given.head.sha)rules.headMoved(repo,given.number,given.head.sha);
   const item=kind==='pr'?items.current(repo,given):given;
@@ -189,7 +192,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const now=()=>still&&!still()?null:kind==='pr'?pullNow(repo,given,action,label):o&&ruleItem(kind,item,o);
   const i=now();
   if(!i)return null;
-  const fired=await rules.fire(triggers,i,now,missed);
+  const fired=await rules.fire(triggers,i,now,told);
   return fired.length?`rules ${fired.map(f=>`${f.rule}:${f.opened.join(',')||'-'}`).join(' ')}`:null;
  }
  async function list(inst:number,path:string):Promise<any[]>{

@@ -2859,9 +2859,12 @@ on the lead remembering it. Each entry has four answers:
 
 `backlog_decide {decisions: [{repo, number, decision, until?, why}]}` takes
 up to 30 at once and answers each on its own. A person's word on the item
-ends a deferral too. An entry that comes back says what was decided before
-(`was`); `backlog` counts the decided ones in `excluded.decided` and lists
-them in `decided`. Event `backlog.decided {repo, number, role, decision,
+ends a deferral too. The item's first `opened` webhook is no such word: the
+lead may have decided on it from GitHub's list before that webhook came. Nor
+does it make an item agents already worked on one to look at again, or start
+the lead's time to answer afresh. An entry that comes back says what was
+decided before (`was`); `backlog` counts the decided ones in
+`excluded.decided` and lists them in `decided`. Event `backlog.decided {repo, number, role, decision,
 until, why, by}` (private, topic `capacity`).
 
 A skip keeps the head it was made at: the one the backlog showed the entry
@@ -3219,12 +3222,18 @@ time, or a later comment showed another state), no rule opens anything. A
 `synchronize` to the head the hub knows still marks results at older heads
 stale then, and also when the pull request was closed meanwhile.
 
+A pull request the hub knows only from GitHub's list may be skipped or deferred
+(`backlog_decide`) before its `opened` comes. That webhook, and the same one
+sent again, opens no role whose decision stands at that moment (`rule.fired`
+skips it with `reason: 'decided'`), also when the decision was made while the
+hub read the changed files. The rules' other roles open. `reopened`,
+`ready_for_review`, a push and a label are later triggers and ask no decision.
+
 An `opened` delivered after a newer webhook of its pull request (a `labeled` or
 a push came first) still asks the rules on the opening, when no `opened` came in
 order before it. It is judged the same way, and opens only the roles the pull
-request never had a task of, at any head. A role the lead skipped or deferred
-(`backlog_decide`) stays closed while that decision stands (`rule.fired` skips
-it with `reason: 'decided'`). It is judged once, and a private
+request never had a task of, at any head, except one a standing decision keeps
+closed, as above. It is judged once, and a private
 `rule.late_opening` event says so, whatever came of it: sent again it opens
 nothing, also when it opened nothing before and the label, the pause or the
 lead's decision that kept it from opening is gone. As after an opening that
