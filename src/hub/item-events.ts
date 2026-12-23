@@ -4,7 +4,7 @@ import type {Coordinator,Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
 import {watchesCi} from './registry';
-import {ci} from './rdb';
+import {ci,type Rdb} from './rdb';
 
 // Every issue and pull request of a project, labelled or not, as the lead
 // sees it (HUB.md, The lead). The App's webhooks become private events on the
@@ -49,12 +49,33 @@ export function outcome(r:{pull_url?:unknown,merged_at?:unknown,closed_at?:unkno
   review:(r.review_state as string|null)??null,checks:st?.state??null,failing:st?.failing??[]};
 }
 export type ItemSummary={repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string[],state:'open'|'closed',merged?:boolean,draft?:boolean,url:string};
-const labelsOf=(i:Record<string,any>)=>Array.isArray(i.labels)?i.labels.map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown):n is string=>typeof n==='string').slice(0,30):[];
+// GitHub's own limit for an item: rules look for a pull request's labels here (current), so none may be cut.
+const labelsMax=100;
+const labelsOf=(i:Record<string,any>)=>Array.isArray(i.labels)?i.labels.map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown):n is string=>typeof n==='string').slice(0,labelsMax):[];
 const htmlUrl=(repo:string,kind:'pr'|'issue',number:number,given:unknown)=>typeof given==='string'&&given.startsWith('https://github.com/')?given:`https://github.com/${repo}/${kind==='pr'?'pull':'issues'}/${number}`;
+
+// A pull request as the hub knows it now, for what a webhook or a read of it (pr, already recorded), or a task
+// done on it, may open: its title, labels, draft, state and head from the row, its base from the latest
+// observation. What pr itself says of them no longer counts. null when the state or base cannot be established:
+// the observation conflicts (two of the same second disagree, or one without updated_at came once the pull
+// request had a time), is missing, or does not match the row, or a later comment said another state.
+// A pull request never timed takes pr's base; so does one without an observation when pr is not a payload that may
+// be older than its time but what a task was opened with (opened): no later webhook said another base.
+export function currentPull(db:Rdb,repo:string,pr:Record<string,any>,opened=false):Record<string,any>|null{
+ const row=db.get<{title:string,labels:string,state:string,merged:number,draft:number,head:string|null,head_at:number|null,meta_at:number|null,meta_state:string|null,pr_observation:string|null}>('item',{repo:ci(repo),number:pr.number});
+ if(!row)return pr;
+ const obs=row.pr_observation?JSON.parse(row.pr_observation) as {at:number|null,state:string|null,base:string|null,conflict?:boolean}:null;
+ if(row.meta_state!==null&&row.meta_state!==row.state)return null;
+ const timed=(obs?.at??row.head_at??row.meta_at)!==null&&!(opened&&!obs);
+ if(timed&&(!obs||obs.conflict||obs.state!==row.state||!obs.base))return null;
+ const base=timed?{...pr.base,ref:obs!.base}:pr.base;
+ return {...pr,title:row.title,labels:(JSON.parse(row.labels) as string[]).map(name=>({name})),draft:row.draft===1,state:row.state,merged:row.merged===1,
+  head:{...pr.head,sha:row.head??pr.head?.sha},base};
+}
 
 export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{}){
  const {db}=store;
- type Row={pr_observation:string|null,repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string,state:string,merged:number,draft:number,url:string,head:string|null,head_at:number|null,checks:string|null};
+ type Row={pr_observation:string|null,repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string,state:string,merged:number,draft:number,url:string,head:string|null,head_at:number|null,meta_at:number|null,meta_state:string|null,checks:string|null};
  const known=(repo:string,number:number)=>db.get<Row>('item',{repo:ci(repo),number});
  const fromRow=(r:Row):ItemSummary=>({repo:r.repo,number:r.number,kind:r.kind,title:r.title,author:r.author,labels:JSON.parse(r.labels),state:r.state==='closed'?'closed':'open',
   ...r.kind==='pr'?{merged:r.merged===1,draft:r.draft===1}:{},url:r.url});
@@ -71,20 +92,32 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  // A pull request's head only moves forward: a head is taken when GitHub's updated_at for it (at) is no
  // older than the one the known head came with. A webhook delivered late, or a read of GitHub that
  // raced a push, never puts back an older head. Equal times keep the order things arrived in, unless
- // strict (a read of the API, which must not undo a webhook of the same second). Returns the head kept.
- function keep(s:ItemSummary,head?:string|null,at?:number|null,strict=false,pr?:Record<string,any>):string|null{
+ // strict (a read of the API, which must not undo a webhook of the same second).
+ // Its title, labels and draft move forward the same way, against the latest time the hub has of it
+ // (stamp): an older webhook or an equal or older read leaves them, and so does one without updated_at
+ // once the pull request has a time. at alone (no pr: a comment's) times the metadata, not the head.
+ // meta_state is the state said with them: a comment never changes the state kept, but one that says
+ // closed keeps an older webhook from opening the pull request again, and rules from trusting it (current).
+ // Returns the head kept, and the item as the hub now has it (what its event carries).
+ function keep(s:ItemSummary,head?:string|null,at?:number|null,strict=false,pr?:Record<string,any>):{head:string|null,s:ItemSummary}{
   const before=known(s.repo,s.number);
-  const t=typeof at==='number'&&Number.isFinite(at)?at:null;
-  const older=!!head&&!!before?.head&&before.head!==head&&t!==null&&before.head_at!==null&&(strict?t<=before.head_at:t<before.head_at);
+  const t=typeof at==='number'&&Number.isFinite(at)?at:null,ht=pr?t:null;
+  const older=!!head&&!!before?.head&&before.head!==head&&ht!==null&&before.head_at!==null&&(strict?ht<=before.head_at:ht<before.head_at);
   const next=older?before!.head:head??before?.head??null;
-  const nextAt=older?before!.head_at:head&&head!==before?.head?t:Math.max(t??0,before?.head_at??0)||null;
+  const nextAt=older?before!.head_at:head&&head!==before?.head?ht:Math.max(ht??0,before?.head_at??0)||null;
   const checks=next&&before?.head&&before.head!==next?null:before?.checks??null;   // a new head starts its checks afresh
   const observation=pr?observePR(before?.pr_observation??null,pr,t,before?.head_at??null):before?.pr_observation??null;
   const previousAt=before?.pr_observation?JSON.parse(before.pr_observation).at:null;
-  const late=!!before&&s.kind==='pr'&&(!pr||t!==null&&t<Math.max(previousAt??0,before.head_at??0));
-  db.upsert('item',{repo:before?.repo??s.repo,number:s.number,kind:s.kind,title:s.title,author:s.author,labels:JSON.stringify(s.labels),pr_observation:observation,state:late?before.state:s.state,merged:late?before.merged:s.merged?1:0,draft:s.draft?1:0,
-   url:s.url,head:next,head_at:nextAt,checks,updated_at:store.now()});
-  return next;
+  const seenAt=Math.max(previousAt??0,before?.head_at??0);
+  const late=!!before&&s.kind==='pr'&&(!pr||t!==null&&(strict?t<=seenAt:t<seenAt));
+  const stamp=before&&s.kind==='pr'?Math.max(previousAt??0,before.head_at??0,before.meta_at??0)||null:null;
+  const stale=stamp!==null&&(t===null||(strict?t<=stamp:t<stamp));
+  const meta=stale?{title:before!.title,labels:JSON.parse(before!.labels) as string[],draft:before!.draft===1}:{title:s.title,labels:s.labels,draft:s.draft};
+  const shut=stale&&t!==null&&before!.state==='closed'&&before!.meta_state==='closed'&&s.state==='open';
+  const state=late||shut?before!.state:s.state,merged=late||shut?before!.merged===1:s.merged===true;
+  db.upsert('item',{repo:before?.repo??s.repo,number:s.number,kind:s.kind,title:meta.title,author:s.author,labels:JSON.stringify(meta.labels),pr_observation:observation,state,merged:merged?1:0,draft:meta.draft?1:0,
+   url:s.url,head:next,head_at:nextAt,checks,meta_at:s.kind==='pr'&&!stale?Math.max(t??0,stamp??0)||null:before?.meta_at??null,meta_state:s.kind==='pr'&&!stale?s.state:before?.meta_state??null,updated_at:store.now()});
+  return {head:next,s:stale?{...s,...meta,state:state==='closed'?'closed':'open',merged}:s};
  }
  const updatedAt=(i:Record<string,any>)=>typeof i.updated_at==='string'?Date.parse(i.updated_at):null;
  const subject=(s:{repo:string,number:number})=>`${s.repo}#${s.number}`;
@@ -110,7 +143,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  function itemChanged(emit:Emit,name:string,action:string,repo:string,p:Record<string,any>){
   const kind=name==='pull_request'?'pr':'issue';
   const i=record(kind==='pr'?p.pull_request:p.issue)!;
-  const s=summary(repo,kind,i);
+  const said=summary(repo,kind,i);
   // A rejected lifecycle observation must not close live work or rewrite result timestamps.
   if(kind==='pr'&&['opened','closed','reopened'].includes(action)){
    const before=known(repo,i.number),at=updatedAt(i);
@@ -131,7 +164,9 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    }
   }
   const given=kind==='pr'&&typeof i.head?.sha==='string'?i.head.sha:null;
-  const head=kind==='pr'?keep(s,given,updatedAt(i),false,i):(keep(s),null);
+  // An older webhook's event carries what the hub knows (title, labels, draft, state, merged), not its own.
+  const kept=kind==='pr'?keep(said,given,updatedAt(i),false,i):keep(said);
+  const s=kept.s,head=kind==='pr'?kept.head:null;
   // A webhook about a head the pull request has moved past says so: what it asks for is at the newer head.
   const older=!!given&&!!head&&given!==head;
   const by=login(p.sender);
@@ -244,8 +279,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
      const i=record(p.issue),c=record(p.comment);
      if(action!=='created'||!i||!c||!posInt(i.number))return 'ignored';
      const kind=i.pull_request?'pr':'issue';
-     const s=summary(repo,kind,i);
-     keep(s);
+     const s=keep(summary(repo,kind,i),null,kind==='pr'?updatedAt(i):null).s;
      emit('item.commented',subject(s),{...s,action,by:login(p.sender),comment:{id:c.id,author:login(c.user),...excerpt(c.body),url:typeof c.html_url==='string'?c.html_url:s.url,
       kinetic:!!app&&record(c.performed_via_github_app)?.id===app.appId}});
      return 'commented';
@@ -253,8 +287,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
     if(name==='pull_request_review'){
      const i=record(p.pull_request),r=record(p.review);
      if(action!=='submitted'||!i||!r||!posInt(i.number))return 'ignored';
-     const s=summary(repo,'pr',i);
-     keep(s,typeof i.head?.sha==='string'?i.head.sha:null,updatedAt(i),false,i);
+     const s=keep(summary(repo,'pr',i),typeof i.head?.sha==='string'?i.head.sha:null,updatedAt(i),false,i).s;
      const review={id:r.id,author:login(r.user),state:String(r.state??'').toLowerCase().slice(0,40),...excerpt(r.body),url:typeof r.html_url==='string'?r.html_url:s.url,
       ...typeof r.commit_id==='string'?{commit:r.commit_id}:{},...record(r.user)?.type==='Bot'||String(login(r.user)??'').endsWith('[bot]')?{bot:true}:{}};
      emit('item.reviewed',subject(s),{...s,action,by:login(p.sender),review});
@@ -291,13 +324,14 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    if(!posInt(pr.number))return null;
    return store.write(emit=>{
     const prior=known(repo,pr.number)?.pr_observation;
-    const head=keep(summary(repo,'pr',pr),typeof pr.head?.sha==='string'?pr.head.sha:null,updatedAt(pr),true,pr);
+    const head=keep(summary(repo,'pr',pr),typeof pr.head?.sha==='string'?pr.head.sha:null,updatedAt(pr),true,pr).head;
     if(known(repo,pr.number)?.pr_observation!==prior)emit('graph.observed',repo+'#'+pr.number,{repo,number:pr.number});
     return head;
    });
   },
   // The head the hub knows a pull request is at, or null.
   head:(repo:string,number:number)=>known(repo,number)?.head??null,
+  current:(repo:string,pr:Record<string,any>)=>currentPull(db,repo,pr),
  };
 }
 export type ItemEvents=ReturnType<typeof itemEvents>;

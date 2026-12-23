@@ -38,6 +38,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   fails, where one with a commit used to finish: clone other repositories
   under `$TMPDIR`, or remove them, move them out or ignore them before the run
   finishes.
+- **Late pull request webhooks no longer undo newer ones or open work the pull
+  request excludes (#242).** A webhook, comment or read of the API older than
+  what the hub knows leaves the title, labels and draft it has, and rules judge
+  a trigger by the pull request as it is now, again after reading its changed
+  files: the label must still be on it, nothing opens on a closed or merged
+  one, and work opens at the known head and base. When the state or base cannot
+  be established, nothing opens. A `task.done` chain follows a retargeted pull
+  request to its new base. `item.*` events carry up to 100 labels (was 30). See
+  HUB.md, *Rules*.
 
 ## 1.11.25
 

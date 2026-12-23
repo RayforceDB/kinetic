@@ -116,17 +116,14 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    return `${noted}; paused`;
   }
   // A webhook GitHub sent before a newer head arrived (delivered late): its head is not the pull
-  // request's any more. A push it reports was already handled; anything else it asks for is done at
-  // the head the hub knows.
-  let it=item;
+  // request's any more. A push it reports was already handled; anything else it asks for is judged by
+  // the pull request as the hub knows it now (ruleEvent), at the head it knows.
   if(kind==='pr'){
    const head=items.head(repo,item.number);
-   if(head&&typeof item.head?.sha==='string'&&head!==item.head.sha){
-    if(action==='synchronize')return `${noted}; older head ${String(item.head.sha).slice(0,12)}, at ${head.slice(0,12)} already`;
-    it={...item,head:{...item.head,sha:head}};
-   }
+   if(head&&typeof item.head?.sha==='string'&&head!==item.head.sha&&action==='synchronize')
+    return `${noted}; older head ${String(item.head.sha).slice(0,12)}, at ${head.slice(0,12)} already`;
   }
-  const ruled=await ruleEvent(kind,action,p,it,repo);
+  const ruled=await ruleEvent(kind,action,p,item,repo);
   return ruled??'ignored';
  }
  // Kinetic's own pull request: on a kinetic/task-N branch of the repository, or one a task's pull_url names.
@@ -139,12 +136,30 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  const ruleItem=(kind:'pr'|'issue',item:Record<string,any>,o:Omit<Opening,'role'>):RuleItem=>({repo:o.repo,kind,number:o.number,head:kind==='pr'?o.ref:null,
   base:kind==='pr'?o.base??null:null,draft:item.draft===true,bot:record(item.user)?.type==='Bot'||String(record(item.user)?.login??'').endsWith('[bot]'),
   labels:labelsOf(item).filter((l:unknown):l is string=>typeof l==='string'),url:typeof item.html_url==='string'?item.html_url:null,opening:o});
+ // An open pull request as the rules see it now (items.current), or null when what asks for work, a webhook's
+ // action or a read of it, may open nothing on it.
+ function pullNow(repo:string,given:Record<string,any>,action='',label:string|null=null):RuleItem|null{
+  const pr=items.current(repo,given);
+  if(!pr||pr.state!=='open')return null;
+  if(action==='labeled'&&label&&!labelsOf(pr).some((l:unknown)=>typeof l==='string'&&l.toLowerCase()===label.toLowerCase()))return null;
+  if(action==='ready_for_review'&&pr.draft===true)return null;
+  const o=pullOpening(repo,pr);
+  return o&&ruleItem('pr',pr,o);
+ }
  // What the rules of the project open for this webhook (rules.ts). A new head first makes earlier results stale.
  // still: asked after each await, right before anything opens; false opens nothing more (a start-up's
  // replay a webhook has overtaken, missedPush). Webhooks pass none.
- async function ruleEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,item:Record<string,any>,repo:string,still?:()=>boolean):Promise<string|null>{
-  if(!rules||item.state!=='open')return null;
-  if(kind==='pr'&&action==='synchronize'&&typeof item.head?.sha==='string')rules.headMoved(repo,item.number,item.head.sha);
+ // A pull request is judged as the hub knows it now (items.current), not as the payload had it: a webhook
+ // delivered late, or a read that raced one, opens nothing its state, draft, labels or base no longer
+ // allow, and what it opens is at the known head and base. When it is closed, or its state or base cannot be
+ // established, nothing opens, but a push to the head the hub knows still makes results at older heads stale. A label
+ // must still be on it, and ready_for_review find it out of draft. All of it is asked again after a rule
+ // read its changed files (rules.fire), so what came meanwhile counts too.
+ async function ruleEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,given:Record<string,any>,repo:string,still?:()=>boolean):Promise<string|null>{
+  if(!rules)return null;
+  if(kind==='pr'&&action==='synchronize'&&typeof given.head?.sha==='string'&&items.head(repo,given.number)===given.head.sha)rules.headMoved(repo,given.number,given.head.sha);
+  const item=kind==='pr'?items.current(repo,given):given;
+  if(item?.state!=='open')return null;
   const label=typeof record(p.label)?.name==='string'?String(p.label.name):null;
   const triggers=kind==='pr'?[
    ...['opened','reopened','ready_for_review'].includes(action)?['pull_request.opened']:[],
@@ -153,9 +168,11 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    ...action==='labeled'&&label?[`pull_request.labeled:${label}`]:[],
   ]:action==='labeled'&&label?[`issue.labeled:${label}`]:[];
   if(!triggers.length||!rules.wants(repo,triggers))return null;
-  const o=kind==='pr'?pullOpening(repo,item):await issueOpening(repo,item,String(record(p.repository)?.default_branch??'main'),record(p.installation)?.id??null);
-  if(!o||(still&&!still()))return null;
-  const fired=await rules.fire(triggers,ruleItem(kind,item,o),still);
+  const o=kind==='pr'?null:await issueOpening(repo,item,String(record(p.repository)?.default_branch??'main'),record(p.installation)?.id??null);
+  const now=()=>still&&!still()?null:kind==='pr'?pullNow(repo,given,action,label):o&&ruleItem(kind,item,o);
+  const i=now();
+  if(!i)return null;
+  const fired=await rules.fire(triggers,i,now);
   return fired.length?`rules ${fired.map(f=>`${f.rule}:${f.opened.join(',')||'-'}`).join(' ')}`:null;
  }
  async function list(inst:number,path:string):Promise<any[]>{
@@ -177,11 +194,12 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const inst=listProjects(db).find(p=>p.fullName.toLowerCase()===repo.toLowerCase())?.installationId;
   if(!inst)return;
   void (async()=>{
-   const pr=record(await app.installationJson(inst,`/repos/${repo}/pulls/${number}`));
-   if(!pr||pr.state!=='open')return;
-   const head=items.observe(repo,pr);
-   const o=pullOpening(repo,head?{...pr,head:{...pr.head,sha:head}}:pr);
-   if(o)await rules.fire(['pull_request.kinetic','pull_request.opened'],ruleItem('pr',pr,o));
+   const read=record(await app.installationJson(inst,`/repos/${repo}/pulls/${number}`));
+   if(!read||read.state!=='open'||!posInt(read.number))return;
+   items.observe(repo,read);
+   // An older read than what the hub knows (a webhook came first) opens nothing the known state, draft or labels exclude.
+   const now=()=>pullNow(repo,read),i=now();
+   if(i)await rules.fire(['pull_request.kinetic','pull_request.opened'],i,now);
   })().catch(err=>log({level:'error',job:'rules',repo,number,error:String((err as Error)?.message??err).slice(0,300)}));
  });
  // A live task's item, asked of GitHub as it is now: {why} ends it, {item} is the item
@@ -256,7 +274,12 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  function seen(repo:string,pr:Record<string,any>):{head:string|null,unordered?:string}{
   const number=pr.number as number,head=String(pr.head.sha),order=items.order(repo,pr),was=items.head(repo,number);
   if(order==='unknown')return {head:was,unordered:`${repo}#${number}: the hub knows head ${was}, GitHub answered ${head}, and nothing says which is newer (updated_at is ${typeof pr.updated_at==='string'?'the same':'missing'})`};
-  if(order!=='newer')return {head:was};
+  if(order!=='newer'){
+   // The same head: read, its state and base are taken where the hub has none it can go by (items.current),
+   // for the chain of the task given (rules.ts, chainItem). What it knows for sure is left to the webhooks.
+   if(order==='same'&&typeof pr.updated_at==='string'&&(!items.known(repo,number)?.pr_observation||!items.current(repo,pr)))items.observe(repo,pr);
+   return {head:was};
+  }
   items.observe(repo,pr);
   rules?.headMoved(repo,number,head);
   // The first sight of a pull request is no push, unless Kinetic worked on it at another head.

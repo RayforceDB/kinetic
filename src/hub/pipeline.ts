@@ -10,7 +10,7 @@ import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import {isPaused} from './registry';
 import {createRoom,itemRoom} from './rooms';
-import {isWriter,type Rules} from './rules';
+import {isWriter,type RuleItem,type Rules} from './rules';
 import type {Conflict,Merged} from './merge3';
 import {settingsOf} from './settings';
 import type {Emit,Store} from './store';
@@ -234,7 +234,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    return;
   }
   if(recovered.unattributed.length)tell(d,rev.n,`The round for revision ${rev.n} of this draft carries the draft's brief without the instructions of task${recovered.unattributed.length===1?'':'s'} ${recovered.unattributed.join(', ')}: ${recovered.unattributed.length===1?'it was':'they were'} opened before the hub kept a draft's brief, and the hub cannot tell which of ${recovered.unattributed.length===1?'its':'their'} instructions are the lead's and which an earlier round's, so it carries none of them (they stay on ${recovered.unattributed.length===1?'that task':'those tasks'}). @lead: if the round's writer needs any of them, give them to it (task_instruct); its later rounds carry them.`,'round-brief-unattributed');
-  const fired=await rules.fire(triggers,{...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,only:!changes}}:{}}},still);
+  const round:RuleItem={...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,only:!changes}}:{}}};
+  const fired=await rules.fire(triggers,round,()=>still()?round:null);
   const opened=fired.flatMap(x=>x.opened.map(Number)).map(t=>coord.task(t)).filter((t):t is Task=>!!t&&isWriter(t.role));
   if(changes&&!opened.length&&fired.some(x=>x.skipped.some(s=>s.reason==='rounds')))
    drafts.ask(draftById(db,d.id)!,`The required reviews of revision ${rev.n} asked for changes, and the built-in pipeline wants a fix round for them.`);

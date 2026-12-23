@@ -9,6 +9,7 @@ import {ruleOff,rulesOffHubWide} from './settings';
 import {catalogRule} from './rule-catalog';
 import {ci,ne,oneOf} from './rdb';
 import {carriedFor,handCarried} from './carried';
+import {currentPull} from './item-events';
 
 // Only a writer can satisfy a rule with its own correction. Whether a role writes is its kind in
 // the catalog (catalog.ts), and for roles outside it the names that meant a writer before (revise,
@@ -312,21 +313,30 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    return [...out].map(([role,rule])=>({role,rule}));
   },
   // Something happened to an item: every rule of its repository listening for one of the triggers opens its roles.
-  // still: asked after each await (the changed files), right before a rule opens; false opens nothing more.
-  async fire(triggers:string[],i:RuleItem,still?:()=>boolean){
+  // now: the item as it is at that moment, asked after each await (the changed files), right before a rule opens;
+  // null opens nothing more. When what the filters look at changed meanwhile, the rule and those that opened
+  // nothing before it are judged again by the item as it is now, and files read for another head or base are read
+  // again; what opens is always the latest item. A head or base that changed and changed back within one read is
+  // not noticed.
+  async fire(triggers:string[],i:RuleItem,now:()=>RuleItem|null=()=>i){
    // A paused project takes in no work, from rules either (HUB.md, Projects on and off).
    if(isPaused(db,i.repo))return [];
    // A draft's pull request: its reviews run on the draft (draft.revised), not on GitHub's heads.
    if(i.kind==='pr'&&draftOfPull(db,i.repo,i.number))triggers=triggers.filter(t=>!t.startsWith('pull_request.')||t.startsWith('pull_request.labeled:'));
    const matching=applying(i.repo).map(r=>({r,on:r.on.find(t=>triggers.includes(t))})).filter((x):x is {r:Rule,on:string}=>!!x.on);
    if(!matching.length)return [];
-   let files:Promise<string[]|null>|null=null;
-   const filesOnce=()=>files??=(i.files?Promise.resolve(i.files):changedFiles(i.repo,i.number));
+   const at=(x:RuleItem)=>JSON.stringify([x.head,x.base]),seen=(x:RuleItem)=>JSON.stringify([x.head,x.base,x.draft,x.labels]);
+   let read:{at:string,files:Promise<string[]|null>}|null=null;
+   const filesOf=(x:RuleItem)=>()=>(read?.at===at(x)?read:read={at:at(x),files:changedFiles(x.repo,x.number)}).files;
    const out:NonNullable<ReturnType<typeof open>>[]=[];
-   for(const {r,on} of matching){
-    if(!await passes(r.when,i,filesOnce))continue;
-    if(still&&!still())break;
-    const fired=store.write(emit=>open(emit,r,on,i));
+   for(let n=0;n<matching.length;){
+    const {r,on}=matching[n]!,judged=i,pass=await passes(r.when,judged,filesOf(judged)),next=now();
+    if(!next)return out;
+    i=next;
+    if(seen(i)!==seen(judged)){n=0;continue}
+    if(!pass){n++;continue}
+    matching.splice(n,1);
+    const fired=store.write(emit=>open(emit,r,on,next));
     if(fired)out.push(fired);
    }
    return out;
@@ -355,19 +365,9 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    if(t.credit_selection!=null||t.parent!==null||t.state!=='done'||t.stale_at!==null)return [];
    const trigger=`task.done:${t.role}`;
    if(!api.wants(t.repo,[trigger]))return [];
-   const item=db.get<{kind:string,author:string|null,labels:string,state:string,draft:number,url:string,head:string|null}>('item',{repo:ci(t.repo),number:t.number});
-   if(item?.state==='closed')return [];
-   let ref=t.ref;
-   if(app&&t.kind==='pr'&&t.patch.trim()&&!t.pull_url&&t.correction!=='skipped'){
-    // Never dispatch against the pre-patch head while publication is pending.
-    // A reviewer must finish a fresh pass before its own chain can continue.
-    if(!item?.head||writerAtHead(t,item.head)!=='pushed')return [];
-    ref=item.head;
-   }
-   const d=t.kind==='issue'?liveDraft(db,t.repo,t.number):null,rev=d?latestRevision(db,d.id):null;
-   return api.fire([trigger],{repo:t.repo,kind:t.kind,number:t.number,head:t.kind==='pr'?ref:null,base:t.base,draft:item?.draft===1,bot:!!item?.author?.endsWith('[bot]'),
-    labels:item?JSON.parse(item.labels):[],url:item?.url??null,...rev?{files:JSON.parse(rev.files) as string[]}:{},
-    opening:{repo:t.repo,kind:t.kind,number:t.number,ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}});
+   const i=chainItem(t);
+   // A push while its changed files are read makes the task stale: nothing follows it.
+   return i?api.fire([trigger],i,()=>{const now=coord.task(t.id);return now&&now.stale_at===null?chainItem(now):null}):[];
   },
   // What an issue's draft is: the item rules see for draft.revised and draft_status.
   draftItem(d:Draft,rev:Revision):Omit<RuleItem,'opening'>&{opening:Omit<Opening,'role'>|null}{
@@ -378,6 +378,28 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     opening:t?{repo:d.repo,kind:'issue',number:d.number,ref:d.base_ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}:null};
   },
  };
+ // What a finished task's chain opens on: its item as the hub knows it now, a pull request with the base it has now
+ // (the task's may be from before a retarget). null: closed, or its state or base cannot be established (currentPull).
+ function chainItem(t:Task):RuleItem|null{
+  const item=db.get<{author:string|null,labels:string,state:string,draft:number,url:string,head:string|null}>('item',{repo:ci(t.repo),number:t.number});
+  if(item?.state==='closed')return null;
+  let ref=t.ref,base=t.base;
+  if(t.kind==='pr'){
+   const pr=currentPull(db,t.repo,{number:t.number,base:{ref:t.base}},true);
+   if(!pr)return null;
+   base=pr.base.ref;
+  }
+  if(app&&t.kind==='pr'&&t.patch.trim()&&!t.pull_url&&t.correction!=='skipped'){
+   // Never dispatch against the pre-patch head while publication is pending.
+   // A reviewer must finish a fresh pass before its own chain can continue.
+   if(!item?.head||writerAtHead(t,item.head)!=='pushed')return null;
+   ref=item.head;
+  }
+  const d=t.kind==='issue'?liveDraft(db,t.repo,t.number):null,rev=d?latestRevision(db,d.id):null;
+  return {repo:t.repo,kind:t.kind,number:t.number,head:t.kind==='pr'?ref:null,base,draft:item?.draft===1,bot:!!item?.author?.endsWith('[bot]'),
+   labels:item?JSON.parse(item.labels):[],url:item?.url??null,...rev?{files:JSON.parse(rev.files) as string[]}:{},
+   opening:{repo:t.repo,kind:t.kind,number:t.number,ref,base,target:t.target===t.base?base:t.target,title:t.title,body:t.body,authorId:t.author_id}};
+ }
  function runChain(t:Task){
   void api.chain(t).catch(err=>log({level:'error',job:'rules',task:t.id,error:String((err as Error)?.message??err).slice(0,300)}));
  }
