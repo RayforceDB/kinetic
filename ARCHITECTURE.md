@@ -325,7 +325,9 @@ socket that misses two pings is closed. A closed socket is the event
   mergeability and dependencies, into blockers and `ready_to_merge`; the last
   status told is kept in `pr_state`, and `pr.status` is written when it
   changes. `pr_state` also keeps the pull requests it waits for
-  (`waits_on`), so the merge of one checks it again. **Metrics**
+  (`waits_on`), so the merge of one checks it again. An event's check
+  that ends with only GitHub's transient blockers standing (or fails) has
+  one follow-up check `recheckMs` later (60 s), never more (#235). **Metrics**
   (`metrics.ts`) are read from tasks, attempts and the event log: merged pull
   requests, lead times between stages, queue wait, rework, waste and cost per
   merged change.

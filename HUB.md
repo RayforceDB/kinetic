@@ -3335,7 +3335,10 @@ pull requests and those with a hold or any other blocker.
 If the fresh status check finds a blocker, the hub records the change in
 `pr.status`, not a merge attempt. Even if only that check saw the blocker,
 a later change back to ready can start auto-merge again at the same head
-(#169). This does not retry an `action.automerge` error at that head.
+(#169). This does not retry an `action.automerge` error at that head. When
+the blocker it saw is only GitHub's own transient one, the follow-up check a
+minute later ([Pull request status](#pull-request-status)) may be that
+change, once per event; auto-merge's read never earns another.
 
 After reading status and again just before sending the merge request, the
 hub checks that auto-merge is still on, the project is active and the pull
@@ -4394,8 +4397,28 @@ and ends after the webhook has one more after it. Those whose last check was by
 a hub before this, or could not verify the base branch, are checked at the next
 merge in the project, whichever it is, as it is not known what they wait for. A
 pull request closed without a merge, and a webhook sent again, check none.
-There is no polling: a merge whose webhook the hub missed, or a check that
-fails, leaves the status as it was until the next event on that pull request.
+
+GitHub may clear its own block with no webhook to say so (#235). A check that
+an event started (a webhook, a task on it, a hold or its release, the merge
+of a pull request it waits for), or auto-merge's own read after it, that
+ends with nothing standing but `blocked-by-protection` or
+`mergeability-unknown` (an unexplained block, a merge state GitHub has not
+worked out, its REST and GraphQL answers disagreeing or about different
+heads), with or without a hold, or that fails, has one follow-up check 60
+seconds later. That check reads and records like any other, and auto-merge
+after it reads afresh with all its guards; it never has a follow-up of its
+own, and auto-merge's read may use the event's follow-up but never earns
+one. Events within the few seconds before a check share it and its one
+follow-up; a new event replaces a follow-up not yet run with its own check.
+A closed pull request, or one with any other blocker (a `dependency` on a
+merged `kinetic/task-N` base among them), has none. Read-only calls
+(`pr_status`, `prs_status`, the board, `item_merge`'s gate) record nothing
+and arm nothing.
+
+Otherwise there is no polling. A merge whose webhook the hub missed, a block
+or failure that outlasts the follow-up, and a follow-up still waiting when
+the hub stops or restarts (timers are not kept) leave the status as it was
+until the next event on that pull request.
 
 The event:
 

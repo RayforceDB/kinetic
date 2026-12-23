@@ -41,7 +41,7 @@ import {backlog as makeBacklog} from './backlog';
 import {autofill as makeAutofill} from './autofill';
 import {rules as makeRules} from './rules';
 import {projectItems} from './project-items';
-import {prStatus} from './prs';
+import {prStatus,type Later} from './prs';
 import {metrics as makeMetrics} from './metrics';
 import {retention} from './retention';
 import {drafts as makeDrafts,defaultRounds} from './drafts';
@@ -91,8 +91,9 @@ export type Options={
  releases?:{url?:string,fetch?:typeof fetch,refreshMs?:number,settleMs?:number,current?:string},
  // Waits before each retry of a failed publication (publish.ts, retryDelays).
  publish?:{delays?:number[]},
- // How long after a change a pull request's status is computed again for pr.status (prs.ts).
- prStatus?:{delayMs?:number},
+ // How long after a change a pull request's status is computed again for pr.status (prs.ts), and how long after a check that
+ // ended with only GitHub's transient blockers standing its one follow-up runs (recheckMs, default 60 s; later: the timer of both, for tests).
+ prStatus?:{delayMs?:number,recheckMs?:number,later?:Later},
  // A draft's checks (pull-rounds.ts): a read GitHub failed is asked again once after retryMs; what still could not be read about
  // jobs GitHub never ran is looked at again recheckMs later.
  pullRounds?:{retryMs?:number,recheckMs?:number},
@@ -199,7 +200,7 @@ export function createHub(options:Options){
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
  const items=projectItems(options.db,app,{now,log,coord,seen:(repo,pr)=>github.seen(repo,pr)});
- const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,log});
+ const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,recheckMs:options.prStatus?.recheckMs,later:options.prStatus?.later,log});
  // The real backlog (backlog.ts): what free agents could take, read from the hub, the projects' cached item
  // lists and, for Kinetic's own pull requests, pr_status.
  const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,rounds,log,...options.backlog});

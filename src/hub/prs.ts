@@ -102,9 +102,16 @@ export function dependsOn(body:string|null|undefined,self:number):number[]{
  return [...out].slice(0,10);
 }
 
+// A check to run later, and how to call it off: a timer, unless tests give their own to run it when they choose.
+export type Later=(run:()=>void,ms:number)=>{cancel():void};
+const timer:Later=(run,ms)=>{const t=setTimeout(run,ms);(t as {unref?:()=>void}).unref?.();return {cancel:()=>clearTimeout(t)}};
+// Blockers that are GitHub's own and may clear with no webhook to say so (#235): a block it does not explain, a merge state it has
+// not worked out, its REST and GraphQL answers disagreeing or about different heads (#233).
+const transient=new Set<Blocker['kind']>(['blocked-by-protection','mergeability-unknown']);
+
 export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,rules:Rules|null,
- options:{delayMs?:number,log?:(line:Record<string,unknown>)=>void}={}){
- const {db}=store,log=options.log??(()=>{}),delayMs=options.delayMs??3000;
+ options:{delayMs?:number,recheckMs?:number,later?:Later,log?:(line:Record<string,unknown>)=>void}={}){
+ const {db}=store,log=options.log??(()=>{}),delayMs=options.delayMs??3000,recheckMs=options.recheckMs??60_000,later=options.later??timer;
  const cache=new Map<string,{at:number,value:Promise<PrStatus>}>();
  const defaults=new Map<string,{at:number,branch:string}>();
  const key=(repo:string,n:number)=>`${repo.toLowerCase()}#${n}`;
@@ -420,7 +427,13 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  }
 
  // pr.status: told when a pull request Kinetic has a part in changes its readiness, blockers or head.
- const timers=new Map<string,ReturnType<typeof setTimeout>>();
+ // The check soon() or followUp() will run of a pull request; a new one replaces it.
+ const timers=new Map<string,{cancel():void}>();
+ // The pull requests an event asked to check (soon) whose one follow-up is not spent yet (#235). A check that ends with nothing
+ // but GitHub's own transient blockers (and perhaps a hold) standing, or that fails, spends it: one more check of it recheckMs
+ // later, which grants none. Auto-merge's read may spend it too, never grant it, so a flapping GitHub starts no loop.
+ const allowance=new Set<string>();
+ const warn=(repo:string,number:number)=>(e:unknown)=>log({level:'warn',job:'pr-status',repo,number,error:String((e as Error)?.message??e).slice(0,200)});
  let stopped=false;
  // What it last told of a pull request (its blockers' kinds, at that head), or null.
  const told=(repo:string,number:number)=>{
@@ -463,9 +476,10 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
     o.newest=s;
     // It may have read a prerequisite before the merge whose webhook came meanwhile: one more check, started after it.
     for(const n of waitsOn(s)??me.merged.keys())me.merged.get(n)?.(number);
+    followUp(repo,number,s);
    }
    return {told,status:o.newest??s};
-  });
+  },e=>{followUp(repo,number,null);throw e});
   const done=()=>{if(--o.running===0)order.delete(k);reading.delete(me);runs.delete(run)};
   runs.add(run);run.then(done,done);
   return run;
@@ -509,10 +523,24 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(stopped||!items||!Number.isSafeInteger(number)||number<1)return;
   const k=key(repo,number);
   cache.delete(k);
-  clearTimeout(timers.get(k));
-  const t=setTimeout(()=>{timers.delete(k);void check(repo,number).catch(e=>log({level:'warn',job:'pr-status',repo,number,error:String((e as Error)?.message??e).slice(0,200)}))},delayMs);
-  (t as {unref?:()=>void}).unref?.();
-  timers.set(k,t);
+  timers.get(k)?.cancel();
+  allowance.add(k);
+  timers.set(k,later(()=>{timers.delete(k);void check(repo,number).catch(warn(repo,number))},delayMs));
+ }
+ // A check of it settled with s (null: it failed). With its allowance unspent, nothing but GitHub's own transient blockers
+ // standing (a hold besides them is kept, never cleared by this) and no check of it waiting to run, one more check recheckMs
+ // later: GitHub may clear them with no webhook (#235). It reads and records like any check; what follows a ready one
+ // (auto-merge) reads afresh and keeps its own guards. Closed or merged, it needs none.
+ function followUp(repo:string,number:number,s:PrStatus|null){
+  const k=key(repo,number);
+  if(stopped||!allowance.has(k)||timers.has(k))return;
+  if(s){
+   if(s.state!=='open'){allowance.delete(k);return}
+   const kinds=s.blockers.map(b=>b.kind);
+   if(!kinds.some(x=>transient.has(x))||!kinds.every(x=>transient.has(x)||x==='held'))return;
+  }
+  allowance.delete(k);
+  timers.set(k,later(()=>{timers.delete(k);if(!stopped)void check(repo,number).catch(warn(repo,number))},recheckMs));
  }
  // Pull request n merged, first heard of: the recorded pull requests that wait for it are checked again, once each and at
  // most dependentsMax of them; then those of which it is not known what they wait for. A check of one that began before
@@ -602,7 +630,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   // Bypass the display cache and fail closed on incomplete review or dependency reads.
   forMerge:(repo:string,number:number)=>compute(repo,number,true),
   get:status,list,check,observed,told,idle,hold,release,held:holdOf,
-  stop(){stopped=true;for(const t of timers.values())clearTimeout(t);timers.clear()},
+  stop(){stopped=true;for(const t of timers.values())t.cancel();timers.clear();allowance.clear()},
  };
 }
 export type PrStatusApi=ReturnType<typeof prStatus>;
