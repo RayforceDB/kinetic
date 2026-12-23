@@ -379,3 +379,18 @@ test('a correction of a pull request titled "Fix #6: ..." does not close #6 agai
   expect(h.hub.coord.task(fix)!.scope??null).toBeNull();
  }finally{await h.stop()}
 });
+
+test('a gitlink addition refuses the entire correction before writes',async()=>{
+ const {gh,h,c,branch,head}=await kineticPull();
+ try{
+  const before=gh.calls.length;
+  await label(h,gh,'kinetic:fix');
+  const patch=readme+'diff --git a/vendor/lib b/vendor/lib\nnew file mode 160000\nindex 0000000..1111111\n--- /dev/null\n+++ b/vendor/lib\n@@ -0,0 +1 @@\n+Subproject commit '+'1'.repeat(40)+'\n';
+  const id=await finishNext(c,'Added it.',patch);
+  await h.hub.publish.idle();
+  expect(h.hub.coord.task(id)).toMatchObject({patch,correction:'skipped',correction_sha:null});
+  expect(events(h,'task.publish_skipped')).toContainEqual({subject:String(id),reason:'patch',step:'correction',detail:expect.stringMatching(/Unsupported gitlink.*vendor\/lib/)});
+  expect(gh.refs.get(`${repo} ${branch}`)).toBe(head);
+  expect(gh.calls.slice(before).filter(c=>/^(POST|PATCH|PUT|DELETE) \/repos\//.test(c))).toEqual([]);
+ }finally{await h.stop()}
+});

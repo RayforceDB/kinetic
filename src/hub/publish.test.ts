@@ -793,3 +793,30 @@ test('a writer given on an issue whose draft is published continues the draft: n
   expect(gh.fileAt('octo/project',gh.pulls[0]!.head,'README.md')).toBe('# Project!\n');
  }finally{await h.stop()}
 });
+
+for(const branch of ['absent','before publication','before force'])test(`gitlink deletion refused on moved head; branch: ${branch}`,async()=>{
+ const {gh,head}=world(),h=await startHub({fake:gh});
+ try{
+  await begin(h,gh);
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all'});
+  const a=await c.next('task.assign'),id=Number(a.task);
+  const prepare=()=>{
+   const name=`kinetic/task-${id}`;
+   gh.refs.set(`octo/project ${name}`,head);
+   gh.push('octo/project',name,{'README.md':'unrelated proposal\n'});
+  };
+  if(branch==='before publication')prepare();
+  // As for a non-blob tree entry, the blob reader sees no file on either commit.
+  gh.push('octo/project','main',{'README.md':'unrelated\n'});
+  const patch='diff --git a/vendor/lib b/vendor/lib\ndeleted file mode 160000\nindex 1111111..0000000\n--- a/vendor/lib\n+++ /dev/null\n@@ -1 +0,0 @@\n-Subproject commit '+'1'.repeat(40)+'\n';
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Removed.',patch});
+  await shipDraft(h,id);
+  expect(events(h,'task.publish_skipped')).toEqual([]);
+  expect(h.hub.coord.task(id)).toMatchObject({patch,publish_error:expect.stringMatching(/^Patch rejected: Unsupported gitlink.*vendor\/lib/),pull_url:null});
+  expect(h.db.get('draft_revision',{task:id})).toMatchObject({patch});
+  if(branch==='before force')prepare();
+  expect(await h.hub.publish.republish(id,{force:true})).toMatchObject({published:false,rejected:expect.stringMatching(/Unsupported gitlink.*vendor\/lib/)});
+  expect(gh.calls.filter(c=>/^(POST|PATCH|PUT|DELETE) \/repos\//.test(c))).toEqual([]);
+ }finally{await h.stop()}
+});
