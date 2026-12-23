@@ -3,6 +3,29 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **An untracked Git repository in the workspace no longer blocks checkpoints
+  (#225).** One without a commit made `git add` fail, so no edit beside it was
+  saved; one with a commit went into the patch as a gitlink nobody can fetch.
+  Now every other edit is saved, and the checkpoint, the journal and the next
+  attempt name what was left out, also when the repository took the place of
+  tracked files. A directory whose `.git` names no repository, such as a copied
+  submodule checkout, is saved like any other. A result that lacks one is
+  refused, also after a reassignment or a restart, or from an older node.
+  Removing the repository, or only its `.git`, in the same workspace makes its
+  next capture complete; otherwise give the item again. Tracked submodules and
+  ignored paths are captured as before, but a Git setting
+  (`diff.ignoreSubmodules`, a submodule's `ignore`) no longer hides a
+  submodule's change from the patch, so the hub refuses to publish it instead
+  of publishing the rest without it. See HUB.md, *Nested repositories*.
+- **Migration: update the hub before the nodes.** An older hub ignores what a
+  newer node says it left out, and takes the next attempt's incomplete
+  result. A run that leaves an untracked Git repository in its checkout now
+  fails, where one with a commit used to finish: clone other repositories
+  under `$TMPDIR`, or remove them, move them out or ignore them before the run
+  finishes.
+
 ## 1.11.25
 
 - **A node that reconnects sends what its outbox holds before it says it is

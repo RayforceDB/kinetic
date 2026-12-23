@@ -6,7 +6,7 @@ import {isResources} from '../shared/resources';
 import {createHash} from 'node:crypto';
 import pkg from '../../package.json';
 import {check,EFFORTS,isEffort,isRequires,isTier,limits,MESSAGE_KINDS,REQUIREMENTS,TIERS,type Effort,type TaskAssign,type Tier} from '../shared/bus';
-import {hashToken,parseContext as parseContextOf,parseRequires} from './coordinator';
+import {hashToken,leftOut,parseContext as parseContextOf,parseRequires} from './coordinator';
 import {api as restApi} from './api';
 import {Refused,type Attempt,type Coordinator} from './coordinator';
 import {correctableScopes,correctScope,draftWaive} from './fixed-elsewhere';
@@ -220,7 +220,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   if(!t)throw new ToolError('No such task');
   const attempts=db.find<Record<string,unknown>>('attempt',{task:n},{order:'n',cols:['n','node','login','assigned_at','ended_at','outcome','reason','entries','checkpoint','input_tokens','output_tokens','cost_usd']});
   const children=db.find<{id:number,role:string,title:string,state:string}>('task',{parent:n},{order:'id',cols:['id','role','title','state']});
-  return {...t,requires:parseRequires(t.requires),needs:coord.needs(t),run:coord.runNeeds(t),patch:t.patch.length>200_000?t.patch.slice(0,200_000)+'\n… (truncated)':t.patch,attempts,children,contributors:coord.contributors(n).map(c=>c.login),
+  return {...t,omitted:leftOut(t),requires:parseRequires(t.requires),needs:coord.needs(t),run:coord.runNeeds(t),patch:t.patch.length>200_000?t.patch.slice(0,200_000)+'\n… (truncated)':t.patch,attempts,children,contributors:coord.contributors(n).map(c=>c.login),
    ...withJournal?{journal:coord.context(n)}:{}};
  }
 

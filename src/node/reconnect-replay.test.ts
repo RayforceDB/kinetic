@@ -101,6 +101,36 @@ test('a same-node reconnect sends the queued journal and checkpoint before ready
  }finally{a.close();await h.stop()}
 },30000);
 
+test('a queued partial checkpoint (#225) is an omission of the next attempt, whose queued result is refused; a queued complete one clears its own attempt\'s',async()=>{
+ const {h,events,open,outcome}=await setup(),pair=h.pairNode({login:'contributor',id:77}),a=node(h,pair);
+ const offline=async(id:string,n:number,put:()=>void)=>{a.stop();await until(()=>outcome(id,n)==='lost');put();a.start()};
+ const saved=(id:string)=>h.db.get('task',{id:Number(id)}) as {state:string,patch:string,omitted:string|null};
+ try{
+  a.start();
+  const id=open(3);
+  await until(()=>a.got.length===1);
+  a.box.put('task.checkpoint',{task:id,attempt:1,n:1,patch:patch('one'),omitted:['nested/']});
+  await until(()=>!a.box.size());
+  // Cleaned up while offline: the whole capture is stored before the next attempt is assigned, which lacks nothing.
+  await offline(id,1,()=>a.box.put('task.checkpoint',{task:id,attempt:1,n:2,patch:patch('two')}));
+  await until(()=>a.got.length===2&&!a.box.size());
+  expect(a.got[1]).toMatchObject({attempt:2,patch:patch('two')});expect(a.got[1]!.omitted).toBeUndefined();
+  // A partial capture made while offline: the next attempt has its edits, and is told in its prompt.
+  await offline(id,2,()=>a.box.put('task.checkpoint',{task:id,attempt:2,n:1,patch:patch('three'),omitted:['nested/']}));
+  await until(()=>a.got.length===3&&!a.box.size());
+  expect(a.got[2]).toMatchObject({attempt:3,patch:patch('three'),omitted:['nested/']});
+  expect(buildPrompt(a.got[2]!)).toContain('"nested/" (1 untracked nested Git repository)');
+  // The result it queued offline is refused, the task ends once, and sending the result again changes nothing.
+  const done={task:id,attempt:3,output:'synthetic result',patch:patch('done')};
+  await offline(id,3,()=>{a.box.put('task.checkpoint',{task:id,attempt:3,n:1,patch:patch('done')});a.box.put('task.done',done)});
+  await until(()=>!a.box.size()&&saved(id).state==='abandoned');
+  a.box.put('task.done',done);await until(()=>!a.box.size());await Bun.sleep(50);
+  expect(saved(id)).toMatchObject({state:'abandoned',patch:patch('done'),omitted:expect.stringContaining('nested/')});
+  expect(events('task.done')).toEqual([]);expect(events('task.abandoned',id)).toHaveLength(1);
+  expect(a.got.length).toBe(3);expect(h.db.count('draft_revision')).toBe(0);
+ }finally{a.close();await h.stop()}
+},30000);
+
 test('a result queued before the reconnect is taken while nobody else has the task, and the task is not handed out again',async()=>{
  const {h,events,open,outcome}=await setup(),pair=h.pairNode({login:'contributor',id:77}),a=node(h,pair);
  try{

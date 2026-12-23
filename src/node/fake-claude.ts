@@ -4,7 +4,7 @@
 // · notify, notify-long, notify-correction, notify-error, notify-subtype, two-results (two results, see below)
 // · late-same, late-same-long, late-relax, late-repeat (a review, then a late result with lines of its own, #219)
 // · review-long (a review report longer than the hub takes, ending in VERDICT: changes) · inbox (after its first tool, runs the PostToolUse hook from --settings until it prints a room message, and says what it heard)
-// · steps: FAKE_STEPS is a JSON list of turns, each {path: hex bytes, or {hex, repeat}} written exactly; before turn i>0 it waits
+// · steps: FAKE_STEPS is a JSON list of turns, each {path: hex bytes, or {hex, repeat}} written exactly, a key '$ COMMAND' run with sh; before turn i>0 it waits
 //   for the file FAKE_GO/i (its only other edit is README.md, without a turn); FAKE_HOLD=1 waits to be stopped after the last turn, else it finishes as edit does
 import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -123,6 +123,7 @@ if(mode==='steps'){
  for(const [i,files] of steps.entries()){
   if(i)while(!existsSync(join(process.env.FAKE_GO!,String(i))))await Bun.sleep(20);
   for(const [path,v] of Object.entries(files)){
+   if(path.startsWith('$ ')){const r=Bun.spawnSync(['sh','-ec',path.slice(2)]);if(r.exitCode)throw Error(r.stderr.toString());continue}
    const one=Buffer.from(typeof v==='string'?v:v.hex,'hex');
    writeFileSync(path,typeof v==='string'?one:Buffer.concat(Array(v.repeat).fill(one)));
   }
