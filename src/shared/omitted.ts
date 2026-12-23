@@ -14,7 +14,7 @@ export function omittedText(paths:readonly string[],total?:number):string{
 
 const quoted=(p:string)=>p.startsWith('"')&&p.endsWith('"')&&p.length>1;
 // A path git quoted ("caf\303\251"), as the text it stands for.
-function unquoted(p:string):string{
+export function unquoted(p:string):string{
  if(!quoted(p))return p;
  const out:Buffer[]=[],one:Record<string,string>={a:'\x07',b:'\b',t:'\t',n:'\n',v:'\v',f:'\f',r:'\r'};
  for(const m of p.slice(1,-1).matchAll(/\\([0-7]{3})|\\(.)|([^\\]+)/gs))

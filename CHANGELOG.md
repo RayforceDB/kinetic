@@ -19,6 +19,19 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   (`diff.ignoreSubmodules`, a submodule's `ignore`) no longer hides a
   submodule's change from the patch, so the hub refuses to publish it instead
   of publishing the rest without it. See HUB.md, *Nested repositories*.
+- **A submodule change is no longer lost when another attempt continues the
+  work (#230).** The node unstaged the whole delivered patch, and a
+  submodule's commit, held only in the index, went with it: a bump vanished
+  from the result, a new submodule kept only its `.gitmodules` entry, and a
+  submodule replaced by a directory of ordinary files lost both its removal
+  and the files, so the hub published the rest instead of refusing the patch.
+  Now submodule commits and removals stay staged, and the journal and the
+  prompt name each path with both commits; the rest of the patch is unstaged
+  as before, and nothing is fetched. A submodule change made from another
+  commit than the ref has, or one that cannot be restored, fails the attempt
+  before the agent starts. An attempt that fails or is stopped while its
+  workspace is prepared, on a conflicting patch say, no longer sends a
+  checkpoint of that half-made workspace over the last good one.
 - **Migration: update the hub before the nodes.** An older hub ignores what a
   newer node says it left out, and takes the next attempt's incomplete
   result. A run that leaves an untracked Git repository in its checkout now

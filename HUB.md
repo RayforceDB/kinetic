@@ -1371,6 +1371,17 @@ repository, and nobody else can fetch the commit a gitlink would name. So:
   not hide it from the capture, nor does `ignore = all` in `.gitmodules`, for
   which `git add` itself passes over a submodule from git 2.54 on. Leave a
   submodule change to a person, or keep it out of the task's work.
+- **A submodule change goes on to the next attempt** (#230), as it is
+  in the patch: a writer continuing a draft and every later attempt keep a
+  submodule's new commit, a new submodule's gitlink beside its `.gitmodules`
+  entry, a gitlink in the place of a file, and a submodule's removal with the
+  files that took its place (`git rm lib`, then files in `lib/`). The node
+  does not fetch or check out submodules, so it restores those commits and
+  removals in the index alone (the rest of the patch stays unstaged), and the
+  journal and the prompt name each path with its old and new commit. A change
+  made from another commit than the one the task's ref has there is a
+  conflict: the attempt fails before the agent starts, naming both, as it does
+  when such a change cannot be restored.
 - **A bare repository** (`git init --bare x.git`) is a directory of ordinary
   files to git, and is captured as such, as before.
 - **A result is refused while one is there**, a reading role's report too. The
