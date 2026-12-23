@@ -9,27 +9,31 @@ const repo='octo/project',A='a'.repeat(40),room='#octo/project/27';
 const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
 const questions=(h:StartedHub)=>events(h,'room.message').filter(e=>e.subject===room&&e.kind==='question');
 
-async function world(o:{holdMs?:number,waitMs?:number,mergeWaitMs?:number}={}){
+async function world(o:{holdMs?:number,waitMs?:number,mergeWaitMs?:number,now?:()=>number}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo});
  gh.items.get(repo)!.push({number:27,title:'Parallel joins',labels:[],user:{id:5,login:'erin'},pr:{head:A,headRef:'joins',mergeableState:'clean'}});
  gh.checkRuns.set(A,[{name:'ci',status:'completed',conclusion:'success'}]);
- const h=await startHub({fake:gh,prStatus:{delayMs:0},operators:['boss'],nudges:{holdMs:o.holdMs??40,waitMs:o.waitMs??0,everyMs:3_600_000,...o.mergeWaitMs!==undefined?{mergeWaitMs:o.mergeWaitMs}:{}}});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0},operators:['boss'],...o.now?{now:o.now}:{},nudges:{holdMs:o.holdMs??40,waitMs:o.waitMs??0,everyMs:3_600_000,...o.mergeWaitMs!==undefined?{mergeWaitMs:o.mergeWaitMs}:{}}});
  await h.hub.start();
  gh.permissions.set(`${repo} mia`,'write');
  return {gh,h,lead:createToken(h.db,'morsel',Date.now(),'lead')};
 }
 
 test('a hold that stood for long is asked about: released by a maintainer\'s answer, not by the lead\'s for a hold it did not give, and it holds back no work',async()=>{
- const {h,lead}=await world();
+ // The hub's clock moves only here: how long a step really takes decides nothing.
+ const holdMs=40;let clock=Date.now();
+ const {h,lead}=await world({holdMs,now:()=>clock});
  try{
   const op=createToken(h.db,'ops',Date.now(),'operator');
   await h.tool(op,'pr_hold',{repo,number:27,why:'Waiting for the fix of a reproduced deadlock.'});
-  // Not long enough yet: nothing is asked.
+  // Not long enough yet, by a millisecond: nothing is asked.
+  clock+=holdMs-1;
   h.hub.nudges.holds();
   expect(questions(h)).toEqual([]);
-  await Bun.sleep(50);
+  clock+=1;
   h.hub.nudges.holds();
+  expect(questions(h)).toHaveLength(1);
   const [q]=questions(h);
   expect(q).toMatchObject({about:'hold',mentions:['operators','maintainers'],options:[{label:'Release it'},{label:'Keep it held'}]});
   expect(q.text).toContain('ops (operator) stopped this pull request from being merged');expect(q.text).toContain('What is needed:');
@@ -55,19 +59,31 @@ test('a hold that stood for long is asked about: released by a maintainer\'s ans
 });
 
 test('a hold kept is asked about again a while after the answer',async()=>{
- const {h,lead}=await world();
+ // The hub's clock moves only here: how long a step really takes decides nothing.
+ const holdMs=40;let clock=Date.now();
+ const {h,lead}=await world({holdMs,now:()=>clock});
  try{
   await h.tool(lead,'pr_hold',{repo,number:27,why:'After the release.'});
-  await Bun.sleep(50);
+  clock+=holdMs;
   h.hub.nudges.holds();
+  expect(questions(h)).toHaveLength(1);
   const [q]=questions(h);
+  // Answered more than holdMs after the question: the time runs from the answer, not from the hold or the question.
+  clock+=2*holdMs;
   const boss=await h.board(h.signIn('boss',9));
   await boss.request('room.post',{room,kind:'answer',reply_to:q.seq,text:'Keep it held'});
-  await Bun.sleep(5);
+  h.hub.nudges.holds();
+  expect(questions(h)).toHaveLength(1);
+  // A millisecond before its time: still held, not asked again.
+  clock+=holdMs-1;
   h.hub.nudges.holds();
   expect(questions(h)).toHaveLength(1);
   expect(h.db.exists('pr_hold',{repo,number:27})).toBe(true);
-  await Bun.sleep(50);
+  clock+=1;
+  h.hub.nudges.holds();
+  expect(questions(h)).toHaveLength(2);
+  // Asked again once, while that question is unanswered, however long it stands.
+  clock+=2*holdMs;
   h.hub.nudges.holds();
   expect(questions(h)).toHaveLength(2);
  }finally{await h.stop()}
