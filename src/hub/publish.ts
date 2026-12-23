@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {answerWhy,GitHubError,isTransient,isUnanswered,messageOf,type GitHubApp} from './github-app';
 import {clip,HeldRefused,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,parsePatch,patchContained,PatchError} from './patch';
+import {omittedText,withoutGitlinks} from '../shared/omitted';
 import {references,scopeKey,scopeStored,scopeOf,type Scope} from './scope';
 import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewhere';
 import {linkedIssues} from './prs';
@@ -262,6 +263,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // before: checked right before each write (a first publication's hold, #199); it throws to write nothing more.
  async function commit(t:Task,inst:number,people:{login:string,account:number}[],files:ReturnType<typeof reader>,parent:string,baseTree:string,subject:string,merged?:string,message=commitMessage(t,subject,people),before=()=>{}){
   const repo=t.repo;
+  // A revision or result kept by an older hub: the gitlink of a nested repository is no work anyone can fetch (#225).
+  const links=withoutGitlinks(t.patch).paths;
+  if(links.length)throw new PatchError(`The patch is incomplete, it lacks the files of ${omittedText(links)}`);
   const changes=await applyPatch(t.patch,files(baseTree));
   if(!changes.length)throw new PatchError('The patch changes nothing');
   const items=[];

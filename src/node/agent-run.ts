@@ -1,9 +1,10 @@
 import {checkLabel,indicators,type ResultKind} from './observations';
-import {mkdirSync,mkdtempSync,rmSync,writeFileSync,copyFileSync,existsSync,appendFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync,copyFileSync,existsSync,appendFileSync,lstatSync,readlinkSync} from 'node:fs';
 import {isAbsolute,join} from 'node:path';
-import {isModel,limits,type JournalEntry,type RoomDelivery,type TaskAssign,type TaskDone,type Tier,type Tools,type YieldReason} from '../shared/bus';
+import {isModel,limits,omittedLimits,type JournalEntry,type RoomDelivery,type TaskAssign,type TaskDone,type Tier,type Tools,type YieldReason} from '../shared/bus';
 import type {Method} from './outbox';
 import {renderContext} from '../shared/context';
+import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
 import {agentEnv,agentHome,appliedEffort,harness,stateDir,type AgentName,type Effort,type Signal} from './harness';
 import {inbox as makeInbox,INBOX_ENV,writeHook,type Inbox} from './harness/inbox';
 export {usageTracker} from './harness/claude';
@@ -86,6 +87,39 @@ function headerPath(line:Buffer):string|undefined{
  let out='';for(const b of rest)out+=b>=0x20&&b<0x7f?String.fromCharCode(b):'\\'+b.toString(8).padStart(3,'0');
  return out?(out.length>PATH_MAX?out.slice(0,PATH_MAX)+'…':out):undefined;
 }
+// A path git listed, for a message: control and non-ASCII bytes and backslashes escaped (\ooo).
+function shownPath(b:Uint8Array):string{
+ let out='';for(const x of b)out+=x>=0x20&&x<0x7f&&x!==0x5c?String.fromCharCode(x):'\\'+x.toString(8).padStart(3,'0');
+ return out;
+}
+const under=(d:Buffer,name:string|Buffer)=>Buffer.concat([d,Buffer.from('/'),Buffer.from(name)]);
+// Whether git takes a directory for a repository's own: a HEAD that names a ref or a commit, with objects/ and refs/, which a linked worktree has in its commondir.
+function isGitDir(d:Buffer):boolean{
+ try{
+  const head=under(d,'HEAD');
+  // A symbolic link to the branch is the oldest form: before the first commit it leads nowhere.
+  if(!(lstatSync(head).isSymbolicLink()&&readlinkSync(head).startsWith('refs/'))&&!/^(ref:\s*refs\/|[0-9a-f]{40})/.test(readFileSync(head,'latin1')))return false;
+  let common=d;
+  if(existsSync(under(d,'commondir')))common=target(d,readFileSync(under(d,'commondir')));
+  return existsSync(under(common,'objects'))&&existsSync(under(common,'refs'));
+ }catch{return false}
+}
+// The path a file of git's names, from the directory d unless it is absolute.
+function target(d:Buffer,named:Buffer):Buffer{
+ let end=named.length;while(end&&(named[end-1]===0x0a||named[end-1]===0x0d))end--;
+ return named[0]===0x2f?named.subarray(0,end):under(d,named.subarray(0,end));
+}
+// Whether a directory is the top of a Git repository, as git sees it: its .git is one's directory, or a file that names one. A copied submodule checkout has a .git file that names nothing: its files are ordinary ones.
+function isRepository(d:Buffer):boolean{
+ const at=under(d,'.git');
+ try{
+  const s=statSync(at);
+  if(s.isDirectory())return isGitDir(at);
+  if(!s.isFile())return false;
+  const file=readFileSync(at),mark='gitdir: ';
+  return file.subarray(0,mark.length).toString('latin1')===mark&&isGitDir(target(d,file.subarray(mark.length)));
+ }catch{return false}
+}
 /** The patch as text, exactly its bytes; else a Refused naming the first file whose part of the diff is not valid UTF-8. */
 export function patchText(b:Uint8Array):string{
  const strict=()=>new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
@@ -146,7 +180,7 @@ export function toolchainNote(tools?:Tools):string{
  return [[`- **Machine.** You may install anything, with passwordless sudo.${have?` Installed: ${have}.`:''}`,
   'Prefer the project\'s own environment (python3 -m venv or uv in the checkout, npm or bun install, cargo, go mod, mise for another runtime version).',
   'For a Debian package run kinetic-install PACKAGE... (sudo apt-get install that is kept for later tasks); tool caches and user-space installs go to $KINETIC_CACHE and $KINETIC_TOOLS (its bin/ is on PATH; unpack toolchains under $KINETIC_TOOLS/opt) and stay there. Never install into /tmp.'].join(' '),
-  '- **Scratch.** Other tasks run on this machine beside you. Use mktemp -d under "$TMPDIR" (TMPDIR, TMP and TEMP point to your private attempt directory). Absolute /tmp paths are still shared, not redirected. Never use wildcards in shared paths or fixed names like /tmp/w. Limit generated data (check df -h before anything large) and delete only exact paths you created before finishing.',
+  '- **Scratch.** Other tasks run on this machine beside you. Use mktemp -d under "$TMPDIR" (TMPDIR, TMP and TEMP point to your private attempt directory). Absolute /tmp paths are still shared, not redirected. Never use wildcards in shared paths or fixed names like /tmp/w. Limit generated data (check df -h before anything large) and delete only exact paths you created before finishing. Clone or git init other repositories there, never in the checkout: an untracked Git repository nested in it is not saved, and a result with one is refused.',
   '- **Processes.** Keep a handle for each child process you start. Before finishing, use those handles to stop only children you verify still belong to this attempt. Never stop processes by name or pattern. If ownership is uncertain, leave the process alone and report it.'].join('\n');
 }
 
@@ -383,13 +417,13 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  const usage=()=>{const m=models();return {...parser.usage(),...Object.keys(m).length?{models:m}:{},...ran}};
  const tell=()=>o.progress?.({...p});
  let stopping:Stop|null=null,handoffs=new Map<string,string>(),child:Proc|null=null,cli:Proc|null=null,finalizing=false,killer:ReturnType<typeof setTimeout>|undefined;
- let jn=0,cn=0,lastPatch:string|null=null,quota:number|null=null,final:{text:string,error:boolean}|null=null,stderr='';
+ let jn=0,cn=0,lastPatch:string|null=null,lastOmitted='',quota:number|null=null,final:{text:string,error:boolean}|null=null,stderr='';
  const id={task:a.task,attempt:a.attempt};
  // Room messages the hub pushed: kept until the workspace has its inbox.
  let box:Inbox|null=null;const early:RoomDelivery[]=[];
  mkdirSync(o.work,{recursive:true});
  const dir=mkdtempSync(join(o.work,`${a.repo.replace('/','-')}-${a.number}-`));
- async function run(cmd:string[],input?:string,extra:Record<string,string>={}){
+ async function run(cmd:string[],input?:string|Uint8Array,extra:Record<string,string>={}){
   if(stopping&&!finalizing)throw new Stopped();
   const proc=Bun.spawn(cmd,{cwd:dir,env:{...env,...extra},stdin:input===undefined?'ignore':new Blob([input]),stdout:'pipe',stderr:'pipe',detached:true});
   child=proc;
@@ -402,7 +436,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   if(stopping&&!finalizing)throw new Stopped();
   return {out:o1.text(),err:o2.text(),code};
  }
- const git=(args:string[],input?:string,extra?:Record<string,string>)=>run(['git',...args],input,extra);
+ const git=(args:string[],input?:string|Uint8Array,extra?:Record<string,string>)=>run(['git',...args],input,extra);
  // run(), for the workspace diff alone: its output as bytes, and how its reading ended. A helper that still
  // holds the output open after the grace period is stopped with the rest of git's process group.
  async function capture(args:string[],extra:Record<string,string>){
@@ -467,17 +501,77 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  // What the agent was shown since the last look (its hook moved it to seen/), as read.
  function shown(){if(box)for(const seq of box.read())o.send('room.delivered',{...id,seq,state:'read'})}
  /** The workspace against the base commit: tracked changes, commits the agent made and new files. */
- async function diff():Promise<string>{
+ async function diff():Promise<{patch:string,omitted:string[],total:number}>{
   const index=join(dir,'.git','kinetic-index');
   if(existsSync(join(dir,'.git','index')))copyFileSync(join(dir,'.git','index'),index);else rmSync(index,{force:true});
   const extra={GIT_INDEX_FILE:index};
-  const add=await git(['add','-A','--','.'],undefined,extra);if(add.code)throw new Failed(`could not read the workspace: ${add.err.trim().slice(0,200)}`);
-  const r=await capture(['diff','--cached','--binary','--no-color','--no-ext-diff','--no-renames',base],extra);
+  const add=async(args:string[],input?:Uint8Array)=>{const r=await git(['add',...args],input,extra);if(r.code)throw new Failed(`could not read the workspace: ${r.err.trim().slice(0,200)}`)};
+  // The NUL-separated records git lists of the temporary index.
+  const list=async(args:string[])=>{
+   const r=await capture(args,extra),out:Buffer[]=[];
+   if(r.state==='large')throw new TooLarge();
+   if(r.code||r.state!=='ended')throw new Failed(`could not read the workspace: ${r.err.trim().slice(0,200)||`git ${args[0]} did not finish`}`);
+   for(let at=0;at<r.out.length;){const next=r.out.indexOf(0,at),end=next<0?r.out.length:next;out.push(r.out.subarray(at,end));at=end+1}
+   return out;
+  };
+  // An untracked Git repository inside the workspace (#225) is left out: git add stops at one with no commit
+  // checked out (exit 128, and nothing would be saved) and adds one with a commit as a gitlink (mode 160000) that
+  // nobody can fetch. git lists such a directory, and only such a one, with a trailing slash. Tracked submodules
+  // and ignored paths are not listed, so they are captured as before. Tracked files are staged first: git does not
+  // list a repository in the place of one the index still has.
+  await add(['-u','--','.']);
+  const repository=(p:Buffer)=>isRepository(under(Buffer.from(dir),p));
+  const update=async(how:'--add'|'--force-remove',paths:Buffer[])=>{
+   if(!paths.length)return;
+   const r=await git(['update-index',how,'-z','--stdin'],Buffer.concat(paths.flatMap(p=>[p,Buffer.from([0])])),extra);
+   if(r.code)throw new Failed(`could not read the workspace: ${r.err.trim().slice(0,200)}`);
+  };
+  // From git 2.54 on, git add passes over a submodule .gitmodules marks ignore = all without a word, and its new
+  // commit would be missing from the result: what it left unstaged is staged here, as an older git add does.
+  const skipped=(await list(['diff-files','--raw','-z','--no-renames','--ignore-submodules=dirty','--'])).filter((p,i)=>i%2===1&&repository(p));
+  await update('--force-remove',skipped);await update('--add',skipped);
+  // A gitlink the agent staged or committed stays in the index when the repository's .git is removed, and hides the
+  // files, which are the workspace's own now. One the base has, or .gitmodules names, is a submodule's: git keeps it.
+  const staged=await list(['diff-index','--cached','--raw','-z','--no-renames','--ignore-submodules=none',base,'--']);
+  const dead:Buffer[]=[];
+  for(let i=0;i+1<staged.length;i+=2)if(/^:(?!160000)\d+ 160000 /.test(staged[i]!.toString('latin1'))&&!repository(staged[i+1]!))dead.push(staged[i+1]!);
+  if(dead.length){
+   const r=await capture(['config','-z','-f','.gitmodules','--get-regexp','^submodule\\..*\\.path$'],extra);
+   // Exit 1: none. A .gitmodules git cannot read tells nothing, so every gitlink stays (and is refused).
+   if(r.state==='ended'&&r.code<2){
+    const named=new Set(r.out.toString('latin1').split('\0').map(x=>x.slice(x.indexOf('\n')+1)));
+    await update('--force-remove',dead.filter(p=>!named.has(p.toString('latin1'))));
+   }
+  }
+  const nested=new Map<string,Buffer>(),leave=(p:Buffer)=>nested.set(p.toString('latin1'),p);
+  for(const p of await list(['ls-files','-z','--others','--exclude-standard']))if(p.length>1&&p.at(-1)===0x2f)leave(p);
+  // Each one excluded literally, by its bytes (a path is any bytes but NUL).
+  if(nested.size)await add(['-A','--pathspec-from-file=-','--pathspec-file-nul'],Buffer.concat([Buffer.from('.\0'),...[...nested.values()].flatMap(p=>[Buffer.from(':(top,literal,exclude)'),p,Buffer.from([0])])]));
+  else await add(['-A','--','.']);
+  // What git staged all the same, or the agent did: files the base lacks in a directory that is a repository now
+  // though the index has files there (changes to those the base has are the workspace's own edits).
+  const added=await list(['diff-index','--cached','--raw','-z','--no-renames','--diff-filter=A',base,'--']);
+  const known=new Map<string,boolean>(),inner:Buffer[]=[];
+  for(let i=0;i+1<added.length;i+=2){
+   const p=added[i+1]!;let top:Buffer|undefined;
+   for(let at=p.indexOf(0x2f);at>0&&!top;at=p.indexOf(0x2f,at+1)){
+    const d=p.subarray(0,at+1),key=d.toString('latin1');
+    if(!known.has(key))known.set(key,repository(d));
+    if(known.get(key))top=d;
+   }
+   if(top){leave(top);inner.push(p)}
+  }
+  await update('--force-remove',inner);
+  // In the format the hub reads (names outside ASCII quoted) and with every gitlink, whatever the core.quotePath,
+  // diff.* and submodule.*.ignore settings are: a change they hide would be missing from the result without a word.
+  const r=await capture(['-c','core.quotePath=true','diff','--cached','--binary','--no-color','--no-ext-diff','--no-renames','--ignore-submodules=none','--submodule=short','--src-prefix=a/','--dst-prefix=b/',base],extra);
   if(r.state==='large')throw new TooLarge();
   if(r.code)throw new Failed(`could not diff the workspace: ${r.err.trim().slice(0,200)}`);
   if(typeof r.state==='object')throw new Failed(`could not read the workspace diff: ${r.state.error.slice(0,200)}`);
   if(r.state!=='ended')throw new Failed(`could not read the whole workspace diff: its output had not ended ${GRACE/1000} s after git exited`);
-  return patchText(r.out);
+  // The gitlink of a nested repository the agent staged or committed itself is no work to save either.
+  const {patch,paths}=withoutGitlinks(patchText(r.out));
+  return {patch,omitted:omittedPaths([...[...nested.values()].slice(0,omittedLimits.paths).map(shownPath),...paths]),total:nested.size+paths.length};
  }
  // Checkpoints run one at a time; a turn that ends while one runs asks for one more after it.
  let chain=Promise.resolve(),again=false,busy=false;
@@ -487,10 +581,17 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   chain=chain.then(async()=>{
    do{again=false;
     try{
-     const patch=await diff();
-     if(patch===(lastPatch??''))continue;
-     if(bytes(JSON.stringify({...id,n:cn+1,patch}))>FRAME){journal([{type:'kinetic.note',text:'workspace too large for a checkpoint'}]);continue}
-     lastPatch=patch;o.send('task.checkpoint',{...id,n:++cn,patch});p.checkpoints++;tell();
+     const {patch,omitted,total}=await diff(),left=total?JSON.stringify([total,...omitted]):'';
+     if(patch===(lastPatch??'')&&left===lastOmitted)continue;
+     const cp={...id,n:cn+1,patch,...total?{omitted}:{}};
+     if(bytes(JSON.stringify(cp))>FRAME){journal([{type:'kinetic.note',text:'workspace too large for a checkpoint'}]);continue}
+     const was=lastOmitted;
+     lastPatch=patch;lastOmitted=left;o.send('task.checkpoint',cp);cn++;p.checkpoints++;tell();
+     // Said when it changes: the journal names what this checkpoint, and an attempt that continues from it, lack.
+     if(total&&left!==was)journal([{type:'kinetic.note',text:`checkpoint ${cn} leaves out ${omittedText(omitted,total)}: nothing new in them is saved, and a result with them in the workspace is refused. `+
+      'Remove them from the workspace, or move them out of it (into $TMPDIR), and the next checkpoint is complete; without its .git, a directory\'s files are the workspace\'s own.'}]);
+     else if(!total&&was)journal([{type:'kinetic.note',text:`checkpoint ${cn} leaves out no nested repository of this workspace any more`+
+      (a.omitted?.length?`; what an earlier attempt's left out is still missing: ${omittedText(a.omitted)}.`:': it is complete.')}]);
     }catch(e){
      if(e instanceof TooLarge)journal([{type:'kinetic.note',text:'workspace too large for a checkpoint'}]);
      // Sent is all the node knows: whether the hub has that checkpoint is the hub's to say.
@@ -592,10 +693,10 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   if(usageDirty){usageDirty=false;o.send('task.usage',{...id,...usage(),agent:name})}
   return code;
  }
- async function finish(why:Exclude<RunEnd['outcome'],'done'|'cancelled'>,reason:string,yieldReason?:YieldReason):Promise<RunEnd>{
+ async function finish(why:Exclude<RunEnd['outcome'],'done'|'cancelled'>,reason:string,yieldReason?:YieldReason,incomplete=false):Promise<RunEnd>{
   if(base){await chain;await checkpoint().catch(()=>{})}
   if(why==='yielded')o.send('task.yield',{...id,reason:yieldReason!});
-  else o.send('task.fail',{...id,reason:clip(reason,4000)});
+  else o.send('task.fail',{...id,reason:clip(reason,4000),...incomplete?{incomplete}:{}});
   return {outcome:why,reason,...yieldReason==='quota'?{quota:{until:quota??0}}:{}};
  }
  let abandon:(r:RunEnd)=>void=()=>{},abandonTimer:ReturnType<typeof setTimeout>|undefined;
@@ -616,9 +717,17 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    const f=final as {text:string,error:boolean}|null;
    if(!f||f.error||code!==0)return await finish('failed',f?.text?`${name}: ${f.text}`:`${name} exited with ${code}${stderr.trim()?`: ${stderr.trim().split('\n').slice(-3).join(' ')}`:''}`);
    await chain;
-   let patch:string;
-   try{patch=await diff()}catch(e){if(stopping)return await stopped();return await finish('failed',e instanceof TooLarge?'the final changes are too large to send to the hub':(e as Error).message)}
+   let patch:string,omitted:string[],total:number;
+   try{({patch,omitted,total}=await diff())}catch(e){if(stopping)return await stopped();return await finish('failed',e instanceof TooLarge?'the final changes are too large to send to the hub':(e as Error).message)}
    if(stopping)return await stopped();
+   // A partial capture is never a result (#225): the last checkpoint keeps the other edits, and the run fails naming what is missing.
+   // Nor is work that started from one: what an earlier attempt's workspace had is gone with it, and only a new task,
+   // from the base, is known to miss nothing.
+   const inherited=!!a.omitted?.length;
+   if(total)return await finish('failed',`the result is refused: the workspace has ${omittedText(omitted,total)}, which a result cannot carry. `+
+    'The last checkpoint has the other edits.',undefined,inherited);
+   if(inherited)return await finish('failed',`the result is refused: an earlier attempt's checkpoint left out ${omittedText(a.omitted!)}, so the saved work this attempt started from is partial. `+
+    'The last checkpoint has this attempt\'s edits.',undefined,true);
    const done={...id,output:clip(f.text,limits.output),patch,usage:usage(),agent:name};
    if(bytes(JSON.stringify(done))>FRAME)return await finish('failed','the final changes are too large to send to the hub');
    // Local success still queues exactly one terminal report. Never infer ACK

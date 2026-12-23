@@ -132,11 +132,19 @@ export type NodesList = { replaced?: boolean };
 // agent (optional, on journal, usage and done): the coding-agent CLI the node ran the attempt with,
 // such as claude, codex, gemini or opencode. The hub records it on the attempt; nothing depends on it.
 export type TaskJournal = { task: string; attempt: number; n: number; entries: JournalEntry[]; agent?: string };
-export type TaskCheckpoint = { task: string; attempt: number; n: number; patch: string };
+// omitted (optional, #225): untracked nested Git repositories the patch leaves out (their files, and the gitlink git
+// would add), as paths for a message: escaped and cut (omittedLimits), at most omittedLimits.paths of them. Absent:
+// the capture is complete. An older hub ignores the field.
+export type TaskCheckpoint = { task: string; attempt: number; n: number; patch: string; omitted?: string[] };
+// paths and path bound what is sent and kept, text the characters of paths one message shows.
+export const omittedLimits = Object.freeze({ paths: 20, path: 256, text: 1200 });
 export type TaskDone = { task: string; attempt: number; output: string; patch: string; usage?: Omit<TaskUsage, 'task' | 'attempt' | 'agent'>; agent?: string };
 export type YieldReason = 'paused' | 'limit' | 'quota' | 'stopped';
 export type TaskYield = { task: string; attempt: number; reason: YieldReason };
-export type TaskFail = { task: string; attempt: number; reason: string };
+// incomplete (optional, #225): the attempt finished, and its result was refused because the work it started from
+// lacks what an earlier capture left out (TaskAssign.omitted). Another attempt would end the same way, so the hub
+// gives the task to nobody else by itself. An older hub ignores the field.
+export type TaskFail = { task: string; attempt: number; reason: string; incomplete?: true };
 export type TaskAssign = {
   task: string; attempt: number; role: Role;
   repo: string; kind: Kind; number: number; ref: string; base?: string; title: string; body?: string;
@@ -168,6 +176,9 @@ export type TaskAssign = {
   // How much of the issue the task is meant to do, as the coordinator said with item_give (1.5.0):
   // partial (its pull request will not close the issue) or fix. Sent with context, under the same rule.
   scope?: 'partial' | 'fix';
+  // Paths an earlier attempt's checkpoint left out (#225): the patch is partial, so the node refuses to report
+  // this attempt done. The hub says so in instructions too, for older nodes, and refuses their task.done.
+  omitted?: string[];
 };
 export type TaskCancel = { task: string; attempt: number; reason: string };
 export type Subscribe = { topics: string[]; since?: number };
@@ -373,7 +384,8 @@ export const check = {
     && (p.since === undefined || nat(p.since)) ? p as Subscribe : null,
   'task.journal': (p: unknown): TaskJournal | null => isObj(p) && task(p) && nat(p.n) && Array.isArray(p.entries)
     && p.entries.length <= limits.entries && p.entries.every(isObj) && agent(p) ? p as TaskJournal : null,
-  'task.checkpoint': (p: unknown): TaskCheckpoint | null => isObj(p) && task(p) && nat(p.n) && text(p.patch, limits.patch) ? p as TaskCheckpoint : null,
+  'task.checkpoint': (p: unknown): TaskCheckpoint | null => isObj(p) && task(p) && nat(p.n) && text(p.patch, limits.patch)
+    && (p.omitted === undefined || (Array.isArray(p.omitted) && p.omitted.length <= 64 && p.omitted.every(x => str(x, 1024)))) ? p as TaskCheckpoint : null,
   'task.done': (p: unknown): TaskDone | null => isObj(p) && task(p) && text(p.output, limits.output) && text(p.patch, limits.patch) && agent(p) ? p as TaskDone : null,
   'task.yield': (p: unknown): TaskYield | null => isObj(p) && task(p) && ['paused', 'limit', 'quota', 'stopped'].includes(p.reason as string) ? p as TaskYield : null,
   'task.fail': (p: unknown): TaskFail | null => isObj(p) && task(p) && text(p.reason, 4096) ? p as TaskFail : null,

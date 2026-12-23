@@ -1121,7 +1121,9 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     the type of such an entry rejects the whole patch, including in drafts,
     corrections and forced retries. The hub names the path, keeps the patch
     and does not count it as already applied on a moved branch. Ordinary
-    `Subproject commit` text is not a gitlink.
+    `Subproject commit` text is not a gitlink. This is about submodules: the
+    gitlink of any other repository is refused earlier, before it is a result
+    ([Nested repositories](#nested-repositories)).
     A patch that cannot be applied (a binary delta, a changed,
     deleted or corrupt binary file, one over the limits, a hunk that does not
     match) is refused as a whole before anything of it is written, with a
@@ -1311,7 +1313,8 @@ and the latest checkpoint patch. If the assignment would not fit one 4 MiB
 frame, the oldest journal entries are dropped and a `kinetic.truncated`
 entry says how many. A result that arrives after its socket dropped is still
 taken while nobody else has the task. Failures count toward abandoning the
-task (3); yields, losses and handoffs do not.
+task (3); yields, losses and handoffs do not. A checkpoint that had to leave
+something out is told to the next attempt ([Nested repositories](#nested-repositories)).
 
 **Subtasks and handoffs** (MCP tools on the agent's attempt token).
 `task_spawn {role, title, prompt, budget_tokens?, requires?, model?, effort?}` opens a subtask of the
@@ -1336,6 +1339,86 @@ and sums them per task, contributor, project and role (REST and the MCP tool
 with its tokens; the largest figure per model is kept): the board shows the
 main one on the task's page, the Nodes view and people pages, and `capacity`
 tells the lead which models each agent was chosen for and last ran on.
+
+### Nested repositories
+
+A patch cannot carry a Git repository an agent made or cloned inside its
+checkout without making it a submodule: its files belong to another
+repository, and nobody else can fetch the commit a gitlink would name. So:
+
+- **Checkpoints go on without it.** The node leaves out each untracked nested
+  repository, with or without a commit (a linked worktree too), and saves
+  every other edit. `task.checkpoint` names what is missing in `omitted`, and
+  the journal says it once when that changes. A gitlink the agent staged or
+  committed is left out the same way, unless `.gitmodules` names it in the
+  patch. Tracked submodules and ignored paths are captured as git does, and any
+  other error of git still fails the capture.
+- **One in the place of tracked files** is left out too: the patch has the
+  removal of the files that are gone. Where tracked files are still in its
+  directory (`git init` there, or a clone over a vendored copy), their changes
+  are saved as the project's own, and its other files are left out, also when
+  the agent staged them. With no other file there, nothing is missing.
+- **Only what git takes for a repository counts.** A directory whose `.git`
+  names none (a submodule's checkout copied with `cp -r`, a `.git` with only a
+  `HEAD`) is an ordinary one: its files are saved, without the `.git`.
+- **A submodule is captured, not published.** The change of a tracked one, or a
+  new one `.gitmodules` names and whose gitlink is staged or committed (as
+  `git submodule add` does), stays in the checkpoint and the result. A new one
+  unstaged again (`git reset`) is an untracked repository, left out like any
+  other. The hub then refuses to publish any patch with a gitlink, whole, and keeps it
+  (*Publishing*, above: gitlinks are unsupported). Settings that hide such a
+  change from `git diff` (`diff.ignoreSubmodules`, a submodule's `ignore`) do
+  not hide it from the capture, nor does `ignore = all` in `.gitmodules`, for
+  which `git add` itself passes over a submodule from git 2.54 on. Leave a
+  submodule change to a person, or keep it out of the task's work.
+- **A bare repository** (`git init --bare x.git`) is a directory of ordinary
+  files to git, and is captured as such, as before.
+- **A result is refused while one is there**, a reading role's report too. The
+  attempt sends a last checkpoint and `task.fail` with the paths, never
+  `task.done`.
+- **The same workspace can make it good.** Once the agent removes the
+  repository, or moves it out of the checkout, that attempt's next complete
+  checkpoint or its result replaces its partial one. Removing only its `.git`
+  makes its files the project's own, also when the agent had staged or
+  committed the repository: the node passes over the gitlink that is left, and
+  does not touch the agent's index. The gitlink of a submodule (in the base, or
+  named by `.gitmodules`) stays, and so its files are not saved. Ignored files
+  are saved in neither case.
+- **The next attempt cannot.** Its workspace never had the repository, so its
+  captures look complete. The hub keeps the omission with the task, through
+  restarts and `task_reopen`, names it in `task.assign` (`omitted`, and first
+  in `instructions`), and refuses the result: the task is abandoned
+  (`reason: incomplete`) at that first refusal, with a note in its room.
+  Nothing becomes a draft revision or a pull request.
+
+To recover, read the patch (`task_patch_read`) and the journal (`task_get`,
+whose `omitted` lists the paths), decide what the missing repository was for,
+and give the item again (`item_give`; `task_cancel` first when the task is
+still live). The new task starts from the base, or its draft's latest
+revision, and lacks nothing. Put what is worth keeping of the old patch in its
+`instructions`. No tool clears an omission.
+
+Messages show at most 1,200 characters of paths and say how many more there
+are; bytes outside printable ASCII are escaped. Leaving a repository out needs
+git 2.25 or later on the node; with an older git that capture fails. It also
+fails, with git's error, at a repository without a commit in the place of a
+tracked file marked `skip-worktree`.
+
+Update the hub before the nodes:
+
+- *An older node* stops saving at a repository without a commit, as before,
+  and sends one with a commit as a gitlink. The hub cuts that gitlink from
+  what it keeps, counts it as left out, and refuses a `task.done` that has
+  one or that started from partial work; the other edits and the path are
+  kept. It does the same for a patch saved before the hub's update, and
+  publishes no revision with such a gitlink. A draft whose latest revision
+  has one can only be started over: it closes with its issue (`item_close`,
+  then `item_reopen` and `item_give`). What the hub cannot see: files of a
+  repository inside a directory with tracked files, which an older node saves
+  as ordinary files.
+- *An older hub* saves a newer node's partial checkpoint but ignores
+  `omitted`. Only the journal then tells the next attempt, and its result is
+  not refused.
 
 ### For maintainers
 

@@ -11,6 +11,7 @@ import {LEAD_WIRE,REQUIREMENTS as REQ} from '../shared/bus';
 import {tokenSender} from './tokens';
 import type {Emit,HubEvent,Store} from './store';
 import {isContext,renderContext,type ContextEntry} from '../shared/context';
+import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
 import {verdictOf,type Verdict} from '../shared/verdict';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
@@ -43,7 +44,24 @@ export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:
  // the rule's and the round's own sections, as JSON (it may be empty); null when that is all of its instructions (briefOf).
  brief?:string|null,
  // Its round's own blocks as the hub wrote them (JSON, string[]): what a replacement that keeps them verbatim leaves out of the brief.
- rounds?:string|null};
+ rounds?:string|null,
+ // What the saved patch leaves out (#225, Omitted below), JSON; null: nothing.
+ omitted?:string|null};
+// Untracked nested Git repositories that captures of the task's workspaces left out. own: what the latest capture of
+// attempt left out; its next capture, of the same workspace, replaces it. before: what the work that attempt started from
+// already lacked: its workspace never had them, so no capture of it can tell, and nothing clears them.
+type Omitted={attempt:number,own:string[],before:string[]};
+const omittedOf=(t:{omitted?:string|null}):Omitted=>t.omitted?JSON.parse(t.omitted):{attempt:0,own:[],before:[]};
+const omittedJson=(o:Omitted)=>o.own.length||o.before.length?JSON.stringify(o):null;
+/** Every path the task's saved patch leaves out. */
+export const leftOut=(t:{omitted?:string|null})=>{const o=omittedOf(t);return omittedPaths([...o.before,...o.own])};
+/** Those attempt n started without. */
+const inherited=(t:{omitted?:string|null},n:number)=>{const o=omittedOf(t);return o.attempt===n?o.before:leftOut(t)};
+// What an attempt that starts from partial work is told, before anything else it is asked: also by nodes that do not know the field.
+const omittedNote=(paths:string[])=>`## The saved work is incomplete\n\nAn earlier workspace of this task had nested Git repositories that Kinetic cannot save: ${omittedText(paths)}. `+
+ 'The changes applied to this checkout lack them, and nobody can tell from here what depended on them. The result of this attempt will be refused, whatever it changes: making, removing or ignoring such a directory here does not clear it. '+
+ 'So do not redo the task: check what the saved changes are worth and what is missing, say so in task_note and in your final message, and finish. '+
+ 'The way on is a new task for this item that a person or the lead gives, with what is worth keeping of this patch.';
 // What of a task's instructions the next writer of its draft carries (pipeline.ts).
 export const briefOf=(t:{instructions:string|null,brief?:string|null}):string|null=>{
  if(t.brief==null)return t.instructions||null;
@@ -240,15 +258,18 @@ export function coordinator(store:Store,origin?:string){
   return [...out.values()];
  };
 
- function end(emit:Emit,t:Task,a:Attempt,outcome:Exclude<Attempt['outcome'],null>,reason:string|null){
+ // incomplete: no attempt can finish the task from its saved work (#225), so it is not given out again by itself.
+ function end(emit:Emit,t:Task,a:Attempt,outcome:Exclude<Attempt['outcome'],null>,reason:string|null,incomplete=false){
   db.update('attempt',{task:a.task,n:a.n},{outcome,reason,ended_at:store.now()});
   if(outcome==='done')return;
   emit('task.released',String(t.id),{attempt:a.n,reason:outcome,...reason?{detail:reason.slice(0,500)}:{}},true);
   if(outcome==='cancelled')return;
   const failures=t.failures+(outcome==='failed'?1:0);
-  if(failures>=maxFailures){
+  if(failures>=maxFailures||incomplete){
    db.update('task',{id:t.id},{state:'abandoned',failures,ended_at:store.now()});
-   emit('task.abandoned',String(t.id),{failures},true);
+   emit('task.abandoned',String(t.id),{failures,...incomplete?{reason:'incomplete'}:{}},true);
+   if(incomplete)hubNote(emit,roomOfTask(db,t.id),`Task ${t.id} ends without a result: its saved work lacks ${omittedText(inherited(t,a.n))}, which an earlier workspace had. `+
+    `Nothing of it was published. Its patch and journal are kept (task_patch_read, task_get); reopening it keeps the omission. To go on, give the item again: a new task starts from its base, or its draft's latest revision. Put what is worth keeping of the patch in its instructions.`,t.id);
   }else db.update('task',{id:t.id},{state:'open',failures});
  }
 
@@ -317,7 +338,10 @@ export function coordinator(store:Store,origin?:string){
    if(fresh.state!=='open')return null;
    const k=fresh.attempts+1,token='kta_'+randomBytes(24).toString('base64url');
    db.insert('attempt',{task:id,n:k,node:n.pin,account:n.account,login:n.login,assigned_at:store.now(),token:hashToken(token)});
-   db.update('task',{id},{state:'assigned',attempts:k});
+   // A patch an older hub saved, or a draft's revision, may still have the gitlink of a nested repository: git would
+   // apply it as an empty directory, and the next capture would miss it without a word.
+   const cut=withoutGitlinks(fresh.patch);
+   db.update('task',{id},{state:'assigned',attempts:k,...cut.paths.length?{patch:cut.patch,omitted:omittedJson({attempt:k,own:[],before:omittedPaths([...inherited(fresh,k),...cut.paths])})}:{}});
    emit('task.assigned',String(id),{attempt:k,node:n.pin,account:n.account});
    // The public side of an assignment, for the board: whose agent took it, never which node.
    emit('task.started',String(id),{attempt:k,login:n.login},true);
@@ -872,6 +896,12 @@ export function coordinator(store:Store,origin?:string){
     const text=creditSourcesText(t.repo,cs);
     assign.instructions=clip(assign.instructions?`${text}\n\n${assign.instructions}`:text,limits.instructions);
    }
+   // Saved work that lacks something: said first, so nothing below or a cut hides it.
+   const missing=inherited(t,n);
+   if(missing.length){
+    assign.omitted=missing;
+    assign.instructions=clip(assign.instructions?`${omittedNote(missing)}\n\n${assign.instructions}`:omittedNote(missing),limits.instructions);
+   }
    // One frame carries it: a review of a draft starts afresh without what an earlier attempt changed (a
    // review leaves no changes), then the oldest journal entries go. Still too large, assignTo ends the task.
    const frame=()=>frameBytes(assign);
@@ -901,8 +931,10 @@ export function coordinator(store:Store,origin?:string){
     db.update('attempt',{task:t.id,n:a.n},{checkpoint:p.n});
     // A late checkpoint of an attempt someone else has taken over is kept out of the workspace.
     const current=a.outcome===null||(a.outcome!=='done'&&t.state==='open'&&t.attempts===a.n);
-    if(current)db.update('task',{id:t.id},{patch:p.patch});
-    emit('task.checkpoint',String(t.id),{attempt:a.n,n:p.n,patch_sha:sha(p.patch)});
+    // An older node saves a nested repository as its gitlink, and says nothing of it.
+    const cut=withoutGitlinks(p.patch),own=omittedPaths([...p.omitted??[],...cut.paths]);
+    if(current)db.update('task',{id:t.id},{patch:cut.patch,omitted:omittedJson({attempt:a.n,own,before:inherited(t,a.n)})});
+    emit('task.checkpoint',String(t.id),{attempt:a.n,n:p.n,patch_sha:sha(cut.patch),...own.length?{omitted:own}:{}});
     return {duplicate:false,applied:current};
    });
   },
@@ -920,13 +952,21 @@ export function coordinator(store:Store,origin?:string){
     // A result that arrives after its connection dropped is still taken while nobody else has the task.
     const late=a.outcome==='lost'||a.outcome==='yield';
     if(a.outcome!==null&&!(late&&t.state==='open'&&t.attempts===a.n))throw new Refused('stale','The attempt has ended');
+    // A partial result is none (#225). A node that knows refuses it itself (task.fail); an older one does not. What this
+    // attempt's own checkpoints left out does not count: the result is a later capture of the same workspace.
+    const cut=withoutGitlinks(p.patch),before=inherited(t,a.n);
+    if(cut.paths.length||before.length){
+     db.update('task',{id:t.id},{patch:cut.patch,omitted:omittedJson({attempt:a.n,own:omittedPaths(cut.paths),before})});
+     end(emit,t,a,'failed',`the result is refused: it lacks ${omittedText(omittedPaths([...before,...cut.paths]))}${before.length?', left out of the saved work it started from':', which a patch cannot carry'}`,before.length>0);
+     return {duplicate:false,refused:true};
+    }
     db.update('attempt',{task:t.id,n:a.n},{outcome:'done',reason:null,ended_at:store.now()});
     let verdict=verdictOf(p.output);
     // An approval of a draft revision says what it ran or checked (RAN:, CHECKED:), or it counts as comment.
     const unproven=verdict==='approve'&&reviewsDraft(t)&&!evidenceSaid(p.output);
     if(unproven)verdict='comment';
     // changed outlives the patch, which retention.ts compacts away (prs.ts reads it).
-    db.update('task',{id:t.id},{state:'done',output:p.output,patch:p.patch,ended_at:store.now(),verdict,changed:p.patch.trim()?1:0});
+    db.update('task',{id:t.id},{state:'done',output:p.output,patch:p.patch,omitted:null,ended_at:store.now(),verdict,changed:p.patch.trim()?1:0});
     emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{},...unproven?{unproven:true}:{}},true);
     if(unproven)hubNote(emit,roomOfTask(db,t.id),'VERDICT: approve without a line saying what was run or checked (RAN: or CHECKED:) counts as comment: the approval is not counted.',t.id);
     // Its dispositions of carried findings (carried.ts), on the record: the head they were given at and each source task's outcome.
@@ -975,7 +1015,7 @@ export function coordinator(store:Store,origin?:string){
    const {t,a}=owned(pin,p);
    return store.write(emit=>{
     if(a.outcome!==null)return {duplicate:true};
-    end(emit,t,a,'failed',p.reason||'failed');
+    end(emit,t,a,'failed',p.reason||'failed',p.incomplete===true&&inherited(t,a.n).length>0);
     return {duplicate:false};
    });
   },

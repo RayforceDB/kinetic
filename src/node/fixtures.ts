@@ -64,7 +64,7 @@ export function lingeringGit(base:string){
  const real=Bun.which('git')!;
  writeFileSync(join(dir,'git'),`#!/bin/sh
 case "$*" in
- diff\\ --cached*)
+ *diff\\ --cached\\ --binary*)
   ${JSON.stringify(real)} "$@" || exit
   sleep 600 &
   [ -z "$FAKE_GIT_PIDS" ] || echo $! >> "$FAKE_GIT_PIDS"

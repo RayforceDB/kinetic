@@ -380,17 +380,44 @@ test('a correction of a pull request titled "Fix #6: ..." does not close #6 agai
  }finally{await h.stop()}
 });
 
-test('a gitlink addition refuses the entire correction before writes',async()=>{
+// Two refusals, neither of which writes to GitHub: the hub takes no result with the gitlink of a repository that is no
+// submodule (#225), and the publisher refuses the whole patch for any gitlink the hub does take (#227).
+const added=(path:string)=>`diff --git a/${path} b/${path}\nnew file mode 160000\nindex 0000000..1111111\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+Subproject commit ${'1'.repeat(40)}\n`;
+const wrote=(gh:ReturnType<typeof fakeGitHub>,before:number)=>gh.calls.slice(before).filter(c=>/^(POST|PATCH|PUT|DELETE) \/repos\//.test(c));
+test('a correction with the gitlink of a nested repository is refused as a result: the other edits and the path are kept, nothing is written',async()=>{
  const {gh,h,c,branch,head}=await kineticPull();
  try{
   const before=gh.calls.length;
   await label(h,gh,'kinetic:fix');
-  const patch=readme+'diff --git a/vendor/lib b/vendor/lib\nnew file mode 160000\nindex 0000000..1111111\n--- /dev/null\n+++ b/vendor/lib\n@@ -0,0 +1 @@\n+Subproject commit '+'1'.repeat(40)+'\n';
+  const a=await c.next('task.assign'),id=Number(a.task);
+  expect(await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Added it.',patch:readme+added('vendor/lib')})).toEqual({ok:true,duplicate:false,refused:true});
+  await h.hub.publish.idle();
+  // The next attempt gets the edits and is told; what it finishes with is refused too, and that ends the task.
+  const b=await c.next('task.assign');
+  expect(b).toMatchObject({task:a.task,attempt:2,patch:readme,omitted:['vendor/lib/']});
+  expect(await c.request('task.done',{task:b.task,attempt:b.attempt,output:'Added it.',patch:readme})).toMatchObject({refused:true});
+  await h.hub.publish.idle();
+  expect(h.hub.coord.task(id)).toMatchObject({state:'abandoned',patch:readme,output:null,correction_sha:null});
+  expect(events(h,'task.released').filter(e=>e.subject===String(id)).map(e=>e.detail)).toEqual(Array(2).fill(expect.stringContaining('"vendor/lib/"')));
+  expect(events(h,'task.done').filter(e=>e.subject===String(id))).toEqual([]);
+  expect(gh.refs.get(`${repo} ${branch}`)).toBe(head);
+  expect(wrote(gh,before)).toEqual([]);
+ }finally{await h.stop()}
+});
+for(const [name,gitlink] of [
+ ['update',`diff --git a/vendor/lib b/vendor/lib\nindex 1111111..2222222 160000\n--- a/vendor/lib\n+++ b/vendor/lib\n@@ -1 +1 @@\n-Subproject commit ${'1'.repeat(40)}\n+Subproject commit ${'2'.repeat(40)}\n`],
+ ['addition .gitmodules names',`diff --git a/.gitmodules b/.gitmodules\nnew file mode 100644\n--- /dev/null\n+++ b/.gitmodules\n@@ -0,0 +1,2 @@\n+[submodule "vendor/lib"]\n+\tpath = vendor/lib\n${added('vendor/lib')}`],
+] as const)test(`a submodule's gitlink ${name} is a result the publisher refuses whole, before writes`,async()=>{
+ const {gh,h,c,branch,head}=await kineticPull();
+ try{
+  const before=gh.calls.length;
+  await label(h,gh,'kinetic:fix');
+  const patch=readme+gitlink;
   const id=await finishNext(c,'Added it.',patch);
   await h.hub.publish.idle();
-  expect(h.hub.coord.task(id)).toMatchObject({patch,correction:'skipped',correction_sha:null});
+  expect(h.hub.coord.task(id)).toMatchObject({state:'done',patch,correction:'skipped',correction_sha:null});
   expect(events(h,'task.publish_skipped')).toContainEqual({subject:String(id),reason:'patch',step:'correction',detail:expect.stringMatching(/Unsupported gitlink.*vendor\/lib/)});
   expect(gh.refs.get(`${repo} ${branch}`)).toBe(head);
-  expect(gh.calls.slice(before).filter(c=>/^(POST|PATCH|PUT|DELETE) \/repos\//.test(c))).toEqual([]);
+  expect(wrote(gh,before)).toEqual([]);
  }finally{await h.stop()}
 });
