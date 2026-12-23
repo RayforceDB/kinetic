@@ -76,7 +76,7 @@ test('an entry without an answer is asked again by itself, further and further a
  }finally{await h.stop()}
 });
 
-test('a deferral ends when what it names closes, at its time, or after a week; a skip only by a person\'s word',async()=>{
+test('a deferral ends when what it names closes, at its time, or after a week; a skip on an issue only by a person\'s word',async()=>{
  const {gh,h,issue,decide,token,pass}=await world();
  try{
   for(const n of [1,2,3,4,5])issue(n,`Crash ${n}`);

@@ -144,7 +144,7 @@ export function busClient(address:string,headers?:Record<string,string>):BusClie
 // commit, issues and pull requests with labels, comments, and the git data API.
 // allow: the merge methods the repository allows (all by default); required: its default branch's required checks.
 export type FakeRepo={id:number,full_name:string,private?:boolean,default_branch?:string,files?:Record<string,string>,head?:string,allow?:{merge?:boolean,squash?:boolean,rebase?:boolean},required?:string[]};
-export type FakeItem={number:number,title:string,body?:string,labels:string[],user:{id:number,login:string,type?:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string,updatedAt?:string,commits?:number},state?:'open'|'closed'};
+export type FakeItem={number:number,title:string,body?:string,created?:string,updated?:string,labels:string[],user:{id:number,login:string,type?:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string,updatedAt?:string,commits?:number},state?:'open'|'closed'};
 export type FakeFile={filename:string,status:string,additions:number,deletions:number};
 export type FakeThread={id:string,isResolved:boolean,isOutdated:boolean,path:string|null,line:number|null,comments:{databaseId:number,body:string,url:string,author:{login:string,__typename:string}|null}[]};
 export type FakeGitHub=ReturnType<typeof fakeGitHub>;
@@ -337,7 +337,7 @@ export function fakeGitHub(){
    const label=url.searchParams.get('labels'),state=url.searchParams.get('state')??'open';
    const found=list.filter(i=>(state==='all'||(i.state??'open')===state)&&(!label||i.labels.includes(label)));
    return json(page(found.map(i=>({number:i.number,title:i.title,body:i.body??null,state:i.state??'open',labels:i.labels.map(n=>({name:n})),user:i.user,...i.pr?{pull_request:{},draft:!!i.pr.draft}:{},
-    html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,updated_at:i.pr?.updatedAt??'2026-12-01T00:00:00Z',comments:(comments.get(`${name}#${i.number}`)??[]).length})),url));
+    html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,...i.created?{created_at:i.created}:{},updated_at:i.updated??i.pr?.updatedAt??'2026-12-01T00:00:00Z',comments:(comments.get(`${name}#${i.number}`)??[]).length})),url));
   }
   // An item's labels: read, add, remove.
   if((m=/^\/issues\/(\d+)(\/labels(?:\/(.+))?)?$/.exec(rest))){

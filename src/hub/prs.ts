@@ -51,7 +51,9 @@ export type PrStatus={repo:string,number:number,url:string,title:string,state:'o
  roles:RoleResult[],running:{role:string,task:string,state:string,by:string|null,current:boolean}[],stale:{role:string,task:string,ref:string}[],
  required_roles:string[],missing_roles:string[],
  // Change requests of roles that no longer exist, carried to the role that answers them now and not yet disposed of at this head (carried.ts).
- carried:Carried[],held:Hold|null,attention:Attention[],head_at:number|null,blockers:Blocker[],ready_to_merge:boolean,computed_at:number};
+ carried:Carried[],held:Hold|null,attention:Attention[],head_at:number|null,blockers:Blocker[],ready_to_merge:boolean,
+ // updated_at: GitHub's time of the pull request as read, which orders its head among those the webhooks said.
+ updated_at:number|null,computed_at:number};
 
 const live=['open','assigned','waiting'];
 // GitHub's verdict on a merge (GraphQL): the review the base branch's protection requires, the merge state,
@@ -385,7 +387,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    reviews:{state:reviewState,reviews},roles,running,stale,required_roles:required,missing_roles:missing,carried,held:state==='open'?held:null,
    attention:attention.sort((a,b)=>Number(!!b.note)-Number(!!a.note)||(b.at??0)-(a.at??0)).slice(0,5),head_at:headAt,blockers,
    // Kinetic's gates and GitHub's: nothing blocks, and GitHub's merge state lets it merge.
-   ready_to_merge:state==='open'&&blockers.length===0&&ghState!==null&&mergeableStates.includes(ghState),computed_at:store.now()};
+   ready_to_merge:state==='open'&&blockers.length===0&&ghState!==null&&mergeableStates.includes(ghState),updated_at:when(pr.updated_at),computed_at:store.now()};
  }
 
  function status(repo:string,number:number,fresh=false):Promise<PrStatus>{

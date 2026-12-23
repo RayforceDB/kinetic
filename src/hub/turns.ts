@@ -1,7 +1,7 @@
 import type {BacklogEntry} from './backlog';
 import {liveDraft} from './drafts';
 import type {Store} from './store';
-import {ci,ge,ne,notNull,oneOf} from './rdb';
+import {ci,ge,gt,le,ne,notNull,oneOf} from './rdb';
 
 // Whose turn a backlog entry is (HUB.md, The lead's turn). Choosing what to do next is the lead's: an
 // entry free agents could take stays the lead's until it answers it, and the hub holds the question, not
@@ -12,7 +12,8 @@ import {ci,ge,ne,notNull,oneOf} from './rdb';
 //          every item it names is closed, or the work in flight there when it was deferred has ended; at
 //          its date; and after a week whatever it named, so nothing is put off for good unseen;
 //   skip   backlog_decide {decision: skip}: left out until a person says something new on it, or its pull request
-//          gets a new head (backlog.ts, headSince: the push the hub saw, not the commit's date).
+//          gets a new head: another head than the one it was skipped at (headThen), whatever the commit's date and
+//          whether or not the pull request had a task (headMoved).
 // What only the lead takes further (accounted lead-decides, next_role lead) has no entry. What is left after a merged
 // part takes both; every other one takes a defer only, kept with the evidence it was made on (Seen): another head,
 // another reason or another task ends it before its time, and once over it stays over (lapse).
@@ -29,7 +30,7 @@ export type Seen={pulls:Record<string,string|null>,rest:string};
 export type Until={items:{repo:string,number:number,live:boolean}[],at:number|null,seen?:Seen};
 export type Was={decision:Decision,until:string[],why:string,by:string,at:number};
 type Row={repo:string,number:number,role:string,waiting_since:number,first_asked_at:number|null,asked_at:number|null,asked:number,
- decision:Decision|null,until:string|null,why:string|null,by:string|null,decided_at:number|null};
+ decision:Decision|null,until:string|null,why:string|null,by:string|null,decided_at:number|null,head:string|null,head_at:number|null};
 const key=(repo:string,number:number,role:string)=>`${repo.toLowerCase()}#${number}:${role}`;
 // first_asked_at: since when its time to answer runs, null before it was asked.
 export type Turn={first_asked_at:number|null,asked:number,asked_at:number|null};
@@ -37,6 +38,11 @@ export type Turn={first_asked_at:number|null,asked:number,asked_at:number|null};
 // (an issue and its draft's pull request), by default its own.
 export type Keyed=Pick<BacklogEntry,'repo'|'number'|'next_role'|'since'>&{seen?:Seen,on?:number[]};
 
+// A pull request's head when its status was last read: its commit's date (at), GitHub's updated_at of the read (seen), and
+// whether anything said the pull request changed since that read began (changed).
+export type HeadRead={sha:string,at:number|null,seen:number|null,changed:boolean};
+// The head of a skip that a new head ended (item-events.ts, endSkips): no head is this one, so it stays over.
+export const skipOver='-';
 export const longestDeferMs=7*86_400_000;
 const live=['open','assigned','waiting'];
 // How long after the nth asking the lead is asked again: 10, 20, 40, then every 60 minutes.
@@ -48,7 +54,9 @@ export const untilSaid=(u:Until)=>[...u.items.map(i=>`${i.repo}#${i.number}`),..
 
 export function turns(store:Store,o:{
  // The latest word of a person on an item after a time (backlog.ts).
- personAfter:(repo:string,number:number,ts:number)=>{ts:number}|null}){
+ personAfter:(repo:string,number:number,ts:number)=>{ts:number}|null,
+ // The head a pull request was at when its status was last read; null when it was not read.
+ headRead:(repo:string,number:number)=>HeadRead|null}){
  const {db}=store;
  const row=(e:Pick<Keyed,'repo'|'number'|'next_role'>)=>db.get<Row>('backlog_turn',{repo:e.repo.toLowerCase(),number:e.number,role:e.next_role});
  const closed=(repo:string,number:number)=>{const s=db.get<{state:string}>('item',{repo:ci(repo),number},{cols:['state']})?.state;return s!==undefined&&s!=='open'};
@@ -57,6 +65,34 @@ export function turns(store:Store,o:{
  // Work in flight when it was named, or begun since, has ended; an item nobody works on yet is waited for until it closes.
  const over=(i:Until['items'][number],since:number)=>closed(i.repo,i.number)||!inFlight(i.repo,i.number)
   &&(i.live||db.exists('task',{repo:ci(i.repo),number:i.number,parent:null,created_at:ge(since)}));
+ // Whether a read says no less than a webhook GitHub timed at: the later GitHub time counts. In the same second, or where
+ // the read has no time, the read counts unless something changed since: a webhook newer than the read.
+ const counts=(read:HeadRead,at:number|null)=>{const later=read.seen===null?0:at===null?1:read.seen-at;return later>0||later===0&&!read.changed};
+ // The head a decision is made at, with GitHub's time of it: the one the entry was shown at (its pull request's status as
+ // read) when that is ahead of the webhooks, whose push was lost or is late; else the one the webhooks said.
+ function headThen(repo:string,number:number):{head:string|null,head_at:number|null}{
+  const item=db.get<{head:string|null,head_at:number|null}>('item',{repo:ci(repo),number,kind:'pr'},{cols:['head','head_at']}),read=o.headRead(repo,number);
+  if(!read||item?.head&&item.head!==read.sha&&!counts(read,item.head_at))return {head:item?.head??null,head_at:item?.head_at??null};
+  return {head:read.sha,head_at:item?.head===read.sha?Math.max(item.head_at??0,read.seen??0)||null:read.seen};
+ }
+ // Whether the pull request a skip was made on has another head now. Skipped at a known head, every other head a webhook
+ // shows is recorded as it comes, whatever its commit's date (item-events.ts, endSkips). Skipped while the hub knew no
+ // head, the first one it learns says which head the skip was at (item-events.ts, pinSkips). A row from before head was
+ // kept needs evidence from after the skip: a push the hub received since, to another head than the item's last event
+ // before the skip carried (a redelivery of that one is none). A head an older hub took from a read says nothing of
+ // when it came, so without such a push the skip stands; a head that moves from now on ends it (endSkips).
+ // A push whose webhook the hub missed shows only in the pull request's status as read (headRead): another head there
+ // ends the skip when its commit is dated after it, since the read alone does not say when that head came. A read older
+ // than the skipped head ends nothing.
+ function headMoved(e:Keyed,r:Row):boolean{
+  const read=o.headRead(e.repo,e.number);
+  if(read&&read.at!==null&&read.at>r.decided_at!&&read.sha!==r.head&&counts(read,r.head_at))return true;
+  if(r.head)return r.head===skipOver;
+  const said=(ts:Record<string,unknown>)=>db.find<{data:string}>('event',{subject:ci(`${e.repo}#${e.number}`),type:oneOf(['item.opened','item.updated']),...ts},
+   {order:[['seq','desc']],limit:200,cols:['data']}).map(x=>JSON.parse(x.data) as {action?:string,head?:string|null,older_head?:string});
+  const then=said({ts:le(r.decided_at!)}).find(d=>d.head)?.head;
+  return said({ts:gt(r.decided_at!)}).some(d=>d.action==='synchronize'&&!d.older_head&&!!d.head&&d.head!==then);
+ }
  // Waiting for the lead: no decision, or one the entry came back from.
  const undecided=(r:Row)=>r.decision===null||r.decided_at!==null&&r.waiting_since>r.decided_at;
  const said=(r:Row):Was=>({decision:r.decision!,until:r.until?untilSaid(JSON.parse(r.until)):[],why:r.why??'',by:r.by??'',at:r.decided_at!});
@@ -66,7 +102,7 @@ export function turns(store:Store,o:{
   // Over once the entry waits for the lead again: work that starts anew on what it named does not bring it back.
   if(!r.decision||r.decided_at===null||r.waiting_since>r.decided_at||e.since>r.decided_at||(e.on??[e.number]).some(n=>o.personAfter(e.repo,n,r.decided_at!)))return false;
   // A skip of what was left after a part says nothing of another decision on the item.
-  if(r.decision==='skip')return !e.seen;
+  if(r.decision==='skip')return !e.seen&&!headMoved(e,r);
   const now=store.now(),u:Until=r.until?JSON.parse(r.until):{items:[],at:null};
   if(e.seen?!u.seen||!same(u.seen,e.seen):u.seen)return false;
   if(now-r.decided_at>=longestDeferMs||(u.at!==null&&now>=u.at))return false;
@@ -107,7 +143,7 @@ export function turns(store:Store,o:{
   if(until&&e.seen)until.seen=e.seen;
   store.write(emit=>{
    db.upsert('backlog_turn',{repo:e.repo.toLowerCase(),number:e.number,role:e.next_role,waiting_since:now,first_asked_at:null,asked_at:null,asked:0,
-    decision:d.decision as string,until:until?JSON.stringify(until):null,why,by:by.token,decided_at:now},['decision','until','why','by','decided_at']);
+    decision:d.decision as string,until:until?JSON.stringify(until):null,why,by:by.token,decided_at:now,...headThen(e.repo,e.number)},['decision','until','why','by','decided_at','head','head_at']);
    emit('backlog.decided',`${e.repo}#${e.number}`,{repo:e.repo,number:e.number,role:e.next_role,decision:d.decision,...until?{until:untilSaid(until)}:{},why,by},false);
   });
   return {repo:e.repo,number:e.number,next_role:e.next_role,decision:d.decision,...until?{until:untilSaid(until)}:{}};
@@ -147,7 +183,7 @@ export function turns(store:Store,o:{
     }
     for(const r of db.find<Row>('backlog_turn'))
      if(undecided(r)&&!here.has(key(r.repo,r.number,r.role)))db.delete('backlog_turn',{repo:r.repo,number:r.number,role:r.role});
-    // A deferral is long over after a month; a skip stands until a person speaks, so it goes only with its item.
+    // A deferral is long over after a month; a skip stands until a person speaks or a new head comes, so it goes only with its item.
     for(const r of db.find<Row>('backlog_turn',{decided_at:notNull}))
      if(r.decided_at!<now-30*86_400_000&&(r.decision==='defer'||db.exists('item',{repo:ci(r.repo),number:r.number,state:ne('open')})))db.delete('backlog_turn',{repo:r.repo,number:r.number,role:r.role});
    });
