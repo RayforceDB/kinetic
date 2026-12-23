@@ -5,6 +5,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A held draft's first publication no longer opens a pull request (#199).**
+  After a first publication failed (a 502 at `POST pulls` or `POST git/refs`),
+  a `draft_hold` didn't stop its retry timer or a restart from writing and
+  opening the pull request. Now the timer and each start write nothing while
+  the draft is held and count no try. A try reading GitHub when the hold is
+  placed stops before its next write. A pull request an earlier try opened,
+  its answer lost, is still recorded without writing. `draft_release`
+  publishes the draft once (not one GitHub denied for the App's permissions,
+  which waits for `draft_publish`). `task_republish` of a held draft's
+  publication is now refused as held, as `draft_publish` is, before its tries
+  are reset; before, it published through the hold. See HUB.md, The pipeline.
+
 - **A restart no longer repeats a publication GitHub refused (#198).** A write
   GitHub denies the App ("Resource not accessible by integration", such as a
   workflow file without `workflows: write`) is sent once. The timer, a
