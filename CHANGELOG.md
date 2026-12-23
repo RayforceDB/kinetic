@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.25
 
 - **A node that reconnects sends what its outbox holds before it says it is
   ready (#224).** Before, `ready` went first, so the hub could hand a lost
@@ -16,6 +16,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   result the lost attempt queued is taken while nobody else has the task;
   what arrives after the next attempt was assigned is kept in the history
   only, as before.
+
+- **The hub rejects the whole patch if it changes a gitlink (#227).** A
+  gitlink is a submodule pointer (mode `160000`). If a patch adds, deletes,
+  updates or changes the type of one, the hub names the path and keeps the
+  patch for recovery without publishing any part of it. This applies to
+  drafts, corrections and forced retries too. If the branch moves, the hub
+  no longer mistakes a gitlink deletion for a change already applied.
 
 ## 1.11.24
 
