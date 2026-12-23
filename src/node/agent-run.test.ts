@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {check,limits} from '../shared/bus';
 import {verdictOf} from '../hub/coordinator';
 import {fixtureRepo,fakeClaude,assignment,hangingGit} from './fixtures';
-import {withAddendum,hasHubLines} from './harness/claude';
+import {withAddendum,hasHubLines,supplement,finalPicker} from './harness/claude';
 import {runAgent,buildPrompt,clip,quotaReset,batches,fitEntry,usageTracker,type RunOptions} from './agent-run';
 
 const root=mkdtempSync(join(tmpdir(),'kinetic-run-'));
@@ -428,6 +428,51 @@ test('without a notification between them, the last of two results is the answer
  expect(done[0].usage.output_tokens).toBe(329);
 });
 
+// #219: after a review, a background job's notification and a late note that repeats or contradicts its verdict.
+const REVIEW='Review of the scheduler change.\n\n1. src/a.ts:10 drops the lock before the write: two writers interleave.\n2. src/b.ts:22 retries forever on a 403.\n3. src/c.ts:5 has no test for the empty queue.\n\nEvidence: bun test src/a.test.ts fails 2 of 9 on the head.';
+const NOTE='The background job that just failed was only a wait loop polling the test log, which I had deleted. It changes nothing: the review above stands.';
+const verdictLines=(s:string)=>s.split('\n').filter(l=>/^[\s>*_`-]*VERDICT[*_`]*[ \t]*:/i.test(l));
+
+test('a late note with the same verdict keeps the review: its findings, the note before the closing lines, one verdict, last',async()=>{
+ for(const mode of ['late-same','late-repeat']){
+  const h=harness(mode,assignment({kind:'pr',number:7,ref:head}));
+  expect([mode,(await h.run.end).outcome]).toEqual([mode,'done']);
+  const done=h.of('task.done');
+  expect(done.length).toBe(1);expect(h.of('task.fail')).toEqual([]);
+  expect(check['task.done'](done[0])).not.toBeNull();
+  // A closing line the report already has (late-repeat's RAN) is not repeated.
+  expect([mode,done[0].output]).toEqual([mode,`${REVIEW}\n\n${NOTE}\n\nRAN: bun test, 2 fail 120 pass\nVERDICT: changes`]);
+  expect(verdictLines(done[0].output)).toEqual(['VERDICT: changes']);
+  expect(verdictOf(done[0].output)).toBe('changes');
+  // Only the results' text: no intermediate message or tool output.
+  expect(done[0].output).not.toContain('SECRET');
+  expect(resultsOf(h).length).toBe(2);
+ }
+});
+
+test('a late approval after a review asking for changes does not relax it: the output says they disagree',async()=>{
+ const h=harness('late-relax',assignment({kind:'pr',number:7,ref:head}));
+ expect((await h.run.end).outcome).toBe('done');
+ const [done]=h.of('task.done');
+ expect(done.output).toStartWith(REVIEW);
+ expect(done.output).toContain(NOTE);
+ expect(done.output).toContain('The two results disagree');
+ expect(verdictLines(done.output)).toEqual(['VERDICT: changes']);
+ expect(done.output).toEndWith('\nVERDICT: changes');
+ expect(verdictOf(done.output)).toBe('changes');
+ expect(done.output).not.toContain('SECRET');
+});
+
+test('a long review with a late same-verdict note still ends with its one verdict after clipping',async()=>{
+ const h=harness('late-same-long',assignment({kind:'pr',number:7,ref:head}));
+ expect((await h.run.end).outcome).toBe('done');
+ const [done]=h.of('task.done');
+ expect(Buffer.byteLength(done.output)).toBeLessThanOrEqual(limits.output);
+ expect(done.output).toEndWith('…[cut to fit]\nVERDICT: changes');
+ expect(verdictLines(done.output)).toEqual(['VERDICT: changes']);
+ expect(verdictOf(done.output)).toBe('changes');
+});
+
 test('a late reply goes before the report\'s closing lines, or at its end when it has none',()=>{
  expect(withAddendum('Body.\n\n**VERDICT: approve**\n','Late.')).toBe('Body.\n\nLate.\n\n**VERDICT: approve**');
  expect(withAddendum('Body.\nSCOPE: partial\nMore prose.','Late.')).toBe('Body.\nSCOPE: partial\nMore prose.\n\nLate.');
@@ -435,6 +480,34 @@ test('a late reply goes before the report\'s closing lines, or at its end when i
  expect(withAddendum('VERDICT: comment','Late.')).toBe('Late.\n\nVERDICT: comment');
  expect(hasHubLines('It mentions VERDICT: approve in passing.')).toBe(false);
  expect(hasHubLines('Fixed.\n- RAN: bun test, ok')).toBe(true);
+});
+
+test('a late result merges by verdict: same or none supplements, less strict is flagged, stricter replaces',()=>{
+ const pick=(...texts:string[])=>{
+  const p=finalPicker();let f:{text:string,error:boolean}|null=null;
+  for(const [i,t] of texts.entries()){
+   if(i)p.see({type:'system',subtype:'task_notification'});
+   f=p.see({type:'result',subtype:'success',is_error:false,result:t})??f;
+  }
+  return f!.text;
+ };
+ // One result is the answer as it is.
+ expect(pick('Body.\nVERDICT: approve')).toBe('Body.\nVERDICT: approve');
+ // A late result with no verdict but lines of its own adds to the report.
+ expect(pick('Body.\nVERDICT: changes','Also seen.\nFINDING: low a.ts:1 — x')).toBe('Body.\n\nAlso seen.\nFINDING: low a.ts:1 — x\n\nVERDICT: changes');
+ // Less strict: approve or comment after changes, approve after comment, either after a report that gave none.
+ for(const [was,now] of [['changes','approve'],['changes','comment'],['comment','approve'],[null,'approve'],[null,'comment']] as const){
+  const out=pick(`Body.${was?`\nVERDICT: ${was}`:''}`,`Late.\nVERDICT: ${now}`);
+  expect([was,now,verdictOf(out)]).toEqual([was,now,was]);
+  expect(out).toContain(`The two results disagree: a later result gave the verdict ${now}, this report ${was??'none'}.`);
+  expect(out.split('\n').filter(l=>/^\W*VERDICT\W*:/i.test(l)).length).toBe(was?1:0);
+ }
+ // Stricter replaces: comment or changes after approve, changes after none.
+ expect(pick('Body.\nVERDICT: approve','Wrong after all.\nVERDICT: comment')).toBe('Wrong after all.\nVERDICT: comment');
+ expect(pick('Body.','Broken.\nVERDICT: changes')).toBe('Broken.\nVERDICT: changes');
+ // A third result merges into the merged report.
+ expect(pick('Body.\nVERDICT: changes','One.\nVERDICT: changes','Two.\nVERDICT: changes')).toBe('Body.\n\nOne.\n\nTwo.\n\nVERDICT: changes');
+ expect(supplement('Body.\nVERDICT: changes','VERDICT: changes')).toBe('Body.\nVERDICT: changes');
 });
 
 // #131: the workspace diff reaches the hub byte for byte, or not at all.

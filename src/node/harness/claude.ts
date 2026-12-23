@@ -5,6 +5,7 @@ import {isQuota,quotaReset} from './quota';
 import type {Harness,Signal,Usage} from './types';
 import {hookCommand} from './inbox';
 import {addModel} from './ask';
+import {verdictOf,type Verdict} from '../../shared/verdict';
 
 // Models: system init names the session's model, every assistant message its own (a subagent may
 // run on another), and the result's modelUsage has the tokens of each (checked against 2.1.347).
@@ -101,12 +102,30 @@ export function withAddendum(report:string,addendum:string):string{
  const body=lines.slice(0,start).join('\n').trimEnd();
  return `${body?body+'\n\n':''}${add}\n\n${lines.slice(start).join('\n')}`;
 }
+// A verdict line as hasHubLines reads one; how strict each verdict is, a report that gives none (inconclusive)
+// counted above comment, so that a later approval or comment does not settle it.
+const verdictLine=/^[\s>*_`-]*VERDICT[*_`]*[ \t]*:/i;
+const strictness=(v:Verdict|null)=>v==='changes'?3:v===null?2:v==='comment'?1:0;
 /**
- * Which result is the run's answer. Each result is a final, the last one wins, except one case (#100):
+ * A late result (after a background job's notification) merged into the report: its text without its verdict
+ * lines and without the hub-read lines the report already has, put in before the report's closing lines
+ * (withAddendum), so the report's one verdict stays the last line. When the late result gave a less strict
+ * verdict than the report's, a line says the two disagree and the report's stands: it fails closed.
+ */
+export function supplement(report:string,late:string):string{
+ const has=new Set(report.split('\n').filter(l=>hubLine.test(l)).map(l=>l.trim()));
+ const add=late.split('\n').filter(l=>!verdictLine.test(l)&&!(hubLine.test(l)&&has.has(l.trim()))).join('\n').replace(/\n{3,}/g,'\n\n');
+ const was=verdictOf(report),now=verdictOf(late);
+ const disagree=now!==null&&now!==was?`The two results disagree: a later result gave the verdict ${now}, this report ${was??'none'}. The report's stands, as the stricter.`:'';
+ return withAddendum(report,[add.trim(),disagree].filter(Boolean).join('\n\n'));
+}
+/**
+ * Which result is the run's answer. Each result is a final, the last one wins, except one case (#100, #219):
  * a background job the agent started finishes after its report, the CLI tells the agent
- * (system task_notification) and the agent answers again in a new result. When that answer is a plain
- * reply (no line the hub reads), it adds to the report rather than replacing it (withAddendum); one with
- * its own hub-read lines is a new report and replaces it; one that failed fails the run, as any failure does.
+ * (system task_notification) and the agent answers again in a new result. That answer adds to the report
+ * (supplement) rather than replacing it, unless it gives a stricter verdict than the report's (a correction:
+ * it is a new report and replaces it); one that failed fails the run, as any failure does. A later
+ * approval never relaxes a report that asked for changes or gave no verdict.
  */
 export function finalPicker(){
  let report:string|null=null,notified=false;
@@ -115,10 +134,11 @@ export function finalPicker(){
    if(e.type==='system'&&e.subtype==='task_notification'){notified=true;return null}
    if(e.type!=='result')return null;
    const text=typeof e.result==='string'?e.result:'',error=!!e.is_error||e.subtype!=='success';
-   const late=notified&&report!==null&&!error&&!hasHubLines(text);
+   const late=notified&&report!==null&&!error;
    notified=false;
    if(error){report=null;return {text,error}}
-   report=late?withAddendum(report!,text):text;
+   const now=verdictOf(text),stricter=now!==null&&strictness(now)>strictness(verdictOf(report));
+   report=late&&!stricter?supplement(report!,text):text;
    return {text:report,error:false};
   },
  };

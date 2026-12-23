@@ -2,6 +2,7 @@
 // called, edits the workspace like an agent would, and prints events shaped like the real CLI's.
 // FAKE_MODE (or FAKE_MODE_<AGENT> for one agent): edit (default) · slow (edits, then waits to be stopped) · quota · fail · approval · handoff
 // · notify, notify-long, notify-correction, notify-error, notify-subtype, two-results (two results, see below)
+// · late-same, late-same-long, late-relax, late-repeat (a review, then a late result with lines of its own, #219)
 // · review-long (a review report longer than the hub takes, ending in VERDICT: changes) · inbox (after its first tool, runs the PostToolUse hook from --settings until it prints a room message, and says what it heard)
 // · steps: FAKE_STEPS is a JSON list of turns, each {path: hex bytes, or {hex, repeat}} written exactly; before turn i>0 it waits
 //   for the file FAKE_GO/i (its only other edit is README.md, without a turn); FAKE_HOLD=1 waits to be stopped after the last turn, else it finishes as edit does
@@ -88,6 +89,33 @@ if(mode.startsWith('notify')||mode==='two-results'){
   :mode==='two-results'?'Second answer.':'The background check finished and changed nothing: the report stands.';
  assistant([{type:'text',text:late}],usage(4,9));
  out({type:'result',subtype:mode==='notify-subtype'?'error_during_execution':'success',is_error:mode==='notify-error',result:mode==='notify-subtype'?'':late,total_cost_usd:0.03,num_turns:1,usage:usage(6,117),modelUsage:model(329)});
+ process.exit(0);
+}
+// A review whose background job ends after it (#219): a detailed report with three findings and VERDICT: changes,
+// a notification, then a late result that has lines of its own. late-same (a short note that repeats VERDICT: changes)
+// · late-same-long (the same, the report longer than the hub takes) · late-relax (VERDICT: approve, less strict)
+// · late-repeat (the late note repeats the report's closing lines). Intermediate messages and tool output carry SECRET-
+// markers that the hub must never see in the output.
+if(mode.startsWith('late-')){
+ const body=(mode==='late-same-long'?'Details of the problem, line after line.\n'.repeat(10_000):'')+
+  'Review of the scheduler change.\n\n1. src/a.ts:10 drops the lock before the write: two writers interleave.\n'+
+  '2. src/b.ts:22 retries forever on a 403.\n3. src/c.ts:5 has no test for the empty queue.\n\nEvidence: bun test src/a.test.ts fails 2 of 9 on the head.\n';
+ const closing='\nRAN: bun test, 2 fail 120 pass\nVERDICT: changes';
+ const model=(o:number)=>({'claude-fable-5':{inputTokens:20,outputTokens:o,cacheReadInputTokens:2000,cacheCreationInputTokens:200}});
+ assistant([{type:'text',text:'SECRET-intermediate: let me start a wait loop.'},{type:'tool_use',id:'toolu_7',name:'Bash',input:{command:'until grep -q done log; do sleep 1; done',run_in_background:true}}],usage(1,5));
+ toolResult('toolu_7','SECRET-tool-output: Command running in background with ID: b2');
+ out({type:'system',subtype:'task_started',task_id:'b2',tool_use_id:'toolu_7'});
+ assistant([{type:'text',text:'SECRET-draft of the report.'}],usage(2,7));
+ const first={type:'result',subtype:'success',is_error:false,result:body+closing,total_cost_usd:0.02,num_turns:2,usage:usage(10,212),modelUsage:model(212)};
+ await Bun.write(Bun.stdout,JSON.stringify({...first,session_id:session})+'\n');
+ out({type:'system',subtype:'task_notification',task_id:'b2',tool_use_id:'toolu_7',status:'failed',summary:'Background command failed (exit code 2)'});
+ out({type:'system',subtype:'init',cwd:process.cwd(),tools:['Bash'],mcp_servers:[],model:'claude-fable-5',permissionMode:'bypassPermissions',apiKeySource:'none'});
+ const note='The background job that just failed was only a wait loop polling the test log, which I had deleted. It changes nothing: the review above stands.';
+ const late=mode==='late-relax'?`${note}\n\nCHECKED: the wait loop\nVERDICT: approve`
+  :mode==='late-repeat'?`${note}\n\nRAN: bun test, 2 fail 120 pass\n**VERDICT: changes**`:`${note}\n\nVERDICT: changes`;
+ assistant([{type:'text',text:'SECRET-late intermediate.'}],usage(3,8));
+ assistant([{type:'text',text:late}],usage(4,9));
+ out({type:'result',subtype:'success',is_error:false,result:late,total_cost_usd:0.03,num_turns:1,usage:usage(6,117),modelUsage:model(329)});
  process.exit(0);
 }
 if(mode==='steps'){
