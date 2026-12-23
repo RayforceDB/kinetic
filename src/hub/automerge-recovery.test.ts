@@ -540,6 +540,26 @@ run('the merge of a prerequisite merges a ready dependent, once, however often i
  await w.once();
 });
 
+// Named past the five that are checked (#241): unchecked, the sixth blocks, and an edit down to five merges, once.
+run('a sixth named prerequisite, not checked, merges nothing; the description edited to five merged ones merges, once',async w=>{
+ const named=(to:number)=>`Depends on ${Array.from({length:to-20},(_,i)=>`#${21+i}`).join(', ')}`;
+ for(let k=21;k<=26;k++)w.gh.items.get(repo)!.push({number:k,title:`Prerequisite ${k}`,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:String(k%10).repeat(40),headRef:`kinetic/task-${k}`,mergeableState:'clean'},...k<26?{state:'closed'}:{}});
+ for(let k=21;k<26;k++)at(w,k).pr!.merged=true;
+ at(w,n).body=named(26);
+ w.checks('success');
+ await w.h.hub.prs.check(repo,n);
+ await w.idle();
+ expect(w.told()).toEqual([expect.objectContaining({ready_to_merge:false,blockers:[expect.objectContaining({kind:'dependency',detail:expect.stringContaining('include #26')})]})]);
+ await w.h.hub.pipeline.automerge(repo,n);
+ await w.causes(w.green);
+ expect(w.merges()).toBe(0);
+ expect(w.acted()).toEqual([]);
+ at(w,n).body=named(25);
+ await w.causes(()=>w.h.webhook('pull_request',w.gh.payload('edited',repo,n,{changes:{body:{from:named(26)}}})));
+ expect(w.told().at(-1)).toMatchObject({ready_to_merge:true,removed:['dependency']});
+ await w.once();
+});
+
 run('a held dependent stays held after its prerequisite merges; its release merges it, once',async w=>{
  await waiting(w);
  await w.causes(w.hold);
