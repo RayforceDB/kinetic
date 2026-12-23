@@ -60,10 +60,12 @@ export function reconciler(store:Store){
  function plan(rows:Row[],accounted:Accounted[],heldSince:number|null=null){
   // A question waits for its answer and a green held pull request for its holder (nudges ask about both):
   // they stay in lead_actions with their own wake, and are waits here.
-  const follow=rows.filter(r=>!r.question&&r.reason!=='held-green');
+  // A task whose only compatible nodes drain for an update (node-updating) waits too, with no wake, until it stalls
+  // (update-stalled, a follow-up).
+  const follow=rows.filter(r=>!r.question&&r.reason!=='held-green'&&r.reason!=='node-updating');
   const followed=new Set(follow.map(r=>key(r.repo,r.number)));
   const waits:{repo:string,number:number,reason:string,lead_action?:number}[]=[];
-  for(const r of rows)if(!follow.includes(r))waits.push({repo:r.repo,number:r.number,reason:r.question?'asked':'held',lead_action:r.id});
+  for(const r of rows)if(!follow.includes(r))waits.push({repo:r.repo,number:r.number,reason:r.question?'asked':r.reason==='node-updating'?'node-updating':'held',lead_action:r.id});
   const seen=new Set(waits.map(w=>key(w.repo,w.number)));
   for(const a of accounted){
    const k=key(a.repo,a.number);

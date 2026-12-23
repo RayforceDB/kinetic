@@ -5,7 +5,7 @@ import {blockingFixing,eventsOf,latestRevision,liveDraft,repliedTo,revisionAt,re
 import {graph,itemOf,itemRef,planRef,type Ref} from './graph';
 import {unresolvedRefusal,type Plan} from './plans';
 import {overlap,pathsSaid,triageOf} from './quality';
-import {ci,gt,like,oneOf} from './rdb';
+import {ci,gt,like,lt,oneOf} from './rdb';
 import {isWriter} from './rules';
 import {createRoom,itemRoom} from './rooms';
 import type {Store} from './store';
@@ -18,6 +18,8 @@ const steps={
  'held-green':'Verify pr_status and the hold reason; ask the holder to release or explain the wait.',
  'plan-refused':'Inspect the refusal and replace the plan if still needed.',
  'no-eligible-node':'Restore a compatible worker or correct the task requirements.',
+ 'node-updating':'Nothing to repair: a compatible node is draining for an update and takes the task when it is back with slots. It is update-stalled if the update lasts longer than 3 hours.',
+ 'update-stalled':'A compatible node has drained for an update for more than 3 hours: check it (node_get) or ask its owner. The task needs no change.',
  'hold-overtaken':'Check the held draft against the default branch as it is now, then release it, give a round that brings it up (draft_round), or keep the hold and say why.',
  'draft-blocked':'Check the approved draft against the default branch as it is now and settle what keeps it from publication (a review, a waiver, a consolidation), or give a round that brings it up.',
  'deferred-overlap':'The deferral still stands and the hub gave nothing. Compare the published pull request\'s hunks in the shared paths with what this item needs: give it (item_give) if they are independent, defer it again with why (backlog_decide), or keep it as it is.',
@@ -27,6 +29,13 @@ const steps={
 // again at the same key, is no news: reconcile.ts tells it once (earlier: the ids of the same key's episodes before).
 const stable=new Set<string>(['deferred-overlap','pair-testable']);
 const earlierMost=20;
+// A node's update counts as stalled this long after its first draining ready: a node drains for at most 2 hours
+// before it hands its work back (update.ts drainMs), and the host's updater replaces it then. Heartbeats do not move it.
+export const updateStallMs=3*3600_000;
+const updateStates=new Set(['draining','updating']);
+const updateOf=(detail:string|null|undefined):{state:string,to?:string}|null=>{
+ try{const u=JSON.parse(detail||'{}')?.update;return u&&typeof u==='object'&&typeof u.state==='string'?u:null}catch{return null}
+};
 // lead-decides after a part of the issue merged (evidence): what is left is a decision, not a writer by default.
 const residual='Read the merged part and the unclaimed ACCEPT lines; give a scoped writer (item_give scope), plan it (item_plan), skip or defer it with why (backlog_decide), or close the issue.';
 // What keeps an approved draft from publication that no agent settles by itself (drafts.ts blockers).
@@ -100,6 +109,26 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   const planned=new Set(plans.filter(p=>p.state==='planned').map(p=>itemRef(p.repo,p.number)));
   const nodes=db.find<{projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:gt(0)})
    .map(n=>({chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)}));
+  // Online and not held, with no slot because it drains for an update (update.state draining or updating; not paused
+  // by its owner): compatibility is checked as for any node, and the task waits for it (node-updating), never assigned.
+  // since: its first node.ready of this drain, ready by ready back to one that did not drain.
+  const draining=db.find<{pin:string,projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:0},{cols:['pin','projects','account','detail']})
+   .filter(n=>{const u=updateOf(n.detail);return !!u&&updateStates.has(u.state)&&JSON.parse(n.detail)?.paused!==true})
+   .map(n=>{
+    const u=updateOf(n.detail)!,d=JSON.parse(n.detail);
+    let since:number|null=null,before:number|null=null;
+    for(let more=true;more;){
+     const page:{seq:number,ts:number,data:string}[]=db.find<{seq:number,ts:number,data:string}>('event',{type:'node.ready',subject:n.pin,...before!==null?{seq:lt(before)}:{}},{order:[['seq','desc']],limit:200,cols:['seq','ts','data']});
+     more=page.length===200;
+     for(const e of page){
+      const r=JSON.parse(e.data);
+      if(!updateStates.has(r.update?.state)||r.agents>0){more=false;break}
+      since=e.ts;before=e.seq;
+     }
+    }
+    return {pin:n.pin,name:typeof d.name==='string'?d.name:null,state:u.state,...typeof u.to==='string'?{to:u.to}:{},since:since??store.now(),
+     chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)};
+   });
   const questions=(room:string)=>eventsOf(db,{type:'room.message',subject:room})
    .filter(q=>q.data.kind==='question'&&!db.exists('need_dismissed',{seq:q.seq})&&!repliedTo(db,q));
   const pending=new Map<string,Source>();
@@ -309,8 +338,19 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    }
   }
   for(const t of live)if(t.state==='open'){
-   const needs=coord.needs(t),run=coord.runNeeds(t);
-   if(coord.role(t.role,t.repo)&&nodes.some(n=>takes(n,{...t,needs,run,reviews:reviewsDraft(t)})))continue;
+   const needs=coord.needs(t),run=coord.runNeeds(t),job={...t,needs,run,reviews:reviewsDraft(t)};
+   const role=!!coord.role(t.role,t.repo);
+   if(role&&nodes.some(n=>takes(n,job)))continue;
+   // Only nodes draining for an update would take it: a wait, until the latest of their drains passes the bound.
+   const waits=role?draining.filter(n=>takes(n,job)):[];
+   if(waits.length){
+    const since=Math.max(...waits.map(n=>n.since)),stalled=store.now()-since>updateStallMs;
+    add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:stalled?'update-stalled':'node-updating',
+     detail:`Task ${t.id} (${t.role}) waits for ${waits.length===1?'a compatible node':`${waits.length} compatible nodes`} ${stalled?'draining for an update for more than 3 hours':'draining for an update'} (${waits.map(n=>`${n.name??n.pin} ${n.state}${n.to?` to ${n.to}`:''}`).join(', ')})`,
+     evidence:{nodes:waits.map(n=>({pin:n.pin,name:n.name,state:n.state,...n.to?{to:n.to}:{},since:n.since})),bound_ms:updateStallMs},
+     head:t.kind==='pr'?t.ref:null,revision:t.draft_rev});
+    continue;
+   }
    add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:'no-eligible-node',detail:`Task ${t.id} (${t.role}) needs ${needs.join(', ')||'a compatible agent'}`,
     head:t.kind==='pr'?t.ref:null,revision:t.draft_rev});
   }
@@ -354,7 +394,9 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
       ||(reason==='hold-overtaken'||reason==='draft-blocked')&&!!a.stamp
       // A deferral's reassessment, and a pair to test, is private: told only in the drain's note in the follow-ups room (reconcile.ts),
       // never in the item's room, which others may read.
-      ||reason==='deferred-overlap'||reason==='pair-testable';
+      ||reason==='deferred-overlap'||reason==='pair-testable'
+      // A node draining for an update is a wait with nothing to repair: told only if it stalls (update-stalled).
+      ||reason==='node-updating';
      if(!a.question&&!told&&!a.plan){
       createRoom(emit,store,room,false);
       emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,action:e.seq,
