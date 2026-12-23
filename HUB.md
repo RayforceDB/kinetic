@@ -2439,7 +2439,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `asked` | A question to people in its room nobody answered (the lead's `ask`, the hub's questions about rounds and checks) |
 | `out-of-rounds` | Its draft used its writer rounds; or a Kinetic pull request from before drafts whose writer rounds reached the same budget |
 | `decided` | The lead decided on its entry ([The lead's turn](#the-leads-turn)): `decided` lists them; or the hub's question about a draft's checks was answered (the answer in `detail`), until its head changes |
-| `github-draft` | A draft pull request on GitHub |
+| `github-draft` | A draft pull request on GitHub, by what GitHub dated last: the project's list, a webhook, or auto-fill's own read of it |
 | `draft-pull` | A draft's pull request: its steps are listed on the issue (`ref`) |
 | `chain-link` | An inner link of a chain of Kinetic pull requests stacked on each other: it waits for the tip (`ref`) |
 | `fixed-by` | An issue one of Kinetic's open pull requests fixes (a task's result on it, or one that closes it): `ref`, accounted there |
@@ -2922,7 +2922,12 @@ Routine is:
   `detail` naming the rule and whether it is off for the project or the hub).
 
 Never on an item in flight, held, in a paused project, out of rounds or
-with a question to people unanswered (the backlog accounts for those). Other
+with a question to people unanswered (the backlog accounts for those). Nor on
+a pull request that is a draft on GitHub (`github-draft`): that is asked again
+before each step opens, and once more of GitHub's answer for the pull request
+right before its task does. A draft found only then is no failed step: the pull
+request is accounted `github-draft`, and gets its review once it is ready
+again. An operator's or the lead's own give still opens on a draft. Other
 reviews and rounds come from [the pipeline](#the-pipeline); re-looks and
 rounds from a person's change request stay the lead's. A triage or a review
 that ended without a result is not given again by itself (`lead-decides`). A task it opens

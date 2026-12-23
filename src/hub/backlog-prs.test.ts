@@ -376,7 +376,7 @@ for(const from of ['checks','conflict'] as const)test(`auto-fill rechecks the pu
   }
   const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items,rounds:()=>h.hub.pullRounds,refresh:h.hub.pipeline.refresh});
   const assign={name:'alice',pin:'test'};
-  const fill=filler.fill({entries:[{...entry,round:{from,pull},assign,takers:[assign]}]});
+  const fill=filler.fill({entries:[{...entry,round:{from,pull},assign,takers:[assign]}]},()=>true,h.hub.backlog.drafted);
   // The initial check passed. While GitHub is being read, the lead blocks the PR, not the issue.
   graph(h.hub.store).link({from:`${repo}#99`,to:`${repo}#${pull}`,kind:'blocks',why:'wait',by:'lead'});
   const result=await fill;

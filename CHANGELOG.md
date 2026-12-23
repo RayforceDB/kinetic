@@ -5,6 +5,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Auto-fill no longer reviews a pull request that was just turned into a
+  draft (#251).** The backlog took the draft flag from its cached list, so a
+  pull request converted within the last minutes, or while the hub was looking
+  for work, still got a review. Now what GitHub dated last decides: the list, a
+  webhook, or the read right before the review opens. One marked ready again
+  gets its review without the ten-minute wait of a step that failed. Operators
+  and the lead can still give work on a draft. See HUB.md, *Auto-fill*.
 - **An untracked Git repository in the workspace no longer blocks checkpoints
   (#225).** One without a commit made `git add` fail, so no edit beside it was
   saved; one with a commit went into the patch as a gitlink nobody can fetch.
