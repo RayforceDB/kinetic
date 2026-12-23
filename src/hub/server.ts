@@ -89,8 +89,9 @@ export type Options={
  // Ask GitHub for the newest Kinetic release, to tell nodes to update (releases.ts). Without it the
  // hub's own version is the latest it announces.
  releases?:{url?:string,fetch?:typeof fetch,refreshMs?:number,settleMs?:number,current?:string},
- // Waits before each retry of a failed publication (publish.ts, retryDelays).
- publish?:{delays?:number[]},
+ // Waits before each retry of a failed publication (publish.ts, retryDelays), and how long after a request
+ // to open a pull request that got no answer the lead is told (settleMs).
+ publish?:{delays?:number[],settleMs?:number},
  // How long after a change a pull request's status is computed again for pr.status (prs.ts), and how long after a check that
  // ended with only GitHub's transient blockers standing its one follow-up runs (recheckMs, default 60 s; later: the timer of both, for tests).
  prStatus?:{delayMs?:number,recheckMs?:number,later?:Later},

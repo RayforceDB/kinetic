@@ -280,7 +280,8 @@ test('a source that moves after a marked draft\'s first publication failed stops
   await marked(w);
   await reviewed(w);
   const pulls=`POST /repos/${repo}/pulls`;
-  gh.limits.fail={call:pulls,status:502,times:1};
+  // Refused for good: behind a 502 it may be there, and the new revision would wait for it (#264).
+  gh.limits.fail={call:pulls,status:422,times:1};
   const first=await ask(h,lead,{supersedes:[900]});
   expect(first).toMatchObject({published:false,retrying:true});
   const task=Number(first.task);

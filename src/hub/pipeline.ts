@@ -485,6 +485,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  store.listen(e=>{
   const data=e.data??{};
   if(e.type==='draft.ready'&&typeof data.repo==='string')void serial(`publish:${k(data.repo,data.number)}`,()=>autopublish(data.repo,data.number));
+  // What an earlier revision's first publication had sent is known now (publish.ts, #264): the latest one, if ready, waited for it.
+  else if(e.type==='draft.settled'&&typeof data.repo==='string')void serial(`publish:${k(data.repo,data.number)}`,()=>autopublish(data.repo,data.number));
   else if(e.type==='draft.released'&&typeof data.repo==='string'){
    void serial(`publish:${k(data.repo,data.number)}`,()=>autopublish(data.repo,data.number));
    const d=liveDraft(db,data.repo,data.number);
